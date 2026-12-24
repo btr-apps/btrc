@@ -1,12 +1,11 @@
 //! Work on files by name in an open folder, so that a name or a link that changes meanwhile can't lead anywhere else.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 import Library.System.Clock;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.FileSync;
 import Library.System.Path;
@@ -102,13 +101,13 @@ class PosixFolder {
 	}
 
 	string readLink(string name) {
-		MemoryRange<i8> target = MemoryRange.allocate<i8>(1024);
+		MemoryRange<u8> target = MemoryRange.allocate<u8>(1024);
 		i64 length = readlinkat(self.fd.raw(), name, target);
 		while (length == target.length) {
-			target = MemoryRange.allocate<i8>(target.length * 2);
+			target = MemoryRange.allocate<u8>(target.length * 2);
 			length = readlinkat(self.fd.raw(), name, target);
 		}
-		return string.fromBytes(target.asBytes(), length);
+		return string.fromBytes(target, length);
 	}
 
 	private void unlink(string name, i32 flags) {
@@ -168,9 +167,9 @@ Vector<FolderItem> posixListFolder(string path, bool followLink = true) {
 		return readFolder(PosixFolder.streamOf(open(path, i32(O_RDONLY() | O_DIRECTORY() | O_CLOEXEC() | (followLink ? 0 : O_NOFOLLOW())), 0)));
 	} catch (PlatformError e) {
 		if (!followLink && e.code == i32(ELOOP())) {
-			throw SystemError.fromErrno("open", i32(ENOTDIR()), path);
+			throw PlatformError("open", i32(ENOTDIR()), path);
 		}
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -202,7 +201,7 @@ struct FolderLevel {
 void platformRemoveTree(string path) {
 	string root = Path.fileName(path);
 	if (root.isEmpty || root == "." || root == ".." || Path.isRootOnly(root)) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.removeAll", path, "the path must end with the name of what to remove");
+		throw PlatformError("Directory.removeAll", path = path, kind = ErrorKind.InvalidPath, detail = "the path must end with the name of what to remove");
 	}
 	try {
 		PosixFolder here = PosixFolder.at(Path.parent(path));
@@ -214,7 +213,7 @@ void platformRemoveTree(string path) {
 				FileStat? info = here.stat(name);
 				if (info == null) {
 					if (levels.length == 1) {
-						throw SystemError.fromErrno("Directory.removeAll", i32(ENOENT()), path);
+						throw PlatformError("Directory.removeAll", i32(ENOENT()), path);
 					}
 				} else if (!isKind(info, S_IFDIR())) {
 					here.remove(name);
@@ -231,12 +230,12 @@ void platformRemoveTree(string path) {
 			}
 			here = here.openFolder("..", false);
 			if (here.id() != levels[levels.length - 1].id) {
-				throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", path, f"the folder '{level.name}' was moved while it was being removed");
+				throw PlatformError("Directory.removeAll", path = path, kind = ErrorKind.Other, detail = f"the folder '{level.name}' was moved while it was being removed");
 			}
 			here.removeFolder(level.name);
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -344,17 +343,17 @@ class PosixReplacement {
 			var (folder, name) = posixFollowLinks(path);
 			FileStat? old = folder.stat(name);
 			if (old != null && isKind(old, S_IFDIR())) {
-				throw SystemError.fromErrno("File.replace", i32(EISDIR()), path);
+				throw PlatformError("File.replace", i32(EISDIR()), path);
 			}
 			if (old != null && !isKind(old, S_IFREG())) {
-				throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "only a regular file can be replaced");
+				throw PlatformError("File.replace", path = path, kind = ErrorKind.InvalidPath, detail = "only a regular file can be replaced");
 			}
 			if (old != null) {
 				// The folder's rights would be enough to replace a file that is protected against writing.
 				try {
 					folder.requireWritable(name);
 				} catch (PlatformError e) {
-					throw SystemError.fromPlatformError(e, path);
+					throw e.at(path);
 				}
 			}
 			return PosixReplacement(folder, name, old, PosixTempFile.create(folder, old == null && mode == null ? newMode : PRIVATE_FILE_MODE));
@@ -409,6 +408,6 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 		}
 		return true;
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }

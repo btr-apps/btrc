@@ -12,6 +12,8 @@ from pathlib import Path
 
 from test_build import HELLO, ROOT, Workspace
 
+from btrc.manifest import FORM, OLD
+
 GEOMETRY = "import Hello.Geometry;\n\n"  # with this before `main`, the first line of its body is line 4
 COUNTERS = "import Objects.Counters;\n\n"
 OBJECTS = ["3", "0", "1", "2", "2", "3", "10", "20", "30", "31", "true", "22", "3"]  # what the Objects package prints
@@ -25,7 +27,9 @@ GEOMETRY_C = """// Hello.Geometry, written by btrc. Don't edit.
 void **btrc__error_slot__(void);
 void (**btrc__report_slot__(void))(void *);
 int32_t Hello__Geometry__square(int32_t x);
+#define Hello__Geometry__square__fails__ 0
 int32_t Hello__Geometry__sumOfSquares(int32_t n);
+#define Hello__Geometry__sumOfSquares__fails__ 0
 
 static inline bool btrc__failed__(void) {
 	return (*btrc__error_slot__()) != NULL;
@@ -41,7 +45,7 @@ int32_t Hello__Geometry__sumOfSquares(int32_t n) {
 		int32_t i = 1;
 		for (; i <= n; i = (int32_t)((uint32_t)i + (uint32_t)1)) {
 			int32_t call__1 = Hello__Geometry__square(i);
-			if (btrc__failed__()) {
+			if (Hello__Geometry__square__fails__) {
 				return (int32_t){ 0 };
 			}
 			total = (int32_t)((uint32_t)total + (uint32_t)call__1);
@@ -143,6 +147,12 @@ class Programs(Case):
         workspace = self.prints(["10", "true"], "i32 int = 1;", "i32 printf = 2;", "i32 EOF = 3;", "i32 puts = 4;",
                                 "Console.print(int + printf + EOF + puts);", "Console.print(true);")
         for name in ("int__1", "printf__1", "EOF__1", "puts__1"):
+            self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
+
+    def test_a_name_from_a_function_that_the_target_supplies_is_reserved_before_anything_calls_it(self):
+        """So the name of a variable doesn't depend on which of these functions a build has met before."""
+        workspace = self.prints(["3"], "i32 fwrite = 1;", "i32 slot = 2;", "Console.print(fwrite + slot);")
+        for name in ("fwrite__1", "slot__1"):
             self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
 
     def test_a_function_can_return_from_every_branch_or_from_a_block(self):
@@ -773,14 +783,15 @@ class Errors(Case):
 
     def test_a_package_has_a_package_file(self):
         workspace = self.workspace()
-        workspace.write("package.btrd", '@version("0.1.0")\npackage Hello;\n')
-        self.assertEqual(workspace.build().diagnostics, ["error E0004: package.btrd:1: there's no annotation @version"])
-        for declared in ("package Hello<T>;\n", "package<T> Hello;\n"):
-            workspace.write("package.btrd", declared)
-            self.assertEqual(workspace.build().diagnostics,
-                             ["error E0004: package.btrd:1: only a type or helper takes type parameters, after its name"])
-        (workspace.package / "package.btrd").unlink()
-        self.assertEqual(workspace.build().diagnostics, ["package.btrd: error E0004: a package needs a package.btrd"])
+        for declared in ('version = "0.1.0"\n', "stdlib = [1]\n", "native = 1\n", '[dependencies]\nShapes = "../Shapes"\n',
+                         '[dependencies.Shapes]\npath = "../Shapes"\nversion = "1"\n'):
+            workspace.write("btrc.toml", f'[package]\nname = "Hello"\n{declared}')
+            self.assertEqual(workspace.build().diagnostics, [f"error E0004: btrc.toml: {FORM}"])
+        workspace.write(OLD, "")
+        self.assertEqual(workspace.build().diagnostics, [f"{OLD}: error E0004: delete this file: {FORM}"])
+        (workspace.package / OLD).unlink()
+        (workspace.package / "btrc.toml").unlink()
+        self.assertEqual(workspace.build().diagnostics, ["btrc.toml: error E0004: a package needs a btrc.toml"])
 
     def test_reference_identity_operators(self):
         before = (

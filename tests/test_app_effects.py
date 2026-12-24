@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import docs, formatter, ide, jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
 
-SHAPES = "/// Shapes, for the programs of other packages.\npackage Shapes;\n"
+SHAPES = '[package]\nname = "Shapes"\n'
 RULES = """/// Talks to the network.
 public annotation @network;
 

@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import cli  # noqa: E402
 from btrc.build import build, executable_on_path  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 CORE = ("Library.Core", "Library.System", "Library.Testing")
 
@@ -39,8 +40,8 @@ class Programs(unittest.TestCase):
     def package(self, name: str, files: dict[str, str], uses: tuple[str, ...] = CORE) -> Path:
         folder = Path(self.folder.name) / self.id().rsplit(".", 1)[-1] / name
         folder.mkdir(parents=True)
-        lines = [f'@path("{use}")\ndependency {Path(use).name};' if "/" in use else f"dependency {use};" for use in uses]
-        (folder / "package.btrd").write_text("\n".join([f"package {name};", *lines]) + "\n")
+        folders = {Path(use).name: use for use in uses if "/" in use}
+        (folder / "btrc.toml").write_text(manifest(name, *(use for use in uses if "/" not in use), folders=folders))
         for file, text in files.items():
             (folder / file).write_text(text)
         return folder
@@ -363,7 +364,7 @@ void main() {
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
-UI = (*CORE, "Library.UI", "Library.Testing.UI")
+UI = (*CORE, "Library.Geometry", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Testing.UI.AutoQaHarness;
 import Library.Testing.UI.UiMonkey;
@@ -632,7 +633,7 @@ void main() {
 """, UI), ["true passes 0", "false goals_failed 1", "false goals_failed 1", "false monkey_did_nothing"])
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Widgets.ListView;
@@ -667,7 +668,7 @@ void main() {
 			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
 			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
-			u32 accent = themeColorRgba(ThemeMode.Dark, ColorToken.Accent);
+			u32 accent = themeColorRgba(ThemeMode.Dark, Ink.Accent);
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
 			Console.print(f"{picked != null && picked.bgRgba == accent} {other != null && other.bgRgba == accent}");
@@ -753,7 +754,7 @@ void main() {
 """, UI), [f"{name}: true false, true false true, true false" for name in ("list", "grid", "strip", "tree", "log")] + ["0"])
 
     def test_a_click_reaches_the_container_it_is_in(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
 import Library.UI.Inspection;
 
 u64 inside(UiSession session, u64 parent, ControlKind kind, string tag) {
@@ -845,7 +846,7 @@ void main() {
         shutil.copytree(ROOT / "tools" / "btrc-drive", tool)
         app = Path(cls.folder.name) / "Player"
         app.mkdir()
-        (app / "package.btrd").write_text("package Player;\n" + "".join(f"dependency {use};\n" for use in UI))
+        (app / "btrc.toml").write_text(manifest("Player", *UI))
         (app / "Player.btrc").write_text(cls.PLAYER)
         cls.tool, cls.app = build(tool, cls.store, jobs=2), build(app, cls.store, jobs=2)
 

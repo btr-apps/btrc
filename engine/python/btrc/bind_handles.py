@@ -110,9 +110,8 @@ def _register_spec(hname: str, spec: dict[str, str], c_type: str, conv: Conventi
                    used_top: set[str], reserved: frozenset[str], sig: tuple[str, str, str]) -> HandleSpec:
     check_bind(hname in reserved or hname in used_top, f"handle '{hname}' collides with reserved or existing symbol")
     h = make_handle_spec(hname, spec, c_type, unit, surf, sig, mod.used_views)
-    if conv.reader == "c" and (unit.objc_paths or unit.c_included_paths):
-        herr = br.check_helper_headers({hname: h}, conv, unit)
-        check_bind(herr is not None, herr or "")
+    herr = br.check_helper_headers({hname: h}, conv, unit)
+    check_bind(herr is not None, herr or "")
     mod.handles[hname] = h
     used_top.add(hname)
     handle_meta[hname] = h

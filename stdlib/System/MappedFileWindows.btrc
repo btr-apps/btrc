@@ -1,7 +1,6 @@
 //! Mapping a file into memory with `MapViewOfFile`.
 
-import Interop.Windows.WidePath;
-import Library.System.Error;
+import Library.Interop.Windows.WidePath;
 import Library.System.MappedFile;
 import Library.System.RawWinMapping;
 
@@ -35,7 +34,7 @@ MappedFile platformMapFile(string path) {
 		try {
 			WinByHandleFileInfo info = GetFileInformationByHandle(file);
 			if ((info.fileAttributes & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
-				throw SystemError(SystemErrorKind.IsDirectory, 0, "MappedFile.openReadOnly", path, "cannot memory-map a directory");
+				throw PlatformError("MappedFile.openReadOnly", path = path, kind = ErrorKind.IsDirectory, detail = "cannot memory-map a directory");
 			}
 			i64 length = (i64(info.sizeHigh) << 32) | i64(info.sizeLow);
 			if (length == 0) {
@@ -51,6 +50,6 @@ MappedFile platformMapFile(string path) {
 			file.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }

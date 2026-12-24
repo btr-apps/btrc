@@ -27,6 +27,8 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bitstream, encoder  # noqa: E402
 from btrc.build import build  # noqa: E402
+from dxil_container import verify_dxil  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 SHADER_ALL_STAGES = """
@@ -303,75 +305,17 @@ def verify_spirv(data: bytes) -> dict:
     return {"bound": words[3], "ops": ops, "entries": entries}
 
 
-def verify_dxil(data: bytes) -> dict:
-    """Pure-Python DXBC container, framed MD5 checksum, DXIL header, and LLVM 3.7 bitstream walker."""
-    assert data[:4] == b"DXBC", "missing DXBC magic"
-    assert data[4:20] == bitstream.md5_digest(data[20:], "framed"), "DXBC MD5 checksum mismatch"
-    ver, total, part_count = (int.from_bytes(data[o:o + 4], "little") for o in (20, 24, 28))
-    assert ver == 1 and total == len(data) and part_count == 4
-    chunks = {}
-    for i in range(part_count):
-        off = int.from_bytes(data[32 + 4 * i:36 + 4 * i], "little")
-        tag = data[off:off + 4].decode("ascii")
-        size = int.from_bytes(data[off + 4:off + 8], "little")
-        chunks[tag] = data[off + 8:off + 8 + size]
-    assert set(chunks) == {"SFI0", "ISG1", "OSG1", "DXIL"}
-    dxil = chunks["DXIL"]
-    assert dxil[8:12] == b"DXIL"
-    bc_size = int.from_bytes(dxil[20:24], "little")
-    bc = dxil[24:]
-    assert len(bc) == bc_size and bc[:4] == b"BC\xc0\xde"
-    bitpos, abw_stack, blocks, records, end_stack = 32, [2], [], [], []
-
-    def read_bits(w: int) -> int:
-        nonlocal bitpos
-        val = 0
-        for b in range(w):
-            val |= ((bc[(bitpos + b) >> 3] >> ((bitpos + b) & 7)) & 1) << b
-        bitpos += w
-        return val
-
-    def read_vbr(w: int) -> int:
-        val, shift, cont = 0, 0, 1 << (w - 1)
-        while True:
-            piece = read_bits(w)
-            val |= (piece & (cont - 1)) << shift
-            if not (piece & cont):
-                return val
-            shift += w - 1
-
-    while bitpos < len(bc) * 8 and abw_stack:
-        code = read_bits(abw_stack[-1])
-        if code == 1:
-            bid, nabw = read_vbr(8), read_vbr(4)
-            bitpos = (bitpos + 31) & ~31
-            dwords = read_bits(32)
-            blocks.append(bid)
-            end_stack.append(bitpos + dwords * 32)
-            abw_stack.append(nabw)
-        elif code == 0:
-            bitpos = (bitpos + 31) & ~31
-            assert bitpos == end_stack.pop(), "block end mismatch"
-            abw_stack.pop()
-            if len(abw_stack) == 1:
-                break
-        elif code == 3:
-            rc, nops = read_vbr(6), read_vbr(6)
-            records.append((blocks[-1], rc, [read_vbr(6) for _ in range(nops)]))
-        else:
-            raise AssertionError(f"unexpected abbrev id {code}")
-    assert not end_stack, "unclosed LLVM bitcode subblock"
-    return {"blocks": blocks, "records": records, "bc": bc, "stage": int.from_bytes(dxil[:4], "little")}
-
-
 def verify_dxil_live(data: bytes, bc: bytes) -> str:
     obj2yaml = find_oracle("/nix/store/*llvm-22*/bin/obj2yaml")
     llvm_dis = find_oracle("/nix/store/*llvm-22*/bin/llvm-dis")
     llvm_opt = find_oracle("/nix/store/*llvm-22*/bin/opt")
     if in_sandbox() or not (obj2yaml and llvm_dis):
         return ""
-    p1 = subprocess.run([obj2yaml], input=data, capture_output=True, timeout=20)
-    assert p1.returncode == 0, p1.stderr.decode()
+    # LLVM's reader refuses a part that doesn't start at a multiple of 4, as after the names of a signature. Microsoft's
+    # compiler makes such parts and its validator wants them: verify_dxil checks signatures itself.
+    if not any(data[32 + 4 * part] % 4 for part in range(data[28])):
+        p1 = subprocess.run([obj2yaml], input=data, capture_output=True, timeout=20)
+        assert p1.returncode == 0, p1.stderr.decode()
     p2 = subprocess.run([llvm_dis, "-o", "-"], input=bc, capture_output=True, timeout=20)
     assert p2.returncode == 0, p2.stderr.decode()
     if llvm_opt:
@@ -379,6 +323,17 @@ def verify_dxil_live(data: bytes, bc: bytes) -> str:
                             capture_output=True, timeout=20)
         assert p3.returncode == 0, p3.stderr.decode()
     return p2.stdout.decode()
+
+
+def verify_dxil_files(paths) -> dict[str, dict]:
+    """Checks every container of a build: what each says, by its entry point's own name, with its LLVM text as `ir`."""
+    found = {}
+    for path in map(Path, paths):
+        raw, name = path.read_bytes(), path.stem.rpartition(".")[2]
+        found[name] = verify_dxil(raw)
+        assert found[name]["entry"].endswith(f"_q{name}"), "a file is named after its entry point"
+        found[name]["ir"] = verify_dxil_live(raw, found[name]["bc"])
+    return found
 
 
 class GpuTargets(unittest.TestCase):
@@ -389,8 +344,7 @@ class GpuTargets(unittest.TestCase):
         root = Path(tmp.name)
         pkg, store = root / name, root / "store"
         pkg.mkdir()
-        dep_txt = "".join(f'@path("{p}")\ndependency {dep};\n' for dep, p in deps)
-        (pkg / "package.btrd").write_text(f"package {name};\n{dep_txt}")
+        (pkg / "btrc.toml").write_text(manifest(name, folders=dict(deps)))
         for fname, src in files.items():
             (pkg / fname).write_text(src)
         return pkg, store
@@ -445,7 +399,7 @@ class GpuTargets(unittest.TestCase):
             with self.subTest(target=tgt):
                 res = build(pkg, store, target=tgt)
                 self.assertEqual(res.diagnostics, [])
-                kernel_out = next(p for p in res.outputs if Path(p).stem.endswith("Kernels"))
+                kernel_out = next(p for p in res.outputs if ".Kernels" in Path(p).stem)
                 if tgt == "metal":
                     verify_metal_live(kernel_out, ("Shaders_qKernels_qstress",))
                 elif tgt == "wgsl" and naga and not in_sandbox():
@@ -464,13 +418,13 @@ class GpuTargets(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(kernel_out).read_bytes()
-                    info = verify_dxil(raw)
-                    self.assertEqual(info["stage"], 0x00050060)  # compute-only cs_6_0
-                    ir = verify_dxil_live(raw, info["bc"])
-                    if ir:
-                        self.assertIn("@Shaders_qKernels_qstress", ir)
-                        self.assertIn("@Shaders_qHelpers_qbump", ir)
+                    [info] = verify_dxil_files(res.outputs).values()
+                    self.assertEqual(info["stage"], 0x00050060)  # cs_6_0
+                    self.assertEqual(info["entry"], "Shaders_qKernels_qstress")  # `bump` is written in place
+                    self.assertEqual(info["resources"], [(2, 0, 3, 3), (4, 0, 0, 0), (4, 0, 1, 1), (7, 0, 2, 2)])
+                    self.assertLessEqual({16, 64}, info["multiplied"])  # the strides of f32x4 and f32x4x4
+                    if info["ir"]:
+                        self.assertIn("@Shaders_qKernels_qstress", info["ir"])
 
         # Wide integers + f16 + u8 -> i16 across Metal, CUDA, SPIR-V, and DXIL.
         wp, ws = self.make_pkg({"Kernels.btrc": SHADER_WIDE})
@@ -490,9 +444,9 @@ class GpuTargets(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(out).read_bytes()
-                    info = verify_dxil(raw)
-                    verify_dxil_live(raw, info["bc"])
+                    [info] = verify_dxil_files(res.outputs).values()
+                    self.assertEqual((info["stage"], info["features"]), (0x00050063, 0x48000))  # 64 and 16 bits
+                    self.assertLessEqual({2, 8}, info["multiplied"])
 
         # Multiple vertex/pixel stages with different return types (`f32x4` and `f32`).
         mp, ms = self.make_pkg({"Kernels.btrc": SHADER_MULTI_STAGE})
@@ -514,10 +468,8 @@ class GpuTargets(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(out).read_bytes()
-                    info = verify_dxil(raw)
-                    self.assertEqual(info["stage"], 0x00060063)  # mixed stages -> lib_6_3
-                    verify_dxil_live(raw, info["bc"])
+                    stages = {name: info["stage"] for name, info in verify_dxil_files(res.outputs).items()}
+                    self.assertEqual(stages, {"v1": 0x00010060, "v2": 0x00010060, "p1": 0x00000060, "p2": 0x00000060})
 
     def test_prelude_package_and_unsupported_e0143_checks(self):
         # Shaders depending on Library.Core can use constant-divisor `/` and `%` on all 5 GPU targets
@@ -540,7 +492,7 @@ class GpuTargets(unittest.TestCase):
         # Calling a forbidden-effect prelude function from a GPU shader still catches E0136.
         pre_dir = pkg.parent / "BadPre"
         pre_dir.mkdir()
-        (pre_dir / "package.btrd").write_text("@prelude\npackage BadPre;\n")
+        (pre_dir / "btrc.toml").write_text(manifest("BadPre", prelude=True))
         (pre_dir / "Io.btrc").write_text("@blocking(io) public f32 slowIo(f32 x) { return x; }\n")
         bp_e, bs_e = self.make_pkg(
             {"Kernels.btrc": "@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = slowIo(1.0); }\n"},
@@ -591,7 +543,6 @@ class GpuTargets(unittest.TestCase):
         self.assertEqual(r_spv.diagnostics, [])
         self.assertEqual(r_dxil.diagnostics, [])
         spv_bytes = Path(r_spv.outputs[0]).read_bytes()
-        dxil_bytes = Path(r_dxil.outputs[0]).read_bytes()
         info_s = verify_spirv(spv_bytes)
         self.assertEqual(sorted(info_s["entries"]), [
             (0, "Shaders_qKernels_qmainVert"),
@@ -603,24 +554,25 @@ class GpuTargets(unittest.TestCase):
             p = subprocess.run([spv_val, "--target-env", "vulkan1.2", r_spv.outputs[0]],
                                capture_output=True, text=True, timeout=20)
             self.assertEqual(p.returncode, 0, p.stderr)
-        info_d = verify_dxil(dxil_bytes)
-        for bid in (8, 17, 11, 12, 14, 15):
-            self.assertIn(bid, info_d["blocks"])
-        ir = verify_dxil_live(dxil_bytes, info_d["bc"])
-        if ir:
-            for name in ("Shaders_qKernels_qsaxpy", "Shaders_qKernels_qmainVert", "Shaders_qKernels_qmainFrag"):
-                self.assertIn(f"@{name}", ir)
-            self.assertIn("!dx.entryPoints", ir)
+        found = verify_dxil_files(r_dxil.outputs)
+        self.assertEqual({name: info["stage"] for name, info in found.items()},
+                         {"saxpy": 0x00050060, "mainVert": 0x00010060, "mainFrag": 0x00000060})
+        for name, info in found.items():
+            for bid in (8, 9, 10, 17, 11, 12, 14, 15):
+                self.assertIn(bid, info["blocks"])
+            if info["ir"]:
+                self.assertIn(f"define void @Shaders_qKernels_q{name}()", info["ir"])
+                self.assertIn("!dx.entryPoints", info["ir"])
         # Coexistence, 0-file no-op, and 4-job byte-identical determinism across all 5 targets.
         cp, cs = self.make_pkg({"Kernels.btrc": SHADER_COMPUTE_ONLY})
-        outs1 = {t: Path(build(cp, cs, jobs=1, target=t).outputs[0]).read_bytes()
+        outs1 = {t: [Path(out).read_bytes() for out in build(cp, cs, jobs=1, target=t).outputs]
                  for t in ("metal", "wgsl", "cuda", "spirv", "dxil")}
         for t in ("metal", "wgsl", "cuda", "spirv", "dxil"):
             r = build(cp, cs, jobs=1, target=t)
             self.assertEqual((r.files_read, r.lookups, r.ran()), (0, 0, []))
         cp2, cs2 = self.make_pkg({"Kernels.btrc": SHADER_COMPUTE_ONLY})
         for t in ("metal", "wgsl", "cuda", "spirv", "dxil"):
-            self.assertEqual(Path(build(cp2, cs2, jobs=4, target=t).outputs[0]).read_bytes(), outs1[t])
+            self.assertEqual([Path(out).read_bytes() for out in build(cp2, cs2, jobs=4, target=t).outputs], outs1[t])
 
     def test_round2_edge_cases_early_return_forward_const_mut_params_buffers_and_clarify(self):
         # Forward module consts (vector/matrix/scalar), early void return, local buffer aliases,
@@ -668,10 +620,8 @@ class GpuTargets(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(out).read_bytes()
-                    info = verify_dxil(raw)
-                    ir = verify_dxil_live(raw, info["bc"])
-                    if ir:
+                    [info] = verify_dxil_files(res.outputs).values()
+                    if ir := info["ir"]:
                         # Early `return;` in void kernel must emit `ret void`, NOT `unreachable`!
                         self.assertNotIn("unreachable", ir)
                         self.assertIn("ret void", ir)
@@ -739,7 +689,7 @@ class GpuTargets(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         pre = root / "Pre"
         pre.mkdir()
-        (pre / "package.btrd").write_text("@prelude\npackage Pre;\n")
+        (pre / "btrc.toml").write_text(manifest("Pre", prelude=True))
         (pre / "Mid.btrc").write_text(
             "public f32 ok(f32 x) { return x + 1.0; }\n"
             "@blocking(io) public f32 rawIo(f32 x) { return x; }\n"
@@ -866,9 +816,11 @@ class GpuTargets(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(out).read_bytes()
-                    info = verify_dxil(raw)
-                    verify_dxil_live(raw, info["bc"])
+                    found = verify_dxil_files(res.outputs)
+                    self.assertEqual(set(found), {"cs", "vs", "ps"})
+                    self.assertEqual([each.name for each in found["vs"]["inputs"]], ["SV_VertexID", "SV_InstanceID"])
+                    self.assertEqual(found["vs"]["resources"], [(2, 1, 0, 0)])  # the draw's first vertex and instance
+                    self.assertEqual([each.name for each in found["ps"]["inputs"]], ["SV_Position"])
 
         # 4. Round-4/5 regressions: helpers returning scalar & matrix gpuBuffers on spirv/dxil,
         # hoisted `?:` in module const rejected truthfully on wgsl, and empty-code dependency/prelude errors.
@@ -892,8 +844,8 @@ class GpuTargets(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 else:
-                    raw = Path(r_pb.outputs[0]).read_bytes()
-                    verify_dxil_live(raw, verify_dxil(raw)["bc"])
+                    [info] = verify_dxil_files(r_pb.outputs).values()
+                    self.assertLessEqual({4, 32, 64}, info["multiplied"])
         hoist_const = (
             "const f32 A = 1.0;\nconst f32 X = A > 0.0 ? 2.0 : 3.0;\n"
             "@gpu(compute) public void k(ReadWriteBuffer<f32> dst) { dst[Gpu.globalId().x] = X; }\n"
@@ -908,7 +860,7 @@ class GpuTargets(unittest.TestCase):
         # Broken non-prelude dependency (empty-code signature propagation) reports E0102 on dxil, NOT E0900.
         bdep = root / "BadDep"
         bdep.mkdir()
-        (bdep / "package.btrd").write_text("package BadDep;\n")
+        (bdep / "btrc.toml").write_text(manifest("BadDep"))
         (bdep / "A.btrc").write_text(
             "public MissingType bad(f32 x) { return x; }\n"
             "public f32 wrap(f32 x) { var y = bad(x); return x; }\n"
@@ -923,7 +875,7 @@ class GpuTargets(unittest.TestCase):
         # Same broken signature in @prelude reports E0102 (both direct and via wrap), never silent empty outputs.
         bpre = root / "BadPreSig"
         bpre.mkdir()
-        (bpre / "package.btrd").write_text("@prelude\npackage BadPreSig;\n")
+        (bpre / "btrc.toml").write_text(manifest("BadPreSig", prelude=True))
         (bpre / "A.btrc").write_text(
             "public MissingType bad(f32 x) { return x; }\n"
             "public f32 wrap(f32 x) { var y = bad(x); return x; }\n"
@@ -984,8 +936,9 @@ class GpuTargets(unittest.TestCase):
                         p = subprocess.run([spv_val, "--target-env", "vulkan1.2", out], capture_output=True, text=True)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 else:
-                    raw = Path(out).read_bytes()
-                    verify_dxil_live(raw, verify_dxil(raw)["bc"])
+                    [info] = verify_dxil_files(res.outputs).values()
+                    self.assertLessEqual({16, 20}, info["added"])  # the same offsets and strides as in SPIR-V
+                    self.assertLessEqual({32, 64}, info["multiplied"])
         # WriteBuffer<S> rejects reads with E0108.
         bp, bs = self.make_pkg({"Kernels.btrc": "public struct S { public f32 x; }\n@gpu(compute) public void k(WriteBuffer<S> o) { S s = o[0]; }\n"})
         self.assertTrue(any("E0108" in d for d in build(bp, bs, target="wgsl").diagnostics))

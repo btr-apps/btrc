@@ -1,10 +1,9 @@
 //! Ends a child together with what it started. Only a run that has reached a limit needs this, and only such a run pays for it.
 
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
 import Library.Core.Time.Duration;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.System.Clock;
-import Library.System.Error;
 import Library.System.ProcessFacts;
 import Library.System.ProcessTable;
 import Library.System.RawPosix;

@@ -1,9 +1,23 @@
-"""The search for what a function with a restriction reaches that breaks it, across the whole program."""
+"""The search for what a function with a restriction reaches that breaks it, across the whole program, and
+for what a function reaches in its file that makes it throw."""
 
 import re
 from collections.abc import Iterable
 
 from .effects import OWN, WRITE, matching_forbid, plain
+
+
+def forward(path: str, made: dict):
+    """The forward declarations from a declaration's check, with the text that says whether its code can
+    throw: it can where a function of its file that it calls can. So what other files read of a function
+    stays the same when it calls a new private one that can't."""
+    seen, fails = set(), {tuple(each) for each in made.get("fails", ())}
+    while fails and ("", 0) not in fails:
+        seen |= fails
+        found = yield [("check", path, *each) for each in sorted(fails)]
+        fails = {tuple(each) for one in found if one for each in one.get("fails", ())} - seen
+    return {**made["forward"], "sections": {name: re.sub("\0(.*?)\0(.*?)\0", r"\1" if fails else r"\2", text)
+                                            for name, text in made["forward"]["sections"].items()}}
 
 
 def verify(modules: list[tuple[str, str, dict]], err_eff: str,

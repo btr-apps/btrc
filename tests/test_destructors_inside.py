@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 PLACES = """
 /// It could be in a cycle, so the collector looks at it after each release.
@@ -122,8 +123,7 @@ class DestructorsInside(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / "Inside"
             program.mkdir()
-            packages = "".join(f"dependency Library.{name};\n" for name in ("Core", *package.split()))
-            (program / "package.btrd").write_text(f"package Inside;\n{packages}")
+            (program / "btrc.toml").write_text(manifest("Inside", *(f"Library.{name}" for name in ("Core", *package.split()))))
             names = "".join(f"import Library.{name};\n" for name in imports.split())
             (program / "Main.btrc").write_text(f"{names}{PLACES}{code}")
             result = build(program, Path(folder) / "store", jobs=2)
@@ -302,43 +302,37 @@ void main() {
 """)
 
     def test_a_tile_that_is_refined(self):
-        self.none_wrong("GPU System", "GPU.TilePyramid System.WorkScheduler", """
+        self.none_wrong("GPU System", "GPU.TilePyramid", """
 class Tiles {
 	public TilePyramidCache cache;
 	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
 	~Tiles() { self.cache.close(); }
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 slots, i64 what) {
-	// The collector doesn't start while a worker runs, so there is none any more when the call does.
-	WorkScheduler scheduler = WorkScheduler(1, 2);
-	try {
-		Tiles tiles = Tiles(TilePyramidCache(slots, 1024, 1024, scheduler, 0));
-		MemoryRange<u8> pixels = MemoryRange.allocate<u8>(100);
-		for (i64 index = 0; index < slots; index += 1) { tiles.cache.refineTileSync(TileKey(0, i32(index), 0), TileLodState.LowRes, pixels); }
-		Function<void()> change = () => { tiles.cache.refineTileSync(TileKey(1, 7, 0), TileLodState.LowRes, pixels); };
-		if (what == 1) { change = () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.FullRes, pixels); }; }
-		if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.cache.refineTileSync(TileKey(2, i32(index), 0), TileLodState.MidRes, pixels); } }; }
-		Function<bool()> isRight = () => {
-			// Each tile that is there has a slot of its own.
-			Set<i64> used = Set<i64>();
-			i64 found = 0;
-			for (i64 level = 0; level < 3; level += 1) {
-				for (i64 index = 0; index < 8; index += 1) {
-					TileEntry? entry = tiles.cache.tile(TileKey(i32(level), i32(index), 0));
-					if (entry != null) {
-						found += 1;
-						if (!used.add(entry.slotIndex)) { return false; }
-					}
+	Tiles tiles = Tiles(TilePyramidCache(slots, 1024, 1024, JobGroup(1, 2), 0));
+	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(100);
+	for (i64 index = 0; index < slots; index += 1) { tiles.cache.refineTileSync(TileKey(0, i32(index), 0), TileLodState.LowRes, pixels); }
+	Function<void()> change = () => { tiles.cache.refineTileSync(TileKey(1, 7, 0), TileLodState.LowRes, pixels); };
+	if (what == 1) { change = () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.FullRes, pixels); }; }
+	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.cache.refineTileSync(TileKey(2, i32(index), 0), TileLodState.MidRes, pixels); } }; }
+	Function<bool()> isRight = () => {
+		// Each tile that is there has a slot of its own.
+		Set<i64> used = Set<i64>();
+		i64 found = 0;
+		for (i64 level = 0; level < 3; level += 1) {
+			for (i64 index = 0; index < 8; index += 1) {
+				TileEntry? entry = tiles.cache.tile(TileKey(i32(level), i32(index), 0));
+				if (entry != null) {
+					found += 1;
+					if (!used.add(entry.slotIndex)) { return false; }
 				}
 			}
-			bool isThere = tiles.cache.tile(TileKey(1, 5, 0)) != null;
-			bool isRight = found == tiles.cache.residentCount && found == tiles.cache.activeSlotCount && isThere;
-			return isRight;
-		};
-		return (() => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.MidRes, pixels); }, change, isRight);
-	} finally {
-		scheduler.close();
-	}
+		}
+		bool isThere = tiles.cache.tile(TileKey(1, 5, 0)) != null;
+		bool isRight = found == tiles.cache.residentCount && found == tiles.cache.activeSlotCount && isThere;
+		return isRight;
+	};
+	return (() => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.MidRes, pixels); }, change, isRight);
 }
 void main() {
 	i64 places = 0;
@@ -351,8 +345,8 @@ void main() {
 
 
     def test_a_viewport_that_is_shown_again(self):
-        self.none_wrong("UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
-                        UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
+        self.none_wrong("Geometry UI", """Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
+                        UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
 /// The item and the text of each cell, in order.
 string shown(ControlHost host, Viewport view) {
 	StringBuilder text = StringBuilder();
@@ -672,7 +666,7 @@ void main() {
 
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
-        self.none_wrong("UI", "UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree", """
+        self.none_wrong("Geometry UI", "Geometry.Rect UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
 class Recorder implements IUiBackend {
 	public Map<u64, Rect> places = Map<u64, Rect>();
@@ -815,7 +809,7 @@ void main() {
 """)
 
     def test_a_layout_that_grows(self):
-        self.none_wrong("UI", "UI.Geometry UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
+        self.none_wrong("Geometry UI", "Geometry.Rect UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
 void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {
 	for (i64 index = 0; index < count; index += 1) {
 		u64 row = tree.createNode(ControlKind.Label);

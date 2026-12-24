@@ -1,14 +1,17 @@
 //! GridView: K-column virtualized tile grid built on `Viewport(ScrollY)` + `ElementPool` + optional generic `LodRefinery<T>`.
 
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
 import Library.UI.Virtual.LodRefinery;
 import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 GRID_TILE_TEMPLATE_ID = 2;
@@ -16,7 +19,7 @@ const u32 GRID_TILE_TEMPLATE_ID = 2;
 /// Virtualized multi-column tile grid with recycled `Surface` + `Image` + `Label` tile templates
 /// and optional physical-pixel `LodRefinery<T>` integration.
 public class GridView<T> implements IUiWidget, IVirtualView {
-	u64 rootH = 0;
+	Handle<View> rootH = Handle();
 	ElementPool slotPool;
 	Viewport viewport;
 	string prefix;
@@ -27,11 +30,11 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 	i64 itemTotal = 0;
 	LodRefinery<T>? lodRefinery = null;
 	Function<string(i64)> formatCaption;
-	Function<void(ControlHost, u64, u64, i64)>? tileBinder = null;
+	Function<void(ControlHost, Handle<View>, Handle<View>, i64)>? tileBinder = null;
 	bool unmounted = false;
 
 	/// Mounts a virtualized K-column `GridView<T>` under `parentHandle`.
-	public GridView(ControlHost host, u64? parentHandle, string tagPrefix, i64 columns = 4, f64 cellWidth = 160.0, f64 cellHeight = 160.0, f64 gapPx = 8.0, i64 overscanRows = 2, Function<string(i64)>? captionFormatter = null) {
+	public GridView(ControlHost host, Handle<View> parentHandle, string tagPrefix, i64 columns = 4, f64 cellWidth = 160.0, f64 cellHeight = 160.0, f64 gapPx = 8.0, i64 overscanRows = 2, Function<string(i64)>? captionFormatter = null) {
 		if (columns < 1 || !Math.isFinite(cellWidth) || cellWidth <= 0.0 || !Math.isFinite(cellHeight) || cellHeight <= 0.0 || !Math.isFinite(gapPx) || gapPx < 0.0) {
 			throw InvalidArgumentError("GridView dimensions out of range");
 		}
@@ -48,11 +51,11 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 		f64 cw = cellWidth;
 		f64 ch = cellHeight;
 		pool.registerTemplate(GRID_TILE_TEMPLATE_ID, ControlKind.Surface, scopedTag(tagPrefix, "tile"), (ControlHost h, PoolSlot slot) => {
-			u64 card = slot.rootHandle;
-			u64 img = slot.addPart(h, ControlKind.Image, "img");
-			u64 cap = slot.addPart(h, ControlKind.Label, "cap");
+			Handle<View> card = slot.rootHandle;
+			Handle<View> img = slot.addPart(h, ControlKind.Image, "img");
+			Handle<View> cap = slot.addPart(h, ControlKind.Label, "cap");
 			h.tree.setPreferredSize(card, cw, ch);
-			h.tree.setCornerRadius(card, f64(radiusPx(RadiusToken.Md)));
+			h.tree.setCornerRadius(card, f64(radiusPx(Corner.Medium)));
 			Vector<GridTrack> cTracks = Vector<GridTrack>(1);
 			cTracks.push(GridTrack.fr(1.0));
 			Vector<GridTrack> rTracks = Vector<GridTrack>(2);
@@ -62,13 +65,13 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(card, rTracks, 4.0);
 			h.tree.setGridPlacement(img, 0, 0, 1, 1);
 			h.tree.setGridPlacement(cap, 0, 1, 1, 1);
-			h.tree.setFontSize(cap, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(cap, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
-			u64 img = slot.partHandle(0);
+			Handle<View> img = slot.partHandle(0);
 			if (h.tree.isValid(img)) {
 				h.tree.setImage(img, null);
 			}
-			u64 cap = slot.partHandle(1);
+			Handle<View> cap = slot.partHandle(1);
 			if (h.tree.isValid(cap)) {
 				h.tree.setText(cap, "");
 			}
@@ -81,7 +84,7 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 		});
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
 	@inline @realtime public Viewport view { get => self.viewport; }
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
@@ -104,7 +107,7 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 	}
 
 	/// Tile binder receiving `(host, imageHandle, labelHandle, itemIndex)` for each visible slot.
-	@inline @realtime public Function<void(ControlHost, u64, u64, i64)>? bindTile { get => self.tileBinder; set {
+	@inline @realtime public Function<void(ControlHost, Handle<View>, Handle<View>, i64)>? bindTile { get => self.tileBinder; set {
 		self.tileBinder = value;
 	} }
 
@@ -152,12 +155,12 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 	/// Shows item `item` in a tile.
 	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect _at) {
 		string text = self.formatCaption(item);
-		u64 image = slot.partHandle(0);
-		u64 caption = slot.partHandle(1);
+		Handle<View> image = slot.partHandle(0);
+		Handle<View> caption = slot.partHandle(1);
 		if (host.tree.isValid(caption)) {
 			host.tree.setText(caption, text);
 		}
-		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
+		Function<void(ControlHost, Handle<View>, Handle<View>, i64)>? binder = self.tileBinder;
 		if (binder != null) {
 			binder(host, image, caption, item);
 		}

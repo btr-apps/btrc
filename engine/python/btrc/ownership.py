@@ -7,10 +7,11 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, layout, releases
-from .flow_analysis import every, in_order, marked, operands, variable, within
+from .changes import runs_other_code
+from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
-from .intervals import may_mutate_props
 from .loader import HELPER, VALUE
+from .lowering import repeatable
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Types, UserType, Word
 from .templates import Emit, Slot
@@ -81,6 +82,19 @@ def own_method(type: UserType, base: UserType, fn: dict) -> dict | None:
                  and type.signature(f) == base.signature(fn)), None)
 
 
+def call_directly(node: Core, index: int, method: dict, type: UserType) -> None:
+    """Makes a call through a base type or an interface one of the method that objects of `type` have."""
+    node.values[index] = method
+    node.generics = {**node.generics, **method.get("generics", {})}
+    node.types.update(type.arguments)
+    place = layout.member_call_parts(node)[1]
+    parameter = node.feature.parameters[place]
+    if (kind := parameter.kind if parameter.takes == "value" else parameter.of) in node.types:
+        node.types[kind] = type.name
+    if isinstance(object := node.values[place], Core) and variable(object, True) is not None:
+        object.type = object.types[object.feature.result] = type.name
+
+
 def elide_box_struct(body, checker) -> None:
     """Eliminates non-escaping value-to-interface boxing coercions before bounds and effect checks."""
     types = checker.types
@@ -101,60 +115,45 @@ def elide_box_struct(body, checker) -> None:
                 and (bx := box_of(n.values[ri])) and (c := own_method(bx[1], bx[2], fn))
                 and not c.get("mutating")):
             n.values[ri] = bx[0]
-            n.values[fi] = c
-            n.types[n.feature.parameters[ri].kind] = bx[1].name
-            n.generics = {**n.generics, **c.get("generics", {})}
-            n.types.update(bx[1].arguments)
-        ps = n.feature.parameters
-        if n.feature.generated == "temporary" and isinstance(n.values[0], Local):
-            li, vi = 0, 1
-        elif n.feature.kind != VALUE and not n.feature.weak:
-            li = next((i for i, p in enumerate(ps) if p.has("declares") and p.takes == "Variable"
-                       and isinstance(n.values[i], Local)), None)
-            vi = next((i for i, p in enumerate(ps) if p.takes == "value" and p.has("retains")), None)
-        else:
-            li, vi = None, None
-        if li is not None and vi is not None and (bx := box_of(n.values[vi])):
-            decls[n.values[li]] = (n, vi, *bx)
+            call_directly(n, fi, c, bx[1])
+        temporary = n.feature.generated == "temporary"
+        loc = n.values[0] if temporary else next(iter(declared(n)), None) if (
+            n.feature.kind != VALUE and not n.feature.weak) else None
+        vi = 1 if temporary else next((i for i, p in enumerate(n.feature.parameters)
+                                       if p.takes == "value" and p.has("retains")), None)
+        if isinstance(loc, Local) and vi is not None and (bx := box_of(n.values[vi])):
+            decls[loc] = (n, vi, *bx)
     if not decls:
         return
     uses, escaped = {loc: [] for loc in decls}, set()
-    read_of = {n: (n, rl) for n in nodes if (rl := variable(n, True)) in decls}
+    read_of = {n: (n, loc) for n in nodes if (loc := variable(n, True)) in decls}
     for n in nodes:
         escaped.update(each for c in (n.closure or {}).get("captures", ()) for each in (c, c.source) if each in decls)
         fi, ri = layout.member_call_parts(n)
         for i, val in enumerate(n.values):
             is_list = isinstance(val, list)
             for v in (val if is_list else (val,)):
-                if isinstance(v, Local) and v in decls and n is not decls[v][0] and n not in read_of:
-                    loc, rd = v, None
-                elif isinstance(v, Core) and v in read_of:
-                    rd, loc = read_of[v]
-                else:
+                rd, loc = read_of.get(v, (None, v)) if isinstance(v, (Core, Local)) else (None, None)
+                if not isinstance(loc, Local) or loc not in decls or rd is None and (
+                        n is decls[loc][0] or n in read_of):
                     continue
                 if not is_list and i == ri and fi is not None and isinstance(n.values[fi], dict):
-                    uses[loc].append((n, fi, n.values[fi], rd))
+                    uses[loc].append((n, fi))
                 else:
                     escaped.add(loc)
     for loc, (decl, vi, inner, ct, ifc) in decls.items():
         if loc in escaped:
             continue
-        rew = [(cn, fi, c, rd) for cn, fi, fn, rd in uses[loc]
-               if (c := own_method(ct, ifc, fn)) and not c.get("mutating")]
+        rew = [(cn, fi, c) for cn, fi in uses[loc]
+               if (c := own_method(ct, ifc, cn.values[fi])) and not c.get("mutating")]
         if len(rew) != len(uses[loc]):
             continue
         loc.type, decl.values[vi] = ct.name, inner
         for p in decl.feature.parameters:
             if p.takes == "Variable" and p.of in decl.types and (p.has("declares") or decl.feature.generated):
                 decl.types[p.of] = ct.name
-        for cn, fi, cand, rd in rew:
-            cn.values[fi], rp = cand, cn.feature.parameters[layout.member_call_parts(cn)[1]]
-            cn.generics = {**cn.generics, **cand.get("generics", {})}
-            cn.types.update(ct.arguments)
-            if (rk := rp.kind if rp.takes == "value" else rp.of) in cn.types:
-                cn.types[rk] = ct.name
-            if rd is not None:
-                rd.type = rd.types[rd.feature.result] = ct.name
+        for cn, fi, cand in rew:
+            call_directly(cn, fi, cand, ct)
 
 
 def check(checker, declaration: Core) -> None:
@@ -209,7 +208,7 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
         feat = node.feature
         if feat.kind == VALUE or feat.weak or feat.handles is not None:
             continue
-        loc = marked(node, "declares", "Variable")
+        loc = next(iter(declared(node)), None)
         if (loc is None or loc.borrowed or loc.module is not None or loc.weak or loc.boxed
                 or loc in assigned or loc in captured or not checker.types[loc.type].reference_counted):
             continue
@@ -243,6 +242,23 @@ def returned(writer, core: Core) -> Local | bool:
     value = marked(core, "result")
     local = variable(writer.source(value)) if isinstance(value, Core) else None
     return bool(local) and not local.boxed and any(local in scope for scope in writer.scopes) and local
+
+
+def place(writer, core: Core, emit) -> None:
+    """Has a value that is stored be made in its place, if it has an `into` template and the place can be read twice.
+    An array of equal elements would be on the stack twice before it is stored."""
+    where = emit.named.get("place")
+    value = writer.source(core.values[-1]) if where and where.slots and isinstance(core.values[-1], Core) else None
+    if value is not None and value not in writer.held and "into" in writer.target.emit(value, writer.types).named and all(
+            repeatable(writer.types, each) for each in core.values[:-1] if isinstance(each, Core)):
+        writer.places[id(value)] = where.fill(lambda slot: writer.slot(core, slot)[0])
+
+
+def stays(writer, core: Core) -> bool:
+    """Whether what a return gives is in a variable of the function that nothing which ends there can change."""
+    local = next((variable(v) for p, v in zip(core.feature.parameters, core.values) if p.has("result")), None)
+    return bool(writer.moved) or local is not None and not (
+        local.module or local.boxed or local.by_ref or writer.types[local.type].reference_counted)
 
 
 def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
@@ -292,7 +308,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     feature, changed, itself = core.feature, layout._mut_recv_idx(core), layout.is_mutating(core)
 
     def runs(code) -> bool:
-        return any(may_mutate_props(node, writer) for node in every(code))
+        return any(runs_other_code(writer.types, node) for node in every(code))
 
     if changed is not None and (itself or feature.setter_for is not None):
         places = [releases.owner(writer.types, core, changed)]
@@ -355,7 +371,7 @@ def chosen(writer, core: Core, emit: Emit, slot: Slot) -> str:
     before, after = writer.statement()
     writer.statements[-1][0].extend(before)
     if after and writer.types[value.type].reference_counted:
-        if releases.owns(writer.source(value).feature) or id(writer.source(value)) in writer.hoisted:
+        if releases.owns(writer.source(value).feature) or writer.source(value) in writer.hoisted:
             writer.statements[-1][1].append(after.pop())  # its own
         else:
             text = writer.hold_temp(value.type, text, True)
@@ -401,15 +417,10 @@ def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     val_param, val_core = core.feature.parameters[val_idx], core.values[val_idx]
     saved_skip, saved_weak = writer.skip_weak, writer.in_weak
     writer.skip_weak = left_core
-    try:
-        raw_left = writer.emit(left_core)[0]
-    finally:
-        writer.skip_weak = saved_skip
-    writer.in_weak = True
-    try:
-        val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]
-    finally:
-        writer.in_weak = saved_weak
+    raw_left = writer.emit(left_core)[0]
+    writer.skip_weak, writer.in_weak = saved_skip, True
+    val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]
+    writer.in_weak = saved_weak
     return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text)
 
 
@@ -419,9 +430,11 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
-            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced") if name in type_raw},
+            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable")
+               if name in type_raw},
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
+            **({"fixed": type_raw["fixed"]} if own and type_raw.get("fixed") else {}),
             "extends": full_fn(visible, type_raw["extends"], generic),
             "implements": [full_fn(visible, each, generic) for each in type_raw["implements"]],
             "constructors": [{**qual_fn(module, visible, each, named), "package": package} for each in ctors],
@@ -434,8 +447,9 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
                                       if own or each["access"] != "private"])}}
 
 
-def build_own(module: str, package: str, label: str, n: int, types: tuple, iface: dict) -> dict:
+def build_own(module: str, package: str, label: str, n: int, types: tuple, declaration: dict) -> dict:
     """Builds the `own` declaration metadata dictionary for `stages.check`."""
+    iface = declaration["declares"]
     return {
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
@@ -444,4 +458,5 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, iface
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"),
         "result_range": iface.get("result_range"),
+        **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
     }

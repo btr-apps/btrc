@@ -1,0 +1,171 @@
+"""What the code of a type writes, from its tree: the type's name, with the types and the lengths in it."""
+
+import re
+from collections.abc import Callable
+
+from .annotations import settled
+from .lexer import number, unescape
+from .loader import TYPE, TYPE_NAME, Language, Type, renamed, split
+from .parser import LEAF, MANY, NODE, PARAMETER
+from .reader import qualifiers, qualify_type
+from .symbol_table import CheckError, Expansion, Word
+from .type_text import STEPS, worked_out
+
+
+def children(language: Language, node: list) -> list[tuple]:
+    """A node's children, each with the parameter it was written for. Overloads differ only in the
+    types of their parameters and in the parts they leave out, and the first overload of the node's
+    pattern is the one that the children are for."""
+    feature = language.grammar.patterns[node[1]][0]
+    return [(feature.parameters[index], child) for index, child in zip(feature.order, node[4])]
+
+
+def nodes(child: list) -> list:
+    return child[1] if child[0] == MANY else [child]
+
+
+def collect_effects(language: Language, node: list, effects_out: list[str], forbids_out: list[str]) -> str:
+    """Extracts @effect (specialized with child labels when nested) and @forbids tags from an effect node."""
+    feat = language.grammar.patterns[node[1]][0]
+    named = [child[2] for param, child in children(language, node) if param.takes == "Annotation"]
+    forbids_out += [f for f in (*feat.forbids, *(f":{each}" for each in named)) if f not in forbids_out]
+    if feat.effects:
+        sub = [language.grammar.patterns[e[1]][0].label for p, c in children(language, node)
+               if p.takes == "code" for e in nodes(c) if e[0] == NODE and language.grammar.patterns[e[1]][0].effects]
+        for eff in feat.effects:
+            effects_out += [t for t in ([f"{eff}:{lbl}" for lbl in sub] if sub else [eff]) if t not in effects_out]
+    return "".join([feat.label, *named])
+
+
+def name(leaf: list, context) -> str:
+    return leaf[2]
+
+
+def constant(language: Language, node: list, leaf: Callable = name, context=None) -> str:
+    """The whole number that an expression writes, or "" for one that writes none. What has a name in it stays
+    text until that is known: `HALF * 2 + 1` is `@plus(@times(HALF;2);1)`."""
+    if node[0] != NODE:
+        return leaf(node, context)
+    features, parts = language.grammar.patterns[node[1]], node[4]
+    parameters = [features[0].parameters[index] for index in features[0].order]
+    role = next((each.bounds for each in features if each.bounds in STEPS), "")
+    if role or any(each.bounds == "same" for each in features):
+        operands = [constant(language, each, leaf, context) for each in parts]
+        return "" if "" in operands else worked_out(f"@{role}({operands[0]};{operands[1]})") if role else operands[0]
+    if len(parts) == 1 and parts[0][0] == LEAF:
+        text, kind = parts[0][2], parameters[0].kind
+        if kind == "Number" and isinstance(number(text), int):
+            return f"{'-' * parameters[0].has('negative')}{number(text)}"
+        return str(ord(unescape(text, "'"))) if kind == "Character" else (
+            leaf(parts[0], context) if kind == "Variable" else "")
+    if len(parts) == 2 and parameters[1].kind == "Field":  # a constant of a type: `Filter.TAPS`
+        owner = parts[0][4][0] if parts[0][0] == NODE and len(parts[0][4]) == 1 else parts[0]
+        return leaf([LEAF, owner[1], f"{owner[2]}.{parts[1][2]}"], context) if owner[0] == LEAF else ""
+    return ""
+
+
+def names(text: str) -> list[str]:
+    """The constants and type parameters that a length has in it."""
+    return sorted({each for each in TYPE_NAME.findall(text) if not each.isdecimal()})
+
+
+def whole(types: dict, text: str, values: dict, used: list[str]) -> int | None:
+    """The number that `text` is with these values for the names in it, unless a step leaves the range of one
+    of the types that are used, where the program would get another number."""
+    text = renamed(text, {each: str(value) for each, value in values.items()})
+    ranges = [(types[each].lowest, types[each].highest) for each in used if each in types and not types[each].mantissa]
+    if len(ranges) < len(used) or None in values.values() or (None, None) in ranges:
+        return None
+    lowest, highest = max(low for low, _ in ranges), min(high for _, high in ranges)
+    made = worked_out(text, lowest, highest)
+    return int(made) if made.lstrip("-").isdecimal() and lowest <= int(made) <= highest else None
+
+
+def written(language: Language, node: list, leaf: Callable = name, context=None, length: Callable = name) -> str:
+    """The type that type code writes. The result of each feature of that kind says which type it
+    writes, from the types that its own parameters write. `leaf` gives the type of a name, and `length`
+    the number of a constant: the name itself, unless the caller knows better."""
+    if node[0] == MANY:  # each of several, as the arguments of a generic type are written
+        return ",".join(written(language, each, leaf, context, length) for each in node[1])
+    if node[0] != NODE:
+        res = str(number(node[2])) if node[0] == LEAF and node[2][0].isdecimal() else leaf(node, context)
+        return language.aliases.get(res, res)
+    feature = language.grammar.patterns[node[1]][0]
+    if feature.of is None:  # helper kind inside a Type feature (e.g. a named/unnamed parameter type)
+        return next(written(language, child, leaf, context, length) for index, child in zip(feature.order, node[4])
+                    if feature.parameters[index].kind == TYPE)
+    if feature.right:  # `f32[2][3]` is two arrays of three: the last length that is written is the innermost
+        lengths = []
+        while node[0] == NODE and language.grammar.patterns[node[1]][0].right:
+            lengths.append(constant(language, node[4][1], length, context))
+            node = node[4][0]
+        made = written(language, node, leaf, context, length)
+        for each in lengths:
+            made = f"{split(feature.of)[0]}<{made},{each}>"
+        return made
+    forbids, found = [], {}  # what each effect of the type forbids, and the type that each parameter writes
+    for index, child in zip(feature.order, node[4]):
+        if feature.parameters[index].kind in language.effect_kinds:
+            for each in [one for one in nodes(child) if one[0] == NODE]:
+                forbids.append([])
+                collect_effects(language, each, [], forbids[-1])
+        else:
+            found[feature.parameters[index].of] = written(language, child, leaf, context, length)
+    head, *arguments = [renamed(text, found) for text in (split(feature.of)[0], *split(feature.of)[1])]
+    made = language.flat(f"{head}<{','.join(filter(None, arguments))}>" if arguments else head)
+    already, base = qualifiers(made)
+    if [] in forbids:
+        return f"@!{base}"
+    return qualify_type(already.union(*forbids), base) if forbids else made
+
+
+class TypeCode:
+    """Reads the types in the code of a declaration, for a `Checker`."""
+
+    def written(self, node: list, expansion: Expansion) -> Word:
+        """The type that type code writes, as a word at its first token."""
+        text = settled(written(self.language, node, self.leaf, expansion, self.length), self.table.annotations)
+        return self.named(Word(text, node[2], expansion))
+
+    def length(self, child: list, expansion: Expansion) -> str:
+        """The number of a constant in type code, or the name of a type parameter that stands for a number."""
+        return expansion.arguments[child[1]].text if child[0] == PARAMETER else self.qualified_type(child[2], expansion)
+
+    def leaf(self, child: list, expansion: Expansion) -> str:
+        """A name in type code: a type, or a generic type. In a shorthand's body it can be the
+        type that the program wrote for one of the shorthand's parameters, one of the shorthand's
+        type parameters, or a @prelude type."""
+        if child[0] == PARAMETER:
+            return expansion.arguments[child[1]].text
+        qualified = self.qualified_type(child[2], expansion)
+        self.check_native(self.types.generic.get(qualified) or dict.get(self.types, qualified),
+                          Word(qualified, child[1], expansion), expansion)
+        if qualified not in self.types.generic:
+            self.named(Word(qualified, child[1], expansion))
+        return qualified
+
+    def check_native(self, found: Type | None, word: Word, expansion: Expansion) -> None:
+        """Refuses a type that is @native in code that a package without @native wrote."""
+        if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
+            raise CheckError(word, "E0123", f"only a package with `native = true` can name '"
+                                            f"{found.instance_of or found.name}'")
+
+    def qualified_type(self, name: str, expansion: Expansion) -> str:
+        """A type name as resolved here: a shorthand's type parameter, a @prelude type inside a
+        shorthand's body, or the module's own visible types."""
+        if name in expansion.types:
+            return expansion.types[name]
+        if expansion.feature is not None and name in self.language.prelude:
+            return self.language.prelude[name]
+        return self.table.type_names.get(name, self.language.aliases.get(name, name))
+
+    def named(self, word: Word) -> Word:
+        """Checks that a word is a type that a program can write, and gives the word back."""
+        if unknown := re.search(r"@:(\w+)", word.text):
+            raise CheckError(word, "E0101", f"unknown annotation '@{unknown[1]}'", False)
+        if "@!" in word.text:
+            raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
+        found = self.types.get(word.text)
+        if found is None or (found.void and found.instance_of is not None):
+            raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
+        return word

@@ -12,9 +12,10 @@ shorthand's body and a variable of the program never collide, whatever they are 
 
 from collections.abc import Callable
 
-from .loader import TYPE_NAME, Language, Type, a, split
+from .type_text import no_length, worked_out
+from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .meta import resolve_derived
-from .reader import Feature, qualifiers
+from .reader import LENGTH, Feature, qualifiers
 
 
 class Expansion:
@@ -52,9 +53,10 @@ class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
     whether no code can assign to it, and `module` the module of a variable that a module declares.
-    `source` is the variable whose object a lambda takes in this one without keeping it alive."""
+    `asked` is whether a proof has read `const_value`, and `source` the variable whose object a lambda takes in this one
+    without keeping it alive."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
-                 "weak", "by_ref", "static_ok", "source")
+                 "weak", "by_ref", "static_ok", "asked", "source")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
                  const_value: int | None = None, token: int = -1, static_ok: bool = True, source: Local | None = None):
@@ -70,6 +72,7 @@ class Local:
         self.weak, self.source = source is not None, source
         self.by_ref = False
         self.static_ok = static_ok
+        self.asked = False
 
 
 def value_parts(t: Type) -> list[str]:
@@ -115,7 +118,7 @@ class UserType(Type):
     def of(self, written: str) -> str:
         """A type that a member of this type names, with this type's type arguments where its type
         parameters are."""
-        return self.flat(TYPE_NAME.sub(lambda found: self.arguments.get(found.group(), found.group()), written))
+        return self.flat(renamed(written, self.arguments))
 
     def signature(self, function: dict) -> list[str]:
         """The types of a member function's parameters and of its result, for this type."""
@@ -146,7 +149,7 @@ class Types(dict):
 
     def __init__(self, language: Language, shapes: dict):
         super().__init__(language.types)
-        self.language, self.generic = language, dict(language.generic)
+        self.language, self.generic, self.starting = language, dict(language.generic), False
         self.has_native = any(type.native for type in language.types.values())
         for name, shape in shapes.items():
             (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
@@ -200,6 +203,10 @@ class Types(dict):
             made.forbids, made.base_type = forbids, inner.base_type or inner.name
             made.word = made.described = self.language.spell(name)
             return made
+        if name and (name[0].isdecimal() or name[0] in "-@"):  # a length, which is a type argument too
+            unknown = next((n for n in TYPE_NAME.findall(name) if not n[0].isdecimal() and n not in self), name)
+            return no_length(unknown, self.language.spell(unknown)) or self.setdefault(
+                name, Type(name, frozenset({LENGTH})))
         head, arguments = split(name or "")
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
@@ -213,12 +220,16 @@ class Types(dict):
         for index, each in enumerate(arguments):
             parameter, category = params[min(index, split_at)]
             argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
+            if category == LENGTH and (argument is None or LENGTH not in argument.categories):
+                return no_length(each, inner) or self.instance(each)
             if argument is None:
                 return self.instance(each)
             if (argument.void and (argument.instance_of is not None or parameter != generic.allows_void)
                     and (written or parameter != generic.valueless)):
                 return f"'{spelled}' is no type: {inner} has no values"
-            if category is not None and category not in argument.categories:
+            if (category is not None and category not in argument.categories) or (
+                    LENGTH in argument.categories and category != LENGTH):
+                category = category or "type"
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
         given = dict(zip(generic.generics, arguments[:split_at]))
         if generic.variadic is not None:
@@ -314,7 +325,7 @@ class Types(dict):
 
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
         found = dict.get(self, name, default)
-        if found is None and name is not None and ("<" in name or "!" in name):
+        if found is None and name is not None and ("<" in name or "!" in name or name.isdecimal() or name[:1] == "@"):
             try:
                 return self[name]
             except LookupError:
@@ -360,23 +371,29 @@ class SymbolTable:
                 heap = any(c in language.heap_categories for c in cats)
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
-        self.owner: str | None = job["owner"] and TYPE_NAME.sub(
-            lambda found: self.type_names.get(found.group(), found.group()), job["owner"])
+        self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
+
+    def asked(self) -> dict:
+        """The values of constants that the proofs of this declaration have read, for the result of its check."""
+        found = {name: each.const_value for name, each in self.variables.items() if each.asked}
+        return {"values": found} if found else {}
 
     def check_feature_access(self, feature, word: Word) -> None:
-        """Rejects `@native` in non-native packages and `@extern` in non-generated modules (`E0123`)."""
-        if feature.annotation("native") is not None and not self.native:
+        """Rejects `@native` in non-native packages, but not in the body of a feature that they use, and
+        `@extern` in non-generated modules (`E0123`)."""
+        if feature.annotation("native") is not None and not self.native and word.expansion.feature is None:
             what = "declare a function with" if "Function" in feature.declares else "use"
-            raise CheckError(word, "E0123", f"only a package that says @native can {what} '{feature.label}'")
+            raise CheckError(word, "E0123", f"only a package with `native = true` can {what} '{feature.label}'")
         if feature.annotation("extern") is not None and not self.generated:
             raise CheckError(word, "E0123", f"only compiler-generated bindings can use '{feature.label}'")
 
     def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
         """The error for a use of something that this declaration can't use: what is private is for
-        the members of its type, and what isn't exported is for its package."""
+        the members of its type, and what isn't exported is for its package, and for the bodies of the language."""
         if access == "private" and split(type)[0] != split(self.owner or "")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
-        if not access and package != self.own["package"]:
+        if not access and package != self.own["package"] and not (
+                word and word.expansion and word.expansion.feature):
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
 
@@ -468,10 +485,11 @@ def full(visible: dict, written: str, generic: dict | None = None) -> str:
     if generic and written in generic:
         return generic[written]
     if written in visible:
-        return f"{visible[written][1]}.{written}"
+        _, module, length = visible[written]
+        return f"{module}.{written}" if length is None else str(length)
     if written is None or ("<" not in written and "!" not in written):
         return written
-    return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)
+    return worked_out(TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written))
 
 
 def qualified(module: str, visible: dict, signature: dict, named: bool = False) -> dict:

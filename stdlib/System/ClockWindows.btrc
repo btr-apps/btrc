@@ -1,8 +1,7 @@
 //! The clocks of Windows, which don't allocate, and waiting on a timer, whose handle is one allocation.
 
-import Interop.Windows.Win32;
 import Library.Core.Time.Duration;
-import Library.System.Error;
+import Library.Interop.Windows.Win32;
 import Library.System.RawWinFs;
 import Library.System.RawWinPseudo;
 
@@ -52,7 +51,7 @@ void waitOnTimer(i64 nanos) {
 	WinPseudoHandle? precise = CreateWaitableTimerExW(u32(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION()), access);
 	WinPseudoHandle? timer = precise != null ? precise : CreateWaitableTimerExW(0, access);
 	if (timer == null) {
-		throw SystemError.fromWin32("CreateWaitableTimerExW", i32(GetLastError()));
+		throw PlatformError("CreateWaitableTimerExW", i32(GetLastError()));
 	}
 	try {
 		// A time below zero counts from now.
@@ -60,7 +59,7 @@ void waitOnTimer(i64 nanos) {
 		due.hundredNanos = -((nanos - 1) / WIN32_NANOS_PER_100NS + 1);
 		SetWaitableTimer(timer, due, 0, 0);
 		if (WaitForSingleObject(timer, u32(INFINITE())) != u32(WAIT_OBJECT_0())) {
-			throw SystemError.fromWin32("WaitForSingleObject", i32(GetLastError()));
+			throw PlatformError("WaitForSingleObject", i32(GetLastError()));
 		}
 	} finally {
 		CloseHandle(timer);
@@ -71,13 +70,9 @@ void waitOnTimer(i64 nanos) {
 void platformSleepNanos(i64 nanos) {
 	i64 deadline = Math.satAdd(platformMonotonicNanos(), nanos);
 	i64 left = nanos;
-	try {
-		while (left > 0) {
-			waitOnTimer(left);
-			left = deadline - platformMonotonicNanos();
-		}
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
+	while (left > 0) {
+		waitOnTimer(left);
+		left = deadline - platformMonotonicNanos();
 	}
 }
 

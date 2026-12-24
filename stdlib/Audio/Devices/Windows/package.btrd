@@ -1,6 +1,0 @@
-//! The C and COM interfaces of WASAPI and of the scheduler for audio threads that `Library.Audio.Devices` plays and records
-//! through on Windows.
-
-package Library.Audio.Devices.Windows;
-
-dependency Library.Core;

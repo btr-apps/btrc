@@ -1,13 +1,16 @@
-//! Viewport: `Camera2D`-driven clipped viewport integrating `ViewportMode`, `VirtualIndex`,
+//! Viewport: `PanZoom`-driven clipped viewport integrating `ViewportMode`, `VirtualIndex`,
 //! and `ElementPool` to position visible recycled subtrees in viewport-relative
 //! `backingScale`-snapped coordinates safe at 1,000,000+ rows.
 //!
 //! A scroll binds only the items that come into the window, and allocates nothing: the slots of a full window of rows
 //! that are all as high are mounted with the first items.
 
-import Library.UI.Geometry;
+import Library.Core.Collections.Handle;
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 /// How near a view has to be to its end to be at it: a system rounds the positions it scrolls to.
@@ -67,8 +70,8 @@ class FunctionBinder implements ICellBinder {
 
 /// Makes `view` show its items wherever `node`, the scrolling node that its items are in, is scrolled to, at the size
 /// that layout gave the node. Every virtualized view calls this once, when it is made.
-public void followScroll(ControlHost host, u64 node, IVirtualView view) {
-	host.onScroll(node, (u64 scrolled, f64 _deltaX, f64 _deltaY) => {
+public void followScroll(ControlHost host, Handle<View> node, IVirtualView view) {
+	host.onScroll(node, (Handle<View> scrolled, f64 _deltaX, f64 _deltaY) => {
 		ControlHost? live = @weak(host);
 		IVirtualView? shown = @weak(view);
 		if (live == null || shown == null) {
@@ -85,9 +88,9 @@ public void followScroll(ControlHost host, u64 node, IVirtualView view) {
 	});
 }
 
-/// Clipped virtualized viewport over `Camera2D`, `VirtualIndex`, and `ElementPool`.
+/// Clipped virtualized viewport over `PanZoom`, `VirtualIndex`, and `ElementPool`.
 public class Viewport {
-	private Camera2D cam;
+	private PanZoom cam;
 	private ViewportMode vpMode;
 	private VirtualIndex idx;
 	private ElementPool slotPool;
@@ -125,7 +128,7 @@ public class Viewport {
 		if (overscan < 0 || columns < 1) {
 			throw InvalidArgumentError("Viewport requires overscan >= 0 and columns >= 1");
 		}
-		self.cam = Camera2D(0.0, 0.0, 1.0);
+		self.cam = PanZoom(0.0, 0.0, 1.0);
 		self.vpMode = mode;
 		self.idx = index;
 		self.evenRows = VirtualIndex.uniform(0, 1.0);
@@ -140,8 +143,8 @@ public class Viewport {
 		self.activeCells = Vector<ViewportCell>();
 	}
 
-	/// Snapshot copy of this viewport's `Camera2D` (assign back or call `scrollBy`/`scrollTo`/`zoomAt`/`setZoomLimits` to mutate).
-	@inline @realtime public Camera2D camera { get => self.cam; set {
+	/// Snapshot copy of this viewport's `PanZoom` (assign back or call `scrollBy`/`scrollTo`/`zoomAt`/`setZoomLimits` to mutate).
+	@inline @realtime public PanZoom camera { get => self.cam; set {
 		self.cam = value;
 		self.noteEnd();
 	} }
@@ -156,7 +159,7 @@ public class Viewport {
 
 	/// Updates minimum and maximum zoom bounds in place while preserving current position and clamped zoom.
 	public void setZoomLimits(f64 minZoom, f64 maxZoom) {
-		self.cam = Camera2D(self.cam.x, self.cam.y, self.cam.zoom, minZoom, maxZoom);
+		self.cam = PanZoom(self.cam.x, self.cam.y, self.cam.zoom, minZoom, maxZoom);
 	}
 	@inline @realtime public ViewportMode mode { get => self.vpMode; }
 	@inline @realtime public VirtualIndex index { get => self.idx; set {
@@ -220,10 +223,10 @@ public class Viewport {
 				return;
 			case ViewportMode.ScrollY:
 				self.cam.panBy(0.0, deltaY);
-				self.cam.clampToBounds(self.vpW, self.idx.totalHeight, self.vpW, self.vpH);
+				self.cam.clampTo(Size(self.vpW, self.idx.totalHeight), Size(self.vpW, self.vpH));
 			case ViewportMode.ScrollX:
 				self.cam.panBy(deltaX, 0.0);
-				self.cam.clampToBounds(self.idx.totalHeight, self.vpH, self.vpW, self.vpH);
+				self.cam.clampTo(Size(self.idx.totalHeight, self.vpH), Size(self.vpW, self.vpH));
 			case ViewportMode.PanZoom2D:
 				self.cam.panBy(deltaX, deltaY);
 		}
@@ -234,15 +237,15 @@ public class Viewport {
 	public void scrollTo(f64 x, f64 y) {
 		switch (self.vpMode) {
 			case ViewportMode.Fixed:
-				self.cam.setPosition(0.0, 0.0);
+				self.cam.moveTo(0.0, 0.0);
 			case ViewportMode.ScrollY:
-				self.cam.setPosition(0.0, y);
-				self.cam.clampToBounds(self.vpW, self.idx.totalHeight, self.vpW, self.vpH);
+				self.cam.moveTo(0.0, y);
+				self.cam.clampTo(Size(self.vpW, self.idx.totalHeight), Size(self.vpW, self.vpH));
 			case ViewportMode.ScrollX:
-				self.cam.setPosition(x, 0.0);
-				self.cam.clampToBounds(self.idx.totalHeight, self.vpH, self.vpW, self.vpH);
+				self.cam.moveTo(x, 0.0);
+				self.cam.clampTo(Size(self.idx.totalHeight, self.vpH), Size(self.vpW, self.vpH));
 			case ViewportMode.PanZoom2D:
-				self.cam.setPosition(x, y);
+				self.cam.moveTo(x, y);
 		}
 		self.noteEnd();
 	}
@@ -250,7 +253,7 @@ public class Viewport {
 	/// Applies magnification around viewport anchor `(anchorVx, anchorVy)` when in `PanZoom2D` mode.
 	public void zoomAt(f64 factor, f64 anchorVx, f64 anchorVy) {
 		if (self.vpMode == ViewportMode.PanZoom2D) {
-			self.cam.zoomAt(factor, anchorVx, anchorVy);
+			self.cam.zoomAt(factor, Point(anchorVx, anchorVy));
 		}
 	}
 
@@ -261,11 +264,11 @@ public class Viewport {
 		f64 offset = self.idx.offsetOf(row);
 		f64 extent = self.idx.heightOf(row);
 		if (self.vpMode == ViewportMode.ScrollX) {
-			return self.cam.cellViewportFrame(offset, 0.0, extent, self.vpH, self.scale);
+			return self.cam.toViewRect(Rect(offset, 0.0, extent, self.vpH)).snapped(self.scale);
 		}
 		f64 cellW = self.columns > 1 ? Math.max(0.0, (self.vpW - self.colGap * f64(self.columns - 1)) / f64(self.columns)) : self.vpW;
 		f64 wx = f64(col) * (cellW + self.colGap);
-		return self.cam.cellViewportFrame(wx, offset, cellW, extent, self.scale);
+		return self.cam.toViewRect(Rect(wx, offset, cellW, extent)).snapped(self.scale);
 	}
 
 	private void moveWindow(i64 first, i64 end) {
@@ -277,7 +280,7 @@ public class Viewport {
 
 	/// Mounts the slots that a window `extent` long can need wherever it is scrolled to. How many rows of different
 	/// heights fit isn't known before they are shown, so their slots are mounted when they come.
-	private void reserveSlots(ControlHost host, u64 viewportHandle, i64 totalItems, f64 extent) {
+	private void reserveSlots(ControlHost host, Handle<View> viewportHandle, i64 totalItems, f64 extent) {
 		if (!self.idx.isUniform) {
 			return;
 		}
@@ -299,7 +302,7 @@ public class Viewport {
 
 	/// Synchronizes visible cells in `ElementPool` under `viewportHandle`, releasing unpinned invisible slots
 	/// and binding every visible cell in viewport-relative snapped coordinates.
-	public i64 syncVisible(ControlHost host, u64 viewportHandle, i64 totalItems, Function<void(ControlHost, PoolSlot, i64, Rect)> bindCell) {
+	public i64 syncVisible(ControlHost host, Handle<View> viewportHandle, i64 totalItems, Function<void(ControlHost, PoolSlot, i64, Rect)> bindCell) {
 		return self.showCells(host, viewportHandle, totalItems, FunctionBinder(bindCell));
 	}
 
@@ -309,7 +312,7 @@ public class Viewport {
 	/// Mounting, binding and letting go of a cell can run code that shows the cells again. The newer call then shows all of
 	/// them, and the older one stops where it is. After an error, the cells that don't show their item yet are hidden until
 	/// the next call.
-	public i64 showCells(ControlHost host, u64 viewportHandle, i64 totalItems, ICellBinder cells, bool scrolled = false) {
+	public i64 showCells(ControlHost host, Handle<View> viewportHandle, i64 totalItems, ICellBinder cells, bool scrolled = false) {
 		self.shows += 1;
 		i64 show = self.shows;
 		if (!scrolled) {
@@ -335,7 +338,7 @@ public class Viewport {
 		return self.activeCells.length;
 	}
 
-	private void showWindow(ControlHost host, u64 viewportHandle, i64 totalItems, ICellBinder cells, i64 show) {
+	private void showWindow(ControlHost host, Handle<View> viewportHandle, i64 totalItems, ICellBinder cells, i64 show) {
 		if (totalItems <= 0 || self.idx.itemCount == 0) {
 			self.moveWindow(0, 0);
 			self.slotPool.releaseOutsideWindow(host, 0, 0);
@@ -382,7 +385,7 @@ public class Viewport {
 			f64 offset = self.idx.offsetOf(row);
 			f64 extent = self.idx.heightOf(row);
 			Rect worldR = sideways ? Rect(offset, 0.0, extent, self.vpH) : Rect(f64(col) * (cellW + self.colGap), offset, cellW, extent);
-			Rect viewR = self.cam.cellViewportFrame(worldR.x, worldR.y, worldR.width, worldR.height, self.scale);
+			Rect viewR = self.cam.toViewRect(worldR).snapped(self.scale);
 			// A slot that has to be mounted is there before the item takes it, so an older call never takes one.
 			self.slotPool.prepare(host, viewportHandle, self.tplId, item);
 			if (self.shows != show) {

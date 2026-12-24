@@ -330,7 +330,7 @@ class Containers(Case):
                 ("Pools.RingWindow", "ME.peers.push(OTHER);", "Node? taken = self.peers.newest(); self.peers.clear();"),
                 ("Collections.Deque", "ME.peers.pushBack(OTHER);", "Node? taken = self.peers.popFront();"),
                 ("Collections.HandleTable", "ME.peers.insert(OTHER);",
-                 "Node? taken = self.peers.remove(HandleTable.makeHandle<Node>(u32(1), 0));")):
+                 "Node? taken = self.peers.remove(self.peers.handleAt(0));")):
             name = container.partition(".")[2]
             both = (put + " " + put.replace("ME", "two").replace("OTHER", "one")).replace("ME", "one").replace("OTHER", "two")
             with self.subTest(name):
@@ -422,7 +422,7 @@ class Containers(Case):
     # Threads
 
     def test_tasks_can_read_an_empty_list_and_a_finished_text(self):
-        self.prints(["2", "0"], "Vector<i64> list = [];", "i64 before = Runtime.allocationCount();",
+        self.prints(["0", "0"], "Vector<i64> list = [];", "i64 before = Runtime.allocationCount();",
                     "MemoryRange<i64> one = list.memoryRange();", "MemoryRange<i64> two = list.memoryRange();",
                     "Console.print(Runtime.allocationCount() - before);", "Console.print(one.length + two.length);")
         workspace = self.workspace("Gallery")

@@ -5,249 +5,139 @@
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
+import Library.GPU.FrameClock;
+import Library.GPU.FrameRing;
 import Library.GPU.FrameStream;
+import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwarePasses;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareTexOps;
+import Library.System.Clock;
 
-const u32 SW_SWAPCHAIN_TEX_USAGE = GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_RENDER_TARGET;
 const i64 SW_DEFAULT_ROW_PITCH_ALIGN = 256;
-const i32 SW_DEFAULT_MAX_TEX_DIM = 16384;
-const i64 SW_DEFAULT_MAX_MEM_BYTES = 268435456;
-const i64 SW_BUFFER_OFFSET_ALIGN_MASK = 3;
-
-/// Non-`@closes` backing state for `SoftwareSwapchain` enabling atomic pre-submit validation in `submitAndPresent`.
-class SoftwareSwapchainState {
-	SoftwareGpuBackend backend;
-	Map<i64, SoftwareSwapchainState> swapchainRegistry;
-	FrameStream stream;
-	Vector<SwapchainFrame> frames;
-	Vector<FrameSlot?> slotRefs;
-	MemoryRange<i64> texIds;
-	i32 curW;
-	i32 curH;
-	GpuFormat fmt;
-	GpuPresentMode mode;
-	GpuColorSpace space;
-	i64 lastPresentedTexId = 0;
-	bool closedFlag = false;
-
-	SoftwareSwapchainState(SoftwareGpuBackend backend, Map<i64, SoftwareSwapchainState> swapchainRegistry, SwapchainDesc desc) {
-		if (desc.width > SW_DEFAULT_MAX_TEX_DIM || desc.height > SW_DEFAULT_MAX_TEX_DIM) {
-			throw InvalidArgumentError("SoftwareSwapchain dimensions exceed maxTextureDimension2D");
-		}
-		i32 count = desc.bufferCount;
-		Vector<SwapchainFrame> frms = Vector<SwapchainFrame>(i64(count));
-		Vector<FrameSlot?> sRefs = Vector<FrameSlot?>(i64(count));
-		MemoryRange<i64> ids = MemoryRange.allocate<i64>(i64(count));
-		ids.fill(0);
-		i32 created = 0;
-		try {
-			for (i32 i = 0; i < count; i += 1) {
-				var (tid, _) = backend.createTexture(desc.width, desc.height, 1, 1, desc.format, SW_SWAPCHAIN_TEX_USAGE, SW_DEFAULT_ROW_PITCH_ALIGN, SW_DEFAULT_MAX_MEM_BYTES, f"sw-swapchain-{i}");
-				ids[i64(i)] = tid;
-				frms.push(SwapchainFrame(i, tid, desc.width, desc.height, desc.format));
-				sRefs.push(null);
-				created += 1;
-			}
-		} catch (IError err) {
-			for (i32 j = 0; j < created; j += 1) {
-				backend.destroyTexture(ids[i64(j)]);
-				ids[i64(j)] = 0;
-			}
-			throw err;
-		}
-		self.backend = backend;
-		self.swapchainRegistry = swapchainRegistry;
-		self.stream = FrameStream(desc.refreshRateHz, count);
-		self.curW = desc.width;
-		self.curH = desc.height;
-		self.fmt = desc.format;
-		self.mode = desc.presentMode;
-		self.space = desc.colorSpace;
-		self.frames = frms;
-		self.slotRefs = sRefs;
-		self.texIds = ids;
-		for (i32 i = 0; i < count; i += 1) {
-			swapchainRegistry[ids[i64(i)]] = self;
-		}
-	}
-
-	@inline @realtime bool isClosed { get => self.closedFlag || self.backend.isClosed; }
-
-	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
-		if (self.isClosed) {
-			throw StateError("cannot acquireNextDrawable on closed SoftwareSwapchain");
-		}
-		FrameSlot? slot = self.stream.acquireNextFrame(completedFence, nowNs);
-		if (slot == null) {
-			return null;
-		}
-		i32 idx = slot.slotIndex;
-		self.slotRefs[i64(idx)] = slot;
-		SwapchainFrame f = self.frames[i64(idx)];
-		f.beginAcquire(slot.frameIndex, self.texIds[i64(idx)], self.curW, self.curH, slot.acquireNs);
-		return f;
-	}
-
-	(i32, FrameSlot) preparePresent(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
-		if (self.isClosed) {
-			throw StateError("cannot present on closed SoftwareSwapchain");
-		}
-		if (submittedFence <= 0) {
-			throw InvalidArgumentError("submittedFence must be positive");
-		}
-		if (nowNs != null && nowNs < 0) {
-			throw InvalidArgumentError("present timestamp must be non-negative");
-		}
-		i32 idx = frame.slotIndex;
-		if (idx < 0 || i64(idx) >= self.frames.length || self.frames[i64(idx)] !== frame) {
-			throw StateError("SwapchainFrame does not belong to this SoftwareSwapchain");
-		}
-		if (!frame.isAcquired) {
-			throw StateError("SwapchainFrame is not currently acquired");
-		}
-		FrameSlot? fs = self.slotRefs[i64(idx)];
-		if (fs == null || fs.state != FrameSlotState.Recording) {
-			throw StateError("SwapchainFrame has no active Recording FrameSlot");
-		}
-		return (idx, fs);
-	}
-
-	void finalizePresent(i32 idx, SwapchainFrame frame, FrameSlot fs, i64 submittedFence, i64? nowNs) {
-		self.stream.present(fs, submittedFence, nowNs);
-		self.slotRefs[i64(idx)] = null;
-		self.lastPresentedTexId = frame.textureId;
-		frame.markPresented();
-	}
-
-	void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
-		var (idx, fs) = self.preparePresent(frame, submittedFence, nowNs);
-		self.finalizePresent(idx, frame, fs, submittedFence, nowNs);
-	}
-
-	void resize(i32 width, i32 height) {
-		if (self.isClosed) {
-			throw StateError("cannot resize closed SoftwareSwapchain");
-		}
-		if (width <= 0 || height <= 0 || width > SW_DEFAULT_MAX_TEX_DIM || height > SW_DEFAULT_MAX_TEX_DIM) {
-			throw InvalidArgumentError("swapchain resize dimensions out of device bounds");
-		}
-		if (width == self.curW && height == self.curH) {
-			return;
-		}
-		for (i64 i = 0; i < self.texIds.length; i += 1) {
-			if (self.frames[i].isAcquired) {
-				throw StateError("cannot resize swapchain while a drawable frame is still acquired");
-			}
-		}
-		i32 count = i32(self.texIds.length);
-		MemoryRange<i64> nextIds = MemoryRange.allocate<i64>(i64(count));
-		i32 created = 0;
-		try {
-			for (i32 i = 0; i < count; i += 1) {
-				var (tid, _) = self.backend.createTexture(width, height, 1, 1, self.fmt, SW_SWAPCHAIN_TEX_USAGE, SW_DEFAULT_ROW_PITCH_ALIGN, SW_DEFAULT_MAX_MEM_BYTES, f"sw-swapchain-{i}");
-				nextIds[i64(i)] = tid;
-				created += 1;
-			}
-		} catch (IError err) {
-			for (i32 j = 0; j < created; j += 1) {
-				self.backend.destroyTexture(nextIds[i64(j)]);
-			}
-			throw err;
-		}
-		for (i32 i = 0; i < count; i += 1) {
-			i64 oldTid = self.texIds[i64(i)];
-			self.swapchainRegistry.remove(oldTid);
-			self.backend.destroyTexture(oldTid);
-			self.texIds[i64(i)] = nextIds[i64(i)];
-			self.swapchainRegistry[nextIds[i64(i)]] = self;
-		}
-		self.curW = width;
-		self.curH = height;
-	}
-
-	@noThrow void closeInternal() {
-		if (self.closedFlag) {
-			return;
-		}
-		self.closedFlag = true;
-		try {
-			for (i64 i = 0; i < self.texIds.length; i += 1) {
-				if (i < self.frames.length) {
-					self.frames[i].markPresented();
-				}
-				if (i < self.slotRefs.length) {
-					self.slotRefs[i] = null;
-				}
-				i64 tid = self.texIds[i];
-				if (tid > 0) {
-					self.swapchainRegistry.remove(tid);
-					self.backend.destroyTexture(tid);
-					self.texIds[i] = 0;
-				}
-			}
-		} catch (IError ignored) {}
-	}
-}
+// The software device takes everything that memory has room for.
+const i64 SW_MAX_BYTES = 1099511627776;
+const i32 SW_MAX_TEXTURE_SIDE = 65536;
+const i32 SW_MAX_WORKGROUP_SIDE = 65536;
 
 /// Display-paced pure-btrc software swapchain backed by `FrameStream` and preallocated ring textures.
 public class SoftwareSwapchain implements IGpuSwapchain {
-	SoftwareSwapchainState state;
+	SoftwareGpuBackend backend;
+	FrameRing ring;
 
-	SoftwareSwapchain(SoftwareSwapchainState state) {
-		self.state = state;
+	SoftwareSwapchain(SoftwareGpuBackend backend, SwapchainDesc desc) {
+		self.backend = backend;
+		self.ring = FrameRing(backend.resources, desc, desc.rateOrDisplay(null), backend.finishTimes);
+		self.makeTextures(desc.width, desc.height);
 	}
 
-	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.curW); }
-	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.curH); }
-	@inline @realtime public GpuFormat format { get => self.state.fmt; }
-	@inline @realtime @range(min = 1) public i64 refreshRateHz { get => clampMin1I64(self.state.stream.refreshRateHz); }
-	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.stream.bufferCount); }
-	@inline @realtime public GpuPresentMode presentMode { get => self.state.mode; }
-	@inline @realtime public GpuColorSpace colorSpace { get => self.state.space; }
-	@inline @realtime public bool isClosed { get => self.state.isClosed; }
-	@inline @realtime public i64 lastPresentedTextureId { get => self.state.lastPresentedTexId; }
-	@inline @realtime public FrameStream frameStream { get => self.state.stream; }
+	private void makeTextures(i32 width, i32 height) {
+		GpuTextureDesc desc = GpuTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE);
+		Vector<SoftwareTextureData> made = Vector<SoftwareTextureData>();
+		for frame in self.ring.frames {
+			made.push(makeSoftwareTexture(desc, SW_DEFAULT_ROW_PITCH_ALIGN, SW_MAX_BYTES));
+		}
+		for (i64 i = 0; i < made.length; i += 1) {
+			self.backend.textures[self.ring.frames[i].textureId.bits] = made[i];
+		}
+	}
+
+	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.ring.width); }
+	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.ring.height); }
+	@inline @realtime public GpuFormat format { get => self.ring.format; }
+	@inline @realtime public f64 refreshRateHz { get => self.ring.stream.displayRateHz; }
+	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.ring.stream.bufferCount); }
+	@inline @realtime public GpuPresentMode presentMode { get => self.ring.presentMode; }
+	@inline @realtime public GpuColorSpace colorSpace { get => self.ring.colorSpace; }
+	@inline @realtime public bool isClosed { get => self.ring.closed || self.backend.isClosed; }
+	@inline @realtime public FrameStream frameStream { get => self.ring.stream; }
+
+	private void requireOpen() {
+		if (self.isClosed) {
+			throw StateError("the swapchain is closed");
+		}
+	}
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
-		return self.state.acquireNextDrawable(completedFence, nowNs);
+		self.requireOpen();
+		return self.ring.acquire(self.ring.lastDone(completedFence, self.backend.completedTicket), nowNs);
 	}
-	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
-		self.state.present(frame, submittedFence, nowNs);
+
+	public void requireAcquired(SwapchainFrame frame) {
+		self.requireOpen();
+		self.ring.required(frame);
 	}
+
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
+		self.requireOpen();
+		self.ring.requirePresent(frame, submittedFence, nowNs);
+		self.ring.presented(frame, submittedFence, nowNs);
+	}
+
+	public void cancel(SwapchainFrame frame) {
+		self.ring.cancel(frame);
+	}
+
 	public void resize(i32 width, i32 height) {
-		self.state.resize(width, height);
+		self.requireOpen();
+		if (self.ring.requireResize(width, height, SW_MAX_TEXTURE_SIDE)) {
+			self.makeTextures(width, height);
+			self.ring.resized(width, height);
+		}
 	}
+
+	@noThrow private void closeInternal() {
+		for frame in self.ring.frames {
+			self.backend.forgetTexture(frame.textureId);
+		}
+		self.ring.close();
+	}
+
 	@closes @noThrow public void close() {
-		self.state.closeInternal();
+		self.closeInternal();
 	}
+
 	~SoftwareSwapchain() {
-		self.state.closeInternal();
+		self.closeInternal();
 	}
+}
+
+/// Allocates the texels of `desc`, all zero.
+SoftwareTextureData makeSoftwareTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+	bool is3d = desc.dimension == GpuTextureDimension.D3;
+	// One layer after the other, each with all its mip levels. A 3D texture has one layer.
+	var (mips, layerBytes) = buildMipChain(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
+	i64 total = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
+	if (total > maxMemoryBytes) {
+		throw InvalidArgumentError(f"the texture needs {total} bytes, and the device allows {maxMemoryBytes}");
+	}
+	return SoftwareTextureData(desc, mips, is3d ? 0 : layerBytes, MemoryRange.allocate<u8>(total));
 }
 
 /// Deterministic CPU software reference GPU backend implementing `IGpuBackend`.
 public class SoftwareGpuBackend implements IGpuBackend {
 	GpuBackendKind kindVal;
-	Atomic<i64> nextId;
+	GpuLimits limitsVal;
+	GpuResourceTable table;
 	Map<i64, SoftwareBufferData> buffers;
 	Map<i64, SoftwareTextureData> textures;
 	Map<i64, SamplerDesc> samplers;
 	Map<i64, SoftwareRenderPipelineData> renderPipelines;
 	Map<i64, SoftwareComputePipelineData> computePipelines;
-	Map<string, Function<void(SoftwareVertexInput, SoftwareVertexOutput)>> vertexShaders;
-	Map<string, Function<void(SoftwareFragmentInput)>> pixelShaders;
+	Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>> vertexShaders;
+	Map<string, @send Function<void(SoftwareFragmentInput)>> pixelShaders;
 	Map<string, Function<void(SoftwareComputeContext)>> computeShaders;
-	Map<i64, SoftwareSwapchainState> swapchainBySlotTex;
-	SoftwareResourceTable resources;
+	SoftwareResourceTable bindings;
 	SoftwareComputeRunner computeRunner;
 	SoftwareRasterizer rasterizer;
 	MemoryRange<u8> clearScratch;
@@ -256,6 +146,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	i64 copiesCount = 0;
 	i64 barriersCount = 0;
 	i64 completedTicket = 0;
+	FinishTimes finishTimes;
 	bool closedFlag = false;
 
 	public SoftwareGpuBackend(GpuBackendKind backendKind = GpuBackendKind.Software) {
@@ -264,30 +155,36 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		Map<i64, SamplerDesc> samps = Map<i64, SamplerDesc>();
 		SoftwareResourceTable res = SoftwareResourceTable(bufs, texs, samps);
 		self.kindVal = backendKind;
-		self.nextId = Atomic<i64>(0);
+		self.limitsVal = GpuLimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE);
+		self.table = GpuResourceTable();
 		self.buffers = bufs;
 		self.textures = texs;
 		self.samplers = samps;
 		self.renderPipelines = Map<i64, SoftwareRenderPipelineData>();
 		self.computePipelines = Map<i64, SoftwareComputePipelineData>();
-		self.vertexShaders = Map<string, Function<void(SoftwareVertexInput, SoftwareVertexOutput)>>();
-		self.pixelShaders = Map<string, Function<void(SoftwareFragmentInput)>>();
+		self.vertexShaders = Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>>();
+		self.pixelShaders = Map<string, @send Function<void(SoftwareFragmentInput)>>();
 		self.computeShaders = Map<string, Function<void(SoftwareComputeContext)>>();
-		self.swapchainBySlotTex = Map<i64, SoftwareSwapchainState>();
-		self.resources = res;
+		self.bindings = res;
 		self.computeRunner = SoftwareComputeRunner(res);
 		self.rasterizer = SoftwareRasterizer(res);
 		self.clearScratch = MemoryRange.allocate<u8>(SW_CLEAR_SCRATCH_BYTES);
+		self.finishTimes = FinishTimes();
 	}
 
 	@inline @realtime public GpuBackendKind kind { get => self.kindVal; }
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline public GpuLimits limits { get => self.limitsVal; }
+	@inline public GpuResourceTable resources { get => self.table; }
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		return everyFormatSupport(format);
+	}
 	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
 	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
 	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
 	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
 
-	public void registerVertexShader(string entryName, Function<void(SoftwareVertexInput, SoftwareVertexOutput)> shader) {
+	public void registerVertexShader(string entryName, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)> shader) {
 		self.requireOpen("register vertex shader");
 		if (entryName.isEmpty) {
 			throw InvalidArgumentError("vertex shader entryName must not be empty");
@@ -295,7 +192,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.vertexShaders[entryName] = shader;
 	}
 
-	public void registerPixelShader(string entryName, Function<void(SoftwareFragmentInput)> shader) {
+	public void registerPixelShader(string entryName, @send Function<void(SoftwareFragmentInput)> shader) {
 		self.requireOpen("register pixel shader");
 		if (entryName.isEmpty) {
 			throw InvalidArgumentError("pixel shader entryName must not be empty");
@@ -311,232 +208,159 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.computeShaders[entryName] = shader;
 	}
 
-	@inline @realtime private i64 allocateId() {
-		return self.nextId.add(1, MemoryOrder.SequentiallyConsistent) + 1;
-	}
-
 	private void requireOpen(string what) {
 		if (self.closedFlag) {
 			throw StateError(f"cannot {what} on closed GpuDevice");
 		}
 	}
 
-	public i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
+	private SoftwareBufferData requireBuffer(GpuBufferId id) {
+		SoftwareBufferData? data = self.buffers[id.bits];
+		if (self.closedFlag || data == null) {
+			throw StateError("the buffer is closed");
+		}
+		return data;
+	}
+
+	private SoftwareTextureData requireTexture(GpuTextureId id) {
+		SoftwareTextureData? data = self.textures[id.bits];
+		if (self.closedFlag || data == null) {
+			throw StateError("the texture is closed");
+		}
+		return data;
+	}
+
+	public GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.requireOpen("create buffer");
 		MemoryRange<u8> backing = MemoryRange.allocate<u8>(alignedByteLength);
-		i64 id = self.allocateId();
-		self.buffers[id] = SoftwareBufferData(backing.slice(0, byteLength));
+		GpuBufferId id = self.table.addBuffer(byteLength, usage);
+		self.buffers[id.bits] = SoftwareBufferData(backing.slice(0, byteLength));
 		return id;
 	}
 
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) {
-		if (self.closedFlag) {
-			throw StateError("cannot write to closed GpuBuffer");
-		}
-		SoftwareBufferData? entry = self.buffers[bufferId];
-		if (entry == null) {
-			throw StateError("GpuBuffer is closed or has no backing memory");
-		}
-		MemoryRange<u8> buf = entry.bytes;
-		if (dstOffset < 0 || dstOffset > buf.length || src.length > buf.length - dstOffset) {
-			throw IndexError(dstOffset, buf.length);
-		}
-		buf.copyRange(dstOffset, src, 0, src.length);
+	public void writeBufferBytes(GpuBufferId bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+		self.requireBuffer(bufferId).bytes.copyRange(dstOffset, src, srcOffset, byteCount);
 	}
 
-	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
-		if (self.closedFlag) {
-			throw StateError("cannot read from closed GpuBuffer");
-		}
-		SoftwareBufferData? entry = self.buffers[bufferId];
-		if (entry == null) {
-			throw StateError("GpuBuffer is closed or has no backing memory");
-		}
-		MemoryRange<u8> buf = entry.bytes;
-		if (dstOffset < 0 || dstOffset > dst.length) {
-			throw IndexError(dstOffset, dst.length);
-		}
-		if (byteCount < 0) {
-			throw InvalidArgumentError("readInto byteCount must be non-negative");
-		}
-		if (byteCount > dst.length - dstOffset) {
-			throw IndexError(dstOffset, dst.length);
-		}
-		if (srcOffset < 0 || srcOffset > buf.length || byteCount > buf.length - srcOffset) {
-			throw IndexError(srcOffset, buf.length);
-		}
-		dst.copyRange(dstOffset, buf, srcOffset, byteCount);
+	public void readBufferInto(GpuBufferId bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+		dst.copyRange(dstOffset, self.requireBuffer(bufferId).bytes, srcOffset, byteCount);
 	}
 
-	@noThrow public void destroyBuffer(i64 bufferId) {
+	@noThrow public void destroyBuffer(GpuBufferId bufferId) {
 		try {
-			self.buffers.remove(bufferId);
+			self.buffers.remove(bufferId.bits);
 		} catch (IError ignored) {}
+		self.table.removeBuffer(bufferId);
 	}
 
-	public GpuResourceState? bufferState(i64 bufferId) {
-		return self.buffers[bufferId].state;
-	}
-
-	private (i64, i64) createTextureInternal(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, GpuTextureDimension dimension, i32 sampleCount, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+	public (GpuTextureId, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
 		self.requireOpen("create texture");
-		Vector<MipLevelLayout> mips = Vector<MipLevelLayout>(i64(mipLevels));
-		bool is3d = dimension == GpuTextureDimension.D3;
-		i64 accumBytes = 0;
-		for (i32 m = 0; m < mipLevels; m += 1) {
-			i32 mw = textureMipExtent(width, m);
-			i32 mh = textureMipExtent(height, m);
-			i32 md = is3d ? textureMipExtent(arrayLayers, m) : 1;
-			i64? pitchOpt = rowPitch(format, i64(mw), rowPitchAlignment);
-			if (pitchOpt == null) {
-				throw InvalidArgumentError("texture mip rowPitch overflow");
-			}
-			i64 pitch = pitchOpt;
-			if (pitch <= 0) {
-				throw InvalidArgumentError("texture mip rowPitch invalid");
-			}
-			i64 sliceBytes = checkedMulPositive(pitch, i64(mh), "texture mip surface");
-			i64 mipTotal = is3d ? checkedMulPositive(sliceBytes, i64(md), "texture 3D mip volume") : sliceBytes;
-			if (accumBytes > I64_MAX - mipTotal) {
-				throw InvalidArgumentError("texture mip chain byte size overflow");
-			}
-			mips.push(MipLevelLayout(accumBytes, pitch, sliceBytes, sliceBytes, md));
-			accumBytes += mipTotal;
-		}
-		i64 totalBytes = is3d ? accumBytes : checkedMulPositive(accumBytes, i64(arrayLayers), "texture array bytes");
-		if (totalBytes > maxMemoryBytes) {
-			throw InvalidArgumentError("texture totalBytes exceeds device memory limit");
-		}
-		i64 id = self.allocateId();
-		self.textures[id] = SoftwareTextureData(width, height, arrayLayers, mipLevels, format, mips, is3d ? 0 : accumBytes, MemoryRange.allocate<u8>(totalBytes), GpuResourceState.Undefined, dimension, sampleCount);
-		return (id, totalBytes);
+		SoftwareTextureData made = makeSoftwareTexture(desc, rowPitchAlignment, maxMemoryBytes);
+		GpuTextureId id = self.table.addTexture(desc);
+		self.textures[id.bits] = made;
+		return (id, made.bytes.length);
 	}
 
-	public (i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label) {
-		return self.createTextureInternal(width, height, arrayLayers, mipLevels, format, arrayLayers > 1 ? GpuTextureDimension.D2Array : GpuTextureDimension.D2, 1, rowPitchAlignment, maxMemoryBytes);
+	public i64 textureMipRowPitch(GpuTextureId textureId, i32 mipLevel) {
+		return self.requireTexture(textureId).mipAt(mipLevel).rowPitch;
 	}
 
-	public (i64, i64) createTextureWithDesc(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
-		return self.createTextureInternal(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, desc.dimension, desc.sampleCount, rowPitchAlignment, maxMemoryBytes);
+	public i64 textureMipByteSize(GpuTextureId textureId, i32 mipLevel) {
+		return self.requireTexture(textureId).mipAt(mipLevel).byteSize;
 	}
 
-	public i64 textureMipRowPitch(i64 textureId, i32 mipLevel) {
-		if (self.closedFlag) {
-			throw StateError("texture is closed");
-		}
-		SoftwareTextureData? td = self.textures[textureId];
-		if (td == null) {
-			throw StateError("texture is closed");
-		}
-		if (mipLevel < 0 || mipLevel >= td.mipLevels) {
-			throw IndexError(i64(mipLevel), i64(td.mipLevels));
-		}
-		return td.mips[i64(mipLevel)].rowPitch;
-	}
-
-	public i64 textureMipByteSize(i64 textureId, i32 mipLevel) {
-		if (self.closedFlag) {
-			throw StateError("texture is closed");
-		}
-		SoftwareTextureData? td = self.textures[textureId];
-		if (td == null) {
-			throw StateError("texture is closed");
-		}
-		if (mipLevel < 0 || mipLevel >= td.mipLevels) {
-			throw IndexError(i64(mipLevel), i64(td.mipLevels));
-		}
-		return td.mips[i64(mipLevel)].byteSize;
-	}
-
-	public MemoryRange<u8> readTextureMipBytes(i64 textureId, i32 mipLevel, i32 layer) {
-		if (self.closedFlag) {
-			throw StateError("cannot read from closed GpuTexture");
-		}
-		SoftwareTextureData? td = self.textures[textureId];
-		if (td == null) {
-			throw StateError("GpuTexture is closed or has no backing data");
-		}
-		if (td.sampleCount > 1) {
-			throw InvalidArgumentError("cannot readTextureMipBytes from multisampled texture; resolve to a single-sampled target first");
-		}
-		if (mipLevel < 0 || mipLevel >= td.mipLevels) {
-			throw IndexError(i64(mipLevel), i64(td.mipLevels));
-		}
-		i32 maxSlices = td.sliceCountForMip(mipLevel);
-		if (layer < 0 || layer >= maxSlices) {
-			throw IndexError(i64(layer), i64(maxSlices));
-		}
-		MipLevelLayout mip = td.mips[i64(mipLevel)];
+	public MemoryRange<u8> readTextureMipBytes(GpuTextureId textureId, i32 mipLevel, i32 layer) {
+		SoftwareTextureData td = self.requireTexture(textureId);
+		MipLevelLayout mip = td.mipAt(mipLevel);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
 		out.copyRange(0, td.bytes, td.sliceBaseOffset(mipLevel, layer), mip.byteSize);
 		return out;
 	}
 
-	@noThrow public void destroyTexture(i64 textureId) {
+	@noThrow public void destroyTexture(GpuTextureId textureId) {
+		self.forgetTexture(textureId);
+		self.table.removeTexture(textureId);
+	}
+
+	@noThrow void forgetTexture(GpuTextureId textureId) {
 		try {
-			self.textures.remove(textureId);
+			self.textures.remove(textureId.bits);
 		} catch (IError ignored) {}
 	}
 
-	public GpuResourceState? textureState(i64 textureId) {
-		return self.textures[textureId].state;
-	}
-
-	public i64 createSampler(SamplerDesc desc) {
+	public GpuSamplerId createSampler(SamplerDesc desc) {
 		self.requireOpen("create sampler");
-		i64 id = self.allocateId();
-		self.samplers[id] = desc;
+		GpuSamplerId id = self.table.addSampler();
+		self.samplers[id.bits] = desc;
 		return id;
 	}
 
-	@noThrow public void destroySampler(i64 samplerId) {
+	@noThrow public void destroySampler(GpuSamplerId samplerId) {
 		try {
-			self.samplers.remove(samplerId);
+			self.samplers.remove(samplerId.bits);
 		} catch (IError ignored) {}
+		self.table.removeSampler(samplerId);
 	}
 
-	public i64 createRenderPipeline(RenderPipelineDesc desc) {
+	public GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen("create render pipeline");
-		Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = !desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null;
-		Function<void(SoftwareFragmentInput)>? pfn = !desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null;
-		i64 id = self.allocateId();
-		self.renderPipelines[id] = SoftwareRenderPipelineData(desc, vfn, pfn);
+		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = !desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null;
+		@send Function<void(SoftwareFragmentInput)>? pfn = !desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null;
+		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
+		if (vfn == null && !desc.vertexEntry.isEmpty) {
+			facts.missingShader = desc.vertexEntry;
+		} else if (pfn == null && !desc.pixelEntry.isEmpty) {
+			facts.missingShader = desc.pixelEntry;
+		}
+		GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
+		self.renderPipelines[id.bits] = SoftwareRenderPipelineData(desc, vfn, pfn);
 		return id;
 	}
 
-	@noThrow public void destroyRenderPipeline(i64 pipelineId) {
+	@noThrow public void destroyRenderPipeline(GpuRenderPipelineId pipelineId) {
 		try {
-			self.renderPipelines.remove(pipelineId);
+			self.renderPipelines.remove(pipelineId.bits);
 		} catch (IError ignored) {}
+		self.table.removeRenderPipeline(pipelineId);
 	}
 
-	public i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
+	public GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
 		self.requireOpen("create compute pipeline");
-		Function<void(SoftwareComputeContext)>? kfn = !entryPoint.isEmpty ? self.computeShaders[entryPoint] : null;
-		i64 id = self.allocateId();
-		self.computePipelines[id] = SoftwareComputePipelineData(entryPoint, workgroupX, workgroupY, workgroupZ, kfn);
+		return self.addCompute(ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ), null);
+	}
+
+	public GpuComputePipelineId createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+		self.requireOpen("create compute pipeline");
+		return self.addCompute(shader.reflection, specializationConstants);
+	}
+
+	private GpuComputePipelineId addCompute(ShaderReflection shader, Vector<ShaderSpecConstant>? specializationConstants) {
+		Function<void(SoftwareComputeContext)>? kernel = self.computeShaders[shader.entryPoint];
+		GpuPipelineFacts facts = GpuPipelineFacts();
+		facts.addNeeds(shader, STAGE_FIRST);
+		if (kernel == null) {
+			facts.missingShader = shader.entryPoint;
+		}
+		Vector<ShaderSpecConstant> merged = mergeSoftwareSpecConstants(shader.specConstants, specializationConstants);
+		GpuComputePipelineId id = self.table.addComputePipeline(facts);
+		self.computePipelines[id.bits] = SoftwareComputePipelineData(shader.entryPoint, shader.workgroupX, shader.workgroupY, shader.workgroupZ, kernel, merged);
 		return id;
 	}
 
-	public i64 createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
-		self.requireOpen("create compute pipeline");
-		ShaderReflection refl = shader.reflection;
-		Function<void(SoftwareComputeContext)>? kfn = !refl.entryPoint.isEmpty ? self.computeShaders[refl.entryPoint] : null;
-		Vector<ShaderSpecConstant> merged = mergeSoftwareSpecConstants(refl.specConstants, specializationConstants);
-		i64 id = self.allocateId();
-		self.computePipelines[id] = SoftwareComputePipelineData(refl.entryPoint, refl.workgroupX, refl.workgroupY, refl.workgroupZ, kfn, merged);
-		return id;
-	}
-
-	@noThrow public void destroyComputePipeline(i64 pipelineId) {
+	@noThrow public void destroyComputePipeline(GpuComputePipelineId pipelineId) {
 		try {
-			self.computePipelines.remove(pipelineId);
+			self.computePipelines.remove(pipelineId.bits);
 		} catch (IError ignored) {}
+		self.table.removeComputePipeline(pipelineId);
 	}
 
 	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
 		self.requireOpen("create swapchain");
-		return SoftwareSwapchain(SoftwareSwapchainState(self, self.swapchainBySlotTex, desc));
+		return SoftwareSwapchain(self, desc);
+	}
+
+	public i64 finishedNs(i64 ticket) {
+		return self.finishTimes.finishedNs(ticket);
 	}
 
 	public i64 pollCompletedFence() {
@@ -548,7 +372,6 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	@noThrow public void closeBackend() {
 		self.closedFlag = true;
 		try {
-			self.swapchainBySlotTex.clear();
 			self.buffers.clear();
 			self.textures.clear();
 			self.samplers.clear();
@@ -560,267 +383,154 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket = 0) {
-		self.requireOpen("submit");
-		SoftwareRenderPipelineData? activeRenderPipe = null;
-		SoftwareComputePipelineData? activeComputePipe = null;
-		RenderPassDesc? activePassDesc = null;
-		bool inRenderPass = false;
-		i32 activePassSamples = 1;
-		SoftwareBufferData? activeIndexBuf = null;
-		i64 activeIndexOffset = 0;
-		bool activeIndex32 = true;
-		self.resources.clearBindings();
+	/// Starts a pass: nothing is attached or bound.
+	private void beginPass() {
+		self.bindings.clearBindings();
 		self.rasterizer.clearVertexBuffers();
 		self.rasterizer.clearTargets();
+	}
+
+	private void attachColor(i32 index, ColorAttachmentDesc c) {
+		attachSoftwareColor(self.rasterizer, self.clearScratch, index, self.requireTexture(c.textureId), c.mipLevel, c.arrayLayer, c.loadOp, c.clearR, c.clearG, c.clearB, c.clearA);
+	}
+
+	private void beginDescribedPass(RenderPassDesc pass) {
+		for (i64 i = 0; i < pass.colorAttachments.length; i += 1) {
+			self.attachColor(i32(i), pass.colorAttachments[i]);
+		}
+		DepthStencilAttachmentDesc? d = pass.depthStencilAttachment;
+		if (d != null) {
+			attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(d.textureId), d.mipLevel, d.arrayLayer, d.depthLoadOp, d.clearDepth, d.stencilLoadOp, u8(d.clearStencil));
+		}
+	}
+
+	/// Copies the attachments that have a resolve target. Every texel of the software device has one sample.
+	private void resolve(RenderPassDesc pass) {
+		for c in pass.colorAttachments {
+			if (!c.resolveTargetId.isNone) {
+				SoftwareTextureData src = self.requireTexture(c.textureId);
+				copySoftwareTextureToTexture(src, TextureRegion(c.mipLevel, c.arrayLayer, 0, 0), self.requireTexture(c.resolveTargetId), TextureRegion(c.resolveMipLevel, c.resolveArrayLayer, 0, 0), textureMipExtent(src.width, c.mipLevel), textureMipExtent(src.height, c.mipLevel));
+			}
+		}
+	}
+
+	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+		self.requireOpen("submit");
+		SoftwareRenderPipelineData? renderPipe = null;
+		SoftwareComputePipelineData? computePipe = null;
+		RenderPassDesc? pass = null;
+		SoftwareBufferData? indexes = null;
+		i64 indexOffset = 0;
+		bool index32 = true;
+		u32 stages = SHADER_STAGE_COMPUTE;
+		self.beginPass();
 		try {
 			for cmd in cmdBuf {
 				switch (cmd) {
-					case GpuCommand.BeginRenderPass(targetId, loadOp, storeOp, cr, cg, cb, ca):
-						activePassSamples = beginSoftwareSingleTargetPass(self.textures, self.resources, self.rasterizer, self.clearScratch, targetId, loadOp, cr, cg, cb, ca, 0, GpuLoadOp.Load, 1.0);
-						activePassDesc = null;
-						inRenderPass = true;
-						activeRenderPipe = null;
-						activeIndexBuf = null;
-					case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, cr, cg, cb, ca, depthId, dLoadOp, dStoreOp, cDepth):
-						activePassSamples = beginSoftwareSingleTargetPass(self.textures, self.resources, self.rasterizer, self.clearScratch, targetId, loadOp, cr, cg, cb, ca, depthId, dLoadOp, cDepth);
-						activePassDesc = null;
-						inRenderPass = true;
-						activeRenderPipe = null;
-						activeIndexBuf = null;
-					case GpuCommand.BeginRenderPassDesc(descIdx):
-						RenderPassDesc pd = cmdBuf.passDescAt(descIdx);
-						activePassSamples = beginSoftwareRenderPass(self.textures, self.resources, self.rasterizer, self.clearScratch, pd);
-						activePassDesc = pd;
-						inRenderPass = true;
-						activeRenderPipe = null;
-						activeIndexBuf = null;
+					case GpuCommand.BeginRenderPass(target, loadOp, storeOp, r, g, b, a):
+						self.beginPass();
+						stages = SHADER_STAGE_ALL_GRAPHICS;
+						self.attachColor(0, ColorAttachmentDesc(target, loadOp, storeOp, r, g, b, a));
+					case GpuCommand.BeginRenderPassWithDepth(target, loadOp, storeOp, r, g, b, a, depth, depthLoad, depthStore, clearDepth):
+						self.beginPass();
+						stages = SHADER_STAGE_ALL_GRAPHICS;
+						self.attachColor(0, ColorAttachmentDesc(target, loadOp, storeOp, r, g, b, a));
+						attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(depth), 0, 0, depthLoad, clearDepth, depthLoad, 0);
+					case GpuCommand.BeginRenderPassDesc(index):
+						self.beginPass();
+						stages = SHADER_STAGE_ALL_GRAPHICS;
+						pass = cmdBuf.passDescAt(index);
+						self.beginDescribedPass(cmdBuf.passDescAt(index));
 					case GpuCommand.EndRenderPass:
-						resolveSoftwareRenderPassTargets(self.textures, activePassDesc);
-						activePassDesc = null;
-						activeRenderPipe = null;
-						inRenderPass = false;
-						activeIndexBuf = null;
-						self.resources.clearBindings();
-						self.rasterizer.clearVertexBuffers();
-						self.rasterizer.clearTargets();
+						if (pass != null) {
+							self.resolve(pass);
+						}
+						pass = null;
+						self.beginPass();
 					case GpuCommand.BeginComputePass:
-						activeComputePipe = null;
-						self.resources.clearBindings();
+						stages = SHADER_STAGE_COMPUTE;
+						self.beginPass();
 					case GpuCommand.EndComputePass:
-						activeComputePipe = null;
-						self.resources.clearBindings();
-					case GpuCommand.SetRenderPipeline(pid):
-						SoftwareRenderPipelineData? rp = self.renderPipelines[pid];
-						if (rp == null || !inRenderPass) {
-							throw StateError("unknown or closed render pipeline");
-						}
-						validateSoftwarePipelineAgainstPass(self.rasterizer, rp.desc, activePassSamples);
+						self.beginPass();
+					case GpuCommand.SetRenderPipeline(id):
 						self.rasterizer.resetPipelineDynamicState();
-						activeRenderPipe = rp;
-					case GpuCommand.SetComputePipeline(pid):
-						SoftwareComputePipelineData? cp = self.computePipelines[pid];
-						if (cp == null) {
-							throw StateError("unknown or closed compute pipeline");
-						}
-						activeComputePipe = cp;
-					case GpuCommand.SetBindGroup(gi, rid):
-						if (gi < 0 || gi >= maxBindGroups || gi >= i32(SW_MAX_BIND_SLOTS)) {
-							throw IndexError(i64(gi), i64(maxBindGroups));
-						}
-						if (self.buffers.has(rid)) {
-							self.resources.clearPushSlot(gi, inRenderPass ? (SHADER_STAGE_VERTEX | SHADER_STAGE_PIXEL) : SHADER_STAGE_COMPUTE);
-							self.resources.bindBufferAt(gi, rid, 0);
-						} else if (self.textures.has(rid)) {
-							self.resources.bindTexture(gi, rid);
-						} else if (self.samplers.has(rid)) {
-							self.resources.bindSampler(gi, rid);
-						} else {
-							throw StateError("SetBindGroup references unknown or closed resource");
-						}
-					case GpuCommand.BindBuffer(sl, bid, off):
-						if (sl < 0 || sl >= maxBindGroups || sl >= i32(SW_MAX_BIND_SLOTS)) {
-							throw IndexError(i64(sl), i64(maxBindGroups));
-						}
-						if ((off & SW_BUFFER_OFFSET_ALIGN_MASK) != 0) {
-							throw InvalidArgumentError("BindBuffer offset must be a multiple of 4 bytes");
-						}
-						SoftwareBufferData? bd = self.buffers[bid];
-						if (bd == null) {
-							throw StateError("BindBuffer references unknown or closed buffer");
-						}
-						if (off < 0 || off >= bd.bytes.length) {
-							throw IndexError(off, bd.bytes.length);
-						}
-						self.resources.clearPushSlot(sl, inRenderPass ? (SHADER_STAGE_VERTEX | SHADER_STAGE_PIXEL) : SHADER_STAGE_COMPUTE);
-						self.resources.bindBufferAt(sl, bid, off);
-					case GpuCommand.SetPushConstants(sl, sm, dataIdx):
-						if (sl < 0 || sl >= maxBindGroups || sl >= i32(SW_MAX_BIND_SLOTS)) {
-							throw IndexError(i64(sl), i64(maxBindGroups));
-						}
-						self.resources.bindPushConstants(sl, sm, cmdBuf.pushPayloadAt(dataIdx));
-					case GpuCommand.BindTexture(sl, tid):
-						if (sl < 0 || sl >= maxBindGroups || sl >= i32(SW_MAX_BIND_SLOTS)) {
-							throw IndexError(i64(sl), i64(maxBindGroups));
-						}
-						if (!self.textures.has(tid)) {
-							throw StateError("BindTexture references unknown or closed texture");
-						}
-						self.resources.bindTexture(sl, tid);
-					case GpuCommand.BindSampler(sl, sid):
-						if (sl < 0 || sl >= maxBindGroups || sl >= i32(SW_MAX_BIND_SLOTS)) {
-							throw IndexError(i64(sl), i64(maxBindGroups));
-						}
-						if (!self.samplers.has(sid)) {
-							throw StateError("BindSampler references unknown or closed sampler");
-						}
-						self.resources.bindSampler(sl, sid);
-					case GpuCommand.SetVertexBuffer(sl, bid, off):
-						if (sl < 0 || sl >= maxVertexBuffers || sl >= i32(SW_MAX_VB_SLOTS)) {
-							throw IndexError(i64(sl), i64(maxVertexBuffers));
-						}
-						SoftwareBufferData? vb = self.buffers[bid];
-						if (vb == null) {
-							throw StateError("SetVertexBuffer references unknown or closed buffer");
-						}
-						if (off < 0 || off >= vb.bytes.length) {
-							throw IndexError(off, vb.bytes.length);
-						}
-						self.rasterizer.setVertexBuffer(sl, bid, off);
-					case GpuCommand.SetIndexBuffer(bid, off, i32Flag):
-						SoftwareBufferData? ib = self.buffers[bid];
-						if (ib == null) {
-							throw StateError("SetIndexBuffer references unknown or closed buffer");
-						}
-						if (off < 0 || off >= ib.bytes.length) {
-							throw IndexError(off, ib.bytes.length);
-						}
-						activeIndexBuf = ib;
-						activeIndexOffset = off;
-						activeIndex32 = i32Flag;
-					case GpuCommand.SetViewport(vx, vy, vw, vh, mn, mx):
-						self.rasterizer.setViewport(vx, vy, vw, vh, mn, mx);
-					case GpuCommand.SetScissor(sx, sy, sw, sh):
-						self.rasterizer.setScissor(sx, sy, sw, sh);
+						renderPipe = self.renderPipelines[id.bits];
+					case GpuCommand.SetComputePipeline(id):
+						computePipe = self.computePipelines[id.bits];
+					case GpuCommand.BindBuffer(slot, id, offset):
+						self.bindings.clearPushSlot(slot, stages);
+						self.bindings.bindBufferAt(slot, id.bits, offset);
+					case GpuCommand.SetPushConstants(slot, stageMask, index):
+						self.bindings.bindPushConstants(slot, stageMask, cmdBuf.pushPayloadAt(index));
+					case GpuCommand.BindTexture(slot, id):
+						self.bindings.bindTexture(slot, id.bits);
+					case GpuCommand.BindSampler(slot, id):
+						self.bindings.bindSampler(slot, id.bits);
+					case GpuCommand.SetVertexBuffer(slot, id, offset):
+						self.rasterizer.setVertexBuffer(slot, id.bits, offset);
+					case GpuCommand.SetIndexBuffer(id, offset, wide):
+						indexes = self.requireBuffer(id);
+						indexOffset = offset;
+						index32 = wide;
+					case GpuCommand.SetViewport(x, y, w, h, near, far):
+						self.rasterizer.setViewport(x, y, w, h, near, far);
+					case GpuCommand.SetScissor(x, y, w, h):
+						self.rasterizer.setScissor(x, y, w, h);
 					case GpuCommand.SetBlendColor(r, g, b, a):
 						self.rasterizer.setBlendColor(r, g, b, a);
-					case GpuCommand.SetStencilReference(fr, br):
-						self.rasterizer.setStencilReference(fr, br);
-					case GpuCommand.SetDepthBias(bias, ss, cl):
-						self.rasterizer.setDepthBias(bias, ss, cl);
-					case GpuCommand.Draw(vc, ic, fv, fi):
-						if (activeRenderPipe == null || !inRenderPass) {
-							throw StateError("Draw requires a bound render pipeline");
+					case GpuCommand.SetStencilReference(front, back):
+						self.rasterizer.setStencilReference(front, back);
+					case GpuCommand.SetDepthBias(bias, slope, clamp):
+						self.rasterizer.setDepthBias(bias, slope, clamp);
+					case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
+						if (renderPipe != null) {
+							self.rasterizer.executeDraw(renderPipe, null, 0, true, vertices, instances, firstVertex, 0, firstInstance);
+							self.drawsCount += 1;
 						}
-						self.rasterizer.executeDraw(activeRenderPipe, null, 0, true, vc, ic, fv, 0, fi);
-						self.drawsCount += 1;
-					case GpuCommand.DrawIndexed(ic, inst, fi, bv, finst):
-						if (activeRenderPipe == null || !inRenderPass) {
-							throw StateError("DrawIndexed requires a bound render pipeline");
+					case GpuCommand.DrawIndexed(count, instances, firstIndex, baseVertex, firstInstance):
+						if (renderPipe != null) {
+							self.rasterizer.executeDraw(renderPipe, indexes, indexOffset, index32, count, instances, firstIndex, baseVertex, firstInstance);
+							self.drawsCount += 1;
 						}
-						if (activeIndexBuf == null) {
-							throw StateError("DrawIndexed requires a bound index buffer");
+					case GpuCommand.Dispatch(x, y, z):
+						if (computePipe != null) {
+							self.computeRunner.dispatch(computePipe, x, y, z);
+							self.dispatchesCount += 1;
 						}
-						self.rasterizer.executeDraw(activeRenderPipe, activeIndexBuf, activeIndexOffset, activeIndex32, ic, inst, fi, bv, finst);
-						self.drawsCount += 1;
-					case GpuCommand.Dispatch(gx, gy, gz):
-						if (activeComputePipe == null) {
-							throw StateError("Dispatch requires a bound compute pipeline");
-						}
-						self.computeRunner.dispatch(activeComputePipe, gx, gy, gz);
-						self.dispatchesCount += 1;
-					case GpuCommand.CopyBufferToBuffer(sb, so, db, doff, cnt):
-						execSoftwareCopyBufToBuf(self.buffers, sb, so, db, doff, cnt);
+					case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
+						self.requireBuffer(dst).bytes.copyRange(dstOffset, self.requireBuffer(src).bytes, srcOffset, count);
 						self.copiesCount += 1;
-					case GpuCommand.CopyBufferToTexture(sb, so, srp, dt, mip, dx, dy, w, h):
-						execSoftwareCopyTexRegion(self.buffers, self.textures, true, sb, so, srp, dt, mip, 0, dx, dy, w, h);
+					case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, w, h):
+						self.copyRegion(true, buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), w, h);
+					case GpuCommand.CopyBufferToTextureLayer(buffer, offset, pitch, texture, mip, layer, x, y, w, h):
+						self.copyRegion(true, buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), w, h);
+					case GpuCommand.CopyTextureToBuffer(texture, mip, x, y, w, h, buffer, offset, pitch):
+						self.copyRegion(false, buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), w, h);
+					case GpuCommand.CopyTextureToBufferLayer(texture, mip, layer, x, y, w, h, buffer, offset, pitch):
+						self.copyRegion(false, buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), w, h);
+					case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, w, h):
+						copySoftwareTextureToTexture(self.requireTexture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.requireTexture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), w, h);
 						self.copiesCount += 1;
-					case GpuCommand.CopyBufferToTextureLayer(sb, so, srp, dt, mip, lay, dx, dy, w, h):
-						execSoftwareCopyTexRegion(self.buffers, self.textures, true, sb, so, srp, dt, mip, lay, dx, dy, w, h);
+					case GpuCommand.GenerateMipmaps(id):
+						generateSoftwareMipmaps(self.requireTexture(id));
 						self.copiesCount += 1;
-					case GpuCommand.CopyTextureToBuffer(st, mip, sx, sy, w, h, db, doff, drp):
-						execSoftwareCopyTexRegion(self.buffers, self.textures, false, db, doff, drp, st, mip, 0, sx, sy, w, h);
-						self.copiesCount += 1;
-					case GpuCommand.CopyTextureToBufferLayer(st, mip, lay, sx, sy, w, h, db, doff, drp):
-						execSoftwareCopyTexRegion(self.buffers, self.textures, false, db, doff, drp, st, mip, lay, sx, sy, w, h);
-						self.copiesCount += 1;
-					case GpuCommand.CopyTextureToTexture(st, sm, sl, sx, sy, dt, dm, dl, dx, dy, w, h):
-						SoftwareTextureData? srcT = self.textures[st];
-						SoftwareTextureData? dstT = self.textures[dt];
-						if (srcT == null || dstT == null) {
-							throw StateError("CopyTextureToTexture references unknown or closed texture");
-						}
-						copySoftwareTextureToTexture(srcT, sm, sl, sx, sy, dstT, dm, dl, dx, dy, w, h);
-						self.copiesCount += 1;
-					case GpuCommand.GenerateMipmaps(tid):
-						SoftwareTextureData? td = self.textures[tid];
-						if (td == null) {
-							throw StateError("GenerateMipmaps references unknown or closed texture");
-						}
-						generateSoftwareMipmaps(td);
-						self.copiesCount += 1;
-					case GpuCommand.TextureBarrier(tid, beforeState, afterState):
-						SoftwareTextureData? td = self.textures[tid];
-						if (td == null) {
-							throw StateError("TextureBarrier references unknown or closed texture");
-						}
-						if (beforeState != GpuResourceState.Undefined && td.state != beforeState) {
-							throw StateError("TextureBarrier beforeState does not match tracked texture state");
-						}
-						td.state = afterState;
+					case GpuCommand.TextureBarrier(_, _, _):
 						self.barriersCount += 1;
-					case GpuCommand.BufferBarrier(bid, beforeState, afterState):
-						SoftwareBufferData? bd = self.buffers[bid];
-						if (bd == null) {
-							throw StateError("BufferBarrier references unknown or closed buffer");
-						}
-						if (beforeState != GpuResourceState.Undefined && bd.state != beforeState) {
-							throw StateError("BufferBarrier beforeState does not match tracked buffer state");
-						}
-						bd.state = afterState;
+					case GpuCommand.BufferBarrier(_, _, _):
 						self.barriersCount += 1;
 				}
 			}
 			if (fenceTicket > self.completedTicket) {
 				self.completedTicket = fenceTicket;
+				self.finishTimes.record(fenceTicket, Clock.monotonicNanos());
 			}
 		} finally {
-			self.resources.clearBindings();
-			self.rasterizer.clearVertexBuffers();
-			self.rasterizer.clearTargets();
+			self.beginPass();
 		}
 	}
 
-	public void submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket, i64? nowNs) {
-		self.requireOpen("submitAndPresent");
-		SoftwareSwapchainState? scState = self.swapchainBySlotTex[frame.textureId];
-		if (scState != null) {
-			if (scState.stream !== swapchain.frameStream) {
-				throw StateError("SwapchainFrame does not belong to this swapchain");
-			}
-			var (idx, fs) = scState.preparePresent(frame, fenceTicket, nowNs);
-			self.submitCommandBuffer(cmdBuf, maxBindGroups, maxVertexBuffers, fenceTicket);
-			scState.finalizePresent(idx, frame, fs, fenceTicket, nowNs);
-			return;
-		}
-		for slotId, owned in self.swapchainBySlotTex {
-			if (owned.stream === swapchain.frameStream) {
-				throw StateError("SwapchainFrame does not belong to this swapchain");
-			}
-		}
-		if (swapchain.isClosed) {
-			throw StateError("cannot submitAndPresent on closed swapchain");
-		}
-		if (fenceTicket <= 0) {
-			throw InvalidArgumentError("submittedFence must be positive");
-		}
-		if (nowNs != null && nowNs < 0) {
-			throw InvalidArgumentError("present timestamp must be non-negative");
-		}
-		if (!frame.isAcquired || frame.slotIndex >= swapchain.bufferCount) {
-			throw StateError("SwapchainFrame is not valid for this swapchain");
-		}
-		self.submitCommandBuffer(cmdBuf, maxBindGroups, maxVertexBuffers, fenceTicket);
-		swapchain.present(frame, fenceTicket, nowNs);
+	private void copyRegion(bool bufToTex, GpuBufferId buffer, i64 offset, i64 pitch, GpuTextureId texture, TextureRegion at, i32 width, i32 height) {
+		copySoftwareTexRegion(bufToTex, self.requireBuffer(buffer), offset, pitch, self.requireTexture(texture), at, width, height);
+		self.copiesCount += 1;
 	}
 }

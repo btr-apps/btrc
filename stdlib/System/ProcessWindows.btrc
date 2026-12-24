@@ -4,13 +4,12 @@
 //! limit, and nothing here ever sleeps between two looks. A job holds the child and what it starts: Windows ends all of them when a
 //! limit is exceeded, and also when this program ends in the middle of a run.
 
-import Interop.Windows.WidePath;
-import Interop.Windows.WideString;
-import Interop.Windows.Win32;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Time.Duration;
+import Library.Interop.Windows.WidePath;
+import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.Path;
@@ -27,11 +26,11 @@ const u32 WIN_CHILD_END_MILLIS = 1000;
 /// The most milliseconds that one wait takes. More would mean forever to Windows.
 const i64 WIN_LONGEST_WAIT = 0x7FFFFFFF;
 
-/// Calls `WaitForSingleObject` and translates `WAIT_FAILED` into `SystemError`.
+/// Calls `WaitForSingleObject` and translates `WAIT_FAILED` into `PlatformError`.
 u32 winWaitSingleChecked(WinProcHandle h, u32 timeoutMs, string path = "") {
 	u32 status = WaitForSingleObject(h, timeoutMs);
 	if (status == u32(WAIT_FAILED())) {
-		throw SystemError.fromWin32("WaitForSingleObject", i32(GetLastError()), path);
+		throw PlatformError("WaitForSingleObject", i32(GetLastError()), path);
 	}
 	return status;
 }
@@ -67,15 +66,11 @@ class PlatformChildProcess {
 			self.waited = true;
 			return self.cachedExit;
 		}
-		try {
-			winWaitSingleChecked(h, u32(INFINITE()));
-			u32 code = GetExitCodeProcess(h);
-			self.cachedExit = i32(code);
-			self.waited = true;
-			return self.cachedExit;
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		winWaitSingleChecked(h, u32(INFINITE()));
+		u32 code = GetExitCodeProcess(h);
+		self.cachedExit = i32(code);
+		self.waited = true;
+		return self.cachedExit;
 	}
 
 	i32? tryWait() {
@@ -87,19 +82,15 @@ class PlatformChildProcess {
 			self.waited = true;
 			return self.cachedExit;
 		}
-		try {
-			u32 status = winWaitSingleChecked(h, 0);
-			if (status == u32(WAIT_TIMEOUT())) {
-				return null;
-			}
-			// Process handle is signaled (`WAIT_OBJECT_0`), so it has exited even if exit code equals 259 (`STILL_ACTIVE`).
-			u32 code = GetExitCodeProcess(h);
-			self.cachedExit = i32(code);
-			self.waited = true;
-			return self.cachedExit;
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
+		u32 status = winWaitSingleChecked(h, 0);
+		if (status == u32(WAIT_TIMEOUT())) {
+			return null;
 		}
+		// Process handle is signaled (`WAIT_OBJECT_0`), so it has exited even if exit code equals 259 (`STILL_ACTIVE`).
+		u32 code = GetExitCodeProcess(h);
+		self.cachedExit = i32(code);
+		self.waited = true;
+		return self.cachedExit;
 	}
 
 	void kill(Signal sig) {
@@ -112,7 +103,7 @@ class PlatformChildProcess {
 		}
 		SignalFacts facts = signalFacts(sig);
 		if (facts.action != SignalAction.Terminate && facts.action != SignalAction.Core) {
-			throw SystemError(SystemErrorKind.Unsupported, 0, "ChildProcess.kill", "", f"Windows can only end a process, not send it {facts.name}");
+			throw PlatformError("ChildProcess.kill", kind = ErrorKind.Unsupported, detail = f"Windows can only end a process, not send it {facts.name}");
 		}
 		u32 exitCode = u32(WIN_SIGNAL_EXIT_BASE + facts.linux);
 		try {
@@ -120,7 +111,7 @@ class PlatformChildProcess {
 		} catch (PlatformError e) {
 			// Windows denies access to a process that has already exited, which on POSIX is no error before `wait`.
 			if (winWaitSingleChecked(h, 0) != u32(WAIT_OBJECT_0())) {
-				throw SystemError.fromPlatformError(e);
+				throw e;
 			}
 		}
 	}
@@ -151,29 +142,25 @@ i32 platformProcessPid() {
 /// Returns the ID of the process that started this one, read from a snapshot of the process list. That process may have ended since.
 i32 platformProcessParentPid() {
 	u32 ownId = processId();
+	WinOwnedHandle snapshot = WinOwnedHandle(CreateToolhelp32Snapshot(u32(TH32CS_SNAPPROCESS()), 0));
 	try {
-		WinOwnedHandle snapshot = WinOwnedHandle(CreateToolhelp32Snapshot(u32(TH32CS_SNAPPROCESS()), 0));
-		try {
-			WinProcHandle? h = snapshot.raw();
-			WinProcessEntry entry = WinProcessEntry();
-			entry.setSize(u32(WinProcessEntry.byteSize()));
-			if (h != null) {
-				Process32FirstW(h, entry);
-				while (entry.processId() != ownId) {
-					Process32NextW(h, entry);
-				}
+		WinProcHandle? h = snapshot.raw();
+		WinProcessEntry entry = WinProcessEntry();
+		entry.setSize(u32(WinProcessEntry.byteSize()));
+		if (h != null) {
+			Process32FirstW(h, entry);
+			while (entry.processId() != ownId) {
+				Process32NextW(h, entry);
 			}
-			return i32(entry.parentProcessId());
-		} finally {
-			snapshot.close();
 		}
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
+		return i32(entry.parentProcessId());
+	} finally {
+		snapshot.close();
 	}
 }
 
-SystemError winNoNumericUserId(string op) {
-	return SystemError(SystemErrorKind.Unsupported, 0, op, "", "Windows identifies users by SID, not by number");
+PlatformError winNoNumericUserId(string op) {
+	return PlatformError(op, kind = ErrorKind.Unsupported, detail = "Windows identifies users by SID, not by number");
 }
 
 u32 platformProcessUid() {
@@ -187,7 +174,7 @@ u32 platformProcessEffectiveUid() {
 bool isWinFile(string path) {
 	try {
 		return File.info(path).isFile;
-	} catch (SystemError ignored) {
+	} catch (PlatformError ignored) {
 		return false;
 	}
 }
@@ -232,7 +219,7 @@ string winProgramPath(string program) {
 	}
 	string? found = platformFindExecutable(program);
 	if (found == null) {
-		throw SystemError(SystemErrorKind.NotFound, i32(ERROR_FILE_NOT_FOUND()), "CreateProcessW", program, "there is no such program");
+		throw PlatformError("CreateProcessW", i32(ERROR_FILE_NOT_FOUND()), program, kind = ErrorKind.NotFound, detail = "there is no such program");
 	}
 	return fullPath(found);
 }
@@ -257,14 +244,14 @@ u32 winStartFlags() {
 }
 
 /// The error for a program that `CreateProcessW` didn't start.
-SystemError winStartError(PlatformError e, string program, string? cwd) {
+PlatformError winStartError(PlatformError e, string program, string? cwd) {
 	if (cwd != null && e.code == i32(ERROR_DIRECTORY())) {
-		return SystemError.fromPlatformError(e, cwd);
+		return e.at(cwd);
 	}
 	if (e.code == i32(ERROR_BAD_EXE_FORMAT()) || e.code == i32(ERROR_EXE_MACHINE_TYPE_MISMATCH())) {
 		return notAProgram("CreateProcessW", e.code, program);
 	}
-	return SystemError.fromPlatformError(e, program);
+	return e.at(program);
 }
 
 /// The folder that a child starts in, as `CreateProcessW` takes it.
@@ -450,7 +437,7 @@ class WinRun {
 		u32 millis = left < 0 ? u32(INFINITE()) : u32(Math.min(WIN_LONGEST_WAIT, (left + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI));
 		u32 first = WaitForMultipleObjects(u32(count), handles, 0, millis);
 		if (first == u32(WAIT_FAILED())) {
-			throw SystemError.fromWin32("WaitForMultipleObjects", i32(GetLastError()), self.run.program);
+			throw PlatformError("WaitForMultipleObjects", i32(GetLastError()), self.run.program);
 		}
 		return isRunning && first == u32(WAIT_OBJECT_0());
 	}
@@ -532,6 +519,6 @@ class WinRun {
 			child.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, run.program);
+		throw e.at(run.program);
 	}
 }

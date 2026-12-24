@@ -2,7 +2,6 @@
 
 import Library.System.Clock;
 import Library.System.DirectoryBackend;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.FolderBackend;
 import Library.System.Path;
@@ -67,14 +66,14 @@ public class DirectoryWalk {
 
 	/// Whether listing `folder` failed because there is no folder any more. The error alone doesn't say so, because the system can
 	/// report the same one for a folder that is there.
-	private static bool isGone(string folder, SystemError e) {
-		if (e.kind != SystemErrorKind.NotFound && e.kind != SystemErrorKind.NotDirectory) {
+	private static bool isGone(string folder, PlatformError e) {
+		if (e.kind != ErrorKind.NotFound && e.kind != ErrorKind.NotDirectory) {
 			return false;
 		}
 		try {
 			return !File.linkInfo(folder).isDirectory;
-		} catch (SystemError missing) {
-			return missing.kind == SystemErrorKind.NotFound || missing.kind == SystemErrorKind.NotDirectory;
+		} catch (PlatformError missing) {
+			return missing.kind == ErrorKind.NotFound || missing.kind == ErrorKind.NotDirectory;
 		}
 	}
 
@@ -86,7 +85,7 @@ public class DirectoryWalk {
 		if (entered != null) {
 			try {
 				self.enter(entered, false);
-			} catch (SystemError e) {
+			} catch (PlatformError e) {
 				if (!DirectoryWalk.isGone(entered, e)) {
 					throw e;
 				}
@@ -135,7 +134,7 @@ public class Directory {
 		}
 		try {
 			Directory.create(path, mode);
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			// Someone else can have made it meanwhile, and `new/..` is there as soon as `new` is.
 			if (!Directory.isDirectory(path)) {
 				throw e;
@@ -146,7 +145,7 @@ public class Directory {
 	static bool isDirectory(string path) {
 		try {
 			return File.info(path).isDirectory;
-		} catch (SystemError ignored) {
+		} catch (PlatformError ignored) {
 			return false;
 		}
 	}
@@ -175,7 +174,7 @@ public class Directory {
 					return found;
 				}
 				found.push(entry);
-			} catch (SystemError e) {
+			} catch (PlatformError e) {
 				if (!skipUnreadable) {
 					throw e;
 				}
@@ -184,7 +183,7 @@ public class Directory {
 		return found;
 	}
 
-	/// Returns the current working directory. Throws `SystemErrorKind.Unsupported` on Web.
+	/// Returns the current working directory. Throws `ErrorKind.Unsupported` on Web.
 	public static string current() {
 		return platformCurrentDirectory();
 	}
@@ -216,13 +215,13 @@ public class Directory {
 			try {
 				Directory.create(cand, 0o700);
 				return cand;
-			} catch (SystemError e) {
-				if (e.kind == SystemErrorKind.AlreadyExists) {
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.AlreadyExists) {
 					continue;
 				}
 				throw e;
 			}
 		}
-		throw SystemError(SystemErrorKind.AlreadyExists, 0, "makeTempDir", base, "exhausted temp directory attempts");
+		throw PlatformError("makeTempDir", path = base, kind = ErrorKind.AlreadyExists, detail = "exhausted temp directory attempts");
 	}
 }

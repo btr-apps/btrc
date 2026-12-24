@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 CORE = ROOT / "stdlib" / "Core"
 
@@ -24,8 +25,7 @@ CORE = ROOT / "stdlib" / "Core"
 def make_package(tmp: Path, pkg_name: str, files: dict[str, str], use_core: bool = True) -> Path:
     pkg = tmp / pkg_name
     pkg.mkdir(parents=True, exist_ok=True)
-    deps = f'\n@path("{CORE}")\ndependency Library.Core;\n' if use_core else ""
-    (pkg / "package.btrd").write_text(f"package {pkg_name};{deps}")
+    files = {**files, "btrc.toml": f"{files.get('btrc.toml', '')}\n" + manifest(pkg_name, folders={"Library.Core": CORE} if use_core else {})}
     for rel, content in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -905,7 +905,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 ("kRawPtr", "bad.h", "kRawPtr"),
                 ("BadEnum", "bad_enum.h", "unevaluable"),
             ):
-                (pkg / "btrc.toml").write_text(
+                tables(pkg,
                     f'[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "c"\n'
                     f'header = ["{hdr}"]\nsymbols = ["{sym}"]\n'
                 )
@@ -923,13 +923,13 @@ class BindingGeneratorTests(unittest.TestCase):
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "android"\njar = ["trunc.class"]\nsymbols = ["X.y"]\n',
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "broken_c"\nconventions-file = "bad_conv.btrd"\nheader = ["bad.h"]\nsymbols = ["ok_add"]\n',
             ):
-                (pkg / "btrc.toml").write_text(bad_toml)
+                tables(pkg, bad_toml)
                 res_b = build.build(pkg, store, jobs=1)
                 self.assertTrue(any("E0144" in d for d in res_b.diagnostics), (bad_toml, res_b.diagnostics))
                 self.assertFalse(any("E0900" in d for d in res_b.diagnostics), (bad_toml, res_b.diagnostics))
 
             # Valid build -> canonical path-free report -> pin lock -> edit header -> E0145 AND report written!
-            (pkg / "btrc.toml").write_text(
+            tables(pkg,
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "c"\n'
                 'header = ["bad.h"]\nsymbols = ["ok_add"]\n'
             )
@@ -970,7 +970,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("MSG_NOSIGNAL", r.unit.consts)
         self.assertEqual(r.unit.consts["MSG_NOSIGNAL"].value, str(0x4000))
         self.assertEqual(r.unit.consts["_SC_CLK_TCK"].value, "2")
-        self.assertEqual(r.macros.get("MSG_NOSIGNAL"), "MSG_NOSIGNAL")
+        self.assertEqual(r.source.macros["MSG_NOSIGNAL"][1], "MSG_NOSIGNAL")
         self.assertNotIn("PREV_MAC", r.unit.consts)
         _, src = self._classify_emit("posix", r.unit, ["MSG_NOSIGNAL", "_SC_CLK_TCK"], [("sys/socket.h", True)])
         self.assertIn("public i64 MSG_NOSIGNAL()", src)

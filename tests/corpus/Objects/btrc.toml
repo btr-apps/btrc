@@ -1,0 +1,3 @@
+# Classes, and objects that are destroyed when their last reference is dropped.
+[package]
+name = "Objects"

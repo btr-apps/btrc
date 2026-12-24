@@ -1,24 +1,23 @@
 //! The path of the running program on Apple systems.
 
-import Library.System.Error;
 import Library.System.RawAppleDyld;
 
 const i64 EXEC_PATH_FIRST_BYTES = 1024;
 
 string currentExecutablePath() {
-	MemoryRange<i8> path = MemoryRange.allocate<i8>(EXEC_PATH_FIRST_BYTES);
+	MemoryRange<u8> path = MemoryRange.allocate<u8>(EXEC_PATH_FIRST_BYTES);
 	var (result, needed) = NSGetExecutablePath(path);
 	if (result != 0) {
 		// It has just said how long the path is.
-		path = MemoryRange.allocate<i8>(i64(needed));
+		path = MemoryRange.allocate<u8>(i64(needed));
 		var (again, _) = NSGetExecutablePath(path);
 		if (again != 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "Process.executablePath", "", "the system gave no path for this program");
+			throw PlatformError("Process.executablePath", kind = ErrorKind.Other, detail = "the system gave no path for this program");
 		}
 	}
 	i64 length = 0;
 	while (length < path.length && path[length] != 0) {
 		length += 1;
 	}
-	return string.fromBytes(path.asBytes(), length);
+	return string.fromBytes(path, length);
 }

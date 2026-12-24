@@ -5,13 +5,13 @@ subinterpreter, and its result can be cached under the hash of its input.
 """
 
 import json
-import marshal
 import os
 import threading
 from pathlib import Path
 
-from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta, ownership,
-               reader, rules, symbol_table, templates)
+from . import (bounds, changes, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
+               ownership, reader, rules, symbol_table, templates)
+from .build import kept, packed
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -21,10 +21,10 @@ from .types import Checker
 _languages: dict[tuple[str, str, str], loader.Language] = {}
 
 
-def _write_cache(cache: Path, data: bytes) -> None:
+def _write_cache(cache: Path, tables: tuple) -> None:
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
-    tmp.write_bytes(data)
+    tmp.write_bytes(packed(tables))
     os.replace(tmp, cache)
 
 
@@ -41,35 +41,31 @@ def language(job: dict) -> loader.Language:
     store_dir = Path(job["store"]) / "lang" if job.get("store") and raw_id else None
     if known in _languages:
         loaded = _languages[known]
-        if store_dir is not None and loaded._packed and loaded._cache_target:
+        if store_dir is not None and loaded._tables and loaded._cache_target:
             cache = store_dir / f"{raw_id}-{loaded._cache_target}"
             if not cache.exists():
-                _write_cache(cache, loaded._packed)
+                _write_cache(cache, loaded._tables)
         return loaded
     directory = Path(job["language"])
     chosen, selected = req, None
     cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
-    cached, packed, pruned = None, None, False
-    if cache is None or not cache.exists():
+    tables = kept(cache)[0] if cache is not None else None
+    if tables is None:
         picked = meta.select_btrd_files(directory, req)
         if picked is not None:
             chosen, selected = picked
             cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
-    if cache is not None and cache.exists():
-        try:
-            packed = cache.read_bytes()
-            meta_raw, files_raw, pruned = marshal.loads(packed)
-            cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw], pruned)
-        except (OSError, EOFError, ValueError, TypeError, IndexError):
-            cached, packed, pruned = None, None, False
-    if cached is not None:
-        loaded, pruned = loader.load(directory, cached[0], cached[1]), bool(cached[2])
+            tables = kept(cache)[0] if cache is not None else None
+    if there := tables is not None:
+        meta_raw, files_raw, pruned = tables
+        loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
+                             [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
         meta_decls = reader.read(meta.META, meta.META.name)
         scan, pruned = meta.resolve_scan(directory, selected)
         files = [(rel := str(p.relative_to(directory)), reader.read(p, rel)) for p in scan]
         if cache is not None:
-            packed = marshal.dumps((reader.pack(meta_decls), [(rel, reader.pack(d)) for rel, d in files], pruned))
+            tables = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files], pruned
         loaded = loader.load(directory, meta.Meta(meta_decls), files)
     loaded.pruned_targets = pruned
     loaded.grammar = Grammar(loaded)
@@ -87,9 +83,9 @@ def language(job: dict) -> loader.Language:
     bind_overloads(loaded)
     loaded.pattern_prelude = prelude_uses(loaded)
     loaded.pattern_heads = overload_heads(loaded)
-    loaded._packed, loaded._cache_target = packed, chosen
-    if packed is not None and cache is not None and not cache.exists():
-        _write_cache(cache, packed)
+    loaded._tables, loaded._cache_target = tables, chosen
+    if tables is not None and not there:
+        _write_cache(cache, tables)
     _languages[known] = loaded
     if chosen and chosen != req:
         _languages[job["language"], raw_id, chosen] = loaded
@@ -200,7 +196,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
     """For each feature: the @prelude types it requires. For each pattern: the @prelude types and
     operator member names any of its overloads or their shorthand bodies may use."""
     known = set(language.prelude.values())
-    required, possible, ops, refs = {}, {}, {}, {}
+    required, possible, ops, refs, maybe = {}, {}, {}, {}, {}
     for feature in language.features:
         specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of),
                  *(p.subtype for p in feature.parameters if p.subtype)]
@@ -211,6 +207,8 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
             body_prelude(language, each, direct, patterns)
         setter = language.setters.get(feature.name)
+        maybe[feature.name] = {feature.otherwise, *((setter.part, setter.part_call) if setter else ())} - {None}
+        patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name in maybe[feature.name]}
         direct_ops = ({language.setter_operators[setter.name][0]}
                       if setter is not None and setter.name in language.setter_operators else set())
         direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}
@@ -223,16 +221,14 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         for feature in language.features:
             for pattern in refs[feature.name]:
                 overloads = language.grammar.patterns[pattern]
-                must = (set() if pattern in language.pattern_operators
+                must = (set() if pattern in language.pattern_operators or overloads[0].name in maybe[feature.name]
                         else set.intersection(*(required[each.name] for each in overloads)))
                 may = set().union(*(possible[each.name] for each in overloads))
                 op_may = set().union(*(ops[each.name] for each in overloads))
-                if not (must <= required[feature.name] and may <= possible[feature.name]
-                        and op_may <= ops[feature.name]):
-                    required[feature.name] |= must
-                    possible[feature.name] |= may
-                    ops[feature.name] |= op_may
-                    changed = True
+                for names, more in ((required, must), (possible, may), (ops, op_may)):
+                    if not more <= names[feature.name]:
+                        names[feature.name] |= more
+                        changed = True
                 if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
                     named_feat.add(feature.name)
                     changed = True
@@ -446,12 +442,13 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         ownership.check(checker, checked)
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
+        changes.confirm(checker, checked)
         extra = {"effects": eff} if eff else {}
         extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if const_static is not None:
             extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
-            return encode({**NOTHING, "diagnostics": [], **extra})
+            return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
@@ -460,15 +457,15 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        extra |= {"entries": runs} if runs else {}
+        extra.update({key: found for key, found in (("entries", runs), ("fails", sorted(writer.fails))) if found})
     except symbol_table.CheckError as error:
         found = {max((token for token, name in checker.relied.items() if name == each and token < start), default=None)
                  for each, start in (checker.in_closures(tree) if checker.relied else ())}
         if found := found - mutated - {None}:
             return check(job, mutated | found)
-        return encode({"diagnostics": [lowering.located(error)]})
+        return encode({"diagnostics": [lowering.located(error)], **checker.table.asked()})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
-                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra})
+                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra, **checker.table.asked()})
 
 
 def written(data: dict | list) -> str:

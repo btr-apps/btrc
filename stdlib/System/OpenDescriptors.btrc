@@ -1,8 +1,7 @@
 //! The open descriptors of this program on Linux and Android.
 
-import Interop.Posix.Raw;
 import Library.Core.Bytes.Bytes;
-import Library.System.Error;
+import Library.Interop.Posix.Raw;
 import Library.System.RawDescriptors;
 
 const i32 FIRST_OTHER_FD = 3;
@@ -28,7 +27,7 @@ Vector<i32> inheritedDescriptors() {
 		}
 	} catch (PlatformError e) {
 		if (e.code != i32(ENOENT())) {
-			throw SystemError.fromPlatformError(e, "/proc/self/fd");
+			throw e.at("/proc/self/fd");
 		}
 	}
 	return found;

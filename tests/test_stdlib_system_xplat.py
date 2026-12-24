@@ -1,4 +1,4 @@
-"""Comprehensive 7-target verification for `Library.System`, `Interop.Windows`, and `Interop.Web`.
+"""Comprehensive 7-target verification for `Library.System`, `Library.Interop.Windows`, and `Library.Interop.Web`.
 
 Binds and compiles as strict C11 against each system's own headers, which `tests/real_headers.py` finds. A system whose
 headers aren't on this machine is named as NOT TESTED at the end.
@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests import native_macos, real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -43,19 +44,13 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WinSysApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WinSysApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Interop.Windows;\n"
-            )
-            (app / "Main.btrc").write_text("""import Interop.Windows.WideString;
-import Interop.Windows.Win32;
+            (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
+            (app / "Main.btrc").write_text("""import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
 import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.Path;
@@ -68,7 +63,6 @@ import Library.System.SignalTable;
 import Library.System.Sync;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
-import Library.System.WorkScheduler;
 
 void main() {
 	i64 mono = Clock.monotonicNanos();
@@ -76,18 +70,15 @@ void main() {
 	Clock.sleepMillis(1);
 	Clock.waitMillis(1);
 
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
-	mu.withLock(() => { cv.wakeAll(); });
+	{ MutexGuard<bool> guard = isReady.lock(); guard.value = true; cv.wakeAll(); }
 	BlockingQueue<i64> bq = BlockingQueue<i64>(4);
 	bq.tryPush(7);
 	bq.close();
-	WorkScheduler ws = WorkScheduler(1, 2);
-	try {
-		ws.submit(WorkPriority.Visible, () => {});
-	} finally {
-		ws.close();
-	}
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(1, 2), 4, (i64 number, RunningJob job) => {});
+	jobs.add(1);
+	jobs.close();
 
 	PowerState ps = PowerState.current();
 	Env.set("BTRC_WIN_TEST", "1");
@@ -157,7 +148,7 @@ void main() {
                 self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
                 self.assertTrue(r_app.outputs)
 
-                joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.System" in p or "Interop.Windows" in p)
+                joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.System" in p or "Library.Interop.Windows" in p)
                 for api in (
                     "QueryPerformanceCounter",
                     "QueryPerformanceFrequency",
@@ -242,19 +233,13 @@ void main() {
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WebSysApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WebSysApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Interop.Web;\n"
-            )
-            (app / "Main.btrc").write_text("""import Interop.Web.WebPlatform;
-import Interop.Web.WebSystem;
+            (app / "btrc.toml").write_text(manifest("WebSysApp", "Library.Core", "Library.System", "Library.Interop.Web"))
+            (app / "Main.btrc").write_text("""import Library.Interop.Web.WebPlatform;
+import Library.Interop.Web.WebSystem;
 import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.PlatformTable;
@@ -265,13 +250,12 @@ import Library.System.ProcessMetrics;
 import Library.System.Sync;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
-import Library.System.WorkScheduler;
 
 bool isUnsupported(Function<void()> action) {
 	try {
 		action();
-	} catch (SystemError e) {
-		return e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		return e.kind == ErrorKind.Unsupported;
 	}
 	return false;
 }
@@ -286,25 +270,21 @@ void main() {
 	bool hostNameUnsupported = isUnsupported(() => { Env.hostName(); });
 	bool cwdUnsupported = isUnsupported(() => { Directory.current(); });
 
-	WorkScheduler ws = WorkScheduler(2, 2);
-	bool singleThread = false;
-	try {
-		singleThread = ws.workerCount == 0;
-		ws.submit(WorkPriority.Visible, () => {});
-	} finally {
-		ws.close();
-	}
+	// Without threads a job runs when the program says that it has time.
+	Atomic<i64> ran = Atomic<i64>(0);
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(2, 2), 4, (i64 number, RunningJob job) => { ran.add(number); });
+	jobs.add(5);
+	bool singleThread = !Runtime.hasThreads() && ran.get() == 0 && runNextJob() && !runNextJob() && ran.get() == 5;
+	jobs.close();
 
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
 	bool waitUnsupported = false;
-	mu.lock();
+	MutexGuard<bool> guard = isReady.lock();
 	try {
-		cv.wait(mu);
+		cv.wait(guard);
 	} catch (StateError e) {
 		waitUnsupported = e.message().contains("unsupported");
-	} finally {
-		mu.unlock();
 	}
 
 	PowerState ps = PowerState.current();
@@ -319,8 +299,8 @@ void main() {
 	bool envSetUnsupported = false;
 	try {
 		Env.set("BTRC_WEB_KEY", "ok");
-	} catch (SystemError e) {
-		envSetUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		envSetUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool envBadName = false;
 	try {
@@ -336,26 +316,26 @@ void main() {
 		File f = File.openRead("demo.txt");
 		f.close();
 		fileUnsupported = false;
-	} catch (SystemError e) {
-		fileUnsupported = fileUnsupported && e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		fileUnsupported = fileUnsupported && e.kind == ErrorKind.Unsupported;
 	}
 	bool dirUnsupported = false;
 	try {
 		Directory.list("/");
-	} catch (SystemError e) {
-		dirUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		dirUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool procUnsupported = false;
 	try {
 		Process.run("echo");
-	} catch (SystemError e) {
-		procUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		procUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool exeUnsupported = false;
 	try {
 		Process.executablePath();
-	} catch (SystemError e) {
-		exeUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		exeUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool shellWordsOk = ShellWords.quote("a b") == "'a b'";
 
@@ -363,8 +343,8 @@ void main() {
 	try {
 		MappedFile mf = MappedFile.openReadOnly("demo.bin");
 		mf.close();
-	} catch (SystemError e) {
-		mmapUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		mmapUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
@@ -384,7 +364,7 @@ void main() {
             self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
             self.assertTrue(r_app.outputs)
 
-            joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Interop.Web" in p or "Library.System" in p)
+            joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
             for marker in (
                 'import_module("Performance"), import_name("now")',
                 'import_module("Performance"), import_name("timeOrigin")',
@@ -435,10 +415,8 @@ void main() {
             td = Path(raw)
             app = td / "MmapLiveApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package MmapLiveApp;\ndependency Library.Core;\ndependency Library.System;\n"
-            )
-            (app / "Main.btrc").write_text("""import Library.System.{Directory, Error, File, MappedFile, Path};
+            (app / "btrc.toml").write_text(manifest("MmapLiveApp", "Library.Core", "Library.System"))
+            (app / "Main.btrc").write_text("""import Library.System.{Directory, File, MappedFile, Path};
 
 void main() {
 	string dir = Directory.makeTempDir("btrc_mmap_");
@@ -493,8 +471,8 @@ void main() {
 		try {
 			MappedFile bad = MappedFile.openReadOnly(dir);
 			bad.close();
-		} catch (SystemError e) {
-			dirErrOk = e.kind == SystemErrorKind.IsDirectory;
+		} catch (PlatformError e) {
+			dirErrOk = e.kind == ErrorKind.IsDirectory;
 		}
 
 		Console.print(f"{lenOk}:{byteOk}:{sliceOk}:{copyOk}:{oobOk}:{negCountOk}:{emptyOk}:{dirErrOk}");

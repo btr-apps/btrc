@@ -1,12 +1,11 @@
 //! The processes of Linux and Android, from `/proc`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
-import Library.System.FolderBackend;
-import Library.System.Error;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.System.File;
+import Library.System.FolderBackend;
 import Library.System.PidFd;
 import Library.System.ProcFile;
 import Library.System.ProcessFacts;
@@ -29,7 +28,7 @@ const i64 STAT_STARTED = 19;
 bool canSeeProcesses() {
 	try {
 		return File.readLink("/proc/self") == f"{processId()}";
-	} catch (SystemError none) {
+	} catch (PlatformError none) {
 		return false;
 	}
 }
@@ -123,7 +122,7 @@ Vector<string> threadFolders(i32 pid) {
 		for item in posixListFolder(f"/proc/{pid}/task") {
 			folders.push(f"/proc/{pid}/task/{item.name}");
 		}
-	} catch (SystemError gone) {}
+	} catch (PlatformError gone) {}
 	return folders;
 }
 
@@ -139,7 +138,7 @@ bool? belongsToAnotherRun(i32 pid) {
 	for folder in threadFolders(pid) {
 		try {
 			return File.readLink(f"{folder}/exe") == File.readLink("/proc/self/exe") && File.readBytes(f"{folder}/cmdline") == File.readBytes("/proc/self/cmdline");
-		} catch (SystemError hidden) {}
+		} catch (PlatformError hidden) {}
 	}
 	return null;
 }
@@ -160,7 +159,7 @@ bool? holdsPipe(i32 pid, Vector<string> names) {
 					if (names.contains(File.readLink(f"{folder}/fd/{item.name}"))) {
 						return true;
 					}
-				} catch (SystemError closed) {
+				} catch (PlatformError closed) {
 					hasClosedOne = true;
 				}
 			}
@@ -170,7 +169,7 @@ bool? holdsPipe(i32 pid, Vector<string> names) {
 				return hasClosedOne ? null : false;
 			}
 		}
-	} catch (SystemError hidden) {}
+	} catch (PlatformError hidden) {}
 	return null;
 }
 

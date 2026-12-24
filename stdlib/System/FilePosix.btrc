@@ -1,10 +1,9 @@
-//! POSIX filesystem provider backing `Library.System.File` via `Interop.Posix`.
+//! POSIX filesystem provider backing `Library.System.File` via `Library.Interop.Posix`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
-import Library.System.Error;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 import Library.System.File;
 import Library.System.FileSync;
 import Library.System.FolderBackend;
@@ -39,7 +38,7 @@ class PlatformFileHandle {
 		try {
 			return PlatformFileHandle(FileDescriptor(open(path, flags | i32(O_CLOEXEC()), mode)), path);
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
+			throw e.at(path);
 		}
 	}
 
@@ -48,7 +47,7 @@ class PlatformFileHandle {
 		PlatformFileHandle file = PlatformFileHandle.openChecked(path, i32(O_RDONLY()), 0);
 		try {
 			if (file.fileInfo().isDirectory) {
-				throw SystemError.fromErrno("open", i32(EISDIR()), path);
+				throw PlatformError("open", i32(EISDIR()), path);
 			}
 		} catch (IError e) {
 			file.close();
@@ -87,10 +86,10 @@ class PlatformFileHandle {
 			try {
 				return self.fd.readBytes(buffer);
 			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+				if (e.kind == ErrorKind.Interrupted) {
 					continue;
 				}
-				throw SystemError.fromPlatformError(e, self.filePath);
+				throw e.at(self.filePath);
 			}
 		}
 		return 0;
@@ -102,7 +101,7 @@ class PlatformFileHandle {
 				return self.fd.preadBytes(buffer, offset);
 			} catch (PlatformError e) {
 				if (e.code != i32(EINTR())) {
-					throw SystemError.fromPlatformError(e, self.filePath);
+					throw e.at(self.filePath);
 				}
 			}
 		}
@@ -115,7 +114,7 @@ class PlatformFileHandle {
 				return self.fd.pwriteBytes(data, offset);
 			} catch (PlatformError e) {
 				if (e.code != i32(EINTR())) {
-					throw SystemError.fromPlatformError(e, self.filePath);
+					throw e.at(self.filePath);
 				}
 			}
 		}
@@ -130,10 +129,10 @@ class PlatformFileHandle {
 			try {
 				return self.fd.writeBytes(data);
 			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+				if (e.kind == ErrorKind.Interrupted) {
 					continue;
 				}
-				throw SystemError.fromPlatformError(e, self.filePath);
+				throw e.at(self.filePath);
 			}
 		}
 		return 0;
@@ -153,7 +152,7 @@ class PlatformFileHandle {
 		try {
 			return self.fd.seek(offset, whence);
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -161,7 +160,7 @@ class PlatformFileHandle {
 		try {
 			syncDescriptor(self.fd.raw());
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -169,7 +168,7 @@ class PlatformFileHandle {
 		try {
 			self.fd.truncate(length);
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -177,7 +176,7 @@ class PlatformFileHandle {
 		try {
 			return fstat(self.fd.raw());
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -205,7 +204,7 @@ void platformCopyMark(string from, PlatformFileHandle to) {
 	try {
 		copyMark(from, to.raw());
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, to.filePath);
+		throw e.at(to.filePath);
 	}
 }
 
@@ -213,7 +212,7 @@ FileStat posixStat(string path) {
 	try {
 		return stat(path);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -221,7 +220,7 @@ bool platformFileExists(string path) {
 	try {
 		posixStat(path);
 		return true;
-	} catch (SystemError ignored) {
+	} catch (PlatformError ignored) {
 		return false;
 	}
 }
@@ -239,7 +238,7 @@ FileInfo platformFileLinkInfo(string path) {
 	try {
 		return posixInfo(lstat(path));
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -253,9 +252,9 @@ void platformFileRemove(string path) {
 			info = lstat(path);
 		} catch (PlatformError ignored) {}
 		if (isKind(info, S_IFDIR())) {
-			throw SystemError.fromErrno("unlink", i32(EISDIR()), path);
+			throw PlatformError("unlink", i32(EISDIR()), path);
 		}
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -263,7 +262,7 @@ void platformFileRename(string from, string to) {
 	try {
 		rename(from, to);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, to);
+		throw e.at(to);
 	}
 }
 
@@ -271,7 +270,7 @@ void platformFileSetPermissions(string path, u32 mode) {
 	try {
 		chmod(path, mode);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -280,7 +279,7 @@ void platformFileHardLink(string path, string newName) {
 	try {
 		linkat(i32(AT_FDCWD()), path, i32(AT_FDCWD()), newName, 0);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, newName);
+		throw e.at(newName);
 	}
 }
 
@@ -288,15 +287,15 @@ void platformFileSymlink(string target, string linkPath) {
 	try {
 		symlink(target, linkPath);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, linkPath);
+		throw e.at(linkPath);
 	}
 }
 
 string platformFileRealPath(string path) {
 	try {
-		return realpath(path, MemoryRange.allocate<i8>(PATH_MAX()));
+		return realpath(path, MemoryRange.allocate<u8>(PATH_MAX()));
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -305,8 +304,8 @@ string platformFileReadLink(string path) {
 		return readLink(path);
 	} catch (PlatformError e) {
 		if (e.code == i32(ERANGE())) {
-			throw SystemError(SystemErrorKind.InvalidPath, e.code, "readLink", path, "symlink target too long");
+			throw PlatformError("readLink", e.code, path, kind = ErrorKind.InvalidPath, detail = "symlink target too long");
 		}
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }

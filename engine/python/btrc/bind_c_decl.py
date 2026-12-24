@@ -164,7 +164,8 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
                                      "returns_retained", "returns_not_retained", "consumed"))
     s_skip_p = s_ign | s_avail | s_in_r | s_out_w
     ang = match_angles(toks) if (allow_angle and "<" in toks) else {}
-    last_star, idx, n = -1, 0, len(toks)
+    last_star, idx, n, kind, s_mode, s_kind = (
+        -1, 0, len(toks), "", conv.syntax_set("attribute_mode"), conv.syntax_set("attribute_type"))
     while idx < n:
         if idx in ang:
             idx = ang[idx]
@@ -215,10 +216,15 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
         elif t in s_bare or t in s_stor:
             i += 1
         elif t in s_ign:
-            i = skip_balanced(toks, i + 1, "(", ")") if i + 1 < n and toks[i + 1] == "(" else i + 1
+            end = skip_balanced(toks, i + 1, "(", ")") if i + 1 < n and toks[i + 1] == "(" else i + 1
+            kind, i = next((toks[j + 2 * (toks[j] in s_mode)] for j in range(i, end - 2)
+                            if toks[j] in s_kind or toks[j] in s_mode and toks[j + 1] == "("), kind), end
         else:
             out.append(t)
             i += 1
+    if kind:  # another type than its words say, and none that is known if no rule has it
+        rule = next((each for each in conv.rules_of("mode") if kind in each["names"].split(",")), {"of": "", "to": ""})
+        out = ([] if rule["of"] in out else [kind]) + [rule["to"] if tok == rule["of"] else tok for tok in out]
     return out, meta
 
 
@@ -290,14 +296,16 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0
         if lp > 0 and lp + 1 < len(cl) and (cl[lp + 1] == "*" or cl[lp + 1] in reader.s_block):
             if (rp1 := matched_close(cl, lp, "(", ")")) > 0:
                 if (rp1 < len(cl) and cl[rp1] == "(") or cl[lp + 1] in reader.s_block:
-                    pname = cl[lp + 2] if lp + 2 < rp1 - 1 and cl[lp + 2].isidentifier() else ""
+                    inner = [tok for tok in cl[lp + 2:rp1 - 1] if tok not in s_qual]
+                    pname = next(filter(str.isidentifier, inner), "")
                     rp2 = (matched_close(cl, rp1, "(", ")") - 1
                            if rp1 < len(cl) and cl[rp1] == "(" else rp1)
                     fp_p, fp_v = (parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull, depth + 1)
                                   if rp2 > rp1 else ([], False))
                     fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
-                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"],
-                                      in_nonnull_region=assume_nonnull)
+                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=None if "*" in inner else fn,
+                                      nullable=meta["nullable"], in_nonnull_region=assume_nonnull,
+                                      array_len=0 if "[" in inner else None)
                     params.append(RawParam(pname, tref))
                     continue
                 if rp1 == len(cl):

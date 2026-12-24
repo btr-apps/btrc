@@ -1,8 +1,7 @@
 //! The environment, machine name and page size on Linux and Android.
 
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
-import Library.System.Error;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.System.RawEnviron;
 import Library.System.RawPosix;
 
@@ -15,29 +14,17 @@ string? lookupHostEnv(string name) {
 
 /// Sets a live process environment variable on Linux/Android targets.
 void setHostEnv(string name, string value) {
-	try {
-		setEnv(name, value, true);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	setEnv(name, value, true);
 }
 
 /// Unsets a live process environment variable on Linux/Android targets.
 void unsetHostEnv(string name) {
-	try {
-		unsetEnv(name);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	unsetEnv(name);
 }
 
 /// Returns the Linux/Android host machine name.
 string hostMachineName() {
-	try {
-		return hostName();
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	return hostName();
 }
 
 /// Returns the Linux/Android virtual memory page size in bytes.

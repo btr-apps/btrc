@@ -1,11 +1,12 @@
 """Builds a package. This module decides, from one stat of each file, whether anything changed
 since the package's last build. Only when something did does it load the rest of the engine (run.py
-and the queries on top of it), so a build that changes nothing imports nothing but `os`, `time` and
-`marshal`.
+and the queries on top of it), so a build that changes nothing imports nothing but `os`, `sys`, `time`
+and `marshal`.
 """
 
 import marshal
 import os
+import sys
 import time
 
 ENGINE = os.path.dirname(os.path.abspath(__file__))
@@ -13,10 +14,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(ENGINE)))
 META = os.path.join(ROOT, "spec", "schema.btrd")
 LANGUAGE = os.path.join(ROOT, "spec")
 
-# Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from
-# these, so they're part of the compiler's identity.
-COMPILER_ENVIRONMENT = ("BTRC_CC", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING",
-                        "SDKROOT", "MACOSX_DEPLOYMENT_TARGET")
+# Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from some of
+# these, and others say where headers, libraries and programs are, so they're part of the compiler's identity.
+COMPILER_ENVIRONMENT = ("BTRC_CC", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING", "SDKROOT", "DEVELOPER_DIR",
+                        "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH")
+
+# How a file begins that btrc keeps for itself, in a store or in a build folder. What begins in another way counts as
+# not there, so this is another number whenever one of those files has something else in it.
+FORM = b"btrc 2.%d\n" % marshal.version
+UNLOCKED: set[str] = set()  # the packages of which this process said that nothing keeps other builds apart
 
 
 class Step:
@@ -47,8 +53,8 @@ class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
     def __init__(self, package: str, language: str, target: str = "", profile: str = "", check_only: bool = False):
-        self.language, self.roots, self.target, self.profile, self.check_only = (
-            language, (package,), target, profile, check_only)
+        self.package, self.language, self.roots, self.target, self.profile, self.check_only = (
+            package, language, (package,), target, profile, check_only)
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd",)) if p != os.path.join(language, "schema.btrd"))
         self.engine = python + [META] + btrd
@@ -78,10 +84,7 @@ class Inputs:
         folders of the package and of the packages it depends on, with the package last."""
         self.suffixes, self.roots = tuple(suffixes), tuple(roots or self.roots)
         self.packages = [
-            (root, sorted(sources(root, root, self.suffixes)) + [
-                p for name in ("btrc.toml", "btrc.lock") if os.path.isfile(p := os.path.join(root, name))
-            ] if os.path.isdir(root) else [])
-            for root in self.roots
+            (root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else []) for root in self.roots
         ]
 
     def files(self, compiles: bool = True) -> list[str]:
@@ -93,20 +96,67 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
           profile: str = "", check_only: bool = False) -> Result:
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
-    resolved = target or read_default_target(package)
-    last = None if check_only else (read_record(package, resolved, profile) if resolved else None)
-    inputs = Inputs(package, language, target, profile, check_only)
-    # The extension of a package's source files comes from the language, which this module doesn't
-    # read: the last build recorded it, and a build that has work to do reads it again.
-    suffixes = last and last.get("suffixes")
-    if suffixes and not check_only:
-        inputs.find(suffixes, last.get("roots"))
-        if last is not None and unchanged(last, inputs, store, resolved, profile):
-            steps = [Step(stage, name, False) for stage, name in last["steps"]]
-            return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started,
-                          outputs=last.get("outputs_list", ()))
-    from .program import Program
-    return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
+    lock = None
+    try:
+        while True:
+            resolved = target or kept(os.path.join(package, "build", "default-target"))[0]
+            last = kept(state_path(package, resolved, profile))[0] if resolved and not check_only else None
+            inputs = Inputs(package, language, target, profile, check_only)
+            # The extension of a package's source files comes from the language, which this module doesn't
+            # read: the last build recorded it, and a build that has work to do reads it again.
+            if last is not None:
+                inputs.find(last["suffixes"], last["roots"])
+                if unchanged(last, inputs, store, resolved, profile):
+                    steps = [Step(stage, name, False) for stage, name in last["steps"]]
+                    return Result(steps, last["diagnostics"], last["executable"], 0, 0,
+                                  time.perf_counter() - started, outputs=last["outputs_list"])
+            if check_only or lock is not None:
+                break
+            lock = alone(package)  # and then it looks again: the build that it waited for can have done its work
+        from .program import Program
+        return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def alone(package: str) -> int:
+    """Waits until no other build writes to a package's build folder. The next one waits until the file that this
+    returns is closed, and the system closes it when the process dies. It keeps processes apart, and not two threads of
+    one process that build the same package. All targets and profiles have one lock, since the profiles of a target
+    share `build/bindings`."""
+    os.makedirs(os.path.join(package, "build"), exist_ok=True)
+    path, tries, refused = os.path.join(package, "build", "lock"), 0, 0
+    lock = None if os.name == "nt" else os.open(path, os.O_CREAT | os.O_RDWR)
+    while True:
+        try:
+            if lock is not None:
+                os.lockf(lock, os.F_TLOCK, 0)
+                return lock
+            # Windows deletes no file that a process has open. So this deletes what a build left that has ended, and
+            # only one process can make the file again.
+            if os.path.exists(path):
+                os.unlink(path)
+            return os.open(path, os.O_CREAT | os.O_EXCL)
+        except (BlockingIOError, PermissionError, FileExistsError, FileNotFoundError) as error:
+            # Windows' error 32 is a file that a process has open. It refuses one that is being deleted too, but not for
+            # long, and a folder where nobody can write each time.
+            shut = lock is None and isinstance(error, PermissionError) and error.winerror != 32
+            refused = refused + 1 if shut else 0
+            if refused == 20:
+                raise
+            tries += 1
+            if tries == 100:
+                print(f"waiting for another build of {package}", file=sys.stderr)
+            time.sleep(0.015)
+        except OSError as error:  # a network drive can have no locks
+            if lock is None:
+                raise
+            if package not in UNLOCKED:
+                UNLOCKED.add(package)
+                print(f"{error.strerror}: nothing keeps another build of {package} apart from this one",
+                      file=sys.stderr)
+            return lock
 
 
 def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str = "") -> bool:
@@ -116,66 +166,69 @@ def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str 
     compiles = last.get("compiles", True)
     cur_env = (inputs.environment if compiles else
                ({"SDKROOT": os.environ.get("SDKROOT", "")} if last.get("environment") else {}))
-    if (last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
+    if (last["roots"][-1] != inputs.package  # a copy of a package can have the build folder of another
+            or last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
             or last.get("list") != inputs.files(compiles)
             or last.get("environment") != cur_env
-            or any(os.path.exists(p) for p in last.get("absent_inputs", ()))):
+            or any(os.path.exists(p) for p in last.get("absent_inputs", ()))
+            or any(folder_of(p) != folder for p, folder in last["folders"].items())):
         return False
     saved = last["saved"]
-    for stamps in (last["inputs"], last["outputs"]):
+    for stamps in (last["inputs"], last["outputs"], last["watched"], last["tools"][0]):
         for path, stamp in stamps.items():
             try:
                 status = os.stat(path)
             except OSError:
+                if stamp is None:
+                    continue
                 return False
-            if status.st_size != stamp[0] or status.st_mtime_ns != stamp[1] or status.st_ino != stamp[2] \
-                    or status.st_mtime_ns >= saved:
+            if stamp is None or status.st_size != stamp[0] or status.st_mtime_ns != stamp[1] \
+                    or status.st_ino != stamp[2] or status.st_mtime_ns >= saved:
                 return False
     return True
-
-
-def read_default_target(package: str) -> str:
-    try:
-        with open(os.path.join(package, "build", "default-target"), "rb") as file:
-            return file.read().decode("ascii").strip()
-    except (OSError, UnicodeDecodeError):
-        return ""
-
-
-def write_default_target(package: str, target: str) -> None:
-    path = os.path.join(package, "build", "default-target")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}"
-    with open(tmp, "wb") as file:
-        file.write(target.encode("ascii"))
-    os.replace(tmp, path)
 
 
 def tagged(*parts: str) -> str:
     return ".".join(filter(None, parts))
 
 
-def record_path(package: str, target: str = "", profile: str = "") -> str:
-    return os.path.join(package, "build", tagged("last-build", target, profile))
+def state_path(package: str, target: str = "", profile: str = "") -> str:
+    return os.path.join(package, "build", tagged("state", target, profile))
 
 
-def read_record(package: str, target: str = "", profile: str = "") -> dict | None:
+def packed(value, more=None) -> bytes:
+    """What `kept` reads: a value, and a second one that not every reader needs. In one file they are always of one
+    build, when several run at once."""
+    parts = marshal.dumps(value), marshal.dumps(more)
+    return b"".join((FORM, *(len(part).to_bytes(8, "little") for part in parts), *parts))
+
+
+def kept(path: str | os.PathLike, whole: bool = False) -> tuple:
+    """The value that this version of btrc keeps in a file, and with `whole` the second one too. Both are None if the
+    file isn't there, if another version wrote it, or if a full disk or a power cut left a part of it."""
     try:
-        with open(record_path(package, target, profile), "rb") as file:
-            record = marshal.loads(file.read())
-    except (OSError, EOFError, ValueError, TypeError):
+        with open(path, "rb") as file:
+            if file.read(len(FORM)) == FORM:
+                first, second = (int.from_bytes(file.read(8), "little") for _ in range(2))
+                if os.stat(file.fileno()).st_size == len(FORM) + 16 + first + second:
+                    return marshal.loads(file.read(first)), marshal.loads(file.read()) if whole else None
+    except (OSError, EOFError, ValueError, TypeError, MemoryError):
+        pass
+    return None, None
+
+
+def stamp_of(file: str | int) -> list | None:
+    """What shows that a file or a folder is another one now, or was written."""
+    try:
+        status = os.stat(file)
+    except OSError:
         return None
-    return record if isinstance(record, dict) else None
+    return [status.st_size, status.st_mtime_ns, status.st_ino]
 
 
-def write_record(package: str, record: dict, target: str = "", profile: str = "") -> None:
-    """Saves what this build read, wrote and reported, in the package's build directory."""
-    path = record_path(package, target, profile)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temporary = f"{path}.{os.getpid()}"
-    with open(temporary, "wb") as file:
-        marshal.dump(record, file)
-    os.replace(temporary, path)
+def folder_of(path: str) -> tuple | None:
+    """Which folder a path leads to: its inode and its device. What is in it doesn't matter."""
+    return os.stat(path)[1:3] if os.path.isdir(path) else None
 
 
 def engine_files(directory: str):
@@ -195,6 +248,13 @@ def sources(directory: str, root: str, suffixes: tuple):
                 yield from sources(entry.path, root, suffixes)
         elif entry.name.endswith(suffixes):
             yield entry.path
+
+
+def stdlib_files(folder: str = os.path.join(ROOT, "stdlib")) -> list[str]:
+    """The folders under `stdlib/`, each with the manifest that is in it or can come to be in it."""
+    inside = sorted(each.path for each in os.scandir(folder) if each.is_dir(follow_symlinks=False)
+                    and each.name != "build") if os.path.isdir(folder) else []
+    return [folder, os.path.join(folder, "btrc.toml"), *(path for each in inside for path in stdlib_files(each))]
 
 
 def executable_on_path(name: str) -> str | None:

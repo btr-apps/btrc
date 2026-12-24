@@ -10,6 +10,7 @@ import unittest
 
 from test_build import HELLO, ROOT, Workspace
 from test_language import COUNTERS, GEOMETRY, Case
+from manifests import manifest, tables
 
 LANGUAGE = [(ROOT / "spec" / name).read_text().splitlines() for name in ("language/btrc.btrd", "targets/c.btrd")]
 ADDED, ADDED_C = len(LANGUAGE[0]) + 2, len(LANGUAGE[1]) + 2  # the line that a test's addition to each file starts on
@@ -552,7 +553,7 @@ class LanguageFiles(Case):
                      '\n@irreducible("keep value;")\nStatement keep(Widget value);\n')
         self.refused(f"language/btrc.btrd:{ADDED}: 'keep': its result, Widget, is no node, type or type parameter",
                      '\n@irreducible("keep value;")\nWidget keep(bool value);\n')
-        self.refused(f"language/btrc.btrd:{ADDED}: a language's files don't declare a `package`", "\npackage Hello;\n")
+        self.refused(f"language/btrc.btrd:{ADDED}: a language's files don't declare a `package`", "\npackage Hello ;\n")
         self.refused(f"language/btrc.btrd:{ADDED}: @range takes two numbers, and @precision a whole number",
                      "\n@is(value) @range(0, 1) @precision(1.5)\ntype half;\n")
 
@@ -677,7 +678,7 @@ class LanguageFiles(Case):
 
     def test_a_feature_can_declare_a_function_that_the_target_supplies(self):
         workspace = self.language(*self.SUPPLIED)
-        workspace.write("package.btrd", "@native\npackage Hello;\n")
+        workspace.write("btrc.toml", manifest("Hello", native=True))
         workspace.main("Place<i64>? place = null;", "Console.print(twice(4) + 1);", "Console.print(place == null);",
                        before="supplied i64 twice(i64 n);\n\n")
         result = workspace.build()
@@ -687,8 +688,8 @@ class LanguageFiles(Case):
         self.assertIn("(int64_t)((uint64_t)(4 * 2) + (uint64_t)1)", workspace.c("Hello.Program"))
         self.assertNotIn("twice", workspace.c("Hello.Program"))
         # Only a package that says `@native` can declare one, or name a type that is for such packages.
-        only = "error E0123: only a package that says @native can"
-        workspace.write("package.btrd", "package Hello;\n")
+        only = "error E0123: only a package with `native = true` can"
+        workspace.write("btrc.toml", manifest("Hello"))
         self.assertEqual(workspace.build().diagnostics, [
             f"Program.btrc:1:1: {only} declare a function with 'supplied'", f"Program.btrc:4:2: {only} name 'Place'"])
         one = "a @native feature declares a function, and has no @body"
@@ -849,6 +850,22 @@ class LanguageFiles(Case):
         # Unknown --target reports cleanly.
         self.assertEqual(workspace.build(target="missing").diagnostics,
                          ["error E0003: btrc: unknown target 'missing'"])
+
+    def test_a_target_says_which_macros_its_c_compiler_defines(self):
+        for macros, expected in (
+                ('"WIDTH=2", "TWICE(x)=((x) * 2)"', []),
+                ('"WIDTH"', ["btrc.toml: error E0144: Hello.Raw: symbol 'LIMIT' not found in declared headers/sources"]),
+                ('"2=WIDTH"', [f"btrc.toml: error E0144: targets/c.btrd:{TARGET}: @predefined takes macros as `-D` does, not '2=WIDTH'"]),
+                ('"WIDTH=2", 4', [f"btrc.toml: error E0144: targets/c.btrd:{TARGET}: @predefined takes macros as `-D` does, not '4'"])):
+            workspace = self.language()
+            path = workspace.language / "targets" / "c.btrd"
+            path.write_text(path.read_text().replace("@flags(", f"@predefined({macros})\n@flags(", 1))
+            tables(workspace.package, '[[native.bindings]]\nmodule = "Hello.Raw"\nconventions = "c"\nheader = ["raw.h"]\n'
+                                      'symbols = ["LIMIT"]\n')
+            # The machine's own compiler doesn't have these macros, so it takes the second LIMIT, which no binding can have.
+            workspace.write("raw.h", "#if defined(TWICE) && WIDTH == 2\n#define LIMIT 40\n#else\n#define LIMIT 40.5\n#endif\n")
+            workspace.main("i64 limit = LIMIT();", before="import Hello.Raw;\n\n")
+            self.assertEqual(expected, [line for line in workspace.build().diagnostics if "E0112" not in line])
 
     def test_a_wrong_shorthand_is_refused(self):
         # A body evaluates each expression it is given exactly once. Only a shorthand that is an expression

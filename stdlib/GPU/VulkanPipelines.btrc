@@ -1,0 +1,530 @@
+//! VulkanPipelines: builds samplers, pipeline layouts, and graphics and compute pipelines from SPIR-V
+//! shader modules and their specialization constants.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.BindingSets;
+import Library.GPU.Device;
+import Library.GPU.Features;
+import Library.GPU.Formats;
+import Library.GPU.PipelineCheck;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawVulkan;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+import Library.GPU.ShaderModule;
+import Library.GPU.SpirvReflect;
+import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanResources;
+
+/// One shader stage of a pipeline being built: its code, its entry point and its bindings.
+struct VkStageSource {
+	MemoryRange<u8> code;
+	string entryPoint;
+	SpirvInterface declared;
+
+	/// Reads `shader`'s SPIR-V for a device with `limits`. `entry` replaces the module's own entry point unless it is empty.
+	VkStageSource(VkDeviceLimits limits, ShaderModule shader, string entry, string what) {
+		if (shader.format != ShaderFormat.Spirv) {
+			throw InvalidArgumentError(f"Vulkan {what} requires a ShaderFormat.Spirv ShaderModule");
+		}
+		MemoryRange<u8>? bytes = shader.binaryBytes;
+		if (bytes == null) {
+			throw InvalidArgumentError(f"Vulkan {what} has no SPIR-V bytes");
+		}
+		string name = entry.isEmpty ? shader.entryPoint : entry;
+		self.code = bytes;
+		self.entryPoint = name;
+		SpirvInterface declared = reflectSpirv(bytes, name);
+		requireFloatModes(declared.floatModes, limits.floatModes, name);
+		self.declared = declared;
+	}
+
+	/// Compiles the stage with its bindings in descriptor set `number`.
+	VkShaderModule compile(VkDevice dev, u32 number) {
+		VkShaderModuleCreateInfo ci = VkShaderModuleCreateInfo();
+		ci.setSType(VK_STYPE_SHADER_MODULE_CREATE_INFO);
+		ci.setPCode(number == 0 && self.declared.pushSlot < 0 ? self.code : self.declared.placeInSet(self.code, number));
+		VkShaderModule? mod = vkCreateShaderModule(dev, ci, null);
+		if (mod == null) {
+			throw StateError(f"vkCreateShaderModule returned null for '{self.entryPoint}'");
+		}
+		return mod;
+	}
+
+	/// Adds the stage's bindings to `found`, by the slot of their kind.
+	void addNeeds(Vector<GpuBindingNeed> found, i32 stage) {
+		for b in self.declared.bindings {
+			GpuBindingNeed need = GpuBindingNeed(stage, i32(i64(b.slot) - vkFirstBinding(b.kind)), b.kind, b.readOnly, b.byteSize);
+			need.texture = b.texture;
+			found.push(need);
+		}
+	}
+}
+
+/// The Vulkan binding number of slot 0 of `kind`.
+i64 vkFirstBinding(ShaderBindingKind kind) {
+	i32 space = bindingSpace(kind);
+	return space == SPACE_BUFFER ? 0 : (space == SPACE_TEXTURE ? GPU_BIND_TEXTURES : GPU_BIND_SAMPLERS);
+}
+
+/// Packs `ShaderSpecConstant` overrides into a `VkSpecializationInfo` (returns `null` when empty).
+VkSpecializationInfo? buildVkSpecInfo(Vector<ShaderSpecConstant> specs) {
+	if (specs.isEmpty) {
+		return null;
+	}
+	i64 n = specs.length;
+	VkSpecializationMapEntryArray entries = VkSpecializationMapEntryArray(n);
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(n * 4);
+	for (i64 i = 0; i < n; i += 1) {
+		ShaderSpecConstant sc = specs[i];
+		VkSpecializationMapEntry e = entries.at(i);
+		e.setConstantID(sc.id);
+		e.setOffset(u32(i * 4));
+		e.setSize(4);
+		switch (sc.kind) {
+			case ShaderSpecKind.Bool:
+				CodecOps.writeU32LE(data, i * 4, sc.asBool ? 1 : 0);
+			case ShaderSpecKind.Int32:
+				CodecOps.writeI32LE(data, i * 4, sc.asI32);
+			case ShaderSpecKind.Uint32:
+				CodecOps.writeU32LE(data, i * 4, sc.asU32);
+			case ShaderSpecKind.Float32:
+				CodecOps.writeF32LE(data, i * 4, sc.asF32);
+		}
+	}
+	VkSpecializationInfo info = VkSpecializationInfo();
+	info.setMapEntryCount(u32(n));
+	info.setPMapEntries(entries);
+	info.setPData(data);
+	return info;
+}
+
+/// Creates a Vulkan sampler from `SamplerDesc`.
+VkSampler buildVkSampler(VkDevice dev, SamplerDesc desc, f32 maxAnisotropy) {
+	VkSamplerCreateInfo ci = VkSamplerCreateInfo();
+	ci.setSType(VK_STYPE_SAMPLER_CREATE_INFO);
+	ci.setMagFilter(vulkanFilterMode(desc.magFilter));
+	ci.setMinFilter(vulkanFilterMode(desc.minFilter));
+	ci.setMipmapMode(vulkanFilterMode(desc.mipFilter));
+	ci.setAddressModeU(vulkanAddressMode(desc.addressU));
+	ci.setAddressModeV(vulkanAddressMode(desc.addressV));
+	ci.setAddressModeW(vulkanAddressMode(desc.addressW));
+	f32 anisotropy = f32(Math.min(f64(desc.maxAnisotropy), f64(maxAnisotropy)));
+	ci.setAnisotropyEnable(anisotropy > 1.0 ? 1 : 0);
+	ci.setMaxAnisotropy(anisotropy);
+	GpuCompareOp? cmp = desc.compareOp;
+	if (cmp != null) {
+		ci.setCompareEnable(1);
+		ci.setCompareOp(vulkanCompareOp(cmp));
+	}
+	ci.setMinLod(desc.lodMinClamp);
+	ci.setMaxLod(desc.lodMaxClamp);
+	ci.setBorderColor(vulkanBorderColor(desc.borderColor));
+	VkSampler? samp = vkCreateSampler(dev, ci, null);
+	if (samp == null) {
+		throw StateError("vkCreateSampler returned null");
+	}
+	return samp;
+}
+
+/// The Vulkan descriptor type of a binding that a shader declares.
+u32 vkDescriptorType(ShaderBindingKind kind) {
+	switch (kind) {
+		case ShaderBindingKind.UniformBuffer:
+			return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		case ShaderBindingKind.StorageBuffer:
+			return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		case ShaderBindingKind.Buffer:
+			return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		case ShaderBindingKind.SampledTexture:
+			return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+		case ShaderBindingKind.Texture:
+			return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+		case ShaderBindingKind.StorageTexture:
+			return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		case ShaderBindingKind.Sampler:
+			return VK_DESCRIPTOR_TYPE_SAMPLER;
+	}
+}
+
+/// Every distinct layout the device's pipelines use. Pipelines whose stages have the same bindings
+/// share one, and stages with the same bindings share descriptor sets.
+class VkLayoutCache {
+	Vector<VkStageLayout> stages;
+	Vector<VkLayoutEntry> pipelines;
+
+	VkLayoutCache() {
+		self.stages = Vector<VkStageLayout>();
+		self.pipelines = Vector<VkLayoutEntry>();
+	}
+
+	/// The descriptor set layout for exactly the bindings `source` declares, or an empty one for `null`.
+	private VkStageLayout stageFor(VkOpenDevice gpu, VkStageSource? source) {
+		MemoryRange<i32> types = MemoryRange.allocate<i32>(GPU_BINDING_COUNT);
+		types.fill(-1);
+		MemoryRange<i64> sizes = MemoryRange.allocate<i64>(GPU_BINDING_COUNT);
+		sizes.fill(0);
+		if (source != null) {
+			i32 uniforms = 0;
+			for b in source.declared.bindings {
+				i64 at = i64(b.slot);
+				i64 first = vkFirstBinding(b.kind);
+				if (at < first || at >= first + GPU_BIND_SLOTS) {
+					throw InvalidArgumentError(f"SPIR-V entry point '{source.entryPoint}' uses binding {b.slot}: buffers belong at 0 to 15, textures at 16 to 31, and samplers at 32 to 47");
+				}
+				types[at] = i32(vkDescriptorType(b.kind));
+				if (b.byteSize == 0) {
+					continue;
+				}
+				if (b.slot == source.declared.pushSlot) {
+					types[at] = i32(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+					sizes[at] = b.byteSize;
+				} else if (b.kind == ShaderBindingKind.UniformBuffer && uniforms < gpu.limits.dynamicUniforms && b.byteSize <= gpu.limits.maxUniformRange) {
+					types[at] = i32(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+					sizes[at] = b.byteSize;
+					uniforms += 1;
+				}
+			}
+		}
+		for known in self.stages {
+			if (known.types == types && known.sizes == sizes) {
+				return known;
+			}
+		}
+		Vector<i64> bindings = Vector<i64>();
+		for (i64 b = 0; b < GPU_BINDING_COUNT; b += 1) {
+			if (types[b] >= 0) {
+				bindings.push(b);
+			}
+		}
+		VkStageLayout made = VkStageLayout(createVkSetLayout(gpu.device, types, bindings), types, sizes, bindings);
+		self.stages.push(made);
+		return made;
+	}
+
+	/// The pipeline layout for a vertex or compute stage and an optional pixel stage.
+	VkLayoutEntry layoutFor(VkOpenDevice gpu, VkStageSource first, VkStageSource? pixel) {
+		VkStageLayout firstLayout = self.stageFor(gpu, first);
+		VkStageLayout pixelLayout = self.stageFor(gpu, pixel);
+		for known in self.pipelines {
+			if (known.first === firstLayout && known.pixel === pixelLayout) {
+				return known;
+			}
+		}
+		VkLayoutEntry made = VkLayoutEntry(createVkPipelineLayout(gpu.device, firstLayout, pixelLayout), firstLayout, pixelLayout);
+		self.pipelines.push(made);
+		return made;
+	}
+
+	void destroyAll(VkDevice dev) {
+		for e in self.pipelines {
+			vkDestroyPipelineLayout(dev, e.handle, null);
+		}
+		self.pipelines.clear();
+		for s in self.stages {
+			s.sets.destroyAll(dev);
+			vkDestroyDescriptorSetLayout(dev, s.handle, null);
+		}
+		self.stages.clear();
+	}
+}
+
+VkDescriptorSetLayout createVkSetLayout(VkDevice dev, MemoryRange<i32> types, Vector<i64> bindings) {
+	VkDescriptorSetLayoutCreateInfo ci = VkDescriptorSetLayoutCreateInfo();
+	ci.setSType(VK_STYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+	if (!bindings.isEmpty) {
+		VkDescriptorSetLayoutBindingArray arr = VkDescriptorSetLayoutBindingArray(bindings.length);
+		for (i64 i = 0; i < bindings.length; i += 1) {
+			VkDescriptorSetLayoutBinding b = arr.at(i);
+			b.setBinding(u32(bindings[i]));
+			b.setDescriptorType(u32(types[bindings[i]]));
+			b.setDescriptorCount(1);
+			b.setStageFlags(VK_SHADER_STAGES_USED);
+		}
+		ci.setBindingCount(u32(bindings.length));
+		ci.setPBindings(arr);
+	}
+	VkDescriptorSetLayout? made = vkCreateDescriptorSetLayout(dev, ci, null);
+	if (made == null) {
+		throw StateError("vkCreateDescriptorSetLayout returned null");
+	}
+	return made;
+}
+
+VkPipelineLayout createVkPipelineLayout(VkDevice dev, VkStageLayout first, VkStageLayout pixel) {
+	VkDescriptorSetLayoutArray sets = VkDescriptorSetLayoutArray(2);
+	sets.set(0, first.handle);
+	sets.set(1, pixel.handle);
+	VkPipelineLayoutCreateInfo ci = VkPipelineLayoutCreateInfo();
+	ci.setSType(VK_STYPE_PIPELINE_LAYOUT_CREATE_INFO);
+	ci.setSetLayoutCount(2);
+	ci.setPSetLayouts(sets);
+	VkPipelineLayout? made = vkCreatePipelineLayout(dev, ci, null);
+	if (made == null) {
+		throw StateError("vkCreatePipelineLayout returned null");
+	}
+	return made;
+}
+
+/// How many instances share an element of each vertex buffer, or null if each instance has its own.
+VkPipelineVertexInputDivisorStateCreateInfoEXT? buildVkDivisors(RenderPipelineDesc desc, GpuPipelineFacts facts) {
+	Vector<VertexBufferLayoutDesc> shared = Vector<VertexBufferLayoutDesc>();
+	for lay in desc.vertexLayouts {
+		if (lay.stepMode == VertexStepMode.PerInstance && lay.stepRate != 1) {
+			shared.push(lay);
+		}
+	}
+	if (shared.isEmpty) {
+		return null;
+	}
+	facts.fixedInstanceBase = "Vulkan can't start at another instance than 0 with a stepRate other than 1";
+	VkVertexInputBindingDivisorDescriptionEXTArray rates = VkVertexInputBindingDivisorDescriptionEXTArray(shared.length);
+	for (i64 i = 0; i < shared.length; i += 1) {
+		rates.at(i).setBinding(u32(shared[i].bufferSlot));
+		rates.at(i).setDivisor(u32(shared[i].stepRate));
+	}
+	VkPipelineVertexInputDivisorStateCreateInfoEXT state = VkPipelineVertexInputDivisorStateCreateInfoEXT();
+	state.setSType(VK_STYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT);
+	state.setVertexBindingDivisorCount(u32(shared.length));
+	state.setPVertexBindingDivisors(rates);
+	return state;
+}
+
+/// Compiles a `RenderPipelineDesc` into a Vulkan 1.3 dynamic-rendering `VkPipeline`. `facts` gets the shaders' bindings.
+VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layouts, RenderPipelineDesc desc, GpuPipelineFacts facts, GpuFeatures features) {
+	VkDevice dev = gpu.device;
+	ShaderModule? vMod = desc.vertexShader;
+	if (vMod == null) {
+		throw InvalidArgumentError("Vulkan createRenderPipeline requires a SPIR-V vertexShader");
+	}
+	VkStageSource vertex = VkStageSource(gpu.limits, vMod, desc.vertexEntry, "vertex shader");
+	VkStageSource? pixel = null;
+	ShaderModule? pMod = desc.pixelShader;
+	if (pMod != null) {
+		pixel = VkStageSource(gpu.limits, pMod, desc.pixelEntry, "pixel shader");
+	}
+	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+	vertex.addNeeds(found, STAGE_FIRST);
+	pixel?.addNeeds(found, STAGE_PIXEL);
+	facts.compiled(found);
+	requireStages(facts, gpu.promised, features);
+	requireInterfaces(desc, vertex.declared.inputs, vertex.declared.outputs, pixel.declared.inputs, pixel.declared.outputs);
+	VkPipelineVertexInputDivisorStateCreateInfoEXT? divisors = buildVkDivisors(desc, facts);
+	VkLayoutEntry layout = layouts.layoutFor(gpu, vertex, pixel);
+	VkShaderModule vShader = vertex.compile(dev, 0);
+	VkShaderModule? pShader = null;
+	try {
+		if (pixel != null) {
+			pShader = pixel.compile(dev, 1);
+		}
+		VkSpecializationInfo? spec = buildVkSpecInfo(desc.specializationConstants);
+		i64 stageCount = pShader != null ? 2 : 1;
+		VkPipelineShaderStageCreateInfoArray stages = VkPipelineShaderStageCreateInfoArray(stageCount);
+		VkPipelineShaderStageCreateInfo vs = stages.at(0);
+		vs.setSType(VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+		vs.setStage(VK_SHADER_STAGE_VERTEX_BIT);
+		vs.setModule(vShader);
+		vs.setPName(vertex.entryPoint);
+		if (spec != null) {
+			vs.setPSpecializationInfo(spec);
+		}
+		if (pShader != null && pixel != null) {
+			VkPipelineShaderStageCreateInfo fs = stages.at(1);
+			fs.setSType(VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+			fs.setStage(VK_SHADER_STAGE_FRAGMENT_BIT);
+			fs.setModule(pShader);
+			fs.setPName(pixel.entryPoint);
+			if (spec != null) {
+				fs.setPSpecializationInfo(spec);
+			}
+		}
+
+		VkPipelineVertexInputStateCreateInfo vi = VkPipelineVertexInputStateCreateInfo();
+		vi.setSType(VK_STYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+		if (divisors != null) {
+			vi.setPNext(divisors);
+		}
+		if (!desc.vertexLayouts.isEmpty) {
+			VkVertexInputBindingDescriptionArray binds = VkVertexInputBindingDescriptionArray(desc.vertexLayouts.length);
+			for (i64 i = 0; i < desc.vertexLayouts.length; i += 1) {
+				VertexBufferLayoutDesc lay = desc.vertexLayouts[i];
+				VkVertexInputBindingDescription b = binds.at(i);
+				b.setBinding(u32(lay.bufferSlot));
+				b.setStride(u32(lay.stride));
+				b.setInputRate(vulkanVertexStepFunction(lay.stepMode));
+			}
+			vi.setVertexBindingDescriptionCount(u32(desc.vertexLayouts.length));
+			vi.setPVertexBindingDescriptions(binds);
+		}
+		if (!desc.vertexAttributes.isEmpty) {
+			VkVertexInputAttributeDescriptionArray attrs = VkVertexInputAttributeDescriptionArray(desc.vertexAttributes.length);
+			for (i64 i = 0; i < desc.vertexAttributes.length; i += 1) {
+				VertexAttributeDesc a = desc.vertexAttributes[i];
+				VkVertexInputAttributeDescription va = attrs.at(i);
+				va.setLocation(u32(a.location));
+				va.setBinding(u32(a.bufferSlot));
+				va.setFormat(u32(vulkanVertexFormat(a.format)));
+				va.setOffset(u32(a.offset));
+			}
+			vi.setVertexAttributeDescriptionCount(u32(desc.vertexAttributes.length));
+			vi.setPVertexAttributeDescriptions(attrs);
+		}
+
+		VkPipelineInputAssemblyStateCreateInfo ia = VkPipelineInputAssemblyStateCreateInfo();
+		ia.setSType(VK_STYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+		ia.setTopology(vulkanTopology(desc.topology));
+		ia.setPrimitiveRestartEnable(facts.isStrip ? 1 : 0);
+
+		VkPipelineViewportStateCreateInfo vp = VkPipelineViewportStateCreateInfo();
+		vp.setSType(VK_STYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
+		vp.setViewportCount(1);
+		vp.setScissorCount(1);
+
+		VkPipelineRasterizationStateCreateInfo rs = VkPipelineRasterizationStateCreateInfo();
+		rs.setSType(VK_STYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
+		rs.setPolygonMode(VK_POLYGON_MODE_FILL);
+		rs.setCullMode(vulkanCullMode(desc.cullMode));
+		rs.setFrontFace(vulkanFrontFaceWinding(desc.frontFace));
+		// The bias itself is dynamic state: `setDepthBias` may set one the pipeline doesn't have.
+		rs.setDepthBiasEnable(1);
+		rs.setLineWidth(1.0);
+
+		VkPipelineMultisampleStateCreateInfo ms = VkPipelineMultisampleStateCreateInfo();
+		ms.setSType(VK_STYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
+		ms.setRasterizationSamples(u32(desc.sampleCount));
+
+		VkPipelineDepthStencilStateCreateInfo ds = VkPipelineDepthStencilStateCreateInfo();
+		ds.setSType(VK_STYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
+		GpuFormat? dFmt = desc.depthFormat;
+		if (dFmt != null) {
+			ds.setDepthTestEnable(1);
+			ds.setDepthWriteEnable(desc.depthWrite ? 1 : 0);
+			ds.setDepthCompareOp(vulkanCompareOp(desc.depthCompare));
+			StencilFaceState? f = desc.stencilFront;
+			StencilFaceState? b = desc.stencilBack;
+			if (f != null && b != null) {
+				ds.setStencilTestEnable(1);
+				ds.setFrontFailOp(vulkanStencilOp(f.failOp));
+				ds.setFrontPassOp(vulkanStencilOp(f.passOp));
+				ds.setFrontDepthFailOp(vulkanStencilOp(f.depthFailOp));
+				ds.setFrontCompareOp(vulkanCompareOp(f.compareOp));
+				ds.setFrontCompareMask(desc.stencilReadMask);
+				ds.setFrontWriteMask(desc.stencilWriteMask);
+				ds.setBackFailOp(vulkanStencilOp(b.failOp));
+				ds.setBackPassOp(vulkanStencilOp(b.passOp));
+				ds.setBackDepthFailOp(vulkanStencilOp(b.depthFailOp));
+				ds.setBackCompareOp(vulkanCompareOp(b.compareOp));
+				ds.setBackCompareMask(desc.stencilReadMask);
+				ds.setBackWriteMask(desc.stencilWriteMask);
+			}
+		}
+
+		i64 colorCount = desc.colorTargets.length;
+		VkPipelineColorBlendStateCreateInfo cb = VkPipelineColorBlendStateCreateInfo();
+		cb.setSType(VK_STYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
+		VkPipelineRenderingCreateInfo pr = VkPipelineRenderingCreateInfo();
+		pr.setSType(VK_STYPE_PIPELINE_RENDERING_CREATE_INFO);
+		if (colorCount > 0) {
+			VkPipelineColorBlendAttachmentStateArray blendArr = VkPipelineColorBlendAttachmentStateArray(colorCount);
+			MemoryRange<u8> colorFmtBytes = MemoryRange.allocate<u8>(colorCount * 4);
+			for (i64 i = 0; i < colorCount; i += 1) {
+				ColorTargetState ct = desc.colorTargets[i];
+				VkPipelineColorBlendAttachmentState ba = blendArr.at(i);
+				ba.setBlendEnable(ct.blendEnabled ? 1 : 0);
+				ba.setSrcColorBlendFactor(vulkanBlendFactor(ct.srcColorBlend));
+				ba.setDstColorBlendFactor(vulkanBlendFactor(ct.dstColorBlend));
+				ba.setColorBlendOp(vulkanBlendOp(ct.colorBlendOp));
+				ba.setSrcAlphaBlendFactor(vulkanBlendFactor(ct.srcAlphaBlend));
+				ba.setDstAlphaBlendFactor(vulkanBlendFactor(ct.dstAlphaBlend));
+				ba.setAlphaBlendOp(vulkanBlendOp(ct.alphaBlendOp));
+				ba.setColorWriteMask(u32(ct.writeMask));
+				CodecOps.writeI32LE(colorFmtBytes, i * 4, vulkanFormat(ct.format));
+			}
+			cb.setAttachmentCount(u32(colorCount));
+			cb.setPAttachments(blendArr);
+			pr.setColorAttachmentCount(u32(colorCount));
+			pr.setPColorAttachmentFormats(colorFmtBytes);
+		}
+		if (dFmt != null) {
+			pr.setDepthAttachmentFormat(u32(vulkanFormat(dFmt)));
+			if (hasStencil(dFmt)) {
+				pr.setStencilAttachmentFormat(u32(vulkanFormat(dFmt)));
+			}
+		}
+
+		MemoryRange<u8> dynBytes = MemoryRange.allocate<u8>(20);
+		CodecOps.writeU32LE(dynBytes, 0, VK_DYNAMIC_STATE_VIEWPORT);
+		CodecOps.writeU32LE(dynBytes, 4, VK_DYNAMIC_STATE_SCISSOR);
+		CodecOps.writeU32LE(dynBytes, 8, VK_DYNAMIC_STATE_DEPTH_BIAS);
+		CodecOps.writeU32LE(dynBytes, 12, VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+		CodecOps.writeU32LE(dynBytes, 16, VK_DYNAMIC_STATE_STENCIL_REFERENCE);
+		VkPipelineDynamicStateCreateInfo dyn = VkPipelineDynamicStateCreateInfo();
+		dyn.setSType(VK_STYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+		dyn.setDynamicStateCount(5);
+		dyn.setPDynamicStates(dynBytes);
+
+		VkGraphicsPipelineCreateInfo gpi = VkGraphicsPipelineCreateInfo();
+		gpi.setSType(VK_STYPE_GRAPHICS_PIPELINE_CREATE_INFO);
+		gpi.setPNext(pr);
+		gpi.setStageCount(u32(stageCount));
+		gpi.setPStages(stages);
+		gpi.setPVertexInputState(vi);
+		gpi.setPInputAssemblyState(ia);
+		gpi.setPViewportState(vp);
+		gpi.setPRasterizationState(rs);
+		gpi.setPMultisampleState(ms);
+		gpi.setPDepthStencilState(ds);
+		gpi.setPColorBlendState(cb);
+		gpi.setPDynamicState(dyn);
+		gpi.setLayout(layout.handle);
+
+		VkPipelineArray outPipes = VkPipelineArray(1);
+		vkCreateGraphicsPipelines(dev, null, 1, gpi, null, outPipes);
+		VkPipeline? pipe = outPipes.at(0);
+		if (pipe == null) {
+			throw StateError("vkCreateGraphicsPipelines returned null pipeline");
+		}
+		return VkRenderPipelineEntry(pipe, layout, desc);
+	} finally {
+		vkDestroyShaderModule(dev, vShader, null);
+		if (pShader != null) {
+			vkDestroyShaderModule(dev, pShader, null);
+		}
+	}
+}
+
+/// Compiles a SPIR-V compute `ShaderModule` into a `VkPipeline`. `facts` gets the shader's bindings.
+VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts, GpuLimits limits, GpuFeatures features) {
+	VkDevice dev = gpu.device;
+	VkStageSource source = VkStageSource(gpu.limits, shader, "", "compute shader");
+	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+	source.addNeeds(found, STAGE_FIRST);
+	facts.compiled(found);
+	requireStages(facts, limits, features);
+	VkLayoutEntry layout = layouts.layoutFor(gpu, source, null);
+	VkShaderModule cShader = source.compile(dev, 0);
+	try {
+		VkComputePipelineCreateInfo cpi = VkComputePipelineCreateInfo();
+		cpi.setSType(VK_STYPE_COMPUTE_PIPELINE_CREATE_INFO);
+		cpi.setStageSType(VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+		cpi.setStageKind(VK_SHADER_STAGE_COMPUTE_BIT);
+		cpi.setStageModule(cShader);
+		cpi.setStageName(source.entryPoint);
+		VkSpecializationInfo? spec = buildVkSpecInfo(specConstants);
+		if (spec != null) {
+			cpi.setStageSpecInfo(spec);
+		}
+		cpi.setLayout(layout.handle);
+		VkPipelineArray outPipes = VkPipelineArray(1);
+		vkCreateComputePipelines(dev, null, 1, cpi, null, outPipes);
+		VkPipeline? pipe = outPipes.at(0);
+		if (pipe == null) {
+			throw StateError("vkCreateComputePipelines returned null pipeline");
+		}
+		return VkComputePipelineEntry(pipe, layout);
+	} finally {
+		vkDestroyShaderModule(dev, cShader, null);
+	}
+}

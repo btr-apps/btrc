@@ -1,6 +1,8 @@
 //! What only Windows has: long paths, devices, attributes, access lists, and names that aren't text.
 
-import Library.System.{Directory, Error, File, Path, Process};
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
+import Library.System.{Directory, File, Path, Process};
 import SystemChecks.Checks;
 
 /// Works in the empty folder `top`. `own` is the path of this program.
@@ -19,9 +21,9 @@ public void checkWindows(Checks check, string own, string top) {
 
 /// The C library numbers its errors otherwise than Windows does. It shares these numbers with the other systems.
 void checkErrno(Checks check) {
-	check.that(SystemError.kindFromErrno(5) == SystemErrorKind.Other && SystemError.kindFromPlatform(ErrorPlatform.Win32, 5) == SystemErrorKind.PermissionDenied, "error 5 of the C library");
-	check.that(SystemError.kindFromErrno(13) == SystemErrorKind.PermissionDenied, "error 13 of the C library");
-	check.that(SystemError.fromErrno("open", 17, "file").message() == "open 'file': file already exists (code 17)", "the text of an error of the C library");
+	check.that(hostErrorFacts(5).kind == ErrorKind.Other && errorFacts(ErrorPlatform.Windows, 5).kind == ErrorKind.PermissionDenied, "error 5 of the C library");
+	check.that(hostErrorFacts(13).kind == ErrorKind.PermissionDenied, "error 13 of the C library");
+	check.that(PlatformError("open", 17, "file").message() == "open 'file': file already exists (code 17)", "the text of an error of the C library");
 }
 
 string output(string program, Vector<string> args) {
@@ -60,20 +62,20 @@ void checkDevices(Checks check, string top) {
 	string file = Path.join(top, "for a device");
 	File.writeText(file, "hello");
 	check.that(File.copy(file, "NUL") == 5, "copy to NUL");
-	check.kind(SystemErrorKind.NotDirectory, "what is in a device", () => {
+	check.kind(ErrorKind.NotDirectory, "what is in a device", () => {
 		Directory.list("NUL");
 	});
-	check.kind(SystemErrorKind.NotFound, "what is in a folder without a name", () => {
+	check.kind(ErrorKind.NotFound, "what is in a folder without a name", () => {
 		Directory.list("");
 	});
 	check.works("write to NUL", () => {
 		File.writeText("NUL", "x");
 	});
 	check.that(!File.info("NUL").isFile && !File.info("NUL").isDirectory, "NUL is a device");
-	check.kind(SystemErrorKind.InvalidPath, "replace NUL", () => {
+	check.kind(ErrorKind.InvalidPath, "replace NUL", () => {
 		File.atomicWriteText("NUL", "x");
 	});
-	check.kind(SystemErrorKind.IsDirectory, "copy of a folder", () => {
+	check.kind(ErrorKind.IsDirectory, "copy of a folder", () => {
 		File.copy(top, Path.join(top, "copied"));
 	});
 }
@@ -113,7 +115,7 @@ void checkNames(Checks check, string top) {
 		File.symlink("sub/deep.txt", f"{folder}/link");
 		check.that(File.readText(f"{folder}/link") == "deep", "a link with / in its target");
 		File.remove(f"{folder}/link");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		Console.print(f"NOT TESTED: links: {e.message()}");
 	}
 	Directory.removeAll(f"{folder}/sub");
@@ -125,7 +127,7 @@ void checkNames(Checks check, string top) {
 	string odd = f"half {string.fromBytes(half, 3)}.txt";
 	try {
 		File.writeText(Path.join(folder, odd), "half");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		check.that(false, "half a surrogate pair in the name of a new file");
 		return;
 	}
@@ -205,7 +207,7 @@ void checkMark(Checks check, string top) {
 		File.writeText(f"{from}:Zone.Identifier", mark);
 		File.writeText(f"{from}:other", "y");
 		File.setPermissions(from, 0o444);
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		Console.print(f"NOT TESTED: streams: {e.message()}");
 		return;
 	}
@@ -217,7 +219,7 @@ void checkMark(Checks check, string top) {
 	File.copy(from, to);
 	check.that(File.readText(f"{to}:Zone.Identifier") == mark, "a copy keeps the mark of the internet");
 	check.that((File.info(to).mode & 0o222) == 0, "and it is read-only");
-	check.kind(SystemErrorKind.NotFound, "other streams are not copied", () => {
+	check.kind(ErrorKind.NotFound, "other streams are not copied", () => {
 		File.readText(f"{to}:other");
 	});
 }
@@ -244,8 +246,8 @@ void checkVolumes(Checks check) {
 			i64 walked = Directory.walk(volume).length;
 			check.that(walked == count, f"a walk of a volume without a letter finds {walked} of {count}");
 			deep += count > Directory.list(volume).length ? 1 : 0;
-		} catch (SystemError e) {
-			check.that(e.kind == SystemErrorKind.PermissionDenied, f"a volume without a letter: {e.message()}");
+		} catch (PlatformError e) {
+			check.that(e.kind == ErrorKind.PermissionDenied, f"a volume without a letter: {e.message()}");
 		}
 	}
 	if (deep == 0) {

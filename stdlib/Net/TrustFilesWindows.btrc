@@ -1,11 +1,10 @@
 //! TrustFilesWindows: the files and variables that `TrustStore` reads, on Windows.
 
-import Interop.Windows.WideString;
 import Library.Core.Bytes.Bytes;
+import Library.Interop.Windows.WideString;
 import Library.Net.RawWinFind;
 import Library.Net.RawWinFs;
 import Library.Net.SystemTrust;
-import Library.System.Error;
 
 const u32 WIN_INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
 const u32 WIN_FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
@@ -60,7 +59,7 @@ Vector<string> osCertDirPaths() {
 	return Vector<string>();
 }
 
-/// Reads the file `path`, or throws a `SystemError` if it can't be read or has more than `maxBytes`.
+/// Reads the file `path`, or throws a `PlatformError` if it can't be read or has more than `maxBytes`.
 MemoryRange<u8> osReadFile(string path, i64 maxBytes) {
 	try {
 		WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), WIN_GENERIC_READ, WIN_FILE_SHARE_ALL, null, WIN_OPEN_EXISTING, WIN_FILE_ATTRIBUTE_NORMAL, null);
@@ -73,7 +72,7 @@ MemoryRange<u8> osReadFile(string path, i64 maxBytes) {
 					break;
 				}
 				if (out.length + i64(n) > maxBytes) {
-					throw SystemError(SystemErrorKind.Other, 0, "ReadFile", path, f"the file has more than {maxBytes} bytes");
+					throw PlatformError("ReadFile", path = path, kind = ErrorKind.Other, detail = f"the file has more than {maxBytes} bytes");
 				}
 				out.writeBytes(chunk.slice(0, i64(n)));
 			}

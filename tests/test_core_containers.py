@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 # `end` runs when the last reference to the item goes, with the item's number. A `@realtime` method leaves the
 # destructor of a candidate for the cycle collector to its next collection. After a collection nothing is a candidate.
@@ -67,7 +68,7 @@ class Containers(unittest.TestCase):
             script.chmod(0o755)
             package = Path(folder) / "Lists"
             package.mkdir()
-            (package / "package.btrd").write_text("package Lists;\ndependency Library.Core;\n")
+            (package / "btrc.toml").write_text(manifest("Lists", "Library.Core"))
             names = "".join(f"import Library.Core.{name};\n" for name in imports.split())
             (package / "Main.btrc").write_text(f"{names}{ITEM}{code}")
             with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):
@@ -194,7 +195,7 @@ void run() {
 
     def test_handle_table(self):
         self.prints(["1: 3 true", "set", "4: 2 false", "removed", "2: 0 false", "3: 0 false", "cleared 0"],
-                    "Collections.HandleTable", """
+                    "Collections.Handle Collections.HandleTable", """
 void run() {
 	HandleTable<Item> table = HandleTable<Item>();
 	Box first = Box();
@@ -209,7 +210,59 @@ void run() {
 	table.clear();
 	Console.print(f"cleared {table.length}");
 }
-class Box { public u64 handle = 0; }
+class Box { public Handle<Item> handle = Handle<Item>(); }
+""")
+
+    def test_a_handle_that_is_not_in_use(self):
+        self.prints(["true false -1", "the item was removed", "the item belongs to another table", "the item is missing", "0 1 none",
+                     "2 true", "1048575", "1 1 1", "2"], "Collections.Handle", """
+string refusal(HandleAllocator<Item> items, Handle<Item> handle) {
+	try {
+		items.requireSlot(handle, "the item");
+		return "none";
+	} catch (StateError error) {
+		return error.message();
+	}
+}
+void run() {
+	HandleAllocator<Item> items = HandleAllocator<Item>();
+	HandleAllocator<Item> others = HandleAllocator<Item>();
+	Handle<Item> first = items.allocate();
+	Handle<Item> other = others.allocate();
+	Console.print(f"{items.release(first)} {items.release(first)} {items.slotOf(first)}");
+	Console.print(refusal(items, first));
+	Console.print(refusal(items, other));
+	Console.print(refusal(items, Handle<Item>()));
+	Console.print(f"{items.length} {items.slotCount} {items.handleAt(0)}");
+	Handle<Item> last = items.allocate();
+	Console.print(f"{last.generation} {Handle<Item>(last.bits) == last && items.handleAt(0) == last}");
+	// After its last use the slot rests, so the next handle is one of another slot.
+	while (last.slot == 0 && last.generation < 1048575) {
+		items.release(last);
+		last = items.allocate();
+	}
+	Console.print(last.generation);
+	items.release(last);
+	last = items.allocate();
+	Console.print(f"{last.slot} {last.generation} {items.length}");
+	items.clear();
+	items.reserve(1000);
+	i64 room = items.capacity;
+	for (i64 i = 0; i < 1000; i += 1) { items.allocate(); }
+	Console.print(items.capacity == room ? 2 : 0);
+}
+""")
+
+    def test_what_was_pushed_to_a_window(self):
+        self.prints(["0 2 4 0", "true false 7", "0"], "Pools.RingWindow", """
+void run() {
+	RingWindow<Item> window = RingWindow<Item>(3);
+	for (i64 id = 0; id < 5; id += 1) { window.push(Item(id)); }
+	Console.print(f"{idOf(window.pushedAt(1))} {idOf(window.pushedAt(2))} {idOf(window.pushedAt(4))} {idOf(window.pushedAt(5))}");
+	Console.print(f"{window.setPushed(3, Item(7))} {window.setPushed(1, Item(8))} {window[1].id}");
+	window.clear();
+	Console.print(idOf(window.pushedAt(3)));
+}
 """)
 
     def test_slab_pool(self):
@@ -392,11 +445,11 @@ void run() {
 """)
 
     def test_adding_to_a_handle_table_that_is_cleared(self):
-        self.prints(["3 true true true", "3"], "Collections.HandleTable", """
+        self.prints(["3 true true true", "3"], "Collections.Handle Collections.HandleTable", """
 void run() {
 	HandleTable<Item> table = HandleTable<Item>();
-	Vector<u64> handles = [];
-	Vector<u64> old = [];
+	Vector<Handle<Item>> handles = [];
+	Vector<Handle<Item>> old = [];
 	for (i64 id = 1; id <= 3; id += 1) {
 		old.push(table.insert(Item(id, (id) => {
 			for handle in old { table.remove(handle); }
@@ -408,7 +461,7 @@ void run() {
 	for handle in handles { found.add(idOf(table[handle])); }
 	Console.print(f"{table.length} {found.has(11)} {found.has(12)} {found.has(13)}");
 	Set<i64> slots = Set<i64>();
-	for handle in handles { slots.add(HandleTable.handleSlot<Item>(handle)); }
+	for handle in handles { slots.add(handle.slot); }
 	Console.print(slots.length);
 }
 """)
@@ -554,12 +607,12 @@ class WithNothingInIt(Containers):
     stops the program at such a copy, with a C library that says so in its headers, as glibc does."""
 
     def test_every_change_of_an_empty_container(self):
-        self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.HandleTable Collections.Heap
+        self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.Handle Collections.HandleTable Collections.Heap
                     Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.Bytes""", """
 void check<T>(T value) {
 	HandleTable<T> handles = HandleTable<T>();
 	handles.clear();
-	handles.remove(0);
+	handles.remove(Handle<T>());
 	handles.remove(handles.insert(value));
 	handles.clear();
 	for (i64 count = 0; count < 20; count += 1) { handles.insert(value); }

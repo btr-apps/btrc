@@ -1,7 +1,6 @@
 //! Windows live host environment, hostname, and page-size provider via Win32 Unicode APIs (`GetEnvironmentStringsW` / `FreeEnvironmentStringsW`, `GetEnvironmentVariableW`, `SetEnvironmentVariableW`, `GetComputerNameW`, `GetSystemInfo`).
 
-import Interop.Windows.WideString;
-import Library.System.Error;
+import Library.Interop.Windows.WideString;
 import Library.System.RawWinFs;
 import Library.System.WinProcessFormat;
 
@@ -29,7 +28,7 @@ string? lookupHostEnv(string name) {
 			if (err == i32(ERROR_ENVVAR_NOT_FOUND())) {
 				return null;
 			}
-			throw SystemError.fromWin32("GetEnvironmentVariableW", err, name);
+			throw PlatformError("GetEnvironmentVariableW", err, name);
 		}
 		if (written < cap) {
 			return wideToUtf8(buf.slice(0, written));
@@ -48,11 +47,7 @@ void setHostEnv(string name, string value) {
 	if (stringContainsNul(name) || stringContainsNul(value)) {
 		throw InvalidArgumentError("environment variable name and value must not contain NUL bytes");
 	}
-	try {
-		SetEnvironmentVariableW(utf8ToWideNullTerminated(name), utf8ToWideNullTerminated(value));
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	SetEnvironmentVariableW(utf8ToWideNullTerminated(name), utf8ToWideNullTerminated(value));
 }
 
 /// Removes a live Windows process environment variable via `SetEnvironmentVariableW(name, NULL)`.
@@ -63,11 +58,7 @@ void unsetHostEnv(string name) {
 	if (stringContainsNul(name)) {
 		throw InvalidArgumentError("environment variable name must not contain NUL bytes");
 	}
-	try {
-		SetEnvironmentVariableW(utf8ToWideNullTerminated(name), null);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	SetEnvironmentVariableW(utf8ToWideNullTerminated(name), null);
 }
 
 /// Snapshots the entire live Windows process environment via `GetEnvironmentStringsW` / `FreeEnvironmentStringsW`.
@@ -94,7 +85,7 @@ Vector<string> readHostEnvironment() {
 			block.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
+		throw e;
 	}
 	return out;
 }
@@ -113,10 +104,10 @@ string hostMachineName() {
 				cap *= 2;
 				continue;
 			}
-			throw SystemError.fromPlatformError(e);
+			throw e;
 		}
 	}
-	throw SystemError(SystemErrorKind.InvalidPath, i32(ERROR_BUFFER_OVERFLOW()), "GetComputerNameW", "", "computer name exceeds buffer limit");
+	throw PlatformError("GetComputerNameW", i32(ERROR_BUFFER_OVERFLOW()), kind = ErrorKind.InvalidPath, detail = "computer name exceeds buffer limit");
 }
 
 /// Returns the Windows virtual memory page size via `GetSystemInfo`.

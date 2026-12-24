@@ -98,7 +98,7 @@ public class StringBuilder {
 			return;
 		}
 		self.writer.reserve(n);
-		Memory.move(self.writer.end(), bytes.rangeAddr, n);
+		Memory.move(self.writer.end(), bytes.address, n);
 		self.writer.count += n;
 	}
 

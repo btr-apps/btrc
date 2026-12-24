@@ -1,12 +1,14 @@
 //! NodeStorage: dense SoA backing arrays and slot growth for `ViewTree`.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 
 /// Cross-axis alignment inside container layouts.
 public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3 }
@@ -58,14 +60,14 @@ class BoundSubNode {
 
 /// Per-handle reactive subscription table owned by `ViewTree` (package-internal).
 class NodeSubTable {
-	Map<u64, BoundSubNode> byHandle;
+	Map<Handle<View>, BoundSubNode> byHandle;
 
 	NodeSubTable() {
-		self.byHandle = Map<u64, BoundSubNode>();
+		self.byHandle = Map<Handle<View>, BoundSubNode>();
 	}
 
 	/// Puts `node`, which has no next one yet, in front of the subscriptions of `handle`.
-	void attach(u64 handle, BoundSubNode node) {
+	void attach(Handle<View> handle, BoundSubNode node) {
 		try {
 			node.next = self.byHandle[handle];
 			self.byHandle[handle] = node;
@@ -76,7 +78,7 @@ class NodeSubTable {
 	}
 
 	/// Takes the subscriptions of `handle` out, and returns them with `rest` after them.
-	BoundSubNode? takeBefore(BoundSubNode? rest, u64 handle) {
+	BoundSubNode? takeBefore(BoundSubNode? rest, Handle<View> handle) {
 		BoundSubNode? head = self.byHandle.remove(handle);
 		if (head == null) {
 			return rest;
@@ -91,7 +93,7 @@ class NodeSubTable {
 		return head;
 	}
 
-	i64 clearHandle(u64 handle) {
+	i64 clearHandle(Handle<View> handle) {
 		BoundSubNode? head = self.byHandle.remove(handle);
 		if (head == null) {
 			return 0;
@@ -117,7 +119,7 @@ class NodeSubTable {
 		return total;
 	}
 
-	i64 countOf(u64 handle) {
+	i64 countOf(Handle<View> handle) {
 		BoundSubNode? head = self.byHandle[handle];
 		return head != null ? head.countAll() : 0;
 	}
@@ -126,7 +128,8 @@ class NodeSubTable {
 /// Dense preallocated SoA node storage owned by `ViewTree` (package-internal).
 class NodeStorage {
 	i64 cap;
-	MemoryRange<u64> slotHandles;
+	/// The live node in each slot. A node that is being destroyed is none here, while its slot isn't free yet.
+	MemoryRange<Handle<View>> slotHandles;
 	Vector<ControlKind> kinds;
 	MemoryRange<u64> dirtyMasks;
 	MemoryRange<u8> inDirty;
@@ -199,7 +202,7 @@ class NodeStorage {
 			throw InvalidArgumentError("NodeStorage capacity out of range");
 		}
 		self.cap = capacity;
-		self.slotHandles = MemoryRange.allocate<u64>(capacity);
+		self.slotHandles = MemoryRange.allocate<Handle<View>>(capacity);
 		self.kinds = Vector<ControlKind>(capacity);
 		self.dirtyMasks = MemoryRange.allocate<u64>(capacity);
 		self.inDirty = MemoryRange.allocate<u8>(capacity);
@@ -382,7 +385,7 @@ class NodeStorage {
 	}
 
 	/// Resets a newly allocated or recycled slot `s` to canonical defaults (preserves `inDirty` queue invariant).
-	void resetSlot(i64 s, u64 handle, ControlKind kind, string tag) {
+	void resetSlot(i64 s, Handle<View> handle, ControlKind kind, string tag) {
 		self.slotHandles[s] = handle;
 		self.kinds[s] = kind;
 		self.dirtyMasks[s] = 0;
@@ -447,7 +450,7 @@ class NodeStorage {
 
 	/// Clears topology links and string references of destroyed slot `s` (preserves `inDirty` queue invariant).
 	void clearDestroyedSlot(i64 s) {
-		self.slotHandles[s] = 0;
+		self.slotHandles[s] = Handle();
 		self.dirtyMasks[s] = 0;
 		self.parentSlots[s] = -1;
 		self.firstChildren[s] = -1;

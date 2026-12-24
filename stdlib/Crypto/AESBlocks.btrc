@@ -4,56 +4,56 @@
 //! "A depth-16 circuit for the AES S-box" (2011).
 
 import Library.Core.Bytes.CodecOps;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 
 const i64 AES_BLOCK_BYTES = 16;
 /// How many blocks are computed at once, and the words that their bits take.
 const i64 AES_LANES = 64;
 const i64 AES_BIT_WORDS = 128;
+/// The round keys of AES-256, the longer of the two: one for the text and one for each of 14 rounds.
+const i64 AES_KEY_WORDS = 240;
 
 /// The round keys of an AES key: sixteen words for each round, one for each byte, in the order of FIPS 197.
 class AESRoundKeys {
-	MemoryRange<u64> bytes;
+	u64[AES_KEY_WORDS] bytes = [0; AES_KEY_WORDS];
 	i64 rounds;
-	private Atomic<u64> wipeFence;
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Expands a key of 16 or 32 bytes. `blocks` is working memory.
 	AESRoundKeys(MemoryRange<u8> key, AESBlocks blocks) {
 		if (key.length != 16 && key.length != 32) {
 			throw InvalidKeyError("AES key must be 16 (AES-128) or 32 (AES-256) bytes");
 		}
-		i64 rounds = (key.length >> 2) + 6;
-		MemoryRange<u64> bytes = MemoryRange.allocate<u64>(AES_BLOCK_BYTES * (rounds + 1));
-		self.bytes = bytes;
-		self.rounds = rounds;
-		self.wipeFence = Atomic<u64>(0);
+		self.rounds = (key.length >> 2) + 6;
 		for (i64 i = 0; i < key.length; i += 1) {
-			bytes[i] = u64(key[i]);
+			self.bytes[i] = u64(key[i]);
 		}
 		u64 step = 1;
-		for (i64 at = key.length; at < bytes.length; at += 4) {
+		for (i64 at = key.length; at < AES_BLOCK_BYTES * (self.rounds + 1); at += 4) {
 			// Every fourth or eighth word is the one before it, turned by one byte and put through the S-box.
 			i64 turn = at % key.length == 0 ? 1 : 0;
 			if (turn == 1 || key.length == 32 && at % 32 == 16) {
-				blocks.substituteWord(bytes, at - 4, at);
+				blocks.substituteWord(self, at - 4, at);
 			} else {
-				bytes.copyRange(at, bytes, at - 4, 4);
+				for (i64 i = 0; i < 4; i += 1) {
+					self.bytes[at + i] = self.bytes[at - 4 + i];
+				}
 			}
-			u64 first = bytes[at];
+			u64 first = self.bytes[at];
 			for (i64 i = 0; i < 4; i += 1) {
-				u64 byte = i + turn < 4 ? bytes[at + i + turn] : first;
-				bytes[at + i] = byte ^ bytes[at + i - key.length];
+				u64 byte = i + turn < 4 ? self.bytes[at + i + turn] : first;
+				self.bytes[at + i] = byte ^ self.bytes[at + i - key.length];
 			}
 			if (turn == 1) {
-				bytes[at] = bytes[at] ^ step;
+				self.bytes[at] = self.bytes[at] ^ step;
 				step = step == 0x80 ? 0x1B : step << 1;
 			}
 		}
 	}
 
 	~AESRoundKeys() {
-		ConstantTime.wipeU64WithFence(self.bytes, self.wipeFence);
+		self.bytes = [0; AES_KEY_WORDS];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 }
 
@@ -63,60 +63,63 @@ class AESRoundKeys {
 /// and the S-box, which is the same for all sixteen bytes, is a loop that the C compiler does with the processor's vectors.
 class AESBlocks {
 	/// The words that go into a round's S-box behind the 128 that come out of it.
-	private MemoryRange<u64> bits;
+	private u64[2 * AES_BIT_WORDS] bits = [0; 2 * AES_BIT_WORDS];
 	/// The finished blocks: block `j` is the words `j` and `64 + j`, its first byte the lowest.
-	private MemoryRange<u64> stream;
-	private MemoryRange<u8> nonce;
-	/// A round key of zeros, for the S-box alone.
-	private MemoryRange<u64> none;
+	private u64[AES_BIT_WORDS] stream = [0; AES_BIT_WORDS];
+	/// The nonce, its first byte the highest.
+	private u64 nonceHigh = 0;
+	private u32 nonceLow = 0;
 	/// The counter of block 0 of `stream`, negative while there is none.
 	private i64 first = -1;
-	private Atomic<u64> wipeFence;
-
-	AESBlocks() {
-		self.bits = MemoryRange.allocate<u64>(2 * AES_BIT_WORDS);
-		self.stream = MemoryRange.allocate<u64>(AES_BIT_WORDS);
-		self.nonce = MemoryRange.allocate<u8>(12);
-		self.none = MemoryRange.allocate<u64>(AES_BLOCK_BYTES);
-		self.wipeFence = Atomic<u64>(0);
-	}
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	~AESBlocks() {
 		self.wipe();
 	}
 
 	@noThrow void wipe() {
-		ConstantTime.wipeU64WithFence(self.bits, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.stream, self.wipeFence);
-		ConstantTime.wipeWithFence(self.nonce, self.wipeFence);
+		self.bits = [0; 2 * AES_BIT_WORDS];
+		self.stream = [0; AES_BIT_WORDS];
+		self.nonceHigh = 0;
+		self.nonceLow = 0;
+		self.first = -1;
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Starts the stream of another nonce or key: 12 bytes, of which the first is the highest. A counter of 32 bits follows them in each block.
+	void start(u64 nonceHigh, u32 nonceLow) {
+		self.nonceHigh = nonceHigh;
+		self.nonceLow = nonceLow;
 		self.first = -1;
 	}
 
-	/// Starts the stream of another nonce or key: 12 bytes, which are followed by a counter of 32 bits in each block.
-	void start(MemoryRange<u8> nonce) {
-		if (nonce.length < 12) {
-			throw InvalidKeyError("AES counter nonce must be 12 bytes");
-		}
-		self.nonce.copyRange(0, nonce, 0, 12);
-		self.first = -1;
-	}
-
-	/// AddRoundKey and SubBytes on sixteen bytes of 64 blocks, from the second half of `v` to the first. The round's key is at `keys[at]`.
-	private static void substitute(MemoryRange<u64> v, MemoryRange<u64> keys, i64 at) {
-		if (v.length < 2 * AES_BIT_WORDS || at < 0 || at > keys.length - AES_BLOCK_BYTES) {
-			throw InvalidArgumentError("AES needs 256 words to work in");
+	/// AddRoundKey on 64 blocks in the second half of `bits`. The round's key starts at `from`.
+	private void addKey(AESRoundKeys keys, i64 from) {
+		if (from < 0 || from > AES_KEY_WORDS - AES_BLOCK_BYTES) {
+			throw InvalidArgumentError("AES has no such round");
 		}
 		for (i64 i = 0; i < AES_BLOCK_BYTES; i += 1) {
-			// All ones for each bit of the key that is set, since its bit is the same in all blocks.
-			u64 key = keys[at + i];
-			u64 x7 = v[128 + i] ^ (0 - (key & 1));
-			u64 x6 = v[144 + i] ^ (0 - ((key >> 1) & 1));
-			u64 x5 = v[160 + i] ^ (0 - ((key >> 2) & 1));
-			u64 x4 = v[176 + i] ^ (0 - ((key >> 3) & 1));
-			u64 x3 = v[192 + i] ^ (0 - ((key >> 4) & 1));
-			u64 x2 = v[208 + i] ^ (0 - ((key >> 5) & 1));
-			u64 x1 = v[224 + i] ^ (0 - ((key >> 6) & 1));
-			u64 x0 = v[240 + i] ^ (0 - ((key >> 7) & 1));
+			u64 key = keys.bytes[from + i];
+			for (i64 p = 0; p < 8; p += 1) {
+				// All ones for each bit of the key that is set, since its bit is the same in all blocks.
+				i64 at = AES_BIT_WORDS + p * AES_BLOCK_BYTES + i;
+				self.bits[at] = self.bits[at] ^ (0 - ((key >> u64(p)) & 1));
+			}
+		}
+	}
+
+	/// SubBytes on sixteen bytes of 64 blocks, from the second half of `bits` to the first. It reads and writes one array only, so that a C
+	/// compiler can see that no step of the loop needs another.
+	private void substitute() {
+		for (i64 i = 0; i < AES_BLOCK_BYTES; i += 1) {
+			u64 x7 = self.bits[128 + i];
+			u64 x6 = self.bits[144 + i];
+			u64 x5 = self.bits[160 + i];
+			u64 x4 = self.bits[176 + i];
+			u64 x3 = self.bits[192 + i];
+			u64 x2 = self.bits[208 + i];
+			u64 x1 = self.bits[224 + i];
+			u64 x0 = self.bits[240 + i];
 			u64 y14 = x3 ^ x5;
 			u64 y13 = x0 ^ x6;
 			u64 y9 = x0 ^ x3;
@@ -232,126 +235,117 @@ class AESBlocks {
 			u64 s5 = t47 ^ t65;
 			u64 s1 = t64 ^ ~s3;
 			u64 s2 = t55 ^ ~t67;
-			v[i] = s7;
-			v[16 + i] = s6;
-			v[32 + i] = s5;
-			v[48 + i] = s4;
-			v[64 + i] = s3;
-			v[80 + i] = s2;
-			v[96 + i] = s1;
-			v[112 + i] = s0;
+			self.bits[i] = s7;
+			self.bits[16 + i] = s6;
+			self.bits[32 + i] = s5;
+			self.bits[48 + i] = s4;
+			self.bits[64 + i] = s3;
+			self.bits[80 + i] = s2;
+			self.bits[96 + i] = s1;
+			self.bits[112 + i] = s0;
 		}
 	}
 
 	/// SubBytes on the four bytes of a key at `from`, written to `to`, which has zeros.
-	void substituteWord(MemoryRange<u64> bytes, i64 from, i64 to) {
-		MemoryRange<u64> v = self.bits;
+	void substituteWord(AESRoundKeys keys, i64 from, i64 to) {
 		for (i64 p = 0; p < 8; p += 1) {
 			for (i64 i = 0; i < 4; i += 1) {
-				v[AES_BIT_WORDS + p * AES_BLOCK_BYTES + i] = (bytes[from + i] >> u64(p)) & 1;
+				self.bits[AES_BIT_WORDS + p * AES_BLOCK_BYTES + i] = (keys.bytes[from + i] >> u64(p)) & 1;
 			}
 		}
-		AESBlocks.substitute(v, self.none, 0);
+		self.substitute();
 		for (i64 i = 0; i < 4; i += 1) {
 			u64 byte = 0;
 			for (i64 p = 0; p < 8; p += 1) {
-				byte |= (v[p * AES_BLOCK_BYTES + i] & 1) << u64(p);
+				byte |= (self.bits[p * AES_BLOCK_BYTES + i] & 1) << u64(p);
 			}
-			bytes[to + i] = byte;
+			keys.bytes[to + i] = byte;
 		}
 	}
 
 	/// The blocks with the counters from `counter` on, a multiple of 64.
 	private void load(u32 counter) {
-		MemoryRange<u64> v = self.bits;
+		u64 low = (u64(self.nonceLow) << 32) | u64(counter);
 		for (i64 i = 0; i < AES_BLOCK_BYTES; i += 1) {
-			u64 byte = i < 12 ? u64(self.nonce[i]) : u64(counter >> u32((15 - i) * 8)) & 0xFF;
+			u64 byte = ((i < 8 ? self.nonceHigh : low) >> u64((7 - (i & 7)) * 8)) & 0xFF;
 			for (i64 p = 0; p < 8; p += 1) {
-				v[AES_BIT_WORDS + p * AES_BLOCK_BYTES + i] = 0 - ((byte >> u64(p)) & 1);
+				self.bits[AES_BIT_WORDS + p * AES_BLOCK_BYTES + i] = 0 - ((byte >> u64(p)) & 1);
 			}
 		}
 		// The lowest six bits of the counter are the number of the block among the 64.
-		v[143] = 0xAAAAAAAAAAAAAAAA;
-		v[159] = 0xCCCCCCCCCCCCCCCC;
-		v[175] = 0xF0F0F0F0F0F0F0F0;
-		v[191] = 0xFF00FF00FF00FF00;
-		v[207] = 0xFFFF0000FFFF0000;
-		v[223] = 0xFFFFFFFF00000000;
+		self.bits[143] = 0xAAAAAAAAAAAAAAAA;
+		self.bits[159] = 0xCCCCCCCCCCCCCCCC;
+		self.bits[175] = 0xF0F0F0F0F0F0F0F0;
+		self.bits[191] = 0xFF00FF00FF00FF00;
+		self.bits[207] = 0xFFFF0000FFFF0000;
+		self.bits[223] = 0xFFFFFFFF00000000;
 	}
 
-	/// Bit `p` of the column at `c` after ShiftRows and MixColumns, from the first half of `v` to the second. The last four are the bits
-	/// that move up into it. Returns the sums of neighbours in the column, which move up into the next bit.
-	@inline private static (u64, u64, u64, u64) mixBit(MemoryRange<u64> v, i64 c, i64 p, u64 up0, u64 up1, u64 up2, u64 up3) {
-		if (v.length < 2 * AES_BIT_WORDS || c < 0 || c > 12 || p < 0 || p > 7) {
-			throw InvalidArgumentError("AES needs 256 words to work in");
-		}
-		u64 a0 = v[p * 16 + c];
-		u64 a1 = v[p * 16 + ((c + 5) & 15)];
-		u64 a2 = v[p * 16 + ((c + 10) & 15)];
-		u64 a3 = v[p * 16 + ((c + 15) & 15)];
-		u64 s0 = a0 ^ a1;
-		u64 s1 = a1 ^ a2;
-		u64 s2 = a2 ^ a3;
-		u64 s3 = a3 ^ a0;
-		v[128 + p * 16 + c] = up0 ^ a1 ^ s2;
-		v[129 + p * 16 + c] = up1 ^ a2 ^ s3;
-		v[130 + p * 16 + c] = up2 ^ a3 ^ s0;
-		v[131 + p * 16 + c] = up3 ^ a0 ^ s1;
-		return (s0, s1, s2, s3);
-	}
-
-	/// ShiftRows and MixColumns, from the first half of `v` to the second.
-	private static void mix(MemoryRange<u64> v) {
-		if (v.length < 2 * AES_BIT_WORDS) {
-			throw InvalidArgumentError("AES needs 256 words to work in");
-		}
+	/// ShiftRows and MixColumns, from the first half of `bits` to the second.
+	private void mix() {
 		for (i64 c = 0; c < 16; c += 4) {
 			// Multiplying by x moves each bit up by one, and the highest comes back in the bits 0, 1, 3 and 4.
-			u64 a0 = v[112 + c];
-			u64 a1 = v[112 + ((c + 5) & 15)];
-			u64 a2 = v[112 + ((c + 10) & 15)];
-			u64 a3 = v[112 + ((c + 15) & 15)];
+			u64 a0 = self.bits[112 + c];
+			u64 a1 = self.bits[112 + ((c + 5) & 15)];
+			u64 a2 = self.bits[112 + ((c + 10) & 15)];
+			u64 a3 = self.bits[112 + ((c + 15) & 15)];
 			u64 t0 = a0 ^ a1;
 			u64 t1 = a1 ^ a2;
 			u64 t2 = a2 ^ a3;
 			u64 t3 = a3 ^ a0;
-			var (b0, b1, b2, b3) = AESBlocks.mixBit(v, c, 0, t0, t1, t2, t3);
-			var (c0, c1, c2, c3) = AESBlocks.mixBit(v, c, 1, b0 ^ t0, b1 ^ t1, b2 ^ t2, b3 ^ t3);
-			var (d0, d1, d2, d3) = AESBlocks.mixBit(v, c, 2, c0, c1, c2, c3);
-			var (e0, e1, e2, e3) = AESBlocks.mixBit(v, c, 3, d0 ^ t0, d1 ^ t1, d2 ^ t2, d3 ^ t3);
-			var (f0, f1, f2, f3) = AESBlocks.mixBit(v, c, 4, e0 ^ t0, e1 ^ t1, e2 ^ t2, e3 ^ t3);
-			var (g0, g1, g2, g3) = AESBlocks.mixBit(v, c, 5, f0, f1, f2, f3);
-			var (h0, h1, h2, h3) = AESBlocks.mixBit(v, c, 6, g0, g1, g2, g3);
-			AESBlocks.mixBit(v, c, 7, h0, h1, h2, h3);
-		}
-	}
-
-	/// The last round's ShiftRows and AddRoundKey, from the first half of `v` to `out`, where bit `p` of byte `i` is word `i * 8 + p`.
-	private static void finish(MemoryRange<u64> v, MemoryRange<u64> keys, i64 at, MemoryRange<u64> out) {
-		if (v.length < 2 * AES_BIT_WORDS || out.length < AES_BIT_WORDS || at < 0 || at > keys.length - AES_BLOCK_BYTES) {
-			throw InvalidArgumentError("AES needs 256 words to work in");
-		}
-		for (i64 i = 0; i < AES_BLOCK_BYTES; i += 1) {
-			u64 key = keys[at + i];
-			i64 from = (i + 4 * (i & 3)) & 15;
+			// What moves up into bit `p` of each of the four bytes: the sum of that byte and the next, one bit below.
+			u64 up0 = 0;
+			u64 up1 = 0;
+			u64 up2 = 0;
+			u64 up3 = 0;
 			for (i64 p = 0; p < 8; p += 1) {
-				out[i * 8 + p] = v[p * 16 + from] ^ (0 - ((key >> u64(p)) & 1));
+				u64 back = 0 - ((0x1B >> u64(p)) & 1);
+				u64 b0 = self.bits[p * 16 + c];
+				u64 b1 = self.bits[p * 16 + ((c + 5) & 15)];
+				u64 b2 = self.bits[p * 16 + ((c + 10) & 15)];
+				u64 b3 = self.bits[p * 16 + ((c + 15) & 15)];
+				u64 s0 = b0 ^ b1;
+				u64 s1 = b1 ^ b2;
+				u64 s2 = b2 ^ b3;
+				u64 s3 = b3 ^ b0;
+				self.bits[128 + p * 16 + c] = up0 ^ (t0 & back) ^ b1 ^ s2;
+				self.bits[129 + p * 16 + c] = up1 ^ (t1 & back) ^ b2 ^ s3;
+				self.bits[130 + p * 16 + c] = up2 ^ (t2 & back) ^ b3 ^ s0;
+				self.bits[131 + p * 16 + c] = up3 ^ (t3 & back) ^ b0 ^ s1;
+				up0 = s0;
+				up1 = s1;
+				up2 = s2;
+				up3 = s3;
 			}
 		}
 	}
 
-	/// Exchanges, in each pair of words `far` apart, the bits of the first above `mask` with those of the second in it.
-	@inline private static void exchange(MemoryRange<u64> v, i64 far, u64 mask) {
-		if (v.length < AES_BIT_WORDS || far < 1 || far > 32) {
-			throw InvalidArgumentError("AES needs 128 words to work in");
+	/// The last round's ShiftRows and AddRoundKey, from the first half of `bits` to `stream`, where bit `p` of byte `i` is word `i * 8 + p`.
+	private void finish(AESRoundKeys keys, i64 at) {
+		if (at < 0 || at > AES_KEY_WORDS - AES_BLOCK_BYTES) {
+			throw InvalidArgumentError("AES has no such round");
+		}
+		for (i64 i = 0; i < AES_BLOCK_BYTES; i += 1) {
+			u64 key = keys.bytes[at + i];
+			i64 from = (i + 4 * (i & 3)) & 15;
+			for (i64 p = 0; p < 8; p += 1) {
+				self.stream[i * 8 + p] = self.bits[p * 16 + from] ^ (0 - ((key >> u64(p)) & 1));
+			}
+		}
+	}
+
+	/// Exchanges, in each pair of words of `stream` that are `far` apart, the bits of the first above `mask` with those of the second in it.
+	@inline private void exchange(i64 far, u64 mask) {
+		if (far < 1 || far > 32) {
+			throw InvalidArgumentError("AES has 64 blocks at once");
 		}
 		for (i64 k = 0; k <= AES_BIT_WORDS - 2 * far; k += 2 * far) {
 			for (i64 i = 0; i < far; i += 1) {
-				u64 a = v[k + i];
-				u64 b = v[k + far + i];
+				u64 a = self.stream[k + i];
+				u64 b = self.stream[k + far + i];
 				u64 t = ((a >> u64(far)) ^ b) & mask;
-				v[k + i] = a ^ (t << u64(far));
-				v[k + far + i] = b ^ t;
+				self.stream[k + i] = a ^ (t << u64(far));
+				self.stream[k + far + i] = b ^ t;
 			}
 		}
 	}
@@ -359,23 +353,22 @@ class AESBlocks {
 	/// Computes the 64 blocks from `counter` on, a multiple of 64.
 	private void compute(AESRoundKeys key, u32 counter) {
 		self.first = -1;
-		MemoryRange<u64> v = self.bits;
-		MemoryRange<u64> keys = key.bytes;
 		self.load(counter);
-		AESBlocks.substitute(v, keys, 0);
+		self.addKey(key, 0);
+		self.substitute();
 		for (i64 round = 1; round < key.rounds; round += 1) {
-			AESBlocks.mix(v);
-			AESBlocks.substitute(v, keys, round * AES_BLOCK_BYTES);
+			self.mix();
+			self.addKey(key, round * AES_BLOCK_BYTES);
+			self.substitute();
 		}
-		MemoryRange<u64> out = self.stream;
-		AESBlocks.finish(v, keys, key.rounds * AES_BLOCK_BYTES, out);
+		self.finish(key, key.rounds * AES_BLOCK_BYTES);
 		// Each half is a square of 64 by 64 bits. Turning it over makes a block out of each column.
-		AESBlocks.exchange(out, 32, 0x00000000FFFFFFFF);
-		AESBlocks.exchange(out, 16, 0x0000FFFF0000FFFF);
-		AESBlocks.exchange(out, 8, 0x00FF00FF00FF00FF);
-		AESBlocks.exchange(out, 4, 0x0F0F0F0F0F0F0F0F);
-		AESBlocks.exchange(out, 2, 0x3333333333333333);
-		AESBlocks.exchange(out, 1, 0x5555555555555555);
+		self.exchange(32, 0x00000000FFFFFFFF);
+		self.exchange(16, 0x0000FFFF0000FFFF);
+		self.exchange(8, 0x00FF00FF00FF00FF);
+		self.exchange(4, 0x0F0F0F0F0F0F0F0F);
+		self.exchange(2, 0x3333333333333333);
+		self.exchange(1, 0x5555555555555555);
 		self.first = i64(counter);
 	}
 
@@ -414,21 +407,20 @@ class AESBlocks {
 
 	/// XORs `length` bytes of `data` from `at` on with the blocks from `lane` on, which have at least as many.
 	private void xorBlocks(MemoryRange<u8> data, i64 at, i64 length, i64 lane) {
-		MemoryRange<u64> stream = self.stream;
-		if (at < 0 || length < 0 || at > data.length - length || stream.length < AES_BIT_WORDS || lane < 0) {
+		if (at < 0 || length < 0 || at > data.length - length || lane < 0) {
 			throw InvalidArgumentError("AES text is outside its buffer");
 		}
 		i64 end = at + length;
 		i64 pos = at;
 		for (i64 b = lane; b < AES_LANES && pos <= end - 8; b += 1) {
 			for (i64 half = 0; half < AES_BIT_WORDS && pos <= end - 8; half += AES_LANES) {
-				u64 key = stream[half + b];
+				u64 key = self.stream[half + b];
 				CodecOps.writeU64LE(data, pos, CodecOps.readU64LE(data, pos) ^ key);
 				pos += 8;
 			}
 		}
 		for (i64 i = pos - at; i < length; i += 1) {
-			u64 key = stream[((i >> 3) & 1) * AES_LANES + lane + (i >> 4)];
+			u64 key = self.stream[((i >> 3) & 1) * AES_LANES + lane + (i >> 4)];
 			data[at + i] = data[at + i] ^ u8((key >> (u64(i & 7) * 8)) & 0xFF);
 		}
 	}

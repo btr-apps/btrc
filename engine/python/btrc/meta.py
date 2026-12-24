@@ -3,10 +3,11 @@ files can use. The loader checks each annotation it reads against this, so a lan
 what the compiler reads.
 """
 
+import os
 import re
 from pathlib import Path
 
-from .reader import COMMENTS, Annotation, Bare, Declaration, Feature, LanguageError, read
+from .reader import COMMENTS, LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
@@ -54,22 +55,6 @@ class Meta:
                     raise LanguageError(f"{where}: @{name} has no value named `{key}`")
             for word in sorted(annotation.words() - set(words)) if words is not None else []:
                 raise LanguageError(f"{where}: @{name} has no word `{word}`")
-
-    def stdlib_packages(self) -> dict[str, str]:
-        """Maps declared package names under `stdlib/` to their resolved folder paths."""
-        root, found = META.parents[1] / "stdlib", {}
-        if not root.is_dir():
-            return found
-        for pkg_file in sorted(root.rglob("package.btrd")):
-            if "build" in pkg_file.relative_to(root).parts:
-                continue
-            try:
-                decls = read(pkg_file, str(pkg_file))
-                if decls and isinstance(decls[0], Declaration) and decls[0].keyword == "package":
-                    found[decls[0].name] = str(pkg_file.parent.resolve())
-            except LanguageError:
-                pass
-        return found
 
 
 def declare_alias(language, declaration: Declaration) -> bool:
@@ -399,22 +384,20 @@ def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, i
         grant = a.named.get("grant")
         if len(a.words()) != len(a.values) or mf < 0 or (grant is not None and not isinstance(grant, Bare)):
             raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
-        if grant is not None:
-            out.append((tuple(str(v) for v in a.values), str(grant), mf))
-        else:
-            for v in a.values:
-                out.append(((str(v),), str(v), mf))
+        for needed in [a.values] if grant is not None else [(v,) for v in a.values]:
+            out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf))
     return tuple(out)
 
 
 def read_type_meta(declaration: Declaration, made, where: str) -> None:
     """Reads `@layout(size, align)` and `@derives(...)` on a built-in or generic `type`."""
     if lay := declaration.all("layout"):
-        vals = lay[0].values
-        if (len(lay) > 1 or any(type(v) is not int or v <= 0 for v in vals) or (vals[1] & (vals[1] - 1))
+        size, align = (*lay[0].values, 1)[:2]  # a type parameter as the only value is how many elements there are
+        if size not in made.generics and (
+                len(lay) > 1 or any(type(v) is not int or v <= 0 for v in (size, align)) or (align & (align - 1))
                 or (made.generics and (len(made.generics) != 1 or made.variadic is not None))):
-            raise LanguageError(f"{where}: @layout takes a positive size and power-of-two alignment")
-        made.layout = (vals[0], vals[1])
+            raise LanguageError(f"{where}: @layout takes a positive size and power-of-two alignment, or a length")
+        made.layout = (size, align, lay[0].number("most"), lay[0].number("local"))
     if der := declaration.all("derives"):
         if not made.generics:
             raise LanguageError(f"{where}: @derives on a type goes on a generic type")
@@ -445,7 +428,7 @@ def register_categories(language, declared: list, op_cats: set[str], var_cats: s
         for a in f.annotations:
             if a.name == "derives":
                 der.update(str(v) for v in (*a.values, a.named.get("grant")) if isinstance(v, Bare))
-    language.categories |= {c for _, c in declared if c is not None} | op_cats | var_cats | der
+    language.categories |= {c for _, c in declared if c is not None} | op_cats | var_cats | der | {LENGTH}
     language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
                         | {c for t in language.generic.values() if t.counted or t.heap for c in t.categories})
     non_heap = ({c for t in language.types.values() if not t.heap for c in t.categories}
@@ -469,7 +452,8 @@ def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) ->
         custom_ops = {cat for op, cat in types.language.operator_categories.items() if op in found.functions}
     elif found.instance_of is not None and (gen := types.generic.get(found.instance_of)):
         derives = gen.derives
-        parts = [e for a in found.arguments.values() for e in (a if isinstance(a, tuple) else (a,))]
+        parts = [e for n, a in found.arguments.items() for e in (a if isinstance(a, tuple) else (a,))
+                 if gen.generics.get(n) != LENGTH]
     else:
         return
 

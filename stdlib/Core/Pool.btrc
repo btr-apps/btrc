@@ -23,21 +23,21 @@ const i32 NO_POOL = 0;
 const i32 STARTING_POOL = 1;
 const i32 READY_POOL = 2;
 
-/// How many queues of jobs can be open at once.
-const i64 QUEUE_PLACES = 64;
-/// The gate of a queue counts the threads that are inside, and this much more while the queue is closed.
-const i32 GATE_CLOSED = 1073741824;
-/// The gates of two queues are this many cells apart, so that they aren't in one cache line.
-const i64 GATE_CELLS = 32;
+/// How many queues of jobs can be open at once. Memory that no queue has used costs nothing.
+const i64 QUEUE_PLACES = 1024;
+/// What the count of a place is while a queue opens or ends there. It is 0 if the place is free.
+const i64 PLACE_IN_CHANGE = -1;
 /// The urgency of a queue that has nothing to do now. A lower number is more urgent.
 const i64 NOT_URGENT = I64_MAX;
 
-/// Something that has jobs for the pool's threads. The pool calls these only between `open` and the end of `shut`.
+/// Something that has jobs for the pool's threads.
 interface IJobSource {
 	/// The score of the job that comes next, or `NOT_URGENT`.
 	@noThrow @blocking(threadWait) @send i64 urgency();
 	/// Does the next job. Returns false if there is none any more, or if no more may run at once.
 	@noThrow @blocking(threadWait) @send bool runFirst();
+	/// Hears that the pool uses it no more. That is once, after it was closed and the last thread has left it.
+	@noThrow @send void end();
 }
 
 /// The items of a loop, for the threads that do them.
@@ -46,23 +46,43 @@ interface ILoopItems {
 	@send void run(i64 first, i64 end);
 }
 
+/// What a loop does: `body` for each number from `first` on, or else what `items` does. A loop over numbers needs no object of
+/// its own this way.
+struct LoopWork {
+	ILoopItems? items = null;
+	@send Function<void(i64)>? body = null;
+	i64 first = 0;
+
+	/// Does the items from `from` up to `end`, without `end` itself.
+	@send void run(i64 from, i64 end) {
+		@send Function<void(i64)>? body = self.body;
+		if (body == null) {
+			self.items?.run(from, end);
+			return;
+		}
+		for (i64 i = from; i < end; i += 1) {
+			body(self.first + i);
+		}
+	}
+}
+
 /// A loop that runs. There is a fixed number of these, and each is used again and again.
 class PoolLoop {
-	private ILoopItems? items = null;
+	private LoopWork work = LoopWork();
 	private i64 largest = 1;
 	/// How many items aren't done yet.
 	private Storage<AtomicCell<i64>> left = LineCells.room(1);
-	AtomicCell<i32> isOver = Memory.cellOf(i32(1));
+	AtomicCell<i32> isOver = @cell(i32(1));
 	/// The first item that ended with an error, or `I64_MAX`. The mutex guards `error`, which belongs to it. It is used
 	/// without a guard, which is an object: there may be no memory for one when an item ends with an error.
-	private AtomicCell<i64> failedAt = Memory.cellOf(I64_MAX);
+	private AtomicCell<i64> failedAt = @cell(I64_MAX);
 	private Mutex<bool> errorLock = Mutex<bool>(false);
 	private IError? error = null;
 
 	PoolLoop() {}
 
-	@noThrow @send void begin(i64 count, i64 largest, ILoopItems items) {
-		self.items = items;
+	@noThrow @send void begin(i64 count, i64 largest, LoopWork work) {
+		self.work = work;
 		self.largest = largest;
 		Memory.atomicStore(self.failedAt, I64_MAX, i32(MemoryOrder.Relaxed));
 		Memory.atomicStore(self.isOver, 0, i32(MemoryOrder.Relaxed));
@@ -77,12 +97,11 @@ class PoolLoop {
 	/// Does some items. An error ends the loop, but the items before the one that failed are still done: so the loop ends
 	/// with the error that it would end with on one thread.
 	@noThrow @send void run(i64 first, i64 end) {
-		ILoopItems? items = self.items;
-		if (items == null || first > Memory.atomicLoad(self.failedAt, i32(MemoryOrder.Relaxed))) {
+		if (first > Memory.atomicLoad(self.failedAt, i32(MemoryOrder.Relaxed))) {
 			return;
 		}
 		try {
-			items.run(first, end);
+			self.work.run(first, end);
 		} catch (IError thrown) {
 			self.errorLock.acquire();
 			if (first < Memory.atomicLoad(self.failedAt, i32(MemoryOrder.Relaxed))) {
@@ -105,7 +124,7 @@ class PoolLoop {
 	/// Lets go of what the program gave, and returns the error if there was one.
 	@noThrow @send IError? end() {
 		IError? thrown = self.error;
-		self.items = null;
+		self.work = LoopWork();
 		self.error = null;
 		return thrown;
 	}
@@ -120,10 +139,11 @@ class PoolLoop {
 }
 
 /// What all threads of the pool share: how many of its own threads were started, how many of them sleep, and whether one
-/// that was started or woken still looks for its first piece.
+/// that was started or woken still looks for its first piece. The last one is the end of the places that queues have used.
 const i64 STARTED = 0;
 const i64 ASLEEP = 1;
 const i64 LOOKING = 2;
+const i64 PLACES_END = 3;
 
 /// The threads of the pool. A thread that works on loops has a seat, with a deque and a few loops that it can start. The
 /// first seats belong to the pool's own threads. The others are for threads that come with a loop: each of those works on
@@ -146,19 +166,20 @@ class Pool {
 	/// How many loops run inside each other at each seat. Only the thread that has the seat uses its number.
 	private Storage<i64> levels;
 	private Storage<PoolLoop> loops;
-	private Storage<AtomicCell<i64>> shared = LineCells.room(3);
-	private AtomicCell<i32> bell = Memory.cellOf(i32(0));
-	/// The queues of jobs that are open, each at a place. `opening` guards the choice of a place.
-	private Storage<IJobSource?> sources = Storage.withRoom<IJobSource?>(QUEUE_PLACES);
+	private Storage<AtomicCell<i64>> shared = LineCells.room(4);
+	private AtomicCell<i32> bell = @cell(i32(0));
+	/// The queues of jobs that are open, each at a place, and how many jobs wait there. `users` counts who uses the queue:
+	/// its owner until it is closed, and each thread that looks for a job there or does one.
+	private Storage<IJobSource> sources = Storage.withRoom<IJobSource>(QUEUE_PLACES);
 	private Storage<AtomicCell<i64>> waiting = LineCells.room(QUEUE_PLACES);
-	private Storage<AtomicCell<i32>> gates = Storage.zeroed<AtomicCell<i32>>((QUEUE_PLACES + 1) * GATE_CELLS);
-	private Mutex<bool> opening = Mutex<bool>(false);
+	private Storage<AtomicCell<i64>> users = LineCells.room(QUEUE_PLACES);
 	/// The place of the queue whose job each seat's thread does now, plus one.
 	private Storage<i64> busyWith;
 
-	/// A pool for so many processors. A system without threads has none for it: there every loop runs where it is started.
+	/// A pool for so many processors. A system without threads has none for it: there every loop runs where it is started, and
+	/// jobs wait for `runNextJob`, which needs a seat.
 	private Pool(i64 processors) {
-		i64 seats = processors * 2;
+		i64 seats = Math.max(1, processors * 2);
 		self.helperCount = processors == 0 ? 0 : Math.max(1, processors - 1);
 		self.seatCount = seats;
 		self.deques = Storage.zeroed<AtomicCell<i64>>(seats * WorkDeque.words(SEAT_PIECES));
@@ -169,9 +190,6 @@ class Pool {
 		for (i64 i = 0; i < seats * LOOP_LEVELS; i += 1) {
 			Memory.initialize(self.loops.start, i, PoolLoop());
 			self.loops.count = i + 1;
-		}
-		for (i64 place = 0; place < QUEUE_PLACES; place += 1) {
-			Memory.atomicStore(self.gateOf(place), GATE_CLOSED, i32(MemoryOrder.Relaxed));
 		}
 	}
 
@@ -203,11 +221,15 @@ class Pool {
 
 	/// Does the items from 0 up to `count`, on this thread and on those of the pool that have time, and returns when all are
 	/// done. Throws the error of the first item that has one.
-	@blocking(spawn, threadWait) @send void run(i64 count, ILoopItems items) {
+	@blocking(spawn, threadWait) @send void run(i64 count, LoopWork work) {
+		if (self.helperCount == 0) {
+			work.run(0, count);
+			return;
+		}
 		i64 own = Memory.read(Memory.own<i64>(OWN_SEAT), 0) - 1;
 		i64 seat = own < 0 ? self.takeSeat() : own;
 		if (seat < 0 || Memory.read(self.levels.start, seat) == LOOP_LEVELS) {
-			items.run(0, count);
+			work.run(0, count);
 			return;
 		}
 		i64 level = Memory.read(self.levels.start, seat);
@@ -217,7 +239,7 @@ class Pool {
 		IError? thrown = null;
 		try {
 			PoolLoop loop = Memory.read(self.loops.start, number);
-			loop.begin(count, Math.max(1, count / ((self.helperCount + 1) * PIECES_PER_THREAD)), items);
+			loop.begin(count, Math.max(1, count / ((self.helperCount + 1) * PIECES_PER_THREAD)), work);
 			self.work(seat, WorkPiece(number, 0, count));
 			while (Memory.atomicLoad(loop.isOver, i32(MemoryOrder.Acquire)) == 0) {
 				WorkPiece? next = self.find(seat, number);
@@ -334,8 +356,7 @@ class Pool {
 		if (self.wakeOne() || shared.get(STARTED, MemoryOrder.Relaxed) >= self.helperCount) {
 			return;
 		}
-		if (shared.trySet(LOOKING, 0, 1, MemoryOrder.SequentiallyConsistent)
-			&& !self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed))) {
+		if (shared.trySet(LOOKING, 0, 1, MemoryOrder.SequentiallyConsistent) && !self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed))) {
 			shared.set(LOOKING, 0, MemoryOrder.SequentiallyConsistent);
 		}
 	}
@@ -406,23 +427,30 @@ class Pool {
 		return self.mostUrgent() >= 0;
 	}
 
-	@inline @noThrow @realtime @send private AtomicCell<i32> gateOf(i64 place) {
-		return Memory.read(self.gates.start, (place + 1) * GATE_CELLS);
-	}
-
-	/// Keeps the queue at `place` open until this thread leaves. Returns false if it is closed.
-	@noThrow @realtime @send bool enter(i64 place) {
-		if (Memory.atomicFetchAdd(self.gateOf(place), 1, i32(MemoryOrder.AcquireRelease)) < GATE_CLOSED) {
-			return true;
+	/// Keeps the queue at `place` there until this thread leaves. Returns false if there is none.
+	@noThrow @realtime @send private bool enter(i64 place) {
+		LineCells users = LineCells(self.users.start);
+		i64 count = users.get(place, MemoryOrder.Relaxed);
+		while (count > 0) {
+			if (users.trySet(place, count, count + 1, MemoryOrder.AcquireRelease)) {
+				return true;
+			}
+			count = users.get(place, MemoryOrder.Relaxed);
 		}
-		self.leave(place);
 		return false;
 	}
 
-	@noThrow @realtime @send void leave(i64 place) {
-		AtomicCell<i32> gate = self.gateOf(place);
-		if (Memory.atomicFetchAdd(gate, -1, i32(MemoryOrder.AcquireRelease)) > GATE_CLOSED) {
-			Thread.wake(gate, true);
+	/// Lets go of the queue at `place`. Its owner does so once, which closes it. The last one to let go frees the place.
+	@noThrow @blocking(threadWait) @send void leave(i64 place) {
+		LineCells users = LineCells(self.users.start);
+		i64 count = users.get(place, MemoryOrder.Relaxed);
+		while (!users.trySet(place, count, count == 1 ? PLACE_IN_CHANGE : count - 1, MemoryOrder.AcquireRelease)) {
+			count = users.get(place, MemoryOrder.Relaxed);
+		}
+		if (count == 1) {
+			IJobSource source = Memory.take(self.sources.start, place);
+			source.end();
+			users.set(place, 0, MemoryOrder.Release);
 		}
 	}
 
@@ -433,51 +461,39 @@ class Pool {
 
 	/// Gives a queue a place, and starts the pool's threads, so that nobody who gives a job has to.
 	@blocking(spawn, threadWait) @allocates @send i64 open(IJobSource source) {
-		if (self.helperCount == 0) {
-			return -1;
-		}
 		LineCells shared = LineCells(self.shared.start);
 		while (shared.get(STARTED, MemoryOrder.Relaxed) < self.helperCount) {
 			self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed));
 		}
-		MutexGuard<bool> guard = self.opening.lock();
+		LineCells users = LineCells(self.users.start);
 		for (i64 place = 0; place < QUEUE_PLACES; place += 1) {
-			if (Memory.atomicLoad(self.gateOf(place), i32(MemoryOrder.Acquire)) == GATE_CLOSED
-				&& Memory.read(self.sources.start, place) == null) {
-				Memory.write(self.sources.start, place, source);
-				Memory.atomicFetchAdd(self.gateOf(place), -GATE_CLOSED, i32(MemoryOrder.AcquireRelease));
+			if (users.trySet(place, 0, PLACE_IN_CHANGE, MemoryOrder.AcquireRelease)) {
+				Memory.initialize(self.sources.start, place, source);
+				users.set(place, 1, MemoryOrder.Release);
+				i64 end = shared.get(PLACES_END, MemoryOrder.Relaxed);
+				while (end <= place && !shared.trySet(PLACES_END, end, place + 1, MemoryOrder.SequentiallyConsistent)) {
+					end = shared.get(PLACES_END, MemoryOrder.Relaxed);
+				}
 				return place;
 			}
 		}
-		throw StateError("too many queues of jobs are open: there is room for 64");
+		throw StateError("too many queues of jobs are open: there is room for 1024");
 	}
 
-	/// Closes the gate of a queue and waits until every thread has left it. The calling one may be inside with a job.
-	@noThrow @blocking(threadWait) @send void shut(i64 place) {
+	/// Whether this thread does a job of the queue at `place`.
+	@noThrow @realtime @send bool isInJobOf(i64 place) {
 		i64 seat = Memory.read(Memory.own<i64>(OWN_SEAT), 0) - 1;
-		i32 own = seat >= 0 && Memory.read(self.busyWith.start, seat) == place + 1 ? 1 : 0;
-		AtomicCell<i32> gate = self.gateOf(place);
-		i32 inside = Memory.atomicFetchAdd(gate, GATE_CLOSED, i32(MemoryOrder.AcquireRelease)) + GATE_CLOSED;
-		while (inside > GATE_CLOSED + own) {
-			Thread.wait(gate, inside, I64_MAX);
-			inside = Memory.atomicLoad(gate, i32(MemoryOrder.Acquire));
-		}
-	}
-
-	/// Frees the place of a queue that is shut.
-	@noThrow @blocking(threadWait) @send void forget(i64 place) {
-		self.opening.acquire();
-		Memory.write(self.sources.start, place, null);
-		self.opening.release();
+		return seat >= 0 && Memory.read(self.busyWith.start, seat) == place + 1;
 	}
 
 	/// The place of the queue whose next job is the most urgent of all, or -1.
 	@noThrow @blocking(threadWait) @send private i64 mostUrgent() {
 		i64 best = -1;
 		i64 lowest = NOT_URGENT;
-		for (i64 place = 0; place < QUEUE_PLACES; place += 1) {
+		i64 end = LineCells(self.shared.start).get(PLACES_END, MemoryOrder.SequentiallyConsistent);
+		for (i64 place = 0; place < end; place += 1) {
 			if (LineCells(self.waiting.start).get(place, MemoryOrder.SequentiallyConsistent) > 0 && self.enter(place)) {
-				i64 score = Memory.read(self.sources.start, place)?.urgency() || NOT_URGENT;
+				i64 score = Memory.read(self.sources.start, place).urgency();
 				self.leave(place);
 				if (score < lowest) {
 					lowest = score;
@@ -493,12 +509,28 @@ class Pool {
 		if (!self.enter(place)) {
 			return false;
 		}
+		i64 before = Memory.read(self.busyWith.start, seat);
 		Memory.initialize(self.busyWith.start, seat, place + 1);
-		bool hasRun = Memory.read(self.sources.start, place)?.runFirst() == true;
-		Memory.initialize(self.busyWith.start, seat, 0);
+		bool hasRun = Memory.read(self.sources.start, place).runFirst();
+		Memory.initialize(self.busyWith.start, seat, before);
 		self.leave(place);
 		if (hasRun) {
 			Pool.countThreads(-1);
+		}
+		return hasRun;
+	}
+
+	/// Does the most urgent job on the calling thread. Returns false if none waits, or if this thread finds no seat.
+	@noThrow @blocking(threadWait) @send bool runNext() {
+		i64 own = Memory.read(Memory.own<i64>(OWN_SEAT), 0) - 1;
+		i64 seat = own < 0 ? self.takeSeat() : own;
+		if (seat < 0) {
+			return false;
+		}
+		i64 place = self.mostUrgent();
+		bool hasRun = place >= 0 && self.runJob(seat, place);
+		if (own < 0) {
+			self.leaveSeat(seat);
 		}
 		return hasRun;
 	}

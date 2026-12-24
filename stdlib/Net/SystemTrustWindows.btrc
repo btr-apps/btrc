@@ -1,11 +1,10 @@
 //! SystemTrustWindows: the roots that Windows trusts, those that it distrusts, and the verifier that asks it.
 
-import Interop.Windows.WideString;
+import Library.Core.Errors.ErrorCodes;
+import Library.Interop.Windows.WideString;
 import Library.Net.ChainVerifierWindows;
 import Library.Net.RawWinCrypt;
 import Library.Net.TlsKeySchedule;
-import Library.System.Error;
-import Library.System.ErrorTable;
 
 const u32 WIN_CERT_CLOSE_STORE_FLAGS = 0;
 const i32 WIN_ERROR_NO_MORE_FILES = 18;
@@ -44,8 +43,8 @@ class WinCertStoreGuard {
 }
 
 /// `e` as an error about `subject`, a store or a path.
-SystemError winStoreError(PlatformError e, string subject) {
-	return SystemError(SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code), e.code, e.operation, subject, SystemError.messageFromPlatform(ErrorPlatform.Win32, e.code));
+PlatformError winStoreError(PlatformError e, string subject) {
+	return PlatformError(e.operation, e.code, subject, kind = errorFacts(ErrorPlatform.Windows, e.code).kind, detail = errorFacts(ErrorPlatform.Windows, e.code).text);
 }
 
 WinCertStoreGuard winOpenSystemStore(string storeName) {
@@ -63,7 +62,7 @@ Vector<MemoryRange<u8>> winEnumSystemStoreDers(string storeName) {
 	try {
 		CertStore? h = guard.handle();
 		if (h == null) {
-			throw SystemError(SystemErrorKind.Other, 0, "CertEnumCertificatesInStore", storeName, "certificate store is closed");
+			throw PlatformError("CertEnumCertificatesInStore", path = storeName, kind = ErrorKind.Other, detail = "certificate store is closed");
 		}
 		WinCertContext? cur = null;
 		try {

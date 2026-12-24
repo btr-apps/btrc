@@ -13,7 +13,6 @@ from pathlib import Path
 from . import bounds, ownership, rules, symbol_table
 from .build import LANGUAGE, Inputs
 from .lexer import Tokens, location
-from .loader import split
 from .program import Program
 from .queries import Engine
 from .recovery import (

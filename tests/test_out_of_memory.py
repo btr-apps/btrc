@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_session  # noqa: E402
 from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 FAILING = """
 const i64 FAIL_AT = i64(1) << 40;
@@ -118,7 +119,7 @@ Subject make(i64 kind, End end) {
 	}
 	if (kind == 4) {
 		HandleTable<Item> table = HandleTable<Item>();
-		MemoryRange<u64> handles = MemoryRange.allocate<u64>(1000);
+		MemoryRange<Handle<Item>> handles = MemoryRange.allocate<Handle<Item>>(1000);
 		return Subject("HandleTable", (id) => { handles[id] = table.insert(Item(id, end)); }, (id) => {
 			Item? item = table.get(handles[id]);
 			return item != null && item.id == id;
@@ -174,8 +175,7 @@ class OutOfMemory(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.root) as folder:
             program = Path(folder) / "Failing"
             program.mkdir()
-            declared = "".join(f"dependency Library.{name};\n" for name in ("Core", *packages.split()))
-            (program / "package.btrd").write_text(f"package Failing;\n{declared}")
+            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split()))))
             names = "".join(f"import Library.{name};\n" for name in imports.split())
             (program / "Main.btrc").write_text(f"{names}{FAILING}{code}")
             result = build(program, self.root / "store", jobs=2, language=self.root / "spec")
@@ -183,7 +183,7 @@ class OutOfMemory(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
-    COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.HandleTable Core.Collections.Deque"
+    COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.Handle Core.Collections.HandleTable Core.Collections.Deque"
 
     def test_a_call_that_fails_changes_nothing(self):
         self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """
@@ -484,7 +484,7 @@ void main() {
 """)
 
     def test_a_tile_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid System.WorkScheduler", """
+        self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid", """
 class Count { public i64 count = 0; }
 class Tiles {
 	public TilePyramidCache cache;
@@ -504,8 +504,8 @@ bool isWhole(TilePyramidCache cache, i64 tiles) {
 	return found == cache.residentCount && found == cache.activeSlotCount;
 }
 /// One tile more for a cache with `size` of them, or more detail of the last one that `isThere`.
-bool isFailing(WorkScheduler scheduler, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
-	Tiles tiles = Tiles(TilePyramidCache(slots, 40, 100000, scheduler));
+bool isFailing(JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
+	Tiles tiles = Tiles(TilePyramidCache(slots, 40, 100000, jobs));
 	TilePyramidCache cache = tiles.cache;
 	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(4);
 	for (i64 index = 0; index < size; index += 1) { cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.LowRes, pixels); }
@@ -529,20 +529,16 @@ bool isFailing(WorkScheduler scheduler, i64 slots, i64 size, bool isThere, i64 a
 void main() {
 	Count wrong = Count();
 	i64 failures = 0;
-	WorkScheduler scheduler = WorkScheduler(1);
-	try {
-		for (i64 slots = 1; slots < 20; slots += 1) {
-			for (i64 size = 0; size < 24; size += 1) {
-				for (i64 again = 0; again < 3; again += 1) {
-					i64 at = 1;
-					while (isFailing(scheduler, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
-					at = 1;
-					while (size > 0 && isFailing(scheduler, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
-				}
+	JobGroup jobs = JobGroup(1, 1);
+	for (i64 slots = 1; slots < 20; slots += 1) {
+		for (i64 size = 0; size < 24; size += 1) {
+			for (i64 again = 0; again < 3; again += 1) {
+				i64 at = 1;
+				while (isFailing(jobs, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
+				at = 1;
+				while (size > 0 && isFailing(jobs, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
 			}
 		}
-	} finally {
-		scheduler.close();
 	}
 	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
 }
@@ -745,8 +741,8 @@ void main() {
 """)
 
     def test_a_viewport_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
-                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
+        self.prints(["failed true, wrong 0"], "Geometry UI", """Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
+                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
 class Count { public i64 count = 0; }
 class Shown {
 	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);

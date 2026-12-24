@@ -1,5 +1,6 @@
 //! Error: standard error classes and checked integer division and remainder helpers.
 
+import Library.Core.Errors.HostErrors;
 import Library.Core.IError;
 import Library.Core.String;
 
@@ -61,7 +62,7 @@ public class ArithmeticError extends Error {
 
 	@proven(safeDiv => divideSignedUnchecked) @proven(nonzero => divideSignedNonZero) @inline public static T divideSigned<T : signed>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("division by zero");
+			return divisionByZero<T>();
 		}
 		if (b == -1) {
 			return -a;
@@ -71,14 +72,14 @@ public class ArithmeticError extends Error {
 
 	@proven(nonzero => divideUnsignedUnchecked) @inline public static T divideUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("division by zero");
+			return divisionByZero<T>();
 		}
 		return @divideUnchecked(a, b);
 	}
 
 	@proven(safeDiv => remainderSignedUnchecked) @proven(nonzero => remainderSignedNonZero) @inline public static T remainderSigned<T : signed>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("remainder by zero");
+			return remainderByZero<T>();
 		}
 		if (b == -1) {
 			return 0;
@@ -88,14 +89,26 @@ public class ArithmeticError extends Error {
 
 	@proven(nonzero => remainderUnsignedUnchecked) @inline public static T remainderUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("remainder by zero");
+			return remainderByZero<T>();
 		}
 		return @remainderUnchecked(a, b);
 	}
 }
 
+/// Throws an `ArithmeticError` and gives nothing, like `throwOutside`: a checked division has only the comparison and the
+/// division in its callers.
+@send T divisionByZero<T>() {
+	throw ArithmeticError("division by zero");
+}
+
+/// The same for a checked remainder.
+@send T remainderByZero<T>() {
+	throw ArithmeticError("remainder by zero");
+}
+
 /// Thrown when an index or capacity is out of range.
 public class IndexError extends Error {
+	/// The index. A `u64` from 2^63 up is negative here.
 	public i64 index;
 	public i64 length;
 
@@ -147,19 +160,71 @@ public class RangeError extends IndexError {
 	throw RangeError(start, count, length);
 }
 
-/// Thrown when a foreign OS or SDK call fails, carrying the operation name and status code.
+/// What went wrong in a call to the system, by the same names on every system.
+public enum ErrorKind : u8 { NotFound = 0, PermissionDenied = 1, AlreadyExists = 2, IsDirectory = 3, NotDirectory = 4, InvalidPath = 5, Interrupted = 6, WouldBlock = 7, BrokenPipe = 8, TimedOut = 9, ConnectionRefused = 10, Unsupported = 11, TooMuchOutput = 12, Other = 13 }
+
+/// Thrown when the system refuses what a program asked of it, or when it has no such thing.
 public class PlatformError extends Error {
+	public ErrorKind kind;
+	/// The call that failed: a function of the system like "open", or one of the library.
 	public string operation;
+	/// The file, folder, program or address that it was about. Empty when there is none.
+	public string path;
+	/// The number that the system gave, or 0.
 	public i32 code;
 
-	public PlatformError(string operation, i32 code) {
-		super(operation);
+	/// An error with the number `code` of this system, which says what kind of error it is and gives it a text. An error that has no
+	/// number, or whose number says too little, gets a `kind` and a `detail`.
+	public PlatformError(string operation, i32 code = 0, string path = "", ErrorKind? kind = null, string detail = "") {
+		super(!detail.isEmpty ? detail : kind == null ? hostErrorFacts(code).text : PlatformError.kindLabel(kind));
+		self.kind = kind || hostErrorFacts(code).kind;
 		self.operation = operation;
+		self.path = path;
 		self.code = code;
 	}
 
+	/// The same error, about `path`. One that has a path already keeps it.
+	public PlatformError at(string path) {
+		return self.path.isEmpty ? PlatformError(self.operation, self.code, path, self.kind, self.text) : self;
+	}
+
 	public override string message() {
-		return f"{self.operation} failed ({self.code})";
+		string subject = self.path.isEmpty ? self.operation : f"{self.operation} '{self.path}'";
+		return self.code == 0 ? f"{subject}: {self.text}" : f"{subject}: {self.text} (code {self.code})";
+	}
+
+	/// The name of `kind` for people, like "not found".
+	@inline @noThrow public static string kindLabel(ErrorKind kind) {
+		switch (kind) {
+			case ErrorKind.NotFound:
+				return "not found";
+			case ErrorKind.PermissionDenied:
+				return "permission denied";
+			case ErrorKind.AlreadyExists:
+				return "already exists";
+			case ErrorKind.IsDirectory:
+				return "is a directory";
+			case ErrorKind.NotDirectory:
+				return "not a directory";
+			case ErrorKind.InvalidPath:
+				return "invalid path";
+			case ErrorKind.Interrupted:
+				return "interrupted";
+			case ErrorKind.WouldBlock:
+				return "would block";
+			case ErrorKind.BrokenPipe:
+				return "broken pipe";
+			case ErrorKind.TimedOut:
+				return "timed out";
+			case ErrorKind.ConnectionRefused:
+				return "connection refused";
+			case ErrorKind.Unsupported:
+				return "unsupported";
+			case ErrorKind.TooMuchOutput:
+				return "too much output";
+			case ErrorKind.Other:
+				return "system error";
+		}
 	}
 }
 
@@ -214,9 +279,10 @@ public class EncodingError extends FormatError {
 	}
 }
 
-/// Thrown when a collection cannot relocate while a `MemoryRange` pins its storage.
+/// Thrown where a list would grow or shrink while something has the address of its values: a `MemoryRange` that is open,
+/// or a method that changes one of them.
 public class RangeOpenError extends StateError {
-	public RangeOpenError(string text = "cannot relocate vector while a MemoryRange is open") {
+	public RangeOpenError(string text = "a list can't grow or shrink while a MemoryRange of it is open, or while a method changes one of its values") {
 		super(text);
 	}
 }

@@ -1,8 +1,9 @@
 //! FramebufferView: aspect-fit / integer-scale framebuffer viewport built on `Viewport(Fixed)`
 //! + `Canvas` + Z-layered caller-supplied overlay `Label`.
 
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
@@ -10,16 +11,18 @@ import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 
 /// Scaling policy for presenting a fixed-resolution pixel framebuffer inside a resizable viewport.
 public enum FrameScaleMode : u8 { AspectFit = 0, IntegerScale = 1, Fill = 2 }
 
 /// Domain-neutral framebuffer presenter with integer-pixel scaling and optional Z-layered HUD label.
 public class FramebufferView implements IUiWidget {
-	u64 rootH;
-	u64 canvasH;
-	u64 overlaySurfH;
-	u64 overlayLblH;
+	Handle<View> rootH;
+	Handle<View> canvasH;
+	Handle<View> overlaySurfH;
+	Handle<View> overlayLblH;
 	string prefix;
 	i64 srcW;
 	i64 srcH;
@@ -27,7 +30,7 @@ public class FramebufferView implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts a `FramebufferView` presenting a `(sourceWidth x sourceHeight)` buffer under `parentHandle`.
-	public FramebufferView(ControlHost host, u64? parentHandle, string tagPrefix, i64 sourceWidth, i64 sourceHeight, FrameScaleMode mode = FrameScaleMode.AspectFit) {
+	public FramebufferView(ControlHost host, Handle<View> parentHandle, string tagPrefix, i64 sourceWidth, i64 sourceHeight, FrameScaleMode mode = FrameScaleMode.AspectFit) {
 		if (sourceWidth < 1 || sourceHeight < 1) {
 			throw InvalidArgumentError("FramebufferView source dimensions must be positive");
 		}
@@ -36,11 +39,11 @@ public class FramebufferView implements IUiWidget {
 		self.srcH = sourceHeight;
 		self.scaleMode = mode;
 
-		u64 vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		u64 stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
-		u64 canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
-		u64 ovSurf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "overlay"));
-		u64 ovLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "overlay_text"));
+		Handle<View> vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		Handle<View> stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
+		Handle<View> canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
+		Handle<View> ovSurf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "overlay"));
+		Handle<View> ovLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "overlay_text"));
 		self.rootH = vp;
 		self.canvasH = canv;
 		self.overlaySurfH = ovSurf;
@@ -66,23 +69,23 @@ public class FramebufferView implements IUiWidget {
 		host.tree.setZIndex(ovSurf, 10);
 		host.tree.setMaterial(ovSurf, MaterialKind.Hud);
 		host.tree.setPadding(ovSurf, 8.0, 4.0, 8.0, 4.0);
-		host.tree.setCornerRadius(ovSurf, f64(radiusPx(RadiusToken.Sm)));
+		host.tree.setCornerRadius(ovSurf, f64(radiusPx(Corner.Small)));
 		host.tree.setVisible(ovSurf, false);
-		host.tree.setFontSize(ovLbl, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setFontSize(ovLbl, f64(typeScaleSize(Font.Caption)));
 
 		host.appendChild(vp, stage);
 		host.appendChild(stage, canv);
 		host.appendChild(stage, ovSurf);
 		host.appendChild(ovSurf, ovLbl);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, vp);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 canvasHandle { get => self.canvasH; }
-	@inline @realtime public u64 overlayLabelHandle { get => self.overlayLblH; }
+	@inline @realtime public Handle<View> canvasHandle { get => self.canvasH; }
+	@inline @realtime public Handle<View> overlayLabelHandle { get => self.overlayLblH; }
 	@inline @realtime @range(min = 1) public i64 sourceWidth { get {
 		i64 v = self.srcW;
 		return v >= 1 ? v : 1;

@@ -1,6 +1,7 @@
 //! UiDriver: `@closes` in-process JSON-RPC 2.0 and MCP server over `Library.Net.UnixSocket` driving any `IUiDriverTarget`.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Collections.Handle;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
@@ -10,15 +11,15 @@ import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UiTelemetry;
+import Library.Testing.UiWatchdog;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
+import Library.UI.View.View;
 
 /// Default maximum JSON-RPC line payload accepted by `UiDriver` (`1 MiB`).
 public const i64 DRIVER_MAX_LINE_BYTES = 1048576;
@@ -259,16 +260,16 @@ public class UiDriver {
 		return txt;
 	}
 
-	private static u64? optionalHandleParam(Map<string, JSONValue> params, string key) {
+	private static Handle<View> optionalHandleParam(Map<string, JSONValue> params, string key) {
 		JSONValue? raw = params[key];
 		if (raw == null) {
-			return null;
+			return Handle();
 		}
 		i64? iv = JSON.asInt(raw);
 		if (iv == null || iv < 0) {
 			throw InvalidArgumentError(f"parameter '{key}' must be a non-negative integer");
 		}
-		return u64(iv);
+		return Handle<View>(u64(iv));
 	}
 
 	private static bool? optionalBoolParam(Map<string, JSONValue> params, string key) {
@@ -291,10 +292,10 @@ public class UiDriver {
 		return parsed;
 	}
 
-	/// The node that a request names by `handle` or `tag`, or `null` when it names none.
-	private u64? namedNode(Map<string, JSONValue> params) {
-		u64? handle = UiDriver.optionalHandleParam(params, "handle");
-		string? tag = handle == null ? UiDriver.optionalStringParam(params, "tag") : null;
+	/// The node that a request names by `handle` or `tag`, or none.
+	private Handle<View> namedNode(Map<string, JSONValue> params) {
+		Handle<View> handle = UiDriver.optionalHandleParam(params, "handle");
+		string? tag = handle.isNone ? UiDriver.optionalStringParam(params, "tag") : null;
 		if (tag == null) {
 			return handle;
 		}
@@ -308,13 +309,13 @@ public class UiDriver {
 
 	/// The node that an input is for: the one the request names, or else the one of `kind` that has the focus, or the only
 	/// one there is. It is an error when that leaves none, or several to guess from.
-	private u64 inputNode(Map<string, JSONValue> params, ControlKind kind, ControlKind? other = null) {
-		u64? named = self.namedNode(params);
-		if (named != null) {
+	private Handle<View> inputNode(Map<string, JSONValue> params, ControlKind kind, ControlKind? other = null) {
+		Handle<View> named = self.namedNode(params);
+		if (!named.isNone) {
 			return named;
 		}
 		i64 found = 0;
-		u64 only = 0;
+		Handle<View> only = Handle();
 		for node in self.target.inspectTree() {
 			if (node.kind == kind || (other != null && node.kind == other)) {
 				if (node.focused) {
@@ -371,8 +372,8 @@ public class UiDriver {
 	}
 
 	private string handleInspect(Map<string, JSONValue> params, JSONValue? reqId) {
-		u64? handle = UiDriver.optionalHandleParam(params, "handle");
-		if (handle != null) {
+		Handle<View> handle = UiDriver.optionalHandleParam(params, "handle");
+		if (!handle.isNone) {
 			UiInspectNode? nd = self.target.inspectNode(handle);
 			Map<string, JSONValue> res = Map<string, JSONValue>();
 			res["node"] = nd?.toJSON() || JSONValue.Null;
@@ -430,7 +431,7 @@ public class UiDriver {
 
 	/// Releases a press at `(x, y)`, and adds to `answer` whether the app took both, and if only the press, why.
 	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, Map<string, JSONValue> answer) {
-		bool held = self.target.pressedNode != null;
+		bool held = !self.target.pressedNode.isNone;
 		bool released = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, timestampNanos));
 		answer["dispatched"] = JSONValue.Bool(released);
 		if (pressed && !released) {
@@ -441,10 +442,10 @@ public class UiDriver {
 	}
 
 	private JSONValue dispatchClickParams(Map<string, JSONValue> params) {
-		u64? named = self.namedNode(params);
-		if (named != null) {
+		Handle<View> named = self.namedNode(params);
+		if (!named.isNone) {
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(named));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(named))});
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(named.bits))});
 		}
 		f64 x = UiDriver.requireFiniteParam(params, "x");
 		f64 y = UiDriver.requireFiniteParam(params, "y");
@@ -499,9 +500,9 @@ public class UiDriver {
 			return self.dispatchDragParams(params);
 		} else if (kind == "textInput" || kind == "text") {
 			string txt = UiDriver.requireStringParam(params, "text");
-			u64 h = self.inputNode(params, ControlKind.TextField, ControlKind.SearchField);
+			Handle<View> h = self.inputNode(params, ControlKind.TextField, ControlKind.SearchField);
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.TextInput(h, txt));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))});
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h.bits))});
 		} else if (kind == "keyPress" || kind == "key") {
 			string? chord = UiDriver.optionalStringParam(params, "chord") || UiDriver.optionalStringParam(params, "key");
 			if (chord == null || chord.isEmpty) {
@@ -520,9 +521,9 @@ public class UiDriver {
 		} else if (kind == "scroll") {
 			f64 dx = UiDriver.optionalFiniteParam(params, "deltaX", 0.0);
 			f64 dy = UiDriver.requireFiniteParam(params, "deltaY");
-			u64 h = self.inputNode(params, ControlKind.Viewport);
+			Handle<View> h = self.inputNode(params, ControlKind.Viewport);
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Scroll(h, dx, dy));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))});
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h.bits))});
 		} else if (kind == "setTheme" || kind == "theme") {
 			ThemeMode mode = UiDriver.parseThemeModeParam(UiDriver.requireStringParam(params, "mode"));
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetTheme(mode));
@@ -539,21 +540,21 @@ public class UiDriver {
 			f64 val = UiDriver.requireFiniteParam(params, "value");
 			bool? commitOpt = UiDriver.optionalBoolParam(params, "commit");
 			bool commit = commitOpt != false;
-			u64 h = self.inputNode(params, ControlKind.Slider);
+			Handle<View> h = self.inputNode(params, ControlKind.Slider);
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetSlider(h, val, commit));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "value": JSONValue.Number(val), "commit": JSONValue.Bool(commit)});
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h.bits)), "value": JSONValue.Number(val), "commit": JSONValue.Bool(commit)});
 		} else if (kind == "toggleSwitch" || kind == "toggle") {
 			bool? desired = UiDriver.optionalBoolParam(params, "checked");
-			u64 h = self.inputNode(params, ControlKind.Switch);
+			Handle<View> h = self.inputNode(params, ControlKind.Switch);
 			if (desired != null) {
 				UiInspectNode? cur = self.target.inspectNode(h);
 				if (cur != null && cur.kind == ControlKind.Switch && cur.visible && cur.enabled && cur.checked == desired) {
-					return JSONValue.Object({"dispatched": JSONValue.Bool(true), "handle": JSONValue.Int(i64(h)), "checked": JSONValue.Bool(cur.checked), "toggled": JSONValue.Bool(false)});
+					return JSONValue.Object({"dispatched": JSONValue.Bool(true), "handle": JSONValue.Int(i64(h.bits)), "checked": JSONValue.Bool(cur.checked), "toggled": JSONValue.Bool(false)});
 				}
 			}
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.ToggleSwitch(h));
 			UiInspectNode? after = self.target.inspectNode(h);
-			Map<string, JSONValue> out = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "toggled": JSONValue.Bool(ok)};
+			Map<string, JSONValue> out = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h.bits)), "toggled": JSONValue.Bool(ok)};
 			if (after != null) {
 				out["checked"] = JSONValue.Bool(after.checked);
 			} else if (ok && desired != null) {

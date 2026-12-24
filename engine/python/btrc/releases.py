@@ -278,8 +278,10 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
 
 
 def runs_methods(feature: Feature) -> bool:
-    """Whether an expression has the error effect, because it runs methods that it doesn't name."""
-    return feature.kind == VALUE and feature.language.error_effect in feature.effects
+    """Whether an expression has the error effect because it runs methods that it doesn't name: those of an interface that
+    it is given."""
+    return feature.kind == VALUE and feature.language.error_effect in feature.effects and any(
+        each.takes == TYPE for each in feature.parameters)
 
 
 def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
@@ -371,21 +373,3 @@ def quiet(types: Types, name: str, exact: bool = False, seen: frozenset[str] = f
     return bool(isinstance(type, UserType) and type.shape.get("native") and not type.shape["abstract"]
                 and (exact or all(each["access"] != "public" for each in type.shape["constructors"]))
                 and all(quiet(types, *each, seen | {name}) for each in owned(types, name)))
-
-
-def runs_code(types: Types, code) -> bool:
-    """Whether what `code` ends when it has run can run code of the program's: what its nodes end,
-    except a variable that `code` itself declares, which lives on after it."""
-    for node in every(code):
-        for each in ended(types, node):
-            if isinstance(each, Local):
-                if node is code:
-                    continue
-                made = next((source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
-                             if parameter.has("retains") and isinstance(value, Core)), None)
-            else:
-                made = each
-            exact = made is not None and bool(called(made).get("constructor"))
-            if not quiet(types, made.type if exact else each.type, exact):
-                return True
-    return False

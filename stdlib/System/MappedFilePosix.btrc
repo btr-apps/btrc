@@ -1,9 +1,8 @@
 //! Mapping a file into memory with `mmap`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
-import Library.System.Error;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 import Library.System.File;
 import Library.System.FileBackend;
 import Library.System.MappedFile;
@@ -41,23 +40,23 @@ MappedFile platformMapFile(string path) {
 		try {
 			FileInfo info = posixInfo(fstat(fd.raw()));
 			if (info.isDirectory) {
-				throw SystemError(SystemErrorKind.IsDirectory, i32(EISDIR()), "MappedFile.openReadOnly", path, "cannot memory-map a directory");
+				throw PlatformError("MappedFile.openReadOnly", i32(EISDIR()), path, kind = ErrorKind.IsDirectory, detail = "cannot memory-map a directory");
 			}
 			if (!info.isFile) {
-				throw SystemError(SystemErrorKind.InvalidPath, i32(EINVAL()), "MappedFile.openReadOnly", path, "MappedFile requires a regular file");
+				throw PlatformError("MappedFile.openReadOnly", i32(EINVAL()), path, kind = ErrorKind.InvalidPath, detail = "MappedFile requires a regular file");
 			}
 			if (info.size == 0) {
 				return MappedFile(null, 0);
 			}
 			MmapPtr? memory = mmap(null, info.size, i32(PROT_READ()), i32(MAP_PRIVATE()), fd.raw(), 0);
 			if (memory == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "mmap", path, "the mapping is at address 0");
+				throw PlatformError("mmap", path = path, kind = ErrorKind.Other, detail = "the mapping is at address 0");
 			}
 			return MappedFile(PosixMapping(memory, info.size), info.size);
 		} finally {
 			fd.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }

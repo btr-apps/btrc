@@ -1,10 +1,18 @@
 //! Inspection: frozen Wave S2A <-> S2B driver, accessibility snapshot, and synthetic event contracts.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
+import Library.UI.View.View;
+
+/// A rectangle as the object that drivers read: `{"x": 0, "y": 0, "width": 10, "height": 10}`.
+public JSONValue rectJSON(Rect rect) {
+	Map<string, JSONValue> sides = {"x": JSONValue.Number(rect.x), "y": JSONValue.Number(rect.y), "width": JSONValue.Number(rect.width), "height": JSONValue.Number(rect.height)};
+	return JSONValue.Object(sides);
+}
 
 /// How much of a control's width its text leaves free on each side.
 @inline @realtime public f64 textInsetOf(ControlKind kind) {
@@ -23,8 +31,8 @@ public string spokenNameOf(ControlKind kind, string ariaLabel, string title) {
 
 /// Immutable accessibility, typography, color, and layout snapshot of one node for `Library.Testing.UI`.
 public class UiInspectNode {
-	private u64 nodeHandle;
-	private u64? nodeParent;
+	private Handle<View> nodeHandle;
+	private Handle<View> nodeParent;
 	private string nodeTag;
 	private ControlKind nodeKind;
 	private string nodeRole;
@@ -45,7 +53,7 @@ public class UiInspectNode {
 	private string nodePlaceholder;
 	private string nodeChoice;
 
-	public UiInspectNode(u64 handle, u64? parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checkedState, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32? fgRgba = null, u32? bgRgba = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
+	public UiInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checkedState, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32? fgRgba = null, u32? bgRgba = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
 		self.nodeHandle = handle;
 		self.nodeParent = parentHandle;
 		self.nodeTag = tag;
@@ -69,8 +77,8 @@ public class UiInspectNode {
 		self.nodeChoice = choice;
 	}
 
-	@inline @realtime public u64 handle { get => self.nodeHandle; }
-	@inline @realtime public u64? parentHandle { get => self.nodeParent; }
+	@inline @realtime public Handle<View> handle { get => self.nodeHandle; }
+	@inline @realtime public Handle<View> parentHandle { get => self.nodeParent; }
 	@inline @realtime public string tag { get => self.nodeTag; }
 	@inline @realtime public ControlKind kind { get => self.nodeKind; }
 	@inline @realtime public string role { get => self.nodeRole; }
@@ -120,10 +128,10 @@ public class UiInspectNode {
 
 	/// Serializes this node snapshot to a `JSONValue.Object` for driver inspection protocols.
 	public JSONValue toJSON() {
-		u64? par = self.nodeParent;
-		JSONValue parJson = par != null ? JSONValue.Int(i64(par)) : JSONValue.Null;
+		Handle<View> par = self.nodeParent;
+		JSONValue parJson = !par.isNone ? JSONValue.Int(i64(par.bits)) : JSONValue.Null;
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["handle"] = JSONValue.Int(i64(self.nodeHandle));
+		obj["handle"] = JSONValue.Int(i64(self.nodeHandle.bits));
 		obj["parentHandle"] = parJson;
 		obj["tag"] = JSONValue.Text(self.nodeTag);
 		obj["kind"] = JSONValue.Text(controlKindName(self.nodeKind));
@@ -135,7 +143,7 @@ public class UiInspectNode {
 		obj["enabled"] = JSONValue.Bool(self.nodeEnabled);
 		obj["visible"] = JSONValue.Bool(self.nodeVisible);
 		obj["focused"] = JSONValue.Bool(self.nodeFocused);
-		obj["frame"] = self.nodeFrame.toJSON();
+		obj["frame"] = rectJSON(self.nodeFrame);
 		obj["childCount"] = JSONValue.Int(self.nodeChildren);
 		obj["fontSize"] = JSONValue.Number(self.nodeFontSize);
 		u32? text = self.nodeFgRgba;
@@ -153,11 +161,11 @@ public class UiInspectNode {
 /// Synthetic in-process UI events delivered directly through `IUiDriverTarget` (zero global HID injection).
 public enum UiSyntheticEvent {
 /// Direct click activation on `target`.
-Click(u64 target),
+Click(Handle<View> target),
 /// Direct double-click activation on `target`.
-DoubleClick(u64 target),
+DoubleClick(Handle<View> target),
 /// Synthetic drag across `(startX, startY) -> (endX, endY)` with optional fine modifier and commit flag.
-Drag(u64 target, f64 startX, f64 startY, f64 endX, f64 endY, bool optionFine, bool commit),
+Drag(Handle<View> target, f64 startX, f64 startY, f64 endX, f64 endY, bool optionFine, bool commit),
 /// Pointer button press at logical `(x, y)` with monotonic nanosecond timestamp.
 PointerDown(f64 x, f64 y, i64 timestampNanos),
 /// Pointer move at logical `(x, y)` with monotonic nanosecond timestamp.
@@ -167,19 +175,19 @@ PointerUp(f64 x, f64 y, i64 timestampNanos),
 /// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
 KeyPress(string chord),
 /// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.
-Scroll(u64 target, f64 deltaX, f64 deltaY),
+Scroll(Handle<View> target, f64 deltaX, f64 deltaY),
 /// Viewport resize to logical `(width, height)`.
 Resize(f64 width, f64 height),
 /// Text edit update targeting `target`.
-TextInput(u64 target, string text),
+TextInput(Handle<View> target, string text),
 /// Slider value update targeting `target` with preview/commit flag.
-SetSlider(u64 target, f64 value, bool commit),
+SetSlider(Handle<View> target, f64 value, bool commit),
 /// Toggle activation on switch `target`.
-ToggleSwitch(u64 target),
-/// Move keyboard focus to `target` (or clear when `null`).
-Focus(u64? target),
+ToggleSwitch(Handle<View> target),
+/// Move keyboard focus to `target` (or clear it when `target` is none).
+Focus(Handle<View> target),
 /// Blur keyboard focus from `target`.
-Blur(u64 target),
+Blur(Handle<View> target),
 /// Switch appearance theme mode (`Light`, `Dark`, or `HighContrast`).
 SetTheme(ThemeMode mode),
 /// Update display backing scale factor.
@@ -191,14 +199,14 @@ public interface IUiDriverTarget {
 	Vector<UiInspectNode> inspectTree();
 
 	/// Returns the snapshot for `handle`, or `null` if invalid or destroyed.
-	UiInspectNode? inspectNode(u64 handle);
+	UiInspectNode? inspectNode(Handle<View> handle);
 
 	/// Dispatches a synthetic event directly to the host without injecting OS HID events.
 	bool dispatchEvent(UiSyntheticEvent ev);
 
-	/// The node that was pressed and hasn't been released, or `null`. A node that is removed, disabled or hidden isn't
+	/// The node that was pressed and hasn't been released, or none. A node that is removed, disabled or hidden isn't
 	/// pressed any more.
-	u64? pressedNode { get; }
+	Handle<View> pressedNode { get; }
 
 	/// Executes an MCP JSON-RPC 2.0 request against the application's `CommandDispatcher`.
 	string invokeMcpJson(string requestJson);
