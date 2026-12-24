@@ -225,14 +225,17 @@ class LateCallbacks(Interop):
             '\tConsole.print(f"{where()}");\n}\n')
         self.prints(["6 0", "2"], manifest, header, program)
 
+    HOLDER = "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
+
+    def holds(self, program: str) -> build.Result:
+        """Builds a program that keeps a callback for realtime code, and a handle, in a Box."""
+        return self.package(
+            'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
+            LATE + BOX.replace("#include <stdint.h>\n", ""), self.HOLDER + program)
+
     def let_go(self, field: str) -> None:
-        self.refuses(
-            "E0136", 'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
-            LATE + BOX.replace("#include <stdint.h>\n", ""),
-            "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
-            f"void register(Box box) {{\n\tTick tick = Tick((i32 n) => {{\n\t\tbox.{field} = null;\n\t\treturn n;\n\t}});\n"
-            "\ttry {\n\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t} catch (Error e) {\n\t\ttick.close();\n\t}\n}\n\n"
-            "void main() {\n\tBox box = Box();\n\tbox.handle = box_open(7);\n\tregister(box);\n\ti32 got = fire(1);\n}\n")
+        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", "\n".join(self.holds(
+            f"@realtime void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n").diagnostics))
 
     def test_realtime_code_cannot_let_go_of_a_callback(self):
         self.let_go("tick")
@@ -240,6 +243,17 @@ class LateCallbacks(Interop):
     @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
     def test_realtime_code_cannot_let_go_of_a_handle(self):
         self.let_go("handle")
+
+    def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
+        register = (
+            "void register(Box box) {{\n\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n\ttry {{\n"
+            "\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t}} catch (Error e) {{\n\t\ttick.close();\n\t}}\n}}\n\n"
+            "void main() {{\n\tBox box = Box();\n\tbox.handle = box_open(7);\n\tregister(box);\n\ti32 got = fire(1);\n}}\n")
+        for change in ("box.tick = null;", "box.handle = null;"):
+            with self.subTest(change):
+                self.assertIn("the closure has a 'Box', which another thread can change",
+                              "\n".join(self.holds(register.format(change)).diagnostics))
+        self.assertEqual([], self.holds(register.format("BoxHandle? kept = box.handle;")).diagnostics)
 
 
 EACH = (
