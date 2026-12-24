@@ -15,14 +15,14 @@
 	c[row * n + col] = acc;
 }
 
-/// Element-wise ReLU activation `dst[i] = max(0, src[i])`.
+/// Element-wise ReLU activation `dst[i] = max(0, src[i])`. NaN stays NaN where the GPU's compiler keeps NaNs.
 @gpu(compute) public void mlReluCompute(ReadBuffer<f32> src, ReadWriteBuffer<f32> dst, u32 count) {
 	u32 idx = Gpu.globalId().x;
 	if (idx >= count) {
 		return;
 	}
 	f32 v = src[idx];
-	dst[idx] = v > 0.0 ? v : 0.0;
+	dst[idx] = v <= 0.0 ? 0.0 : v;
 }
 
 /// Vector SAXPY `dst[i] = alpha * x[i] + y[i]`.

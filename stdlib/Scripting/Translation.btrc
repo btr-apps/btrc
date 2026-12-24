@@ -1,0 +1,82 @@
+//! Translation: what the translator keeps in mind about the bytecode, and what it makes.
+
+import Library.Scripting.{Code, OpcodeTable, Value};
+
+/// How many instructions the start of a loop may have for a jump back to it to repeat them instead.
+const i64 TRANSLATOR_COPY_LIMIT = 16;
+
+/// Registers that load and store the ones that 8 bits can't name, in a function with more than 256.
+const i64 TRANSLATOR_SPARE_REGISTERS = 4;
+
+/// Up to this many operands of each frame together never reach the limit for operands.
+const i64 TRANSLATOR_FREE_OPERANDS = 32;
+
+/// Which error of the bytecode a `Fail` is.
+const i64 FAIL_EMPTY = 0;
+const i64 FAIL_CALL = 1;
+const i64 FAIL_COLLECTION = 2;
+
+/// Where an operand is while it is on the stack of the bytecode. Only a `Register` takes an instruction to get there.
+enum OperandKind : u8 { Register, Variable, Constant, Int, Null, Bool }
+
+/// An operand, and the register, variable, constant, number or bool that it is.
+struct Operand {
+	OperandKind kind;
+	i64 value;
+
+	@inline @noThrow Operand(OperandKind kind, i64 value = 0) {
+		self.kind = kind;
+		self.value = value;
+	}
+
+	/// Whether it is a number that a jump has room for.
+	@noThrow bool isShort { get => self.kind == OperandKind.Int && self.value >= -128 && self.value < 128; }
+}
+
+/// A place of the bytecode that jumps go to, or that starts a block.
+struct TranslatorLabel {
+	bool isTarget = false;
+
+	/// Whether every way there has to have counted all instructions before it. At other places `count` of them aren't counted
+	/// yet, and a jump there leaves out as many.
+	bool isCounted = false;
+
+	/// Its place in the new code, or -1.
+	i64 place = -1;
+	i64 count = 0;
+
+	/// How many operands there are, or -1 as long as nothing has got there.
+	i64 depth = -1;
+
+	TranslatorLabel() {}
+
+	@noThrow static bool isJump(ScriptOpcode op) {
+		return op == ScriptOpcode.Jump || op == ScriptOpcode.JumpIfFalse || op == ScriptOpcode.JumpIfFalsePeek || op == ScriptOpcode.JumpIfTruePeek || op == ScriptOpcode.PushTry;
+	}
+}
+
+/// A jump whose way is known when all code is there.
+struct TranslatorJump {
+	i64 place;
+	i64 target;
+	i64 count;
+
+	TranslatorJump(i64 place, i64 target, i64 count) {
+		self.place = place;
+		self.target = target;
+		self.count = count;
+	}
+}
+
+/// A script in the engine's own code. All numbers in it start at 0 for the script.
+class TranslatedScript {
+	Vector<Code> code = [];
+	Vector<Origin> origins = [];
+	Vector<i64> lines = [];
+	Vector<ScriptValue> constants = [];
+	Vector<KeySite> sites = [];
+	Vector<FunctionEntry> functions = [];
+
+	/// For each captured variable twice its number, and one more if it is a variable of the function that captures it.
+	Vector<i64> captures = [];
+}

@@ -11,6 +11,12 @@ public class Runtime {
 	/// Runs the cycle collector now and returns how many objects it freed. By itself it starts only where the program
 	/// makes an object, or a function value that keeps one, once enough objects may be in a cycle that nothing refers to.
 	/// So a program that makes neither any more keeps its last such cycles until it calls this, however many they are.
+	/// It frees nothing, and returns 0, while another thread runs code of the program or C holds a `@realtime` function of
+	/// it, which could be called at any time and can't wait. An app with an open audio callback collects nothing.
+	///
+	/// Only the thread that ran `main` collects. A program whose `main` hands its thread over for good, as a daemon does
+	/// with `dispatch_main()`, or an Android library that Java loads, which has no `main`, collects nothing. It has to end
+	/// its cycles itself: with `@weak`, or by clearing the field that closes one.
 	///
 	/// The collector runs the destructors of what it frees, and a destructor can use any object. So code that makes an
 	/// object may find everything changed afterwards, and it may also run out of memory there. Code that has more than one
@@ -56,12 +62,18 @@ public class Runtime {
 	/// }
 	/// ```
 	@realtime public static i64 allocationCount() {
-		return Memory.allocationCount();
+		return Memory.read(Memory.own<i64>(OWN_ALLOCATIONS), 0);
 	}
 
 	/// Number of logical CPU cores available to the process (at least 1).
 	@realtime public static i64 cpuCount() {
 		return Thread.cpuCount();
+	}
+
+	/// Whether tasks run beside the thread that starts them. In a browser each one runs where it is started, so nothing
+	/// there may wait for another task.
+	@noThrow public static bool hasThreads() {
+		return Thread.runBeside();
 	}
 
 	/// Returns process argument `index`, throwing `IndexError` if out of range. Argument 0 is the program.

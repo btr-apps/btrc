@@ -611,15 +611,20 @@ irreducible destructure;
 irreducible block;
 @emit("{block}")
 irreducible nested;
-@emit("if ({condition}) {then}")
+@emit("if ({condition}) {then}",
+	hoisted = "_Bool if__{n} = {condition};\n{condition.after:\n}", hoistRef = "if__{n}")
 irreducible ifThen;
-@emit("if ({condition}) {then} else {otherwise}")
+@emit("if ({condition}) {then} else {otherwise}",
+	hoisted = "_Bool if__{n} = {condition};\n{condition.after:\n}", hoistRef = "if__{n}")
 irreducible ifElse;
-@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__.tag__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__.tag__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchDataEnum;
-@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchPlainEnum;
-@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchInteger;
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible casePayload;
@@ -807,6 +812,8 @@ irreducible inferredLambdaParameter;
 irreducible invoke;
 @emit("")
 irreducible arrowLambda;
+@emit("")
+irreducible weakCapture;
 @when(T, referenceCounted)
 @emit("btrc__cell__{cell}____new__({value})",
 	layouts = "typedef struct btrc__cell__{cell}__ {{\n\t{helper.object} object__;\n\t{T} value;\n}} btrc__cell__{cell}__;",
@@ -836,6 +843,7 @@ irreducible captureCell;
 	weakEnvDrop = "{helper.release}(env__->{name});", weakEnvVisit = "",
 	weakPlainField = "{helper.weak} *{name};", weakPlainParam = "{helper.weak} *{name}",
 	weakPlainInit = "env__->{name} = {helper.weakRetain}({name});",
+	weakPlainMake = "env__->{name} = {helper.weakMake}({name});",
 	weakPlainDrop = "{helper.weakRelease}(env__->{name});", weakPlainVisit = "")
 @include("stddef.h")
 irreducible captureCell;

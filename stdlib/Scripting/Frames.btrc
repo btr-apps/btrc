@@ -1,0 +1,195 @@
+//! Frames: the functions that are running, their registers and their error handlers.
+
+import Library.Scripting.{Code, EntryTable, Error, Heap, Program, Slot};
+
+/// How many registers an instruction can name. That many are there after the first one of every running function.
+const i64 FRAMES_REACH = 256;
+const i64 FRAMES_FIRST_ROOM = 16;
+const i64 FRAMES_FIRST_REGISTERS = 1024;
+const i64 FRAMES_MIN_OPERANDS = 1024;
+const i64 FRAMES_OPERANDS_PER_CALL = 32;
+const i64 FRAMES_HANDLERS_PER_CALL = 4;
+
+/// A function that is running.
+struct Frame {
+	/// Its first register. The one before it gets the result.
+	i32 base;
+
+	/// The place of its function value, or -1 for the code of a script outside of all functions.
+	i32 closure;
+	i32 function;
+
+	/// Where the places of the variables that it captured are in the array of all values.
+	i32 captures;
+
+	/// What to add to the number of a register to get how many operands are in use before that one, with those of all frames
+	/// below.
+	i32 offset;
+
+	/// How many error handlers it has now.
+	i32 handlers;
+
+	/// What it counts as memory.
+	i32 items;
+
+	@inline @noThrow Frame(i64 base, i64 closure, i64 function, i64 captures, i64 offset, i32 items) {
+		self.base = i32(base);
+		self.closure = i32(closure);
+		self.function = i32(function);
+		self.captures = i32(captures);
+		self.offset = i32(offset);
+		self.handlers = 0;
+		self.items = items;
+	}
+}
+
+/// An error handler: its frame, the code before and in it, and the register that gets the text of the error.
+struct FrameHandler {
+	i32 frame;
+	i32 start;
+	i32 at;
+	i32 register;
+
+	@inline @noThrow FrameHandler(i64 frame, i64 start, i64 at, i64 register) {
+		self.frame = i32(frame);
+		self.start = i32(start);
+		self.at = i32(at);
+		self.register = i32(register);
+	}
+}
+
+/// The frames of all runs, one after the other, and their registers.
+class FrameStack {
+	i64 maxDepth;
+
+	/// How many operands all frames together may have.
+	i64 maxOperands;
+	i64 maxHandlers;
+	MemoryRange<Slot> registers = MemoryRange.allocate<Slot>(FRAMES_FIRST_REGISTERS);
+	MemoryRange<Frame> frames;
+
+	/// Where each frame goes on after the call that it is in.
+	MemoryRange<i32> returns;
+	MemoryRange<FrameHandler> handlers = MemoryRange.allocate<FrameHandler>(FRAMES_FIRST_ROOM);
+	i64 handlerCount = 0;
+
+	/// The number of the frame that runs now, or -1.
+	i64 depth = -1;
+	private MovedFlag moved;
+
+	FrameStack(i64 maxDepth, MovedFlag moved) {
+		i64 room = Math.min(maxDepth, FRAMES_FIRST_ROOM);
+		self.maxDepth = maxDepth;
+		self.maxOperands = Math.max(FRAMES_MIN_OPERANDS, Math.satMul(maxDepth, FRAMES_OPERANDS_PER_CALL));
+		self.maxHandlers = Math.satMul(maxDepth, FRAMES_HANDLERS_PER_CALL);
+		self.frames = MemoryRange.allocate<Frame>(room);
+		self.returns = MemoryRange.allocate<i32>(room);
+		self.moved = moved;
+	}
+
+	Frame current { get => self.frames[self.depth]; }
+
+	/// The first register after those of the frame that runs now.
+	i64 top(ScriptProgram program) {
+		if (self.depth < 0) {
+			return 0;
+		}
+		Frame frame = self.current;
+		return i64(frame.base) + i64(program.functions[i64(frame.function)].registers);
+	}
+
+	/// Makes room for the registers before `end`, and for those that instructions of the last function can name.
+	void reserve(i64 end) {
+		i64 needed = end + FRAMES_REACH;
+		if (needed > self.registers.length) {
+			if (needed > I32_MAX) {
+				throw OutOfMemory(needed);
+			}
+			self.registers = largerRange<Slot>(self.registers, Math.max(needed, self.registers.length * 2));
+			self.moved.isSet = true;
+		}
+	}
+
+	/// Adds a frame. The caller knows that there may be one more.
+	void push(Frame frame) {
+		self.depth += 1;
+		if (self.depth == self.frames.length) {
+			i64 room = Math.min(self.maxDepth, self.depth * 2);
+			self.frames = largerRange<Frame>(self.frames, room);
+			self.returns = largerRange<i32>(self.returns, room);
+			self.moved.isSet = true;
+		}
+		self.frames[self.depth] = frame;
+	}
+
+	void pushHandler(FrameHandler handler) {
+		if (self.handlerCount == self.handlers.length) {
+			self.handlers = largerRange<FrameHandler>(self.handlers, self.handlerCount * 2);
+		}
+		self.handlers[self.handlerCount] = handler;
+		self.handlerCount += 1;
+		self.countHandlers(1);
+	}
+
+	/// Removes the last handler.
+	FrameHandler popHandler() {
+		self.handlerCount -= 1;
+		return self.handlers[self.handlerCount];
+	}
+
+	/// Changes how many handlers the frame that runs now has.
+	void countHandlers(i32 change) {
+		Frame frame = self.current;
+		frame.handlers += change;
+		self.frames[self.depth] = frame;
+	}
+
+	/// Marks all values that the frames have in use: their variables and, of the operands, those that the code says. `at` is
+	/// where the frame that runs now is. Returns how many values it went through.
+	i64 mark(ScriptHeap heap, ScriptProgram program, i64 at) {
+		i64 passed = 0;
+		for (i64 i = 0; i <= self.depth; i += 1) {
+			Frame frame = self.frames[i];
+			FunctionEntry entry = program.functions[i64(frame.function)];
+			i64 place = i == self.depth ? at : i64(self.returns[i]);
+			i64 base = i64(frame.base);
+			i64 operands = base + i64(entry.variables);
+			for (i64 register = base; register < operands; register += 1) {
+				heap.mark(self.registers[register]);
+			}
+			// A function that has just been called has no operands yet.
+			u64 inUse = place > i64(entry.code) ? u64(program.origins[place - 1].operands) : u64(0);
+			i64 register = operands;
+			while (inUse != 0 && register < operands + 63) {
+				if ((inUse & 1) != 0) {
+					heap.mark(self.registers[register]);
+				}
+				inUse = inUse >> 1;
+				register += 1;
+			}
+			if (inUse != 0) {
+				// The code doesn't say which of the others are in use. One that isn't can only keep something for longer.
+				while (register < base + i64(entry.registers)) {
+					heap.mark(self.registers[register]);
+					register += 1;
+				}
+			}
+			if (frame.closure >= 0) {
+				heap.mark(Slot(SlotKind.Closure, i64(frame.closure), heap.functions.generation(i64(frame.closure))));
+			}
+			passed += register - base;
+		}
+		return passed;
+	}
+
+	/// Reads the places of all captured variables again, after a collection has moved them.
+	void findCaptures(ScriptHeap heap) {
+		for (i64 i = 0; i <= self.depth; i += 1) {
+			Frame frame = self.frames[i];
+			if (frame.closure >= 0) {
+				frame.captures = heap.functions.entries[i64(frame.closure)].first;
+				self.frames[i] = frame;
+			}
+		}
+	}
+}
