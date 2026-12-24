@@ -712,6 +712,8 @@ irreducible negativeLiteral;
 irreducible characterLiteral;
 @emit("(uint8_t *)\"{text}\"") @include("stdint.h")
 irreducible stringBytes;
+@emit("INT64_C({line})") @include("stdint.h")
+irreducible sourceLine;
 // A literal's object: the fields of Library.Core.String.string, in order. Its reference count is below 0, so nothing counts
 // its references or ends it. Equal literals of a file share one object, which has its name from the text.
 @emit("({result})&string__{text.id}",

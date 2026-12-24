@@ -377,11 +377,9 @@ class Classifier:
         funcs, consts, enums = [], [], []
         for sym in symbols:
             if (fn := self.unit.functions.get(sym)) is not None:
-                if fn.kind == "c_fn" and self.unit.not_in_c(fn.header_path):
-                    raise self._err(f"C symbol '{sym}' comes from non-C11 header '{fn.header}'")
                 funcs.append(self.classify_func(fn, sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
-                inline = self.unit.not_in_c(c.header_path)
+                inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                 consts.append(classify_const(self, c, sym, inline))

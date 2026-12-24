@@ -516,6 +516,12 @@ annotation constant;
 @on(Number) @takes(1)
 annotation count;
 
+/// A parameter that no program writes: where the feature stands in the program. A `Number` is the number of the line,
+/// and a `String` the name of the module. A default value that is such a feature stands where the call is that leaves the
+/// argument out, so a function can say where it was called.
+@on(Number, String)
+annotation place;
+
 /// The module is inside the one that another parameter names: its name is that one's name, a dot,
 /// and what the program writes here. The parameter it names is then no module by itself, as
 /// `Library` isn't in `import Library.{System.Process, System.Platform};`.

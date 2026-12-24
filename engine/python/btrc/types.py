@@ -267,6 +267,9 @@ class Checker(Flow):
                     if parameter.has("count"):
                         core.values[index] = lengths.count_of(core, parameter)
                         continue
+                    if parameter.has("place"):
+                        core.values[index] = lengths.place_of(core, parameter, self.table.module)
+                        continue
                     if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)
