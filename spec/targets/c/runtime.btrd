@@ -452,7 +452,9 @@ irreducible fromFloat64Bits;
 @include("stdint.h")
 irreducible sizeOf;
 
-@emit("(({U} *)(void *)({address}))")
+// What `Library.Core` reads through another type is little-endian, so a C compiler for a big-endian processor stops here.
+@emit("(({U} *)(void *)({address}))",
+	helpers = "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n#error \"btrc needs a little-endian processor\"\n#endif")
 irreducible reinterpretAddress;
 
 @when(T, plain)

@@ -45,6 +45,16 @@ class Ranges(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
+    def test_a_big_endian_processor_is_refused(self):
+        # A word is read as the bytes that are there, so on such a processor each one would be the wrong way round.
+        big = "-U__BYTE_ORDER__ -D__BYTE_ORDER__=__ORDER_BIG_ENDIAN__ -Wno-builtin-macro-redefined"
+        code = """
+import Library.Core.Bytes.CodecOps;
+void main() { Console.print(CodecOps.readU32LE(MemoryRange.allocate<u8>(4), 0)); }
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIn("btrc needs a little-endian processor", "\n".join(self.built(folder, code, big).diagnostics))
+
     def test_words_at_any_address(self):
         # Each word is read and written at every offset of a range that itself starts at an odd address, and compared with
         # its bytes. Around both ends nothing is read or written.

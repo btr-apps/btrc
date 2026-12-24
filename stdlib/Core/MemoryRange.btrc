@@ -31,6 +31,9 @@ public class MemoryRange<T> implements IIterable<T> {
 		return MemoryRange<T>(storage, storage.start, count, 0);
 	}
 
+	/// Where the first element is. The range keeps it alive.
+	@inline @realtime Address<T> address { get => self.rangeAddr; }
+
 	/// Number of elements in the range.
 	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
 
