@@ -1,8 +1,8 @@
 //! Inflater: reads Deflate (RFC 1951) and Zlib (RFC 1950) streams, all at once or a part at a time.
 
 import Library.Core.Compression.Adler32;
+import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.CompressionError;
-import Library.Core.Compression.DeflateTables;
 import Library.Core.Compression.PrefixCode;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -16,11 +16,31 @@ const i64 INFLATE_COPY_BITS = 48;
 const i64 INFLATE_MAX_LITERALS = 286;
 const i64 INFLATE_FIXED_LITERALS = 288;
 const i64 INFLATE_MAX_DISTANCES = 32;
-const i64 INFLATE_LENGTH_CODES = 19;
 const i64 INFLATE_END_OF_BLOCK = 256;
 const i64 INFLATE_FIRST_LENGTH = 257;
-const i64 INFLATE_LENGTH_SYMBOLS = 29;
-const i64 INFLATE_DISTANCE_SYMBOLS = 30;
+
+/// The match lengths of the codes 257 to 285 (RFC 1951, section 3.2.5).
+const CodeRange[29] LENGTHS = [
+	CodeRange(3, 0), CodeRange(4, 0), CodeRange(5, 0), CodeRange(6, 0), CodeRange(7, 0),
+	CodeRange(8, 0), CodeRange(9, 0), CodeRange(10, 0), CodeRange(11, 1), CodeRange(13, 1),
+	CodeRange(15, 1), CodeRange(17, 1), CodeRange(19, 2), CodeRange(23, 2), CodeRange(27, 2),
+	CodeRange(31, 2), CodeRange(35, 3), CodeRange(43, 3), CodeRange(51, 3), CodeRange(59, 3),
+	CodeRange(67, 4), CodeRange(83, 4), CodeRange(99, 4), CodeRange(115, 4), CodeRange(131, 5),
+	CodeRange(163, 5), CodeRange(195, 5), CodeRange(227, 5), CodeRange(258, 0)
+];
+
+/// The match distances of the codes 0 to 29 (RFC 1951, section 3.2.5).
+const CodeRange[30] DISTANCES = [
+	CodeRange(1, 0), CodeRange(2, 0), CodeRange(3, 0), CodeRange(4, 0), CodeRange(5, 1),
+	CodeRange(7, 1), CodeRange(9, 2), CodeRange(13, 2), CodeRange(17, 3), CodeRange(25, 3),
+	CodeRange(33, 4), CodeRange(49, 4), CodeRange(65, 5), CodeRange(97, 5), CodeRange(129, 6),
+	CodeRange(193, 6), CodeRange(257, 7), CodeRange(385, 7), CodeRange(513, 8), CodeRange(769, 8),
+	CodeRange(1025, 9), CodeRange(1537, 9), CodeRange(2049, 10), CodeRange(3073, 10), CodeRange(4097, 11),
+	CodeRange(6145, 11), CodeRange(8193, 12), CodeRange(12289, 12), CodeRange(16385, 13), CodeRange(24577, 13)
+];
+
+/// The order in which a block gives the lengths of its code-length codes (RFC 1951, section 3.2.7).
+const u8[19] CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 /// What comes next in a stream.
 enum InflateNext : u8 { Header = 0, Stored = 1, Codes = 2, End = 3 }
@@ -70,7 +90,7 @@ public class Inflater {
 	Adler32 checksum = Adler32();
 	PrefixCode literals = PrefixCode(INFLATE_FIXED_LITERALS);
 	PrefixCode distances = PrefixCode(INFLATE_MAX_DISTANCES);
-	PrefixCode lengthCode = PrefixCode(INFLATE_LENGTH_CODES);
+	PrefixCode lengthCode = PrefixCode(CODE_LENGTH_ORDER.length);
 	MemoryRange<u8> lengths = MemoryRange.allocate<u8>(INFLATE_FIXED_LITERALS + INFLATE_MAX_DISTANCES);
 	bool hasFixedCodes = false;
 
@@ -299,7 +319,7 @@ public class Inflater {
 			return;
 		}
 		for (i64 symbol = 0; symbol < INFLATE_FIXED_LITERALS; symbol += 1) {
-			self.lengths[symbol] = u8(deflateFixedLitBits(symbol));
+			self.lengths[symbol] = symbol < 144 ? 8 : (symbol < 256 ? 9 : (symbol < 280 ? 7 : 8));
 		}
 		self.lengths.fillRange(5, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
 		self.literals.set(self.lengths, 0, INFLATE_FIXED_LITERALS);
@@ -327,11 +347,11 @@ public class Inflater {
 			throw CompressionError("invalid dynamic Huffman header counts");
 		}
 		MemoryRange<u8> lengths = self.lengths;
-		lengths.fillRange(0, 0, INFLATE_LENGTH_CODES);
+		lengths.fillRange(0, 0, CODE_LENGTH_ORDER.length);
 		for (i64 i = 0; i < given; i += 1) {
-			lengths[deflateCodeLenOrder(i)] = u8(self.take(3));
+			lengths[i64(CODE_LENGTH_ORDER[i])] = u8(self.take(3));
 		}
-		self.lengthCode.set(lengths, 0, INFLATE_LENGTH_CODES);
+		self.lengthCode.set(lengths, 0, CODE_LENGTH_ORDER.length);
 		if (self.lengthCode.hasGaps) {
 			throw CompressionError("incomplete Deflate code for code lengths");
 		}
@@ -484,26 +504,26 @@ public class Inflater {
 				break;
 			}
 			i64 index = symbol - INFLATE_FIRST_LENGTH;
-			if (index >= INFLATE_LENGTH_SYMBOLS) {
+			if (index >= LENGTHS.length) {
 				throw CompressionError("invalid Deflate length symbol");
 			}
-			i64 extra = deflateLenExtra(index);
-			i64 length = deflateLenBase(index) + i64(bits & ((u64(1) << u64(extra)) - 1));
-			bits >>= u64(extra);
-			ready -= extra;
+			CodeRange range = LENGTHS[index];
+			i64 length = range.base + i64(bits & ((u64(1) << u64(range.extra)) - 1));
+			bits >>= u64(range.extra);
+			ready -= range.extra;
 			found = i64(distances[i64(bits) & (PREFIX_CODE_TABLE_SIZE - 1)]);
 			if (found == 0) {
 				found = self.distances.findLong(bits);
 			}
 			index = found >> 4;
-			if (index >= INFLATE_DISTANCE_SYMBOLS) {
+			if (index >= DISTANCES.length) {
 				throw CompressionError("invalid Deflate distance symbol");
 			}
 			bits >>= u64(found & 15);
-			extra = deflateDistExtra(index);
-			i64 distance = deflateDistBase(index) + i64(bits & ((u64(1) << u64(extra)) - 1));
-			bits >>= u64(extra);
-			ready -= (found & 15) + extra;
+			range = DISTANCES[index];
+			i64 distance = range.base + i64(bits & ((u64(1) << u64(range.extra)) - 1));
+			bits >>= u64(range.extra);
+			ready -= (found & 15) + range.extra;
 			if (ready < 0) {
 				throw CompressionError("unexpected end of bit stream");
 			}
