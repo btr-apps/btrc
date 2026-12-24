@@ -53,6 +53,30 @@ void run(string command, string a, string b) {
 		given.fill('x');
 		Console.print(Process.run("cat", stdinData = given).stdout.length);
 		Console.print(Process.runStatus("true", stdinData = given));
+	} else if (command == "allocations") {
+		i64 start = Runtime.allocationCount();
+		i64 sum = 0;
+		for (i32 i = 0; i < 100; i += 1) {
+			sum += Clock.monotonicNanos() & 1;
+			sum += Clock.realtimeNanos() & 1;
+		}
+		i64 clocks = Runtime.allocationCount() - start;
+		File file = File.openRead(a);
+		try {
+			sum += file.fileInfo().size & 1;
+			start = Runtime.allocationCount();
+			for (i32 i = 0; i < 100; i += 1) {
+				sum += file.fileInfo().size & 1;
+			}
+		} finally {
+			file.close();
+		}
+		i64 infos = Runtime.allocationCount() - start;
+		start = Runtime.allocationCount();
+		for (i32 i = 0; i < 100; i += 1) {
+			sum += File.info(a).size & 1;
+		}
+		Console.print(f"{clocks} {infos} {Runtime.allocationCount() - start} {sum >= 0}");
 	} else if (command == "sleep") {
 		OnSignal handler = OnSignal((i32 number) => {});
 		try {
@@ -233,6 +257,10 @@ class TestSystemProcess(unittest.TestCase):
         self.assertRegex(done.stdout, "^error of kind 11 10$")
 
     # Memory and streams
+
+    def test_a_clock_read_and_a_question_about_a_file_allocate_nothing(self):
+        clocks, open_files, _, _ = self.run_tool("allocations", self.tool).split()
+        self.assertEqual((clocks, open_files), ("0", "0"))
 
     def test_a_signal_does_not_shorten_a_sleep(self):
         child = self.start("sleep", 500_000_000)

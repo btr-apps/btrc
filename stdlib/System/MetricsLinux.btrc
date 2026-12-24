@@ -1,19 +1,47 @@
 //! Memory and CPU time of this process on Linux and Android.
 
+import Interop.Posix.Fd;
+import Interop.Posix.Raw;
 import Library.System.Error;
-import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.PosixMetrics;
+import Library.System.RawPosix;
 
 const i64 BYTES_PER_KIB = 1024;
 
+/// Room for the seven numbers of `/proc/self/statm`.
+const i64 STATM_BYTES = 192;
+
+/// The resident memory now, in pages: the second number of `/proc/self/statm`. Zero if it isn't there.
+i64 residentPages() {
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(STATM_BYTES);
+	FileDescriptor file = FileDescriptor(open("/proc/self/statm", i32(O_RDONLY() | O_CLOEXEC()), 0));
+	i64 length = 0;
+	try {
+		length = file.readBytes(text);
+	} finally {
+		file.close();
+	}
+	i64 at = 0;
+	while (at < length && text[at] != ' ') {
+		at += 1;
+	}
+	i64 pages = 0;
+	for (at += 1; at < length && text[at] >= '0' && text[at] <= '9'; at += 1) {
+		pages = pages * 10 + i64(text[at] - '0');
+	}
+	return pages;
+}
+
 /// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds.
 (i64, i64, i64) platformProcessUsage() {
-	// The second number is the resident memory in pages.
-	Vector<string> pages = File.readText("/proc/self/statm").split(" ");
-	i64? resident = pages.length > 1 ? pages[1].parseI64() : null;
-	if (resident == null) {
-		throw SystemError(SystemErrorKind.Other, 0, "ProcessMetrics.sample", "/proc/self/statm", "it has no memory use in it");
+	try {
+		i64 pages = residentPages();
+		if (pages == 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "ProcessMetrics.sample", "/proc/self/statm", "it has no memory use in it");
+		}
+		return (pages * hostPageSize(), posixPeakMemory() * BYTES_PER_KIB, posixCpuNanos());
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, "/proc/self/statm");
 	}
-	return (resident * hostPageSize(), posixPeakMemory() * BYTES_PER_KIB, posixCpuNanos());
 }
