@@ -210,7 +210,7 @@ class Run:
                 Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bindings", "bind entry", "libraries")
+                    if node[0] in ("bind entry", "libraries")
                     for p in entry[0].get(field, ())})
             for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
