@@ -1,4 +1,4 @@
-//! NetOsPosixFs: POSIX/Apple/Android filesystem and environment helpers for `TrustStore`.
+//! TrustFilesPosix: the files and variables that `TrustStore` reads, on every system but Windows.
 
 import Library.System.Directory;
 import Library.System.Env;
@@ -6,32 +6,32 @@ import Library.System.Error;
 import Library.System.File;
 
 /// Returns environment variable `name` or `null` when unset.
-string? posixEnvGet(string name) {
+string? osEnvGet(string name) {
 	return Env.get(name);
 }
 
-/// Returns the platform PATH/cert-dir list separator (`":"` on POSIX).
-string posixPathListSep() {
+/// What separates folders in a variable.
+string osPathListSep() {
 	return PlatformInfo.current().listSep;
 }
 
 /// Returns `true` when `path` exists on the filesystem.
-bool posixFileExists(string path) {
+bool osFileExists(string path) {
 	return File.exists(path);
 }
 
 /// CA bundle files of macOS, BSD, Debian, Fedora, Alpine and NixOS, in the order `TrustStore.system()` tries them.
-Vector<string> posixCertBundlePaths() {
+Vector<string> osCertBundlePaths() {
 	return ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"];
 }
 
 /// CA certificate directories of Android and of Linux systems without a bundle file.
-Vector<string> posixCertDirPaths() {
+Vector<string> osCertDirPaths() {
 	return ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"];
 }
 
 /// Reads the file `path`, or throws a `SystemError` if it can't be read or has more than `maxBytes`.
-MemoryRange<u8> posixReadFile(string path, i64 maxBytes) {
+MemoryRange<u8> osReadFile(string path, i64 maxBytes) {
 	if (File.info(path).size > maxBytes) {
 		throw SystemError(SystemErrorKind.Other, 0, "read", path, f"the file has more than {maxBytes} bytes");
 	}
@@ -39,7 +39,7 @@ MemoryRange<u8> posixReadFile(string path, i64 maxBytes) {
 }
 
 /// The paths of the files in `folder`, links to files included.
-Vector<string> posixFilesIn(string folder) {
+Vector<string> osFilesIn(string folder) {
 	Vector<string> files = Vector<string>();
 	for entry in Directory.list(folder) {
 		if (!entry.isDirectory) {

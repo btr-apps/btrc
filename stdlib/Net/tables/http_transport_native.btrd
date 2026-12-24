@@ -1,5 +1,0 @@
-//! Thin native socket HTTP/HTTPS transport backend shim (`HttpTransportNative`).
-
-@render("file",
-	body = "//! Generated native HTTP/HTTPS transport backend shim. Do not edit.\n\nimport Library.Net.HttpTransportNative;\n\nclass PlatformHttpTransportSession extends NativeHttpTransportSession {{\n\tPlatformHttpTransportSession() {{ super(); }}\n}}\n")
-render file;

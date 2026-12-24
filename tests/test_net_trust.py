@@ -108,7 +108,7 @@ void main() {
 """
 
 # Settings as `SecTrustSettingsCopyTrustSettings` gives them, but made here: nothing on the Mac is changed.
-READ_SETTINGS = """import Library.Net.NetOsMac;
+READ_SETTINGS = """import Library.Net.SystemTrust;
 import Library.Net.RawMacTrust;
 
 public class Probe {

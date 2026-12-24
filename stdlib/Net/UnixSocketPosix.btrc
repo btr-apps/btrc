@@ -1,0 +1,53 @@
+//! UnixSocketPosix: the Unix domain sockets of `PosixUnixSocket` under the names that `UnixSocket` uses on every system.
+
+import Library.Net.PosixUnixSocket;
+
+i64 unixSocketMonotonicNanos() {
+	return posixUnixSocketMonotonicNanos();
+}
+
+/// Says that `op` took longer than `timeoutMs`.
+void throwUnixSocketTimeout(string op, i32 timeoutMs) {
+	posixThrowUnixSocketTimeout(op, timeoutMs);
+}
+
+class PlatformUnixStream extends PosixUnixStream {
+	PlatformUnixStream(i32 rawFd) {
+		super(rawFd);
+	}
+
+	/// The stream of the descriptor `fd`, which is closed if there is no memory for the stream.
+	static PlatformUnixStream adopt(i32 fd) {
+		try {
+			return PlatformUnixStream(fd);
+		} catch (IError err) {
+			posixCloseUnixFd(fd);
+			throw err;
+		}
+	}
+
+	static PlatformUnixStream connect(string path) {
+		return PlatformUnixStream.adopt(posixUnixConnectFd(path));
+	}
+}
+
+class PlatformUnixListener extends PosixUnixListener {
+	PlatformUnixListener(i32 rawFd, string boundPath) {
+		super(rawFd, boundPath);
+	}
+
+	static PlatformUnixListener bind(string path, i32 backlog) {
+		i32 fd = posixUnixBindFd(path, backlog);
+		try {
+			return PlatformUnixListener(fd, path);
+		} catch (IError err) {
+			posixCleanupBoundUnixFd(fd, path);
+			throw err;
+		}
+	}
+
+	PlatformUnixStream? accept(i32 timeoutMs) {
+		i32? fd = self.acceptFd(timeoutMs);
+		return fd == null ? null : PlatformUnixStream.adopt(fd);
+	}
+}

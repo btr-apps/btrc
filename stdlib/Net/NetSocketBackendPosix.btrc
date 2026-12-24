@@ -1,0 +1,107 @@
+//! NetSocketBackendPosix: the sockets of `SocketPosix` under the names that `Tcp`, `Udp` and `ConnectRace` use on every system.
+
+import Library.Net.Socket;
+import Library.Net.SocketPosix;
+
+class PlatformRawSocket {
+	private PosixRawSocket inner;
+
+	PlatformRawSocket(@closes PosixRawSocket inner) {
+		self.inner = inner;
+	}
+
+	~PlatformRawSocket() {
+		self.inner.close();
+	}
+
+	static PlatformRawSocket startConnect(SocketAddr addr) {
+		return PlatformRawSocket(PosixRawSocket.startConnect(addr));
+	}
+
+	static PlatformRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+		return PlatformRawSocket(PosixRawSocket.bindTcpListener(addr, backlog));
+	}
+
+	static PlatformRawSocket bindUdp(SocketAddr addr) {
+		return PlatformRawSocket(PosixRawSocket.bindUdp(addr));
+	}
+
+	PlatformRawSocket accept() {
+		return PlatformRawSocket(self.inner.accept());
+	}
+
+	bool isConnected(SocketAddr addr) {
+		return self.inner.isConnected(addr);
+	}
+
+	void joinPoll(PosixConnectPoll poll) {
+		poll.add(self.inner);
+	}
+
+	void setNoDelay(bool enabled) {
+		self.inner.setNoDelay(enabled);
+	}
+
+	i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.inner.read(buffer, deadlineNs);
+	}
+
+	i64 write(MemoryRange<u8> data, i64? deadlineNs) {
+		return self.inner.write(data, deadlineNs);
+	}
+
+	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
+		return self.inner.sendTo(data, dest);
+	}
+
+	(i64, SocketAddr) recvFrom(MemoryRange<u8> buffer) {
+		return self.inner.recvFrom(buffer);
+	}
+
+	void shutdown(ShutdownMode mode) {
+		self.inner.shutdown(mode);
+	}
+
+	SocketAddr localAddr() {
+		return self.inner.localAddr();
+	}
+
+	SocketAddr peerAddr() {
+		return self.inner.peerAddr();
+	}
+
+	bool pollReadable(i32 timeoutMs) {
+		return self.inner.pollReadable(timeoutMs);
+	}
+
+	bool waitReadableOrWritable(i64? deadlineNs) {
+		return self.inner.waitReadableOrWritable(deadlineNs);
+	}
+
+	@inline @realtime bool isClosed { get => self.inner.isClosed; }
+
+	@closes @noThrow void close() {
+		self.inner.close();
+	}
+}
+
+class PlatformConnectPoll {
+	private PosixConnectPoll inner;
+
+	/// For `most` connections at most.
+	PlatformConnectPoll(i64 most) {
+		self.inner = PosixConnectPoll(most);
+	}
+
+	void clear() {
+		self.inner.clear();
+	}
+
+	void add(PlatformRawSocket sock) {
+		sock.joinPoll(self.inner);
+	}
+
+	void wait(i64? deadlineNs) {
+		self.inner.wait(deadlineNs);
+	}
+}

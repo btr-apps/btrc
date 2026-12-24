@@ -1,0 +1,9 @@
+//! HttpTransportBackendWeb: `HttpTransportWeb` under the name that `HttpClient` uses on every system.
+
+import Library.Net.HttpTransportWeb;
+
+class PlatformHttpTransportSession extends WebHttpTransportSession {
+	PlatformHttpTransportSession() {
+		super();
+	}
+}

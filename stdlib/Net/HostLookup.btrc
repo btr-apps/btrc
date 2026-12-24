@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.CodecOps;
 import Library.Net.IpAddr;
-import Library.Net.NetOsHooks;
+import Library.Net.HostResolver;
 import Library.Net.Socket;
 import Library.System.Clock;
 import Library.System.Error;

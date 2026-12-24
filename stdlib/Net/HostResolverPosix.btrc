@@ -1,4 +1,4 @@
-//! NetDnsPosix: name lookup through `getaddrinfo` on `macos`, `ios`, `ipados`, `linux`, and `android`.
+//! HostResolverPosix: name lookup through `getaddrinfo` on `macos`, `ios`, `ipados`, `linux`, and `android`.
 
 import Library.Net.HostLookup;
 import Library.Net.RawNet;
@@ -19,7 +19,7 @@ SystemError posixLookupError(i32 code, string host) {
 }
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
-HostAddresses posixResolveHost(string host) {
+HostAddresses osResolveHost(string host) {
 	// One socket type, so the resolver lists each address once.
 	AddrInfo hints = AddrInfo();
 	hints.setSocktype(i32(SOCK_STREAM()));
