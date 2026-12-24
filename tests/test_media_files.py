@@ -4,6 +4,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_media_files
 """
 
+import random
 import struct
 import unittest
 import zlib
@@ -53,14 +54,12 @@ void main() {
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["0", f"{count + 400} tags, Wide"])
 
-    @unittest.expectedFailure  # Each tile is unpacked whole: these take minutes, or fail because of data that no pixel needs.
     def test_a_tiff_is_unpacked_only_as_far_as_its_image_goes(self):
         pixels = [(x * 7 % 256,) for x in range(3 * 40)]
         whole = tiff(3, 40, pixels, 8, 1, compression=8, tile=(16, 64))
-        # The data stops after the 40th row of the tile, without an end.
+        # The image needs 40 of the tile's 64 rows, and the data stops in the middle of the others.
         rows = b"".join(bytes(p[0] for p in pixels[y * 3:y * 3 + 3]) + bytes(13) for y in range(40))
-        packer = zlib.compressobj()
-        cut = packer.compress(rows) + packer.flush(zlib.Z_SYNC_FLUSH)
+        cut = zlib.compress(rows + random.Random(1).randbytes(24 * 16))[:-200]
         self.path("cut.tif", self.single_block(whole, cut))
         # 30 tiles of 100,000,000 columns and one row, for an image with one column.
         tall = tiff(1, 30, [(9,)] * 30, 8, 1, compression=8, tile=(16, 1))
@@ -99,7 +98,6 @@ void main() {
                 out[place:place + 4 * count] = struct.pack("<I", len(file) if tag == 324 else len(data)) * count
         return bytes(out)
 
-    @unittest.expectedFailure  # The predictor is read into a new list for each strip, however long the tag is.
     def test_the_predictor_of_a_tiff_is_read_once(self):
         pixels = [(x % 256,) for x in range(4 * 200)]
         self.path("one.tif", tiff(4, 200, pixels, 8, 1, compression=5, rows=100))

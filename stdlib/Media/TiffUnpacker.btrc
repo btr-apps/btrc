@@ -1,0 +1,222 @@
+//! TiffUnpacker: undoes the compression of a TIFF's strips and tiles.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Compression.{CompressionError, Inflater};
+import Library.Media.TiffTables;
+
+const i64 LZW_CLEAR = 256;
+const i64 LZW_END = 257;
+const i64 LZW_ENTRIES = 4096;
+
+/// Undoes the compression and the predictor of the strips or tiles of one TIFF.
+class TiffUnpacker {
+	i64 compression;
+	i64 predictor;
+	i64 bits;
+	/// How many samples there are from one pixel to the next, and how many bytes from one row to the next.
+	i64 perPixel;
+	i64 rowBytes;
+	bool isBigEndian;
+	/// The part of the output that each LZW code stands for.
+	MemoryRange<i64> starts;
+	MemoryRange<i64> lengths;
+	/// A copy of the row whose bytes are being put into order.
+	MemoryRange<u8> row;
+	/// What comes after the last pixel of a strip, which is nothing.
+	MemoryRange<u8> after = MemoryRange.allocate<u8>(1);
+
+	TiffUnpacker(i64 compression, i64 predictor, i64 bits, bool isFloat, i64 perPixel, i64 rowBytes, bool isBigEndian) {
+		bool isDeflate = compression == TIFF_DEFLATE || compression == TIFF_OLD_DEFLATE;
+		if (compression != TIFF_NONE && compression != TIFF_PACK_BITS && compression != TIFF_LZW && !isDeflate) {
+			throw FormatError(f"TIFF: compression {compression} isn't supported");
+		}
+		// The other two have no predictor, whatever the file says.
+		i64 used = isDeflate || compression == TIFF_LZW ? predictor : TIFF_NO_PREDICTOR;
+		bool isKnown = used == TIFF_NO_PREDICTOR || (used == TIFF_DIFFERENCE && !isFloat && bits >= 8) || (used == TIFF_FLOAT_DIFFERENCE && isFloat);
+		if (!isKnown) {
+			throw FormatError(f"TIFF: predictor {predictor} isn't supported for these samples");
+		}
+		self.compression = compression;
+		self.predictor = used;
+		self.bits = bits;
+		self.perPixel = perPixel;
+		self.rowBytes = rowBytes;
+		self.isBigEndian = isBigEndian;
+		i64 entries = compression == TIFF_LZW ? LZW_ENTRIES : 0;
+		self.starts = MemoryRange.allocate<i64>(entries);
+		self.lengths = MemoryRange.allocate<i64>(entries);
+		self.row = MemoryRange.allocate<u8>(used == TIFF_FLOAT_DIFFERENCE ? rowBytes : 0);
+	}
+
+	/// Whether samples of 16 and 32 bits have their high byte first in the unpacked rows.
+	bool isHighFirst { get => self.isBigEndian || self.predictor == TIFF_FLOAT_DIFFERENCE; }
+
+	/// Unpacks as many rows of a strip or tile as fit into `out`. If they are all that it has, `isWhole`, its checksum is compared
+	/// too. Nothing else is read of a tile that reaches below the image.
+	void unpack(MemoryRange<u8> data, MemoryRange<u8> out, bool isWhole) {
+		i64 got = 0;
+		if (self.compression == TIFF_NONE) {
+			got = Math.min(data.length, out.length);
+			out.copyRange(0, data, 0, got);
+		} else if (self.compression == TIFF_LZW) {
+			got = self.unpackLzw(data, out);
+		} else if (self.compression == TIFF_PACK_BITS) {
+			got = TiffUnpacker.unpackBits(data, out);
+		} else {
+			got = self.inflate(data, out, isWhole);
+		}
+		if (got < out.length) {
+			throw FormatError("TIFF: a strip or tile has too few pixels");
+		}
+		if (self.predictor == TIFF_NO_PREDICTOR) {
+			return;
+		}
+		for (i64 start = 0; start < out.length; start += self.rowBytes) {
+			if (self.predictor == TIFF_FLOAT_DIFFERENCE) {
+				self.addBytes(out, start);
+				self.joinFloats(out, start);
+			} else if (self.bits == 8) {
+				self.addBytes(out, start);
+			} else {
+				self.addWords(out, start);
+			}
+		}
+	}
+
+	private i64 inflate(MemoryRange<u8> data, MemoryRange<u8> out, bool isWhole) {
+		try {
+			Vector<MemoryRange<u8>> parts = [data];
+			Inflater stream = Inflater.zlib(parts);
+			i64 got = stream.read(out, 0, out.length);
+			if (isWhole) {
+				// The checksum is compared where the stream ends, so it has to be read to there.
+				stream.read(self.after, 0, 1);
+			}
+			return got;
+		} catch (CompressionError error) {
+			throw FormatError(f"TIFF: {error.message()}");
+		}
+	}
+
+	/// Adds the byte of the pixel before to each byte of a row.
+	private void addBytes(MemoryRange<u8> out, i64 start) {
+		for (i64 at = start + self.perPixel; at < start + self.rowBytes; at += 1) {
+			out[at] = u8((i32(out[at]) + i32(out[at - self.perPixel])) & 0xFF);
+		}
+	}
+
+	private void addWords(MemoryRange<u8> out, i64 start) {
+		i64 back = self.perPixel * 2;
+		for (i64 at = start + back; at < start + self.rowBytes; at += 2) {
+			if (self.isBigEndian) {
+				CodecOps.writeU16BE(out, at, u16((i32(CodecOps.readU16BE(out, at)) + i32(CodecOps.readU16BE(out, at - back))) & 0xFFFF));
+			} else {
+				CodecOps.writeU16LE(out, at, u16((i32(CodecOps.readU16LE(out, at)) + i32(CodecOps.readU16LE(out, at - back))) & 0xFFFF));
+			}
+		}
+	}
+
+	/// Puts the floats of a row together, which has the high bytes of all of them first.
+	private void joinFloats(MemoryRange<u8> out, i64 start) {
+		self.row.copyRange(0, out, start, self.rowBytes);
+		i64 size = self.bits / 8;
+		i64 count = self.rowBytes / size;
+		for (i64 i = 0; i < count; i += 1) {
+			for (i64 k = 0; k < size; k += 1) {
+				out[start + i * size + k] = self.row[k * count + i];
+			}
+		}
+	}
+
+	/// Undoes TIFF's LZW compression into `out`, until it is full, and returns how many bytes that gave.
+	private i64 unpackLzw(MemoryRange<u8> data, MemoryRange<u8> out) {
+		if (data.length >= 2 && data[0] == 0 && (data[1] & 1) == 1) {
+			throw FormatError("TIFF: LZW data in the bit order from before TIFF 6.0 isn't supported");
+		}
+		// Each entry repeats a part of the output: that of the code before it and one byte more.
+		MemoryRange<i64> starts = self.starts;
+		MemoryRange<i64> lengths = self.lengths;
+		i64 next = LZW_END + 1;
+		i64 width = 9;
+		i64 lastStart = 0;
+		i64 lastLength = 0;
+		i64 done = 0;
+		u64 buffer = 0;
+		i64 held = 0;
+		i64 pos = 0;
+		while (done < out.length) {
+			while (held < width) {
+				if (pos >= data.length) {
+					return done;
+				}
+				buffer = ((buffer & 0xFFFFFFFFFFFF) << 8) | u64(data[pos]);
+				pos += 1;
+				held += 8;
+			}
+			held -= width;
+			i64 code = i64((buffer >> u64(held)) & ((u64(1) << u64(width)) - 1));
+			if (code == LZW_END) {
+				return done;
+			}
+			if (code == LZW_CLEAR) {
+				next = LZW_END + 1;
+				width = 9;
+				lastLength = 0;
+				continue;
+			}
+			if (lastLength > 0 && next < LZW_ENTRIES) {
+				starts[next] = lastStart;
+				lengths[next] = lastLength + 1;
+				next += 1;
+				if (next + 1 == (1 << width) && width < 12) {
+					width += 1;
+				}
+			}
+			lastStart = done;
+			if (code < LZW_CLEAR) {
+				out[done] = u8(code);
+				lastLength = 1;
+			} else {
+				if (code >= next) {
+					throw FormatError("TIFF: LZW data uses a code before defining it");
+				}
+				i64 from = starts[code];
+				lastLength = Math.min(lengths[code], out.length - done);
+				// The entry can end in the byte that this loop writes first, so it goes byte by byte.
+				for (i64 i = 0; i < lastLength; i += 1) {
+					out[done + i] = out[from + i];
+				}
+			}
+			done += lastLength;
+		}
+		return done;
+	}
+
+	/// Undoes PackBits' runs of equal bytes into `out`, until it is full, and returns how many bytes that gave.
+	private static i64 unpackBits(MemoryRange<u8> data, MemoryRange<u8> out) {
+		i64 pos = 0;
+		i64 done = 0;
+		while (pos < data.length && done < out.length) {
+			i64 count = i64(i8(data[pos]));
+			pos += 1;
+			if (count >= 0) {
+				i64 literal = Math.min(count + 1, out.length - done);
+				if (literal > data.length - pos) {
+					throw FormatError("TIFF: PackBits data is truncated");
+				}
+				out.copyRange(done, data, pos, literal);
+				pos += count + 1;
+				done += literal;
+			} else if (count > -128) {
+				if (pos >= data.length) {
+					throw FormatError("TIFF: PackBits data is truncated");
+				}
+				i64 run = Math.min(1 - count, out.length - done);
+				out.slice(done, run).fill(data[pos]);
+				pos += 1;
+				done += run;
+			}
+		}
+		return done;
+	}
+}

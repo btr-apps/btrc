@@ -1,8 +1,7 @@
 //! TiffCodec: reads and writes TIFF images of 8 and 16 bits and of floats, in pure btrc.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Core.Compression.{CompressionError, Zlib};
-import Library.Media.{ColorProfile, ColorTables, Exif, Image, ImageHeaders, PixelTables, TiffTables, TiffWriter};
+import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, PixelTables, TiffTables, TiffUnpacker, TiffWriter};
 
 /// EXIF's tag for the color space of an image without a profile, and its code for sRGB.
 const u16 EXIF_COLOR_SPACE = 0xA001;
@@ -10,6 +9,11 @@ const u64 EXIF_SRGB = 1;
 
 /// The most entries in a TIFF's directory. The format has about 100 tags.
 const i64 TIFF_MAX_FIELDS = 4096;
+
+/// The strips and tiles of a TIFF may unpack to this many times the bytes of the decoded image, and to at least that many.
+/// They have more than the image if a pixel has samples that aren't colors, or if tiles reach beyond the right edge.
+const i64 TIFF_UNPACKED_TIMES = 4;
+const i64 TIFF_UNPACKED_LEAST = 268435456;
 
 /// One entry of a TIFF's directory: `count` numbers of a type, from byte `offset` on.
 struct TiffField {
@@ -215,72 +219,6 @@ class TiffDecoder {
 		return ImageInfo(self.width, self.height, self.format, profile == null ? self.statedSpace() : null, profile, self.bytes);
 	}
 
-	/// Undoes the compression of one strip or tile into `out`, and returns whether 16 and 32 bits have the high byte first in it.
-	private bool unpack(MemoryRange<u8> data, i64 compression, i64 perPixel, i64 rowBytes, i64 needed, MemoryRange<u8> out) {
-		i64 got = 0;
-		if (compression == TIFF_NONE) {
-			got = Math.min(data.length, out.length);
-			out.copyRange(0, data, 0, got);
-		} else if (compression == TIFF_LZW) {
-			got = tiffUnpackLzw(data, out);
-		} else if (compression == TIFF_PACK_BITS) {
-			got = tiffUnpackBits(data, out);
-		} else if (compression == TIFF_DEFLATE || compression == TIFF_OLD_DEFLATE) {
-			try {
-				MemoryRange<u8> plain = Zlib.decompress(data, out.length);
-				got = plain.length;
-				out.copyRange(0, plain, 0, got);
-			} catch (CompressionError e) {
-				throw FormatError(f"TIFF: {e.message()}");
-			}
-		} else {
-			throw FormatError(f"TIFF: compression {compression} isn't supported");
-		}
-		if (got < needed) {
-			throw FormatError("TIFF: a strip or tile has too few pixels");
-		}
-		i64 predictor = compression == TIFF_NONE || compression == TIFF_PACK_BITS ? 1 : self.number(TiffTag.Predictor, 1);
-		if (predictor == 1) {
-			return self.isBigEndian;
-		}
-		if (predictor == TIFF_FLOAT_DIFFERENCE && self.isFloat) {
-			i64 size = self.bits / 8;
-			MemoryRange<u8> row = MemoryRange.allocate<u8>(rowBytes);
-			for (i64 start = 0; start < needed; start += rowBytes) {
-				for (i64 i = perPixel; i < rowBytes; i += 1) {
-					out[start + i] = u8((i32(out[start + i]) + i32(out[start + i - perPixel])) & 0xFF);
-				}
-				row.copyRange(0, out, start, rowBytes);
-				i64 count = rowBytes / size;
-				for (i64 i = 0; i < count; i += 1) {
-					for (i64 k = 0; k < size; k += 1) {
-						out[start + i * size + k] = row[k * count + i];
-					}
-				}
-			}
-			return true;
-		}
-		if (predictor != TIFF_DIFFERENCE || self.isFloat || self.bits < 8) {
-			throw FormatError(f"TIFF: predictor {predictor} isn't supported for these samples");
-		}
-		for (i64 start = 0; start < needed; start += rowBytes) {
-			if (self.bits == 8) {
-				for (i64 i = perPixel; i < rowBytes; i += 1) {
-					out[start + i] = u8((i32(out[start + i]) + i32(out[start + i - perPixel])) & 0xFF);
-				}
-				continue;
-			}
-			for (i64 at = start + perPixel * 2; at < start + rowBytes; at += 2) {
-				if (self.isBigEndian) {
-					CodecOps.writeU16BE(out, at, u16((i32(CodecOps.readU16BE(out, at)) + i32(CodecOps.readU16BE(out, at - perPixel * 2))) & 0xFFFF));
-				} else {
-					CodecOps.writeU16LE(out, at, u16((i32(CodecOps.readU16LE(out, at)) + i32(CodecOps.readU16LE(out, at - perPixel * 2))) & 0xFFFF));
-				}
-			}
-		}
-		return self.isBigEndian;
-	}
-
 	/// Decodes the image into at most `maxBytes` bytes.
 	ImageBuffer decode(i64 maxBytes) {
 		ColorProfile? profile = self.profile();
@@ -295,23 +233,30 @@ class TiffDecoder {
 		if (blockW <= 0 || blockH <= 0) {
 			throw FormatError("TIFF: invalid strip or tile size");
 		}
-		if (blockW > maxBytes / (perPixel * 4) || (blockW * perPixel * self.bits + 7) / 8 > maxBytes / blockH) {
+		// Rows below the image are never unpacked.
+		i64 mostRows = Math.min(blockH, self.height);
+		if (blockW > maxBytes / (perPixel * 4) || (blockW * perPixel * self.bits + 7) / 8 > maxBytes / mostRows) {
 			throw OutOfMemory(maxBytes);
 		}
 		i64 rowBytes = (blockW * perPixel * self.bits + 7) / 8;
 		i64 across = (self.width + blockW - 1) / blockW;
 		i64 down = (self.height + blockH - 1) / blockH;
 		i64 planes = self.isPlanar ? self.colors + (self.hasAlpha ? 1 : 0) : 1;
+		i64 mostUnpacked = Math.max(Math.satMul(image.byteLength, TIFF_UNPACKED_TIMES), TIFF_UNPACKED_LEAST);
+		if (rowBytes > mostUnpacked / (self.height * across * planes)) {
+			throw FormatError(f"TIFF: its strips and tiles unpack to more than {mostUnpacked} bytes");
+		}
 		Vector<i64> offsets = self.numbers(isTiled ? TiffTag.TileOffsets : TiffTag.StripOffsets);
 		Vector<i64> counts = self.numbers(isTiled ? TiffTag.TileByteCounts : TiffTag.StripByteCounts);
 		i64 compression = self.number(TiffTag.Compression, TIFF_NONE);
+		TiffUnpacker unpacker = TiffUnpacker(compression, self.number(TiffTag.Predictor, TIFF_NO_PREDICTOR), self.bits, self.isFloat, perPixel, rowBytes, self.isBigEndian);
 		if (offsets.length < across * down * planes || (counts.length < across * down * planes && compression != TIFF_NONE)) {
 			throw FormatError("TIFF: strips or tiles are missing");
 		}
 		if (pixelFormatHasAlpha(image.format) && !self.hasAlpha) {
 			TiffDecoder.fillOpaque(image);
 		}
-		MemoryRange<u8> block = MemoryRange.allocate<u8>(rowBytes * blockH);
+		MemoryRange<u8> block = MemoryRange.allocate<u8>(rowBytes * mostRows);
 		for (i64 plane = 0; plane < planes; plane += 1) {
 			for (i64 by = 0; by < down; by += 1) {
 				i64 rows = Math.min(blockH, self.height - by * blockH);
@@ -322,16 +267,16 @@ class TiffDecoder {
 					if (offset > self.bytes.length || size > self.bytes.length - offset) {
 						throw FormatError("TIFF: a strip or tile is out of bounds");
 					}
-					bool highFirst = self.unpack(self.bytes.slice(offset, size), compression, perPixel, rowBytes, rowBytes * rows, block);
+					unpacker.unpack(self.bytes.slice(offset, size), block.slice(0, rowBytes * rows), !isTiled || rows == blockH);
 					i64 columns = Math.min(blockW, self.width - bx * blockW);
 					for (i64 row = 0; row < rows; row += 1) {
 						i64 to = (by * blockH + row) * self.width + bx * blockW;
 						MemoryRange<u8> line = block.slice(row * rowBytes, rowBytes);
 						if (self.isPlanar) {
-							self.putSamples(line, 0, 1, plane, columns, highFirst, image, to);
+							self.putSamples(line, 0, 1, plane, columns, unpacker.isHighFirst, image, to);
 						} else {
 							for (i64 s = 0; s < self.colors + (self.hasAlpha ? 1 : 0); s += 1) {
-								self.putSamples(line, s, self.samples, s, columns, highFirst, image, to);
+								self.putSamples(line, s, self.samples, s, columns, unpacker.isHighFirst, image, to);
 							}
 						}
 					}

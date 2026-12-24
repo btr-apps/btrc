@@ -1,11 +1,9 @@
-//! TiffTables: the tags and codes of TIFF 6.0 that `TiffCodec` and `TiffWriter` share, and the decompressors that only TIFF has.
-
-import Library.Core.Bytes.Bytes;
+//! TiffTables: the tags and codes of TIFF 6.0 that `TiffCodec` and `TiffWriter` share.
 
 /// How a TIFF's pixels are compressed.
 public enum TiffCompression : u16 { None = 1, Deflate = 8 }
 
-enum TiffTag : u16 { ImageWidth = 256, ImageLength = 257, BitsPerSample = 258, Compression = 259, Photometric = 262, FillOrder = 266, StripOffsets = 273, SamplesPerPixel = 277, RowsPerStrip = 278, StripByteCounts = 279, XResolution = 282, YResolution = 283, PlanarConfiguration = 284, ResolutionUnit = 296, Predictor = 317, ColorMap = 320, TileWidth = 322, TileLength = 323, TileOffsets = 324, TileByteCounts = 325, ExtraSamples = 338, SampleFormat = 339, IccProfile = 34675 }
+enum TiffTag : u16 { ImageWidth = 256, ImageLength = 257, BitsPerSample = 258, Compression = 259, Photometric = 262, FillOrder = 266, StripOffsets = 273, Orientation = 274, SamplesPerPixel = 277, RowsPerStrip = 278, StripByteCounts = 279, XResolution = 282, YResolution = 283, PlanarConfiguration = 284, ResolutionUnit = 296, Predictor = 317, ColorMap = 320, TileWidth = 322, TileLength = 323, TileOffsets = 324, TileByteCounts = 325, ExtraSamples = 338, SampleFormat = 339, IccProfile = 34675 }
 
 const i64 TIFF_NONE = 1;
 const i64 TIFF_LZW = 5;
@@ -25,102 +23,7 @@ const i64 TIFF_FLOAT = 3;
 const i64 TIFF_PREMULTIPLIED_ALPHA = 1;
 const i64 TIFF_ALPHA = 2;
 
-/// Each sample less the one before it, and floats split into rows of their high, middle and low bytes and then the same.
+/// The samples as they are, each less the one before it, and floats split into rows of their high, middle and low bytes and then the same.
+const i64 TIFF_NO_PREDICTOR = 1;
 const i64 TIFF_DIFFERENCE = 2;
 const i64 TIFF_FLOAT_DIFFERENCE = 3;
-
-const i64 LZW_CLEAR = 256;
-const i64 LZW_END = 257;
-const i64 LZW_ENTRIES = 4096;
-
-/// Undoes TIFF's LZW compression into `out`, until it is full, and returns how many bytes that gave.
-i64 tiffUnpackLzw(MemoryRange<u8> data, MemoryRange<u8> out) {
-	if (data.length >= 2 && data[0] == 0 && (data[1] & 1) == 1) {
-		throw FormatError("TIFF: LZW data in the bit order from before TIFF 6.0 isn't supported");
-	}
-	// Each entry repeats a part of the output: that of the code before it and one byte more.
-	MemoryRange<i64> starts = MemoryRange.allocate<i64>(LZW_ENTRIES);
-	MemoryRange<i64> lengths = MemoryRange.allocate<i64>(LZW_ENTRIES);
-	i64 next = LZW_END + 1;
-	i64 width = 9;
-	i64 lastStart = 0;
-	i64 lastLength = 0;
-	i64 done = 0;
-	u64 buffer = 0;
-	i64 held = 0;
-	i64 pos = 0;
-	while (done < out.length) {
-		while (held < width) {
-			if (pos >= data.length) {
-				return done;
-			}
-			buffer = ((buffer & 0xFFFFFFFFFFFF) << 8) | u64(data[pos]);
-			pos += 1;
-			held += 8;
-		}
-		held -= width;
-		i64 code = i64((buffer >> u64(held)) & ((u64(1) << u64(width)) - 1));
-		if (code == LZW_END) {
-			return done;
-		}
-		if (code == LZW_CLEAR) {
-			next = LZW_END + 1;
-			width = 9;
-			lastLength = 0;
-			continue;
-		}
-		if (lastLength > 0 && next < LZW_ENTRIES) {
-			starts[next] = lastStart;
-			lengths[next] = lastLength + 1;
-			next += 1;
-			if (next + 1 == (1 << width) && width < 12) {
-				width += 1;
-			}
-		}
-		lastStart = done;
-		if (code < LZW_CLEAR) {
-			out[done] = u8(code);
-			lastLength = 1;
-		} else {
-			if (code >= next) {
-				throw FormatError("TIFF: LZW data uses a code before defining it");
-			}
-			i64 from = starts[code];
-			lastLength = Math.min(lengths[code], out.length - done);
-			// The entry can end in the byte that this loop writes first, so it goes byte by byte.
-			for (i64 i = 0; i < lastLength; i += 1) {
-				out[done + i] = out[from + i];
-			}
-		}
-		done += lastLength;
-	}
-	return done;
-}
-
-/// Undoes PackBits' runs of equal bytes into `out`, until it is full, and returns how many bytes that gave.
-i64 tiffUnpackBits(MemoryRange<u8> data, MemoryRange<u8> out) {
-	i64 pos = 0;
-	i64 done = 0;
-	while (pos < data.length && done < out.length) {
-		i64 count = i64(i8(data[pos]));
-		pos += 1;
-		if (count >= 0) {
-			i64 literal = Math.min(count + 1, out.length - done);
-			if (literal > data.length - pos) {
-				throw FormatError("TIFF: PackBits data is truncated");
-			}
-			out.copyRange(done, data, pos, literal);
-			pos += count + 1;
-			done += literal;
-		} else if (count > -128) {
-			if (pos >= data.length) {
-				throw FormatError("TIFF: PackBits data is truncated");
-			}
-			i64 run = Math.min(1 - count, out.length - done);
-			out.slice(done, run).fill(data[pos]);
-			pos += 1;
-			done += run;
-		}
-	}
-	return done;
-}
