@@ -50,11 +50,10 @@ void main() {
             body = re.search(rf"public string {function}\(.*?\n\}}", source, re.S)[0]
             names = re.findall(r'return "([^"]*)";', body)
             self.assertGreater(len(names), 1, function)
+            self.assertEqual(names.count(""), 1 if function == "webgpuAddressMode" else 0)
             # The header writes OneMinusSrcAlpha for "one-minus-src-alpha".
             there = {name.lower() for name in re.findall(rf"\b{enum}_(\w+) =", header)}
-            for name in names:
-                if name == "clamp-to-border":  # WebGPU has no border
-                    continue
+            for name in filter(None, names):
                 with self.subTest(function=function, name=name):
                     self.assertIn(name.replace("-", ""), there)
 

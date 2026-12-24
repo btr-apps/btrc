@@ -132,7 +132,7 @@ import Library.GPU.PipelineState;
 	}
 }
 
-/// `GPUAddressMode`.
+/// `GPUAddressMode`, or an empty name for `ClampToBorder`, because WebGPU has no border.
 @noThrow public string webgpuAddressMode(GpuAddressMode value) {
 	switch (value) {
 		case GpuAddressMode.ClampToEdge:
@@ -142,7 +142,7 @@ import Library.GPU.PipelineState;
 		case GpuAddressMode.MirrorRepeat:
 			return "mirror-repeat";
 		case GpuAddressMode.ClampToBorder:
-			return "clamp-to-border";
+			return "";
 	}
 }
 
