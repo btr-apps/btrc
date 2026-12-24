@@ -238,6 +238,11 @@ class StuffedTransport implements ITransport {
 		self.tcp.writeAllBefore(data, deadlineNs);
 	}
 
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAllBefore(data, deadlineNs);
+		return (data.length, true);
+	}
+
 	@realtime public bool isClosed { get => self.tcp.isClosed; }
 
 	@closes @noThrow public void close() {

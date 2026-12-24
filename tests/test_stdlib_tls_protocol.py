@@ -92,6 +92,11 @@ class Turns implements ITransport {
 		self.wire.writeAll(data);
 	}
 
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAllBefore(data, deadlineNs);
+		return (data.length, true);
+	}
+
 	@realtime public bool isClosed { get => self.wire.isClosed; }
 
 	@closes @noThrow public void close() {

@@ -33,6 +33,12 @@ public interface ITransport {
 	/// Writes every byte in `data` before `deadlineNs`, so that a message sent in many writes keeps to one limit.
 	void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs);
 
+	/// Like `writeAllBefore`, but ends as soon as there is something to read, so that an answer doesn't have to wait behind a peer that has
+	/// stopped reading. Returns how many bytes it has taken, and whether everything is sent, also what an earlier call has taken. Bytes that
+	/// are taken but not sent go out before anything written later; without more data, call it again with none. A transport that never waits
+	/// takes and sends all.
+	(i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs);
+
 	/// Whether this transport has been closed.
 	@realtime bool isClosed { get; }
 
@@ -195,6 +201,12 @@ public class MemoryTransport implements ITransport {
 	/// Writes all bytes in `data` into the outbound pipe, at once.
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
+	}
+
+	/// Writes all bytes in `data` into the outbound pipe, at once.
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAll(data);
+		return (data.length, true);
 	}
 
 	/// Whether this transport has been closed.

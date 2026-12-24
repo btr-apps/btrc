@@ -77,6 +77,11 @@ class TlsRecordEngine {
 	/// What the next read says, because a failed write has already found it.
 	private IError? readFailure = null;
 	private bool established = false;
+	/// Where the part of the record in the send buffer lies that the transport hasn't taken, and whether that has sent all it took. A record has
+	/// to be out before the buffer takes another one.
+	private i64 txStart = 0;
+	private i64 txEnd = 0;
+	private bool txIsOut = true;
 	private i64? handshakeDeadlineNs = null;
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
@@ -266,19 +271,46 @@ class TlsRecordEngine {
 	/// Sends the first `wireLen` bytes of the record buffer. `continues` says that they are part of a write already under way, which
 	/// ends when its time is up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
 	private void sendWire(i64 wireLen, i64? deadlineNs, bool continues = false) {
+		self.startRecord(wireLen);
+		self.finishRecord(deadlineNs, continues);
+	}
+
+	private void startRecord(i64 wireLen) {
+		self.txStart = 0;
+		self.txEnd = wireLen;
+		self.txIsOut = false;
+	}
+
+	/// Sends what is left of the record in the send buffer. With `watches` it stops where it would have to wait although there is something to
+	/// read, and returns false then.
+	private bool finishRecord(i64? deadlineNs, bool continues = false, bool watches = false) {
+		if (self.txIsOut) {
+			return true;
+		}
 		if (self.writeFailure != null) {
 			throw StateError("cannot write to a TLS stream after a failed write");
 		}
 		try {
-			if (continues) {
-				if (SocketDeadline.isOver(deadlineNs)) {
-					throw SocketDeadline.timeOut("TlsStream.write");
+			if (continues && SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("TlsStream.write");
+			}
+			while (!self.txIsOut) {
+				if (self.txStart > 0 || self.txWire.length != self.txEnd) {
+					self.txWire = self.txRecordBuf.slice(self.txStart, self.txEnd - self.txStart);
+				}
+				if (!watches) {
+					self.transport.writeAllBefore(self.txWire, deadlineNs);
+					self.txIsOut = true;
+				} else {
+					var (count, isOut) = self.transport.writeUntilReadable(self.txWire, deadlineNs);
+					self.txStart += count;
+					self.txIsOut = isOut;
+					if (!isOut && self.pollReadable(0)) {
+						return false;
+					}
 				}
 			}
-			if (self.txWire.length != wireLen) {
-				self.txWire = self.txRecordBuf.slice(0, wireLen);
-			}
-			self.transport.writeAllBefore(self.txWire, deadlineNs);
+			return true;
 		} catch (IError e) {
 			IError reported = self.writeError(e);
 			self.writeFailure = reported;
@@ -328,6 +360,7 @@ class TlsRecordEngine {
 	}
 
 	private void sendAlert(TlsAlertDescription desc, u8 level, i64? deadlineNs) {
+		self.finishRecord(deadlineNs);
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES] = level;
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES + 1] = u8(desc);
 		TlsRecordCipher? wc = self.writeCipher;
@@ -341,8 +374,9 @@ class TlsRecordEngine {
 	/// Ends this side of the stream, after the key update that the peer waits for.
 	private void sendCloseNotify() {
 		i64? deadlineNs = self.closeDeadline();
+		self.finishRecord(deadlineNs);
 		if (self.owesKeyUpdate) {
-			self.sendKeyUpdate(false, deadlineNs);
+			self.sendWire(self.sealKeyUpdate(false), deadlineNs);
 		}
 		self.sendAlert(TlsAlertDescription.CloseNotify, TLS_ALERT_LEVEL_WARNING, deadlineNs);
 		self.sentCloseNotify = true;
@@ -424,6 +458,7 @@ class TlsRecordEngine {
 	}
 
 	private void sendProtectedBefore(TlsContentType contentType, MemoryRange<u8> payload, i64? deadlineNs) {
+		self.finishRecord(deadlineNs);
 		bool isData = contentType == TlsContentType.ApplicationData;
 		bool continues = false;
 		i64 off = 0;
@@ -433,7 +468,7 @@ class TlsRecordEngine {
 				throw StateError("no active TLS write cipher");
 			}
 			if (isData && (self.owesKeyUpdate || wc.needsRekey)) {
-				self.sendKeyUpdate(false, deadlineNs, continues);
+				self.sendWire(self.sealKeyUpdate(false), deadlineNs, continues);
 				continues = true;
 			}
 			i64 chunk = Math.min(payload.length - off, TLS_MAX_PLAINTEXT_BYTES);
@@ -697,8 +732,9 @@ class TlsRecordEngine {
 		}
 	}
 
-	/// Changes the key for what is sent from now on, and with `updateRequested` asks the peer to do the same.
-	private void sendKeyUpdate(bool updateRequested, i64? deadlineNs, bool continues = false) {
+	/// Puts a message into the send buffer that changes the key for what is sent after it, and with `updateRequested` asks the peer to do the
+	/// same. Returns the length of its record.
+	private i64 sealKeyUpdate(bool updateRequested) {
 		TlsRecordCipher? wc = self.writeCipher;
 		if (wc == null) {
 			throw StateError("no active TLS write cipher");
@@ -706,10 +742,11 @@ class TlsRecordEngine {
 		// A handshake message of one byte.
 		CodecOps.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES + TLS_HANDSHAKE_HDR_LEN] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
-		self.sendWire(wc.seal(TlsContentType.Handshake, self.txRecordBuf, TLS_KEY_UPDATE_BYTES), deadlineNs, continues);
+		i64 wireLen = wc.seal(TlsContentType.Handshake, self.txRecordBuf, TLS_KEY_UPDATE_BYTES);
 		wc.rekey();
 		self.keyUpdateCount += 1;
 		self.owesKeyUpdate = false;
+		return wireLen;
 	}
 
 	/// Initiates an RFC 8446 §4.6.3 `KeyUpdate`, rotating outbound traffic keys and optionally requesting peer rekey.
@@ -718,10 +755,11 @@ class TlsRecordEngine {
 		i64? deadlineNs = self.writeDeadline();
 		// Only a message that asks for nothing answers the peer's request.
 		try {
+			self.finishRecord(deadlineNs);
 			if (self.owesKeyUpdate && updateRequested) {
-				self.sendKeyUpdate(false, deadlineNs);
+				self.sendWire(self.sealKeyUpdate(false), deadlineNs);
 			}
-			self.sendKeyUpdate(updateRequested, deadlineNs);
+			self.sendWire(self.sealKeyUpdate(updateRequested), deadlineNs);
 		} catch (IError e) {
 			self.endWriting(e);
 			throw e;
@@ -880,11 +918,43 @@ class TlsRecordEngine {
 	/// half a record.
 	void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.requireWritable();
-		if (data.length == 0) {
-			return;
-		}
 		try {
-			self.sendProtectedBefore(TlsContentType.ApplicationData, data, deadlineNs);
+			if (data.length == 0) {
+				self.finishRecord(deadlineNs);
+			} else {
+				self.sendProtectedBefore(TlsContentType.ApplicationData, data, deadlineNs);
+			}
+		} catch (IError e) {
+			self.endWriting(e);
+			throw e;
+		}
+	}
+
+	/// Like `writeAllBefore`, but ends as soon as there is data to read, or the end or an error. Returns how many bytes it has taken, and whether
+	/// everything is sent: the last bytes may be in a record of which only a part is. Whatever is sent next begins with the rest of it.
+	(i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		self.requireWritable();
+		try {
+			i64 off = 0;
+			bool continues = false;
+			bool isOut = self.finishRecord(deadlineNs, false, true);
+			while (isOut && off < data.length && !self.pollReadable(0)) {
+				TlsRecordCipher? wc = self.writeCipher;
+				if (wc == null) {
+					throw StateError("no active TLS write cipher");
+				}
+				if (self.owesKeyUpdate || wc.needsRekey) {
+					self.startRecord(self.sealKeyUpdate(false));
+				} else {
+					i64 chunk = Math.min(data.length - off, TLS_MAX_PLAINTEXT_BYTES);
+					self.txRecordBuf.copyRange(TLS_RECORD_HEADER_BYTES, data, off, chunk);
+					self.startRecord(wc.seal(TlsContentType.ApplicationData, self.txRecordBuf, chunk));
+					off += chunk;
+				}
+				isOut = self.finishRecord(deadlineNs, continues, true);
+				continues = true;
+			}
+			return (off, isOut && off == data.length);
 		} catch (IError e) {
 			self.endWriting(e);
 			throw e;

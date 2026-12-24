@@ -27,8 +27,8 @@ string request(string hex) {
 	return f"{httpMethodName(got.method)} {got.target} {got.headers.get("X") || "-"} {got.bodyText()}";
 }
 
-string response(string hex) {
-	HttpResponse got = HttpCodec.decodeResponse(Hex.decode(hex));
+string response(string hex, HttpMethod asked) {
+	HttpResponse got = HttpCodec.decodeResponse(Hex.decode(hex), asked);
 	return f"{got.statusCode} {got.reasonPhrase} {got.headers.get("X") || "-"} {got.bodyText()}";
 }
 
@@ -55,7 +55,11 @@ string attempt(string step) {
 		if (step.startsWith("request ")) {
 			return request(step.slice(8, step.length));
 		}
-		return step.startsWith("response ") ? response(step.slice(9, step.length)) : encoded(step);
+		if (step.startsWith("to-")) {
+			Vector<string> words = step.split(" ");
+			return response(words[1], parseHttpMethod(words[0].slice(3, words[0].length)));
+		}
+		return step.startsWith("response ") ? response(step.slice(9, step.length), HttpMethod.Get) : encoded(step);
 	} catch (FormatError e) {
 		return "refused";
 	}
@@ -111,7 +115,41 @@ string over(HttpMethod method, string answer, bool upgrades = false) {
 	}
 }
 
+/// Whether all of `size` bytes that came right after `answer` are still there for the caller.
+bool leaves(HttpMethod method, string answer, i64 size) {
+	MemoryTransport transport = MemoryTransport.create();
+	try {
+		MemoryRange<u8> after = MemoryRange.allocate<u8>(size);
+		for (i64 i = 0; i < size; i += 1) {
+			after[i] = u8((i * 7 + i / 251) & 0xFF);
+		}
+		transport.injectIncoming(answer.toBytes());
+		transport.injectIncoming(after);
+		HttpHeaders headers = HttpHeaders();
+		headers.set("Upgrade", "echo");
+		HttpClient().sendOverTransport(transport, method, "http://a/", null, headers);
+		// One more, to see that there is nothing else.
+		MemoryRange<u8> rest = MemoryRange.allocate<u8>(size + 1);
+		i64 count = 0;
+		while (true) {
+			i64 got = transport.read(rest.sliceFrom(count));
+			if (got <= 0) {
+				return count == size && rest.slice(0, count) == after;
+			}
+			count += got;
+		}
+		return false;
+	} finally {
+		transport.close();
+	}
+}
+
 void handOver() {
+	Vector<i64> sizes = [0, 1, 4096, 16384, 100000];
+	for size in sizes {
+		Console.print(leaves(HttpMethod.Connect, "HTTP/1.1 200 OK\\r\\n\\r\\n", size));
+		Console.print(leaves(HttpMethod.Get, "HTTP/1.1 103 Early Hints\\r\\n\\r\\nHTTP/1.1 101 Switching Protocols\\r\\n\\r\\n", size));
+	}
 	string interim = "HTTP/1.1 103 Early Hints\\r\\n\\r\\n";
 	Console.print(over(HttpMethod.Connect, "HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nhello"));
 	Console.print(over(HttpMethod.Connect, "HTTP/1.1 403 No\\r\\nContent-Length: 2\\r\\n\\r\\nno"));
@@ -126,7 +164,81 @@ void handOver() {
 	}
 }
 
+/// Takes what it gets at once, like a TLS stream with room in its last record, but sends the end only when asked again. The server says first
+/// that it goes on, and the rest only once it has everything.
+class SlowEnd implements ITransport {
+	private Vector<string> says = ["HTTP/1.1 100 Continue\\r\\n\\r\\n", "HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"];
+	private i64 said = 0;
+	private bool isOut = true;
+	private bool closed = false;
+	i64 got = 0;
+
+	public i64 read(MemoryRange<u8> buffer) {
+		return self.readBefore(buffer, null);
+	}
+
+	public i64? readDeadline() {
+		return null;
+	}
+
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		if (self.said == 1 && !self.isOut) {
+			throw FormatError("the server waits for the end of the request");
+		}
+		MemoryRange<u8> data = self.says[self.said].toBytes();
+		buffer.copyRange(0, data, 0, data.length);
+		self.said += 1;
+		return data.length;
+	}
+
+	public i64 write(MemoryRange<u8> data) {
+		self.writeAll(data);
+		return data.length;
+	}
+
+	public void writeAll(MemoryRange<u8> data) {
+		self.got += data.length;
+		self.isOut = true;
+	}
+
+	public i64? writeDeadline() {
+		return null;
+	}
+
+	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAll(data);
+	}
+
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		self.got += data.length;
+		self.isOut = data.length == 0;
+		return (data.length, self.isOut);
+	}
+
+	@realtime public bool isClosed { get => self.closed; }
+
+	@closes @noThrow public void close() {
+		self.closed = true;
+	}
+}
+
+void slowEnd(i64 size) {
+	SlowEnd transport = SlowEnd();
+	try {
+		HttpResponse got = HttpClient().sendOverTransport(transport, HttpMethod.Post, "http://a/", MemoryRange.allocate<u8>(size));
+		Console.print(f"{got.statusCode} {got.bodyText()} {transport.got >= size}");
+	} catch (IError e) {
+		Console.print(e.message());
+	} finally {
+		transport.close();
+	}
+}
+
 void main() {
+	if (Runtime.arg(1) == "slow end") {
+		slowEnd(20000);
+		return;
+	}
 	if (Runtime.arg(1) == "hand over") {
 		handOver();
 		return;
@@ -173,6 +285,20 @@ RESPONSES = {
     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na\xff": "200 OK - a\ufffd",
     b"HTTP/1.1 99 OK\r\n\r\n": "refused",
     b"HTTP/1.1 2000 OK\r\n\r\n": "refused",
+}
+# What was asked decides how an answer goes on (RFC 9112, 6.3).
+ANSWERS = {
+    ("HEAD", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"): "200 OK - ",
+    ("HEAD", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"): "200 OK - ",
+    ("HEAD", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"): "refused",
+    ("GET", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"): "refused",
+    ("GET", b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n"): "304 Not Modified - ",
+    ("GET", b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\nhello"): "refused",
+    ("GET", b"HTTP/1.1 204 No Content\r\n\r\n"): "204 No Content - ",
+    ("GET", b"HTTP/1.1 204 No Content\r\n\r\nhello"): "refused",
+    ("GET", b"HTTP/1.1 100 Continue\r\n\r\n"): "100 Continue - ",
+    ("CONNECT", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"): "200 OK - ",
+    ("CONNECT", b"HTTP/1.1 403 No\r\nContent-Length: 5\r\n\r\nhello"): "403 No - hello",
 }
 ENCODED = {
     "encode 204": "HTTP/1.1 204 No Content||",
@@ -258,11 +384,18 @@ class TestHttp(LimitsTestCase):
             got = self.lines(*(f"{kind} {raw.hex()}" for raw in cases))
             self.assertEqual(dict(zip(cases, got, strict=True)), cases)
 
+    def test_answers_without_a_body(self) -> None:
+        got = self.lines(*(f"to-{method} {raw.hex()}" for method, raw in ANSWERS))
+        self.assertEqual(dict(zip(ANSWERS, got, strict=True)), ANSWERS)
+
+    def test_the_end_of_a_request_is_sent_before_the_answer_is_awaited(self) -> None:
+        self.assertEqual(self.lines("slow end"), ["200 ok true"])
+
     def test_messages_that_are_written(self) -> None:
         self.assertEqual(dict(zip(ENCODED, self.lines(*ENCODED), strict=True)), ENCODED)
 
     def test_a_connection_that_becomes_something_else_loses_nothing(self) -> None:
-        self.assertEqual(self.lines("hand over"), [
+        self.assertEqual(self.lines("hand over"), ["true"] * 10 + [
             "CONNECT [::1]:8080 HTTP/1.1; 200 ; hello", "CONNECT [::1]:8080 HTTP/1.1; 403 no; ", "GET /x?y HTTP/1.1; 101 ; hello",
             "the HTTP server switched protocols without being asked", "GET /x?y HTTP/1.1; 200 ok; ",
             "exceeded maximum HTTP 1xx interim responses", "unsupported"])

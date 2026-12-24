@@ -134,6 +134,13 @@ public class TlsStream implements ITransport {
 		self.engine.writeAllBefore(data, deadlineNs);
 	}
 
+	/// Like `writeAllBefore`, but ends as soon as a `read` would return at once. Returns how many bytes it has taken, and whether everything is
+	/// sent. If it isn't, the last of the bytes taken may be in a record of which only a part is out: the rest goes out before anything
+	/// written later and before the end of the stream, or with another call that has no more data.
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		return self.engine.writeUntilReadable(data, deadlineNs);
+	}
+
 	/// Encrypts and writes UTF-8 `text`.
 	public void writeText(string text) {
 		self.engine.writeText(text);

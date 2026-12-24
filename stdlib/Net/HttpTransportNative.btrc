@@ -1,6 +1,7 @@
 //! HttpTransportNative: HTTP over a TCP connection (`http`) or over TLS 1.3 (`https`), one connection for each request.
 
 import Library.Net.Http;
+import Library.Net.HttpExchange;
 import Library.Net.HttpFraming;
 import Library.Net.SocketDeadline;
 import Library.Net.Tcp;
@@ -38,28 +39,48 @@ public class NativeHttpTransportSession {
 		var (wireRequest, addedAcceptEncoding) = HttpFraming.buildWireRequest(method, url, port, body, headers, config);
 		// Whatever can't work with this configuration fails before anything is sent.
 		TlsConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;
-		HttpResponse response = HttpResponse(HTTP_STATUS_OK);
-		TcpStream? holder = TcpStream.connectHostBefore(url.host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(config.connectTimeoutMs)));
+		TcpStream tcp = NativeHttpTransportSession.connect(url.host, port, config, deadlineNs);
+		HttpResponse response = tlsConfig == null ? NativeHttpTransportSession.overTcp(tcp, method, wireRequest, config, deadlineNs) : NativeHttpTransportSession.overTls(tcp, tlsConfig, url.host, method, wireRequest, config, deadlineNs);
+		return addedAcceptEncoding ? HttpFraming.decompressIfEncoded(response, config.maxBodyBytes) : response;
+	}
+
+	private static TcpStream connect(string host, u16 port, HttpClientConfig config, i64? deadlineNs) {
+		TcpStream? holder = TcpStream.connectHostBefore(host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(config.connectTimeoutMs)));
 		try {
-			holder?.setDeadline(deadlineNs);
-			holder?.setReadTimeout(config.readTimeoutMs);
-			holder?.setWriteTimeout(config.writeTimeoutMs);
-			holder?.setNoDelay(true);
-			if (holder != null && tlsConfig != null) {
-				TcpStream tcp = holder;
-				holder = null;
-				TlsStream tls = TlsStream.clientOverTcp(tcp, tlsConfig, url.host);
-				try {
-					response = HttpFraming.exchange(tls, method, wireRequest, config.limits());
-				} finally {
-					tls.close();
-				}
-			} else if (holder != null) {
-				response = HttpFraming.exchange(holder, method, wireRequest, config.limits());
-			}
+			holder.setDeadline(deadlineNs);
+			holder.setReadTimeout(config.readTimeoutMs);
+			holder.setWriteTimeout(config.writeTimeoutMs);
+			holder.setNoDelay(true);
+			TcpStream tcp = holder;
+			holder = null;
+			return tcp;
 		} finally {
 			holder?.close();
 		}
-		return addedAcceptEncoding ? HttpFraming.decompressIfEncoded(response, config.maxBodyBytes) : response;
+	}
+
+	private static HttpResponse overTcp(@closes TcpStream tcp, HttpMethod method, MemoryRange<u8> wireRequest, HttpClientConfig config, i64? deadlineNs) {
+		try {
+			HttpExchange exchange = HttpExchange(tcp, method, config.limits(), false, deadlineNs);
+			exchange.send(wireRequest, true);
+			return exchange.receive();
+		} finally {
+			tcp.close();
+		}
+	}
+
+	private static HttpResponse overTls(@closes TcpStream tcp, TlsConfig tlsConfig, string host, HttpMethod method, MemoryRange<u8> wireRequest, HttpClientConfig config, i64? deadlineNs) {
+		TlsStream tls = TlsStream.clientOverTcp(tcp, tlsConfig, host);
+		try {
+			HttpExchange exchange = HttpExchange(tls, method, config.limits(), false, deadlineNs);
+			exchange.send(wireRequest, true);
+			if (!exchange.sentAll) {
+				// A server that has refused the request may read nothing more, so closing doesn't wait for it.
+				tls.setCloseTimeout(0);
+			}
+			return exchange.receive();
+		} finally {
+			tls.close();
+		}
 	}
 }

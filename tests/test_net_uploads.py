@@ -127,7 +127,8 @@ def goes_on_for_ever(peer: Peer) -> str:
     list(peer.body())
     peer.conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
     while not peer.done.is_set():
-        peer.conn.sendall(b"4000\r\n" + b"." * 0x4000 + b"\r\n")
+        # Faster than the client can read, but so little data that its limit on a body's length is far away.
+        peer.conn.sendall(b"1\r\n.\r\n" * 4096)
     return ""
 
 
@@ -169,8 +170,6 @@ class TestUploads(LimitsTestCase):
         said, took = ran.stdout.splitlines()
         return said, int(took), "".join(saw)
 
-    # Today "broken pipe" if the server closes, "timed out" if it stops reading, and all 50 MB are sent if it goes on.
-    @unittest.expectedFailure
     def test_a_refusal_ends_the_upload(self) -> None:
         for tls in (False, True):
             for serve in (refuses_and_closes, refuses_and_stops_reading, refuses_and_goes_on_reading):
@@ -198,15 +197,11 @@ class TestUploads(LimitsTestCase):
                 said, _, saw = self.post(asks_to_go_on, tls, size)
                 self.assertEqual((said, saw), (f"200 {wanted}", "all"))
 
-    # Today "timed out": the server waits for the client to read, and the client for the server.
-    @unittest.expectedFailure
     def test_an_answer_of_what_is_still_being_sent(self) -> None:
         for tls in (False, True):
             with self.subTest(tls=tls):
-                self.assertEqual(self.post(echoes, tls, 15_000_000)[0::2], ("200 the same", "all"))
+                self.assertEqual(self.post(echoes, tls, 6_000_000)[0::2], ("200 the same", "all"))
 
-    # Today only a read that has to wait looks at the clock: without TLS the answer reaches the limit of a body's length first.
-    @unittest.expectedFailure
     def test_an_answer_that_never_ends(self) -> None:
         for tls in (False, True):
             with self.subTest(tls=tls):

@@ -4,6 +4,7 @@ import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zlib};
 import Library.Crypto.X509;
 import Library.Crypto.X509Identity;
 import Library.Net.Http;
+import Library.Net.HttpExchange;
 import Library.Net.HttpReader;
 import Library.Net.TlsKeySchedule;
 import Library.Net.Transport;
@@ -30,9 +31,6 @@ const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;
 const i32 HTTP_DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
 
-const i32 HTTP_STATUS_SWITCHING = 101;
-const i32 HTTP_STATUS_OK = 200;
-const i32 HTTP_STATUS_MULTIPLE = 300;
 const u16 HTTP_DEFAULT_PORT = 80;
 const u16 HTTPS_DEFAULT_PORT = 443;
 
@@ -117,33 +115,20 @@ public class HttpClientConfig {
 public class HttpFraming {
 	/// Writes `wireRequest` and reads one complete HTTP/1.1 `HttpResponse` over `transport`.
 	///
+	/// The whole request is sent, whatever the server answers in the meantime, so that `transport` can carry another one afterwards. Only if
+	/// the server closes the connection before it has all of it, but after an answer of 300 or more, is that the result all the same.
+	///
 	/// Set `handsOver` if the server may answer by turning the connection into something else, as it does for CONNECT and for an upgrade:
 	/// then nothing that follows the answer is taken from `transport`.
 	public static HttpResponse exchange(ITransport transport, HttpMethod reqMethod, MemoryRange<u8> wireRequest, HttpLimits? limits = null, bool handsOver = false) {
-		transport.writeAll(wireRequest);
-		return HttpFraming.readResponse(transport, reqMethod, limits, handsOver);
+		HttpExchange exchange = HttpExchange(transport, reqMethod, limits || HttpLimits(), handsOver);
+		exchange.send(wireRequest, false);
+		return exchange.receive();
 	}
 
 	/// Reads one HTTP/1.1 response from `transport`, passing over `1xx`. RFC 9112, 6.3 says which responses have no body.
 	public static HttpResponse readResponse(ITransport transport, HttpMethod reqMethod, HttpLimits? limits = null, bool handsOver = false) {
-		HttpLimits lim = limits || HttpLimits();
-		HttpReader reader = handsOver ? HttpReader(transport, 1) : HttpReader(transport);
-		for (i64 interim = 0; interim <= lim.maxInterimResponses; interim += 1) {
-			Vector<string> head = reader.readHead(lim.maxHeaderBytes);
-			var (version, statusCode, reason) = HttpCodec.parseStatusLine(head[0]);
-			HttpHeaders headers = HttpReader.headersOf(head, true);
-			if (statusCode < HTTP_STATUS_OK && statusCode != HTTP_STATUS_SWITCHING) {
-				continue;
-			}
-			if (statusCode == HTTP_STATUS_SWITCHING && !handsOver) {
-				throw FormatError("the HTTP server switched protocols without being asked");
-			}
-			bool tunnel = reqMethod == HttpMethod.Connect && statusCode >= HTTP_STATUS_OK && statusCode < HTTP_STATUS_MULTIPLE;
-			bool noBody = reqMethod == HttpMethod.Head || tunnel || statusCode == HTTP_STATUS_SWITCHING || statusCode == HTTP_STATUS_NO_CONTENT || statusCode == HTTP_STATUS_NOT_MODIFIED;
-			MemoryRange<u8> body = noBody ? MemoryRange.allocate<u8>(0) : reader.readBody(headers, version, true, lim.maxBodyBytes, lim.maxTrailerBytes);
-			return HttpResponse(statusCode, reason, headers, body, version);
-		}
-		throw FormatError("exceeded maximum HTTP 1xx interim responses");
+		return HttpExchange(transport, reqMethod, limits || HttpLimits(), handsOver).receive();
 	}
 
 	/// The request target of RFC 9112, 3.2: `host:port` for CONNECT, and otherwise the path and the query.

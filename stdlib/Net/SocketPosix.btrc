@@ -331,6 +331,16 @@ class PosixRawSocket {
 		}
 		while (true) {
 			try {
+	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
+	bool waitReadableOrWritable(i64? deadlineNs) {
+		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		self.full = false;
+		return (rev & ~i16(POLLOUT())) != 0;
+	}
+
 				i64 wrote = posixWriteSocketNoSigpipe(self.rawFd(), data);
 				self.full = wrote < data.length;
 				return wrote;

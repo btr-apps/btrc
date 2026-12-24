@@ -18,12 +18,31 @@ ROOT = Path(__file__).resolve().parents[1]
 # In the package `Library.Net` itself, so that the peer can say whatever it wants. Both ends have the same keys, without a handshake.
 PROGRAM = """import Library.Core.Bytes.Hex;
 import Library.Crypto.Errors;
-import Library.Net.{Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
+import Library.Net.{Socket, SocketDeadline, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
 import Library.System.{Clock, Error};
 
 /// The TCP connection below a TLS stream, which a test can also use behind the back of that stream.
 class Line {
 	TcpStream? tcp = null;
+	/// Whether the buffers of both ends are full and nobody reads. Real ones don't stay full: a system makes room by packing them better.
+	bool isFull = false;
+	/// How much of the next record goes out before `meanwhile` happens; -1 for no such thing.
+	i64 stopsAfter = -1;
+	Function<void()>? meanwhile = null;
+
+	/// Takes only a part of `data`, and lets the peer say something.
+	(i64, bool) writePart(MemoryRange<u8> data) {
+		i64 count = self.stopsAfter;
+		self.stopsAfter = -1;
+		self.tcp?.writeAll(data.slice(0, count));
+		Function<void()>? then = self.meanwhile;
+		if (then != null) {
+			then();
+		}
+		// Until all of it has come.
+		Clock.sleepMillis(50);
+		return (count, false);
+	}
 
 	void writeAll(MemoryRange<u8> data) {
 		self.tcp?.writeAll(data);
@@ -33,24 +52,24 @@ class Line {
 		self.tcp?.shutdown(ShutdownMode.Write);
 	}
 
-	/// First writes as much as fits, then a byte at a time until not even one does, so that the next byte has to wait for the peer.
-	void fill() {
-		Vector<i64> sizes = [16777216, 1];
-		for size in sizes {
-			try {
-				while (true) {
-					self.tcp?.writeAllBefore(MemoryRange.allocate<u8>(size), Clock.monotonicNanos() + 200000000);
-				}
-			} catch (SystemError e) {}
+	/// Waits for room as long as it is allowed to, if there is none.
+	void waitForRoom(i64? deadlineNs) {
+		while (self.isFull) {
+			if (SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("TcpStream.write");
+			}
+			Clock.sleepMillis(5);
 		}
 	}
 }
 
 class Wire implements ITransport {
 	private TcpStream tcp;
+	private Line line;
 
 	Wire(@closes TcpStream tcp, Line line) {
 		self.tcp = tcp;
+		self.line = line;
 		line.tcp = self.tcp;
 	}
 
@@ -79,7 +98,12 @@ class Wire implements ITransport {
 	}
 
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+		self.line.waitForRoom(deadlineNs);
 		self.tcp.writeAllBefore(data, deadlineNs);
+	}
+
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		return self.line.stopsAfter >= 0 ? self.line.writePart(data) : self.tcp.writeUntilReadable(data, deadlineNs);
 	}
 
 	@realtime public bool isClosed { get => self.tcp.isClosed; }
@@ -145,8 +169,60 @@ string poll(TlsStream stream, i32 timeoutMs) {
 	}
 }
 
+string watch(TlsStream stream, string text) {
+	var (taken, isOut) = stream.writeUntilReadable(text.toBytes(), null);
+	return f"{taken} {isOut ? "sent" : "taken"}";
+}
+
 /// Runs the case `what` with a `stream` that can't write if the case is about a full buffer, and with its `peer`, which `wire` leads to.
-string act(string what, TlsStream stream, TlsRecordEngine peer, Line wire) {
+string act(string what, TlsStream stream, TlsRecordEngine peer, Line wire, Line near) {
+	if (what.startsWith("half a record")) {
+		near.stopsAfter = 3;
+		near.meanwhile = () => {
+			peer.requestKeyUpdate();
+			peer.writeText("nine bytes");
+		};
+		string taken = watch(stream, "abc");
+		string got = reads(stream.engine, 1);
+		if (what.endsWith("end")) {
+			stream.closeWrite();
+		} else if (what.endsWith("nothing")) {
+			stream.writeAll(MemoryRange.allocate<u8>(0));
+			return f"{taken}; {got}; {reads(peer, 1)}; {peer.keyUpdates}";
+		} else if (what.endsWith("the rest")) {
+			return f"{taken}; {got}; {watch(stream, "")}; {reads(peer, 1)}; {peer.keyUpdates}";
+		} else {
+			if (what.endsWith("keys")) {
+				stream.requestKeyUpdate();
+			}
+			stream.writeText("d");
+		}
+		return f"{taken}; {got}; {reads(peer, 2)}; {peer.keyUpdates}";
+	}
+	if (what == "watching") {
+		// A request for new keys isn't something to read, and data is.
+		peer.requestKeyUpdate();
+		string before = poll(stream, 100);
+		string first = watch(stream, "a");
+		peer.writeText("nine bytes");
+		string after = poll(stream, 1000);
+		string second = watch(stream, "b");
+		string got = reads(stream.engine, 1);
+		string third = watch(stream, "c".repeat(20000));
+		return f"{before}, {first}; {after}, {second}; {got}, {third}; {reads(peer, 1)}, {reads(peer, 1, 20000).length}, {reads(peer, 1, 20000).length}; {peer.keyUpdates}";
+	}
+	if (what == "requests without end") {
+		// Each would be answered with 27 bytes, and nobody reads them.
+		i64 good = 0;
+		for (i64 i = 0; i < 100; i += 1) {
+			peer.writeText(".");
+			peer.requestKeyUpdate();
+			if ((i % 2 == 0 || poll(stream, 100) == "ready") && reads(stream.engine, 1) == ".") {
+				good += 1;
+			}
+		}
+		return f"{good}";
+	}
 	if (what == "one reply") {
 		for text in ["a", "b", "c"] {
 			peer.requestKeyUpdate();
@@ -237,16 +313,14 @@ string run(string what, bool full, i32 writeTimeoutMs) {
 		try {
 			TlsRecordEngine peer = TlsRecordEngine(Wire(listener.accept(), far), true);
 			try {
-				if (full) {
-					near.fill();
-				}
+				near.isFull = full;
 				ready(stream.engine);
 				ready(peer);
 				peer.setReadTimeout(1000);
 				stream.setReadTimeout(1000);
 				stream.setWriteTimeout(writeTimeoutMs);
 				i64 start = Clock.monotonicMillis();
-				string said = act(what, stream, peer, far);
+				string said = act(what, stream, peer, far, near);
 				i64 took = Clock.monotonicMillis() - start;
 				return took < 900 ? said : f"{said} after {took} ms";
 			} finally {
@@ -276,6 +350,7 @@ READING = {
     ("request alone", -1): "not ready; nine bytes",
     ("request alone", 300): "not ready; nine bytes",
     ("changed record", -1): "bad_record_mac, refused",
+    ("requests without end", -1): "100",
 }
 WRITING = {
     ("alert", 300): "timed out; nine bytes, told unknown_ca, refused; refused",
@@ -289,6 +364,15 @@ ANSWERING = {
     ("one reply", -1): "a, b, c; x, y; d; z; 1 for 3",
     ("reply before the end", -1): "a; end; 2",
     ("reply and request", -1): "a; x; b; 4 and 4",
+}
+# What has been taken of a write that was interrupted, what was read then, what the peer gets, and how many key changes it has seen.
+WATCHING = {
+    ("half a record, then data", -1): "3 taken; nine bytes; abc, d; 2",
+    ("half a record, then new keys", -1): "3 taken; nine bytes; abc, d; 3",
+    ("half a record, then the end", -1): "3 taken; nine bytes; abc, end; 2",
+    ("half a record, then nothing", -1): "3 taken; nine bytes; abc; 1",
+    ("half a record, then the rest", -1): "3 taken; nine bytes; 0 sent; abc; 1",
+    ("watching", -1): "not ready, 1 sent; ready, 0 taken; nine bytes, 20000 sent; a, 16384, 3616; 2",
 }
 
 
@@ -319,6 +403,9 @@ class TestBlockedPeer(LimitsTestCase):
 
     def test_what_came_before_a_failed_write_can_be_read(self) -> None:
         self.outcomes(WRITING, "full")
+
+    def test_a_write_that_stops_for_something_to_read(self) -> None:
+        self.outcomes(WATCHING, "empty")
 
     def test_requests_for_new_keys_are_answered_with_the_next_write(self) -> None:
         self.outcomes(ANSWERING, "empty")

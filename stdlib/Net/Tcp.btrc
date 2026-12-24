@@ -135,19 +135,33 @@ public class TcpStream implements ITransport {
 	/// Writes every byte in `data` before `deadlineNs`, a time of `Clock.monotonicNanos()`. After a time-out the peer may have some of it.
 	/// It allocates as `writeAll` does.
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeParts(data, deadlineNs, false);
+	}
+
+	/// Like `writeAllBefore`, but ends as soon as there is something to read. Returns how many bytes it has written by then, and whether that is
+	/// all of `data`.
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		i64 count = self.writeParts(data, deadlineNs, true);
+		return (count, count == data.length);
+	}
+
+	private i64 writeParts(MemoryRange<u8> data, i64? deadlineNs, bool watches) {
 		i64 offset = 0;
 		while (offset < data.length) {
+			if (watches && self.sock.waitReadableOrWritable(deadlineNs)) {
+				break;
+			}
 			i64 n = self.sock.write(offset == 0 ? data : data.sliceFrom(offset), deadlineNs);
 			if (n <= 0) {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "writeAll", "", "short zero write on TCP stream");
 			}
 			offset += n;
-			if (offset < data.length) {
-				if (SocketDeadline.isOver(deadlineNs)) {
-					throw SocketDeadline.timeOut("TcpStream.write");
-				}
+			// The peer may make room for ever, a little at a time.
+			if (offset < data.length && SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("TcpStream.write");
 			}
 		}
+		return offset;
 	}
 
 	/// Writes UTF-8 `text` completely to the stream.

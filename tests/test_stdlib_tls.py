@@ -610,6 +610,11 @@ class RetryingServer implements ITransport {
 		self.write(data);
 	}
 
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAllBefore(data, deadlineNs);
+		return (data.length, true);
+	}
+
 	@realtime public bool isClosed { get => self.closed; }
 
 	@closes @noThrow public void close() {

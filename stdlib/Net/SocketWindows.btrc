@@ -410,6 +410,16 @@ class WindowsRawSocket {
 		}
 		while (true) {
 			try {
+	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
+	bool waitReadableOrWritable(i64? deadlineNs) {
+		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		self.full = false;
+		return (rev & ~i16(POLLOUT())) != 0;
+	}
+
 				i64 wrote = i64(send(self.sock, chunk, 0));
 				self.full = wrote < chunk.length;
 				return wrote;

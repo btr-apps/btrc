@@ -9,7 +9,10 @@ import Library.Net.IpAddr;
 const i64 HTTP_MAX_CHUNK_SIZE = 1073741824;
 const i64 DEFAULT_CHUNK_SIZE = 4096;
 const u8 ASCII_DEL = 0x7F;
+const i32 HTTP_STATUS_SWITCHING = 101;
+const i32 HTTP_STATUS_OK = 200;
 const i32 HTTP_STATUS_NO_CONTENT = 204;
+const i32 HTTP_STATUS_MULTIPLE = 300;
 const i32 HTTP_STATUS_NOT_MODIFIED = 304;
 
 /// Standard RFC 9110 HTTP request methods.
@@ -436,7 +439,7 @@ public class HttpCodec {
 		if (resp.statusCode < 100 || resp.statusCode > 999) {
 			throw FormatError(f"invalid HTTP status code {resp.statusCode}");
 		}
-		bool neverLength = resp.statusCode < 200 || resp.statusCode == HTTP_STATUS_NO_CONTENT;
+		bool neverLength = resp.statusCode < HTTP_STATUS_OK || resp.statusCode == HTTP_STATUS_NO_CONTENT;
 		bool neverBody = neverLength || resp.statusCode == HTTP_STATUS_NOT_MODIFIED;
 		if (neverBody && (chunked || resp.body.length > 0)) {
 			throw FormatError(f"an HTTP {resp.statusCode} response has no body");
@@ -467,13 +470,21 @@ public class HttpCodec {
 		return (version, i32(number), second >= 0 ? rest.slice(second + 1, rest.length) : "");
 	}
 
-	/// Parses HTTP/1.1 wire bytes, which hold one whole response and nothing after it, into an `HttpResponse`.
-	public static HttpResponse decodeResponse(MemoryRange<u8> raw) {
+	/// Whether a response of `statusCode` to a request of `method` goes on after its head, whatever that says of a length (RFC 9112, 6.3).
+	static bool mayHaveBody(i32 statusCode, HttpMethod method) {
+		bool isTunnel = method == HttpMethod.Connect && statusCode >= HTTP_STATUS_OK && statusCode < HTTP_STATUS_MULTIPLE;
+		return method != HttpMethod.Head && !isTunnel && statusCode >= HTTP_STATUS_OK && statusCode != HTTP_STATUS_NO_CONTENT && statusCode != HTTP_STATUS_NOT_MODIFIED;
+	}
+
+	/// Parses HTTP/1.1 wire bytes, which hold one whole response to a request of `requestMethod` and nothing after it, into an `HttpResponse`.
+	/// The answer to HEAD has no body, although its headers may speak of one, and neither has one with status 1xx, 204 or 304.
+	public static HttpResponse decodeResponse(MemoryRange<u8> raw, HttpMethod requestMethod = HttpMethod.Get) {
 		HttpReader reader = HttpReader.over(raw);
 		Vector<string> head = reader.readHead(raw.length);
 		var (version, statusCode, reason) = HttpCodec.parseStatusLine(head[0]);
 		HttpHeaders headers = HttpReader.headersOf(head, true);
-		MemoryRange<u8> body = reader.readBody(headers, version, true, raw.length, raw.length);
+		bool hasBody = HttpCodec.mayHaveBody(statusCode, requestMethod);
+		MemoryRange<u8> body = hasBody ? reader.readBody(headers, version, true, raw.length, raw.length) : MemoryRange.allocate<u8>(0);
 		reader.expectEnd();
 		return HttpResponse(statusCode, reason, headers, body, version);
 	}

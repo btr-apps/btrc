@@ -3,6 +3,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Text.UTF8;
 import Library.Net.Http;
+import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
 const i64 HTTP_READ_AHEAD_BYTES = 16384;
@@ -15,11 +16,19 @@ class HttpReader {
 	private i64 readAhead;
 	private i64 start = 0;
 	private i64 end = 0;
+	/// How many of the unread bytes `hasHead` has looked at.
+	private i64 searched = 0;
+	private i64? deadlineNs;
+	private bool isLate = false;
 
 	/// Reads from `transport`, at most `readAhead` bytes at a time. With 1 nothing after a head is taken from the connection, so that whoever
 	/// takes the connection over, after CONNECT or an upgrade, finds everything.
-	HttpReader(ITransport? transport, i64 readAhead = HTTP_READ_AHEAD_BYTES) {
+	///
+	/// All reads together end at `deadlineNs`, a time of `Clock.monotonicNanos()`, also if the peer never stops sending: after that time one
+	/// more read takes what is there.
+	HttpReader(ITransport? transport, i64 readAhead = HTTP_READ_AHEAD_BYTES, i64? deadlineNs = null) {
 		self.transport = transport;
+		self.deadlineNs = deadlineNs;
 		self.readAhead = readAhead;
 		self.buffer = MemoryRange.allocate<u8>(readAhead);
 	}
@@ -34,8 +43,39 @@ class HttpReader {
 
 	@inline @realtime i64 buffered { get => self.end - self.start; }
 
-	/// Waits for more bytes. Returns `false` once there are none.
-	private bool fill() {
+	private i64 read(ITransport from, MemoryRange<u8> into, i64? untilNs = null) {
+		if (self.isLate) {
+			throw SocketDeadline.timeOut("HTTP read");
+		}
+		i64 count = from.readBefore(into, SocketDeadline.earlier(untilNs, SocketDeadline.earlier(self.deadlineNs, from.readDeadline())));
+		self.isLate = SocketDeadline.isOver(self.deadlineNs);
+		return count;
+	}
+
+	/// Whether a whole head is among the unread bytes.
+	bool hasHead() {
+		string mark = "\r\n\r\n";
+		while (self.searched + mark.length <= self.buffered) {
+			i64 at = self.start + self.searched;
+			i64 same = 0;
+			while (same < mark.length && self.buffer[at + same] == mark.byteAt(same)) {
+				same += 1;
+			}
+			if (same == mark.length) {
+				return true;
+			}
+			self.searched += 1;
+		}
+		return false;
+	}
+
+	/// The status line of the head that `hasHead` has found, which stays unread.
+	string firstLine() {
+		return HttpReader.over(self.buffer.slice(self.start, self.buffered)).readLine(self.buffered);
+	}
+
+	/// Waits for more bytes, until `untilNs` at most. Returns `false` once there are none.
+	bool fill(i64? untilNs = null) {
 		ITransport? from = self.transport;
 		if (from == null) {
 			return false;
@@ -52,7 +92,7 @@ class HttpReader {
 			self.end = unread;
 		}
 		// The buffer grows with a long head, but what one read may take doesn't.
-		i64 count = from.read(self.buffer.slice(self.end, Math.min(self.buffer.length - self.end, self.readAhead)));
+		i64 count = self.read(from, self.buffer.slice(self.end, Math.min(self.buffer.length - self.end, self.readAhead)), untilNs);
 		self.end += Math.max(count, 0);
 		return count > 0;
 	}
@@ -87,6 +127,7 @@ class HttpReader {
 	/// The start line and header lines, without the empty line that ends them. Their text is ASCII or, in old header values, Latin-1 or
 	/// anything else: what isn't UTF-8 becomes U+FFFD, which no header name and no request target may contain.
 	Vector<string> readHead(i64 maxBytes) {
+		self.searched = 0;
 		return UTF8.decodeLossy(self.readUntil("\r\n\r\n", maxBytes, "HTTP header")).split("\r\n");
 	}
 
@@ -98,8 +139,9 @@ class HttpReader {
 		i64 done = Math.min(body.length, self.buffered);
 		body.copyRange(0, self.buffer, self.start, done);
 		self.start += done;
+		ITransport? from = self.transport;
 		while (done < body.length) {
-			i64 count = self.transport?.read(body.slice(done, body.length - done)) || 0;
+			i64 count = from == null ? 0 : self.read(from, body.slice(done, body.length - done));
 			if (count <= 0) {
 				throw FormatError(f"truncated HTTP body: expected {body.length} bytes, got {done}");
 			}
