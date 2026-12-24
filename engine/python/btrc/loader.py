@@ -15,7 +15,7 @@ from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TY
 from .lexer import ALONE
 from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
                    type_components, validate_aliases)
-from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, read, split
+from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, qualifiers, read, split
 from .type_text import Spelling, worked_out
 
 COMPILED = "compiled"  # in a helper: the declaration it is used in, as another target compiles it: see embedded.py
@@ -110,7 +110,7 @@ class Language(Spelling):
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
-        self.pattern_named, self.lambda_patterns = set(), frozenset()
+        self.pattern_named: set[int] = set()
         self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
@@ -125,6 +125,7 @@ class Language(Spelling):
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
+        self.produced_kinds: frozenset[str] = frozenset()  # those of them whose features only declare @effect
         self.void_type = ""  # the name of the language's @void type, if any
         self.cell: Feature | None = None  # @synthesized(cell) mutable capture cell feature
         self.mutating_feat: Feature | None = None  # @mutating member wrapper feature, if any
@@ -305,8 +306,11 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     symbols |= language.lists
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
+    named = {f.kind for f in language.features  # those that have a feature with an annotation of the program
+             if any(p.takes == "Annotation" and not p.has("declares") for p in f.parameters)}
     language.effect_kinds = frozenset({f.kind for f in language.features} - {VALUE, TYPE, language.top} - {
-        f.kind for f in language.features if not (f.effects or f.forbids)})
+        f.kind for f in language.features if not (f.effects or f.forbids or f.kind in named)})
+    language.produced_kinds = language.effect_kinds - {f.kind for f in language.features if f.forbids}
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:
@@ -367,6 +371,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.weak_effects = tuple(dict.fromkeys(e for f in language.features if f.weak for e in f.effects))
     language.box_effects = frozenset(str(v) for p in (language.cell.parameters if language.cell else ())
                                      if (ea := p.annotation("effect")) is not None for v in ea.values)
+    language.tasks = frozenset(split(f.result)[0] for f in language.features if any(
+        language.box_effects and language.box_effects <= qualifiers(p.kind)[0] for p in f.parameters))
     language.texts = frozenset(f.result for f in language.features if any(p.takes == "String" for p in f.parameters))
     language.forbid_labels = sorted(
         [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],

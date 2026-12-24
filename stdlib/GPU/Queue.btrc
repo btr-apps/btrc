@@ -1,13 +1,14 @@
 //! Queue: submits command buffers to a device, presents frames, and says how far the device is.
 
+import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
-import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Resources;
 
 /// How far a device is with the tickets that its queue gave out. Any thread can ask.
 public class GpuFence {
@@ -163,9 +164,9 @@ public class GpuQueue implements IGpuClock {
 		swapchain.requireAcquired(frame);
 		i64 ticket = 0;
 		try {
-			IdSlots open = self.gpuImpl.resources.textureIds;
-			if (open.find(frame.textureId.bits) < 0) {
-				throw open.refusal(frame.textureId.bits, "the frame");
+			HandleAllocator<GpuTexture> open = self.gpuImpl.resources.textureIds;
+			if (!open.isValid(frame.textureId)) {
+				throw refused(open, frame.textureId, "the frame");
 			}
 			ticket = self.run(cmdBuf, frame);
 		} catch (IError err) {

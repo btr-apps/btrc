@@ -215,7 +215,6 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         required[feature.name], possible[feature.name], ops[feature.name], refs[feature.name] = (
             set(direct), set(direct), direct_ops, patterns)
     named_feat = {feature.name for feature in language.features if feature.named_argument}
-    lam_feat = {feature.name for feature in language.features if feature.callable in ("expression", "statements")}
     changed = True
     while changed:
         changed = False
@@ -230,16 +229,13 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                     if not more <= names[feature.name]:
                         names[feature.name] |= more
                         changed = True
-                for marked in (named_feat, lam_feat):
-                    if feature.name not in marked and any(each.name in marked for each in overloads):
-                        marked.add(feature.name)
-                        changed = True
+                if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
+                    named_feat.add(feature.name)
+                    changed = True
     for feature in language.features:
         feature.prelude = tuple(sorted(required[feature.name]))
-    language.pattern_named, language.lambda_patterns = (
-        frozenset(i for i, overloads in enumerate(language.grammar.patterns) if any(
-            each.name in marked for each in overloads)) for marked in (named_feat, lam_feat))
-    language.lambda_tags = tuple(f"[{NODE},{i}," for i in language.lambda_patterns)
+    language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
+                              if any(each.name in named_feat for each in overloads)}
     language.pattern_members = [
         tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),
                       *(op for feature in overloads for op in ops[feature.name])}))
@@ -310,7 +306,7 @@ class Declarations:
             each["tree"] = written(each["tree"])
             each["hash"] = key(each["tree"])
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
-                "has_forbids": any(d["declares"].get("forbids") or "Forbids" in d["mentions"]
+                "has_forbids": any(d["declares"].get("forbids") or {"Forbids", "Annotation"} & {*d["mentions"]}
                                    for d in self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
@@ -423,18 +419,17 @@ def finish_variants(language: loader.Language, found: dict, counts: dict, again)
         found["variant_functions"] = kept_fns
 
 
-def check(job: dict) -> bytes:
+def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     """Type-checks one declaration and generates its code for the target. It sees the functions
     that the build resolved for the names it uses, and nothing else. An error points at a token of
     the declaration, not at a line, so the result stays valid when the declaration moves in its
-    file."""
+    file. `mutated` are variables that a first check found to be assigned by a closure."""
     loaded, target = language(job), target_of(job)
     tree = json.loads(job["tree"])
     if target.unwritable.search(job["tree"]) and (bad := check_names(loaded, tree, target)):
         return encode({"diagnostics": bad})
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job), target)
-    if not any(tag in job["tree"] for tag in loaded.lambda_tags):
-        checker.closure_mutated_tokens = frozenset()
+    checker.mutated |= mutated
     own = job["own"]
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
@@ -442,6 +437,8 @@ def check(job: dict) -> bytes:
     try:
         checked = checker.declaration(tree)
         const_static = rules.check(checker, checked)
+        if checker.relied.keys() & checker.mutated - mutated:
+            return check(job, frozenset(checker.mutated))
         ownership.check(checker, checked)
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
@@ -462,6 +459,10 @@ def check(job: dict) -> bytes:
             forward["inline"] = True
         extra.update({key: found for key, found in (("entries", runs), ("fails", sorted(writer.fails))) if found})
     except symbol_table.CheckError as error:
+        found = {max((token for token, name in checker.relied.items() if name == each and token < start), default=None)
+                 for each, start in (checker.in_closures(tree) if checker.relied else ())}
+        if found := found - mutated - {None}:
+            return check(job, mutated | found)
         return encode({"diagnostics": [lowering.located(error)], **checker.table.asked()})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
                    "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra, **checker.table.asked()})

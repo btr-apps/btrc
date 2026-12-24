@@ -7,7 +7,20 @@
 	"i32", "u32", "f32", "f16", "vec2", "vec3", "vec4", "mat2x2", "mat3x3", "mat4x4", "array",
 	"ptr", "storage", "uniform", "private", "function", "workgroup", "read", "read_write",
 	"dot", "cross", "sqrt", "length", "normalize", "transpose", "select", "all", "any",
-	"workgroupBarrier", "bitcast", "alias", "override", "enable", "self")
+	"workgroupBarrier", "bitcast", "alias", "override", "enable", "self",
+	"const_assert", "continuing", "diagnostic", "requires", "NULL", "Self", "abstract", "active", "alignas", "alignof", "as", "asm", "asm_fragment",
+	"async", "attribute", "auto", "await", "become", "cast", "catch", "class", "co_await", "co_return", "co_yield", "coherent", "column_major", "common",
+	"compile", "compile_fragment", "concept", "const_cast", "consteval", "constexpr", "constinit", "crate", "debugger", "decltype", "delete", "demote",
+	"demote_to_helper", "do", "dynamic_cast", "enum", "explicit", "export", "extends", "extern", "external", "fallthrough", "filter", "final", "finally",
+	"friend", "from", "fxgroup", "get", "goto", "groupshared", "highp", "impl", "implements", "import", "inline", "instanceof", "interface", "layout",
+	"lowp", "macro", "macro_rules", "match", "mediump", "meta", "mod", "module", "move", "mut", "mutable", "namespace", "new", "nil", "noexcept",
+	"noinline", "nointerpolation", "non_coherent", "noncoherent", "noperspective", "null", "nullptr", "of", "operator", "package", "packoffset", "pass",
+	"patch", "pixelfragment", "precise", "precision", "premerge", "priv", "protected", "pub", "public", "readonly", "ref", "regardless", "register",
+	"reinterpret_cast", "require", "resource", "restrict", "set", "shared", "sizeof", "smooth", "snorm", "static", "static_assert", "static_cast", "std",
+	"subroutine", "super", "target", "template", "this", "thread_local", "throw", "trait", "try", "type", "typedef", "typeid", "typename", "typeof",
+	"union", "unless", "unorm", "unsafe", "unsized", "use", "using", "varying", "virtual", "volatile", "wgsl", "where", "with", "writeonly", "yield",
+	"partial", "abs", "ceil", "countLeadingZeros", "countOneBits", "countTrailingZeros", "floor", "reverseBits", "round", "textureDimensions",
+	"textureLoad", "textureNumLayers", "textureSample", "textureSampleLevel", "trunc")
 @clarify("logical", "logical")
 @clarify("bitwise", "bitwise")
 @clarify("bitwise", "arithmetic")
@@ -24,8 +37,8 @@ target wgsl;
 
 // WebGPU baseline types (`i8`/`u8`/`i16`/`u16`/`i64`/`u64`/`f16`/`bf16`/`f64` omitted -> E0143).
 
-@emit("i32", suffix = "i", bits = "32u") type i32;
-@emit("u32", suffix = "u", bits = "32u") type u32;
+@emit("i32", suffix = "i", bits = "32u", least = "-2147483648", most = "2147483647", over = "2147483648.0") type i32;
+@emit("u32", suffix = "u", bits = "32u", least = "0", most = "4294967295", over = "4294967296.0") type u32;
 @emit("f32", suffix = "f") type f32;
 
 @emit("vec2<{T}>") type Vec2;
@@ -197,6 +210,11 @@ irreducible forStep;
 @emit("{T}(-{digits})") irreducible negativeLiteral;
 @emit("{To}({value})") irreducible widen;
 @emit("{T}({value})") irreducible numberAs;
+// A device may stop at the highest number that an `f32` has in the range, and may take it that nothing is NaN.
+@when(From, floating) @when(To, integer)
+@emit("btrc_qto_{To}({value})", init = "{To}({value.init})",
+	helpers = "fn btrc_qto_{To}(x: f32) -> {To} {{\n\tlet inside = select({To}({To.least}), {To}(x), x > {To.least}.0);\n\tlet limited = select(inside, {To}({To.most}), x >= {To.over});\n\treturn select(limited, {To}(0), (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u);\n}}")
+irreducible narrow;
 @emit("{To}({value})") irreducible narrow;
 @emit("{To}({value})") irreducible enumToInt;
 @when(V, gpuTexture) @partial irreducible temporaryValue;
