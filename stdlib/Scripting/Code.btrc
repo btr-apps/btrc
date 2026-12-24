@@ -1,0 +1,207 @@
+//! Code: the instructions that the engine runs, which the translator makes from the bytecode of a script.
+
+import Library.Scripting.OpcodeTable;
+import Library.Scripting.Slot;
+
+/// How many instructions of the bytecode one block stands for at most. The numbers in a jump have room for a little more.
+const i64 CODE_BLOCK_LIMIT = 100;
+
+/// What an instruction does with its registers `a`, `b` and `c` and its operand `d`. In a jump `d` has the way to go and what
+/// the block counts if it jumps, see `Code.jump`; `c` is what the block counts if it doesn't.
+enum CodeOp : u8 {
+/// Values: `a` gets the constant `d`, the number `d`, null, the bool `d`, or the value of `b`.
+Const = 0, Int = 1, Null = 2, Bool = 3, Move = 4,
+/// `a` gets the value of the register `d`, and the other way around, for the registers that 8 bits can't name.
+LoadFar = 5, StoreFar = 6,
+/// Globals have the number `d`. `DefineGlobal` makes a new one.
+GetGlobal = 7, SetGlobal = 8, DefineGlobal = 9,
+/// A variable that a function captured: in the register `b` or `a` of this frame, or number `d` of the function's own.
+GetCell = 10, SetCell = 11, GetCapture = 12, SetCapture = 13,
+/// `a` gets the result of `b` and `c`, or of `b` and the number `d`.
+Add = 20, Sub = 21, Mul = 22, Div = 23, Mod = 24, AddInt = 25, MulInt = 26, ModInt = 27, Neg = 28, Not = 29, Equal = 30, NotEqual = 31, Less = 32, LessEqual = 33,
+/// Jumps, always or if the condition holds for `a`, for `a` and `b`, or for `a` and the number `b - 128`.
+Jump = 40, JumpIfTrue = 41, JumpIfFalse = 42, JumpIfLess = 43, JumpUnlessLess = 44, JumpIfLessEqual = 45, JumpUnlessLessEqual = 46, JumpIfEqual = 47, JumpUnlessEqual = 48, JumpIfLessInt = 49, JumpUnlessLessInt = 50, JumpIfGreaterInt = 51, JumpUnlessGreaterInt = 52, JumpIfEqualInt = 53, JumpUnlessEqualInt = 54,
+/// A new list or map from the `a + 256 * b` values from the register `d` on, which gets it. In a map each value comes after
+/// its key. For `MakeRecord` the keys are known, and the next word has their number.
+MakeList = 60, MakeMap = 61, MakeRecord = 62,
+/// `a` gets what is at the index `c` of `b`, the property of `b` that the key `d` names, or the length of `b`.
+GetIndex = 63, GetField = 64, Length = 65,
+/// The index `b` of `a`, or the property `d` of it, gets the value of `c`.
+SetIndex = 66, SetField = 67,
+/// `a` gets a new function that runs the code of the function `d`.
+MakeFunction = 70,
+/// Calls what is in the register `d` with the `a + 256 * b` values after it, and puts the result there.
+Call = 71,
+/// Returns the value of `a`.
+Return = 72,
+/// Errors until the matching `PopTry` go to the code `d` further on, with their text in the register `a + 256 * b`.
+PushTry = 80, PopTry = 81, Throw = 82,
+/// An error of the bytecode, `d` says which.
+Fail = 83,
+/// Counts a block that is longer than the limit, or that goes on into the start of a loop.
+Count = 90,
+/// Stops at the limit for operands if this frame has `d` of them.
+CheckOperands = 91,
+/// The rest of the instruction before it.
+Data = 92,
+/// The instruction budget ends here. The engine puts it in the place of another one, see `ScriptMachine.guard`.
+Stop = 93 }
+
+/// How many values an instruction has if the number in it is this one: the next word has it.
+const i64 CODE_MANY = 65535;
+
+/// What a jump adds to its count, so that it can be less than 0.
+const i64 CODE_COUNT_BIAS = 128;
+
+/// Up to this many `!` after a comparison become a part of it, so that a block isn't much longer than its limit.
+const i64 CODE_MAX_NOTS = 8;
+
+/// One instruction in 8 bytes.
+struct Code {
+	CodeOp op;
+	u8 a;
+	u8 b;
+	u8 c;
+	i32 d;
+
+	@inline @noThrow Code(CodeOp op, i64 a = 0, i64 b = 0, i64 c = 0, i64 d = 0) {
+		self.op = op;
+		self.a = u8(a);
+		self.b = u8(b);
+		self.c = u8(c);
+		self.d = i32(d);
+	}
+
+	/// The number in `a` and `b` together.
+	@inline @noThrow i64 count { get => i64(self.a) + i64(self.b) * 256; }
+
+	/// The operand `d` of a jump over `distance` instructions, which counts `count` instructions of the bytecode.
+	@inline @noThrow static i64 jump(i64 distance, i64 count) {
+		return distance * 256 + count + CODE_COUNT_BIAS;
+	}
+
+	/// The number that a jump compares with.
+	@inline @noThrow i64 short { get => i64(self.b) - 128; }
+
+	/// What this jump does if it doesn't jump, in the same form as `d`.
+	@inline @noThrow i64 stay { get => i64(self.c) + CODE_COUNT_BIAS; }
+
+	/// How far a jump goes that does `way`.
+	@inline @noThrow static i64 distance(i64 way) {
+		return way >> 8;
+	}
+
+	/// What a jump counts that does `way`.
+	@inline @noThrow static i64 counted(i64 way) {
+		return (way & 255) - CODE_COUNT_BIAS;
+	}
+
+	/// Whether it is an operation of two registers with numbers.
+	@noThrow bool isArithmetic { get => i32(self.op) >= i32(CodeOp.Add) && i32(self.op) <= i32(CodeOp.Mod); }
+
+	@noThrow bool isJump { get => i32(self.op) >= i32(CodeOp.Jump) && i32(self.op) <= i32(CodeOp.JumpUnlessEqualInt); }
+
+	/// Whether nothing after this instruction belongs to its block.
+	@noThrow bool endsBlock { get {
+		switch (self.op) {
+			case CodeOp.Call:
+				return true;
+			case CodeOp.Return:
+				return true;
+			case CodeOp.Throw:
+				return true;
+			case CodeOp.Fail:
+				return true;
+			case CodeOp.Count:
+				return true;
+			default:
+				return self.isJump;
+		}
+	} }
+}
+
+/// What an instruction stands for. Only errors, limits and the collector read it.
+struct Origin {
+	/// The bytecode instruction that does the work, for the words of an error.
+	ScriptOpcode op;
+
+	/// Where the line of that one is in the table of lines. The lines of its block are there one after the other.
+	i32 line;
+
+	/// How many bytecode instructions its block has up to that one.
+	i32 count;
+
+	/// Which operands of the frame are in use before it, one bit for each. The last bit is for all from the 63rd on.
+	i64 operands;
+
+	@inline @noThrow Origin(ScriptOpcode op, i64 line, i64 count, i64 operands) {
+		self.op = op;
+		self.line = i32(line);
+		self.count = i32(count);
+		self.operands = operands;
+	}
+}
+
+/// No map has this as its layout.
+const i32 SITE_UNKNOWN = -3;
+
+/// A place in the code that reads or writes the property that a constant names, or makes a map with known keys. It remembers
+/// the layout that it saw last.
+struct KeySite {
+	/// The constant with the key, or the first one of several.
+	i32 constant;
+
+	/// The number of the key, or -1 as long as it isn't known.
+	i32 key;
+
+	/// The layout, or `SITE_UNKNOWN`, and where it has the key. If a write added the key, `after` is the layout that the map
+	/// got, otherwise -1. For a map with known keys, `place` is how much work it is to go through the keys.
+	i32 layout;
+	i32 place;
+	i32 after;
+
+	@inline @noThrow KeySite(i64 constant) {
+		self.constant = i32(constant);
+		self.key = -1;
+		self.layout = SITE_UNKNOWN;
+		self.place = -1;
+		self.after = -1;
+	}
+}
+
+/// A function of a loaded script.
+struct FunctionEntry {
+	/// Its first instruction, and how many registers it has: variables, and operands after them.
+	i32 code = 0;
+	i32 registers = 0;
+
+	/// What a frame counts as memory, and what entering it counts as work.
+	i32 items = 0;
+	i32 work = 0;
+
+	/// How many arguments it takes, if a call may take the short way. Otherwise -1.
+	i32 arity = 0;
+
+	/// How many arguments it takes, how many variables it has, how many registers these have, which is where the operands
+	/// start, and how many operands a call needs to have room for.
+	i32 parameters = 0;
+	i32 locals = 0;
+	i32 variables = 0;
+	i32 operands = 0;
+
+	/// What it captures: the first number in the table of captures, and how many.
+	i32 captures = 0;
+	i32 captureCount = 0;
+
+	/// Its script, and its first line.
+	i32 script = 0;
+	i32 line = 0;
+
+	@inline @noThrow FunctionEntry() {}
+
+	/// The register of the variable `number`. A function with more than 256 registers has spare ones before some variables.
+	i64 register(i64 number) {
+		i64 spare = i64(self.variables) - i64(self.locals);
+		return spare > 0 && number >= Math.min(i64(self.locals), 256 - 2 * spare) ? number + spare : number;
+	}
+}

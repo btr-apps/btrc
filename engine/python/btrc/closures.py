@@ -8,7 +8,7 @@ from . import flow_analysis, inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, PARAMETER
 from .reader import qualifiers, qualify_type
-from .symbol_table import CheckError, Local, Word, shadows_callee
+from .symbol_table import CheckError, Word, shadows_callee
 
 
 def fit(checker, core: Core, function: dict | None) -> Core:
