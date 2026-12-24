@@ -69,9 +69,9 @@ class Stages(Annotations, Constants, Run):
         depend on in turn. A manifest that can't be read names none: its package reports it."""
         try:
             with open(os.path.join(root, MANIFEST)) as file:
-                uses = manifest.package(file.read(), "", self.stdlib)["uses"]
+                uses = (manifest.declared(self, file.read(), "") or {"uses": ()})["uses"]
         except (OSError, reader.LanguageError):
-            uses = []
+            uses = ()
         self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
         self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
         for other in self.uses[root]:
@@ -117,9 +117,11 @@ class Stages(Annotations, Constants, Run):
             return result
         yield [("file", declared)]
         try:
-            found = manifest.package(self.read(declared), self.display(declared), self.stdlib)
+            found = manifest.declared(self, self.read(declared), self.display(declared))
         except reader.LanguageError as error:
             result["diagnostics"].append(["", 0, 0, "E0004", str(error)])
+            return result
+        if found is None:  # its rule for the manifest says why
             return result
         # A folder inside the package that has a manifest of its own is another package.
         inner = tuple(os.path.dirname(path) + os.sep for path in files if path.endswith(os.sep + MANIFEST)
