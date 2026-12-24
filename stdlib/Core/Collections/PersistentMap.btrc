@@ -150,7 +150,7 @@ public struct PersistentMap<K : IEquatable, V> {
 		return PersistentMap.build<K, V>(nextRoot, self.count - 1);
 	}
 
-	/// Collects all `(key, value)` pairs in deterministic trie order.
+	/// Collects all `(key, value)` pairs in the order of the keys' `hashCode`, which is the same in every run.
 	public Vector<(K, V)> entries() {
 		Vector<(K, V)> out = Vector<(K, V)>(self.count);
 		PersistentMap.collectEntries<K, V>(self.root, out);

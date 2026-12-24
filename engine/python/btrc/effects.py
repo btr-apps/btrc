@@ -9,8 +9,8 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable
 from functools import cache
 
-from . import groups, layout, releases
-from .flow_analysis import catches_all, declared, every, marked, origin
+from . import exclusive, groups, layout, releases
+from .flow_analysis import catches_all, declared, every, given, marked, origin
 from .inference import Core
 from .reader import covers
 from .symbol_table import CheckError, TypeParameter, UserType, Word
@@ -110,7 +110,8 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
     types, wanted = checker.types, checker.language.box_effects
     if name in seen or name in checker.language.texts or name not in types or not types[name].reference_counted:
         return False
-    seen, given = (*seen, name), list(releases.arguments(types[name]))
+    seen = (*seen, name)
+    given = [] if exclusive.hands_over(types[name]) else list(releases.arguments(types[name]))
     if isinstance(types[name], TypeParameter):
         return True
     for each in releases.objects(types, name):
@@ -129,7 +130,7 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
                     continue  # no one can use it, or the type has another function with the code for it
                 if function is None or not wanted <= set(function.get("forbids", ())):
                     return True
-                given += type.signature(function)
+                given += exclusive.passed(type, function)
     return inside and any(shares(checker, each, seen) for each in given)
 
 
@@ -213,9 +214,12 @@ def summarize(checker, declaration: Core) -> dict:
         vcalls: list[list] = []
         new = checker.object if node is declaration and own.get("constructor") else None
         limited = risk != "" and set(box_effs) & set(enforced)
+        alone = [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]] if (
+            node is declaration and own["exclusive_params"]) else ()
         reach = groups.Groups(checker, cache(lambda name: shares(checker, name) or types[name].native),
-                              cache(lambda name: shares(checker, name, inside=False)))
-        if limited or checker.has_lambdas:
+                              cache(lambda name: shares(checker, name, inside=False)), alone,
+                              node is declaration and own["exclusive"] == "result" and not checker.table.native)
+        if limited or checker.has_lambdas or checker.has_exclusive:
             reach.check(node)
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
 

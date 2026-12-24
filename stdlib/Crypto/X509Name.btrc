@@ -268,14 +268,14 @@ public class X509NameConstraints {
 }
 
 /// A certificate's issuer or subject: an X.501 `Name` in the form in which RFC 5280 §7.1 compares two of them.
-class X509DistinguishedName {
+struct X509DistinguishedName {
 	/// The name as text that is the same exactly for names that are equal. Every part has its length before it, so no value can look like the
 	/// start of another attribute.
-	string canonical;
+	const string canonical;
 	/// The last common name, or `""`.
-	string commonName = "";
+	const string commonName;
 	/// Whether there is an `emailAddress` in it.
-	bool hasMailAddress = false;
+	const bool hasMailAddress;
 
 	/// Reads the `Name` in `name`.
 	X509DistinguishedName(Asn1Element name) {
