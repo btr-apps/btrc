@@ -19,7 +19,10 @@ class Memory {
 	@native static void initialize<T>(Address<T> start, i64 index, T value);
 
 	/// Replaces the value in a full slot, and releases the object that the slot referred to.
-	@native static void write<T>(Address<T> start, i64 index, T value);
+	@inline @noThrow static void write<T>(Address<T> start, i64 index, T value) {
+		T old = Memory.take(start, index);
+		Memory.initialize(start, index, value);
+	}
 
 	/// Ends the values in the first `count` slots.
 	@native static void destroy<T>(Address<T> start, i64 count);

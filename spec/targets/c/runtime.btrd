@@ -271,10 +271,6 @@ native Library.Core.Memory.Memory.take;
 native Library.Core.Memory.Memory.initialize;
 @emit("{start}[{index}] = {value}")
 native Library.Core.Memory.Memory.initialize;
-@when(T, referenceCounted) @emit("{T.store}(&{start}[{index}], {T.keep}({value}))")
-native Library.Core.Memory.Memory.write;
-@emit("{start}[{index}] = {value}")
-native Library.Core.Memory.Memory.write;
 @when(T, referenceCounted)
 @emit("btrc__destroy__{T.drop}({start}, {count}, {helper.inDestructor})",
 	helpers = "static inline void btrc__destroy__{T.drop}({T} *memory, int64_t slots, bool later) {{\n\tif (later) {{\n\t\t{helper.dropLater}(true);\n\t}}\n\tfor (int64_t slot = 0; slot < slots; slot = slot + 1) {{\n\t\t{T.drop}(memory[slot]);\n\t}}\n\tif (later) {{\n\t\t{helper.dropLater}(false);\n\t}}\n}}")
