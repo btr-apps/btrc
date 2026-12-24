@@ -15,9 +15,9 @@
 /// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
 /// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
 /// a variable compared with itself, a function that always calls itself.
-@flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-Werror=return-type", "-Werror=uninitialized",
-	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
-	"-Werror=strict-prototypes", "-ffp-contract=off")
+@flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-D_GNU_SOURCE", "-Werror=return-type",
+	"-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow",
+	"-Werror=shift-count-negative", "-Werror=strict-prototypes", "-ffp-contract=off")
 @flags("-O0", profile = default)
 @flags("-O0", "-g", "-fdebug-prefix-map={directory}=.", profile = debug, lines)
 @flags("-O2", profile = release)

@@ -5,11 +5,13 @@
 convention posix;
 
 // LP64 and Darwin UNIX03 preprocessor macro truth table (skips dead 32-bit/Win32 `#else` typedef branches).
-// glibc and Bionic set `__USE_GNU` for `_GNU_SOURCE`, which the Linux and Android targets compile with.
-@syntax("__LP64__", "_LP64", "__DARWIN_UNIX03", "__USE_GNU")
+@syntax("__LP64__", "_LP64", "__DARWIN_UNIX03")
 syntax pp_true;
 @syntax("__LLP64__", "_WIN32", "_WIN64", "__fortify_function", "__BIONIC_FORTIFY")
 syntax pp_false;
+// Macros that the headers define if the C compiler gets the flag.
+@map(kind = "flag_macro", flag = "-D_GNU_SOURCE", macros = "_GNU_SOURCE,__USE_GNU")
+rule posix_gnu_source;
 
 // POSIX/Darwin header macro attributes found in `<unistd.h>`, `<stdio.h>`, etc.
 @syntax("API_AVAILABLE", "__API_AVAILABLE", "__OSX_AVAILABLE_STARTING")
@@ -64,8 +66,6 @@ typeMap p_nfds_t;
 typeMap p_useconds_t;
 @map(foreign = "suseconds_t", to = "i32", compat = "sameSign")
 typeMap p_suseconds_t;
-@map(kind = "enum_scalar", foreign = "clockid_t", to = "i32")
-rule posix_clockid_enum;
 
 // Standard POSIX handles.
 @map(pattern = "^FILE\\s*\\*$", name = "CFile", ownership = "unique", release = "fclose", closes = "true", noTag = "true", rawType = "Address<u8>", cType = "FILE *")

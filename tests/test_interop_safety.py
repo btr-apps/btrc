@@ -502,10 +502,10 @@ class ErrorNumbers(Interop):
 class WhatTheCompilerSees(Interop):
     """A binding has the types and the macros that the C compiler has."""
 
-    @unittest.expectedFailure  # "its type 'who_t' is not bindable"
     def test_an_enum_is_an_integer(self):
         self.prints(
-            ["-1 -1 3 2147483648"], 'symbols = ["who_value", "who_next", "blend", "mask_all"]\n',
+            ["-1 -1 3 2147483648 -1"], 'symbols = ["who_value", "who_next", "blend", "mask_all", "who_swap"]\n'
+            '[native.bindings.overrides.who_swap]\nparameters = { who = "inout" }\n',
             "#pragma GCC system_header\n#include <stdint.h>\n#include <stddef.h>\nenum who { SELF = 0, CHILDREN = -1 };\n"
             "typedef enum who who_t;\ntypedef enum { RED = 1, GREEN = 2, YELLOW = 3 } colour;\n"
             "enum mask { NOTHING = 0, ALL = 0x80000000u };\n"
@@ -513,20 +513,22 @@ class WhatTheCompilerSees(Interop):
             "static inline enum who who_next(enum who who) { return who == SELF ? CHILDREN : SELF; }\n"
             "static inline colour blend(const colour *colours, size_t count) {\n    unsigned all = 0;\n"
             "    for (size_t i = 0; i < count; i++) all |= (unsigned)colours[i];\n    return (colour)all;\n}\n"
-            "static inline enum mask mask_all(enum mask mask) { return mask == ALL ? ALL : NOTHING; }\n",
+            "static inline enum mask mask_all(enum mask mask) { return mask == ALL ? ALL : NOTHING; }\n"
+            "static inline void who_swap(enum who *who) { *who = *who == SELF ? CHILDREN : SELF; }\n",
             "void main() {\n\tMemoryRange<i32> colours = MemoryRange.allocate<i32>(2);\n\tcolours[0] = 1;\n\tcolours[1] = 2;\n"
             "\tu32 all = mask_all(2147483648);\n"
-            '\tConsole.print(f"{who_value(-1)} {who_next(0)} {blend(colours)} {all}");\n}\n')
+            '\tConsole.print(f"{who_value(-1)} {who_next(0)} {blend(colours)} {all} {who_swap(0)}");\n}\n')
+        self.refuses(
+            "cannot classify parameter 'who' of 'find'", 'symbols = ["find"]\n',
+            "enum who { SELF = 0, CHILDREN = -1 };\nstatic inline void find(enum who *who) { *who = SELF; }\n")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
-    @unittest.expectedFailure  # the C compiler says "O_PATH undeclared"
     def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
         self.prints(
             ["2097152"], 'symbols = []\n[[native.bindings]]\nmodule = "App.Files"\nconventions = "posix"\n'
             'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
             'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
 
-    @unittest.expectedFailure  # the binder takes the macro as defined for all targets
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
         posix = conventions.load_conventions(language)["posix"]

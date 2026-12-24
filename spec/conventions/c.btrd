@@ -70,6 +70,11 @@ syntax atomic_kw;
 syntax typeof_kw;
 @syntax("sizeof")
 syntax size_op;
+// The types of an enum that isn't declared with one: the first that holds all its values. A C compiler may give it
+// another type of the same size: GCC an unsigned one if no value is negative, and MSVC always an int. glibc declares
+// the resource of `getrlimit` as an enum and musl as an int, and a program can call both only if the binding is the same.
+@syntax("int", "unsigned int", "long long", "unsigned long long")
+syntax enum_types;
 // The types that hold every signed and every unsigned integer constant whose value only the C compiler knows.
 @syntax("long long", "unsigned long long")
 syntax wide_int;

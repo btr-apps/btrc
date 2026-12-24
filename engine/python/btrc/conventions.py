@@ -8,7 +8,7 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .bind_report import C_ABI_RE, OV_VALUES, BindingError, collect_link_flags, finalize_report  # noqa: F401
@@ -226,6 +226,14 @@ class Convention:
 
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
+
+    def compiled_with(self, flags: list[str]) -> Convention:
+        """Counts the macros that a `flag_macro` rule ties to a compiler flag as defined if `flags` has the flag."""
+        syntax = dict(self.syntax)
+        for rule in self.rules_of("flag_macro"):
+            role = "pp_true" if rule["flag"] in flags else "pp_false"
+            syntax[role] = (*syntax.get(role, ()), *rule["macros"].split(","))
+        return replace(self, syntax=syntax)
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
