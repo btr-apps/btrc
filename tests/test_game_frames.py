@@ -188,7 +188,6 @@ i64 allocations(Stage stage, Scene scene, Camera3D cam, Function<void(i64)> chan
 
 
 class ChangedScenes(unittest.TestCase):
-    @unittest.expectedFailure  # Every one of them builds all slots again, with 4 allocations.
     def test_changes_that_no_picture_shows_build_nothing(self):
         lines = _run_game_prog(CHANGES + """
 void check(Stage stage) {
@@ -216,7 +215,6 @@ void main() { onStage(check); }
 """)
         self.assertEqual(lines, [f"{name}: 0 allocations, slots 0, commands 0" for name in ("velocity", "flags", "more flags", "layers", "collider")])
 
-    @unittest.expectedFailure  # Sorting the slots allocates.
     def test_changes_that_a_picture_shows_allocate_nothing(self):
         lines = _run_game_prog(CHANGES + """
 void check(Stage stage) {

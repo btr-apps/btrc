@@ -173,6 +173,7 @@ public class Scene {
 	Vector<u64> parentHandles;
 	Vector<u32> compMasks;
 	u64 compRev = 1;
+	u64 lookRev = 1;
 	u64 visRev = 1;
 	u64 xformRev = 1;
 
@@ -202,6 +203,10 @@ public class Scene {
 
 	/// Monotonic revision bumped whenever entities or component memberships change.
 	@inline @realtime public u64 componentRevision { get => self.compRev; }
+
+	/// Goes up when a renderer has to read the entities again: with every `Renderable` or bounds that are set or taken away, and
+	/// with every entity that has a `Renderable` and goes or changes its row. Velocities, colliders, layers and flags don't count.
+	@inline @realtime public u64 renderRevision { get => self.lookRev; }
 
 	/// Monotonic revision bumped whenever local visibility or hierarchy ancestry changes.
 	@inline @realtime public u64 visibilityRevision { get => self.visRev; }
@@ -545,6 +550,9 @@ public class Scene {
 			}
 		}
 		i64 lastRow = self.entities.length - 1;
+		if (((self.compMasks[row] | self.compMasks[lastRow]) & COMP_RENDERABLE) != 0) {
+			self.lookRev += 1;
+		}
 		EntityId moved = self.entities[lastRow];
 		self.entities.swapRemove(row);
 		self.transforms.swapRemove(row);
@@ -643,6 +651,7 @@ public class Scene {
 		self.localBoundsMax[row] = localBounds.max;
 		self.compMasks[row] |= COMP_BOUNDS;
 		self.compRev += 1;
+		self.lookRev += 1;
 		self.xformRev += 1;
 	}
 
@@ -656,6 +665,7 @@ public class Scene {
 			self.compMasks[row] &= ~COMP_RENDERABLE;
 		}
 		self.compRev += 1;
+		self.lookRev += 1;
 	}
 
 	/// Attaches or detaches a `ColliderComponent` on `id`.
