@@ -1,4 +1,4 @@
-"""What a script may use: calls back from the host, memory in use, time, cancelling, and host functions by permission.
+"""What a script may use: calls back from the host, compiling, memory in use, time, cancelling, whole numbers, and host functions by permission.
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_scripting_limits.py
@@ -224,6 +224,119 @@ void main() {
             "limit: instruction budget exceeded (100000)",
             "cancelled: the script was cancelled", "cancelled: the script was cancelled", "2",
             "cancelled: the script was cancelled"])
+
+    @unittest.expectedFailure  # Compiling has no limit: each script compiles to its end, and the engine then runs it.
+    def test_compiling_counts_like_running(self):
+        lines = self.program("""
+/// Stops with the 50th look at the clock, which takes a millisecond, or is cancelled with the 20th.
+ScriptEngine watched(bool cancels) {
+	ScriptPermissions permissions = ScriptPermissions.standard();
+	permissions.maxInstructions = 1000000000000;
+	Vector<ScriptCanceller> cancellers = [];
+	Vector<i64> looks = [0];
+	permissions.limitTime(Duration.fromMillis(50), () => {
+		looks[0] += 1;
+		if (cancels && looks[0] == 20) { cancellers[0].cancel(); }
+		return looks[0] * 1000000;
+	});
+	ScriptEngine engine = ScriptEngine(permissions);
+	cancellers.push(engine.canceller);
+	return engine;
+}
+
+string compiled(ScriptEngine engine, string source) {
+	try {
+		engine.compile(source);
+		return "compiled";
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	}
+}
+
+void main() {
+	// Nothing calls the function, so running the script is one instruction or two.
+	StringBuilder numbers = StringBuilder();
+	StringBuilder names = StringBuilder();
+	for (i64 i = 0; i < 60000; i += 1) {
+		numbers.append(f"{i}; ");
+		if (i < 1000) { names.append(f"let v{i} = 0; "); }
+	}
+	for (i64 i = 0; i < 20000; i += 1) { names.append("v0; "); }
+	Vector<string> sources = ["fn unused() { " + numbers.toString() + "}", "fn unused() { " + names.toString() + "}", "/* " + "comment ".repeat(200000) + "*/ 1", "'" + "text ".repeat(300000) + "'"];
+	for source in sources {
+		Console.print(compiled(watched(false), source));
+		Console.print(attempt(watched(false), source));
+		Console.print(attempt(watched(true), source));
+	}
+	ScriptEngine engine = ScriptEngine();
+	Console.print(attempt(engine, sources[0]));
+	Console.print(attempt(engine, "1 + 1"));
+	// A host function that calls the engine uses the limits of the script around it.
+	ScriptEngine outer = ScriptEngine(granting(["more"]));
+	outer.registerHostFunction("more", (args) => { outer.compile("1; ".repeat(1000)); return ScriptValue.ofInt(1); });
+	Console.print(attempt(outer, "let n = 0; while (true) { n += more(); }"));
+}
+""")
+        self.assertEqual(lines, [
+            *["limit: time limit exceeded (50ms)", "limit: time limit exceeded (50ms)", "cancelled: the script was cancelled"] * 4,
+            "limit: instruction budget exceeded (100000)", "2", "limit: instruction budget exceeded (100000)"])
+
+    @unittest.expectedFailure  # The compiler takes any number of them, and the VM then says "invalid bytecode".
+    def test_too_many_variables_in_a_function_are_an_error_of_the_compiler(self):
+        lines = self.program("""
+string compiled(i64 variables, i64 captured) {
+	StringBuilder source = StringBuilder();
+	source.append("fn outer() { ");
+	for (i64 i = 0; i < variables; i += 1) { source.append(f"let v{i} = {i}; "); }
+	source.append("fn inner() { return 0");
+	for (i64 i = 0; i < captured; i += 1) { source.append(f" + v{i}"); }
+	source.append("; } return inner(); } outer()");
+	try {
+		return ScriptEngine().eval(source.toString()).toString();
+	} catch (ScriptCompileError e) {
+		return f"compiler: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+void main() {
+	Console.print(compiled(1000, 256));
+	Console.print(compiled(1100, 1));
+	Console.print(compiled(1000, 257));
+}
+""")
+        self.assertEqual(lines, [str(sum(range(256))), "compiler: a function has more than 1024 variables",
+                                 "compiler: a function uses more than 256 variables of the functions around it"])
+
+    @unittest.expectedFailure  # The results wrap around: the first one is -9223372036854775808.
+    def test_an_integer_that_is_too_large_is_an_error(self):
+        lines = self.program("""
+void main() {
+	string least = "(-9223372036854775807 - 1)";
+	for source in ["9223372036854775807 + 1", "-9223372036854775807 - 2", "3037000500 * 3037000500", "3 * -3074457345618258603",
+			f"-1 * {least}", f"{least} * -1", f"-{least}", "let n = 9223372036854775807; n += 1; n", f"0 - {least}"] {
+		Console.print(attempt(ScriptEngine(), source));
+	}
+	Console.print(attempt(ScriptEngine(), "let r = 0; try { r = 9223372036854775807 * 2; } catch (e) { r = e; } r"));
+	// The largest and the least one themselves are fine.
+	for source in ["9223372036854775806 + 1", "-9223372036854775807 - 1", "4611686018427387904 * -2", f"{least} * 1", f"0 * {least}",
+			f"{least} + 9223372036854775807", "-1 * 9223372036854775807", "-9223372036854775807", "9223372036854775807 + 1.0"] {
+		Console.print(attempt(ScriptEngine(), source));
+	}
+}
+""")
+        most, least = "9223372036854775807", "-9223372036854775808"
+        self.assertEqual(lines[:10], [
+            f"error: integer overflow in {most} + 1", f"error: integer overflow in -{most} - 2",
+            "error: integer overflow in 3037000500 * 3037000500", "error: integer overflow in 3 * -3074457345618258603",
+            f"error: integer overflow in -1 * {least}", f"error: integer overflow in {least} * -1",
+            f"error: integer overflow in -({least})", f"error: integer overflow in {most} + 1",
+            f"error: integer overflow in 0 - {least}", f"integer overflow in {most} * 2"])
+        self.assertEqual(lines[10:-1], [most, least, least, least, "0", "-1", f"-{most}", f"-{most}"])
+        self.assertEqual(float(lines[-1]), 2.0 ** 63)
 
     def test_a_host_function_needs_its_permission(self):
         lines = self.program("""
