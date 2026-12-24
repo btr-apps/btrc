@@ -9,7 +9,7 @@ import Library.Crypto.Limbs;
 import Library.Crypto.SHA512;
 import Library.Crypto.SystemRandom;
 
-const i64 ED25519_SCALAR_LIMBS = 8;
+const i64 ED25519_SCALAR_LIMBS = 4;
 
 /// RFC 8032 Ed25519 digital signature scheme with strict canonical verification.
 public class Ed25519 {
@@ -85,11 +85,11 @@ public class Ed25519 {
 		MemoryRange<u8> nonceHash = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> nonce = MemoryRange.allocate<u8>(0);
 		// r, a, k and s modulo the group order
-		MemoryRange<u32> numbers = MemoryRange.allocate<u32>(4 * ED25519_SCALAR_LIMBS);
-		MemoryRange<u32> r = numbers.slice(0, ED25519_SCALAR_LIMBS);
-		MemoryRange<u32> a = numbers.slice(ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
-		MemoryRange<u32> k = numbers.slice(2 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
-		MemoryRange<u32> s = numbers.slice(3 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> numbers = MemoryRange.allocate<u64>(4 * ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> r = numbers.slice(0, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> a = numbers.slice(ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> k = numbers.slice(2 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> s = numbers.slice(3 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
 		MontgomeryContext order = Ed25519.groupOrder();
 		try {
 			MemoryRange<u8> pub = seedOrSecretKey.length == 64 ? seedOrSecretKey.slice(32, 32) : Ed25519.multiplyBase(aBytes);
@@ -97,9 +97,9 @@ public class Ed25519 {
 			rHash.update(prefix);
 			rHash.update(message);
 			nonceHash = rHash.finish();
-			MemoryRange<u32> wide = Limbs.fromLittleEndian(nonceHash, 2 * ED25519_SCALAR_LIMBS);
+			MemoryRange<u64> wide = Limbs.fromLittleEndian(nonceHash, 2 * ED25519_SCALAR_LIMBS);
 			order.reduceInto(wide, r);
-			ConstantTime.wipeU32(wide);
+			ConstantTime.wipeU64(wide);
 			order.leaveInto(r, r);
 			nonce = Limbs.toLittleEndian(r, 32);
 			MemoryRange<u8> rEnc = Ed25519.multiplyBase(nonce);
@@ -109,9 +109,9 @@ public class Ed25519 {
 			kHash.update(pub);
 			kHash.update(message);
 			order.reduceInto(Limbs.fromLittleEndian(kHash.finish(), 2 * ED25519_SCALAR_LIMBS), k);
-			MemoryRange<u32> plain = Limbs.fromLittleEndian(aBytes, ED25519_SCALAR_LIMBS);
+			MemoryRange<u64> plain = Limbs.fromLittleEndian(aBytes, ED25519_SCALAR_LIMBS);
 			a.copyFrom(plain);
-			ConstantTime.wipeU32(plain);
+			ConstantTime.wipeU64(plain);
 			// s = r + k a; k is in Montgomery form and a isn't, so the product leaves it.
 			order.mulInto(k, a, s);
 			order.addInto(s, r, s);
@@ -121,7 +121,7 @@ public class Ed25519 {
 			sig.copyRange(32, Limbs.toLittleEndian(s, 32), 0, 32);
 			return sig;
 		} finally {
-			ConstantTime.wipeU32(numbers);
+			ConstantTime.wipeU64(numbers);
 			ConstantTime.wipe(h);
 			ConstantTime.wipe(aBytes);
 			ConstantTime.wipe(nonceHash);
@@ -168,7 +168,7 @@ public class Ed25519 {
 		kHash.update(rEnc);
 		kHash.update(publicKey);
 		kHash.update(message);
-		MemoryRange<u32> k = MemoryRange.allocate<u32>(ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> k = MemoryRange.allocate<u64>(ED25519_SCALAR_LIMBS);
 		order.reduceInto(Limbs.fromLittleEndian(kHash.finish(), 2 * ED25519_SCALAR_LIMBS), k);
 		order.leaveInto(k, k);
 

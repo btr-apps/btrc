@@ -40,10 +40,10 @@ public class X25519 {
 			x2.setSmall(1);
 			x3.set(x1);
 			z3.setSmall(1);
-			i64 swap = 0;
+			u64 swap = 0;
 
 			for (i64 t = 254; t >= 0; t -= 1) {
-				i64 kt = i64((k[t >> 3] >> u8(t & 7)) & 1);
+				u64 kt = u64((k[t >> 3] >> u8(t & 7)) & 1);
 				swap ^= kt;
 				x2.swapWithIf(swap, x3);
 				z2.swapWithIf(swap, z3);

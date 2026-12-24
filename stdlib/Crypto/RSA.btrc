@@ -66,68 +66,68 @@ public class RSAPublicKey {
 class RSAPrimes {
 	private BigInt p;
 	private BigInt q;
-	private MemoryRange<u32> dP;
-	private MemoryRange<u32> dQ;
-	private MemoryRange<u32> qInverse;
+	private MemoryRange<u64> dP;
+	private MemoryRange<u64> dQ;
+	private MemoryRange<u64> qInverse;
 	private Atomic<u64> wipeFence;
 
 	private RSAPrimes(BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
 		self.p = p + BigInt.zero();
 		self.q = q + BigInt.zero();
-		self.dP = dP.toLimbs(p.limbCount);
-		self.dQ = dQ.toLimbs(p.limbCount);
-		self.qInverse = qInv.toLimbs(p.limbCount);
+		self.dP = dP.toLimbs(p.wideCount);
+		self.dQ = dQ.toLimbs(p.wideCount);
+		self.qInverse = qInv.toLimbs(p.wideCount);
 		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~RSAPrimes() {
 		self.p.wipeWithFence(self.wipeFence);
 		self.q.wipeWithFence(self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.dP, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.dQ, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.qInverse, self.wipeFence);
+		ConstantTime.wipeU64WithFence(self.dP, self.wipeFence);
+		ConstantTime.wipeU64WithFence(self.dQ, self.wipeFence);
+		ConstantTime.wipeU64WithFence(self.qInverse, self.wipeFence);
 	}
 
 	/// The parameters if they fit `n`, else null: both primes need the same number of limbs, `p q = n` and `q qInv = 1 mod p`.
 	///
 	/// A wrong `dP` or `dQ` isn't found here but by the check `sign` makes of every signature.
 	static RSAPrimes? of(BigInt n, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
-		i64 width = p.limbCount;
-		if (q.limbCount != width || n.limbCount > 2 * width || !p.isOdd || !q.isOdd || dP.limbCount > width || dQ.limbCount > width || qInv.limbCount > width) {
+		i64 width = p.wideCount;
+		if (q.wideCount != width || n.wideCount > 2 * width || !p.isOdd || !q.isOdd || dP.wideCount > width || dQ.wideCount > width || qInv.wideCount > width) {
 			return null;
 		}
 		RSAPrimes made = RSAPrimes(p, q, dP, dQ, qInv);
 		MontgomeryContext moduloP = MontgomeryContext(p);
-		MemoryRange<u32> plainP = p.toLimbs(width);
-		MemoryRange<u32> plainQ = q.toLimbs(width);
-		MemoryRange<u32> check = MemoryRange.allocate<u32>(width);
-		MemoryRange<u32> product = MemoryRange.allocate<u32>(2 * width);
+		MemoryRange<u64> plainP = p.toLimbs(width);
+		MemoryRange<u64> plainQ = q.toLimbs(width);
+		MemoryRange<u64> check = MemoryRange.allocate<u64>(width);
+		MemoryRange<u64> product = MemoryRange.allocate<u64>(2 * width);
 		try {
 			Limbs.mulAddInto(plainP, plainQ, check, product);
 			moduloP.reduceInto(plainQ, check);
 			moduloP.mulInto(check, made.qInverse, check);
-			u32 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
+			u64 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
 			return fits == 1 ? made : null;
 		} finally {
-			ConstantTime.wipeU32WithFence(plainP, made.wipeFence);
-			ConstantTime.wipeU32WithFence(plainQ, made.wipeFence);
-			ConstantTime.wipeU32WithFence(check, made.wipeFence);
-			ConstantTime.wipeU32WithFence(product, made.wipeFence);
+			ConstantTime.wipeU64WithFence(plainP, made.wipeFence);
+			ConstantTime.wipeU64WithFence(plainQ, made.wipeFence);
+			ConstantTime.wipeU64WithFence(check, made.wipeFence);
+			ConstantTime.wipeU64WithFence(product, made.wipeFence);
 		}
 	}
 
 	/// `message^d mod n`, or null if raising it to `e` doesn't give `message` back: a wrong half gives away the primes (Boneh, DeMillo, Lipton).
 	BigInt? sign(BigInt message, BigInt n, BigInt e) {
-		i64 width = self.p.limbCount;
-		i64 bits = width * 32;
+		i64 width = self.p.wideCount;
+		i64 bits = width * LIMB_BITS;
 		MontgomeryContext moduloP = MontgomeryContext(self.p);
 		MontgomeryContext moduloQ = MontgomeryContext(self.q);
-		MemoryRange<u32> work = MemoryRange.allocate<u32>(4 * width);
-		MemoryRange<u32> byP = work.slice(0, width);
-		MemoryRange<u32> byQ = work.slice(width, width);
-		MemoryRange<u32> signature = work.slice(2 * width, 2 * width);
-		MemoryRange<u32> other = signature.slice(0, width);
-		MemoryRange<u32> wide = message.toLimbs(2 * width);
+		MemoryRange<u64> work = MemoryRange.allocate<u64>(4 * width);
+		MemoryRange<u64> byP = work.slice(0, width);
+		MemoryRange<u64> byQ = work.slice(width, width);
+		MemoryRange<u64> signature = work.slice(2 * width, 2 * width);
+		MemoryRange<u64> other = signature.slice(0, width);
+		MemoryRange<u64> wide = message.toLimbs(2 * width);
 		try {
 			moduloP.reduceInto(wide, byP);
 			moduloP.powInto(byP, self.dP, bits, byP);
@@ -146,7 +146,7 @@ class RSAPrimes {
 			made.wipeWithFence(self.wipeFence);
 			return null;
 		} finally {
-			ConstantTime.wipeU32WithFence(work, self.wipeFence);
+			ConstantTime.wipeU64WithFence(work, self.wipeFence);
 		}
 	}
 }
@@ -157,7 +157,7 @@ class RSAPrimes {
 public class RSAPrivateKey {
 	private BigInt modulus;
 	private BigInt exponent;
-	private MemoryRange<u32> d;
+	private MemoryRange<u64> d;
 	private RSAPrimes? primes = null;
 	private i64 modBytes;
 	private Atomic<u64> wipeFence;
@@ -170,7 +170,7 @@ public class RSAPrivateKey {
 		}
 		self.modulus = n;
 		self.exponent = e;
-		self.d = d.toLimbs(n.limbCount);
+		self.d = d.toLimbs(n.wideCount);
 		self.modBytes = modBytes;
 		self.wipeFence = Atomic<u64>(0);
 	}
@@ -183,7 +183,7 @@ public class RSAPrivateKey {
 	}
 
 	~RSAPrivateKey() {
-		ConstantTime.wipeU32WithFence(self.d, self.wipeFence);
+		ConstantTime.wipeU64WithFence(self.d, self.wipeFence);
 	}
 
 	/// RSA modulus `n`.
@@ -215,7 +215,7 @@ public class RSAPrivateKey {
 			return quick;
 		}
 		MontgomeryContext modulo = MontgomeryContext(self.modulus);
-		MemoryRange<u32> value = modulo.toMont(message);
+		MemoryRange<u64> value = modulo.toMont(message);
 		modulo.powInto(value, self.d, self.modulus.bitLength, value);
 		return modulo.fromMont(value);
 	}

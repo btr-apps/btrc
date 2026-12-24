@@ -3,6 +3,7 @@
 import Library.Core.Bytes.Hex;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Field25519;
+import Library.Crypto.Limbs;
 
 /// A point in extended coordinates `(X : Y : Z : T)`, with `x = X/Z`, `y = Y/Z` and `x y = T/Z`. It wipes itself.
 class EdPoint {
@@ -113,19 +114,26 @@ class Edwards25519 {
 		self.finishInto(out);
 	}
 
-	/// `scalar * p` by a Montgomery ladder over all 256 bits of a little-endian scalar.
+	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
 	EdPoint multiply(MemoryRange<u8> scalar, EdPoint p) {
-		EdPoint low = EdPoint();
-		EdPoint high = EdPoint();
-		high.memory.limbs.copyFrom(p.memory.limbs);
-		for (i64 i = 255; i >= 0; i -= 1) {
-			i64 bit = i64((scalar[i >> 3] >> u8(i & 7)) & 1);
-			Field25519.swapIf(bit, low.memory.limbs, high.memory.limbs);
-			self.addInto(low, high, high);
-			self.doubleInto(low, low);
-			Field25519.swapIf(bit, low.memory.limbs, high.memory.limbs);
+		EdPoint sum = EdPoint();
+		EdPoint chosen = EdPoint();
+		i64 width = sum.memory.limbs.length;
+		Field25519Memory multiples = Field25519Memory(4 * LIMB_CHOICES);
+		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
+			multiples.limbs.copyRange(i * width, sum.memory.limbs, 0, width);
+			self.addInto(sum, p, sum);
 		}
-		return low;
+		sum = EdPoint();
+		for (i64 at = 63; at >= 0; at -= 1) {
+			for (i64 i = 0; i < 4; i += 1) {
+				self.doubleInto(sum, sum);
+			}
+			u8 choice = (scalar[at >> 1] >> u8((at & 1) * 4)) & 15;
+			Limbs.pickInto(multiples.limbs, 0, u64(choice), chosen.memory.limbs);
+			self.addInto(sum, chosen, sum);
+		}
+		return sum;
 	}
 
 	/// The 32-byte encoding of `p`.

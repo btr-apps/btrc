@@ -22,6 +22,11 @@ schema = ["tables/md5_constants.btrd"]
 template = "tables/md5_emit.btrd"
 
 [[generate]]
+module = "Library.Crypto.NistPoints"
+schema = ["tables/nist_points.btrd"]
+template = "tables/nist_points_emit.btrd"
+
+[[generate]]
 module = "Library.Crypto.X509Oids"
 schema = ["tables/oids.btrd"]
 template = "tables/oids_emit.btrd"
