@@ -61,6 +61,7 @@ class Groups:
 
     def __init__(self, checker, shares: Callable[[str], bool], unsafe: Callable[[str], bool]):
         self.types, self.language, self.tasks = checker.types, checker.language, Tasks(checker)
+        self.send = self.language.spell_forbids(self.language.box_effects)
         self.shares, self.unsafe = lambda type: shares(type) or self.tasks.has(type), unsafe
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = set()
@@ -81,7 +82,8 @@ class Groups:
             if not self.group([thread]) <= self.own and any(each is OUTSIDE or self.unsafe(each.type)
                                                             for each in self.group(self.used[thread]) - self.own):
                 raise CheckError(word, "E0136", f"another thread still uses '{thread.text}' when this function has "
-                                                f"ended, and other code could change it then: join the thread here")
+                                                f"ended, and other code could change it then: join the thread here, or "
+                                                f"give it an object that only {self.send}code can change")
 
     def named(self, locals: Iterable[Local]) -> str:
         """The first of some variables that the program itself declares, for a message."""
@@ -180,7 +182,7 @@ class Groups:
             found.update((id(node), found[id(each)]) for each in places if id(each) in found)
         if not group <= self.own:
             self.at_risk[id(node)] = (f": another thread can use {self.named(group - self.own)} too, so leave that to "
-                                      f"an Atomic, or to {self.language.spell_forbids(self.language.box_effects)}code")
+                                      f"an Atomic, or to {self.send}code")
         for thread in self.threads.values():
             holders = {each for each in self.group([thread]) if self.tasks.has(each.type) and thread not in self.kept}
             open = holders & self.tasks.open.get(id(node), holders)

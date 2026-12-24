@@ -245,15 +245,18 @@ class LateCallbacks(Interop):
         self.let_go("handle")
 
     def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
-        register = (
-            "void register(Box box) {{\n\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n\ttry {{\n"
-            "\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t}} catch (Error e) {{\n\t\ttick.close();\n\t}}\n}}\n\n"
-            "void main() {{\n\tBox box = Box();\n\tbox.handle = box_open(7);\n\tregister(box);\n\ti32 got = fire(1);\n}}\n")
-        for change in ("box.tick = null;", "box.handle = null;"):
+        made = "\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n"
+        own = ("void main() {{\n\tBox box = Box();\n\tbox.handle = box_open(7);\n" + made
+               + "\ttry {{\n\t\tkeep(tick);\n\t\ti32 got = fire(1);\n\t}} finally {{\n\t\ttick.close();\n\t}}\n}}\n")
+        given = ("void register(Box box) {{\n" + made
+                 + "\ttry {{\n\t\tkeep(tick);\n\t}} finally {{\n\t\ttick.close();\n\t}}\n}}\n\nvoid main() {{\n\tregister(Box());\n}}\n")
+        ended = "another thread still uses 'box' when this function has ended"
+        shared = "another thread can use 'box' too, so leave that to an Atomic, or to @send code"
+        read = "BoxHandle? kept = box.handle;"
+        for change, program, text in (("box.tick = null;", own, shared), ("box.handle = null;", own, shared), (read, given, ended)):
             with self.subTest(change):
-                self.assertIn("another thread can use 'box' too, so leave that to an Atomic, or to @send code",
-                              "\n".join(self.holds(register.format(change)).diagnostics))
-        self.assertEqual([], self.holds(register.format("BoxHandle? kept = box.handle;")).diagnostics)
+                self.assertIn(text, "\n".join(self.holds(program.format(change)).diagnostics))
+        self.assertEqual([], self.holds(own.format(read)).diagnostics)
 
 
 EACH = (
