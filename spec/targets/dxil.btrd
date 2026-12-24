@@ -25,12 +25,15 @@ helper dxilValues;
 /// Operators on values, whose parts are done one by one. Direct3D rounds an f32 toward zero when it makes an f16 of it,
 /// so `half` first rounds it to the nearest number that an f16 has, as the CPU does. `whole` makes an integer of an f32,
 /// which DXIL leaves undefined for one that doesn't fit: it stops at the lowest and highest value, and NaN gives 0.
-@emit("", helpers = "(macro plus ($a $b) (op 2 $a $b 0))\n(macro sub ($a $b) (op 2 $a $b 1))\n(macro mul ($a $b) (op 2 $a $b 2))\n(macro shl ($a $b) (op 2 $a $b 7))\n(macro shr ($a $b) (op 2 $a $b 8))\n(macro and ($a $b) (op 2 $a $b 10))\n(macro cast ($v $t) (op 3 $v $t 11))\n(macro nearest ($b ($a (and $b (i 2147483647))) ($f (cast $a %t_f32))) (op 29 (op 29 (sub (plus $f (flt %t_f32 fl32:0.5)) (flt %t_f32 fl32:0.5)) (cast (and (plus $a (plus (i 4095) (and (shr $a (i 13)) (i 1)))) (i -8192)) %t_f32) (op 28 $f (flt %t_f32 fl32:0.00006103515625) 4)) (mul $f (flt %t_f32 fl32:1.7014118346046923e38)) (op 28 $f (flt %t_f32 fl32:65520.0) 4)))\n(macro half ($v ($b (cast $v %t_i32))) (op 3 (cast (op 2 (cast (nearest $b) %t_i32) (and $b (i -2147483648)) 11) %t_f32) %t_f16 7))\n(macro whole ($v $op $t $least $most $limit) (op 29 (op 29 (op 29 (op 3 $v $t $op) (int $t $least) (op 28 $v (flt %t_f32 fl32:$least) 2)) (int $t $most) (op 28 $v (flt %t_f32 fl32:$limit) 4)) (int $t 0) (op 28 $v $v 1)))\n(macro s8 ($v) (op 2 (shl $v (i 24)) (i 24) 9))\n(macro u8 ($v) (and $v (i 255)))\n(macro lanes2 ($v $a $b) (parts (part $v $a) (part $v $b)))\n(macro lanes3 ($v $a $b $c) (parts (part $v $a) (part $v $b) (part $v $c)))\n(macro lanes4 ($v $a $b $c $d) (parts (part $v $a) (part $v $b) (part $v $c) (part $v $d)))\n(macro cross ($a $b) (sub (mul (lanes3 $a 1 2 0) (lanes3 $b 2 0 1)) (mul (lanes3 $a 2 0 1) (lanes3 $b 1 2 0))))\n(macro mulvec3 ($m $v) (fold plus (mul (part $m 0) (part $v 0)) (mul (part $m 1) (part $v 1)) (mul (part $m 2) (part $v 2))))\n(macro mulvec4 ($m $v) (fold plus (mul (part $m 0) (part $v 0)) (mul (part $m 1) (part $v 1)) (mul (part $m 2) (part $v 2)) (mul (part $m 3) (part $v 3))))\n(macro mulmat3 ($a $b) (parts (mulvec3 $a (part $b 0)) (mulvec3 $a (part $b 1)) (mulvec3 $a (part $b 2))))\n(macro mulmat4 ($a $b) (parts (mulvec4 $a (part $b 0)) (mulvec4 $a (part $b 1)) (mulvec4 $a (part $b 2)) (mulvec4 $a (part $b 3))))\n(macro row3 ($m $i) (parts (part (part $m 0) $i) (part (part $m 1) $i) (part (part $m 2) $i)))\n(macro row4 ($m $i) (parts (part (part $m 0) $i) (part (part $m 1) $i) (part (part $m 2) $i) (part (part $m 3) $i)))\n(macro is ($i $n $a $b) (op 29 $a $b (op 28 $i (i $n) 32)))\n(macro column3 ($m $i) (is $i 0 (part $m 0) (is $i 1 (part $m 1) (part $m 2))))\n(macro column4 ($m $i) (is $i 0 (part $m 0) (is $i 1 (part $m 1) (is $i 2 (part $m 2) (part $m 3)))))")
+/// Windows' software device converts between an f32 and 64 bits, and from a u32, a little off: `cut.64` shifts the bits
+/// of the f32, `fromu32` adds two halves that an f32 has exactly, and `fromu64` and `fromi64` take the highest 32 bits,
+/// with the lowest one set for what is below them, so that the result is rounded once.
+@emit("", helpers = "(macro plus ($a $b) (op 2 $a $b 0))\n(macro sub ($a $b) (op 2 $a $b 1))\n(macro mul ($a $b) (op 2 $a $b 2))\n(macro shl ($a $b) (op 2 $a $b 7))\n(macro shr ($a $b) (op 2 $a $b 8))\n(macro and ($a $b) (op 2 $a $b 10))\n(macro cast ($v $t) (op 3 $v $t 11))\n(macro nearest ($b ($a (and $b (i 2147483647))) ($f (cast $a %t_f32))) (op 29 (op 29 (sub (plus $f (flt %t_f32 fl32:0.5)) (flt %t_f32 fl32:0.5)) (cast (and (plus $a (plus (i 4095) (and (shr $a (i 13)) (i 1)))) (i -8192)) %t_f32) (op 28 $f (flt %t_f32 fl32:0.00006103515625) 4)) (mul $f (flt %t_f32 fl32:1.7014118346046923e38)) (op 28 $f (flt %t_f32 fl32:65520.0) 4)))\n(macro half ($v ($b (cast $v %t_i32))) (op 3 (cast (op 2 (cast (nearest $b) %t_i32) (and $b (i -2147483648)) 11) %t_f32) %t_f16 7))\n(macro long ($n) (op 3 $n %t_i64 1))\n(macro cut.3 ($v $t) (op 3 $v $t 3))\n(macro cut.4 ($v $t) (op 3 $v $t 4))\n(macro cut.64 ($v $t ($b (cast $v %t_i32)) ($e (and (shr $b (i 23)) (i 255))) ($m (long (op 2 (and $b (i 8388607)) (i 8388608) 11))) ($n (op 29 (op 2 $m (long (and (sub $e (i 150)) (i 63))) 7) (op 2 $m (long (dx binary.i32 40 (sub (i 150) $e) (i 63))) 8) (op 28 $e (i 150) 35)))) (op 29 (op 2 (int $t 0) $n 1) $n (op 28 $b (i 0) 40)))\n(macro fromu32 ($v) (plus (mul (op 3 (shr $v (i 16)) %t_f32 6) (flt %t_f32 fl32:65536.0)) (op 3 (and $v (i 65535)) %t_f32 6)))\n(macro fromu64 ($v ($r (sub (i 32) (dx binary.i32 40 (dx unaryBits.i32 33 (op 3 (op 2 $v (int %t_i64 32) 8) %t_i32 0)) (i 32)))) ($s (long $r)) ($h (op 2 $v $s 8)) ($y (op 2 (op 3 $h %t_i32 0) (op 3 (op 28 (op 2 $h $s 7) $v 33) %t_i32 1) 11))) (mul (fromu32 $y) (cast (shl (plus $r (i 127)) (i 23)) %t_f32)))\n(macro fromi64 ($v ($n (op 28 $v (int %t_i64 0) 40)) ($f (fromu64 (op 29 (op 2 (int %t_i64 0) $v 1) $v $n)))) (op 29 (op 2 (flt %t_f32 fl32:-0.0) $f 1) $f $n))\n(macro whole ($v $op $t $least $most $limit) (op 29 (op 29 (op 29 (cut.$op $v $t) (int $t $least) (op 28 $v (flt %t_f32 fl32:$least) 2)) (int $t $most) (op 28 $v (flt %t_f32 fl32:$limit) 4)) (int $t 0) (op 28 $v $v 1)))\n(macro s8 ($v) (op 2 (shl $v (i 24)) (i 24) 9))\n(macro u8 ($v) (and $v (i 255)))\n(macro lanes2 ($v $a $b) (parts (part $v $a) (part $v $b)))\n(macro lanes3 ($v $a $b $c) (parts (part $v $a) (part $v $b) (part $v $c)))\n(macro lanes4 ($v $a $b $c $d) (parts (part $v $a) (part $v $b) (part $v $c) (part $v $d)))\n(macro cross ($a $b) (sub (mul (lanes3 $a 1 2 0) (lanes3 $b 2 0 1)) (mul (lanes3 $a 2 0 1) (lanes3 $b 1 2 0))))\n(macro mulvec3 ($m $v) (fold plus (mul (part $m 0) (part $v 0)) (mul (part $m 1) (part $v 1)) (mul (part $m 2) (part $v 2))))\n(macro mulvec4 ($m $v) (fold plus (mul (part $m 0) (part $v 0)) (mul (part $m 1) (part $v 1)) (mul (part $m 2) (part $v 2)) (mul (part $m 3) (part $v 3))))\n(macro mulmat3 ($a $b) (parts (mulvec3 $a (part $b 0)) (mulvec3 $a (part $b 1)) (mulvec3 $a (part $b 2))))\n(macro mulmat4 ($a $b) (parts (mulvec4 $a (part $b 0)) (mulvec4 $a (part $b 1)) (mulvec4 $a (part $b 2)) (mulvec4 $a (part $b 3))))\n(macro row3 ($m $i) (parts (part (part $m 0) $i) (part (part $m 1) $i) (part (part $m 2) $i)))\n(macro row4 ($m $i) (parts (part (part $m 0) $i) (part (part $m 1) $i) (part (part $m 2) $i) (part (part $m 3) $i)))\n(macro is ($i $n $a $b) (op 29 $a $b (op 28 $i (i $n) 32)))\n(macro column3 ($m $i) (is $i 0 (part $m 0) (is $i 1 (part $m 1) (part $m 2))))\n(macro column4 ($m $i) (is $i 0 (part $m 0) (is $i 1 (part $m 1) (is $i 2 (part $m 2) (part $m 3)))))")
 helper dxilMath;
 
 /// The functions of DXIL: `(extern name attributes result parameters...)` declares one, `(dx name opcode ...)` calls it
 /// for its value, and `(do name opcode ...)` for what it does.
-@emit("", helpers = "(macro extern ($n $a $r *p) (def %ft.$n ty types (rec 21 0 $r %t_i32 *p)) (def %dx.$n val globals (rec 8 %ft.$n 0 1 0 $a 0 0 0 0 0) (put names (rec 1 val:%dx.$n ascii:dx.op.$n))))\n(macro dx ($n $c *a) (op 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(macro do ($n $c *a) (eff 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(extern unary.f32 1 %t_f32 %t_f32)\n(extern unary.f16 1 %t_f16 %t_f16)\n(extern threadId.i32 1 %t_i32 %t_i32)\n(extern threadIdInGroup.i32 1 %t_i32 %t_i32)\n(extern groupId.i32 1 %t_i32 %t_i32)\n(extern barrier 4 %void %t_i32)\n(extern discard 3 %void %t_i1)\n(lazy %thread (parts (dx threadId.i32 93 (i 0)) (dx threadId.i32 93 (i 1)) (dx threadId.i32 93 (i 2))))\n(lazy %inGroup (parts (dx threadIdInGroup.i32 95 (i 0)) (dx threadIdInGroup.i32 95 (i 1)) (dx threadIdInGroup.i32 95 (i 2))))\n(lazy %group (parts (dx groupId.i32 94 (i 0)) (dx groupId.i32 94 (i 1)) (dx groupId.i32 94 (i 2))))")
+@emit("", helpers = "(macro extern ($n $a $r *p) (def %ft.$n ty types (rec 21 0 $r %t_i32 *p)) (def %dx.$n val globals (rec 8 %ft.$n 0 1 0 $a 0 0 0 0 0) (put names (rec 1 val:%dx.$n ascii:dx.op.$n))))\n(macro dx ($n $c *a) (op 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(macro do ($n $c *a) (eff 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(extern unary.f32 1 %t_f32 %t_f32)\n(extern unary.f16 1 %t_f16 %t_f16)\n(extern unaryBits.i32 1 %t_i32 %t_i32)\n(extern binary.i32 1 %t_i32 %t_i32 %t_i32)\n(extern threadId.i32 1 %t_i32 %t_i32)\n(extern threadIdInGroup.i32 1 %t_i32 %t_i32)\n(extern groupId.i32 1 %t_i32 %t_i32)\n(extern barrier 4 %void %t_i32)\n(extern discard 3 %void %t_i1)\n(lazy %thread (parts (dx threadId.i32 93 (i 0)) (dx threadId.i32 93 (i 1)) (dx threadId.i32 93 (i 2))))\n(lazy %inGroup (parts (dx threadIdInGroup.i32 95 (i 0)) (dx threadIdInGroup.i32 95 (i 1)) (dx threadIdInGroup.i32 95 (i 2))))\n(lazy %group (parts (dx groupId.i32 94 (i 0)) (dx groupId.i32 94 (i 1)) (dx groupId.i32 94 (i 2))))")
 helper dxilFunctions;
 
 /// Loads and stores of up to four neighbours in a byte address buffer.
@@ -80,7 +83,8 @@ helper dxil;
 
 // Scalar types (`f64` and `bf16` have none, and report E0143). `fit` wraps a result that is computed in more bits.
 // `sign` is the type's code in a signature's metadata, and `part` in the signature's own part. `whole` has how a number
-// with a fraction becomes one of the type: the operation, the lowest and the highest value, and what is above that.
+// with a fraction becomes one of the type: the `cut` that takes the fraction off, the lowest and the highest value, and what is above that. `round`
+// makes an f32 of one that an f32 may not have exactly.
 
 @emit("%t_void") type void;
 @emit("%t_i1", eqOp = "32", stride = "1", align = "1") type bool;
@@ -105,15 +109,15 @@ type u16;
 	stride = "4", align = "4", stride2 = "8", stride3 = "16", stride4 = "16", at3 = "12")
 type i32;
 @emit("%t_i32", over = "i32", eqOp = "32", fit = "seq", mask = "31", sign = "5", part = "1",
-	whole = "3 %t_i32 0 4294967295 4294967296.0",
+	whole = "3 %t_i32 0 4294967295 4294967296.0", round = "fromu32",
 	stride = "4", align = "4", stride2 = "8", stride3 = "16", stride4 = "16", at3 = "12")
 type u32;
 @emit("%t_i64", over = "i64", eqOp = "32", fit = "seq", mask = "63",
-	whole = "4 %t_i64 -9223372036854775808 9223372036854775807 9223372036854775808.0",
+	whole = "64 %t_i64 -9223372036854775808 9223372036854775807 9223372036854775808.0", round = "fromi64",
 	stride = "8", align = "8", stride2 = "16", stride3 = "32", stride4 = "32", at3 = "24")
 type i64;
 @emit("%t_i64", over = "i64", eqOp = "32", fit = "seq", mask = "63",
-	whole = "3 %t_i64 0 18446744073709551615 18446744073709551616.0",
+	whole = "64 %t_i64 0 18446744073709551615 18446744073709551616.0", round = "fromu64",
 	stride = "8", align = "8", stride2 = "16", stride3 = "32", stride4 = "32", at3 = "24")
 type u64;
 @emit("%t_f16", over = "f16", eqOp = "1", fit = "seq", negZero = "fl16:-0.0", sign = "8", part = "6",
@@ -275,11 +279,13 @@ irreducible forStep;
 @when(From, f16) @when(To, f16) @emit("{value}") irreducible narrow;
 @when(From, f32) @when(To, f32) @emit("{value}") irreducible narrow;
 @when(From, f32) @when(To, f16) @emit("(half {value})") irreducible narrow;
+@when(From, i64, u64) @when(To, f16) @emit("(half ({From.round} {value}))") irreducible narrow;
 @when(From, signed) @when(To, f16) @emit("(half (op 3 {value} %t_f32 6))") irreducible narrow;
 @when(From, unsigned) @when(To, f16) @emit("(half (op 3 {value} %t_f32 5))") irreducible narrow;
 @when(From, f16) @when(To, f32) @emit("(op 3 {value} {To} 8)") irreducible narrow;
 @when(From, f32) @when(To, integer) @emit("(whole {value} {To.whole})") irreducible narrow;
 @when(From, f16) @when(To, integer) @emit("(whole (op 3 {value} %t_f32 8) {To.whole})") irreducible narrow;
+@when(From, u32, i64, u64) @when(To, f32) @emit("({From.round} {value})") irreducible narrow;
 @when(From, signed) @when(To, floating) @emit("(op 3 {value} {To} 6)") irreducible narrow;
 @when(From, unsigned) @when(To, floating) @emit("(op 3 {value} {To} 5)") irreducible narrow;
 @when(From, i64, u64) @when(To, integer) @emit("({To.fit} (op 3 {value} {To} 0))") irreducible narrow;
