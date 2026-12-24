@@ -1,9 +1,14 @@
 """Operands and arguments run in the order that they are written in, with every C compiler: C itself promises none."""
 
+import re
 import shutil
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
+from btrc.build import build
+from test_gpu import verify_spirv
 from test_soundness import Programs
 
 BOX = """
@@ -160,3 +165,50 @@ class Order(Programs):
         i64 add(Box b, i64 x) { i64 y = x; Console.print(y + b.bump()); return pair(x, 1 + 1); }
         """).c("Gallery.Program")
         self.assertIn("int64_t y = x;\n\tint64_t call__1 = Gallery__Program__Box__bump(b);", text)
+
+
+class Shaders(unittest.TestCase):
+    """The same in a shader, where a function can change a buffer that the code to its left or its right reads."""
+
+    def outputs(self, line: str, target: str) -> Path:
+        folder = tempfile.TemporaryDirectory(prefix="btrc-order-")
+        self.addCleanup(folder.cleanup)
+        package = Path(folder.name) / "Shaders"
+        package.mkdir()
+        (package / "package.btrd").write_text("package Shaders;\n")
+        (package / "Kernels.btrc").write_text(f"""
+        u32 bump(ReadWriteBuffer<u32> b, u32 i) {{ b[i] = b[i] + 1; return b[i]; }}
+        u32 pair(u32 a, u32 b) {{ return a * 10 + b; }}
+        @gpu(compute)
+        public void kernel(ReadWriteBuffer<u32> dst, u32x4 g) {{ u32 i = Gpu.globalId().x; {line} }}
+        """)
+        result = build(package, package.parent / "store", target=target)
+        self.assertEqual(result.diagnostics, [])
+        return Path(result.outputs[0])
+
+    @unittest.expectedFailure  # the index is read after the call, and SPIR-V and DXIL get a variable's name for its value
+    def test_a_buffer_is_read_in_the_order_that_a_shader_is_written_in(self):
+        bump = "Shaders_qKernels_qbump(btrc_q, dst, i)"
+        for line, first, last in (
+                ("dst[0] = dst[i] + bump(dst, i);", "dst[i]", f"dst[0u] = (uint)((uint)KEPT + (uint){bump})"),
+                ("dst[0] = bump(dst, i) + dst[i];", bump, "dst[0u] = (uint)((uint)KEPT + (uint)dst[i])"),
+                ("dst[0] = pair(dst[i], bump(dst, i));", "dst[i]", f"dst[0u] = Shaders_qKernels_qpair(btrc_q, KEPT, {bump})"),
+                ("dst[dst[i]] = bump(dst, i);", "dst[i]", f"dst[KEPT] = {bump}")):
+            with self.subTest(line):
+                last = re.escape(last).replace("KEPT", r"\1")
+                self.assertRegex(self.outputs(line, "metal").read_text(), rf"\tuint (\w+) = {re.escape(first)};\n\t{last};\n")
+        for target in ("cuda", "spirv", "dxil"):
+            with self.subTest(target):
+                self.outputs("dst[0] = dst[i] + bump(dst, i) + dst[i]; dst[dst[i]] = bump(dst, i);", target)
+
+    @unittest.expectedFailure  # it is read after the call
+    def test_an_index_is_read_before_the_call_that_changes_it_in_spirv(self):
+        code = verify_spirv(self.outputs("dst[dst[i]] = bump(dst, i);", "spirv").read_bytes())["ops"]
+        places = {operands[1] for operation, operands in code if operation == 65}  # OpAccessChain
+        steps = [operation for operation, operands in code if operation == 57 or operation == 61 and operands[2] in places]
+        self.assertEqual(steps[-2:], [61, 57])  # the kernel's: OpLoad from the buffer, OpFunctionCall
+
+    @unittest.expectedFailure  # `g.x` gets one
+    def test_what_no_call_can_change_needs_no_variable_in_a_shader(self):
+        text = self.outputs("dst[0] = bump(dst, i) + g.x;", "metal").read_text()
+        self.assertIn("\tdst[0u] = (uint)((uint)Shaders_qKernels_qbump(btrc_q, dst, i) + (uint)g.x);\n", text)

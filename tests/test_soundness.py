@@ -715,6 +715,52 @@ class Soundness(Programs):
         Console.print(watcher.gone());
         """, before=named)
 
+    # A variable that a closure assigns
+
+    AGENT = """
+    class Agent {
+        public i64 id;
+        public Agent(i64 id) { self.id = id; }
+        public void ping() { Console.print(self.id); }
+    }
+    """
+
+    @unittest.expectedFailure  # `t != null` is an error, because `t` can only have a value
+    def test_code_before_a_closure_knows_that_it_assigns_a_variable(self):
+        end = "Function<void()> f = () => { b = null; }; f(); Console.print(b == null);"
+        for lines, printed in (
+                ("var t = b; if (t != null) { t.ping(); } " + end, ["1", "true"]),
+                ("var t = b; if (t != null) { " + end + " t.ping(); }", ["true", "1"]),
+                ("for (i64 i = 0; i < 3; i += 1) { var t = b; if (t != null) { t.id += i; t.ping(); } "
+                 "Function<void()> f = () => { if (i == 1) { b = null; } }; f(); }", ["1", "2"]),
+                ("Agent? c = Agent(5); var t = b; if (t != null && c != null) { c.id = 6; Function<void()> f = () => { "
+                 "Function<void()> g = () => { b = null; c.id += 1; }; g(); }; f(); c.ping(); t.ping(); }", ["7", "1"]),
+                ("var t = b; Function<void()>? g = null; if (t != null) { g = t.ping; } " + end + " if (g != null) { g(); }",
+                 ["true", "1"]),
+                ("{ Agent? c = Agent(3); if (c != null) { c.ping(); } } Agent? c = Agent(4); var t = c; if (t != null) { t.ping(); } "
+                 "Function<void()> f = () => { c = null; Agent? d = Agent(5); if (d != null) { d.ping(); d = null; } }; f(); "
+                 "Console.print(c == null);", ["3", "4", "5", "true"]),
+                ("@weak Agent? w = b; var t = w; if (t != null) { t.ping(); } Function<void()> f = () => { w = null; }; f(); "
+                 "var u = w; Console.print(u == null);", ["1", "true"]),
+                ("i64? n = 3; var m = n; if (m != null) { Console.print(m + 1); } Function<void()> f = () => { n = null; }; f(); "
+                 "Console.print(n || 9);", ["4", "9"])):
+            with self.subTest(lines):
+                self.prints(printed, "Agent? b = Agent(1);", lines, before=self.AGENT)
+
+    @unittest.expectedFailure  # the last one says that `t` can't be null, not what is wrong
+    def test_a_test_of_a_variable_that_a_closure_assigns_tells_nothing(self):
+        for lines in ("Function<void()> f = () => { b = null; }; if (b != null) { f(); b.ping(); }",
+                      "if (b != null) { b.ping(); } Function<void()> f = () => { b = null; };",
+                      "for (i64 i = 0; i < 2; i += 1) { b.ping(); Function<void()> f = () => { b = null; }; f(); }",
+                      "var t = b; if (t != null) { b.ping(); } Function<void()> f = () => { Function<void()> g = () => { b = null; }; };"):
+            with self.subTest(lines):
+                self.reports_code("E0121", "Agent? b = Agent(1);", lines, before=self.AGENT)
+
+    @unittest.expectedFailure  # `b.id = 6` is an error in the closure
+    def test_a_closure_that_changes_a_field_leaves_what_is_known_about_its_variable(self):
+        self.prints(["6"], "Agent? b = Agent(1);", "if (b != null) { Function<void()> f = () => { b.id = 6; }; f(); b.ping(); }",
+                    before=self.AGENT)
+
     # Contracts
 
     def test_a_failed_contract_says_where_it_is(self):
