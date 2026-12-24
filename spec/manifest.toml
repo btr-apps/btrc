@@ -114,7 +114,18 @@ nullable = false
 send = false
 memory = "readOnly|readWrite"
 
+# How an object of such a type leads to its functions, where the first field of an object doesn't point to them. `table`
+# finds them in the object, which is a `record`, and `first` finds what they take first. `{type}` stands for the type.
+[native.bindings.resources."*".methods]
+"record!" = "{c-name}"
+"table!" = "{text}"
+"functions!" = "{text}"
+"first!" = "{text}"
+
+# What a header doesn't say of a function. A name that no header has can stand `of` one of its functions, with other
+# classes for what is a `void *` in C.
 [native.bindings.overrides."*"]
+of = "{name}"
 status = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
 result = "retained|borrowed|owned|text|copy|str_array|view:{name}|handle:{name}|nullable_handle:{name}"
 thread = "|ui|worker"

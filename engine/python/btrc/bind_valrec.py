@@ -394,7 +394,8 @@ def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, what: str = "res
     """The class that the manifest names for a handle that is a `void *` or an `id` in C, or that its type has anyway."""
     if not (name := said.partition("handle:")[2]):
         return None
-    any_object = ref.raw == cls.conv.first_token("objc_id") or _void_stars(cls, ref) == 1 and not ref.is_const
+    any_object = ref.raw == cls.conv.first_token("objc_id") or (
+        _void_stars(cls, ref) == 1 and not ref.is_const or cls.stands_for(name, ref))
     h = bhand.materialize_in_classifier(cls, name) if any_object else cls._match_handle(ref.raw, ref.c_tag)
     if h is None or h.name != name or h.raw_type != cls._mp("rawPtr") or (
             h.ownership == "rec_alloc" and what.startswith("result")):

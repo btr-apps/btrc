@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from . import bind_eval, bind_gen, conventions, jobs, toolchain
+from . import bind_com, bind_eval, bind_gen, conventions, jobs, toolchain
 from .build import executable_on_path
 from .run import BuildError, describe
 
@@ -43,7 +43,13 @@ def declared(conv, unit, stated: dict[str, tuple], constant: str, entry: dict, e
     others = words({key: part for key, part in entry.items() if key not in ("symbols", "on")})
     todo = [stated[name] for name in (*others, *(f"{tag} {name}" for tag in tags for name in others)) if used(name)]
     called = [name for table in entry.get("tables", ()) for name in (table["lookup"], *table["functions"])]
-    for name in (*entry.get("symbols", ()), *called, *sorted(gives_back)):
+    overrides = entry.get("overrides", {})
+    for name in (*(overrides.get(each, {}).get("of", each) for each in entry.get("symbols", ())), *called,
+                 *sorted(gives_back)):
+        if rule := next((rule for *_, rule in bind_com.readings(bind_com.method_rules(entry), name) if rule), None):
+            leads = words([rule["of"], rule["functions"]])
+            todo += [stated[each] for tag in ("", *tags) for word in leads if used(each := f"{tag} {word}".strip())]
+            continue
         real = name in unit.functions and unit.functions[name].symbol or name
         if real in stated:
             todo.append(stated[real])

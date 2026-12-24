@@ -183,6 +183,55 @@ def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
     return {p.name: cls._resolve_alias(p.type) for p in (known.fields if known else ())}
 
 
+def method_rules(entry: dict) -> list[dict[str, str]]:
+    """What `[native.bindings.resources]` says of the functions of an object, a rule for each C type."""
+    return [{"kind": "methods", "of": of, **spec["methods"], "functions": spec["methods"]["functions"].replace("{type}", of)}
+            for name, spec in entry.get("resources", {}).items() if "methods" in spec
+            for of in (each.replace("*", " ").split()[-1] for each in spec.get("types", [name]))]
+
+
+def readings(rules: list[dict[str, str]], name: str):
+    """Each way to read `name` as `<type>_<method>`, with the rule for that type."""
+    for at in reversed([i for i, char in enumerate(name) if char == "_"]):
+        yield name[:at], name[at + 1:], next((rule for rule in rules if rule["of"] == name[:at]), None)
+
+
+def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
+    """The function that `<type>_<method>` names: one of those in the table that an object of the C type `type` leads to.
+
+    The object's first field points to the table, as in COM, or the object does itself, as in Apple's plugins, or the
+    manifest says how to get there. Only the last counts if `stated`, before a function of the same name in the header."""
+    for of, method, rule in readings(cls.conv.rules_of("methods"), name):
+        own = RawTypeRef(f"{of} *", of, 1, c_tag="" if of in cls.unit.types else cls.conv.first_token("struct_kw"))
+        if rule:
+            check_bind(not all(map(brec.C_FIELD_RE.match, (rule["table"], rule["first"]))),
+                       f"the methods of '{of}' have an invalid 'table' or 'first'")
+            table = parse_variadic_types([rule["functions"]], cls.conv)[0].type
+            where = f"{rule['record']} *", f"->{rule['table']}", f"->{rule['first']}"
+        elif stated:
+            continue
+        elif method in (fields := _fields_of(cls, own)):
+            table, own = own, replace(own, raw=f"{of} **", pointers=2)
+            where = cls._c_abi(own), "[0]", ""
+        elif fields:
+            table, where = next(iter(fields.values())), (cls._c_abi(own), f"->{next(iter(fields))}", "")
+        else:
+            continue
+        found = _fields_of(cls, table).get(method)
+        if found is not None and (fn := br.function_of(found, cls.unit)) and fn.params:
+            return replace(fn, name=name, params=[replace(fn.params[0], type=own), *fn.params[1:]], method=dict(zip(
+                ("object", "table", "first", "functions", "method"),
+                (*where, br.format_c_abi(table.base, table.c_tag, ""), method))))
+    return None
+
+
+def stands_for(cls, name: str, ref: RawTypeRef) -> bool:
+    """Whether an object of the C type `name` is one of the type of `ref` too: its functions begin with the other's."""
+    base, own = (list(_fields_of(cls, next(iter(_fields_of(cls, each).values()), RawTypeRef("", ""))))
+                 for each in (ref, RawTypeRef(f"{name} *", name, 1)))
+    return ref.pointers == 1 and base != [] and own[:len(base)] == base
+
+
 def type_fields(cls, records: list[dict]) -> None:
     """Gives each scalar field of a manifest's records that has no type the one that the header says."""
     for record in records:

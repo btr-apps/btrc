@@ -10,7 +10,7 @@ import re
 from dataclasses import replace
 
 from . import bind_handles as bhand
-from .bind_com import emit_com_calls
+from .bind_com import emit_com_calls, method_rules
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context
 from .bind_resources import with_resources
@@ -112,6 +112,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                               "unify": t_b, "_synthetic": t_b, "_sink": t_b})
     handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
     rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
+    rules += method_rules(entry)
     if "infallible" in entry:
         rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
     if not extra_handles and handles is conv.handles and not has_valrec and not skip and not rules:

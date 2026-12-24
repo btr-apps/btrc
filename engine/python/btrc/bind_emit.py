@@ -58,6 +58,10 @@ def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str
     return slots
 
 
+def _where(fn: BoundFunc) -> dict[str, str]:
+    return {k: (_check_c_abi(v) if k in ("object", "functions") else _check_lit(v, k)) for k, v in fn.method.items()}
+
+
 def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -> str:
     ap, ptr = surf.part("module", "abiParam"), surf.part("module", "rawPtr")
     raw_params = [surf.part("library", "atParam")] if fn.table else []
@@ -83,7 +87,9 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     jni_tpl = "jniCtorBridge" if fn.name == "<init>" else ("jniClsBridge" if fn.is_static else "jniInstBridge")
     bridges = {"c_fn": "cBridge", "objc_msg": "objcBridge", "jvm_fn": jni_tpl, "com_fn": "comBridge"}
     sym_s = check_c_sym(fn.name) if fn.kind == "c_fn" else _check_lit(fn.name, "symbol")
-    return surf.part("module", "pointerBridge" if fn.table else bridges.get(fn.kind, "wasmBridge")).format(
+    bridge = "pointerBridge" if fn.table else "methodBridge" if fn.method else bridges.get(fn.kind, "wasmBridge")
+    return surf.part("module", bridge).format(
+        **_where(fn),
         owner=_check_lit(fn.owner, "owner"), symbol=sym_s, sig=_check_lit(fn.jni_sig, "sig"),
         c_result=chk_abi(fn.c_result), raw_result=fn.raw_result, raw_name=fn.raw_name,
         raw_params=", ".join(raw_params),
@@ -178,7 +184,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
                 "optHandleVal" if p.nullable else "handleVal")
             preps.append(wp(hk).format(name=p.name))
             if fn.realtime and not p.nullable and h.raw_type == raw_ptr:
-                rt_guards.append(p.name)
+                rt_guards.append(wp("nullArg").format(name=p.name))
             if p.role == "objc_self":
                 if p.ownership == "consumed" and h.ownership == "rc" and h.retain:
                     commits.append(wp("handleRetain").format(name=p.name, retain_fn=brep.hlp_name(h.retain)))
@@ -193,7 +199,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
                 arg_by_idx[p.orig_idx] = wp("handleArg").format(name=p.name)
         else:
             arg_by_idx[p.orig_idx] = p.name
-    if fn.table or loaded is not None and fn.kind == "c_fn":
+    if fn.table or loaded is not None and fn.kind == "c_fn" and not fn.method:
         preps.insert(0, bind_load.check(surf, loaded, fn, outs, float_types, valrec_types))
     u_handles = [p for p in fn.params if p.role == "handle" and handles[p.handle].ownership == "unique"]
     for idx_a, pa in enumerate(u_handles):
@@ -210,6 +216,9 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     if fn.kind == "objc_msg":
         recv = objc_recv or wp("objcClassRecv").format(owner=_check_lit(fn.owner, "owner"))
         args = [recv, wp("objcSel").format(selector=_check_lit(fn.name, "symbol")), *args]
+    if fn.method:
+        missing = wp("noMethod").format(**_where(fn), of=args[0])
+        rt_guards.append(missing) if fn.realtime else preps.append(wp("mustHave").format(missing=missing, op=fn.name))
     lines = list(decls)
     body_lines: list[str] = []
     if has_c and preps:
@@ -221,7 +230,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
         body_lines.extend(preps)
     if rt_guards:
         zr = brep.rt_zero_return(surf, fn.ret_role, fn.ret_type, fn.ret_handle, outs, float_types, valrec_types)
-        body_lines.extend(wp("rtNullGuard").format(name=nm, ret_zero=zr) for nm in rt_guards)
+        body_lines.extend(wp("rtGuard").format(missing=each, ret_zero=zr) for each in rt_guards)
     body_lines.extend(commits)
     if fn.status.get("check") == "endErrno":
         body_lines.append(wp("clearErrno"))
