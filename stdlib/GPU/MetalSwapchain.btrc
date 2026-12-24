@@ -1,317 +1,225 @@
-//! MetalSwapchain: live Apple `CAMetalLayer` + `CAMetalDrawable` swapchain paced by `FrameStream`
-//! with native layer adoption, `CATransaction` atomic updates, HDR/wide-gamut color spaces,
-//! async single-command-buffer presentation, and zero per-frame heap allocations.
+//! MetalSwapchain: shows frames on a `CAMetalLayer`, a new one or the layer of a view.
 
-import Library.GPU.Backend;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.FrameRing;
 import Library.GPU.FrameStream;
 import Library.GPU.MetalBlit;
 import Library.GPU.MetalPool;
 import Library.GPU.MetalQueue;
+import Library.GPU.MetalResources;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
 
 const i32 MTL_MAX_SWAPCHAIN_DIM = 16384;
 const i64 MTL_SWAPCHAIN_ROW_ALIGN = 256;
 
-/// Non-`@closes` backing state for `MetalSwapchain`, allowing `MetalGpuBackend.submitAndPresent`
-/// to attach `presentDrawable:` on the frame's own `MTLCommandBuffer` in O(1) without holding `@closes` refs.
+/// The layer and the drawables of a `MetalSwapchain`. The device can hold it: it needs no `close`.
 class MetalSwapchainState {
-	IGpuBackend ownerBackend;
+	MetalObjects objects;
 	MetalAutoreleaseHelper poolHelper;
-	MtlObject mtlDevice;
 	MtlObject mtlQueue;
 	MetalQueueTracker queueTracker;
 	MetalInvocationBridge bridge;
-	Map<i64, MetalTextureEntry> backendTextures;
-	Map<i64, MetalSwapchainState> swapchainRegistry;
 	MtlObject? caLayer;
 	bool adoptedExternalLayer;
-	FrameStream stream;
-	Vector<SwapchainFrame> frames;
-	Vector<FrameSlot?> slotFrameSlots;
-	Vector<MtlObject?> slotDrawables;
-	Vector<MetalTextureEntry> slotEntries;
-	MemoryRange<i64> slotTexIds;
-	i32 curW;
-	i32 curH;
-	GpuFormat fmt;
-	GpuPresentMode mode;
-	GpuColorSpace space;
-	bool fbOnly;
-	bool opaqueFlag;
-	i64 presentedDrawables = 0;
-	bool closedFlag = false;
+	SwapchainDesc desc;
+	FrameRing ring;
+	// By frame: the drawable, until it's on its way to the display.
+	Vector<MtlObject?> drawables;
 
-	MetalSwapchainState(IGpuBackend ownerBackend, MetalAutoreleaseHelper poolHelper, MtlObject device, MtlObject queue, MetalQueueTracker queueTracker, MetalInvocationBridge bridge, Map<i64, MetalTextureEntry> backendTextures, Map<i64, MetalSwapchainState> swapchainRegistry, MemoryRange<i64> slotTexIds, SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	MetalSwapchainState(MetalObjects objects, GpuResourceTable resources, MetalAutoreleaseHelper poolHelper, MtlObject device, MtlObject queue, MetalQueueTracker queueTracker, MetalInvocationBridge bridge, SwapchainDesc desc, u64 nativeSurfaceHandle) {
 		if (desc.format != GpuFormat.BGRA8Unorm && desc.format != GpuFormat.BGRA8UnormSrgb && desc.format != GpuFormat.RGBA16Float && desc.format != GpuFormat.RGB10A2Unorm) {
 			throw InvalidArgumentError("MetalSwapchain requires BGRA8Unorm, BGRA8UnormSrgb, RGBA16Float, or RGB10A2Unorm format");
 		}
 		if (desc.width > MTL_MAX_SWAPCHAIN_DIM || desc.height > MTL_MAX_SWAPCHAIN_DIM) {
 			throw InvalidArgumentError("MetalSwapchain dimensions exceed maximum Metal texture dimension");
 		}
-		i32 count = desc.bufferCount;
-		Vector<SwapchainFrame> initFrames = Vector<SwapchainFrame>(i64(count));
-		Vector<FrameSlot?> initFrameSlots = Vector<FrameSlot?>(i64(count));
-		Vector<MtlObject?> initDrawables = Vector<MtlObject?>(i64(count));
-		Vector<MetalTextureEntry> initEntries = Vector<MetalTextureEntry>(i64(count));
-		MtlObject? initLayer = null;
+		MtlObject? layer = null;
 		f64 rateHz = 0.0;
 		PoolRef? pool = poolHelper.pushPool();
 		try {
-			MtlObject? layer = nativeSurfaceHandle != 0 ? bridge.adoptNativeObject(nativeSurfaceHandle) : bridge.newObjcObject("CAMetalLayer");
+			layer = nativeSurfaceHandle != 0 ? bridge.adoptNativeObject(nativeSurfaceHandle) : bridge.newObjcObject("CAMetalLayer");
 			if (layer == null) {
 				throw StateError("MetalSwapchain failed to create or adopt CAMetalLayer");
 			}
 			rateHz = desc.rateOrDisplay(desc.refreshRateHz > 0.0 ? null : bridge.displayRateHz(layer));
-			bridge.configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(count), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
-			for (i32 i = 0; i < count; i += 1) {
-				initEntries.push(MetalSwapchainState.makeSlotEntry(device, desc.width, desc.height, desc.format));
-				initFrames.push(SwapchainFrame(i, slotTexIds[i64(i)], desc.width, desc.height, desc.format));
-				initFrameSlots.push(null);
-				initDrawables.push(null);
-			}
-			initLayer = layer;
+			bridge.configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
 		} finally {
 			poolHelper.drainPool(pool);
 		}
-		self.ownerBackend = ownerBackend;
+		FrameRing ring = FrameRing(resources, desc, rateHz, queueTracker.finishTimes);
+		Vector<MtlObject?> drawables = Vector<MtlObject?>(i64(desc.bufferCount));
+		drawables.resize(i64(desc.bufferCount), null);
+		self.objects = objects;
 		self.poolHelper = poolHelper;
-		self.mtlDevice = device;
 		self.mtlQueue = queue;
 		self.queueTracker = queueTracker;
 		self.bridge = bridge;
-		self.backendTextures = backendTextures;
-		self.swapchainRegistry = swapchainRegistry;
-		self.caLayer = initLayer;
+		self.caLayer = layer;
 		self.adoptedExternalLayer = nativeSurfaceHandle != 0;
-		self.stream = FrameStream.forDisplay(rateHz, desc.bufferCount, FRAMES_TIMED, queueTracker.finishTimes);
-		self.frames = initFrames;
-		self.slotFrameSlots = initFrameSlots;
-		self.slotDrawables = initDrawables;
-		self.slotEntries = initEntries;
-		self.slotTexIds = slotTexIds;
-		self.curW = desc.width;
-		self.curH = desc.height;
-		self.fmt = desc.format;
-		self.mode = desc.presentMode;
-		self.space = desc.colorSpace;
-		self.fbOnly = desc.framebufferOnly;
-		self.opaqueFlag = desc.opaque;
-		i32 registered = 0;
-		try {
-			for (i32 i = 0; i < count; i += 1) {
-				i64 tid = slotTexIds[i64(i)];
-				backendTextures[tid] = initEntries[i64(i)];
-				swapchainRegistry[tid] = self;
-				registered += 1;
-			}
-		} catch (IError err) {
-			for (i32 j = 0; j < registered; j += 1) {
-				i64 tid = slotTexIds[i64(j)];
-				try {
-					backendTextures.remove(tid);
-					swapchainRegistry.remove(tid);
-				} catch (IError ignored) {}
-			}
-			throw err;
+		self.desc = desc;
+		self.ring = ring;
+		self.drawables = drawables;
+		for frame in ring.frames {
+			objects.swapchains.put(frame.textureId.bits, self);
+		}
+		self.makeEntries(desc.width, desc.height);
+	}
+
+	/// The frames' textures at a size. Each gets its Metal texture from the drawable that it's acquired with.
+	private void makeEntries(i32 width, i32 height) {
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, MTL_SWAPCHAIN_ROW_ALIGN, GpuTextureDimension.D2);
+		for frame in self.ring.frames {
+			self.objects.textures.put(frame.textureId.bits, MetalTextureEntry(null, texture, mips));
 		}
 	}
 
-	private static MetalTextureEntry makeSlotEntry(MtlObject dev, i32 width, i32 height, GpuFormat format) {
-		u64 mtlFmt = u64(metalPixelFormat(format));
-		i64 hwAlign = i64(MTLDevice_minimumLinearTextureAlignmentForPixelFormat(dev, mtlFmt));
-		i64 effAlign = Math.max(Math.max(hwAlign, MTL_SWAPCHAIN_ROW_ALIGN), MTL_BLIT_ALIGN_BYTES);
-		i64? pitchOpt = rowPitch(format, i64(width), effAlign);
-		if (pitchOpt == null) {
-			throw InvalidArgumentError("MetalSwapchain rowPitch overflow");
-		}
-		i64 pitch = pitchOpt;
-		i64 mipBytes = checkedMulPositive(pitch, i64(height), "MetalSwapchain drawable surface");
-		Vector<MipLevelLayout> mips = Vector<MipLevelLayout>(1);
-		mips.push(MipLevelLayout(0, pitch, mipBytes));
-		return MetalTextureEntry(null, width, height, 1, 1, format, mips, mipBytes, GpuResourceState.Present);
-	}
+	@inline @realtime bool isClosed { get => self.ring.closed || self.objects.closed; }
 
-	@inline @realtime bool isClosed { get => self.closedFlag || self.caLayer == null || self.ownerBackend.isClosed; }
+	private MtlObject requireLayer() {
+		MtlObject? layer = self.caLayer;
+		if (self.isClosed || layer == null) {
+			throw StateError("the swapchain is closed");
+		}
+		return layer;
+	}
 
 	u64 layerHandle() {
 		MtlObject? layer = self.caLayer;
-		if (self.isClosed || layer == null) {
-			return 0;
-		}
-		return self.bridge.objectRawHandle(layer);
+		return self.isClosed || layer == null ? 0 : self.bridge.objectRawHandle(layer);
 	}
 
 	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
-		MtlObject? layer = self.caLayer;
-		if (self.isClosed || layer == null) {
-			throw StateError("cannot acquireNextDrawable on closed MetalSwapchain");
-		}
+		MtlObject layer = self.requireLayer();
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
-		i64 polledFence = self.queueTracker.pollCompleted();
-		i64 effFence = completedFence > polledFence ? completedFence : polledFence;
-		self.stream.retireCompleted(effFence);
-		if (self.stream.inFlightCount >= i64(self.stream.bufferCount)) {
-			self.stream.recordDroppedFrame();
+		i64 done = Math.max(completedFence, self.queueTracker.pollCompleted());
+		if (!self.ring.hasFree(done)) {
 			return null;
 		}
 		MtlObject? drawable = null;
-		MtlObject? tex = null;
+		MtlObject? texture = null;
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
-			MtlObject? d = self.bridge.nextMetalDrawable(layer);
-			if (d != null) {
-				drawable = d;
-				tex = self.bridge.drawableTexture(d);
+			MtlObject? next = self.bridge.nextMetalDrawable(layer);
+			if (next != null) {
+				drawable = next;
+				texture = self.bridge.drawableTexture(next);
 			}
 		} finally {
 			self.poolHelper.drainPool(pool);
 		}
-		if (drawable == null || tex == null) {
-			self.stream.recordDroppedFrame();
+		if (drawable == null || texture == null) {
+			self.ring.stream.recordDroppedFrame();
 			return null;
 		}
-		FrameSlot? slot = self.stream.acquireNextFrame(effFence, nowNs);
-		if (slot == null) {
-			return null;
+		SwapchainFrame? frame = self.ring.acquire(done, nowNs);
+		if (frame != null) {
+			self.objects.texture(frame.textureId).texture = texture;
+			self.drawables[i64(frame.slotIndex)] = drawable;
 		}
-		i32 idx = slot.slotIndex;
-		MetalTextureEntry entry = self.slotEntries[i64(idx)];
-		entry.texture = tex;
-		entry.state = GpuResourceState.RenderTarget;
-		self.slotDrawables[i64(idx)] = drawable;
-		self.slotFrameSlots[i64(idx)] = slot;
-		SwapchainFrame frame = self.frames[i64(idx)];
-		frame.beginAcquire(slot.frameIndex, self.slotTexIds[i64(idx)], self.curW, self.curH, slot.acquireNs);
 		return frame;
 	}
 
-	/// Validates `frame`, `submittedFence`, and `nowNs` BEFORE mutating state or presenting.
-	(i32, MtlObject, FrameSlot) preparePresentForBatch(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
-		if (self.isClosed) {
-			throw StateError("cannot present on closed MetalSwapchain");
-		}
-		if (submittedFence <= 0) {
-			throw InvalidArgumentError("submittedFence must be positive");
-		}
-		if (nowNs != null && nowNs < 0) {
-			throw InvalidArgumentError("present timestamp must be non-negative");
-		}
-		i32 idx = frame.slotIndex;
-		if (idx < 0 || i64(idx) >= self.frames.length || self.frames[i64(idx)] !== frame) {
-			throw StateError("SwapchainFrame does not belong to this MetalSwapchain");
-		}
-		if (!frame.isAcquired) {
-			throw StateError("SwapchainFrame is not currently acquired");
-		}
-		MtlObject? drawable = self.slotDrawables[i64(idx)];
-		FrameSlot? fs = self.slotFrameSlots[i64(idx)];
-		if (drawable == null || fs == null || fs.state != FrameSlotState.Recording) {
-			throw StateError("SwapchainFrame has no live Recording CAMetalDrawable");
-		}
-		return (idx, drawable, fs);
+	void requireAcquired(SwapchainFrame frame) {
+		self.requireLayer();
+		self.ring.required(frame);
 	}
 
-	void finalizePresentedSlot(i32 idx, SwapchainFrame frame, FrameSlot fs, i64 submittedFence, i64? nowNs) {
-		self.stream.present(fs, submittedFence, nowNs);
-		self.slotEntries[i64(idx)].texture = null;
-		self.slotEntries[i64(idx)].state = GpuResourceState.Present;
-		self.slotDrawables[i64(idx)] = null;
-		self.slotFrameSlots[i64(idx)] = null;
-		self.presentedDrawables += 1;
-		frame.markPresented();
+	/// The drawable of `frame`, for the command buffer that shows it. `present` then only notes the frame's time.
+	MtlObject? takeDrawable(SwapchainFrame frame) {
+		self.requireAcquired(frame);
+		i64 at = i64(frame.slotIndex);
+		MtlObject? drawable = self.drawables[at];
+		self.drawables[at] = null;
+		return drawable;
 	}
 
 	void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
-		var (idx, drawable, fs) = self.preparePresentForBatch(frame, submittedFence, nowNs);
+		self.requireLayer();
+		self.ring.requirePresent(frame, submittedFence, nowNs);
+		MtlObject? drawable = self.takeDrawable(frame);
+		if (drawable != null) {
+			try {
+				self.show(drawable);
+			} catch (IError err) {
+				self.ring.refused(frame, submittedFence);
+				self.forget(frame);
+				throw err;
+			}
+		}
+		self.ring.presented(frame, submittedFence, nowNs);
+		self.forget(frame);
+	}
+
+	private void show(MtlObject drawable) {
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
-			MtlObject? cb = MTLCommandQueue_commandBuffer(self.mtlQueue);
-			if (cb == null) {
-				throw StateError("MTLCommandQueue.commandBuffer failed during present");
+			MtlObject? made = MTLCommandQueue_commandBuffer(self.mtlQueue);
+			if (made == null) {
+				throw StateError("MTLCommandQueue.commandBuffer returned null");
 			}
-			self.queueTracker.commitAsync(cb, 0, drawable);
+			self.queueTracker.commitAsync(made, 0, drawable);
 		} finally {
 			self.poolHelper.drainPool(pool);
 		}
-		self.finalizePresentedSlot(idx, frame, fs, submittedFence, nowNs);
 	}
 
+	/// The layer takes back a drawable that nobody shows, as soon as nothing holds it.
+	void cancel(SwapchainFrame frame) {
+		if (!self.isClosed && frame.isAcquired) {
+			self.ring.cancel(frame);
+			self.forget(frame);
+		}
+	}
+
+	private void forget(SwapchainFrame frame) {
+		self.drawables[i64(frame.slotIndex)] = null;
+		MetalTextureEntry entry = self.objects.texture(frame.textureId);
+		entry.texture = null;
+		entry.linearView = null;
+	}
+
+	/// The next drawables have the new size. Frames that are still on their way keep theirs.
 	void resize(i32 width, i32 height) {
-		MtlObject? layer = self.caLayer;
-		if (self.isClosed || layer == null) {
-			throw StateError("cannot resize closed MetalSwapchain");
-		}
-		if (width <= 0 || height <= 0 || width > MTL_MAX_SWAPCHAIN_DIM || height > MTL_MAX_SWAPCHAIN_DIM) {
-			throw InvalidArgumentError("MetalSwapchain resize dimensions out of valid bounds");
-		}
-		if (width == self.curW && height == self.curH) {
+		MtlObject layer = self.requireLayer();
+		if (!self.ring.requireResize(width, height, MTL_MAX_SWAPCHAIN_DIM)) {
 			return;
 		}
-		for (i64 i = 0; i < self.frames.length; i += 1) {
-			if (self.frames[i].isAcquired) {
-				throw StateError("cannot resize MetalSwapchain while a drawable is still acquired");
-			}
-		}
-		self.queueTracker.waitIdle();
-		i64 count = self.slotTexIds.length;
-		Vector<MetalTextureEntry> nextEntries = Vector<MetalTextureEntry>(count);
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
-			for (i64 i = 0; i < count; i += 1) {
-				nextEntries.push(MetalSwapchainState.makeSlotEntry(self.mtlDevice, width, height, self.fmt));
-			}
 			self.bridge.setLayerDrawableSizeAtomic(layer, f64(width), f64(height));
 		} finally {
 			self.poolHelper.drainPool(pool);
 		}
-		for (i64 i = 0; i < count; i += 1) {
-			i64 tid = self.slotTexIds[i];
-			self.backendTextures[tid] = nextEntries[i];
-			self.slotEntries[i] = nextEntries[i];
-		}
-		self.curW = width;
-		self.curH = height;
+		self.makeEntries(width, height);
+		self.ring.resized(width, height);
 	}
 
-	@noThrow void closeInternal() {
-		if (self.closedFlag) {
+	@noThrow void close() {
+		if (self.ring.closed) {
 			return;
 		}
-		self.closedFlag = true;
+		for frame in self.ring.frames {
+			self.objects.swapchains.drop(frame.textureId.bits);
+			self.objects.textures.drop(frame.textureId.bits);
+		}
+		self.ring.close();
 		try {
-			for (i64 i = 0; i < self.slotTexIds.length; i += 1) {
-				if (i < self.frames.length) {
-					self.frames[i].markPresented();
-				}
-				if (i < self.slotFrameSlots.length) {
-					self.slotFrameSlots[i] = null;
-				}
-				if (i < self.slotDrawables.length) {
-					self.slotDrawables[i] = null;
-				}
-				if (i < self.slotEntries.length) {
-					self.slotEntries[i].texture = null;
-				}
-				i64 tid = self.slotTexIds[i];
-				if (tid > 0) {
-					self.backendTextures.remove(tid);
-					self.swapchainRegistry.remove(tid);
-					self.slotTexIds[i] = 0;
-				}
-			}
+			self.drawables.clear();
 		} catch (IError ignored) {}
 		self.caLayer = null;
 	}
 }
 
-/// Live Apple QuartzCore `CAMetalLayer` swapchain implementing `IGpuSwapchain` with zero per-frame allocations.
+/// A swapchain on a `CAMetalLayer`.
 public class MetalSwapchain implements IGpuSwapchain {
 	MetalSwapchainState state;
 
@@ -319,20 +227,20 @@ public class MetalSwapchain implements IGpuSwapchain {
 		self.state = state;
 	}
 
-	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.curW); }
-	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.curH); }
-	@inline @realtime public GpuFormat format { get => self.state.fmt; }
-	@inline @realtime public f64 refreshRateHz { get => self.state.stream.displayRateHz; }
-	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.stream.bufferCount); }
-	@inline @realtime public GpuPresentMode presentMode { get => self.state.mode; }
-	@inline @realtime public GpuColorSpace colorSpace { get => self.state.space; }
-	@inline @realtime public bool vsync { get => self.state.mode != GpuPresentMode.Immediate; }
-	@inline @realtime public bool framebufferOnly { get => self.state.fbOnly; }
-	@inline @realtime public bool opaque { get => self.state.opaqueFlag; }
+	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.ring.width); }
+	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.ring.height); }
+	@inline @realtime public GpuFormat format { get => self.state.ring.format; }
+	@inline @realtime public f64 refreshRateHz { get => self.state.ring.stream.displayRateHz; }
+	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.ring.stream.bufferCount); }
+	@inline @realtime public GpuPresentMode presentMode { get => self.state.ring.presentMode; }
+	@inline @realtime public GpuColorSpace colorSpace { get => self.state.ring.colorSpace; }
+	@inline @realtime public bool vsync { get => self.state.ring.presentMode != GpuPresentMode.Immediate; }
+	@inline @realtime public bool framebufferOnly { get => self.state.desc.framebufferOnly; }
+	@inline @realtime public bool opaque { get => self.state.desc.opaque; }
 	@inline @realtime public bool isAdoptedSurface { get => self.state.adoptedExternalLayer; }
 	@inline @realtime public bool isClosed { get => self.state.isClosed; }
-	@inline @realtime @range(min = 0) public i64 presentedCount { get => clampMin0I64(self.state.presentedDrawables); }
-	@inline @realtime public FrameStream frameStream { get => self.state.stream; }
+	@inline @realtime @range(min = 0) public i64 presentedCount { get => clampMin0I64(self.state.ring.presentedFrames); }
+	@inline @realtime public FrameStream frameStream { get => self.state.ring.stream; }
 	@inline @realtime public MtlObject? metalLayer { get => self.state.caLayer; }
 	public u64 layerHandle { get => self.state.layerHandle(); }
 
@@ -344,15 +252,23 @@ public class MetalSwapchain implements IGpuSwapchain {
 		self.state.present(frame, submittedFence, nowNs);
 	}
 
+	public void requireAcquired(SwapchainFrame frame) {
+		self.state.requireAcquired(frame);
+	}
+
+	public void cancel(SwapchainFrame frame) {
+		self.state.cancel(frame);
+	}
+
 	public void resize(i32 width, i32 height) {
 		self.state.resize(width, height);
 	}
 
 	@closes @noThrow public void close() {
-		self.state.closeInternal();
+		self.state.close();
 	}
 
 	~MetalSwapchain() {
-		self.state.closeInternal();
+		self.state.close();
 	}
 }

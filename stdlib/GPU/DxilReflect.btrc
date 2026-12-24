@@ -12,6 +12,11 @@ const u32 DXBC_PART_PSV0 = 0x30565350;
 // The code of shader models 4 and 5, which begins with its declarations.
 const u32 DXBC_PART_SHDR = 0x52444853;
 const u32 DXBC_PART_SHEX = 0x58454853;
+// The inputs of a shader, in shader model 5 and in DXIL.
+const u32 DXBC_PART_ISGN = 0x4E475349;
+const u32 DXBC_PART_ISG1 = 0x31475349;
+const u32 INPUT_VERTEX_ID = 6;
+const u32 INPUT_INSTANCE_ID = 8;
 // Byte offsets in the container's header.
 const i64 DXBC_PART_COUNT_AT = 28;
 const i64 DXBC_PART_OFFSETS_AT = 32;
@@ -51,6 +56,30 @@ struct DxilBinding {
 	}
 }
 
+/// What a compiled shader says of itself.
+class DxilShader {
+	Vector<DxilBinding> bindings;
+	// Whether its inputs include `SV_VertexID` and `SV_InstanceID`.
+	bool hasVertexId = false;
+	bool hasInstanceId = false;
+
+	DxilShader() {
+		self.bindings = Vector<DxilBinding>();
+	}
+
+	/// Reads the inputs in the part at `at`. An element has its system value in the third word, after the word for the
+	/// stream that only DXIL has.
+	void readInputs(MemoryRange<u8> code, i64 at, bool withStream, string entry) {
+		i64 size = withStream ? 32 : 24;
+		i64 count = i64(dxilWord(code, at, entry));
+		for (i64 i = 0; i < count; i += 1) {
+			u32 value = dxilWord(code, at + 8 + i * size + (withStream ? 12 : 8), entry);
+			self.hasVertexId = self.hasVertexId || value == INPUT_VERTEX_ID;
+			self.hasInstanceId = self.hasInstanceId || value == INPUT_INSTANCE_ID;
+		}
+	}
+}
+
 InvalidArgumentError dxilError(string entry, string problem) {
 	return InvalidArgumentError(f"Direct3D 12 shader '{entry}' {problem}");
 }
@@ -62,24 +91,32 @@ u32 dxilWord(MemoryRange<u8> code, i64 at, string entry) {
 	return CodecOps.readU32LE(code, at);
 }
 
-/// The registers that the shader in container `code` uses.
-Vector<DxilBinding> reflectDxil(MemoryRange<u8> code, string entry) {
+/// Reads the shader in container `code`.
+DxilShader reflectDxil(MemoryRange<u8> code, string entry) {
 	if (dxilWord(code, 0, entry) != DXBC_MAGIC) {
 		throw dxilError(entry, "is not a DXIL or DXBC container");
 	}
+	DxilShader shader = DxilShader();
+	bool found = false;
 	i64 parts = i64(dxilWord(code, DXBC_PART_COUNT_AT, entry));
 	for (i64 i = 0; i < parts; i += 1) {
 		i64 at = i64(dxilWord(code, DXBC_PART_OFFSETS_AT + i * 4, entry));
 		u32 part = dxilWord(code, at, entry);
 		// The size of the part comes between its name and its contents.
 		if (part == DXBC_PART_PSV0) {
-			return readPipelineState(code, at + 8, entry);
-		}
-		if (part == DXBC_PART_SHDR || part == DXBC_PART_SHEX) {
-			return readDeclarations(code, at + 8, entry);
+			shader.bindings = readPipelineState(code, at + 8, entry);
+			found = true;
+		} else if (part == DXBC_PART_SHDR || part == DXBC_PART_SHEX) {
+			shader.bindings = readDeclarations(code, at + 8, entry);
+			found = true;
+		} else if (part == DXBC_PART_ISGN || part == DXBC_PART_ISG1) {
+			shader.readInputs(code, at + 8, part == DXBC_PART_ISG1, entry);
 		}
 	}
-	throw dxilError(entry, "doesn't say which registers it uses: it has neither a PSV0 part nor shader model 5 code");
+	if (!found) {
+		throw dxilError(entry, "doesn't say which registers it uses: it has neither a PSV0 part nor shader model 5 code");
+	}
+	return shader;
 }
 
 void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count) {

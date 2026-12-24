@@ -46,7 +46,7 @@ public class TileStore {
 		}
 		self.device = device;
 		self.ring = uploads;
-		self.tiles = device.createTextureWithDesc(GpuTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GpuTextureDimension.D2Array, slotCount, TILE_MIP_LEVELS, 1, "tiles"));
+		self.tiles = device.createTextureWithDesc(GpuTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GpuTextureDimension.D2Array, TILE_MIP_LEVELS, slotCount, 1, "tiles"));
 		self.width = tileWidth;
 		self.height = tileHeight;
 	}

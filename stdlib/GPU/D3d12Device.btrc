@@ -3,14 +3,18 @@
 import Library.Core.Text.UTF8;
 import Library.GPU.Backend;
 import Library.GPU.D3d12Helpers;
+import Library.GPU.Device;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 
 // What every Direct3D 12 device guarantees. There is nothing to ask for these.
 const i32 D3D12_MAX_TEXTURE_2D = 16384;
+const i32 D3D12_MAX_TEXTURE_3D = 2048;
 const i32 D3D12_MAX_ARRAY_LAYERS = 2048;
 const i32 D3D12_MAX_WORKGROUP_XY = 1024;
 const i32 D3D12_MAX_WORKGROUP_Z = 64;
+const i32 D3D12_MAX_INVOCATIONS = 1024;
+const i32 D3D12_MAX_WORKGROUPS = 65535;
 // The largest resource that every device can create: a quarter of its memory, between these bounds.
 const i64 D3D12_MIN_MAX_RESOURCE_BYTES = 128 * 1024 * 1024;
 const i64 D3D12_MAX_MAX_RESOURCE_BYTES = 2048 * 1024 * 1024;
@@ -39,7 +43,7 @@ class D3d12OpenDevice {
 		self.nanosPerTick = nanosPerTick;
 	}
 
-	BackendLimits limits { get => BackendLimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z); }
+	GpuLimits limits { get => GpuLimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(D3D12_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D); }
 }
 
 /// Opens a device of feature level 11.0, the lowest that Direct3D 12 has: nothing in the backend needs more.

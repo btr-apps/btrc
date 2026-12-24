@@ -2,7 +2,6 @@
 //! each command needs.
 
 import Library.GPU.D3d12Helpers;
-import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
 
 const i64 D3D12_BARRIER_BATCH = 64;
@@ -17,15 +16,10 @@ class D3d12Track {
 	MemoryRange<u32> saved;
 	bool same = true;
 	bool savedSame = true;
-	// The state that the caller's latest explicit barrier named.
-	GpuResourceState state = GpuResourceState.Undefined;
-	GpuResourceState savedState = GpuResourceState.Undefined;
 	// Whether the command list being recorded uses the resource.
 	bool recording = false;
-	// The command that used it last, how, and the render pass that has it attached.
+	// The command that used it last.
 	i64 command = 0;
-	u32 use = 0;
-	i64 passId = 0;
 	i64 lastSerial = 0;
 
 	D3d12Track(i64 subresources) {
@@ -39,13 +33,11 @@ class D3d12Track {
 		self.recording = true;
 		self.saved.copyFrom(self.states);
 		self.savedSame = self.same;
-		self.savedState = self.state;
 	}
 
 	void restore() {
 		self.states.copyFrom(self.saved);
 		self.same = self.savedSame;
-		self.state = self.savedState;
 		self.recording = false;
 	}
 
@@ -69,16 +61,13 @@ class D3d12Track {
 
 /// Collects barriers and records them before the command that needs them.
 ///
-/// Within one command a resource has one state, so reading and writing it at once is an error. Between
-/// commands, two reads need nothing and two unordered writes a barrier of their own.
+/// `GpuCommandCheck` has made sure that no command reads and writes a resource in two ways. Between commands, two
+/// reads need nothing and two unordered writes a barrier of their own.
 class D3d12SyncRecorder {
 	Vector<D3d12Track> used;
 	D3d12ResourceBarrierArray barriers;
 	i64 count = 0;
 	i64 command = 1;
-	// The open render pass, or zero.
-	i64 passId = 0;
-	i64 lastPassId = 0;
 
 	D3d12SyncRecorder() {
 		self.used = Vector<D3d12Track>(64);
@@ -88,15 +77,6 @@ class D3d12SyncRecorder {
 	/// Starts the next command: a draw, dispatch, copy or clear.
 	@inline @realtime void nextCommand() {
 		self.command += 1;
-	}
-
-	void beginPass() {
-		self.lastPassId += 1;
-		self.passId = self.lastPassId;
-	}
-
-	void endPass() {
-		self.passId = 0;
 	}
 
 	private void track(D3d12Track t) {
@@ -109,13 +89,6 @@ class D3d12SyncRecorder {
 	/// Notes that the command list uses a resource whose state never changes: a buffer in CPU memory.
 	void touch(D3d12Track t) {
 		self.track(t);
-	}
-
-	/// Notes the state that the caller's explicit barrier names. What commands do, not this state, decides
-	/// which barriers to record.
-	void setState(D3d12Track t, GpuResourceState state) {
-		self.track(t);
-		t.state = state;
 	}
 
 	private D3d12ResourceBarrier next(ID3D12GraphicsCommandList cl) {
@@ -143,23 +116,8 @@ class D3d12SyncRecorder {
 		b.setUavResource(resource);
 	}
 
-	/// Checks that this command doesn't use `t` in another way too.
-	private void requireOneUse(D3d12Track t, u32 want) {
-		bool writes = ((want | t.use) & D3D12_STATES_THAT_WRITE) != 0;
-		if (t.command == self.command && t.use != want && writes) {
-			throw InvalidArgumentError("Direct3D 12 can't read and write one resource in the same command");
-		}
-	}
-
-	/// Notes that this command has `t` in state `want`.
-	private void noteUse(D3d12Track t, u32 want) {
-		t.use = t.command == self.command ? t.use | want : want;
-		t.command = self.command;
-	}
-
 	/// Prepares a buffer in GPU memory for a use in state `want`.
 	void useBuffer(ID3D12GraphicsCommandList cl, D3d12Track t, ID3D12Resource resource, u32 want) {
-		self.requireOneUse(t, want);
 		if (!t.recording) {
 			self.track(t);
 			t.states[0] = D3D12_RESOURCE_STATE_COMMON;
@@ -177,15 +135,11 @@ class D3d12SyncRecorder {
 			self.transition(cl, resource, D3D12_ALL_SUBRESOURCES, now, after);
 			t.states[0] = after;
 		}
-		self.noteUse(t, want);
+		t.command = self.command;
 	}
 
 	/// Prepares every subresource of a texture for a use in state `want`.
 	void useTexture(ID3D12GraphicsCommandList cl, D3d12Track t, ID3D12Resource resource, u32 want) {
-		if (self.passId != 0 && t.passId == self.passId) {
-			throw InvalidArgumentError("Direct3D 12 can't use a texture in a render pass that has it attached");
-		}
-		self.requireOneUse(t, want);
 		self.track(t);
 		if (t.same) {
 			u32 now = t.states[0];
@@ -210,7 +164,7 @@ class D3d12SyncRecorder {
 			}
 		}
 		t.setAll(want);
-		self.noteUse(t, want);
+		t.command = self.command;
 	}
 
 	/// Prepares one subresource for a use in state `want`. A command that uses two subresources of one
@@ -222,12 +176,6 @@ class D3d12SyncRecorder {
 			self.transition(cl, resource, u32(subresource), now, want);
 			t.setOne(subresource, want);
 		}
-	}
-
-	/// Prepares one subresource as an attachment of the open render pass.
-	void attach(ID3D12GraphicsCommandList cl, D3d12Track t, ID3D12Resource resource, i64 subresource, u32 want) {
-		self.useSubresource(cl, t, resource, subresource, want);
-		t.passId = self.passId;
 	}
 
 	/// Records every collected barrier.
@@ -263,6 +211,5 @@ class D3d12SyncRecorder {
 		}
 		self.used.clear();
 		self.count = 0;
-		self.passId = 0;
 	}
 }

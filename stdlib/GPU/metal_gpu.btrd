@@ -27,7 +27,7 @@ handle metal_objc_class;
 	memory = "readWrite", rawType = "Address<u8>", cType = "void *", recTag = "*")
 handle metal_void_ptr;
 
-@map(pattern = "^(NSObject|NSURL|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLCompileOptions|MTLFunctionConstantValues|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
+@map(pattern = "^(NSObject|NSURL|NSArray|MTLRenderPipelineReflection|MTLComputePipelineReflection|MTLBinding|MTLBufferBinding|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLCompileOptions|MTLFunctionConstantValues|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
 	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle metal_core_obj;
@@ -51,6 +51,11 @@ handle metal_swapchain_obj;
 	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", rawType = "Address<u8>", cType = "id", abiType = "CGColorSpaceRef", unify = "true")
 handle metal_cg_colorspace;
+
+@map(pattern = "^ObjectType$",
+	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle metal_array_element;
 
 @map(pattern = "^id$",
 	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
@@ -128,6 +133,15 @@ rule metal_enum_winding;
 
 @map(kind = "enum_scalar", foreign = "MTLDataType", to = "u64")
 rule metal_enum_data_type;
+
+@map(kind = "enum_scalar", foreign = "MTLPipelineOption", to = "u64")
+rule metal_enum_pipe_option;
+
+@map(kind = "enum_scalar", foreign = "MTLBindingType", to = "i64")
+rule metal_enum_binding_type;
+
+@map(kind = "enum_scalar", foreign = "MTLBindingAccess", to = "u64")
+rule metal_enum_binding_access;
 
 @map(kind = "link_flags", prefix = "Metal/", flags = "-framework,Metal,-framework,Foundation,-framework,QuartzCore,-framework,CoreGraphics,-lobjc")
 rule metal_fw_link;

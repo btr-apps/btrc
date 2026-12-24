@@ -2,6 +2,7 @@
 //! states, and sampler descriptions.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.D3d12Frames;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.DxilReflect;
 import Library.GPU.FormatMath;
@@ -10,12 +11,21 @@ import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
+
+// How many variants a pipeline keeps for depth biases that commands set.
+const i64 D3D12_PIPELINE_VARIANTS = 8;
+// The index after which a strip starts again.
+const u32 D3D12_STRIP_CUT_NONE = 0;
+const u32 D3D12_STRIP_CUT_16_BITS = 1;
+const u32 D3D12_STRIP_CUT_32_BITS = 2;
+const i32 D3D12_MAX_DEPTH_BIAS = 1000000;
 
 /// A compiled shader and the registers it uses.
 class D3d12StageSource {
 	MemoryRange<u8> code;
-	Vector<DxilBinding> bindings;
+	DxilShader shader;
 
 	D3d12StageSource(ShaderModule shader, string what) {
 		MemoryRange<u8>? bytes = shader.binaryBytes;
@@ -23,7 +33,14 @@ class D3d12StageSource {
 			throw InvalidArgumentError(f"a Direct3D 12 {what} needs a ShaderFormat.Dxil ShaderModule with a compiled container");
 		}
 		self.code = bytes;
-		self.bindings = reflectDxil(bytes, shader.entryPoint);
+		self.shader = reflectDxil(bytes, shader.entryPoint);
+	}
+
+	/// Adds the stage's bindings to `found`.
+	void addNeeds(Vector<GpuBindingNeed> found, i32 stage) {
+		for b in self.shader.bindings {
+			found.push(GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, 0));
+		}
 	}
 }
 
@@ -39,7 +56,7 @@ class D3d12StageLayout {
 		self.views = Vector<DxilBinding>();
 		self.samplers = Vector<DxilBinding>();
 		if (source != null) {
-			for b in source.bindings {
+			for b in source.shader.bindings {
 				if (b.kind == ShaderBindingKind.Sampler) {
 					self.samplers.push(b);
 				} else {
@@ -113,6 +130,10 @@ u32 d3d12RangeType(DxilBinding b) {
 			return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		case ShaderBindingKind.Sampler:
 			return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+		case ShaderBindingKind.Buffer:
+			return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+		case ShaderBindingKind.Texture:
+			return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	}
 }
 
@@ -195,16 +216,39 @@ D3d12SamplerDesc describeD3d12Sampler(SamplerDesc desc) {
 	return sd;
 }
 
-/// A graphics pipeline with the root signature that fits its shaders.
+/// What Direct3D 12 compiles into a pipeline, but the program sets with commands: the depth bias, and the index that
+/// ends a strip, which the size of the indexes decides.
+struct D3d12Variant {
+	i32 bias;
+	f32 slopeScale;
+	f32 clamp;
+	u32 stripCut;
+
+	/// Direct3D 12 has whole steps of depth bias only.
+	@noThrow D3d12Variant(f32 bias, f32 slopeScale, f32 clamp, u32 stripCut) {
+		self.bias = clampFiniteToI32(Math.round(f64(bias)), -D3D12_MAX_DEPTH_BIAS, D3D12_MAX_DEPTH_BIAS);
+		self.slopeScale = slopeScale;
+		self.clamp = clamp;
+		self.stripCut = stripCut;
+	}
+}
+
+/// A graphics pipeline in every variant that was needed so far, with the root signature that fits its shaders.
 class D3d12RenderPipelineEntry {
-	ID3D12PipelineState pipeline;
+	// It keeps everything that another variant is made from.
+	D3d12GraphicsPsoDesc record;
+	Vector<D3d12Variant> variants;
+	Vector<ID3D12PipelineState> pipelines;
+	// The next variant to give up for a new one. The first is the pipeline's own.
+	i64 oldest = 1;
 	D3d12Layout layout;
 	RenderPipelineDesc desc;
+	bool isStrip;
 	// The bytes from one vertex to the next, by vertex buffer slot, and a bit for each slot in use.
 	MemoryRange<u32> strides;
 	u32 vertexSlots;
 
-	D3d12RenderPipelineEntry(ID3D12PipelineState pipeline, D3d12Layout layout, RenderPipelineDesc desc) {
+	D3d12RenderPipelineEntry(D3d12GraphicsPsoDesc record, D3d12Layout layout, RenderPipelineDesc desc, bool isStrip) {
 		MemoryRange<u32> bySlot = MemoryRange.allocate<u32>(i64(MAX_VERTEX_BUFFER_SLOTS));
 		bySlot.fill(0);
 		u32 inUse = 0;
@@ -212,11 +256,44 @@ class D3d12RenderPipelineEntry {
 			bySlot[i64(l.bufferSlot)] = u32(l.stride);
 			inUse |= u32(1) << u32(l.bufferSlot);
 		}
-		self.pipeline = pipeline;
+		self.record = record;
+		self.variants = Vector<D3d12Variant>();
+		self.pipelines = Vector<ID3D12PipelineState>();
 		self.layout = layout;
 		self.desc = desc;
+		self.isStrip = isStrip;
 		self.strides = bySlot;
 		self.vertexSlots = inUse;
+	}
+
+	/// The variant with the depth bias of the pipeline's description.
+	D3d12Variant own(u32 stripCut) {
+		return D3d12Variant(self.desc.depthBias, self.desc.depthBiasSlopeScale, self.desc.depthBiasClamp, stripCut);
+	}
+
+	/// The pipeline for `wanted`, which is compiled at its first use.
+	ID3D12PipelineState variant(ID3D12Device dev, D3d12SubmitQueue submits, D3d12Variant wanted) {
+		for (i64 i = 0; i < self.variants.length; i += 1) {
+			if (self.variants[i] == wanted) {
+				return self.pipelines[i];
+			}
+		}
+		self.record.setDepthBias(wanted.bias);
+		self.record.setSlopeScaledDepthBias(wanted.slopeScale);
+		self.record.setDepthBiasClamp(wanted.clamp);
+		self.record.setStripCut(wanted.stripCut);
+		ID3D12PipelineState made = D3D12Device_createGraphicsPso(dev, self.record, iidID3D12PipelineState());
+		if (self.variants.length < D3D12_PIPELINE_VARIANTS) {
+			self.variants.push(wanted);
+			self.pipelines.push(made);
+			return made;
+		}
+		ID3D12PipelineState before = self.pipelines[self.oldest];
+		self.pipelines[self.oldest] = made;
+		self.variants[self.oldest] = wanted;
+		self.oldest = self.oldest + 1 < D3D12_PIPELINE_VARIANTS ? self.oldest + 1 : 1;
+		submits.retire(submits.nextSerial, null, before);
+		return made;
 	}
 }
 
@@ -237,13 +314,27 @@ void requireNoSpecialization(Vector<ShaderSpecConstant> constants) {
 	}
 }
 
+/// The code of a blend factor for the alpha channel, which Direct3D 12 names by its alpha form only.
+u32 d3d12AlphaBlendFactor(GpuBlendFactor factor) {
+	if (factor == GpuBlendFactor.SrcColor) {
+		return d3d12BlendFactor(GpuBlendFactor.SrcAlpha);
+	}
+	if (factor == GpuBlendFactor.OneMinusSrcColor) {
+		return d3d12BlendFactor(GpuBlendFactor.OneMinusSrcAlpha);
+	}
+	if (factor == GpuBlendFactor.DstColor) {
+		return d3d12BlendFactor(GpuBlendFactor.DstAlpha);
+	}
+	return d3d12BlendFactor(factor == GpuBlendFactor.OneMinusDstColor ? GpuBlendFactor.OneMinusDstAlpha : factor);
+}
+
 void applyD3d12RtBlend(D3d12GraphicsPsoDesc pso, i32 idx, ColorTargetState ct) {
 	i32 en = ct.blendEnabled ? 1 : 0;
 	u32 sc = d3d12BlendFactor(ct.srcColorBlend);
 	u32 dc = d3d12BlendFactor(ct.dstColorBlend);
 	u32 co = d3d12BlendOp(ct.colorBlendOp);
-	u32 sa = d3d12BlendFactor(ct.srcAlphaBlend);
-	u32 da = d3d12BlendFactor(ct.dstAlphaBlend);
+	u32 sa = d3d12AlphaBlendFactor(ct.srcAlphaBlend);
+	u32 da = d3d12AlphaBlendFactor(ct.dstAlphaBlend);
 	u32 ao = d3d12BlendOp(ct.alphaBlendOp);
 	u8 wm = ct.writeMask;
 	if (idx == 0) {
@@ -321,8 +412,15 @@ void applyD3d12RtBlend(D3d12GraphicsPsoDesc pso, i32 idx, ColorTargetState ct) {
 	}
 }
 
-/// Makes a graphics pipeline for the attachments and state that `desc` names.
-D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12LayoutCache layouts, RenderPipelineDesc desc) {
+/// Why a draw has to start at vertex or instance 0. `SV_VertexID` and `SV_InstanceID` count from there, whatever the
+/// draw starts at, and on every other device they include the start.
+string d3d12FixedBase(string input) {
+	return f"Direct3D 12 can't draw from another start than 0 with a shader that reads {input}, which doesn't include the start";
+}
+
+/// Makes a graphics pipeline for the attachments and state that `desc` names, and adds to `facts` what its shaders
+/// tell.
+D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQueue submits, D3d12LayoutCache layouts, RenderPipelineDesc desc, GpuPipelineFacts facts) {
 	requireNoSpecialization(desc.specializationConstants);
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
@@ -338,6 +436,12 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12LayoutC
 		psoDesc.setPsCode(source.code);
 		pixel = source;
 	}
+	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+	vertex.addNeeds(found, STAGE_FIRST);
+	pixel?.addNeeds(found, STAGE_PIXEL);
+	facts.compiled(found);
+	facts.fixedVertexBase = vertex.shader.hasVertexId ? d3d12FixedBase("SV_VertexID") : null;
+	facts.fixedInstanceBase = vertex.shader.hasInstanceId ? d3d12FixedBase("SV_InstanceID") : null;
 	D3d12Layout layout = layouts.layoutFor(dev, vertex, pixel, false);
 	psoDesc.setPRootSignature(layout.signature);
 	if (!desc.vertexAttributes.isEmpty) {
@@ -367,9 +471,6 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12LayoutC
 	psoDesc.setFillMode(D3D12_FILL_MODE_SOLID);
 	psoDesc.setCullMode(d3d12CullMode(desc.cullMode));
 	psoDesc.setFrontCCW(desc.frontFace == FrontFaceWinding.CounterClockwise ? 1 : 0);
-	psoDesc.setDepthBias(clampFiniteToI32(f64(desc.depthBias), -1000000, 1000000));
-	psoDesc.setDepthBiasClamp(desc.depthBiasClamp);
-	psoDesc.setSlopeScaledDepthBias(desc.depthBiasSlopeScale);
 	psoDesc.setDepthClipEnable(1);
 	psoDesc.setSampleMask(0xFFFFFFFF);
 	psoDesc.setPrimitiveTopologyType(toD3d12TopologyType(desc.topology));
@@ -412,14 +513,21 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12LayoutC
 			psoDesc.setBackFunc(d3d12CompareOp(b.compareOp));
 		}
 	}
-	ID3D12PipelineState pso = D3D12Device_createGraphicsPso(dev, psoDesc, iidID3D12PipelineState());
-	return D3d12RenderPipelineEntry(pso, layout, desc);
+	D3d12RenderPipelineEntry entry = D3d12RenderPipelineEntry(psoDesc, layout, desc, facts.isStrip);
+	entry.variant(dev, submits, entry.own(facts.isStrip ? D3D12_STRIP_CUT_32_BITS : D3D12_STRIP_CUT_NONE));
+	if (facts.isStrip) {
+		entry.variant(dev, submits, entry.own(D3D12_STRIP_CUT_16_BITS));
+	}
+	return entry;
 }
 
-/// Makes a compute pipeline.
-D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, D3d12LayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> constants) {
+/// Makes a compute pipeline, and adds to `facts` what its shader tells.
+D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, D3d12LayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> constants, GpuPipelineFacts facts) {
 	requireNoSpecialization(constants);
 	D3d12StageSource source = D3d12StageSource(shader, "compute shader");
+	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+	source.addNeeds(found, STAGE_FIRST);
+	facts.compiled(found);
 	D3d12Layout layout = layouts.layoutFor(dev, source, null, true);
 	D3d12ComputePsoDesc desc = D3d12ComputePsoDesc();
 	desc.setPRootSignature(layout.signature);

@@ -21,6 +21,8 @@ typeMap cuda_deviceptr;
 rule cuda_result_enum;
 @map(kind = "enum_scalar", foreign = "nvrtcResult", to = "i32")
 rule cuda_nvrtc_result_enum;
+@map(kind = "enum_scalar", foreign = "CUdevice_attribute", to = "i32")
+rule cuda_device_attribute_enum;
 
 // Opaque CUDA Driver API & NVRTC handles (lifetime managed explicitly by `CudaGpuBackend`).
 @map(pattern = "^CUcontext$", name = "CUcontext", ownership = "borrowed", rawType = "Address<u8>", cType = "CUcontext")
@@ -33,6 +35,8 @@ handle cuda_function;
 handle cuda_stream;
 @map(pattern = "^CUevent$", name = "CUevent", ownership = "borrowed", rawType = "Address<u8>", cType = "CUevent")
 handle cuda_event;
+@map(pattern = "^CUctxCreateParams\\s*\\*$", name = "CUctxCreateParams", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "CUctxCreateParams *", recTag = "*")
+handle cuda_context_params;
 @map(pattern = "^nvrtcProgram$", name = "NvrtcProgram", ownership = "borrowed", rawType = "Address<u8>", cType = "nvrtcProgram")
 handle cuda_nvrtc_prog;
 @map(pattern = "^void\\s*\\*$", name = "CudaHostSlot", ownership = "borrowed", nullable = "true", memory = "readWrite", rawType = "Address<u8>", cType = "void *", recTag = "*")

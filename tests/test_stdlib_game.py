@@ -654,6 +654,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
+import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
@@ -697,17 +698,17 @@ void main() {
 					EntityId e1 = scene.spawn("BoxA");
 					scene.setPosition(e1, f32x3(-1.0, 0.0, 0.0));
 					scene.setBounds(e1, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e1, Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 1));
+					scene.setRenderable(e1, Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1));
 
 					EntityId e2 = scene.spawn("BoxB");
 					scene.setPosition(e2, f32x3(1.0, 0.0, 0.0));
 					scene.setBounds(e2, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 1));
+					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1));
 
 					EntityId e3 = scene.spawn("BehindCam");
 					scene.setPosition(e3, f32x3(0.0, 0.0, 25.0));
 					scene.setBounds(e3, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e3, Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 2));
+					scene.setRenderable(e3, Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 2));
 
 					Camera3D cam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
 					cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
@@ -848,10 +849,10 @@ void main() {
 					MemoryRange<EntityId> eidBuf = MemoryRange.allocate<EntityId>(1);
 					eidBuf[0] = e1;
 					MemoryRange<Renderable> renBuf = MemoryRange.allocate<Renderable>(1);
-					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 1);
+					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1);
 					Map<EntityId, i64> eidMap = Map<EntityId, i64>();
 					eidMap[e1] = 77;
-					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}".startsWith("EntityId(") && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 1);
+					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}".startsWith("EntityId(") && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1);
 					Transform tr = Transform();
 					Tilemap tm = Tilemap();
 					Camera2D c2 = Camera2D();
@@ -906,7 +907,7 @@ void main() {
             td = Path(raw)
             game_copy = td / "GameCopy"
             shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
-            for tgt in (("macos", "ios", "ipados") if sys.platform == "darwin" else ("linux", "android")) + ("windows", "web"):
+            for tgt in (("macos", "ios", "ipados") if sys.platform == "darwin" else ()) + ("linux", "android", "windows", "web"):
                 with self.subTest(target=tgt), cross_target_sdkroot(tgt, td):
                     res = build(game_copy, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"Library.Game check_only failed on target={tgt}: {res.diagnostics}")

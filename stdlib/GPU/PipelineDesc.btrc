@@ -4,6 +4,7 @@
 import Library.Core.Time.Duration;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
+import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
@@ -262,7 +263,10 @@ public class RenderPipelineDesc {
 		desc.specVals = specializationConstants || Vector<ShaderSpecConstant>();
 		if (depthStencil != null) {
 			desc.frontStencil = depthStencil.stencilFront;
-			desc.backStencil = depthStencil.stencilBack;
+			if (depthStencil.stencilFront == null && depthStencil.stencilBack != null) {
+				desc.frontStencil = StencilFaceState();
+			}
+			desc.backStencil = depthStencil.stencilBack || depthStencil.stencilFront;
 			desc.sReadMask = depthStencil.stencilReadMask;
 			desc.sWriteMask = depthStencil.stencilWriteMask;
 			desc.dBias = depthStencil.depthBias;
@@ -443,14 +447,14 @@ public struct SwapchainDesc {
 public class SwapchainFrame {
 	i64 fIdx = 0;
 	i32 sIdx;
-	i64 texId;
+	GpuTextureId texId;
 	i32 w;
 	i32 h;
 	GpuFormat fmt;
 	i64 acqNs = 0;
 	bool active = false;
 
-	SwapchainFrame(i32 slotIndex, i64 textureId, i32 width, i32 height, GpuFormat format) {
+	SwapchainFrame(i32 slotIndex, GpuTextureId textureId, i32 width, i32 height, GpuFormat format) {
 		self.sIdx = slotIndex;
 		self.texId = textureId;
 		self.w = width;
@@ -466,7 +470,7 @@ public class SwapchainFrame {
 		i32 v = self.sIdx;
 		return v >= 0 ? v : 0;
 	} }
-	@inline @realtime public i64 textureId { get => self.texId; }
+	@inline @realtime public GpuTextureId textureId { get => self.texId; }
 	@inline @realtime @range(min = 1) public i32 width { get {
 		i32 v = self.w;
 		return v >= 1 ? v : 1;
@@ -479,7 +483,7 @@ public class SwapchainFrame {
 	@inline @realtime public i64 acquireNs { get => self.acqNs; }
 	@inline @realtime public bool isAcquired { get => self.active; }
 
-	@inline @realtime void beginAcquire(i64 frameIndex, i64 textureId, i32 width, i32 height, i64 acquireNs) {
+	@inline @realtime void beginAcquire(i64 frameIndex, GpuTextureId textureId, i32 width, i32 height, i64 acquireNs) {
 		self.fIdx = frameIndex;
 		self.texId = textureId;
 		self.w = width;
@@ -509,8 +513,14 @@ public interface IGpuSwapchain {
 	/// Acquires the next drawable frame slot without per-frame heap allocations, or `null` if all slots are busy.
 	SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null);
 
+	/// Throws unless `frame` is an acquired frame of this swapchain.
+	void requireAcquired(SwapchainFrame frame);
+
 	/// Presents `frame` and records frame-pacing telemetry against `submittedFence`.
 	void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null);
+
+	/// Gives back an acquired `frame` that isn't going to be presented. A frame that isn't acquired stays as it is.
+	void cancel(SwapchainFrame frame);
 
 	/// Resizes the swapchain drawable backing store to `(width, height)`.
 	void resize(i32 width, i32 height);

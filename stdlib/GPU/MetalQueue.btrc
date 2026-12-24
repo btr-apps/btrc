@@ -1,12 +1,10 @@
-//! MetalQueue: Metal live resource records, batched `MTLCommandBuffer` / encoder lifecycle,
-//! and preallocated async in-flight submission ring tracking GPU fence completion and errors.
+//! MetalQueue: collects commands in one Metal command buffer, and knows which command buffers the GPU still works on.
 
 import Library.Core.Time.Duration;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.MetalResources;
 import Library.GPU.RawMetal;
 import Library.GPU.RawUptime;
 import Library.System.Clock;
@@ -14,7 +12,6 @@ import Library.System.Clock;
 const i64 MTL_MAX_INLINE_BYTES = 4096;
 const i64 MTL_MAX_INFLIGHT_CMDBUFS = 16;
 const i64 MTL_BLIT_ALIGN_BYTES = 4;
-const i64 MTL_BLIT_ALIGN_MASK = 3;
 const u64 MTL_RESOURCE_STORAGE_MODE_SHARED = 0;
 const u64 MTL_BLIT_OPTION_NONE = 0;
 const u64 MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL = 1;
@@ -29,80 +26,6 @@ void commitMetalCmdBufAndWait(MtlObject cmdBuf, string op) {
 	u64 status = MTLCommandBuffer_status(cmdBuf);
 	if (status != MTL_STATUS_COMPLETED) {
 		throw PlatformError(op, i32(status));
-	}
-}
-
-/// Live Metal linear buffer resource tracked by `MetalGpuBackend`.
-class MetalBufferEntry {
-	MtlObject buffer;
-	// Where the CPU sees the buffer. It stays the same for as long as the buffer exists.
-	RawVoidPtr memory;
-	i64 byteLength;
-	GpuResourceState state;
-	// Number of the last committed command buffer that uses this one.
-	i64 lastCommit = 0;
-
-	MetalBufferEntry(MtlObject buffer, i64 byteLength, GpuResourceState state = GpuResourceState.Undefined) {
-		self.buffer = buffer;
-		self.memory = MTLBuffer_contents(buffer);
-		self.byteLength = byteLength;
-		self.state = state;
-	}
-}
-
-/// Live Metal native `MTLTexture` resource tracked by `MetalGpuBackend` (zero duplicate shadow `MTLBuffer`).
-class MetalTextureEntry {
-	MtlObject? texture;
-	i32 width;
-	i32 height;
-	i32 arrayLayers;
-	i32 mipLevels;
-	i32 sampleCount;
-	GpuTextureDimension dimension;
-	GpuFormat format;
-	Vector<MipLevelLayout> mips;
-	i64 layerStrideBytes;
-	GpuResourceState state;
-
-	MetalTextureEntry(MtlObject? texture, i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, Vector<MipLevelLayout> mips, i64 layerStrideBytes, GpuResourceState state = GpuResourceState.Undefined, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 sampleCount = 1) {
-		self.texture = texture;
-		self.width = width;
-		self.height = height;
-		self.arrayLayers = arrayLayers;
-		self.mipLevels = mipLevels;
-		self.sampleCount = sampleCount;
-		self.dimension = dimension;
-		self.format = format;
-		self.mips = mips;
-		self.layerStrideBytes = layerStrideBytes;
-		self.state = state;
-	}
-
-	MtlObject requireTexture(string what) {
-		MtlObject? t = self.texture;
-		if (t == null) {
-			throw StateError(f"{what}: texture has no live MTLTexture attachment");
-		}
-		return t;
-	}
-
-	@inline @realtime i32 sliceCountForMip(i32 mipLevel) {
-		return self.dimension == GpuTextureDimension.D3 ? textureMipExtent(self.arrayLayers, mipLevel) : self.arrayLayers;
-	}
-}
-
-/// Compiled Metal compute pipeline state and threadgroup geometry.
-class MetalComputePipelineEntry {
-	MtlObject pso;
-	i32 workgroupX;
-	i32 workgroupY;
-	i32 workgroupZ;
-
-	MetalComputePipelineEntry(MtlObject pso, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
-		self.pso = pso;
-		self.workgroupX = workgroupX;
-		self.workgroupY = workgroupY;
-		self.workgroupZ = workgroupZ;
 	}
 }
 
@@ -185,8 +108,8 @@ class MetalQueueTracker {
 		}
 	}
 
-	/// Non-blocking poll advancing `completedFence` for every finished in-flight command buffer.
-	i64 pollCompleted() {
+	/// Retires every finished command buffer without blocking. An error of one stays for `raiseIfError`.
+	private void retireFinished() {
 		while (self.count > 0) {
 			MtlObject? cb = self.cmdBufs[self.head];
 			if (cb == null) {
@@ -200,6 +123,11 @@ class MetalQueueTracker {
 				break;
 			}
 		}
+	}
+
+	/// Asks without blocking how far the GPU is. Throws if a command buffer failed.
+	i64 pollCompleted() {
+		self.retireFinished();
 		self.raiseIfError();
 		return self.completedTicket;
 	}
@@ -209,7 +137,7 @@ class MetalQueueTracker {
 		if (ticket <= 0) {
 			return;
 		}
-		self.pollCompleted();
+		self.retireFinished();
 		if (self.count == 0) {
 			if (ticket > self.completedTicket) {
 				self.completedTicket = ticket;
@@ -225,16 +153,16 @@ class MetalQueueTracker {
 		}
 	}
 
-	/// Commits `cmdBuf` asynchronously (attaching optional `presentDrawable` on the SAME command buffer).
+	/// Commits `cmdBuf`, and shows `presentDrawable` when the GPU has finished it. It doesn't throw the error of an
+	/// earlier command buffer.
 	void commitAsync(MtlObject cmdBuf, i64 ticket, MtlObject? presentDrawable = null) {
-		self.pollCompleted();
+		self.retireFinished();
 		if (self.count >= MTL_MAX_INFLIGHT_CMDBUFS) {
 			MtlObject? oldest = self.cmdBufs[self.head];
 			if (oldest != null) {
 				MTLCommandBuffer_waitUntilCompleted(oldest);
 				u64 st = MTLCommandBuffer_status(oldest);
 				self.retireHead(oldest, st);
-				self.raiseIfError();
 			} else {
 				self.retireHead(null, MTL_STATUS_COMPLETED);
 			}
@@ -320,8 +248,7 @@ class MetalQueueTracker {
 	}
 }
 
-/// Batches consecutive Metal render, compute, and blit operations into one `MTLCommandBuffer`,
-/// supporting asynchronous submission via `MetalQueueTracker` and deterministic `endEncoding` on unwind.
+/// Collects commands in one Metal command buffer, with one encoder open at a time.
 class MetalCommandBatch {
 	MtlObject queue;
 	// Number that the command buffer being encoded will be committed as.
@@ -330,16 +257,6 @@ class MetalCommandBatch {
 	MtlObject? renderEnc = null;
 	MtlObject? computeEnc = null;
 	MtlObject? blitEnc = null;
-	i64 committedCount = 0;
-	i64 pendingDraws = 0;
-	i64 committedDraws = 0;
-	i64 pendingDispatches = 0;
-	i64 committedDispatches = 0;
-	i64 pendingCopies = 0;
-	i64 committedCopies = 0;
-	u32 everBoundBufMask = 0;
-	u32 everBoundTexMask = 0;
-	u32 everBoundSampMask = 0;
 	MemoryRange<u8> pushScratch;
 
 	MetalCommandBatch(MtlObject queue) {
@@ -349,9 +266,6 @@ class MetalCommandBatch {
 
 	/// Memory that starts with `payload`, for a call that copies its bytes before it returns.
 	MemoryRange<u8> stagePush(PushPayload payload) {
-		if (payload.length > MTL_MAX_INLINE_BYTES) {
-			throw InvalidArgumentError(f"Metal takes push constants of at most {MTL_MAX_INLINE_BYTES} bytes");
-		}
 		self.pushScratch.copyRange(0, payload.bytes, payload.offset, payload.length);
 		return self.pushScratch;
 	}
@@ -447,82 +361,40 @@ class MetalCommandBatch {
 		buf.lastCommit = self.commitNumber;
 	}
 
-	@inline @realtime void recordPendingDraw() {
-		self.pendingDraws += 1;
-	}
-	@inline @realtime void recordPendingDispatch() {
-		self.pendingDispatches += 1;
-	}
-	@inline @realtime void recordPendingCopy() {
-		self.pendingCopies += 1;
-	}
-	@inline @realtime void recordCompletedCopy() {
-		self.committedCopies += 1;
-	}
-
-	/// Starts a batch that `tracker` will commit next.
-	@noThrow void resetForBatch(MetalQueueTracker tracker) {
+	/// Starts a command buffer that `tracker` will commit next.
+	@noThrow void begin(MetalQueueTracker tracker) {
 		self.abort();
 		self.commitNumber = tracker.committedTotal + 1;
-		self.committedCount = 0;
-		self.committedDraws = 0;
-		self.committedDispatches = 0;
-		self.committedCopies = 0;
-		self.everBoundBufMask = 0;
-		self.everBoundTexMask = 0;
-		self.everBoundSampMask = 0;
 	}
 
-	/// Ends active encoders and submits asynchronously via `tracker` (attaching optional `presentDrawable` on the SAME command buffer).
-	void commitAsync(MetalQueueTracker tracker, i64 ticket, MtlObject? presentDrawable = null) {
+	/// Submits what was collected, and shows `presentDrawable` after it. Returns whether there was anything.
+	bool commit(MetalQueueTracker tracker, i64 ticket, MtlObject? presentDrawable) {
 		self.endActiveEncoder();
-		if (self.cmdBuf == null && presentDrawable != null) {
+		if (presentDrawable != null) {
 			self.ensureCommandBuffer();
 		}
 		MtlObject? cb = self.cmdBuf;
-		if (cb != null) {
-			self.cmdBuf = null;
-			tracker.commitAsync(cb, ticket, presentDrawable);
-			self.committedCount += 1;
-			self.committedDraws += self.pendingDraws;
-			self.committedDispatches += self.pendingDispatches;
-			self.committedCopies += self.pendingCopies;
-			self.pendingDraws = 0;
-			self.pendingDispatches = 0;
-			self.pendingCopies = 0;
-			self.everBoundBufMask = 0;
-			self.everBoundTexMask = 0;
-			self.everBoundSampMask = 0;
-		} else if (ticket > 0) {
+		if (cb == null) {
 			tracker.recordEmptyFence(ticket);
+			return false;
 		}
+		self.cmdBuf = null;
+		tracker.commitAsync(cb, ticket, presentDrawable);
+		return true;
 	}
 
-	/// Ends active encoders and waits synchronously for GPU completion (used ONLY for host readbacks / unaligned staging sync).
-	void flushSync(string op) {
+	/// Submits what was collected and waits for it. Only a read by the CPU needs this.
+	void commitAndWait(string op) {
 		self.endActiveEncoder();
 		MtlObject? cb = self.cmdBuf;
 		if (cb != null) {
 			self.cmdBuf = null;
 			commitMetalCmdBufAndWait(cb, op);
-			self.committedCount += 1;
-			self.committedDraws += self.pendingDraws;
-			self.committedDispatches += self.pendingDispatches;
-			self.committedCopies += self.pendingCopies;
-			self.pendingDraws = 0;
-			self.pendingDispatches = 0;
-			self.pendingCopies = 0;
-			self.everBoundBufMask = 0;
-			self.everBoundTexMask = 0;
-			self.everBoundSampMask = 0;
 		}
 	}
 
 	@noThrow void abort() {
 		self.endActiveEncoder();
 		self.cmdBuf = null;
-		self.pendingDraws = 0;
-		self.pendingDispatches = 0;
-		self.pendingCopies = 0;
 	}
 }

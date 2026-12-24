@@ -4,11 +4,13 @@
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanSwapchain;
 import Library.GPU.VulkanSync;
 
 /// Finds the first memory type allowed by `typeBits` that has every flag of `flags`, or `-1`.
@@ -64,18 +66,16 @@ class VkBufferEntry {
 	i64 byteLength;
 	// `byteLength` rounded up, which is what the Vulkan buffer has.
 	i64 alignedByteLength;
-	u32 usage;
 	// Whether the CPU can read the mapping at full speed.
 	bool cached;
 	VkSyncTrack sync;
 
-	VkBufferEntry(VkBuffer buffer, VkDeviceMemory memory, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength, u32 usage, bool cached) {
+	VkBufferEntry(VkBuffer buffer, VkDeviceMemory memory, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength, bool cached) {
 		self.buffer = buffer;
 		self.memory = memory;
 		self.mapped = mapped;
 		self.byteLength = byteLength;
 		self.alignedByteLength = alignedByteLength;
-		self.usage = usage;
 		self.cached = cached;
 		self.sync = VkSyncTrack(1);
 	}
@@ -103,7 +103,7 @@ VkBufferEntry createVkBuffer(VkDevice dev, VkPhysicalDeviceMemoryProperties memP
 		mem = bound;
 		vkBindBufferMemory(dev, buf, bound, 0);
 		ForeignWriteView mapped = vkMapMemory(dev, bound, 0, req.size(), 0);
-		return VkBufferEntry(buf, bound, mapped, byteLength, alignedByteLength, usage, readback && asPreferred);
+		return VkBufferEntry(buf, bound, mapped, byteLength, alignedByteLength, readback && asPreferred);
 	} catch (IError err) {
 		vkDestroyBuffer(dev, buf, null);
 		if (mem != null) {
@@ -122,7 +122,6 @@ class VkTextureEntry {
 	i32 height;
 	i32 arrayLayers;
 	i32 mipLevels;
-	i32 sampleCount;
 	GpuTextureDimension dimension;
 	GpuFormat format;
 	Vector<MipLevelLayout> mips;
@@ -142,7 +141,6 @@ class VkTextureEntry {
 		self.height = desc.height;
 		self.arrayLayers = desc.depthOrArrayLayers;
 		self.mipLevels = desc.mipLevels;
-		self.sampleCount = desc.sampleCount;
 		self.dimension = desc.dimension;
 		self.format = desc.format;
 		self.mips = mips;
@@ -168,45 +166,29 @@ class VkTextureEntry {
 		return self.dimension == GpuTextureDimension.D3 ? slice : 0;
 	}
 
-	@inline @realtime i32 sliceCountForMip(i32 mipLevel) {
-		return self.dimension == GpuTextureDimension.D3 ? textureMipExtent(self.arrayLayers, mipLevel) : self.arrayLayers;
-	}
-
-	void requireSubresource(i32 mipLevel, i32 slice) {
-		if (mipLevel < 0 || mipLevel >= self.mipLevels) {
-			throw IndexError(i64(mipLevel), i64(self.mipLevels));
-		}
-		i32 slices = self.sliceCountForMip(mipLevel);
-		if (slice < 0 || slice >= slices) {
-			throw IndexError(i64(slice), i64(slices));
-		}
-	}
-
-	VkImage requireImage(string op) {
+	VkImage live() {
 		VkImage? img = self.image;
 		if (img == null) {
-			throw StateError(f"{op}: Vulkan swapchain image is not currently acquired");
+			throw StateError("the swapchain's frame isn't acquired");
 		}
 		return img;
 	}
 
 	/// Records `use` of one mip level and slice.
 	void useSlice(VkSyncRecorder rec, VkCommandBuffer cb, i32 mipLevel, i32 slice, VkUse use) {
-		self.requireSubresource(mipLevel, slice);
 		i32 layer = self.layerOf(slice);
-		rec.useImage(cb, self.sync, self.requireImage("barrier"), toVkAspectMask(self.format), i64(layer) * i64(self.mipLevels) + i64(mipLevel), i64(self.mipLevels), u32(mipLevel), u32(layer), 1, use);
+		rec.useImage(cb, self.sync, self.live(), toVkAspectMask(self.format), i64(layer) * i64(self.mipLevels) + i64(mipLevel), i64(self.mipLevels), u32(mipLevel), u32(layer), 1, use);
 	}
 
 	/// Records `use` of every layer of one mip level.
 	void useMip(VkSyncRecorder rec, VkCommandBuffer cb, i32 mipLevel, VkUse use) {
-		rec.useImage(cb, self.sync, self.requireImage("barrier"), toVkAspectMask(self.format), i64(mipLevel), i64(self.mipLevels), u32(mipLevel), 0, u32(self.barrierLayers()), use);
+		rec.useImage(cb, self.sync, self.live(), toVkAspectMask(self.format), i64(mipLevel), i64(self.mipLevels), u32(mipLevel), 0, u32(self.barrierLayers()), use);
 	}
 
 	/// Records `use` of every subresource. A repeated read costs one compare.
 	void useWhole(VkSyncRecorder rec, VkCommandBuffer cb, VkUse use) {
 		VkSyncTrack t = self.sync;
-		bool samePass = rec.passId == 0 || t.passId == rec.passId;
-		if (!use.writes && t.recording && samePass && t.wholeLayout == use.layout && (t.wholeStages & use.stages) == use.stages) {
+		if (!use.writes && t.recording && t.wholeLayout == use.layout && (t.wholeStages & use.stages) == use.stages) {
 			return;
 		}
 		for (i32 m = 0; m < self.mipLevels; m += 1) {
@@ -220,13 +202,12 @@ class VkTextureEntry {
 
 	/// The view of one mip level and slice, for an attachment or a storage texture.
 	VkImageView attachmentView(VkDevice dev, i32 mipLevel, i32 slice) {
-		self.requireSubresource(mipLevel, slice);
 		i64 at = i64(slice) * i64(self.mipLevels) + i64(mipLevel);
 		VkImageView? known = self.attachmentViews[at];
 		if (known != null) {
 			return known;
 		}
-		VkImageView made = createVkImageView(dev, self.requireImage("attachment"), GpuTextureDimension.D2, self.format, toVkAspectMask(self.format), mipLevel, 1, slice, 1);
+		VkImageView made = createVkImageView(dev, self.live(), GpuTextureDimension.D2, self.format, toVkAspectMask(self.format), mipLevel, 1, slice, 1);
 		self.attachmentViews[at] = made;
 		return made;
 	}
@@ -338,14 +319,11 @@ class VkLayoutEntry {
 	VkPipelineLayout handle;
 	VkStageLayout first;
 	VkStageLayout pixel;
-	// Whether a shader declares a push constant block. Without one, push constants arrive as buffers.
-	bool pushConstants;
 
-	VkLayoutEntry(VkPipelineLayout handle, VkStageLayout first, VkStageLayout pixel, bool pushConstants) {
+	VkLayoutEntry(VkPipelineLayout handle, VkStageLayout first, VkStageLayout pixel) {
 		self.handle = handle;
 		self.first = first;
 		self.pixel = pixel;
-		self.pushConstants = pushConstants;
 	}
 }
 
@@ -353,15 +331,16 @@ class VkLayoutEntry {
 class VkRenderPipelineEntry {
 	VkPipeline pipeline;
 	VkLayoutEntry layout;
-	RenderPipelineDesc desc;
-	// One bit per vertex buffer slot the pipeline reads.
-	u32 vertexSlots;
+	f32 depthBias;
+	f32 depthBiasSlopeScale;
+	f32 depthBiasClamp;
 
-	VkRenderPipelineEntry(VkPipeline pipeline, VkLayoutEntry layout, RenderPipelineDesc desc, u32 vertexSlots) {
+	VkRenderPipelineEntry(VkPipeline pipeline, VkLayoutEntry layout, RenderPipelineDesc desc) {
 		self.pipeline = pipeline;
 		self.layout = layout;
-		self.desc = desc;
-		self.vertexSlots = vertexSlots;
+		self.depthBias = desc.depthBias;
+		self.depthBiasSlopeScale = desc.depthBiasSlopeScale;
+		self.depthBiasClamp = desc.depthBiasClamp;
 	}
 }
 
@@ -376,42 +355,74 @@ class VkComputePipelineEntry {
 	}
 }
 
-/// Every open resource by its portable ID.
-class VkResourceTable {
-	Map<i64, VkBufferEntry> buffers;
-	Map<i64, VkTextureEntry> textures;
-	Map<i64, VkSampler> samplers;
-	Map<i64, VkRenderPipelineEntry> renderPipelines;
-	Map<i64, VkComputePipelineEntry> computePipelines;
-	i64 lastId = 0;
+/// The Vulkan objects of the open resources, by the slot of their IDs.
+class VkObjects {
+	SlotList<VkBufferEntry> buffers;
+	SlotList<VkTextureEntry> textures;
+	SlotList<VkSampler> samplers;
+	SlotList<VkRenderPipelineEntry> renderPipelines;
+	SlotList<VkComputePipelineEntry> computePipelines;
+	// The swapchain that a texture belongs to, if it's one's.
+	SlotList<VulkanSwapchainState> swapchains;
+	bool closed = false;
 
-	VkResourceTable() {
-		self.buffers = Map<i64, VkBufferEntry>();
-		self.textures = Map<i64, VkTextureEntry>();
-		self.samplers = Map<i64, VkSampler>();
-		self.renderPipelines = Map<i64, VkRenderPipelineEntry>();
-		self.computePipelines = Map<i64, VkComputePipelineEntry>();
+	VkObjects() {
+		self.buffers = SlotList<VkBufferEntry>();
+		self.textures = SlotList<VkTextureEntry>();
+		self.samplers = SlotList<VkSampler>();
+		self.renderPipelines = SlotList<VkRenderPipelineEntry>();
+		self.computePipelines = SlotList<VkComputePipelineEntry>();
+		self.swapchains = SlotList<VulkanSwapchainState>();
 	}
 
-	i64 nextId() {
-		self.lastId += 1;
-		return self.lastId;
-	}
-
-	VkBufferEntry buffer(i64 id, string op) {
-		VkBufferEntry? found = self.buffers[id];
-		if (found == null) {
-			throw StateError(f"Vulkan {op} references unknown or closed buffer {id}");
+	VkBufferEntry buffer(GpuBufferId id) {
+		VkBufferEntry? entry = self.buffers.at(id.bits);
+		if (entry == null) {
+			throw StateError("the buffer is closed");
 		}
-		return found;
+		return entry;
 	}
 
-	VkTextureEntry texture(i64 id, string op) {
-		VkTextureEntry? found = self.textures[id];
-		if (found == null) {
-			throw StateError(f"Vulkan {op} references unknown or closed texture {id}");
+	VkTextureEntry texture(GpuTextureId id) {
+		VkTextureEntry? entry = self.textures.at(id.bits);
+		if (entry == null) {
+			throw StateError("the texture is closed");
 		}
-		return found;
+		return entry;
+	}
+
+	/// Destroys everything. The device must be idle.
+	void destroyAll(VkDevice dev) {
+		for p in self.renderPipelines.items {
+			if (p != null) {
+				vkDestroyPipeline(dev, p.pipeline, null);
+			}
+		}
+		for p in self.computePipelines.items {
+			if (p != null) {
+				vkDestroyPipeline(dev, p.pipeline, null);
+			}
+		}
+		for s in self.samplers.items {
+			if (s != null) {
+				vkDestroySampler(dev, s, null);
+			}
+		}
+		for t in self.textures.items {
+			if (t != null) {
+				VkRetired.ofTexture(0, t).destroy(dev);
+			}
+		}
+		for b in self.buffers.items {
+			if (b != null) {
+				VkRetired.ofBuffer(0, b).destroy(dev);
+			}
+		}
+		self.renderPipelines.clear();
+		self.computePipelines.clear();
+		self.samplers.clear();
+		self.textures.clear();
+		self.buffers.clear();
 	}
 }
 

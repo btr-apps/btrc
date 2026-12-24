@@ -1,7 +1,7 @@
 //! Renderer for `Library.GPU.Commands`: emits tagged-union `GpuCommand` and pass-requirement queries.
 
 @render("file",
-	body = "//! Generated tagged-union GPU command stream and pass-state requirement queries. Do not edit.\n\nimport Library.GPU.PipelineState;\n\n{@enum_decl}\n\n{@fn_req_render}\n\n{@fn_req_compute}\n\n{@fn_outside}\n\n{@fn_opcode}\n\n{@fn_name}\n")
+	body = "//! Generated tagged-union GPU command stream and pass-state requirement queries. Do not edit.\n\nimport Library.GPU.Handles;\nimport Library.GPU.PipelineState;\n\n{@enum_decl}\n\n{@fn_req_render}\n\n{@fn_req_compute}\n\n{@fn_outside}\n\n{@fn_opcode}\n\n{@fn_name}\n")
 render file;
 
 @render("enum_decl",

@@ -482,9 +482,6 @@ class SoftwareComputeRunner {
 	}
 
 	void dispatch(SoftwareComputePipelineData pipe, i32 groupsX, i32 groupsY, i32 groupsZ) {
-		if (i64(groupsX) * i64(pipe.workgroupX) > i64(I32_MAX) || i64(groupsY) * i64(pipe.workgroupY) > i64(I32_MAX) || i64(groupsZ) * i64(pipe.workgroupZ) > i64(I32_MAX)) {
-			throw InvalidArgumentError("compute dispatch global thread grid overflows i32");
-		}
 		Function<void(SoftwareComputeContext)>? fn = pipe.kernel;
 		if (fn == null) {
 			throw StateError(f"no software shader is registered as '{pipe.entryPoint}'");

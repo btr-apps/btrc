@@ -1,0 +1,200 @@
+//! MetalResources: the Metal objects of a device's open resources, and what Metal tells of a pipeline's bindings.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.Handles;
+import Library.GPU.MetalSwapchain;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawMetal;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+import Library.GPU.ShaderModule;
+
+const i64 MTL_BINDING_BUFFER = 0;
+const i64 MTL_BINDING_TEXTURE = 2;
+const i64 MTL_BINDING_SAMPLER = 3;
+const u64 MTL_BINDING_READ_ONLY = 0;
+const u64 MTL_STORAGE_MODE_PRIVATE = 2;
+/// Vertex buffer slot `s` is Metal's buffer index `30 - s`, so the indexes below 23 are free for the shaders' buffers.
+const u64 MTL_VB_BASE_INDEX = 30;
+const u64 MTL_FIRST_VERTEX_BUFFER_INDEX = 23;
+
+/// The Metal buffer index of vertex buffer slot `slot`.
+@inline @realtime u64 metalVertexBufferIndex(i32 slot) {
+	return MTL_VB_BASE_INDEX - u64(slot);
+}
+
+/// A buffer, in memory that the CPU and the GPU share.
+class MetalBufferEntry {
+	MtlObject buffer;
+	// Where the CPU sees the buffer. It stays the same for as long as the buffer exists.
+	RawVoidPtr memory;
+	i64 byteLength;
+	// Number of the last committed command buffer that uses this one.
+	i64 lastCommit = 0;
+
+	MetalBufferEntry(MtlObject buffer, i64 byteLength) {
+		self.buffer = buffer;
+		self.memory = MTLBuffer_contents(buffer);
+		self.byteLength = byteLength;
+	}
+}
+
+/// A texture. A swapchain's has a Metal texture only while its frame is acquired.
+class MetalTextureEntry {
+	MtlObject? texture;
+	// The same texels in the linear form of an sRGB format, once a copy needed them.
+	MtlObject? linearView = null;
+	GpuTextureDesc desc;
+	Vector<MipLevelLayout> mips;
+
+	MetalTextureEntry(MtlObject? texture, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+		self.texture = texture;
+		self.desc = desc;
+		self.mips = mips;
+	}
+
+	MtlObject live() {
+		MtlObject? t = self.texture;
+		if (t == null) {
+			throw StateError("the swapchain's frame isn't acquired");
+		}
+		return t;
+	}
+
+	/// The texture for a copy, for which Metal wants the same format on both sides. An sRGB format and its linear
+	/// form have the same bytes.
+	MtlObject liveLinear() {
+		MtlObject whole = self.live();
+		if (!isSrgbFormat(self.desc.format)) {
+			return whole;
+		}
+		MtlObject? made = self.linearView || MTLTexture_newTextureViewWithPixelFormat(whole, u64(metalPixelFormat(linearFormat(self.desc.format))));
+		if (made == null) {
+			throw StateError("MTLTexture.newTextureViewWithPixelFormat: returned null");
+		}
+		self.linearView = made;
+		return made;
+	}
+
+	/// The layout of `mipLevel` in memory.
+	MipLevelLayout mipAt(i32 mipLevel) {
+		if (mipLevel < 0 || i64(mipLevel) >= self.mips.length) {
+			throw IndexError(i64(mipLevel), self.mips.length);
+		}
+		return self.mips[i64(mipLevel)];
+	}
+}
+
+class MetalRenderPipelineEntry {
+	MtlObject pso;
+	MtlObject? depthStencilState;
+	RenderPipelineDesc desc;
+
+	MetalRenderPipelineEntry(MtlObject pso, MtlObject? depthStencilState, RenderPipelineDesc desc) {
+		self.pso = pso;
+		self.depthStencilState = depthStencilState;
+		self.desc = desc;
+	}
+}
+
+/// A compute pipeline and the size of its workgroups, which Metal wants with each dispatch.
+class MetalComputePipelineEntry {
+	MtlObject pso;
+	i32 workgroupX;
+	i32 workgroupY;
+	i32 workgroupZ;
+
+	MetalComputePipelineEntry(MtlObject pso, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+		self.pso = pso;
+		self.workgroupX = workgroupX;
+		self.workgroupY = workgroupY;
+		self.workgroupZ = workgroupZ;
+	}
+}
+
+/// The Metal objects of the open resources, by the slot of their IDs.
+class MetalObjects {
+	SlotList<MetalBufferEntry> buffers;
+	SlotList<MetalTextureEntry> textures;
+	SlotList<MtlObject> samplers;
+	SlotList<MetalRenderPipelineEntry> renderPipelines;
+	SlotList<MetalComputePipelineEntry> computePipelines;
+	// The swapchain that a texture belongs to, if it's one's.
+	SlotList<MetalSwapchainState> swapchains;
+	bool closed = false;
+
+	MetalObjects() {
+		self.buffers = SlotList<MetalBufferEntry>();
+		self.textures = SlotList<MetalTextureEntry>();
+		self.samplers = SlotList<MtlObject>();
+		self.renderPipelines = SlotList<MetalRenderPipelineEntry>();
+		self.computePipelines = SlotList<MetalComputePipelineEntry>();
+		self.swapchains = SlotList<MetalSwapchainState>();
+	}
+
+	MetalBufferEntry buffer(GpuBufferId id) {
+		MetalBufferEntry? entry = self.buffers.at(id.bits);
+		if (entry == null) {
+			throw StateError("the buffer is closed");
+		}
+		return entry;
+	}
+
+	MetalTextureEntry texture(GpuTextureId id) {
+		MetalTextureEntry? entry = self.textures.at(id.bits);
+		if (entry == null) {
+			throw StateError("the texture is closed");
+		}
+		return entry;
+	}
+
+	MtlObject sampler(GpuSamplerId id) {
+		MtlObject? state = self.samplers.at(id.bits);
+		if (state == null) {
+			throw StateError("the sampler is closed");
+		}
+		return state;
+	}
+
+	@noThrow void close() {
+		self.closed = true;
+		self.swapchains.clear();
+		self.buffers.clear();
+		self.textures.clear();
+		self.samplers.clear();
+		self.renderPipelines.clear();
+		self.computePipelines.clear();
+	}
+}
+
+/// Adds to `found` the bindings that a compiled function uses, as Metal reflects them. Those of a vertex function
+/// include the vertex buffers.
+void addMetalNeeds(Vector<GpuBindingNeed> found, MtlObject? bindings, i32 stage, bool vertex = false) {
+	if (bindings == null) {
+		return;
+	}
+	u64 count = NSArray_count(bindings);
+	for (u64 i = 0; i < count; i += 1) {
+		MtlObject? binding = NSArray_objectAtIndex(bindings, i);
+		if (binding == null || !MTLBinding_isUsed(binding)) {
+			continue;
+		}
+		i64 type = MTLBinding_type(binding);
+		u64 index = MTLBinding_index(binding);
+		bool readOnly = MTLBinding_access(binding) == MTL_BINDING_READ_ONLY;
+		if (type == MTL_BINDING_BUFFER) {
+			if (!vertex || index < MTL_FIRST_VERTEX_BUFFER_INDEX) {
+				ShaderBindingKind kind = readOnly ? ShaderBindingKind.Buffer : ShaderBindingKind.StorageBuffer;
+				found.push(GpuBindingNeed(stage, i32(index), kind, readOnly, i64(MTLBufferBinding_bufferDataSize(binding))));
+			}
+		} else if (type == MTL_BINDING_TEXTURE) {
+			found.push(GpuBindingNeed(stage, i32(index), readOnly ? ShaderBindingKind.Texture : ShaderBindingKind.StorageTexture, readOnly, 0));
+		} else if (type == MTL_BINDING_SAMPLER) {
+			found.push(GpuBindingNeed(stage, i32(index), ShaderBindingKind.Sampler, true, 0));
+		} else {
+			throw InvalidArgumentError(f"argument {index} of the Metal function is neither a buffer, a texture nor a sampler, and nothing can be bound to it");
+		}
+	}
+}

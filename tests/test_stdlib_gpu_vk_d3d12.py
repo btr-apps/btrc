@@ -148,7 +148,7 @@ void main() {
 \t\tdxil.fill(0);
 \t\tstorageBuf.writeBytes(0, dxil);
 \t\tuniformBuf.writeBytes(0, dxil);
-\t\ttexArr = d3d.createTextureWithDesc(GpuTextureDesc(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2Array, 4, 2, 1, "arr"));
+\t\ttexArr = d3d.createTextureWithDesc(GpuTextureDesc(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2Array, 2, 4, 1, "arr"));
 \t\trt0 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt0");
 \t\trt1 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt1");
 \t\tdepth = d3d.createTexture(32, 32, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
@@ -366,6 +366,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
+import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -559,10 +560,9 @@ void main() {
 }
 """
 
-LIVE_D3D12_SRC = """import Library.GPU.NativeDevice;
-import LiveD3d12.RawHlsl;
-""" + LIVE_SCENES_SRC + """
-ShaderModule kernel(string name, GpuShaderStage stage, string profile, string source, i32 group = 1) {
+# Compiles HLSL with the compiler that comes with Windows.
+HLSL_KERNEL_SRC = """
+MemoryRange<u8> compileHlsl(string name, string profile, string source) {
 \tvar (status, code, errors) = D3DCompile(source.toBytes(), null, null, null, "main", profile, 0, 0);
 \tID3DBlob? blob = code || errors;
 \tif (blob == null) {
@@ -573,7 +573,15 @@ ShaderModule kernel(string name, GpuShaderStage stage, string profile, string so
 \tif (code == null) {
 \t\tthrow StateError(f"D3DCompile {name}: {string.fromBytes(made)}");
 \t}
-\treturn ShaderModule.fromDxil(name, stage, made, group);
+\treturn made;
+}
+"""
+
+LIVE_D3D12_SRC = """import Library.GPU.NativeDevice;
+import LiveD3d12.RawHlsl;
+""" + LIVE_SCENES_SRC + HLSL_KERNEL_SRC + """
+ShaderModule kernel(string name, GpuShaderStage stage, string profile, string source, i32 group = 1) {
+\treturn ShaderModule.fromDxil(name, stage, compileHlsl(name, profile, source), group);
 }
 
 void main() {
@@ -761,7 +769,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         self.assertEqual(lines, [
             "compute differs by 0",
             "submit returns early: true, kernel ran: true, later write: 77",
-            "CUDA kernel argument 0 is missing: slot n is argument n",
+            "the shader's buffer 0 isn't bound",
             "allocations in 20 frames: 0",
         ])
 
@@ -816,33 +824,41 @@ def find_wine() -> Path | None:
     return None
 
 
+def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
+    """A Windows program of `source`, which can import `<name>.RawHlsl` to compile HLSL."""
+    app = make_gpu_app(tmp, name, source)
+    (app / "btrc.toml").write_text(HLSL_TOML.replace("LiveD3d12", name))
+    (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
+    exe = tmp / f"{name}.exe"
+    with cross_target_sdkroot("windows", tmp) as inc:
+        res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
+        if res.diagnostics:
+            raise RuntimeError("\n".join(map(str, res.diagnostics)))
+        libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
+        link = [str(find_zig_bin()), "cc", "-target", "x86_64-windows-gnu", "-municode", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
+        made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
+        if made.returncode:
+            raise RuntimeError(made.stderr)
+    return exe
+
+
+def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str]:
+    """Runs `exe` on Windows, or with Wine and no display."""
+    wine = find_wine()
+    env = {k: x for k, x in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
+    return subprocess.run([str(wine), str(exe)] if wine else [str(exe)], capture_output=True, text=True, timeout=300, env=env)
+
+
 @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
 class GpuD3d12LiveTests(unittest.TestCase):
     def test_d3d12_gpu_agrees_with_the_software_device(self):
         """The scenes of the Vulkan test on Direct3D 12, without a window."""
-        zig, wine = find_zig_bin(), find_wine()
-        if zig is None:
-            self.skipTest("found no zig to link a Windows program with")
-        if wine is None and sys.platform != "win32":
-            self.skipTest("found no Wine")
+        if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
+            self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            app = make_gpu_app(tmp, "LiveD3d12", LIVE_D3D12_SRC)
-            (app / "btrc.toml").write_text(HLSL_TOML)
-            (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
-            exe = tmp / "live.exe"
-            with cross_target_sdkroot("windows", tmp) as inc:
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
-                if res.diagnostics:
-                    raise RuntimeError("\n".join(map(str, res.diagnostics)))
-                libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
-                link = [str(zig), "cc", "-target", "x86_64-windows-gnu", "-municode", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
-                made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
-                if made.returncode:
-                    raise RuntimeError(made.stderr)
-            env = {k: x for k, x in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-            env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
-            proc = subprocess.run([str(wine), str(exe)] if wine else [str(exe)], capture_output=True, text=True, timeout=300, env=env)
+            proc = run_windows_program(build_d3d12_program(tmp, "LiveD3d12", LIVE_D3D12_SRC), tmp)
         if "Direct3D 12 found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

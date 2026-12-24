@@ -235,34 +235,37 @@ import Library.GPU.Commands;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.Queue;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 
 void main() {
+	GpuBufferId b1 = GpuBufferId.of(1);
 	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
-	bool metaOk = requiresRenderPass(GpuCommand.SetRenderPipeline(1))
-		&& !requiresComputePass(GpuCommand.SetRenderPipeline(1))
-		&& requiresComputePass(GpuCommand.SetComputePipeline(2))
-		&& !requiresRenderPass(GpuCommand.SetComputePipeline(2))
+	bool metaOk = requiresRenderPass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
+		&& !requiresComputePass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
+		&& requiresComputePass(GpuCommand.SetComputePipeline(GpuComputePipelineId()))
+		&& !requiresRenderPass(GpuCommand.SetComputePipeline(GpuComputePipelineId()))
 		&& requiresRenderPass(GpuCommand.Draw(3, 1, 0, 0))
 		&& requiresComputePass(GpuCommand.Dispatch(1, 1, 1))
-		&& allowedOutsidePass(GpuCommand.CopyBufferToBuffer(1, 0, 2, 0, 16))
+		&& allowedOutsidePass(GpuCommand.CopyBufferToBuffer(b1, 0, b1, 0, 16))
 		&& commandName(GpuCommand.EndRenderPass) == "END_RENDER_PASS"
-		&& commandOpcode(GpuCommand.BufferBarrier(1, GpuResourceState.Undefined, GpuResourceState.CopySrc)) == 19;
+		&& commandOpcode(GpuCommand.BufferBarrier(b1, GpuResourceState.Undefined, GpuResourceState.CopySrc)) == 19;
 
 	// 2. Encoder pass state machine + NaN/Inf viewport rejection.
 	GpuCommandEncoder bad = GpuCommandEncoder("neg");
 	bool encErrs = true;
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	bad.beginRenderPass(1);
-	try { bad.beginRenderPass(1); encErrs = false; } catch (StateError e) {}
+	bad.beginRenderPass(GpuTextureId.of(1));
+	try { bad.beginRenderPass(GpuTextureId.of(1)); encErrs = false; } catch (StateError e) {}
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	try { bad.copyBufferToBuffer(1, 0, 2, 0, 4); encErrs = false; } catch (StateError e) {}
+	try { bad.copyBufferToBuffer(b1, 0, b1, 0, 4); encErrs = false; } catch (StateError e) {}
 	try { bad.setViewport(0.0, 0.0, 0.0, 100.0); encErrs = false; } catch (InvalidArgumentError e) {}
 	f32 nanF = f32(Math.nan());
 	f32 infF = f32(Math.inf());
@@ -296,12 +299,12 @@ void main() {
 	try {
 		try { dev.createBuffer(I64_MAX, BUFFER_USAGE_STORAGE, 256).close(); guardsOk = false; } catch (InvalidArgumentError e) {}
 		// Buffer logical length 300, alignedByteLength 512: padding [300, 512) must NEVER be accessible!
-		GpuBuffer padBuf = dev.createBuffer(300, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_VERTEX, 256, "pad");
+		GpuBuffer padBuf = dev.createBuffer(300, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_VERTEX | BUFFER_USAGE_STORAGE, 256, "pad");
 		try {
 			// readBytes validates bounds BEFORE allocating (requesting I64_MAX must throw IndexError, not OutOfMemory!).
 			try { padBuf.readBytes(0, I64_MAX); guardsOk = false; } catch (IndexError e) {}
 			try { padBuf.readBytes(250, 100); guardsOk = false; } catch (IndexError e) {}
-			GpuBuffer dstBuf = dev.createBuffer(1024, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_INDEX, 256, "dst");
+			GpuBuffer dstBuf = dev.createBuffer(1024, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_INDEX | BUFFER_USAGE_STORAGE, 256, "dst");
 			try {
 				// Copy into hidden alignment padding [300, 512) must fail with IndexError!
 				GpuCommandEncoder padCopy = dev.createCommandEncoder("padOob");
@@ -339,8 +342,8 @@ void main() {
 					}
 					GpuPipelineDesc rpDesc = GpuPipelineDesc("ui", GpuFormat.RGBA8Unorm);
 					bool descDefaultsEmpty = rpDesc.vertexEntry == "" && rpDesc.pixelEntry == "";
-					i64 closedRpId = 0;
-					i64 closedCpId = 0;
+					GpuRenderPipelineId closedRpId = GpuRenderPipelineId();
+					GpuComputePipelineId closedCpId = GpuComputePipelineId();
 					GpuRenderPipeline rp = dev.createRenderPipelineFromDesc(RenderPipelineDesc("ui", null, null, "outsideVert", "whiteFrag", null, null, GpuFormat.RGBA8Unorm));
 					try {
 					closedRpId = rp.id;
@@ -378,9 +381,9 @@ void main() {
 					enc.copyBufferToTexture(padBuf.id, 0, 16, tex.id, 1, 0, 0, 2, 2);
 					enc.beginComputePass();
 					enc.setComputePipeline(cp.id);
-					enc.setBindGroup(0, dstBuf.id);
-					enc.setBindGroup(0, tex.id);
-					enc.setBindGroup(15, padBuf.id);
+					enc.bindBuffer(0, dstBuf.id);
+					enc.bindTexture(0, tex.id);
+					enc.bindBuffer(15, padBuf.id);
 					enc.dispatch(2, 1, 1);
 					enc.endComputePass();
 					GpuCommandBuffer built = enc.finish();
@@ -395,7 +398,7 @@ void main() {
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
 						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
 						&& dev.bufferState(padBuf.id) == GpuResourceState.CopySrc
-						&& dev.bufferState(999999) == null;
+						&& dev.bufferState(GpuBufferId()) == null;
 
 					// Mismatched barrier, DrawIndexed without index buffer, bindGroup/vertexSlot limit OOB, huge rowPitch.
 					GpuCommandEncoder badB = dev.createCommandEncoder("badB");
@@ -417,7 +420,7 @@ void main() {
 
 					GpuCommandEncoder badBg = dev.createCommandEncoder("badBg");
 					badBg.beginComputePass();
-					badBg.setBindGroup(dev.limits.maxBindGroups, dstBuf.id);
+					badBg.bindBuffer(dev.limits.maxBindGroups, dstBuf.id);
 					badBg.endComputePass();
 					try { dev.queue.submit(badBg.finish()); guardsOk = false; } catch (IndexError e) {}
 

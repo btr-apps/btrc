@@ -23,34 +23,75 @@ from btrc import build  # noqa: E402
 LANGUAGE = ROOT / "spec"
 STDLIB_GPU = ROOT / "stdlib" / "GPU"
 
+# The declarations that the CUDA backend uses, in the form of CUDA 13's `cuda.h`: a plain name is a macro for the newest
+# version of its function, and the older versions only show to NVIDIA's own code.
 CUDA_H = """#ifndef BTRC_CUDA_H
 #define BTRC_CUDA_H
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__CUDA_API_VERSION_INTERNAL) || defined(CUDA_API_PER_THREAD_DEFAULT_STREAM)
+#define __CUDA_API_PER_THREAD_DEFAULT_STREAM
+#define __CUDA_API_PTSZ(api) api ## _ptsz
+#else
+#define __CUDA_API_PTSZ(api) api
+#endif
+#define cuDeviceTotalMem cuDeviceTotalMem_v2
+#define cuCtxCreate cuCtxCreate_v4
+#define cuCtxDestroy cuCtxDestroy_v2
+#define cuMemAlloc cuMemAlloc_v2
+#define cuMemFree cuMemFree_v2
+#define cuMemAllocHost cuMemAllocHost_v2
+#if defined(__CUDA_API_PER_THREAD_DEFAULT_STREAM)
+#define cuMemcpyAsync __CUDA_API_PTSZ(cuMemcpyAsync)
+#define cuStreamSynchronize __CUDA_API_PTSZ(cuStreamSynchronize)
+#define cuEventRecord __CUDA_API_PTSZ(cuEventRecord)
+#define cuLaunchKernel __CUDA_API_PTSZ(cuLaunchKernel)
+#endif
+#ifdef _WIN32
+#define CUDAAPI __stdcall
+#else
 #define CUDAAPI
-typedef int CUdevice;
-typedef uint64_t CUdeviceptr;
+#endif
+#if defined(_WIN64) || defined(__LP64__)
+typedef unsigned long long CUdeviceptr_v2;
+#else
+typedef unsigned int CUdeviceptr_v2;
+#endif
+typedef CUdeviceptr_v2 CUdeviceptr;
+typedef int CUdevice_v1;
+typedef CUdevice_v1 CUdevice;
 typedef struct CUctx_st *CUcontext;
 typedef struct CUmod_st *CUmodule;
 typedef struct CUfunc_st *CUfunction;
 typedef struct CUstream_st *CUstream;
 typedef struct CUevent_st *CUevent;
-typedef enum cudaError_enum { CUDA_SUCCESS = 0, CUDA_ERROR_NOT_READY = 600 } CUresult;
+typedef enum CUdevice_attribute_enum { CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK = 1, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X = 2, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z = 7 } CUdevice_attribute;
+typedef struct CUexecAffinityParam_st CUexecAffinityParam;
+typedef struct CUctxCigParam_st CUctxCigParam;
+typedef struct CUctxCreateParams_st {
+    CUexecAffinityParam *execAffinityParams;
+    int numExecAffinityParams;
+    CUctxCigParam *cigParams;
+} CUctxCreateParams;
+typedef enum cudaError_enum { CUDA_SUCCESS = 0, CUDA_ERROR_INVALID_VALUE = 1, CUDA_ERROR_NOT_READY = 600 } CUresult;
 CUresult CUDAAPI cuInit(unsigned int Flags);
 CUresult CUDAAPI cuDeviceGet(CUdevice *device, int ordinal);
 CUresult CUDAAPI cuDeviceGetName(char *name, int len, CUdevice dev);
-CUresult CUDAAPI cuDeviceTotalMem_v2(size_t *bytes, CUdevice dev);
-CUresult CUDAAPI cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev);
-CUresult CUDAAPI cuCtxDestroy_v2(CUcontext ctx);
+CUresult CUDAAPI cuDeviceGetAttribute(int *pi, CUdevice_attribute attrib, CUdevice dev);
+CUresult CUDAAPI cuDeviceTotalMem(size_t *bytes, CUdevice dev);
+CUresult CUDAAPI cuCtxCreate(CUcontext *pctx, CUctxCreateParams *ctxCreateParams, unsigned int flags, CUdevice dev);
+CUresult CUDAAPI cuCtxDestroy(CUcontext ctx);
 CUresult CUDAAPI cuCtxSetCurrent(CUcontext ctx);
-CUresult CUDAAPI cuMemAlloc_v2(CUdeviceptr *dptr, size_t bytesize);
-CUresult CUDAAPI cuMemFree_v2(CUdeviceptr dptr);
-CUresult CUDAAPI cuMemAllocHost_v2(void **pp, size_t bytesize);
+CUresult CUDAAPI cuMemAlloc(CUdeviceptr *dptr, size_t bytesize);
+CUresult CUDAAPI cuMemFree(CUdeviceptr dptr);
+CUresult CUDAAPI cuMemAllocHost(void **pp, size_t bytesize);
 CUresult CUDAAPI cuMemFreeHost(void *p);
 CUresult CUDAAPI cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount, CUstream hStream);
 CUresult CUDAAPI cuModuleLoadData(CUmodule *module, const void *image);
 CUresult CUDAAPI cuModuleUnload(CUmodule hmod);
 CUresult CUDAAPI cuModuleGetFunction(CUfunction *hfunc, CUmodule hmod, const char *name);
+CUresult CUDAAPI cuFuncGetParamCount(CUfunction func, size_t *paramCount);
+CUresult CUDAAPI cuFuncGetParamInfo(CUfunction func, size_t paramIndex, size_t *paramOffset, size_t *paramSize);
 CUresult CUDAAPI cuLaunchKernel(CUfunction f, unsigned int gridDimX, unsigned int gridDimY, unsigned int gridDimZ, unsigned int blockDimX, unsigned int blockDimY, unsigned int blockDimZ, unsigned int sharedMemBytes, CUstream hStream, void **kernelParams, void **extra);
 CUresult CUDAAPI cuStreamCreate(CUstream *phStream, unsigned int Flags);
 CUresult CUDAAPI cuStreamSynchronize(CUstream hStream);
@@ -58,6 +99,12 @@ CUresult CUDAAPI cuEventCreate(CUevent *phEvent, unsigned int Flags);
 CUresult CUDAAPI cuEventRecord(CUevent hEvent, CUstream hStream);
 CUresult CUDAAPI cuEventQuery(CUevent hEvent);
 CUresult CUDAAPI cuEventSynchronize(CUevent hEvent);
+#if defined(__CUDA_API_VERSION_INTERNAL)
+#undef cuCtxCreate
+#undef cuDeviceTotalMem
+CUresult CUDAAPI cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev);
+CUresult CUDAAPI cuDeviceTotalMem_v2(size_t *bytes, CUdevice dev);
+#endif
 #endif
 """
 
@@ -457,7 +504,7 @@ void main() {
 
 # What 20 frames allocate once every ring has been filled. `readings` counts how often a frame reads the clock.
 FRAME_COUNT_SRC = """
-void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, i64 target, MemoryRange<u8> word, MemoryRange<u8> tint) {
+void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, GpuTextureId target, MemoryRange<u8> word, MemoryRange<u8> tint) {
 \tenc.reset();
 \tenc.beginComputePass();
 \tenc.setComputePipeline(mix.id);
@@ -494,6 +541,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\tMemoryRange<u8> tint = MemoryRange.allocate<u8>(16);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("frame");
 \t\tGpuCommandBuffer cmd = GpuCommandBuffer.empty("frame");
+\t\t// Reading the clock makes an object until the clock on the system branch, which returns a value, is merged.
 \t\tClock.monotonicNanos();
 \t\ti64 before = Runtime.allocationCount();
 \t\tClock.monotonicNanos();
@@ -504,7 +552,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\t\t}
 \t\t\tSwapchainFrame? frame = chain == null ? null : chain.acquireNextDrawable(dev.queue.poll());
 \t\t\ta.writeBytes(0, bytes);
-\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? 0 : frame.textureId, word, tint);
+\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? GpuTextureId() : frame.textureId, word, tint);
 \t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
 \t\t\t// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
 \t\t\tdev.queue.waitFor(f < 19 ? ticket - 2 : ticket);
@@ -525,6 +573,7 @@ i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, Sha
 ALLOCATIONS_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -650,6 +699,7 @@ class GpuXplatTests(unittest.TestCase):
         """On macOS, `openNativeDevice()` selects live Apple Metal and `createForBackend(Software)` selects Software."""
         src = (
             "import Library.GPU.Device;\n"
+            "import Library.GPU.Handles;\n"
             "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineDesc;\n"
             "import Library.GPU.PipelineState;\n"
@@ -670,13 +720,13 @@ class GpuXplatTests(unittest.TestCase):
             "\tbool valEq = (GpuLimits() == GpuLimits())\n"
             "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"
             "\t\t&& (TileKey(2, 3, 4, 1) != TileKey(2, 3, 5, 1))\n"
-            "\t\t&& (ColorAttachmentDesc(1) == ColorAttachmentDesc(1))\n"
+            "\t\t&& (ColorAttachmentDesc(GpuTextureId.of(1)) == ColorAttachmentDesc(GpuTextureId.of(1)))\n"
             "\t\t&& (VertexAttributeDesc(0, 0, 0, VertexFormat.Float4) == VertexAttributeDesc(0, 0, 0, VertexFormat.Float4))\n"
             "\t\t&& (StencilFaceState() == StencilFaceState());\n"
             "\tbool badClearRejected = false;\n"
             "\ttry {\n"
-            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(1, GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
-            "\t\tvalEq = valEq && bad.textureId == 1;\n"
+            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(GpuTextureId.of(1), GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
+            "\t\tvalEq = valEq && bad.textureId == GpuTextureId.of(1);\n"
             "\t} catch (InvalidArgumentError ignored) {\n"
             "\t\tbadClearRejected = true;\n"
             "\t}\n"

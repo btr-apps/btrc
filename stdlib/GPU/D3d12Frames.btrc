@@ -30,6 +30,21 @@ struct D3d12Place {
 	}
 }
 
+/// A write to GPU memory that waits for the next submission: its bytes are in upload memory already.
+struct D3d12Upload {
+	D3d12BufferEntry target;
+	i64 offset;
+	D3d12Place source;
+	i64 byteCount;
+
+	@inline @noThrow D3d12Upload(D3d12BufferEntry target, i64 offset, D3d12Place source, i64 byteCount) {
+		self.target = target;
+		self.offset = offset;
+		self.source = source;
+		self.byteCount = byteCount;
+	}
+}
+
 /// Mapped memory for what one submission uploads. It allocates only when no earlier one needed as much.
 class D3d12UploadArena {
 	Vector<D3d12BufferEntry> chunks;
@@ -138,10 +153,23 @@ class D3d12ShaderHeaps {
 	}
 }
 
+/// The memory for the commands of one list in one submission.
+class D3d12CommandMemory {
+	ID3D12CommandAllocator allocator;
+
+	D3d12CommandMemory(ID3D12Device dev) {
+		self.allocator = createD3d12Allocator(dev);
+	}
+}
+
+ID3D12CommandAllocator createD3d12Allocator(ID3D12Device dev) {
+	return D3D12Device_createCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, iidID3D12CommandAllocator());
+}
+
 /// Everything one submission needs from recording until the GPU has run it.
 class D3d12SubmitSlot {
-	ID3D12CommandAllocator commands;
-	ID3D12CommandAllocator uploadCommands;
+	D3d12CommandMemory commands;
+	D3d12CommandMemory uploadCommands;
 	D3d12UploadArena arena;
 	D3d12ShaderHeaps views;
 	D3d12ShaderHeaps samplers;
@@ -159,8 +187,8 @@ class D3d12SubmitSlot {
 		D3d12QueryHeapDesc qd = D3d12QueryHeapDesc();
 		qd.setType(D3D12_QUERY_HEAP_TYPE_TIMESTAMP);
 		qd.setCount(2);
-		self.commands = D3D12Device_createCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, iidID3D12CommandAllocator());
-		self.uploadCommands = D3D12Device_createCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, iidID3D12CommandAllocator());
+		self.commands = D3d12CommandMemory(dev);
+		self.uploadCommands = D3d12CommandMemory(dev);
 		self.arena = D3d12UploadArena();
 		self.views = D3d12ShaderHeaps(dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_VIEW_CHUNK);
 		self.samplers = D3d12ShaderHeaps(dev, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_SAMPLER_CHUNK);
@@ -174,9 +202,11 @@ class D3d12List {
 	ID3D12GraphicsCommandList commands;
 	ID3D12CommandListArray array;
 	bool open = false;
+	// Whether it couldn't be closed. Such a list is lost, and so is the memory that it records into.
+	bool failed = false;
 
-	D3d12List(ID3D12Device dev, ID3D12CommandAllocator allocator) {
-		ID3D12GraphicsCommandList made = D3D12Device_createCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, null, iidID3D12GraphicsCommandList());
+	D3d12List(ID3D12Device dev, D3d12CommandMemory memory) {
+		ID3D12GraphicsCommandList made = createD3d12List(dev, memory.allocator);
 		D3D12CmdList_close(made);
 		ID3D12CommandListArray one = ID3D12CommandListArray(1);
 		one.set(0, made);
@@ -184,18 +214,34 @@ class D3d12List {
 		self.array = one;
 	}
 
-	void begin(ID3D12CommandAllocator allocator) {
-		D3D12CmdAlloc_reset(allocator);
-		D3D12CmdList_reset(self.commands, allocator, null);
+	/// Starts recording into `memory`, whose last commands the GPU has finished.
+	void begin(ID3D12Device dev, D3d12CommandMemory memory) {
+		if (self.failed) {
+			ID3D12CommandAllocator allocator = createD3d12Allocator(dev);
+			ID3D12GraphicsCommandList made = createD3d12List(dev, allocator);
+			memory.allocator = allocator;
+			self.commands = made;
+			self.array.set(0, made);
+			self.failed = false;
+		} else {
+			D3D12CmdAlloc_reset(memory.allocator);
+			D3D12CmdList_reset(self.commands, memory.allocator, null);
+		}
 		self.open = true;
 	}
 
 	void close() {
 		if (self.open) {
 			self.open = false;
+			self.failed = true;
 			D3D12CmdList_close(self.commands);
+			self.failed = false;
 		}
 	}
+}
+
+ID3D12GraphicsCommandList createD3d12List(ID3D12Device dev, ID3D12CommandAllocator allocator) {
+	return D3D12Device_createCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, null, iidID3D12GraphicsCommandList());
 }
 
 /// The device's queue. It numbers submissions with consecutive serials, which are also the values of its
@@ -211,11 +257,14 @@ class D3d12SubmitQueue {
 	D3d12List list;
 	// Runs right before `list`: writes to GPU memory since the last submission.
 	D3d12List uploads;
+	Vector<D3d12Upload> staged;
 	i64 stagedBytes = 0;
 	Vector<D3d12Retired> retired;
 	FinishTimes finishTimes;
 	DeviceClock clock;
 	i64 lastSerial = 0;
+	// The last serial that the fence was told of.
+	i64 signaledSerial = 0;
 	i64 finishedSerial = 0;
 	i64 finishedTicket = 0;
 
@@ -229,6 +278,7 @@ class D3d12SubmitQueue {
 		self.slots = ring;
 		self.list = D3d12List(gpu.device, firstSlot.commands);
 		self.uploads = D3d12List(gpu.device, firstSlot.uploadCommands);
+		self.staged = Vector<D3d12Upload>();
 		self.retired = Vector<D3d12Retired>();
 		self.finishTimes = FinishTimes();
 		self.clock = DeviceClock();
@@ -272,7 +322,7 @@ class D3d12SubmitQueue {
 		D3d12SubmitSlot slot = self.nextSlot();
 		slot.views.reset();
 		slot.samplers.reset();
-		self.list.begin(slot.commands);
+		self.list.begin(self.gpu.device, slot.commands);
 		D3D12CmdList_endQuery(self.list.commands, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0);
 		return slot;
 	}
@@ -289,13 +339,18 @@ class D3d12SubmitQueue {
 			throw StateError("Direct3D 12 upload memory is not mapped");
 		}
 		memory.writeBytesRangeAt(place.offset, src, srcOffset, byteCount);
-		if (!self.uploads.open) {
-			self.uploads.begin(slot.uploadCommands);
-		}
-		// A buffer in the common state goes to the copy state by itself, and back when the list has run.
-		D3D12CmdList_copyBufferRegion(self.uploads.commands, buffer.resource, u64(dstOffset), place.buffer.resource, u64(place.offset), u64(byteCount));
+		self.staged.push(D3d12Upload(buffer, dstOffset, place, byteCount));
 		self.stagedBytes += byteCount;
 		buffer.sync.lastSerial = self.nextSerial;
+	}
+
+	private void recordUploads(D3d12SubmitSlot slot) {
+		self.uploads.begin(self.gpu.device, slot.uploadCommands);
+		for u in self.staged {
+			// A buffer in the common state goes to the copy state by itself, and back when the list has run.
+			D3D12CmdList_copyBufferRegion(self.uploads.commands, u.target.resource, u64(u.offset), u.source.buffer.resource, u64(u.source.offset), u64(u.byteCount));
+		}
+		self.uploads.close();
 	}
 
 	/// Submits the staged writes without waiting for more commands.
@@ -316,24 +371,54 @@ class D3d12SubmitQueue {
 		self.send(slot, ticket);
 	}
 
-	/// Hands the closed lists to the GPU. Every buffer is back in the common state after each of them.
+	/// Hands the closed lists to the GPU. Every buffer is back in the common state after each of them. If it throws,
+	/// nothing was handed over, and the staged writes stay for the next submission.
 	private void send(D3d12SubmitSlot slot, i64 ticket) {
-		bool staged = self.uploads.open;
-		self.uploads.close();
+		bool uploading = !self.staged.isEmpty;
+		if (uploading) {
+			self.recordUploads(slot);
+		}
 		slot.submittedNs = Clock.monotonicNanos();
-		if (staged) {
+		if (uploading) {
 			D3D12CmdQueue_executeCommandLists(self.gpu.queue, 1, self.uploads.array);
 		}
 		if (slot.timed) {
 			D3D12CmdQueue_executeCommandLists(self.gpu.queue, 1, self.list.array);
 		}
 		self.lastSerial += 1;
+		self.staged.clear();
 		self.stagedBytes = 0;
 		self.next = null;
 		slot.serial = self.lastSerial;
 		slot.ticket = ticket;
 		self.sync.commit(self.lastSerial);
-		D3D12CmdQueue_signal(self.gpu.queue, self.fence, u64(self.lastSerial));
+		self.signalLater();
+	}
+
+	/// Has the fence reach `lastSerial` once the GPU is done with everything before.
+	private void signal() {
+		if (self.signaledSerial < self.lastSerial) {
+			D3D12CmdQueue_signal(self.gpu.queue, self.fence, u64(self.lastSerial));
+			self.signaledSerial = self.lastSerial;
+		}
+	}
+
+	/// `signal` for work that is on its way already, so an error isn't its caller's: `poll` tries again.
+	private void signalLater() {
+		try {
+			self.signal();
+		} catch (IError again) {}
+	}
+
+	/// Gives everything on the queue until now a serial, presents included, and returns it.
+	i64 mark() {
+		if (!self.staged.isEmpty) {
+			self.submitUploads();
+		} else {
+			self.lastSerial += 1;
+			self.signalLater();
+		}
+		return self.lastSerial;
 	}
 
 	/// Drops the command list that `begin` started and puts the resource states back. Staged writes stay
@@ -345,7 +430,7 @@ class D3d12SubmitQueue {
 		} catch (IError again) {
 			// Closing repeats an error in the commands, which the caller already has.
 		}
-		if (!self.uploads.open) {
+		if (self.staged.isEmpty) {
 			self.next = null;
 		}
 	}
@@ -369,13 +454,16 @@ class D3d12SubmitQueue {
 		if (reached == D3D12_FENCE_REMOVED) {
 			throw PlatformError("the Direct3D 12 device was removed", D3D12Device_getRemovedReason(self.gpu.device));
 		}
+		self.signal();
 		i64 before = self.finishedSerial;
 		while (self.finishedSerial < i64(reached)) {
 			D3d12SubmitSlot? oldest = self.slotOf(self.finishedSerial + 1);
-			if (oldest == null) {
-				throw StateError("Direct3D 12 lost track of a submission");
+			if (oldest != null) {
+				self.finish(oldest);
+			} else {
+				// `mark` has no commands.
+				self.finishedSerial += 1;
 			}
-			self.finish(oldest);
 		}
 		if (self.finishedSerial != before) {
 			self.collect();
@@ -384,11 +472,12 @@ class D3d12SubmitQueue {
 
 	/// Blocks until submission `serial` has finished, submitting staged writes that belong to it.
 	void waitForSerial(i64 serial) {
-		if (serial > self.lastSerial && self.uploads.open) {
+		if (serial > self.lastSerial && !self.staged.isEmpty) {
 			self.submitUploads();
 		}
 		i64 last = Math.min(serial, self.lastSerial);
 		if (last > self.finishedSerial) {
+			self.signal();
 			// Without an event the call itself returns once the fence gets there.
 			D3D12Fence_setEventOnCompletion(self.fence, u64(last), null);
 			self.poll();

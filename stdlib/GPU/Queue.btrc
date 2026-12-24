@@ -1,0 +1,191 @@
+//! Queue: submits command buffers to a device, presents frames, and says how far the device is.
+
+import Library.GPU.Backend;
+import Library.GPU.CommandCheck;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.FrameClock;
+import Library.GPU.PipelineDesc;
+
+/// Monotonic atomic GPU timeline fence shared between host and device queue.
+public class GpuFence {
+	Atomic<i64> completed;
+	Atomic<i64> submitted;
+	IGpuBackend? ownerBackend;
+
+	public GpuFence(i64 initialValue = 0, IGpuBackend? backend = null) {
+		if (initialValue < 0) {
+			throw InvalidArgumentError("fence initialValue must be non-negative");
+		}
+		self.completed = Atomic<i64>(initialValue);
+		self.submitted = Atomic<i64>(initialValue);
+		self.ownerBackend = backend;
+	}
+
+	@inline @realtime public i64 completedValue { get => self.completed.get(MemoryOrder.Acquire); }
+	@inline @realtime public i64 submittedValue { get => self.submitted.get(MemoryOrder.Acquire); }
+
+	@inline @realtime public bool isSignaled(i64 value) {
+		return self.completed.get(MemoryOrder.Acquire) >= value;
+	}
+
+	@realtime public i64 nextTicket() {
+		return self.submitted.add(1, MemoryOrder.SequentiallyConsistent) + 1;
+	}
+
+	@realtime public void signal(i64 value) {
+		while (true) {
+			i64 cur = self.completed.get(MemoryOrder.Acquire);
+			if (cur >= value) {
+				return;
+			}
+			if (self.completed.trySet(cur, value, MemoryOrder.SequentiallyConsistent)) {
+				return;
+			}
+		}
+	}
+
+	public bool waitFor(i64 value, i64 maxSpins = 100000) {
+		if (self.isSignaled(value)) {
+			return true;
+		}
+		IGpuBackend? backend = self.ownerBackend;
+		if (backend != null && !backend.isClosed) {
+			if (value <= self.submittedValue) {
+				backend.waitForFence(value);
+				i64 done = backend.pollCompletedFence();
+				if (done > 0) {
+					self.signal(done);
+				}
+				return self.isSignaled(value);
+			}
+			return false;
+		}
+		for (i64 i = 0; i < maxSpins; i += 1) {
+			if (self.isSignaled(value)) {
+				return true;
+			}
+		}
+		return self.isSignaled(value);
+	}
+}
+
+/// GPU submission queue validating and executing `GpuCommandBuffer` batches and tracking async timeline fences.
+public class GpuQueue implements IGpuClock {
+	IGpuBackend gpuImpl;
+	GpuCommandCheck rules;
+	GpuFence queueFence;
+	i64 batches = 0;
+	// An error of earlier work that came up while new work was submitted.
+	IError? earlier = null;
+
+	GpuQueue(IGpuBackend backend, GpuLimits limits) {
+		self.gpuImpl = backend;
+		self.rules = GpuCommandCheck(backend.resources, limits);
+		self.queueFence = GpuFence(0, backend);
+	}
+
+	@inline @realtime public GpuFence fence { get => self.queueFence; }
+	@inline @realtime @range(min = 0) public i64 submittedBatches { get => clampMin0I64(self.batches); }
+	@inline @realtime public i64 completedFence { get => self.queueFence.completedValue; }
+
+	/// Asks without blocking how far the device is, and advances the fence. Throws if work that was submitted before
+	/// has failed.
+	public i64 poll() {
+		IError? failure = self.earlier;
+		if (failure != null) {
+			self.earlier = null;
+			throw failure;
+		}
+		if (self.gpuImpl.isClosed) {
+			return self.queueFence.completedValue;
+		}
+		i64 done = self.gpuImpl.pollCompletedFence();
+		if (done > 0) {
+			self.queueFence.signal(done);
+		}
+		return self.queueFence.completedValue;
+	}
+
+	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
+	public i64 finishedNs(i64 ticket) {
+		return self.gpuImpl.finishedNs(ticket);
+	}
+
+	/// Blocks until timeline fence `ticket` has completed on the device.
+	public void waitFor(i64 ticket) {
+		if (self.gpuImpl.isClosed) {
+			return;
+		}
+		self.gpuImpl.waitForFence(ticket);
+		self.poll();
+	}
+
+	/// Blocks until all submitted GPU work has completed and advances the timeline fence.
+	public void waitIdle() {
+		if (self.gpuImpl.isClosed) {
+			return;
+		}
+		self.gpuImpl.waitUntilIdle();
+		self.poll();
+	}
+
+	/// Advances the fence after a submission. That one succeeded, so an error of earlier work waits for the next
+	/// `poll`, `waitFor` or `waitIdle`.
+	private void advance() {
+		try {
+			self.poll();
+		} catch (IError failure) {
+			self.earlier = failure;
+		}
+	}
+
+	/// Checks and submits `cmdBuf`, and returns the ticket that `completedFence` reaches when the device is done.
+	/// If this throws, none of its commands runs.
+	public i64 submit(GpuCommandBuffer cmdBuf) {
+		if (self.gpuImpl.isClosed) {
+			throw StateError("cannot submit to closed GpuDevice");
+		}
+		i64 ticket = self.run(cmdBuf, null);
+		self.advance();
+		return ticket;
+	}
+
+	/// Submits `cmdBuf`, which draws `frame`, and presents that on `swapchain`, without blocking.
+	///
+	/// If `cmdBuf` is refused or can't be submitted, or if the display refuses the frame, this throws and the
+	/// frame is given back: acquire the next one. In the last case the commands did run.
+	public i64 submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i64? nowNs = null) {
+		if (self.gpuImpl.isClosed) {
+			throw StateError("cannot submitAndPresent to closed GpuDevice");
+		}
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("submitAndPresent timestamp must be non-negative");
+		}
+		swapchain.requireAcquired(frame);
+		i64 ticket = 0;
+		try {
+			ticket = self.run(cmdBuf, frame);
+		} catch (IError err) {
+			swapchain.cancel(frame);
+			throw err;
+		}
+		swapchain.present(frame, ticket, nowNs);
+		self.advance();
+		return ticket;
+	}
+
+	/// Checks and submits. The ticket is taken as soon as the device has the commands.
+	private i64 run(GpuCommandBuffer cmdBuf, SwapchainFrame? frame) {
+		self.rules.check(cmdBuf);
+		try {
+			self.gpuImpl.submitCommandBuffer(cmdBuf, self.queueFence.submittedValue + 1, frame);
+		} catch (IError err) {
+			self.rules.undo();
+			throw err;
+		}
+		self.batches += 1;
+		return self.queueFence.nextTicket();
+	}
+}

@@ -496,7 +496,7 @@ class MetalInvocationBridge {
 		MetalCommandBatch batch = MetalCommandBatch(queue);
 		try {
 			self.encodeBlitTextureToBuffer(batch.blitEncoder(), srcTex, srcSlice, srcLevel, srcX, srcY, srcZ, width, height, dstBuf, dstOffset, dstBytesPerRow, dstBytesPerImage, options);
-			batch.flushSync("MTLBlitCommandEncoder.copyFromTextureToBuffer");
+			batch.commitAndWait("MTLBlitCommandEncoder.copyFromTextureToBuffer");
 		} finally {
 			batch.abort();
 		}
@@ -522,6 +522,17 @@ class MetalInvocationBridge {
 		return (utf8 != null && !utf8.isEmpty) ? utf8 : fallback;
 	}
 
+	/// The largest workgroup of the device, by side.
+	(i64, i64, i64) largestThreadgroup(MtlObject dev) {
+		NSInvocation inv = MetalInvocationBridge.makeInvocation("{?=QQQ}@:", "maxThreadsPerThreadgroup");
+		NSInvocation_setTarget(inv, dev);
+		NSInvocation_invoke(inv);
+		RawVoidPtr out = self.sizeMemory;
+		NSInvocation_getReturnValue(inv, out);
+		out.copyBytesAt(0, self.sizeScratch);
+		return (CodecOps.readI64LE(self.sizeScratch, 0), CodecOps.readI64LE(self.sizeScratch, MTL_SIZE_HEIGHT_OFFSET), CodecOps.readI64LE(self.sizeScratch, MTL_SIZE_DEPTH_OFFSET));
+	}
+
 	/// Safely obtains the system default `MTLDevice` via `+[CAMetalLayer new]` with exact balanced RC.
 	static MtlObject? acquireSystemDefaultDevice() {
 		MtlObject? cls = objc_lookUpClass("CAMetalLayer");
@@ -540,10 +551,6 @@ class MetalInvocationBridge {
 			NSInvocation_setTarget(relInv, null);
 		}
 		return NSObject_valueForKey(layer, MetalInvocationBridge.makeNSString("preferredDevice"));
-	}
-
-	@inline @realtime static u64 blitOptionForFormat(GpuFormat format) {
-		return hasStencil(format) ? MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL : MTL_BLIT_OPTION_NONE;
 	}
 
 	@inline @realtime static bool threadgroupExceedsLimit(i32 x, i32 y, i32 z, u64 maxTg) {

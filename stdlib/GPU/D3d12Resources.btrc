@@ -3,9 +3,11 @@
 
 import Library.GPU.D3d12Helpers;
 import Library.GPU.D3d12Pipelines;
+import Library.GPU.D3d12Swapchain;
 import Library.GPU.D3d12Sync;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
@@ -90,31 +92,26 @@ class D3d12BufferEntry {
 	i64 byteLength;
 	// What the resource has: `byteLength` rounded up, so that constant buffer views fit.
 	i64 allocated;
-	u32 usage;
 	D3d12Track sync;
 
-	D3d12BufferEntry(ID3D12Resource resource, u32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated, u32 usage) {
+	D3d12BufferEntry(ID3D12Resource resource, u32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated) {
 		self.resource = resource;
 		self.heap = heap;
 		self.mapped = mapped;
 		self.address = D3D12Resource_getGpuVirtualAddress(resource);
 		self.byteLength = byteLength;
 		self.allocated = allocated;
-		self.usage = usage;
 		self.sync = D3d12Track(1);
 	}
 
-	/// Prepares the buffer for a use in state `want`. Its memory decides what the GPU can do with it.
+	/// Prepares the buffer for a use in state `want`. In CPU memory it has one state, which `chooseD3d12Heap` made sure
+	/// is enough for everything its usage allows.
 	void prepare(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, u32 want) {
 		if (self.heap == D3D12_HEAP_TYPE_DEFAULT) {
 			rec.useBuffer(cl, self.sync, self.resource, want);
-			return;
+		} else {
+			rec.touch(self.sync);
 		}
-		u32 can = self.heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
-		if ((want & can) != want) {
-			throw InvalidArgumentError(f"Direct3D 12 buffer was not created with the usage that this command needs (usage flags {self.usage})");
-		}
-		rec.touch(self.sync);
 	}
 }
 
@@ -147,7 +144,7 @@ D3d12BufferEntry createD3d12Buffer(ID3D12Device dev, u32 heap, i64 byteLength, u
 	}
 	ID3D12Resource made = D3D12Device_createCommittedResource(dev, hp, 0, rd, state, null, iidID3D12Resource());
 	ForeignWriteView? mapped = heap == D3D12_HEAP_TYPE_DEFAULT ? null : D3D12Resource_map(made, 0, null);
-	return D3d12BufferEntry(made, heap, mapped, byteLength, allocated, usage);
+	return D3d12BufferEntry(made, heap, mapped, byteLength, allocated);
 }
 
 /// A Direct3D 12 texture and its descriptors. The resource of a swapchain texture changes with every acquire.
@@ -160,7 +157,6 @@ class D3d12TextureEntry {
 	i32 sampleCount;
 	GpuTextureDimension dimension;
 	GpuFormat format;
-	u32 usage;
 	Vector<MipLevelLayout> mips;
 	D3d12Track sync;
 	// A format with depth and stencil has two planes, each with subresources of its own.
@@ -181,7 +177,6 @@ class D3d12TextureEntry {
 		self.sampleCount = desc.sampleCount;
 		self.dimension = desc.dimension;
 		self.format = desc.format;
-		self.usage = desc.usage;
 		self.mips = mips;
 		i64 layers = desc.dimension == GpuTextureDimension.D3 ? 1 : i64(desc.depthOrArrayLayers);
 		i64 perPlane = i64(desc.mipLevels) * layers;
@@ -204,52 +199,33 @@ class D3d12TextureEntry {
 		return i64(mipLevel) + (self.dimension == GpuTextureDimension.D3 ? 0 : i64(slice)) * i64(self.mipLevels);
 	}
 
-	void requireSubresource(i32 mipLevel, i32 slice) {
-		if (mipLevel < 0 || mipLevel >= self.mipLevels) {
-			throw IndexError(i64(mipLevel), i64(self.mipLevels));
-		}
-		i32 slices = self.dimension == GpuTextureDimension.D3 ? textureMipExtent(self.arrayLayers, mipLevel) : self.arrayLayers;
-		if (slice < 0 || slice >= slices) {
-			throw IndexError(i64(slice), i64(slices));
-		}
-	}
-
-	ID3D12Resource requireResource(string op) {
+	/// The texture's resource. Only the frame that a swapchain hasn't handed out has none.
+	ID3D12Resource live() {
 		ID3D12Resource? r = self.resource;
 		if (r == null) {
-			throw StateError(f"{op}: Direct3D 12 swapchain image is not currently acquired");
+			throw StateError("the swapchain's frame isn't acquired");
 		}
 		return r;
 	}
 
-	/// Prepares one mip level and slice as an attachment of the open render pass.
-	void attach(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, i32 mipLevel, i32 slice) {
-		u32 want = isDepth(self.format) ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
-		ID3D12Resource r = self.requireResource("beginRenderPass");
+	/// Prepares one mip level and slice for a use in state `want`.
+	void prepareSlice(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, i32 mipLevel, i32 slice, u32 want) {
+		ID3D12Resource r = self.live();
 		for (i64 plane = 0; plane < self.planes; plane += 1) {
-			rec.attach(cl, self.sync, r, self.subresource(mipLevel, slice) + plane * self.planeStride, want);
-		}
-	}
-
-	/// Prepares one mip level and slice for a copy.
-	void prepareSlice(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, TextureRegion at, u32 want) {
-		ID3D12Resource r = self.requireResource("texture copy");
-		for (i64 plane = 0; plane < self.planes; plane += 1) {
-			rec.useSubresource(cl, self.sync, r, self.subresource(at.mipLevel, at.slice) + plane * self.planeStride, want);
+			rec.useSubresource(cl, self.sync, r, self.subresource(mipLevel, slice) + plane * self.planeStride, want);
 		}
 	}
 
 	/// The descriptor for drawing into one mip level and slice.
 	D3d12CpuHandle attachment(ID3D12Device dev, D3d12CpuHeaps heaps, i32 mipLevel, i32 slice) {
-		self.requireSubresource(mipLevel, slice);
 		i64 at = i64(slice) * i64(self.mipLevels) + i64(mipLevel);
 		bool depth = isDepth(self.format);
 		D3d12CpuHeap heap = depth ? heaps.depths : heaps.targets;
 		i32 index = self.attachments[at];
 		if (index < 0) {
+			ID3D12Resource r = self.live();
 			index = heap.take();
 			self.attachments[at] = index;
-			ID3D12Resource r = self.requireResource("beginRenderPass");
 			if (depth) {
 				createD3d12DepthView(dev, r, self, mipLevel, slice, heap.at(index));
 			} else {
@@ -327,9 +303,6 @@ void createD3d12SampledView(ID3D12Device dev, ID3D12Resource r, GpuTextureDesc d
 	d.setFormat(d3d12SampledFormat(desc.format));
 	d.setShader4ComponentMapping(D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
 	bool many = desc.sampleCount > 1;
-	if (many && desc.dimension != GpuTextureDimension.D2) {
-		throw InvalidArgumentError("Direct3D 12 can't sample an array of multisampled textures");
-	}
 	d.setViewDimension(many ? D3D12_SRV_DIMENSION_TEXTURE2DMS : d3d12TextureDimension(desc.dimension));
 	if (desc.dimension == GpuTextureDimension.D2Array) {
 		d.setTex2dArrMipLevels(u32(desc.mipLevels));
@@ -344,6 +317,9 @@ void createD3d12SampledView(ID3D12Device dev, ID3D12Resource r, GpuTextureDesc d
 /// Creates a texture in GPU memory.
 D3d12TextureEntry createD3d12Texture(ID3D12Device dev, D3d12CpuHeaps heaps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
 	bool sampled = (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0;
+	if (sampled && desc.sampleCount > 1 && desc.dimension != GpuTextureDimension.D2) {
+		throw InvalidArgumentError("Direct3D 12 can't sample an array of multisampled textures");
+	}
 	D3d12HeapProperties hp = D3d12HeapProperties();
 	hp.setType(D3D12_HEAP_TYPE_DEFAULT);
 	D3d12ResourceDesc rd = D3d12ResourceDesc();
@@ -358,55 +334,57 @@ D3d12TextureEntry createD3d12Texture(ID3D12Device dev, D3d12CpuHeaps heaps, GpuT
 	rd.setFlags(toD3d12ResourceFlags(desc.usage, desc.format, desc.sampleCount));
 	ID3D12Resource made = D3D12Device_createCommittedResource(dev, hp, 0, rd, D3D12_RESOURCE_STATE_COMMON, null, iidID3D12Resource());
 	D3d12TextureEntry entry = D3d12TextureEntry(made, desc, mips);
-	if (sampled) {
-		entry.sampledView = heaps.views.take();
-		createD3d12SampledView(dev, made, desc, heaps.views.at(entry.sampledView));
-	}
-	if ((desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
-		// Without a description it has the texture's format, its first mip level and all of its layers.
-		entry.storageView = heaps.views.take();
-		D3D12Device_createUav(dev, made, null, null, heaps.views.at(entry.storageView));
+	try {
+		if (sampled) {
+			entry.sampledView = heaps.views.take();
+			createD3d12SampledView(dev, made, desc, heaps.views.at(entry.sampledView));
+		}
+		if ((desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+			// Without a description it has the texture's format, its first mip level and all of its layers.
+			entry.storageView = heaps.views.take();
+			D3D12Device_createUav(dev, made, null, null, heaps.views.at(entry.storageView));
+		}
+	} catch (IError err) {
+		entry.release(heaps);
+		throw err;
 	}
 	return entry;
 }
 
-/// Everything that the caller has created, by portable ID.
-class D3d12ResourceTable {
-	Map<i64, D3d12BufferEntry> buffers;
-	Map<i64, D3d12TextureEntry> textures;
+/// The native objects of every open resource, each at the slot of its ID.
+class D3d12Entries {
+	SlotList<D3d12BufferEntry> buffers;
+	SlotList<D3d12TextureEntry> textures;
 	// Slots in `D3d12CpuHeaps.samplers`.
-	Map<i64, i32> samplers;
-	Map<i64, D3d12RenderPipelineEntry> renderPipelines;
-	Map<i64, D3d12ComputePipelineEntry> computePipelines;
-	i64 lastId = 0;
+	SlotList<i32> samplers;
+	SlotList<D3d12RenderPipelineEntry> renderPipelines;
+	SlotList<D3d12ComputePipelineEntry> computePipelines;
+	// The swapchain that a texture belongs to, if it's one's.
+	SlotList<D3d12SwapchainState> swapchains;
 
-	D3d12ResourceTable() {
-		self.buffers = Map<i64, D3d12BufferEntry>();
-		self.textures = Map<i64, D3d12TextureEntry>();
-		self.samplers = Map<i64, i32>();
-		self.renderPipelines = Map<i64, D3d12RenderPipelineEntry>();
-		self.computePipelines = Map<i64, D3d12ComputePipelineEntry>();
+	D3d12Entries() {
+		self.buffers = SlotList<D3d12BufferEntry>();
+		self.textures = SlotList<D3d12TextureEntry>();
+		self.samplers = SlotList<i32>();
+		self.renderPipelines = SlotList<D3d12RenderPipelineEntry>();
+		self.computePipelines = SlotList<D3d12ComputePipelineEntry>();
+		self.swapchains = SlotList<D3d12SwapchainState>();
 	}
 
-	i64 nextId() {
-		self.lastId += 1;
-		return self.lastId;
-	}
-
-	D3d12BufferEntry buffer(i64 id, string op) {
-		D3d12BufferEntry? found = self.buffers[id];
-		if (found == null) {
-			throw StateError(f"Direct3D 12 {op} references unknown or closed buffer");
+	D3d12BufferEntry buffer(GpuBufferId id) {
+		D3d12BufferEntry? entry = self.buffers.at(id.bits);
+		if (entry == null) {
+			throw StateError("the buffer is closed");
 		}
-		return found;
+		return entry;
 	}
 
-	D3d12TextureEntry texture(i64 id, string op) {
-		D3d12TextureEntry? found = self.textures[id];
-		if (found == null) {
-			throw StateError(f"Direct3D 12 {op} references unknown or closed texture");
+	D3d12TextureEntry texture(GpuTextureId id) {
+		D3d12TextureEntry? entry = self.textures.at(id.bits);
+		if (entry == null) {
+			throw StateError("the texture is closed");
 		}
-		return found;
+		return entry;
 	}
 }
 

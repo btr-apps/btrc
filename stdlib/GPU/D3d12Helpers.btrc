@@ -96,6 +96,7 @@ const u32 DXGI_FORMAT_R32_UINT = 42;
 const u32 DXGI_FORMAT_R24G8_TYPELESS = 44;
 const u32 DXGI_FORMAT_R24_UNORM_X8_TYPELESS = 46;
 const u32 DXGI_FORMAT_R16_UINT = 57;
+const u32 DXGI_FORMAT_R8_TYPELESS = 60;
 const u32 WAIT_OBJECT_0 = 0;
 const u32 WAIT_TIMEOUT = 258;
 const u32 WAIT_INFINITE = 0xFFFFFFFF;
@@ -255,14 +256,20 @@ u32 toD3d12ResourceFlags(u32 usage, GpuFormat format, i32 sampleCount) {
 	return format == GpuFormat.D32FloatStencil8 ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
 }
 
-/// The `DXGI_FORMAT` of a texture's texels in a buffer. Only the depth plane of a depth format is copied.
-@inline @realtime u32 d3d12CopyFormat(GpuFormat format) {
-	return isDepth(format) ? DXGI_FORMAT_R32_TYPELESS : dxgiFormat(format);
+/// The `DXGI_FORMAT` of a texture's texels in a buffer. A depth format has plane 0 for depth and plane 1 for stencil.
+@inline @realtime u32 d3d12CopyFormat(GpuFormat format, i64 plane) {
+	if (!isDepth(format)) {
+		return dxgiFormat(format);
+	}
+	return plane == 0 ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R8_TYPELESS;
 }
 
 /// The size of a texel in a buffer, for the same plane.
-@inline @realtime i64 d3d12CopyTexelBytes(GpuFormat format) {
-	return isDepth(format) ? 4 : bytesPerPixel(format);
+@inline @realtime i64 d3d12CopyTexelBytes(GpuFormat format, i64 plane) {
+	if (!isDepth(format)) {
+		return bytesPerPixel(format);
+	}
+	return plane == 0 ? 4 : 1;
 }
 
 /// The next multiple of `alignment`, a power of two, from `value` on.

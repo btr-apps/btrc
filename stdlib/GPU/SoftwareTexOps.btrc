@@ -287,18 +287,16 @@ void fillClearStencilSurface(MemoryRange<u8> dst, i64 sliceBase, i32 width, i32 
 	}
 }
 
-/// Backing storage and barrier state for one software reference buffer (DAG leaf).
+/// The bytes of a software buffer.
 class SoftwareBufferData {
 	MemoryRange<u8> bytes;
-	GpuResourceState state;
 
-	SoftwareBufferData(MemoryRange<u8> bytes, GpuResourceState state = GpuResourceState.Undefined) {
+	SoftwareBufferData(MemoryRange<u8> bytes) {
 		self.bytes = bytes;
-		self.state = state;
 	}
 }
 
-/// Backing storage, mip layout, and barrier state for one software reference texture (DAG leaf).
+/// The texels of a software texture, and where each mip level begins.
 class SoftwareTextureData {
 	i32 width;
 	i32 height;
@@ -310,26 +308,31 @@ class SoftwareTextureData {
 	Vector<MipLevelLayout> mips;
 	i64 layerStrideBytes;
 	MemoryRange<u8> bytes;
-	GpuResourceState state;
 
-	SoftwareTextureData(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, Vector<MipLevelLayout> mips, i64 layerStrideBytes, MemoryRange<u8> bytes, GpuResourceState state = GpuResourceState.Undefined, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 sampleCount = 1) {
-		self.width = width;
-		self.height = height;
-		self.arrayLayers = arrayLayers;
-		self.mipLevels = mipLevels;
-		self.sampleCount = sampleCount;
-		self.dimension = dimension;
-		self.format = format;
+	SoftwareTextureData(GpuTextureDesc desc, Vector<MipLevelLayout> mips, i64 layerStrideBytes, MemoryRange<u8> bytes) {
+		self.width = desc.width;
+		self.height = desc.height;
+		self.arrayLayers = desc.depthOrArrayLayers;
+		self.mipLevels = desc.mipLevels;
+		self.sampleCount = desc.sampleCount;
+		self.dimension = desc.dimension;
+		self.format = desc.format;
 		self.mips = mips;
 		self.layerStrideBytes = layerStrideBytes;
 		self.bytes = bytes;
-		self.state = state;
+	}
+
+	MipLevelLayout mipAt(i32 mipLevel) {
+		if (mipLevel < 0 || mipLevel >= self.mipLevels) {
+			throw IndexError(i64(mipLevel), i64(self.mipLevels));
+		}
+		return self.mips[i64(mipLevel)];
 	}
 
 	@inline @range(min = 1) i32 sliceCountForMip(i32 mipLevel) {
 		if (self.dimension == GpuTextureDimension.D3) {
 			i32 m = Math.clamp(mipLevel, 0, self.mipLevels - 1);
-			return clampMin1I32(self.mips[i64(m)].depthSlices);
+			return textureMipExtent(self.arrayLayers, m);
 		}
 		return clampMin1I32(self.arrayLayers);
 	}
@@ -337,7 +340,7 @@ class SoftwareTextureData {
 	@inline i64 sliceBaseOffset(i32 mipLevel, i32 arrayLayer) {
 		MipLevelLayout mip = self.mips[i64(mipLevel)];
 		if (self.dimension == GpuTextureDimension.D3) {
-			return mip.byteOffset + i64(arrayLayer) * mip.sliceStride;
+			return mip.byteOffset + i64(arrayLayer) * mip.byteSize;
 		}
 		return i64(arrayLayer) * self.layerStrideBytes + mip.byteOffset;
 	}
@@ -625,9 +628,6 @@ f32 sampleTexture2DCompare(SoftwareTextureData td, SamplerDesc? sampler, f32 u, 
 }
 
 void generateSoftwareMipmaps(SoftwareTextureData td) {
-	if (isDepth(td.format) || isInteger(td.format) || td.sampleCount > 1 || td.dimension == GpuTextureDimension.D1) {
-		throw InvalidArgumentError("GenerateMipmaps requires a single-sample filterable color 2D/2DArray/3D/Cube texture");
-	}
 	if (td.mipLevels <= 1) {
 		return;
 	}
@@ -674,45 +674,5 @@ void generateSoftwareMipmaps(SoftwareTextureData td) {
 				}
 			}
 		}
-	}
-}
-
-void copySoftwareTextureToTexture(SoftwareTextureData src, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, SoftwareTextureData dst, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height) {
-	if (src.format != dst.format) {
-		throw InvalidArgumentError("CopyTextureToTexture requires matching source and destination formats");
-	}
-	if (src.sampleCount != dst.sampleCount) {
-		throw InvalidArgumentError("CopyTextureToTexture requires matching sample counts");
-	}
-	if (srcMip < 0 || srcMip >= src.mipLevels || dstMip < 0 || dstMip >= dst.mipLevels) {
-		throw IndexError(i64(srcMip), i64(src.mipLevels));
-	}
-	i32 srcSlices = src.sliceCountForMip(srcMip);
-	i32 dstSlices = dst.sliceCountForMip(dstMip);
-	if (srcLayer < 0 || srcLayer >= srcSlices || dstLayer < 0 || dstLayer >= dstSlices) {
-		throw IndexError(i64(srcLayer), i64(srcSlices));
-	}
-	i32 sw = textureMipExtent(src.width, srcMip);
-	i32 sh = textureMipExtent(src.height, srcMip);
-	i32 dw = textureMipExtent(dst.width, dstMip);
-	i32 dh = textureMipExtent(dst.height, dstMip);
-	if (srcX < 0 || srcY < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0 || width > sw || height > sh || srcX > sw - width || srcY > sh - height || width > dw || height > dh || dstX > dw - width || dstY > dh - height) {
-		throw InvalidArgumentError("CopyTextureToTexture region exceeds mip dimensions");
-	}
-	i64 bpp = bytesPerPixel(src.format);
-	i64 rowBytes = i64(width) * bpp;
-	MipLevelLayout sm = src.mips[i64(srcMip)];
-	MipLevelLayout dm = dst.mips[i64(dstMip)];
-	i64 sBase = src.sliceBaseOffset(srcMip, srcLayer);
-	i64 dBase = dst.sliceBaseOffset(dstMip, dstLayer);
-	bool reverseRows = src === dst && srcMip == dstMip && srcLayer == dstLayer && dstY > srcY;
-	if (reverseRows) {
-		for (i32 r = height - 1; r >= 0; r -= 1) {
-			dst.bytes.copyRange(dBase + i64(dstY + r) * dm.rowPitch + i64(dstX) * bpp, src.bytes, sBase + i64(srcY + r) * sm.rowPitch + i64(srcX) * bpp, rowBytes);
-		}
-		return;
-	}
-	for (i32 r = 0; r < height; r += 1) {
-		dst.bytes.copyRange(dBase + i64(dstY + r) * dm.rowPitch + i64(dstX) * bpp, src.bytes, sBase + i64(srcY + r) * sm.rowPitch + i64(srcX) * bpp, rowBytes);
 	}
 }

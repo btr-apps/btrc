@@ -6,23 +6,28 @@ import Library.GPU.PipelineState;
 /// Compiled or source shader payload representation carried by `ShaderModule`.
 public enum ShaderFormat : u8 { Msl = 0, Wgsl = 1, Spirv = 2, Dxil = 3, Cuda = 4, Software = 5 }
 
-/// Resource binding class exposed in `ShaderReflection`.
-public enum ShaderBindingKind : u8 { UniformBuffer = 0, StorageBuffer = 1, SampledTexture = 2, StorageTexture = 3, Sampler = 4 }
+/// What a shader's binding is. `Buffer` and `Texture` are ones that the shader reads, where the compiled shader
+/// doesn't tell a uniform buffer from a storage buffer or a sampled texture from a storage texture, as in Metal's
+/// reflection.
+public enum ShaderBindingKind : u8 { UniformBuffer = 0, StorageBuffer = 1, SampledTexture = 2, StorageTexture = 3, Sampler = 4, Buffer = 5, Texture = 6 }
 
 /// Scalar type category for `@specialize(id)` pipeline specialization constants.
 public enum ShaderSpecKind : u8 { Bool = 0, Int32 = 1, Uint32 = 2, Float32 = 3 }
 
-/// Reflected shader resource binding slot and kind, and whether the shader only reads it.
+/// Reflected shader resource binding slot and kind, whether the shader only reads it, and the bytes that it
+/// declares of a buffer, or 0 if it doesn't say.
 public struct ShaderBindingInfo {
 	string bindName;
+	i64 bytes;
 	i32 bindSlot;
 	ShaderBindingKind bindKind;
 	bool onlyRead;
 
-	public ShaderBindingInfo(i32 slot, ShaderBindingKind kind, string name = "", bool readOnly = false) {
-		if (slot < 0) {
-			throw InvalidArgumentError("ShaderBindingInfo slot must be non-negative");
+	public ShaderBindingInfo(i32 slot, ShaderBindingKind kind, string name = "", bool readOnly = false, i64 byteSize = 0) {
+		if (slot < 0 || byteSize < 0) {
+			throw InvalidArgumentError("ShaderBindingInfo slot and byteSize must be non-negative");
 		}
+		self.bytes = byteSize;
 		self.bindSlot = slot;
 		self.bindKind = kind;
 		self.bindName = name;
@@ -36,6 +41,7 @@ public struct ShaderBindingInfo {
 	@inline @realtime public ShaderBindingKind kind { get => self.bindKind; }
 	@inline @realtime public string name { get => self.bindName; }
 	@inline @realtime public bool readOnly { get => self.onlyRead; }
+	@inline @realtime public i64 byteSize { get => self.bytes; }
 }
 
 /// Reflected specialization constant declaration or pipeline-creation override value.
@@ -198,6 +204,9 @@ public class ShaderModule {
 	}
 
 	/// Creates a SPIR-V (`ShaderFormat.Spirv`) shader module from embedded binary words.
+	///
+	/// All its bindings are in descriptor set 0: buffer slot n is binding n, texture slot n is 16 + n, and sampler
+	/// slot n is 32 + n. A push constant block has no number, so it's at the first slot without a buffer.
 	public static ShaderModule fromSpirv(string entryPoint, GpuShaderStage stage, MemoryRange<u8> spirvBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
 		if (spirvBytes.isEmpty || (spirvBytes.length & 3) != 0) {
 			throw InvalidArgumentError("SPIR-V binary payload must be a non-empty multiple of 4 bytes");

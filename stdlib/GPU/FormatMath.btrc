@@ -1,6 +1,7 @@
 //! FormatMath: overflow-safe aligned row byte pitch, alignment, checked multiplication,
 //! scalar clamping/compare helpers, and backend-neutral texture mip layout helpers shared across all GPU backends.
 
+import Library.Core.Bytes.CodecOps;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 
@@ -236,4 +237,18 @@ void requireByteRange(i64 offset, i64 count, i64 length) {
 	if (offset < 0 || count < 0 || offset > length || count > length - offset) {
 		throw IndexError(offset, length);
 	}
+}
+
+// The bits of a D24PlusStencil8 texel that hold its depth, below the 8 bits of its stencil value.
+const u32 D24_DEPTH_MASK = 0xFFFFFF;
+const u32 D24_STENCIL_SHIFT = 24;
+
+/// Writes one texel of `format` to `out` at `at`: `depth` has the depth's bits as the format stores them.
+void writeDepthStencil(MemoryRange<u8> out, i64 at, GpuFormat format, u32 depth, u8 stencil) {
+	if (format == GpuFormat.D24PlusStencil8) {
+		CodecOps.writeU32LE(out, at, (depth & D24_DEPTH_MASK) | (u32(stencil) << D24_STENCIL_SHIFT));
+		return;
+	}
+	CodecOps.writeU32LE(out, at, depth);
+	out[at + 4] = stencil;
 }

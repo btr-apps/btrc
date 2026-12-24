@@ -498,6 +498,15 @@ public class FrameStream {
 		}
 	}
 
+	/// Gives back a recording slot whose commands the device has, but which the display refused. The slot is free when
+	/// the device reaches `submittedFence`.
+	void dropFrame(FrameSlot slot, i64 submittedFence) {
+		// It has no timing to correct when it's done.
+		slot.callerTimes = true;
+		slot.markSubmitted(submittedFence);
+		self.recordDroppedFrame();
+	}
+
 	/// Submits a recording `FrameSlot` owned by this stream for presentation and records timing into the SoA ring with zero heap allocations.
 	public void present(FrameSlot slot, i64 submittedFence, i64? nowNs = null) {
 		if (nowNs != null && nowNs < 0) {

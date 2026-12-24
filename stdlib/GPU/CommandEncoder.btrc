@@ -2,6 +2,7 @@
 //! and zero-allocation frame reuse via `reset()` and `finishInto()`.
 
 import Library.GPU.Commands;
+import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 
@@ -231,15 +232,12 @@ public class GpuCommandEncoder {
 	}
 
 	/// Begins a render pass targeting `colorTargetId` and optional `depthTargetId`. Rejects nested passes.
-	public void beginRenderPass(i64 colorTargetId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, i64 depthTargetId = 0, GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0) {
+	public void beginRenderPass(GpuTextureId colorTargetId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, GpuTextureId depthTargetId = GpuTextureId(), GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0) {
 		self.requireOutside("beginRenderPass");
-		if (colorTargetId <= 0) {
-			throw InvalidArgumentError("beginRenderPass requires a positive colorTargetId");
+		if (colorTargetId.isNone) {
+			throw InvalidArgumentError("beginRenderPass requires a colorTargetId");
 		}
-		if (depthTargetId < 0) {
-			throw InvalidArgumentError("beginRenderPass depthTargetId must be non-negative");
-		}
-		if (depthTargetId > 0) {
+		if (!depthTargetId.isNone) {
 			if (!Math.isFinite(f64(clearDepth))) {
 				throw InvalidArgumentError("beginRenderPass clearDepth must be finite");
 			}
@@ -281,37 +279,28 @@ public class GpuCommandEncoder {
 	}
 
 	/// Binds a render pipeline inside an active render pass.
-	public void setRenderPipeline(i64 pipelineId) {
+	public void setRenderPipeline(GpuRenderPipelineId pipelineId) {
 		self.requireRender("setRenderPipeline");
-		if (pipelineId <= 0) {
-			throw InvalidArgumentError("pipelineId must be positive");
+		if (pipelineId.isNone) {
+			throw InvalidArgumentError("no pipeline was given");
 		}
 		self.ops.push(GpuCommand.SetRenderPipeline(pipelineId));
 	}
 
 	/// Binds a compute pipeline inside an active compute pass.
-	public void setComputePipeline(i64 pipelineId) {
+	public void setComputePipeline(GpuComputePipelineId pipelineId) {
 		self.requireCompute("setComputePipeline");
-		if (pipelineId <= 0) {
-			throw InvalidArgumentError("pipelineId must be positive");
+		if (pipelineId.isNone) {
+			throw InvalidArgumentError("no pipeline was given");
 		}
 		self.ops.push(GpuCommand.SetComputePipeline(pipelineId));
 	}
 
-	/// Binds a resource bind group inside an active render or compute pass.
-	public void setBindGroup(i32 groupIndex, i64 resourceId) {
-		self.requireAnyPass("setBindGroup");
-		if (groupIndex < 0 || resourceId <= 0) {
-			throw InvalidArgumentError("setBindGroup requires groupIndex >= 0 and resourceId > 0");
-		}
-		self.ops.push(GpuCommand.SetBindGroup(groupIndex, resourceId));
-	}
-
 	/// Binds a uniform or storage buffer at `slot` with a 4-byte-aligned dynamic byte `offset`.
-	public void bindBuffer(i32 slot, i64 bufferId, i64 offset = 0) {
+	public void bindBuffer(i32 slot, GpuBufferId bufferId, i64 offset = 0) {
 		self.requireAnyPass("bindBuffer");
-		if (slot < 0 || bufferId <= 0 || offset < 0 || (offset & BIND_BUFFER_OFFSET_MASK) != 0) {
-			throw InvalidArgumentError("bindBuffer requires slot >= 0, bufferId > 0, and 4-byte-aligned offset >= 0");
+		if (slot < 0 || bufferId.isNone || offset < 0 || (offset & BIND_BUFFER_OFFSET_MASK) != 0) {
+			throw InvalidArgumentError("bindBuffer requires slot >= 0, a buffer, and 4-byte-aligned offset >= 0");
 		}
 		self.ops.push(GpuCommand.BindBuffer(slot, bufferId, offset));
 	}
@@ -341,36 +330,36 @@ public class GpuCommandEncoder {
 	}
 
 	/// Explicitly binds a texture at `slot` inside an active render or compute pass.
-	public void bindTexture(i32 slot, i64 textureId) {
+	public void bindTexture(i32 slot, GpuTextureId textureId) {
 		self.requireAnyPass("bindTexture");
-		if (slot < 0 || textureId <= 0) {
-			throw InvalidArgumentError("bindTexture requires slot >= 0 and textureId > 0");
+		if (slot < 0 || textureId.isNone) {
+			throw InvalidArgumentError("bindTexture requires slot >= 0 and a texture");
 		}
 		self.ops.push(GpuCommand.BindTexture(slot, textureId));
 	}
 
 	/// Explicitly binds a sampler at `slot` inside an active render or compute pass.
-	public void bindSampler(i32 slot, i64 samplerId) {
+	public void bindSampler(i32 slot, GpuSamplerId samplerId) {
 		self.requireAnyPass("bindSampler");
-		if (slot < 0 || samplerId <= 0) {
-			throw InvalidArgumentError("bindSampler requires slot >= 0 and samplerId > 0");
+		if (slot < 0 || samplerId.isNone) {
+			throw InvalidArgumentError("bindSampler requires slot >= 0 and a sampler");
 		}
 		self.ops.push(GpuCommand.BindSampler(slot, samplerId));
 	}
 
 	/// Binds a vertex buffer at `slot` inside an active render pass.
-	public void setVertexBuffer(i32 slot, i64 bufferId, i64 offset = 0) {
+	public void setVertexBuffer(i32 slot, GpuBufferId bufferId, i64 offset = 0) {
 		self.requireRender("setVertexBuffer");
-		if (slot < 0 || bufferId <= 0 || offset < 0) {
+		if (slot < 0 || bufferId.isNone || offset < 0) {
 			throw InvalidArgumentError("invalid setVertexBuffer arguments");
 		}
 		self.ops.push(GpuCommand.SetVertexBuffer(slot, bufferId, offset));
 	}
 
 	/// Binds an index buffer inside an active render pass.
-	public void setIndexBuffer(i64 bufferId, i64 offset = 0, bool index32 = true) {
+	public void setIndexBuffer(GpuBufferId bufferId, i64 offset = 0, bool index32 = true) {
 		self.requireRender("setIndexBuffer");
-		if (bufferId <= 0 || offset < 0) {
+		if (bufferId.isNone || offset < 0) {
 			throw InvalidArgumentError("invalid setIndexBuffer arguments");
 		}
 		self.ops.push(GpuCommand.SetIndexBuffer(bufferId, offset, index32));
@@ -422,40 +411,51 @@ public class GpuCommandEncoder {
 		self.ops.push(GpuCommand.SetDepthBias(bias, slopeScale, clamp));
 	}
 
-	/// Records a non-indexed draw call inside an active render pass.
+	/// Records a draw inside an active render pass. A draw of no vertices or instances records nothing.
+	/// `Gpu.vertexIndex()` starts at `firstVertex` and `Gpu.instanceIndex()` at `firstInstance`.
 	public void draw(i32 vertexCount, i32 instanceCount = 1, i32 firstVertex = 0, i32 firstInstance = 0) {
 		self.requireRender("draw");
-		if (vertexCount <= 0 || instanceCount <= 0 || firstVertex < 0 || firstInstance < 0) {
+		if (vertexCount < 0 || instanceCount < 0 || firstVertex < 0 || firstInstance < 0) {
 			throw InvalidArgumentError("invalid draw counts or offsets");
+		}
+		if (vertexCount == 0 || instanceCount == 0) {
+			return;
 		}
 		self.ops.push(GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance));
 		self.draws += 1;
 	}
 
-	/// Records an indexed draw call inside an active render pass.
+	/// Records an indexed draw inside an active render pass. A draw of no indexes or instances records nothing.
+	/// `Gpu.vertexIndex()` is the index plus `baseVertex`. Strips start again after index 0xFFFF or 0xFFFFFFFF.
 	public void drawIndexed(i32 indexCount, i32 instanceCount = 1, i32 firstIndex = 0, i32 baseVertex = 0, i32 firstInstance = 0) {
 		self.requireRender("drawIndexed");
-		if (indexCount <= 0 || instanceCount <= 0 || firstIndex < 0 || firstInstance < 0) {
+		if (indexCount < 0 || instanceCount < 0 || firstIndex < 0 || firstInstance < 0) {
 			throw InvalidArgumentError("invalid drawIndexed counts or offsets");
+		}
+		if (indexCount == 0 || instanceCount == 0) {
+			return;
 		}
 		self.ops.push(GpuCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance));
 		self.draws += 1;
 	}
 
-	/// Dispatches compute workgroups inside an active compute pass.
+	/// Dispatches compute workgroups inside an active compute pass. Zero groups record nothing.
 	public void dispatch(i32 groupsX, i32 groupsY = 1, i32 groupsZ = 1) {
 		self.requireCompute("dispatch");
-		if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0) {
-			throw InvalidArgumentError("dispatch group counts must be positive");
+		if (groupsX < 0 || groupsY < 0 || groupsZ < 0) {
+			throw InvalidArgumentError("dispatch group counts must not be negative");
+		}
+		if (groupsX == 0 || groupsY == 0 || groupsZ == 0) {
+			return;
 		}
 		self.ops.push(GpuCommand.Dispatch(groupsX, groupsY, groupsZ));
 		self.dispatches += 1;
 	}
 
 	/// Copies `byteCount` bytes from `srcBufferId` to `dstBufferId` outside any pass.
-	public void copyBufferToBuffer(i64 srcBufferId, i64 srcOffset, i64 dstBufferId, i64 dstOffset, i64 byteCount) {
+	public void copyBufferToBuffer(GpuBufferId srcBufferId, i64 srcOffset, GpuBufferId dstBufferId, i64 dstOffset, i64 byteCount) {
 		self.requireOutside("copyBufferToBuffer");
-		if (srcBufferId <= 0 || dstBufferId <= 0 || srcOffset < 0 || dstOffset < 0 || byteCount <= 0) {
+		if (srcBufferId.isNone || dstBufferId.isNone || srcOffset < 0 || dstOffset < 0 || byteCount <= 0) {
 			throw InvalidArgumentError("invalid copyBufferToBuffer arguments");
 		}
 		self.ops.push(GpuCommand.CopyBufferToBuffer(srcBufferId, srcOffset, dstBufferId, dstOffset, byteCount));
@@ -463,9 +463,9 @@ public class GpuCommandEncoder {
 	}
 
 	/// Copies a 2D pixel region from a staging buffer into a texture mip level (layer 0) outside any pass.
-	public void copyBufferToTexture(i64 srcBufferId, i64 srcOffset, i64 srcRowPitch, i64 dstTextureId, i32 mipLevel, i32 dstX, i32 dstY, i32 width, i32 height) {
+	public void copyBufferToTexture(GpuBufferId srcBufferId, i64 srcOffset, i64 srcRowPitch, GpuTextureId dstTextureId, i32 mipLevel, i32 dstX, i32 dstY, i32 width, i32 height) {
 		self.requireOutside("copyBufferToTexture");
-		if (srcBufferId <= 0 || dstTextureId <= 0 || srcOffset < 0 || srcRowPitch <= 0 || mipLevel < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0) {
+		if (srcBufferId.isNone || dstTextureId.isNone || srcOffset < 0 || srcRowPitch <= 0 || mipLevel < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0) {
 			throw InvalidArgumentError("invalid copyBufferToTexture arguments");
 		}
 		self.ops.push(GpuCommand.CopyBufferToTexture(srcBufferId, srcOffset, srcRowPitch, dstTextureId, mipLevel, dstX, dstY, width, height));
@@ -473,9 +473,9 @@ public class GpuCommandEncoder {
 	}
 
 	/// Copies a 2D pixel region from a staging buffer into a specific `(mipLevel, arrayLayer)` slice outside any pass.
-	public void copyBufferToTextureLayer(i64 srcBufferId, i64 srcOffset, i64 srcRowPitch, i64 dstTextureId, i32 mipLevel, i32 arrayLayer, i32 dstX, i32 dstY, i32 width, i32 height) {
+	public void copyBufferToTextureLayer(GpuBufferId srcBufferId, i64 srcOffset, i64 srcRowPitch, GpuTextureId dstTextureId, i32 mipLevel, i32 arrayLayer, i32 dstX, i32 dstY, i32 width, i32 height) {
 		self.requireOutside("copyBufferToTextureLayer");
-		if (srcBufferId <= 0 || dstTextureId <= 0 || srcOffset < 0 || srcRowPitch <= 0 || mipLevel < 0 || arrayLayer < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0) {
+		if (srcBufferId.isNone || dstTextureId.isNone || srcOffset < 0 || srcRowPitch <= 0 || mipLevel < 0 || arrayLayer < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0) {
 			throw InvalidArgumentError("invalid copyBufferToTextureLayer arguments");
 		}
 		self.ops.push(GpuCommand.CopyBufferToTextureLayer(srcBufferId, srcOffset, srcRowPitch, dstTextureId, mipLevel, arrayLayer, dstX, dstY, width, height));
@@ -483,9 +483,9 @@ public class GpuCommandEncoder {
 	}
 
 	/// Copies a 2D pixel region from a texture mip level (layer 0) into a readback buffer outside any pass.
-	public void copyTextureToBuffer(i64 srcTextureId, i32 mipLevel, i32 srcX, i32 srcY, i32 width, i32 height, i64 dstBufferId, i64 dstOffset, i64 dstRowPitch) {
+	public void copyTextureToBuffer(GpuTextureId srcTextureId, i32 mipLevel, i32 srcX, i32 srcY, i32 width, i32 height, GpuBufferId dstBufferId, i64 dstOffset, i64 dstRowPitch) {
 		self.requireOutside("copyTextureToBuffer");
-		if (srcTextureId <= 0 || dstBufferId <= 0 || mipLevel < 0 || srcX < 0 || srcY < 0 || width <= 0 || height <= 0 || dstOffset < 0 || dstRowPitch <= 0) {
+		if (srcTextureId.isNone || dstBufferId.isNone || mipLevel < 0 || srcX < 0 || srcY < 0 || width <= 0 || height <= 0 || dstOffset < 0 || dstRowPitch <= 0) {
 			throw InvalidArgumentError("invalid copyTextureToBuffer arguments");
 		}
 		self.ops.push(GpuCommand.CopyTextureToBuffer(srcTextureId, mipLevel, srcX, srcY, width, height, dstBufferId, dstOffset, dstRowPitch));
@@ -493,19 +493,20 @@ public class GpuCommandEncoder {
 	}
 
 	/// Copies a 2D pixel region from a specific `(mipLevel, arrayLayer)` slice into a readback buffer outside any pass.
-	public void copyTextureToBufferLayer(i64 srcTextureId, i32 mipLevel, i32 arrayLayer, i32 srcX, i32 srcY, i32 width, i32 height, i64 dstBufferId, i64 dstOffset, i64 dstRowPitch) {
+	public void copyTextureToBufferLayer(GpuTextureId srcTextureId, i32 mipLevel, i32 arrayLayer, i32 srcX, i32 srcY, i32 width, i32 height, GpuBufferId dstBufferId, i64 dstOffset, i64 dstRowPitch) {
 		self.requireOutside("copyTextureToBufferLayer");
-		if (srcTextureId <= 0 || dstBufferId <= 0 || mipLevel < 0 || arrayLayer < 0 || srcX < 0 || srcY < 0 || width <= 0 || height <= 0 || dstOffset < 0 || dstRowPitch <= 0) {
+		if (srcTextureId.isNone || dstBufferId.isNone || mipLevel < 0 || arrayLayer < 0 || srcX < 0 || srcY < 0 || width <= 0 || height <= 0 || dstOffset < 0 || dstRowPitch <= 0) {
 			throw InvalidArgumentError("invalid copyTextureToBufferLayer arguments");
 		}
 		self.ops.push(GpuCommand.CopyTextureToBufferLayer(srcTextureId, mipLevel, arrayLayer, srcX, srcY, width, height, dstBufferId, dstOffset, dstRowPitch));
 		self.copies += 1;
 	}
 
-	/// Copies a 2D pixel region directly between two textures (same format) outside any pass.
-	public void copyTextureToTexture(i64 srcTextureId, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, i64 dstTextureId, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height) {
+	/// Copies a 2D pixel region directly between two textures outside any pass. The formats are
+	/// equal, or one is the sRGB form of the other.
+	public void copyTextureToTexture(GpuTextureId srcTextureId, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, GpuTextureId dstTextureId, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height) {
 		self.requireOutside("copyTextureToTexture");
-		if (srcTextureId <= 0 || dstTextureId <= 0 || srcMip < 0 || srcLayer < 0 || srcX < 0 || srcY < 0 || dstMip < 0 || dstLayer < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0) {
+		if (srcTextureId.isNone || dstTextureId.isNone || srcMip < 0 || srcLayer < 0 || srcX < 0 || srcY < 0 || dstMip < 0 || dstLayer < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0) {
 			throw InvalidArgumentError("invalid copyTextureToTexture arguments");
 		}
 		self.ops.push(GpuCommand.CopyTextureToTexture(srcTextureId, srcMip, srcLayer, srcX, srcY, dstTextureId, dstMip, dstLayer, dstX, dstY, width, height));
@@ -513,30 +514,30 @@ public class GpuCommandEncoder {
 	}
 
 	/// Generates all mip levels (`1..mipLevels-1`) from mip 0 for `textureId` outside any pass.
-	public void generateMipmaps(i64 textureId) {
+	public void generateMipmaps(GpuTextureId textureId) {
 		self.requireOutside("generateMipmaps");
-		if (textureId <= 0) {
-			throw InvalidArgumentError("generateMipmaps requires a positive textureId");
+		if (textureId.isNone) {
+			throw InvalidArgumentError("generateMipmaps requires a textureId");
 		}
 		self.ops.push(GpuCommand.GenerateMipmaps(textureId));
 		self.copies += 1;
 	}
 
 	/// Records a typed texture layout/synchronization barrier outside any pass.
-	public void textureBarrier(i64 textureId, GpuResourceState beforeState, GpuResourceState afterState) {
+	public void textureBarrier(GpuTextureId textureId, GpuResourceState beforeState, GpuResourceState afterState) {
 		self.requireOutside("textureBarrier");
-		if (textureId <= 0) {
-			throw InvalidArgumentError("textureBarrier requires a positive textureId");
+		if (textureId.isNone) {
+			throw InvalidArgumentError("textureBarrier requires a textureId");
 		}
 		self.ops.push(GpuCommand.TextureBarrier(textureId, beforeState, afterState));
 		self.barriers += 1;
 	}
 
 	/// Records a typed buffer memory/synchronization barrier outside any pass.
-	public void bufferBarrier(i64 bufferId, GpuResourceState beforeState, GpuResourceState afterState) {
+	public void bufferBarrier(GpuBufferId bufferId, GpuResourceState beforeState, GpuResourceState afterState) {
 		self.requireOutside("bufferBarrier");
-		if (bufferId <= 0) {
-			throw InvalidArgumentError("bufferBarrier requires a positive bufferId");
+		if (bufferId.isNone) {
+			throw InvalidArgumentError("bufferBarrier requires a bufferId");
 		}
 		self.ops.push(GpuCommand.BufferBarrier(bufferId, beforeState, afterState));
 		self.barriers += 1;
@@ -570,8 +571,6 @@ public class GpuCommandEncoder {
 				self.setRenderPipeline(pid);
 			case GpuCommand.SetComputePipeline(pid):
 				self.setComputePipeline(pid);
-			case GpuCommand.SetBindGroup(gi, rid):
-				self.setBindGroup(gi, rid);
 			case GpuCommand.SetVertexBuffer(sl, bid, off):
 				self.setVertexBuffer(sl, bid, off);
 			case GpuCommand.SetIndexBuffer(bid, off, i32Flag):

@@ -134,7 +134,7 @@ void main() {
 				enc.endRenderPass();
 				enc.beginComputePass();
 				enc.setComputePipeline(cp.id);
-				enc.setBindGroup(0, inBuf.id); enc.setBindGroup(1, outBuf.id);
+				enc.bindBuffer(0, inBuf.id); enc.bindBuffer(1, outBuf.id);
 				enc.bindTexture(0, srcTex.id); enc.bindTexture(1, dstTex.id);
 				enc.dispatch(2, 2, 1);
 				enc.endComputePass();
@@ -794,7 +794,7 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 	}} finally {{ scB.close(); }} }} finally {{ dstB.close(); }} }} finally {{ srcB.close(); }}
 
 	GpuTexture ms4 = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {{
-	GpuTexture d3 = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 2, 1, 1)); try {{
+	GpuTexture d3 = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 1, 2, 1)); try {{
 	GpuTexture ms4x1 = dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {{
 	GpuTexture d1 = dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D1, 1, 1, 1)); try {{
 	GpuTexture mip1Tex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC); try {{

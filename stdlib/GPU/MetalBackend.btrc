@@ -1,5 +1,4 @@
-//! MetalBackend: public Apple Metal `IGpuBackend` facade adding `GpuDevice.create` and `GpuAdapterInfo`
-//! convenience helpers on top of `MetalDriver` without creating circular imports with `Device.btrc`.
+//! MetalBackend: opens the Mac's or the iPhone's GPU by hand, for a program that wants `MetalDriver`'s own calls.
 
 import Library.GPU.Device;
 import Library.GPU.MetalBlit;
@@ -9,19 +8,17 @@ import Library.GPU.MetalQueue;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
 
-const i64 METAL_BACKEND_DEFAULT_MAX_BUFFER = 268435456;
-
 /// Live Apple Silicon / macOS Metal `IGpuBackend` executing render pipelines, compute kernels,
 /// `CAMetalLayer` swapchains, direct texture blits, and async batched command buffers.
 public class MetalGpuBackend extends MetalDriver {
-	private MetalGpuBackend(MetalAutoreleaseHelper poolHelper, MtlObject device, MtlObject queue, MetalInvocationBridge bridge, string name, bool unifiedMemory, i64 maxBufferLength) {
-		super(poolHelper, device, queue, bridge, name, unifiedMemory, maxBufferLength);
+	private MetalGpuBackend(MetalAutoreleaseHelper poolHelper, MtlObject device, MtlObject queue, MetalInvocationBridge bridge, string name, bool unifiedMemory, GpuLimits limits) {
+		super(poolHelper, device, queue, bridge, name, unifiedMemory, limits);
 	}
 
 	/// Creates a live `MetalGpuBackend` attached to the system default Apple Metal GPU device.
 	public static MetalGpuBackend create() {
-		var (poolHelper, dev, queue, bridge, name, unified, maxLen) = MetalDriver.acquireMetalHardware();
-		return MetalGpuBackend(poolHelper, dev, queue, bridge, name, unified, maxLen);
+		var (poolHelper, dev, queue, bridge, name, unified, limits) = MetalDriver.acquireMetalHardware();
+		return MetalGpuBackend(poolHelper, dev, queue, bridge, name, unified, limits);
 	}
 
 	/// Creates a `GpuDevice` backed by a live Apple Metal GPU with hardware-reported adapter metadata.
@@ -32,8 +29,6 @@ public class MetalGpuBackend extends MetalDriver {
 
 	/// Builds a hardware-reported `GpuAdapterInfo` describing this Apple Metal adapter.
 	public GpuAdapterInfo adapterInfo(GpuLimits? customLimits = null) {
-		i64 maxBytes = self.maxBufferLength > 0 ? self.maxBufferLength : METAL_BACKEND_DEFAULT_MAX_BUFFER;
-		GpuLimits lim = customLimits || GpuLimits(maxBytes);
-		return GpuAdapterInfo(self.deviceName, "Apple", GpuBackendKind.Metal, false, self.hasUnifiedMemory, lim);
+		return GpuAdapterInfo(self.deviceName, "Apple", GpuBackendKind.Metal, false, self.hasUnifiedMemory, customLimits || self.limits);
 	}
 }

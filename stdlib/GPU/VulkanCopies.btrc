@@ -11,15 +11,13 @@ import Library.GPU.VulkanSync;
 
 /// Records copies into the command buffer being built, reusing one set of Vulkan records.
 class VkCopyEncoder {
-	VkResourceTable table;
 	VkSyncRecorder sync;
 	VkBufferCopy bufferCopy;
 	VkBufferImageCopy bufferImage;
 	VkImageCopy imageCopy;
 	VkImageBlit blit;
 
-	VkCopyEncoder(VkResourceTable table, VkSyncRecorder sync) {
-		self.table = table;
+	VkCopyEncoder(VkSyncRecorder sync) {
 		self.sync = sync;
 		self.bufferCopy = VkBufferCopy();
 		VkBufferImageCopy bi = VkBufferImageCopy();
@@ -34,14 +32,7 @@ class VkCopyEncoder {
 		self.blit = VkImageBlit();
 	}
 
-	void bufferToBuffer(VkCommandBuffer cb, i64 srcId, i64 srcOffset, i64 dstId, i64 dstOffset, i64 count) {
-		VkBufferEntry src = self.table.buffer(srcId, "copyBufferToBuffer");
-		VkBufferEntry dst = self.table.buffer(dstId, "copyBufferToBuffer");
-		requireByteRange(srcOffset, count, src.byteLength);
-		requireByteRange(dstOffset, count, dst.byteLength);
-		if (src === dst && srcOffset < dstOffset + count && dstOffset < srcOffset + count) {
-			throw InvalidArgumentError("Vulkan copyBufferToBuffer source and destination overlap");
-		}
+	void bufferToBuffer(VkCommandBuffer cb, VkBufferEntry src, i64 srcOffset, VkBufferEntry dst, i64 dstOffset, i64 count) {
 		self.sync.useBuffer(src.sync, VkUse.copySource());
 		self.sync.useBuffer(dst.sync, VkUse.copyTarget());
 		self.sync.flush(cb);
@@ -51,26 +42,13 @@ class VkCopyEncoder {
 		vkCmdCopyBuffer(cb, src.buffer, dst.buffer, 1, self.bufferCopy);
 	}
 
-	/// Checks a copy between `buf` and `tex` and fills in its region.
-	private void placeBufferImage(VkBufferEntry buf, i64 offset, i64 rowPitch, VkTextureEntry tex, TextureRegion at, i32 width, i32 height) {
-		requireRegion(tex, at, width, height);
-		if (tex.sampleCount > 1) {
-			throw InvalidArgumentError("Vulkan can't copy a multisampled texture to or from a buffer: resolve it first");
-		}
-		i64 texel = vkCopyTexelBytes(tex.format);
-		if (rowPitch % texel != 0 || rowPitch < i64(width) * texel) {
-			throw InvalidArgumentError(f"Vulkan texture copy needs a row pitch that is a multiple of {texel} bytes and covers {width} texels, not {rowPitch}");
-		}
-		// Vulkan also wants a multiple of 4 for depth formats, whose texels here have 4 bytes.
-		if (offset % texel != 0) {
-			throw InvalidArgumentError(f"Vulkan texture copy needs a buffer offset that is a multiple of the {texel}-byte texel, not {offset}");
-		}
-		requireByteRange(offset, rowPitch * i64(height - 1) + i64(width) * texel, buf.byteLength);
+	/// Fills in the region of a copy between a buffer and one aspect of `tex`.
+	private void placeBufferImage(i64 offset, i64 rowPitch, VkTextureEntry tex, u32 aspect, TextureRegion at, i32 width, i32 height) {
 		VkBufferImageCopy r = self.bufferImage;
 		r.setBufferOffset(u64(offset));
-		r.setBufferRowLength(u32(rowPitch / texel));
+		r.setBufferRowLength(u32(rowPitch / (aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : vkCopyTexelBytes(tex.format))));
 		r.setBufferImageHeight(u32(height));
-		r.setAspectMask(toVkSingleAspect(tex.format));
+		r.setAspectMask(aspect);
 		r.setMipLevel(u32(at.mipLevel));
 		r.setBaseArrayLayer(u32(tex.layerOf(at.slice)));
 		r.setOffX(at.x);
@@ -80,34 +58,23 @@ class VkCopyEncoder {
 		r.setExtH(u32(height));
 	}
 
-	void bufferToTexture(VkCommandBuffer cb, i64 bufId, i64 offset, i64 rowPitch, i64 texId, TextureRegion at, i32 width, i32 height) {
-		VkBufferEntry src = self.table.buffer(bufId, "copyBufferToTexture");
-		VkTextureEntry dst = self.table.texture(texId, "copyBufferToTexture");
-		self.placeBufferImage(src, offset, rowPitch, dst, at, width, height);
+	void bufferToTexture(VkCommandBuffer cb, VkBufferEntry src, i64 offset, i64 rowPitch, VkTextureEntry dst, TextureRegion at, i32 width, i32 height) {
+		self.placeBufferImage(offset, rowPitch, dst, toVkSingleAspect(dst.format), at, width, height);
 		self.sync.useBuffer(src.sync, VkUse.copySource());
 		dst.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copyTarget());
 		self.sync.flush(cb);
-		vkCmdCopyBufferToImage(cb, src.buffer, dst.requireImage("copyBufferToTexture"), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, self.bufferImage);
+		vkCmdCopyBufferToImage(cb, src.buffer, dst.live(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, self.bufferImage);
 	}
 
-	void textureToBuffer(VkCommandBuffer cb, i64 texId, TextureRegion at, i32 width, i32 height, i64 bufId, i64 offset, i64 rowPitch) {
-		VkTextureEntry src = self.table.texture(texId, "copyTextureToBuffer");
-		VkBufferEntry dst = self.table.buffer(bufId, "copyTextureToBuffer");
-		self.placeBufferImage(dst, offset, rowPitch, src, at, width, height);
+	void textureToBuffer(VkCommandBuffer cb, VkTextureEntry src, u32 aspect, TextureRegion at, i32 width, i32 height, VkBufferEntry dst, i64 offset, i64 rowPitch) {
+		self.placeBufferImage(offset, rowPitch, src, aspect, at, width, height);
 		src.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copySource());
 		self.sync.useBuffer(dst.sync, VkUse.copyTarget());
 		self.sync.flush(cb);
-		vkCmdCopyImageToBuffer(cb, src.requireImage("copyTextureToBuffer"), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer, 1, self.bufferImage);
+		vkCmdCopyImageToBuffer(cb, src.live(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer, 1, self.bufferImage);
 	}
 
-	void textureToTexture(VkCommandBuffer cb, i64 srcId, TextureRegion from, i64 dstId, TextureRegion to, i32 width, i32 height) {
-		VkTextureEntry src = self.table.texture(srcId, "copyTextureToTexture");
-		VkTextureEntry dst = self.table.texture(dstId, "copyTextureToTexture");
-		requireRegion(src, from, width, height);
-		requireRegion(dst, to, width, height);
-		if (toVkSingleAspect(src.format) != toVkSingleAspect(dst.format) || bytesPerPixel(src.format) != bytesPerPixel(dst.format) || src.sampleCount != dst.sampleCount) {
-			throw InvalidArgumentError("Vulkan copyTextureToTexture needs textures with the same texel size and sample count");
-		}
+	void textureToTexture(VkCommandBuffer cb, VkTextureEntry src, TextureRegion from, VkTextureEntry dst, TextureRegion to, i32 width, i32 height) {
 		u32 srcLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 		u32 dstLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		if (src === dst && from.mipLevel == to.mipLevel && src.layerOf(from.slice) == dst.layerOf(to.slice)) {
@@ -136,22 +103,18 @@ class VkCopyEncoder {
 		r.setDstOffZ(dst.depthOf(to.slice));
 		r.setExtW(u32(width));
 		r.setExtH(u32(height));
-		vkCmdCopyImage(cb, src.requireImage("copyTextureToTexture"), srcLayout, dst.requireImage("copyTextureToTexture"), dstLayout, 1, r);
+		vkCmdCopyImage(cb, src.live(), srcLayout, dst.live(), dstLayout, 1, r);
 	}
 
 	/// Fills mip levels `1` and up, each by halving the level above it with linear filtering.
-	void generateMipmaps(VkCommandBuffer cb, i64 textureId) {
-		VkTextureEntry tex = self.table.texture(textureId, "generateMipmaps");
+	void generateMipmaps(VkCommandBuffer cb, VkTextureEntry tex) {
 		if (tex.mipLevels <= 1) {
 			return;
-		}
-		if (isDepth(tex.format) || isInteger(tex.format)) {
-			throw InvalidArgumentError("Vulkan generateMipmaps needs a filterable color texture");
 		}
 		if (!tex.filteredBlit) {
 			throw StateError("this Vulkan device can't filter the texture's format in a blit, which generateMipmaps needs");
 		}
-		VkImage image = tex.requireImage("generateMipmaps");
+		VkImage image = tex.live();
 		VkImageBlit b = self.blit;
 		b.setSrcAspect(VK_IMAGE_ASPECT_COLOR_BIT);
 		b.setDstAspect(VK_IMAGE_ASPECT_COLOR_BIT);
@@ -173,10 +136,4 @@ class VkCopyEncoder {
 			vkCmdBlitImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, b, VK_FILTER_LINEAR);
 		}
 	}
-}
-
-/// Checks that a copy region lies inside its mip level.
-void requireRegion(VkTextureEntry tex, TextureRegion at, i32 width, i32 height) {
-	tex.requireSubresource(at.mipLevel, at.slice);
-	at.requireInside(tex.width, tex.height, width, height);
 }

@@ -12,20 +12,20 @@ import Library.GPU.D3d12Resources;
 class D3d12Objects {
 	D3d12OpenDevice gpu;
 	D3d12CpuHeaps heaps;
-	D3d12ResourceTable table;
+	D3d12Entries entries;
 	D3d12SubmitQueue submits;
 	D3d12Encoder encoder;
 	D3d12LayoutCache layouts;
 
 	D3d12Objects(D3d12OpenDevice gpu) {
 		D3d12CpuHeaps cpuHeaps = D3d12CpuHeaps(gpu.device);
-		D3d12ResourceTable resources = D3d12ResourceTable();
+		D3d12Entries open = D3d12Entries();
 		D3d12SubmitQueue queue = D3d12SubmitQueue(gpu);
 		self.gpu = gpu;
 		self.heaps = cpuHeaps;
-		self.table = resources;
+		self.entries = open;
 		self.submits = queue;
-		self.encoder = D3d12Encoder(gpu.device, cpuHeaps, resources, queue);
+		self.encoder = D3d12Encoder(gpu.device, cpuHeaps, open, queue);
 		self.layouts = D3d12LayoutCache();
 	}
 }

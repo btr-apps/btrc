@@ -6,11 +6,20 @@ From the repository root:
 
 from __future__ import annotations
 
+import glob
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from test_stdlib_gpu_xplat import run_gpu_app
+from test_stdlib_gpu_faults import find_lavapipe
+from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
 
 RULES_SRC = """import Library.Core.Bytes.CodecOps;
 import Library.GPU.Backend;
@@ -594,6 +603,90 @@ void main() {{
 }}
 """
 
+# By file name: the profile, and the source. Register n is slot n.
+HLSL = {
+    "pulled": ("vs_5_0", """
+struct Corner { float2 at : TEXCOORD0; float column : TEXCOORD1; float shade : TEXCOORD2; };
+struct Shaded { float shade : SHADE; float4 at : SV_Position; };
+Shaded main(Corner c) {
+    Shaded o = { c.shade, float4((c.at.x + c.column) / 4 - 1, c.at.y, 0.5, 1) };
+    return o;
+}"""),
+    "numbered": ("vs_5_0", """
+struct Shaded { float shade : SHADE; float4 at : SV_Position; };
+Shaded main(uint id : SV_VertexID, uint copy : SV_InstanceID) {
+    uint corner = id % 6;
+    float x = corner == 1 || corner == 4 || corner == 5 ? 1 : 0;
+    float y = corner == 2 || corner == 3 || corner == 5 ? 1 : -1;
+    Shaded o = { float(id / 6 + 1) * 0.4, float4((x + float(copy)) / 4 - 1, y, 0.5, 1) };
+    return o;
+}"""),
+    "shaded": ("ps_5_0", "float4 main(float shade : SHADE) : SV_Target { return float4(shade, 0, 0, 0.6); }"),
+    "copyWords": ("cs_5_0", """
+ByteAddressBuffer src : register(t0);
+RWByteAddressBuffer dst : register(u1);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { dst.Store(id.x * 4, src.Load(id.x * 4)); }"""),
+    "paint": ("cs_5_0", """
+#ifdef VULKAN
+[[vk::image_format("rgba8")]]
+#endif
+RWTexture2D<float4> to : register(u0);
+Texture2D<float4> from : register(t1);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { to[uint2(id.x, 0)] = from.Load(int3(id.x, 0, 0)); }"""),
+}
+
+VULKAN_MAIN = """
+ShaderModule spirv(string name, GpuShaderStage stage, i32 x = 1, i32 y = 1, i32 z = 1) {
+	string folder = Env.get("RULES_SPIRV") || "";
+	return ShaderModule.fromSpirv("main", stage, File.readBytes(f"{folder}/{name}.spv"), x, y, z);
+}
+
+void main() {
+	GpuDevice dev = createForBackend(GpuBackendKind.Vulkan); try {
+	GpuDevice other = createForBackend(GpuBackendKind.Vulkan); try {
+		runRules(dev, other, Kernels(
+			spirv("pulled", GpuShaderStage.Vertex), spirv("numbered", GpuShaderStage.Vertex), spirv("shaded", GpuShaderStage.Pixel),
+			spirv("copyWords", GpuShaderStage.Compute), spirv("paint", GpuShaderStage.Compute),
+			spirv("copyWords", GpuShaderStage.Compute, WIDE_X, WIDE_Y, WIDE_Z)
+		));
+	} finally { other.close(); } } finally { dev.close(); }
+}
+"""
+
+
+D3D12_MAIN = HLSL_KERNEL_SRC + f"""
+ShaderModule dxil(string name, GpuShaderStage stage, i32 x = 1, i32 y = 1, i32 z = 1) {{
+	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
+	string profile = stage == GpuShaderStage.Vertex ? "vs_5_0" : (stage == GpuShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
+	return ShaderModule.fromDxil(name, stage, compileHlsl(name, profile, sources[name] || ""), x, y, z);
+}}
+
+void main() {{
+	GpuDevice dev = createForBackend(GpuBackendKind.D3D12); try {{
+	GpuDevice other = createForBackend(GpuBackendKind.D3D12); try {{
+		runRules(dev, other, Kernels(
+			dxil("pulled", GpuShaderStage.Vertex), dxil("numbered", GpuShaderStage.Vertex), dxil("shaded", GpuShaderStage.Pixel),
+			dxil("copyWords", GpuShaderStage.Compute), dxil("paint", GpuShaderStage.Compute),
+			dxil("copyWords", GpuShaderStage.Compute, WIDE_X, WIDE_Y, WIDE_Z)
+		));
+	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
+}}
+"""
+
+
+def find_glslang() -> str | None:
+    """Khronos' reference compiler, which makes SPIR-V of HLSL."""
+    return shutil.which("glslang") or next(iter(sorted(glob.glob("/nix/store/*-glslang-*-bin/bin/glslang"), reverse=True)), None)
+
+
+def compile_hlsl(glslang: str, folder: Path) -> None:
+    """Compiles every shader of `HLSL` to `<name>.spv`, with the binding numbers that `ShaderModule.fromSpirv` names."""
+    for name, (profile, source) in HLSL.items():
+        (folder / f"{name}.hlsl").write_text(source)
+        stage = {"vs": "vert", "ps": "frag", "cs": "comp"}[profile[:2]]
+        shifts = [part for kind in ("texture", "image") for part in (f"--shift-{kind}-binding", "16")]
+        subprocess.run([glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, "-o", f"{name}.spv", f"{name}.hlsl"], cwd=folder, check=True, stdout=subprocess.DEVNULL)
+
 
 def eight(row: str) -> str:
     return "/".join([row] * 8)
@@ -645,21 +738,54 @@ EXPECTED = [
     f"step rate 3: {eight('33366699')}",
 ]
 
+# Direct3D 12 doesn't tell a shader from which vertex and instance a draw starts, so such a draw is an error there
+# until btrc compiles the shaders and passes the numbers itself.
+D3D12_EXPECTED = [line for line in EXPECTED if line != "first numbers: no error"]
+D3D12_EXPECTED[3] = "first numbers: InvalidArgumentError"
+
 
 class GpuRuleTests(unittest.TestCase):
     maxDiff = None
 
-    # Today each backend checks what it happens to check. On the software device and on Metal
-    # wrong usages and draws past a buffer are accepted, a refused command buffer has already run its first commands,
-    # a null `stencilBack` tests nothing, and a draw of nothing is an error.
-    @unittest.expectedFailure
     def test_software_device_keeps_the_rules(self):
         self.assertEqual(run_gpu_app("RulesSoftware", RULES_SRC + SOFTWARE_MAIN), EXPECTED)
 
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal_keeps_the_rules(self):
         self.assertEqual(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + RULES_SRC + METAL_MAIN), EXPECTED)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
+    def test_vulkan_keeps_the_rules(self):
+        loader, glslang = find_vulkan_loader(), find_glslang()
+        if loader is None or glslang is None:
+            self.skipTest("found no Vulkan loader or no glslang")
+        drivers = [None, *filter(None, [find_lavapipe()])]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            compile_hlsl(glslang, tmp)
+            app = make_gpu_app(tmp, "RulesVulkan", "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + RULES_SRC + VULKAN_MAIN)
+            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            self.assertEqual(res.diagnostics, [])
+            for driver in drivers:
+                with self.subTest(driver=driver or "this computer's"):
+                    env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})}
+                    proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env)
+                    if "Vulkan found no GPU" in proc.stderr:
+                        self.skipTest(proc.stderr.strip())
+                    self.assertEqual((proc.stdout.splitlines(), proc.stderr, proc.returncode), (EXPECTED, "", 0))
+
+    @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
+    def test_d3d12_keeps_the_rules(self):
+        if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
+            self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.RawHlsl;\n" + RULES_SRC + D3D12_MAIN
+            proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
+        if "Direct3D 12 found no GPU" in proc.stderr:
+            self.skipTest(proc.stderr.strip())
+        self.assertEqual((proc.stdout.splitlines(), proc.returncode), (D3D12_EXPECTED, 0), proc.stderr)
 
 
 if __name__ == "__main__":

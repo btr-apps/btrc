@@ -103,7 +103,7 @@ class CudaChunk {
 	i64 mark = 0;
 
 	CudaChunk(i64 length) {
-		CudaHostSlot made = cuMemAllocHost_v2(length);
+		CudaHostSlot made = cuMemAllocHost(length);
 		self.memory = made;
 		self.view = made.asWriteView();
 		self.address = made.rawAddress();
@@ -179,7 +179,7 @@ class CudaRetired {
 		if (code != null) {
 			cuModuleUnload(code);
 		} else {
-			cuMemFree_v2(self.memory);
+			cuMemFree(self.memory);
 		}
 	}
 }
