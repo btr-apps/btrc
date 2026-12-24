@@ -268,17 +268,7 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			return null;
 		}
 		AlsaFormat shown = playback.channels > 0 ? playback : recording;
-		return AudioDeviceInfo(
-			pcmName,
-			label,
-			AudioBackendKind.Alsa,
-			isDefault && playback.channels > 0,
-			isDefault && recording.channels > 0,
-			recording.channels,
-			playback.channels,
-			shown.sampleRate,
-			shown.periodFrames
-		);
+		return AudioDeviceInfo(pcmName, label, AudioBackendKind.Alsa, isDefault && playback.channels > 0, isDefault && recording.channels > 0, recording.channels, playback.channels, shown.sampleRate, shown.periodFrames);
 	}
 
 	private static string cardName(i32 card) {
