@@ -370,8 +370,6 @@ void main() {{
         wrong = [(key, msg, sig) for (key, msg, sig, ok), line in zip(cases, lines, strict=True) if line != str(ok).lower()]
         self.assertEqual(wrong, [])
 
-    # Today: a frame is one RFC 8439 message over the tag and the text, so no frame is one that libsodium makes or opens.
-    @unittest.expectedFailure
     def test_secretstream_frames_are_libsodiums(self):
         tags = ("Message", "Push", "Rekey", "Final")
         pushes = "\n".join(
