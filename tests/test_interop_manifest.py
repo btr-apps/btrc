@@ -192,8 +192,9 @@ class Statements(unittest.TestCase):
         language = loader.load(ROOT / "spec")
         with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
             (Path(folder) / "all.h").write_text(self.HEADER)
-            job = {"module": "App.Raw", "conventions": "c", "target": "linux", "flags": [],
-                   "files": [("all.h", False, f"{folder}/all.h")]}
+            job = {"module": "App.Raw", "conventions": "c", "target": "linux", "flags": [], "other": "", "native": True,
+                   "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [("all.h", False, "")],
+                   "symbols": ["area"], "extras": {}, "overrides": {}, "quote_dirs": [folder], "search_dirs": []}
             texts = {}
             unit = bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1]
         self.assertIs(texts, unit.statements)

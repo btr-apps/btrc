@@ -164,7 +164,8 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
                                      "returns_retained", "returns_not_retained", "consumed"))
     s_skip_p = s_ign | s_avail | s_in_r | s_out_w
     ang = match_angles(toks) if (allow_angle and "<" in toks) else {}
-    last_star, idx, n, width, s_mode = -1, 0, len(toks), "", conv.syntax_set("attribute_mode")
+    last_star, idx, n, kind, s_mode, s_kind = (
+        -1, 0, len(toks), "", conv.syntax_set("attribute_mode"), conv.syntax_set("attribute_type"))
     while idx < n:
         if idx in ang:
             idx = ang[idx]
@@ -216,14 +217,14 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
             i += 1
         elif t in s_ign:
             end = skip_balanced(toks, i + 1, "(", ")") if i + 1 < n and toks[i + 1] == "(" else i + 1
-            width, i = next((toks[j + 2] for j in range(i, end - 2)
-                             if toks[j] in s_mode and toks[j + 1] == "("), width), end
+            kind, i = next((toks[j + 2 * (toks[j] in s_mode)] for j in range(i, end - 2)
+                            if toks[j] in s_kind or toks[j] in s_mode and toks[j + 1] == "("), kind), end
         else:
             out.append(t)
             i += 1
-    if width:  # a type of another width than its words say, and of none that is known if no rule has it
-        rule = next((each for each in conv.rules_of("mode") if width in each["names"].split(",")), {"of": "", "to": ""})
-        out = ([] if rule["of"] in out else [width]) + [rule["to"] if tok == rule["of"] else tok for tok in out]
+    if kind:  # another type than its words say, and none that is known if no rule has it
+        rule = next((each for each in conv.rules_of("mode") if kind in each["names"].split(",")), {"of": "", "to": ""})
+        out = ([] if rule["of"] in out else [kind]) + [rule["to"] if tok == rule["of"] else tok for tok in out]
     return out, meta
 
 

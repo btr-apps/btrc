@@ -151,6 +151,8 @@ class Agent {
     public Function<void()>? cb = null;
     public Agent(i64 id) { self.id = id; }
     public void ping() { i64 x = self.id; }
+    // The compiler refuses `a.cb = ...` with a lambda that has `a`. It doesn't look into a call.
+    public void keep(Function<void()> f) { self.cb = f; }
     ~Agent() { Console.print(self.id); }
 }
 """
@@ -158,7 +160,7 @@ class Agent {
             ["imm", "1", "box", "2", "bound", "3"],
             "{",
             "    var a = Agent(1);",
-            "    a.cb = () => { i64 x = a.id; };",
+            "    a.keep(() => { i64 x = a.id; });",
             "}",
             'Console.print("imm");',
             "Runtime.collectCycles();",
@@ -173,7 +175,7 @@ class Agent {
             "Runtime.collectCycles();",
             "{",
             "    var c = Agent(3);",
-            "    c.cb = c.ping;",
+            "    c.keep(c.ping);",
             "}",
             'Console.print("bound");',
             "Runtime.collectCycles();",

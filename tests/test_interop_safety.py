@@ -53,7 +53,7 @@ class Interop(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
 
     def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES,
-                target: str = "") -> build.Result:
+                target: str = "", check_only: bool = False) -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
         (package / "package.btrd").write_text(
@@ -62,7 +62,7 @@ class Interop(unittest.TestCase):
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)
-        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target)
+        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target, check_only=check_only)
 
     def prints(self, lines: list[str], manifest: str, header: str, program: str, rules: str = BOX_RULES,
                target: str = "", **environment: str) -> str:
@@ -142,6 +142,15 @@ STRESS = (  # three threads make and drop callbacks, while three others call the
     "    for (int i = 0; i < 3; i++) pthread_create(&makers[i], NULL, make_all, NULL);\n"
     "    for (int i = 0; i < 3; i++) pthread_join(makers[i], NULL);\n    atomic_store(&stop, 1);\n"
     "    for (int i = 0; i < 3; i++) pthread_join(callers[i], NULL);\n}\n")
+COLLECT = (  # four threads call one callback until the program ends them
+    "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\n#include <unistd.h>\n"
+    "typedef int32_t (*tick_fn)(void *ctx, int32_t n);\nstatic tick_fn call_fn;\nstatic void *call_ctx;\nstatic atomic_int stop;\nstatic pthread_t callers[4];\n"
+    "static void *call_all(void *arg) {\n    (void)arg;\n    while (!atomic_load(&stop)) { call_fn(call_ctx, 3); usleep(1); }\n"
+    "    return NULL;\n}\n"
+    "static inline void keep(tick_fn fn, void *ctx) {\n    call_fn = fn;\n    call_ctx = ctx;\n"
+    "    for (int i = 0; i < 4; i++) pthread_create(&callers[i], NULL, call_all, NULL);\n}\n"
+    "static inline void end_calls(void) {\n    atomic_store(&stop, 1);\n"
+    "    for (int i = 0; i < 4; i++) pthread_join(callers[i], NULL);\n}\n")
 
 
 class ArraysOfRecords(Interop):
@@ -219,6 +228,19 @@ class LateCallbacks(Interop):
                 "void main() {\n\tTick first = Tick((i32 n) => n);\n\ttry {\n\t\tkeep(first);\n\t\trun();\n"
                 "\t} finally {\n\t\tfirst.close();\n\t}\n"
                 '\tConsole.print(f"{wrong_calls()} wrong, {kept()} kept");\n}\n')
+            # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles. The
+            # ring gives main enough to look at, and the pause lets calls begin while it does.
+            self.prints(
+                ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
+                "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
+                "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
+                "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
+                "\t\tmade.other = pair.other;\n\t\tpair.other = made;\n\t}\n"
+                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
+                "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 1000; n += 1) {\n"
+                "\t\t\tif (n % 8 == 0) {\n\t\t\t\tPair lost = Pair();\n\t\t\t\tlost.other = lost;\n\t\t\t}\n"
+                "\t\t\tfreed += Runtime.collectCycles();\n\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
+                "\t}\n\tConsole.print(freed + Runtime.collectCycles() == 125);\n}\n")
 
     def test_a_realtime_thread_leaves_the_closure_to_another(self):
         # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
@@ -716,6 +738,19 @@ class WhatTheCompilerSees(Interop):
             "static inline count next(count from) { return from + 1; }\n",
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
 
+    def test_a_vector_is_no_scalar(self):
+        """A type with an attribute that makes it a vector says `float` and holds several."""
+        for made in ("typedef float seen __attribute__((vector_size(16)));", "typedef __attribute__((__ext_vector_type__(3))) float seen;",
+                     "typedef float four __attribute__((__vector_size__(16)));\ntypedef four seen;",
+                     "typedef float __attribute__((ext_vector_type(2), aligned(4))) seen;"):
+            for use, why in (("float take(seen it);", "cannot classify parameter 'it' of 'take': its type 'seen' is not bindable"),
+                             ("seen take(void);", "cannot classify result of 'take' (type 'seen')"),
+                             ("void take(const seen *it, int count);", "cannot classify parameter 'it' of 'take'")):
+                with self.subTest(made=made, use=use):
+                    self.refuses(why, 'symbols = ["take"]\n', f"{made}\n{use}\n")
+        self.refuses("cannot classify parameter 'it' of 'take': its type 'vector_size float' is not bindable", 'symbols = ["take"]\n',
+                     "float take(float it __attribute__((vector_size(16))));\n")
+
     def test_a_function_that_has_the_name_of_a_macro(self):
         """GLib writes the name of g_free in parentheses where it declares it, since a macro has it as well."""
         self.prints(
@@ -725,11 +760,13 @@ class WhatTheCompilerSees(Interop):
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
 
     def test_an_enum_that_has_a_type_and_no_name(self):
-        """Apple declares the error codes of its Security library this way."""
+        """Apple declares the error codes of its Security library and the codes of CoreAudio this way."""
         reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
         reader.read_text("typedef int OSStatus;\nCF_ENUM(OSStatus)\n{\n    errSecSuccess = 0,\n    errSecExpired = -67818,\n};\n"
-                         "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n")
-        self.assertEqual({"errSecSuccess": "0", "errSecExpired": "-67818", "errNamed": "-5"},
+                         "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n"
+                         "typedef unsigned int UInt32;\nCF_ENUM(UInt32) { kOutput = 'auou', kNext };\nenum : UInt32 { kPlain = 'dflt' };\n")
+        self.assertEqual({"errSecSuccess": "0", "errSecExpired": "-67818", "errNamed": "-5",
+                          "kOutput": "1635086197", "kNext": "1635086198", "kPlain": "1684434036"},
                          {name: each.value for name, each in reader.unit.consts.items()})
         self.assertEqual("choice_set", reader.unit.types["Named"].kind)
 
@@ -745,13 +782,56 @@ class WhatTheCompilerSees(Interop):
         other = self.folder / "other"
         (self.folder / "gnu").mkdir()
         (self.folder / "gnu" / "stubs-32.h").write_text("")  # glibc asks for it then, and most PCs don't have it
-        other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ -I{self.folder} "$@"\n')
-        other.chmod(0o755)
         program = "void main() {\n\tConsole.print(one());\n}\n"
-        target = "macos" if sys.platform == "darwin" else "linux"
-        with mock.patch.dict(os.environ, BTRC_CC=str(other)):
-            said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
-        self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
+        for target in ("", "macos" if sys.platform == "darwin" else "linux"):
+            for instead, says in (("", "another processor"), ("-D__aarch64__", "__aarch64__"), ("-D__x86_64__", "__x86_64__")):
+                other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ {instead} -I{self.folder} "$@"\n')
+                other.chmod(0o755)
+                with self.subTest(target=target, instead=instead), mock.patch.dict(os.environ, BTRC_CC=str(other)):
+                    said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
+                    read = re.search(r"the headers were read for (\w+), and this compiler makes code for ([\w ]+)", said)
+                    if read:
+                        self.assertEqual(says, read[2])
+                        self.assertNotEqual(*read.groups())
+                    else:  # the one that they were read for, in which this compiler still fails at its own headers
+                        self.assertTrue(instead)
+
+    def test_the_headers_of_another_system(self):
+        """Without the target's own SDK a program can be checked with the headers that are there, and isn't built."""
+        sdk = self.folder / "sdk" / "include"
+        sdk.mkdir(parents=True)
+        (sdk / "features.h").write_text("#ifndef __linux__\n#error only for Linux\n#endif\n#define KIND 7\n")
+        (sdk / "kind.h").write_text("#include <features.h>\nint kind_of(int);\n")
+        entry = 'symbols = []\n[[native.bindings]]\nmodule = "App.Kinds"\nconventions = "posix"\nsdk-header = ["{}"]\nsymbols = ["{}"]\n'
+        program = "import App.Kinds;\n\nvoid main() {\n\tConsole.print(kind_of(1));\n}\n"
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.parent)):
+            for target in ("macos", "ios", "ipados", "windows", "android", "web"):
+                with self.subTest(target=target):
+                    about = f"(SDKROOT needs the SDK of {target}, and {sdk.parent} has the headers of linux)"
+                    made = self.package(entry.format("kind.h", "kind_of"), "", program, target=target)
+                    if made.executable or made.diagnostics:
+                        self.assertIn("only the headers of linux were there to read: SDKROOT needs the SDK of the target",
+                                      "\n".join(made.diagnostics))
+                    else:  # this computer has no compiler for the target, and another gets the C
+                        self.assertTrue(any("#error \"only the headers of linux" in Path(each).read_text() for each in made.outputs))
+                    self.assertEqual([], self.package(entry.format("kind.h", "kind_of"), "", program, target=target,
+                                                      check_only=True).diagnostics)
+                    for header, symbol, why in (("only_there.h", "one", "cannot locate sdk-header 'only_there.h'"),
+                                                ("kind.h", "kinds", "symbol 'kinds' not found in declared headers/sources")):
+                        said = self.package(entry.format(header, symbol), "", "import App.Kinds;\n\nvoid main() {}\n", target=target)
+                        self.assertIn(f"App.Kinds: {why} {about}", "\n".join(said.diagnostics))
+
+    def test_a_local_header_needs_no_sdk(self):
+        """It's read with the macros of the target, also if the headers of another system are there."""
+        sdk = self.folder / "sdk" / "include"
+        sdk.mkdir(parents=True)
+        (sdk / "features.h").write_text("#define KIND 7\n")
+        header = "#include <stddef.h>\n#ifdef _WIN32\nstatic inline size_t two(void) { return 2; }\n#endif\n"
+        program = "void main() {\n\ti64 count = two();\n\tConsole.print(count);\n}\n"
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.parent)):
+            made = self.package('symbols = ["two"]\n', header, program, target="windows")
+        self.assertEqual([], made.diagnostics)
+        self.assertFalse(any("only the headers of" in Path(each).read_text() for each in made.outputs))
 
     def test_the_sign_of_a_plain_char_is_the_target_s(self):
         """C leaves it open: a `char` of 200 is -56 on an x86-64 PC and a Mac, and 200 on Android. A buffer holds bytes."""
@@ -798,7 +878,7 @@ class WhatTheCompilerSees(Interop):
         for name, flag in (("c", True), ("linux", True), ("android", True), ("windows", False), ("web", False)):
             flags = templates.load(language, name).flags_for("")
             self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
-            macros = bind_pp.Preprocessor(posix.compiled_for(language.targets[name].target, flags)).macros
+            macros = bind_pp.Source(posix.compiled_for(language.targets, name, flags), "").macros
             self.assertEqual(flag, "_GNU_SOURCE" in macros, name)
 
 
@@ -862,7 +942,7 @@ class Constants(Interop):
         self.assertEqual([], [name for name, const in unit.consts.items() if const.header == "<memory>"])
         self.assertTrue(unit.tags["choice"].eval_failed)
         self.assertEqual({"LARGE", "MINUS", "WIDE", "TOP", "SECOND", "AGAIN"}, set(unit.sized))
-        self.assertEqual("( MINUS + 1 )", unit.sized["AGAIN"].value)
+        self.assertEqual("(MINUS + 1)", unit.sized["AGAIN"].value)
         self.assertNotIn(1, [f.type.array_len for f in unit.tags["holder"].fields])
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 

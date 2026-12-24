@@ -5,7 +5,7 @@ import Interop.Apple.MacPowerSources;
 import Library.System.PowerTypes;
 
 /// Queries live macOS IOKit power sources and `NSProcessInfo.lowPowerModeEnabled`.
-(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
 	bool lowPower = nsLowPowerModeEnabled();
 	MacPowerSnapshot snap = queryMacPowerSnapshot();
 	if (!snap.isSupported) {

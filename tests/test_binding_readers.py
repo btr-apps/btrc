@@ -111,8 +111,8 @@ class BindingReaderTests(unittest.TestCase):
         cls.loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "readers-test"})
         cls.convs = conventions.load_conventions(cls.loaded)
         mac = jobs.language({"language": str(ROOT / "spec"), "identity": "readers-test", "target": "macos"})
-        cls.mac = cls.convs["apple"].compiled_for(mac.targets["macos"].target, [])
-        cls.posix_mac = cls.convs["posix"].compiled_for(mac.targets["macos"].target, [])
+        cls.mac = cls.convs["apple"].compiled_for(mac.targets, "macos", [])
+        cls.posix_mac = cls.convs["posix"].compiled_for(mac.targets, "macos", [])
 
     def test_c_reader_parses_c_objc_and_windows_sal(self):
         # 1. C + Apple Objective-C header.
@@ -951,7 +951,7 @@ class BindingReaderTests(unittest.TestCase):
         ).classify_all(["NSArray.count"], [("Foundation/NSArray.h", True)])
         self.assertEqual(m_nsa.functions[0].emitted_result, "u64")
         u_proto = read_c_headers(self.mac, [("objc/Protocol.h", True)], type_ranges=tr_full)
-        self.assertEqual(u_proto.objc_paths, set())
+        self.assertEqual(u_proto.objc_headers, set())
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ syntax sal_out_writes;
 @syntax("_In_reads_bytes_", "_In_reads_bytes_opt_", "_Out_writes_bytes_", "_Out_writes_bytes_opt_",
 	"_Inout_updates_bytes_")
 syntax sal_bytes;
+@syntax("sal.h")
+syntax words_header;
 @syntax("_Ret_maybenull_", "_Ret_opt_")
 syntax nullable;
 @syntax("_Ret_notnull_", "_COM_Outptr_")
@@ -186,8 +188,8 @@ rule win_hr_ntstatus;
 rule win_lstatus_check;
 @map(kind = "status", types = "BOOL,WINBOOL", check = "winBool", consumes = "true")
 rule win_bool_status;
-@map(kind = "sdk_path", root = "sdk", pattern = "{name}")
-rule win_sdk_direct;
+@syntax(".")
+syntax sdk_folders;
 @map(kind = "status", types = "SOCKET", check = "wsa", fail = "18446744073709551615", consumes = "false")
 rule win_socket_status;
 

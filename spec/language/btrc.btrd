@@ -4,8 +4,9 @@
 //!
 //! `spec/schema.btrd` explains every annotation and node used here.
 
-/// btrc. A file is a list of declarations.
-@root(Declaration)
+/// btrc. A file is a list of declarations. Annotations can be written as one list, so
+/// `@(dsp, inline)` is `@dsp @inline`, and `@(dsp)` is `@dsp`.
+@root(Declaration) @list("@(")
 language btrc;
 
 /// What a file is made of: imports, functions and classes.
@@ -52,7 +53,7 @@ type i8;
 type i16;
 
 /// A 32-bit signed integer.
-@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
 @range(-2147483648, 2147483647) @layout(4, 4)
 type i32;
 
@@ -72,7 +73,7 @@ type u8;
 type u16;
 
 /// A 32-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
 @range(0, 4294967295) @layout(4, 4)
 type u32;
 
@@ -82,7 +83,7 @@ type u32;
 type u64;
 
 /// A 32-bit floating-point number.
-@is(value, scalar, number, floating, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
 @range(-3.4028234663852886e38, 3.4028234663852886e38) @precision(24) @layout(4, 4)
 type f32;
 
@@ -245,6 +246,9 @@ Member privateMember(Member member);
 
 /// Emits a member function, operator or property inline: `@inline public T get(i64 index) { ... }`.
 /// An `@inline` member can't be overridden by a subclass.
+/// An `@inline` function is code of its caller. If it's `@realtime` too, an object that it lets go of ends at once when
+/// ordinary code calls it directly; through a function value, an interface or an override it's left, as by any realtime
+/// code.
 @irreducible("@inline member") @inline
 Member inlineMember(Member member);
 
@@ -548,6 +552,11 @@ Optional<R> optionalCall<O : composite, R>(Optional<O> object, @memberOf(O) Func
 	TypeArguments typeArguments, Arguments arguments) {
 	object != null ? object.method<typeArguments>(arguments) : null
 }
+
+/// `?.` is for a call. A field is read with `.` through an object that may be missing too.
+@reducible("object?.field", precedence = 15)
+@compileError("read a field with `.`: `next.title` has no value where `next` has none")
+Optional<T> optionalField<O : composite, T>(Optional<O> object, @memberOf(O) Field<T> field);
 
 /// Calls a method on a variable's object: the same, where the object is one word.
 @irreducible("variable.method[[<typeArguments, ...>]](arguments, ...)")

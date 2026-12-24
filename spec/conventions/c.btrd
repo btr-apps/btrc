@@ -23,6 +23,12 @@ syntax implied;
 // without one the type can't be bound.
 @syntax("mode", "__mode__")
 syntax attribute_mode;
+// These make another type of the one that is written: `float` with a `vector_size(16)` holds four of them. A type
+// that has one can't be bound.
+@syntax("vector_size", "__vector_size__", "ext_vector_type", "__ext_vector_type__", "neon_vector_type",
+	"__neon_vector_type__", "neon_polyvector_type", "__neon_polyvector_type__", "matrix_type", "__matrix_type__",
+	"arm_sve_vector_bits", "__arm_sve_vector_bits__", "address_space", "__address_space__")
+syntax attribute_type;
 @syntax("extern", "static", "inline", "__inline", "__inline__", "_Noreturn")
 syntax storage;
 @syntax("__attribute__", "__asm", "__asm__", "__declspec", "_Alignas", "alignas",
@@ -32,185 +38,19 @@ syntax ignored;
 	"__unavailable", "__unused", "__warn_unused_result", "__result_use_check",
 	"__header_always_inline", "__null_terminated")
 syntax bare_ignored;
-@syntax("include")
-syntax pp_include;
-@syntax("include_next")
-syntax pp_include_next;
-@syntax("pragma")
-syntax pp_pragma;
-// Read once: what a header says of itself with `#pragma`, and a directive that says it of the header it names.
-@syntax("once")
-syntax pp_once;
-@syntax("define")
-syntax pp_define;
-@syntax("undef")
-syntax pp_undef;
-@syntax("if")
-syntax pp_if;
-@syntax("ifdef")
-syntax pp_ifdef;
-@syntax("ifndef")
-syntax pp_ifndef;
-@syntax("elif")
-syntax pp_elif;
-@syntax("else")
-syntax pp_else;
-@syntax("endif")
-syntax pp_endif;
-@syntax("defined")
-syntax pp_defined;
-@syntax("__has_include")
-syntax pp_has_include;
-@syntax("__has_include_next")
-syntax pp_has_include_next;
-@syntax("error")
-syntax pp_error;
-@syntax("push_macro")
-syntax pp_push;
-@syntax("pop_macro")
-syntax pp_pop;
-@syntax("__LINE__")
-syntax pp_line;
-// Gives the lines after it other numbers.
-@syntax("line")
-syntax pp_number;
-// Defined where a plain `char` has no sign.
-@syntax("__CHAR_UNSIGNED__")
-syntax pp_char_unsigned;
-// What every C compiler that btrc uses defines by itself, as clang 21 does with -std=c11, each as `-D` takes it.
-// What depends on the system or the processor is in the target's `@predefined`. With -pedantic-errors an
-// extension counts only where it is a feature. What changes from line to line stands for itself.
-@syntax("_Pragma(text)=", "__ATOMIC_ACQUIRE=2", "__ATOMIC_ACQ_REL=4", "__ATOMIC_CONSUME", "__ATOMIC_RELAXED=0",
-	"__ATOMIC_RELEASE=3", "__ATOMIC_SEQ_CST=5", "__BOOL_WIDTH__", "__BYTE_ORDER__=__ORDER_LITTLE_ENDIAN__",
-	"__CHAR16_TYPE__=unsigned short", "__CHAR32_TYPE__=unsigned int", "__CHAR_BIT__=8",
-	"__CLANG_ATOMIC_BOOL_LOCK_FREE=2", "__CLANG_ATOMIC_CHAR16_T_LOCK_FREE=2", "__CLANG_ATOMIC_CHAR32_T_LOCK_FREE=2",
-	"__CLANG_ATOMIC_CHAR_LOCK_FREE=2", "__CLANG_ATOMIC_INT_LOCK_FREE=2", "__CLANG_ATOMIC_LLONG_LOCK_FREE=2",
-	"__CLANG_ATOMIC_LONG_LOCK_FREE=2", "__CLANG_ATOMIC_POINTER_LOCK_FREE=2", "__CLANG_ATOMIC_SHORT_LOCK_FREE=2",
-	"__CLANG_ATOMIC_WCHAR_T_LOCK_FREE=2", "__CONSTANT_CFSTRINGS__", "__COUNTER__=__COUNTER__",
-	"__BASE_FILE__=__BASE_FILE__", "__DATE__=__DATE__", "__INCLUDE_LEVEL__=__INCLUDE_LEVEL__", "__TIME__=__TIME__",
-	"__TIMESTAMP__=__TIMESTAMP__",
-	"__DBL_DECIMAL_DIG__=17", "__DBL_DENORM_MIN__=4.9406564584124654e-324", "__DBL_DIG__=15",
-	"__DBL_EPSILON__=2.2204460492503131e-16", "__DBL_HAS_DENORM__", "__DBL_HAS_INFINITY__", "__DBL_HAS_QUIET_NAN__",
-	"__DBL_MANT_DIG__=53", "__DBL_MAX_10_EXP__=308", "__DBL_MAX_EXP__=1024", "__DBL_MAX__=1.7976931348623157e+308",
-	"__DBL_MIN_10_EXP__=(-307)", "__DBL_MIN_EXP__=(-1021)", "__DBL_MIN__=2.2250738585072014e-308",
-	"__DBL_NORM_MAX__=1.7976931348623157e+308", "__DECIMAL_DIG__=__LDBL_DECIMAL_DIG__", "__FILE_NAME__=__FILE_NAME__",
-	"__FILE__=__FILE__", "__FINITE_MATH_ONLY__=0", "__FLT_DECIMAL_DIG__=9", "__FLT_DENORM_MIN__=1.40129846e-45F",
-	"__FLT_DIG__=6", "__FLT_EPSILON__=1.19209290e-7F", "__FLT_EVAL_METHOD__=0", "__FLT_HAS_DENORM__", "__FLT_HAS_INFINITY__",
-	"__FLT_HAS_QUIET_NAN__", "__FLT_MANT_DIG__=24", "__FLT_MAX_10_EXP__=38", "__FLT_MAX_EXP__=128",
-	"__FLT_MAX__=3.40282347e+38F", "__FLT_MIN_10_EXP__=(-37)", "__FLT_MIN_EXP__=(-125)",
-	"__FLT_MIN__=1.17549435e-38F", "__FLT_NORM_MAX__=3.40282347e+38F", "__FLT_RADIX__=2", "__FPCLASS_NEGINF=0x0004",
-	"__FPCLASS_NEGNORMAL=0x0008", "__FPCLASS_NEGSUBNORMAL=0x0010", "__FPCLASS_NEGZERO=0x0020",
-	"__FPCLASS_POSINF=0x0200", "__FPCLASS_POSNORMAL=0x0100", "__FPCLASS_POSSUBNORMAL=0x0080",
-	"__FPCLASS_POSZERO=0x0040", "__FPCLASS_QNAN=0x0002", "__FPCLASS_SNAN=0x0001", "__GCC_ATOMIC_BOOL_LOCK_FREE=2",
-	"__GCC_ATOMIC_CHAR16_T_LOCK_FREE=2", "__GCC_ATOMIC_CHAR32_T_LOCK_FREE=2", "__GCC_ATOMIC_CHAR_LOCK_FREE=2",
-	"__GCC_ATOMIC_INT_LOCK_FREE=2", "__GCC_ATOMIC_LLONG_LOCK_FREE=2", "__GCC_ATOMIC_LONG_LOCK_FREE=2",
-	"__GCC_ATOMIC_POINTER_LOCK_FREE=2", "__GCC_ATOMIC_SHORT_LOCK_FREE=2", "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL",
-	"__GCC_ATOMIC_WCHAR_T_LOCK_FREE=2", "__GCC_CONSTRUCTIVE_SIZE=64", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1",
-	"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8",
-	"__GNUC_MINOR__=2", "__GNUC_PATCHLEVEL__", "__GNUC_STDC_INLINE__", "__GNUC__=4", "__GXX_ABI_VERSION=1002",
-	"__INT16_C(c)=c", "__INT16_C_SUFFIX__=", "__INT16_FMTd__=\"hd\"", "__INT16_FMTi__=\"hi\"", "__INT16_MAX__=32767",
-	"__INT16_TYPE__=short", "__INT32_C(c)=c", "__INT32_C_SUFFIX__=", "__INT32_FMTd__=\"d\"", "__INT32_FMTi__=\"i\"",
-	"__INT32_MAX__=2147483647", "__INT32_TYPE__=int", "__INT8_C(c)=c", "__INT8_C_SUFFIX__=", "__INT8_FMTd__=\"hhd\"",
-	"__INT8_FMTi__=\"hhi\"", "__INT8_MAX__=127", "__INT8_TYPE__=signed char", "__INTMAX_WIDTH__=64",
-	"__INT_FAST16_FMTd__=\"hd\"", "__INT_FAST16_FMTi__=\"hi\"", "__INT_FAST16_MAX__=32767",
-	"__INT_FAST16_TYPE__=short", "__INT_FAST16_WIDTH__=16", "__INT_FAST32_FMTd__=\"d\"", "__INT_FAST32_FMTi__=\"i\"",
-	"__INT_FAST32_MAX__=2147483647", "__INT_FAST32_TYPE__=int", "__INT_FAST32_WIDTH__=32", "__INT_FAST64_WIDTH__=64",
-	"__INT_FAST8_FMTd__=\"hhd\"", "__INT_FAST8_FMTi__=\"hhi\"", "__INT_FAST8_MAX__=127",
-	"__INT_FAST8_TYPE__=signed char", "__INT_FAST8_WIDTH__=8", "__INT_LEAST16_FMTd__=\"hd\"",
-	"__INT_LEAST16_FMTi__=\"hi\"", "__INT_LEAST16_MAX__=32767", "__INT_LEAST16_TYPE__=short",
-	"__INT_LEAST16_WIDTH__=16", "__INT_LEAST32_FMTd__=\"d\"", "__INT_LEAST32_FMTi__=\"i\"",
-	"__INT_LEAST32_MAX__=2147483647", "__INT_LEAST32_TYPE__=int", "__INT_LEAST32_WIDTH__=32",
-	"__INT_LEAST64_WIDTH__=64", "__INT_LEAST8_FMTd__=\"hhd\"", "__INT_LEAST8_FMTi__=\"hhi\"",
-	"__INT_LEAST8_MAX__=127", "__INT_LEAST8_TYPE__=signed char", "__INT_LEAST8_WIDTH__=8", "__INT_MAX__=2147483647",
-	"__INT_WIDTH__=32", "__LDBL_HAS_DENORM__", "__LDBL_HAS_INFINITY__", "__LDBL_HAS_QUIET_NAN__", "__LINE__=__LINE__",
-	"__LITTLE_ENDIAN__", "__LLONG_WIDTH__=64", "__LONG_LONG_MAX__=9223372036854775807LL", "__MEMORY_SCOPE_DEVICE",
-	"__MEMORY_SCOPE_SINGLE=4", "__MEMORY_SCOPE_SYSTEM=0", "__MEMORY_SCOPE_WRKGRP=2", "__MEMORY_SCOPE_WVFRNT=3",
-	"__OPENCL_MEMORY_SCOPE_ALL_SVM_DEVICES=3", "__OPENCL_MEMORY_SCOPE_DEVICE=2", "__OPENCL_MEMORY_SCOPE_SUB_GROUP=4",
-	"__OPENCL_MEMORY_SCOPE_WORK_GROUP", "__OPENCL_MEMORY_SCOPE_WORK_ITEM=0", "__ORDER_BIG_ENDIAN__=4321",
-	"__ORDER_LITTLE_ENDIAN__=1234", "__ORDER_PDP_ENDIAN__=3412", "__PRAGMA_REDEFINE_EXTNAME", "__SCHAR_MAX__=127",
-	"__SHRT_MAX__=32767", "__SHRT_WIDTH__=16", "__SIG_ATOMIC_WIDTH__=32", "__SIZEOF_DOUBLE__=8", "__SIZEOF_FLOAT__=4",
-	"__SIZEOF_INT128__=16", "__SIZEOF_INT__=4", "__SIZEOF_LONG_LONG__=8", "__SIZEOF_SHORT__=2",
-	"__STDC_EMBED_EMPTY__=2", "__STDC_EMBED_FOUND__", "__STDC_EMBED_NOT_FOUND__=0", "__STDC_HOSTED__",
-	"__STDC_UTF_16__", "__STDC_UTF_32__", "__STDC_VERSION__=201112L", "__STDC__", "__STRICT_ANSI__",
-	"__UINT16_C(c)=c", "__UINT16_C_SUFFIX__=", "__UINT16_FMTX__=\"hX\"", "__UINT16_FMTo__=\"ho\"",
-	"__UINT16_FMTu__=\"hu\"", "__UINT16_FMTx__=\"hx\"", "__UINT16_MAX__=65535", "__UINT16_TYPE__=unsigned short",
-	"__UINT32_C(c)=c##U", "__UINT32_C_SUFFIX__=U", "__UINT32_FMTX__=\"X\"", "__UINT32_FMTo__=\"o\"",
-	"__UINT32_FMTu__=\"u\"", "__UINT32_FMTx__=\"x\"", "__UINT32_MAX__=4294967295U", "__UINT32_TYPE__=unsigned int",
-	"__UINT8_C(c)=c", "__UINT8_C_SUFFIX__=", "__UINT8_FMTX__=\"hhX\"", "__UINT8_FMTo__=\"hho\"",
-	"__UINT8_FMTu__=\"hhu\"", "__UINT8_FMTx__=\"hhx\"", "__UINT8_MAX__=255", "__UINT8_TYPE__=unsigned char",
-	"__UINTMAX_WIDTH__=64", "__UINT_FAST16_FMTX__=\"hX\"", "__UINT_FAST16_FMTo__=\"ho\"",
-	"__UINT_FAST16_FMTu__=\"hu\"", "__UINT_FAST16_FMTx__=\"hx\"", "__UINT_FAST16_MAX__=65535",
-	"__UINT_FAST16_TYPE__=unsigned short", "__UINT_FAST32_FMTX__=\"X\"", "__UINT_FAST32_FMTo__=\"o\"",
-	"__UINT_FAST32_FMTu__=\"u\"", "__UINT_FAST32_FMTx__=\"x\"", "__UINT_FAST32_MAX__=4294967295U",
-	"__UINT_FAST32_TYPE__=unsigned int", "__UINT_FAST8_FMTX__=\"hhX\"", "__UINT_FAST8_FMTo__=\"hho\"",
-	"__UINT_FAST8_FMTu__=\"hhu\"", "__UINT_FAST8_FMTx__=\"hhx\"", "__UINT_FAST8_MAX__=255",
-	"__UINT_FAST8_TYPE__=unsigned char", "__UINT_LEAST16_FMTX__=\"hX\"", "__UINT_LEAST16_FMTo__=\"ho\"",
-	"__UINT_LEAST16_FMTu__=\"hu\"", "__UINT_LEAST16_FMTx__=\"hx\"", "__UINT_LEAST16_MAX__=65535",
-	"__UINT_LEAST16_TYPE__=unsigned short", "__UINT_LEAST32_FMTX__=\"X\"", "__UINT_LEAST32_FMTo__=\"o\"",
-	"__UINT_LEAST32_FMTu__=\"u\"", "__UINT_LEAST32_FMTx__=\"x\"", "__UINT_LEAST32_MAX__=4294967295U",
-	"__UINT_LEAST32_TYPE__=unsigned int", "__UINT_LEAST8_FMTX__=\"hhX\"", "__UINT_LEAST8_FMTo__=\"hho\"",
-	"__UINT_LEAST8_FMTu__=\"hhu\"", "__UINT_LEAST8_FMTx__=\"hhx\"", "__UINT_LEAST8_MAX__=255",
-	"__UINT_LEAST8_TYPE__=unsigned char", "__clang__", "__clang_literal_encoding__=\"UTF-8\"", "__clang_major__=21",
-	"__clang_minor__=0", "__llvm__", "__has_extension=__has_feature",
-	"__is_target_arch(name)=__is_target_arch_##name", "__is_target_vendor(name)=__is_target_vendor_##name",
-	"__is_target_os(name)=__is_target_os_##name", "__is_target_environment(name)=__is_target_environment_##name",
-	"__is_target_variant_os(name)=__is_target_variant_os_##name",
-	"__is_target_variant_environment(name)=__is_target_variant_environment_##name")
-syntax pp_true;
-// The questions that a condition can ask such a compiler, and for each the names where it says yes.
-@syntax("__has_attribute", "__has_builtin", "__has_feature", "__has_c_attribute", "__has_declspec_attribute", "__has_warning")
-syntax pp_asks;
-@syntax("aligned", "alloc_align", "alloc_size", "always_destroy", "always_inline", "assume_aligned", "availability",
-	"capability", "cleanup", "cold", "const", "deprecated", "diagnose_if", "disable_tail_calls", "enable_if",
-	"enum_extensibility", "ext_vector_type", "fallthrough", "flag_enum", "format", "format_arg", "malloc",
-	"may_alias", "mig_server_routine", "minsize", "no_instrument_function", "no_profile_instrument_function",
-	"no_sanitize", "nodebug", "noescape", "noinline", "nonblocking", "nonnull", "noreturn", "not_tail_called",
-	"nouwtable", "ns_consumed", "ns_error_domain", "ns_returns_not_retained", "ns_returns_retained",
-	"objc_arc_weak_reference_unavailable", "objc_boxable", "objc_bridge", "objc_designated_initializer",
-	"objc_direct", "objc_direct_members", "objc_externally_retained", "objc_independent_class",
-	"objc_precise_lifetime", "objc_protocol_requires_explicit_implementation", "objc_requires_property_definitions",
-	"objc_requires_super", "objc_returns_inner_pointer", "objc_root_class", "objc_runtime_visible",
-	"objc_subclassing_restricted", "optnone", "os_consumed", "os_consumes_this", "os_returns_not_retained",
-	"os_returns_retained", "os_returns_retained_on_non_zero", "os_returns_retained_on_zero", "overloadable", "packed",
-	"preferred_type", "preserve_most", "pure", "require_constant_initialization", "retain", "returns_nonnull",
-	"sentinel", "swift_async", "swift_async_error", "swift_async_name", "swift_attr", "swift_bridged_typedef",
-	"swift_error", "swift_name", "swift_private", "swift_wrapper", "target", "trivial_abi", "type_visibility",
-	"unavailable", "uninitialized", "unsafe_buffer_usage", "unused", "used", "visibility", "warn_unused_result",
-	"weak")
-syntax has_attribute;
-@syntax("__atomic_add_fetch", "__atomic_compare_exchange_n", "__atomic_exchange_n", "__atomic_load_n",
-	"__atomic_or_fetch", "__atomic_signal_fence", "__atomic_store_n", "__atomic_sub_fetch", "__atomic_thread_fence",
-	"__builtin_FILE", "__builtin_FUNCTION", "__builtin_LINE", "__builtin___memccpy_chk", "__builtin___memcpy_chk",
-	"__builtin___memmove_chk", "__builtin___memset_chk", "__builtin___snprintf_chk", "__builtin___sprintf_chk",
-	"__builtin___strcat_chk", "__builtin___strcpy_chk", "__builtin___strlcat_chk", "__builtin___strlcpy_chk",
-	"__builtin___strncat_chk", "__builtin___strncpy_chk", "__builtin___vsnprintf_chk", "__builtin___vsprintf_chk",
-	"__builtin_add_overflow", "__builtin_assume", "__builtin_assume_aligned", "__builtin_available", "__builtin_bcmp",
-	"__builtin_bit_cast", "__builtin_bitreverse16", "__builtin_bitreverse32", "__builtin_bitreverse64",
-	"__builtin_bitreverse8", "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64", "__builtin_bzero",
-	"__builtin_char_memchr", "__builtin_clz", "__builtin_clzg", "__builtin_clzll", "__builtin_clzs", "__builtin_ctz",
-	"__builtin_ctzg", "__builtin_ctzll", "__builtin_ctzs", "__builtin_debugtrap", "__builtin_dynamic_object_size",
-	"__builtin_expect", "__builtin_frame_address", "__builtin_memcmp", "__builtin_memcpy", "__builtin_memmove",
-	"__builtin_memset", "__builtin_mul_overflow", "__builtin_nondeterministic_value", "__builtin_offsetof",
-	"__builtin_os_log_format", "__builtin_popcount", "__builtin_ptrauth_type_discriminator", "__builtin_rotateleft32",
-	"__builtin_sadd_overflow", "__builtin_smul_overflow", "__builtin_ssub_overflow", "__builtin_strcasecmp",
-	"__builtin_strchr", "__builtin_strcmp", "__builtin_strlen", "__builtin_strncasecmp", "__builtin_strncmp",
-	"__builtin_sub_overflow", "__builtin_trap", "__builtin_types_compatible_p", "__builtin_uadd_overflow",
-	"__builtin_unreachable", "__builtin_va_copy", "__is_destructible", "__is_nothrow_destructible",
-	"__is_target_arch", "__is_target_environment", "__is_target_os", "__is_target_variant_environment",
-	"__is_target_variant_os", "__is_target_vendor")
-syntax has_builtin;
-@syntax("arc_cf_code_audited", "assume_nonnull", "attribute_analyzer_noreturn", "attribute_availability",
-	"attribute_availability_app_extension", "attribute_availability_swift", "attribute_availability_tvos",
-	"attribute_availability_watchos", "attribute_availability_with_message",
-	"attribute_availability_with_replacement", "attribute_availability_with_version_underscores",
-	"attribute_cf_consumed", "attribute_cf_returns_not_retained", "attribute_cf_returns_on_parameters",
-	"attribute_cf_returns_retained", "attribute_deprecated_with_message", "attribute_ext_vector_type",
-	"attribute_ns_consumed", "attribute_ns_consumes_self", "attribute_ns_returns_not_retained",
-	"attribute_ns_returns_retained", "attribute_overloadable", "attribute_unavailable_with_message", "c_alignof",
-	"c_atomic", "c_generic_selections", "c_static_assert", "c_thread_local", "enumerator_attributes", "nullability",
-	"nullability_on_arrays", "objc_bool", "objc_bridge_id", "objc_bridge_id_on_typedefs",
-	"objc_property_explicit_atomic", "objc_weak_class")
-syntax has_feature;
+// How a C file includes a header of the system, one of the package, and one that may not be there.
+@syntax("#include <{name}>")
+syntax include_system;
+@syntax("#include \"{name}\"")
+syntax include_own;
+@syntax("#if __has_include(<{name}>)\n#include <{name}>\n#endif\n")
+syntax include_if_there;
+// What the compiler of this computer or the one who packaged it may define too, and a compiler for another system doesn't.
+@syntax("TARGET_OS_UEFI", "__OPTIMIZE__", "__SSP_STRONG__", "_FORTIFY_SOURCE", "_LIBCPP_HARDENING_MODE")
+syntax only_here;
+// The macros that say which processor a compiler makes code for.
+@syntax("__x86_64__", "__aarch64__", "__wasm32__", "__i386__", "__arm__", "__riscv")
+syntax processors;
 @syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified", "_Nullable_result")
 syntax nullable;
 @syntax("_Nonnull", "__nonnull", "nonnull", "__nonnull__")
@@ -356,46 +196,20 @@ rule c_named_buffer_pair;
 @map(kind = "out_name", names = "out,result,outValue,outResult,outError,ret,outId,assertionID,existing")
 rule c_out_param_names;
 
-// What a header that the compiler brings itself defines, after what is in the system's own header of that name if
-// there is one. glibc leaves the limits of the integers to it.
-@map(kind = "compiler_header", header = "limits.h", text = "#define CHAR_BIT __CHAR_BIT__\n#define SCHAR_MAX __SCHAR_MAX__\n#define SHRT_MAX __SHRT_MAX__\n#define INT_MAX __INT_MAX__\n#define LONG_MAX __LONG_MAX__\n#define LLONG_MAX __LONG_LONG_MAX__\n#define SCHAR_MIN (-__SCHAR_MAX__ - 1)\n#define SHRT_MIN (-__SHRT_MAX__ - 1)\n#define INT_MIN (-__INT_MAX__ - 1)\n#define LONG_MIN (-__LONG_MAX__ - 1L)\n#define LLONG_MIN (-__LONG_LONG_MAX__ - 1LL)\n#define UCHAR_MAX (__SCHAR_MAX__ * 2 + 1)\n#define USHRT_MAX (__SHRT_MAX__ * 2 + 1)\n#define UINT_MAX (__INT_MAX__ * 2U + 1U)\n#define ULONG_MAX (__LONG_MAX__ * 2UL + 1UL)\n#define ULLONG_MAX (__LONG_LONG_MAX__ * 2ULL + 1ULL)\n#undef CHAR_MIN\n#undef CHAR_MAX\n#ifdef __CHAR_UNSIGNED__\n#define CHAR_MIN 0\n#define CHAR_MAX UCHAR_MAX\n#else\n#define CHAR_MIN SCHAR_MIN\n#define CHAR_MAX __SCHAR_MAX__\n#endif\n#if (defined(__GNU_LIBRARY__) && defined(__USE_GNU)) || defined(__BIONIC__)\n#define LONG_LONG_MAX __LONG_LONG_MAX__\n#define LONG_LONG_MIN (-__LONG_LONG_MAX__ - 1LL)\n#define ULONG_LONG_MAX (__LONG_LONG_MAX__ * 2ULL + 1ULL)\n#endif\n#ifndef MB_LEN_MAX\n#define MB_LEN_MAX 1\n#endif\n")
-rule c_limits_h;
-@map(kind = "compiler_header", header = "float.h", text = "#define FLT_EVAL_METHOD __FLT_EVAL_METHOD__\n#define FLT_ROUNDS (__builtin_flt_rounds())\n#define FLT_RADIX __FLT_RADIX__\n#define DECIMAL_DIG __DECIMAL_DIG__\n#define FLT_MANT_DIG __FLT_MANT_DIG__\n#define FLT_DIG __FLT_DIG__\n#define FLT_MIN_EXP __FLT_MIN_EXP__\n#define FLT_MIN_10_EXP __FLT_MIN_10_EXP__\n#define FLT_MAX_EXP __FLT_MAX_EXP__\n#define FLT_MAX_10_EXP __FLT_MAX_10_EXP__\n#define FLT_MAX __FLT_MAX__\n#define FLT_EPSILON __FLT_EPSILON__\n#define FLT_MIN __FLT_MIN__\n#define FLT_DECIMAL_DIG __FLT_DECIMAL_DIG__\n#define FLT_TRUE_MIN __FLT_DENORM_MIN__\n#define FLT_HAS_SUBNORM __FLT_HAS_DENORM__\n#define DBL_MANT_DIG __DBL_MANT_DIG__\n#define DBL_DIG __DBL_DIG__\n#define DBL_MIN_EXP __DBL_MIN_EXP__\n#define DBL_MIN_10_EXP __DBL_MIN_10_EXP__\n#define DBL_MAX_EXP __DBL_MAX_EXP__\n#define DBL_MAX_10_EXP __DBL_MAX_10_EXP__\n#define DBL_MAX __DBL_MAX__\n#define DBL_EPSILON __DBL_EPSILON__\n#define DBL_MIN __DBL_MIN__\n#define DBL_DECIMAL_DIG __DBL_DECIMAL_DIG__\n#define DBL_TRUE_MIN __DBL_DENORM_MIN__\n#define DBL_HAS_SUBNORM __DBL_HAS_DENORM__\n#define LDBL_MANT_DIG __LDBL_MANT_DIG__\n#define LDBL_DIG __LDBL_DIG__\n#define LDBL_MIN_EXP __LDBL_MIN_EXP__\n#define LDBL_MIN_10_EXP __LDBL_MIN_10_EXP__\n#define LDBL_MAX_EXP __LDBL_MAX_EXP__\n#define LDBL_MAX_10_EXP __LDBL_MAX_10_EXP__\n#define LDBL_MAX __LDBL_MAX__\n#define LDBL_EPSILON __LDBL_EPSILON__\n#define LDBL_MIN __LDBL_MIN__\n#define LDBL_DECIMAL_DIG __LDBL_DECIMAL_DIG__\n#define LDBL_TRUE_MIN __LDBL_DENORM_MIN__\n#define LDBL_HAS_SUBNORM __LDBL_HAS_DENORM__\n")
-rule c_float_h;
-@map(kind = "compiler_header", header = "stdarg.h", text = "#if !defined(__need___va_list) && !defined(__need_va_list) && !defined(__need_va_arg) && !defined(__need___va_copy) && !defined(__need_va_copy)\n#define __need___va_list\n#define __need_va_list\n#define __need_va_arg\n#define __need___va_copy\n#define __need_va_copy\n#endif\n#ifdef __need___va_list\n#define __GNUC_VA_LIST\n#endif\n#ifdef __need_va_list\n#define _VA_LIST\n#endif\n#ifdef __need_va_arg\n#define va_start(ap, param) __builtin_va_start(ap, param)\n#define va_end(ap) __builtin_va_end(ap)\n#define va_arg(ap, type) __builtin_va_arg(ap, type)\n#endif\n#ifdef __need___va_copy\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#ifdef __need_va_copy\n#define va_copy(dest, src) __builtin_va_copy(dest, src)\n#endif\n#undef __need___va_list\n#undef __need_va_list\n#undef __need_va_arg\n#undef __need___va_copy\n#undef __need_va_copy\n")
-rule c_stdarg_h;
-@map(kind = "compiler_header", header = "stdbool.h", text = "#define __bool_true_false_are_defined 1\n#define bool _Bool\n#define true 1\n#define false 0\n")
-rule c_stdbool_h;
-@map(kind = "compiler_header", header = "stddef.h", text = "#if !defined(__need_ptrdiff_t) && !defined(__need_size_t) && !defined(__need_rsize_t) && !defined(__need_wchar_t) && !defined(__need_NULL) && !defined(__need_max_align_t) && !defined(__need_offsetof) && !defined(__need_wint_t)\n#define __need_ptrdiff_t\n#define __need_size_t\n#define __need_wchar_t\n#define __need_NULL\n#define __need_max_align_t\n#define __need_offsetof\n#endif\n#ifdef __need_ptrdiff_t\n#ifndef _PTRDIFF_T\n#define _PTRDIFF_T\ntypedef __PTRDIFF_TYPE__ ptrdiff_t;\n#endif\n#endif\n#ifdef __need_size_t\n#ifndef _SIZE_T\n#define _SIZE_T\ntypedef __SIZE_TYPE__ size_t;\n#endif\n#endif\n#ifdef __need_wchar_t\n#ifndef _WCHAR_T\n#define _WCHAR_T\ntypedef __WCHAR_TYPE__ wchar_t;\n#endif\n#endif\n#ifdef __need_NULL\n#undef NULL\n#define NULL ((void*)0)\n#endif\n#ifdef __need_max_align_t\n#define __CLANG_MAX_ALIGN_T_DEFINED\n#endif\n#ifdef __need_offsetof\n#undef offsetof\n#define offsetof(t, d) __builtin_offsetof(t, d)\n#endif\n#undef __need_ptrdiff_t\n#undef __need_size_t\n#undef __need_rsize_t\n#undef __need_wchar_t\n#undef __need_NULL\n#undef __need_max_align_t\n#undef __need_offsetof\n#undef __need_wint_t\n")
-rule c_stddef_h;
-@map(kind = "compiler_header", header = "stdalign.h", text = "#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n")
-rule c_stdalign_h;
-@map(kind = "compiler_header", header = "stdnoreturn.h", text = "#define noreturn _Noreturn\n#define __noreturn_is_defined 1\n")
-rule c_stdnoreturn_h;
-@map(kind = "compiler_header", header = "iso646.h", text = "#define and &&\n#define and_eq &=\n#define bitand &\n#define bitor |\n#define compl ~\n#define not !\n#define not_eq !=\n#define or ||\n#define or_eq |=\n#define xor ^\n#define xor_eq ^=\n")
-rule c_iso646_h;
-
-// More headers of the compiler itself. An `#include` of one is no error, but what it defines isn't known here: a
-// declaration that uses it can't be bound.
-@map(kind = "compiler_header", header = "arm_acle.h,arm_neon.h,cpuid.h,emmintrin.h,immintrin.h,intrin.h,inttypes.h,mm_malloc.h,mmintrin.h,pmmintrin.h,ptrauth.h,smmintrin.h,stdatomic.h,stdckdint.h,stdint.h,tgmath.h,tmmintrin.h,unwind.h,varargs.h,wasm_simd128.h,wmmintrin.h,x86intrin.h,xmmintrin.h", text = "")
-rule c_compiler_headers;
-
-// Base SDK header search locations (relative to `$SDKROOT` or host `/usr/include`).
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/{name}")
-rule c_sdk_usr_include;
-@map(kind = "sdk_path", root = "sdk", pattern = "include/{name}")
-rule c_sdk_include;
-@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/{name}")
-rule c_abs_usr_include;
-// The headers of one processor (`<asm/...>`, and Debian's `<bits/...>`) have a folder of their own. The NDK has one
-// for each processor, and the one of 64-bit Arm phones is read.
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/x86_64-linux-gnu/{name}")
-rule c_sdk_debian_x86_64;
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/aarch64-linux-gnu/{name}")
-rule c_sdk_debian_aarch64;
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/aarch64-linux-android/{name}")
-rule c_sdk_ndk_aarch64;
-@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/x86_64-linux-gnu/{name}")
-rule c_abs_debian_x86_64;
-@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/aarch64-linux-gnu/{name}")
-rule c_abs_debian_aarch64;
+// The folders with headers in `$SDKROOT`, for a target whose compiler isn't there. The headers of one processor
+// (`<asm/...>`, and Debian's `<bits/...>`) have a folder of their own. The NDK has one for each processor, and the one
+// of 64-bit Arm phones is read.
+@syntax("usr/include", "include", "usr/include/x86_64-linux-gnu", "usr/include/aarch64-linux-gnu",
+	"usr/include/aarch64-linux-android")
+syntax sdk_folders;
+// The systems that a header is for, if only their SDK has it. It says whose headers `$SDKROOT` has.
+@map(kind = "sdk_of", header = "android/api-level.h", systems = "android")
+rule c_sdk_of_android;
+@map(kind = "sdk_of", header = "TargetConditionals.h", systems = "macos,ios,ipados")
+rule c_sdk_of_apple;
+@map(kind = "sdk_of", header = "wasi/api.h", systems = "web")
+rule c_sdk_of_web;
+@map(kind = "sdk_of", header = "windows.h", systems = "windows")
+rule c_sdk_of_windows;
+@map(kind = "sdk_of", header = "features.h", systems = "linux")
+rule c_sdk_of_linux;

@@ -18,12 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from test_build import run_program  # noqa: E402
 from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
     verify_cuda_syntax,
-    verify_dxil,
-    verify_dxil_live,
+    verify_dxil_files,
     verify_metal_live,
     verify_spirv,
 )
@@ -54,7 +54,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=60)
+        proc = run_program(res.executable, seconds=60)
         if proc.returncode != 0:
             raise AssertionError(f"exit={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.stdout.splitlines()
@@ -71,7 +71,7 @@ class _SharedStoreTestCase(unittest.TestCase):
             with self.subTest(kernel=src_path.name, target=tgt):
                 res = build(pkg, self._store, jobs=2, target=tgt)
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
-                self.assertEqual(len(res.outputs), 1)
+                self.assertEqual(len(res.outputs), len(expect_fns) if tgt == "dxil" else 1)  # a file for each entry point
                 out = res.outputs[0]
                 if tgt == "metal":
                     msl = Path(out).read_text()
@@ -99,16 +99,14 @@ class _SharedStoreTestCase(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(out).read_bytes()
-                    info = verify_dxil(raw)
-                    verify_dxil_live(raw, info["bc"])
+                    self.assertEqual(set(expect_fns), set(verify_dxil_files(res.outputs)))
 
 
 class TestStdlibMedia(_SharedStoreTestCase):
     def test_color_spaces_transfers_native_f32x3x3_oklab_and_icc(self):
         lines = self._run(["Library.Core", "Library.Media"], """
 import Library.Core.Bytes.Bytes;
-import Library.Media.{Color, ColorTables, Image, ImageHeaders, PixelTables};
+import Library.Media.{Color, ColorTables, IccProfile, Image, ImageHeaders, PixelTables};
 
 bool near(f64 a, f64 b, f64 tol) {
 	return Math.absFloat(a - b) < tol;
@@ -337,8 +335,8 @@ void main() {
 	badCrc[16] = badCrc[16] ^ 0xFF;
 	bool caughtCrc = false;
 	try { PngCodec.decode(badCrc); } catch (FormatError e) { caughtCrc = true; }
-	bool caughtTrunc = false;
-	try { PngCodec.decode(adaptivePng.slice(0, adaptivePng.length - 10)); } catch (FormatError e) { caughtTrunc = true; }
+	ImageBuffer truncated = PngCodec.decode(adaptivePng.slice(0, adaptivePng.length - 10));
+	bool toldTrunc = truncated.problem != null && truncated.completeRows == truncated.height;
 	MemoryRange<u8> bigPng = PngCodec.encode(ImageBuffer.allocateRGBA8(64, 64), PngFilterMode.None);
 	bool caughtBomb = false;
 	try { PngCodec.decode(bigPng, 1024); } catch (FormatError e) { caughtBomb = true; }
@@ -348,9 +346,9 @@ void main() {
 	badAdler[idatCrcOff - 1] = badAdler[idatCrcOff - 1] ^ 1;
 	i64 idatStart = 8 + 25 + 13;
 	CodecOps.writeU32BE(badAdler, idatCrcOff, CRC32.compute(badAdler.slice(idatStart + 4, idatCrcOff - (idatStart + 4))));
-	bool caughtAdler = false;
-	try { PngCodec.decode(badAdler); } catch (FormatError e) { caughtAdler = true; }
-	Console.print(caughtCrc && caughtTrunc && caughtBomb && caughtAdler);
+	ImageBuffer unsure = PngCodec.decode(badAdler);
+	bool toldAdler = unsure.problem != null && unsure.completeRows == 0;
+	Console.print(caughtCrc && toldTrunc && caughtBomb && toldAdler);
 
 	// Indexed 16x16 PNG raw=272B <= 512B cap, decoded RGBA8=1024B > 512B cap MUST throw FormatError
 	ByteBuffer idxPng = ByteBuffer();
@@ -422,7 +420,7 @@ import Library.Media.{ColorTables, Exif, ExifTables, Image, ImageHeaders, PixelT
 MemoryRange<u8> buildTestExif(bool bigEndian) {
 	ByteBuffer b = ByteBuffer(160);
 	if (bigEndian) {
-		b.writeBytes(TiffHeaderBE(0x4D4D, 42, 8).encode());
+		b.writeBytes(TiffHeader(true, 8).encode());
 		b.writeU16BE(4);
 		b.writeU16BE(0x010F); b.writeU16BE(2); b.writeU32BE(6); b.writeU32BE(64);
 		b.writeU16BE(0x0112); b.writeU16BE(3); b.writeU32BE(1); b.writeU16BE(6); b.writeU16BE(0);
@@ -430,7 +428,7 @@ MemoryRange<u8> buildTestExif(bool bigEndian) {
 		b.writeU16BE(0x8825); b.writeU16BE(4); b.writeU32BE(1); b.writeU32BE(136);
 		b.writeU32BE(0);
 	} else {
-		b.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+		b.writeBytes(TiffHeader(false, 8).encode());
 		b.writeU16LE(4);
 		b.writeU16LE(0x010F); b.writeU16LE(2); b.writeU32LE(6); b.writeU32LE(64);
 		b.writeU16LE(0x0112); b.writeU16LE(3); b.writeU32LE(1); b.writeU16LE(6); b.writeU16LE(0);
@@ -495,17 +493,17 @@ void main() {
 	ImageBuffer rgbDec = QoiCodec.decode(QoiCodec.encode(rgb));
 	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.colorSpace == ColorSpace.LinearSRGB && rgbDec.bytes == rgb.bytes);
 
-	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); reject trailing bytes, overrun, bad magic
+	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); trailing bytes are a problem; reject overrun, bad magic
 	ByteBuffer runIdx = ByteBuffer(); runIdx.writeBytes(QoiHeader(0x716F6966, 2, 1, 4, 0).encode());
-	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeBytes(QoiEndMarker(1).encode());
+	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeU64BE(1);
 	var (qr1, qg1, qb1, qa1) = QoiCodec.decode(runIdx.toMemoryRange()).getPixelRGBA8(1, 0);
 
 	ByteBuffer trailing = ByteBuffer(); trailing.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeBytes(QoiEndMarker(1).encode());
-	bool caughtTrail = false; try { QoiCodec.decode(trailing.toMemoryRange()); } catch (FormatError e) { caughtTrail = true; }
+	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeU64BE(1);
+	bool caughtTrail = QoiCodec.decode(trailing.toMemoryRange()).problem != null;
 
 	ByteBuffer overRun = ByteBuffer(); overRun.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	overRun.writeU8(0xC2); overRun.writeBytes(QoiEndMarker(1).encode());
+	overRun.writeU8(0xC2); overRun.writeU64BE(1);
 	bool caughtOverRun = false; try { QoiCodec.decode(overRun.toMemoryRange()); } catch (FormatError e) { caughtOverRun = true; }
 
 	bool badQoi = false; qoiBytes[0] = 0;
@@ -533,11 +531,11 @@ void main() {
 	Console.print(leOk && beOk);
 
 	// Cyclic IFD pointer + sub-IFD offset < 8 rejection
-	ByteBuffer cyc = ByteBuffer(); cyc.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+	ByteBuffer cyc = ByteBuffer(); cyc.writeBytes(TiffHeader(false, 8).encode());
 	cyc.writeU16LE(1); cyc.writeU16LE(0x8769); cyc.writeU16LE(4); cyc.writeU32LE(1); cyc.writeU32LE(8); cyc.writeU32LE(0);
 	bool caughtCycle = false; try { ExifReader.parse(cyc.toMemoryRange()); } catch (FormatError e) { caughtCycle = true; }
 
-	ByteBuffer badSub = ByteBuffer(); badSub.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+	ByteBuffer badSub = ByteBuffer(); badSub.writeBytes(TiffHeader(false, 8).encode());
 	badSub.writeU16LE(1); badSub.writeU16LE(0x8769); badSub.writeU16LE(4); badSub.writeU32LE(1); badSub.writeU32LE(4); badSub.writeU32LE(0);
 	bool caughtSubLow = false; try { ExifReader.parse(badSub.toMemoryRange()); } catch (FormatError e) { caughtSubLow = true; }
 	Console.print(caughtCycle && caughtSubLow);
@@ -884,7 +882,7 @@ void main() {
     def test_safetensors_and_gguf_codecs_and_malformed_rejections(self):
         lines = self._run(["Library.Core", "Library.ML"], """
 import Library.Core.Bytes.Bytes;
-import Library.ML.{DTypeTables, ModelFormats, ModelHeaders, Tensor};
+import Library.ML.{DTypeTables, Gguf, ModelHeaders, Safetensors, Tensor};
 
 const u32 TEST_GGUF_MAGIC = 0x46554747;
 

@@ -1,0 +1,417 @@
+//! Math32: the functions of an `f32` that host code and shaders share, with the same bits on every target.
+//!
+//! They use only what every target calculates alike: sums, products, rounding to a whole number, comparisons
+//! and integers. A division or a square root has other bits on some Vulkan drivers, so there is none here.
+
+import Library.Core.Math;
+
+/// An angle less its nearest multiple of a quarter turn, as the sum of two numbers.
+struct QuarterTurn {
+	f32 high;
+	f32 low;
+	/// Which multiple it was, modulo 4 in the lowest two bits.
+	u32 quarter;
+}
+
+/// The two products of a 24-bit number that `Math32.farAngle` adds.
+struct Product32 {
+	u32 high;
+	u32 low;
+
+	/// `a * b`, all 64 bits.
+	@inline @realtime @send static Product32 of(u32 a, u32 b) {
+		u32 lows = (a & 65535) * (b & 65535);
+		u32 first = (a >> 16) * (b & 65535) + (lows >> 16);
+		u32 second = (a & 65535) * (b >> 16) + (first & 65535);
+		return Product32((a >> 16) * (b >> 16) + (first >> 16) + (second >> 16), (second << 16) | (lows & 65535));
+	}
+}
+
+public class Math32 {
+	@inline @realtime @send static f32 of(u32 bits) {
+		return Math.f32FromBits(bits);
+	}
+
+	@inline @realtime @send static f32 infinity() {
+		return Math32.of(0x7F800000);
+	}
+
+	@inline @realtime @send static f32 nan() {
+		return Math32.of(0x7FC00000);
+	}
+
+	/// The bits of `x` without its sign: at least `0x7F800000` for infinity, more for NaN, and below
+	/// `0x00800000` for zero and the subnormal numbers.
+	@inline @realtime @send static u32 magnitude(f32 x) {
+		return Math.f32ToBits(x) & 0x7FFFFFFF;
+	}
+
+	/// `x` with the sign of `sign`.
+	@inline @realtime @send static f32 withSign(f32 x, f32 sign) {
+		return Math32.of(Math.f32ToBits(x) | (Math.f32ToBits(sign) & 0x80000000));
+	}
+
+	/// `x * 2^n`, exactly, where `x` and the result are normal numbers.
+	@inline @realtime @send static f32 scaled(f32 x, i32 n) {
+		return Math32.of(Math.f32ToBits(x) + (u32(n) << 23));
+	}
+
+	/// `1 / x` for a normal `x` below `2^126`, at most 1 unit in the last place off.
+	@inline @realtime @send static f32 reciprocal(f32 x) {
+		f32 y = Math32.of(0x7EF311C0 - Math32.magnitude(x));
+		f32 a = abs(x);
+		y = y * (2.0 - a * y);
+		y = y * (2.0 - a * y);
+		y = y + y * (1.0 - a * y);
+		return Math32.withSign(y, x);
+	}
+
+	/// See `exp(x)`.
+	@realtime @send public static f32 exp(f32 x) {
+		f32 inside = clamp(x, -87.33654, 88.72283);
+		f32 n = round(inside * 1.442695);
+		f32 r = (inside - n * 0.693359375) + n * 0.00021219444;
+		f32 p = 1.0 + (r + r * r * (0.5 + r * (0.16666487 + r * (0.041665543 + r * (0.008372454 + r * 0.0014036119)))));
+		f32 y = Math32.scaled(p, i32(n));
+		y = x > 88.72283 ? Math32.infinity() : x < -87.33654 ? 0.0 : y;
+		return Math32.magnitude(x) > 0x7F800000 ? Math32.nan() : y;
+	}
+
+	/// See `exp2(x)`.
+	@realtime @send public static f32 exp2(f32 x) {
+		f32 y = Math32.exp2Sum(clamp(x, -126.0, 127.99999), 0.0);
+		y = x >= 128.0 ? Math32.infinity() : x < -126.0 ? 0.0 : y;
+		return Math32.magnitude(x) > 0x7F800000 ? Math32.nan() : y;
+	}
+
+	/// `2^(high + low)` for `high` from -126 to below 128 and a small `low`.
+	@inline @realtime @send static f32 exp2Sum(f32 high, f32 low) {
+		f32 n = round(high);
+		f32 r = (high - n) + low;
+		f32 p = 1.0 + r * (0.69314724 + r * (0.24022655 + r * (0.055502728 + r * (0.0096170614 + r * (0.001341998 + r * 0.00015837958)))));
+		return Math32.scaled(p, i32(n));
+	}
+
+	/// The exponent of a normal `x`, chosen so that `x / 2^exponent` is between `sqrt(1/2)` and `sqrt(2)`.
+	@inline @realtime @send static i32 exponent(u32 bits) {
+		return i32(bits - 0x3F3504F3) >> 23;
+	}
+
+	/// `f * f * f * P(f)`, where `log(1 + f) = f - f * f / 2 + f * f * f * P(f)`.
+	@inline @realtime @send static f32 logTail(f32 f) {
+		f32 p = 0.33333313 + f * (-0.25000167 + f * (0.20002222 + f * (-0.16659373 + f * (0.14209637 + f * (-0.12549239 + f * (0.12107814 + f * (-0.10918719 + f * 0.05342243)))))));
+		return f * f * f * p;
+	}
+
+	/// What a logarithm is where `y`, calculated as for a normal number above 0, doesn't hold.
+	@inline @realtime @send static f32 logOf(f32 x, f32 y) {
+		u32 size = Math32.magnitude(x);
+		u32 bits = Math.f32ToBits(x);
+		// Not `x` for infinity: NVIDIA's Vulkan driver then gives NaN for some subnormal numbers.
+		f32 other = size < 0x00800000 ? -Math32.infinity() : bits == 0x7F800000 ? Math32.infinity() : Math32.nan();
+		return bits - 0x00800000 < 0x7F000000 ? y : other;
+	}
+
+	/// See `log(x)`.
+	@realtime @send public static f32 log(f32 x) {
+		u32 bits = Math.f32ToBits(x);
+		i32 e = Math32.exponent(bits);
+		f32 n = f32(e);
+		f32 f = Math32.of(bits - (u32(e) << 23)) - 1.0;
+		f32 half = 0.5 * f * f;
+		return Math32.logOf(x, n * 0.693359375 + (f - (half - (Math32.logTail(f) - n * 0.00021219444))));
+	}
+
+	/// See `log2(x)`.
+	@realtime @send public static f32 log2(f32 x) {
+		u32 bits = Math.f32ToBits(x);
+		i32 e = Math32.exponent(bits);
+		f32 f = Math32.of(bits - (u32(e) << 23)) - 1.0;
+		f32 half = 0.5 * f * f;
+		// `high` has 12 bits, so that its product with the 12 bits of `1 / log(2)` is exact.
+		f32 high = Math32.of(Math.f32ToBits(f - half) & 0xFFFFF000);
+		f32 low = ((f - high) - half) + Math32.logTail(f);
+		f32 y = (low + high) * -0.00017605603 + low * 1.4428711 + high * 1.4428711;
+		return Math32.logOf(x, y + f32(e));
+	}
+
+	/// See `pow(x, y)`. The logarithm is the sum of two numbers, because its error is multiplied by `y`.
+	@realtime @send public static f32 pow(f32 x, f32 y) {
+		u32 size = Math32.magnitude(x);
+		i32 e = Math32.exponent(size);
+		f32 m = Math32.of(size - (u32(e) << 23));
+		f32 n = f32(e);
+		// s = (m - 1) / (m + 1), and log(m) = 2/3 s (3 + s^2 + s^4 L(s^2)).
+		f32 u = m - 1.0;
+		f32 v = 0.746044 - 0.239016 * m;
+		v = v * (2.0 - (v * m + v));
+		v = v * (2.0 - (v * m + v));
+		f32 s = u * v;
+		f32 sHigh = Math32.of(Math.f32ToBits(s) & 0xFFFFF000);
+		f32 tHigh = Math32.of(Math.f32ToBits(m + 1.0) & 0xFFFFF000);
+		f32 tLow = m - (tHigh - 1.0);
+		f32 sLow = v * ((u - sHigh * tHigh) - sHigh * tLow);
+		s = sHigh + sLow;
+		f32 w = s * s;
+		f32 r = w * w * (0.6000023 + w * (0.42820635 + w * 0.35129452)) + sLow * (sHigh + s);
+		f32 square = sHigh * sHigh;
+		tHigh = Math32.of(Math.f32ToBits(3.0 + square + r) & 0xFFFFF000);
+		tLow = r - ((tHigh - 3.0) - square);
+		f32 a = sHigh * tHigh;
+		f32 b = sLow * tHigh + tLow * s;
+		f32 pHigh = Math32.of(Math.f32ToBits(a + b) & 0xFFFFF000);
+		f32 pLow = b - (pHigh - a);
+		a = 0.9616699 * pHigh;
+		b = 0.00012677205 * pHigh + pLow * 0.9617967;
+		f32 logHigh = Math32.of(Math.f32ToBits((a + b) + n) & 0xFFFFF000);
+		f32 logLow = b - ((logHigh - n) - a);
+		// The power: beyond 2^32 every result is 0, 1 or infinity.
+		f32 most = clamp(y, -4294967296.0, 4294967296.0);
+		f32 yHigh = Math32.of(Math.f32ToBits(most) & 0xFFFFF000);
+		f32 low = (most - yHigh) * logHigh + most * logLow;
+		f32 high = yHigh * logHigh;
+		f32 sum = high + low;
+		f32 near = clamp(sum, -126.0, 127.99999);
+		f32 power = Math32.exp2Sum(near, clamp(low - (near - high), -0.001, 0.001));
+		power = sum >= 128.0 ? Math32.infinity() : sum < -126.0 ? 0.0 : power;
+		return Math32.powOf(x, y, power);
+	}
+
+	/// What `pow(x, y)` is where `power`, which holds for a normal `|x|`, doesn't.
+	@inline @realtime @send static f32 powOf(f32 x, f32 y, f32 power) {
+		u32 size = Math32.magnitude(x);
+		u32 ySize = Math32.magnitude(y);
+		bool yBelow = Math.f32ToBits(y) >= 0x80000000;
+		f32 result = power;
+		if (size < 0x00800000 || size >= 0x7F800000) {
+			result = (size < 0x00800000) == yBelow ? Math32.infinity() : 0.0;
+		}
+		if (ySize == 0x7F800000) {
+			result = size == 0x3F800000 ? 1.0 : (size < 0x3F800000) == yBelow ? Math32.infinity() : 0.0;
+		}
+		if (Math.f32ToBits(x) >= 0x80000000) {
+			// A power of a negative number exists for a whole `y`, and has the number's sign for an odd one.
+			f32 whole = Math32.of(ySize);
+			bool odd = whole < 16777216.0 && (u32(min(whole, 16777216.0)) & 1) == 1 && floor(whole) == whole;
+			bool known = floor(whole) == whole || size < 0x00800000 || size == 0x7F800000;
+			result = odd ? -result : known ? result : Math32.nan();
+		}
+		if (size > 0x7F800000 || ySize > 0x7F800000) {
+			result = Math32.nan();
+		}
+		return ySize < 0x00800000 || Math.f32ToBits(x) == 0x3F800000 ? 1.0 : result;
+	}
+
+	/// 32 bits of `2 / pi` after the first `32 * (n - 1)`.
+	@inline @realtime @send static u32 twoOverPi(u32 n) {
+		return n == 0 ? 0 : n == 1 ? 0xA2F9836E : n == 2 ? 0x4E441529 : n == 3 ? 0xFC2757D1 : n == 4 ? 0xF534DDC0 : n == 5 ? 0xDB629599 : n == 6 ? 0x3C439041 : 0xFE5163AB;
+	}
+
+	/// The quarter turn of an angle of any size, with whole numbers: the bits of `2 / pi` that matter for this
+	/// exponent, times the 24 bits of `x`.
+	@realtime @send static QuarterTurn farAngle(f32 x) {
+		u32 size = Math32.magnitude(x);
+		u32 m = (size & 0x007FFFFF) | 0x00800000;
+		u32 skip = (size >> 23) - 120;
+		u32 word = skip >> 5;
+		u32 left = skip & 31;
+		u32 right = 31 - left;
+		u32 w0 = Math32.twoOverPi(word);
+		u32 w1 = Math32.twoOverPi(word + 1);
+		u32 w2 = Math32.twoOverPi(word + 2);
+		u32 w3 = Math32.twoOverPi(word + 3);
+		Product32 middle = Product32.of((w1 << left) | ((w2 >> 1) >> right), m);
+		Product32 lowest = Product32.of((w2 << left) | ((w3 >> 1) >> right), m);
+		u32 low = middle.low + lowest.high;
+		u32 high = ((w0 << left) | ((w1 >> 1) >> right)) * m + middle.high + (low < lowest.high ? 1 : 0);
+		// `high` and `low` count quarter turns in units of 2^-62.
+		u32 quarter = (high + 0x20000000) >> 30;
+		high = high - (quarter << 30);
+		bool below = high >= 0x80000000;
+		if (below) {
+			low = ~low + 1;
+			high = ~high + (low == 0 ? 1 : 0);
+		}
+		u32 zeros = high == 0 ? 32 : countLeadingZeros(high);
+		if (zeros == 32) {
+			high = low;
+			low = 0;
+		}
+		u32 more = high == 0 ? 0 : countLeadingZeros(high);
+		u32 bits = (high << more) | ((low >> 1) >> (31 - more));
+		u32 shift = zeros == 32 ? 32 + more : more;
+		// The upper 24 bits and the lower 8 are exact as numbers.
+		f32 unit = Math32.of((127 - shift) << 23);
+		f32 upper = f32(bits >> 8) * 0.0000002384185791015625 * unit;
+		f32 lower = f32(bits & 255) * 0.0000000009313225746154785 * unit;
+		f32 r = upper * 1.5707964;
+		f32 rest = lower * 1.5707964 - upper * 0.000000043711388;
+		bool negative = below != (Math.f32ToBits(x) >= 0x80000000);
+		u32 turns = Math.f32ToBits(x) >= 0x80000000 ? 0 - quarter : quarter;
+		return QuarterTurn(negative ? -r : r, negative ? -rest : rest, turns);
+	}
+
+	/// The quarter turn of an angle. Up to 12,000 the products with the parts of `pi / 2` are exact. That helps only
+	/// where they are subtracted one after the other, so a target that regroups sums uses it for no turn at all.
+	@inline @realtime @send static QuarterTurn angle(f32 x) {
+		if (abs(x) > (@regroupsSums ? f32(0.78) : f32(12000.0))) {
+			return Math32.farAngle(x);
+		}
+		f32 n = round(x * 0.63661975);
+		f32 near = (x - n * 1.5703125) - n * 0.0004837513;
+		f32 third = n * 0.00000007549533620476723;
+		f32 r = near - third;
+		return QuarterTurn(r, ((near - r) - third) - n * 0.0000000000025633440682570896, u32(i32(n)));
+	}
+
+	@inline @realtime @send static f32 sinOf(f32 r, f32 low) {
+		f32 z = r * r;
+		return r + (low + r * z * (-0.16666655 + z * (0.0083321901 + z * -0.00019518392)));
+	}
+
+	@inline @realtime @send static f32 cosOf(f32 r, f32 low) {
+		f32 z = r * r;
+		f32 half = 0.5 * z;
+		f32 w = 1.0 - half;
+		return w + (((1.0 - w) - half) + (z * z * (0.041666646 + z * (-0.0013887301 + z * 0.00002443067)) - r * low));
+	}
+
+	/// See `sin(x)`.
+	@realtime @send public static f32 sin(f32 x) {
+		u32 size = Math32.magnitude(x);
+		if (size < 0x39800000) {
+			return x;
+		}
+		if (size >= 0x7F800000) {
+			return Math32.nan();
+		}
+		QuarterTurn a = Math32.angle(x);
+		f32 y = (a.quarter & 1) == 0 ? Math32.sinOf(a.high, a.low) : Math32.cosOf(a.high, a.low);
+		return (a.quarter & 2) == 0 ? y : -y;
+	}
+
+	/// See `cos(x)`.
+	@realtime @send public static f32 cos(f32 x) {
+		if (Math32.magnitude(x) >= 0x7F800000) {
+			return Math32.nan();
+		}
+		QuarterTurn a = Math32.angle(x);
+		f32 y = (a.quarter & 1) == 0 ? Math32.cosOf(a.high, a.low) : Math32.sinOf(a.high, a.low);
+		return ((a.quarter + 1) & 2) == 0 ? y : -y;
+	}
+
+	/// See `tan(x)`.
+	@realtime @send public static f32 tan(f32 x) {
+		u32 size = Math32.magnitude(x);
+		if (size < 0x39800000) {
+			return x;
+		}
+		if (size >= 0x7F800000) {
+			return Math32.nan();
+		}
+		QuarterTurn a = Math32.angle(x);
+		f32 s = Math32.sinOf(a.high, a.low);
+		f32 c = Math32.cosOf(a.high, a.low);
+		return (a.quarter & 1) == 0 ? s * Math32.reciprocal(c) : -(c * Math32.reciprocal(s));
+	}
+
+	/// The angle whose tangent is `t`, for `t` from 0 to 1.
+	@inline @realtime @send static f32 atanOf(f32 t) {
+		f32 z = t * t;
+		return t + t * z * (-0.33333167 + z * (0.19994146 + z * (-0.14214264 + z * (0.10679113 + z * (-0.07580871 + z * (0.04355623 + z * (-0.016582424 + z * 0.0029748066)))))));
+	}
+
+	/// See `atan(x)`.
+	@realtime @send public static f32 atan(f32 x) {
+		u32 size = Math32.magnitude(x);
+		if (size < 0x39800000) {
+			return x;
+		}
+		if (size > 0x7F800000) {
+			return Math32.nan();
+		}
+		f32 a = min(abs(x), 1000000000.0);
+		f32 y = a > 1.0 ? 1.5707964 - (Math32.atanOf(Math32.reciprocal(a)) + 0.000000043711388) : Math32.atanOf(a);
+		return Math32.withSign(y, x);
+	}
+
+	/// See `atan2(y, x)`.
+	@realtime @send public static f32 atan2(f32 y, f32 x) {
+		u32 ySize = Math32.magnitude(y);
+		u32 xSize = Math32.magnitude(x);
+		if (ySize > 0x7F800000 || xSize > 0x7F800000) {
+			return Math32.nan();
+		}
+		u32 less = min(ySize, xSize);
+		u32 more = max(ySize, xSize);
+		f32 r = less == 0x7F800000 ? 0.7853982 : 0.0;
+		if (less >= 0x00800000 && more < 0x7F800000) {
+			// Both are scaled by the same power of two, so that the greater one is between 1 and 4.
+			f32 scale = Math32.of(max(254 - (more >> 23), 1) << 23);
+			f32 t = Math32.of(less) * scale * Math32.reciprocal(Math32.of(more) * scale);
+			r = Math32.magnitude(t) < 0x00800000 ? 0.0 : Math32.atanOf(min(t, 1.0));
+		}
+		if (ySize > xSize && more >= 0x00800000) {
+			r = 1.5707964 - (r + 0.000000043711388);
+		}
+		if (Math.f32ToBits(x) >= 0x80000000) {
+			r = 3.1415927 - (r + 0.00000008742278);
+		}
+		return Math32.withSign(r, y);
+	}
+
+	/// See `tanh(x)`.
+	@realtime @send public static f32 tanh(f32 x) {
+		u32 size = Math32.magnitude(x);
+		if (size < 0x39800000) {
+			return x;
+		}
+		if (size > 0x7F800000) {
+			return Math32.nan();
+		}
+		f32 a = min(abs(x), 10.0);
+		if (a < 0.55) {
+			f32 z = x * x;
+			return x + x * z * (-0.3333332 + z * (0.13332637 + z * (-0.053856842 + z * (0.021088235 + z * -0.006295485))));
+		}
+		return Math32.withSign(1.0 - 2.0 * Math32.reciprocal(Math32.exp(2.0 * a) + 1.0), x);
+	}
+
+	/// The curve of `smoothstep` for `t` from 0 to 1.
+	@inline @realtime @send public static f32 smooth(f32 t) {
+		return t * t * (3.0 - 2.0 * t);
+	}
+
+	/// `x` from 0 to 1 as a whole number from 0 to `most`.
+	@inline @realtime @send public static u32 unorm(f32 x, f32 most) {
+		return u32(floor(clamp(x, 0.0, 1.0) * most + 0.5));
+	}
+
+	/// `x` from -1 to 1 as the bits of a whole number from `-most` to `most`.
+	@inline @realtime @send public static u32 snorm(f32 x, f32 most) {
+		return u32(i32(floor(clamp(x, -1.0, 1.0) * most + 0.5)));
+	}
+
+	// `n / 255` and the others. A division would not have the same bits on every target: the first of the two
+	// factors is so short that its product is exact, and the sum then rounds once.
+
+	@inline @realtime @send public static f32 byteUnorm(u32 n) {
+		return f32(n) * 0.0039215087890625 + f32(n) * 0.00000005983839201917363;
+	}
+
+	@inline @realtime @send public static f32 shortUnorm(u32 n) {
+		return f32(n) * 0.0000152587890625 + f32(n) * 0.00000000023283419636754843;
+	}
+
+	/// The highest byte of `bits` as a number from -127 to 127, divided by 127.
+	@inline @realtime @send public static f32 byteSnorm(u32 bits) {
+		f32 n = max(f32(i32(bits) >> 24), -127.0);
+		return n * 0.007874011993408203 + n * 0.00000000375462327895093;
+	}
+
+	/// The upper half of `bits` as a number from -32767 to 32767, divided by 32767.
+	@inline @realtime @send public static f32 shortSnorm(u32 bits) {
+		f32 n = max(f32(i32(bits) >> 16), -32767.0);
+		return n * 0.000030517578125 + n * 0.000000000931350996324909;
+	}
+}

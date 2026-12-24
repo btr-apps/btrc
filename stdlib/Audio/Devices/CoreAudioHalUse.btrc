@@ -1,0 +1,148 @@
+//! HalDeviceUse: what the streams of one host change about a Mac's audio device, and how it's set back.
+
+import Library.Audio.Devices.CoreAudioBytes;
+import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.CoreAudioHal;
+import Library.System.Clock;
+import Library.System.Process;
+
+/// What the HAL says when no program has the device for itself.
+const u32 NO_PROCESS = 4294967295;
+/// How long a device may take to change its rate.
+const i64 RATE_CHANGE_MILLIS = 1000;
+
+/// One device and the wishes of the open streams on it. A device has one buffer size and one rate for all streams, so it
+/// runs with the smallest buffer that any of them asked for, and gets its own values back after the last one.
+class HalDeviceUse {
+	u32 id;
+	string name;
+	/// Frames of the device that each open stream asked for.
+	Vector<i64> wishes = [];
+	/// The device's own buffer size, and the one that this program set last.
+	i64 ownFrames = 0;
+	i64 setFrames = 0;
+	/// Streams that keep other programs off the device.
+	i64 exclusives = 0;
+	/// Whether this object took the device, and not another part of the program.
+	bool isTaken = false;
+	/// The device's own rate, and the one that this program set.
+	f64 ownRate = 0.0;
+	f64 setRate = 0.0;
+
+	HalDeviceUse(u32 id, string name) {
+		self.id = id;
+		self.name = name;
+	}
+
+	i64 bufferFrames { get => i64(readHalU32(self.id, kAudioDevicePropertyBufferFrameSize(), kAudioObjectPropertyScopeGlobal())); }
+
+	/// Adds a stream that wants blocks of `frames` frames of the device, or the device's own when that's zero. Returns the
+	/// wish, which `leave` takes back.
+	i64 join(i64 frames) {
+		if (self.wishes.length == 0) {
+			self.ownFrames = self.bufferFrames;
+			self.setFrames = self.ownFrames;
+		}
+		i64 wish = frames == 0 ? self.ownFrames : frames;
+		Vector<f64> sizes = readHalNumbers(self.id, kAudioDevicePropertyBufferFrameSizeRange(), kAudioObjectPropertyScopeGlobal());
+		if (sizes.length > 1) {
+			wish = Math.clamp(wish, i64(sizes[0]), i64(sizes[1]));
+		}
+		self.wishes.push(wish);
+		self.useFrames(self.smallestWish);
+		return wish;
+	}
+
+	private i64 smallestWish { get {
+		i64 smallest = self.wishes.length == 0 ? self.ownFrames : self.wishes[0];
+		for wish in self.wishes {
+			smallest = Math.min(smallest, wish);
+		}
+		return smallest;
+	} }
+
+	/// Whether an open stream still needs the device as it is.
+	bool isNeeded { get => self.wishes.length > 0 || self.exclusives > 0; }
+
+	/// Takes back the wish of a stream that closes.
+	@noThrow void leave(i64 wish) {
+		try {
+			i64 at = self.wishes.indexOf(wish);
+			if (at >= 0) {
+				self.wishes.removeAt(at);
+			}
+			// Another program may have set the size since then, and that one stays.
+			if (self.bufferFrames == self.setFrames) {
+				self.useFrames(self.smallestWish);
+			}
+		} catch (IError unplugged) {}
+	}
+
+	private void useFrames(i64 frames) {
+		if (frames > 0 && frames != self.bufferFrames) {
+			writeHalProperty(self.id, kAudioDevicePropertyBufferFrameSize(), bytesOfU32(u32(frames)));
+		}
+		// The device may choose another size than the one it was asked for.
+		self.setFrames = self.bufferFrames;
+	}
+
+	/// Keeps other programs off the device and sets its rate. Streams of this program can share the device then.
+	void take(f64 rate) {
+		u32 owner = readHalU32(self.id, kAudioDevicePropertyHogMode(), kAudioObjectPropertyScopeGlobal());
+		bool isOurs = owner == u32(Process.pid());
+		if (owner != NO_PROCESS && !isOurs) {
+			throw StateError(f"another program has the audio device '{self.name}' for itself");
+		}
+		f64 now = halSampleRate(self.id);
+		if (self.exclusives > 0 && now != rate) {
+			throw StateError(f"an exclusive stream of this program runs the audio device '{self.name}' at {now} Hz, and {rate} Hz was asked for");
+		}
+		if (!isOurs) {
+			// The HAL ignores the value: writing takes a free device, and gives back one that this program has.
+			writeHalProperty(self.id, kAudioDevicePropertyHogMode(), bytesOfU32(0));
+			self.isTaken = true;
+		}
+		self.exclusives += 1;
+		if (now != rate) {
+			self.ownRate = now;
+			self.setRate = rate;
+			try {
+				self.useRate(rate);
+			} catch (IError refused) {
+				self.giveBack();
+				throw refused;
+			}
+		}
+	}
+
+	/// Lets other programs use the device again after the last exclusive stream.
+	@noThrow void giveBack() {
+		self.exclusives -= 1;
+		if (self.exclusives > 0) {
+			return;
+		}
+		try {
+			if (self.setRate != 0.0 && halSampleRate(self.id) == self.setRate) {
+				self.useRate(self.ownRate);
+			}
+		} catch (IError unplugged) {}
+		self.setRate = 0.0;
+		try {
+			if (self.isTaken) {
+				self.isTaken = false;
+				writeHalProperty(self.id, kAudioDevicePropertyHogMode(), bytesOfU32(0));
+			}
+		} catch (IError unplugged) {}
+	}
+
+	/// Sets the device's rate and waits until it has it.
+	private void useRate(f64 rate) {
+		writeHalProperty(self.id, kAudioDevicePropertyNominalSampleRate(), bytesOfF64(rate));
+		for (i64 waited = 0; halSampleRate(self.id) != rate; waited += 10) {
+			if (waited >= RATE_CHANGE_MILLIS) {
+				throw StateError(f"the audio device '{self.name}' stays at {halSampleRate(self.id)} Hz, and {rate} Hz was asked for");
+			}
+			Clock.sleepMillis(10);
+		}
+	}
+}

@@ -5,6 +5,7 @@ import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.Storage;
+import Library.Core.Vector;
 
 /// Contiguous bounds-checked range over `count` elements of type `T`, keeping its backing storage alive.
 public class MemoryRange<T> implements IIterable<T> {
@@ -13,12 +14,15 @@ public class MemoryRange<T> implements IIterable<T> {
 	i64 count;
 	i64 baseOffset;
 
-	MemoryRange(IStoragePin? owned, Address<T> rangeAddr, i64 count, i64 baseOffset = 0) {
-		self.owned = owned;
-		self.rangeAddr = rangeAddr;
-		self.count = count;
+	/// With a `list`, the range has all values of it and the other arguments don't count. It reads them here, once its own
+	/// object is made: making one can start the cycle collector, whose destructors can change the list. From here on the
+	/// range is open, so nothing can.
+	MemoryRange(IStoragePin? owned, Address<T> rangeAddr, i64 count, i64 baseOffset = 0, Vector<T>? list = null) {
+		self.owned = list == null ? owned : list.storage;
+		self.rangeAddr = list == null ? rangeAddr : list.storage.start;
+		self.count = list == null ? count : list.storage.count;
 		self.baseOffset = baseOffset;
-		owned?.pin();
+		self.owned?.pin();
 	}
 
 	~MemoryRange() {
@@ -30,6 +34,9 @@ public class MemoryRange<T> implements IIterable<T> {
 		Storage<T> storage = Storage.zeroed<T>(count);
 		return MemoryRange<T>(storage, storage.start, count, 0);
 	}
+
+	/// Where the first element is. The range keeps it alive.
+	@inline @realtime Address<T> address { get => self.rangeAddr; }
 
 	/// Number of elements in the range.
 	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
@@ -48,7 +55,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Reads the element at `index`.
 	@proven(index < length => getUnchecked) @inline @send public T get(i64 index) {
 		if (index < 0 || index >= self.count) {
-			throw IndexError(index, self.count);
+			return throwOutside<T>(index, self.count);
 		}
 		return @loadElement(self.rangeAddr, index);
 	}
@@ -56,7 +63,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Reads the element at `index`.
 	@proven(index < length => getUnchecked) @inline @send public T operator [](i64 index) {
 		if (index < 0 || index >= self.count) {
-			throw IndexError(index, self.count);
+			return throwOutside<T>(index, self.count);
 		}
 		return @loadElement(self.rangeAddr, index);
 	}
@@ -64,7 +71,8 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Writes `value` at `index`.
 	@proven(index < length => setUnchecked) @inline public void operator []=(i64 index, T value) {
 		if (index < 0 || index >= self.count) {
-			throw IndexError(index, self.count);
+			throwOutside<T>(index, self.count);
+			return;
 		}
 		@storeElement(self.rangeAddr, index, value);
 	}
@@ -72,7 +80,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Returns a sub-range starting at `offset` with `length` elements.
 	@send public MemoryRange<T> subrange(i64 offset, i64 length) {
 		if (offset < 0 || length < 0 || offset > self.count - length) {
-			throw IndexError(offset, self.count);
+			return throwOutsideRange<MemoryRange<T>>(offset, length, self.count);
 		}
 		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length, self.baseOffset < 0 ? -1 : self.baseOffset + offset);
 	}
@@ -136,6 +144,12 @@ public class MemoryRange<T> implements IIterable<T> {
 			return false;
 		}
 		if (count == 0) {
+			return true;
+		}
+		Address<T> to = Memory.offset(self.rangeAddr, dstOffset);
+		Address<T> from = Memory.offset(source.rangeAddr, srcOffset);
+		if (!Memory.holdsReferences(to)) {
+			Memory.move(to, from, count);
 			return true;
 		}
 		u64 elemSize = u64(@sizeOf<T>());

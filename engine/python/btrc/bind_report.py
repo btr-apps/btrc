@@ -19,6 +19,21 @@ class BindingError(RuntimeError):
         self.code = code
 
 
+def check_lit(val: str, what: str, forbid: str = "") -> str:
+    """`val`, which has nothing that would end the literal that it goes into."""
+    if any(ch in '"\\\n\r' + forbid or ord(ch) < 32 for ch in val):
+        raise BindingError("E0144", f"unsafe character in emitted {what}")
+    return val
+
+
+class MissingHeader(BindingError):
+    """An `#include` names a header that isn't there."""
+
+
+class OtherLanguage(BindingError):
+    """A header read as C has a declaration of Objective-C."""
+
+
 C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 C_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

@@ -5,17 +5,6 @@
 convention apple;
 
 // Objective-C, Darwin & CoreFoundation syntax roles.
-@syntax("import")
-syntax pp_include;
-@syntax("import")
-syntax pp_once;
-// Where Apple's compiler says yes and others don't.
-@syntax("analyzer_suppress", "xnu_data_size", "xnu_returns_data_pointer", "xnu_usage_semantics")
-syntax has_attribute;
-@syntax("__builtin_arm_trap", "__builtin_sponentry")
-syntax has_builtin;
-@syntax("blocks")
-syntax has_feature;
 @syntax("@interface")
 syntax objc_interface;
 @syntax("@protocol")
@@ -47,11 +36,15 @@ syntax objc_sel;
 syntax block_op;
 @syntax("CF_ENUM", "NS_ENUM", "CF_OPTIONS", "NS_OPTIONS", "CF_CLOSED_ENUM", "NS_CLOSED_ENUM")
 syntax cf_enum;
+@syntax("CoreFoundation/CFAvailability.h")
+syntax words_header;
 @syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN", "DISPATCH_ASSUME_NONNULL_BEGIN",
-	"OS_WORKGROUP_ASSUME_NONNULL_BEGIN", "XPC_ASSUME_NONNULL_BEGIN", "SEC_ASSUME_NONNULL_BEGIN")
+	"OS_WORKGROUP_ASSUME_NONNULL_BEGIN", "XPC_ASSUME_NONNULL_BEGIN", "SEC_ASSUME_NONNULL_BEGIN",
+	"#pragma clang assume_nonnull begin")
 syntax assume_nonnull_begin;
 @syntax("CF_ASSUME_NONNULL_END", "NS_ASSUME_NONNULL_END", "DISPATCH_ASSUME_NONNULL_END",
-	"OS_WORKGROUP_ASSUME_NONNULL_END", "XPC_ASSUME_NONNULL_END", "SEC_ASSUME_NONNULL_END")
+	"OS_WORKGROUP_ASSUME_NONNULL_END", "XPC_ASSUME_NONNULL_END", "SEC_ASSUME_NONNULL_END",
+	"#pragma clang assume_nonnull end")
 syntax assume_nonnull_end;
 @syntax("CF_RETURNS_RETAINED", "NS_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED",
 	"OS_WORKGROUP_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED_BLOCK", "XPC_RETURNS_RETAINED", "SEC_RETURNS_RETAINED")
@@ -107,6 +100,8 @@ syntax ignored_blocks;
 // Apple macro-to-handle constant rule (`CFSTR("...")` -> `CFStringRef`).
 @map(kind = "const_macro", macro = "CFSTR", type = "CFStringRef")
 rule apple_cfstr_macro;
+@map(kind = "const_macro", macro = "__builtin___CFStringMakeConstantString", type = "CFStringRef")
+rule apple_cfstr_builtin;
 
 // Apple scalar typedefs.
 @map(foreign = "CFIndex", to = "i64")
@@ -201,19 +196,9 @@ rule apple_status_nonzero;
 rule apple_objc_runtime_prelude;
 
 // Apple SDK framework header locations (evaluated before inherited `usr/include` paths).
-@map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/Frameworks/{head}.framework/Headers/{rest}")
-rule apple_sdk_fw_headers;
-@map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/Frameworks/{head}.framework/Versions/A/Headers/{rest}")
-rule apple_sdk_fw_ver_headers;
-// The headers of a framework inside the one whose header asks for them, as `<HIServices/...>` in ApplicationServices.
-@map(kind = "sdk_path", root = "inside", within = ".framework", split = "/", pattern = "Frameworks/{head}.framework/Headers/{rest}")
-rule apple_sdk_inner_fw_headers;
-@map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/SubFrameworks/{head}.framework/Headers/{rest}")
-rule apple_sdk_sub_fw_headers;
+@syntax("System/Library/Frameworks", "System/Library/SubFrameworks")
+syntax sdk_frameworks;
 
-// A header of Apple's clang: the words for the bounds of a pointer, which mean nothing without `-fbounds-safety`.
-@map(kind = "compiler_header", header = "ptrcheck.h", text = "#define __IGNORE_REST(P,...) (P)\n#define __array_decay_discards_count_in_parameters\n#define __counted_by(N)\n#define __counted_by_or_null(N)\n#define __ended_by(E)\n#define __has_bounds_safety_attributes 0\n#define __has_ptrcheck 0\n#define __null_terminated\n#define __null_terminated_to_indexable(P) (P)\n#define __ptrcheck_abi_assume_single()\n#define __ptrcheck_abi_assume_unsafe_indexable()\n#define __ptrcheck_unavailable\n#define __ptrcheck_unavailable_r(REPLACEMENT)\n#define __single\n#define __sized_by(N)\n#define __sized_by_or_null(N)\n#define __terminated_by(T)\n#define __terminated_by_to_indexable(P) (P)\n#define __unsafe_forge_bidi_indexable(T,P,S) ((T)(P))\n#define __unsafe_forge_null_terminated(T,P) ((T)(P))\n#define __unsafe_forge_single(T,P) ((T)(P))\n#define __unsafe_forge_terminated_by(T,P,E) ((T)(P))\n#define __unsafe_indexable\n#define __unsafe_null_terminated_from_indexable(...) __unsafe_terminated_by_from_indexable(DUMMY_TYPE, __VA_ARGS__)\n#define __unsafe_null_terminated_to_indexable(P) (P)\n#define __unsafe_terminated_by_from_indexable(T,...) __IGNORE_REST(__VA_ARGS__, DUMMY)\n#define __unsafe_terminated_by_to_indexable(P) (P)\n")
-rule apple_ptrcheck_h;
 
 // Infallible Apple getters and retain/release helpers.
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")

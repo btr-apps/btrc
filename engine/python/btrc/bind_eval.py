@@ -17,7 +17,7 @@ C_TOKEN = re.compile(  # C11 6.4, where a number is any run that starts like one
     r'\.\.\.|\#\#|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 INT_LIT = re.compile(r'\A(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)[uUlL]*\Z')
 DEC_INT = re.compile(r'\A-?(?:0|[1-9][0-9]*)\Z')
-MAX_TOKENS, MAX_NESTING = 4096, 63  # of one constant expression; C11 5.2.4.1 asks for 63 levels of parentheses
+MAX_TOKENS = 8000  # of one constant expression
 COMPARE = {"==": lambda l, r: l == r, "!=": lambda l, r: l != r, "<": lambda l, r: l < r, ">": lambda l, r: l > r,
            "<=": lambda l, r: l <= r, ">=": lambda l, r: l >= r}
 LOGIC = {"||": lambda l, r: bool(l or r), "&&": lambda l, r: bool(l and r), **COMPARE}
@@ -82,9 +82,10 @@ def match_str_macro(btoks: list[str], skip_bal, const_macros: dict[str, str]) ->
         len(t) >= 2 and t[0] == '"' and t[-1] == '"' and (len(t) - 1 - len(t[:-1].rstrip("\\"))) % 2 == 0 for t in ts)
     if is_str(btoks):
         return " ".join(btoks), "<cstr>"
-    if (len(btoks) >= 4 and btoks[0] in const_macros and btoks[1] == "(" and btoks[-1] == ")"
-            and skip_bal(btoks, 1, "(", ")") == len(btoks) and is_str(btoks[2:-1])):
-        return " ".join(btoks[2:-1]), const_macros[btoks[0]]
+    at = next((i for i, tok in enumerate(btoks) if tok in const_macros), len(btoks))
+    end = skip_bal(btoks, at + 1, "(", ")") if btoks[at + 1:at + 2] == ["("] else 0
+    if end > 0 and is_str(text := btoks[at + 2:end - 1]) and set(btoks[end:]) <= {")"}:
+        return " ".join([tok for tok in text if tok != '""'] or text[:1]), const_macros[btoks[at]]
     return None
 
 
@@ -304,8 +305,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                    drop_quals: frozenset[str] = frozenset(),
                    int_macros: frozenset[str] = frozenset(),
                    size_ops: frozenset[str] = frozenset(),
-                   char_unsigned: bool | None = None,
-                   max_nesting: int = MAX_NESTING) -> tuple[int | None, int] | None:
+                   char_unsigned: bool | None = None) -> tuple[int | None, int] | None:
     """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`.
 
     Only the C compiler knows the size of a record or a pointer. What depends on one has a kind, and None for `val`.
@@ -318,7 +318,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
     def scalar(words: list[str]) -> tuple[int, int] | None:
         return (cast_ranges or {}).get(" ".join(w for w in words if w not in drop_quals))
 
-    pos, level = 0, 0
+    pos = 0
     held = []  # what waits for the operand after it: how tightly it binds, the operator, and its first operand
     while pos < len(toks):
         tok, pos = toks[pos], pos + 1
@@ -337,9 +337,6 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                 pos = end
             else:
                 held.append((-2, tok, None))
-                level += 1
-                if level > max_nesting:
-                    return None
             continue
         elif tok in size_ops and after == "(":
             start, pos = pos + 1, _skip_parens(toks, pos)
@@ -358,7 +355,6 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
             pos += 1
             if op != ")" or not held or held.pop()[1] != "(":
                 break
-            level -= 1
         if op in RANKS or op == "?":
             held.append((rank if op in RANKS else -2, op, v))
         elif op == ":" and held and held[-1][1] == "?":

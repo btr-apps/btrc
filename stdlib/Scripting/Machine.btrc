@@ -1,0 +1,966 @@
+//! Machine: runs the code of scripts.
+
+import Library.Scripting.{Code, EntryTable, Error, Frames, Heap, OpcodeTable, Operations, Permissions, Program, Slot, Translation, Usage};
+
+/// How many calls from host functions back into the script may be inside each other. Each takes some of the thread's own stack:
+/// 16 fit into 400 KB, and Apple's systems give a thread 512 KB.
+const i64 MACHINE_MAX_NESTED_RUNS = 16;
+
+/// Runs scripts whose code a `ScriptProgram` has loaded.
+///
+/// `runLoop` does the instructions that need nothing but registers and tables. Everything else, and every error, is in
+/// `slow`: it writes down where the script is, does the instruction, and reads everything again.
+///
+/// The code counts instructions of the bytecode where a block ends. So that a script stops at the same one as if each were
+/// counted, `guard` puts a `Stop` into the last block that the budget allows only a part of. It is taken out before anything
+/// else happens: when the script gets there, when an error leaves the block, and when a run ends.
+class ScriptMachine {
+	MovedFlag moved;
+	ScriptHeap heap;
+	ScriptProgram program;
+	ScriptGlobals globals;
+	FrameStack stack;
+	EngineUsage usage;
+	ScriptPermissions permissions;
+	ScriptOperations operations;
+
+	/// Where the script is: the next instruction, and how many instructions the block has counted at the one before.
+	private i64 at = 0;
+	private i64 counted = 0;
+
+	/// How many instructions may be counted before `event`, less those counted so far.
+	private i64 left = 0;
+	private i64 eventAt = 0;
+
+	/// Where the `Stop` is, or -1, and the instruction that belongs there.
+	private i64 stopAt = -1;
+	private Code stopped = Code(CodeOp.Data);
+
+	/// How many runs are inside each other, and which frame and handler the current one has as its first.
+	private i64 runs = 0;
+	private i64 firstFrame = 0;
+	private i64 firstHandler = 0;
+	private bool isDone = false;
+	private Slot result = Slot.ofNull();
+
+	ScriptMachine(ScriptPermissions permissions, EngineUsage usage) {
+		MovedFlag moved = MovedFlag();
+		ScriptHeap heap = ScriptHeap(moved);
+		self.moved = moved;
+		self.permissions = permissions;
+		self.usage = usage;
+		self.heap = heap;
+		self.program = ScriptProgram(moved);
+		self.globals = ScriptGlobals(moved);
+		self.stack = FrameStack(permissions.maxCallDepth, moved);
+		self.operations = ScriptOperations(heap, usage, permissions);
+		for (i64 native = 0; native < self.operations.natives.length; native += 1) {
+			self.globals.addNative(self.operations.natives.get(native).name, native);
+		}
+	}
+
+	bool isRunning { get => self.runs > 0; }
+
+	/// Marks everything that scripts have in use now, and returns how many values it went through.
+	i64 markRoots() {
+		for (i64 i = 0; i < self.globals.count; i += 1) {
+			self.heap.mark(self.globals.values[i]);
+		}
+		for slot in self.operations.pinned {
+			self.heap.mark(slot);
+		}
+		self.operations.natives.mark(self.heap);
+		return self.globals.count + self.stack.mark(self.heap, self.program, self.at);
+	}
+
+	// Runs.
+
+	/// Runs the function `function` of the program with the values `arguments`. `closure` is its function value, or `null` for
+	/// the code of a script. A script that is running, and called the host function that this call comes from, goes on after it:
+	/// its frames and handlers stay as they are, also when an error ends the call.
+	Slot run(i64 function, Slot closure, Vector<Slot> arguments) {
+		if (self.runs >= MACHINE_MAX_NESTED_RUNS) {
+			throw ScriptBudgetError(f"too many calls from host functions inside each other ({MACHINE_MAX_NESTED_RUNS})", self.usage.line);
+		}
+		i64 line = self.usage.line;
+		i64 at = self.at;
+		i64 counted = self.counted;
+		i64 firstFrame = self.firstFrame;
+		i64 firstHandler = self.firstHandler;
+		i64 depth = self.stack.depth;
+		if (depth >= 0) {
+			self.stack.returns[depth] = i32(at);
+		}
+		self.operations.enter();
+		self.operations.pin(closure);
+		for argument in arguments {
+			self.operations.pin(argument);
+		}
+		self.runs += 1;
+		self.firstFrame = depth + 1;
+		self.firstHandler = self.stack.handlerCount;
+		self.isDone = false;
+		try {
+			i64 first = self.stack.top(self.program);
+			self.stack.reserve(first + arguments.length + 1);
+			self.stack.registers[first] = closure;
+			for (i64 i = 0; i < arguments.length; i += 1) {
+				self.stack.registers[first + 1 + i] = arguments[i];
+			}
+			self.usage.line = i64(self.program.functions[function].line);
+			self.counted = 0;
+			try {
+				self.pushFrame(function, closure, first, arguments.length);
+			} catch (ScriptRuntimeError error) {
+				self.raise(error.text);
+			}
+			self.goOn();
+			while (!self.isDone) {
+				self.runLoop();
+			}
+			return self.result;
+		} finally {
+			self.removeStop();
+			self.dropFrames(depth);
+			self.stack.handlerCount = self.firstHandler;
+			self.operations.leave();
+			self.runs -= 1;
+			self.usage.line = line;
+			self.at = at;
+			self.counted = counted;
+			self.firstFrame = firstFrame;
+			self.firstHandler = firstHandler;
+			self.isDone = false;
+			self.moved.isSet = true;
+		}
+	}
+
+	/// Adds a frame for a function whose `count` arguments are in the registers after `first`.
+	private void pushFrame(i64 function, Slot closure, i64 first, i64 count) {
+		FunctionEntry entry = self.program.functions[function];
+		if (self.stack.depth + 1 >= self.stack.maxDepth) {
+			throw ScriptBudgetError(f"call stack depth exceeded ({self.stack.maxDepth})", self.usage.line);
+		}
+		if (count != i64(entry.parameters)) {
+			throw ScriptRuntimeError(f"function '{self.program.nameOf(function)}' expects {entry.parameters} arguments, got {count}");
+		}
+		i64 operands = 0;
+		if (self.stack.depth >= 0) {
+			Frame caller = self.stack.current;
+			operands = i64(caller.offset) + first - i64(caller.base);
+		}
+		if (operands + i64(entry.operands) > self.stack.maxOperands) {
+			throw ScriptBudgetError(f"operand stack limit exceeded ({self.stack.maxOperands})", self.usage.line);
+		}
+		self.usage.take(i64(entry.items));
+		i64 base = first + 1;
+		i64 captures = 0;
+		i64 place = -1;
+		if (closure.kind == SlotKind.Closure) {
+			captures = i64(self.heap.function(closure).first);
+			place = closure.bits;
+		}
+		self.stack.push(Frame(base, place, function, captures, operands - i64(entry.variables), entry.items));
+		self.stack.reserve(base + i64(entry.registers));
+		self.stack.registers.fillRange(Slot.ofNull(), base + count, i64(entry.variables) - count);
+		self.at = i64(entry.code);
+		self.usage.work(i64(entry.work));
+	}
+
+	/// Removes the frames after number `depth`.
+	private void dropFrames(i64 depth) {
+		while (self.stack.depth > depth) {
+			self.usage.giveBack(i64(self.stack.current.items));
+			self.stack.depth -= 1;
+		}
+	}
+
+	// The loop.
+
+	/// Runs until something needs `slow`, and then goes on with that. Returns when the run is done or an array has moved.
+	private void runLoop() {
+		self.moved.isSet = false;
+		FrameStack stack = self.stack;
+		EngineUsage usage = self.usage;
+		MemoryRange<Code> code = self.program.code;
+		MemoryRange<Slot> registers = stack.registers;
+		MemoryRange<Frame> frames = stack.frames;
+		MemoryRange<i32> returns = stack.returns;
+		MemoryRange<Slot> constants = self.program.constants;
+		MemoryRange<Slot> globals = self.globals.values;
+		MemoryRange<KeySite> sites = self.program.sites;
+		MemoryRange<FunctionEntry> functions = self.program.functions;
+		MemoryRange<Slot> values = self.heap.values;
+		MemoryRange<ListEntry> lists = self.heap.lists.entries;
+		MemoryRange<MapEntry> maps = self.heap.maps.entries;
+		MemoryRange<FunctionValue> closures = self.heap.functions.entries;
+		MemoryRange<Slot> cells = self.heap.cells.entries;
+		bool mayStore = self.permissions.allowMutation;
+		i64 firstFrame = self.firstFrame;
+		i64 maxOperands = stack.maxOperands;
+		while (!self.moved.isSet && !self.isDone) {
+			i64 at = self.at;
+			i64 left = self.left;
+			i64 depth = stack.depth;
+			Frame frame = frames[depth];
+			i64 base = i64(frame.base);
+			i64 offset = i64(frame.offset);
+			i64 captures = i64(frame.captures);
+			bool isMarking = self.heap.marking != 0;
+			// One check of the place in the code, and one of the 256 registers from `base` on, which are all that 8 bits can name.
+			while (at >= 0 && at < code.length && base >= 0 && base <= registers.length - 256) {
+				Code c = code[at];
+				i64 way = 0;
+				at += 1;
+				switch (c.op) {
+					case CodeOp.Const:
+						registers[base + i64(c.a)] = constants[i64(c.d)];
+						continue;
+					case CodeOp.Int:
+						registers[base + i64(c.a)] = Slot(SlotKind.Int, i64(c.d));
+						continue;
+					case CodeOp.Null:
+						registers[base + i64(c.a)] = Slot(SlotKind.Null, 0);
+						continue;
+					case CodeOp.Bool:
+						registers[base + i64(c.a)] = Slot(SlotKind.Bool, i64(c.d));
+						continue;
+					case CodeOp.Move:
+						registers[base + i64(c.a)] = registers[base + i64(c.b)];
+						continue;
+					case CodeOp.LoadFar:
+						registers[base + i64(c.a)] = registers[base + i64(c.d)];
+						continue;
+					case CodeOp.StoreFar:
+						registers[base + i64(c.d)] = registers[base + i64(c.a)];
+						continue;
+					case CodeOp.GetGlobal:
+						Slot value = globals[i64(c.d)];
+						if (value.kind != SlotKind.Undefined) {
+							registers[base + i64(c.a)] = value;
+							continue;
+						}
+					case CodeOp.SetGlobal:
+						SlotKind kind = globals[i64(c.d)].kind;
+						Slot value = registers[base + i64(c.a)];
+						if (kind != SlotKind.Native && kind != SlotKind.Undefined && value.kind != SlotKind.Native && mayStore) {
+							globals[i64(c.d)] = value;
+							continue;
+						}
+					case CodeOp.GetCell:
+						Slot cell = registers[base + i64(c.b)];
+						registers[base + i64(c.a)] = cell.kind == SlotKind.Cell ? cells[cell.bits] : cell;
+						continue;
+					case CodeOp.SetCell:
+						Slot cell = registers[base + i64(c.a)];
+						if (cell.kind != SlotKind.Cell) {
+							registers[base + i64(c.a)] = registers[base + i64(c.b)];
+							continue;
+						}
+						if (!isMarking) {
+							cells[cell.bits] = registers[base + i64(c.b)];
+							continue;
+						}
+					case CodeOp.GetCapture:
+						registers[base + i64(c.a)] = cells[values[captures + i64(c.d)].bits];
+						continue;
+					case CodeOp.SetCapture:
+						if (!isMarking) {
+							cells[values[captures + i64(c.d)].bits] = registers[base + i64(c.a)];
+							continue;
+						}
+					case CodeOp.Add:
+						Slot x = registers[base + i64(c.b)];
+						Slot y = registers[base + i64(c.c)];
+						if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+							i64 sum = x.bits + y.bits;
+							if (((x.bits ^ sum) & (y.bits ^ sum)) >= 0) {
+								registers[base + i64(c.a)] = Slot(SlotKind.Int, sum);
+								continue;
+							}
+						} else if (x.isNumber && y.isNumber) {
+							registers[base + i64(c.a)] = Slot.ofFloat(x.number + y.number);
+							continue;
+						}
+					case CodeOp.Sub:
+						Slot x = registers[base + i64(c.b)];
+						Slot y = registers[base + i64(c.c)];
+						if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+							i64 rest = x.bits - y.bits;
+							if (((x.bits ^ y.bits) & (x.bits ^ rest)) >= 0) {
+								registers[base + i64(c.a)] = Slot(SlotKind.Int, rest);
+								continue;
+							}
+						} else if (x.isNumber && y.isNumber) {
+							registers[base + i64(c.a)] = Slot.ofFloat(x.number - y.number);
+							continue;
+						}
+					case CodeOp.Mul:
+						Slot x = registers[base + i64(c.b)];
+						Slot y = registers[base + i64(c.c)];
+						if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+							if (ScriptMachine.isHalf(x.bits) && ScriptMachine.isHalf(y.bits)) {
+								registers[base + i64(c.a)] = Slot(SlotKind.Int, x.bits * y.bits);
+								continue;
+							}
+						} else if (x.isNumber && y.isNumber) {
+							registers[base + i64(c.a)] = Slot.ofFloat(x.number * y.number);
+							continue;
+						}
+					case CodeOp.Div:
+						Slot x = registers[base + i64(c.b)];
+						Slot y = registers[base + i64(c.c)];
+						if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+							if (y.bits > 0) {
+								registers[base + i64(c.a)] = Slot(SlotKind.Int, x.bits / y.bits);
+								continue;
+							}
+						} else if (x.isNumber && y.isNumber && y.number != 0.0) {
+							registers[base + i64(c.a)] = Slot.ofFloat(x.number / y.number);
+							continue;
+						}
+					case CodeOp.Mod:
+						Slot x = registers[base + i64(c.b)];
+						Slot y = registers[base + i64(c.c)];
+						if (x.kind == SlotKind.Int && y.kind == SlotKind.Int && y.bits > 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Int, x.bits % y.bits);
+							continue;
+						}
+					case CodeOp.AddInt:
+						Slot x = registers[base + i64(c.b)];
+						i64 sum = x.bits + i64(c.d);
+						if (x.kind == SlotKind.Int && ((x.bits ^ sum) & (i64(c.d) ^ sum)) >= 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Int, sum);
+							continue;
+						}
+						if (x.kind == SlotKind.Float) {
+							registers[base + i64(c.a)] = Slot.ofFloat(x.float + f64(c.d));
+							continue;
+						}
+					case CodeOp.MulInt:
+						Slot x = registers[base + i64(c.b)];
+						if (x.kind == SlotKind.Int && ScriptMachine.isHalf(x.bits)) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Int, x.bits * i64(c.d));
+							continue;
+						}
+						if (x.kind == SlotKind.Float) {
+							registers[base + i64(c.a)] = Slot.ofFloat(x.float * f64(c.d));
+							continue;
+						}
+					case CodeOp.ModInt:
+						Slot x = registers[base + i64(c.b)];
+						i64 divisor = i64(c.d);
+						if (x.kind == SlotKind.Int && divisor > 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Int, x.bits % divisor);
+							continue;
+						}
+					case CodeOp.Neg:
+						Slot x = registers[base + i64(c.b)];
+						if (x.kind == SlotKind.Int && x.bits != I64_MIN) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Int, -x.bits);
+							continue;
+						}
+						if (x.kind == SlotKind.Float) {
+							registers[base + i64(c.a)] = Slot.ofFloat(-x.float);
+							continue;
+						}
+					case CodeOp.Not:
+						i64 truth = ScriptMachine.truth(registers[base + i64(c.b)]);
+						if (truth >= 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Bool, 1 - truth);
+							continue;
+						}
+					case CodeOp.Equal:
+						i64 holds = ScriptMachine.equal(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						if (holds >= 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Bool, holds);
+							continue;
+						}
+					case CodeOp.NotEqual:
+						i64 holds = ScriptMachine.equal(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						if (holds >= 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Bool, 1 - holds);
+							continue;
+						}
+					case CodeOp.Less:
+						i64 holds = ScriptMachine.less(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						if (holds >= 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Bool, holds);
+							continue;
+						}
+					case CodeOp.LessEqual:
+						i64 holds = ScriptMachine.lessOrEqual(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						if (holds >= 0) {
+							registers[base + i64(c.a)] = Slot(SlotKind.Bool, holds);
+							continue;
+						}
+					case CodeOp.Jump:
+						way = i64(c.d);
+					case CodeOp.JumpIfTrue:
+						i64 holds = ScriptMachine.truth(registers[base + i64(c.a)]);
+						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpIfFalse:
+						i64 holds = ScriptMachine.truth(registers[base + i64(c.a)]);
+						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpIfLess:
+						i64 holds = ScriptMachine.less(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpUnlessLess:
+						i64 holds = ScriptMachine.less(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpIfLessEqual:
+						i64 holds = ScriptMachine.lessOrEqual(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpUnlessLessEqual:
+						i64 holds = ScriptMachine.lessOrEqual(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpIfEqual:
+						i64 holds = ScriptMachine.equal(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpUnlessEqual:
+						i64 holds = ScriptMachine.equal(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
+					case CodeOp.JumpIfLessInt:
+						Slot x = registers[base + i64(c.a)];
+						way = x.kind != SlotKind.Int ? 0 : (x.bits < c.short ? i64(c.d) : c.stay);
+					case CodeOp.JumpUnlessLessInt:
+						Slot x = registers[base + i64(c.a)];
+						way = x.kind != SlotKind.Int ? 0 : (x.bits >= c.short ? i64(c.d) : c.stay);
+					case CodeOp.JumpIfGreaterInt:
+						Slot x = registers[base + i64(c.a)];
+						way = x.kind != SlotKind.Int ? 0 : (x.bits > c.short ? i64(c.d) : c.stay);
+					case CodeOp.JumpUnlessGreaterInt:
+						Slot x = registers[base + i64(c.a)];
+						way = x.kind != SlotKind.Int ? 0 : (x.bits <= c.short ? i64(c.d) : c.stay);
+					case CodeOp.JumpIfEqualInt:
+						Slot x = registers[base + i64(c.a)];
+						way = x.kind != SlotKind.Int ? 0 : (x.bits == c.short ? i64(c.d) : c.stay);
+					case CodeOp.JumpUnlessEqualInt:
+						Slot x = registers[base + i64(c.a)];
+						way = x.kind != SlotKind.Int ? 0 : (x.bits != c.short ? i64(c.d) : c.stay);
+					case CodeOp.Count:
+						way = c.stay;
+					case CodeOp.GetIndex:
+						Slot target = registers[base + i64(c.b)];
+						Slot key = registers[base + i64(c.c)];
+						if (target.kind == SlotKind.List && key.kind == SlotKind.Int) {
+							ListEntry list = lists[target.bits];
+							if (key.bits >= 0 && key.bits < i64(list.length) && ScriptMachine.isSame(target, list.generation)) {
+								registers[base + i64(c.a)] = values[i64(list.first) + key.bits];
+								continue;
+							}
+						}
+					case CodeOp.GetField:
+						Slot target = registers[base + i64(c.b)];
+						if (target.kind == SlotKind.Map) {
+							MapEntry map = maps[target.bits];
+							KeySite site = sites[i64(c.d)];
+							if (map.layout == site.layout && ScriptMachine.isSame(target, map.generation)) {
+								registers[base + i64(c.a)] = values[i64(map.first) + i64(site.place)];
+								continue;
+							}
+						}
+					case CodeOp.Length:
+						Slot target = registers[base + i64(c.b)];
+						if (target.kind == SlotKind.List) {
+							ListEntry list = lists[target.bits];
+							if (list.first >= 0 && ScriptMachine.isSame(target, list.generation)) {
+								registers[base + i64(c.a)] = Slot(SlotKind.Int, i64(list.length));
+								continue;
+							}
+						}
+					case CodeOp.SetIndex:
+						Slot target = registers[base + i64(c.a)];
+						Slot key = registers[base + i64(c.b)];
+						if (target.kind == SlotKind.List && key.kind == SlotKind.Int && mayStore && !isMarking) {
+							ListEntry list = lists[target.bits];
+							if (key.bits >= 0 && key.bits < i64(list.length) && ScriptMachine.isSame(target, list.generation)) {
+								values[i64(list.first) + key.bits] = registers[base + i64(c.c)];
+								continue;
+							}
+						}
+					case CodeOp.SetField:
+						Slot target = registers[base + i64(c.a)];
+						if (target.kind == SlotKind.Map && mayStore && !isMarking) {
+							MapEntry map = maps[target.bits];
+							KeySite site = sites[i64(c.d)];
+							if (map.layout == site.layout && site.after < 0 && ScriptMachine.isSame(target, map.generation)) {
+								values[i64(map.first) + i64(site.place)] = registers[base + i64(c.c)];
+								continue;
+							}
+						}
+					case CodeOp.Call:
+						i64 first = base + i64(c.d);
+						Slot callee = registers[first];
+						if (callee.kind == SlotKind.Closure && left >= i64(c.c)) {
+							FunctionValue closure = closures[callee.bits];
+							FunctionEntry entry = functions[i64(closure.function)];
+							i64 operands = offset + i64(c.d);
+							i64 items = usage.items + i64(entry.items);
+							if (i64(entry.arity) == c.count && operands + i64(entry.operands) <= maxOperands && items <= usage.collectAt && depth + 1 < frames.length && first < registers.length - 256 && ScriptMachine.isSame(callee, closure.generation)) {
+								left -= i64(c.c);
+								returns[depth] = i32(at);
+								depth += 1;
+								base = first + 1;
+								offset = operands - i64(entry.variables);
+								captures = i64(closure.first);
+								usage.items = items;
+								stack.depth = depth;
+								frames[depth] = Frame(base, callee.bits, i64(closure.function), captures, offset, entry.items);
+								for (i64 i = base + i64(entry.arity); i < base + i64(entry.variables); i += 1) {
+									registers[i] = Slot(SlotKind.Null, 0);
+								}
+								at = i64(entry.code);
+								continue;
+							}
+						}
+					case CodeOp.Return:
+						Frame ended = frames[depth];
+						if (left >= i64(c.c) && depth > firstFrame && ended.handlers == 0) {
+							registers[base - 1] = registers[base + i64(c.a)];
+							left -= i64(c.c);
+							usage.items -= i64(ended.items);
+							depth -= 1;
+							stack.depth = depth;
+							Frame caller = frames[depth];
+							at = i64(returns[depth]);
+							base = i64(caller.base);
+							offset = i64(caller.offset);
+							captures = i64(caller.captures);
+							continue;
+						}
+					default:
+						break;
+				}
+				if (way != 0) {
+					at += Code.distance(way);
+					left -= Code.counted(way);
+					if (left >= 0) {
+						continue;
+					}
+					self.event(at, left, way);
+				} else {
+					self.slow(at, left);
+				}
+				at = -1;
+			}
+			if (at != -1) {
+				throw StateError("the script engine lost its place in the code, which is an error in the engine");
+			}
+		}
+	}
+
+	// What the loop knows about values. Each returns 1 or 0, or -1 if that takes more than the two slots.
+
+	/// Whether `value` fits into 32 bits, so that the product of two of them fits into 64.
+	@inline @noThrow private static bool isHalf(i64 value) {
+		return value >= I32_MIN && value <= I32_MAX;
+	}
+
+	/// Whether an entry still is the one that `slot` means. If not, `slow` finds it out and says so.
+	@inline @noThrow private static bool isSame(Slot slot, i32 generation) {
+		return !SLOT_CHECKS_GENERATIONS || slot.generation == generation;
+	}
+
+	@inline @noThrow private static i64 truth(Slot x) {
+		if (x.kind == SlotKind.Bool) {
+			return x.bits;
+		}
+		if (x.kind == SlotKind.Int) {
+			return x.bits != 0 ? 1 : 0;
+		}
+		return x.kind == SlotKind.Null ? 0 : -1;
+	}
+
+	@inline @noThrow private static i64 equal(Slot x, Slot y) {
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return x.bits == y.bits ? 1 : 0;
+		}
+		if (x.kind != SlotKind.Null && x.kind != SlotKind.Bool) {
+			return -1;
+		}
+		return x.kind == y.kind && x.bits == y.bits ? 1 : 0;
+	}
+
+	@inline @noThrow private static i64 less(Slot x, Slot y) {
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return x.bits < y.bits ? 1 : 0;
+		}
+		return x.isNumber && y.isNumber ? (x.number < y.number ? 1 : 0) : -1;
+	}
+
+	@inline @noThrow private static i64 lessOrEqual(Slot x, Slot y) {
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return x.bits <= y.bits ? 1 : 0;
+		}
+		return x.isNumber && y.isNumber ? (x.number <= y.number ? 1 : 0) : -1;
+	}
+
+	// Everything that the loop doesn't do.
+
+	/// Writes down where the script is, for the instruction before `at`.
+	private void enter(i64 at, i64 left) {
+		self.removeStop();
+		Origin origin = self.program.origins[at - 1];
+		self.at = at;
+		self.counted = i64(origin.count);
+		self.usage.instructions = self.eventAt - left + self.counted;
+		self.usage.line = i64(self.program.lines[i64(origin.line)]);
+	}
+
+	/// Goes on at `at`, where the block has counted `counted` instructions.
+	private void goOn() {
+		i64 used = self.usage.instructions - self.counted;
+		self.eventAt = self.usage.eventAt;
+		self.left = self.eventAt - used;
+		if (used > self.usage.maxInstructions - USAGE_LAST_BLOCK) {
+			self.guard(used);
+		}
+	}
+
+	/// Puts a `Stop` before the instruction of this block that the budget doesn't allow any more, if there is one. `used` is
+	/// how many instructions have been counted before the block.
+	private void guard(i64 used) {
+		i64 at = self.at;
+		while (used + i64(self.program.origins[at].count) <= self.usage.maxInstructions) {
+			if (self.program.code[at].endsBlock) {
+				return;
+			}
+			at += 1;
+		}
+		self.stopAt = at;
+		self.stopped = self.program.code[at];
+		self.program.code[at] = Code(CodeOp.Stop);
+	}
+
+	private void removeStop() {
+		if (self.stopAt >= 0) {
+			self.program.code[self.stopAt] = self.stopped;
+			self.stopAt = -1;
+		}
+	}
+
+	/// The line of the instruction number `number` of the bytecode in the block of the instruction at `at`.
+	private i64 lineOf(i64 at, i64 number) {
+		Origin origin = self.program.origins[at];
+		return i64(self.program.lines[i64(origin.line) + number - i64(origin.count)]);
+	}
+
+	/// Counts the instructions up to the end of a block, which has `count` of them and ends with the instruction before `at`.
+	private void endBlock(i64 count) {
+		i64 all = self.usage.instructions - self.counted + count;
+		i64 tooMany = all - self.usage.maxInstructions;
+		if (tooMany > 0) {
+			self.usage.line = self.lineOf(self.at - 1, count - tooMany + 1);
+		}
+		self.usage.instructions = all;
+		self.counted = 0;
+		self.usage.look();
+	}
+
+	/// Looks at the clock, the canceller and the budget after a jump that did `way` and led to `at`.
+	private void event(i64 at, i64 left, i64 way) {
+		i64 from = at - Code.distance(way);
+		self.enter(from, left + Code.counted(way));
+		self.finishJump(self.program.code[from - 1], way);
+	}
+
+	/// Ends the block of the jump `code`, which does `way`.
+	private void finishJump(Code code, i64 way) {
+		self.endBlock(i64(code.c));
+		self.usage.instructions += Code.counted(way) - i64(code.c);
+		self.at += Code.distance(way);
+		self.goOn();
+	}
+
+	/// Does the instruction before `at`.
+	private void slow(i64 at, i64 left) {
+		self.enter(at, left);
+		Code code = self.program.code[at - 1];
+		try {
+			self.operate(code);
+		} catch (ScriptRuntimeError error) {
+			self.raise(error.text);
+		}
+		self.operations.finish();
+		self.goOn();
+	}
+
+	/// Goes to the innermost error handler of this run with the text of an error, or throws it to the host.
+	private void raise(string message) {
+		self.operations.finish();
+		if (self.stack.handlerCount <= self.firstHandler) {
+			// A script around this one gets the error from the host function that made this call.
+			throw ScriptRuntimeError(message, self.usage.line);
+		}
+		FrameHandler handler = self.stack.popHandler();
+		self.dropFrames(i64(handler.frame));
+		self.stack.countHandlers(-1);
+		self.counted = 0;
+		self.at = i64(handler.start);
+		Slot text = self.operations.newText(message);
+		self.stack.registers[i64(self.stack.current.base) + i64(handler.register)] = text;
+		self.at = i64(handler.at);
+	}
+
+	private Slot register(i64 number) {
+		return self.stack.registers[i64(self.stack.current.base) + number];
+	}
+
+	private void setRegister(i64 number, Slot value) {
+		self.stack.registers[i64(self.stack.current.base) + number] = value;
+	}
+
+	private void operate(Code code) {
+		ScriptOperations operations = self.operations;
+		i64 a = i64(code.a);
+		i64 b = i64(code.b);
+		i64 c = i64(code.c);
+		switch (code.op) {
+			case CodeOp.GetGlobal:
+				throw ScriptRuntimeError(f"undefined variable '{self.globals.nameOf(i64(code.d))}'");
+			case CodeOp.SetGlobal:
+				if (!self.permissions.allowMutation) {
+					throw ScriptSandboxError("global mutation is disallowed in read-only sandbox", self.usage.line);
+				}
+				if (!self.globals.isDefined(i64(code.d))) {
+					throw ScriptRuntimeError(f"undefined variable '{self.globals.nameOf(i64(code.d))}'");
+				}
+				self.globals.set(i64(code.d), self.register(a));
+			case CodeOp.DefineGlobal:
+				self.defineGlobal(i64(code.d), self.register(a));
+			case CodeOp.SetCell:
+				self.heap.setCell(self.register(a), self.register(b));
+			case CodeOp.SetCapture:
+				self.heap.setCell(self.heap.values[i64(self.stack.current.captures) + i64(code.d)], self.register(a));
+			case CodeOp.AddInt:
+				// A subtraction of a constant is an addition too, but an error has to name what the script says.
+				bool isSub = self.program.origins[self.at - 1].op == ScriptOpcode.Sub;
+				i64 number = isSub ? -i64(code.d) : i64(code.d);
+				self.setRegister(a, operations.arithmetic(isSub ? CodeOp.Sub : CodeOp.Add, self.register(b), Slot.ofInt(number)));
+			case CodeOp.MulInt:
+				self.setRegister(a, operations.arithmetic(CodeOp.Mul, self.register(b), Slot.ofInt(i64(code.d))));
+			case CodeOp.ModInt:
+				self.setRegister(a, operations.arithmetic(CodeOp.Mod, self.register(b), Slot.ofInt(i64(code.d))));
+			case CodeOp.Neg:
+				self.setRegister(a, operations.negated(self.register(b)));
+			case CodeOp.Not:
+				self.setRegister(a, Slot.ofBool(!operations.isTrue(self.register(b))));
+			case CodeOp.GetIndex:
+				self.setRegister(a, operations.getIndex(self.register(b), self.register(c)));
+			case CodeOp.GetField:
+				self.setRegister(a, operations.getField(self.program, i64(code.d), self.register(b)));
+			case CodeOp.Length:
+				self.setRegister(a, operations.iterationCount(self.register(b)));
+			case CodeOp.SetIndex:
+				operations.setIndex(self.register(a), self.register(b), self.register(c));
+			case CodeOp.SetField:
+				operations.setField(self.program, i64(code.d), self.register(a), self.register(c));
+			case CodeOp.MakeList:
+				i64 count = self.manyOf(code);
+				self.setRegister(i64(code.d), operations.makeList(self.stack.registers, i64(self.stack.current.base) + i64(code.d), count));
+			case CodeOp.MakeMap:
+				i64 count = self.manyOf(code);
+				self.setRegister(i64(code.d), operations.makeMap(self.stack.registers, i64(self.stack.current.base) + i64(code.d), count));
+			case CodeOp.MakeRecord:
+				i64 site = i64(self.program.code[self.at].d);
+				self.at += 1;
+				i64 first = i64(self.stack.current.base) + i64(code.d);
+				self.setRegister(i64(code.d), operations.makeRecord(self.program, site, self.stack.registers, first, code.count));
+			case CodeOp.MakeFunction:
+				self.setRegister(a, self.makeFunction(i64(code.d)));
+			case CodeOp.Call:
+				self.endBlock(c);
+				self.call(i64(self.stack.current.base) + i64(code.d), self.manyOf(code));
+			case CodeOp.Return:
+				self.endBlock(c);
+				self.finishFrame(self.register(a));
+			case CodeOp.PushTry:
+				if (self.stack.handlerCount >= self.stack.maxHandlers) {
+					throw ScriptBudgetError(f"try handler depth exceeded ({self.stack.maxHandlers})", self.usage.line);
+				}
+				self.stack.pushHandler(FrameHandler(self.stack.depth, self.at, self.at + i64(code.d), a + b * 256));
+			case CodeOp.PopTry:
+				if (self.stack.current.handlers == 0) {
+					throw ScriptRuntimeError("unbalanced PopTry in active frame");
+				}
+				self.stack.popHandler();
+				self.stack.countHandlers(-1);
+			case CodeOp.Throw:
+				self.endBlock(c);
+				string message = operations.textOf(self.register(a));
+				throw ScriptRuntimeError(message);
+			case CodeOp.Fail:
+				self.endBlock(c);
+				string where = i64(code.d) == FAIL_CALL ? " in call" : (i64(code.d) == FAIL_COLLECTION ? " constructing collection" : "");
+				throw ScriptRuntimeError(f"VM stack underflow{where}");
+			case CodeOp.CheckOperands:
+				Frame frame = self.stack.current;
+				i64 variables = i64(self.program.functions[i64(frame.function)].variables);
+				if (i64(frame.offset) + variables + i64(code.d) > self.stack.maxOperands) {
+					throw ScriptBudgetError(f"operand stack limit exceeded ({self.stack.maxOperands})", self.usage.line);
+				}
+			case CodeOp.Stop:
+				i64 number = self.usage.maxInstructions - (self.usage.instructions - self.counted) + 1;
+				self.usage.line = self.lineOf(self.at - 1, number);
+				self.usage.instructions = self.usage.maxInstructions + 1;
+				self.usage.look();
+			case CodeOp.Data:
+				break;
+			default:
+				if (code.isArithmetic) {
+					self.setRegister(a, operations.arithmetic(code.op, self.register(b), self.register(c)));
+				} else {
+					self.compare(code);
+				}
+		}
+	}
+
+	/// The comparisons, and the jumps that they are a part of.
+	private void compare(Code code) {
+		ScriptOperations operations = self.operations;
+		bool isJump = code.isJump;
+		ScriptOpcode said = self.program.origins[self.at - 1].op;
+		bool isSwapped = said == ScriptOpcode.Gt || said == ScriptOpcode.Ge;
+		Slot x = self.register(isJump ? i64(code.a) : i64(code.b));
+		Slot y = self.register(isJump ? i64(code.b) : i64(code.c));
+		bool holds = false;
+		switch (code.op) {
+			case CodeOp.Equal:
+				holds = operations.equal(x, y);
+			case CodeOp.NotEqual:
+				holds = !operations.equal(x, y);
+			case CodeOp.Less:
+				holds = operations.isOrdered(x, y, false, isSwapped);
+			case CodeOp.LessEqual:
+				holds = operations.isOrdered(x, y, true, isSwapped);
+			case CodeOp.JumpIfTrue:
+				holds = operations.isTrue(x);
+			case CodeOp.JumpIfFalse:
+				holds = !operations.isTrue(x);
+			case CodeOp.JumpIfLess:
+				holds = operations.isOrdered(x, y, false, isSwapped);
+			case CodeOp.JumpUnlessLess:
+				holds = !operations.isOrdered(x, y, false, isSwapped);
+			case CodeOp.JumpIfLessEqual:
+				holds = operations.isOrdered(x, y, true, isSwapped);
+			case CodeOp.JumpUnlessLessEqual:
+				holds = !operations.isOrdered(x, y, true, isSwapped);
+			case CodeOp.JumpIfEqual:
+				holds = operations.equal(x, y);
+			case CodeOp.JumpUnlessEqual:
+				holds = !operations.equal(x, y);
+			case CodeOp.JumpIfEqualInt:
+				holds = operations.equal(x, Slot.ofInt(code.short));
+			case CodeOp.JumpUnlessEqualInt:
+				holds = !operations.equal(x, Slot.ofInt(code.short));
+			default:
+				holds = self.compareInt(code, x);
+		}
+		if (isJump) {
+			self.finishJump(code, holds ? i64(code.d) : code.stay);
+		} else {
+			self.setRegister(i64(code.a), Slot.ofBool(holds));
+		}
+	}
+
+	/// Whether a jump that orders `x` and a number has to jump. The bytecode has `>=` as "not less" and `<=` as "not greater",
+	/// which isn't the same for a number that is none.
+	private bool compareInt(Code code, Slot x) {
+		bool jumpsIfNot = code.op == CodeOp.JumpUnlessLessInt || code.op == CodeOp.JumpUnlessGreaterInt;
+		Slot y = Slot.ofInt(code.short);
+		bool holds = false;
+		switch (self.program.origins[self.at - 1].op) {
+			case ScriptOpcode.Lt:
+				holds = self.operations.isOrdered(x, y, false, false);
+			case ScriptOpcode.Le:
+				holds = self.operations.isOrdered(x, y, true, false);
+				jumpsIfNot = !jumpsIfNot;
+			case ScriptOpcode.Gt:
+				holds = self.operations.isOrdered(y, x, false, true);
+			default:
+				holds = self.operations.isOrdered(y, x, true, true);
+				jumpsIfNot = !jumpsIfNot;
+		}
+		return holds != jumpsIfNot;
+	}
+
+	/// How many values an instruction takes.
+	private i64 manyOf(Code code) {
+		if (code.count != CODE_MANY) {
+			return code.count;
+		}
+		self.at += 1;
+		return i64(self.program.code[self.at - 1].d);
+	}
+
+	private void defineGlobal(i64 number, Slot value) {
+		if (!self.globals.isDefined(number)) {
+			self.usage.workOnText(self.globals.nameOf(number).length);
+			self.usage.take(1);
+			self.globals.items += 1;
+		} else if (!self.permissions.allowMutation) {
+			throw ScriptSandboxError(f"redefining existing global '{self.globals.nameOf(number)}' is disallowed in read-only sandbox", self.usage.line);
+		}
+		self.globals.set(number, value);
+	}
+
+	/// A new function value. A variable that it captures gets a cell now, unless another function has captured it before.
+	private Slot makeFunction(i64 function) {
+		FunctionEntry entry = self.program.functions[function];
+		i64 count = i64(entry.captureCount);
+		self.usage.take(count + 1);
+		self.usage.workOnValues(count);
+		Slot made = self.heap.makeFunction(function, count, count + 1);
+		self.operations.pin(made);
+		i64 first = i64(self.heap.function(made).first);
+		Frame frame = self.stack.current;
+		FunctionEntry around = self.program.functions[i64(frame.function)];
+		for (i64 i = 0; i < count; i += 1) {
+			i64 capture = i64(self.program.captures[i64(entry.captures) + i]);
+			i64 number = capture >> 1;
+			if ((capture & 1) == 0) {
+				self.heap.store(first + i, self.heap.values[i64(frame.captures) + number]);
+				continue;
+			}
+			i64 place = i64(frame.base) + around.register(number);
+			Slot variable = self.stack.registers[place];
+			if (variable.kind != SlotKind.Cell) {
+				variable = self.heap.makeCell(variable);
+				self.stack.registers[place] = variable;
+			}
+			self.heap.store(first + i, variable);
+		}
+		self.program.keep(i64(entry.script));
+		return made;
+	}
+
+	/// Calls the value in the register `first` with the `count` values after it.
+	private void call(i64 first, i64 count) {
+		Slot callee = self.stack.registers[first];
+		self.stack.returns[self.stack.depth] = i32(self.at);
+		if (callee.kind == SlotKind.Closure) {
+			self.pushFrame(i64(self.heap.function(callee).function), callee, first, count);
+			return;
+		}
+		if (callee.kind != SlotKind.Native) {
+			throw ScriptRuntimeError(f"value of type '{callee.typeName}' is not callable");
+		}
+		Slot value = self.operations.callNative(callee, self.stack.registers, first + 1, count);
+		self.stack.registers[first] = value;
+	}
+
+	/// Ends the function that runs now, which returns `value`.
+	private void finishFrame(Slot value) {
+		Frame frame = self.stack.current;
+		self.stack.handlerCount -= i64(frame.handlers);
+		self.dropFrames(self.stack.depth - 1);
+		if (self.stack.depth < self.firstFrame) {
+			self.result = value;
+			self.isDone = true;
+			return;
+		}
+		self.stack.registers[i64(frame.base) - 1] = value;
+		self.at = i64(self.stack.returns[self.stack.depth]);
+	}
+}

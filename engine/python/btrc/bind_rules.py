@@ -454,9 +454,7 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
         for sym in (h.retain, h.release):
             if not sym or sym in preludes:
                 continue
-            hfn = unit.functions.get(sym)
-            if hfn is None or hfn.header_path is None or hfn.header_path in unit.objc_paths or (
-                    hfn.header_path not in unit.c_included_paths):
+            if unit.not_in_c(sym in unit.functions and unit.functions[sym].header_path or None):
                 return f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header"
     return None
 

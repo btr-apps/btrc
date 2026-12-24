@@ -970,7 +970,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("MSG_NOSIGNAL", r.unit.consts)
         self.assertEqual(r.unit.consts["MSG_NOSIGNAL"].value, str(0x4000))
         self.assertEqual(r.unit.consts["_SC_CLK_TCK"].value, "2")
-        self.assertEqual(r.pp.macros["MSG_NOSIGNAL"][1], ["MSG_NOSIGNAL"])
+        self.assertEqual(r.source.macros["MSG_NOSIGNAL"][1], "MSG_NOSIGNAL")
         self.assertNotIn("PREV_MAC", r.unit.consts)
         _, src = self._classify_emit("posix", r.unit, ["MSG_NOSIGNAL", "_SC_CLK_TCK"], [("sys/socket.h", True)])
         self.assertIn("public i64 MSG_NOSIGNAL()", src)

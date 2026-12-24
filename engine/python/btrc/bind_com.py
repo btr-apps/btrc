@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from . import bind_rec as brec, bind_report as brep, bind_rules as br
 from .bind_c_decl import parse_variadic_types
+from .bind_const import c_number
 from .bind_emit import emit_extern, emit_func
 from .bind_eval import parse_const_int
 from .bind_memory import resolve_lengths
@@ -233,7 +234,7 @@ def _record_with(cls, cb: dict, call: dict, points: RawTypeRef) -> tuple[str, st
         number = value if type(value) is int else parse_const_int(known.value if known else "")
         check_bind(number is None, f"'{value}' is no whole number that the headers define")
         check_bind(not limits[0] <= number <= limits[1], f"{value} doesn't fit in '{name}' of '{record}'")
-        rest += f", .{name} = {value}"
+        rest += f", .{name} = {c_number(cls.surf, number)}"
     return cls.surf.part("cb", "recordArg").format(
         c_type=record, field=field, rest=rest, name=call.get("name", call["symbol"]), callback=cb["name"],
     ), f"{record} {{ .{field}{rest}{''.join(f', .{name} = {empty}' for name in silent)} }}"

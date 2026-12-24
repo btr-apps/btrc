@@ -51,10 +51,12 @@ class _SharedStoreTestCase(unittest.TestCase):
 class TestStdlibScripting(_SharedStoreTestCase):
     def test_language_semantics_closures_collections_try_catch_and_host_callbacks(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{Bytecode, Engine, Error, Value};
+import Library.Scripting.{Bytecode, Engine, Error, Permissions, Value};
 
 void main() {
-	ScriptEngine eng = ScriptEngine();
+	ScriptPermissions perms = ScriptPermissions.standard();
+	perms.grant("addTax");
+	ScriptEngine eng = ScriptEngine(perms);
 
 	// 1. Pratt precedence, unary, ternary, and short-circuit && / ||
 	Console.print(eng.eval("2 + 3 * 4 - 10 / 2 + 7 % 4").toString());
@@ -311,7 +313,9 @@ void main() {
 	bool hexOvfHit = false;
 	try { eng.compile("0x8000000000000000"); } catch (ScriptCompileError e) { hexOvfHit = true; }
 	CompiledScript isoCs = eng.compile("fn get42() { mutate(); return 42; } get42()");
-	ScriptVM isoVm = ScriptVM(ScriptPermissions.standard());
+	ScriptPermissions isoPerms = ScriptPermissions.standard();
+	isoPerms.grant("mutate");
+	ScriptVM isoVm = ScriptVM(isoPerms);
 	isoVm.registerHostFunction("mutate", (Vector<ScriptValue> args) => {
 		isoCs.functions[1].chunk.patchA(0, 999999);
 		isoCs.functions[1].chunk.constants.clear();

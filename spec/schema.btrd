@@ -173,6 +173,13 @@ annotation path;
 @on(language) @takes(1)
 annotation root;
 
+/// How a program writes several symbols that start the same way as one list. The text is what they
+/// start with and then `(`. With `@list("@(")`, `@(inline, range(min = 0))` is another way to write
+/// `@inline @range(min = 0)`. Each item is the rest of a symbol from a pattern, and then what the
+/// pattern has in brackets after it.
+@on(language) @takes(1)
+annotation list;
+
 /// On a `node`: every feature of this node is a @reducible whose body is code of the named node,
 /// so lowering replaces each instance of this node with one of that node.
 @on(node) @takes(1)
@@ -626,7 +633,8 @@ annotation subtype;
 annotation callable;
 
 /// Marks a member wrapper or variable declaration as a weak (non-owning) reference. With an
-/// optional category name, requires the unwrapped inner type to belong to that category.
+/// optional category name, requires the unwrapped inner type to belong to that category. An expression
+/// of one variable takes that variable's object into the closure that it is in, as a weak reference.
 @on(feature) @takes(0, 1)
 annotation weak;
 
@@ -715,7 +723,8 @@ annotation layout;
 annotation partial;
 
 /// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode
-/// word streams, or `bitstream` for container-wrapped variable-width bitstreams.
+/// word streams, or `bitstream` for container-wrapped variable-width bitstreams, with one file for
+/// each entry point.
 @on(target) @takes(1) @words(words, bitstream)
 annotation format;
 
@@ -750,8 +759,9 @@ annotation separator;
 annotation probe;
 
 /// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
-/// takes it. The binder reads headers with them and runs no compiler, so a binding is the same on
-/// every host. What a compiler defines for every target is in the `c` convention.
+/// takes it. The binder needs them only where the target's own compiler isn't there: the one of this
+/// computer reads the headers then, with these macros in place of the ones for its own system. What
+/// a compiler defines for every target isn't here.
 @on(target) @takes(1, any)
 annotation predefined;
 
@@ -824,6 +834,12 @@ annotation escape;
 /// `helper name<T>;` takes one type parameter (and `{n}` for the element's 0-based position) and
 /// is expanded across a variadic generic type's arguments via `{T.name:separator}`.
 ///
+/// {compiled.name:separator} in a helper's template is the declaration that uses the helper, as the
+/// target `name` compiles it: the bytes of a file with that declaration and what it uses, each as a
+/// decimal number, with the separator between them. What that target can't have is an error, or with
+/// `{compiled.name:separator|empty}` it is `empty`. A declaration that the program's entry can't reach
+/// isn't compiled, and has one zero.
+///
 /// The template of a generic type is filled once for each instance of it. {T} is the type
 /// argument for its type parameter T, and {name} a name for the instance, which no other type
 /// has. An instance that is reference counted has `retain`, `release` and the rest as well. Where
@@ -844,16 +860,21 @@ annotation escape;
 /// - Short-circuit expressions and loops with `@whenTrue`/`@whenFalse` or `@loop` may define `hoisted`
 ///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
 ///   slots for any value parameter whose evaluation hoisted statements.
+/// - Other statements with branches may define `hoisted`, a line that puts the value which chooses the branch in a
+///   variable and then ends the value's temporaries (`{param.after}`), and `hoistRef`, the variable. Without them,
+///   and where the value has no temporaries, the main template takes the value, and temporaries end after the statement.
 /// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
 ///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
-///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`).
+///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`, and `{before}` and `{after}`
+///   the call for what the effects of the function write, and those of the type that the value is given to).
 /// - `@synthesized(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
 ///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
 ///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is
 ///   present, `weakMakeLocal`, `weakEnvField`, `weakEnvParam`, `weakEnvInit`, `weakEnvDrop`,
-///   `weakPlainField`, `weakPlainParam`, `weakPlainInit`, `weakPlainDrop`. Handler clauses that
-///   declare a variable may also define `boxed` and `boxedVal`, and binding features may define
-///   `payloadExpr` for boxing enum-payload variables.
+///   `weakPlainField`, `weakPlainParam`, `weakPlainInit`, `weakPlainDrop`, and `weakPlainMake`, which
+///   makes the weak reference of a `@weak` expression from the object. Handler clauses that declare a
+///   variable may also define `boxed` and `boxedVal`, and binding features may define `payloadExpr` for
+///   boxing enum-payload variables.
 /// - `@weak` variable declaration features define `load` (`{T}`, `{expr}`), `store` (`{expr}`,
 ///   `{value}`), and `release` (`{value}`). Field features define `weak`, `weakStart`,
 ///   `weakStartCleanup`, `weakLast`, and `weakVisit` for weak fields.
@@ -861,7 +882,11 @@ annotation escape;
 ///   alongside per-type `visit` templates, and `@callable(statements)` may use `{visits}` with
 ///   `@synthesized(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
 /// - Effect features (such as `@realtime`) may define `enter` and `leave` templates emitted on
-///   function/closure entry and every exit.
+///   function/closure entry and every exit. An `@inline` function has neither: it is code of its caller. If it's a
+///   method that can release something, `inlineDeclarationsEntered` and `inlineHelpersEntered` replace the templates
+///   without `Entered`: they add the function that an object's table has, which has these lines around the call.
+/// - A template of a call may define `entry`, which calls an `@inline` method as the object's table would, for a call
+///   through an interface whose object is known, and `inline`, for one of an `@inline` method that skips the table.
 /// - A target template may define a `profile_<name>` named template (such as `profile_live`) which
 ///   code generation uses in place of the main template when building with profile `<name>`.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default

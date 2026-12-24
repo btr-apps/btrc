@@ -1,6 +1,6 @@
 //! Transport: sample-accurate audio transport clock with BPM, time signature, beat/bar/tick math,
 //! recording/playback state, and seamless loop region wrapping.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.Transport;
 //!
 //! void main() {

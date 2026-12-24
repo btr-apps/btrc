@@ -18,6 +18,13 @@ def check_c_sym(val: str, what: str = "symbol") -> str:
     return val
 
 
+def c_number(surf: Surface, value: int) -> str:
+    """A whole number as C writes one of any type. A type of 64 bits holds it, and the lowest has no literal in C."""
+    if value < 0:
+        return surf.part("module", "cNegative").format(value=-value - 1)
+    return surf.part("module", "cPositive").format(value=value)
+
+
 def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> BoundConst:
     """Classifies a macro, an enum value or a global variable, which a function without parameters reads."""
     safe = cls._alloc_top_name(c.name, "item")

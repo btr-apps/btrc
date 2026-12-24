@@ -1,0 +1,129 @@
+//! USB over the Linux kernel's `usbfs` (`linux/usbdevice_fs.h`), shared by Linux and Android.
+//!
+//! Linux opens a device's usbfs node; Android hands an app a descriptor of the same node through `UsbManager`.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.KernelDevices;
+import Library.Hardware.Backends.RawKernelHw;
+import Library.Hardware.Backends.UsbfsBulk;
+import Library.Hardware.PacketHeaders;
+import Library.Hardware.Usb;
+
+// `enum usb_device_speed` of linux/usb/ch9.h, which `USBDEVFS_GET_SPEED` returns.
+const i32 USB_SPEED_LOW = 1;
+const i32 USB_SPEED_FULL = 2;
+const i32 USB_SPEED_HIGH = 3;
+const i32 USB_SPEED_SUPER = 5;
+const i32 USB_SPEED_SUPER_PLUS = 6;
+
+/// Live usbfs transport implementing `IUsbTransport`. It belongs to one thread: a call in another one is a compile error.
+public class UsbfsTransport implements IUsbTransport {
+	KernelNode node;
+
+	UsbfsTransport(@closes KernelNode node) {
+		self.node = node;
+	}
+
+	/// Opens the usbfs node at `path`, such as `/dev/bus/usb/001/004`.
+	public static UsbfsTransport openNode(string path) {
+		return UsbfsTransport(KernelNode.open(path, O_RDWR()));
+	}
+
+	/// Wraps an open usbfs descriptor, such as the one Android's `UsbDeviceConnection.getFileDescriptor()` returns. The
+	/// transport closes it only with `takeOwnership`; `UsbDeviceConnection` closes its own.
+	public static UsbfsTransport fromFileDescriptor(i32 fd, bool takeOwnership = false) {
+		if (fd < 0) {
+			throw InvalidArgumentError("UsbfsTransport.fromFileDescriptor: fd must be non-negative");
+		}
+		return UsbfsTransport(KernelNode(fd, takeOwnership));
+	}
+
+	/// Reads the device descriptor and every configuration descriptor, which usbfs serves without asking the device.
+	public MemoryRange<u8> readDescriptors() {
+		lseek(self.node.number(), 0, i32(SEEK_SET()));
+		return self.node.readToEnd();
+	}
+
+	/// The device's configurations, from its own descriptors.
+	public Vector<UsbConfigurationInfo> readConfigurations() {
+		return UsbDescriptorParser.parseConfigurationList(self.readDescriptors(), UsbDeviceDescriptor.byteSize());
+	}
+
+	/// The speed the device runs at, or `UsbSpeed.Unknown` on a kernel before 5.2, which cannot say.
+	public UsbSpeed readSpeed() {
+		try {
+			switch (ioctl(self.node.number(), u32(USBDEVFS_GET_SPEED()), MemoryRange.allocate<u8>(0))) {
+				case USB_SPEED_LOW:
+					return UsbSpeed.Low;
+				case USB_SPEED_FULL:
+					return UsbSpeed.Full;
+				case USB_SPEED_HIGH:
+					return UsbSpeed.High;
+				case USB_SPEED_SUPER:
+					return UsbSpeed.Super;
+				case USB_SPEED_SUPER_PLUS:
+					return UsbSpeed.SuperPlus;
+				default:
+					return UsbSpeed.Unknown;
+			}
+		} catch (PlatformError unavailable) {
+			return UsbSpeed.Unknown;
+		}
+	}
+
+	private void request(i64 number, u32 value) {
+		i32 fd = self.node.number();
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+		CodecOps.writeU32LE(raw, 0, value);
+		ioctl(fd, u32(number), raw);
+	}
+
+	public void setConfiguration(u8 configValue) {
+		self.request(USBDEVFS_SETCONFIGURATION(), u32(configValue));
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		self.request(USBDEVFS_CLAIMINTERFACE(), u32(interfaceNumber));
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		self.request(USBDEVFS_RELEASEINTERFACE(), u32(interfaceNumber));
+	}
+
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		i32 fd = self.node.number();
+		if (maxLength <= 0) {
+			return null;
+		}
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(maxLength);
+		try {
+			i64 got = transferUsbfs(fd, endpointAddress, raw);
+			return got > 0 ? raw.slice(0, got) : null;
+		} catch (PlatformError e) {
+			if (isUsbfsTimeout(e)) {
+				return null;
+			}
+			throw e;
+		}
+	}
+
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		i32 fd = self.node.number();
+		return payload.isEmpty ? 0 : transferUsbfs(fd, endpointAddress, payload);
+	}
+
+	@noThrow public void closeTransport() {
+		self.node.close();
+	}
+}
+
+/// Opens a session over `transport`, which it closes when the device's descriptors cannot be read.
+UsbDevice openUsbfsDevice(UsbDeviceInfo info, UsbfsTransport transport) {
+	try {
+		return UsbDevice.open(info, transport.readConfigurations(), transport);
+	} catch (IError e) {
+		transport.closeTransport();
+		throw e;
+	}
+}
