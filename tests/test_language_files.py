@@ -6,6 +6,7 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import re
 import unittest
 
 from test_build import HELLO, ROOT, Workspace
@@ -831,6 +832,9 @@ class LanguageFiles(Case):
 
     def test_a_second_target_requires_default_or_explicit_selection(self):
         workspace = self.language()
+        workspace.target = ""
+        for each in workspace.language.glob("targets/*.btrd"):  # as on a computer that no target names
+            each.write_text(re.sub(r"@default\(.*\)\n", "", each.read_text()))
         c_file = workspace.language / "targets" / "c.btrd"
         c_text = c_file.read_text()
         (workspace.language / "targets" / "other.btrd").write_text('@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
@@ -846,7 +850,7 @@ class LanguageFiles(Case):
         c_file.write_text(c_text)
         (workspace.language / "targets" / "other.btrd").write_text('@default\n@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
         self.assertEqual(workspace.build().diagnostics,
-                         ["error E0003: btrc: more than one target has @default"])
+                         ["error E0003: btrc: more than one target has @default for this computer"])
         # Unknown --target reports cleanly.
         self.assertEqual(workspace.build(target="missing").diagnostics,
                          ["error E0003: btrc: unknown target 'missing'"])

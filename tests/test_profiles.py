@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import here  # noqa: E402
 from test_build import HELLO, Workspace  # noqa: E402
 
 
@@ -44,16 +45,16 @@ class ProfilesAndLines(unittest.TestCase):
         self.assertEqual(build(ws.package, ws.store, language=ws.language, profile="debug").ran(), [])
         self.assertEqual(build(ws.package, ws.store, language=ws.language, profile="release").ran(), [])
         # Default and release emit no `#line` directives; debug and live emit relative `#line` directives.
-        def_c = (ws.package / "build" / "c" / "Hello.Program.c").read_text()
-        rel_c = (ws.package / "build" / "c-release" / "Hello.Program.c").read_text()
-        dbg_c = (ws.package / "build" / "c-debug" / "Hello.Program.c").read_text()
-        live_c = (ws.package / "build" / "c-live" / "Hello.Program.c").read_text()
+        def_c = (ws.package / "build" / here() / "Hello.Program.c").read_text()
+        rel_c = (ws.package / "build" / f"{here()}-release" / "Hello.Program.c").read_text()
+        dbg_c = (ws.package / "build" / f"{here()}-debug" / "Hello.Program.c").read_text()
+        live_c = (ws.package / "build" / f"{here()}-live" / "Hello.Program.c").read_text()
         self.assertNotIn("#line ", def_c)
         self.assertNotIn("#line ", rel_c)
         self.assertIn('#line 6 "Program.btrc"', dbg_c)
         self.assertIn('#line 6 "Program.btrc"', live_c)
         # Debug object embeds the btrc source filename in debug info.
-        obj = (ws.package / "build" / "objects" / "c-debug" / "Hello.Program.o").read_bytes()
+        obj = (ws.package / "build" / "objects" / f"{here()}-debug" / "Hello.Program.o").read_bytes()
         self.assertIn(b"Program.btrc", obj + compressed_sections(obj))
 
     def test_a_release_build_leaves_out_what_nothing_uses(self):
@@ -72,7 +73,7 @@ class ProfilesAndLines(unittest.TestCase):
         ws = Workspace(self)
         r1 = build(ws.package, ws.store, language=ws.language, profile="debug")
         self.assertEqual(r1.diagnostics, [])
-        dbg_file = ws.package / "build" / "c-debug" / "Hello.Geometry.c"
+        dbg_file = ws.package / "build" / f"{here()}-debug" / "Hello.Geometry.c"
         before_lines = [int(m) for m in re.findall(r'#line (\d+) "Geometry\.btrc"', dbg_file.read_text())]
         self.assertTrue(before_lines)
         # Insert 10 blank lines above `square`: line numbers shift by +10, but check stays cached!
@@ -93,14 +94,14 @@ class ProfilesAndLines(unittest.TestCase):
         r = build(ws.package, ws.store, language=ws.language, profile="debug")
         self.assertEqual(r.diagnostics, [])
         self.assertEqual(ws.output(r), ["42"])
-        inst_c = (ws.package / "build" / "c-debug" / "instances" / "Hello.Box.c").read_text()
+        inst_c = (ws.package / "build" / f"{here()}-debug" / "instances" / "Hello.Box.c").read_text()
         self.assertIn('#line 2 "Box.btrc"', inst_c)
         self.assertIn('#line 3 "Box.btrc"', inst_c)
 
     def test_unknown_profile_reports_e0004(self):
         ws = Workspace(self)
         r = build(ws.package, ws.store, language=ws.language, profile="bogus")
-        self.assertEqual(r.diagnostics, ["error E0004: target 'c' has no profile 'bogus'"])
+        self.assertEqual(r.diagnostics, [f"error E0004: target '{here()}' has no profile 'bogus'"])
 
     def test_cli_profile_flag_runs_program(self):
         ws = Workspace(self)
@@ -127,7 +128,7 @@ class ProfilesAndLines(unittest.TestCase):
         r = build(ws.package, ws.store, language=lang, profile="trace")
         self.assertEqual(r.diagnostics, [])
         self.assertEqual(ws.output(r), HELLO)
-        geom_c = (ws.package / "build" / "c-trace" / "Hello.Geometry.c").read_text()
+        geom_c = (ws.package / "build" / f"{here()}-trace" / "Hello.Geometry.c").read_text()
         self.assertIn('#line ', geom_c)
         self.assertIn("/* trace */ return", geom_c)
         # Non-compiling bundled target resolves `#line` markers on bundled external declarations too.

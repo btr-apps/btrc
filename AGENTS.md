@@ -143,7 +143,7 @@ is never one that a program declared.
 
 ### Add a target
 
-One file (plus optional companion files under `spec/targets/<target>/`) listed under `[target_text]` in `limits.toml`. An OS target extends a base target with `@extends`, overrides only its flags (`@flags(..., stage = link)` for linker flags), probe guard, and OS-specific helpers, respects `BTRC_CC`, and cross-emits cleanly when no native toolchain for that target is present. Select a target with `--target <name>` (or `target="<name>"` in `build()`); the `@default` target (`c`) is used when omitted. A target that covers a subset of the language marks `@partial` so missing features or types report `E0143` instead of failing at load time, and a binary target declares `@format(words)` or `@format(bitstream)`. If a target needs
+One file (plus optional companion files under `spec/targets/<target>/`) listed under `[target_text]` in `limits.toml`. An OS target extends a base target with `@extends`, overrides only its flags (`@flags(..., stage = link)` for linker flags), probe guard, and OS-specific helpers, respects `BTRC_CC`, and cross-emits cleanly when no native toolchain for that target is present. Select a target with `--target <name>` (or `target="<name>"` in `build()`); without it a build is for the computer that it runs on: the target whose `@default(system = ...)` has the name of its system, and else the one with a plain `@default`, which is `c`. A target that covers a subset of the language marks `@partial` so missing features or types report `E0143` instead of failing at load time, and a binary target declares `@format(words)` or `@format(bitstream)`. If a target needs
 Python that knows it, the code generator is missing something general. Stop: that is the owner's
 call.
 

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_emit, build, conventions, loader  # noqa: E402
 from native_macos import live_macos  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import here, manifest, tables  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -196,7 +196,7 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(out.strip(), "21,30,-99,-99,audio-ok,2,65,4,9,25,22,123")
 
             # Verify lock drift (E0145) when callbacks/records change.
-            rep_path = pkg / "build" / "bindings" / "CbApp.Raw.report.json"
+            rep_path = pkg / "build" / "bindings" / here() / "CbApp.Raw.report.json"
             self.assertTrue(rep_path.is_file())
             (pkg / "btrc.lock").write_text('[bindings]\n"CbApp.Raw" = "deadbeef"\n')
             res_lock = build.build(pkg, tmp / "store", language=LANGUAGE)
@@ -700,7 +700,7 @@ class BindCallbackTests(unittest.TestCase):
                 lp = _make_pkg(tmp, f"Lock_{tag}", {"box.h": hdr, "btrc.toml": t, "Main.btrc": "import LockSens.Raw;\nvoid main() {}\n"})
                 rl = build.build(lp, tmp / f"store_l_{tag}", language=LANGUAGE)
                 self.assertEqual(rl.diagnostics, [], rl.diagnostics)
-                raw_rep = (lp / "build" / "bindings" / "LockSens.Raw.report.json").read_bytes()
+                raw_rep = (lp / "build" / "bindings" / here() / "LockSens.Raw.report.json").read_bytes()
                 return lp, hashlib.sha256(raw_rep).hexdigest()
             lp1, d1 = _digest_of("base", "0", "true")
             lp2, d2 = _digest_of("closed", "-1", "true")
