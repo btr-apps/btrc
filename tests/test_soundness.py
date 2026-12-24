@@ -399,6 +399,42 @@ class Soundness(Case):
         Console.print(f"{ByteBuffer().take().length} {MemoryRange.allocate<i64>(0).length}");
         """, before="import Library.Core.Bytes.Bytes;")
 
+    def test_values_with_a_wide_alignment_are_aligned_in_each_container(self):
+        # reinterpret throws where the memory isn't aligned as the type asks.
+        self.prints(["20", "39 39 39 39", "8 true", "6"], """
+        f32x4 lanes = f32x4(1.0, 2.0, 3.0, 4.0);
+        Console.print(list(f32x4x4(2.0)) + list(lanes) + list(Wide(f32x4x4(3.0), 4)) + list(Line(lanes, 5)) + list(u8(1)));
+        Map<string, Wide> map = {};
+        Map<i64, Line> lines = {};
+        for (i64 i = 0; i < 40; i += 1) {
+            map[f"{i}"] = Wide(f32x4x4(f32(i)), i);
+            lines[i] = Line(f32x4(f32(i), 0.0, 0.0, 0.0), i);
+        }
+        Wide? wide = map["39"];
+        Line? line = lines[39];
+        if (wide != null && line != null) { Console.print(f"{wide.matrix[0].x} {wide.tag} {line.lanes.x} {line.tag}"); }
+        Task<Wide> task = spawn(() => Wide(f32x4x4(7.0), 8));
+        Task<f32x4x4> other = spawn(() => f32x4x4(9.0));
+        Wide made = task.join();
+        Console.print(f"{made.tag} {other.join() == f32x4x4(9.0)}");
+        Wide? held = Wide(f32x4x4(1.0), 6);
+        Function<i64()> closure = () => held != null ? held.tag : 0;
+        Console.print(closure());
+        """, before="""
+        @align(32) struct Wide { public f32x4x4 matrix; public i64 tag; }
+        @align(64) struct Line { public f32x4 lanes; public i64 tag; }
+
+        i64 list<T : bitwise>(T value) {
+            i64 right = 0;
+            for (i64 size = 1; size <= 40; size += 13) {
+                Vector<T> values = Vector<T>(size);
+                for (i64 i = 0; i < size; i += 1) { values.push(value); }
+                right += values.memoryRange().asBytes().reinterpret<T>().length == size ? 1 : 0;
+            }
+            return right;
+        }
+        """)
+
     def test_a_destructor_in_a_cycle_can_use_a_map_of_the_cycle(self):
         # The collector runs the destructors of a cycle one after another, and the map's own values can end first.
         self.prints(["0", "1", "2", "3"], "use();", before="""
