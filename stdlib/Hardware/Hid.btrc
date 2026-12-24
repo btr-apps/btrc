@@ -706,7 +706,7 @@ public class HidDevice {
 		return self.transport.getFeatureReport(reportId);
 	}
 
-	/// Encodes a `HidReportHeader` + `payload` frame using the generated binary codec.
+	/// Encodes a `HidReportHeader` + `payload` frame.
 	public static MemoryRange<u8> encodeReportFrame(u8 reportId, HidReportKind kind, MemoryRange<u8> payload) {
 		if (payload.length > 65535) {
 			throw InvalidArgumentError("HID report payload exceeds u16 maximum");

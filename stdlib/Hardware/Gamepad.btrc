@@ -323,7 +323,7 @@ public class GamepadDevice {
 		return self.liveState.clone();
 	}
 
-	/// Identifies this controller against the generated VID/PID catalog, or `null`.
+	/// Identifies this controller by its vendor and product number, or `null`.
 	@inline @realtime public KnownControllerKind? controllerKind { get => identifyController(self.vidVal, self.pidVal); }
 }
 
