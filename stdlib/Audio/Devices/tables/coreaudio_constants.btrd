@@ -91,3 +91,5 @@ row halPropRates;
 row halPropBufRange;
 @row("caConst", ident = "kAudioDevicePropertyHogMode", value = "1869180523")
 row halPropHogMode;
+@row("caConst", ident = "kAudioDeviceProcessorOverload", value = "1870030194")
+row halPropOverload;

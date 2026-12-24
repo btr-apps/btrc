@@ -200,7 +200,8 @@ public class AudioStream {
 	/// Blocks that the callback has handled.
 	public i64 blockCount { get => self.progress.blockCount; }
 
-	/// Times that sound came too late or was lost, as the system counts them.
+	/// Gaps: how often the device needed a block that the callback hadn't finished, or recorded sound found no room. The
+	/// system says so on every platform. A callback that takes long but is still done in time isn't one.
 	public i64 xrunCount { get => self.progress.missCount; }
 
 	/// Frames from the microphone to the callback.

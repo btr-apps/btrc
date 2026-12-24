@@ -25,7 +25,8 @@ class CoreAudioRenderState {
 	i64 inputNanoseconds;
 	i64 outputNanoseconds;
 	AppleAudioClock clock = AppleAudioClock();
-	/// The sample time that the next slice should have. Zero before the first one.
+	/// The sample time that the next slice should have. Zero before the first one, and when the system itself reports late
+	/// blocks.
 	f64 expectedTime = 0.0;
 
 	public CoreAudioRenderState(CoreAudioEndpoint endpoint) {
@@ -66,7 +67,7 @@ class CoreAudioRenderState {
 		return 0;
 	}
 
-	/// The time of the slice in nanoseconds, or zero. The sample time jumps over a cycle that came too late.
+	/// The time of the slice in nanoseconds, or zero. The sample time jumps over blocks that the device didn't get in time.
 	@realtime @noThrow private i64 noteTime(AudioTimeStampRecView timeStamp, i64 frames, DeviceCallback callback) {
 		if (timeStamp.isNull()) {
 			return 0;
@@ -77,7 +78,7 @@ class CoreAudioRenderState {
 			if (self.expectedTime != 0.0 && now - self.expectedTime > 1.0) {
 				callback.progress.miss();
 			}
-			self.expectedTime = now + f64(frames);
+			self.expectedTime = CoreAudioLateBlocks.areReported() ? 0.0 : now + f64(frames);
 		}
 		return (flags & kAudioTimeStampHostTimeValid()) == 0 ? 0 : self.clock.nanoseconds(timeStamp.hostTime());
 	}
@@ -125,6 +126,7 @@ class CoreAudioStream extends DeviceStream {
 	AuRenderCallback? renderCallback;
 	CoreAudioRenderState state;
 	CoreAudioEndpoint endpoint;
+	CoreAudioLateBlocks lateBlocks;
 	bool isInitialized = false;
 	bool isRunning = false;
 
@@ -134,6 +136,7 @@ class CoreAudioStream extends DeviceStream {
 		self.renderCallback = callback;
 		self.state = state;
 		self.endpoint = endpoint;
+		self.lateBlocks = CoreAudioLateBlocks(endpoint.deviceId);
 	}
 
 	~CoreAudioStream() {
@@ -156,7 +159,13 @@ class CoreAudioStream extends DeviceStream {
 			AudioUnitInitialize(unit);
 			self.isInitialized = true;
 		}
-		AudioOutputUnitStart(unit);
+		self.lateBlocks.listen(callback.progress);
+		try {
+			AudioOutputUnitStart(unit);
+		} catch (IError e) {
+			self.lateBlocks.close();
+			throw e;
+		}
 		self.isRunning = true;
 	}
 
@@ -164,7 +173,11 @@ class CoreAudioStream extends DeviceStream {
 		AudioUnitHandle? unit = self.unit;
 		if (unit != null && self.isRunning) {
 			self.isRunning = false;
-			AudioOutputUnitStop(unit);
+			try {
+				AudioOutputUnitStop(unit);
+			} finally {
+				self.lateBlocks.close();
+			}
 		}
 	}
 
@@ -178,6 +191,7 @@ class CoreAudioStream extends DeviceStream {
 			try {
 				AudioOutputUnitStop(unit);
 			} catch (IError gone) {}
+			self.lateBlocks.close();
 		}
 		if (self.isInitialized) {
 			try {

@@ -7,6 +7,7 @@ import Library.Audio.Devices.CoreAudioText;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.RawAudioUnit;
 import Library.Audio.Devices.RawCoreAudioHal;
+import Library.Audio.Devices.StreamProgress;
 import Library.Core.Bytes.CodecOps;
 import Library.System.Clock;
 
@@ -168,6 +169,44 @@ bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool 
 		return endpoint.format.inputChannels > 0 && halSampleRate(endpoint.deviceId) != endpoint.format.deviceRate;
 	} catch (IError unplugged) {
 		return true;
+	}
+}
+
+/// Counts the blocks that the device didn't get in time. The HAL says so itself, from the device's audio thread, "when the
+/// AudioDevice detects that an IO cycle has run past its deadline" (AudioHardware.h). It says nothing about other programs.
+class CoreAudioLateBlocks {
+	u32 deviceId;
+	AudioPropertyAddress address = halAddress(kAudioDeviceProcessorOverload(), kAudioObjectPropertyScopeGlobal());
+	HalOverloadCallback? listener = null;
+
+	CoreAudioLateBlocks(u32 deviceId) {
+		self.deviceId = deviceId;
+	}
+
+	/// Whether the system reports late blocks.
+	@realtime static bool areReported() {
+		return true;
+	}
+
+	void listen(StreamProgress progress) {
+		HalOverloadCallback late = HalOverloadCallback((u32 device, u32 count, ForeignReadView addresses) => {
+			progress.miss();
+			return 0;
+		});
+		self.listener = late;
+		addOverloadListener(late, self.deviceId, self.address);
+	}
+
+	/// Call it after the device's last block.
+	@closes @noThrow void close() {
+		HalOverloadCallback? ending = self.listener;
+		self.listener = null;
+		if (ending != null) {
+			try {
+				removeOverloadListener(ending, self.deviceId, self.address);
+			} catch (IError unplugged) {}
+			ending.close();
+		}
 	}
 }
 
