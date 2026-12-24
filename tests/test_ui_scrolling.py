@@ -72,7 +72,6 @@ void main() {
            "with nowhere to go: false", "in a popover: false", "outside: false",
            "plot 1 2", "on a canvas that takes it: true"])
 
-    @unittest.expectedFailure  # Each new line takes the view to the end, and gives it a size that isn't its own.
     def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
 import Library.UI.Inspection;

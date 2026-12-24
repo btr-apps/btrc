@@ -8,6 +8,9 @@ import Library.UI.Tree.ElementPool;
 import Library.UI.Virtual.ViewportRecycler;
 import Library.UI.Virtual.VirtualIndex;
 
+/// How near a view has to be to its end to be at it: a system rounds the positions it scrolls to.
+const f64 END_SLACK = 0.5;
+
 /// Snapshot of one active visible recycled cell inside a `Viewport`.
 public struct ViewportCell {
 	private i64 idx;
@@ -85,6 +88,7 @@ public class Viewport {
 	private i64 columns;
 	private f64 colGap;
 	private Vector<ViewportCell> activeCells;
+	private bool scrolledToEnd = true;
 
 	/// Creates a `Viewport` driving recycled cells over `index` and `pool` with `mode` and `overscan`.
 	public Viewport(ViewportMode mode, VirtualIndex index, ElementPool pool, u32 templateId, f64 width, f64 height, i64 overscan = 2, f64 backingScale = 1.0, i64 columns = 1, f64 columnGap = 0.0) {
@@ -114,7 +118,16 @@ public class Viewport {
 	/// Snapshot copy of this viewport's `Camera2D` (assign back or call `scrollBy`/`scrollTo`/`zoomAt`/`setZoomLimits` to mutate).
 	@inline @realtime public Camera2D camera { get => self.cam; set {
 		self.cam = value;
+		self.noteEnd();
 	} }
+
+	/// Whether the last scroll left the view at the end of its items. Items that are added and a new size don't change that.
+	@inline @realtime public bool isAtEnd { get => self.scrolledToEnd; }
+
+	@realtime private void noteEnd() {
+		f64 seen = self.vpMode == ViewportMode.ScrollX ? self.cam.x + self.vpW / self.cam.zoom : self.cam.y + self.vpH / self.cam.zoom;
+		self.scrolledToEnd = seen >= self.idx.totalHeight - END_SLACK;
+	}
 
 	/// Updates minimum and maximum zoom bounds in place while preserving current position and clamped zoom.
 	public void setZoomLimits(f64 minZoom, f64 maxZoom) {
@@ -159,6 +172,7 @@ public class Viewport {
 			case ViewportMode.PanZoom2D:
 				self.cam.panBy(deltaX, deltaY);
 		}
+		self.noteEnd();
 	}
 
 	/// Jumps the camera directly to world position `(x, y)` clamped to content bounds for scroll modes.
@@ -175,6 +189,7 @@ public class Viewport {
 			case ViewportMode.PanZoom2D:
 				self.cam.setPosition(x, y);
 		}
+		self.noteEnd();
 	}
 
 	/// Applies magnification around viewport anchor `(anchorVx, anchorVy)` when in `PanZoom2D` mode.
