@@ -251,14 +251,16 @@ def summarize(checker, declaration: Core) -> dict:
 
         def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool,
                    checked: Iterable[str] = enforced) -> None:
+            alone = at(item) == "" and name[-1] in "'#"  # it can change only what this code has alone
             if checked is enforced:
-                vcalls.append([name, list(forbids), is_caught, origin(item.word) if tokens else 0])
+                vcalls.append([name, sorted({*forbids, *box_effs}) if alone else list(forbids), is_caught,
+                               origin(item.word) if tokens else 0])
             called = name.rstrip("'#")
             if (why := danger(item)) and not set(box_effs) <= set(forbids):
                 raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
             for forbid in checked:
                 if not covers(forbids, (forbid,)) and not (is_caught and forbid == err_eff) and not (
-                        at(item) == "" and name[-1] in "'#" and forbid in box_effs):
+                        alone and forbid in box_effs):
                     raise CheckError(item.word, "E0136",
                                      f"call to '{called}' can't guarantee avoiding '{plain(forbid)}'")
 

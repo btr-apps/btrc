@@ -136,19 +136,19 @@ void main() {
 		n1.tr = n1.tr;
 		n2 = RcNode("bye", Tracker("t2"));
 		if (n1.name != "hi" || n2.name != "bye") {
-			string.printLine("BAD");
+			Console.print("BAD");
 		}
 	}
 	i64 dropsAfterScope = Tracker.drops;
 	i64 caught = 0;
 	try {
 		ThrowingRc bad = ThrowingRc(true);
-		string.printLine(bad.first.label);
+		Console.print(bad.first.label);
 	} catch (BoomError e) {
 		caught = 1;
 	}
 	i64 dropsAfterThrow = Tracker.drops;
-	string.printLine(f"{a.x},{b.x},{c.x},{c.y},{z.x},{a.dot(c)}|{s.sum()}|{ex.tag},{ex.val}|{dropsAfterScope},{caught},{dropsAfterThrow}");
+	Console.print(f"{a.x},{b.x},{c.x},{c.y},{z.x},{a.dot(c)}|{s.sum()}|{ex.tag},{ex.val}|{dropsAfterScope},{caught},{dropsAfterThrow}");
 }
 """
             res, out = _build_and_run(tmp, "PodRc", {"Geom.btrc": geom, "Main.btrc": main})
@@ -251,7 +251,7 @@ void main() {
 	inc();
 	inc();
 
-	string.printLine(f"{r.inner.v},{r.w},{r.h},{r.area},{s[0]},{s[1]}|{eq},{lt}|{Rect.SCALE},{Rect.created}|{boxMe.v}");
+	Console.print(f"{r.inner.v},{r.w},{r.h},{r.area},{s[0]},{s[1]}|{eq},{lt}|{Rect.SCALE},{Rect.created}|{boxMe.v}");
 }
 """
             res, out = _build_and_run(tmp, "MutOps", {"Main.btrc": main})
@@ -381,7 +381,7 @@ void main() {
 	string fmtDirect = f"{Label(5)}";
 	i64 rtSum = sumSpanDirect(Span(1, 5));
 
-	string.printLine(f"{up},{pp},{rc.second}|{s1},{s2}|{vec.length},{negZeroHit},{chHit}|{boxed[0].toString()},{boxed[1].toString()},{optBox?.toString() || \"\"},{fmtDirect},{rtSum}");
+	Console.print(f"{up},{pp},{rc.second}|{s1},{s2}|{vec.length},{negZeroHit},{chHit}|{boxed[0].toString()},{boxed[1].toString()},{optBox?.toString() || \"\"},{fmtDirect},{rtSum}");
 }
 """
             res, out = _build_and_run(tmp, "GenIfc", {"Main.btrc": main})
@@ -414,8 +414,8 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-struct-align-") as td:
             tmp = Path(td)
             main = """
-import Library.Core.Pools.SpscRing;
-import Library.Core.Pools.MpscRing;
+import Library.Core.Concurrency.SpscRing;
+import Library.Core.Concurrency.MpscRing;
 
 @align(64)
 struct CacheLine {
@@ -451,7 +451,7 @@ void main() {
 	bool ok2 = mpsc.tryPush(Sample(30, 40));
 	Sample? pop2 = mpsc.tryPop();
 
-	string.printLine(f"{al},{alS}|{v[1].a},{v[1].b}|{raw.length},{asU64[0]},{asU64[1]}|{ok1},{pop1.left || 0},{ok2},{pop2.right || 0}");
+	Console.print(f"{al},{alS}|{v[1].a},{v[1].b}|{raw.length},{asU64[0]},{asU64[1]}|{ok1},{pop1.left || 0},{ok2},{pop2.right || 0}");
 }
 """
             res, out = _build_and_run(tmp, "AlignRings", {"Main.btrc": main}, native=True)
@@ -469,7 +469,7 @@ void main() {
                 "public struct Particle { public f32x3 pos; public f32 mass = 1.0; public Inner extra; }\n"
                 "@align(64)\npublic struct AlignedCell { public u32 tag; public f32 val; }\n"
                 "void main() {\n\tParticle p = Particle(f32x3(1.0, 2.0, 3.0), 4.0, Inner());\n"
-                "\tAlignedCell c = AlignedCell(1, 2.0);\n\tstring.printLine(f\"{p.mass},{c.tag}\");\n}\n"
+                "\tAlignedCell c = AlignedCell(1, 2.0);\n\tConsole.print(f\"{p.mass},{c.tag}\");\n}\n"
             )})
             lay_res = run_build(lay_pkg, tmp / "store_lay", jobs=1)
             self.assertEqual(lay_res.diagnostics, [], lay_res.diagnostics)
@@ -521,7 +521,7 @@ void main() {
                     "import IncStruct.Types;\n"
                     "i64 checkPlain<T : plain>(T v) { return @alignOf<T>(); }\n"
                     "void main() {\n\tconst Item it = Item();\n\tItem mutIt = Item();\n"
-                    "\tstring.printLine(f\"{checkPlain(mutIt)},{it.read()}\");\n}\n"
+                    "\tConsole.print(f\"{checkPlain(mutIt)},{it.read()}\");\n}\n"
                 ),
             })
             (pkg / "btrc.toml").write_text((pkg / "btrc.toml").read_text().replace("[package]\n", "[package]\nnative = true\n"))
@@ -589,7 +589,7 @@ void main() {
                 "\tCgRect r2 = rect_inset(CgRect(CgPoint(10.0, 20.0), 100.0, 60.0), 5.0, 10.0);\n"
                 "\tCgPoint c = rect_center(r2);\n\tVec2i v = vec_add(Vec2i(3, 4), Vec2i(7, 8));\n"
                 "\tCgRect z = CgRect();\n"
-                "\tstring.printLine(f\"{r2.origin.x},{r2.origin.y},{r2.width},{r2.height}|{c.x},{c.y}|{v.x},{v.y}|{z.width}\");\n}\n"
+                "\tConsole.print(f\"{r2.origin.x},{r2.origin.y},{r2.width},{r2.height}|{c.x},{c.y}|{v.x},{v.y}|{z.width}\");\n}\n"
             )
             res, out = _build_and_run(tmp, "ValRec", {"geo.h": geo_h, "btrc.toml": toml, "Main.btrc": main})
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -647,7 +647,7 @@ void main() {
                         "import ObjcRec.RectVal;\nvoid main() {\n"
                         "\tNSValue? v = NSValue_valueWithRect(CgRect(12.5, 25.0, 800.0, 600.0));\n"
                         "\tif (v != null) {\n\t\tCgRect got = NSValue_rectValue(v);\n"
-                        "\t\tstring.printLine(f\"{got.x},{got.y},{got.width},{got.height}\");\n\t}\n}\n"
+                        "\t\tConsole.print(f\"{got.x},{got.y},{got.width},{got.height}\");\n\t}\n}\n"
                     ),
                 }
                 res_o, out_o = _build_and_run(tmp, "ObjcRec", objc_files, target="macos")
@@ -668,7 +668,7 @@ void main() {
                 "Main.btrc": (
                     "import MigBox.B;\n"
                     "i64 firstFn(C c) { return c.f(null); }\n"
-                    "void main() { string.printLine(f\"{firstFn(C())}\"); }\n"
+                    "void main() { Console.print(f\"{firstFn(C())}\"); }\n"
                 ),
             })
             self.assertEqual(res1.diagnostics, [], res1.diagnostics)
@@ -686,7 +686,7 @@ void main() {
                     "\t\tV v = vs[i];\n\t\tv.x = v.x + 10;\n\t\tvs[i] = v;\n\t}\n}\n"
                     "void main() {\n"
                     "\tVector<V> vs = [V(1), V(2)];\n\tupdateOne(vs, 1);\n\tupdateAll(vs);\n"
-                    "\tstring.printLine(f\"{vs[0].x},{vs[1].x}\");\n}\n"
+                    "\tConsole.print(f\"{vs[0].x},{vs[1].x}\");\n}\n"
                 ),
             })
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
@@ -697,7 +697,7 @@ void main() {
             res3, out3 = _build_and_run(tmp, "PlainSizedEnum", {
                 "Main.btrc": (
                     "import Library.Core.Collections.Array;\n"
-                    "import Library.Core.MemoryRange;\nimport Library.Core.Pools.SpscRing;\n"
+                    "import Library.Core.MemoryRange;\nimport Library.Core.Concurrency.SpscRing;\n"
                     "enum Mode : u8 { Off = 0, On = 1 }\n"
                     "enum Code : i32 { A = 1, B = 2 }\n"
                     "struct Binding { public Mode mode = Mode.Off; public i32 slot = 0; }\n"
@@ -710,7 +710,7 @@ void main() {
                     "\tArray<Binding> z = Array.zeroed<Binding>(2);\n"
                     "\tbool ok = popped != null && popped.mode == Mode.On && z[0].mode == Mode.Off;\n"
                     "\tbool eq = Msg(Code.A) == Msg(Code.A) && Msg(Code.A) != Msg(Code.B);\n"
-                    "\tstring.printLine(f\"{ok},{eq},{popped != null ? popped.slot : -1}\");\n}\n"
+                    "\tConsole.print(f\"{ok},{eq},{popped != null ? popped.slot : -1}\");\n}\n"
                 ),
             })
             self.assertEqual(res3.diagnostics, [], res3.diagnostics)

@@ -29,28 +29,15 @@ modules = [
 ]
 
 [[native.bindings]]
-module = "Library.UI.RawCoreAnimation"
-os = ["macos"]
-conventions = "apple"
-sdk-header = [
-	"QuartzCore/CATransaction.h",
-]
-symbols = [
-	"CATransaction.begin",
-	"CATransaction.commit",
-	"CATransaction.setDisableActions:",
-]
-
-[[native.bindings]]
 module = "Library.UI.RawAppKit"
 os = ["macos"]
 sdk-header = [
-	"limits.h", "objc/NSObjCRuntime.h", "objc/runtime.h",
+	"limits.h", "objc/NSObjCRuntime.h", "objc/NSObject.h", "objc/runtime.h",
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h",
-	"Foundation/NSObjCRuntime.h", "Foundation/NSKeyValueCoding.h", "Foundation/NSString.h",
+	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
 	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h",
-	"Foundation/NSGeometry.h", "Foundation/NSValue.h",
+	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
 	"AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
@@ -60,23 +47,25 @@ sdk-header = [
 	"AppKit/NSImageRep.h", "AppKit/NSBitmapImageRep.h", "AppKit/NSImage.h",
 	"AppKit/NSImageView.h", "AppKit/NSGraphicsContext.h", "AppKit/NSFont.h",
 	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
-	"AppKit/NSScrollView.h", "AppKit/NSScreen.h",
+	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
+	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
+	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
 ]
 symbols = [
-	"objc_lookUpClass", "class_createInstance", "object_getClass", "class_getName", "sel_registerName",
-	"NSObject.valueForKey:", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
+	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
 	"CGDataProviderCreateWithCFData", "CGDataProviderCopyData", "CGImageCreate",
 	"CGImageGetWidth", "CGImageGetHeight", "CGImageGetBytesPerRow", "CGImageGetDataProvider", "CGImageGetBitmapInfo",
 	"CGContextSaveGState", "CGContextRestoreGState", "CGContextTranslateCTM", "CGContextScaleCTM",
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
-	"NSArray.array", "NSArray.arrayWithObject:", "NSArray.setValue:forKey:",
+	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
+	"NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:", "NSURL.fileURLWithPath:", "NSURL.path",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
-	"NSDate.distantPast", "NSNumber.numberWithDouble:",
+	"NSDate.distantPast",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
 	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication", "NSApplication.running", "NSApplication.activationPolicy",
-	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.sendAction:to:from:",
+	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.setMainMenu:",
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
 	"NSWindow.windowWithContentViewController:", "NSWindow.setTitle:", "NSWindow.setContentSize:",
 	"NSWindow.makeKeyAndOrderFront:",
@@ -84,50 +73,81 @@ symbols = [
 	"NSViewController.setView:", "NSView.addSubview:", "NSView.removeFromSuperview", "NSView.setFrame:", "NSView.frame",
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:", "NSView.flipped", "NSView.setWantsLayer:", "NSView.layer",
-	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded",
+	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded", "NSView.className", "NSView.setToolTip:", "NSView.toolTip",
 	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
-	"NSButton.buttonWithTitle:target:action:", "NSButton.setTitle:", "NSButton.setImage:", "NSButton.setImagePosition:",
+	"NSButton.buttonWithTitle:target:action:", "NSButton.setTitle:", "NSButton.title",
+	"NSButton.setImage:", "NSButton.image", "NSButton.setImagePosition:",
 	"NSTextField.labelWithString:", "NSTextField.textFieldWithString:", "NSTextField.setPlaceholderString:", "NSTextField.setTextColor:",
-	"NSSearchField.setSendsSearchStringImmediately:",
+	"NSSearchField.new", "NSSearchField.setSendsSearchStringImmediately:",
 	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:",
-	"NSSwitch.state", "NSSwitch.setState:",
-	"NSPopUpButton.addItemWithTitle:", "NSPopUpButton.removeAllItems", "NSPopUpButton.selectItemAtIndex:",
+	"NSSwitch.new", "NSSwitch.state", "NSSwitch.setState:",
+	"NSPopUpButton.new", "NSPopUpButton.addItemWithTitle:", "NSPopUpButton.removeAllItems", "NSPopUpButton.selectItemAtIndex:",
 	"NSPopUpButton.indexOfSelectedItem", "NSPopUpButton.numberOfItems",
-	"NSSegmentedControl.setSegmentCount:", "NSSegmentedControl.segmentCount", "NSSegmentedControl.setLabel:forSegment:",
+	"NSSegmentedControl.new", "NSSegmentedControl.setSegmentCount:", "NSSegmentedControl.segmentCount", "NSSegmentedControl.setLabel:forSegment:",
 	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment",
-	"NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
+	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
-	"NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.initWithSize:", "NSImage.addRepresentation:",
+	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
+	"NSImage.alloc", "NSImage.initWithCGImage:size:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSBitmapImageRep.initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
-	"NSBitmapImageRep.initWithCGImage:", "NSBitmapImageRep.CGImage",
-	"NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
+	"NSBitmapImageRep.alloc", "NSBitmapImageRep.CGImage",
+	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
 	"NSGraphicsContext.graphicsContextWithBitmapImageRep:", "NSGraphicsContext.CGContext", "NSGraphicsContext.flushGraphics",
 	"NSFont.systemFontOfSize:", "NSColor.colorWithSRGBRed:green:blue:alpha:",
 	"NSVisualEffectView.setMaterial:", "NSVisualEffectView.setBlendingMode:", "NSVisualEffectView.setState:",
-	"NSClipView.scrollToPoint:", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
+	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
 	"NSScrollView.setHasVerticalScroller:", "NSScrollView.setHasHorizontalScroller:", "NSScrollView.setAutohidesScrollers:",
 	"NSScrollView.setDrawsBackground:", "NSScrollView.setAllowsMagnification:", "NSScrollView.magnification",
 	"NSScrollView.setMagnification:", "NSScrollView.setMinMagnification:", "NSScrollView.setMaxMagnification:",
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.maximumFramesPerSecond",
+	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
+	"CALayer.renderInContext:", "CATransaction.begin", "CATransaction.commit", "CATransaction.setDisableActions:",
+	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
+	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
+	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
+	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.setAutoenablesItems:", "NSMenu.performActionForItemAtIndex:",
+	"NSMenuItem.alloc", "NSMenuItem.initWithTitle:action:keyEquivalent:", "NSMenuItem.separatorItem",
+	"NSMenuItem.isSeparatorItem", "NSMenuItem.setTarget:", "NSMenuItem.setAction:", "NSMenuItem.setEnabled:",
+	"NSMenuItem.setState:", "NSMenuItem.setSubmenu:", "NSMenuItem.setKeyEquivalentModifierMask:",
+	"NSOpenPanel.openPanel", "NSOpenPanel.setCanChooseFiles:", "NSOpenPanel.canChooseFiles",
+	"NSOpenPanel.setCanChooseDirectories:", "NSOpenPanel.canChooseDirectories",
+	"NSOpenPanel.setAllowsMultipleSelection:", "NSOpenPanel.allowsMultipleSelection", "NSOpenPanel.URLs",
+	"NSSavePanel.savePanel", "NSSavePanel.setTitle:", "NSSavePanel.title", "NSSavePanel.setNameFieldStringValue:",
+	"NSSavePanel.nameFieldStringValue", "NSSavePanel.setAllowedFileTypes:", "NSSavePanel.setDirectoryURL:",
+	"NSSavePanel.setCanCreateDirectories:", "NSSavePanel.runModal", "NSSavePanel.URL",
+	"NSStatusBar.systemStatusBar", "NSStatusBar.statusItemWithLength:", "NSStatusBar.removeStatusItem:",
+	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
 ]
 
 [native.bindings.resources]
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
 NSView = { types = [
-	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSTextField", "NSSearchField", "NSSlider", "NSSwitch",
-	"NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView", "NSImage", "NSImageRep",
-	"NSBitmapImageRep", "NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
-	"CALayer", "NSNumber", "CGColorRef", "CGContextRef", "id",
+	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField",
+	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
+	"NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
 ] }
+NSImageRep = { types = ["NSImageRep", "NSBitmapImageRep"] }
+NSArray = { types = ["NSArray", "NSMutableArray"] }
+NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
+NSString = { types = ["NSString"] }
+NSURL = { types = ["NSURL"] }
 NSData = { types = ["NSData", "CFDataRef"] }
 BitmapPlanesPtr = { types = ["unsigned char **"], ownership = "borrowed", nullable = true }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
+
+# What an `id` is.
+[native.bindings.overrides]
+class_createInstance = { result = "nullable_handle:NSView" }
+"NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
+"NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }
+"NSControl.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
+"NSControl.sendAction:to:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
+"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
 
 [[native.bindings.records]]
 name = "CgPoint"
@@ -199,121 +219,6 @@ handle-pattern = "^NSObject\\s*\\*$"
 handle-c-type = "id"
 methods = [
 	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
-		{ name = "sender", c-type = "uintptr_t", type = "u64" },
-	] },
-]
-
-[[native.bindings]]
-module = "Library.UI.RawAppKitServices"
-os = ["macos"]
-sdk-header = [
-	"objc/runtime.h",
-	"Foundation/NSKeyValueCoding.h",
-	"Foundation/NSData.h",
-	"Foundation/NSString.h",
-	"Foundation/NSArray.h",
-	"Foundation/NSURL.h",
-	"AppKit/NSApplication.h",
-	"AppKit/NSView.h",
-	"AppKit/NSButton.h",
-	"AppKit/NSImage.h",
-	"AppKit/NSPasteboard.h",
-	"AppKit/NSMenu.h",
-	"AppKit/NSMenuItem.h",
-	"AppKit/NSSavePanel.h",
-	"AppKit/NSOpenPanel.h",
-	"AppKit/NSStatusBar.h",
-	"AppKit/NSStatusBarButton.h",
-	"AppKit/NSStatusItem.h",
-]
-symbols = [
-	"objc_lookUpClass",
-	"class_createInstance",
-	"sel_registerName",
-	"NSObject.valueForKey:",
-	"NSString.stringWithCharacters:length:",
-	"NSString.dataUsingEncoding:allowLossyConversion:",
-	"NSData.length",
-	"NSData.getBytes:length:",
-	"NSArray.count",
-	"NSArray.objectAtIndex:",
-	"NSArray.valueForKey:",
-	"NSMutableArray.arrayWithCapacity:",
-	"NSMutableArray.addObject:",
-	"NSURL.fileURLWithPath:",
-	"NSURL.path",
-	"NSApplication.sharedApplication",
-	"NSApplication.setMainMenu:",
-	"NSView.setToolTip:",
-	"NSView.toolTip",
-	"NSButton.setTitle:",
-	"NSButton.title",
-	"NSButton.setImage:",
-	"NSButton.image",
-	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
-	"NSPasteboard.generalPasteboard",
-	"NSPasteboard.pasteboardWithName:",
-	"NSPasteboard.clearContents",
-	"NSPasteboard.setString:forType:",
-	"NSPasteboard.stringForType:",
-	"NSMenu.initWithTitle:",
-	"NSMenu.title",
-	"NSMenu.addItem:",
-	"NSMenu.removeAllItems",
-	"NSMenu.numberOfItems",
-	"NSMenu.itemAtIndex:",
-	"NSMenu.setAutoenablesItems:",
-	"NSMenu.performActionForItemAtIndex:",
-	"NSMenuItem.initWithTitle:action:keyEquivalent:",
-	"NSMenuItem.separatorItem",
-	"NSMenuItem.setTarget:",
-	"NSMenuItem.setAction:",
-	"NSMenuItem.setEnabled:",
-	"NSMenuItem.setState:",
-	"NSMenuItem.setSubmenu:",
-	"NSMenuItem.setKeyEquivalentModifierMask:",
-	"NSOpenPanel.openPanel",
-	"NSOpenPanel.setCanChooseFiles:",
-	"NSOpenPanel.canChooseFiles",
-	"NSOpenPanel.setCanChooseDirectories:",
-	"NSOpenPanel.canChooseDirectories",
-	"NSOpenPanel.setAllowsMultipleSelection:",
-	"NSOpenPanel.allowsMultipleSelection",
-	"NSOpenPanel.URLs",
-	"NSSavePanel.savePanel",
-	"NSSavePanel.setTitle:",
-	"NSSavePanel.title",
-	"NSSavePanel.setNameFieldStringValue:",
-	"NSSavePanel.nameFieldStringValue",
-	"NSSavePanel.setAllowedFileTypes:",
-	"NSSavePanel.setDirectoryURL:",
-	"NSSavePanel.setCanCreateDirectories:",
-	"NSSavePanel.runModal",
-	"NSSavePanel.URL",
-	"NSStatusBar.systemStatusBar",
-	"NSStatusBar.statusItemWithLength:",
-	"NSStatusBar.removeStatusItem:",
-	"NSStatusItem.button",
-	"NSStatusItem.setMenu:",
-	"NSStatusItem.menu",
-]
-
-[native.bindings.resources]
-ObjcClass = { types = ["Class"], ownership = "borrowed" }
-SvcObj = { types = [
-	"NSString", "NSURL", "NSArray", "NSMutableArray", "NSMenu", "NSMenuItem", "NSImage", "NSStatusBarButton", "NSButton",
-	"NSControl", "NSView", "NSResponder", "id",
-] }
-NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
-
-[[native.bindings.delegates]]
-name = "UiMenuTarget"
-objc-name = "BtrcUiMenuTarget"
-super = "NSObject"
-handle-pattern = "^NSObject\\s*\\*$"
-handle-c-type = "id"
-methods = [
-	{ name = "onMenuAction", selector = "onMenuAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
 	] },
 ]

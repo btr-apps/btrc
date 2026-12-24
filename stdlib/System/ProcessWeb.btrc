@@ -1,5 +1,6 @@
 //! WebAssembly process provider honestly reporting unsupported OS subprocess spawning.
 
+import Library.System.ChildPipeBackend;
 import Library.System.ProcessRun;
 import Library.System.SignalTable;
 
@@ -50,7 +51,7 @@ string? platformFindExecutable(string name) {
 	return null;
 }
 
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
 	throw PlatformError("Process.spawn", path = program, kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
 }
 

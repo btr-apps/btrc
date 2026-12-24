@@ -1,7 +1,7 @@
 //! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file and its companion files
-//! `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`, `spec/targets/c/vectors.btrd`, and
-//! `spec/targets/c/bindings.btrd` are the only files with C in them: the rest of the language and the compiler's
-//! Python have none.
+//! `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`, `spec/targets/c/vectors.btrd`,
+//! `spec/targets/c/shaders.btrd` and `spec/targets/c/bindings.btrd` are the only files with C in them: the rest of the
+//! language and the compiler's Python have none.
 //!
 //! spec/schema.btrd explains every annotation used here, and how a template is read.
 
@@ -411,7 +411,7 @@ irreducible inlineMember;
 
 @when(T, referenceCounted)
 @emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
-	last = "{T.drop}(object->{name});", visit = "{helper.through}(\"{name}\")\n{T.visit}(object->{name}, cb__, ctx__);")
+	last = "{T.drop}(object->{name});", visit = "{helper.through}(object, {name})\n{T.visit}(object->{name}, cb__, ctx__);")
 irreducible field;
 @emit("{type} {name};", start = "made->{name} = {value};", place = "made->{name}",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
@@ -425,7 +425,7 @@ irreducible field;
 irreducible field;
 @when(T, referenceCounted)
 @emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
-	last = "{T.drop}(object->{name});", visit = "{helper.through}(\"{name}\")\n{T.visit}(object->{name}, cb__, ctx__);")
+	last = "{T.drop}(object->{name});", visit = "{helper.through}(object, {name})\n{T.visit}(object->{name}, cb__, ctx__);")
 irreducible uninitializedField;
 @emit("{type} {name};", keep = "", last = "", visit = "",
 	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
@@ -719,6 +719,7 @@ irreducible sourceLine;
 // A literal's object: the fields of Library.Core.String.string, in order. Its reference count is below 0, so nothing counts
 // its references or ends it. Equal literals of a file share one object, which has its name from the text.
 @emit("({result})&string__{text.id}",
+	init = "",
 	helpers = "static const {result.symbol} string__{text.id} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)\"{text}\", {length}\n}};")
 @include("stddef.h", "stdint.h")
 irreducible stringLiteral;

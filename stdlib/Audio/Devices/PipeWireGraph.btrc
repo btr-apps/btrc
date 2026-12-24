@@ -5,9 +5,9 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.LinuxChannels;
-import Library.Audio.Devices.LinuxPriority;
+import Library.Audio.Devices.LinuxPriorities;
 import Library.Audio.Devices.Linux.RawPipeWire;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
@@ -233,7 +233,7 @@ class PipeWireInbox {
 	}
 
 	/// Passes on what PipeWire's thread heard, without waiting for room.
-	@send void tell(IPipeWireNews news) {
+	@send void tell(@exclusive IPipeWireNews news) {
 		if (!self.waiting.tryPush(news)) {
 			self.isOverfull.set(true, MemoryOrder.Release);
 		}
@@ -251,7 +251,7 @@ class PipeWireInbox {
 	}
 
 	/// The next news that wait, or `null`.
-	IPipeWireNews? next() {
+	@exclusive IPipeWireNews? next() {
 		return self.waiting.tryPop();
 	}
 

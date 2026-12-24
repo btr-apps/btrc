@@ -1,8 +1,8 @@
-"""Methods of the library that make objects, with a destructor that uses the same object at each of these places.
+"""Methods of the library that make objects, with a change of the same object right after them, and with one inside them
+where a function or a destructor of the program's runs there.
 
-The cycle collector starts where the program makes an object and runs the destructors of what it finds. So a method that
-makes one can find its own object changed after that. Each test runs a call again and again, and the collector starts
-at the first object that the call makes, then at the second, until it makes no more.
+Making an object runs no other code. So what a method finds after that is what it left, unless it called a function
+that it was given or ended an object with a destructor.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_destructors_inside
@@ -21,76 +21,29 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 PLACES = """
-/// It could be in a cycle, so the collector looks at it after each release.
-class Old { public Old? other = null; }
-/// What a change does, and at which of the objects that a call makes.
+/// What a change does, and how often one of the runs was wrong.
 class Places {
-	public static i64 left = 0;
 	public static i64 changed = 0;
 	public static i64 wrong = 0;
 	public i64 heard = 0;
 }
-/// Refers to itself, so that only the collector ends it. Its destructor makes the next change, or leaves another one
-/// that the collector finds where the next object is made.
-class Lost {
-	Lost? me = null;
-	Function<void()> change;
-	Vector<Old> old;
-	public Lost(Function<void()> change, Vector<Old> old) {
-		self.change = change;
-		self.old = old;
-	}
-	public void lose() { self.me = self; }
-	~Lost() {
+/// Runs `call` and then `change`. `make` returns both and a check for one run.
+void inTurn(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
+	var (call, change, isRight) = make();
+	string error = "";
+	for step in [call, change] {
 		try {
-			if (Places.left == 0) { return; }
-			Places.left -= 1;
-			if (Places.left == 0) {
-				Places.changed += 1;
-				Function<void()> call = self.change;
-				call();
-			} else {
-				makeDue(self.change, self.old);
-			}
-		} catch (IError error) {}
-	}
-}
-/// Loses an object, and lets go of enough others that the next object which is made starts the collector.
-void makeDue(Function<void()> change, Vector<Old> old) {
-	Lost(change, old).lose();
-	for (i64 index = 0; index < old.length; index += 1) { Old one = old[index]; }
-}
-/// Runs `call` with `change` inside it at each place in turn. `make` returns both and a check for one run.
-i64 atEachPlace(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
-	Vector<Old> old = [];
-	for (i64 index = 0; index < 300; index += 1) { old.push(Old()); }
-	i64 places = 0;
-	while (places < 500) {
-		var (call, change, isRight) = make();
-		// A collection that finds something sets the number of candidates that starts the next one back to its smallest.
-		Lost(change, old).lose();
-		Runtime.collectCycles();
-		Places.changed = 0;
-		Places.left = places + 1;
-		makeDue(change, old);
-		string error = "";
-		try {
-			call();
+			step();
 		} catch (IError thrown) {
 			error = thrown.message();
 		}
-		Places.left = 0;
-		if (Places.changed == 0) { break; }
-		places += 1;
-		if (!isRight()) {
-			Places.wrong += 1;
-			Console.print(f"{name}, object {places}: wrong {error}");
-		}
 	}
-	Runtime.collectCycles();
-	return places;
+	if (!isRight()) {
+		Places.wrong += 1;
+		Console.print(f"{name}: wrong {error}");
+	}
 }
-void tell(i64 places) { Console.print(f"wrong {Places.wrong} inside {places > 0}"); }
+void tell() { Console.print(f"wrong {Places.wrong}"); }
 """
 
 TREE = """
@@ -128,7 +81,7 @@ class DestructorsInside(unittest.TestCase):
             result = build(program, Path(folder) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
-        self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (["wrong 0 inside true"], "", 0))
+        self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (["wrong 0"], "", 0))
 
     def test_a_view_tree_that_grows_or_gives_up_nodes(self):
         self.none_wrong("UI", "Core.Collections.Handle UI.Tree.ViewTree UI.ControlCatalog UI.View.View", TREE + """(Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
@@ -162,11 +115,10 @@ class DestructorsInside(unittest.TestCase):
 	return (call, change, isRight);
 }
 void main() {
-	i64 places = 0;
 	for (i64 which = 0; which < 2; which += 1) {
-		for (i64 what = 0; what < 5; what += 1) { places += atEachPlace(f"call {which} change {what}", () => run(which, what)); }
+		for (i64 what = 0; what < 5; what += 1) { inTurn(f"call {which} change {what}", () => run(which, what)); }
 	}
-	tell(places);
+	tell();
 }
 """)
 
@@ -201,9 +153,8 @@ void main() {
 	return (attach, change, isRight);
 }
 void main() {
-	i64 places = 0;
-	for (i64 what = 0; what < 2; what += 1) { places += atEachPlace(f"change {what}", () => run(what)); }
-	tell(places);
+	for (i64 what = 0; what < 2; what += 1) { inTurn(f"change {what}", () => run(what)); }
+	tell();
 }
 """)
 
@@ -264,7 +215,7 @@ void main() {
 			Console.print(f"change {what}: wrong");
 		}
 	}
-	tell(1);
+	tell();
 }
 """)
 
@@ -278,36 +229,37 @@ void step(Commands commands, Done done) {
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	Commands commands = Commands();
 	Done done = Done();
-	Function<void()> call = () => {
-		commands.transaction("outer", () => {
-			step(commands, done);
-			step(commands, done);
-			if (which == 1) { throw StateError("stop"); }
-		});
-	};
 	Function<void()> change = () => { commands.transaction("inner", () => { step(commands, done); }); };
 	if (what == 1) { change = () => { step(commands, done); }; }
 	if (what == 2) { change = () => { commands.undo(); }; }
 	if (what == 3) { change = () => { commands.redo(); }; }
+	Function<void()> call = () => {
+		commands.transaction("outer", () => {
+			step(commands, done);
+			try { change(); } catch (IError error) {}
+			step(commands, done);
+			if (which == 1) { throw StateError("stop"); }
+		});
+	};
 	Function<bool()> isRight = () => {
 		if (commands.isRunning) { return false; }
 		while (commands.undo()) { done.steps += 1; }
 		// Each change is undone once, and the two of the transaction are one step.
 		return done.undone == done.made && done.made >= 2 && done.steps <= (what == 0 ? 2 : 1);
 	};
-	return (call, change, isRight);
+	return (call, () => {}, isRight);
 }
 void main() {
-	i64 places = 0;
 	for (i64 which = 0; which < 2; which += 1) {
-		for (i64 what = 0; what < 4; what += 1) { places += atEachPlace(f"call {which} change {what}", () => run(which, what)); }
+		for (i64 what = 0; what < 4; what += 1) { inTurn(f"call {which} change {what}", () => run(which, what)); }
 	}
-	tell(places);
+	tell();
 }
 """)
 
     def test_a_tile_that_is_refined(self):
         self.none_wrong("GPU System", "GPU.TilePyramid", """
+import Library.Core.Concurrency.JobQueue;
 class Tiles {
 	public TilePyramidCache cache;
 	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
@@ -337,14 +289,13 @@ class Tiles {
 		bool isRight = found == tiles.cache.residentCount && found == tiles.cache.activeSlotCount && isThere;
 		return isRight;
 	};
-	return (() => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.MidRes, pixels); }, change, isRight);
+	return (change, () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.MidRes, pixels); }, isRight);
 }
 void main() {
-	i64 places = 0;
 	for (i64 slots = 1; slots <= 3; slots += 1) {
-		for (i64 what = 0; what < 3; what += 1) { places += atEachPlace(f"slots {slots} change {what}", () => run(slots, what)); }
+		for (i64 what = 0; what < 3; what += 1) { inTurn(f"slots {slots} change {what}", () => run(slots, what)); }
 	}
-	tell(places);
+	tell();
 }
 """)
 
@@ -386,12 +337,11 @@ string shown(ControlHost host, Viewport view) {
 	return (() => show(1000), change, isRight);
 }
 void main() {
-	i64 places = 0;
 	for (i64 what = 0; what < 3; what += 1) {
-		places += atEachPlace(f"rows of one height, change {what}", () => run(true, what));
-		places += atEachPlace(f"rows of any height, change {what}", () => run(false, what));
+		inTurn(f"rows of one height, change {what}", () => run(true, what));
+		inTurn(f"rows of any height, change {what}", () => run(false, what));
 	}
-	tell(places);
+	tell();
 }
 """)
 
@@ -424,11 +374,10 @@ i64 make() {
 	return (call, change, isRight);
 }
 void main() {
-	i64 places = 0;
 	for item in [i64(1), 2] {
-		for throws in [false, true] { places += atEachPlace(f"item {item} throws {throws}", () => run(item, throws)); }
+		for throws in [false, true] { inTurn(f"item {item} throws {throws}", () => run(item, throws)); }
 	}
-	tell(places);
+	tell();
 }
 """)
 
@@ -457,11 +406,10 @@ void main() {
 	return (call, change, isRight);
 }
 void main() {
-	i64 places = 0;
 	for (i64 which = 0; which < 3; which += 1) {
-		for grows in [false, true] { places += atEachPlace(f"call {which} grows {grows}", () => run(which, grows)); }
+		for grows in [false, true] { inTurn(f"call {which} grows {grows}", () => run(which, grows)); }
 	}
-	tell(places);
+	tell();
 }
 """)
 
@@ -502,9 +450,8 @@ void main() {
 	return (() => { host.bind(node, show); }, () => set("new", 0.75, false), isRight);
 }
 void main() {
-	i64 places = 0;
-	for (i64 which = 0; which < 7; which += 1) { places += atEachPlace(f"binding {which}", () => run(which)); }
-	tell(places);
+	for (i64 which = 0; which < 7; which += 1) { inTurn(f"binding {which}", () => run(which)); }
+	tell();
 }
 """)
 
@@ -649,7 +596,8 @@ void main() {
 		i64 at = 1;
 		while (fails(destroys, at)) { at += 1; places += 1; }
 	}
-	tell(places);
+	if (places == 0) { Console.print("the backend was never called"); }
+	tell();
 }
 """)
 
@@ -679,7 +627,7 @@ void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 co
 		LayoutFrame frame = engine.frame;
 		if (frame.capacity <= rows.length) { return false; }
 		// Each of the frame's arrays has as many places as it says.
-		frame.rectTupleAtSlot(frame.capacity - 1);
+		frame.rectAtSlot(frame.capacity - 1);
 		frame.invalidateSlot(frame.capacity - 1);
 		frame.topoSlotAt(frame.capacity - 1);
 		f64 bottom = -1.0;
@@ -692,7 +640,11 @@ void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 co
 	};
 	return (solve, change, isRight);
 }
-void main() { tell(atEachPlace("as many rows", () => run(0)) + atEachPlace("more rows", () => run(900))); }
+void main() {
+	inTurn("as many rows", () => run(0));
+	inTurn("more rows", () => run(900));
+	tell();
+}
 """)
 
     def test_an_input_map_that_gets_actions(self):
@@ -725,13 +677,11 @@ void main() { tell(atEachPlace("as many rows", () => run(0)) + atEachPlace("more
 	return (() => add(100), change, isRight);
 }
 void main() {
-	i64 places = 0;
-	for (i64 what = 0; what < 3; what += 1) { places += atEachPlace(f"change {what}", () => run(what)); }
-	tell(places);
+	for (i64 what = 0; what < 3; what += 1) { inTurn(f"change {what}", () => run(what)); }
+	tell();
 }
 """)
 
-    @unittest.skipIf(sys.platform == "darwin", "no collection starts while a menu's items are callbacks that C has")
     def test_a_menu_that_gets_other_items(self):
         self.none_wrong("UI", "UI.Services.Menu", """
 class Holder {
@@ -770,9 +720,8 @@ Vector<MenuItemSpec> itemsOf(string name) {
 	return (() => holder.menu.setItems(first), change, isRight);
 }
 void main() {
-	i64 places = 0;
-	for (i64 what = 0; what < 3; what += 1) { places += atEachPlace(f"change {what}", () => run(what)); }
-	tell(places);
+	for (i64 what = 0; what < 3; what += 1) { inTurn(f"change {what}", () => run(what)); }
+	tell();
 }
 """)
 

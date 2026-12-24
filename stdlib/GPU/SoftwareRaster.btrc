@@ -14,7 +14,7 @@
 //! of a triangle or a line gives the flat varyings, as in Vulkan and Direct3D 12.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Parallel;
+import Library.Core.Concurrency.Parallel;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;

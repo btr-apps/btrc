@@ -8,29 +8,29 @@ import Library.Crypto.X509Key;
 /// A certificate chain and the private key of its first certificate, checked to belong together.
 public struct X509Identity {
 	/// The chain as DER: the identity's own certificate first, then each issuer.
-	public const Vector<MemoryRange<u8>> chainDer;
-	/// The private key of `chainDer[0]`.
+	public const Vector<MemoryRange<u8>> chainDER;
+	/// The private key of `chainDER[0]`.
 	public const X509PrivateKey privateKey;
 
 	/// Throws `InvalidKeyError` if `privateKey` isn't the key of the first certificate, and `FormatError` for a chain that is empty or
 	/// whose first certificate can't be read.
-	public X509Identity(Vector<MemoryRange<u8>> chainDer, X509PrivateKey privateKey) {
-		if (chainDer.isEmpty) {
+	public X509Identity(Vector<MemoryRange<u8>> chainDER, X509PrivateKey privateKey) {
+		if (chainDER.isEmpty) {
 			throw FormatError("an identity needs at least one certificate");
 		}
-		if (!privateKey.belongsTo(X509Certificate.parseDer(chainDer[0]).publicKey)) {
+		if (!privateKey.belongsTo(X509Certificate.parseDER(chainDER[0]).publicKey)) {
 			throw InvalidKeyError("the private key doesn't belong to the first certificate");
 		}
-		self.chainDer = chainDer;
+		self.chainDER = chainDER;
 		self.privateKey = privateKey;
 	}
 
-	/// Reads the `CERTIFICATE` blocks of `chainPem`, own certificate first, and the private key in `privateKeyPem`.
-	public static X509Identity fromPem(string chainPem, string privateKeyPem) {
+	/// Reads the `CERTIFICATE` blocks of `chainPEM`, own certificate first, and the private key in `privateKeyPEM`.
+	public static X509Identity fromPEM(string chainPEM, string privateKeyPEM) {
 		Vector<MemoryRange<u8>> chain = Vector<MemoryRange<u8>>();
-		for certificate in X509Certificate.parsePemBundle(chainPem) {
-			chain.push(certificate.rawDer);
+		for certificate in X509Certificate.parsePEMBundle(chainPEM) {
+			chain.push(certificate.rawDER);
 		}
-		return X509Identity(chain, X509PrivateKey.parsePem(privateKeyPem));
+		return X509Identity(chain, X509PrivateKey.parsePEM(privateKeyPEM));
 	}
 }

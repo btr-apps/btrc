@@ -79,8 +79,9 @@ GCM_NONCES = [
      "a2418997200ef82e44ae7e3f" "a44a8266ee1c8eb0c8b5d4cf5ae9f19a"),
 ]
 
-PROGRAM = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NistCurve, X25519};
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{AESGCM, ASN1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NistCurve, X25519};
 import Library.System.Terminal;
 
 MemoryRange<u8> bytes(i64 index) {
@@ -210,7 +211,7 @@ void run(string what) {
 	} else if (what == "der") {
 		for (i64 i = 2; i < Runtime.args().length; i += 1) {
 			try {
-				Console.print(Hex.encode(Asn1.decodeEcdsaP256Signature(bytes(i))));
+				Console.print(Hex.encode(ASN1.decodeP256Signature(bytes(i))));
 			} catch (FormatError e) {
 				Console.print("refused");
 			}
@@ -236,8 +237,9 @@ void main() {
 """
 
 # Runs with a copy of `Library.Crypto` whose source of random numbers always fails.
-BROKEN_SOURCE = """import Library.Crypto.{BigInt, Ed25519, Errors, NistCurve, RSA, SecretStream, SystemRandom, X25519};
-import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer};
+BROKEN_SOURCE = """import Library.Core.Memory.Runtime;
+import Library.Crypto.{BigInt, Ed25519, Errors, NistCurve, RSA, SecretStream, SystemRandom, X25519};
+import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer};
 import Library.System.File;
 
 string make(string what) {
@@ -259,12 +261,12 @@ string make(string what) {
 		} else {
 			SocketAddr there = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(1).parseI64() || 0));
 			if (what == "client") {
-				TlsConfig config = TlsConfig("localhost");
+				TLSConfig config = TLSConfig("localhost");
 				config.verifyCertificates = false;
-				TlsStream.clientOverTransport(TcpStream.connect(there), config, "localhost").close();
+				TLSStream.clientOverTransport(TCPStream.connect(there), config, "localhost").close();
 			} else {
-				TlsServerConfig config = TlsServerConfig.fromPem(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
-				TlsServer.handshakeOverTransport(TcpStream.connect(there), config).close();
+				TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
+				TLSServer.handshakeOverTransport(TCPStream.connect(there), config).close();
 			}
 		}
 		return "made";

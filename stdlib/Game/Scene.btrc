@@ -74,17 +74,20 @@ public struct Renderable {
 /// What a scene keeps for an entity beside its place, its box and its velocity. A program knows it by its `Handle<Entity>`.
 public struct Entity {
 	string tag;
-	Handle<Entity> parent;
+	Handle<Entity> parent = Handle<Entity>();
 
-	/// How many entities have this one as their parent.
-	i64 childCount = 0;
+	/// One of the entities that have this one as their parent. The others follow it through `next`.
+	Handle<Entity> firstChild = Handle<Entity>();
+
+	/// The entities beside this one that have the same parent.
+	Handle<Entity> next = Handle<Entity>();
+	Handle<Entity> previous = Handle<Entity>();
 	bool isVisible = true;
 	Renderable? renderable = null;
 	ColliderComponent? collider = null;
 
-	Entity(string tag, Handle<Entity> parent) {
+	Entity(string tag) {
 		self.tag = tag;
-		self.parent = parent;
 	}
 }
 
@@ -295,21 +298,59 @@ public class Scene {
 		return depth;
 	}
 
-	/// How many entities are inside each other below `top`. This looks at every entity if `top` has children.
+	/// How many entities are inside each other below `top`. This looks at those entities alone.
 	private i64 heightOf(Handle<Entity> top) {
 		i64 height = 0;
-		if (self.entities[self.requireRow(top)].childCount > 0) {
-			for id in self.handles {
-				i64 steps = 0;
-				Handle<Entity> above = id;
-				while (!above.isNone && above != top) {
-					steps += 1;
-					above = self.parentOf(above);
-				}
-				height = above == top ? Math.max(height, steps) : height;
+		i64 depth = 1;
+		Handle<Entity> at = self.entities[self.requireRow(top)].firstChild;
+		while (!at.isNone) {
+			height = Math.max(height, depth);
+			Handle<Entity> child = self.entities[self.requireRow(at)].firstChild;
+			if (!child.isNone) {
+				at = child;
+				depth += 1;
+				continue;
 			}
+			// The next one beside this, or beside the innermost one around it that has a next one.
+			while (at != top && self.entities[self.requireRow(at)].next.isNone) {
+				at = self.parentOf(at);
+				depth -= 1;
+			}
+			at = at == top ? Handle<Entity>() : self.entities[self.requireRow(at)].next;
 		}
 		return height;
+	}
+
+	/// Makes the entity in `row`, which has no parent, a child of the one in `parentRow`.
+	private void link(i64 row, i64 parentRow) {
+		Handle<Entity> id = self.handles[row];
+		Handle<Entity> next = self.entities[parentRow].firstChild;
+		self.entities[row].parent = self.handles[parentRow];
+		self.entities[row].next = next;
+		self.entities[parentRow].firstChild = id;
+		i64 nextRow = self.rowOf(next);
+		if (nextRow >= 0) {
+			self.entities[nextRow].previous = id;
+		}
+	}
+
+	/// Takes the entity in `row` away from its parent, if it has one.
+	private void unlink(i64 row) {
+		Entity entity = self.entities[row];
+		i64 parentRow = self.rowOf(entity.parent);
+		i64 previousRow = self.rowOf(entity.previous);
+		i64 nextRow = self.rowOf(entity.next);
+		if (previousRow >= 0) {
+			self.entities[previousRow].next = entity.next;
+		} else if (parentRow >= 0) {
+			self.entities[parentRow].firstChild = entity.next;
+		}
+		if (nextRow >= 0) {
+			self.entities[nextRow].previous = entity.previous;
+		}
+		self.entities[row].parent = Handle<Entity>();
+		self.entities[row].next = Handle<Entity>();
+		self.entities[row].previous = Handle<Entity>();
 	}
 
 	/// Makes room for one more row in every list, so that none of them can fail once the first of them has the row. They start
@@ -348,14 +389,14 @@ public class Scene {
 			self.rows[id.slot] = row;
 		}
 		self.handles.push(id);
-		self.entities.push(Entity(tag, parent));
+		self.entities.push(Entity(tag));
 		self.transforms.push(transform);
 		self.bounds.push(bounds);
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));
 		self.layerMasks.push(layerMask);
 		self.masks.push(COMP_TRANSFORM);
 		if (parentRow >= 0) {
-			self.entities[parentRow].childCount += 1;
+			self.link(i64(row), parentRow);
 		}
 		self.compRev += 1;
 		self.visRev += 1;
@@ -363,25 +404,19 @@ public class Scene {
 		return id;
 	}
 
-	/// Ends `id`, and returns whether it lived. Its children stay, without a parent. Only for one that has children this looks at
-	/// every entity.
+	/// Ends `id`, and returns whether it lived. Its children stay, without a parent.
 	public bool destroy(Handle<Entity> id) {
 		i64 row = self.rowOf(id);
 		if (row < 0) {
 			return false;
 		}
-		if (self.entities[row].childCount > 0) {
-			for (i64 i = 0; i < self.entities.length; i += 1) {
-				if (self.entities[i].parent == id) {
-					self.entities[i].parent = Handle<Entity>();
-					self.transforms[i].parent = null;
-				}
-			}
+		i64 childRow = self.rowOf(self.entities[row].firstChild);
+		while (childRow >= 0) {
+			self.transforms[childRow].parent = null;
+			self.unlink(childRow);
+			childRow = self.rowOf(self.entities[row].firstChild);
 		}
-		i64 parentRow = self.rowOf(self.entities[row].parent);
-		if (parentRow >= 0) {
-			self.entities[parentRow].childCount -= 1;
-		}
+		self.unlink(row);
 		i64 last = self.handles.length - 1;
 		if (((self.masks[row] | self.masks[last]) & COMP_RENDERABLE) != 0) {
 			self.lookRev += 1;
@@ -414,13 +449,11 @@ public class Scene {
 			}
 			// This refuses a cycle.
 			self.transforms[row].parent = self.transforms[parentRow];
-			self.entities[parentRow].childCount += 1;
 		}
-		i64 previous = self.rowOf(self.entities[row].parent);
-		if (previous >= 0) {
-			self.entities[previous].childCount -= 1;
+		self.unlink(row);
+		if (parentRow >= 0) {
+			self.link(row, parentRow);
 		}
-		self.entities[row].parent = parent;
 		self.visRev += 1;
 		self.xformRev += 1;
 	}

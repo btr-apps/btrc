@@ -26,7 +26,7 @@ from .symbol_table import CheckError, Word
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
-BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
+BUILT_IN = ("value", "n", "enclosing", "inFunction", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
@@ -132,7 +132,7 @@ class Emit:
             + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
             + ("enclosing",) * ("Variable" in feature.declares)
-            + ("enclosing", "result", "place") * (feature.kind == VALUE)
+            + ("enclosing", "inFunction", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))
@@ -289,8 +289,7 @@ class Target:
             for emit in (each for written in self.natives.values() for one in written for each in one.all("emit")):
                 for text in (emit.text(), *emit.named.values()):
                     Template(text, self)
-        active_cores = {n: cores[n] for n in raw_emits}
-        self.escaped = byte_escapes(declaration, name, active_cores)
+        self.escaped = byte_escapes(declaration, name, raw_emits)
 
     def flags_for(self, profile: str = "") -> list[str] | None:
         """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""

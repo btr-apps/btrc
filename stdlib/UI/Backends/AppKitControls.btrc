@@ -1,5 +1,5 @@
 //! AppKitControls: native macOS AppKit peer creation, visual property synchronization,
-//! `BtrcUiActionTarget` lifecycle storage, and `RgbaFrame -> NSImage` upload helpers.
+//! the targets of the controls, and `RgbaFrame -> NSImage` upload helpers.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
@@ -51,11 +51,6 @@ NSApplication ensureAppKitApplication() {
 	return app;
 }
 
-/// Void wrapper around `ensureAppKitApplication()` for sibling macOS modules (e.g. `AppKitServices`).
-void bootstrapAppKitApplication() {
-	ensureAppKitApplication();
-}
-
 /// Ensures top-left-origin flipped `NSView` and `NSVisualEffectView` dynamic subclasses are registered.
 void ensureFlippedViewClass() {
 	if (objc_lookUpClass("BtrcUiFlippedView") == null) {
@@ -68,17 +63,11 @@ void ensureFlippedViewClass() {
 	}
 }
 
-/// Allocates and initializes an Objective-C `NSResponder`/`NSView` subclass by runtime class name.
-NSView? allocObjcView(string className) {
+/// A view of one of the two classes that `ensureFlippedViewClass` registers.
+NSView? makeFlippedView(string className) {
 	ObjcClass? cls = objc_lookUpClass(className);
-	if (cls == null) {
-		return null;
-	}
-	NSView? raw = class_createInstance(cls, 0);
-	if (raw == null) {
-		return null;
-	}
-	return NSResponder_init(raw);
+	NSView? made = cls != null ? class_createInstance(cls, 0) : null;
+	return made != null ? NSResponder_init(made) : null;
 }
 
 /// Creates a bridged `NSString` with all of `text`: a NUL stays in it, and what is no UTF-8 shows as U+FFFD.
@@ -119,23 +108,9 @@ NSColor? rgbaToNsColor(u32 rgba) {
 	return NSColor_colorWithSRGBRed_green_blue_alpha(f64(rgbaR(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaG(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaB(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaA(rgba)) / RGBA_CHANNEL_MAX);
 }
 
-/// Converts packed `0xRRGGBBAA` to an sRGB `CGColor` (unified on `NSView` for `CALayer` dispatch).
-NSView? rgbaToCgColor(u32 rgba) {
+/// Converts packed `0xRRGGBBAA` to an sRGB `CGColor`.
+CGColor? rgbaToCgColor(u32 rgba) {
 	return CGColorCreateSRGB(f64(rgbaR(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaG(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaB(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaA(rgba)) / RGBA_CHANNEL_MAX);
-}
-
-/// Returns the live Objective-C runtime class name of `view` (stripping any `NSKVONotifying_` KVO isa prefix).
-string objcClassNameOf(NSView view) {
-	ObjcClass? cls = object_getClass(view);
-	if (cls == null) {
-		return "";
-	}
-	string kvoPrefix = "NSKVONotifying_";
-	string raw = class_getName(cls);
-	if (raw.startsWith(kvoPrefix)) {
-		return raw.slice(kvoPrefix.length, raw.length);
-	}
-	return raw;
 }
 
 /// Whether `kind` uses AppKit `NSControl` target-action callbacks (`BtrcUiActionTarget`).
@@ -148,80 +123,57 @@ string objcClassNameOf(NSView view) {
 	return isInteractiveAppKitControl(kind) || kind == ControlKind.LevelIndicator;
 }
 
-/// Node owning one `@closes UiActionTarget` for a retained control handle.
-struct ActionTargetSlot {
+/// What AppKit calls when a control is used or a menu item is chosen. Whoever keeps it closes it.
+struct ActionTarget {
 	const UiActionTarget target;
-	const NSView targetObj;
 
-	ActionTargetSlot(@closes UiActionTarget target, NSView targetObj) {
+	@noThrow ActionTarget(@closes UiActionTarget target) {
 		self.target = target;
-		self.targetObj = targetObj;
-	}
-
-	@noThrow void closeTarget() {
-		self.target.close();
 	}
 }
 
-/// Per-handle table of `@closes UiActionTarget` delegates with deterministic teardown.
+/// The method of `UiActionTarget` that AppKit calls.
+ObjcSel actionSelector() {
+	return sel_registerName("onUiAction:");
+}
+
+/// The target of each control that has one. It closes them.
 class ActionTargetTable {
-	Map<Handle<View>, ActionTargetSlot> slots;
-	ObjcSel actionSel;
+	Map<Handle<View>, ActionTarget> targets = Map<Handle<View>, ActionTarget>();
+	const ObjcSel selector = actionSelector();
 
-	ActionTargetTable() {
-		self.slots = Map<Handle<View>, ActionTargetSlot>();
-		self.actionSel = sel_registerName("onUiAction:");
-	}
+	ActionTargetTable() {}
 
-	@inline @realtime ObjcSel actionSelector { get => self.actionSel; }
-
-	NSView? attach(Handle<View> handle, @closes UiActionTarget target) {
-		NSView? bridged = null;
+	/// Makes `control` call `target` from now on, in place of the one that it called before.
+	void attach(Handle<View> handle, NSView control, @closes UiActionTarget target) {
+		ActionTarget made = ActionTarget(target);
 		try {
-			bridged = NSObject_valueForKey(target, makeAppKitString("self"));
-			if (bridged != null) {
-				self.clearHandle(handle);
-			}
-		} catch (IError err) {
-			target.close();
-			throw err;
+			self.clearHandle(handle);
+			self.targets[handle] = made;
+		} catch (IError error) {
+			made.target.close();
+			throw error;
 		}
-		if (bridged == null) {
-			target.close();
-			return null;
-		}
-		ActionTargetSlot slot = ActionTargetSlot(target, bridged);
-		try {
-			self.slots[handle] = slot;
-		} catch (IError err) {
-			slot.closeTarget();
-			throw err;
-		}
-		return bridged;
-	}
-
-	NSView? targetObjectOf(Handle<View> handle) {
-		ActionTargetSlot? s = self.slots[handle];
-		return s != null ? s.targetObj : null;
+		NSControl_setTarget(control, made.target);
+		NSControl_setAction(control, self.selector);
 	}
 
 	void clearHandle(Handle<View> handle) {
-		ActionTargetSlot? old = self.slots.remove(handle);
+		ActionTarget? old = self.targets.remove(handle);
 		if (old != null) {
-			old.closeTarget();
+			old.target.close();
 		}
 	}
 
 	void clearAll() {
-		Vector<Handle<View>> keys = self.slots.keys();
-		for k in keys {
-			self.clearHandle(k);
+		for handle in self.targets.keys() {
+			self.clearHandle(handle);
 		}
 	}
 }
 
-/// Uploads an `RGBA8` `RgbaFrame` into a native `NSImage` backed by `NSBitmapImageRep` (`CGImageCreate`).
-NSView? rgbaFrameToNsImage(RgbaFrame frame) {
+/// Uploads an `RGBA8` `RgbaFrame` into a native `NSImage` made of a `CGImage`.
+NSImage? rgbaFrameToNsImage(RgbaFrame frame) {
 	NSData? data = NSData_dataWithBytes_length(frame.bytes);
 	if (data == null) {
 		return null;
@@ -238,48 +190,24 @@ NSView? rgbaFrameToNsImage(RgbaFrame frame) {
 	if (cgImg == null) {
 		return null;
 	}
-	ObjcClass? repCls = objc_lookUpClass("NSBitmapImageRep");
-	if (repCls == null) {
-		return null;
-	}
-	NSView? repRaw = class_createInstance(repCls, 0);
-	if (repRaw == null) {
-		return null;
-	}
-	NSView? rep = NSBitmapImageRep_initWithCGImage(repRaw, cgImg);
-	if (rep == null) {
-		return null;
-	}
 	f64 scale = frame.backingScale > 0.0 ? frame.backingScale : 1.0;
 	f64 lw = f64(frame.width) / scale;
 	f64 lh = f64(frame.height) / scale;
 	if (!Math.isFinite(lw) || !Math.isFinite(lh)) {
 		return null;
 	}
-	ObjcClass? imgCls = objc_lookUpClass("NSImage");
-	if (imgCls == null) {
-		return null;
-	}
-	NSView? imgRaw = class_createInstance(imgCls, 0);
-	if (imgRaw == null) {
-		return null;
-	}
-	NSView? img = NSImage_initWithSize(imgRaw, CgSize(lw, lh));
-	if (img == null) {
-		return null;
-	}
-	NSImage_addRepresentation(img, rep);
-	return img;
+	NSImage? made = NSImage_alloc();
+	return made != null ? NSImage_initWithCGImage_size(made, cgImg, CgSize(lw, lh)) : null;
 }
 
 /// Creates the real native macOS AppKit peer view for `kind`.
 NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle<View>, NSView> scrollDocs, Handle<View> handle) {
 	switch (kind) {
 		case ControlKind.Window:
-			return windowRoot != null ? windowRoot : allocObjcView("BtrcUiFlippedView");
+			return windowRoot != null ? windowRoot : makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Viewport:
-			NSView? sv = allocObjcView("NSScrollView");
-			NSView? doc = allocObjcView("BtrcUiFlippedView");
+			NSView? sv = NSScrollView_new();
+			NSView? doc = makeFlippedView("BtrcUiFlippedView");
 			if (sv != null && doc != null) {
 				NSScrollView_setDrawsBackground(sv, false);
 				NSScrollView_setAutohidesScrollers(sv, true);
@@ -290,15 +218,15 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle
 			}
 			return sv;
 		case ControlKind.Grid:
-			return allocObjcView("BtrcUiFlippedView");
+			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Surface:
-			return allocObjcView("BtrcUiFlippedVisualEffectView");
+			return makeFlippedView("BtrcUiFlippedVisualEffectView");
 		case ControlKind.Toolbar:
-			return allocObjcView("BtrcUiFlippedVisualEffectView");
+			return makeFlippedView("BtrcUiFlippedVisualEffectView");
 		case ControlKind.Popover:
-			return allocObjcView("BtrcUiFlippedVisualEffectView");
+			return makeFlippedView("BtrcUiFlippedVisualEffectView");
 		case ControlKind.Dialog:
-			return allocObjcView("BtrcUiFlippedVisualEffectView");
+			return makeFlippedView("BtrcUiFlippedVisualEffectView");
 		case ControlKind.Label:
 			return NSTextField_labelWithString(makeAppKitString(""));
 		case ControlKind.Button:
@@ -306,7 +234,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle
 		case ControlKind.TextField:
 			return NSTextField_textFieldWithString(makeAppKitString(""));
 		case ControlKind.SearchField:
-			NSView? sf = allocObjcView("NSSearchField");
+			NSView? sf = NSSearchField_new();
 			if (sf != null) {
 				NSSearchField_setSendsSearchStringImmediately(sf, true);
 			}
@@ -314,13 +242,13 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle
 		case ControlKind.Slider:
 			return NSSlider_sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, null, null);
 		case ControlKind.Switch:
-			return allocObjcView("NSSwitch");
+			return NSSwitch_new();
 		case ControlKind.Picker:
-			return allocObjcView("NSPopUpButton");
+			return NSPopUpButton_new();
 		case ControlKind.SegmentedControl:
-			return allocObjcView("NSSegmentedControl");
+			return NSSegmentedControl_new();
 		case ControlKind.ProgressIndicator:
-			NSView? pi = allocObjcView("NSProgressIndicator");
+			NSView? pi = NSProgressIndicator_new();
 			if (pi != null) {
 				NSProgressIndicator_setIndeterminate(pi, false);
 				NSProgressIndicator_setStyle(pi, APPKIT_PROGRESS_STYLE_BAR);
@@ -329,7 +257,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle
 			}
 			return pi;
 		case ControlKind.LevelIndicator:
-			NSView? li = allocObjcView("NSLevelIndicator");
+			NSView? li = NSLevelIndicator_new();
 			if (li != null) {
 				NSLevelIndicator_setMinValue(li, 0.0);
 				NSLevelIndicator_setMaxValue(li, 1.0);
@@ -338,19 +266,19 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle
 			}
 			return li;
 		case ControlKind.Image:
-			NSView? iv = allocObjcView("NSImageView");
+			NSView? iv = NSImageView_new();
 			if (iv != null) {
 				NSImageView_setImageScaling(iv, APPKIT_IMAGE_SCALE_AXES);
 			}
 			return iv;
 		case ControlKind.Canvas:
-			NSView? cv = allocObjcView("NSImageView");
+			NSView? cv = NSImageView_new();
 			if (cv != null) {
 				NSImageView_setImageScaling(cv, APPKIT_IMAGE_SCALE_AXES);
 			}
 			return cv;
 		case ControlKind.WebView:
-			return allocObjcView("BtrcUiFlippedView");
+			return makeFlippedView("BtrcUiFlippedView");
 	}
 }
 
@@ -471,33 +399,18 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	}
 	if ((dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
 		u32? bg = tree.backgroundOf(handle);
-		u32? bdr = tree.borderColorOf(handle);
-		if (bg != null || bdr != null) {
+		u32? border = tree.borderColorOf(handle);
+		if (bg != null || border != null) {
 			NSView_setWantsLayer(v, true);
-			NSView? layer = NSView_layer(v);
+			CALayer? layer = NSView_layer(v);
 			if (layer != null) {
-				NSArray? layerArr = NSArray_arrayWithObject(layer);
-				if (layerArr != null) {
-					NSView? radNum = NSNumber_numberWithDouble(tree.cornerRadiusOf(handle));
-					if (radNum != null) {
-						NSArray_setValue_forKey(layerArr, radNum, makeAppKitString("cornerRadius"));
-					}
-					if (bg != null) {
-						NSView? cgBg = rgbaToCgColor(bg);
-						if (cgBg != null) {
-							NSArray_setValue_forKey(layerArr, cgBg, makeAppKitString("backgroundColor"));
-						}
-					}
-					if (bdr != null) {
-						NSView? cgBdr = rgbaToCgColor(bdr);
-						if (cgBdr != null) {
-							NSArray_setValue_forKey(layerArr, cgBdr, makeAppKitString("borderColor"));
-						}
-						NSView? bwNum = NSNumber_numberWithDouble(tree.borderWidthOf(handle));
-						if (bwNum != null) {
-							NSArray_setValue_forKey(layerArr, bwNum, makeAppKitString("borderWidth"));
-						}
-					}
+				CALayer_setCornerRadius(layer, tree.cornerRadiusOf(handle));
+				if (bg != null) {
+					CALayer_setBackgroundColor(layer, rgbaToCgColor(bg));
+				}
+				if (border != null) {
+					CALayer_setBorderColor(layer, rgbaToCgColor(border));
+					CALayer_setBorderWidth(layer, tree.borderWidthOf(handle));
 				}
 			}
 		}
@@ -505,7 +418,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_ICON) != 0 && (kind == ControlKind.Button || kind == ControlKind.Image)) {
 		IconKind ic = tree.iconOf(handle);
 		if (ic != IconKind.None) {
-			NSView? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
+			NSImage? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
 			if (kind == ControlKind.Button) {
 				NSButton_setImage(v, sym);
 				NSButton_setImagePosition(v, tree.titleOf(handle).isEmpty ? APPKIT_IMAGE_POS_ONLY : APPKIT_IMAGE_POS_LEADING);
@@ -519,14 +432,14 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_IMAGE) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
 		RgbaFrame? frame = tree.imageOf(handle);
 		if (frame != null) {
-			NSView? uploaded = rgbaFrameToNsImage(frame);
+			NSImage? uploaded = rgbaFrameToNsImage(frame);
 			if (uploaded != null) {
 				NSImageView_setImage(v, uploaded);
 			}
 		} else {
 			IconKind ic = tree.iconOf(handle);
 			if (kind == ControlKind.Image && ic != IconKind.None) {
-				NSView? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
+				NSImage? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
 				NSImageView_setImage(v, sym);
 			} else {
 				NSImageView_setImage(v, null);

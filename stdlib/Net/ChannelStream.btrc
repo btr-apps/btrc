@@ -4,16 +4,18 @@ import Library.Core.Bytes.Bytes;
 import Library.Crypto.Channel;
 import Library.Crypto.Errors;
 import Library.Crypto.Keys;
+import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
 const i64 CHANNEL_LENGTH_BYTES = 4;
 const i64 CHANNEL_FRAME_OVERHEAD = 17;
+const i64 CHANNEL_READ_BYTES = 4096;
 
 /// The longest message a `ChannelStream` sends or accepts.
 public const i64 CHANNEL_MAX_MESSAGE_BYTES = 16777216;
 
-/// Whole messages to and from one peer whose identity is proven (`@closes`), over a connection that it owns, such as a `TcpStream`.
+/// Whole messages to and from one peer whose identity is proven (`@closes`), over a connection that it owns, such as a `TCPStream`.
 ///
 /// `client` and `server` are for peers that hold each other's keys. Two that meet for the first time use `pairAsClient` and
 /// `pairAsServer`, which carry nothing until the user has compared `pairingCode` on both sides and `confirmPairing` says so.
@@ -25,8 +27,7 @@ public const i64 CHANNEL_MAX_MESSAGE_BYTES = 16777216;
 public class ChannelStream {
 	private ITransport transport;
 	private SecureChannel channel;
-	private MemoryRange<u8> incoming;
-	private i64 have = 0;
+	private ReceiveBuffer incoming = ReceiveBuffer(CHANNEL_READ_BYTES);
 	private bool peerEnded = false;
 	private bool closed = false;
 	private i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
@@ -34,7 +35,6 @@ public class ChannelStream {
 	private ChannelStream(@closes ITransport transport, @closes SecureChannel channel) {
 		self.transport = transport;
 		self.channel = channel;
-		self.incoming = MemoryRange.allocate<u8>(CHANNEL_LENGTH_BYTES);
 	}
 
 	~ChannelStream() {
@@ -179,20 +179,15 @@ public class ChannelStream {
 				throw StateError("the user hasn't confirmed the pairing code of this ChannelStream");
 			}
 			self.fill(CHANNEL_LENGTH_BYTES);
-			i64 length = i64(Bytes.readU32BE(self.incoming, 0));
+			i64 length = i64(Bytes.readU32BE(self.incoming.waiting(), 0));
 			if (length < CHANNEL_FRAME_OVERHEAD || length > CHANNEL_MAX_MESSAGE_BYTES + CHANNEL_FRAME_OVERHEAD) {
 				self.abandon();
 				throw AuthenticationError("a channel frame has an impossible length");
 			}
-			if (self.incoming.length < CHANNEL_LENGTH_BYTES + length) {
-				MemoryRange<u8> larger = MemoryRange.allocate<u8>(CHANNEL_LENGTH_BYTES + length);
-				larger.copyRange(0, self.incoming, 0, CHANNEL_LENGTH_BYTES);
-				self.incoming = larger;
-			}
 			self.fill(CHANNEL_LENGTH_BYTES + length);
-			self.have = 0;
+			MemoryRange<u8> frame = self.incoming.take(CHANNEL_LENGTH_BYTES + length).sliceFrom(CHANNEL_LENGTH_BYTES);
 			try {
-				switch (self.channel.receive(self.incoming.slice(CHANNEL_LENGTH_BYTES, length))) {
+				switch (self.channel.receive(frame)) {
 					case ChannelReceive.Message(payload):
 						return payload;
 					case ChannelReceive.Rekeyed:
@@ -208,12 +203,12 @@ public class ChannelStream {
 		return null;
 	}
 
-	/// Reads until `incoming` holds `count` bytes. A time-out keeps what is there; any other failure ends the connection.
+	/// Reads until `count` bytes wait in `incoming`. A time-out keeps what is there; any other failure ends the connection.
 	private void fill(i64 count) {
-		while (self.have < count) {
+		while (self.incoming.length < count) {
 			i64 got = 0;
 			try {
-				got = self.transport.read(self.incoming.slice(self.have, count - self.have));
+				got = self.transport.read(self.incoming.room(count - self.incoming.length));
 			} catch (PlatformError e) {
 				if (e.kind != ErrorKind.TimedOut) {
 					self.abandon();
@@ -227,7 +222,7 @@ public class ChannelStream {
 				self.abandon();
 				throw PlatformError("ChannelStream.receive", kind = ErrorKind.BrokenPipe, detail = "the connection ended without the peer closing the channel");
 			}
-			self.have += got;
+			self.incoming.add(got);
 		}
 	}
 

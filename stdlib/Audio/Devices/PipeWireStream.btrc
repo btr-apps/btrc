@@ -11,7 +11,7 @@ import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.PipeWireGraph;
 import Library.Audio.Devices.StreamProgress;
 import Library.Audio.Devices.Linux.RawPipeWire;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
@@ -192,10 +192,13 @@ class PipeWireCycle {
 			}
 			return;
 		}
-		i64 longest = Math.max(self.maxFrames, 1);
 		i64 begun = outputStride > 0 ? self.plays.time.now() : self.records.time.now();
-		for (i64 done = 0; done < frames; done += longest) {
-			i64 count = Math.min(frames - done, longest);
+		i64 done = 0;
+		while (done < frames) {
+			i64 count = Math.min(frames - done, self.maxFrames);
+			if (count <= 0) {
+				return;
+			}
 			i64 begins = begun + i64(f64(done) * 1000000000.0 / self.sampleRate);
 			if (inputStride > 0) {
 				source.copyBytesRangeAt(start + done * inputStride, callback.inputBytes, 0, count * inputStride);
@@ -204,6 +207,7 @@ class PipeWireCycle {
 			if (outputStride > 0) {
 				target.writeBytesRangeAt(done * outputStride, callback.outputBytes, 0, count * outputStride);
 			}
+			done += count;
 		}
 	}
 
@@ -286,7 +290,7 @@ class PipeWireCycle {
 	/// The newest block that was recorded. Older ones were missed by a late cycle and go back.
 	@realtime @send @noThrow private PwBufferRecView newest(PwStream source) {
 		PwBufferRecView latest = pw_stream_dequeue_buffer(source);
-		while (!latest.isNull()) {
+		@proven("only the next cycle, on this thread, fills the queue again") while (!latest.isNull()) {
 			PwBufferRecView next = pw_stream_dequeue_buffer(source);
 			if (next.isNull()) {
 				return latest;

@@ -8,8 +8,8 @@ import Library.Core.Collections.HandleTable;
 import Library.Core.Collections.Heap;
 import Library.Core.Collections.IntervalIndex;
 import Library.Core.Collections.WeightedCache;
-import Library.Core.Pools.RingWindow;
-import Library.Core.Pools.SlotPool;
+import Library.Core.Collections.RingWindow;
+import Library.Core.Memory.SlotPool;
 
 /// The act that a destructor runs: that of the item that ends when `left` others have.
 class Turn {

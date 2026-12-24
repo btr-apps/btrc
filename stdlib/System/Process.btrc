@@ -2,6 +2,8 @@
 
 import Library.Core.Bytes.Ascii;
 import Library.Core.Text.UTF8;
+import Library.System.ChildPipe;
+import Library.System.ChildPipeBackend;
 import Library.System.CurrentTarget;
 import Library.System.ExecPathBackend;
 import Library.System.PlatformTable;
@@ -169,15 +171,59 @@ public struct ProcessOutput {
 
 /// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
 public class ChildProcess {
-	private PlatformChildProcess inner;
+	private const PlatformChildProcess inner;
+	private const ChildPipe? pipeIn;
+	private const ChildPipe? pipeOut;
 
-	ChildProcess(@closes PlatformChildProcess inner) {
+	ChildProcess(@closes PlatformChildProcess inner, @closes ChildPipe? pipeIn, @closes ChildPipe? pipeOut) {
 		self.inner = inner;
+		self.pipeIn = pipeIn;
+		self.pipeOut = pipeOut;
+	}
+
+	static ChildProcess start(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, bool pipes) {
+		ChildPipe? input = pipes ? ChildPipe(isInput = true) : null;
+		try {
+			ChildPipe? output = pipes ? ChildPipe(isInput = false) : null;
+			try {
+				PlatformChildProcess inner = platformSpawnProcess(program, args, env, cwd, inheritEnv, input.pipe, output.pipe);
+				ChildPipe? toChild = input;
+				ChildPipe? fromChild = output;
+				input = null;
+				output = null;
+				return ChildProcess(inner, toChild, fromChild);
+			} finally {
+				output?.close();
+			}
+		} finally {
+			input?.close();
+		}
+	}
+
+	@noThrow private void closeInternal() {
+		self.pipeIn?.close();
+		self.pipeOut?.close();
+		self.inner.close();
 	}
 
 	~ChildProcess() {
-		self.inner.close();
+		self.closeInternal();
 	}
+
+	private static ChildPipe opened(ChildPipe? pipe) {
+		if (pipe == null) {
+			throw StateError("this child shares the streams of this program: start it with `pipes = true`");
+		}
+		return pipe;
+	}
+
+	/// What the child reads, to write to. Close it to tell the child that nothing more comes. Throws a `StateError` for a child that
+	/// was started without `pipes = true`.
+	public ChildPipe input { get => ChildProcess.opened(self.pipeIn); }
+
+	/// What the child writes, to read from. Throws like `input`. A child waits when nobody reads what it writes: a pipe holds 64 KiB
+	/// on most systems.
+	public ChildPipe output { get => ChildProcess.opened(self.pipeOut); }
 
 	/// OS process ID of the spawned child.
 	@inline @realtime public i32 pid { get => self.inner.pid; }
@@ -204,9 +250,10 @@ public class ChildProcess {
 		self.inner.kill(sig);
 	}
 
-	/// Releases child resources, waiting if not yet reaped. Safe to call more than once.
+	/// Closes the pipes to the child if there are any, waits for its end and releases what belongs to it. One that doesn't end by
+	/// itself needs `kill` before that. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.inner.close();
+		self.closeInternal();
 	}
 }
 
@@ -251,8 +298,8 @@ public class Process {
 	}
 
 	/// Returns the OS-specific signal number for `sig` on `os`.
-	@inline @realtime public static i32 signalNumberForOs(TargetOS os, Signal sig) {
-		return signalNumberForOs(os, sig);
+	@inline @realtime public static i32 signalNumberForOS(TargetOS os, Signal sig) {
+		return signalNumberForOS(os, sig);
 	}
 
 	/// Returns the canonical POSIX signal name (e.g. `"SIGTERM"`).
@@ -277,10 +324,29 @@ public class Process {
 
 	/// Starts `program`, which shares the three standard streams of this program, and doesn't wait for it. The program is looked up, and
 	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open.
-	public static ChildProcess spawn(string program, Vector<string> args, Map<string, string>? env = null, string? cwd = null, bool inheritEnv = true) {
+	///
+	/// With `pipes`, this program writes what the child reads and reads what it writes, while it runs. The child's errors still go
+	/// where those of this program go.
+	///
+	/// ```btrc
+	/// import Library.System.Process;
+	///
+	/// void main() {
+	/// 	ChildProcess louder = Process.spawn("tr", ["a-z", "A-Z"], pipes = true);
+	/// 	try {
+	/// 		louder.input.writeText("hello");
+	/// 		louder.input.close();
+	/// 		MemoryRange<u8> answer = MemoryRange.allocate<u8>(64);
+	/// 		Console.print(string.fromBytes(answer, louder.output.read(answer))); // => HELLO
+	/// 	} finally {
+	/// 		louder.close();
+	/// 	}
+	/// }
+	/// ```
+	public static ChildProcess spawn(string program, Vector<string> args, Map<string, string>? env = null, string? cwd = null, bool inheritEnv = true, bool pipes = false) {
 		checkChildEnv(env);
 		checkChildFolder("Process.spawn", cwd);
-		return ChildProcess(platformSpawnProcess(program, args, env, cwd, inheritEnv));
+		return ChildProcess.start(program, args, env, cwd, inheritEnv, pipes);
 	}
 
 	/// Runs `program` in the folder `cwd` and returns what it wrote. It's looked up as `findExecutable` does. A relative path starts from

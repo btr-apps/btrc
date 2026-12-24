@@ -17,7 +17,7 @@ C_TOKEN = re.compile(  # C11 6.4, where a number is any run that starts like one
     r'\.\.\.|\#\#|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 INT_LIT = re.compile(r'\A(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)[uUlL]*\Z')
 DEC_INT = re.compile(r'\A-?(?:0|[1-9][0-9]*)\Z')
-MAX_TOKENS = 8000  # of one constant expression
+MAX_TOKENS = 1 << 16  # of one constant expression
 COMPARE = {"==": lambda l, r: l == r, "!=": lambda l, r: l != r, "<": lambda l, r: l < r, ">": lambda l, r: l > r,
            "<=": lambda l, r: l <= r, ">=": lambda l, r: l >= r}
 LOGIC = {"||": lambda l, r: bool(l or r), "&&": lambda l, r: bool(l and r), **COMPARE}

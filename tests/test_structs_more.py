@@ -51,7 +51,7 @@ class StructsRound1(unittest.TestCase):
                     "\tstring msg = \"none\";\n"
                     "\ttry { PairRc p = PairRc(true); msg = p.a; } catch (Error e) { msg = e.message(); }\n"
                     "\tPairRc ok = PairRc(false);\n"
-                    "\tstring.printLine(f\"{msg}|{ok.a}:{ok.b}\");\n}\n"
+                    "\tConsole.print(f\"{msg}|{ok.a}:{ok.b}\");\n}\n"
                 ),
             })
             r_o2 = run_build(pkg_o2, tmp / "store_RcO2", jobs=1, profile="release")
@@ -92,7 +92,7 @@ class StructsRound1(unittest.TestCase):
                     "\tAutoBox ab1 = AutoBox(1.5);\n\tAutoBox ab2 = AutoBox(2.0, 4.5);\n\tab1.y = 9.0;\n"
                     "\tstring direct = fmtDirect(Label(7));\n"
                     "\ti64 sz = @sizeOf<AutoBox>();\n\ti64 al = @alignOf<Aligned64>();\n"
-                    "\tstring.printLine(f\"{a}|{b}|{box.s}:{box.inner.n}|{o1.x}:{c1}:{o2.x}:{c2}|"
+                    "\tConsole.print(f\"{a}|{b}|{box.s}:{box.inner.n}|{o1.x}:{c1}:{o2.x}:{c2}|"
                     "{ab1.x},{ab1.y},{ab2.y}|{direct}|{sz},{al}\");\n}\n"
                 ),
             })
@@ -134,7 +134,7 @@ class StructsRound1(unittest.TestCase):
                     "class Holder { public static Pt saved = MOD; }\n"
                     "void main() {\n"
                     "\tPt.cur = Pt(Pt.SCALED.x + Holder.saved.x, Pt.SCALED.y + Holder.saved.y);\n"
-                    "\tstring.printLine(f\"{Pt.cur.x},{Pt.cur.y}\");\n}\n"
+                    "\tConsole.print(f\"{Pt.cur.x},{Pt.cur.y}\");\n}\n"
                 ),
             })
             self.assertEqual(res_c.diagnostics, [], res_c.diagnostics)
@@ -165,7 +165,7 @@ class StructsRound1(unittest.TestCase):
                 "\tvar f2 = () => { byMut.a += 2; return byMut.a + byMut.b; };\n"
                 "\tvar bm = byVal.sum;\n"
                 "\tVector<IFormattable> boxed = Vector<IFormattable>();\n\tboxed.push(byVal);\n"
-                "\tstring.printLine(f\"{w.line.sum(0)}|{f1()}|{f2()}|{bm(2)}|{boxed[0].toString()}\");\n}\n"
+                "\tConsole.print(f\"{w.line.sum(0)}|{f1()}|{f2()}|{bm(2)}|{boxed[0].toString()}\");\n}\n"
             )
             res_a, out_a = _build_and_run(tmp, "AlignHeap", {"Main.btrc": align_src})
             self.assertEqual(res_a.diagnostics, [], res_a.diagnostics)
@@ -218,7 +218,7 @@ class StructsRound1(unittest.TestCase):
                     "\ti64? r1 = rm.get(rk1);\n\ti64 rv1 = r1 != null ? r1 : 0;\n"
                     "\ti64? r2 = rm.get(rk2);\n\ti64 rv2 = r2 != null ? r2 : 0;\n"
                     "\tstring? fmOpt = fm.get(FastKey(5));\n\tstring fmv = fmOpt != null ? fmOpt : \"no\";\n"
-                    "\tstring.printLine(f\"{eq1},{eq2},{eq3},{eq4},{eq5},{hasPt}|{ptv}|{rv1},{rv2}|{fmv}|"
+                    "\tConsole.print(f\"{eq1},{eq2},{eq3},{eq4},{eq5},{hasPt}|{ptv}|{rv1},{rv2}|{fmv}|"
                     "{arr[2].x}|{lbN},{ot == null},{nilLb == null},{rlbS}\");\n}\n"
                 ),
             })
@@ -365,7 +365,7 @@ class StructsRound1(unittest.TestCase):
                 "import ValPtr.Geo;\nvoid main() {\n"
                 "\tCgRect r = rect_make_out(2.0, 3.0, 4.0, 5.0);\n"
                 "\tf64 a1 = rect_area_val(r);\n\tf64 a2 = rect_area_ptr(r);\n"
-                "\tstring.printLine(f\"{r.origin.x},{r.origin.y},{r.width},{r.height}|{a1}|{a2}\");\n}\n"
+                "\tConsole.print(f\"{r.origin.x},{r.origin.y},{r.width},{r.height}|{a1}|{a2}\");\n}\n"
             )
             res, out = _build_and_run(tmp, "ValPtr", {"geo.h": geo_h, "btrc.toml": toml, "Main.btrc": main})
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -491,7 +491,7 @@ class StructsRound1(unittest.TestCase):
                 "\tbool hdiff = @hashWith<IHashable>(k1) != @hashWith<IHashable>(k2)\n"
                 "\t\t&& @hashWith<IHashable>(k1) != @hashWith<IHashable>(k3);\n"
                 "\ti64 v1 = m[k1Copy] || -1;\n\ti64 v2 = m[k2] || -1;\n\ti64 v3 = m[k3] || -1;\n"
-                "\tstring.printLine(f\"{oc}|{vb.v.x},{VecBox.C.v.y}|{p1.x},{p1.y},{p2.x},{p2.y},{rc.label}|{cid}|{v1},{v2},{v3},{hdiff}\");\n"
+                "\tConsole.print(f\"{oc}|{vb.v.x},{VecBox.C.v.y}|{p1.x},{p1.y},{p2.x},{p2.y},{rc.label}|{cid}|{v1},{v2},{v3},{hdiff}\");\n"
                 "}\n"
             )
             res, out = _build_and_run(tmp, "R2Core", {"Main.btrc": main}, native=True)
@@ -549,7 +549,7 @@ class StructsRound1(unittest.TestCase):
                 "\tLocalBuf b = LocalBuf(2);\n\ti64 r2 = -1;\n"
                 "\ttry { if (i >= 0 && i < b.length && b.clear()) { r2 = b.get(i); } }\n"
                 "\tcatch (IndexError e) { r2 = -8; }\n"
-                "\tstring.printLine(f\"{r1},{r2}\");\n}\n"
+                "\tConsole.print(f\"{r1},{r2}\");\n}\n"
             )
             res, out = _build_and_run(tmp, "R2BoundsSound", {"Main.btrc": bad_src})
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -573,7 +573,7 @@ class StructsRound1(unittest.TestCase):
                 "\tVector<i64> v = [1, 0, 3];\n"
                 "\ti64 got = patchZero(v, 1);\n"
                 "\tVector<Color> cs = [Color(2.0, 2.0, 2.0), Color(4.0, 4.0, 4.0)];\n"
-                "\tstring.printLine(f\"{got},{v[1]},{totalLum(cs)}\");\n}\n"
+                "\tConsole.print(f\"{got},{v[1]},{totalLum(cs)}\");\n}\n"
             )
             res2, out2 = _build_and_run(tmp, "R2BoundsRt", {"Main.btrc": good_src})
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
@@ -703,7 +703,7 @@ class StructsRound1(unittest.TestCase):
                 "\tIShow s = Val(42); takeShow(s);\n"
                 "\tIRead<i64> r = Box<i64>(99); takeRead(r);\n"
                 "\tIShow loc = Val(7);\n"
-                "\tstring.printLine(f\"{s.show()}|{r.read()}|{loc.show()}\");\n"
+                "\tConsole.print(f\"{s.show()}|{r.read()}|{loc.show()}\");\n"
                 "}\n"
             )
             res, out = _build_and_run(tmp, "R3EscInline", {"Main.btrc": inline_iface})
@@ -736,7 +736,7 @@ class StructsRound1(unittest.TestCase):
                 "}\n"
                 "void main() {\n"
                 "\tbool ok = GoodStatic.b && MOD_EQ && MOD_V2.x == 3.0 && GoodStatic.col == Color.Green;\n"
-                "\tstring.printLine(f\"{GoodStatic.a}|{GoodStatic.n}|{GoodStatic.t}|{GoodStatic.sz}|{GoodStatic.al}|{GoodStatic.v.x}|{GoodStatic.pt.x}|{ok}\");\n"
+                "\tConsole.print(f\"{GoodStatic.a}|{GoodStatic.n}|{GoodStatic.t}|{GoodStatic.sz}|{GoodStatic.al}|{GoodStatic.v.x}|{GoodStatic.pt.x}|{ok}\");\n"
                 "}\n"
             )
             res, out = _build_and_run(tmp, "R3GoodStatic", {"Main.btrc": valid_static})
@@ -825,7 +825,7 @@ class StructsRound1(unittest.TestCase):
                 "\tNode<i64> copy = n;\n"
                 "\tBox<Node<i64>>? nx = copy.next;\n"
                 "\ti64 leafVal = nx != null ? nx.item.val : -1;\n"
-                "\tstring.printLine(f\"{copy.val}|{leafVal}|{copy == n}\");\n"
+                "\tConsole.print(f\"{copy.val}|{leafVal}|{copy == n}\");\n"
                 "}\n"
             )
             res, out = _build_and_run(tmp, "R3RecRc", {"Main.btrc": rec_rc})

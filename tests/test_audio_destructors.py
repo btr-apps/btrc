@@ -84,13 +84,13 @@ i64 atEachPlace(string name, Function<(Function<void()>, Function<void()>, Funct
 void tell(i64 places) { Console.print(f"wrong {Places.wrong} inside {places > 0}"); }
 """
 
-IMPORTS = """import Library.Audio.DSP.BusMixer;
+IMPORTS = """import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
 import Library.Audio.DSP.SignalGraph;
-import Library.Audio.DSP.StereoSource;
+import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Collections.Handle;
 import Library.Core.Math.ParameterRange;

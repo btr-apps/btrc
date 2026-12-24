@@ -1,0 +1,74 @@
+//! Parallel: loops whose items run on all processors, which `parallel for` stands for.
+
+import Library.Core.IIterable;
+import Library.Core.Concurrency.Pool;
+import Library.Core.Vector;
+
+/// The items of a loop over a list, and what it does with each. The list can't grow or shrink meanwhile.
+class ParallelItems<T> implements ILoopItems {
+	private Vector<T> all;
+	private @send Function<void(T)> body;
+
+	/// A list is read where it is. Anything else can change when it's read, so its items are copied first.
+	ParallelItems(IIterable<T> items, @send Function<void(T)> body) {
+		Vector<T>? list = items as Vector<T>?;
+		if (list == null) {
+			Vector<T> copied = Vector<T>(items.length);
+			for item in items {
+				copied.push(item);
+			}
+			list = copied;
+		}
+		self.all = list;
+		self.body = body;
+		list.storage.pin();
+	}
+
+	~ParallelItems() {
+		self.all.storage.unpin();
+	}
+
+	@send @range(min = 0) i64 count { get => self.all.length; }
+
+	@send public void run(i64 first, i64 end) {
+		for (i64 i = first; i < end; i += 1) {
+			self.body(self.all[i]);
+		}
+	}
+}
+
+/// Loops on all processors.
+public class Parallel {
+	/// Runs `body` on every item of `items`, on the threads of the program's pool and on this one, and returns when all are
+	/// done. If items end with an error, the first of them ends the loop with it. The items before it are done then, and
+	/// some of those after it may be.
+	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
+		ParallelItems<T> all = ParallelItems<T>(items, body);
+		if (all.count > 0) {
+			LoopWork work = LoopWork();
+			work.items = all;
+			Pool.ofProgram().run(all.count, work);
+		}
+	}
+
+	/// Runs `body` for each number from `first` up to `end`, without `end` itself, as `forEach` does for items.
+	///
+	/// ```btrc
+	/// void main() {
+	/// 	Atomic<i64> sum = Atomic<i64>(0);
+	/// 	Parallel.forRange(1, 101, (i64 number) => { sum.add(number); });
+	/// 	Console.print(sum.get()); // => 5050
+	/// }
+	/// ```
+	///
+	/// It allocates nothing after the first loop of the program. A lambda that captures something is an object, so code that
+	/// draws frames makes it once and keeps it in a field.
+	@blocking(spawn, threadWait) public static void forRange(i64 first, i64 end, @send Function<void(i64)> body) {
+		if (end > first) {
+			LoopWork work = LoopWork();
+			work.body = body;
+			work.first = first;
+			Pool.ofProgram().run(end - first, work);
+		}
+	}
+}

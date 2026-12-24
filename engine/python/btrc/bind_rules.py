@@ -266,6 +266,14 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tup
     return "borrowed", "convention"
 
 
+def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
+    """`borrowed` if an out parameter gives an object that something else owns. The header says, or else its type."""
+    lent = ref.ownership_attr == "not_retained" or h.out_retain and ref.ownership_attr != "retained"
+    if lent and h.release and not h.retain:
+        raise BindingError("E0144", f"C keeps the '{ref.raw}' that it gives, and '{h.name}' would end it: it needs 'retain'")
+    return "borrowed" if lent else ""
+
+
 def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
     """True when a fixed-size C array parameter qualifies as a safe non-const scalar `out_array`."""
     return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0 and not ref.is_const
