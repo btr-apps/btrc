@@ -1,9 +1,4 @@
-# The icon table, OS-dispatched services, platform module filtering, and macOS AppKit SDK bindings.
-
-[[generate]]
-module = "Library.UI.IconCatalog"
-schema = ["tables/icons.btrd"]
-template = "tables/icons_emit.btrd"
+# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
 [[generate]]
 module = "Library.UI.Services.PlatformServices"
