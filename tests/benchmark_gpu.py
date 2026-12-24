@@ -65,6 +65,9 @@ class Rig {
 	Vector<GpuTextureId> pictureIds;
 	GpuRenderPipeline pipe;
 	GpuComputePipeline fill;
+	// Every frame uses these again, as an app does.
+	GpuCommandEncoder encoder;
+	GpuCommandBuffer frame;
 
 	Rig(GpuDevice dev, i32 calls, i32 pictures) {
 		self.dev = dev;
@@ -85,10 +88,18 @@ class Rig {
 		self.pictureIds = ids;
 		self.pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("placed", spirv("placed", GpuShaderStage.Vertex), spirv("shown", GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)]));
 		self.fill = dev.createComputePipelineFromShader(spirv("fill", GpuShaderStage.Compute));
+		self.encoder = dev.createCommandEncoder();
+		self.frame = self.encoder.finish();
 	}
 
-	/// Records one frame of `loop`.
-	void record(GpuCommandEncoder enc, string loop) {
+	/// Records one frame of `loop` into `frame`.
+	void record(string loop) {
+		self.encoder.reset();
+		self.commands(self.encoder, loop);
+		self.encoder.finishInto(self.frame);
+	}
+
+	private void commands(GpuCommandEncoder enc, string loop) {
 		if (loop == "dispatch") {
 			enc.beginComputePass();
 			enc.setComputePipeline(self.fill.id);
@@ -120,11 +131,9 @@ class Rig {
 	/// Prints the nanoseconds of one frame: recording it, and submitting it. The device is idle before and after.
 	void time(string loop) {
 		i64 began = Clock.monotonicNanos();
-		GpuCommandEncoder enc = self.dev.createCommandEncoder();
-		self.record(enc, loop);
-		GpuCommandBuffer frame = enc.finish();
+		self.record(loop);
 		i64 recorded = Clock.monotonicNanos();
-		i64 ticket = self.dev.queue.submit(frame);
+		i64 ticket = self.dev.queue.submit(self.frame);
 		i64 submitted = Clock.monotonicNanos();
 		self.dev.queue.waitFor(ticket);
 		Console.print(f"{loop}\\t{recorded - began}\\t{submitted - recorded}");
@@ -137,9 +146,8 @@ class Rig {
 			before.push(counted(i));
 		}
 		i64 allocated = Runtime.allocationCount();
-		GpuCommandEncoder enc = self.dev.createCommandEncoder();
-		self.record(enc, loop);
-		i64 ticket = self.dev.queue.submit(enc.finish());
+		self.record(loop);
+		i64 ticket = self.dev.queue.submit(self.frame);
 		allocated = Runtime.allocationCount() - allocated;
 		StringBuilder out = StringBuilder();
 		out.append(f"{loop}\\t{allocated}");
