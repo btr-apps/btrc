@@ -311,6 +311,70 @@ void main() {
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["GGUF: the header has more than 262144 keys, tensors and arrays in arrays"] * 3)
 
+    def test_no_choice_of_names_makes_a_header_slow_to_read(self):
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Time.Duration;
+import Library.ML.Gguf;
+import Library.System.Clock;
+
+const i64 COUNT = 16384;
+
+/// A file with a key and an empty tensor of each name.
+MemoryRange<u8> fileOf(Vector<string> names) {
+	ByteBuffer file = ByteBuffer();
+	file.writeU32LE(0x46554747);
+	file.writeU32LE(3);
+	file.writeU64LE(u64(names.length));
+	file.writeU64LE(u64(names.length));
+	for name in names {
+		file.writeU64LE(u64(name.length));
+		file.writeBytes(name.toBytes());
+		file.writeU32LE(4);
+		file.writeU32LE(1);
+	}
+	for name in names {
+		file.writeU64LE(u64(name.length));
+		file.writeBytes(name.toBytes());
+		file.writeU32LE(1);
+		file.writeU64LE(0);
+		file.writeU32LE(0);
+		file.writeU64LE(0);
+	}
+	while (file.length % 32 != 0) { file.writeU8(0); }
+	return file.toMemoryRange();
+}
+
+/// The least time of three.
+i64 nanos(MemoryRange<u8> file) {
+	i64 least = I64_MAX;
+	for (i64 i = 0; i < 3; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		GgufCodec.decode(file);
+		least = Math.min(least, Clock.monotonicNanos() - start);
+	}
+	return least;
+}
+
+void main() {
+	Vector<string> plain = [];
+	Vector<string> chosen = [];
+	// Names whose hash belongs into the first 128th of a table, whatever its size.
+	for (i64 i = 0; chosen.length < COUNT; i += 1) {
+		string name = f"n{i}";
+		u64 hash = name.hashCode();
+		if ((((hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15) >> 32) & 0xFFFF < 512) { chosen.push(name); }
+		if (i < COUNT) { plain.push(f"m{i}"); }
+	}
+	GgufFile file = GgufCodec.decode(fileOf(chosen));
+	Console.print(f"{file.length} {file.findTensor(chosen[77]) != null} {file.findTensor("n") == null} {file.metadataValue(chosen[COUNT - 1]) != null}");
+	i64 ordinary = nanos(fileOf(plain));
+	i64 slow = nanos(fileOf(chosen));
+	Console.print(slow < ordinary * 8 ? "alike" : f"{ordinary} and {slow} ns");
+}
+""")
+        self.assertEqual(lines, ["16384 true true true", "alike"])
+
 
 class SafetensorsFiles(_FormatTestCase):
     def test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves(self):

@@ -18,7 +18,7 @@ class ScriptLanguage(_SharedStoreTestCase):
         shown = "".join('\tConsole.print(attempt(ScriptEngine(), "' + source.replace('"', '\\"') + '"));\n' for source in sources)
         return self._run(DEPS, HEADER + "\nvoid main() {\n" + shown + "}\n")
 
-    def test_each_turn_of_a_loop_has_its_own_variables(self):
+    def test_each_iteration_of_a_loop_has_its_own_variables(self):
         call = " let r = []; for (let f in fs) { push(r, f()); } str(r)"
         self.assertEqual(self.results([
             "let fs = []; for (let i = 0; i < 3; i += 1) { push(fs, () => i); }" + call,
@@ -34,18 +34,46 @@ class ScriptLanguage(_SharedStoreTestCase):
             "fn made() { let fs = []; for (let i = 0; i < 3; i += 1) { push(fs, () => i); } return fs; } let fs = made();" + call,
         ]), ["[0, 1, 2]", "[a, b, c]", "[0, 10, 20]", "[1, 3, 5]", "[1, 2]", "[e1, e2]", "[1, 2]", "[1, 2]", "[0, 1, 10, 11]", "[0, 1, 2]"])
 
-    def test_functions_of_one_turn_share_its_variables(self):
+    def test_functions_of_one_iteration_share_its_variables(self):
         self.assertEqual(self.results([
-            # What a function changes, the loop and the other functions of the same turn see.
+            # What a function changes, the loop and the other functions of the same iteration see.
             "let r = []; for (let i = 0; i < 6; i += 1) { let skip = () => { i += 1; }; skip(); push(r, i); } str(r)",
             "let r = []; for (let x in [1, 2]) { let n = 0; let up = () => { n += x; }; up(); up(); push(r, n); } str(r)",
             "let gs = []; for (let i = 0; i < 2; i += 1) { let n = i; push(gs, [() => { n += 1; }, () => n]); }"
             " gs[0][0](); gs[0][0](); gs[1][0](); str([gs[0][1](), gs[1][1]()])",
-            # The step of a loop changes the variable of the next turn.
+            # The step of a loop changes the variable of the next iteration.
             "let first = null; for (let i = 0; i < 3; i += 1) { if (first == null) { first = () => i; } } first()",
             "let n = 0; let f = () => n; for (let i = 0; i < 3; i += 1) { n += i; } f()",
             "let f = null; let r = []; for (let i = 0; i < 3; i += 1) { if (f != null) { push(r, f()); } f = () => i; } str(r)",
         ]), ["[1, 3, 5]", "[2, 4]", "[2, 2]", "0", "3", "[0, 1]"])
+
+    def test_a_function_keeps_to_the_globals_of_the_engine_that_made_it(self):
+        lines = self._run(DEPS, HEADER + """
+void main() {
+	ScriptEngine a = ScriptEngine();
+	ScriptEngine b = ScriptEngine();
+	a.eval("let kept = 7; let c = 0; let only = 'a'; fn get() { return kept; } fn count() { c += 1; return c; } fn both() { return () => only + str(c); } fn late() { return made; }");
+	b.eval("let kept = 70; let c = 1000;");
+	for name in ["get", "count", "both", "late"] {
+		b.setGlobal(name, a.getGlobal(name) || ScriptValue.ofNull());
+	}
+	// The other engine calls them first.
+	Console.print(attempt(b, "str([get(), count(), count(), both()(), kept, c])"));
+	Console.print(attempt(a, "str([get(), count(), both()(), kept, c])"));
+	Console.print(attempt(b, "str([get(), count(), kept, c])"));
+	Console.print(b.call("count", []).toString());
+	// A global that comes later is found too.
+	b.eval("let made = 'by b'");
+	Console.print(attempt(b, "late()"));
+	a.eval("let made = 'by a'");
+	Console.print(attempt(b, "late()"));
+	// With its engine its globals are gone.
+	a.close();
+	Console.print(attempt(b, "let r = ''; try { get(); } catch (e) { r = e; } r + str(kept)"));
+}
+""")
+        self.assertEqual(lines, ["[7, 1, 2, a2, 70, 1000]", "[7, 3, a3, 7, 3]", "[7, 4, 70, 1000]", "5",
+                                 "error: undefined variable 'made'", "by a", "undefined variable 'kept'70"])
 
     def test_a_chain_of_branches_is_not_nested(self):
         branches = "if (n == 0) { return 'b0'; }" + "".join(f" else if (n == {i}) {{ return 'b{i}'; }}" for i in range(1, 99))
