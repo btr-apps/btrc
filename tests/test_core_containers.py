@@ -74,7 +74,6 @@ class Containers(unittest.TestCase):
 class WhatADestructorSees(Containers):
     """The container is as the call leaves it before the first destructor runs."""
 
-    @unittest.expectedFailure  # Today: SIGSEGV in clear: the list still counts the value that is ending.
     def test_vector(self):
         self.prints(["1: ", "2: ", "3: ", "cleared 0", "3: 1 ", "resized 1", "1: 7 ", "set",
                      "7: 8 9 ", "removed", "8: 9 ", "swapped", "9: ", "popped"], "", """
@@ -101,7 +100,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: SIGSEGV in clear.
     def test_map(self):
         self.prints(["1: 1 false 5", "set", "5: 1 true 0", "removed", "2: 0 false 0", "3: 0 false 0", "cleared 0"],
                     "", """
@@ -123,7 +121,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: clear shows a deque with holes, and reading it throws in the destructor.
     def test_deque(self):
         self.prints(["1: 2 3 4 ", "front", "4: 2 3 ", "back", "2: 6 3 ", "set", "6: ", "3: ", "cleared 0"],
                     "Collections.Deque", """
@@ -142,7 +139,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: clear still shows the old length.
     def test_heap(self):
         self.prints(["1: 2", "popped", "2: 0", "3: 0", "cleared 0"], "Collections.Heap", """
 void run() {
@@ -158,7 +154,22 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: push has not moved on yet, and clear still shows the old length.
+    def test_interval_index(self):
+        self.prints(["2", "1: 0 0", "2: 1 0", "cleared 2: 10 20 "], "Collections.IntervalIndex", """
+void run() {
+	IntervalIndex<Item> index = IntervalIndex<Item>();
+	Function<void(i64)> see = (id) => {
+		Console.print(f"{id}: {index.length} {index.queryPoint(5).length}");
+		index.insert(20, 30, Item(id * 10));
+	};
+	index.insert(0, 10, Item(1, see));
+	index.insert(0, 10, Item(2, see));
+	Console.print(index.queryPoint(5).length);
+	index.clear();
+	Console.print(f"cleared {index.length}: {ids(index.queryPoint(25))}");
+}
+""")
+
     def test_ring_window(self):
         self.prints(["1: 2 3 (3)", "pushed", "2: (0)", "3: (0)", "cleared 0"], "Pools.RingWindow", """
 void run() {
@@ -175,7 +186,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: clear still shows the old length.
     def test_handle_table(self):
         self.prints(["1: 3 true", "set", "4: 2 false", "removed", "2: 0 false", "3: 0 false", "cleared 0"],
                     "Collections.HandleTable", """
@@ -196,7 +206,6 @@ void run() {
 class Box { public u64 handle = 0; }
 """)
 
-    @unittest.expectedFailure  # Today: clear still shows the old length.
     def test_slab_pool(self):
         self.prints(["1: 3 true", "set", "4: 2 false", "released", "2: 0 false", "3: 0 false", "cleared 0"],
                     "Pools.SlabPool", """
@@ -215,7 +224,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: the evicted key is still in its slot.
     def test_slot_pool(self):
         self.prints(["1: 1 1 -1", "evicted", "2: 1 2 0", "committed", "3: 0 -1 -1", "released"], "Pools.SlotPool", """
 void run() {
@@ -236,7 +244,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: the weight and the new value are missing.
     def test_weighted_cache(self):
         self.prints(["1: 1 3 0", "replaced", "2: 1 4 4", "evicted", "4: 0 0 0", "cleared 0"],
                     "Collections.WeightedCache", """
@@ -277,7 +284,6 @@ void run() {
 class WhatADestructorChanges(Containers):
     """What a destructor adds to the container that is letting it go stays, and nothing ends twice."""
 
-    @unittest.expectedFailure  # Today: SIGBUS, or the pushed values are lost.
     def test_pushing_to_a_vector_that_is_cleared_or_shortened(self):
         # Each destructor pushes more than the vector has room for.
         for call, kept, ended in (("list.clear()", [], [10, 20, 30, 40]), ("list.resize(1, Item(0))", [1], [20, 30, 40])):
@@ -302,7 +308,6 @@ void run() {{
 class Counter {{ public i64 count = 0; }}
 """)
 
-    @unittest.expectedFailure  # Today: SIGSEGV.
     def test_changing_a_vector_that_is_cleared(self):
         self.prints(["7 ", "8 "], "", """
 void run() {
@@ -323,7 +328,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: SIGABRT.
     def test_adding_to_a_map_that_is_cleared(self):
         self.prints(["3 1 2 3", "0"], "", """
 void run() {
@@ -338,7 +342,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: the added values are lost.
     def test_adding_to_a_deque_that_is_cleared(self):
         self.prints(["-3 -2 -1 11 12 21 22 31 32 "], "Collections.Deque", """
 void run() {
@@ -361,7 +364,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: the pushed values are lost.
     def test_pushing_to_a_ring_window_that_evicts_or_is_cleared(self):
         self.prints(["3 4 11 ", "3 4 11 ", "20 30 40 "], "Pools.RingWindow", """
 void run() {
@@ -383,7 +385,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: the added values are lost.
     def test_adding_to_a_handle_table_that_is_cleared(self):
         self.prints(["3 true true true", "3"], "Collections.HandleTable", """
 void run() {
@@ -406,7 +407,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: the added values are lost.
     def test_adding_to_a_slab_pool_that_is_cleared(self):
         self.prints(["3 11 12 13 true"], "Pools.SlabPool", """
 void run() {
@@ -423,7 +423,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: two keys get the same slot.
     def test_using_a_slot_pool_that_evicts_or_releases(self):
         self.prints(["evicted 2: 1 0 -1", "released 0"], "Pools.SlotPool", """
 void run() {
@@ -441,7 +440,6 @@ void run() {
 }
 """)
 
-    @unittest.expectedFailure  # Today: the total weight counts an entry that is gone.
     def test_using_a_weighted_cache_that_replaces_or_evicts(self):
         self.prints(["1 1 false", "2 2 true true", "0 0"], "Collections.WeightedCache", """
 void run() {
@@ -463,7 +461,6 @@ void run() {
 class TheCollector(Containers):
     """The cycle collector can start at any release, and it runs the destructors of what it finds."""
 
-    @unittest.expectedFailure  # Today: SIGSEGV: the slot is released twice.
     def test_a_vector_that_the_collector_changes_while_it_gives_up_a_value(self):
         # A release makes its object a candidate, and enough candidates start the collector. So one of these rounds
         # starts it inside the call, where the destructor of an object that was lost changes the same list.

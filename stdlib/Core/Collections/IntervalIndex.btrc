@@ -55,12 +55,12 @@ public class IntervalIndex<T> {
 
 	/// Removes all intervals from the index.
 	public void clear() {
-		self.entries.clear();
 		self.treeLeft.clear();
 		self.treeRight.clear();
 		self.treeMaxEnd.clear();
 		self.root = -1;
 		self.dirty = false;
+		self.entries.clear();
 	}
 
 	/// Returns all values whose interval contains `pos` (`start <= pos && pos < end`, or `start == end == pos`).

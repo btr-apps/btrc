@@ -102,9 +102,9 @@ public class HandleTable<T> {
 				gen = 1;
 				Memory.write(self.generations.start, slot, gen);
 			}
-			Memory.write(self.values.start, slot, value);
 			Memory.write(self.alive.start, slot, true);
 			self.liveCount += 1;
+			Memory.write(self.values.start, slot, value);
 			return HandleTable.makeHandle<T>(gen, slot);
 		}
 		if (self.slotCount == self.values.capacity) {
@@ -135,8 +135,8 @@ public class HandleTable<T> {
 			return null;
 		}
 		i64 slot = HandleTable.handleSlot<T>(handle);
-		T? old = Memory.read(self.values.start, slot);
-		Memory.write(self.values.start, slot, null);
+		T? old = Memory.take(self.values.start, slot);
+		Memory.initialize(self.values.start, slot, null);
 		Memory.write(self.alive.start, slot, false);
 		u32 nextGen = Memory.read(self.generations.start, slot) + 1;
 		if (nextGen == 0) {
@@ -153,7 +153,6 @@ public class HandleTable<T> {
 		self.freeSlots.clear();
 		for (i64 i = 0; i < self.slotCount; i += 1) {
 			if (Memory.read(self.alive.start, i)) {
-				Memory.write(self.values.start, i, null);
 				Memory.write(self.alive.start, i, false);
 				u32 nextGen = Memory.read(self.generations.start, i) + 1;
 				if (nextGen == 0) {
@@ -164,6 +163,12 @@ public class HandleTable<T> {
 			self.freeSlots.push(i);
 		}
 		self.liveCount = 0;
+		// A destructor that inserts a value ends the one that was still in its slot.
+		for (i64 i = 0; i < self.slotCount; i += 1) {
+			if (!Memory.read(self.alive.start, i)) {
+				Memory.write(self.values.start, i, null);
+			}
+		}
 	}
 
 	private void grow() {
@@ -174,10 +179,11 @@ public class HandleTable<T> {
 		Storage<bool> nextAlive = Storage<bool>(newCap);
 		nextAlive.count = newCap;
 		for (i64 i = 0; i < self.slotCount; i += 1) {
-			Memory.write(nextVals.start, i, Memory.read(self.values.start, i));
 			Memory.write(nextGens.start, i, Memory.read(self.generations.start, i));
 			Memory.write(nextAlive.start, i, Memory.read(self.alive.start, i));
 		}
+		Memory.move(nextVals.start, self.values.start, self.slotCount);
+		self.values.count = 0;
 		self.values = nextVals;
 		self.generations = nextGens;
 		self.alive = nextAlive;

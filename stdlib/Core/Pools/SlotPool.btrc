@@ -117,7 +117,6 @@ public class SlotPool<T> {
 		}
 		if (Memory.read(self.states.start, victim) != SlotResidency.Empty) {
 			self.keyToSlot.remove(Memory.read(self.keys.start, victim));
-			Memory.write(self.payloads.start, victim, null);
 			self.active -= 1;
 		}
 		u32 gen = self.bumpGeneration(victim);
@@ -126,6 +125,7 @@ public class SlotPool<T> {
 		Memory.write(self.touched.start, victim, true);
 		self.keyToSlot.put(key, victim);
 		self.active += 1;
+		Memory.write(self.payloads.start, victim, null);
 		return (victim, gen);
 	}
 
@@ -151,8 +151,8 @@ public class SlotPool<T> {
 		if (Memory.read(self.states.start, slot) == SlotResidency.Empty) {
 			return false;
 		}
-		Memory.write(self.payloads.start, slot, payload);
 		Memory.write(self.states.start, slot, SlotResidency.Ready);
+		Memory.write(self.payloads.start, slot, payload);
 		return true;
 	}
 
@@ -169,12 +169,12 @@ public class SlotPool<T> {
 			return;
 		}
 		self.keyToSlot.remove(Memory.read(self.keys.start, slot));
-		Memory.write(self.payloads.start, slot, null);
 		Memory.write(self.keys.start, slot, -1);
 		Memory.write(self.states.start, slot, SlotResidency.Empty);
 		Memory.write(self.touched.start, slot, false);
 		self.bumpGeneration(slot);
 		self.active -= 1;
+		Memory.write(self.payloads.start, slot, null);
 	}
 
 	/// Evicts every non-empty slot outside the pinned visibility window.

@@ -51,11 +51,10 @@ public class Deque<T> implements IIterable<T> {
 		i64 doubled = self.slots.capacity > DEQUE_HALF_MAX_CAPACITY ? DEQUE_MAX_CAPACITY : Math.max(8, self.slots.capacity * 2);
 		i64 newCap = i64(Math.nextPow2(u64(Math.max(doubled, minCapacity))));
 		Storage<T?> next = Storage.filled<T?>(newCap, null);
-		i64 oldMask = self.slots.capacity - 1;
-		for (i64 i = 0; i < self.count; i += 1) {
-			i64 src = i64((u64(self.head) + u64(i)) & u64(oldMask));
-			Memory.write(next.start, i, Memory.read(self.slots.start, src));
-		}
+		i64 beforeEnd = Math.min(self.count, self.slots.capacity - self.head);
+		Memory.move(next.start, Memory.offset(self.slots.start, self.head), beforeEnd);
+		Memory.move(Memory.offset(next.start, beforeEnd), self.slots.start, self.count - beforeEnd);
+		self.slots.count = 0;
 		self.slots = next;
 		self.head = 0;
 	}
@@ -86,9 +85,9 @@ public class Deque<T> implements IIterable<T> {
 		if (self.count == 0) {
 			return null;
 		}
-		T? val = Memory.read(self.slots.start, self.head);
-		Memory.write(self.slots.start, self.head, null);
-		self.head = i64((u64(self.head) + 1) & u64(self.slots.capacity - 1));
+		T? val = Memory.take(self.slots.start, self.head);
+		Memory.initialize(self.slots.start, self.head, null);
+		self.head = self.physicalIndex(1);
 		self.count -= 1;
 		return val;
 	}
@@ -99,8 +98,8 @@ public class Deque<T> implements IIterable<T> {
 			return null;
 		}
 		i64 idx = self.physicalIndex(self.count - 1);
-		T? val = Memory.read(self.slots.start, idx);
-		Memory.write(self.slots.start, idx, null);
+		T? val = Memory.take(self.slots.start, idx);
+		Memory.initialize(self.slots.start, idx, null);
 		self.count -= 1;
 		return val;
 	}
@@ -153,10 +152,17 @@ public class Deque<T> implements IIterable<T> {
 
 	/// Removes all elements while retaining allocated ring capacity.
 	public void clear() {
-		for (i64 i = 0; i < self.count; i += 1) {
-			Memory.write(self.slots.start, self.physicalIndex(i), null);
-		}
+		// There is no room until the last value has ended, as in `Storage.shorten`.
+		Storage<T?> slots = self.slots;
+		i64 capacity = slots.capacity;
+		i64 first = self.head;
+		i64 ending = self.count;
 		self.head = 0;
 		self.count = 0;
+		slots.capacity = 0;
+		for (i64 i = 0; i < ending; i += 1) {
+			Memory.write(slots.start, i64((u64(first) + u64(i)) & u64(capacity - 1)), null);
+		}
+		slots.capacity = capacity;
 	}
 }

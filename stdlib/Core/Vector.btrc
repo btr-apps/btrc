@@ -101,11 +101,8 @@ public class Vector<T> implements IIterable<T> {
 		if (self.storage.count == 0) {
 			return null;
 		}
-		i64 lastIdx = self.storage.count - 1;
-		T val = Memory.read(self.storage.start, lastIdx);
-		Memory.destroy(Memory.offset(self.storage.start, lastIdx), 1);
-		self.storage.count = lastIdx;
-		return val;
+		self.storage.count -= 1;
+		return Memory.take(self.storage.start, self.storage.count);
 	}
 
 	/// Inserts `value` at `index`, shifting trailing elements right.
@@ -135,8 +132,7 @@ public class Vector<T> implements IIterable<T> {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
-		T removed = Memory.read(self.storage.start, index);
-		Memory.destroy(Memory.offset(self.storage.start, index), 1);
+		T removed = Memory.take(self.storage.start, index);
 		i64 tail = self.storage.count - index - 1;
 		if (tail > 0) {
 			Memory.move(Memory.offset(self.storage.start, index), Memory.offset(self.storage.start, index + 1), tail);
@@ -153,13 +149,11 @@ public class Vector<T> implements IIterable<T> {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
-		T removed = Memory.read(self.storage.start, index);
-		i64 lastIdx = self.storage.count - 1;
-		if (index != lastIdx) {
-			Memory.write(self.storage.start, index, Memory.read(self.storage.start, lastIdx));
+		T removed = Memory.take(self.storage.start, index);
+		self.storage.count -= 1;
+		if (index != self.storage.count) {
+			Memory.move(Memory.offset(self.storage.start, index), Memory.offset(self.storage.start, self.storage.count), 1);
 		}
-		Memory.destroy(Memory.offset(self.storage.start, lastIdx), 1);
-		self.storage.count = lastIdx;
 		return removed;
 	}
 
@@ -168,7 +162,8 @@ public class Vector<T> implements IIterable<T> {
 		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
-		self.storage.clear();
+		Storage<T> storage = self.storage;
+		storage.shorten(0);
 	}
 
 	/// Ensures capacity for at least `minCapacity` total elements.
@@ -203,8 +198,8 @@ public class Vector<T> implements IIterable<T> {
 			}
 			self.storage.count = newLength;
 		} else if (newLength < self.storage.count) {
-			Memory.destroy(Memory.offset(self.storage.start, newLength), self.storage.count - newLength);
-			self.storage.count = newLength;
+			Storage<T> storage = self.storage;
+			storage.shorten(newLength);
 		}
 	}
 
@@ -212,10 +207,10 @@ public class Vector<T> implements IIterable<T> {
 	public void reverse() {
 		i64 lo = 0;
 		i64 hi = self.storage.count - 1;
-		while (lo < hi) {
-			T tmp = Memory.read(self.storage.start, lo);
-			Memory.write(self.storage.start, lo, Memory.read(self.storage.start, hi));
-			Memory.write(self.storage.start, hi, tmp);
+		while (lo < hi && hi < self.storage.count) {
+			T low = Memory.take(self.storage.start, lo);
+			Memory.move(Memory.offset(self.storage.start, lo), Memory.offset(self.storage.start, hi), 1);
+			Memory.initialize(self.storage.start, hi, low);
 			lo += 1;
 			hi -= 1;
 		}

@@ -12,6 +12,9 @@ class Memory {
 	/// The value in a slot.
 	@native static T read<T>(Address<T> start, i64 index);
 
+	/// Moves the value out of a slot, which is empty afterwards: nothing is retained or released.
+	@native static T take<T>(Address<T> start, i64 index);
+
 	/// Puts a value in an empty slot: nothing is released.
 	@native static void initialize<T>(Address<T> start, i64 index, T value);
 

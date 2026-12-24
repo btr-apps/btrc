@@ -247,6 +247,8 @@ native Library.Core.Memory.Memory.free;
 native Library.Core.Memory.Memory.read;
 @emit("{start}[{index}]")
 native Library.Core.Memory.Memory.read;
+@emit("{start}[{index}]")
+native Library.Core.Memory.Memory.take;
 @when(T, referenceCounted) @emit("{start}[{index}] = {T.keep}({value})")
 native Library.Core.Memory.Memory.initialize;
 @emit("{start}[{index}] = {value}")

@@ -15,6 +15,11 @@ interface IStoragePin {
 }
 
 /// `capacity` slots, of which the first `count` hold values.
+///
+/// The destructor of a value can use the container that lets the value go, and the cycle collector can run other
+/// destructors at any release. So every container makes itself whole first, without the value and with its counts
+/// right, and lets the value end last. `Memory.take` moves a value out of its slot and runs no code, `Memory.write`
+/// puts the new value in place before the old one ends, and `shorten` ends several values.
 class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity;
@@ -36,10 +41,9 @@ class Storage<T> implements IStoragePin {
 	}
 
 	~Storage() {
-		Memory.destroy(self.start, self.count);
-		Memory.free(self.start);
-		self.count = 0;
+		self.shorten(0);
 		self.capacity = 0;
+		Memory.free(self.start);
 	}
 
 	@realtime @send public void pin() {
@@ -66,11 +70,16 @@ class Storage<T> implements IStoragePin {
 		return self.capacity * elemBytes;
 	}
 
-	void clear() {
-		if (self.count > 0) {
-			Memory.destroy(self.start, self.count);
-			self.count = 0;
-		}
+	/// Ends the values from `length` on. Until the last one has ended there is no room for more than `length` values,
+	/// so a destructor that adds one gives the container new storage and doesn't write to a slot that is still to end.
+	/// The caller holds this storage in a variable, because the container can let go of it here.
+	@noThrow void shorten(i64 length) {
+		i64 ending = self.count - length;
+		i64 capacity = self.capacity;
+		self.count = length;
+		self.capacity = length;
+		Memory.destroy(Memory.offset(self.start, length), ending);
+		self.capacity = capacity;
 	}
 
 	/// Allocates a `Storage<T>` with `count` slots initialized to `value`.

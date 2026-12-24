@@ -110,6 +110,8 @@ public class Map<K : IEquatable, V> {
 				nextEntries.push(e);
 			}
 		}
+		// Held until the buckets match the new entries: see `Storage`.
+		Vector<MapEntry<K, V>?> oldEntries = self.entries;
 		self.entries = nextEntries;
 		self.dirty = false;
 		if (self.liveCount > 0) {
@@ -224,10 +226,10 @@ public class Map<K : IEquatable, V> {
 			return null;
 		}
 		V prev = e.value;
-		self.entries[idx] = null;
 		Memory.write(self.buckets.start, slot, -1);
 		self.liveCount -= 1;
 		self.dirty = true;
+		self.entries[idx] = null;
 		if (self.entries.length > 16 && self.liveCount * 2 < self.entries.length) {
 			self.compact();
 		}
@@ -236,11 +238,11 @@ public class Map<K : IEquatable, V> {
 
 	/// Removes all entries from the map.
 	public void clear() {
-		self.entries.clear();
 		self.buckets = Storage<i64>(0);
 		self.liveCount = 0;
 		self.usedSlots = 0;
 		self.dirty = false;
+		self.entries.clear();
 	}
 
 	/// The key at insertion-order `index`.

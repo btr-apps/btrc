@@ -41,7 +41,7 @@ public class RingWindow<T> implements IIterable<T> {
 
 	/// Pushes `value` as the newest element, evicting the oldest if full, in O(1) without allocating.
 	@realtime public void push(T value) {
-		Memory.write(self.slots.start, self.writePos, value);
+		i64 slot = self.writePos;
 		self.writePos += 1;
 		if (self.writePos == self.cap) {
 			self.writePos = 0;
@@ -50,6 +50,13 @@ public class RingWindow<T> implements IIterable<T> {
 			self.count += 1;
 		}
 		self.pushed += 1;
+		Memory.write(self.slots.start, slot, value);
+	}
+
+	/// The slot of the oldest element, which is `length` slots before the next one to write.
+	@inline @realtime private i64 oldestSlot() {
+		i64 slot = self.writePos - self.count;
+		return slot < 0 ? slot + self.cap : slot;
 	}
 
 	/// Reads the element at logical `index` (`0` = oldest, `length - 1` = newest).
@@ -57,8 +64,7 @@ public class RingWindow<T> implements IIterable<T> {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
-		i64 oldestPos = self.count < self.cap ? 0 : self.writePos;
-		i64 phys = oldestPos + index;
+		i64 phys = self.oldestSlot() + index;
 		if (phys >= self.cap) {
 			phys -= self.cap;
 		}
@@ -79,8 +85,7 @@ public class RingWindow<T> implements IIterable<T> {
 		if (self.count == 0) {
 			return null;
 		}
-		i64 pos = self.count < self.cap ? 0 : self.writePos;
-		return Memory.read(self.slots.start, pos);
+		return Memory.read(self.slots.start, self.oldestSlot());
 	}
 
 	/// Returns the most recently pushed element, or `null` if empty.
@@ -94,11 +99,17 @@ public class RingWindow<T> implements IIterable<T> {
 
 	/// Clears all elements from the window and releases stored references.
 	@realtime public void clear() {
-		for (i64 i = 0; i < self.cap; i += 1) {
-			Memory.write(self.slots.start, i, null);
-		}
-		self.writePos = 0;
+		i64 slot = self.oldestSlot();
+		i64 ending = self.count;
 		self.count = 0;
 		self.pushed = 0;
+		for (i64 i = 0; i < ending; i += 1) {
+			// A destructor that pushed to this slot has ended the element that was still in it.
+			i64 age = slot - self.oldestSlot();
+			if ((age < 0 ? age + self.cap : age) >= self.count) {
+				Memory.write(self.slots.start, slot, null);
+			}
+			slot = slot + 1 == self.cap ? 0 : slot + 1;
+		}
 	}
 }
