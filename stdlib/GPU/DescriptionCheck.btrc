@@ -129,28 +129,32 @@ void requireRenderPassDesc(RenderPassDesc desc) {
 		throw InvalidArgumentError(f"a render pass needs a depth attachment or up to {MAX_COLOR_ATTACHMENTS} color attachments");
 	}
 	for color in desc.colorAttachments {
-		if (color.textureId.isNone) {
-			throw InvalidArgumentError("a color attachment needs a texture");
-		}
-		requireClearColor(color.clearR, color.clearG, color.clearB, color.clearA);
+		requireColorAttachment(color);
 	}
 	if (depth != null) {
-		if (depth.textureId.isNone) {
-			throw InvalidArgumentError("a depth attachment needs a texture");
-		}
-		requireClearDepth(depth.clearDepth);
+		requireDepthStencilAttachment(depth);
 	}
 }
 
-void requireClearColor(f32 r, f32 g, f32 b, f32 a) {
-	if (!Math.isFinite(f64(r)) || !Math.isFinite(f64(g)) || !Math.isFinite(f64(b)) || !Math.isFinite(f64(a))) {
-		throw InvalidArgumentError("the components of a clear color must be finite");
+void requireColorAttachment(ColorAttachmentDesc color) {
+	if (color.textureId.isNone) {
+		throw InvalidArgumentError("a color attachment got an empty ID: give it the `id` of an open texture");
 	}
+	requireFiniteColor("clearColor", color.clearColor);
 }
 
-void requireClearDepth(f32 depth) {
+void requireDepthStencilAttachment(DepthStencilAttachmentDesc depth) {
+	if (depth.textureId.isNone) {
+		throw InvalidArgumentError("a depth attachment got an empty ID: give it the `id` of an open texture");
+	}
 	// A depth that is no number fails both comparisons.
-	if (!(depth >= 0.0 && depth <= 1.0)) {
-		throw InvalidArgumentError("clearDepth must be from 0 to 1");
+	if (!(depth.clearDepth >= 0.0 && depth.clearDepth <= 1.0)) {
+		throw InvalidArgumentError(f"clearDepth is {depth.clearDepth}, and it has to be from 0 to 1");
+	}
+}
+
+void requireFiniteColor(string what, f32x4 color) {
+	if (!Math.isFinite(f64(color.x)) || !Math.isFinite(f64(color.y)) || !Math.isFinite(f64(color.z)) || !Math.isFinite(f64(color.w))) {
+		throw InvalidArgumentError(f"{what} got {color.x}, {color.y}, {color.z}, {color.w}, and it needs finite numbers");
 	}
 }

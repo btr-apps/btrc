@@ -1,6 +1,7 @@
 //! Pool: the threads that the program has for `parallel for`, one for each processor, and how they share its work.
 
 import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.MainPosts;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
@@ -171,6 +172,8 @@ class Pool {
 	private Storage<AtomicCell<i64>> users = LineCells.room(QUEUE_PLACES);
 	/// The place of the queue whose job each seat's thread does now, plus one.
 	private Storage<i64> busyWith;
+	/// Room for the one object that has the queues of the main thread.
+	private Storage<MainPosts> forMain = Storage.withRoom<MainPosts>(1);
 
 	/// A pool for so many processors. A system without threads has none for it: there every loop runs where it is started, and
 	/// jobs wait for `runNextJob`, which needs a seat.
@@ -187,7 +190,12 @@ class Pool {
 			Memory.put(self.loops, self.loops.start, i, PoolLoop());
 			self.loops.count = i + 1;
 		}
+		Memory.put(self.forMain, self.forMain.start, 0, MainPosts());
+		self.forMain.count = 1;
 	}
+
+	/// What the threads have for the main thread, such as the results of jobs.
+	@inline @noThrow @realtime @send MainPosts posts { get => Memory.read(self.forMain.start, 0); }
 
 	/// The pool of the program. The first thread that asks makes it, and it stays as long as the program runs.
 	@blocking(threadWait) @allocates static Pool ofProgram() {

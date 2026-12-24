@@ -57,6 +57,7 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
+import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanBackend;
 import Library.GPU.VulkanHeadless;
 
@@ -75,7 +76,7 @@ void main() {
 \t\t\t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(gpu.queue.poll());
 \t\t\t\t\tif (frame == null) { gpu.queue.waitIdle(); continue; }
 \t\t\t\t\tGpuCommandEncoder enc = gpu.createCommandEncoder();
-\t\t\t\t\tenc.beginRenderPass(frame.textureId);
+\t\t\t\t\tenc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 \t\t\t\t\tenc.endRenderPass();
 \t\t\t\t\tgpu.queue.submitAndPresent(enc.finish(), chain, frame);
 \t\t\t\t\tshown += 1;

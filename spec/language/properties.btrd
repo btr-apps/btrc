@@ -157,6 +157,23 @@ Signature interfacePropertyWrite<T>(Type<T> type, Name name) {
 	@set void name(type value);
 }
 
+/// The getter that a public field gives the type, for an interface that wants a property of that name:
+///
+///     interface INamed { string name { get; } }
+///     class Track implements INamed { public const string name; ... }
+///
+/// `track.name` still reads the field. Only code that has the track as an `INamed` calls the getter.
+@reducible("@fieldGetter(type, name)") @fieldAccessor(get)
+Member fieldGetter<T>(Type<T> type, Name name) {
+	@get public type name() { return self.name; }
+}
+
+/// The setter of a public field of a class that isn't `const`, for a property with `set`.
+@reducible("@fieldSetter(type, name)") @fieldAccessor(set)
+Member fieldSetter<T>(Type<T> type, Name name) {
+	@set public void name(type value) { self.name = value; }
+}
+
 /// Reads a property of an object or value struct: `items.length` or `track.plays`.
 @irreducible("object.field", precedence = 15) @lvalue @accessor(get)
 T readProperty<O : composite, T>(O object, @memberOf(object) Function<T> field);

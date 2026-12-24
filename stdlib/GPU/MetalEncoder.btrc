@@ -77,7 +77,7 @@ class MetalEncoder {
 		self.counts = GpuCounts();
 		try {
 			for (i64 i = 0; i < cmdBuf.length; i += 1) {
-				self.command(cmdBuf, cmdBuf.ops[i]);
+				self.command(cmdBuf, cmdBuf.get(i));
 			}
 		} finally {
 			self.forget();
@@ -95,29 +95,8 @@ class MetalEncoder {
 
 	private void command(GpuCommandBuffer cmdBuf, GpuCommand cmd) {
 		switch (cmd) {
-			case GpuCommand.BeginRenderPass(target, loadOp, storeOp, r, g, b, a):
-				self.beginPass();
-				self.color(target, 0, 0, loadOp, storeOp, r, g, b, a);
-				self.startPass();
-			case GpuCommand.BeginRenderPassWithDepth(target, loadOp, storeOp, r, g, b, a, depth, depthLoad, depthStore, clearDepth):
-				self.beginPass();
-				self.color(target, 0, 0, loadOp, storeOp, r, g, b, a);
-				self.depth(DepthStencilAttachmentDesc(depth, depthLoad, depthStore, clearDepth, depthLoad, depthStore));
-				self.startPass();
-			case GpuCommand.BeginRenderPassDesc(index):
-				self.beginPass();
-				RenderPassDesc desc = cmdBuf.passDescAt(index);
-				for color in desc.colorAttachments {
-					self.color(color.textureId, color.mipLevel, color.arrayLayer, color.loadOp, color.storeOp, color.clearR, color.clearG, color.clearB, color.clearA);
-					if (!color.resolveTargetId.isNone) {
-						self.targets.resolve(self.objects.texture(color.resolveTargetId), color.resolveMipLevel, color.resolveArrayLayer, color.storeOp);
-					}
-				}
-				DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;
-				if (depth != null) {
-					self.depth(depth);
-				}
-				self.startPass();
+			case GpuCommand.BeginRenderPass(index):
+				self.beginPass(cmdBuf.passDescAt(index));
 			case GpuCommand.EndRenderPass:
 				self.batch.endActiveEncoder();
 				self.forget();
@@ -163,12 +142,12 @@ class MetalEncoder {
 			case GpuCommand.SetScissor(x, y, width, height):
 				PassClip clip = PassClip(x, y, width, height, self.passWidth, self.passHeight);
 				MTLRenderCommandEncoder_setScissorRect(self.encoder(), MTLScissorRect(u64(clip.x), u64(clip.y), u64(clip.width), u64(clip.height)));
-			case GpuCommand.SetBlendColor(r, g, b, a):
-				MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(self.encoder(), r, g, b, a);
+			case GpuCommand.SetBlendColor(color):
+				MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(self.encoder(), color.x, color.y, color.z, color.w);
 			case GpuCommand.SetStencilReference(front, back):
-				MTLRenderCommandEncoder_setStencilFrontReferenceValue_backReferenceValue(self.encoder(), front & STENCIL_MASK_ALL, back & STENCIL_MASK_ALL);
-			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				self.setDepthBias(self.encoder(), DepthBias(bias, slopeScale, clamp));
+				MTLRenderCommandEncoder_setStencilFrontReferenceValue_backReferenceValue(self.encoder(), front, back);
+			case GpuCommand.SetDepthBias(bias):
+				self.setDepthBias(self.encoder(), bias);
 			case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 				MtlObject enc = self.encoder();
 				u64 primitive = self.prepareDraw(enc, cmdBuf);
@@ -181,16 +160,14 @@ class MetalEncoder {
 			case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 				self.copyBuffer(self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
 				self.counts.copies += 1;
-			case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, width, height):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), width, height, true);
-			case GpuCommand.CopyBufferToTextureLayer(buffer, offset, pitch, texture, mip, layer, x, y, width, height):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), width, height, true);
-			case GpuCommand.CopyTextureToBuffer(texture, mip, x, y, width, height, buffer, offset, pitch):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), width, height, false);
-			case GpuCommand.CopyTextureToBufferLayer(texture, mip, layer, x, y, width, height, buffer, offset, pitch):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), width, height, false);
-			case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, width, height):
-				encodeMetalTextureCopy(self.batch, self.objects.texture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.objects.texture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
+			case GpuCommand.CopyBufferToTexture(source, target):
+				encodeMetalRowsCopy(self.batch, self.objects.buffer(source.buffer), source, self.objects.texture(target.texture), target, true);
+				self.counts.copies += 1;
+			case GpuCommand.CopyTextureToBuffer(source, target):
+				encodeMetalRowsCopy(self.batch, self.objects.buffer(target.buffer), target, self.objects.texture(source.texture), source, false);
+				self.counts.copies += 1;
+			case GpuCommand.CopyTextureToTexture(source, target):
+				encodeMetalTextureCopy(self.batch, self.objects.texture(source.texture), source, self.objects.texture(target.texture), target);
 				self.counts.copies += 1;
 			case GpuCommand.GenerateMipmaps(id):
 				MetalTextureEntry entry = self.objects.texture(id);
@@ -214,15 +191,22 @@ class MetalEncoder {
 		return enc;
 	}
 
-	private void beginPass() {
+	private void beginPass(RenderPassDesc desc) {
 		self.batch.endActiveEncoder();
 		self.targets.clear();
-	}
-
-	private void color(Handle<GpuTexture> id, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
-		MetalTextureEntry entry = self.objects.texture(id);
-		self.sizePass(entry, mipLevel);
-		self.targets.color(entry, mipLevel, layer, loadOp, storeOp, r, g, b, a);
+		for color in desc.colorAttachments {
+			MetalTextureEntry entry = self.objects.texture(color.textureId);
+			self.sizePass(entry, color.mipLevel);
+			self.targets.color(entry, color);
+			if (!color.resolveTargetId.isNone) {
+				self.targets.resolve(self.objects.texture(color.resolveTargetId), color.resolveMipLevel, color.resolveArrayLayer, color.storeOp);
+			}
+		}
+		DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;
+		if (depth != null) {
+			self.depth(depth);
+		}
+		self.startPass();
 	}
 
 	private void depth(DepthStencilAttachmentDesc desc) {
@@ -424,10 +408,5 @@ class MetalEncoder {
 		self.batch.use(src);
 		self.batch.use(dst);
 		MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(self.batch.blitEncoder(), src.buffer, u64(srcOffset), dst.buffer, u64(dstOffset), u64(count));
-	}
-
-	private void copyBufferTexture(Handle<GpuBuffer> buffer, i64 offset, i64 pitch, Handle<GpuTexture> texture, TextureRegion region, i32 width, i32 height, bool upload) {
-		encodeMetalBufferTextureCopy(self.batch, self.objects.buffer(buffer), offset, pitch, self.objects.texture(texture), region, width, height, upload);
-		self.counts.copies += 1;
 	}
 }
