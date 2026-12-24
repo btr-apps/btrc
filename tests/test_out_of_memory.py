@@ -1,7 +1,8 @@
 """Containers whose memory runs out: a call that throws OutOfMemory leaves the container as it was.
 
 The tests build with a copy of the runtime in which the program chooses the storage that there is no memory for: the
-first that a call makes, then the second, until the call makes no more.
+first that a call makes, then the second, until the call makes no more. Each time it can choose a later one too, which
+is refused to what the call does about the first error.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_out_of_memory
@@ -21,11 +22,12 @@ from btrc.build import build  # noqa: E402
 
 FAILING = """
 const i64 FAIL_AT = i64(1) << 40;
-/// From now on there is no memory for the storage with this number, counted from 1. With 0 there is memory for all. The
-/// runtime of these tests takes the number from a request for more room than there can be.
-void failAt(i64 number) {
+/// From now on there is no memory for the storage with this number, counted from 1, and then none for the one that is
+/// `again` after it. With 0 there is memory for all. The runtime of these tests takes the numbers from a request for more
+/// room than there can be.
+void failAt(i64 number, i64 again = 0) {
 	try {
-		Vector<u8> asked = Vector<u8>(FAIL_AT + number);
+		Vector<u8> asked = Vector<u8>(FAIL_AT + number + (again << 20));
 	} catch (OutOfMemory error) {}
 }
 /// Blocks of zeros beside whatever was made last. A container that writes behind its storage changes one.
@@ -152,12 +154,14 @@ class OutOfMemory(unittest.TestCase):
         text = runtime.read_text()
         for old, new in (
             ("_Thread_local int64_t btrc__allocations__ = 0;",
-             "_Thread_local int64_t btrc__allocations__ = 0;\\n_Thread_local int64_t btrc__fail_at__ = 0;"),
+             "_Thread_local int64_t btrc__allocations__ = 0;\\n_Thread_local int64_t btrc__fail_at__[2] = {{0}};"),
             ("\\tsize_t room__ = (sizeof({O.symbol})",
-             "\\textern _Thread_local int64_t btrc__fail_at__;\\n"
-             "\\tif (slots__ >= INT64_C(1) << 40) {{\\n\\t\\tbtrc__fail_at__ = slots__ - (INT64_C(1) << 40);\\n\\t\\treturn NULL;\\n\\t}}\\n"
-             "\\tif (btrc__fail_at__ > 0) {{\\n\\t\\tbtrc__fail_at__ = btrc__fail_at__ - 1;\\n"
-             "\\t\\tif (btrc__fail_at__ == 0) {{\\n\\t\\t\\treturn NULL;\\n\\t\\t}}\\n\\t}}\\n"
+             "\\textern _Thread_local int64_t btrc__fail_at__[2];\\n"
+             "\\tif (slots__ >= INT64_C(1) << 40) {{\\n\\t\\tbtrc__fail_at__[0] = slots__ & 0xFFFFF;\\n"
+             "\\t\\tbtrc__fail_at__[1] = (slots__ >> 20) & 0xFFFFF;\\n\\t\\treturn NULL;\\n\\t}}\\n"
+             "\\tif (btrc__fail_at__[0] > 0) {{\\n\\t\\tbtrc__fail_at__[0] = btrc__fail_at__[0] - 1;\\n"
+             "\\t\\tif (btrc__fail_at__[0] == 0) {{\\n\\t\\t\\tbtrc__fail_at__[0] = btrc__fail_at__[1];\\n"
+             "\\t\\t\\tbtrc__fail_at__[1] = 0;\\n\\t\\t\\treturn NULL;\\n\\t\\t}}\\n\\t}}\\n"
              "\\tsize_t room__ = (sizeof({O.symbol})"),
         ):
             assert text.count(old) == 1, old
@@ -181,13 +185,13 @@ class OutOfMemory(unittest.TestCase):
 
     def test_a_call_that_fails_changes_nothing(self):
         self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """
-/// One call with `size` numbers in the container, and with no memory for the storage with number `at`. Returns whether
-/// the call failed.
-bool isFailing(i64 kind, i64 size, bool removes, i64 at, Vector<string> wrong) {
+/// One call with `size` numbers in the container, and with no memory for the storage with number `at`, nor for the one
+/// that is `again` after it. Returns whether the call failed.
+bool isFailing(i64 kind, i64 size, bool removes, i64 at, i64 again, Vector<string> wrong) {
 	Subject subject = make(kind, End());
 	for (i64 id = 0; id < size; id += 1) { subject.add(id); }
 	bool hasFailed = false;
-	failAt(at);
+	failAt(at, again);
 	try {
 		if (removes) { subject.remove(0); } else { subject.add(size); }
 	} catch (OutOfMemory error) {
@@ -202,7 +206,7 @@ bool isFailing(i64 kind, i64 size, bool removes, i64 at, Vector<string> wrong) {
 	for (i64 id = end; id < 120; id += 1) { subject.add(id); }
 	for (i64 id = 0; id < 120; id += 1) { if (subject.has(id) != (id >= first)) { isRight = false; } }
 	if (!isRight || !beside.isClean() || subject.length() != 120 - first) {
-		wrong.push(f"{subject.name} with {size}, removes {removes}, no storage {at}");
+		wrong.push(f"{subject.name} with {size}, removes {removes}, no storage {at}, {again}");
 	}
 	return hasFailed;
 }
@@ -211,10 +215,12 @@ void main() {
 	i64 failed = 0;
 	for (i64 kind = 0; kind < KINDS; kind += 1) {
 		for (i64 size = 0; size < 100; size += 1) {
-			i64 at = 1;
-			while (isFailing(kind, size, false, at, wrong)) { at += 1; failed += 1; }
-			at = 1;
-			while (size > 0 && isFailing(kind, size, true, at, wrong)) { at += 1; failed += 1; }
+			for (i64 again = 0; again < 3; again += 1) {
+				i64 at = 1;
+				while (isFailing(kind, size, false, at, again, wrong)) { at += 1; failed += 1; }
+				at = 1;
+				while (size > 0 && isFailing(kind, size, true, at, again, wrong)) { at += 1; failed += 1; }
+			}
 		}
 	}
 	if (wrong.length > 0) { Console.print(wrong[0]); }
@@ -321,6 +327,200 @@ void main() {
 		}
 	}
 	Console.print(f"failed {failures > 50}, wrong {wrong}");
+}
+""")
+
+    # Today: `destroyed` grows while nodes are removed, so some are gone after the error and their listeners are not.
+    @unittest.expectedFailure
+    def test_a_subtree_that_is_not_destroyed(self):
+        self.prints(["failed true, wrong 0"], "UI", "UI.Tree.ViewTree UI.ControlCatalog Core.Reactive.Reactive", """
+class Heard { public i64 count = 0; }
+u64 add(ViewTree tree, u64 parent, string tag, ControlKind kind = ControlKind.Label) {
+	u64 node = tree.createNode(kind, tag);
+	tree.appendChild(parent, node);
+	return node;
+}
+/// Whether the nodes with these tags are there, in this order under their parent, and nothing else is there.
+bool hasChildren(ViewTree tree, u64 parent, string name, i64 count) {
+	u64? child = tree.firstChildOf(parent);
+	for (i64 index = 0; index < count; index += 1) {
+		string tag = f"{name} {index}";
+		if (child == null || tree.findByTag(tag) != child || tree.tagOf(child) != tag) { return false; }
+		child = tree.nextSiblingOf(child);
+	}
+	return child == null && tree.childCountOf(parent) == count;
+}
+bool isFailing(i64 size, i64 at, i64 again, Heard wrong) {
+	ReactiveGraph graph = ReactiveGraph();
+	StateCell<i64> cell = StateCell<i64>(graph, 0);
+	Heard heard = Heard();
+	ViewTree tree = ViewTree(4);
+	u64 top = tree.createNode(ControlKind.Grid, "top");
+	u64 root = add(tree, top, "root", ControlKind.Grid);
+	u64 other = add(tree, top, "other", ControlKind.Grid);
+	for (i64 index = 0; index < size; index += 1) {
+		u64 child = add(tree, root, f"child {index}");
+		tree.attachSubscription(child, cell.subscribe((i64 value) => { heard.count += 1; }));
+		if (index < 9) { add(tree, other, f"other {index}"); }
+	}
+	i64 others = Math.min(size, 9);
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		tree.destroySubtree(root);
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	cell.set(1);
+	bool isRight = heard.count == (hasFailed ? size : 0) && tree.nodeCount == others + (hasFailed ? size + 3 : 2);
+	if (hasFailed) {
+		isRight = isRight && tree.parentOf(root) == top && hasChildren(tree, root, "child", size);
+		tree.destroySubtree(root);
+	}
+	heard.count = 0;
+	cell.set(2);
+	for (i64 index = 0; index < 20; index += 1) { add(tree, top, f"new {index}"); }
+	isRight = isRight && heard.count == 0 && tree.nodeCount == others + 22 && !tree.isValid(root) && hasChildren(tree, other, "other", others);
+	wrong.count += isRight ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Heard wrong = Heard();
+	i64 failures = 0;
+	for (i64 size = 0; size < 40; size += 1) {
+		for (i64 again = 0; again < 3; again += 1) {
+			i64 at = 1;
+			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+		}
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+}
+""")
+
+    # Today: a commit closes the transaction before it has room for the step, and `undo` runs before it has room too.
+    @unittest.expectedFailure
+    def test_a_history_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "", "Core.Commands.Commands", """
+class Value { public i64 now = 0; }
+void edit(CommandHistory history, Value value) {
+	history.push(CommandRecord(history.allocateId(), "edit", () => { value.now -= 1; }, () => { value.now += 1; }));
+	value.now += 1;
+}
+/// One call for a history with `size` steps, of which `undone` are undone.
+bool isFailing(i64 call, i64 size, i64 undone, i64 at, i64 again, Value wrong) {
+	CommandHistory history = CommandHistory();
+	Value value = Value();
+	for (i64 index = 0; index < size; index += 1) { edit(history, value); }
+	for (i64 index = 0; index < undone; index += 1) { history.undo(); }
+	i64 before = value.now;
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		if (call == 0) { edit(history, value); }
+		if (call == 1) { history.transaction("many", () => { for (i64 index = 0; index < size; index += 1) { edit(history, value); } }); }
+		if (call == 2) { history.undo(); }
+		if (call == 3) { history.redo(); }
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	i64 steps = size - undone;
+	bool isRight = !history.isInTransaction;
+	if (hasFailed || (call == 2 && steps == 0) || (call == 3 && undone == 0) || (call == 1 && size == 0)) {
+		isRight = isRight && value.now == before && history.undoCount == steps && history.redoCount == undone;
+	} else if (call < 2) {
+		isRight = isRight && value.now == before + (call == 0 ? 1 : size) && history.undoCount == steps + 1 && history.redoCount == 0;
+	} else {
+		i64 more = call == 2 ? -1 : 1;
+		isRight = isRight && value.now == before + more && history.undoCount == steps + more && history.redoCount == undone - more;
+	}
+	while (history.redo()) {}
+	while (history.undo()) {}
+	wrong.now += isRight && value.now == 0 ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Value wrong = Value();
+	i64 failures = 0;
+	for (i64 call = 0; call < 4; call += 1) {
+		for (i64 size = 0; size < 36; size += 1) {
+			for (i64 undone = 0; undone <= size; undone += 1) {
+				for (i64 again = 0; again < 3; again += 1) {
+					i64 at = 1;
+					while (isFailing(call, size, undone, at, again, wrong)) { at += 1; failures += 1; }
+				}
+			}
+		}
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.now}");
+}
+""")
+
+    # Today: the tile is in the cache before its slot is written down, so the next tile gets the same slot.
+    @unittest.expectedFailure
+    def test_a_tile_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid System.WorkScheduler", """
+class Count { public i64 count = 0; }
+class Tiles {
+	public TilePyramidCache cache;
+	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
+	~Tiles() { self.cache.close(); }
+}
+/// Whether every tile in the cache is in a slot of its own, and no other slot is taken.
+bool isWhole(TilePyramidCache cache, i64 tiles) {
+	Set<i64> used = Set<i64>();
+	i64 found = 0;
+	for (i64 index = 0; index < tiles; index += 1) {
+		TileEntry? entry = cache.tile(TileKey(1, i32(index), 0));
+		if (entry == null) { continue; }
+		found += 1;
+		if (!used.add(entry.slotIndex) || entry.key.x != i32(index)) { return false; }
+	}
+	return found == cache.residentCount && found == cache.activeSlotCount;
+}
+/// One tile more for a cache with `size` of them, or more detail of the last one that `isThere`.
+bool isFailing(WorkScheduler scheduler, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
+	Tiles tiles = Tiles(TilePyramidCache(slots, 40, 100000, scheduler));
+	TilePyramidCache cache = tiles.cache;
+	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(4);
+	for (i64 index = 0; index < size; index += 1) { cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.LowRes, pixels); }
+	i32 next = i32(isThere ? size - 1 : size);
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		cache.refineTileSync(TileKey(1, next, 0), TileLodState.MidRes, pixels);
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	bool isRight = isWhole(cache, size + 1) && (cache.lodOf(TileKey(1, next, 0)) == TileLodState.MidRes) != hasFailed;
+	for (i64 index = size; index < size + 4; index += 1) {
+		cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.FullRes, pixels);
+		isRight = isRight && isWhole(cache, size + 4) && cache.lodOf(TileKey(1, i32(index), 0)) == TileLodState.FullRes;
+	}
+	wrong.count += isRight ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	WorkScheduler scheduler = WorkScheduler(1);
+	try {
+		for (i64 slots = 1; slots < 20; slots += 1) {
+			for (i64 size = 0; size < 24; size += 1) {
+				for (i64 again = 0; again < 3; again += 1) {
+					i64 at = 1;
+					while (isFailing(scheduler, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
+					at = 1;
+					while (size > 0 && isFailing(scheduler, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
+				}
+			}
+		}
+	} finally {
+		scheduler.close();
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
 }
 """)
 
