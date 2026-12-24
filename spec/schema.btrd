@@ -567,8 +567,9 @@ annotation body;
 
 /// The code in this parameter is the body of a loop: it can run more than once. An expression of
 /// the feature that has @whenTrue or @whenFalse runs after the body, as the step of a `for` loop does,
-/// so a variable that the body assigns isn't narrowed in it.
-@on(code)
+/// so a variable that the body assigns isn't narrowed in it. The word names the effect of a loop that
+/// nothing shows to end.
+@on(code) @takes(0, 1)
 annotation loop;
 
 /// The code or the expression in this parameter runs only where the expression in the named
@@ -668,15 +669,15 @@ annotation constraint;
 @words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, leftShift, rightShift, same, bitAnd, min, range)
 annotation bounds;
 
-/// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,
-/// or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
+/// On a statement around a loop, `loop`: the program says that the loop ends. Else it marks a member
+/// wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`, or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
 /// `index`, the checked function raises an error where the index isn't in range, so in a package that
 /// has @native functions the index is known to be in range after a call.
 ///
 /// On an irreducible expression that indexes a type with a length in it: `@proven(index, otherwise = name)`
 /// puts an index that isn't proven to be in range inside the reducible feature of that name, which takes
 /// the index and the length. An index that is never in range is an error.
-@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv)
+@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv, loop)
 annotation proven;
 
 /// On a `type`: declares a type alias that resolves to the named type (including generic

@@ -172,6 +172,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     if any(p.has("defaultValue") for p in feature.parameters) and not feature.default_value:
         raise LanguageError(f"{where}: @defaultValue on a parameter goes on a @defaultValue feature")
     feature.loops = any(p.has("loop") for p in feature.parameters)
+    feature.endless = next((str(each) for p in feature.parameters if p.has("loop")
+                            for each in p.annotation("loop").values), "")
     if setter:
         feature.setter_for = str(setter.values[0])
         feature.part, feature.part_call = setter.named.get("part"), setter.named.get("around")
@@ -364,7 +366,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             if feature.otherwise is None or takes.count(LENGTH) != 1 or takes.count("value") != 2:
                 raise LanguageError(f"{where}: @proven({feature.proven}) goes on an expression with a value, its index "
                                     f"and its length, and names the feature for any `otherwise`")
-        elif "code" not in takes or takes.count("Name") != need_n:
+        elif "code" not in takes or takes.count("Name") != need_n * (feature.proven != "loop"):
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     if (ar := ann("arity")) is not None:
         pname, count = ar.values
