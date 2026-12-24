@@ -13,6 +13,9 @@ import Library.Core.Vector;
 ///
 /// A loop over a map goes by an entry's number, so the body can change the map: the loop reaches an entry that the body
 /// adds, and after the body removes an entry the later ones have a number less, so the loop skips the next one.
+///
+/// A key whose `hashCode` or `==` changes while it is in the map can get lost: it may not be found any more. It does
+/// nothing else, so every search ends, and none finds another key's value.
 public class Map<K : IEquatable, V> extends KeyTable<K> {
 	Storage<V> valueStorage;
 

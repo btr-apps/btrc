@@ -60,8 +60,7 @@ abstract class KeyTable<K : IEquatable> {
 	/// Whether there are no entries.
 	@inline @realtime public bool isEmpty { get => self.keyStorage.count == 0; }
 
-	/// Moves the values to storage with room for `capacity`. The keys move after them, so when there is no memory for
-	/// either, there is room for as many values as keys.
+	/// Moves the values to storage with room for `capacity`, or throws and changes nothing.
 	abstract void growValues(i64 capacity);
 
 	/// Moves `count` values down to an index, after which the values end.
@@ -95,6 +94,16 @@ abstract class KeyTable<K : IEquatable> {
 		return (hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15;
 	}
 
+	/// The hash of a key, spread over all bits. It is a method of its own, because an error is looked for after a call.
+	@inline private static u64 hashOf(K key) {
+		return KeyTable.mix<K>(@hashWith<IHashable>(key));
+	}
+
+	/// The hash of the key at an index, for a table's first slots.
+	u64 hashAt(i64 index) {
+		return KeyTable.hashOf<K>(Memory.read(self.keyStorage.start, index));
+	}
+
 	@noThrow @inline private static u64 tagOf(u64 hash) {
 		return hash >> 56 | 0x80;
 	}
@@ -104,7 +113,7 @@ abstract class KeyTable<K : IEquatable> {
 	/// neither equals itself, as NaN. Another key is read only when half of its hash, or its tag, is the same.
 	@inline (i64, u64) find(K key) {
 		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
-			u64 hash = KeyTable.mix<K>(@hashWith<IHashable>(key));
+			u64 hash = KeyTable.hashOf<K>(key);
 			i64 changes = self.changes;
 			if (self.mask == 0) {
 				u64 differ = self.tags ^ KeyTable.tagOf<K>(hash) * EACH_BYTE_LOW;
@@ -231,8 +240,20 @@ abstract class KeyTable<K : IEquatable> {
 			}
 			capacity = count / 4 * 3;
 		}
+		// All of the new storage is there before any of it is stored.
+		Storage<K> larger = Storage.withRoom<K>(capacity);
 		self.growValues(capacity);
-		self.keyStorage = self.keyStorage.moved(capacity);
+		self.keyStorage = KeyTable.handOver<K, K>(self.keyStorage, larger);
+	}
+
+	/// Moves all values to storage that has room for them, and returns that.
+	@noThrow static Storage<T> handOver<T>(Storage<T> from, Storage<T> to) {
+		if (from.count > 0) {
+			Memory.move(to.start, from.start, from.count);
+			to.count = from.count;
+			from.count = 0;
+		}
+		return to;
 	}
 
 	/// Makes a table with `count` slots, or returns false when the program's code changed something meanwhile.
@@ -242,7 +263,7 @@ abstract class KeyTable<K : IEquatable> {
 		if (self.mask == 0) {
 			i64 changes = self.changes;
 			for (i64 index = 0; index < self.keyStorage.count; index += 1) {
-				u64 hash = KeyTable.mix<K>(@hashWith<IHashable>(Memory.read(self.keyStorage.start, index)));
+				u64 hash = self.hashAt(index);
 				if (self.changes != changes) {
 					return false;
 				}

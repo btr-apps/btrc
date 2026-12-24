@@ -23,7 +23,7 @@ public class HandleTable<T> {
 		if (capacity < 0) {
 			throw IndexError(capacity, 0);
 		}
-		self.freeSlots = Vector<i64>();
+		self.freeSlots = Vector<i64>(capacity);
 		self.values = Storage.filled<T?>(capacity, null);
 		self.generations = Storage.zeroed<u32>(capacity);
 		self.alive = Storage.zeroed<bool>(capacity);
@@ -168,6 +168,8 @@ public class HandleTable<T> {
 
 	private void grow() {
 		i64 newCap = Math.max(8, self.values.capacity * 2);
+		// There is room for every slot in the list of free ones, so `remove` and `clear` allocate nothing and can't fail.
+		self.freeSlots.reserve(newCap);
 		Storage<T?> nextVals = Storage.filled<T?>(newCap, null);
 		Storage<u32> nextGens = Storage.zeroed<u32>(newCap);
 		Storage<bool> nextAlive = Storage.zeroed<bool>(newCap);

@@ -795,8 +795,6 @@ class Key implements IHashable {
 }
 """
 
-    # Today the ninth key goes in although a hash threw, and another key can't be found any more.
-    @unittest.expectedFailure
     def test_a_hash_that_throws_loses_no_key(self):
         self.prints(["thrown true, wrong 0"], "Collections.WeightedCache", self.THROWING + """
 /// Adds a key to `count` others while the hash throws at each call in turn. Then all of them are there.
@@ -843,8 +841,6 @@ void run() {
 }
 """)
 
-    # Today a search in the cache doesn't end, or finds another key's value.
-    @unittest.expectedFailure
     def test_a_key_whose_hash_changes_gets_lost_and_nothing_else(self):
         self.prints(["wrong 0"], "Collections.WeightedCache", self.THROWING + """
 void run() {
@@ -886,8 +882,6 @@ void run() {
 }
 """)
 
-    # Today nobody hears of what a failed put evicted, and the cache keeps the values.
-    @unittest.expectedFailure
     def test_every_evicted_entry_is_heard_of_when_a_hash_throws(self):
         self.prints(["thrown true, wrong 0, 0 left"], "Collections.WeightedCache", self.THROWING + """
 class Value {

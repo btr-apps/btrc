@@ -179,8 +179,6 @@ class OutOfMemory(unittest.TestCase):
 
     COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.HandleTable Core.Collections.Deque"
 
-    # Today a cache writes behind its links after this, and a handle table loses the slot of a value that it removes.
-    @unittest.expectedFailure
     def test_a_call_that_fails_changes_nothing(self):
         self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """
 /// One call with `size` numbers in the container, and with no memory for the storage with number `at`. Returns whether
@@ -224,8 +222,6 @@ void main() {
 }
 """)
 
-    # Today a map or a cache writes behind its new storage when the call of the destructor fails halfway.
-    @unittest.expectedFailure
     def test_a_destructor_that_adds_while_clear_ends_the_entries(self):
         self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """
 void main() {
@@ -267,8 +263,6 @@ void main() {
 }
 """)
 
-    # Today nobody hears of what a failed put evicted.
-    @unittest.expectedFailure
     def test_every_evicted_entry_is_heard_of(self):
         self.prints(["failed true, wrong 0"], "", "Core.Collections.WeightedCache", """
 void main() {

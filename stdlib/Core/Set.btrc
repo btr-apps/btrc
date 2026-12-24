@@ -7,6 +7,9 @@ import Library.Core.Vector;
 
 /// Unique values, in the order in which they were added. It is a `Map` without values, and a loop over it, `remove` and
 /// `clear` do what they do there.
+///
+/// A value whose `hashCode` or `==` changes while it is in the set can get lost: it may not be found any more. It does
+/// nothing else, so every search ends.
 public class Set<T : IEquatable> extends KeyTable<T> implements IIterable<T> {
 	/// An empty set with room for `capacity` values.
 	public Set(i64 capacity = 0) {

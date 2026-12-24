@@ -40,6 +40,9 @@ struct CacheLink {
 /// The `==` and `hashCode` of a key, `onEvict` and the destructors are the program's code, and can use the cache. Such
 /// code runs only where a key is searched, where room is made and where an entry ends. The cache is whole at each of
 /// them, and `put` looks again at everything after them.
+///
+/// A key whose `hashCode` or `==` changes while it is in the cache can get lost: it may not be found any more. It does
+/// nothing else, so every search ends, and none finds another key's value.
 public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 	Storage<i64> numbers;
 	Storage<V> values;
@@ -116,12 +119,25 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 	}
 
 	/// Inserts or updates `key` with `value` and `weight`, evicting LRU entries as needed. Every evicted entry gets its
-	/// `onEvict` call, and the first error that one throws comes out of `put` after the last call.
+	/// `onEvict` call, also when `put` fails, and the first error comes out of `put` after the last call.
 	/// Returns `true` if retained, or `false` if `weight` alone exceeds `maxWeight`.
 	public bool put(K key, V value, i64 weight = 1) {
 		if (weight < 0) {
 			throw InvalidArgumentError("entry weight must be non-negative");
 		}
+		IError? failed = null;
+		bool isKept = false;
+		try {
+			isKept = self.store(key, value, weight);
+		} catch (IError error) {
+			failed = error;
+		}
+		self.endEvicted(failed);
+		return isKept;
+	}
+
+	/// Does what `put` does, except that the evicted entries are still in `evicted`, also after an error.
+	private bool store(K key, V value, i64 weight) {
 		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
 			var (slot, hash) = self.find(key);
 			i64 number = self.numberAt(slot);
@@ -145,7 +161,6 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 			if (number >= 0) {
 				self.setWeight(number, weight);
 				Memory.write(self.values.start, number, value);
-				self.endEvicted();
 				return true;
 			}
 			if (self.keyStorage.count == self.keyStorage.capacity) {
@@ -155,8 +170,10 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 			// While `clear` ends the values, there is no room beside them.
 			if (self.free < 0 && self.values.count == self.values.capacity) {
 				i64 room = Math.max(8, self.values.capacity * 2);
+				// All of the new storage is there before any of it is stored.
+				Storage<CacheLink> links = Storage.withRoom<CacheLink>(room);
 				self.values = self.values.moved(room);
-				self.links = self.links.moved(room);
+				self.links = KeyTable.handOver<K, CacheLink>(self.links, links);
 			}
 			number = self.takeNumber(hash);
 			Memory.initialize(self.values.start, number, value);
@@ -165,10 +182,8 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 			self.join(number, self.head);
 			self.join(-1, number);
 			self.setWeight(number, weight);
-			self.endEvicted();
 			return true;
 		}
-		self.endEvicted();
 		return self.giveUp() == 0;
 	}
 
@@ -184,6 +199,11 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 
 	override void growValues(i64 capacity) {
 		self.numbers = self.numbers.moved(capacity);
+	}
+
+	/// The hash that the key had when it was added, so that `slotOf` finds its slot even if it has another one now.
+	override u64 hashAt(i64 index) {
+		return Memory.read(self.links.start, Memory.read(self.numbers.start, index)).hash;
 	}
 
 	@noThrow override void moveValues(i64 to, i64 from, i64 count) {
@@ -237,6 +257,7 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 
 	/// Moves the entry that was used longest ago to `evicted`, so that it doesn't end before `put` is done.
 	private void evictLast() {
+		self.evicted.reserve(self.evicted.length + 1);
 		self.evictionCount += 1;
 		self.evicted.pushBack(self.takeEntry(self.slotOf(self.tail), self.tail));
 	}
@@ -297,9 +318,10 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 		self.join(-1, number);
 	}
 
-	/// Tells `onEvict` of each evicted entry and lets the entry end. A call that uses the cache can evict more.
-	private void endEvicted() {
-		IError? first = null;
+	/// Tells `onEvict` of each evicted entry and lets the entry end. A call that uses the cache can evict more. Then it
+	/// throws `failed`, or the first error of these calls.
+	private void endEvicted(IError? failed) {
+		IError? first = failed;
 		while (true) {
 			CacheEntry<K, V>? entry = self.evicted.popFront();
 			if (entry == null) {
