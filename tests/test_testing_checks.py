@@ -674,7 +674,7 @@ class Drive(Player):
 import Library.Testing.UI.ImageDiff;
 
 void main() {
-	Image image = Image.allocateRGBA8(8, 8);
+	Image image = Image.allocate(8, 8);
 	try {
 		ImageDiff.assertVisualChange(image, image, 0.0);
 	} catch (InvalidArgumentError wrong) {

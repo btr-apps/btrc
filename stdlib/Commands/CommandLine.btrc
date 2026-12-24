@@ -52,11 +52,11 @@ public class CommandLine {
 	public string version;
 	/// The commands that it runs.
 	public Commands commands;
-	/// The program's own options, as the last call of `run` was given them. A command reads them here.
+	/// The program's own options, as the last call of `run` was given them. A command can keep this object and read them there.
 	public CommandArguments options = CommandArguments();
 	/// Holds the parameters of the program's own options.
 	private Command program;
-	private Command? standard;
+	private string standardName;
 
 	/// Without a command's name, the words are arguments of the command `standard`, if there is one.
 	public CommandLine(string name, Commands commands, string summary = "", string version = "", Vector<CommandParameter>? options = null, string standard = "") {
@@ -65,18 +65,13 @@ public class CommandLine {
 		self.summary = summary;
 		self.version = version;
 		self.program = Command(name, parameters = options);
-		self.standard = null;
-		if (!standard.isEmpty) {
-			Command? found = commands.find(standard);
-			if (found == null) {
-				throw InvalidArgumentError(f"there is no command '{standard}'");
-			}
-			self.standard = found;
-		}
+		self.standardName = standard;
 	}
 
+	private Command? standard { get => self.commands.find(self.standardName); }
+
 	/// Runs what the words ask for, and returns the exit code: 0 when it's done, 1 when the command failed, and 2 when the words
-	/// were wrong and nothing ran. The program's name isn't one of the words. A text that the command answers is printed as it
+	/// were wrong, or the command refused one with an `InvalidArgumentError`. The program's name isn't one of the words. A text that the command answers is printed as it
 	/// is, and any other value as JSON.
 	public i32 run(Vector<string> words) {
 		CommandCall call = CommandCall();
@@ -90,7 +85,7 @@ public class CommandLine {
 				Console.print(f"{self.name} {self.version}");
 				return 0;
 			}
-			self.options = CommandArguments.check(self.program, call.options);
+			self.options.values = CommandArguments.check(self.program, call.options).values;
 			Command? command = call.command;
 			if (command == null) {
 				throw CommandLineError(f"a command is missing: `{self.name} --help` lists them");
@@ -109,6 +104,9 @@ public class CommandLine {
 				Console.print(JSON.asString(result) || JSON.stringify(result, sortKeys = true));
 			}
 			return 0;
+		} catch (InvalidArgumentError error) {
+			string.printError(f"{self.name}: {error.message()}");
+			return 2;
 		} catch (IError error) {
 			string.printError(f"{self.name}: {error.message()}");
 			return 1;
