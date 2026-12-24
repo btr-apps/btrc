@@ -50,8 +50,9 @@ class Env:
     """What is known at one place in a function: the lowest and highest value of each variable, facts
     about several, sums that aren't 0, and the class of the object in a variable. `types` has the
     lowest and highest value that each variable can ever have, and every place shares it. `settled` is
-    whether what the code at this place reads through a variable is still so when that code has run."""
-    __slots__ = ("iv", "facts", "unequal", "concrete", "types", "settled")
+    whether what the code at this place reads through a variable is still so when that code has run, and
+    `impossible` whether two of the facts contradict each other, so that no program gets here."""
+    __slots__ = ("iv", "facts", "unequal", "concrete", "types", "settled", "impossible")
 
     def __init__(self, iv=None, facts=None, unequal=(), concrete=None, types=None):
         self.iv: dict = dict(iv or ())
@@ -59,11 +60,11 @@ class Env:
         self.unequal: list[Sum] = list(unequal)
         self.concrete: dict = dict(concrete or ())
         self.types: dict = {} if types is None else types
-        self.settled = True
+        self.settled, self.impossible = True, False
 
     def copy(self) -> Env:
         made = Env(self.iv, self.facts, self.unequal, self.concrete, self.types)
-        made.settled = self.settled
+        made.settled, made.impossible = self.settled, self.impossible
         return made
 
     def range(self, product: tuple) -> tuple[int, int]:
@@ -157,8 +158,9 @@ class Env:
 
 
 def join(envs: Iterable[Env]) -> Env:
-    """What is known after one of several paths: what is known at the end of each."""
-    first, *others = envs
+    """What is known after one of several paths: what is known at the end of each that a program can take."""
+    every = list(envs)
+    first, *others = [each for each in every if not each.impossible] or every[:1]
     made = first.copy()
     for each in others:
         both = {name: min(fact, each.facts[name], key=lambda one: one[1])

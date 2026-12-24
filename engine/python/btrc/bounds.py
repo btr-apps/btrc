@@ -11,8 +11,8 @@ from .flow_analysis import ends, every, variable
 from .inequalities import Env, join
 from .inference import Core
 from .intervals import (
-    among, assigned_fields, assigned_locals, call_parts, changes, eval_cond, eval_iv, expr_key, forget, form,
-    getter_key, guards, is_pure_expr, may_mutate_props, not_eq, owner, proves_lt, refine, rooted, settled, type_iv,
+    among, assigned_fields, assigned_locals, call_parts, changes, eval_iv, expr_key, forget, form,
+    getter_key, guards, may_mutate_props, not_eq, owner, proves_lt, refine, rooted, settled, type_iv,
     unwrap_expr,
 )
 from .releases import runs_code
@@ -248,29 +248,10 @@ def check(checker, declaration: Core) -> None:
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:
         if isinstance(code, list):
-            out_items = []
-            changed = False
             for item in code:
-                if (isinstance(item, Core) and item.values is not None and item.feature.condition is not None
-                        and not item.feature.loops):
-                    cond = item.values[item.feature.order[item.feature.condition]]
-                    then_i, else_i = guards(item.feature)
-                    if then_i is not None and is_pure_expr(cond, checker) and (
-                            static := eval_cond(cond, cur, checker)) is not None:
-                        dead_i, live_i = (else_i, then_i) if static else (then_i, else_i)
-                        if dead_i is not None:
-                            changed = True
-                            if live_i is not None:
-                                live_v = item.values[live_i]
-                                cur = walk_code(live_v, cur, ret_min)
-                                out_items.extend(live_v if isinstance(live_v, list) else [live_v])
-                            continue
                 cur = walk_code(item, cur, ret_min)
                 if runs_code(checker.types, item):  # what the statement ends goes now
                     forget(cur, None)
-                out_items.append(item)
-            if changed:
-                code[:] = out_items
             return cur
         if not isinstance(code, Core) or code.values is None:
             return cur
@@ -353,24 +334,17 @@ def check(checker, declaration: Core) -> None:
         if feat.condition is not None:
             cond = code.values[feat.order[feat.condition]]
             walk_expr(cond, cur)
-            then_i, else_i = guards(feat)
-            if (static := eval_cond(cond, cur, checker)) is not None and then_i is not None:
-                dead, live = (else_i, then_i) if static else (then_i, else_i)
-                both_end = else_i is not None and ends(code.values[then_i], "any") and ends(code.values[else_i], "any")
-                if dead is not None and not both_end:
-                    old = code.values[dead]
-                    if isinstance(old, list):
-                        code.values[dead] = []
-                    elif isinstance(old, Core) and len(old.values or ()) == 1 and isinstance(old.values[0], list):
-                        code.values[dead] = Core(old.feature, [[]], code.word)
-                return walk_code(code.values[live], cur, ret_min) if live is not None else cur
-            t_in = refine(cur, cond, True, checker)
-            e_in = refine(cur, cond, False, checker)
-            t_env = walk_code(code.values[then_i], t_in, ret_min) if then_i is not None else t_in
-            e_env = walk_code(code.values[else_i], e_in, ret_min) if else_i is not None else e_in
-            t_e = then_i is not None and ends(code.values[then_i], "any")
-            e_e = else_i is not None and ends(code.values[else_i], "any")
-            return e_env if t_e and not e_e else (t_env if e_e and not t_e else join((t_env, e_env)))
+            paths = [(i, refine(cur, cond, truth, checker)) for i, truth in zip(guards(feat), (True, False))]
+            taken = [path for path in paths if not path[1].impossible] or paths
+            for i, _ in paths if len(taken) == 1 and not all(
+                    i is not None and ends(code.values[i], "any") for i, _ in paths) else ():
+                old = code.values[i] if i not in (None, taken[0][0]) else None  # what never runs
+                if isinstance(old, list):
+                    code.values[i] = []
+                elif old is not None and len(old.values or ()) == 1 and isinstance(old.values[0], list):
+                    code.values[i] = Core(old.feature, [[]], code.word)
+            outs = [(i, env if i is None else walk_code(code.values[i], env, ret_min)) for i, env in taken]
+            return join([env for i, env in outs if i is None or not ends(code.values[i], "any")] or [outs[0][1]])
         for p, v in zip(feat.parameters, code.values):
             if p.takes == "value" and isinstance(v, Core):
                 walk_expr(v, cur)

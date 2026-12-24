@@ -322,7 +322,50 @@ i32 fromConstant(MemoryRange<i32> r) {
 """)
 
 
+    def test_either_of_two_conditions(self):
+        self.proves(["7", "3", "5"], ["either(range(8), 7)", "neither(range(8), 3)", "decided(range(8), 5)"], """
+i32 either(MemoryRange<i32> r, i64 i) {
+    if (r.length < 8 || i < 0) { return -1; }
+    if (i < 4 || i < 8) { return r[i]; }
+    return -2;
+}
+i32 neither(MemoryRange<i32> r, i64 i) {
+    if (!(i >= 0 && i < r.length)) { return -1; }
+    return r[i];
+}
+i32 decided(MemoryRange<i32> r, i64 i) {
+    if (i < 0 || i >= r.length) { return -1; }
+    i64 at = i + 1;
+    if (i > -1) { at = i; }
+    return r[at];
+}
+""")
+
+
 class Checked(Bounds):
+    def test_either_of_two_conditions(self):
+        self.keeps(["wider(range(8), 8)", "other(range(8), 8)", "one(range(8), 8)", "joined(range(8), 8)"], """
+i32 wider(MemoryRange<i32> r, i64 i) {
+    if (r.length < 8 || i < 0) { return -1; }
+    if (i < 8 || i < 9) { return r[i]; }
+    return -2;
+}
+i32 other(MemoryRange<i32> r, i64 i) {
+    if (i < 0 || i < r.length && r.length > 9) { return -1; }
+    return r[i];
+}
+i32 one(MemoryRange<i32> r, i64 i) {
+    if (i >= 0 && i > r.length) { return -1; }
+    return r[i];
+}
+i32 joined(MemoryRange<i32> r, i64 i) {
+    i64 at = 0;
+    if (i > 7) { at = i; } else { at = 7; }
+    if (at < 7) { return -1; }
+    return r[at];
+}
+""")
+
     def test_a_named_constant(self):
         self.keeps(["oneMore(range(63))", "last(range(64))", "whole(range(64))", "rounded(range(8), 16777217)"], """
 const i64 SIZE = 64;

@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 from . import layout, releases
 from .flow_analysis import every, variable
-from .inequalities import Env, Sum, number, only, plus, times
+from .inequalities import Env, Sum, join, number, only, plus, times
 from .inference import Core
 from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
@@ -209,20 +209,6 @@ def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
         isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args))
 
 
-def is_pure_expr(node: Core, checker) -> bool:
-    """Whether evaluating `node` is guaranteed free of calls, assignments, throws, and side effects."""
-    err_eff = checker.language.error_effect
-    for sub in every(node):
-        feat = sub.feature
-        if feat.assigns or feat.callable in ("apply", "statements") or feat.handles is not None:
-            return False
-        if err_eff and err_eff in feat.effects:
-            return False
-        if call_parts(sub) is not None:
-            return False
-    return True
-
-
 def form(node: Core, env: Env, checker) -> Sum | None:
     """The value of an integer expression as a sum. One that can wrap around, or that nothing is
     known about, is a number that can be any of its type."""
@@ -286,30 +272,6 @@ def compared(node: Core, op: str, env: Env, checker) -> tuple[str, Sum] | None:
     return (SWAP[op], plus(b, a, -1)) if op in ("gt", "ge") else (op, plus(a, b, -1))
 
 
-def eval_cond(node: Core, env: Env, checker) -> bool | None:
-    if not isinstance(node, Core) or node.values is None:
-        return None
-    if node.feature.logic == "negation":
-        sub = eval_cond(node.values[0], env, checker)
-        return None if sub is None else not sub
-    if node.feature.logic in ("conjunction", "disjunction"):
-        a = eval_cond(node.values[0], env, checker)
-        b = eval_cond(node.values[1], env, checker)
-        short = node.feature.logic == "disjunction"
-        if a is short or b is short:
-            return short
-        return (not short) if a is (not short) and b is (not short) else None
-    if (op := node.feature.bounds) not in FLIP or (made := compared(node, op, env, checker)) is None:
-        return None
-    op, sum = made
-    low, high = env.ends(sum)
-    if op in ("lt", "le"):
-        limit = 0 if op == "le" else -1
-        return True if high <= limit else (False if low > limit else None)
-    same = True if low == high == 0 else (False if env.nonzero(sum) else None)
-    return same if op == "eq" or same is None else not same
-
-
 def changes(code, checker) -> set[str] | None:
     """The names of the fields that running `code`, or releasing what it leaves behind, may change,
     or None where that may be any field."""
@@ -368,28 +330,32 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
         return env.copy()
     if cond.feature.logic == "negation":
         return refine(env, cond.values[0], not truth, checker)
-    if (cond.feature.logic == "conjunction" and truth) or (cond.feature.logic == "disjunction" and not truth):
-        out = refine(env, cond.values[0], truth, checker)
-        rhs = cond.values[1]
-        for loc in assigned_locals(rhs, checker.types):
+    if cond.feature.logic in ("conjunction", "disjunction"):
+        first, second = cond.values
+        last = cond.feature.logic == "conjunction"  # what the first has to be for the second to run
+        out = refine(env, first, last, checker)
+        for loc in assigned_locals(second, checker.types):
             out.drop(rooted(loc))
-        forget(out, changes(rhs, checker))
-        return refine(out, rhs, truth, checker)
+        forget(out, changes(second, checker))
+        out = refine(out, second, truth, checker)
+        return out if truth is last else join([refine(env, first, truth, checker), out])
     out, op = env.copy(), cond.feature.bounds
     if op not in FLIP or (made := compared(cond, op if truth else FLIP[op], out, checker)) is None:
         return out
     op, sum = made
-    other = plus(number(0), sum, -1)
-    if op in ("lt", "le", "eq"):
-        out.learn(plus(sum, number(1 if op == "lt" else 0)))
-        if op == "eq":
-            out.learn(other)
-    elif op == "ne":
+    (low, high), other = out.ends(sum), plus(number(0), sum, -1)
+    if op == "ne":
+        out.impossible |= low == high == 0
         for each in (sum, other):
             if out.highest(each) == 0:
                 out.learn(plus(each, number(1)))
         if sum[0] and sum[1] == sum[2]:
             out.unequal.append(sum)
+        return out
+    out.impossible |= low + (op == "lt") > 0 or op == "eq" and out.nonzero(sum)
+    out.learn(plus(sum, number(1 if op == "lt" else 0)))
+    if op == "eq":
+        out.learn(other)
     return out
 
 
