@@ -21,12 +21,15 @@ DEFINITION = re.compile(r"^([A-Za-z_]\w*)(?:\(([^)]*)\))?(.*)$")
 PARAMETER = re.compile(r"\w+(?:\s*\.\.\.)?|\.\.\.")
 SPACED = re.compile(rf"(\s?)({C_TOKEN.pattern})")
 PRAGMA = re.compile(r'(\w+)(?:\s*\(\s*"(\w+)"\s*\))?')
+PLAIN = re.compile(r"\b__(\w+)__\b")
 VARIADIC, OPTIONAL = "__VA_ARGS__", "__VA_OPT__"
 LEFT = "\0"  # ends a name that stays as it is from then on: that of a macro in its own expansion (C11 6.10.3.4p2)
+UNKNOWN = '"?"'  # the answer to a question, which has no value either
 LIMIT = f"a macro takes more than {MAX_TOKENS} steps"  # stands for its text, and has no value
 ASKS = ("pp_defined", "pp_has_include", "pp_has_include_next")
-ROLES = (*ASKS, "pp_if", "pp_ifdef", "pp_ifndef", "pp_elif", "pp_else", "pp_endif", "pp_include", "pp_include_next",
-         "pp_define", "pp_undef", "pp_pragma", "pp_error", "pp_push", "pp_pop", "pp_number")
+ROLES = (*ASKS, "pp_if", "pp_ifdef", "pp_ifndef", "pp_elif", "pp_elifdef", "pp_elifndef", "pp_else", "pp_endif",
+         "pp_include", "pp_include_next", "pp_define", "pp_undef", "pp_pragma", "pp_error", "pp_push", "pp_pop",
+         "pp_number")
 NO_MEANING = re.compile(r"(pp|has)_|(bare_)?ignored$")  # the roles of words that aren't kept if they are macros
 MAX_DEPTH = 200  # of one include in another, as in GCC
 
@@ -173,7 +176,7 @@ def expand(toks: list[str], macros: dict, hidden: frozenset[str] = frozenset(), 
             if callable(params):
                 if not call and todo and todo[-1].__class__ is not tuple:  # `defined NAME`
                     call = ["(", todo.pop(), ")"]
-                out.append(str(int(params("".join(call[1:-1]).replace(LEFT, "")))) if call else name)
+                out.append(params("".join(call[1:-1]).replace(LEFT, "")) if call else name)
                 continue
             most = len(params) if VARIADIC in params else 0
             args = arguments(call[1:-1], most) if params or len(call) > 2 else []
@@ -214,13 +217,20 @@ class Preprocessor:
         self.files, self.missing, self.children, self.parents, self.roots, self.pushed = {}, {}, {}, {}, {}, {}
         self.roles = {word: role for role in ROLES for word in conv.syntax_set(role)}
         self.s_once = conv.syntax_set("pp_once")
-        self.toks, self.marks, self.counted, self.open = [], [], 0, 0
+        self.toks, self.marks, self.counted, self.open, self.unsure = [], [], 0, 0, ""
         self.own = {name: rule["text"] for rule in conv.rules_of("compiler_header")
                     for name in rule["header"].split(",")}
+        answers = {name: {} for name in conv.syntax_set("pp_asks")}
         for name, equals, value in (each.partition("=") for each in conv.syntax.get("pp_true", ())):
-            self._define(f"{name} {value if equals else 1}")
-        for name in conv.syntax_set("pp_asks"):
-            self.macros[name] = self.shown[name] = partial(self._has, conv.syntax_set(name.strip("_"))), [], "", None
+            ask, _, about = name.partition("(")
+            if ask in answers:
+                answers[ask][about[:-1]] = value or "1"
+            else:
+                self._define(f"{name} {value if equals else 1}")
+        for ask, here in answers.items():
+            known = {name: value or "1" for name, _, value in (
+                each.partition("=") for each in conv.syntax.get(ask.strip("_"), ()))}
+            self.macros[ask] = self.shown[ask] = partial(self._has, ask, {**known, **here}), [], "", None
         for name in conv.syntax_union(*ASKS):
             self.macros[name] = partial(self._says, self.roles[name]), [], "", None
         self.place = "<memory>", None
@@ -253,14 +263,17 @@ class Preprocessor:
         parts, live, outer = [*DIRECTIVE.split(strip_comments(text)), "", ""], True, []
         for nth, (code, word, rest) in enumerate(zip(parts[::3], parts[1::3], parts[2::3])):
             if live and code:
+                self.unsure = ""
                 self.toks += expand(tokens(code), self.shown, values=self.values)
+                if self.unsure:
+                    raise BindingError("E0144", f"{self.place[0]}: {self.unsure}")
             role, rest, self.line = self.roles.get(word), rest.strip(), (text, nth)
             if role in ("pp_if", "pp_ifdef", "pp_ifndef"):
                 outer.append((live, holds := live and self._holds(role, rest)))
                 live = holds
-            elif role in ("pp_elif", "pp_else") and outer:
+            elif role in ("pp_elif", "pp_elifdef", "pp_elifndef", "pp_else") and outer:
                 before, done = outer[-1]
-                live = before and not done and (role == "pp_else" or self._holds("pp_if", rest))
+                live = before and not done and (role == "pp_else" or self._holds(role.replace("el", ""), rest))
                 outer[-1] = before, done or live
             elif role == "pp_endif" and outer:
                 live = outer.pop()[0]
@@ -348,12 +361,16 @@ class Preprocessor:
         toks, out = C_TOKEN.findall(rest), []
         if role != "pp_if":
             return (toks[0] in self.macros if toks else False) == (role == "pp_ifdef")
+        self.unsure = ""
         toks = expand(toks, self.macros)
         unsigned = not self.conv.syntax_set("pp_char_unsigned").isdisjoint(self.macros)
         for i, tok in enumerate(toks):
             if tok[0] == "'":
                 wide = i > 0 and toks[i - 1].isidentifier()  # `L'a'` holds any character, and a plain one a `char`
                 out += C_TOKEN.findall(f"({parse_char_lit(tok, wide or unsigned)})")
+                continue
+            if tok == UNKNOWN:
+                out += C_TOKEN.findall("(1 / 0)")
                 continue
             if tok.isidentifier():
                 if toks[i + 1:i + 2] and toks[i + 1][0] == "'":
@@ -363,8 +380,8 @@ class Preprocessor:
             number = tok.rstrip("uUlL")  # every integer here is as wide as they get (C11 6.10.1)
             out.append(number + "ULL"[tok.count("u") + tok.count("U") == 0:] if tok[0].isdigit() else tok)
         if (value := eval_int_typed(out, {}, max_nesting=MAX_TOKENS)) is None:
-            limit = f": {LIMIT}" if LIMIT in toks else ""
-            raise BindingError("E0144", f"{self.place[0]}: cannot decide '#if {rest}'{limit}")
+            why = LIMIT if LIMIT in toks else self.unsure
+            raise BindingError("E0144", f"{self.place[0]}: cannot decide '#if {rest}'{why and ': ' + why}")
         return value[0] != 0
 
     def _line(self, rest: str) -> str:
@@ -381,12 +398,15 @@ class Preprocessor:
             self.roles.get(word) == "pp_number" or not word and after.strip() for word, after in until(low))
         return str(low) if plain else '""'
 
-    def _says(self, ask: str, name: str) -> bool:
+    def _says(self, ask: str, name: str) -> str:
         """The answer to `defined` and to `__has_include`, which only a condition asks."""
-        return name in self.macros if ask == ASKS[0] else (
-            self._find(name, self.place[1], ask == ASKS[2])[1] is not None or ask == ASKS[1] and name[1:-1] in self.own)
+        return str(int(name in self.macros if ask == ASKS[0] else self._find(name, self.place[1], ask == ASKS[2])[1]
+                       is not None or ask == ASKS[1] and name[1:-1] in self.own))
 
-    @staticmethod
-    def _has(names: frozenset[str], name: str) -> bool:
-        """The compiler's answer to a word of `pp_asks`, to which it says yes for `names`."""
-        return name in names or (name.startswith("__") and name.endswith("__") and name[2:-2] in names)
+    def _has(self, ask: str, known: dict[str, str], name: str) -> str:
+        """The compiler's answer to a word of `pp_asks`. `known` has it for each name."""
+        if ask in self.conv.syntax_set("pp_asks_macro"):
+            name = "".join(expand(C_TOKEN.findall(name), self.macros))
+        if (found := known.get(name) or known.get(PLAIN.sub(r"\1", name))) is None:
+            self.unsure = f"what the compiler says to {ask}({name}) isn't known"
+        return found or UNKNOWN

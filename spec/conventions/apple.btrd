@@ -9,13 +9,6 @@ convention apple;
 syntax pp_include;
 @syntax("import")
 syntax pp_once;
-// Where Apple's compiler says yes and others don't.
-@syntax("analyzer_suppress", "xnu_data_size", "xnu_returns_data_pointer", "xnu_usage_semantics")
-syntax has_attribute;
-@syntax("__builtin_arm_trap", "__builtin_sponentry")
-syntax has_builtin;
-@syntax("blocks")
-syntax has_feature;
 @syntax("@interface")
 syntax objc_interface;
 @syntax("@protocol")

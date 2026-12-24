@@ -24,7 +24,7 @@ TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "androi
 if sys.platform == "darwin":
     TRIPLES.update(macos="arm64-apple-macosx14.0", ios="arm64-apple-ios17.0")
 # What the tables have for the reader's own use or, the last two, from zig, the compiler for Windows.
-OURS = ("__is_target_", "__has_ext", "_Pragma", "__clang_minor__", "_WIN32_WINNT", "__MSVCRT_VERSION__")
+OURS = ("__has_ext", "__has_declspec", "__building_module", "_Pragma", "__clang_minor__", "_WIN32_WINNT", "__MSVCRT_VERSION__")
 # What depends on the flags or the exact version of a compiler, and isn't in the tables.
 FLAGS = re.compile(r"__(NO_INLINE|NO_MATH_ERRNO|PIC|PIE|pic|pie|VERSION|(clang|wasm)_\w+)__|__GCC_HAVE_DWARF2_CFI_ASM")
 
@@ -84,14 +84,30 @@ class Preprocessor(unittest.TestCase):
     def test_a_compiler_answers_what_the_lists_of_the_conventions_say(self):
         for target in TRIPLES:
             reader = self.reader(target)
-            asks = [f"{ask}({name})" for ask in ("__has_attribute", "__has_builtin", "__has_feature")
-                    for name in (*reader.conv.syntax[ask.strip("_")], "no_such_name")]
-            asks += [f"__is_target_{ask}" for ask in ("os(macos)", "os(ios)", "vendor(apple)")]
-            source = "".join(f"#if {ask}\nyes({i})\n#endif\n" for i, ask in enumerate(asks))
-            says = {int(number) for number in re.findall(r"yes\((\d+)\)", self.clang(target, source, "-P"))}
+            asks = [f"{ask}({name})" for ask in sorted(reader.conv.syntax_set("pp_asks"))
+                    for name in reader.macros[ask][0].args[1]]
+            asks += [f"__has_{ask}" for ask in ("attribute(__unused__)", "c_attribute(__gnu__::__cold__)", "extension(c_atomic)")]
+            self.assertGreater(len(asks), 2400)
+            source = "".join(f'"{i}" {ask}\n' for i, ask in enumerate(asks))
+            others = ["__building_module(Darwin)", "__has_declspec_attribute(dllexport)"]
+            source += "".join(f'#if {ask}\n"{i}" 1\n#else\n"{i}" 0\n#endif\n' for i, ask in enumerate(others, len(asks)))
+            asks += others
+            says = dict(re.findall(r'"(\d+)" +(\d+)', self.clang(target, source, "-P")))
             reader.text(source)
-            found = {int(tok) for tok in reader.toks if tok.isdigit()}
-            self.assertEqual([], [asks[i] for i in sorted(says ^ found)], target)
+            found = dict(zip(reader.toks[::2], reader.toks[1::2]))
+            self.assertEqual({}, {ask: (says.get(str(i)), found.get(f'"{i}"')) for i, ask in enumerate(asks)
+                                  if says.get(str(i)) != found.get(f'"{i}"')}, target)
+
+    def test_a_question_without_a_known_answer_is_an_error(self):
+        reader = self.reader("linux")
+        for ask in ("__has_attribute(no_such)", "__has_builtin(no_such)", "__has_c_attribute(gnu::no_such)", "__has_feature(no_such)",
+                    '__has_warning("-Wno-such")', "__is_identifier(int)"):
+            message = f"what the compiler says to {ask} isn't known"
+            with self.assertRaisesRegex(conventions.BindingError, re.escape(f"cannot decide '#if {ask}': {message}")):
+                reader.text(f"#if {ask}\n#endif\n")
+            with self.assertRaisesRegex(conventions.BindingError, re.escape(message)):
+                reader.text(f"#define KNOWS(x) x\nint a[KNOWS({ask})];\n")
+            reader.text(f"#if 0 && {ask}\n#endif\n#if 0\n#if {ask}\n#endif\n#elif 1\n#elif {ask}\n#endif\n#define UNUSED {ask}\n")
 
     @unittest.mock.patch.dict(os.environ, SDKROOT="")  # a system's headers add to these, and clang skips them without a host
     def test_a_header_of_the_compiler_defines_what_the_conventions_say(self):
@@ -117,11 +133,14 @@ class Preprocessor(unittest.TestCase):
             '#define PICK(a, b, c, n, ...) n\n#define COUNT(...) PICK(__VA_ARGS__, 3, 2, 1)\n#define SELF (SELF + 1)\n'
             '#define REST(a, b...) (a, b)\n#define MORE(a, ...) (a, ## __VA_ARGS__)\nint more MORE(REST(1, 2), REST(3, 4, 5));\n'
             '#define IF_0(x)\n#define IF_1(x) x\n#define IF_HAS(what) JOIN(IF_, __has_attribute(what))(__attribute__((what)))\n'
-            'IF_HAS(unused) int known;\nIF_HAS(no_such_name) int unknown;\n'
+            'IF_HAS(unused) int known;\nIF_HAS(optimize) int unknown;\n'
             '#define EMPTY\n#define NAMED(x) JOIN(x, _named) EMPTY\n#define LATER NAMED\n#define NEXT <next.h>\n'
             '#if defined JOIN && !defined(NOTHING) && COUNT(a, (b, c)) == 2\nint JOIN(a, 1) = SELF;\n#endif\n'
             '#if \'a\' == 97 && L\'\\xff\' == 255 && \'\\xff\' < 0\nint chars;\n#elif 1\nint other;\n#endif\n'
             '#if (-1 > 0u) && (1 ? -1 : 0u) > 0 && 0x7fffffffffffffff + 1u > 0 && ~0 == -1\nint wide;\n#endif\n'
+            '#define SELDOM cold\n#if __has_attribute(SELDOM) && __has_c_attribute(gnu::SELDOM)\nint seldom;\n#endif\n#define cold hot_\n'
+            '#ifdef NOTHING\n#elifdef JOIN\nint joins;\n#elifndef NOTHING\nint nothing;\n#endif\n'
+            '#if 0\n#elifndef JOIN\nint nothing;\n#elifdef NOTHING\nint nothing;\n#else\nint joins;\n#endif\n'
             '#if 0\n#if 1 / 0\nint never;\n#endif\n#else\nconst char *text = TEXT(a "b\\n" c);\n#endif\n'
             'int LATER (one)\n, NAMED\n(two), LATER;\n#undef COUNT\n#ifdef COUNT\nint counted;\n#endif\n'
             '#include "once.h"\n#include "once.h"\n#include NEXT\n'
