@@ -23,6 +23,14 @@ class VirtualDevice {
 			self.played.push([]);
 		}
 	}
+
+	void setDefault(bool isInput, bool isDefault) {
+		if (isInput) {
+			self.device.inputs.isDefault = isDefault;
+		} else {
+			self.device.outputs.isDefault = isDefault;
+		}
+	}
 }
 
 /// The audio thread of a virtual device: it calls back when the backend's time has come.
@@ -165,13 +173,13 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 	public void setDefault(string id, bool isInput) {
 		VirtualDevice device = self.require(id);
 		self.clearDefault(isInput);
-		device.device.channels(isInput).isDefault = true;
+		device.setDefault(isInput, true);
 		self.version += 1;
 	}
 
 	private void clearDefault(bool isInput) {
 		for other in self.known {
-			other.device.channels(isInput).isDefault = false;
+			other.setDefault(isInput, false);
 		}
 	}
 
