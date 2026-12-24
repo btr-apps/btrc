@@ -1,6 +1,6 @@
 //! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets, `ITransport`).
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteStream;
 import Library.Net.ConnectRace;
 import Library.Net.Dns;
 import Library.Net.IpAddr;
@@ -10,10 +10,8 @@ import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 import Library.System.Clock;
 
-const i64 TCP_READ_CHUNK = 16384;
-
 /// Owned, deterministically closed TCP stream connection (`@closes`, IPv4 + IPv6, implements `ITransport`).
-public class TcpStream implements ITransport {
+public class TcpStream extends ByteStream implements ITransport {
 	private PlatformRawSocket sock;
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
@@ -68,7 +66,7 @@ public class TcpStream implements ITransport {
 	}
 
 	/// Reads up to `buffer.length` bytes within the read time-out. Returns `0` on EOF.
-	public i64 read(MemoryRange<u8> buffer) {
+	public override i64 read(MemoryRange<u8> buffer) {
 		return self.sock.read(buffer, self.readDeadline());
 	}
 
@@ -84,39 +82,8 @@ public class TcpStream implements ITransport {
 	}
 
 	/// Writes as much of `data` as there is room for, and at least one byte, within the write time-out.
-	public i64 write(MemoryRange<u8> data) {
+	public override i64 write(MemoryRange<u8> data) {
 		return self.sock.write(data, self.writeDeadline());
-	}
-
-	/// Reads exactly `count` bytes, throwing `PlatformError` if the peer closes early.
-	public MemoryRange<u8> readExact(i64 count) {
-		if (count < 0) {
-			throw InvalidArgumentError("readExact count must be non-negative");
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
-		i64 offset = 0;
-		while (offset < count) {
-			i64 n = self.read(offset == 0 ? out : out.sliceFrom(offset));
-			if (n == 0) {
-				throw PlatformError("readExact", kind = ErrorKind.BrokenPipe, detail = "unexpected EOF on TCP stream");
-			}
-			offset += n;
-		}
-		return out;
-	}
-
-	/// Reads until the peer closes the connection and returns all received bytes.
-	public MemoryRange<u8> readAll() {
-		ByteBuffer acc = ByteBuffer();
-		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TCP_READ_CHUNK);
-		while (true) {
-			i64 n = self.read(chunk);
-			if (n <= 0) {
-				break;
-			}
-			acc.writeBytes(chunk.slice(0, n));
-		}
-		return acc.toMemoryRange();
 	}
 
 	/// When a write that starts now has to be done, as a time of `Clock.monotonicNanos()`, or null for no limit.
@@ -127,7 +94,7 @@ public class TcpStream implements ITransport {
 	/// Writes every byte in `data` within the write time-out. After a time-out the peer may have some of it.
 	///
 	/// Allocates nothing if the system takes all of it at once. Each time it takes only a part, the rest needs a new view.
-	public void writeAll(MemoryRange<u8> data) {
+	public override void writeAll(MemoryRange<u8> data) {
 		self.writeAllBefore(data, self.writeDeadline());
 	}
 
@@ -161,11 +128,6 @@ public class TcpStream implements ITransport {
 			}
 		}
 		return offset;
-	}
-
-	/// Writes UTF-8 `text` completely to the stream.
-	public void writeText(string text) {
-		self.writeAll(text.toBytes());
 	}
 
 	/// Half-closes or fully shuts down the stream.

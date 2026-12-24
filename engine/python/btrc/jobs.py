@@ -306,7 +306,7 @@ class Declarations:
             each["tree"] = written(each["tree"])
             each["hash"] = key(each["tree"])
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
-                "has_forbids": any(d["declares"].get("forbids") or "Forbids" in d["mentions"]
+                "has_forbids": any(d["declares"].get("forbids") or {"Forbids", "Annotation"} & {*d["mentions"]}
                                    for d in self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:

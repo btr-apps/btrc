@@ -1,9 +1,9 @@
 //! ViewTree: dense SoA retained UI tree over `HandleAllocator` with `u64` dirty-property bitmasks,
 //! unified Z-layered `Grid` track & placement properties, `Viewport` camera metadata, and
-//! automatic per-node `Reactive.Subscription` cleanup on unmount.
+//! the bindings of each node, which end with it.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Reactive.Bindings;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
@@ -46,7 +46,6 @@ public class ViewTree {
 	i64 dirtyCount = 0;
 	bool reconciling = false;
 	Map<string, Handle<View>> tagIndex;
-	NodeSubTable nodeSubs;
 
 	/// Creates a retained `ViewTree` with `initialCapacity` preallocated node slots.
 	public ViewTree(i64 initialCapacity = 128) {
@@ -57,7 +56,6 @@ public class ViewTree {
 		self.handles = HandleAllocator<View>(c);
 		self.store = NodeStorage(c);
 		self.tagIndex = Map<string, Handle<View>>(c);
-		self.nodeSubs = NodeSubTable();
 	}
 
 	@inline @realtime @range(min = 0) public i64 nodeCount { get {
@@ -146,34 +144,54 @@ public class ViewTree {
 		}
 	}
 
-	/// Attaches reactive `Subscription` `sub` to `handle`; closed automatically when `handle` is destroyed.
-	public void attachSubscription(Handle<View> handle, @closes Subscription sub) {
-		// Making the entry can run a destructor that uses this tree, so the node is looked up after that.
-		BoundSubNode entry = BoundSubNode(sub, null);
-		if (!self.isValid(handle)) {
-			entry.closeAll();
-			throw InvalidArgumentError("stale or invalid ViewTree node handle");
+	/// Lets `binding` end with `node`. When this throws, the binding is closed.
+	public void attachBinding(Handle<View> node, Binding binding) {
+		try {
+			// Making the entry can run a destructor that uses this tree, so the node is looked up after that.
+			NodeBinding entry = NodeBinding(binding);
+			i64 slot = self.requireSlot(node);
+			NodeBinding? next = self.store.bindings[slot];
+			while (next != null && next.binding.isClosed) {
+				next = next.next;
+			}
+			entry.next = next;
+			self.store.bindings[slot] = entry;
+		} catch (IError error) {
+			binding.close();
+			throw error;
 		}
-		self.nodeSubs.attach(handle, entry);
 	}
 
-	/// Closes and detaches every reactive `Subscription` bound to `handle`.
-	public i64 clearSubscriptions(Handle<View> handle) {
-		return self.nodeSubs.clearHandle(handle);
+	/// Closes the bindings of `node`, which stays.
+	public void closeBindings(Handle<View> node) {
+		NodeBinding.closeAll(self.store.takeBindings(self.requireSlot(node), null));
 	}
 
-	/// Closes and detaches every reactive `Subscription` across all nodes in this tree.
-	@noThrow public i64 clearAllSubscriptions() {
-		return self.nodeSubs.clearAll();
+	/// Closes the bindings of all nodes. What a function kept ends with its binding, and its destructor can use this tree. So
+	/// no node has a binding by then.
+	public void closeAllBindings() {
+		NodeBinding? all = null;
+		for (i64 slot = 0; slot < self.store.cap; slot += 1) {
+			all = self.store.takeBindings(slot, all);
+		}
+		NodeBinding.closeAll(all);
 	}
 
 	~ViewTree() {
-		self.clearAllSubscriptions();
+		try {
+			self.closeAllBindings();
+		} catch (IError ignored) {}
 	}
 
-	/// Number of reactive subscriptions currently attached to `handle`.
-	public i64 subscriptionCountOf(Handle<View> handle) {
-		return self.nodeSubs.countOf(handle);
+	/// How many open bindings `node` has.
+	public i64 bindingCountOf(Handle<View> node) {
+		i64 count = 0;
+		NodeBinding? entry = self.isValid(node) ? self.store.bindings[self.requireSlot(node)] : null;
+		while (entry != null) {
+			count += entry.binding.isClosed ? 0 : 1;
+			entry = entry.next;
+		}
+		return count;
 	}
 
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
@@ -267,8 +285,7 @@ public class ViewTree {
 		self.markDirtySlot(cSlot, PROP_BIT_LAYOUT);
 	}
 
-	/// Destroys `root` and every descendant, closing all attached reactive subscriptions and invalidating handles. The
-	/// subscriptions close after all of these nodes are gone. It needs no memory.
+	/// Destroys `root` and every node in it. Their bindings close after all of these nodes are gone. It needs no memory.
 	public void destroySubtree(Handle<View> root) {
 		self.freeSlotsFrom(self.takeSubtree(root));
 	}
@@ -280,7 +297,7 @@ public class ViewTree {
 		self.detachSlot(slot);
 		i64 taken = -1;
 		i64 last = slot;
-		BoundSubNode? subscriptions = null;
+		NodeBinding? bindings = null;
 		while (slot >= 0) {
 			// The children of a node are a list already, so they join the end of the list of nodes that is walked here.
 			i64 child = self.store.firstChildren[slot];
@@ -295,16 +312,14 @@ public class ViewTree {
 				self.tagIndex.remove(tag);
 			}
 			self.store.slotHandles[slot] = Handle();
-			subscriptions = self.nodeSubs.takeBefore(subscriptions, handle);
+			bindings = self.store.takeBindings(slot, bindings);
 			self.liveNodes -= 1;
 			self.store.nextSiblings[slot] = taken;
 			taken = slot;
 			slot = next;
 		}
-		// What a listener kept ends with its subscription, and its destructor can use this tree. So the nodes are gone by then.
-		if (subscriptions != null) {
-			subscriptions.closeAll();
-		}
+		// What a function kept ends with its binding, and its destructor can use this tree. So the nodes are gone by then.
+		NodeBinding.closeAll(bindings);
 		return taken;
 	}
 

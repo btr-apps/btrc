@@ -147,7 +147,7 @@ def report(run, path: str, own: dict, made: dict):
         files = yield [("parse", each) for each in sorted(
             {path, *(table["names"][field.rsplit(".", 2)[0]] for field in fields)})]
         names = {field.rpartition(".")[2] for field in fields}
-        if not any(names.intersection(each["mentions"].get("Assigned", ())) for file in files
+        if not any(names.intersection(each["mentions"].get("AssignedAnywhere", ())) for file in files
                    for each in file["declarations"] if each["hash"] != own["hash"]):
             found.append(error)
     return found

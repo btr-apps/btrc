@@ -1,0 +1,402 @@
+//! Commands: every command of a program with the function that does it, the only way to run one, and undo.
+
+import Library.Commands.Command;
+import Library.Commands.CommandArguments;
+import Library.Commands.CommandHistory;
+import Library.Commands.CommandJournal;
+import Library.Core.Data.JSON;
+
+const i64 UNDO_LIMIT = 512;
+const i64 JOURNAL_LIMIT = 4096;
+
+/// Thrown for a command that somebody has to agree to, when nobody has. Ask, and run it again with `confirmed = true`.
+public class ConfirmationError extends Error {
+	public Command command;
+
+	public ConfirmationError(Command command) {
+		super(f"'{command.name}' needs a confirmation");
+		self.command = command;
+	}
+}
+
+/// A command and the function that does it.
+struct RegisteredCommand {
+	Command command;
+	Function<JSONValue(CommandArguments)> handler;
+
+	RegisteredCommand(Command command, Function<JSONValue(CommandArguments)> handler) {
+		self.command = command;
+		self.handler = handler;
+	}
+}
+
+/// A command that ran in a transaction, for the journal.
+struct LoggedCommand {
+	string name;
+	string arguments;
+
+	LoggedCommand(string name, string arguments) {
+		self.name = name;
+		self.arguments = arguments;
+	}
+}
+
+/// Every command of a program. A menu, a button, a shortcut, the command line and MCP all run one with `execute`, so all of
+/// them can do the same, and undo knows of each.
+///
+/// ```btrc
+/// import Library.Commands.{Command, Commands};
+/// import Library.Core.Data.JSON;
+///
+/// void main() {
+/// 	Commands commands = Commands();
+/// 	Vector<string> layers = [];
+/// 	commands.register(Command("layer.add", "Add Layer", parameters = [CommandParameter("name")]), (args) => {
+/// 		string name = args.text("name");
+/// 		layers.push(name);
+/// 		commands.record(() => { layers.pop(); }, () => { layers.push(name); });
+/// 		return JSONValue.Int(layers.length);
+/// 	});
+/// 	commands.execute("layer.add", {"name": JSONValue.Text("Sky")});
+/// 	commands.undo();
+/// 	Console.print(layers.length); // => 0
+/// }
+/// ```
+///
+/// A function that changes something says how to take it back, with `record`. All that a command records, and all that the
+/// commands record that it runs itself, is one step of undo. When it throws, that is taken back at once.
+///
+/// While something is dragged, `preview` changes it again and again, `keepPreview` makes one step of it all, and
+/// `dropPreview` takes it back.
+public class Commands {
+	private Map<string, RegisteredCommand> registered = Map<string, RegisteredCommand>();
+	private Vector<Command> inOrder = [];
+	private CommandHistory history;
+	/// Which commands ran, in their order.
+	public CommandJournal journal;
+	/// What the open run has recorded: a command, a transaction or a preview. Null when none is open.
+	private UndoEntry? open = null;
+	/// The name of the open run, if it's a preview.
+	private string? previewed = null;
+	/// The commands of the open transaction, or null when the open run is none.
+	private Vector<LoggedCommand>? logged = null;
+	private bool running = false;
+	private bool undoing = false;
+	/// How many commands are running inside the one that opened the run.
+	private i64 depth = 0;
+	/// Whether the command that opened the run can't be undone, so that it may run others like it.
+	private bool destroys = false;
+	private i64 runs = 0;
+	private i64 changes = 0;
+
+	/// Keeps the last `undoLimit` steps, and the last `journalLimit` entries of the journal.
+	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
+		self.history = CommandHistory(undoLimit);
+		self.journal = CommandJournal(journalLimit);
+	}
+
+	/// Adds a command and the function that does it. A command of the same name is replaced.
+	public void register(Command command, Function<JSONValue(CommandArguments)> handler) {
+		bool replaces = self.registered.has(command.name);
+		self.registered[command.name] = RegisteredCommand(command, handler);
+		if (!replaces) {
+			self.inOrder.push(command);
+			return;
+		}
+		for (i64 i = 0; i < self.inOrder.length; i += 1) {
+			if (self.inOrder[i].name == command.name) {
+				self.inOrder[i] = command;
+			}
+		}
+	}
+
+	/// Adds a command that takes no arguments and answers nothing, and returns it.
+	public Command action(string name, string label, Function<void()> run, string shortcut = "", string menu = "") {
+		Command command = Command(name, label, shortcut = shortcut, menu = menu);
+		self.register(command, (args) => {
+			run();
+			return JSONValue.Null;
+		});
+		return command;
+	}
+
+	/// The command called `name`, or null.
+	public Command? find(string name) {
+		return self.registered[name].command;
+	}
+
+	/// All commands, in the order they were registered.
+	public Vector<Command> all() {
+		return self.inOrder.clone();
+	}
+
+	/// Runs a command and returns what it answers. Its arguments are checked first. Inside another command, it's a part of that
+	/// one.
+	public JSONValue execute(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
+		RegisteredCommand? found = self.registered[name];
+		if (found == null) {
+			throw InvalidArgumentError(f"there is no command '{name}'");
+		}
+		Command command = found.command;
+		CommandArguments values = CommandArguments.check(command, arguments);
+		if (command.needsConfirmation && !confirmed) {
+			throw ConfirmationError(command);
+		}
+		if (self.running) {
+			return self.executeInside(found, values);
+		}
+		string given = JSON.stringify(JSONValue.Object(values.values), sortKeys = true);
+		UndoEntry entry = self.begin(command.name, command.label, command.destructive);
+		JSONValue result = JSONValue.Null;
+		try {
+			result = found.handler(values);
+		} catch (IError error) {
+			throw self.cancel(entry, error);
+		}
+		self.end();
+		self.journal.add(command.destructive ? JournalKind.Destroy : JournalKind.Run, command.name, given);
+		self.changes += 1;
+		if (command.destructive) {
+			self.history.clear();
+		} else if (!entry.steps.isEmpty) {
+			self.history.add(entry);
+		}
+		return result;
+	}
+
+	private JSONValue executeInside(RegisteredCommand each, CommandArguments values) {
+		UndoEntry entry = self.openRun();
+		Command command = each.command;
+		if (command.destructive && !self.destroys) {
+			throw StateError(f"'{command.name}' can't be undone, so it can't run inside something that can");
+		}
+		i64 before = entry.steps.length;
+		Vector<LoggedCommand>? log = self.depth == 0 ? self.logged : null;
+		LoggedCommand? line = log != null ? LoggedCommand(command.name, JSON.stringify(JSONValue.Object(values.values), sortKeys = true)) : null;
+		self.depth += 1;
+		try {
+			JSONValue result = each.handler(values);
+			if (log != null && line != null) {
+				log.push(line);
+			}
+			return result;
+		} catch (IError error) {
+			throw self.takeBack(entry, error, before);
+		} finally {
+			self.depth -= 1;
+		}
+	}
+
+	/// Runs `body`, and makes one step of undo of all the commands that it runs and all that it records. When it throws, all of
+	/// that is taken back.
+	public void transaction(string label, Function<void()> body) {
+		if (self.running) {
+			UndoEntry outer = self.openRun();
+			i64 before = outer.steps.length;
+			try {
+				body();
+			} catch (IError error) {
+				throw self.takeBack(outer, error, before);
+			}
+			return;
+		}
+		Vector<LoggedCommand> log = [];
+		UndoEntry entry = self.begin("", label, false);
+		self.logged = log;
+		try {
+			body();
+		} catch (IError error) {
+			throw self.cancel(entry, error);
+		}
+		self.end();
+		for each in log {
+			self.journal.add(JournalKind.Run, each.name, each.arguments);
+		}
+		if (!log.isEmpty || !entry.steps.isEmpty) {
+			self.changes += 1;
+		}
+		if (!entry.steps.isEmpty) {
+			self.history.add(entry);
+		}
+	}
+
+	/// Says how to take back what the running command has just changed, and how to make the change again. Neither function may
+	/// run a command.
+	public void record(Function<void()> undo, Function<void()> redo) {
+		if (!self.isRunning) {
+			throw StateError("only a command that is running can record a step");
+		}
+		self.openRun().steps.push(UndoStep(undo, redo));
+	}
+
+	/// Whether `record` can be called: a command, a transaction or the function of a preview is running.
+	@inline @realtime public bool isRunning { get => self.running && !self.undoing; }
+
+	/// Another number for each run. All calls of `preview` for one drag have the same, so a value needs to record its old state
+	/// only once for each number.
+	@inline @realtime public i64 runNumber { get => self.runs; }
+
+	/// Counts every change: a command that ran, an undo and a redo.
+	@inline @realtime public i64 revision { get => self.changes; }
+
+	@inline @realtime @range(min = 0) public i64 undoCount { get => self.history.undoCount; }
+	@inline @realtime @range(min = 0) public i64 redoCount { get => self.history.redoCount; }
+
+	/// The label of what `undo` would undo, or null when there is nothing: "Undo Rename Layer" in a menu.
+	public string? undoLabel { get => self.history.lastDone.label; }
+
+	/// The label of what `redo` would make again, or null when there is nothing.
+	public string? redoLabel { get => self.history.lastUndone.label; }
+
+	/// Undoes the last step. False when there is none. An open preview is dropped first.
+	public bool undo() {
+		return self.step(JournalKind.Undo);
+	}
+
+	/// Makes the step again that was undone last. False when there is none. An open preview is dropped first.
+	public bool redo() {
+		return self.step(JournalKind.Redo);
+	}
+
+	private bool step(JournalKind kind) {
+		if (self.running || self.undoing) {
+			throw StateError("nothing can be undone or redone while a command runs");
+		}
+		self.dropOpenPreview();
+		bool undoes = kind == JournalKind.Undo;
+		UndoEntry? entry = undoes ? self.history.lastDone : self.history.lastUndone;
+		if (entry == null) {
+			return false;
+		}
+		self.undoing = true;
+		try {
+			if (undoes) {
+				self.history.undo();
+			} else {
+				self.history.redo();
+			}
+		} finally {
+			self.undoing = false;
+		}
+		self.journal.add(kind, entry.command, "{}");
+		self.changes += 1;
+		return true;
+	}
+
+	/// Runs `change` as a part of the preview called `name`, which is a command's name. The first call opens the preview, and it
+	/// stays open until it's kept or dropped. Running a command, undoing, redoing and a preview of another name drop it. When
+	/// `change` throws, the whole preview is taken back.
+	public void preview(string name, Function<void()> change) {
+		if (self.running || self.undoing) {
+			throw StateError("a preview can't run while a command runs");
+		}
+		if (self.previewed != name) {
+			Command? command = self.find(name);
+			if (command != null && command.destructive) {
+				throw StateError(f"'{name}' can't be undone, so it has no preview");
+			}
+			self.begin(name, command != null ? command.label : name, false);
+			self.previewed = name;
+		}
+		UndoEntry entry = self.openRun();
+		self.running = true;
+		try {
+			change();
+		} catch (IError error) {
+			throw self.cancel(entry, error);
+		}
+		self.running = false;
+	}
+
+	/// Ends the preview called `name` and keeps what it changed, as if the command had run once with `arguments`. Does nothing
+	/// when that preview isn't open.
+	public void keepPreview(string name, Map<string, JSONValue>? arguments = null) {
+		if (self.previewed != name) {
+			return;
+		}
+		if (self.running || self.undoing) {
+			throw StateError("a preview can't end while its function runs");
+		}
+		Command? command = self.find(name);
+		CommandArguments values = command != null ? CommandArguments.check(command, arguments) : CommandArguments(arguments);
+		string given = JSON.stringify(JSONValue.Object(values.values), sortKeys = true);
+		UndoEntry entry = self.openRun();
+		self.history.reserve();
+		self.end();
+		self.journal.add(JournalKind.Run, name, given);
+		self.changes += 1;
+		if (!entry.steps.isEmpty) {
+			self.history.add(entry);
+		}
+	}
+
+	/// Ends the preview called `name` and takes back what it changed. Does nothing when that preview isn't open.
+	public void dropPreview(string name) {
+		if (self.previewed != name) {
+			return;
+		}
+		if (self.running || self.undoing) {
+			throw StateError("a preview can't end while its function runs");
+		}
+		self.dropOpenPreview();
+	}
+
+	private void dropOpenPreview() {
+		UndoEntry? entry = self.open;
+		if (entry == null || self.previewed == null) {
+			return;
+		}
+		self.undoing = true;
+		IError? failed = entry.takeBack(0);
+		self.undoing = false;
+		self.end();
+		if (failed != null) {
+			throw failed;
+		}
+	}
+
+	private UndoEntry openRun() {
+		UndoEntry? entry = self.open;
+		if (entry == null) {
+			throw StateError("no command is running");
+		}
+		return entry;
+	}
+
+	/// Opens a run. All the room that keeping it needs is made here, so that nothing can fail after the command has run.
+	private UndoEntry begin(string command, string label, bool destroys) {
+		if (self.undoing) {
+			throw StateError("a function that undoes or redoes a step can't run a command");
+		}
+		self.dropOpenPreview();
+		UndoEntry entry = UndoEntry(command, label);
+		self.history.reserve();
+		self.open = entry;
+		self.destroys = destroys;
+		self.depth = 0;
+		self.runs += 1;
+		self.running = true;
+		return entry;
+	}
+
+	private void end() {
+		self.open = null;
+		self.previewed = null;
+		self.logged = null;
+		self.running = false;
+	}
+
+	/// Ends a run that failed, and returns the error to throw.
+	private IError cancel(UndoEntry entry, IError cause) {
+		IError error = self.takeBack(entry, cause, 0);
+		self.end();
+		return error;
+	}
+
+	private IError takeBack(UndoEntry entry, IError cause, i64 kept) {
+		self.undoing = true;
+		IError? failed = entry.takeBack(kept);
+		self.undoing = false;
+		return failed == null ? cause : StateError(f"{cause.message()}; and what it had changed couldn't all be taken back: {failed.message()}");
+	}
+}

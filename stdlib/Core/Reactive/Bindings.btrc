@@ -1,0 +1,269 @@
+//! Bindings: functions that run again after a state that they read has changed.
+//! ```btrc
+//! import Library.Core.Reactive.Bindings;
+//! import Library.Core.Reactive.State;
+//!
+//! void main() {
+//! 	Bindings bindings = Bindings();
+//! 	State<i64> count = State(1);
+//! 	bindings.add(() => {
+//! 		Console.print(count.value);
+//! 	}); // => 1
+//! 	count.value = 2;
+//! 	count.value = 3;
+//! 	bindings.runChanged(); // => 3
+//! }
+//! ```
+
+import Library.Core.Collections.Heap;
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Map;
+import Library.Core.Reactive.State;
+import Library.Core.Vector;
+
+/// One function of `Bindings`. It runs until it's closed, or until the `Bindings` are gone.
+public class Binding {
+	/// What runs, or nothing once this is closed.
+	Function<void()>? work;
+	@weak Bindings? owner;
+	/// Its place in the order in which bindings run.
+	i64 number;
+	/// The first of its reads in `Bindings.reads`, or -1.
+	i64 firstRead = -1;
+	bool isMarked = false;
+
+	Binding(Bindings owner, Function<void()> work, i64 number) {
+		self.owner = owner;
+		self.work = work;
+		self.number = number;
+	}
+
+	public bool isClosed { get => self.work == null; }
+
+	/// Ends the binding: it never runs again, and what its function keeps is let go. A second call does nothing.
+	public void close() {
+		self.owner?.forget(self);
+		self.owner = null;
+		self.work = null;
+	}
+}
+
+/// That a binding read a state. A read is in two lists: the readers of the state, and what the binding read, in order.
+/// Reads that nobody uses are a list too.
+struct Read {
+	i64 state;
+	Binding? binding;
+	i64 next;
+	i64 previous;
+	i64 nextOfBinding;
+}
+
+/// Functions that show states, such as the views of a window. A write marks those that read the state, and `runChanged`
+/// runs each of them once, the oldest first. So one that ends others, because it shows less now, comes before them.
+///
+/// It takes time for what has changed, and no memory unless a function reads other states than the last time.
+public class Bindings {
+	Vector<Read> reads = [];
+	i64 freeRead = -1;
+	/// The first reader of each state that has one.
+	Map<i64, i64> readers = Map<i64, i64>();
+	Heap<Binding> marked = Heap<Binding>((a, b) => a.number - b.number);
+	i64 made = 0;
+	/// Every write until this one has marked its readers.
+	i64 upTo = 0;
+	bool isRunning = false;
+
+	/// Without any function yet.
+	public Bindings() {}
+
+	/// Runs `work` now, and again in `runChanged` after a state that it read has changed. When it throws now, it isn't added.
+	public Binding add(Function<void()> work) {
+		Binding binding = Binding(self, work, self.made);
+		self.made += 1;
+		try {
+			self.run(binding);
+		} catch (IError error) {
+			binding.close();
+			throw error;
+		}
+		return binding;
+	}
+
+	/// Runs `make`, in which reading the `value` of a state is an error, except in the function of a binding. Views are built
+	/// in it, because a view that is given a value in place of a function would never show a change.
+	public static void build(Function<void()> make) {
+		Recording outer = Reads.begin(building = true);
+		try {
+			make();
+		} finally {
+			Reads.end(outer);
+		}
+	}
+
+	/// Whether `runChanged` has something to run. If not, a window needs no frame for its bindings.
+	public bool hasChanged { get {
+		self.markReaders();
+		return !self.marked.isEmpty;
+	} }
+
+	/// Runs every function that read a state which has changed since, and returns how many there were. What they change
+	/// themselves waits for the next call. An error stops only the function that it's in: the first one is thrown at the end.
+	public i64 runChanged() {
+		if (self.isRunning) {
+			throw StateError("the function of a binding can't run the other bindings");
+		}
+		self.markReaders();
+		self.isRunning = true;
+		i64 ran = 0;
+		IError? failed = null;
+		try {
+			Binding? binding = self.marked.pop();
+			while (binding != null) {
+				binding.isMarked = false;
+				ran += binding.isClosed ? 0 : 1;
+				try {
+					self.run(binding);
+				} catch (IError error) {
+					failed = failed || error;
+				}
+				binding = self.marked.pop();
+			}
+		} finally {
+			self.isRunning = false;
+		}
+		if (failed != null) {
+			throw failed;
+		}
+		return ran;
+	}
+
+	private void run(Binding binding) {
+		Function<void()>? work = binding.work;
+		if (work == null) {
+			return;
+		}
+		Recording outer = Reads.begin();
+		try {
+			work();
+		} finally {
+			try {
+				if (!binding.isClosed) {
+					self.follow(binding, outer.first);
+				}
+			} finally {
+				Reads.end(outer);
+			}
+		}
+	}
+
+	/// Marks the readers of each state that was written since the last call.
+	private void markReaders() {
+		i64 now = Writes.count;
+		if (self.upTo == now) {
+			return;
+		}
+		if (now - self.upTo <= RECENT_WRITES) {
+			for (i64 number = self.upTo + 1; number <= now; number += 1) {
+				self.markReadersOf(Writes.stateOf(number));
+			}
+			self.markReadersOf(ANY_STATE);
+		} else {
+			for read in self.reads {
+				Binding? binding = read.binding;
+				if (binding != null && Writes.changedSince(read.state, self.upTo)) {
+					self.mark(binding);
+				}
+			}
+		}
+		self.upTo = now;
+		Writes.looked = now;
+	}
+
+	private void markReadersOf(i64 state) {
+		i64 at = self.readers[state] || -1;
+		while (at >= 0) {
+			Binding? binding = self.reads[at].binding;
+			if (binding != null) {
+				self.mark(binding);
+			}
+			at = self.reads[at].next;
+		}
+	}
+
+	private void mark(Binding binding) {
+		if (!binding.isMarked) {
+			self.marked.push(binding);
+			binding.isMarked = true;
+		}
+	}
+
+	/// Lets `binding` follow the states that were read since `first`.
+	private void follow(Binding binding, i64 first) {
+		i64 count = Reads.countSince(first);
+		if (self.readsTheSame(binding, first, count)) {
+			return;
+		}
+		self.forget(binding);
+		try {
+			for (i64 i = count - 1; i >= 0; i -= 1) {
+				self.addRead(binding, Reads.at(first, i));
+			}
+		} catch (IError error) {
+			// It doesn't follow all states, so the next `runChanged` runs it again.
+			self.mark(binding);
+			throw error;
+		}
+	}
+
+	private bool readsTheSame(Binding binding, i64 first, i64 count) {
+		i64 at = binding.firstRead;
+		for (i64 i = 0; i < count; i += 1) {
+			if (at < 0 || self.reads[at].state != Reads.at(first, i)) {
+				return false;
+			}
+			at = self.reads[at].nextOfBinding;
+		}
+		return at < 0;
+	}
+
+	private void addRead(Binding binding, i64 state) {
+		i64 next = self.readers[state] || -1;
+		Read read = Read(state, binding, next, -1, binding.firstRead);
+		if (self.freeRead < 0) {
+			self.reads.push(Read(ANY_STATE, null, -1, -1, -1));
+			self.freeRead = self.reads.length - 1;
+		}
+		i64 at = self.freeRead;
+		self.readers[state] = at;
+		// Nothing fails from here on.
+		self.freeRead = self.reads[at].next;
+		self.reads[at] = read;
+		if (next >= 0) {
+			self.reads[next].previous = at;
+		}
+		binding.firstRead = at;
+	}
+
+	/// Takes the reads of `binding` out of all lists. It needs no memory.
+	void forget(Binding binding) {
+		i64 at = binding.firstRead;
+		binding.firstRead = -1;
+		while (at >= 0) {
+			Read read = self.reads[at];
+			if (read.next >= 0) {
+				self.reads[read.next].previous = read.previous;
+			}
+			if (read.previous >= 0) {
+				self.reads[read.previous].next = read.next;
+			} else if (read.next >= 0) {
+				self.readers[read.state] = read.next;
+			} else {
+				self.readers.remove(read.state);
+			}
+			self.reads[at] = Read(ANY_STATE, null, self.freeRead, -1, -1);
+			self.freeRead = at;
+			at = read.nextOfBinding;
+		}
+	}
+}

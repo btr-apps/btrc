@@ -36,13 +36,13 @@ enum FlacMetaBlockType : u8 { StreamInfo = 0 }
 /// The FLAC subframe types that `FlacCodec.encode` writes.
 enum FlacSubframeType : u8 { Constant = 0, Verbatim = 1 }
 
-/// Whole-number samples of 4 to 32 bits, one buffer for each channel.
-public class FlacAudio {
-	private i64 sampleRateVal;
-	private i64 channelsVal;
-	private i64 bitsPerSampleVal;
-	private i64 frameCountVal;
-	Vector<MemoryRange<i32>> pcmChannels;
+/// The sound of a FLAC file: whole-number samples of 4 to 32 bits in 1 to 8 channels.
+public struct FlacAudio {
+	/// Samples per second of each channel.
+	public i64 sampleRate;
+	public i64 bitsPerSample;
+	/// The samples of each channel, all of the same length.
+	public Vector<MemoryRange<i32>> channelPcm;
 
 	public FlacAudio(i64 sampleRate, i64 bitsPerSample, Vector<MemoryRange<i32>> channelPcm) {
 		if (sampleRate < 1 || sampleRate > FLAC_MAX_SAMPLE_RATE) {
@@ -66,43 +66,18 @@ public class FlacAudio {
 				}
 			}
 		}
-		self.sampleRateVal = sampleRate;
-		self.channelsVal = channelPcm.length;
-		self.bitsPerSampleVal = bitsPerSample;
-		self.frameCountVal = frames;
-		self.pcmChannels = channelPcm.clone();
+		self.sampleRate = sampleRate;
+		self.bitsPerSample = bitsPerSample;
+		self.channelPcm = channelPcm;
 	}
 
-	/// Sample rate in Hz (`[1, 655350]`).
-	@inline @realtime @range(min = 1) public i64 sampleRate { get {
-		i64 v = self.sampleRateVal;
-		return v >= 1 ? v : 1;
-	} }
+	@range(min = 0) public i64 channels { get => self.channelPcm.length; }
 
-	/// Channel count (`[1, 8]`).
-	@inline @realtime @range(min = 1) public i64 channels { get {
-		i64 v = self.channelsVal;
-		return v >= 1 ? v : 1;
-	} }
+	/// Samples of each channel.
+	@range(min = 0) public i64 frameCount { get => self.channelPcm.isEmpty ? 0 : self.channelPcm[0].length; }
 
-	/// Bit depth (`[4, 32]`).
-	@inline @realtime @range(min = 1) public i64 bitsPerSample { get {
-		i64 v = self.bitsPerSampleVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Samples per channel.
-	@inline @realtime @range(min = 0) public i64 frameCount { get {
-		i64 v = self.frameCountVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Per-channel PCM buffers (returns a shallow copy of the channel list to preserve validated invariants).
-	public Vector<MemoryRange<i32>> channelPcm { get => self.pcmChannels.clone(); }
-
-	/// Zero-allocation access to channel `index` PCM buffer.
-	@inline public MemoryRange<i32> channel(i64 index) {
-		return self.pcmChannels[index];
+	public MemoryRange<i32> channel(i64 index) {
+		return self.channelPcm[index];
 	}
 }
 
@@ -113,7 +88,7 @@ public class FlacCodec {
 		i64 bpsBytes = (audio.bitsPerSample + 7) / 8;
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(audio.frameCount * audio.channels * bpsBytes);
 		i64 pos = 0;
-		Vector<MemoryRange<i32>> channels = audio.pcmChannels;
+		Vector<MemoryRange<i32>> channels = audio.channelPcm;
 		for (i64 f = 0; f < audio.frameCount; f += 1) {
 			for chBuf in channels {
 				i64 v = i64(chBuf[f]);
@@ -194,7 +169,7 @@ public class FlacCodec {
 		FlacChecksums checksums = FlacChecksums();
 		i64 frameIdx = 0;
 		i64 offset = 0;
-		Vector<MemoryRange<i32>> channels = audio.pcmChannels;
+		Vector<MemoryRange<i32>> channels = audio.channelPcm;
 		while (offset < audio.frameCount) {
 			i64 count = audio.frameCount - offset;
 			if (count > bs) {

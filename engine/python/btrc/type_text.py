@@ -99,4 +99,4 @@ class Spelling:
             if tags and tags <= left:
                 labels.append(label)
                 left -= tags
-        return "".join(f"{each} " for each in (*labels, *(f"@{tag}" for tag in sorted(left))))
+        return "".join(f"{each} " for each in (*labels, *(f"@{tag.rpartition('.')[2]}" for tag in sorted(left))))
