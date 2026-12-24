@@ -17,12 +17,12 @@ public enum KnownControllerKind : u8 { DualSense = 0, DualShock4 = 1, XboxSeries
 
 /// How many buttons `GamepadButton` has.
 @inline @realtime @range(min = 0) public i64 gamepadButtonCount() {
-	return 15;
+	return GAMEPAD_BUTTONS.length;
 }
 
 /// How many axes `GamepadAxis` has.
 @inline @realtime @range(min = 0) public i64 gamepadAxisCount() {
-	return 6;
+	return GAMEPAD_AXES.length;
 }
 
 /// How many backends `GamepadBackend` has.
@@ -88,176 +88,103 @@ struct GamepadCodes {
 	}
 }
 
-@noThrow GamepadCodes gamepadButtonCodes(GamepadButton button) {
-	switch (button) {
-		case GamepadButton.A:
-			return GamepadCodes("buttonA", evdev = 0x130, xInput = 0x1000, rawInput = 1, android = 96, web = 0);
-		case GamepadButton.B:
-			return GamepadCodes("buttonB", evdev = 0x131, xInput = 0x2000, rawInput = 2, android = 97, web = 1);
-		case GamepadButton.X:
-			return GamepadCodes("buttonX", evdev = 0x133, xInput = 0x4000, rawInput = 3, android = 99, web = 2);
-		case GamepadButton.Y:
-			return GamepadCodes("buttonY", evdev = 0x134, xInput = 0x8000, rawInput = 4, android = 100, web = 3);
-		case GamepadButton.L1:
-			return GamepadCodes("leftShoulder", evdev = 0x136, xInput = 0x0100, rawInput = 5, android = 102, web = 4);
-		case GamepadButton.R1:
-			return GamepadCodes("rightShoulder", evdev = 0x137, xInput = 0x0200, rawInput = 6, android = 103, web = 5);
-		case GamepadButton.L3:
-			return GamepadCodes("leftThumbstickButton", evdev = 0x13D, xInput = 0x0040, rawInput = 9, android = 106, web = 10);
-		case GamepadButton.R3:
-			return GamepadCodes("rightThumbstickButton", evdev = 0x13E, xInput = 0x0080, rawInput = 10, android = 107, web = 11);
-		case GamepadButton.Select:
-			return GamepadCodes("buttonOptions", evdev = 0x13A, xInput = 0x0020, rawInput = 7, android = 109, web = 8);
-		case GamepadButton.Start:
-			return GamepadCodes("buttonMenu", evdev = 0x13B, xInput = 0x0010, rawInput = 8, android = 108, web = 9);
-		case GamepadButton.Guide:
-			return GamepadCodes("buttonHome", evdev = 0x13C, xInput = 0x0400, rawInput = 11, android = 110, web = 16);
-		case GamepadButton.DpadUp:
-			return GamepadCodes("dpad.up", evdev = 0x220, xInput = 0x0001, rawInput = 12, android = 19, web = 12);
-		case GamepadButton.DpadDown:
-			return GamepadCodes("dpad.down", evdev = 0x221, xInput = 0x0002, rawInput = 13, android = 20, web = 13);
-		case GamepadButton.DpadLeft:
-			return GamepadCodes("dpad.left", evdev = 0x222, xInput = 0x0004, rawInput = 14, android = 21, web = 14);
-		case GamepadButton.DpadRight:
-			return GamepadCodes("dpad.right", evdev = 0x223, xInput = 0x0008, rawInput = 15, android = 22, web = 15);
-	}
+struct GamepadButtonRow {
+	GamepadButton button;
+	GamepadCodes codes;
 }
 
-@noThrow GamepadCodes gamepadAxisCodes(GamepadAxis axis) {
-	switch (axis) {
-		case GamepadAxis.LeftX:
-			return GamepadCodes("leftThumbstick.xAxis", evdev = 0x00, xInput = 0, rawInput = 0x30, android = 0, web = 0);
-		case GamepadAxis.LeftY:
-			return GamepadCodes("leftThumbstick.yAxis", evdev = 0x01, xInput = 1, rawInput = 0x31, android = 1, web = 1);
-		case GamepadAxis.RightX:
-			return GamepadCodes("rightThumbstick.xAxis", evdev = 0x03, xInput = 2, rawInput = 0x33, android = 11, web = 2);
-		case GamepadAxis.RightY:
-			return GamepadCodes("rightThumbstick.yAxis", evdev = 0x04, xInput = 3, rawInput = 0x34, android = 14, web = 3);
-		case GamepadAxis.LeftTrigger:
-			return GamepadCodes("leftTrigger", evdev = 0x02, xInput = 4, rawInput = 0x32, android = 17, web = 6);
-		case GamepadAxis.RightTrigger:
-			return GamepadCodes("rightTrigger", evdev = 0x05, xInput = 5, rawInput = 0x35, android = 18, web = 7);
-	}
+struct GamepadAxisRow {
+	GamepadAxis axis;
+	GamepadCodes codes;
 }
 
-@noThrow GamepadButton? gamepadButtonAt(i64 index) {
-	switch (index) {
-		case 0:
-			return GamepadButton.A;
-		case 1:
-			return GamepadButton.B;
-		case 2:
-			return GamepadButton.X;
-		case 3:
-			return GamepadButton.Y;
-		case 4:
-			return GamepadButton.L1;
-		case 5:
-			return GamepadButton.R1;
-		case 6:
-			return GamepadButton.L3;
-		case 7:
-			return GamepadButton.R3;
-		case 8:
-			return GamepadButton.Select;
-		case 9:
-			return GamepadButton.Start;
-		case 10:
-			return GamepadButton.Guide;
-		case 11:
-			return GamepadButton.DpadUp;
-		case 12:
-			return GamepadButton.DpadDown;
-		case 13:
-			return GamepadButton.DpadLeft;
-		case 14:
-			return GamepadButton.DpadRight;
-		default:
-			return null;
-	}
-}
+/// The row of a button has the button's number.
+const GamepadButtonRow[15] GAMEPAD_BUTTONS = [
+	GamepadButtonRow(GamepadButton.A, GamepadCodes("buttonA", evdev = 0x130, xInput = 0x1000, rawInput = 1, android = 96, web = 0)),
+	GamepadButtonRow(GamepadButton.B, GamepadCodes("buttonB", evdev = 0x131, xInput = 0x2000, rawInput = 2, android = 97, web = 1)),
+	GamepadButtonRow(GamepadButton.X, GamepadCodes("buttonX", evdev = 0x133, xInput = 0x4000, rawInput = 3, android = 99, web = 2)),
+	GamepadButtonRow(GamepadButton.Y, GamepadCodes("buttonY", evdev = 0x134, xInput = 0x8000, rawInput = 4, android = 100, web = 3)),
+	GamepadButtonRow(GamepadButton.L1, GamepadCodes("leftShoulder", evdev = 0x136, xInput = 0x0100, rawInput = 5, android = 102, web = 4)),
+	GamepadButtonRow(GamepadButton.R1, GamepadCodes("rightShoulder", evdev = 0x137, xInput = 0x0200, rawInput = 6, android = 103, web = 5)),
+	GamepadButtonRow(GamepadButton.L3, GamepadCodes("leftThumbstickButton", evdev = 0x13D, xInput = 0x0040, rawInput = 9, android = 106, web = 10)),
+	GamepadButtonRow(GamepadButton.R3, GamepadCodes("rightThumbstickButton", evdev = 0x13E, xInput = 0x0080, rawInput = 10, android = 107, web = 11)),
+	GamepadButtonRow(GamepadButton.Select, GamepadCodes("buttonOptions", evdev = 0x13A, xInput = 0x0020, rawInput = 7, android = 109, web = 8)),
+	GamepadButtonRow(GamepadButton.Start, GamepadCodes("buttonMenu", evdev = 0x13B, xInput = 0x0010, rawInput = 8, android = 108, web = 9)),
+	GamepadButtonRow(GamepadButton.Guide, GamepadCodes("buttonHome", evdev = 0x13C, xInput = 0x0400, rawInput = 11, android = 110, web = 16)),
+	GamepadButtonRow(GamepadButton.DpadUp, GamepadCodes("dpad.up", evdev = 0x220, xInput = 0x0001, rawInput = 12, android = 19, web = 12)),
+	GamepadButtonRow(GamepadButton.DpadDown, GamepadCodes("dpad.down", evdev = 0x221, xInput = 0x0002, rawInput = 13, android = 20, web = 13)),
+	GamepadButtonRow(GamepadButton.DpadLeft, GamepadCodes("dpad.left", evdev = 0x222, xInput = 0x0004, rawInput = 14, android = 21, web = 14)),
+	GamepadButtonRow(GamepadButton.DpadRight, GamepadCodes("dpad.right", evdev = 0x223, xInput = 0x0008, rawInput = 15, android = 22, web = 15))
+];
 
-@noThrow GamepadAxis? gamepadAxisAt(i64 index) {
-	switch (index) {
-		case 0:
-			return GamepadAxis.LeftX;
-		case 1:
-			return GamepadAxis.LeftY;
-		case 2:
-			return GamepadAxis.RightX;
-		case 3:
-			return GamepadAxis.RightY;
-		case 4:
-			return GamepadAxis.LeftTrigger;
-		case 5:
-			return GamepadAxis.RightTrigger;
-		default:
-			return null;
-	}
-}
+/// The row of an axis has the axis's number.
+const GamepadAxisRow[6] GAMEPAD_AXES = [
+	GamepadAxisRow(GamepadAxis.LeftX, GamepadCodes("leftThumbstick.xAxis", evdev = 0x00, xInput = 0, rawInput = 0x30, android = 0, web = 0)),
+	GamepadAxisRow(GamepadAxis.LeftY, GamepadCodes("leftThumbstick.yAxis", evdev = 0x01, xInput = 1, rawInput = 0x31, android = 1, web = 1)),
+	GamepadAxisRow(GamepadAxis.RightX, GamepadCodes("rightThumbstick.xAxis", evdev = 0x03, xInput = 2, rawInput = 0x33, android = 11, web = 2)),
+	GamepadAxisRow(GamepadAxis.RightY, GamepadCodes("rightThumbstick.yAxis", evdev = 0x04, xInput = 3, rawInput = 0x34, android = 14, web = 3)),
+	GamepadAxisRow(GamepadAxis.LeftTrigger, GamepadCodes("leftTrigger", evdev = 0x02, xInput = 4, rawInput = 0x32, android = 17, web = 6)),
+	GamepadAxisRow(GamepadAxis.RightTrigger, GamepadCodes("rightTrigger", evdev = 0x05, xInput = 5, rawInput = 0x35, android = 18, web = 7))
+];
 
 /// What `backend` calls `button`.
-@noThrow public GamepadBackendKey gamepadButtonKeyForBackend(GamepadBackend backend, GamepadButton button) {
-	return gamepadButtonCodes(button).on(backend);
+public GamepadBackendKey gamepadButtonKeyForBackend(GamepadBackend backend, GamepadButton button) {
+	return GAMEPAD_BUTTONS[i64(button)].codes.on(backend);
 }
 
 /// The button that `backend` calls `key`, or `null`.
 @noThrow public GamepadButton? gamepadButtonFromBackendKey(GamepadBackend backend, GamepadBackendKey key) {
-	for (i64 i = 0; i < gamepadButtonCount(); i += 1) {
-		GamepadButton? button = gamepadButtonAt(i);
-		if (button != null && gamepadButtonCodes(button).matches(backend, key)) {
-			return button;
+	for row in GAMEPAD_BUTTONS {
+		if (row.codes.matches(backend, key)) {
+			return row.button;
 		}
 	}
 	return null;
 }
 
 /// What `backend` calls `axis`.
-@noThrow public GamepadBackendKey gamepadAxisKeyForBackend(GamepadBackend backend, GamepadAxis axis) {
-	return gamepadAxisCodes(axis).on(backend);
+public GamepadBackendKey gamepadAxisKeyForBackend(GamepadBackend backend, GamepadAxis axis) {
+	return GAMEPAD_AXES[i64(axis)].codes.on(backend);
 }
 
 /// The axis that `backend` calls `key`, or `null`.
 @noThrow public GamepadAxis? gamepadAxisFromBackendKey(GamepadBackend backend, GamepadBackendKey key) {
-	for (i64 i = 0; i < gamepadAxisCount(); i += 1) {
-		GamepadAxis? axis = gamepadAxisAt(i);
-		if (axis != null && gamepadAxisCodes(axis).matches(backend, key)) {
-			return axis;
+	for row in GAMEPAD_AXES {
+		if (row.codes.matches(backend, key)) {
+			return row.axis;
 		}
 	}
 	return null;
 }
 
+/// A controller's USB and Bluetooth numbers, and whose letters and signs are on its buttons.
+struct KnownController {
+	KnownControllerKind kind;
+	u16 vendorId;
+	u16 productId;
+	string family;
+}
+
+/// The row of a kind has the kind's number.
+const KnownController[5] KNOWN_CONTROLLERS = [
+	KnownController(KnownControllerKind.DualSense, 0x054C, 0x0CE6, "sony"),
+	KnownController(KnownControllerKind.DualShock4, 0x054C, 0x09CC, "sony"),
+	KnownController(KnownControllerKind.XboxSeries, 0x045E, 0x0B12, "xbox"),
+	KnownController(KnownControllerKind.SwitchPro, 0x057E, 0x2009, "nintendo"),
+	KnownController(KnownControllerKind.GenericXInput, 0x045E, 0x028E, "xbox")
+];
+
 /// The controller with these USB or Bluetooth numbers, or `null` for one that `KnownControllerKind` doesn't have.
-@inline @realtime public KnownControllerKind? identifyController(u16 vendorId, u16 productId) {
-	switch ((u32(vendorId) << 16) | u32(productId)) {
-		case 0x054C0CE6:
-			return KnownControllerKind.DualSense;
-		case 0x054C09CC:
-			return KnownControllerKind.DualShock4;
-		case 0x045E0B12:
-			return KnownControllerKind.XboxSeries;
-		case 0x057E2009:
-			return KnownControllerKind.SwitchPro;
-		case 0x045E028E:
-			return KnownControllerKind.GenericXInput;
-		default:
-			return null;
+@realtime public KnownControllerKind? identifyController(u16 vendorId, u16 productId) {
+	for known in KNOWN_CONTROLLERS {
+		if (known.vendorId == vendorId && known.productId == productId) {
+			return known.kind;
+		}
 	}
+	return null;
 }
 
 /// Whose letters and signs are on the buttons of `kind`: `sony`, `xbox` or `nintendo`.
-@noThrow public string controllerLayoutFamily(KnownControllerKind kind) {
-	switch (kind) {
-		case KnownControllerKind.DualSense:
-			return "sony";
-		case KnownControllerKind.DualShock4:
-			return "sony";
-		case KnownControllerKind.XboxSeries:
-			return "xbox";
-		case KnownControllerKind.SwitchPro:
-			return "nintendo";
-		case KnownControllerKind.GenericXInput:
-			return "xbox";
-	}
+public string controllerLayoutFamily(KnownControllerKind kind) {
+	return KNOWN_CONTROLLERS[i64(kind)].family;
 }
