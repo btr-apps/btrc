@@ -10,7 +10,7 @@ import struct
 import unittest
 import zlib
 
-from test_media_color import _MediaTestCase, chunk, dct_jpeg, icc, png, png_of_kind, png_profile, segment, solid_jpeg, tiff
+from test_media_color import ADAM7, _MediaTestCase, chunk, dct_jpeg, icc, png, png_of_kind, png_profile, segment, solid_jpeg, tiff
 
 
 def exif(*entries: tuple[int, int, int, bytes], after: bytes = b"", next_directory: int = 0) -> bytes:
@@ -21,6 +21,22 @@ def exif(*entries: tuple[int, int, int, bytes], after: bytes = b"", next_directo
 
 def oriented(value: int) -> bytes:
     return exif((0x0112, 3, 1, struct.pack("<H", value)))
+
+
+def with_blocks(file: bytes, *blocks: bytes) -> bytes:
+    """The little-endian TIFF with other strips or tiles, which are added at its end. The last one is there as often as needed."""
+    directory = struct.unpack("<I", file[4:8])[0]
+    out = bytearray(file + b"".join(blocks))
+    starts = [len(file) + sum(map(len, blocks[:n])) for n in range(len(blocks))]
+    for n in range(struct.unpack("<H", file[directory:directory + 2])[0]):
+        at = directory + 2 + 12 * n
+        tag, _, count = struct.unpack("<HHI", file[at:at + 8])
+        if tag in (273, 279, 324, 325):
+            values = starts if tag in (273, 324) else [len(block) for block in blocks]
+            values += values[-1:] * (count - len(values))
+            place = at + 8 if count == 1 else struct.unpack("<I", file[at + 8:at + 12])[0]
+            out[place:place + 4 * count] = struct.pack(f"<{count}I", *values)
+    return bytes(out)
 
 
 class HostileFiles(_MediaTestCase):
@@ -61,12 +77,12 @@ void main() {
         # The image needs 40 of the tile's 64 rows, and the data stops in the middle of the others.
         rows = b"".join(bytes(p[0] for p in pixels[y * 3:y * 3 + 3]) + bytes(13) for y in range(40))
         cut = zlib.compress(rows + random.Random(1).randbytes(24 * 16))[:-200]
-        self.path("cut.tif", self.single_block(whole, cut))
+        self.path("cut.tif", with_blocks(whole, cut))
         # 30 tiles of 100,000,000 columns and one row, for an image with one column.
         tall = tiff(1, 30, [(9,)] * 30, 8, 1, compression=8, tile=(16, 1))
         packer = zlib.compressobj()
         zeros = b"".join(packer.compress(bytes(1000000)) for _ in range(100)) + packer.flush()
-        wide = self.single_block(tall, zeros)
+        wide = with_blocks(tall, zeros)
         at = wide.index(struct.pack("<HHIHH", 322, 3, 1, 16, 0))
         self.path("wide.tif", wide[:at] + struct.pack("<HHII", 322, 4, 1, 100000000) + wide[at + 12:])
         lines = self.run_media("""
@@ -85,19 +101,6 @@ void main() {
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["3 x 40 true", "TIFF: its strips and tiles unpack to more than 268435456 bytes"])
-
-    @staticmethod
-    def single_block(file: bytes, data: bytes) -> bytes:
-        """The TIFF with every strip or tile taken from `data`, which is added at its end."""
-        directory = struct.unpack("<I", file[4:8])[0]
-        out = bytearray(file + data)
-        for n in range(struct.unpack("<H", file[directory:directory + 2])[0]):
-            at = directory + 2 + 12 * n
-            tag, _, count = struct.unpack("<HHI", file[at:at + 8])
-            if tag in (324, 325):
-                place = at + 8 if count == 1 else struct.unpack("<I", file[at + 8:at + 12])[0]
-                out[place:place + 4 * count] = struct.pack("<I", len(file) if tag == 324 else len(data)) * count
-        return bytes(out)
 
     def test_the_predictor_of_a_tiff_is_read_once(self):
         pixels = [(x % 256,) for x in range(4 * 200)]
@@ -161,6 +164,123 @@ void main() {
         self.assertEqual(lines, [str(4200 * 4200 * 4)])
 
 
+    # Today filling in takes more than twice as long as reading the whole image.
+    @unittest.expectedFailure
+    def test_a_cut_interlaced_png_costs_less_than_a_whole_one(self):
+        size = 3000
+        head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 1, 0, 0, 0, 1))
+        first = 375 * 48
+        self.path("whole.png", head + chunk(b"IDAT", zlib.compress(bytes(first + 375 * 48 + 375 * 95 + 750 * 95 + 750 * 189 + 1500 * 189 + 1500 * 376)))
+                  + chunk(b"IEND", b""))
+        self.path("cut.png", head + chunk(b"IDAT", zlib.compress(bytes(first))))
+        lines = self.run_media("""
+import Library.System.Clock;
+
+i64 fastest(string name) {
+	MemoryRange<u8> file = File.readBytes(f"DIR/{name}.png");
+	i64 best = I64_MAX;
+	for (i64 again = 0; again < 5; again += 1) {
+		i64 start = Clock.monotonicNanos();
+		ImageBuffer image = PngCodec.decode(file);
+		best = Math.min(best, Clock.monotonicNanos() - start);
+		if ((image.problem == null) != (name == "whole")) { Console.print(f"{name}: {image.problem || "whole"}"); }
+	}
+	return best;
+}
+
+void main() {
+	Console.print(fastest("cut") < fastest("whole"));
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, ["true"])
+
+    def test_a_cut_interlaced_png_is_filled_from_the_left_and_above(self):
+        width, height = 13, 19
+        rows = [random.Random(y).randbytes(width) for y in range(height)]
+        lines = [(n, y, range(x0, width, dx)) for n, (x0, y0, dx, dy) in enumerate(ADAM7) for y in range(y0, height, dy)]
+        head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 1))
+        data = zlib.compress(b"".join(b"\0" + bytes(rows[y][x] for x in columns) for _, y, columns in lines), 0)
+        wanted = []
+        for count in range(1, len(lines)):
+            # A stored block begins after 7 bytes, and the cut is in the middle of a row.
+            end = 7 + sum(1 + len(columns) for _, _, columns in lines[:count]) + 1
+            self.path(f"{count}.png", head + chunk(b"IDAT", data)[:8 + end])
+            shown = [[None] * width for _ in range(height)]
+            for _, y, columns in lines[:count]:
+                for x in columns:
+                    shown[y][x] = rows[y][x]
+            for n, y, columns in lines[count:]:
+                x0, y0, _, _ = ADAM7[n]
+                for x in columns:
+                    if n > 0:
+                        shown[y][x] = shown[y - y0][x - x0]
+            wanted.append(" ".join(str(v or 0) for row in shown for v in row))
+        got = self.run_media("""
+void main() {
+	for (i64 count = 1; count < COUNT; count += 1) {
+		ImageBuffer image = PngCodec.decode(File.readBytes(f"DIR/{count}.png"));
+		StringBuilder line = StringBuilder();
+		for (i64 at = 0; at < image.pixelCount; at += 1) {
+			var (v, _, _, _) = image.getPixelRGBA8(at % image.width, at / image.width);
+			line.append(at == 0 ? f"{v}" : f" {v}");
+		}
+		Console.print(line.toString());
+	}
+}
+""".replace("COUNT", str(len(lines))).replace("DIR", self._tmp.name))
+        self.assertEqual(got, wanted)
+
+    # Today the coefficients and the image share one limit, 0 is "out of memory" for a JPEG, and an error only says that.
+    @unittest.expectedFailure
+    def test_an_error_names_the_limit_and_what_was_needed(self):
+        flat = [[128] * 64 for _ in range(64)]
+        self.path("one.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3))
+        self.path("many.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3, progressive=True))
+        self.path("a.png", png(64, 0, [bytes(64)] * 64))
+        self.path("a.tif", tiff(64, 64, [(1,)] * 4096, 8, 1))
+        self.path("tiles.tif", tiff(20, 20, [(1,)] * 400, 8, 1, tile=(64, 16)))
+        self.path("a.qoi", b"qoif" + struct.pack(">IIBB", 64, 64, 4, 0) + b"\xfd" * 66 + b"\xc3" + bytes(7) + b"\1")
+        lines = self.run_media("""
+import Library.Media.TiffCodec;
+
+void decode(string name, i64 most) {
+	MemoryRange<u8> file = File.readBytes(f"DIR/{name}");
+	try {
+		ImageBuffer image = name.endsWith("jpg") ? JpegCodec.decode(file, most) : (name.endsWith("png") ? PngCodec.decode(file, most) : (name.endsWith("qoi") ? QoiCodec.decode(file, most) : TiffCodec.decode(file, most)));
+		Console.print(f"{name}: {image.problem || "whole"}");
+	} catch (OutOfMemory error) {
+		Console.print(f"{error.message()} ({error.requested})");
+	} catch (FormatError error) {
+		// What a PNG says when it is too large is an error of the file.
+		Console.print(error.message());
+	} catch (InvalidArgumentError error) {
+		Console.print(error.message());
+	}
+}
+
+void main() {
+	for (i64 most = 0; most >= -1; most -= 1) {
+		for name in ["one.jpg", "many.jpg", "a.png", "a.tif", "a.qoi"] { decode(name, most); }
+		try { JpegCodec.decodeLossless(File.readBytes("DIR/one.jpg"), most); } catch (InvalidArgumentError error) { Console.print(error.message()); }
+	}
+	for name in ["one.jpg", "many.jpg", "a.png", "a.tif", "a.qoi"] { decode(name, 4095); }
+	decode("one.jpg", 16384);
+	decode("many.jpg", 26111);
+	decode("many.jpg", 26112);
+	decode("a.png", 4096);
+	decode("a.tif", 4096);
+	decode("a.qoi", 16384);
+	decode("tiles.tif", 1023);
+	decode("tiles.tif", 1024);
+}
+""".replace("DIR", self._tmp.name))
+        image = lambda kind, size: f"{kind}: the image takes {size} bytes, and maxBytes allows 4095"
+        work = lambda kind, size: f"{kind}: decoding takes {size} bytes besides the image, and maxBytes allows {size - 1} ({size})"
+        self.assertEqual(lines, ["maxBytes must be positive"] * 12 + [
+            f"{image('JPEG', 16384)} (16384)", f"{image('JPEG', 16384)} (16384)", image("PNG", 4096), f"{image('TIFF', 4096)} (4096)", f"{image('QOI', 16384)} (16384)",
+            "one.jpg: whole", work("JPEG", 26112), "many.jpg: whole", "a.png: whole", "a.tif: whole", "a.qoi: whole", work("TIFF", 1024), "tiles.tif: whole"])
+
+
 class DamagedExif(_MediaTestCase):
     def test_what_is_whole_is_read_and_the_rest_is_named(self):
         turn = (0x0112, 3, 1, struct.pack("<H", 6))
@@ -199,6 +319,8 @@ void main() {
 class DamagedPictures(_MediaTestCase):
     """A file that was cut off or damaged after its beginning gives the picture as far as it goes, and says so."""
 
+    maxDiff = None
+
     def compared(self, files: dict[str, tuple[bytes, bytes]]) -> dict[str, str]:
         """For each file, whole and damaged, what the picture of the second is against that of the first."""
         for name, (whole, damaged) in files.items():
@@ -221,13 +343,12 @@ void main() {
 			i64 end = image.completeRows * image.strideBytes;
 			i64 wrong = 0;
 			for (i64 at = 0; at < end; at += 1) { wrong += image.bytes[at] == whole.bytes[at] ? 0 : 1; }
-			i64 more = 0;
+			i64 shown = image.bytes.length;
+			while (shown > end && image.bytes[shown - 1] == 0) { shown -= 1; }
+			i64 more = (shown + image.strideBytes - 1) / image.strideBytes - image.completeRows;
 			i64 far = 0;
-			for (i64 at = end; at < image.bytes.length; at += 1) {
-				more += image.bytes[at] == 0 ? 0 : 1;
-				far = Math.max(far, Math.abs(i64(image.bytes[at]) - i64(whole.bytes[at])));
-			}
-			string rest = more == 0 ? "then nothing" : (far < 90 ? "then less detail" : "then something else");
+			for (i64 at = end; at < shown; at += 1) { far = Math.max(far, Math.abs(i64(image.bytes[at]) - i64(whole.bytes[at]))); }
+			string rest = more == 0 ? "then nothing" : (far == 0 ? f"then {more} more" : (far < 90 ? "then less detail" : "then something else"));
 			Console.print(f"{image.completeRows} rows{wrong == 0 ? "" : " with errors"}, {rest}: {problem == null ? "whole" : problem}");
 		} catch (FormatError error) {
 			Console.print(error.message());
@@ -320,7 +441,7 @@ void main() {
             "cut.png": f"12 rows, then nothing: {early}, so only 12 of 30 rows are whole",
             "start.png": early,
             "end.png": "30 rows, then nothing: PNG: the file ends without an end chunk (IEND)",
-            **dict.fromkeys(["sum.png", "sum-end.png"], "0 rows, then less detail: PNG: Zlib Adler-32 checksum mismatch, so only 0 of 30 rows are whole"),
+            **dict.fromkeys(["sum.png", "sum-end.png"], "0 rows, then 30 more: PNG: Zlib Adler-32 checksum mismatch, so only 0 of 30 rows are whole"),
         })
 
     def test_tiffs_and_qois(self):
@@ -348,6 +469,127 @@ void main() {
                 count = int(line.split()[0])
                 self.assertGreaterEqual(count, 16, name)
                 self.assertLess(count, 48, name)
+
+    # Today the first three are whole without a problem, and the others count the rows before the damage.
+    @unittest.expectedFailure
+    def test_a_tiff_counts_no_row_that_its_checksum_does_not_confirm(self):
+        width, height = 16, 24
+        pixels = random.Random(3).randbytes(width * height)
+        rows = [pixels[at:at + width] for at in range(0, len(pixels), width)]
+
+        def stored(content: bytes, *, change: int = -1) -> bytes:
+            """A Zlib stream that has the content as it is, with a byte of it changed."""
+            out = bytearray(zlib.compress(content, 0))
+            if change >= 0:
+                out[7 + change] ^= 1
+            return bytes(out)
+
+        def file(tile=None) -> bytes:
+            return tiff(width, height, [(v,) for v in pixels], 8, 1, compression=8, tile=tile, rows=None if tile else 16)
+
+        first, second = b"".join(rows[:16]), b"".join(rows[16:])
+        strips, tiles = file(), file((16, 16))
+        below = random.Random(4).randbytes(8 * width)
+        # A block of 5 rows, and then one of a kind that Deflate doesn't have.
+        broken = stored(b"".join(rows[:5]))[:-4]
+        broken = broken[:2] + b"\0" + broken[3:] + b"\7" * 40
+        got = self.compared({
+            "below.tif": (tiles, with_blocks(tiles, stored(first), stored(second + below, change=100))),
+            "far-below.tif": (tiles, with_blocks(tiles, stored(first), stored(second + below, change=250))),
+            "more.tif": (strips, with_blocks(strips, stored(first), stored(second + b"\1", change=100))),
+            "middle.tif": (strips, with_blocks(strips, broken, stored(second))),
+            "cut.tif": (tiles, with_blocks(tiles, stored(first), stored(second + below)[:-200])),
+        })
+        self.assertEqual(got, {
+            **dict.fromkeys(["below.tif", "more.tif"], "16 rows, then less detail: TIFF: Zlib Adler-32 checksum mismatch, so only 16 of 24 rows are whole, "
+                            "and no checksum confirms 8 others that are shown"),
+            "far-below.tif": "16 rows, then 8 more: TIFF: Zlib Adler-32 checksum mismatch, so only 16 of 24 rows are whole, "
+                             "and no checksum confirms 8 others that are shown",
+            "middle.tif": "0 rows, then something else: TIFF: reserved Deflate block type 3, so only 0 of 24 rows are whole, "
+                          "and no checksum confirms 5 others that are shown",
+            "cut.tif": "16 rows, then 3 more: TIFF: unexpected end of byte-aligned stream, so only 16 of 24 rows are whole, "
+                       "and no checksum confirms 3 others that are shown",
+        })
+
+    # Today the first one says that 24 rows are whole, and the second one shows only 5.
+    @unittest.expectedFailure
+    def test_a_png_counts_no_row_from_a_chunk_that_its_checksum_does_not_confirm(self):
+        width, height = 40, 30
+        rows = [random.Random(y).randbytes(width * 3) for y in range(height)]
+        data = zlib.compress(b"".join(b"\0" + row for row in rows), 0)
+        start = png(width, 2, rows)
+        start = start[:start.index(b"IDAT") - 4]
+        parts = [chunk(b"IDAT", data[at:at + 700]) for at in range(0, len(data), 700)]
+        whole = start + b"".join(parts) + chunk(b"IEND", b"")
+        long = start + parts[0] + b"\0\1" + parts[1][2:] + b"".join(parts[2:]) + chunk(b"IEND", b"")
+        got = self.compared({"long-more.png": (whole, long + b"\n"), "long.png": (whole, long), "more.png": (whole, whole + b"\n")})
+        self.assertEqual(got, {
+            **dict.fromkeys(["long-more.png", "long.png"], "5 rows, then something else: PNG: a chunk is longer than the file, so only 5 of 30 rows are whole, "
+                            "and no checksum confirms 7 others that are shown"),
+            "more.png": "30 rows, then nothing: whole",
+        })
+
+    # Today only the crop and the tagged image keep what is known, and the converted one is whole without a problem.
+    @unittest.expectedFailure
+    def test_images_made_from_a_damaged_one_say_so(self):
+        gray = dct_jpeg([[[100 + x + y for x in range(40)] for y in range(48)]], [(1, 1)], segment(0xE1, b"Exif\0\0" + oriented(6)), restart=5)
+        self.path("cut.jpg", gray[:gray.index(b"\xff\xd3")])
+        lines = self.run_media("""
+import Library.Media.{ColorProfile, TiffCodec};
+
+void main() {
+	ImageBuffer image = JpegCodec.decode(File.readBytes("DIR/cut.jpg"));
+	ColorProfile? profile = ColorProfile.of(ColorSpace.DisplayP3);
+	Vector<ImageBuffer> all = [image, Color.convertColorSpace(image, ColorSpace.DisplayP3), Color.convertColorSpace(image, ColorSpace.SRGB), image.toRGBA16(),
+		image.toRGBA8(), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
+		image.rotate180(), image.rotate90CW(), image.resizeBilinear(20, 24), image.resizeLanczos3(20, 24), image.generateMipmaps()[1]];
+	if (profile != null) { all.push(image.tagged(profile)); }
+	string problem = image.problem || "whole";
+	for one in all { Console.print(f"{one.completeRows} of {one.height}, {one.orientation}, {(one.problem || "whole") == problem}"); }
+	Console.print(f"{image.upright().completeRows} {image.upright().orientation} {problem}");
+}
+""".replace("DIR", self._tmp.name))
+        kept = "32 of 48, 6, true"
+        self.assertEqual(lines, [kept, kept, kept, kept, kept, kept, "23 of 30, 6, true", "20 of 20, 6, true", "0 of 5, 6, true", "0 of 48, 6, true",
+                                 "0 of 48, 6, true", "0 of 40, 6, true", *["0 of 24, 6, true"] * 3, kept,
+                                 "0 1 JPEG: the data of a scan ends too early, so only 32 of 48 rows are whole"])
+
+    # Today all of them but the last are refused.
+    @unittest.expectedFailure
+    def test_what_is_wrong_around_a_picture_does_not_hide_it(self):
+        rows = [random.Random(y).randbytes(8 * 3) for y in range(8)]
+        whole = png(8, 2, rows)
+        data, end = whole.index(b"IDAT") - 4, len(whole) - 12
+        wrong = lambda kind, content: chunk(kind, content)[:-1] + bytes([chunk(kind, content)[-1] ^ 1])
+        packed = lambda extra: chunk(b"IDAT", zlib.compress(b"".join(b"\0" + row for row in rows) + extra))
+        before = lambda *chunks: whole[:data] + b"".join(chunks) + whole[data:]
+        after = lambda *chunks: whole[:end] + b"".join(chunks) + whole[end:]
+        header = b"qoif" + struct.pack(">IIBB", 8, 8, 3, 0)
+        qoi = header + b"".join(b"\xfe" + row[x * 3:x * 3 + 3] for row in rows for x in range(8))
+        marker = bytes(7) + b"\1"
+        files = {
+            "more.png": whole[:data] + packed(b"\1") + whole[end:],
+            "end.png": whole[:end] + chunk(b"IEND", b"end"),
+            "end-sum.png": whole[:end] + wrong(b"IEND", b""),
+            "late.png": after(chunk(b"tRNS", bytes(6))),
+            "text.png": before(wrong(b"tEXt", b"Title\0A")),
+            "text-late.png": after(wrong(b"tEXt", b"Title\0A")),
+            "gamma.png": before(wrong(b"gAMA", struct.pack(">I", 100000))),
+            "more.qoi": qoi + b"\xc0" + marker,
+            "behind.png": whole + b"\n",
+        }
+        got = self.compared({name: (qoi + marker if name.endswith("qoi") else whole, file) for name, file in files.items()})
+        self.assertEqual(got, {
+            "more.png": "8 rows, then nothing: PNG: its data has more bytes than the image",
+            "end.png": "8 rows, then nothing: PNG: the end chunk (IEND) isn't empty",
+            "end-sum.png": "8 rows, then nothing: PNG: the end chunk (IEND) has a wrong checksum",
+            "late.png": "8 rows, then nothing: PNG: transparency (tRNS) after the image isn't used",
+            **dict.fromkeys(["text.png", "text-late.png"], "8 rows, then nothing: PNG: a chunk (tEXt) with a wrong checksum isn't used"),
+            "gamma.png": "8 rows, then nothing: PNG: a chunk (gAMA) with a wrong checksum isn't used",
+            "more.qoi": "0 rows, then 8 more: QOI: its data has more bytes than the image, so only 0 of 8 rows are whole, "
+                        "and no checksum confirms 8 others that are shown",
+            "behind.png": "8 rows, then nothing: whole",
+        })
 
     @staticmethod
     def with_end(file: bytes, share: float) -> bytes:

@@ -122,6 +122,33 @@ void main() {
                 far = max(abs(a - b) for a, b in zip(got, color))
                 self.assertLessEqual(far, {"mft1": 3, "ycck": 3}.get(name, 1), f"{name} {inks}: {got}, not {color}")
 
+    # Today the memory isn't counted, and the colors of this small image take 14 MB for a moment.
+    @unittest.expectedFailure
+    def test_the_colors_of_inks_count_against_the_limit(self):
+        profile = ink_profile(color_table("mAB ", (2, 2, 2, 200), lambda c, m, y, k: (1 - (c + m + y + k) / 4, 0.5, 0.5)), 4)
+        self.path("inks.jpg", solid_jpeg((200, 100, 50, 220), adobe(0), jpeg_profile(profile), ids=(1, 2, 3, 4)))
+        lines = self.run_media("""
+void main() {
+	MemoryRange<u8> file = File.readBytes("DIR/inks.jpg");
+	i64 needed = 0;
+	for most in [8192, 600000, 1000000] {
+		try {
+			ImageBuffer image = JpegCodec.decode(file, needed > 0 ? needed : most);
+			Console.print(f"{needed} {image.problem || "whole"}");
+			return;
+		} catch (OutOfMemory error) {
+			Console.print(error.message());
+			needed = most == 8192 ? 0 : error.requested;
+		}
+	}
+}
+""".replace("DIR", self._tmp.name))
+        # 18 values of each ink give a color of 6 bytes, and the grid of the profile has 4800 numbers.
+        table, both = 18 ** 4 * 6, 18 ** 4 * 6 + 4800 * 4
+        work = lambda bytes, most: f"JPEG: decoding takes {bytes} bytes besides the image, and maxBytes allows {most}"
+        self.assertEqual(lines, [work(4800 * 4, 8192), work(both, 600000), f"{both} whole"])
+        self.assertLess(both - table, 20000)
+
 
 class ConnectedColors(_MediaTestCase):
     def converted(self, files: dict[str, bytes]) -> dict[str, str]:
@@ -136,7 +163,8 @@ void main() {
 			ImageBuffer shown = Color.convertColorSpace(image, ColorSpace.SRGB);
 			string line = pixel(shown);
 			for (i64 x = 1; x < image.width; x += 1) { line = f"{line}, {pixel(shown, x)}"; }
-			Console.print(line);
+			string? problem = shown.problem;
+			Console.print(problem == null ? line : f"{line}: {problem}");
 		} catch (FormatError error) {
 			Console.print(error.message());
 		}
@@ -206,6 +234,36 @@ void main() {
             for color, pixel in zip(want[name], line.split(", ")):
                 far = max(abs(a - b) for a, b in zip(map(int, pixel.split()), color))
                 self.assertLessEqual(far, {"mft1": 3}.get(name, 1), f"{name}: {line}, not {want[name]}")
+
+    # Today a table without a grid makes a profile useless, and so does a damaged table beside a good matrix.
+    @unittest.expectedFailure
+    def test_a_profile_is_used_as_far_as_it_is_good(self):
+        colors = [(0, 0, 0), (255, 255, 255), (204, 100, 50), (10, 200, 90)]
+        table = color_table("mAB ", (2, 2, 2), lambda *v: v)
+        # The positions of the grid and of the curves before it are 0 if there are none.
+        bare = table[:24] + bytes(8) + table[32:]
+        file = lambda profile: png(len(colors), 2, [bytes(v for color in colors for v in color)], png_profile(profile))
+        profile = lambda content, **options: icc("P", P3, 2.2, connection=b"Lab ", tables=[(b"A2B0", content)], **options)
+        cut = profile(table[:60])
+        shades = (0, 60, 255)
+        got = self.converted({
+            "bare": file(profile(bare)), "cut": file(cut), "alone": file(cut.replace(b"rTRC", b"none").replace(b"rXYZ", b"nada")),
+            "gray": png(len(shades), 0, [bytes(shades)], png_profile(profile(table[:60], kind=b"GRAY")))})
+        self.assertRegex(got.pop("alone"), "^the profile can't be read: .*cut off$")
+        through = [tuple((0.8 * (v / 255) ** 1.5 + 0.1) ** 1.25 for v in color) for color in colors]
+        gamma = round(2.2 * 256) / 256
+        want = {
+            "bare": ([srgb_of_lab((100 * v[0], 255 * v[1] - 128, 255 * v[2] - 128), 0.0034731) for v in through], None),
+            "cut": ([as_srgb(color, P3, lambda v: v ** gamma) for color in colors], "the table of the profile can't be used: .*cut off"),
+            "gray": ([srgb_of_lab((100 * (v / 255) ** gamma, 0, 0)) for v in shades], "the table of the profile can't be used: .*"),
+        }
+        for name, (expected, problem) in want.items():
+            line, _, said = got[name].partition(": ")
+            self.assertRegex(said, f"^{problem or ''}$", name)
+            pixels = [tuple(map(int, pixel.split()))[:3] for pixel in line.split(", ")]
+            self.assertEqual(len(pixels), len(expected))
+            far = max(abs(a - b) for pixel, color in zip(pixels, expected) for a, b in zip(pixel, color))
+            self.assertLessEqual(far, 1, f"{name}: {line}, not {expected}")
 
 
 class ProfilesInPieces(_MediaTestCase):

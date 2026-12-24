@@ -106,6 +106,81 @@ void main() {
         self.assertEqual([line for line in got.values() if not line.startswith("JPEG: ")], [])
 
 
+class DamagedJpegs(_MediaTestCase):
+    WIDTH, HEIGHT = 48, 96  # 6 x 12 blocks
+    maxDiff = None
+
+    def wrong_blocks(self, files: dict[str, tuple[bytes, bytes]]) -> dict[str, tuple[str, list[int]]]:
+        """For each file, whole and damaged, what the decoder says about the second, and which of its blocks don't look like the first's."""
+        for name, (whole, damaged) in files.items():
+            self.path(f"whole-{name}.jpg", whole)
+            self.path(f"damaged-{name}.jpg", damaged)
+        lines = self.run_media("""
+void main() {
+	for name in [NAMES] {
+		ImageBuffer whole = JpegCodec.decode(File.readBytes(f"DIR/whole-{name}.jpg"));
+		try {
+			ImageBuffer image = JpegCodec.decode(File.readBytes(f"DIR/damaged-{name}.jpg"));
+			string line = f"{image.completeRows} rows, {image.problem || "whole"}|";
+			for (i64 block = 0; block < image.pixelCount / 64; block += 1) {
+				i64 wrong = 0;
+				for (i64 i = 0; i < 64; i += 1) {
+					var (got, _, _, _) = image.getPixelRGBA8(block * 8 % image.width + i % 8, block * 8 / image.width * 8 + i / 8);
+					var (want, _, _, _) = whole.getPixelRGBA8(block * 8 % image.width + i % 8, block * 8 / image.width * 8 + i / 8);
+					wrong += got == want ? 0 : 1;
+				}
+				if (wrong > 0) { line = f"{line} {block}"; }
+			}
+			Console.print(line);
+		} catch (FormatError error) {
+			Console.print(f"{error.message()}|");
+		}
+	}
+}
+""".replace("NAMES", ", ".join(f'"{name}"' for name in files)).replace("DIR", self._tmp.name))
+        self.assertEqual(len(lines), len(files))
+        parts = [line.split("|") for line in lines]
+        return {name: (said, [int(n) for n in blocks.split()]) for name, (said, blocks) in zip(files, parts)}
+
+    # Today everything after a missing marker is lost, and a picture whose first row has one is refused.
+    @unittest.expectedFailure
+    def test_a_missing_restart_marker_costs_one_interval(self):
+        light = [[round(128 + 40 * math.sin(x / 5) + 30 * math.cos(y / 7)) for x in range(self.WIDTH)] for y in range(self.HEIGHT)]
+        files, wanted = {}, {}
+
+        def add(name: str, restart: int, first: int, lost: range | list, change, problem="mismatched restart marker sequence", progressive=False):
+            """Interval `first` is the first one that can't be told to be right, and `lost` ones have other pixels."""
+            whole = dct_jpeg([light], [(1, 1)], restart=restart, progressive=progressive)
+            starts = [0] + [i + 2 for i in range(len(whole)) if whole[i] == 0xFF and 0xD0 <= whole[i + 1] <= 0xD7]
+            files[name] = whole, change(whole, starts)
+            rows = first * restart // 6 * 8
+            wanted[name] = (f"{rows} rows, JPEG: {problem}, so only {rows} of 96 rows are whole",
+                            [block for n in lost for block in range(n * restart, min((n + 1) * restart, 72))])
+
+        def without(*markers):
+            return lambda file, starts: b"".join(file[a:b - 2 if n + 1 in markers else b] for n, (a, b) in enumerate(zip(starts, starts[1:] + [len(file)])))
+
+        early = "expected restart marker"
+        add("one", 6, 5, [5], without(5), early)
+        add("short", 4, 7, [7], without(7), early)
+        add("long", 9, 3, [3], without(3), early)
+        add("first", 6, 1, [1], without(1), early)
+        add("two", 6, 5, [5, 6], without(5, 6), early)
+        add("apart", 6, 2, [2, 9], without(2, 9), early)
+        add("number", 6, 5, [], lambda file, starts: file[:starts[5] - 1] + b"\xd1" + file[starts[5]:])
+        add("fine", 6, 5, [5], without(5), early, True)
+        got = self.wrong_blocks(files)
+        self.assertEqual(got, wanted)
+        # An interval whose own data is damaged costs no other one.
+        whole = dct_jpeg([light], [(1, 1)], restart=6)
+        markers = [i for i in range(len(whole)) if whole[i] == 0xFF and 0xD0 <= whole[i + 1] <= 0xD7]
+        for number, damage in enumerate((b"\xfe\xfe\xfe", b"", bytes(40))):
+            damaged = whole[:markers[2] + 8] + damage + whole[markers[3] - (6 if damage else 0):]
+            said, blocks = self.wrong_blocks({f"inside{number}": (whole, damaged)})[f"inside{number}"]
+            self.assertRegex(said, "^24 rows, JPEG: .*, so only 24 of 96 rows are whole$")
+            self.assertTrue(blocks and set(blocks) <= set(range(18, 24)), blocks)
+
+
 class JpegThreads(_MediaTestCase):
     # Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
     def test_several_threads_give_the_same_pixels_and_errors(self):
