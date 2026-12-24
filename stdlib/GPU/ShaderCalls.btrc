@@ -8,6 +8,9 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
+/// How many places a group of a `@gpu(compute)` function has, in one row.
+const i32 COMPUTE_GROUP = 64;
+
 /// The pipeline of a function, which ends with this object.
 class ReadyPipeline {
 	GpuComputePipeline pipeline;
@@ -63,17 +66,18 @@ public class ShaderCalls {
 			throw StateError(f"this program has no {target} shader of {name}");
 		}
 		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
+		ShaderReflection reflection = ShaderReflection(name, stage, COMPUTE_GROUP, 1, 1, slots(call));
 		switch (self.device.backend.kind) {
 			case GpuBackendKind.Metal:
-				return ShaderModule.fromMsl(name, stage, string.fromBytes(shader), label = name);
+				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), null, name);
 			case GpuBackendKind.WebGPU:
-				return ShaderModule.fromWgsl(name, stage, string.fromBytes(shader), label = name);
-			case GpuBackendKind.Vulkan:
-				return ShaderModule.fromSpirv(name, stage, shader, label = name);
-			case GpuBackendKind.D3D12:
-				return ShaderModule.fromDxil(name, stage, shader, label = name);
+				return ShaderModule(ShaderFormat.Wgsl, reflection, string.fromBytes(shader), null, name);
 			case GpuBackendKind.Cuda:
-				return ShaderModule.fromCuda(name, string.fromBytes(shader), label = name);
+				return ShaderModule(ShaderFormat.Cuda, reflection, string.fromBytes(shader), null, name);
+			case GpuBackendKind.Vulkan:
+				return ShaderModule.fromEmbedded(ShaderFormat.Spirv, reflection, shader, name);
+			case GpuBackendKind.D3D12:
+				return ShaderModule.fromEmbedded(ShaderFormat.Dxil, reflection, shader, name);
 			case GpuBackendKind.Software:
 				throw StateError(f"a software device can't run {name}");
 		}
@@ -137,6 +141,26 @@ public class ShaderCalls {
 			self.ready.clear();
 		} catch (IError ignored) {}
 	}
+}
+
+/// What the function that `call` names has in each slot. The device adds what it finds in the compiled shader.
+Vector<ShaderBindingInfo> slots(GpuCall call) {
+	Vector<ShaderBindingInfo> found = Vector<ShaderBindingInfo>();
+	for (u32 n = 0; n < GpuArguments.count(call); n += 1) {
+		switch (GpuArguments.at(call, n)) {
+			case GpuArgument.Buffer(handle, offset, read, written):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageBuffer, readOnly = !written));
+			case GpuArgument.Texture(handle):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.SampledTexture, readOnly = true));
+			case GpuArgument.Sampler(handle):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Sampler, readOnly = true));
+			case GpuArgument.Value(size):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Buffer, readOnly = true, byteSize = i64(size)));
+			case GpuArgument.None:
+				{}
+		}
+	}
+	return found;
 }
 
 /// How many groups of `size` cover `length` places.
