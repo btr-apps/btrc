@@ -2,6 +2,7 @@
 //! same pixels everywhere, and allocates nothing while it draws.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
 import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
@@ -346,12 +347,12 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 					i64 p = st.parentSlots[s];
 					while (p >= 0) {
 						if (st.kinds[p] == ControlKind.Viewport) {
-							var (px, py, pw, ph) = fr.rectTupleAtSlot(p);
-							f64 rx0 = px * sc;
-							f64 ry0 = py * sc;
-							f64 rx1 = (px + pw) * sc;
-							f64 ry1 = (py + ph) * sc;
-							if (!Math.isFinite(px) || !Math.isFinite(py) || !Math.isFinite(pw) || !Math.isFinite(ph) || !Math.isFinite(rx0) || !Math.isFinite(ry0) || !Math.isFinite(rx1) || !Math.isFinite(ry1)) {
+							Rect shown = fr.rectAtSlot(p);
+							f64 rx0 = shown.x * sc;
+							f64 ry0 = shown.y * sc;
+							f64 rx1 = (shown.x + shown.width) * sc;
+							f64 ry1 = (shown.y + shown.height) * sc;
+							if (!Math.isFinite(rx0) || !Math.isFinite(ry0) || !Math.isFinite(rx1) || !Math.isFinite(ry1)) {
 								self.clipX0 = 0;
 								self.clipY0 = 0;
 								self.clipX1 = 0;
@@ -370,8 +371,8 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 						p = st.parentSlots[p];
 					}
 					if (self.clipX0 < self.clipX1 && self.clipY0 < self.clipY1) {
-						var (rx, ry, rw, rh) = fr.rectTupleAtSlot(s);
-						self.renderNode(tree, h, rx, ry, rw, rh);
+						Rect place = fr.rectAtSlot(s);
+						self.renderNode(tree, h, place.x, place.y, place.width, place.height);
 					}
 				}
 			}

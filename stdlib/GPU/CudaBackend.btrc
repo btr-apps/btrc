@@ -114,22 +114,16 @@ public class CudaGpuBackend implements IGpuBackend {
 	CudaTimeline timeline;
 	CudaStaging staging;
 	CudaChunk readback;
-	string devName;
-	GpuLimits deviceLimits;
-	GpuResourceTable table;
+	public const string deviceName;
 	// The memory of each argument, and the pointers to it that a launch takes.
 	Vector<CudaHostSlot> argumentMemory;
 	CudaParamArray arguments;
 	CudaArgument[CUDA_MAX_ARGUMENTS] slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
-	bool closedFlag = false;
-	i64 dispatchesCount = 0;
-	i64 copiesCount = 0;
-	i64 barriersCount = 0;
 	SlotList<GpuBuffer, CudaBuffer> buffers;
 	SlotList<GpuComputePipeline, CudaKernel> kernels;
 	Vector<CudaRetired> retired;
 
-	private CudaGpuBackend(CUcontext ctx, string devName, GpuLimits limits) {
+	private CudaGpuBackend(CUcontext ctx, string deviceName, GpuLimits limits) {
 		CUstream stream = createCudaStream();
 		CudaTimeline timeline = CudaTimeline(stream);
 		Vector<CudaHostSlot> memory = Vector<CudaHostSlot>(i64(CUDA_MAX_ARGUMENTS));
@@ -145,12 +139,12 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.timeline = timeline;
 		self.staging = CudaStaging(timeline);
 		self.readback = CudaChunk(CUDA_CHUNK_BYTES);
-		self.devName = devName;
-		self.deviceLimits = limits;
+		self.deviceName = deviceName;
+		self.limits = limits;
 		GpuResourceTable table = GpuResourceTable();
 		table.features.graphics = false;
 		table.features.mipmaps = false;
-		self.table = table;
+		self.resources = table;
 		self.argumentMemory = memory;
 		self.arguments = arguments;
 		self.buffers = SlotList<GpuBuffer, CudaBuffer>();
@@ -192,20 +186,16 @@ public class CudaGpuBackend implements IGpuBackend {
 		}
 	}
 
-	@inline @realtime public string deviceName { get => self.devName; }
 	@inline @realtime public string vendorName { get => "NVIDIA"; }
 	@inline @realtime public bool hasUnifiedMemory { get => false; }
-	@inline public GpuLimits limits { get => self.deviceLimits; }
-	@inline public GpuResourceTable resources { get => self.table; }
+	@realtime public GpuLimits limits { get; private set; }
+	@realtime public GpuResourceTable resources { get; private set; }
 	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Cuda; }
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
-	@inline @realtime public i64 executedDraws { get => 0; }
-	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
-	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
-	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+	@realtime public bool isClosed { get; private set; } = false;
+	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
 	private void ensureOpen() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("the CUDA device is closed");
 		}
 		cuCtxSetCurrent(self.ctx);
@@ -253,7 +243,7 @@ public class CudaGpuBackend implements IGpuBackend {
 	public Handle<GpuBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.ensureOpen();
 		CudaBuffer made = CudaBuffer(cuMemAlloc(alignedByteLength));
-		Handle<GpuBuffer> id = self.table.addBuffer(byteLength, usage);
+		Handle<GpuBuffer> id = self.resources.addBuffer(byteLength, usage);
 		self.buffers.put(id, made);
 		return id;
 	}
@@ -295,7 +285,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		try {
 			CudaBuffer? buffer = self.buffers.at(bufferId);
 			self.buffers.drop(bufferId);
-			self.table.removeBuffer(bufferId);
+			self.resources.removeBuffer(bufferId);
 			if (buffer != null) {
 				self.retire(CudaRetired(buffer.used, buffer.address, null));
 			}
@@ -370,7 +360,7 @@ public class CudaGpuBackend implements IGpuBackend {
 			GpuPipelineFacts facts = GpuPipelineFacts();
 			facts.addNeeds(shader.reflection, STAGE_FIRST);
 			facts.compiled(parameters);
-			Handle<GpuComputePipeline> id = self.table.addComputePipeline(facts);
+			Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
 			self.kernels.put(id, made);
 			return id;
 		} catch (IError e) {
@@ -383,7 +373,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		try {
 			CudaKernel? kernel = self.kernels.at(pipelineId);
 			self.kernels.drop(pipelineId);
-			self.table.removeComputePipeline(pipelineId);
+			self.resources.removeComputePipeline(pipelineId);
 			if (kernel != null) {
 				self.retire(CudaRetired(kernel.used, 0, kernel.code));
 			}
@@ -412,7 +402,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.timeline.unmarked = true;
 		// A launch copies the arguments, so the next dispatch can change them.
 		cuLaunchKernel(kernel.entry, u32(x), u32(y), u32(z), kernel.groupX, kernel.groupY, kernel.groupZ, 0, self.stream, kernel.parameters > 0 ? self.arguments : null, null);
-		self.dispatchesCount += 1;
+		self.executed += GpuCounts(dispatches = 1);
 	}
 
 	private void copy(CudaBuffer src, i64 srcOffset, CudaBuffer dst, i64 dstOffset, i64 byteCount) {
@@ -421,7 +411,7 @@ public class CudaGpuBackend implements IGpuBackend {
 			self.use(dst, true);
 			cuMemcpyAsync(dst.address + u64(dstOffset), src.address + u64(srcOffset), byteCount, self.stream);
 		}
-		self.copiesCount += 1;
+		self.executed += GpuCounts(copies = 1);
 	}
 
 	/// CUDA takes each command as it comes. When the driver fails at one of them, those before it still run, and the
@@ -452,7 +442,7 @@ public class CudaGpuBackend implements IGpuBackend {
 					self.copy(self.bufferAt(srcId), srcOffset, self.bufferAt(dstId), dstOffset, count);
 				case GpuCommand.BufferBarrier(_, _, _):
 					// Work in a stream runs in order, and sees what the work before it wrote.
-					self.barriersCount += 1;
+					self.executed += GpuCounts(barriers = 1);
 				case GpuCommand.BeginRenderPass(_, _, _, _, _, _, _):
 					throw computeOnly("render passes");
 				case GpuCommand.BeginRenderPassWithDepth(_, _, _, _, _, _, _, _, _, _, _):
@@ -507,7 +497,7 @@ public class CudaGpuBackend implements IGpuBackend {
 	}
 
 	public i64 pollCompletedFence() {
-		if (!self.closedFlag) {
+		if (!self.isClosed) {
 			cuCtxSetCurrent(self.ctx);
 			self.timeline.poll();
 			self.releaseFinished();
@@ -527,7 +517,7 @@ public class CudaGpuBackend implements IGpuBackend {
 	}
 
 	public void waitUntilIdle() {
-		if (!self.closedFlag) {
+		if (!self.isClosed) {
 			cuCtxSetCurrent(self.ctx);
 			self.timeline.waitForAll();
 			self.releaseFinished();
@@ -535,8 +525,8 @@ public class CudaGpuBackend implements IGpuBackend {
 	}
 
 	@noThrow public void closeBackend() {
-		if (!self.closedFlag) {
-			self.closedFlag = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			try {
 				self.slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
 				self.buffers.clear();

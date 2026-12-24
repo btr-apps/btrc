@@ -3,6 +3,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Commands;
+import Library.GPU.DescriptionCheck;
 import Library.GPU.Device;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -50,15 +51,14 @@ class PassDescList {
 	/// Copies `desc` to the end.
 	void push(RenderPassDesc desc) {
 		if (self.length == self.descs.length) {
-			self.descs.push(RenderPassDesc(desc.colors, desc.depthStencil));
+			self.descs.push(RenderPassDesc(desc.colorAttachments.clone(), desc.depthStencilAttachment));
 		} else {
-			RenderPassDesc kept = self.descs[self.length];
-			kept.colors.clear();
-			for color in desc.colors {
-				kept.colors.push(color);
+			Vector<ColorAttachmentDesc> colors = self.descs[self.length].colorAttachments;
+			colors.clear();
+			for color in desc.colorAttachments {
+				colors.push(color);
 			}
-			kept.depthStencil = desc.depthStencil;
-			self.descs[self.length] = kept;
+			self.descs[self.length] = RenderPassDesc(colors, desc.depthStencilAttachment);
 		}
 		self.length += 1;
 	}
@@ -80,13 +80,10 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	i64 pushUsed;
 	Vector<i64> pushOffs;
 	Vector<i64> pushLens;
-	string nameLabel;
 	i64 draws;
 	i64 dispatches;
 	i64 copies;
 	i64 barriers;
-	i64 lastTicket = 0;
-	i64 timesSubmitted = 0;
 
 	GpuCommandBuffer(Vector<GpuCommand> ops, PassDescList passDescs, MemoryRange<u8> pushSlab, i64 pushUsed, Vector<i64> pushOffs, Vector<i64> pushLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
 		self.ops = ops;
@@ -95,7 +92,7 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		self.pushUsed = pushUsed;
 		self.pushOffs = pushOffs;
 		self.pushLens = pushLens;
-		self.nameLabel = label;
+		self.label = label;
 		self.draws = draws;
 		self.dispatches = dispatches;
 		self.copies = copies;
@@ -108,17 +105,17 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	}
 
 	/// Diagnostic label assigned when this command buffer was created.
-	@inline @realtime public string label { get => self.nameLabel; }
+	@realtime public string label { get; private set; }
 
 	/// The queue's ticket of the latest submission since this was recorded, or 0.
-	@inline @realtime public i64 submittedTicket { get => self.lastTicket; }
+	@realtime public i64 submittedTicket { get; private set; } = 0;
 
 	/// How often this has been submitted since it was recorded.
-	@inline @realtime public i64 submissionCount { get => self.timesSubmitted; }
+	@realtime public i64 submissionCount { get; private set; } = 0;
 
 	@realtime void markSubmitted(i64 ticket) {
-		self.lastTicket = ticket;
-		self.timesSubmitted += 1;
+		self.submittedTicket = ticket;
+		self.submissionCount += 1;
 	}
 
 	/// Number of recorded commands in this command buffer.
@@ -197,13 +194,13 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		for l in srcLens {
 			self.pushLens.push(l);
 		}
-		self.nameLabel = label;
+		self.label = label;
 		self.draws = draws;
 		self.dispatches = dispatches;
 		self.copies = copies;
 		self.barriers = barriers;
-		self.lastTicket = 0;
-		self.timesSubmitted = 0;
+		self.submittedTicket = 0;
+		self.submissionCount = 0;
 	}
 }
 
@@ -216,7 +213,6 @@ public class GpuCommandEncoder {
 	Vector<i64> pushOffs;
 	Vector<i64> pushLens;
 	EncoderPassState state = EncoderPassState.Outside;
-	string nameLabel;
 	i64 draws = 0;
 	i64 dispatches = 0;
 	i64 copies = 0;
@@ -229,10 +225,10 @@ public class GpuCommandEncoder {
 		self.pushSlab = MemoryRange.allocate<u8>(INITIAL_PUSH_SLAB_BYTES);
 		self.pushOffs = Vector<i64>();
 		self.pushLens = Vector<i64>();
-		self.nameLabel = label;
+		self.label = label;
 	}
 
-	@inline @realtime public string label { get => self.nameLabel; }
+	@realtime public string label { get; private set; }
 	@inline @realtime public bool isFinished { get => self.state == EncoderPassState.Finished; }
 	@inline @realtime public bool inRenderPass { get => self.state == EncoderPassState.Render; }
 	@inline @realtime public bool inComputePass { get => self.state == EncoderPassState.Compute; }
@@ -251,7 +247,7 @@ public class GpuCommandEncoder {
 		self.copies = 0;
 		self.barriers = 0;
 		if (newLabel != null) {
-			self.nameLabel = newLabel;
+			self.label = newLabel;
 		}
 	}
 
@@ -308,9 +304,7 @@ public class GpuCommandEncoder {
 		}
 		requireClearColor(clearR, clearG, clearB, clearA);
 		if (!depthTargetId.isNone) {
-			if (!isUnitDepth(clearDepth)) {
-				throw InvalidArgumentError("beginRenderPass clearDepth must be from 0 to 1");
-			}
+			requireClearDepth(clearDepth);
 			self.ops.push(GpuCommand.BeginRenderPassWithDepth(colorTargetId, loadOp, storeOp, clearR, clearG, clearB, clearA, depthTargetId, depthLoadOp, depthStoreOp, clearDepth));
 		} else {
 			self.ops.push(GpuCommand.BeginRenderPass(colorTargetId, loadOp, storeOp, clearR, clearG, clearB, clearA));
@@ -318,12 +312,10 @@ public class GpuCommandEncoder {
 		self.state = EncoderPassState.Render;
 	}
 
-	/// Begins an MRT, mip/layer, MSAA-resolve, or depth-only render pass from a copy of `desc`.
+	/// Begins a render pass with the attachments of `desc`. The caller can go on with its list.
 	public void beginRenderPassWithDesc(RenderPassDesc desc) {
 		self.requireOutside("beginRenderPassWithDesc");
-		if (desc.colors.length > i64(MAX_COLOR_ATTACHMENTS) || (desc.colors.isEmpty && desc.depthStencil == null)) {
-			throw InvalidArgumentError("a render pass needs a depth attachment or up to 8 color attachments");
-		}
+		requireRenderPassDesc(desc);
 		i32 idx = i32(self.passDescs.length);
 		self.passDescs.push(desc);
 		self.ops.push(GpuCommand.BeginRenderPassDesc(idx));
@@ -747,12 +739,12 @@ public class GpuCommandEncoder {
 			throw StateError("cannot finish command encoder while a render or compute pass is still open");
 		}
 		self.state = EncoderPassState.Finished;
-		reusable.copyFrom(self.ops, self.passDescs, self.pushSlab, self.pushUsed, self.pushOffs, self.pushLens, self.nameLabel, self.draws, self.dispatches, self.copies, self.barriers);
+		reusable.copyFrom(self.ops, self.passDescs, self.pushSlab, self.pushUsed, self.pushOffs, self.pushLens, self.label, self.draws, self.dispatches, self.copies, self.barriers);
 	}
 
 	/// Seals the encoder and returns a fresh `GpuCommandBuffer`. Rejects unclosed passes.
 	public GpuCommandBuffer finish() {
-		GpuCommandBuffer out = GpuCommandBuffer.empty(self.nameLabel);
+		GpuCommandBuffer out = GpuCommandBuffer.empty(self.label);
 		self.finishInto(out);
 		return out;
 	}

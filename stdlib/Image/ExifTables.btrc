@@ -60,7 +60,7 @@ const ExifTagFacts[42] EXIF_TAGS = [
 	ExifTagFacts(ExifTag.PixelYDimension, ExifFieldType.Long, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.FocalLengthIn35mmFilm, ExifFieldType.Short, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.LensMake, ExifFieldType.ASCII, ExifDirectory.Exif),
-	ExifTagFacts(ExifTag.LensModel, ExifFieldType.ASCII, ExifDirectory.Exif)
+	ExifTagFacts(ExifTag.LensModel, ExifFieldType.ASCII, ExifDirectory.Exif),
 ];
 
 @realtime ExifTagFacts exifTagFacts(ExifTag tag) {

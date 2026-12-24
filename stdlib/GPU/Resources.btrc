@@ -138,13 +138,14 @@ class GpuPipelineFacts {
 		self.colorFormats = Vector<GpuFormat>();
 	}
 
+	/// `desc` has passed `requirePipeline`.
 	static GpuPipelineFacts ofRender(RenderPipelineDesc desc) {
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.draws = true;
 		for target in desc.colorTargets {
 			facts.colorFormats.push(target.format);
 		}
-		facts.depthFormat = desc.depthFormat;
+		facts.depthFormat = desc.depthStencil.format;
 		facts.sampleCount = desc.sampleCount;
 		facts.isTriangles = desc.topology == GpuTopology.TriangleList || desc.topology == GpuTopology.TriangleStrip;
 		facts.isStrip = desc.topology == GpuTopology.TriangleStrip || desc.topology == GpuTopology.LineStrip;
@@ -160,16 +161,14 @@ class GpuPipelineFacts {
 	}
 
 	private void addAttribute(VertexAttributeDesc attribute) {
-		i64 reach = attribute.offset + vertexFormatByteSize(attribute.format);
+		i64 reach = attribute.offset + vertexFormatFacts(attribute.format).bytes;
 		for (i64 i = 0; i < self.vertexNeeds.length; i += 1) {
 			GpuVertexNeed need = self.vertexNeeds[i];
 			if (need.slot == attribute.bufferSlot) {
 				need.reach = Math.max(need.reach, reach);
 				self.vertexNeeds[i] = need;
-				return;
 			}
 		}
-		throw InvalidArgumentError(f"vertex attribute {attribute.location} is in buffer slot {attribute.bufferSlot}, which has no VertexBufferLayoutDesc");
 	}
 
 	/// Adds the bindings that `shader` was declared with, once for each stage and slot.
@@ -220,14 +219,7 @@ ShaderTextureShape? mergedShape(ShaderTextureShape? found, ShaderTextureShape? d
 	if (found == null || declared == null) {
 		return found == null ? declared : found;
 	}
-	ShaderTextureShape both = found;
-	if (both.numbers == null) {
-		both.numbers = declared.numbers;
-	}
-	if (both.format == null) {
-		both.format = declared.format;
-	}
-	return both;
+	return ShaderTextureShape(found.dimension, found.numbers || declared.numbers, found.multisampled, found.format || declared.format);
 }
 
 const i32 SPACE_BUFFER = 0;

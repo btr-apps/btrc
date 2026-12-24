@@ -63,7 +63,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                                "constants, or structs and arrays of them")
                     try:
                         constant(value, message=message, types=checker.types, allow_ctor=True,
-                                 req_cat=constant_rules.static_init_cat(checker.language, checker.target),
+                                 req_cat=layout.static_init_cat(checker.language, checker.target),
                                  target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
                     except CheckError:
@@ -374,12 +374,12 @@ def inherits(checker: Checker, core: Core) -> None:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
     layout.check_value_cycle(types, type, name)
     seen_vals, mem_kinds = {}, {p.kind for p in parameters if p.takes == "code"}
-    static_cat = constant_rules.static_init_cat(language, checker.target)
+    static_cat = layout.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
             for p, v in zip(node.feature.parameters, node.values):
-                if p.takes == "value" and isinstance(v, Core):
+                if p.takes == "value" and isinstance(v, Core) and not node.feature.effects:  # its value is code
                     vt = types.get(v.type) if v.type else None
                     strict = static_cat is not None and (
                         (vp is not None and not vp.has("immutable"))

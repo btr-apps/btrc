@@ -379,16 +379,12 @@ class VkLayoutEntry {
 struct VkRenderPipelineEntry {
 	const VkPipeline pipeline;
 	const VkLayoutEntry layout;
-	const f32 depthBias;
-	const f32 depthBiasSlopeScale;
-	const f32 depthBiasClamp;
+	const DepthBias depthBias;
 
 	VkRenderPipelineEntry(VkPipeline pipeline, VkLayoutEntry layout, RenderPipelineDesc desc) {
 		self.pipeline = pipeline;
 		self.layout = layout;
-		self.depthBias = desc.depthBias;
-		self.depthBiasSlopeScale = desc.depthBiasSlopeScale;
-		self.depthBiasClamp = desc.depthBiasClamp;
+		self.depthBias = desc.depthStencil.depthBias || DepthBias();
 	}
 }
 
