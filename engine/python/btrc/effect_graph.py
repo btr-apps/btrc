@@ -3,7 +3,9 @@ for what a function reaches in its file that makes it throw."""
 
 import re
 from collections.abc import Iterable
+from functools import cache
 
+from . import sharing
 from .effects import OWN, WRITE, matching_forbid, plain
 from .reader import covers
 
@@ -21,7 +23,7 @@ def forward(path: str, made: dict):
                                             for name, text in made["forward"]["sections"].items()}}
 
 
-PLAIN, OWNED, GIVEN = range(3)  # what a search knows of the objects that some code has: see verify()
+PLAIN, OWNED, GIVEN, SENT = range(4)  # what a search knows of the objects that some code has: see verify()
 
 
 def verify(modules: list[tuple[str, str, dict]], err_eff: str,
@@ -35,11 +37,16 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     For a `shared` effect it matters whether other threads can have the objects that some code has. Where
     the code that starts the search made them all (OWNED), only a closure that was made on the way can be
     called, so its code counts where it's made. Where a closure was given one that other threads can change
-    (GIVEN), nothing on the way may write to an object, unless a function's own declaration allows it."""
+    (GIVEN), nothing on the way may write to an object, unless a function's own declaration allows it. In such
+    a function (SENT) the same goes for every method that it calls and that others can call too: what the
+    function writes itself is its author's word."""
     nodes: dict[tuple, dict] = {}
     rows: list[tuple] = []  # each node, with something that it calls
     pairs: list[tuple] = []
     roots: list[tuple] = []
+    facts: list[list] = []
+    found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
+    later: list[tuple] = []  # what is an error only if something is so of a type or a call
     for path, mod, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
             for label, i, one in ((lbl, n, info), *info.get("nodes", ())):
@@ -47,15 +54,20 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 nodes[key] = one
                 rows += [(key, row) for row in one.get("calls", ())]
             pairs += info.get("under", ())
+            facts += info.get("fields", ())
+            asked = [(what, row) for what, *row in info.get("when", ())]
+            later += [((path, lbl, n), what, *row) for what, row in asked if len(row) > 1]
             replaces = any(base[0] and "." in base[1] for base, _ in info.get("under", ()))
             own = info.get("forbids", ()) if replaces or not ctypes else ()
-            for forbids, calls, risk, closure in ((own, info.get("calls", ()), None, False), *info.get("inner", ())):
+            for what, (forbids, calls, risk, closure) in (
+                    (None, (own, info.get("calls", ()), None, False)), *((None, row) for row in info.get("inner", ())),
+                    *((what, row[0]) for what, row in asked if len(row) == 1)):
                 who = f"closure in '{lbl}'" if closure else f"'{lbl}'"
                 for forbid in forbids:
                     opening = (f"{who} forbids '{plain(forbid)}', reached" if closure or risk is None
                                else f"{who} reaches")
-                    roots.append((forbid, GIVEN if risk and forbid in shared else PLAIN, (path, lbl, n),
-                                  (opening, risk or ""), calls))
+                    state = GIVEN if risk and forbid in shared else SENT if risk is None and forbid in shared else PLAIN
+                    roots.append((what, forbid, state, (path, lbl, n), (opening, risk or ""), calls))
 
     def known(row: list) -> tuple[tuple, bool, bool]:
         """The node that a call reaches, whether what it throws is caught, and whether the code that calls
@@ -72,8 +84,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         return key if key in nodes else key[:3], bool(row[3] & 1), row[3] >= OWN
 
     rows += [(known(base)[0], end) for base, end in pairs]
-    starts = [(forbid, given, place, who, [(*known(row), row[4]) for row in calls])
-              for forbid, given, place, who, calls in roots]
+    starts = [(*root, [(*known(row), row[4]) for row in calls]) for *root, calls in roots]
     back: dict[tuple, list[tuple]] = {}
     for key, row in rows:
         to, caught, made = known(row)
@@ -88,9 +99,14 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     def after(state: int, to: tuple, made: bool, forbid: str) -> int:
         """What is known in a function that some code calls. An object that is released is no other thread's
         any more, and a function with the restriction is checked by itself."""
-        if made and forbid in shared:
-            return OWNED
-        return PLAIN if state is GIVEN and (ends(to) or forbid in nodes.get(to, {}).get("forbids", ())) else state
+        if forbid not in shared or state is OWNED:
+            return state
+        if ends(to) or nodes.get(to, {}).get("vouches"):
+            return PLAIN
+        if made or state is not SENT or not to[1].endswith("#"):
+            return OWNED if made else state
+        one = (to[0], to[1][:-1], *to[2:])
+        return state if forbid in (nodes.get(one) or nodes.get(one[:3], {})).get("forbids", ()) else GIVEN
 
     def broken(key: tuple, state: int, forbid: str) -> list[tuple[str, list[str]]]:
         """The ways in which a node by itself breaks a restriction, each with the call that does it."""
@@ -103,10 +119,11 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             if not (covers(forbids, (forbid,)) or caught and forbid == err_eff
                     or forbid in shared and (state is OWNED or name.endswith("#")))]
 
+    @cache
     def search(forbid: str) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, with what is known there, and the next
         one on its way there."""
-        states = (PLAIN, OWNED, GIVEN) if forbid in shared else (PLAIN,)
+        states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (PLAIN,)
         todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid)]
         ahead: dict[tuple, tuple | None] = dict.fromkeys(todo)
         for at in todo:
@@ -118,12 +135,31 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                         todo.append((key, state))
         return ahead
 
-    found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
-    for forbid in dict.fromkeys(forbid for forbid, *_ in starts):
+    def plainly(row: list) -> tuple:
+        """The key of a type or a function, as it is, from one of a summary's rows without the token."""
+        return (*row[:3], *row[4:])
+
+    def writes(key: tuple) -> bool:
+        """Whether a function can change an object that it's given."""
+        return any((key, after(GIVEN, key, False, forbid)) in search(forbid) for forbid in shared)
+
+    unsafe = cache(lambda: sharing.unsafe([(plainly(type), name, kind if isinstance(kind, str) else plainly(kind), [
+        *map(plainly, objects)]) for type, name, kind, objects in facts], [
+            ((*base[:3], *base[5:]), (*end[:3], *end[5:])) for base, end in pairs], writes))
+
+    def holds(what: list | None) -> bool:
+        """Whether what an error depends on is so: other code can change what any thread uses of a type, or a
+        function changes what it's given."""
+        return what is None or (unsafe()(plainly(what)) if ends(plainly(what)) else writes(plainly(what)))
+
+    for place, what, token, code, text in later:
+        if holds(what):
+            found.setdefault((*place, token, code), (*place, token, code, text))
+    for forbid in dict.fromkeys(forbid for _, forbid, *_ in starts):
         ahead = search(forbid)
         far = {at: place for place, at in enumerate(ahead)}
-        for own, given, (path, lbl, n), who, calls in starts:
-            if own != forbid:
+        for what, own, given, (path, lbl, n), who, calls in starts:
+            if own != forbid or not holds(what):
                 continue
             ways = [(far[at], token, at) for key, caught, made, token in calls
                     if (at := (key, after(given, key, made, forbid))) in far and not (caught and forbid == err_eff)]
