@@ -2,7 +2,7 @@
 //! the bindings that show states in its nodes,
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
-import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
@@ -259,7 +259,7 @@ public class ControlHost {
 
 	/// A number for the parent, kind and tag of a view, which takes no memory to make.
 	private u64 placeOf(Handle<View> parent, Handle<View> handle) {
-		return ((parent.bits * FNV1A64_PRIME) ^ u64(self.uiTree.kindOf(handle))) * FNV1A64_PRIME ^ self.uiTree.tagOf(handle).hashCode();
+		return Hash.combine(Hash.combine(parent.bits, u64(self.uiTree.kindOf(handle))), Hash.of(self.uiTree.tagOf(handle)));
 	}
 
 	private void countRebuild(Handle<View> parent, Handle<View> built) {

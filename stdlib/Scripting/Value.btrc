@@ -1,5 +1,6 @@
 //! Value: what scripts and the host give each other.
 
+import Library.Core.Bytes.Hash;
 import Library.Scripting.{Error, Heap, Shared, Slot};
 
 const i64 TRAVERSE_FORMAT_BUDGET = 2048;
@@ -11,9 +12,6 @@ const i64 HASH_MAX_DEPTH = 3;
 const i64 HASH_MAX_LIST_ITEMS = 16;
 const i64 HASH_MAX_MAP_ENTRIES = 16;
 
-const u64 SPLITMIX64_MUL1 = u64(0xBF58476D1CE4E5B9);
-const u64 SPLITMIX64_MUL2 = u64(0x94D049BB133111EB);
-const u64 HASH_GOLDEN_GAMMA = u64(0x9E3779B97F4A7C15);
 const u64 HASH_SEED_NULL = u64(0x6C62272E07BB0142);
 const u64 HASH_SEED_BOOL_FALSE = u64(0x9E3779B97F4A7C16);
 const u64 HASH_SEED_BOOL_TRUE = u64(0x9E3779B97F4A7C17);
@@ -382,19 +380,12 @@ public struct ScriptValue implements IFormattable, IHashable {
 		return text.toString();
 	}
 
-	@inline @noThrow private static u64 splitMix64(u64 x) {
-		u64 z = x + HASH_GOLDEN_GAMMA;
-		z = (z ^ (z >> 30)) * SPLITMIX64_MUL1;
-		z = (z ^ (z >> 27)) * SPLITMIX64_MUL2;
-		return z ^ (z >> 31);
-	}
-
 	@inline @noThrow private static bool intEqualsFloat(i64 i, f64 f) {
 		return Math.isFinite(f) && Math.trunc(f) == f && f >= I64_MIN_EXACT_F64 && f < I64_UPPER_BOUND_F64 && i64(f) == i;
 	}
 
 	@inline @noThrow private static u64 hashInt(i64 i) {
-		return ScriptValue.splitMix64(HASH_SEED_NUMBER ^ u64(i));
+		return Hash.combine(HASH_SEED_NUMBER, u64(i));
 	}
 
 	@inline @noThrow private static u64 hashFloat(f64 f) {
@@ -402,7 +393,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 			return ScriptValue.hashInt(i64(f));
 		}
 		u64 bits = Math.isNaN(f) ? CANONICAL_NAN_BITS : Math.f64ToBits(f);
-		return ScriptValue.splitMix64(HASH_SEED_FLOAT_NONINT ^ bits);
+		return Hash.combine(HASH_SEED_FLOAT_NONINT, bits);
 	}
 
 	private u64 hashInside(i64 depth) {
@@ -414,11 +405,11 @@ public struct ScriptValue implements IFormattable, IHashable {
 			case ScriptData.Float(f):
 				return ScriptValue.hashFloat(f);
 			case ScriptData.Text(s):
-				return ScriptValue.splitMix64(HASH_SEED_TEXT ^ s.hashCode());
+				return Hash.combine(HASH_SEED_TEXT, s.hashCode());
 			case ScriptData.Func(index):
-				return ScriptValue.splitMix64(HASH_SEED_FUNC ^ u64(index));
+				return Hash.combine(HASH_SEED_FUNC, u64(index));
 			case ScriptData.Native(name):
-				return ScriptValue.splitMix64(HASH_SEED_NATIVE ^ name.hashCode());
+				return Hash.combine(HASH_SEED_NATIVE, name.hashCode());
 			default:
 				break;
 		}
@@ -427,23 +418,23 @@ public struct ScriptValue implements IFormattable, IHashable {
 		}
 		i64 count = self.count();
 		if (self.isList) {
-			u64 hash = ScriptValue.splitMix64(HASH_SEED_LIST ^ u64(count));
+			u64 hash = Hash.combine(HASH_SEED_LIST, u64(count));
 			for (i64 i = 0; depth < HASH_MAX_DEPTH && i < Math.min(count, HASH_MAX_LIST_ITEMS); i += 1) {
 				u64 item = self.itemAt(i).hashInside(depth + 1);
-				hash = ScriptValue.splitMix64(hash ^ (item + HASH_GOLDEN_GAMMA + (hash << 6) + (hash >> 2)));
+				hash = Hash.combine(hash, item);
 			}
 			return hash;
 		}
 		// Two equal maps can have their keys in another order.
-		u64 hash = ScriptValue.splitMix64(HASH_SEED_MAP ^ u64(count));
+		u64 hash = Hash.combine(HASH_SEED_MAP, u64(count));
 		if (depth >= HASH_MAX_DEPTH || count > HASH_MAX_MAP_ENTRIES) {
 			return hash;
 		}
 		u64 all = 0;
 		for (i64 i = 0; i < count; i += 1) {
-			all += ScriptValue.splitMix64(self.keyAt(i).hashCode() ^ (self.itemAt(i).hashInside(depth + 1) * HASH_GOLDEN_GAMMA));
+			all += Hash.combine(self.keyAt(i).hashCode(), self.itemAt(i).hashInside(depth + 1));
 		}
-		return ScriptValue.splitMix64(hash ^ all);
+		return Hash.combine(hash, all);
 	}
 
 	/// A hash that fits `==`: `ofInt(i)` and `ofFloat(f)` have the same one if they are the same number. It looks at the first

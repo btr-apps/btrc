@@ -299,7 +299,7 @@ void main() {
 """)
 
     def test_a_view_tree_that_cannot_grow(self):
-        self.prints(["failed true, wrong 0"], "UI", "UI.Tree.ViewTree UI.ControlCatalog", """
+        self.prints(["failed true, wrong 0"], "UI", "Core.Collections.Handle UI.ControlCatalog UI.Tree.ViewTree UI.View.View", """
 void main() {
 	i64 wrong = 0;
 	i64 failures = 0;
@@ -315,16 +315,16 @@ void main() {
 				hasFailed = true;
 			}
 			failAt(0);
-			if (tree.nodeCount != (hasFailed ? size : size + 1) || (tree.findByTag("one more") == null) != hasFailed) { wrong += 1; }
+			if (tree.nodeCount != (hasFailed ? size : size + 1) || tree.findByTag("one more").isNone != hasFailed) { wrong += 1; }
 			if (!hasFailed) { break; }
 			failures += 1;
 			for (i64 index = size; index < 40; index += 1) { tree.createNode(ControlKind.Label, f"node {index}"); }
 			// No slot is lost, so the nodes are in the first ones.
 			Set<i64> slots = Set<i64>();
 			for (i64 index = 0; index < 40; index += 1) {
-				u64? node = tree.findByTag(f"node {index}");
-				i64 slot = node == null ? -1 : tree.slotOf(node) || -1;
-				if (slot < 0 || slot >= 40 || !slots.add(slot) || tree.tagOf(node || 0) != f"node {index}") { wrong += 1; }
+				Handle<View> node = tree.findByTag(f"node {index}");
+				i64 slot = tree.slotOf(node) || -1;
+				if (slot < 0 || slot >= 40 || !slots.add(slot) || tree.tagOf(node) != f"node {index}") { wrong += 1; }
 			}
 		}
 	}
@@ -333,47 +333,47 @@ void main() {
 """)
 
     def test_a_subtree_that_is_destroyed_without_memory(self):
-        self.prints(["failed 0, wrong 0"], "UI", """Core.Reactive.Reactive UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog
-                    UI.Tree.ControlHost UI.Tree.ViewTree""", """
+        self.prints(["failed 0, wrong 0"], "UI", """Core.Collections.Handle Core.Reactive.State UI.Backends.GpuSdfBackend
+                    UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
 class Heard {
 	public i64 changes = 0;
 	public i64 clicks = 0;
 }
 /// Whether the nodes with these tags are there, in this order under their parent, and nothing else is there.
-bool hasChildren(ViewTree tree, u64 parent, string name, i64 count) {
-	u64? child = tree.firstChildOf(parent);
+bool hasChildren(ViewTree tree, Handle<View> parent, string name, i64 count) {
+	Handle<View> child = tree.firstChildOf(parent);
 	for (i64 index = 0; index < count; index += 1) {
 		string tag = f"{name} {index}";
-		if (child == null || tree.findByTag(tag) != child || tree.tagOf(child) != tag) { return false; }
+		if (child.isNone || tree.findByTag(tag) != child || tree.tagOf(child) != tag) { return false; }
 		child = tree.nextSiblingOf(child);
 	}
-	return child == null && tree.childCountOf(parent) == count;
+	return child.isNone && tree.childCountOf(parent) == count;
 }
 class Views {
 	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
-	public StateCell<i64> cell;
+	public State<i64> state = State(0);
 	public Heard heard = Heard();
-	public u64 top = 0;
-	public u64 root = 0;
-	public u64 other = 0;
+	public Handle<View> top = Handle();
+	public Handle<View> root = Handle();
+	public Handle<View> other = Handle();
 	public Views(i64 size) {
-		self.cell = StateCell<i64>(ReactiveGraph(), 0);
+		State<i64> state = self.state;
 		self.top = self.host.createNode(ControlKind.Window, "top");
 		self.root = self.add(self.top, "root", ControlKind.Grid);
 		self.other = self.add(self.top, "other", ControlKind.Grid);
 		// Every third node has the later ones below it.
-		u64 parent = self.root;
+		Handle<View> parent = self.root;
 		Heard heard = self.heard;
 		for (i64 index = 0; index < size; index += 1) {
-			u64 child = self.add(parent, f"child {index}", index % 3 == 0 ? ControlKind.Grid : ControlKind.Button);
-			self.host.tree.attachSubscription(child, self.cell.subscribe((i64 value) => { heard.changes += 1; }));
-			self.host.onClick(child, (u64 clicked) => { heard.clicks += 1; });
+			Handle<View> child = self.add(parent, f"child {index}", index % 3 == 0 ? ControlKind.Grid : ControlKind.Button);
+			self.host.bind(child, (_live) => { heard.changes += state.value; });
+			self.host.onClick(child, (Handle<View> clicked) => { heard.clicks += 1; });
 			if (index % 3 == 0) { parent = child; }
 			if (index < 9) { self.add(self.other, f"other {index}"); }
 		}
 	}
-	public u64 add(u64 parent, string tag, ControlKind kind = ControlKind.Label) {
-		u64 node = self.host.createNode(kind, tag);
+	public Handle<View> add(Handle<View> parent, string tag, ControlKind kind = ControlKind.Label) {
+		Handle<View> node = self.host.createNode(kind, tag);
 		self.host.appendChild(parent, node);
 		return node;
 	}
@@ -382,10 +382,10 @@ class Views {
 bool isFailing(i64 size, bool isHosted, i64 at, i64 again, Heard wrong) {
 	Views views = Views(size);
 	ViewTree tree = views.host.tree;
-	Vector<u64> children = Vector<u64>(size);
-	for (i64 index = 0; index < size; index += 1) { children.push(tree.findByTag(f"child {index}") || 0); }
+	Vector<Handle<View>> children = Vector<Handle<View>>(size);
+	for (i64 index = 0; index < size; index += 1) { children.push(tree.findByTag(f"child {index}")); }
 	i64 others = Math.min(size, 9);
-	u64 shown = tree.createNode(ControlKind.Grid, "root");
+	Handle<View> shown = tree.createNode(ControlKind.Grid, "root");
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
@@ -400,8 +400,8 @@ bool isFailing(i64 size, bool isHosted, i64 at, i64 again, Heard wrong) {
 		hasFailed = true;
 	}
 	failAt(0);
-	views.cell.set(1);
-	bool isRight = views.heard.changes == 0 && tree.nodeCount == others + 3 && !tree.isValid(views.root);
+	views.state.value = 1;
+	bool isRight = views.host.bindings.runChanged() == 0 && views.heard.changes == 0 && tree.nodeCount == others + 3 && !tree.isValid(views.root);
 	for child in children {
 		views.host.dispatchClick(child);
 		isRight = isRight && !tree.isValid(child);
@@ -696,7 +696,7 @@ void check(Count wrong, string name, string what) {
 /// Makes a view, and leaves nothing behind when that fails.
 bool isFailingToMake(i64 kind, i64 at, i64 again, Count wrong) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
-	u64 root = host.createNode(ControlKind.Window, "root");
+	Handle<View> root = host.createNode(ControlKind.Window, "root");
 	try {
 		Shown shown = makeView(host, root, kind, () => failAt(at, again), () => failAt(0));
 		shown.set(40);
@@ -741,14 +741,14 @@ void main() {
 """)
 
     def test_a_viewport_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "Geometry UI", """Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
+        self.prints(["failed true, wrong 0"], "Geometry UI", """Core.Collections.Handle Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.View.View
                     UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
 class Count { public i64 count = 0; }
 class Shown {
 	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
 	public ElementPool pool;
 	public Viewport view;
-	public u64 root = 0;
+	public Handle<View> root = Handle();
 	public string prefix = "old";
 	public Shown(bool isUniform) {
 		ElementPool pool = ElementPool();

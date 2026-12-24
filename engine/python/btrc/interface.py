@@ -11,6 +11,7 @@ from . import fields
 from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
 from .parser import LEAF, MANY, MEMBER, NODE
+from .reader import qualifiers, split
 from .type_names import children, collect_effects, constant, nodes, written
 
 
@@ -213,6 +214,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         for each in nodes(child):
             if each[0] == NODE:
                 interface(language, each, found, access, inlined, accessor, weak, closes, rng, mut, align)
+    lazy = feature.annotation("lazy") is not None
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -256,6 +258,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
                 and not found.get("constructor") and not accessor)),
          f"'{feature.label}' is for an object function or parameter"),
+        (lazy and len(found["errors"]) == before and (found.get("kind") != "Function" or not reads(
+            language, found["parameters"][-1])),
+         f"'{feature.label}' is for a parameter that is a function without parameters and with a result"),
         (feature.bounds in ("min", "range") and len(found["errors"]) == before and not (
             (not by_itself(language, node) and len(found["parameters"]) > before_params)
             or (by_itself(language, node) and found.get("kind") == "Function" and not found.get("constructor"))),
@@ -268,7 +273,17 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
     if feature.contract:
         found.setdefault("contracts", []).append(node[2])
+    if lazy:
+        found.setdefault("lazy", []).append(len(found["parameters"]) - 1)
     return found
+
+
+def reads(language: Language, type: str) -> bool:
+    """Whether a type is a function that takes nothing and returns a value, or an optional one."""
+    head, given = split(qualifiers(type)[1])
+    if head in language.flattens:
+        return reads(language, given[0])
+    return head == split(language.block_lambda.result)[0] and len(given) == 1 and given[0] != language.void_type
 
 
 def variant_interface(language: Language, parameters: list[tuple], found: dict) -> None:
