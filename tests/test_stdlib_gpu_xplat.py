@@ -314,13 +314,13 @@ void main() {
 \t\ta.setComputePipeline(cp.id);
 \t\ta.dispatch(1);
 \t\ta.endComputePass();
-\t\ttry { dev.queue.submit(a.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message); }
+\t\ttry { dev.queue.submit(a.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message()); }
 \t\tGpuCommandEncoder b = dev.createCommandEncoder("render");
 \t\tb.beginRenderPass(rt.id, GpuLoadOp.Clear, GpuStoreOp.Store);
 \t\tb.setRenderPipeline(rp.id);
 \t\tb.draw(3);
 \t\tb.endRenderPass();
-\t\ttry { dev.queue.submit(b.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message); }
+\t\ttry { dev.queue.submit(b.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message()); }
 \t\tConsole.print(f"{dev.executedDispatches} dispatches, {dev.executedDraws} draws");
 \t} finally { rt.close(); } } finally { rp.close(); } } finally { cp.close(); } } finally { dev.close(); }
 }
@@ -328,8 +328,6 @@ void main() {
 
 
 class GpuXplatTests(unittest.TestCase):
-    # Today the software device runs nothing for such a shader, reports no error and counts the command.
-    @unittest.expectedFailure
     def test_software_device_refuses_a_shader_that_nobody_registered(self):
         self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
             "no software shader is registered as 'nowhere'",

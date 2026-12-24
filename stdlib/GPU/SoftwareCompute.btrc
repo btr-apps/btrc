@@ -482,7 +482,7 @@ class SoftwareComputeRunner {
 		}
 		Function<void(SoftwareComputeContext)>? fn = pipe.kernel;
 		if (fn == null) {
-			return;
+			throw StateError(f"no software shader is registered as '{pipe.entryPoint}'");
 		}
 		SoftwareComputeContext c = self.ctx;
 		c.resources.setActiveStage(SHADER_STAGE_COMPUTE);
