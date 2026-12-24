@@ -474,7 +474,7 @@ class VkObjects {
 }
 
 /// Handles of one closed resource, destroyed once submission `serial` has finished.
-class VkRetired {
+struct VkRetired {
 	i64 serial;
 	VkBuffer? buffer = null;
 	VkImage? image = null;

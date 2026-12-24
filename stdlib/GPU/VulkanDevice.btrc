@@ -16,7 +16,7 @@ import Library.GPU.VulkanHelpers;
 }
 
 /// Limits read from the GPU that opened.
-class VkDeviceLimits {
+struct VkDeviceLimits {
 	i64 maxBufferBytes;
 	i64 maxUniformRange;
 	i64 maxStorageRange;
