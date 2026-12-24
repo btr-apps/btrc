@@ -214,7 +214,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 collect_effects(language, each, found.setdefault("effects", []), found["effects"])
             elif each[0] == NODE:
                 interface(language, each, found, access, inlined, accessor, weak, closes, rng, mut, align)
-    lazy = feature.annotation("lazy") is not None
+    lazy, alone = feature.annotation("lazy") is not None, feature.annotation("exclusive")
+    takes = alone is not None and (not by_itself(language, node) or found.get("accessor") == "set")
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -268,6 +269,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (feature.proven and len(found["errors"]) == before and (
             not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")),
          f"'{feature.label}' is for a member function"),
+        (alone is not None and not takes and len(found["errors"]) == before and (
+            found.get("kind") != "Function" or found.get("constructor") or found.get("result") == language.void_type),
+         f"'{feature.label}' is for a parameter, or a function with a result"),
         (bad_acc, f"'{feature.label}' is for an object property {role}"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
@@ -275,6 +279,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found.setdefault("contracts", []).append(node[2])
     if lazy:
         found.setdefault("lazy", []).append(len(found["parameters"]) - 1)
+    if takes:
+        found.setdefault("exclusive_params", []).append(len(found["parameters"]) - 1)
+    elif alone is not None:
+        found["exclusive"] = "self" if alone.values else "result"
     return found
 
 

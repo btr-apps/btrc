@@ -1,0 +1,343 @@
+"""Objects that one part of a program has alone (`@exclusive`): what `Mutex`, `BlockingQueue` and `Task.take` give and take."""
+
+import re
+import unittest
+
+from test_soundness import Programs
+
+PAGE = """
+class Page {
+	public string text = "";
+	public Page() {}
+	public void fill() { self.text = "full"; }
+}
+"""
+# In each of these classes the methods whose names begin with `wrong` don't build, and the others do.
+HANDED = "import Library.Core.Pools.Slot;" + PAGE + """
+class Shelf {
+	Page last = Page();
+	Slot<Page> slot = Slot<Page>();
+	void wrongAfterwards() {
+		Page page = Page();
+		self.slot.put(page);
+		page.fill();
+	}
+	void wrongAlias() {
+		Page page = Page();
+		Page other = page;
+		self.slot.put(page);
+		other.fill();
+	}
+	void wrongField() { self.slot.put(self.last); }
+	void wrongStored() {
+		Page page = Page();
+		self.last = page;
+		self.slot.put(page);
+	}
+	void wrongGiven(Page page) { self.slot.put(page); }
+	void wrongLooped() {
+		Page page = Page();
+		for (i64 i = 0; i < 3; i += 1) { self.slot.put(page); }
+	}
+	void wrongBranch(bool now) {
+		Page page = Page();
+		if (now) { self.slot.put(page); }
+		page.fill();
+	}
+	void wrongListed() {
+		Page page = Page();
+		Vector<Page> pages = [page];
+		self.slot.put(page);
+		Console.print(pages.length);
+	}
+	void wrongThreaded() {
+		Page page = Page();
+		VoidTask task = spawn(() => { Console.print(page.text); });
+		self.slot.put(page);
+		task.join();
+	}
+	void wrongCaptured() {
+		Page page = Page();
+		Function<void()> show = () => { page.fill(); };
+		self.slot.put(page);
+		show();
+	}
+	void wrongCaught() {
+		Page page = Page();
+		try { self.slot.put(page); } catch (IError error) { page.fill(); }
+	}
+	@exclusive Page wrongKept() { return self.last; }
+	@exclusive Page wrongBoth() {
+		Page page = Page();
+		self.last = page;
+		return page;
+	}
+	void fineTwice() {
+		Page page = Page();
+		page.fill();
+		self.slot.put(page);
+		page = Page();
+		page.fill();
+		self.slot.put(page);
+	}
+	void fineLoop() {
+		for (i64 i = 0; i < 3; i += 1) {
+			Page page = Page();
+			page.fill();
+			self.slot.put(page);
+		}
+	}
+	void fineReturn(bool now) {
+		Page page = Page();
+		if (now) {
+			self.slot.put(page);
+			return;
+		}
+		page.fill();
+	}
+	void fineParameter(@exclusive Page page) { self.slot.put(page); }
+	void fineAfterJoin() {
+		Page page = Page();
+		VoidTask task = spawn(() => { Console.print(page.text); });
+		task.join();
+		self.slot.put(page);
+	}
+	@exclusive Page fineMade(bool now) {
+		if (now) { return Page(); }
+		Page page = Page();
+		page.fill();
+		return page;
+	}
+}
+"""
+GUARDED = """
+import Library.System.Sync;
+class Names {
+	private Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
+	Vector<string> last = [];
+	public Names() {}
+	@send public void add(string name) { self.all.lock().value.push(name); }
+	@send public i64 count() { return self.all.lock().value.length; }
+	@send public string text() {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		string all = "";
+		for name in guard.value { all += name; }
+		return all;
+	}
+	@send public void named(string name) {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		Vector<string> list = guard.value;
+		list.push(name);
+		if (list.length > 100) { list.clear(); }
+	}
+	void wrongTemporary() {
+		Vector<string> kept = self.all.lock().value;
+		kept.push("x");
+	}
+	void wrongLoop() { for name in self.all.lock().value { Console.print(name); } }
+	void wrongStored() {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		self.last = guard.value;
+	}
+	Vector<string> wrongReturn() {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		return guard.value;
+	}
+	void wrongOuter() {
+		Vector<string> kept = [];
+		{
+			MutexGuard<Vector<string>> guard = self.all.lock();
+			kept = guard.value;
+		}
+		kept.push("x");
+	}
+	void wrongAfterUnlock() {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		Vector<string> list = guard.value;
+		guard.unlock();
+		list.push("x");
+	}
+	void wrongAfterWait(CondVar changed) {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		Vector<string> list = guard.value;
+		changed.wait(guard);
+		list.push("x");
+	}
+	void wrongThread() {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		Vector<string> list = guard.value;
+		VoidTask task = spawn(() => { Console.print(list.length); });
+		task.join();
+	}
+	void wrongBreak() {
+		Vector<string> kept = [];
+		while (true) {
+			MutexGuard<Vector<string>> guard = self.all.lock();
+			kept = guard.value;
+			break;
+		}
+		kept.push("x");
+	}
+	void wrongHand(BlockingQueue<Vector<string>> queue) {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		queue.push(guard.value);
+	}
+	void wrongAlias() {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		MutexGuard<Vector<string>> other = guard;
+		Vector<string> list = guard.value;
+		other.unlock();
+		list.push("x");
+	}
+	void fineAfterWait(CondVar changed) {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		while (guard.value.length == 0) { changed.wait(guard, 1000); }
+		Vector<string> list = guard.value;
+		list.push("x");
+	}
+	void fineTry() {
+		MutexGuard<Vector<string>>? guard = self.all.tryLock();
+		if (guard != null) {
+			Vector<string> list = guard.value;
+			list.push("x");
+		}
+	}
+	void fineSet() {
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		guard.value = ["new"];
+		guard.value.push("x");
+	}
+}
+"""
+TASKS = "import Library.System.Sync;" + PAGE + """
+class Shelf {
+	Task<Page>? task = null;
+	BlockingQueue<Page> pages = BlockingQueue<Page>();
+	public Shelf() {}
+	public void start() { self.task = spawn(() => { Page page = Page(); page.fill(); return page; }); }
+	public void finish() {
+		Task<Page>? task = self.task;
+		if (task != null) { self.pages.push(task.take()); }
+		Page? page = self.pages.pop();
+		if (page != null) { page.text += "!"; Console.print(page.text); }
+	}
+	void wrongShown() {
+		Page page = Page();
+		self.task = spawn(() => page);
+	}
+	void wrongAfter() {
+		Page page = Page();
+		Task<Page> task = spawn(() => page);
+		self.pages.push(task.take());
+		page.fill();
+	}
+	void wrongJoin() {
+		Task<Page> task = spawn(() => Page());
+		self.pages.push(task.join());
+		task.join().fill();
+	}
+	void fineShown() {
+		Page page = Page();
+		Task<Page> task = spawn(() => page);
+		task.take().fill();
+		page.fill();
+	}
+}
+"""
+HELD = """
+struct Kept { public Vector<i64>? all = null; }
+class Holder {
+	Mutex<Kept> kept = Mutex<Kept>(Kept());
+	Mutex<Vector<i64>?> maybe = Mutex<Vector<i64>?>(null);
+	Vector<i64>? last = null;
+	public Holder() {}
+	void wrongStruct() { self.last = self.kept.lock().value.all; }
+	void wrongOptional() { self.last = self.maybe.lock().value; }
+	void wrongAfterSet() {
+		Vector<i64> mine = [1];
+		MutexGuard<Vector<i64>?> guard = self.maybe.lock();
+		guard.value = mine;
+		mine.push(2);
+	}
+	void wrongInClosure() {
+		Function<Vector<i64>?()> get = () => self.maybe.lock().value;
+		self.last = get();
+	}
+	void fineCall() { show(self.maybe.lock().value); }
+}
+void show(Vector<i64>? all) { if (all != null) { Console.print(all.length); } }
+"""
+
+
+def without_wrong(source: str) -> str:
+    """The source without the methods that don't build."""
+    return re.sub(r"\n\t(?:@\w+ )?[\w<>]+ wrong\w+\(.*?\) \{(?:[^\n]*\}|.*?\n\t\})(?=\n)", "", source, flags=re.S)
+
+
+class Exclusive(Programs):
+    def refuses_wrong(self, source: str) -> None:
+        """Each `wrong` method has one error, E0148, and no other method has any."""
+        workspace = self.program(("Console.print(1);",), source, "Gallery", {})
+        found = workspace.build().diagnostics
+        lines = (workspace.package / "Program.btrc").read_text().splitlines()
+        methods = []
+        for each in found:
+            self.assertIn("error E0148", each)
+            above = lines[:int(each.split(":")[1])]
+            methods.append(next(match[1] for line in reversed(above) if (match := re.match(r"\t.*?(\w+)\([^()]*\) \{", line))))
+        self.assertEqual(sorted(re.findall(r" (wrong\w+)\(", source)), sorted(methods), found)
+
+    def test_an_object_is_gone_after_it_was_handed_over(self):
+        self.refuses_wrong(HANDED)
+        self.prints(["full", "true"], """
+            Slot<string> texts = Slot<string>();
+            string name = "full";
+            texts.put(name);
+            Console.print(name);
+            texts.take();
+            Console.print(texts.take() == null);
+            Shelf().fineTwice();""", before=without_wrong(HANDED))
+
+    def test_the_object_of_a_guard_ends_with_it(self):
+        self.refuses_wrong(GUARDED)
+        self.refuses_wrong(HELD)
+        self.prints(["150", "150"], """
+            Names names = Names();
+            BlockingQueue<Vector<string>> lists = BlockingQueue<Vector<string>>(2);
+            VoidTask adding = spawn(() => {
+                for (i64 i = 0; i < 100; i += 1) { names.add("a"); }
+                Vector<string>? list = lists.pop();
+                while (list != null) {
+                    list.push("b");
+                    names.add(list[1]);
+                    list = lists.pop();
+                }
+            });
+            for (i64 i = 0; i < 50; i += 1) { lists.push([f"{i}"]); }
+            lists.close();
+            adding.join();
+            Console.print(names.count());
+            Console.print(names.text().length);""", before=without_wrong(GUARDED))
+
+    def test_a_task_hands_its_value_over_once(self):
+        self.refuses_wrong(TASKS)
+        self.prints(["full!", "the task's value was taken already"], """
+            Shelf shelf = Shelf();
+            shelf.start();
+            shelf.finish();
+            try { shelf.finish(); } catch (IError error) { Console.print(error.message()); }""", before=without_wrong(TASKS))
+
+    def test_a_function_value_or_another_class_can_not_drop_the_promise(self):
+        box = PAGE + "class Box { Page? page = null; public Box() {} public void put(@exclusive Page page) { self.page = page; } }"
+        self.assertIn("a function value can't promise", self.reports_code(
+            "E0148", "Box box = Box();", "Function<void(Page)> put = box.put;", before=box))
+        taker = "interface ITaker { void take(Page page); }\nclass Taker implements ITaker { public Taker() {} "
+        self.assertIn("'ITaker' doesn't", self.reports_code(
+            "E0148", "Taker();", before=PAGE + taker + "public void take(@exclusive Page page) {} }"))
+        maker = "interface IMaker { @exclusive Page make(); }\nclass Maker implements IMaker { public Maker() {} "
+        self.assertIn("must keep '@exclusive'", self.reports_code(
+            "E0148", "Maker();", before=PAGE + maker + "public Page make() { return Page(); } }"))
+
+
+if __name__ == "__main__":
+    unittest.main()

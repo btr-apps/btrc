@@ -136,12 +136,6 @@ class Mutexes(Programs):
             try { spawn(() => mine.value).join(); } catch (StateError e) { Console.print(e.message()); }
             try { spawn(() => { mine.unlock(); }).join(); } catch (StateError e) { Console.print(e.message()); }""")
 
-    def test_a_mutex_has_no_object_that_could_be_kept_after_its_guard(self):
-        kept = "struct Kept { public Vector<i64>? all = null; } struct Named { public string name = \"\"; }"
-        for type, value in (("Vector<i64>", "Vector<i64>()"), ("Kept", "Kept()"), ("Named", "Named()"), ("i64?", "3")):
-            found = self.reports_code("E0103", f"var all = Mutex<{type}>({value});", before=kept)
-            self.assertIn(f"expected a plain, found {type}", found)
-
     def test_a_lock_allocates_only_its_guard(self):
         self.prints(["1", "0"], """
             Mutex<i64> n = Mutex<i64>(0);
