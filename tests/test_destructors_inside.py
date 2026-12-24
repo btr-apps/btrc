@@ -399,8 +399,6 @@ void main() {
 }
 """)
 
-    # An older call gives back a slot that a newer one took, and goes on to bind items outside the window.
-    @unittest.expectedFailure
     def test_a_recycler_that_scrolls_while_it_binds(self):
         self.none_wrong("UI", "UI.Virtual.ViewportRecycler UI.Virtual.VirtualIndex", """
 bool shows(ViewportRecycler<string> recycler, i64 first) {
@@ -456,8 +454,6 @@ void main() {
 }
 """)
 
-    # The older payload gives back the slot that a newer one took.
-    @unittest.expectedFailure
     def test_a_refinery_that_gets_a_payload_while_it_makes_one(self):
         self.none_wrong("UI", "UI.Virtual.LodRefinery", """
 class Refinery {
