@@ -1,8 +1,8 @@
 //! X509Policy: the certificate policy extensions, and which policies are still valid at the end of a chain (RFC 5280 §6.1).
 
 import Library.Core.Set;
-import Library.Crypto.Asn1;
-import Library.Crypto.X509Oids;
+import Library.Crypto.ASN1;
+import Library.Crypto.X509OIDs;
 
 const u8 X509_POLICY_REQUIRE_EXPLICIT_TAG = 0x80;
 const u8 X509_POLICY_INHIBIT_MAPPING_TAG = 0x81;
@@ -31,13 +31,13 @@ public class X509Policies {
 	bool readPolicies(MemoryRange<u8> value) {
 		bool understood = true;
 		self.named = true;
-		for item in Asn1.parseItems(value, "certificatePolicies") {
+		for item in ASN1.parseItems(value, "certificatePolicies") {
 			item.expectTag(ASN1_TAG_SEQUENCE);
-			Vector<Asn1Element> parts = item.children();
+			Vector<ASN1Element> parts = item.children();
 			if (parts.isEmpty || parts.length > 2) {
 				throw FormatError("malformed PolicyInformation");
 			}
-			string policy = parts[0].asOidString();
+			string policy = parts[0].asOIDString();
 			bool fresh = policy == oidAnyPolicy() ? !self.any : self.policies.add(policy);
 			if (!fresh) {
 				throw FormatError(f"certificatePolicies names '{policy}' twice");
@@ -47,8 +47,8 @@ public class X509Policies {
 				parts[1].expectTag(ASN1_TAG_SEQUENCE);
 				for qualifier in parts[1].children() {
 					qualifier.expectTag(ASN1_TAG_SEQUENCE);
-					Vector<Asn1Element> fields = qualifier.children();
-					string kind = fields.isEmpty ? "" : fields[0].asOidString();
+					Vector<ASN1Element> fields = qualifier.children();
+					string kind = fields.isEmpty ? "" : fields[0].asOIDString();
 					understood = understood && (kind == oidPolicyQualifierCps() || kind == oidPolicyQualifierNotice());
 				}
 			}
@@ -58,14 +58,14 @@ public class X509Policies {
 
 	/// Reads `policyMappings`.
 	void readMappings(MemoryRange<u8> value) {
-		for item in Asn1.parseItems(value, "policyMappings") {
+		for item in ASN1.parseItems(value, "policyMappings") {
 			item.expectTag(ASN1_TAG_SEQUENCE);
-			Vector<Asn1Element> pair = item.children();
+			Vector<ASN1Element> pair = item.children();
 			if (pair.length != 2) {
 				throw FormatError("malformed policyMappings");
 			}
-			string issuers = pair[0].asOidString();
-			string subjects = pair[1].asOidString();
+			string issuers = pair[0].asOIDString();
+			string subjects = pair[1].asOIDString();
 			if (issuers == oidAnyPolicy() || subjects == oidAnyPolicy()) {
 				throw FormatError("policyMappings maps anyPolicy");
 			}
@@ -76,8 +76,8 @@ public class X509Policies {
 	/// Reads `policyConstraints`.
 	void readConstraints(MemoryRange<u8> value) {
 		u8 last = 0;
-		for item in Asn1.parseItems(value, "policyConstraints") {
-			i64 count = Math.min(Asn1Element(ASN1_TAG_INTEGER, item.raw, item.content, item.depth).asNonNegativeI64(), X509_POLICY_NEVER);
+		for item in ASN1.parseItems(value, "policyConstraints") {
+			i64 count = Math.min(ASN1Element(ASN1_TAG_INTEGER, item.raw, item.content, item.depth).asNonNegativeI64(), X509_POLICY_NEVER);
 			if (item.tag == X509_POLICY_REQUIRE_EXPLICIT_TAG && last == 0) {
 				self.requireExplicitAfter = count;
 			} else if (item.tag == X509_POLICY_INHIBIT_MAPPING_TAG && last != item.tag) {
@@ -91,7 +91,7 @@ public class X509Policies {
 
 	/// Reads `inhibitAnyPolicy`.
 	void readInhibitAny(MemoryRange<u8> value) {
-		self.inhibitAnyAfter = Math.min(Asn1.parseExact(value).asNonNegativeI64(), X509_POLICY_NEVER);
+		self.inhibitAnyAfter = Math.min(ASN1.parseExact(value).asNonNegativeI64(), X509_POLICY_NEVER);
 	}
 }
 

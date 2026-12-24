@@ -51,6 +51,10 @@ class ClosesFlow:
     def did(self, node: Core, env: dict[Local, int]) -> None:
         """What a node does to variables beside that. If it throws, it can have done it already."""
 
+    def within(self, env: dict[Local, int], outer) -> dict[Local, int]:
+        """What stays known where only these variables are left."""
+        return {each: state for each, state in env.items() if each in outer}
+
     def ensure_closed(self, env: dict[Local, int], locs, word: Word, tail: str) -> None:
         for loc in locs:
             if (st := env.get(loc)) in UNCLOSED:
@@ -88,7 +92,7 @@ class ClosesFlow:
             outer[kind].append((dict(env), word))
         elif loop is not None:
             self.ensure_closed(env, [each for each in env if each not in loop["outer"]], word, " before leaving")
-            loop[kind].append({each: state for each, state in env.items() if each in loop["outer"]})
+            loop[kind].append(self.within(env, loop["outer"]))
         else:
             self.ensure_closed(env, [*env], word, " if an error occurs" if kind == "err" else " before exiting")
 
@@ -209,7 +213,7 @@ class ClosesFlow:
         caught = []
         for e, w in frame["err"]:
             self.ensure_closed(e, [k for k in e if k not in outer], w, " if an error occurs")
-            caught.append(({k: v for k, v in e.items() if k in outer}, w))
+            caught.append((self.within(e, outer), w))
         frame["err"].clear()
         outs = [norm]
         if handlers:
@@ -321,8 +325,7 @@ class ClosesFlow:
         left, rhs = node.values[p_idx], node.values[v_idx]
         if (loc := flow_analysis.variable(left, True)) is not None:
             st = self.eval_init(rhs, env)
-            if env.get(loc) in UNCLOSED:
-                self.refuse(node.word, f"'{loc.text}' must be closed before being overwritten")
+            self.ensure_closed(env, [loc], node.word, " before being overwritten")
             if self.info(loc.type)[0]:
                 env[loc] = st
             return STORED

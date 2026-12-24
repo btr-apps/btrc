@@ -47,7 +47,7 @@ def _make_consumer_pkg(tmp: Path, name: str, main_src: str) -> Path:
 XPLAT_MAIN = """\
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Hardware.Backends.HardwareHost;
 import Library.Hardware.Backends.HardwareTypes;
@@ -114,15 +114,15 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             if sdk is not None:
                 os.environ["SDKROOT"] = str(sdk.root)
             if strict:
-                os.environ.update(native_sdks.emits_only(self, folder))
+                os.environ.update(native_sdks.emits_only(self, folder, sdk if target == here() else None))
             pkg = _make_consumer_pkg(folder, "XplatAudioHwApp", XPLAT_MAIN)
             res = build.build(pkg, folder / "store", language=LANGUAGE, target=target, check_only=not strict)
         self.assertEqual(res.diagnostics, [], res.diagnostics)
         if strict:
-            units = [Path(p) for p in res.outputs if p.endswith(".c")
-                     and any(part in p for part in ("Library.Audio.Devices.", "Library.Hardware.Backends."))]
+            written = pkg / "build" / target
+            units = [*written.glob("Library.Audio.Devices.*.c"), *written.glob("Library.Hardware.Backends.*.c")]
             self.assertTrue(units, "no C for the audio and hardware backends")
-            self.assertEqual("\n".join(native_sdks.refused(sdk, units, pkg / "build" / here(), folder)), "")
+            self.assertEqual("\n".join(native_sdks.refused(sdk, units, written, folder)), "")
 
     def test_windows_builds_and_its_c_is_strict_c11(self):
         with tempfile.TemporaryDirectory() as td:
@@ -186,9 +186,9 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.Devices.AudioCallbacks;
 import Library.Audio.Devices.AudioDevice;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
-import Library.Audio.Devices.VirtualAudio;
+import Library.Audio.Devices.VirtualAudioBackend;
 import Library.Hardware.Backends.HardwareHost;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Hid;
@@ -261,9 +261,9 @@ void main() {
         """Static checks: an unclosed AudioStream -> E0141; allocating @dsp render -> E0136."""
         leak_src = """\
 import Library.Audio.Devices.AudioBlock;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
-import Library.Audio.Devices.VirtualAudio;
+import Library.Audio.Devices.VirtualAudioBackend;
 
 class QuietCb implements IAudioCallback {
 \t@dsp public void process(AudioBlock block) {}

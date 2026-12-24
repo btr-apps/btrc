@@ -1,6 +1,6 @@
 //! Errors and algorithm descriptors for `Library.Crypto`.
 
-import Library.Crypto.X509Oids;
+import Library.Crypto.X509OIDs;
 
 /// Base error class for cryptographic failures.
 public class CryptoError extends Error {
@@ -61,14 +61,14 @@ public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPS
 }
 
 /// The object identifier of `algo` as text.
-@noThrow public string hashOid(HashAlgorithm algo) {
+@noThrow public string hashOID(HashAlgorithm algo) {
 	switch (algo) {
 		case HashAlgorithm.SHA256:
-			return oidSha256();
+			return oidSHA256();
 		case HashAlgorithm.SHA384:
-			return oidSha384();
+			return oidSHA384();
 		case HashAlgorithm.SHA512:
-			return oidSha512();
+			return oidSHA512();
 		case HashAlgorithm.BLAKE2b256:
 			return oidBlake2b256();
 		case HashAlgorithm.BLAKE2b512:
@@ -77,7 +77,7 @@ public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPS
 }
 
 /// The object identifier of `curve` as text.
-@noThrow public string namedCurveOid(NamedCurve curve) {
+@noThrow public string namedCurveOID(NamedCurve curve) {
 	switch (curve) {
 		case NamedCurve.X25519:
 			return oidX25519();

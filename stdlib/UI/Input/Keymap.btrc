@@ -80,10 +80,6 @@ public struct KeyName {
 			}
 		}
 	}
-
-	@inline @realtime public bool operator ==(KeyName other) {
-		return self.high == other.high && self.low == other.low;
-	}
 }
 
 /// A keyboard shortcut: a key and the modifiers held with it, kept as numbers. It is read from text once, when it is
@@ -194,11 +190,6 @@ public struct KeyChord {
 	/// Whether this chord matches `other` after resolving `Primary+` for `isApple`.
 	@inline @realtime public bool matches(KeyChord other, bool isApple) {
 		return self.name == other.name && self.heldOn(isApple) == other.heldOn(isApple);
-	}
-
-	/// Whether both have the same key and the same modifiers, where `Primary+` equals only itself.
-	@inline @realtime public bool operator ==(KeyChord other) {
-		return self.name == other.name && self.modifiers == other.modifiers;
 	}
 }
 

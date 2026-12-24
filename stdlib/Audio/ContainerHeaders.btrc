@@ -1,58 +1,36 @@
-//! ContainerHeaders: the fixed records of WAV files, FLAC streams and Standard MIDI Files, field by field.
+//! ContainerHeaders: the fixed records of WAV files, FLAC streams and Standard MIDI Files, as they are in the bytes.
 
-import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
-import Library.Core.MemoryRange;
 
-// The first four bytes of a record as a big-endian number.
-const u32 FOURCC_RIFF = 0x52494646; // "RIFF"
-const u32 FOURCC_WAVE = 0x57415645; // "WAVE"
-const u32 FOURCC_MTHD = 0x4D546864; // "MThd"
-const u32 FOURCC_MTRK = 0x4D54726B; // "MTrk"
+// The names in a WAV file, whose numbers have their lowest byte first.
+const u32 WAV_RIFF = 0x46464952; // "RIFF"
+const u32 WAV_WAVE = 0x45564157; // "WAVE"
+const u32 WAV_FMT = 0x20746D66; // "fmt "
+const u32 WAV_DATA = 0x61746164; // "data"
+// The names in a Standard MIDI File, whose numbers have their highest byte first.
+const u32 MIDI_MTHD = 0x4D546864; // "MThd"
+const u32 MIDI_MTRK = 0x4D54726B; // "MTrk"
 
-/// The start of a WAV file: `RIFF`, the size of all that follows, and `WAVE`.
+/// The start of a WAV file.
+@layout(little)
 struct WavRiffHeader {
-	public u32 chunkSize;
+	public u32 riff = WAV_RIFF;
+	/// The size of all that follows this number.
+	public u32 size = 0;
+	public u32 wave = WAV_WAVE;
 
-	@inline @realtime static i64 byteSize() {
-		return 12;
-	}
-
-	static WavRiffHeader decode(MemoryRange<u8> buf, i64 at) {
-		if (Bytes.readU32BE(buf, at) != FOURCC_RIFF || Bytes.readU32BE(buf, at + 8) != FOURCC_WAVE) {
-			throw FormatError("WAV: the file doesn't start with RIFF and WAVE");
-		}
-		return WavRiffHeader(Bytes.readU32LE(buf, at + 4));
-	}
-
-	void encodeInto(MemoryRange<u8> buf, i64 at) {
-		Bytes.writeU32BE(buf, at, FOURCC_RIFF);
-		Bytes.writeU32LE(buf, at + 4, self.chunkSize);
-		Bytes.writeU32BE(buf, at + 8, FOURCC_WAVE);
-	}
+	bool isValid { get => self.riff == WAV_RIFF && self.wave == WAV_WAVE; }
 }
 
-/// What stands in front of each chunk of a WAV file: its name, as a big-endian number, and the size of its data.
+/// What stands in front of each chunk of a WAV file: its name and the size of its data.
+@layout(little)
 struct WavChunkHeader {
-	public u32 chunkId;
-	public u32 chunkSize;
-
-	@inline @realtime static i64 byteSize() {
-		return 8;
-	}
-
-	static WavChunkHeader decode(MemoryRange<u8> buf, i64 at) {
-		return WavChunkHeader(Bytes.readU32BE(buf, at), Bytes.readU32LE(buf, at + 4));
-	}
-
-	void encodeInto(MemoryRange<u8> buf, i64 at) {
-		Bytes.writeU32BE(buf, at, self.chunkId);
-		Bytes.writeU32LE(buf, at + 4, self.chunkSize);
-	}
+	public u32 name = 0;
+	public u32 size = 0;
 }
 
 /// The `fmt ` chunk of a WAV file, the first 16 bytes of `WAVEFORMATEX`.
+@layout(little)
 struct WavFmtPcm {
 	public u16 audioFormat = 0;
 	public u16 numChannels = 0;
@@ -60,117 +38,55 @@ struct WavFmtPcm {
 	public u32 byteRate = 0;
 	public u16 blockAlign = 0;
 	public u16 bitsPerSample = 0;
-
-	@inline @realtime static i64 byteSize() {
-		return 16;
-	}
-
-	static WavFmtPcm decode(MemoryRange<u8> buf, i64 at) {
-		WavFmtPcm fmt = WavFmtPcm();
-		fmt.audioFormat = Bytes.readU16LE(buf, at);
-		fmt.numChannels = Bytes.readU16LE(buf, at + 2);
-		fmt.sampleRate = Bytes.readU32LE(buf, at + 4);
-		fmt.byteRate = Bytes.readU32LE(buf, at + 8);
-		fmt.blockAlign = Bytes.readU16LE(buf, at + 12);
-		fmt.bitsPerSample = Bytes.readU16LE(buf, at + 14);
-		return fmt;
-	}
-
-	void encodeInto(MemoryRange<u8> buf, i64 at) {
-		Bytes.writeU16LE(buf, at, self.audioFormat);
-		Bytes.writeU16LE(buf, at + 2, self.numChannels);
-		Bytes.writeU32LE(buf, at + 4, self.sampleRate);
-		Bytes.writeU32LE(buf, at + 8, self.byteRate);
-		Bytes.writeU16LE(buf, at + 12, self.blockAlign);
-		Bytes.writeU16LE(buf, at + 14, self.bitsPerSample);
-	}
 }
 
 /// What `WAVEFORMATEXTENSIBLE` adds to the `fmt ` chunk.
+@layout(little)
 struct WavFmtExtension {
-	/// The format tag that a plain `fmt ` chunk has: the start of the subformat, a GUID whose other 14 bytes never change.
-	public u16 audioFormat;
+	/// The size of what comes after this number.
+	public u16 size = 22;
+	/// The bits of a sample that count.
+	public u16 validBits = 0;
+	/// The positions of the speakers.
+	public u32 speakers = 0;
+	/// The format tag that a plain `fmt ` chunk has. It is the start of the subformat, a GUID whose other 14 bytes, the next
+	/// three fields, never change.
+	public u16 audioFormat = 0;
+	public u16 guidFirst = 0;
+	public u32 guidMiddle = 0x00100000;
+	public u64 guidLast = 0x719B3800AA000080;
 
-	@inline @realtime static i64 byteSize() {
-		return 24;
-	}
-
-	static WavFmtExtension decode(MemoryRange<u8> buf, i64 at) {
-		// The size of the extension is at 0, the bits of a sample that count at 2, and the positions of the speakers at 4.
-		if (Bytes.readU16BE(buf, at + 10) != 0 || Bytes.readU32BE(buf, at + 12) != 0x00001000 || Bytes.readU64BE(buf, at + 16) != 0x800000AA00389B71) {
-			throw FormatError("WAV: the subformat of the fmt chunk isn't one of a plain format tag");
-		}
-		return WavFmtExtension(Bytes.readU16LE(buf, at + 8));
-	}
+	/// Whether the subformat stands for a plain format tag.
+	bool isPlain { get => self.guidFirst == 0 && self.guidMiddle == 0x00100000 && self.guidLast == 0x719B3800AA000080; }
 }
 
 /// The start of a STREAMINFO block (RFC 9639, section 8.2). The MD5 sum of the samples comes next.
+@layout(big)
 struct FlacStreamInfoHeader {
-	public u16 minBlockSize;
-	public u16 maxBlockSize;
+	public u16 minBlockSize = 0;
+	public u16 maxBlockSize = 0;
+	/// The sizes of the smallest and of the largest frame, 0 when the encoder doesn't say, with 3 bytes for each.
+	public u8[6] frameSizes = [0; 6];
 	/// From the top: 20 bits of sample rate, 3 of channels less one, 5 of bits per sample less one, and 36 of samples.
-	public u64 streamPacked;
-
-	@inline @realtime static i64 byteSize() {
-		return 18;
-	}
-
-	static FlacStreamInfoHeader decode(MemoryRange<u8> buf, i64 at) {
-		return FlacStreamInfoHeader(Bytes.readU16BE(buf, at), Bytes.readU16BE(buf, at + 2), Bytes.readU64BE(buf, at + 10));
-	}
-
-	void write(ByteWriter out) {
-		out.writeU16BE(self.minBlockSize);
-		out.writeU16BE(self.maxBlockSize);
-		out.writeU24BE(0); // the size of the smallest frame, 0 when the encoder doesn't say
-		out.writeU24BE(0); // the size of the largest frame
-		out.writeU64BE(self.streamPacked);
-	}
+	public u64 streamPacked = 0;
 }
 
-/// The start of a Standard MIDI File: `MThd`, the size of the three fields, and the fields.
+/// The start of a Standard MIDI File.
+@layout(big)
 struct MidiMthdHeader {
-	public u16 formatType;
-	public u16 trackCount;
-	public u16 division;
+	public u32 name = MIDI_MTHD;
+	/// The size of the three fields after it.
+	public u32 size = 6;
+	public u16 formatType = 0;
+	public u16 trackCount = 0;
+	public u16 division = 0;
 
-	@inline @realtime static i64 byteSize() {
-		return 14;
-	}
-
-	static MidiMthdHeader decode(MemoryRange<u8> buf) {
-		if (Bytes.readU32BE(buf, 0) != FOURCC_MTHD || Bytes.readU32BE(buf, 4) != 6) {
-			throw FormatError("MIDI: the file doesn't start with a header of six bytes");
-		}
-		return MidiMthdHeader(Bytes.readU16BE(buf, 8), Bytes.readU16BE(buf, 10), Bytes.readU16BE(buf, 12));
-	}
-
-	void write(ByteWriter out) {
-		out.writeU32BE(FOURCC_MTHD);
-		out.writeU32BE(6);
-		out.writeU16BE(self.formatType);
-		out.writeU16BE(self.trackCount);
-		out.writeU16BE(self.division);
-	}
+	bool isValid { get => self.name == MIDI_MTHD && self.size == 6; }
 }
 
-/// What stands in front of each track of a Standard MIDI File: `MTrk` and the size of its events.
+/// What stands in front of each track of a Standard MIDI File: its name and the size of its events.
+@layout(big)
 struct MidiMtrkHeader {
-	public u32 trackLength;
-
-	@inline @realtime static i64 byteSize() {
-		return 8;
-	}
-
-	static MidiMtrkHeader decode(MemoryRange<u8> buf, i64 at) {
-		if (Bytes.readU32BE(buf, at) != FOURCC_MTRK) {
-			throw FormatError("MIDI: this is no track");
-		}
-		return MidiMtrkHeader(Bytes.readU32BE(buf, at + 4));
-	}
-
-	void write(ByteWriter out) {
-		out.writeU32BE(FOURCC_MTRK);
-		out.writeU32BE(self.trackLength);
-	}
+	public u32 name = MIDI_MTRK;
+	public u32 size = 0;
 }

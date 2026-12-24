@@ -162,7 +162,7 @@ class Classifier:
             nl = bool(ref.inner_null is True or (bh.raw_type == self._mp("rawPtr") and ref.inner_null is not False))
             at = self._mp("addrType").format(elem=bh.raw_type)
             return BoundParam(pname, "out_handle", self._opt(bh.name, nl), at, self._c_abi(ref), ref.raw, tier, nl,
-                              "borrowed" if bh.out_retain else "", bh.name, elem_type=bh.raw_type, orig_idx=orig_idx)
+                              br.out_ownership(ref, bh), bh.name, elem_type=bh.raw_type, orig_idx=orig_idx)
         return bv.classify_out_value(self, ref, p, pname, tier, sym_key, orig_idx, nxt)
 
     def classify_func(self, fn: RawFunc, sym_key: str, name: str = "", given: dict[str, str] | None = None,

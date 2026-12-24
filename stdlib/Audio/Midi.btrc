@@ -286,7 +286,7 @@ public struct MidiFile {
 			throw InvalidArgumentError("MidiFile track count exceeds u16 maximum");
 		}
 		ByteWriter out = ByteWriter(128);
-		MidiMthdHeader(self.formatType, u16(self.tracks.length), self.division).write(out);
+		out.write(MidiMthdHeader(formatType = self.formatType, trackCount = u16(self.tracks.length), division = self.division));
 		for trk in self.tracks {
 			Vector<MidiEvent> sorted = trk.events.clone();
 			sorted.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
@@ -333,7 +333,7 @@ public struct MidiFile {
 			if (body.length > i64(U32_MAX)) {
 				throw FormatError("MIDI MTrk payload exceeds u32 maximum");
 			}
-			MidiMtrkHeader(u32(body.length)).write(out);
+			out.write(MidiMtrkHeader(size = u32(body.length)));
 			out.writeBytes(body.toMemoryRange());
 		}
 		return out.toMemoryRange();
@@ -341,7 +341,10 @@ public struct MidiFile {
 
 	/// Decodes an SMF Type 0 or Type 1 byte buffer (including running status and subtraction-safe checks).
 	public static MidiFile decode(MemoryRange<u8> bytes) {
-		MidiMthdHeader mthd = MidiMthdHeader.decode(bytes);
+		MidiMthdHeader mthd = bytes.read<MidiMthdHeader>(0);
+		if (!mthd.isValid) {
+			throw FormatError("MIDI: the file doesn't start with a header of six bytes");
+		}
 		if (mthd.formatType > u16(1)) {
 			throw FormatError("MIDI unsupported SMF format type");
 		}
@@ -352,15 +355,18 @@ public struct MidiFile {
 			throw FormatError("MIDI SMPTE time division is not supported");
 		}
 		MidiFile mf = MidiFile(mthd.formatType, mthd.division);
-		i64 pos = MidiMthdHeader.byteSize();
-		i64 mtrkSize = MidiMtrkHeader.byteSize();
+		i64 pos = Bytes.sizeOf<MidiMthdHeader>();
+		i64 mtrkSize = Bytes.sizeOf<MidiMtrkHeader>();
 		for (i64 t = 0; t < i64(mthd.trackCount); t += 1) {
 			if (bytes.length - pos < mtrkSize) {
 				throw FormatError("MIDI truncated MTrk header");
 			}
-			MidiMtrkHeader mtrk = MidiMtrkHeader.decode(bytes, pos);
+			MidiMtrkHeader mtrk = bytes.read<MidiMtrkHeader>(pos);
+			if (mtrk.name != MIDI_MTRK) {
+				throw FormatError("MIDI: this is no track");
+			}
 			pos += mtrkSize;
-			i64 trkLen = i64(mtrk.trackLength);
+			i64 trkLen = i64(mtrk.size);
 			if (trkLen < 0 || trkLen > bytes.length - pos) {
 				throw FormatError("MIDI MTrk payload exceeds buffer bounds");
 			}

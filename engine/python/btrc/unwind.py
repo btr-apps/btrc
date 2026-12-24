@@ -183,6 +183,20 @@ class Control(TypeWriter):
         before, after = self.statements.pop()
         return before, [line for line in after if not isinstance(line, ownership.Given)]
 
+    def end_statement(self, core: Core, text: str, lines: bool = True) -> str:
+        """A statement with the temporaries that are declared before it and released after it."""
+        before, after = self.statement()
+        if self.pending_locals and self.scopes:
+            self.scopes[-1].extend(self.pending_locals)
+            self.pending_locals.clear()
+        text = "\n".join([*before, text, *after]) if text else text
+        return self.on_line(core, text) if lines else text
+
+    def on_line(self, core: Core, text: str) -> str:
+        """Code with a marker of the token that it comes from, in a profile that keeps the program's lines."""
+        token = flow_analysis.origin(core.word) if self.emit_lines and text else -1
+        return f"\x00L{token}\x00\n{text}" if token >= 0 else text
+
     def emit_exit(self, core: Core, template: Template, emit: Emit) -> tuple[str, int, str]:
         """A statement that leaves a block or a function: its slots are filled once, and then its `cleanup` template
         has them if something ends here."""
