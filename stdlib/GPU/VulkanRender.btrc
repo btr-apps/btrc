@@ -1,11 +1,13 @@
 //! VulkanRender: records a `GpuCommandBuffer` with Vulkan 1.3 dynamic rendering. It allocates
 //! nothing per command: every Vulkan record is built once and filled in again for each use.
 
+import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
+import Library.GPU.PassUses;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
@@ -14,67 +16,8 @@ import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanFrames;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
+import Library.GPU.VulkanSets;
 import Library.GPU.VulkanSync;
-
-/// What one shader stage has bound to each slot, by the bits of the resource's ID.
-class VkStageBinds {
-	MemoryRange<i64> buffers;
-	MemoryRange<i64> offsets;
-	MemoryRange<i64> textures;
-	MemoryRange<i64> samplers;
-	// Push constant payload of a slot by index in the command buffer, or `-1`. It hides the slot's buffer.
-	MemoryRange<i32> payloads;
-	Vector<VkBufferEntry?> pushBuffers;
-	MemoryRange<i64> pushOffsets;
-	MemoryRange<i64> pushLengths;
-	// Whether something changed since `set` was written.
-	bool dirty = true;
-	VkDescriptorSet? set = null;
-	VkStageLayout? setLayout = null;
-
-	VkStageBinds() {
-		i64 slots = i64(VK_MAX_BIND_SLOTS);
-		self.buffers = MemoryRange.allocate<i64>(slots);
-		self.offsets = MemoryRange.allocate<i64>(slots);
-		self.textures = MemoryRange.allocate<i64>(slots);
-		self.samplers = MemoryRange.allocate<i64>(slots);
-		self.payloads = MemoryRange.allocate<i32>(slots);
-		self.pushOffsets = MemoryRange.allocate<i64>(slots);
-		self.pushLengths = MemoryRange.allocate<i64>(slots);
-		Vector<VkBufferEntry?> pushes = Vector<VkBufferEntry?>();
-		pushes.resize(slots, null);
-		self.pushBuffers = pushes;
-		self.reset();
-	}
-
-	void reset() {
-		self.buffers.fill(0);
-		self.offsets.fill(0);
-		self.textures.fill(0);
-		self.samplers.fill(0);
-		self.payloads.fill(-1);
-		self.dirty = true;
-		self.set = null;
-		self.setLayout = null;
-	}
-
-	void bindBuffer(i64 slot, i64 id, i64 offset) {
-		self.buffers[slot] = id;
-		self.offsets[slot] = offset;
-		self.payloads[slot] = -1;
-		self.dirty = true;
-	}
-
-	void bindPayload(i64 slot, i32 payload, VkPushPlace? place) {
-		self.payloads[slot] = payload;
-		if (place != null) {
-			self.pushBuffers[slot] = place.buffer;
-			self.pushOffsets[slot] = place.offset;
-			self.pushLengths[slot] = place.byteLength;
-		}
-		self.dirty = true;
-	}
-}
 
 /// Commands recorded so far.
 struct VkCounts {
@@ -93,21 +36,28 @@ struct VkCounts {
 
 /// Records command buffers one at a time.
 ///
-/// A barrier can't be recorded inside dynamic rendering, so each render pass runs twice through the
-/// same code: first `scanning`, which only collects the barriers its draws need, then for real.
+/// A barrier can't be recorded inside dynamic rendering, so the barriers for everything that the draws of a render
+/// pass use come before it. `GpuPassUses` lists that.
 class VkEncoder {
 	VkOpenDevice gpu;
 	VkObjects objects;
 	VkSyncRecorder sync;
 	VkCopyEncoder copy;
 	// Vertex or compute stage, and pixel stage.
-	VkStageBinds first;
-	VkStageBinds pixel;
-	bool scanning = false;
-	VkRenderPipelineEntry? renderPipeline = null;
-	VkComputePipelineEntry? computePipeline = null;
-	// The pipeline layout that the bound descriptor sets were bound with.
+	VkStageSet first;
+	VkStageSet pixel;
+	GpuPassUses uses;
+	// The number of the next render pass or dispatch in `uses`.
+	i64 pass = 0;
+	// The layout of the bound pipeline, and the one that the bound descriptor sets were bound with.
+	VkLayoutEntry? layout = null;
 	VkLayoutEntry? boundLayout = null;
+	// Whether these two differ, and the bindings that each stage of the pipeline reads.
+	bool rebind = false;
+	// Whether a command changed the pipeline or a binding since the last draw or dispatch.
+	bool touched = false;
+	u64 firstReads = 0;
+	u64 pixelReads = 0;
 	i32 passWidth = 0;
 	i32 passHeight = 0;
 	i64 colorCount = 0;
@@ -122,17 +72,20 @@ class VkEncoder {
 	VkBufferArray vertexBuffer;
 	MemoryRange<u64> vertexOffset;
 	VkDescriptorSetArray bindSet;
+	MemoryRange<u32> dynamicOffsets;
+	Vector<i64> key;
 	VkWriteDescriptorSetArray writes;
 	Vector<VkDescriptorBufferInfo> bufferInfos;
 	Vector<VkDescriptorImageInfo> imageInfos;
 
-	VkEncoder(VkOpenDevice gpu, VkObjects objects, VkSyncRecorder sync) {
+	VkEncoder(VkOpenDevice gpu, VkObjects objects, VkSyncRecorder sync, GpuPassUses uses) {
+		self.uses = uses;
 		self.gpu = gpu;
 		self.objects = objects;
 		self.sync = sync;
 		self.copy = VkCopyEncoder(sync);
-		self.first = VkStageBinds();
-		self.pixel = VkStageBinds();
+		self.first = VkStageSet();
+		self.pixel = VkStageSet();
 		self.counts = VkCounts(0, 0, 0, 0);
 		VkRenderingAttachmentInfoArray colorArray = VkRenderingAttachmentInfoArray(i64(MAX_COLOR_ATTACHMENTS));
 		for (i64 i = 0; i < i64(MAX_COLOR_ATTACHMENTS); i += 1) {
@@ -156,10 +109,12 @@ class VkEncoder {
 		self.vertexBuffer = VkBufferArray(1);
 		self.vertexOffset = MemoryRange.allocate<u64>(1);
 		self.bindSet = VkDescriptorSetArray(1);
-		VkWriteDescriptorSetArray writeArray = VkWriteDescriptorSetArray(VK_BINDING_COUNT);
-		Vector<VkDescriptorBufferInfo> bufInfos = Vector<VkDescriptorBufferInfo>(VK_BINDING_COUNT);
-		Vector<VkDescriptorImageInfo> imgInfos = Vector<VkDescriptorImageInfo>(VK_BINDING_COUNT);
-		for (i64 i = 0; i < VK_BINDING_COUNT; i += 1) {
+		self.dynamicOffsets = MemoryRange.allocate<u32>(GPU_BIND_SLOTS);
+		self.key = Vector<i64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
+		VkWriteDescriptorSetArray writeArray = VkWriteDescriptorSetArray(GPU_BINDING_COUNT);
+		Vector<VkDescriptorBufferInfo> bufInfos = Vector<VkDescriptorBufferInfo>(GPU_BINDING_COUNT);
+		Vector<VkDescriptorImageInfo> imgInfos = Vector<VkDescriptorImageInfo>(GPU_BINDING_COUNT);
+		for (i64 i = 0; i < GPU_BINDING_COUNT; i += 1) {
 			VkDescriptorBufferInfo bufInfo = VkDescriptorBufferInfo();
 			VkDescriptorImageInfo imgInfo = VkDescriptorImageInfo();
 			VkWriteDescriptorSet w = writeArray.at(i);
@@ -179,26 +134,20 @@ class VkEncoder {
 	/// Records all of `cmdBuf` into `slot` and returns what it recorded.
 	VkCounts encode(VkSubmitSlot slot, GpuCommandBuffer cmdBuf) {
 		self.counts = VkCounts(0, 0, 0, 0);
-		self.scanning = false;
-		self.run(slot, cmdBuf, 0);
-		return self.counts;
-	}
-
-	/// Records commands from index `from` to the end or, while scanning, to the end of the render pass.
-	private void run(VkSubmitSlot slot, GpuCommandBuffer cmdBuf, i64 from) {
+		self.pass = 0;
 		VkCommandBuffer cb = slot.commands;
-		for (i64 i = from; i < cmdBuf.length; i += 1) {
+		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			GpuCommand cmd = cmdBuf[i];
 			switch (cmd) {
 				case GpuCommand.BeginRenderPass(targetId, loadOp, storeOp, r, g, b, a):
 					self.startPass();
 					self.addColor(cb, ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
-					self.beginPass(slot, cmdBuf, i);
+					self.beginPass(cb);
 				case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, r, g, b, a, depthId, depthLoad, depthStore, clearDepth):
 					self.startPass();
 					self.addColor(cb, ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
 					self.addDepth(cb, DepthStencilAttachmentDesc(depthId, depthLoad, depthStore, clearDepth, depthLoad, depthStore));
-					self.beginPass(slot, cmdBuf, i);
+					self.beginPass(cb);
 				case GpuCommand.BeginRenderPassDesc(descIndex):
 					RenderPassDesc desc = cmdBuf.passDescAt(descIndex);
 					self.startPass();
@@ -209,23 +158,26 @@ class VkEncoder {
 					if (ds != null) {
 						self.addDepth(cb, ds);
 					}
-					self.beginPass(slot, cmdBuf, i);
+					self.beginPass(cb);
 				case GpuCommand.EndRenderPass:
-					if (self.scanning) {
-						return;
-					}
 					vkCmdEndRendering(cb);
 				case GpuCommand.SetRenderPipeline(pipelineId):
 					self.setRenderPipeline(cb, pipelineId);
 				case GpuCommand.BindBuffer(slotIndex, bufferId, offset):
-					self.first.bindBuffer(i64(slotIndex), bufferId.bits, offset);
-					self.pixel.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+					self.first.binds.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+					self.pixel.binds.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+					self.touched = true;
 				case GpuCommand.BindTexture(slotIndex, textureId):
-					self.bindTexture(i64(slotIndex), textureId.bits);
+					self.first.binds.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+					self.pixel.binds.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+					self.touched = true;
 				case GpuCommand.BindSampler(slotIndex, samplerId):
-					self.bindSampler(i64(slotIndex), samplerId.bits);
+					self.first.binds.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+					self.pixel.binds.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+					self.touched = true;
 				case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 					self.setPushConstants(slot, i64(slotIndex), stageMask, payloadIndex, cmdBuf);
+					self.touched = true;
 				case GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
 					self.setViewport(cb, x, y, width, height, minDepth, maxDepth);
 				case GpuCommand.SetScissor(x, y, width, height):
@@ -241,32 +193,28 @@ class VkEncoder {
 				case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
 					self.setIndexBuffer(cb, bufferId, offset, index32);
 				case GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance):
-					self.prepareDraw(slot);
-					if (!self.scanning) {
-						vkCmdDraw(cb, u32(vertexCount), u32(instanceCount), u32(firstVertex), u32(firstInstance));
-						self.counts.draws += 1;
-					}
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
+					vkCmdDraw(cb, u32(vertexCount), u32(instanceCount), u32(firstVertex), u32(firstInstance));
+					self.counts.draws += 1;
 				case GpuCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance):
-					self.prepareDraw(slot);
-					if (!self.scanning) {
-						vkCmdDrawIndexed(cb, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
-						self.counts.draws += 1;
-					}
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
+					vkCmdDrawIndexed(cb, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
+					self.counts.draws += 1;
 				case GpuCommand.BeginComputePass:
 					self.resetBindings();
-					self.computePipeline = null;
 				case GpuCommand.SetComputePipeline(pipelineId):
 					VkComputePipelineEntry? found = self.objects.computePipelines.at(pipelineId.bits);
-					self.computePipeline = found;
 					if (found != null) {
 						vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, found.pipeline);
+						self.setLayout(found.layout);
 					}
 				case GpuCommand.Dispatch(groupsX, groupsY, groupsZ):
-					self.prepareDispatch(slot);
+					self.prepareUses(cb, VK_STAGE_COMPUTE_SHADER_BIT);
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_COMPUTE);
 					vkCmdDispatch(cb, u32(groupsX), u32(groupsY), u32(groupsZ));
 					self.counts.dispatches += 1;
 				case GpuCommand.EndComputePass:
-					self.computePipeline = null;
+					{}
 				case GpuCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
 					self.copy.bufferToBuffer(cb, self.objects.buffer(srcId), srcOffset, self.objects.buffer(dstId), dstOffset, count);
 					self.counts.copies += 1;
@@ -296,6 +244,7 @@ class VkEncoder {
 					self.counts.barriers += 1;
 			}
 		}
+		return self.counts;
 	}
 
 	private void textureBarrier(VkCommandBuffer cb, GpuTextureId textureId, GpuResourceState toState) {
@@ -309,33 +258,17 @@ class VkEncoder {
 	private void resetBindings() {
 		self.first.reset();
 		self.pixel.reset();
+		self.layout = null;
 		self.boundLayout = null;
 	}
 
-	private void bindTexture(i64 slot, i64 id) {
-		self.first.textures[slot] = id;
-		self.pixel.textures[slot] = id;
-		self.first.dirty = true;
-		self.pixel.dirty = true;
-	}
-
-	private void bindSampler(i64 slot, i64 id) {
-		self.first.samplers[slot] = id;
-		self.pixel.samplers[slot] = id;
-		self.first.dirty = true;
-		self.pixel.dirty = true;
-	}
-
 	private void setPushConstants(VkSubmitSlot slot, i64 at, u32 stageMask, i32 payloadIndex, GpuCommandBuffer cmdBuf) {
-		VkPushPlace? place = null;
-		if (!self.scanning) {
-			place = slot.pushes.place(self.gpu, cmdBuf.pushPayloadAt(payloadIndex));
-		}
+		VkPushPlace place = slot.pushes.place(self.gpu, cmdBuf.pushPayloadAt(payloadIndex));
 		if ((stageMask & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
-			self.first.bindPayload(at, payloadIndex, place);
+			self.first.binds.bindPushed(at, place.memory, place.offset, place.byteLength);
 		}
 		if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
-			self.pixel.bindPayload(at, payloadIndex, place);
+			self.pixel.binds.bindPushed(at, place.memory, place.offset, place.byteLength);
 		}
 	}
 
@@ -410,20 +343,10 @@ class VkEncoder {
 		}
 	}
 
-	private void resetPassState() {
+	/// Emits the barriers of the attachments and of everything the draws use, and begins rendering.
+	private void beginPass(VkCommandBuffer cb) {
 		self.resetBindings();
-		self.renderPipeline = null;
-	}
-
-	/// Collects the barriers of the commands after index `at`, emits them, and begins rendering.
-	private void beginPass(VkSubmitSlot slot, GpuCommandBuffer cmdBuf, i64 at) {
-		VkCommandBuffer cb = slot.commands;
-		self.resetPassState();
-		self.scanning = true;
-		self.run(slot, cmdBuf, at + 1);
-		self.scanning = false;
-		self.resetPassState();
-		self.sync.flush(cb);
+		self.prepareUses(cb, VK_STAGE_VERTEX_SHADER_BIT);
 		self.rendering.setAreaWidth(u32(self.passWidth));
 		self.rendering.setAreaHeight(u32(self.passHeight));
 		self.rendering.setColorAttachmentCount(u32(self.colorCount));
@@ -436,9 +359,6 @@ class VkEncoder {
 	}
 
 	private void setViewport(VkCommandBuffer cb, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {
-		if (self.scanning) {
-			return;
-		}
 		// A negative height makes clip space point up, as on every other backend.
 		self.viewport.setX(x);
 		self.viewport.setY(y + height);
@@ -450,9 +370,6 @@ class VkEncoder {
 	}
 
 	private void setScissor(VkCommandBuffer cb, i32 x, i32 y, i32 width, i32 height) {
-		if (self.scanning) {
-			return;
-		}
 		self.scissor.setOffX(x);
 		self.scissor.setOffY(y);
 		self.scissor.setExtW(u32(width));
@@ -461,9 +378,6 @@ class VkEncoder {
 	}
 
 	private void setBlend(VkCommandBuffer cb, f32 r, f32 g, f32 b, f32 a) {
-		if (self.scanning) {
-			return;
-		}
 		self.blend[0] = r;
 		self.blend[1] = g;
 		self.blend[2] = b;
@@ -472,37 +386,26 @@ class VkEncoder {
 	}
 
 	private void setStencil(VkCommandBuffer cb, u32 frontRef, u32 backRef) {
-		if (self.scanning) {
-			return;
-		}
 		vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_BIT, frontRef);
 		vkCmdSetStencilReference(cb, VK_STENCIL_FACE_BACK_BIT, backRef);
 	}
 
 	private void setBias(VkCommandBuffer cb, f32 bias, f32 slopeScale, f32 clamp) {
-		if (self.scanning) {
-			return;
-		}
-		if (clamp != 0.0 && !self.gpu.limits.depthBiasClamp) {
-			throw StateError("this Vulkan device can't clamp the depth bias");
-		}
 		vkCmdSetDepthBias(cb, bias, clamp, slopeScale);
 	}
 
 	private void setRenderPipeline(VkCommandBuffer cb, GpuRenderPipelineId pipelineId) {
 		VkRenderPipelineEntry? found = self.objects.renderPipelines.at(pipelineId.bits);
-		self.renderPipeline = found;
-		if (found != null && !self.scanning) {
+		if (found != null) {
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, found.pipeline);
+			self.setLayout(found.layout);
 			self.setBias(cb, found.depthBias, found.depthBiasSlopeScale, found.depthBiasClamp);
 		}
 	}
 
 	private void setVertexBuffer(VkCommandBuffer cb, i32 slot, GpuBufferId bufferId, i64 offset) {
 		VkBufferEntry buf = self.objects.buffer(bufferId);
-		if (self.scanning) {
-			self.sync.useBuffer(buf.sync, VkUse.vertexRead());
-		} else if (offset < buf.byteLength) {
+		if (offset < buf.byteLength) {
 			self.vertexBuffer.set(0, buf.buffer);
 			self.vertexOffset[0] = u64(offset);
 			vkCmdBindVertexBuffers(cb, u32(slot), 1, self.vertexBuffer, self.vertexOffset);
@@ -511,97 +414,99 @@ class VkEncoder {
 
 	private void setIndexBuffer(VkCommandBuffer cb, GpuBufferId bufferId, i64 offset, bool index32) {
 		VkBufferEntry buf = self.objects.buffer(bufferId);
-		if (self.scanning) {
-			self.sync.useBuffer(buf.sync, VkUse.indexRead());
-		} else if (offset < buf.byteLength) {
+		if (offset < buf.byteLength) {
 			vkCmdBindIndexBuffer(cb, buf.buffer, u64(offset), index32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
 		}
 	}
 
-	private void prepareDraw(VkSubmitSlot slot) {
-		VkRenderPipelineEntry? bound = self.renderPipeline;
-		if (bound == null) {
-			return;
-		}
-		VkLayoutEntry layout = bound.layout;
-		if (self.scanning) {
-			self.useStage(slot.commands, self.first, layout.first, VK_STAGE_VERTEX_SHADER_BIT);
-			self.useStage(slot.commands, self.pixel, layout.pixel, VK_STAGE_FRAGMENT_SHADER_BIT);
-			return;
-		}
-		self.bindLayout(slot, VK_PIPELINE_BIND_POINT_GRAPHICS, layout);
-	}
-
-	private void prepareDispatch(VkSubmitSlot slot) {
-		VkComputePipelineEntry? bound = self.computePipeline;
-		if (bound == null) {
-			return;
-		}
-		// Every dispatch needs its barriers, even with the bindings of the last one.
-		self.useStage(slot.commands, self.first, bound.layout.first, VK_STAGE_COMPUTE_SHADER_BIT);
-		self.sync.flush(slot.commands);
-		self.bindLayout(slot, VK_PIPELINE_BIND_POINT_COMPUTE, bound.layout);
-	}
-
-	/// Records how a shader stage uses everything its layout binds.
-	private void useStage(VkCommandBuffer cb, VkStageBinds binds, VkStageLayout layout, u32 stages) {
-		for b in layout.bindings {
-			bool readOnly = layout.readOnly[b] != 0;
-			if (b < VK_BIND_TEXTURES) {
-				if (binds.payloads[b] >= 0) {
-					continue;
-				}
-				VkBufferEntry buf = self.boundBuffer(binds, b);
-				bool uniform = u32(layout.types[b]) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-				VkUse use = uniform ? VkUse.uniformRead(stages) : (readOnly ? VkUse.shaderRead(stages) : VkUse.shaderReadWrite(stages));
-				self.sync.useBuffer(buf.sync, use);
-			} else if (b < VK_BIND_SAMPLERS) {
-				VkTextureEntry tex = self.boundTexture(binds, b - VK_BIND_TEXTURES);
-				bool storage = u32(layout.types[b]) == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-				tex.useWhole(self.sync, cb, storage ? VkUse.shaderReadWrite(stages) : VkUse.shaderRead(stages));
+	/// Emits the barriers of the next render pass or dispatch, with one for each resource that needs it. Attachments
+	/// aren't among them: they come with the pass, which knows their mip level and layer.
+	private void prepareUses(VkCommandBuffer cb, u32 firstStage) {
+		GpuPassUses uses = self.uses;
+		i64 end = uses.endOf(self.pass);
+		for (i64 i = uses.starts[self.pass]; i < end; i += 1) {
+			GpuPassUse use = uses.list[i];
+			if ((use.how & USED_AS_ATTACHMENT) != 0) {
+				continue;
+			}
+			if (use.isTexture) {
+				self.objects.texture(GpuTextureId.of(use.id)).useWhole(self.sync, cb, VkUse.ofPass(use.how, firstStage));
+			} else {
+				self.sync.useBuffer(self.objects.buffer(GpuBufferId.of(use.id)).sync, VkUse.ofPass(use.how, firstStage));
 			}
 		}
+		self.pass += 1;
+		self.sync.flush(cb);
 	}
 
-	private VkBufferEntry boundBuffer(VkStageBinds binds, i64 slot) {
-		return self.objects.buffer(GpuBufferId.of(binds.buffers[slot]));
+	/// Takes the layout of a pipeline that was bound.
+	private void setLayout(VkLayoutEntry layout) {
+		self.layout = layout;
+		self.rebind = self.boundLayout !== layout;
+		self.touched = true;
+		self.firstReads = layout.first.reads;
+		self.pixelReads = layout.pixel.reads;
 	}
 
-	private VkTextureEntry boundTexture(VkStageBinds binds, i64 slot) {
-		return self.objects.texture(GpuTextureId.of(binds.textures[slot]));
+	/// Binds what changed since the last draw or dispatch and what the pipeline reads.
+	@inline private void prepareBindings(VkSubmitSlot slot, u32 bindPoint) {
+		if (!self.touched) {
+			return;
+		}
+		self.touched = false;
+		if (self.rebind || self.first.binds.needBinding(self.firstReads) || self.pixel.binds.needBinding(self.pixelReads)) {
+			self.bindLayout(slot, bindPoint);
+		}
 	}
 
-	/// Binds the descriptor sets of both stages.
-	private void bindLayout(VkSubmitSlot slot, u32 bindPoint, VkLayoutEntry layout) {
-		bool sameLayout = self.boundLayout === layout;
-		self.bindStage(slot, bindPoint, layout, 0, self.first, layout.first, sameLayout);
-		self.bindStage(slot, bindPoint, layout, 1, self.pixel, layout.pixel, sameLayout);
+	/// Binds the descriptor sets of both stages, where they or their offsets changed.
+	private void bindLayout(VkSubmitSlot slot, u32 bindPoint) {
+		VkLayoutEntry? layout = self.layout;
+		if (layout == null) {
+			return;
+		}
+		self.bindStage(slot, bindPoint, layout, 0, self.first, layout.first);
+		self.bindStage(slot, bindPoint, layout, 1, self.pixel, layout.pixel);
 		self.boundLayout = layout;
+		self.rebind = false;
 	}
 
-	private void bindStage(VkSubmitSlot slot, u32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageBinds binds, VkStageLayout stage, bool sameLayout) {
+	private void bindStage(VkSubmitSlot slot, u32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageSet bound, VkStageLayout stage) {
 		if (stage.bindings.isEmpty) {
 			return;
 		}
-		bool written = !binds.dirty && binds.setLayout === stage;
-		if (!written) {
-			VkDescriptorSet fresh = slot.nextSet(self.gpu.device, stage);
-			self.writeSet(fresh, binds, stage);
-			binds.set = fresh;
-			binds.setLayout = stage;
-			binds.dirty = false;
-		}
-		if (written && sameLayout) {
+		GpuStageBinds binds = bound.binds;
+		if (bound.needSet(stage)) {
+			bound.set = self.findSet(slot, binds, stage);
+			bound.layout = stage;
+		} else if (!self.rebind && !binds.needBinding(stage.reads)) {
 			return;
 		}
-		VkDescriptorSet? set = binds.set;
-		if (set != null) {
-			self.bindSet.set(0, set);
-			vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, 0, null);
+		binds.bound(stage.reads);
+		Vector<i64> movable = stage.movable;
+		i64 offsets = movable.length;
+		for (i64 i = 0; i < offsets; i += 1) {
+			self.dynamicOffsets[i] = u32(binds.offsets[movable[i]] & 0xFFFFFFFF);
 		}
+		self.bindSet.set(0, stage.sets.sets[bound.set]);
+		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, u32(offsets), offsets == 0 ? null : self.dynamicOffsets);
 	}
 
-	private void writeSet(VkDescriptorSet set, VkStageBinds binds, VkStageLayout stage) {
+	/// The number of the set that names what `binds` has for `stage`. It writes one if there is none.
+	private i64 findSet(VkSubmitSlot slot, GpuStageBinds binds, VkStageLayout stage) {
+		VkSetTable sets = stage.sets;
+		binds.fillKey(stage.bindings, stage.dynamic, self.key);
+		i64 at = sets.table.find(self.key);
+		if (at < 0) {
+			at = sets.take(self.gpu.device, stage, slot.finishedSerial, slot.nextSerial);
+			self.writeSet(slot, sets.sets[at], binds, stage);
+			sets.table.keep(at, self.key);
+		}
+		sets.table.use(at, slot.nextSerial);
+		return at;
+	}
+
+	private void writeSet(VkSubmitSlot slot, VkDescriptorSet set, GpuStageBinds binds, VkStageLayout stage) {
 		i64 n = 0;
 		for b in stage.bindings {
 			u32 type = u32(stage.types[b]);
@@ -609,34 +514,32 @@ class VkEncoder {
 			w.setDstSet(set);
 			w.setDstBinding(u32(b));
 			w.setDescriptorType(type);
-			if (b < VK_BIND_TEXTURES) {
-				self.describeBuffer(self.bufferInfos[n], binds, b, type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-			} else if (b < VK_BIND_SAMPLERS) {
-				self.imageInfos[n].setImageView(self.boundTexture(binds, b - VK_BIND_TEXTURES).sampledView);
+			if (b < GPU_BIND_SLOTS) {
+				self.describeBuffer(slot, self.bufferInfos[n], binds, stage, b);
+			} else if (b < GPU_BIND_SAMPLERS) {
+				self.imageInfos[n].setImageView(self.objects.texture(GpuTextureId.of(binds.ids[b])).sampledView);
 				self.imageInfos[n].setImageLayout(type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			} else {
-				self.imageInfos[n].setSampler(self.objects.samplers.at(binds.samplers[b - VK_BIND_SAMPLERS]));
+				self.imageInfos[n].setSampler(self.objects.samplers.at(binds.ids[b]));
 			}
 			n += 1;
 		}
 		vkUpdateDescriptorSets(self.gpu.device, u32(n), self.writes, 0, null);
 	}
 
-	private void describeBuffer(VkDescriptorBufferInfo info, VkStageBinds binds, i64 slot, bool uniform) {
-		if (binds.payloads[slot] >= 0) {
-			VkBufferEntry? pushed = binds.pushBuffers[slot];
-			if (pushed != null) {
-				info.setBuffer(pushed.buffer);
-				info.setOffset(u64(binds.pushOffsets[slot]));
-				info.setRange(u64(binds.pushLengths[slot]));
-			}
+	private void describeBuffer(VkSubmitSlot slot, VkDescriptorBufferInfo info, GpuStageBinds binds, VkStageLayout stage, i64 at) {
+		i64 chunk = binds.pushMemory(at);
+		VkBufferEntry buf = chunk >= 0 ? slot.pushes.chunkAt(chunk) : self.objects.buffer(GpuBufferId.of(binds.ids[at]));
+		i64 offset = binds.offsets[at];
+		info.setBuffer(buf.buffer);
+		if (stage.isDynamic(at)) {
+			info.setOffset(u64(offset >> 32) << 32);
+			info.setRange(u64(stage.sizes[at]));
 			return;
 		}
-		VkBufferEntry buf = self.boundBuffer(binds, slot);
-		i64 offset = binds.offsets[slot];
+		bool uniform = u32(stage.types[at]) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 		// A uniform block may be padded past the last member. A storage range tells the shader the length.
-		i64 available = (uniform ? buf.alignedByteLength : buf.byteLength) - offset;
-		info.setBuffer(buf.buffer);
+		i64 available = chunk >= 0 ? binds.pushLengths[at] : (uniform ? buf.alignedByteLength : buf.byteLength) - offset;
 		info.setOffset(u64(offset));
 		info.setRange(u64(Math.min(available, uniform ? self.gpu.limits.maxUniformRange : self.gpu.limits.maxStorageRange)));
 	}

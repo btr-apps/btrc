@@ -157,17 +157,43 @@ def ends_objects(types: Types, code) -> bool:
     return False
 
 
+def named(types: Types, name: str) -> set[str]:
+    """The names of the fields of a structure, and of those in it."""
+    type = types[name]
+    return set() if type.heap else {*(type.fields if isinstance(type, UserType) else ())}.union(
+        *(named(types, each) for each in releases.inside(type)))
+
+
+def element(types: Types, place: Core | None) -> set[str] | None:
+    """The names of the fields around an element of an array or a list that has this place, or None for a place that is
+    in no element. Nothing is known about an element by the name that it has here."""
+    names, found = set(), False
+    while place is not None and place.values:
+        first = place.values[0]
+        if place.feature.otherwise or isinstance(first, Core) and first.type and types[first.type].native:
+            found = True
+        else:
+            names.add(field(place)[1])
+        place = layout.projected(types, place)
+    return names if found else None
+
+
 def assigned_fields(types: Types, node: Core) -> set[str] | None:
     """The names of the fields that a node assigns, or None where that may change more: what a getter of a
     @native package gives, a structure, which a method can have by another name, or all that the
     destructor of an object changes. A @mut method that is alone changes those of its structure, by any name, and
-    what its getters give, since a file doesn't see another one's private fields."""
-    _, fn, own, _ = call_parts(node) or (0, {}, None, ())
-    names = {"", *types[own.type].fields} if fn.get("mutating") and isinstance(own, (Core, Local)) else set()
+    what its getters give, since a file doesn't see another one's private fields. A method can have an element of a
+    list as `self`, so a list that is given a structure changes the fields of one."""
+    _, fn, own, given = call_parts(node) or (0, {}, None, ())
+    changed = [each for each in (*given, *([own] if fn.get("mutating") else ())) if isinstance(each, (Core, Local))]
+    names = ({""} if fn.get("mutating") else set()).union(*(
+        named(types, each.type) | (isinstance(each, Core) and element(types, each) or set()) for each in changed))
     for p_i, _ in node.feature.assigns:
         if isinstance(place := node.values[p_i], Core):
             root = variable(place, True) or layout.root_value_local(types, place)
-            if root is None or root.by_ref:
+            if (root is None or root.by_ref) and (parts := element(types, place)) is not None:
+                names |= parts | named(types, place.type)
+            elif root is None or root.by_ref:
                 (found, name), kind = field(place), types[place.type]
                 if found is None or not types[found.type].heap or not kind.heap and (
                         kind.instance_of is not None or value_parts(kind)) or any(

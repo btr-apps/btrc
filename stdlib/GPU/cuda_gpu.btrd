@@ -1,12 +1,9 @@
-//! Package-local NVIDIA CUDA Driver API + NVRTC binding convention extending `c`.
-//!
-//! Binds `cuda.h` and `nvrtc.h` with their error codes, handles and linker flags. A program links NVRTC only
-//! if it imports `Library.GPU.CudaCompiler`.
+//! Package-local NVIDIA CUDA Driver API binding convention extending `c`.
 
 @extends(c) @reader(c)
 convention cuda_gpu;
 
-@syntax("CUDAAPI", "CU_API", "__CUDA_DEPRECATED", "NVRTC_API")
+@syntax("CUDAAPI", "CU_API", "__CUDA_DEPRECATED")
 syntax bare_ignored;
 
 // CUDA is 64-bit only. MinGW and `cuda.h` choose `size_t` and `CUdeviceptr` by this macro.
@@ -19,12 +16,10 @@ typeMap cuda_device;
 typeMap cuda_deviceptr;
 @map(kind = "enum_scalar", foreign = "CUresult", to = "i32")
 rule cuda_result_enum;
-@map(kind = "enum_scalar", foreign = "nvrtcResult", to = "i32")
-rule cuda_nvrtc_result_enum;
 @map(kind = "enum_scalar", foreign = "CUdevice_attribute", to = "i32")
 rule cuda_device_attribute_enum;
 
-// Opaque CUDA Driver API & NVRTC handles (lifetime managed explicitly by `CudaGpuBackend`).
+// Opaque CUDA Driver API handles (lifetime managed explicitly by `CudaGpuBackend`).
 @map(pattern = "^CUcontext$", name = "CUcontext", ownership = "borrowed", rawType = "Address<u8>", cType = "CUcontext")
 handle cuda_context;
 @map(pattern = "^CUmodule$", name = "CUmodule", ownership = "borrowed", rawType = "Address<u8>", cType = "CUmodule")
@@ -37,19 +32,13 @@ handle cuda_stream;
 handle cuda_event;
 @map(pattern = "^CUctxCreateParams\\s*\\*$", name = "CUctxCreateParams", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "CUctxCreateParams *", recTag = "*")
 handle cuda_context_params;
-@map(pattern = "^nvrtcProgram$", name = "NvrtcProgram", ownership = "borrowed", rawType = "Address<u8>", cType = "nvrtcProgram")
-handle cuda_nvrtc_prog;
 @map(pattern = "^void\\s*\\*$", name = "CudaHostSlot", ownership = "borrowed", nullable = "true", memory = "readWrite", rawType = "Address<u8>", cType = "void *", recTag = "*")
 handle cuda_host_slot;
-@map(pattern = "^const\\s+char\\s*\\*\\s*const\\s*\\*$", name = "CudaStrList", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const char * const *", recTag = "*")
-handle cuda_str_list;
 
-// Error status rules (`CUDA_SUCCESS == 0`, `NVRTC_SUCCESS == 0`).
-@map(kind = "status", types = "CUresult,nvrtcResult", check = "nonZero", ok = "0", consumes = "true")
+// Every function returns a `CUresult`, and `CUDA_SUCCESS` is 0.
+@map(kind = "status", types = "CUresult", check = "nonZero", ok = "0", consumes = "true")
 rule cuda_status_rule;
 
-// Linker flags for CUDA driver & runtime compiler libraries.
+// The driver's own library.
 @map(kind = "link_flags", prefix = "cuda.h", flags = "-lcuda")
 rule cuda_link_driver;
-@map(kind = "link_flags", prefix = "nvrtc.h", flags = "-lnvrtc")
-rule cuda_link_nvrtc;

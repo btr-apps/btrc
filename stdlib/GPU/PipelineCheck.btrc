@@ -1,0 +1,197 @@
+//! PipelineCheck: the rules for a pipeline, once for every backend.
+//!
+//! `GpuDevice` runs `requirePipeline` before a backend sees the description. A backend that reads its compiled shaders
+//! runs `requireInterfaces` and `requireStages` with what it found there, before it calls the driver.
+
+import Library.GPU.Device;
+import Library.GPU.Features;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+import Library.GPU.ShaderModule;
+
+/// The numbered values that a vertex shader can pass on, which every device has room for.
+const i32 MAX_STAGE_VARIABLES = 16;
+
+/// Checks `desc` against what the device can do.
+void requirePipeline(RenderPipelineDesc desc, GpuLimits limits, GpuFeatures features) {
+	if (desc.colorTargets.length > i64(limits.maxColorAttachments)) {
+		throw InvalidArgumentError(f"the render pipeline has {desc.colorTargets.length} color targets, and the device allows {limits.maxColorAttachments}");
+	}
+	i64 sampleBytes = 0;
+	for target in desc.colorTargets {
+		sampleBytes = addSampleBytes(sampleBytes, target.format);
+		if (!features.independentBlend && !target.blendsLike(desc.colorTargets[0])) {
+			throw InvalidArgumentError("this device needs the same blending and the same write mask for every color target");
+		}
+	}
+	requireSampleBytes(sampleBytes, limits);
+	requireVertexLayout(desc, limits, features);
+	if (desc.depthBiasClamp != 0.0 && !features.depthBiasClamp) {
+		throw InvalidArgumentError("this device can't clamp the depth bias");
+	}
+	requireConstants(desc.specializationConstants, features);
+	requireInterfaces(desc, desc.vertexShader.reflection.inputs, desc.vertexShader.reflection.outputs, desc.pixelShader.reflection.inputs, desc.pixelShader.reflection.outputs);
+}
+
+void requireConstants(Vector<ShaderSpecConstant>? constants, GpuFeatures features) {
+	if (constants != null && !constants.isEmpty && !features.specializationConstants) {
+		throw InvalidArgumentError("this device has no specialization constants: compile a variant of the shader or use a uniform buffer");
+	}
+}
+
+/// Each buffer slot has one layout, each location one attribute, and each attribute lies inside its element.
+void requireVertexLayout(RenderPipelineDesc desc, GpuLimits limits, GpuFeatures features) {
+	u32 slots = 0;
+	for layout in desc.vertexLayouts {
+		if (layout.bufferSlot >= limits.maxVertexBuffers) {
+			throw InvalidArgumentError(f"vertex buffer slot {layout.bufferSlot} is beyond the device's {limits.maxVertexBuffers}");
+		}
+		if (layout.stepRate > features.maxStepRate) {
+			throw InvalidArgumentError(f"vertex buffer {layout.bufferSlot} has a stepRate of {layout.stepRate}, and this device allows {features.maxStepRate}");
+		}
+		slots = withBit(slots, layout.bufferSlot, "vertex buffer slot");
+	}
+	u32 locations = 0;
+	for attribute in desc.vertexAttributes {
+		locations = withBit(locations, attribute.location, "vertex attribute location");
+		for layout in desc.vertexLayouts {
+			i64 end = attribute.offset + vertexFormatByteSize(attribute.format);
+			// Every vertex gets the same element of a buffer with a stride of 0, so that one can be as long as a stride.
+			i64 room = layout.stride == 0 ? MAX_VERTEX_BUFFER_STRIDE : layout.stride;
+			if (layout.bufferSlot == attribute.bufferSlot && end > room) {
+				throw InvalidArgumentError(f"vertex attribute {attribute.location} ends at byte {end}, and an element of its buffer has {room}");
+			}
+		}
+	}
+}
+
+/// `bits` and the bit `at`, which must be new.
+u32 withBit(u32 bits, i32 at, string what) {
+	u32 bit = 1 << u32(at);
+	if ((bits & bit) != 0) {
+		throw InvalidArgumentError(f"{what} {at} is described twice");
+	}
+	return bits | bit;
+}
+
+/// Checks that each shader stage gets the numbered values that it reads, with the right kind of number: the vertex
+/// shader from the attributes, the pixel shader from the vertex shader, and the color targets from the pixel shader.
+/// A list is null if nobody knows it.
+void requireInterfaces(RenderPipelineDesc desc, Vector<ShaderVariable>? vertexInputs, Vector<ShaderVariable>? vertexOutputs, Vector<ShaderVariable>? pixelInputs, Vector<ShaderVariable>? pixelOutputs) {
+	if (vertexInputs != null) {
+		for input in vertexInputs {
+			requireAttribute(desc, input);
+		}
+	}
+	if (vertexOutputs != null && pixelInputs != null) {
+		for input in pixelInputs {
+			if (input.location >= MAX_STAGE_VARIABLES) {
+				throw InvalidArgumentError(f"the pixel shader reads input {input.location}, and the last one that every device has is {MAX_STAGE_VARIABLES - 1}");
+			}
+			ShaderNumberKind? numbers = numbersAt(vertexOutputs, input.location);
+			if (numbers == null) {
+				throw InvalidArgumentError(f"the pixel shader reads input {input.location}, which the vertex shader doesn't write");
+			}
+			if (numbers != input.numbers) {
+				throw InvalidArgumentError(f"the pixel shader reads input {input.location} as another kind of number than the vertex shader writes");
+			}
+		}
+	}
+	if (pixelOutputs != null) {
+		for (i64 i = 0; i < desc.colorTargets.length; i += 1) {
+			ColorTargetState target = desc.colorTargets[i];
+			if (target.writeMask == COLOR_WRITE_NONE) {
+				continue;
+			}
+			ShaderNumberKind? numbers = numbersAt(pixelOutputs, i32(i));
+			if (numbers == null) {
+				throw InvalidArgumentError(f"the pixel shader has no output {i}, and color target {i} is written: give it writeMask COLOR_WRITE_NONE");
+			}
+			if (numbers != formatNumbers(target.format)) {
+				throw InvalidArgumentError(f"output {i} of the pixel shader has another kind of number than {webgpuFormatName(target.format)}");
+			}
+		}
+	}
+}
+
+void requireAttribute(RenderPipelineDesc desc, ShaderVariable input) {
+	for attribute in desc.vertexAttributes {
+		if (attribute.location == input.location) {
+			if (vertexNumbers(attribute.format) != input.numbers) {
+				throw InvalidArgumentError(f"vertex attribute {input.location} has another kind of number than the vertex shader reads");
+			}
+			return;
+		}
+	}
+	throw InvalidArgumentError(f"the vertex shader reads attribute {input.location}, which the pipeline doesn't describe");
+}
+
+ShaderNumberKind? numbersAt(Vector<ShaderVariable> variables, i32 location) {
+	for variable in variables {
+		if (variable.location == location) {
+			return variable.numbers;
+		}
+	}
+	return null;
+}
+
+/// What a shader reads from an attribute of `format`.
+ShaderNumberKind vertexNumbers(VertexFormat format) {
+	if (format == VertexFormat.Int || format == VertexFormat.Int2 || format == VertexFormat.Int3 || format == VertexFormat.Int4) {
+		return ShaderNumberKind.Int;
+	}
+	bool unsigned = format == VertexFormat.Uint || format == VertexFormat.Uint2 || format == VertexFormat.Uint3 || format == VertexFormat.Uint4;
+	return unsigned ? ShaderNumberKind.Uint : ShaderNumberKind.Float;
+}
+
+/// Checks what the shaders of a pipeline name against what the device allows one stage.
+void requireStages(GpuPipelineFacts? facts, GpuLimits limits, GpuFeatures features) {
+	if (facts == null) {
+		return;
+	}
+	for (i32 stage = STAGE_FIRST; stage <= STAGE_PIXEL; stage += 1) {
+		i32 buffers = 0;
+		i32 textures = 0;
+		bool writes = false;
+		for need in facts.needs {
+			if (need.stage != stage) {
+				continue;
+			}
+			bool storageBuffer = need.kind == ShaderBindingKind.StorageBuffer;
+			bool storageTexture = need.kind == ShaderBindingKind.StorageTexture;
+			buffers += storageBuffer ? 1 : 0;
+			textures += storageTexture ? 1 : 0;
+			writes = writes || ((storageBuffer || storageTexture) && !need.readOnly);
+			if (need.kind == ShaderBindingKind.UniformBuffer && need.byteSize > limits.maxUniformBufferBindingBytes) {
+				throw InvalidArgumentError(f"the shader's uniform block {need.slot} has {need.byteSize} bytes, and the device allows {limits.maxUniformBufferBindingBytes}");
+			}
+		}
+		if (buffers > limits.maxStorageBuffersPerStage || textures > limits.maxStorageTexturesPerStage) {
+			throw InvalidArgumentError(f"one shader uses {buffers} storage buffers and {textures} storage textures, and the device allows {limits.maxStorageBuffersPerStage} and {limits.maxStorageTexturesPerStage}");
+		}
+		if (writes && facts.draws && !(stage == STAGE_PIXEL ? features.pixelStorageWrites : features.vertexStorageWrites)) {
+			throw InvalidArgumentError(f"this device's {stage == STAGE_PIXEL ? "pixel" : "vertex"} shaders can't write to storage");
+		}
+	}
+}
+
+/// The bytes that the color attachments of one sample take after `bytes`, with one more of `format`. GPUs that draw in
+/// tiles keep all of them at once. The sizes are WebGPU's: 8 bytes for four channels of up to 10 bits.
+@realtime i64 addSampleBytes(i64 bytes, GpuFormat format) {
+	i64 channels = i64(channelCount(format));
+	bool packed = channels == 4 && bytesPerPixel(format) == 4;
+	i64 size = packed ? 8 : bytesPerPixel(format);
+	// A format has 1, 2 or 4 channels, and each starts at a multiple of its size.
+	i64 channelBytes = size >> (channels >> 1);
+	i64 alignment = format == GpuFormat.RGB10A2Unorm ? 4 : (packed ? 1 : channelBytes);
+	return ((bytes + alignment - 1) & ~(alignment - 1)) + size;
+}
+
+void requireSampleBytes(i64 bytes, GpuLimits limits) {
+	if (bytes > limits.maxColorAttachmentBytesPerSample) {
+		throw InvalidArgumentError(f"the color attachments have {bytes} bytes for each sample, and the device allows {limits.maxColorAttachmentBytesPerSample}");
+	}
+}

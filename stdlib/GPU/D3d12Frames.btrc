@@ -1,5 +1,5 @@
 //! D3d12Frames: submits command lists from a ring of reusable slots. Each slot keeps its command
-//! memory, descriptors and upload memory until the GPU has finished with them.
+//! memory and upload memory until the GPU has finished with them.
 
 import Library.GPU.D3d12Device;
 import Library.GPU.D3d12Helpers;
@@ -13,8 +13,6 @@ import Library.System.Clock;
 const i64 D3D12_UPLOAD_CHUNK_BYTES = 1048576;
 // Writes to GPU memory wait for the next submission, and get one of their own once this much waits.
 const i64 D3D12_MAX_STAGED_BYTES = 67108864;
-const i64 D3D12_VIEW_CHUNK = 8192;
-const i64 D3D12_SAMPLER_CHUNK = 1024;
 const i64 D3D12_TIMESTAMP_BYTES = 8;
 // The value of every fence after the device was removed.
 const u64 D3D12_FENCE_REMOVED = 0xFFFFFFFFFFFFFFFF;
@@ -81,78 +79,6 @@ class D3d12UploadArena {
 	}
 }
 
-/// A heap of descriptors that shaders can reach.
-class D3d12ShaderHeap {
-	ID3D12DescriptorHeap heap;
-	i64 cpuStart;
-	u64 gpuStart;
-
-	D3d12ShaderHeap(ID3D12DescriptorHeap heap) {
-		var (_, cpu) = D3D12DescriptorHeap_getCpuStart(heap);
-		var (_, gpu) = D3D12DescriptorHeap_getGpuStart(heap);
-		self.heap = heap;
-		self.cpuStart = cpu.ptr;
-		self.gpuStart = gpu.ptr;
-	}
-}
-
-/// Descriptors of one type for one submission, handed out in order.
-class D3d12ShaderHeaps {
-	ID3D12Device device;
-	u32 type;
-	i64 capacity;
-	i64 stride;
-	Vector<D3d12ShaderHeap> heaps;
-	i64 current = 0;
-	i64 used = 0;
-
-	D3d12ShaderHeaps(ID3D12Device device, u32 type, i64 capacity) {
-		self.device = device;
-		self.type = type;
-		self.capacity = capacity;
-		self.stride = i64(D3D12Device_getDescriptorIncrement(device, type));
-		Vector<D3d12ShaderHeap> made = Vector<D3d12ShaderHeap>();
-		made.push(D3d12ShaderHeap(createD3d12Heap(device, type, capacity, true)));
-		self.heaps = made;
-	}
-
-	void reset() {
-		self.current = 0;
-		self.used = 0;
-	}
-
-	D3d12ShaderHeap heap { get => self.heaps[self.current]; }
-
-	/// Makes room for `count` descriptors in one heap. Returns true if that is another heap than before,
-	/// which has none of the descriptors written so far.
-	bool reserve(i64 count) {
-		if (self.used + count <= self.capacity) {
-			return false;
-		}
-		self.current += 1;
-		self.used = 0;
-		if (self.current == self.heaps.length) {
-			self.heaps.push(D3d12ShaderHeap(createD3d12Heap(self.device, self.type, self.capacity, true)));
-		}
-		return true;
-	}
-
-	/// Takes `count` descriptors that `reserve` made room for, and returns the index of the first.
-	i64 take(i64 count) {
-		i64 first = self.used;
-		self.used += count;
-		return first;
-	}
-
-	D3d12CpuHandle cpuAt(i64 index) {
-		return D3d12CpuHandle(self.heap.cpuStart + index * self.stride);
-	}
-
-	D3d12GpuHandle gpuAt(i64 index) {
-		return D3d12GpuHandle(self.heap.gpuStart + u64(index * self.stride));
-	}
-}
-
 /// The memory for the commands of one list in one submission.
 class D3d12CommandMemory {
 	ID3D12CommandAllocator allocator;
@@ -168,11 +94,13 @@ ID3D12CommandAllocator createD3d12Allocator(ID3D12Device dev) {
 
 /// Everything one submission needs from recording until the GPU has run it.
 class D3d12SubmitSlot {
+	// Its place among the slots.
+	i64 number;
 	D3d12CommandMemory commands;
 	D3d12CommandMemory uploadCommands;
 	D3d12UploadArena arena;
-	D3d12ShaderHeaps views;
-	D3d12ShaderHeaps samplers;
+	// Push constants. They have chunks of their own, so that a frame like the last one has them at the same addresses.
+	D3d12UploadArena pushes;
 	// Two timestamps: when the GPU began the command list and when it finished, and where they are read.
 	ID3D12QueryHeap times;
 	D3d12BufferEntry timeValues;
@@ -183,15 +111,15 @@ class D3d12SubmitSlot {
 	// Whether the submission has a command list besides its uploads.
 	bool timed = false;
 
-	D3d12SubmitSlot(ID3D12Device dev) {
+	D3d12SubmitSlot(ID3D12Device dev, i64 number) {
+		self.number = number;
 		D3d12QueryHeapDesc qd = D3d12QueryHeapDesc();
 		qd.setType(D3D12_QUERY_HEAP_TYPE_TIMESTAMP);
 		qd.setCount(2);
 		self.commands = D3d12CommandMemory(dev);
 		self.uploadCommands = D3d12CommandMemory(dev);
 		self.arena = D3d12UploadArena();
-		self.views = D3d12ShaderHeaps(dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_VIEW_CHUNK);
-		self.samplers = D3d12ShaderHeaps(dev, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_SAMPLER_CHUNK);
+		self.pushes = D3d12UploadArena();
 		self.times = D3D12Device_createQueryHeap(dev, qd, iidID3D12QueryHeap());
 		self.timeValues = createD3d12Buffer(dev, D3D12_HEAP_TYPE_READBACK, 2 * D3D12_TIMESTAMP_BYTES, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
 	}
@@ -269,7 +197,7 @@ class D3d12SubmitQueue {
 	i64 finishedTicket = 0;
 
 	D3d12SubmitQueue(D3d12OpenDevice gpu) {
-		D3d12SubmitSlot firstSlot = D3d12SubmitSlot(gpu.device);
+		D3d12SubmitSlot firstSlot = D3d12SubmitSlot(gpu.device, 0);
 		Vector<D3d12SubmitSlot> ring = Vector<D3d12SubmitSlot>();
 		ring.push(firstSlot);
 		self.gpu = gpu;
@@ -308,7 +236,7 @@ class D3d12SubmitQueue {
 		self.poll();
 		D3d12SubmitSlot? free = self.slotOf(0);
 		if (free == null) {
-			D3d12SubmitSlot made = D3d12SubmitSlot(self.gpu.device);
+			D3d12SubmitSlot made = D3d12SubmitSlot(self.gpu.device, self.slots.length);
 			self.slots.push(made);
 			free = made;
 		}
@@ -320,8 +248,7 @@ class D3d12SubmitQueue {
 	/// Starts the command list of the next submission.
 	D3d12SubmitSlot begin() {
 		D3d12SubmitSlot slot = self.nextSlot();
-		slot.views.reset();
-		slot.samplers.reset();
+		slot.pushes.reset();
 		self.list.begin(self.gpu.device, slot.commands);
 		D3D12CmdList_endQuery(self.list.commands, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0);
 		return slot;
@@ -499,10 +426,10 @@ class D3d12SubmitQueue {
 		self.waitForSerial(self.nextSerial);
 	}
 
-	/// Keeps a closed resource or pipeline until submission `serial` has finished.
-	void retire(i64 serial, ID3D12Resource? resource, ID3D12PipelineState? pipeline) {
+	/// Keeps a closed resource, pipeline or descriptor heap until submission `serial` has finished.
+	void retire(i64 serial, ID3D12Resource? resource, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
 		if (serial > self.finishedSerial) {
-			self.retired.push(D3d12Retired(serial, resource, pipeline));
+			self.retired.push(D3d12Retired(serial, resource, pipeline, heap));
 		}
 	}
 

@@ -2,6 +2,7 @@
 //! and display-paced `IGpuSwapchain` / `SwapchainDesc` / `SwapchainFrame` contracts.
 
 import Library.Core.Time.Duration;
+import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
 import Library.GPU.Handles;
@@ -73,6 +74,9 @@ public struct VertexAttributeDesc {
 		if (offset < 0) {
 			throw InvalidArgumentError("VertexAttributeDesc offset must be non-negative");
 		}
+		if (offset % VERTEX_ALIGNMENT != 0 || offset > MAX_VERTEX_BUFFER_STRIDE) {
+			throw InvalidArgumentError(f"VertexAttributeDesc offset is {offset}, and must be a multiple of {VERTEX_ALIGNMENT} up to {MAX_VERTEX_BUFFER_STRIDE}");
+		}
 		self.loc = location;
 		self.bufSlot = bufferSlot;
 		self.byteOff = offset;
@@ -94,7 +98,8 @@ public struct VertexAttributeDesc {
 	@inline @realtime public VertexFormat format { get => self.attrFmt; }
 }
 
-/// Stride and step-rate configuration for one vertex buffer binding slot (`0..7`).
+/// Stride and step-rate configuration for one vertex buffer binding slot (`0..7`). With a stride of 0 every vertex or
+/// instance reads the same element.
 public struct VertexBufferLayoutDesc {
 	i64 byteStride;
 	i32 bufSlot;
@@ -107,6 +112,9 @@ public struct VertexBufferLayoutDesc {
 		}
 		if (stride < 0) {
 			throw InvalidArgumentError("VertexBufferLayoutDesc stride must be non-negative");
+		}
+		if (stride % VERTEX_ALIGNMENT != 0 || stride > MAX_VERTEX_BUFFER_STRIDE) {
+			throw InvalidArgumentError(f"VertexBufferLayoutDesc stride is {stride}, and must be a multiple of {VERTEX_ALIGNMENT} up to {MAX_VERTEX_BUFFER_STRIDE}");
 		}
 		if (stepRate <= 0) {
 			throw InvalidArgumentError("VertexBufferLayoutDesc stepRate must be positive");
@@ -137,7 +145,10 @@ public struct VertexBufferLayoutDesc {
 
 /// Complete cross-backend render pipeline descriptor supporting MRT color targets, depth-only
 /// passes, stencil state, color write masks, depth bias, MSAA sample counts, flat varyings,
-/// and shader specialization constants.
+/// and shader specialization constants. It copies the lists that it's given.
+///
+/// A depth bias counts in the smallest steps of the depth format, and only triangles have one. Direct3D 12 rounds it to
+/// whole steps.
 public class RenderPipelineDesc {
 	string nameLabel;
 	string vertEntry;
@@ -202,8 +213,8 @@ public class RenderPipelineDesc {
 		self.pixMod = pixelShader;
 		self.vertEntry = resolvedVert;
 		self.pixEntry = resolvedPix;
-		self.layouts = vertexLayouts || Vector<VertexBufferLayoutDesc>();
-		self.attribs = vertexAttributes || Vector<VertexAttributeDesc>();
+		self.layouts = copied(vertexLayouts);
+		self.attribs = copied(vertexAttributes);
 		self.targets = resolvedTargets;
 		self.colorFmt = colorFormat;
 		self.depthFmt = depthFormat;
@@ -237,12 +248,16 @@ public class RenderPipelineDesc {
 		if (!isValidSampleCount(sampleCount)) {
 			throw InvalidArgumentError("RenderPipelineDesc sampleCount must be 1, 2, 4, or 8");
 		}
-		Vector<ColorTargetState> targets = colorTargets || [ColorTargetState()];
+		Vector<ColorTargetState> targets = colorTargets == null ? [ColorTargetState()] : colorTargets.clone();
 		if (targets.length > i64(MAX_COLOR_ATTACHMENTS)) {
 			throw InvalidArgumentError("RenderPipelineDesc supports at most 8 colorTargets");
 		}
 		if (targets.isEmpty && depthStencil == null) {
 			throw InvalidArgumentError("RenderPipelineDesc requires at least one color target or a DepthStencilState");
+		}
+		bool lines = topology == GpuTopology.LineList || topology == GpuTopology.LineStrip || topology == GpuTopology.PointList;
+		if (lines && depthStencil != null && (depthStencil.depthBias != 0.0 || depthStencil.depthBiasSlopeScale != 0.0 || depthStencil.depthBiasClamp != 0.0)) {
+			throw InvalidArgumentError("RenderPipelineDesc has a depth bias, which only triangles can have");
 		}
 		ColorTargetState? primary = targets.isEmpty ? null : targets[0];
 		GpuFormat primaryFmt = primary.format || GpuFormat.RGBA8Unorm;
@@ -260,7 +275,7 @@ public class RenderPipelineDesc {
 		desc.targets = targets;
 		desc.writeMaskVal = primary.writeMask || COLOR_WRITE_ALL;
 		desc.samples = sampleCount;
-		desc.specVals = specializationConstants || Vector<ShaderSpecConstant>();
+		desc.specVals = copied(specializationConstants);
 		if (depthStencil != null) {
 			desc.frontStencil = depthStencil.stencilFront;
 			if (depthStencil.stencilFront == null && depthStencil.stencilBack != null) {
@@ -337,6 +352,9 @@ public struct SamplerDesc {
 		if (!Math.isFinite(f64(lodMinClamp)) || !Math.isFinite(f64(lodMaxClamp)) || lodMinClamp < 0.0 || lodMaxClamp < lodMinClamp) {
 			throw InvalidArgumentError("SamplerDesc lod clamps must be finite with 0 <= lodMinClamp <= lodMaxClamp");
 		}
+		if (maxAnisotropy > 1 && (minFilter != GpuFilterMode.Linear || magFilter != GpuFilterMode.Linear || mipFilter != GpuFilterMode.Linear)) {
+			throw InvalidArgumentError("SamplerDesc maxAnisotropy above 1 needs linear filters");
+		}
 		self.minF = minFilter;
 		self.magF = magFilter;
 		self.mipF = mipFilter;
@@ -388,8 +406,8 @@ public struct SwapchainDesc {
 		if (width <= 0 || height <= 0) {
 			throw InvalidArgumentError("SwapchainDesc dimensions must be positive");
 		}
-		if (isDepth(format)) {
-			throw InvalidArgumentError("SwapchainDesc format must be a color format");
+		if (!canPresent(format)) {
+			throw InvalidArgumentError(f"no display shows {webgpuFormatName(format)}: use BGRA8, RGBA8, RGB10A2 or RGBA16Float");
 		}
 		if (bufferCount < 2 || bufferCount > 3) {
 			throw InvalidArgumentError("SwapchainDesc bufferCount must be 2 or 3");
@@ -510,14 +528,16 @@ public interface IGpuSwapchain {
 	@realtime bool isClosed { get; }
 	@realtime FrameStream frameStream { get; }
 
-	/// Acquires the next drawable frame slot without per-frame heap allocations, or `null` if all slots are busy.
+	/// Acquires the next frame without allocating, or `null` if all of them are busy. `completedFence` is what
+	/// `GpuQueue.poll` returned. Whoever acquires a frame presents it or gives it back with `cancel`: `GpuQueue.drawFrame`
+	/// does all of it, also when the drawing throws.
 	SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null);
 
 	/// Throws unless `frame` is an acquired frame of this swapchain.
 	void requireAcquired(SwapchainFrame frame);
 
-	/// Presents `frame` and records frame-pacing telemetry against `submittedFence`.
-	void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null);
+	/// Presents `frame`, which the submission with the ticket `submittedFence` draws.
+	void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null);
 
 	/// Gives back an acquired `frame` that isn't going to be presented. A frame that isn't acquired stays as it is.
 	void cancel(SwapchainFrame frame);

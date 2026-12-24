@@ -46,7 +46,7 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 			u64 thumb = slot.addPart(h, ControlKind.Image, "img");
 			u64 lbl = slot.addPart(h, ControlKind.Label, "lbl");
 			h.tree.setPreferredSize(cell, cw, ch);
-			h.tree.setCornerRadius(cell, f64(radiusPx(RadiusToken.Sm)));
+			h.tree.setCornerRadius(cell, f64(radiusPx(Corner.Small)));
 			Vector<GridTrack> cols = Vector<GridTrack>(1);
 			cols.push(GridTrack.fr(1.0));
 			Vector<GridTrack> rows = Vector<GridTrack>(2);
@@ -56,7 +56,7 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(cell, rows, 2.0);
 			h.tree.setGridPlacement(thumb, 0, 0, 1, 1);
 			h.tree.setGridPlacement(lbl, 0, 1, 1, 1);
-			h.tree.setFontSize(lbl, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(lbl, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 img = slot.partHandle(0);
 			if (h.tree.isValid(img)) {

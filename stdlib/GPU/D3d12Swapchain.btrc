@@ -233,7 +233,7 @@ class D3d12SwapchainState {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
 		d3d.submits.poll();
-		i64 done = Math.max(completedFence, d3d.submits.finishedTicket);
+		i64 done = self.ring.lastDone(completedFence, d3d.submits.finishedTicket);
 		if (!self.ring.hasFree(done)) {
 			return null;
 		}
@@ -456,7 +456,7 @@ public class D3d12Swapchain implements IGpuSwapchain {
 		return self.state.acquireNextDrawable(completedFence, nowNs);
 	}
 
-	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
 		self.state.present(frame, submittedFence, nowNs);
 	}
 

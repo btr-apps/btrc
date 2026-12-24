@@ -4,6 +4,7 @@ import Library.GPU.Formats;
 import Library.GPU.MetalBlit;
 import Library.GPU.MetalResources;
 import Library.GPU.MetalShaderCache;
+import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
@@ -13,6 +14,7 @@ import Library.GPU.ShaderModule;
 
 const u64 MTL_SAMPLER_MIP_NEAREST = 1;
 const u64 MTL_SAMPLER_MIP_LINEAR = 2;
+const u64 MTL_VERTEX_STEP_CONSTANT = 0;
 const u64 MTL_STORE_ACTION_MULTISAMPLE_RESOLVE = 2;
 const u64 MTL_STORE_ACTION_STORE_AND_RESOLVE = 3;
 const u64 MTL_COLOR_WRITE_RED = 8;
@@ -87,6 +89,52 @@ MtlObject buildMetalStencilDescriptor(MetalInvocationBridge bridge, StencilFaceS
 	return st;
 }
 
+/// Tells Metal where the vertex function finds its attributes.
+MtlObject buildMetalVertexDescriptor(RenderPipelineDesc desc) {
+	MtlObject? made = MTLVertexDescriptor_vertexDescriptor();
+	MtlObject? layouts = made == null ? null : MTLVertexDescriptor_layouts(made);
+	MtlObject? attributes = made == null ? null : MTLVertexDescriptor_attributes(made);
+	if (made == null || layouts == null || attributes == null) {
+		throw StateError("MTLVertexDescriptor.vertexDescriptor returned null");
+	}
+	for layout in desc.vertexLayouts {
+		// How far the attributes of one vertex reach.
+		i64 reach = 0;
+		for attribute in desc.vertexAttributes {
+			if (attribute.bufferSlot == layout.bufferSlot) {
+				reach = Math.max(reach, attribute.offset + vertexFormatByteSize(attribute.format));
+			}
+		}
+		if (reach == 0) {
+			continue;
+		}
+		MtlObject? target = MTLVertexBufferLayoutDescriptorArray_objectAtIndexedSubscript(layouts, metalVertexBufferIndex(layout.bufferSlot));
+		if (target == null) {
+			throw StateError("MTLVertexDescriptor.layouts gave no layout");
+		}
+		if (layout.stride == 0) {
+			// All vertices get the same values. Metal then wants a stride that holds them, and doesn't use it.
+			MTLVertexBufferLayoutDescriptor_setStride(target, u64((reach + 3) & ~3));
+			MTLVertexBufferLayoutDescriptor_setStepFunction(target, MTL_VERTEX_STEP_CONSTANT);
+			MTLVertexBufferLayoutDescriptor_setStepRate(target, 0);
+		} else {
+			MTLVertexBufferLayoutDescriptor_setStride(target, u64(layout.stride));
+			MTLVertexBufferLayoutDescriptor_setStepFunction(target, u64(metalVertexStepFunction(layout.stepMode)));
+			MTLVertexBufferLayoutDescriptor_setStepRate(target, u64(layout.stepRate));
+		}
+	}
+	for attribute in desc.vertexAttributes {
+		MtlObject? target = MTLVertexAttributeDescriptorArray_objectAtIndexedSubscript(attributes, u64(attribute.location));
+		if (target == null) {
+			throw StateError("MTLVertexDescriptor.attributes gave no attribute");
+		}
+		MTLVertexAttributeDescriptor_setFormat(target, u64(metalVertexFormat(attribute.format)));
+		MTLVertexAttributeDescriptor_setOffset(target, u64(attribute.offset));
+		MTLVertexAttributeDescriptor_setBufferIndex(target, metalVertexBufferIndex(attribute.bufferSlot));
+	}
+	return made;
+}
+
 /// Compiles `desc`, and puts the bindings that its functions use into `facts`.
 MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocationBridge bridge, MetalShaderCache shaderCache, Vector<MtlObject> libraries, RenderPipelineDesc desc, GpuPipelineFacts facts) {
 	if (desc.vertexEntry.isEmpty) {
@@ -96,6 +144,7 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 		throw StateError("Metal render pipeline with color targets requires non-empty pixelEntry");
 	}
 	MtlObject vertFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.vertexShader, desc.vertexEntry, GpuShaderStage.Vertex, desc.specializationConstants);
+	requireInterfaces(desc, metalInputs(bridge, vertFn), null, null, null);
 	MtlObject? fragFn = null;
 	if (!desc.pixelEntry.isEmpty) {
 		fragFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.pixelShader, desc.pixelEntry, GpuShaderStage.Pixel, desc.specializationConstants);
@@ -111,34 +160,8 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 	}
 	MTLRenderPipelineDescriptor_setRasterSampleCount(rpd, u64(desc.sampleCount));
 
-	if (!desc.vertexLayouts.isEmpty || !desc.vertexAttributes.isEmpty) {
-		MtlObject? vd = MTLVertexDescriptor_vertexDescriptor();
-		if (vd == null) {
-			throw StateError("MTLVertexDescriptor.vertexDescriptor returned null");
-		}
-		MtlObject? layArr = MTLVertexDescriptor_layouts(vd);
-		MtlObject? attrArr = MTLVertexDescriptor_attributes(vd);
-		if (layArr == null || attrArr == null) {
-			throw StateError("MTLVertexDescriptor layouts/attributes array was null");
-		}
-		for lay in desc.vertexLayouts {
-			u64 mtlIdx = metalVertexBufferIndex(lay.bufferSlot);
-			MtlObject? ld = MTLVertexBufferLayoutDescriptorArray_objectAtIndexedSubscript(layArr, mtlIdx);
-			if (ld != null) {
-				MTLVertexBufferLayoutDescriptor_setStride(ld, u64(lay.stride));
-				MTLVertexBufferLayoutDescriptor_setStepFunction(ld, u64(metalVertexStepFunction(lay.stepMode)));
-				MTLVertexBufferLayoutDescriptor_setStepRate(ld, u64(lay.stepRate));
-			}
-		}
-		for attr in desc.vertexAttributes {
-			MtlObject? ad = MTLVertexAttributeDescriptorArray_objectAtIndexedSubscript(attrArr, u64(attr.location));
-			if (ad != null) {
-				MTLVertexAttributeDescriptor_setFormat(ad, u64(metalVertexFormat(attr.format)));
-				MTLVertexAttributeDescriptor_setOffset(ad, u64(attr.offset));
-				MTLVertexAttributeDescriptor_setBufferIndex(ad, metalVertexBufferIndex(attr.bufferSlot));
-			}
-		}
-		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, vd);
+	if (!desc.vertexAttributes.isEmpty) {
+		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, buildMetalVertexDescriptor(desc));
 	}
 
 	Vector<ColorTargetState> targets = desc.colorTargets;
@@ -199,13 +222,14 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 		string reason = MetalInvocationBridge.describeError(err);
 		throw StateError(f"Metal render pipeline creation failed: {reason}");
 	}
-	if (reflection != null) {
-		Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
-		addMetalNeeds(found, MTLRenderPipelineReflection_vertexBindings(reflection), STAGE_FIRST, true);
-		addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), STAGE_PIXEL);
-		facts.compiled(found);
+	if (reflection == null) {
+		throw StateError("Metal doesn't tell what the functions of the render pipeline read");
 	}
-	return MetalRenderPipelineEntry(pso, dss, desc);
+	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+	addMetalNeeds(bridge, found, MTLRenderPipelineReflection_vertexBindings(reflection), STAGE_FIRST, true);
+	addMetalNeeds(bridge, found, MTLRenderPipelineReflection_fragmentBindings(reflection), STAGE_PIXEL);
+	facts.compiled(found);
+	return MetalRenderPipelineEntry(pso, dss, desc, facts);
 }
 
 /// The MTLRenderPassDescriptor that every pass fills again, and its attachments. An encoder copies it when it starts.
@@ -251,14 +275,14 @@ class MetalPassTargets {
 	}
 
 	/// Fills the next color attachment.
-	void color(MetalInvocationBridge bridge, MetalTextureEntry entry, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
+	void color(MetalTextureEntry entry, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
 		MtlObject target = self.colors[self.usedColors];
 		self.usedColors += 1;
 		MetalPassTargets.attach(target, entry, mipLevel, layer, loadOp);
 		MTLRenderPassAttachmentDescriptor_setStoreAction(target, u64(metalStoreOp(storeOp)));
 		if (loadOp == GpuLoadOp.Clear) {
 			GpuFormat format = entry.desc.format;
-			bridge.invokeSetClearColor(target, sanitizeMetalClearChannel(r, format), sanitizeMetalClearChannel(g, format), sanitizeMetalClearChannel(b, format), sanitizeMetalClearChannel(a, format));
+			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MtlClearColor(sanitizeMetalClearChannel(r, format), sanitizeMetalClearChannel(g, format), sanitizeMetalClearChannel(b, format), sanitizeMetalClearChannel(a, format)));
 		}
 	}
 

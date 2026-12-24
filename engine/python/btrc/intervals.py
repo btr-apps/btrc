@@ -7,10 +7,10 @@ and evaluate statically known branch conditions. inequalities.py keeps what is k
 
 from collections.abc import Callable
 
-from . import layout, releases
+from . import constant_rules, layout, releases
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
 from .flow_analysis import every, variable
-from .inequalities import Env, Sum, join, number, only, plus, times
+from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
 from .symbol_table import CheckError, Local, UserType, Word
 
@@ -25,9 +25,12 @@ def const_int(checker, core: Core) -> int | None:
     if len(core.values) != 1 or not core.type or checker.types[core.type].mantissa is not None:
         return None
     p, v = core.feature.parameters[0], core.values[0]
-    if p.takes in ("Number", "Character"):
+    if p.takes in ("Number", "Character") and v.text.isdecimal():
         return -int(v.text) if p.has("negative") else int(v.text)
-    return v.const_value if isinstance(v, Local) else None
+    if not isinstance(v, Local):
+        return None
+    v.asked = True
+    return v.const_value
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:
@@ -103,6 +106,8 @@ def expr_key(node, checker):
     cur, types = unwrap_expr(node), checker.types
     if (loc := variable(cur)) is not None:
         return expr_key(loc, checker)
+    if len(cur.values) == 1 and cur.feature.parameters[0].takes == "Number" and not cur.values[0].text.isdecimal():
+        return cur.values[0].text  # the length of an array in a generic function, which is a type parameter
     if (parts := call_parts(cur)) is not None:
         base = expr_key(parts[2], checker) if parts[1].get("accessor") == "get" and not parts[3] else None
         return None if base is None else getter_key(types, parts[1], base, parts[1]["name"].rpartition(".")[2])
@@ -179,12 +184,12 @@ def form(node: Core, env: Env, checker) -> Sum | None:
     if parts is not None and (rr := parts[1].get("result_range")):
         t_iv = max(t_iv[0], rr[0]), min(t_iv[1], rr[1] if rr[1] is not None else t_iv[1])
     if (k := expr_key(cur, checker)) is not None and (env.settled or not among(None)(k)):
-        env.types[k] = t_iv
+        env.types[k] = (1, t_iv[1]) if isinstance(k, str) else t_iv
         return only(k)
     role = cur.feature.bounds
     if (inner := converted(cur)) is not None:
         made = form(inner, env, checker) or number(*t_iv)
-    elif role not in ("plus", "minus", "times", "bitAnd") or len(cur.values) != 2:
+    elif role not in ("plus", "minus", "times", "bitAnd", "rightShift") or len(cur.values) != 2:
         return number(*t_iv)
     else:
         a, b = (form(each, env, checker) for each in cur.values)
@@ -194,6 +199,9 @@ def form(node: Core, env: Env, checker) -> Sum | None:
             made = plus(a, b, 1 if role == "plus" else -1)
         elif role == "times":
             made = times(a, b) if a[1] == a[2] and b[1] == b[2] else number(min(prods), max(prods))
+        elif role == "rightShift":  # by a count that the type has, a value keeps its sign and never grows
+            count = lb[0] if 0 <= lb[0] == lb[1] < (t_iv[1] - t_iv[0]).bit_length() else 0
+            made = number(la[0] >> count, la[1] >> count) if count else number(min(la[0], 0), max(la[1], 0))
         else:
             made = (number(0, min(high for low, high in (la, lb) if low >= 0)) if la[0] >= 0 or lb[0] >= 0
                     else number(*t_iv))
@@ -210,8 +218,10 @@ def not_eq(node: Core, target: int, env: Env, checker) -> bool:
     return (made := form(node, env, checker)) is not None and env.nonzero(plus(made, number(target), -1))
 
 
-def proves_lt(a_node: Core, b_key, env: Env, checker) -> bool:
-    return (made := form(a_node, env, checker)) is not None and env.highest(plus(made, only(b_key), -1)) < 0
+def against(index: Core, length: Sum, env: Env, checker) -> tuple[int, int, int, int]:
+    """The lowest and the highest value of an index, and the lowest and the highest that it is past a length."""
+    at = form(index, env, checker) or number(*UNKNOWN)
+    return *env.ends(at), *env.ends(plus(at, length, -1))
 
 
 def compared(node: Core, op: str, env: Env, checker) -> tuple[str, Sum] | None:
@@ -287,7 +297,8 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
     if req_cat is not None and types is not None and core.type:
         ct = types.get(core.type)
         if ct is not None and req_cat not in ct.categories:
-            raise CheckError(core.word, code, msg)
+            raise CheckError(core.word, code, f"this value is stored in the program, and "
+                                              f"'{types.language.spell(core.type)}' can't be")
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
     if has_type and types is not None and (named := layout.static_field(types, core)) and not named[2]:
         raise CheckError(core.word, code, msg)
@@ -295,7 +306,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
                and (rt := types.get(core.type)) is not None and not rt.heap and not rt.reference_counted
                and any(p.takes == "Function" and isinstance(v, dict) and v.get("memberwise")
                        and not v.get("effects") for p, v in zip(core.feature.parameters, core.values)))
-    if target is not None and not layout.static_node_ok(core, types, target, ok_ctor):
+    if target is not None and not constant_rules.static_node_ok(core, types, target, ok_ctor):
         raise CheckError(core.word, code, msg)
     for parameter, value in zip(core.feature.parameters, core.values):
         is_field = parameter.takes == "Field" and not has_type

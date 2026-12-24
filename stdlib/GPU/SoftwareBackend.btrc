@@ -7,6 +7,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
 import Library.GPU.FrameRing;
@@ -69,7 +70,7 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
 		self.requireOpen();
-		return self.ring.acquire(completedFence, nowNs);
+		return self.ring.acquire(self.ring.lastDone(completedFence, self.backend.completedTicket), nowNs);
 	}
 
 	public void requireAcquired(SwapchainFrame frame) {
@@ -77,7 +78,7 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 		self.ring.required(frame);
 	}
 
-	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
 		self.requireOpen();
 		self.ring.requirePresent(frame, submittedFence, nowNs);
 		self.ring.presented(frame, submittedFence, nowNs);
@@ -175,6 +176,9 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline public GpuLimits limits { get => self.limitsVal; }
 	@inline public GpuResourceTable resources { get => self.table; }
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		return everyFormatSupport(format);
+	}
 	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
 	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
 	@inline @realtime public i64 executedCopies { get => self.copiesCount; }

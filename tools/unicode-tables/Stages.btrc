@@ -1,0 +1,82 @@
+//! Stages: a number for each code point, stored so that a lookup is three reads.
+
+import UnicodeTables.Records;
+
+/// The code points of a block, and the blocks of a group. The lookups in `Library.Core.Text.UnicodeTables` have the same.
+const i64 BLOCK = 16;
+const i64 GROUP = 32;
+
+/// `groups` has the group of each 512 code points, `blocks` the block of each 16 in a group, and `numbers` the number of each
+/// one in a block. Blocks that are the same are stored once, and so are groups.
+public class Stages {
+	public Vector<i32> groups = [];
+	public Vector<i32> blocks = [];
+	public Vector<i32> numbers = [];
+
+	/// `numbers` has one for each code point. Groups at the end that are the same as the one of `rest` are left out.
+	public Stages(MemoryRange<i32> numbers) {
+		Vector<i32> places = share(numbers, BLOCK, self.numbers);
+		self.groups = share(places.memoryRange(), GROUP, self.blocks);
+	}
+}
+
+/// The number of each part of `size` values, in the order in which they're first seen. The different ones go to `kept`.
+Vector<i32> share(MemoryRange<i32> values, i64 size, Vector<i32> kept) {
+	Vector<i32> places = [];
+	Map<string, i32> seen = Map<string, i32>();
+	for (i64 start = 0; start < values.length; start += size) {
+		StringBuilder key = StringBuilder();
+		for (i64 i = start; i < start + size; i += 1) {
+			key.appendNumber(values[i]);
+			key.append(" ");
+		}
+		string text = key.toString();
+		i32? place = seen.get(text);
+		if (place == null) {
+			i32 next = i32(kept.length / size);
+			seen.set(text, next);
+			places.push(next);
+			for (i64 i = start; i < start + size; i += 1) {
+				kept.push(values[i]);
+			}
+		} else {
+			places.push(place);
+		}
+	}
+	return places;
+}
+
+/// The number of each code point's value, and the values by their number. The value of an unassigned code point is `first`
+/// and has the number 0; the others follow, those that a table has most often first, which makes its text short.
+public class Numbered {
+	public MemoryRange<i32> numbers = MemoryRange.allocate<i32>(i64(CODE_POINTS));
+	public Vector<u64> values = [];
+
+	public Numbered(MemoryRange<u64> each, u64 first) {
+		Map<u64, i64> counts = Map<u64, i64>();
+		counts.set(first, I64_MAX);
+		for (i64 start = 0; start < each.length; start += BLOCK) {
+			bool same = true;
+			for (i64 i = start; i < start + BLOCK; i += 1) {
+				same = same && each[i] == each[start];
+			}
+			for (i64 i = start; i < start + BLOCK; i += 1) {
+				i64 count = counts.getOr(each[i], 0);
+				counts.set(each[i], count == I64_MAX || same && count > 0 ? count : count + 1);
+			}
+		}
+		self.values = counts.keys();
+		self.values.sortBy((u64 a, u64 b) => {
+			i64 left = counts.getOr(a, 0);
+			i64 right = counts.getOr(b, 0);
+			return left != right ? (left > right ? -1 : 1) : (a < b ? -1 : a > b ? 1 : 0);
+		});
+		Map<u64, i32> places = Map<u64, i32>();
+		for (i64 i = 0; i < self.values.length; i += 1) {
+			places.set(self.values[i], i32(i));
+		}
+		for (i64 i = 0; i < each.length; i += 1) {
+			self.numbers[i] = places.getOr(each[i], 0);
+		}
+	}
+}
