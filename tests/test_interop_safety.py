@@ -685,8 +685,9 @@ class WhatTheCompilerSees(Interop):
         other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ "$@"\n')
         other.chmod(0o755)
         program = "void main() {\n\tConsole.print(one());\n}\n"
+        target = "macos" if sys.platform == "darwin" else "linux"
         with mock.patch.dict(os.environ, BTRC_CC=str(other)):
-            said = "\n".join(self.package('symbols = ["one"]\n', ONE, program).diagnostics)
+            said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
         self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
 
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
@@ -780,23 +781,24 @@ class Constants(Interop):
         shown = " ".join(f"{{{name}()}}" for name in names)
         self.prints([" ".join(map(str, [*worth.values()] * 2))], f"symbols = {json.dumps(names)}\n", header,
                     f'void main() {{\n\tConsole.print(f"{shown}");\n}}\n')
-        known = Bindings().read("c", header).consts
+        known = Bindings().read("c", header.replace("#include <stdint.h>\n", "")).consts
         self.assertEqual([*map(str, worth.values())] * 2, [known[name].value for name in names])
 
-    def test_an_operand_that_c_skips_gives_no_wrong_value(self):
-        # C never divides here. The reader does, so it gives no value and the symbol isn't found.
-        for text in ("0 && (1 / 0)", "1 || (1 / 0)", "1 ? 4 : (1 / 0)", "1 / 0", "1 % 0"):
-            self.assertEqual({}, Bindings().read("c", f"#define V ({text})\nenum choice {{ C = V }};\n").consts, text)
+    def test_an_operand_that_c_skips_has_no_say(self):
+        # C divides only in the last two, which have no value.
+        for text, value in (("0 && (1 / 0)", "0"), ("1 || (1 / 0)", "1"), ("1 ? 4 : (1 / 0)", "4"), ("1 / 0", None), ("1 % 0", None)):
+            known = Bindings().read("c", f"#define V ({text})\nenum choice {{ C = V }};\n").consts
+            self.assertEqual({name: value for name in ("V", "C") if value}, {name: each.value for name, each in known.items()}, text)
 
     def test_a_choice_that_depends_on_the_size_of_a_record(self):
         # The record has 16 bytes. The reader doesn't know that, so it takes the type of both branches and no value.
         header = (
-            "#include <stdint.h>\nstruct record { int64_t first; int64_t second; };\n"
+            "struct record { int64_t first; int64_t second; };\n"
             "#define LARGE (sizeof(struct record) > 8)\n#define MINUS (LARGE ? -5 : 6)\n"
             "#define WIDE (LARGE ? 5 : 6ULL)\n#define TOP (LARGE ? 0xFFFFFFFFFFFFFFFFULL : 6)\n"
             "#define SECOND (!LARGE ? 5 : 7)\n")
         self.prints(["1 -5 5 18446744073709551615 7"],
-                    'symbols = ["LARGE", "MINUS", "WIDE", "TOP", "SECOND"]\n', header,
+                    'symbols = ["LARGE", "MINUS", "WIDE", "TOP", "SECOND"]\n', "#include <stdint.h>\n" + header,
                     'void main() {\n\ti64 minus = MINUS();\n\tu64 wide = WIDE();\n\tu64 top = TOP();\n'
                     '\tConsole.print(f"{LARGE()} {minus} {wide} {top} {SECOND()}");\n}\n')
         unit = Bindings().read("c", header + (

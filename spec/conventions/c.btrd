@@ -366,9 +366,16 @@ rule c_stdarg_h;
 rule c_stdbool_h;
 @map(kind = "compiler_header", header = "stddef.h", text = "#if !defined(__need_ptrdiff_t) && !defined(__need_size_t) && !defined(__need_rsize_t) && !defined(__need_wchar_t) && !defined(__need_max_align_t) && !defined(__need_offsetof) && !defined(__need_wint_t) && !defined(__need_NULL)\n#define __need_NULL\n#define __need_offsetof\n#endif\n#ifdef __need_NULL\n#undef NULL\n#define NULL ((void*)0)\n#endif\n#ifdef __need_offsetof\n#undef offsetof\n#define offsetof(t, d) __builtin_offsetof(t, d)\n#endif\n#undef __need_ptrdiff_t\n#undef __need_size_t\n#undef __need_rsize_t\n#undef __need_wchar_t\n#undef __need_max_align_t\n#undef __need_offsetof\n#undef __need_wint_t\n#undef __need_NULL\n")
 rule c_stddef_h;
+@map(kind = "compiler_header", header = "stdalign.h", text = "#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n")
+rule c_stdalign_h;
+@map(kind = "compiler_header", header = "stdnoreturn.h", text = "#define noreturn _Noreturn\n#define __noreturn_is_defined 1\n")
+rule c_stdnoreturn_h;
+@map(kind = "compiler_header", header = "iso646.h", text = "#define and &&\n#define and_eq &=\n#define bitand &\n#define bitor |\n#define compl ~\n#define not !\n#define not_eq !=\n#define or ||\n#define or_eq |=\n#define xor ^\n#define xor_eq ^=\n")
+rule c_iso646_h;
 
-// More headers of the compiler itself. What they define, no binding can name, and an `#include` of one is no error.
-@map(kind = "compiler_header", header = "arm_acle.h,arm_neon.h,cpuid.h,emmintrin.h,immintrin.h,intrin.h,inttypes.h,iso646.h,mm_malloc.h,mmintrin.h,pmmintrin.h,ptrauth.h,ptrcheck.h,smmintrin.h,stdalign.h,stdatomic.h,stdckdint.h,stdint.h,stdnoreturn.h,tgmath.h,tmmintrin.h,unwind.h,varargs.h,wasm_simd128.h,wmmintrin.h,x86intrin.h,xmmintrin.h", text = "")
+// More headers of the compiler itself. An `#include` of one is no error, but what it defines isn't known here: a
+// declaration that uses it can't be bound.
+@map(kind = "compiler_header", header = "arm_acle.h,arm_neon.h,cpuid.h,emmintrin.h,immintrin.h,intrin.h,inttypes.h,mm_malloc.h,mmintrin.h,pmmintrin.h,ptrauth.h,smmintrin.h,stdatomic.h,stdckdint.h,stdint.h,tgmath.h,tmmintrin.h,unwind.h,varargs.h,wasm_simd128.h,wmmintrin.h,x86intrin.h,xmmintrin.h", text = "")
 rule c_compiler_headers;
 
 // Base SDK header search locations (relative to `$SDKROOT` or host `/usr/include`).

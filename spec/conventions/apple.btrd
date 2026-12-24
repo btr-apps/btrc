@@ -211,6 +211,10 @@ rule apple_sdk_inner_fw_headers;
 @map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/SubFrameworks/{head}.framework/Headers/{rest}")
 rule apple_sdk_sub_fw_headers;
 
+// A header of Apple's clang: the words for the bounds of a pointer, which mean nothing without `-fbounds-safety`.
+@map(kind = "compiler_header", header = "ptrcheck.h", text = "#define __IGNORE_REST(P,...) (P)\n#define __array_decay_discards_count_in_parameters\n#define __counted_by(N)\n#define __counted_by_or_null(N)\n#define __ended_by(E)\n#define __has_bounds_safety_attributes 0\n#define __has_ptrcheck 0\n#define __null_terminated\n#define __null_terminated_to_indexable(P) (P)\n#define __ptrcheck_abi_assume_single()\n#define __ptrcheck_abi_assume_unsafe_indexable()\n#define __ptrcheck_unavailable\n#define __ptrcheck_unavailable_r(REPLACEMENT)\n#define __single\n#define __sized_by(N)\n#define __sized_by_or_null(N)\n#define __terminated_by(T)\n#define __terminated_by_to_indexable(P) (P)\n#define __unsafe_forge_bidi_indexable(T,P,S) ((T)(P))\n#define __unsafe_forge_null_terminated(T,P) ((T)(P))\n#define __unsafe_forge_single(T,P) ((T)(P))\n#define __unsafe_forge_terminated_by(T,P,E) ((T)(P))\n#define __unsafe_indexable\n#define __unsafe_null_terminated_from_indexable(...) __unsafe_terminated_by_from_indexable(DUMMY_TYPE, __VA_ARGS__)\n#define __unsafe_null_terminated_to_indexable(P) (P)\n#define __unsafe_terminated_by_from_indexable(T,...) __IGNORE_REST(__VA_ARGS__, DUMMY)\n#define __unsafe_terminated_by_to_indexable(P) (P)\n")
+rule apple_ptrcheck_h;
+
 // Infallible Apple getters and retain/release helpers.
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")
 rule apple_infallible;
