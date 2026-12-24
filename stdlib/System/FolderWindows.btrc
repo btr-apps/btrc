@@ -249,13 +249,20 @@ WinByHandleFileInfo winAskWritable(string path) {
 	}
 }
 
-/// Gives the file `to` the access list of the file `from`.
-void winCopyRights(string from, string to) {
-	u32 list = u32(DACL_SECURITY_INFORMATION());
-	var (_, _, _, _, rights) = GetNamedSecurityInfoW(widePath(from), i32(SE_FILE_OBJECT()), list);
-	if (rights != null) {
-		SetFileSecurityW(widePath(to), list, rights);
+/// The access list of a file.
+WinSecurityDescriptor? winRightsOf(string path) {
+	var (_, _, _, _, rights) = GetNamedSecurityInfoW(widePath(path), i32(SE_FILE_OBJECT()), u32(DACL_SECURITY_INFORMATION()));
+	return rights;
+}
+
+/// The access list of a file if it takes nothing from the folder around it, or else `null`.
+WinSecurityDescriptor? winOwnRightsOf(string path) {
+	WinSecurityDescriptor? rights = winRightsOf(path);
+	if (rights == null) {
+		return null;
 	}
+	var (control, _) = GetSecurityDescriptorControl(rights);
+	return (i64(control) & SE_DACL_PROTECTED()) != 0 ? rights : null;
 }
 
 /// Writes the chunks that `next` returns, until it returns `null`, to a new file beside `path`, and then puts that in the
@@ -264,8 +271,10 @@ void winCopyRights(string from, string to) {
 ///
 /// A file that is already there keeps its access list, its creation time and whether it's hidden, a system file, encrypted or
 /// indexed. `mode`, or `newMode` for a new file, without a right to write makes it read-only, and without a right for others
-/// gives it an access list for its owner. A replaced or `durable` file is on the disk before it takes its place.
-bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+/// gives it an access list for its owner. A replaced or `durable` file is on the disk before it takes its place. A new copy of
+/// `original` gets the same access list if that one takes nothing from its folder, and every copy gets the mark that says where
+/// it came from.
+bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next, string? original = null) {
 	string target = winFollowLinks(path);
 	if (winIsDevice(target)) {
 		throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "only a regular file can be replaced");
@@ -278,21 +287,26 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 	try {
 		WinByHandleFileInfo? old = isNew ? null : winAskWritable(target);
 		u32 bits = mode || (isNew ? newMode : PRIVATE_FILE_MODE);
-		u32 attributes = (bits & WRITE_BITS) == 0 ? u32(FILE_ATTRIBUTE_READONLY()) : 0;
+		u32 attributes = u32(FILE_ATTRIBUTE_NORMAL());
+		WinSecurityDescriptor? rights = null;
 		if (old != null) {
-			attributes |= old.fileAttributes & u32(FILE_ATTRIBUTE_HIDDEN() | FILE_ATTRIBUTE_SYSTEM() | FILE_ATTRIBUTE_ENCRYPTED() | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED());
+			u32 kept = old.fileAttributes & u32(FILE_ATTRIBUTE_HIDDEN() | FILE_ATTRIBUTE_SYSTEM() | FILE_ATTRIBUTE_ENCRYPTED() | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED());
+			attributes = kept == 0 ? attributes : kept;
+			rights = mode == null || (mode & GROUP_AND_OTHER_BITS) != 0 ? winRightsOf(target) : null;
+		} else if (original != null) {
+			rights = winOwnRightsOf(original);
 		}
-		PlatformFileHandle? file = winCreateTempFile(target, isNew ? bits : PRIVATE_FILE_MODE, attributes == 0 ? u32(FILE_ATTRIBUTE_NORMAL()) : attributes);
+		PlatformFileHandle? file = winCreateTempFile(target, isNew && rights == null ? bits : PRIVATE_FILE_MODE, attributes);
 		if (file == null) {
 			return false;
 		}
 		temp = file.filePath;
 		bool done = false;
 		try {
+			if (rights != null) {
+				SetFileSecurityW(widePath(temp), u32(DACL_SECURITY_INFORMATION()), rights);
+			}
 			if (old != null) {
-				if (mode == null || (mode & GROUP_AND_OTHER_BITS) != 0) {
-					winCopyRights(target, temp);
-				}
 				file.setCreated(old.createdLow, old.createdHigh);
 			}
 			MemoryRange<u8>? chunk = next();
@@ -302,6 +316,13 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 					written += file.write(chunk.slice(written, chunk.length - written));
 				}
 				chunk = next();
+			}
+			if (original != null) {
+				winCopyMark(original, temp);
+			}
+			if ((bits & WRITE_BITS) == 0) {
+				// Only now: a stream can't be added to a read-only file.
+				SetFileAttributesW(widePath(temp), attributes | u32(FILE_ATTRIBUTE_READONLY()));
 			}
 			if (durable || !isNew) {
 				file.sync();

@@ -9,8 +9,8 @@ import Library.System.FolderBackend;
 import Library.System.Path;
 import Library.System.RawWinFs;
 
-const u64 WIN_FILE_EPOCH_DIFF_100NS = 116444736000000000;
-const u64 WIN_FILE_100NS_PER_SEC = 10000000;
+const i64 WIN_FILE_EPOCH_DIFF_100NS = 116444736000000000;
+const i64 WIN_FILE_100NS_PER_SEC = 10000000;
 const i64 WIN_FILE_IO_MAX_CHUNK = 0x7FFFFFFF;
 const i64 WIN_FINAL_PATH_INITIAL_CAP = 512;
 const i64 WIN_FINAL_PATH_MAX_CAP = 32768;
@@ -24,10 +24,12 @@ const i32 SEEK_ORIGIN_START = 0;
 const i32 SEEK_ORIGIN_CURRENT = 1;
 const i32 SEEK_ORIGIN_END = 2;
 
-/// The 100 ns steps from 1970 to a `FILETIME`, or 0 for a time before that.
-@inline u64 winTicksSince1970(u32 low, u32 high) {
-	u64 ticks = (u64(high) << 32) | u64(low);
-	return ticks <= WIN_FILE_EPOCH_DIFF_100NS ? 0 : ticks - WIN_FILE_EPOCH_DIFF_100NS;
+/// The seconds from 1970 to a `FILETIME`, which counts steps of 100 ns, and the nanoseconds after them. The seconds are negative
+/// for a time before 1970, and the nanoseconds never are.
+(i64, u32) winTimeSince1970(u32 low, u32 high) {
+	i64 ticks = ((i64(high) << 32) | i64(low)) - WIN_FILE_EPOCH_DIFF_100NS;
+	i64 rest = ((ticks % WIN_FILE_100NS_PER_SEC) + WIN_FILE_100NS_PER_SEC) % WIN_FILE_100NS_PER_SEC;
+	return ((ticks - rest) / WIN_FILE_100NS_PER_SEC, u32(rest) * 100);
 }
 
 @inline bool winPathHasExecExtension(string path) {
@@ -51,8 +53,22 @@ FileInfo winInfoFromAttrs(u32 attrs, bool isLink, u32 sizeLow, u32 sizeHigh, u32
 		mode = readOnly ? 0o100444 : 0o100644;
 	}
 	i64 size = (i64(sizeHigh) << 32) | i64(sizeLow);
-	u64 ticks = winTicksSince1970(writeLow, writeHigh);
-	return FileInfo(size, isFile, isDir, isLink, mode, i64(ticks / WIN_FILE_100NS_PER_SEC), 0, u32(ticks % WIN_FILE_100NS_PER_SEC) * 100);
+	var (seconds, nanos) = winTimeSince1970(writeLow, writeHigh);
+	return FileInfo(size, isFile, isDir, isLink, mode, seconds, 0, nanos);
+}
+
+/// Whether something with these attributes is a symbolic link or a junction. Other reparse points, such as a file that is still in
+/// the cloud, are files and folders like any other.
+@inline bool winIsLink(u32 attributes, u32 reparseTag) {
+	return (attributes & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0 && (reparseTag & WIN_TAG_NAMES_ANOTHER_FILE) != 0;
+}
+
+/// The place in a file where a call reads or writes.
+WinOverlapped winPlace(i64 offset) {
+	WinOverlapped place = WinOverlapped();
+	place.setOffsetLow(u32(offset & 0xFFFFFFFF));
+	place.setOffsetHigh(u32(offset >> 32));
+	return place;
 }
 
 @inline u32 winDefaultShareMode() {
@@ -149,12 +165,9 @@ class PlatformFileHandle {
 			throw StateError("the file is closed");
 		}
 		i64 position = self.seek(0, SEEK_ORIGIN_CURRENT);
-		WinOverlapped place = WinOverlapped();
-		place.setOffsetLow(u32(offset & 0xFFFFFFFF));
-		place.setOffsetHigh(u32(offset >> 32));
 		i64 got = 0;
 		try {
-			got = i64(ReadFile(h, buffer.slice(0, Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), place));
+			got = i64(ReadFile(h, buffer.slice(0, Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
 		} catch (PlatformError e) {
 			if (e.code != i32(ERROR_HANDLE_EOF())) {
 				throw SystemError.fromPlatformError(e, self.filePath);
@@ -162,6 +175,26 @@ class PlatformFileHandle {
 		}
 		self.seek(position, SEEK_ORIGIN_START);
 		return got;
+	}
+
+	/// Like `readAt`, this puts the position back that Windows moves.
+	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+		if (data.isEmpty) {
+			return 0;
+		}
+		WinHandle? h = self.inner;
+		if (h == null) {
+			throw StateError("the file is closed");
+		}
+		i64 position = self.seek(0, SEEK_ORIGIN_CURRENT);
+		i64 wrote = 0;
+		try {
+			wrote = i64(WriteFile(h, data.sliceTo(Math.min(data.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+		self.seek(position, SEEK_ORIGIN_START);
+		return wrote;
 	}
 
 	i64 write(MemoryRange<u8> data) {
@@ -313,6 +346,24 @@ class PlatformFileHandle {
 	}
 }
 
+/// Copies the stream that says that a file came from the internet, if it has one. Windows asks before it runs such a file.
+void winCopyMark(string from, string to) {
+	string stream = ":Zone.Identifier";
+	try {
+		// The full path, because `a:Zone.Identifier` would name a drive.
+		File.writeBytes(f"{fullPath(to)}{stream}", File.readBytes(f"{fullPath(from)}{stream}"));
+	} catch (SystemError e) {
+		// There is none, or one of the file systems has no streams.
+		if (e.kind != SystemErrorKind.NotFound && e.kind != SystemErrorKind.InvalidPath) {
+			throw e;
+		}
+	}
+}
+
+void platformCopyMark(string from, PlatformFileHandle to) {
+	winCopyMark(from, to.filePath);
+}
+
 /// Returns `true` when `path` exists following symlinks (`stat` semantics; returns `false` for dangling symlinks).
 bool platformFileExists(string path) {
 	try {
@@ -351,8 +402,7 @@ WinByHandleFileInfo winAskFollowing(string path) {
 	}
 }
 
-/// The attributes of an open file or folder, and whether it is a symbolic link or a junction. Other reparse points, such as
-/// a file that is still in the cloud, are files and folders like any other.
+/// The attributes of an open file or folder, and whether it is a symbolic link or a junction.
 (u32, bool) winKindByHandle(WinHandle h) {
 	WinTagInfo info = WinTagInfo();
 	try {
@@ -365,7 +415,7 @@ WinByHandleFileInfo winAskFollowing(string path) {
 		return (GetFileInformationByHandle(h).fileAttributes, false);
 	}
 	u32 attrs = info.attributes();
-	return (attrs, (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0 && (info.reparseTag() & WIN_TAG_NAMES_ANOTHER_FILE) != 0);
+	return (attrs, winIsLink(attrs, info.reparseTag()));
 }
 
 /// Whether Windows or the file system doesn't know the call, or what it was asked for.
@@ -576,6 +626,25 @@ string winFinalPath(WinHandle h, string path) {
 		cap = Math.max(i64(written) + 1, cap * 2);
 	}
 	throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "resolved path exceeds limit");
+}
+
+/// Without the `\\?\` in front that a final path has, unless Windows would read the rest as another path: it drops a dot at the end
+/// of a name, for example.
+string platformFileRealPath(string path) {
+	string full = "";
+	try {
+		WinHandle h = winOpenToAsk(path, true);
+		try {
+			full = winFinalPath(h, path);
+		} finally {
+			h.close();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+	bool onServer = full.startsWith("\\\\?\\UNC\\");
+	string plain = onServer ? f"\\\\{full.slice(8, full.length)}" : full.slice(4, full.length);
+	return Path.isAbsolute(plain) && fullPath(plain) == plain ? plain : full;
 }
 
 /// Reads where the symbolic link or junction at `path` leads, as it's written in the link. Nothing has to exist there.

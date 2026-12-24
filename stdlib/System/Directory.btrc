@@ -30,26 +30,71 @@ public struct DirEntry {
 	}
 }
 
+/// Goes through everything beneath a folder, one entry at a time: the entries of each folder in the order of their names, and
+/// what is in a folder right after the folder itself. Links are not followed. A folder is read when the walk gets into it, so
+/// one that is skipped costs nothing, and one that was removed meanwhile has nothing in it.
+///
+/// ```btrc
+/// DirectoryWalk walk = DirectoryWalk("project");
+/// DirEntry? entry = walk.next();
+/// while (entry != null) {
+/// 	if (entry.name == ".git") {
+/// 		walk.skip();
+/// 	}
+/// 	entry = walk.next();
+/// }
+/// ```
+public class DirectoryWalk {
+	/// What was listed and is still to come, the next one last.
+	private Vector<DirEntry> left = [];
+	/// The folder that `next` returned last. The walk gets into it with the next call.
+	private string? folder = null;
+
+	/// Starts at `root`, which isn't an entry itself. Throws if it can't be read.
+	public DirectoryWalk(string root) {
+		self.enter(root);
+	}
+
+	private void enter(string path) {
+		Vector<DirEntry> entries = Directory.list(path);
+		for (i64 i = entries.length - 1; i >= 0; i -= 1) {
+			self.left.push(entries[i]);
+		}
+	}
+
+	/// The next entry, or `null` at the end. If the folder before it can't be read, this throws an error with its path, and the call
+	/// after that goes on behind it.
+	public DirEntry? next() {
+		string? entered = self.folder;
+		self.folder = null;
+		if (entered != null) {
+			try {
+				self.enter(entered);
+			} catch (SystemError e) {
+				if (e.kind != SystemErrorKind.NotFound) {
+					throw e;
+				}
+			}
+		}
+		DirEntry? entry = self.left.pop();
+		if (entry != null && entry.isDirectory) {
+			self.folder = entry.path;
+		}
+		return entry;
+	}
+
+	/// Leaves out what is in the folder that `next` returned last.
+	@noThrow public void skip() {
+		self.folder = null;
+	}
+}
+
 /// Cross-platform directory operations over native OS filesystems.
 public class Directory {
 	/// Lists immediate entries inside `path` (excluding `.` and `..`), sorted by name.
 	public static Vector<DirEntry> list(string path) {
-		Vector<string> names = platformListDirectory(path);
-		names.sort();
-		Vector<DirEntry> entries = Vector<DirEntry>(names.length);
-		for name in names {
-			string full = Path.join(path, name);
-			bool isD = false;
-			bool isF = false;
-			bool isL = false;
-			try {
-				var info = File.linkInfo(full);
-				isD = info.isDirectory;
-				isF = info.isFile;
-				isL = info.isSymlink;
-			} catch (SystemError ignored) {}
-			entries.push(DirEntry(name, full, isD, isF, isL));
-		}
+		Vector<DirEntry> entries = platformListDirectory(path);
+		entries.sortBy((a, b) => a.name < b.name ? -1 : (b.name < a.name ? 1 : 0));
 		return entries;
 	}
 
@@ -97,21 +142,25 @@ public class Directory {
 		platformRemoveTree(path);
 	}
 
-	static void walkInto(string dir, Vector<DirEntry> acc) {
-		Vector<DirEntry> items = Directory.list(dir);
-		for entry in items {
-			acc.push(entry);
-			if (entry.isDirectory && !entry.isSymlink) {
-				Directory.walkInto(entry.path, acc);
+	/// Everything beneath `root`, in the order of a `DirectoryWalk`. That one can leave out folders and doesn't hold the whole tree.
+	/// A folder that can't be read is an error with its path. With `skipUnreadable` what is in it is left out, unless it's `root`.
+	public static Vector<DirEntry> walk(string root, bool skipUnreadable = false) {
+		Vector<DirEntry> found = [];
+		DirectoryWalk walk = DirectoryWalk(root);
+		while (true) {
+			try {
+				DirEntry? entry = walk.next();
+				if (entry == null) {
+					return found;
+				}
+				found.push(entry);
+			} catch (SystemError e) {
+				if (!skipUnreadable) {
+					throw e;
+				}
 			}
 		}
-	}
-
-	/// Recursively visits all entries beneath `root` in sorted pre-order (without following symlinks).
-	public static Vector<DirEntry> walk(string root) {
-		Vector<DirEntry> acc = Vector<DirEntry>();
-		Directory.walkInto(root, acc);
-		return acc;
+		return found;
 	}
 
 	/// Returns the current working directory. Throws `SystemErrorKind.Unsupported` on Web.

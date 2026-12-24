@@ -24,7 +24,7 @@ const i32 POSIX_SEEK_END = 2;
 /// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
 class PlatformFileHandle {
 	private FileDescriptor fd;
-	private string filePath;
+	string filePath;
 
 	PlatformFileHandle(@closes FileDescriptor fd, string path) {
 		self.fd = fd;
@@ -109,6 +109,19 @@ class PlatformFileHandle {
 		return 0;
 	}
 
+	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+		while (!data.isEmpty) {
+			try {
+				return self.fd.pwriteBytes(data, offset);
+			} catch (PlatformError e) {
+				if (e.code != i32(EINTR())) {
+					throw SystemError.fromPlatformError(e, self.filePath);
+				}
+			}
+		}
+		return 0;
+	}
+
 	i64 write(MemoryRange<u8> data) {
 		if (data.isEmpty) {
 			return 0;
@@ -177,8 +190,22 @@ class PlatformFileHandle {
 		return FileId(info.device, info.file);
 	}
 
+	/// The descriptor, for as long as this is open.
+	i32 raw() {
+		return self.fd.raw();
+	}
+
 	@closes @noThrow void close() {
 		self.fd.close();
+	}
+}
+
+/// Copies the mark that a file came from the internet, on systems that have one.
+void platformCopyMark(string from, PlatformFileHandle to) {
+	try {
+		copyMark(from, to.raw());
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, to.filePath);
 	}
 }
 
@@ -248,9 +275,10 @@ void platformFileSetPermissions(string path, u32 mode) {
 	}
 }
 
+/// `link` itself would follow a link at `path` on Apple systems and not on Linux.
 void platformFileHardLink(string path, string newName) {
 	try {
-		link(path, newName);
+		linkat(i32(AT_FDCWD()), path, i32(AT_FDCWD()), newName, 0);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, newName);
 	}
@@ -261,6 +289,14 @@ void platformFileSymlink(string target, string linkPath) {
 		symlink(target, linkPath);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, linkPath);
+	}
+}
+
+string platformFileRealPath(string path) {
+	try {
+		return realpath(path, MemoryRange.allocate<i8>(PATH_MAX()));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
 	}
 }
 

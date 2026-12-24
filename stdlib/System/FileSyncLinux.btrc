@@ -12,3 +12,6 @@ import Library.System.RawLinuxFcntl;
 void syncDescriptor(i32 fd) {
 	fsync(fd);
 }
+
+/// Linux has no mark on a file that came from the internet.
+@inline void copyMark(string from, i32 to) {}

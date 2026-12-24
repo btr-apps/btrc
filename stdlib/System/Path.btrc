@@ -146,7 +146,8 @@ public class Path {
 		return abs ? f"{sep}{joined}" : joined;
 	}
 
-	/// Joins two paths; if `b` is absolute, returns `b` normalized.
+	/// Joins two paths; if `b` is absolute, returns `b` normalized. The separator between them is the one that `a` uses, or else `b`, or
+	/// else the system's own: `\` on Windows, where many programs read `/` as the start of an option.
 	public static string join(string a, string b, PathStyle style = hostPathStyle()) {
 		if (b.isEmpty) {
 			return a.isEmpty ? "" : a;
@@ -160,8 +161,9 @@ public class Path {
 		if (Path.hasTrailingSeparator(a, style)) {
 			return f"{a}{b}";
 		}
-		bool winStyle = Path.usesBackslash(a, style) || Path.usesBackslash(b, style) || (Path.hasDrivePrefix(a, style) && !a.contains("/"));
-		string sep = winStyle ? "\\" : "/";
+		string near = Path.lastSepIndex(a, style) >= 0 ? a : b;
+		i64 at = Path.lastSepIndex(near, style);
+		string sep = at >= 0 ? near.slice(at, at + 1) : (style == PathStyle.Windows ? "\\" : "/");
 		return f"{a}{sep}{b}";
 	}
 

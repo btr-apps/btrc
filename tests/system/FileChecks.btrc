@@ -1,6 +1,6 @@
 //! Files, links and folders, with what each system does the same.
 
-import Library.System.{Directory, Error, File, Path};
+import Library.System.{Directory, Error, File, Path, ProcessMetrics};
 import SystemChecks.Checks;
 
 /// Works in the empty folder `top`, and leaves some files there.
@@ -86,6 +86,23 @@ public void checkFiles(Checks check, string top) {
 	});
 	check.that(!File.exists(at("single")), "the file is gone");
 
+	checkWalking(check, at("walked"), links);
+	checkReading(check, at("read"));
+	checkWritingAt(check, at("written"));
+	if (links) {
+		File.symlink("file", at("keep/first"));
+		File.hardLink(at("keep/first"), at("keep/second"));
+		check.that(File.linkInfo(at("keep/second")).isSymlink && File.readLink(at("keep/second")) == "file", "a hard link to a link names the link");
+		check.that(File.realPath(at("keep/first")) == File.realPath(at("keep/file")), f"the real path behind a link: {File.realPath(at("keep/first"))}");
+		File.remove(at("keep/first"));
+		File.remove(at("keep/second"));
+	}
+	string real = File.realPath(at("keep/inner/../file"));
+	check.that(File.realPath(real) == real && Path.fileName(real) == "file" && !real.contains("..") && File.readText(real) == "outside", f"a real path is its own: {real}");
+	check.kind(SystemErrorKind.NotFound, "the real path of nothing", () => {
+		File.realPath(at("keep/none"));
+	});
+
 	string deep = windows ? f"\\\\?\\{at("deep")}" : at("deep");
 	check.works("a path longer than 260", () => {
 		string here = deep;
@@ -167,4 +184,98 @@ public void checkFiles(Checks check, string top) {
 	check.kind(SystemErrorKind.NotFound, "free space of a missing path", () => {
 		Directory.freeBytes(at("missing"));
 	});
+}
+
+/// Walks a small tree in the new folder `top`, and leaves nothing behind.
+void checkWalking(Checks check, string top, bool links) {
+	Function<string(string)> at = (string name) => Path.join(top, name);
+	Directory.createAll(at("a/deep"));
+	Directory.create(at("left"));
+	for name in ["a/deep/y", "a/x", "b", "left/z"] {
+		File.writeText(at(name), "x");
+	}
+	if (links) {
+		File.symlink("a", at("link"));
+	}
+	string end = links ? " link:link" : "";
+	check.that(shape(Directory.walk(top)) == f"a:folder deep:folder y:file x:file b:file left:folder z:file{end}", f"walk: {shape(Directory.walk(top))}");
+	Vector<DirEntry> seen = [];
+	DirectoryWalk walk = DirectoryWalk(top);
+	DirEntry? entry = walk.next();
+	while (entry != null) {
+		seen.push(entry);
+		if (entry.name == "left") {
+			walk.skip();
+		} else if (entry.name == "deep") {
+			// What is gone when the walk gets there has nothing in it.
+			Directory.removeAll(entry.path);
+		}
+		entry = walk.next();
+	}
+	check.that(shape(seen) == f"a:folder deep:folder x:file b:file left:folder{end}", f"a walk that skips a folder: {shape(seen)}");
+	check.that(seen[0].path == at("a") && File.exists(seen[2].path), f"paths of a walk: {seen[2].path}");
+	check.kind(SystemErrorKind.NotFound, "walk of nothing", () => {
+		Directory.walk(at("missing"), skipUnreadable = true);
+	});
+	Directory.removeAll(top);
+}
+
+string shape(Vector<DirEntry> entries) {
+	Vector<string> parts = [];
+	for entry in entries {
+		parts.push(f"{entry.name}:{entry.isDirectory ? "folder" : entry.isFile ? "file" : entry.isSymlink ? "link" : "other"}");
+	}
+	return string.join(parts, " ");
+}
+
+/// Reads a file of 64 MB at `path` and watches the memory.
+void checkReading(Checks check, string path) {
+	MemoryRange<u8> piece = MemoryRange.allocate<u8>(1048576);
+	piece.fill(7);
+	File file = File.create(path);
+	try {
+		for (i32 i = 0; i < 64; i += 1) {
+			file.writeAll(piece);
+		}
+		file.seek(1048576);
+		check.that(file.readAll().length == 63 * 1048576, "readAll starts where the file stands");
+		check.that(file.readAll().isEmpty, "readAll at the end");
+	} finally {
+		file.close();
+	}
+	i64 before = ProcessMetrics.sample().rssBytes;
+	MemoryRange<u8> all = File.readBytes(path);
+	i64 taken = (ProcessMetrics.sample().peakRssBytes - before) / 1048576;
+	check.that(all.length == 64 * 1048576 && all[0] == 7 && all[all.length - 1] == 7, "readBytes");
+	check.that(taken < 80, f"64 MB are read into 64 MB: {taken} MB");
+	File.remove(path);
+}
+
+/// Writes in the middle of a file, behind its end, and where that's refused.
+void checkWritingAt(Checks check, string path) {
+	File file = File.create(path);
+	try {
+		file.writeAll("0123456789".toBytes());
+		file.seek(3);
+		file.writeAt(5, "ab".toBytes());
+		file.writeAt(12, "z".toBytes());
+		file.writeAt(0, "".toBytes());
+		check.that(string.fromBytes(file.readAll()) == "34ab789\0\0z", "writeAt leaves the position where it was");
+		file.writeAt(-1, "x".toBytes());
+		check.that(false, "writeAt a negative place: no error");
+	} catch (InvalidArgumentError e) {
+		check.that(file.fileInfo().size == 13, "writeAt a negative place changes nothing");
+	} finally {
+		file.close();
+	}
+	File log = File.openAppend(path);
+	try {
+		log.writeAt(0, "x".toBytes());
+		check.that(false, "writeAt in a file that is appended to: no error");
+	} catch (StateError e) {
+		check.that(File.readText(path).startsWith("01234ab"), "writeAt in a file that is appended to");
+	} finally {
+		log.close();
+	}
+	File.remove(path);
 }

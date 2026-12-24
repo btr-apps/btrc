@@ -146,8 +146,8 @@ variadic = ["int"]
 module = "Library.System.RawAppleFcntl"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
-sdk-header = ["fcntl.h"]
-symbols = ["F_SETNOSIGPIPE", "F_FULLFSYNC", "O_SEARCH"]
+sdk-header = ["fcntl.h", "errno.h", "sys/xattr.h"]
+symbols = ["F_SETNOSIGPIPE", "F_FULLFSYNC", "O_SEARCH", "getxattr", "fsetxattr", "ENOATTR", "ENOTSUP"]
 
 [[native.bindings]]
 module = "Library.System.RawLinuxFcntl"
@@ -161,24 +161,18 @@ symbols = ["O_PATH", "pipe2"]
 module = "Library.System.RawFolder"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "dirent.h", "sys/stat.h"]
+sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "stdlib.h", "limits.h", "dirent.h", "sys/stat.h"]
 symbols = [
-	"openat", "unlinkat", "readlinkat", "renameat", "link", "fdopendir", "readdir", "fchmod", "fchown",
-	"O_DIRECTORY", "O_NOFOLLOW", "AT_SYMLINK_NOFOLLOW", "AT_REMOVEDIR",
+	"openat", "unlinkat", "readlinkat", "renameat", "linkat", "realpath", "fchmod", "fchown",
+	"O_DIRECTORY", "O_NOFOLLOW", "AT_SYMLINK_NOFOLLOW", "AT_REMOVEDIR", "AT_FDCWD", "PATH_MAX", "DT_UNKNOWN", "DT_DIR", "DT_REG", "DT_LNK",
 ]
 
 [native.bindings.overrides.openat]
 variadic = ["mode_t"]
-[native.bindings.overrides.fdopendir]
+[native.bindings.overrides.realpath]
+result = "text"
 status = "nullErrno"
-[native.bindings.overrides.readdir]
-status = "endErrno"
-
-[[native.bindings.records]]
-name = "FolderEntry"
-c-type = "struct dirent"
-alloc = false
-fields = [{ name = "d_name", btrc = "name", kind = "cstr" }]
+parameters = { arg1 = "raw_buffer" }
 
 [[native.bindings]]
 module = "Library.System.RawAppleKqueue"
@@ -424,7 +418,7 @@ symbols = [
 	"CreateFileW", "CreateDirectoryW", "CreateHardLinkW", "GetFileType", "FILE_TYPE_DISK", "FILE_TYPE_PIPE", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
 	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW", "SetFileTime",
 	"ConvertStringSecurityDescriptorToSecurityDescriptorW", "SDDL_REVISION_1", "GetNamedSecurityInfoW", "SetFileSecurityW",
-	"SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
+	"GetSecurityDescriptorControl", "SE_DACL_PROTECTED", "SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
 	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
 	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "GetFileAttributesExW", "GetFileExInfoStandard", "GetDiskFreeSpaceExW",
 	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT",
@@ -502,6 +496,8 @@ arg6 = "out"
 arg7 = "out"
 [native.bindings.overrides.SetFileSecurityW.parameters]
 arg0 = "wide_text"
+[native.bindings.overrides.GetSecurityDescriptorControl]
+parameters = { arg1 = "out", arg2 = "out" }
 [native.bindings.overrides.GetFileInformationByHandleEx.parameters]
 arg2 = "view:WinTagInfoView"
 [native.bindings.overrides.SetFileInformationByHandle.parameters]
@@ -857,6 +853,7 @@ name = "WinFindData"
 c-type = "WIN32_FIND_DATAW"
 fields = [
 	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
+	{ name = "dwReserved0", btrc = "reparseTag", type = "u32", read-only = true },
 	{ name = "cFileName", btrc = "fileName", kind = "wstr", max-len = 260 },
 ]
 

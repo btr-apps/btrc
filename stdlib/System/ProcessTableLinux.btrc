@@ -3,7 +3,7 @@
 import Interop.Posix.Fd;
 import Interop.Posix.Process;
 import Interop.Posix.Raw;
-import Library.System.DirectoryBackend;
+import Library.System.FolderBackend;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.PidFd;
@@ -45,8 +45,8 @@ ProcessFacts? readProcessFacts(i32 pid) {
 /// Every process that this program can see.
 Vector<ProcessFacts> readProcessTable() {
 	Vector<ProcessFacts> table = [];
-	for name in platformListDirectory("/proc") {
-		i64? pid = name.parseI64();
+	for item in posixListFolder("/proc") {
+		i64? pid = item.name.parseI64();
 		ProcessFacts? facts = pid != null ? readProcessFacts(i32(pid)) : null;
 		if (facts != null) {
 			table.push(facts);
@@ -64,9 +64,9 @@ string pipeName(i32 reader) {
 bool holdsPipe(i32 pid, Vector<string> names) {
 	try {
 		string folder = f"/proc/{pid}/fd";
-		for fd in platformListDirectory(folder) {
+		for item in posixListFolder(folder) {
 			try {
-				if (names.contains(File.readLink(f"{folder}/{fd}"))) {
+				if (names.contains(File.readLink(f"{folder}/{item.name}"))) {
 					return true;
 				}
 			} catch (SystemError closed) {}

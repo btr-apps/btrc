@@ -10,6 +10,8 @@ public void checkWindows(Checks check, string top) {
 	checkAttributes(check, top);
 	checkNames(check, top);
 	checkAccess(check, top);
+	checkTimesAndPaths(check, top);
+	checkMark(check, top);
 }
 
 string output(string program, Vector<string> args) {
@@ -147,4 +149,59 @@ void checkAccess(Checks check, string top) {
 	string before = accessOf(open);
 	File.atomicWriteText(open, "new");
 	check.that(before != everyone && accessOf(open) == before, f"a replaced file keeps its access list: {before} / {accessOf(open)}");
+	string copied = Path.join(folder, "copied");
+	File.copy(closed, copied);
+	check.that(accessOf(copied) == accessOf(closed), f"the copy of a private file is private: {accessOf(copied)}");
+	File.copy(open, copied);
+	check.that(accessOf(copied) == accessOf(closed), f"a file that is copied over keeps its access list: {accessOf(copied)}");
+	// `icacls` indents by the length of the path, so this name is as long as the other.
+	string also = Path.join(folder, "also");
+	File.copy(open, also);
+	check.that(accessOf(also) == everyone, f"any other copy gets the rights of its folder: {accessOf(also)}");
+}
+
+/// What only PowerShell can set, and the names that Windows reads in two ways.
+void checkTimesAndPaths(Checks check, string top) {
+	string old = Path.join(top, "old");
+	File.writeText(old, "x");
+	string set = output("powershell", ["-NoProfile", "-Command", f"(Get-Item '{old}').LastWriteTimeUtc = [datetime]::new(1960, 1, 2, 3, 4, 5, 250); 'set'"]);
+	if (set.trim() == "set") {
+		FileInfo info = File.info(old);
+		check.that(info.modifiedSec == -315521755 && info.modifiedNsec == 250000000, f"a time before 1970: {info.modifiedSec} {info.modifiedNsec}");
+	} else {
+		Console.print("NOT TESTED: a time before 1970: there is no PowerShell here");
+	}
+	string dotted = f"\\\\?\\{Path.join(File.realPath(top), "dot.")}";
+	File.writeText(dotted, "dotted");
+	check.that(File.realPath(dotted) == dotted, f"a name that Windows reads otherwise keeps its full path: {File.realPath(dotted)}");
+	File.remove(dotted);
+	check.that(!File.realPath(old).startsWith("\\\\?"), f"any other is written as usual: {File.realPath(old)}");
+}
+
+/// The stream that a browser adds to what it saves.
+void checkMark(Checks check, string top) {
+	string folder = Path.join(top, "marks");
+	Directory.create(folder);
+	string from = Path.join(folder, "saved");
+	string mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+	File.writeText(from, "x");
+	try {
+		File.writeText(f"{from}:Zone.Identifier", mark);
+		File.writeText(f"{from}:other", "y");
+		File.setPermissions(from, 0o444);
+	} catch (SystemError e) {
+		Console.print(f"NOT TESTED: streams: {e.message()}");
+		return;
+	}
+	if (Directory.list(folder).length > 1) {
+		Console.print("NOT TESTED: streams: a stream is a file of its own here");
+		return;
+	}
+	string to = Path.join(folder, "saved too");
+	File.copy(from, to);
+	check.that(File.readText(f"{to}:Zone.Identifier") == mark, "a copy keeps the mark of the internet");
+	check.that((File.info(to).mode & 0o222) == 0, "and it is read-only");
+	check.kind(SystemErrorKind.NotFound, "other streams are not copied", () => {
+		File.readText(f"{to}:other");
+	});
 }

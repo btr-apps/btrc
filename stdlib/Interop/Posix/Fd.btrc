@@ -2,6 +2,14 @@
 
 import Interop.Posix.Raw;
 
+/// macOS refuses to read or write more than this at once, and Linux stops a little before it.
+const i64 MAX_TRANSFER = 0x7FFFFFFF;
+
+/// As much of `bytes` as one call may read or write.
+@inline @send public MemoryRange<u8> oneTransfer(MemoryRange<u8> bytes) {
+	return bytes.length > MAX_TRANSFER ? bytes.sliceTo(MAX_TRANSFER) : bytes;
+}
+
 /// An owned POSIX file descriptor closed deterministically via `close()` or on destruction.
 public class FileDescriptor {
 	private i32 fd;
@@ -39,12 +47,12 @@ public class FileDescriptor {
 
 	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
 	@send public i64 readBytes(MemoryRange<u8> buffer) {
-		return read(self.raw(), buffer);
+		return read(self.raw(), oneTransfer(buffer));
 	}
 
 	/// Writes up to `data.length` bytes, returning the byte count written.
 	@send public i64 writeBytes(MemoryRange<u8> data) {
-		return write(self.raw(), data);
+		return write(self.raw(), oneTransfer(data));
 	}
 
 	/// Writes every byte in `data`, looping on short writes and on writes that a signal interrupts.
@@ -53,7 +61,7 @@ public class FileDescriptor {
 		while (offset < data.length) {
 			i64 wrote = 0;
 			try {
-				wrote = write(self.raw(), data.slice(offset, data.length - offset));
+				wrote = self.writeBytes(data.sliceFrom(offset));
 			} catch (PlatformError e) {
 				if (e.code == i32(EINTR())) {
 					continue;
@@ -69,12 +77,12 @@ public class FileDescriptor {
 
 	/// Reads at an explicit byte offset without moving the file cursor.
 	public i64 preadBytes(MemoryRange<u8> buffer, i64 offset) {
-		return pread(self.raw(), buffer, offset);
+		return pread(self.raw(), oneTransfer(buffer), offset);
 	}
 
 	/// Writes at an explicit byte offset without moving the file cursor.
 	public i64 pwriteBytes(MemoryRange<u8> data, i64 offset) {
-		return pwrite(self.raw(), data, offset);
+		return pwrite(self.raw(), oneTransfer(data), offset);
 	}
 
 	/// Moves the descriptor offset relative to `whence` (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).

@@ -1,6 +1,7 @@
 //! Work on files by name in an open folder, so that a name or a link that changes meanwhile can't lead anywhere else.
 
 import Interop.Posix.Fd;
+import Interop.Posix.FileSystem;
 import Interop.Posix.Process;
 import Interop.Posix.Raw;
 import Interop.Posix.RawStat;
@@ -83,20 +84,10 @@ class PosixFolder {
 
 	/// The names in the folder, without `.` and `..`.
 	Vector<string> names() {
-		Vector<string> found = Vector<string>();
+		Vector<string> found = [];
 		// The stream closes the descriptor it reads, so it gets one of its own.
-		DirectoryStream stream = PosixFolder.streamOf(self.openToRead());
-		try {
-			FolderEntry? entry = readdir(stream);
-			while (entry != null) {
-				string name = entry.name();
-				if (name != "." && name != "..") {
-					found.push(name);
-				}
-				entry = readdir(stream);
-			}
-		} finally {
-			stream.close();
+		for item in readFolder(PosixFolder.streamOf(self.openToRead())) {
+			found.push(item.name);
 		}
 		return found;
 	}
@@ -168,6 +159,15 @@ class PosixFolder {
 				throw e;
 			}
 		}
+	}
+}
+
+/// The names in the folder at `path`, and what it says that each one is.
+Vector<FolderItem> posixListFolder(string path) {
+	try {
+		return readFolder(opendir(path));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
 	}
 }
 
@@ -369,8 +369,9 @@ class PosixReplacement {
 /// nothing done, if this program may not create a file there.
 ///
 /// A file that is already there keeps its owner and permission bits, unless `mode` says otherwise. A new one gets `mode`,
-/// or `newMode` less the umask. A replaced or `durable` file is on the disk before it takes its place.
-bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+/// or `newMode` less the umask. A replaced or `durable` file is on the disk before it takes its place. A copy of `original` gets
+/// the mark that says where it came from.
+bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next, string? original = null) {
 	try {
 		PosixReplacement? started = PosixReplacement.begin(path, newMode, mode);
 		if (started == null) {
@@ -389,6 +390,9 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 				keepOwnerAndMode(fd, old, mode);
 			} else if (mode != null) {
 				fchmod(fd, mode);
+			}
+			if (original != null) {
+				copyMark(original, fd);
 			}
 			if (durable || old != null) {
 				syncDescriptor(fd);

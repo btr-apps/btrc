@@ -1,8 +1,9 @@
 //! WebAssembly directory provider honestly reporting unsupported synchronous host directory calls.
 
+import Library.System.Directory;
 import Library.System.Error;
 
-Vector<string> platformListDirectory(string path) {
+Vector<DirEntry> platformListDirectory(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.list", path, "host directories are not supported on WebAssembly");
 }
 

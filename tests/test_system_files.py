@@ -40,6 +40,21 @@ void run(string command, string a, string b) {
 		for entry in Directory.walk(a) {
 			Console.print(f"{entry.path} {kindOf(entry)}");
 		}
+	} else if (command == "walkAll") {
+		for entry in Directory.walk(a, skipUnreadable = true) {
+			Console.print(f"{entry.path} {kindOf(entry)}");
+		}
+	} else if (command == "seek") {
+		File file = File.openRead(a);
+		try {
+			Console.print(file.seek(b.parseI64() || 0));
+		} finally {
+			file.close();
+		}
+	} else if (command == "readTo") {
+		File.writeBytes(b, File.readBytes(a));
+	} else if (command == "realPath") {
+		Console.print(File.realPath(a));
 	} else if (command == "readBytes") {
 		MemoryRange<u8> bytes = File.readBytes(a);
 		u64 sum = 0;
@@ -401,8 +416,6 @@ class TestSystemFiles(unittest.TestCase):
                 self.write("sized", os.urandom(length // 2 + 1).hex()[:length])
                 self.assertEqual(len(self.reads(self.dir / "sized")), length)
 
-    # It takes four times the file: pieces go into a buffer that doubles, and that is copied at the end.
-    @unittest.expectedFailure
     def test_reading_takes_the_memory_of_the_file_once(self):
         size = 64 * 2**20
         with (self.dir / "large").open("wb") as file:
@@ -443,8 +456,6 @@ class TestSystemFiles(unittest.TestCase):
             done.set()
             changing.join()
 
-    # It reads on for as long as the machine has memory.
-    @unittest.expectedFailure
     def test_a_file_larger_than_memory_is_an_error(self):
         path = self.write("huge")
         for exponent in range(60, 41, -1):
@@ -456,6 +467,16 @@ class TestSystemFiles(unittest.TestCase):
         else:
             self.skipTest("this file system has no files of more than 2 TB")
         self.assertEqual(self.run_tool("readBytes", path), "out of memory")
+
+    @unittest.skipUnless(sys.platform == "darwin", "one call takes any length elsewhere, and does what it can")
+    def test_more_than_two_gigabytes_at_once(self):
+        path = self.write("large")
+        os.truncate(path, 2**31 + 5)
+        self.assertEqual(self.run_tool("readTo", path, os.devnull), "")
+
+    def test_seek_in_front_of_the_file(self):
+        self.assertEqual(self.run_tool("seek", self.write("a"), "5"), "5")
+        self.assertRegex(self.run_tool("seek", self.dir / "a", "-1"), "^error ")
 
     # Walking
 
@@ -473,31 +494,55 @@ class TestSystemFiles(unittest.TestCase):
         self.assertEqual(self.run_tool("walk", "top/missing"), "error NotFound top/missing")
         self.assertEqual(self.run_tool("walk", "top/link"), "top/link/deep folder\ntop/link/deep/y file\ntop/link/x file")
 
-    # A folder that may be listed but not entered tells what is in it. Now every entry is "other", and nothing says why.
-    @unittest.expectedFailure
     @unittest.skipIf(os.geteuid() == 0, "root may enter every folder")
     def test_walk_says_which_folder_it_may_not_enter(self):
         self.tree()
-        for mode, lines in ((0o444, ["top/.git folder", "error PermissionDenied top/.git"]), (0, ["error PermissionDenied top"])):
+        for mode, lines in ((0o444, ["error PermissionDenied top/.git"]), (0, ["error PermissionDenied top"])):
             with self.subTest(oct(mode)):
                 (self.dir / "top").chmod(mode)
                 try:
                     self.assertEqual(self.run_tool("walk", "top").split("\n"), lines)
+                    if mode:  # each unreadable folder is left out, but the first one is an error in any case
+                        self.assertEqual(self.run_tool("walkAll", "top").split("\n"), [
+                            "top/.git folder", "top/a folder", "top/b file", "top/link link", "top/pipe other"])
                 finally:
                     (self.dir / "top").chmod(0o755)
 
     # Links
 
-    # On macOS this names the file that the link leads to; on Linux and Windows it's the link itself.
-    @unittest.skipUnless(sys.platform == "darwin", "Linux has it right")
-    @unittest.expectedFailure
     def test_a_hard_link_to_a_link_names_the_link(self):
         self.write("file")
         (self.dir / "link").symlink_to("file")
         self.run_tool("hardLink", "link", "second")
         self.assertTrue((self.dir / "second").is_symlink())
 
+    def test_the_real_path(self):
+        self.write("a/b/file")
+        (self.dir / "link").symlink_to("a/b")
+        self.assertEqual(self.run_tool("realPath", "link/../b/./file"), os.path.realpath(self.dir / "a/b/file"))
+        self.assertEqual(self.run_tool("realPath", "link"), os.path.realpath(self.dir / "a/b"))
+        for missing in ("a/none", "", "none/.."):
+            self.assertEqual(self.run_tool("realPath", missing), "error NotFound")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS marks what came from the internet")
+    def test_a_copy_keeps_the_mark_of_the_internet(self):
+        mark = "0081;65a00000;Safari;"
+        source = self.write("saved", mode=0o444)
+        source.chmod(0o644)
+        subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", mark, source], check=True)
+        source.chmod(0o444)
+        self.write("there")
+        for target in ("new", "there"):
+            self.assertEqual(self.run_tool("copy", source, self.dir / target), "1")
+            shown = subprocess.run(["/usr/bin/xattr", "-p", "com.apple.quarantine", self.dir / target], capture_output=True, text=True)
+            self.assertEqual(shown.stdout.strip(), mark)
+
     # Facts about files
+
+    def test_a_time_before_1970(self):
+        path = self.write("old")
+        os.utime(path, ns=(0, -1_500_000_000))
+        self.assertEqual(self.run_tool("info", path).split()[1:3], ["-2", "500000000"])
 
     def test_info_has_nanoseconds_and_the_identity(self):
         path = self.write("a", "hello")

@@ -18,7 +18,10 @@ public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
 /// Portable file metadata snapshot.
 public struct FileInfo {
 	public i64 size;
+	/// When the content last changed, in seconds since 1970. It's negative for a time before that.
 	public i64 modifiedSec;
+	/// The kind of file and its permission bits. Windows has no such bits: there they only say whether the file is marked read-only
+	/// (`0o444`, or else `0o644`) and whether its name is that of a program. Who may read it stands in its access list.
 	public u32 mode;
 	public u32 uid;
 	public bool isFile;
@@ -76,10 +79,12 @@ class FileCopier {
 public class File {
 	private PlatformFileHandle inner;
 	private string filePath;
+	private bool appends;
 
-	File(@closes PlatformFileHandle inner, string path) {
+	File(@closes PlatformFileHandle inner, string path, bool appends = false) {
 		self.inner = inner;
 		self.filePath = path;
+		self.appends = appends;
 	}
 
 	~File() {
@@ -103,7 +108,7 @@ public class File {
 
 	/// Opens or creates a file for appending at the end.
 	public static File openAppend(string path, u32 mode = 0o644) {
-		return File(PlatformFileHandle.openAppend(path, mode), path);
+		return File(PlatformFileHandle.openAppend(path, mode), path, true);
 	}
 
 	/// Creates or truncates a file for reading and writing.
@@ -140,30 +145,63 @@ public class File {
 		return self.inner.write(data);
 	}
 
-	/// Reads all remaining bytes from the current position until EOF.
+	/// Reads all remaining bytes from the current position until EOF. The memory is taken once, by the size of the file. What doesn't
+	/// tell its size, or grows meanwhile, is read to its end as well. A file that is larger than the memory throws `OutOfMemory`.
 	public MemoryRange<u8> readAll() {
-		ByteBuffer acc = ByteBuffer();
-		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
+		// With one byte more than there should be, the last read finds the end.
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(Math.satAdd(self.expectedLength(), 1));
+		i64 length = 0;
 		while (true) {
-			i64 got = self.read(chunk);
-			if (got <= 0) {
-				break;
+			i64 got = self.read(bytes.sliceFrom(length));
+			if (got == 0) {
+				return bytes.sliceTo(length);
 			}
-			acc.writeBytes(chunk.slice(0, got));
+			length += got;
+			if (length == bytes.length) {
+				MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.satMul(length, 2));
+				larger.copyFrom(bytes);
+				bytes = larger;
+			}
 		}
-		return acc.toMemoryRange();
+		return bytes;
+	}
+
+	/// How much there is still to read, as far as the system knows. Pipes, devices and the files in `/proc` don't tell.
+	private i64 expectedLength() {
+		FileInfo info = self.fileInfo();
+		i64 left = info.isFile ? info.size - self.seek(0, SeekFrom.Current) : 0;
+		return left > 0 ? left : FILE_CHUNK_SIZE;
 	}
 
 	/// Writes every byte in `data`, looping on short writes and `EINTR`.
 	public void writeAll(MemoryRange<u8> data) {
-		i64 offset = 0;
-		while (offset < data.length) {
-			i64 wrote = self.write(data.slice(offset, data.length - offset));
-			if (wrote <= 0) {
-				throw SystemError(SystemErrorKind.Other, 0, "writeAll", self.filePath, "short zero write");
-			}
-			offset += wrote;
+		i64 done = 0;
+		while (done < data.length) {
+			done += self.checkWritten(self.write(data.sliceFrom(done)));
 		}
+	}
+
+	/// Writes every byte in `data` from `offset` on, and leaves the position of `read` and `write` where it is. The file grows if
+	/// it has to, and what was never written in between reads as zeros. A file from `openAppend` takes this only at its end, so it
+	/// throws `StateError`.
+	public void writeAt(i64 offset, MemoryRange<u8> data) {
+		if (offset < 0) {
+			throw InvalidArgumentError("File.writeAt offset must not be negative");
+		}
+		if (self.appends) {
+			throw StateError("a file that was opened to append is written only at its end");
+		}
+		i64 done = 0;
+		while (done < data.length) {
+			done += self.checkWritten(self.inner.writeAt(offset + done, data.sliceFrom(done)));
+		}
+	}
+
+	private i64 checkWritten(i64 count) {
+		if (count <= 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "write", self.filePath, "the system wrote nothing and gave no reason");
+		}
+		return count;
 	}
 
 	/// Repositions the file offset relative to `from`, returning the new offset.
@@ -268,7 +306,12 @@ public class File {
 
 	/// Copies the content of `from` to `to` and returns the number of bytes copied.
 	///
-	/// A new file gets the permission bits of `from` less the umask; a file that is already there keeps its own bits and owner.
+	/// A new file gets the permission bits of `from` less the umask; a file that is already there keeps its own bits and owner. On Windows a new file takes the rights of its folder, as with other programs, but the copy of a file with an access list of its
+	/// own that takes nothing from the folder gets the same list, so nobody else can read it.
+	///
+	/// The mark that a file came from the internet is copied on Windows and macOS (`Zone.Identifier`, `com.apple.quarantine`).
+	/// Other second streams and extended attributes are not, and neither are access lists on macOS and Linux.
+	///
 	/// If the copy fails, a file at `to` still has its old content, because the new content is written beside it first and
 	/// then takes its place, so other hard links to it keep the old content. Where this program may not create files in that
 	/// folder, as in a sandbox that was given just the one file, the copy goes straight into the file, and a failure can leave
@@ -287,13 +330,16 @@ public class File {
 				isDevice = !there.isFile && !there.isDirectory;
 			}
 			FileCopier copier = FileCopier(source);
-			if (isDevice || !platformReplaceFile(to, info.mode & PERMISSION_BITS, null, false, () => copier.next())) {
+			if (isDevice || !platformReplaceFile(to, info.mode & PERMISSION_BITS, null, false, () => copier.next(), from)) {
 				File target = File.openWrite(to, info.mode & PERMISSION_BITS);
 				try {
 					MemoryRange<u8>? chunk = copier.next();
 					while (chunk != null) {
 						target.writeAll(chunk);
 						chunk = copier.next();
+					}
+					if (!isDevice) {
+						platformCopyMark(from, target.inner);
 					}
 				} finally {
 					target.close();
@@ -312,7 +358,8 @@ public class File {
 		platformFileSetPermissions(path, mode);
 	}
 
-	/// Gives the file at `path` the second name `newName`, on the same volume. Both then name one file, until each is removed.
+	/// Gives the file at `path` the second name `newName`, on the same volume. Both then name one file, until each is removed. If
+	/// `path` is a symbolic link, `newName` is a second name of that link.
 	public static void hardLink(string path, string newName) {
 		platformFileHardLink(path, newName);
 	}
@@ -327,6 +374,12 @@ public class File {
 	/// reads junctions too.
 	public static string readLink(string path) {
 		return platformFileReadLink(path);
+	}
+
+	/// The full path of the file or folder that `path` leads to: every link in it is followed, and it has no `.` or `..`. It has to
+	/// exist.
+	public static string realPath(string path) {
+		return platformFileRealPath(path);
 	}
 
 	/// Replaces the content of `path` in one step: whatever happens, even a power cut, the file has all of the old content or

@@ -24,7 +24,7 @@ symbols = [
 	"dup", "dup2", "pipe", "unlink", "rmdir", "symlink", "readlink", "getcwd", "chdir", "isatty",
 	"getpid", "getppid", "getuid", "geteuid", "getgid", "gethostname", "sysconf",
 	"mkdir", "chmod",
-	"opendir", "readdir",
+	"opendir", "fdopendir", "readdir",
 	"getenv", "setenv", "unsetenv",
 	"clock_gettime", "nanosleep",
 	"pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_unlock",
@@ -55,6 +55,8 @@ result = "text"
 status = "nullErrno"
 
 [native.bindings.overrides.opendir]
+status = "nullErrno"
+[native.bindings.overrides.fdopendir]
 status = "nullErrno"
 
 [native.bindings.overrides.readdir]

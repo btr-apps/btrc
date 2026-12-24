@@ -109,7 +109,7 @@ LINUX_STUB_HEADERS = {
         "#include <stdint.h>\n"
         "typedef struct __dirstream DIR;\n"
         "struct dirent { uint8_t d_type; char d_name[256]; };\n"
-        "DIR *opendir(const char *name); struct dirent *readdir(DIR *dirp); int closedir(DIR *dirp);\n"
+        "DIR *opendir(const char *name); DIR *fdopendir(int fd); struct dirent *readdir(DIR *dirp); int closedir(DIR *dirp);\n"
     ),
     "usr/include/stdlib.h": (
         "#include <stddef.h>\n"
