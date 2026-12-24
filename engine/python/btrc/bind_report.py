@@ -25,7 +25,7 @@ C_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 OV_VALUES = {
     "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
                          "wsa", "nullWin", "invalidWin"}),
-    "result": frozenset({"retained", "borrowed", "owned", "text"}),
+    "result": frozenset({"retained", "borrowed", "owned", "text", "copy"}),
     "thread": frozenset({"", "ui", "worker"}),
 }
 PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wide_text",
@@ -57,11 +57,11 @@ def hlp_name(sym: str) -> str:
 
 
 def wrap_opt_handle(surf: Surface, hname: str, is_ptr: bool, retain_sym: str,
-                    expr: str, out: str, needs_ret: bool) -> str:
+                    expr: str, out: str, needs_ret: bool, length: str = "") -> str:
     wp = lambda k: surf.part("wrapper", k)
     cond = wp("condNonNull" if is_ptr else "condNonZero").format(expr=expr)
     ret = wp("retainInd").format(retain_fn=hlp_name(retain_sym), expr=expr) if needs_ret else ""
-    return wp("wrapOptHandle").format(type=hname, out=out, cond=cond, retain=ret, expr=expr)
+    return wp("wrapOptHandle").format(type=hname, out=out, cond=cond, retain=ret, expr=expr, length=length)
 
 
 def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, str, str]:
@@ -75,10 +75,10 @@ def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, 
             types.append(surf.part("module", "optType").format(inner=p["type"]))
             args.append(f"{p['name']}_h")
             wraps.append(wrap_opt_handle(surf, p["type"], p["is_ptr"], p["retain"], p["name"], args[-1],
-                                         bool(p["retain"])) + "\n")
+                                         bool(p["retain"]), p.get("length", "")) + "\n")
         else:
             types.append(p["type"])
-            args.append(surf.part("wrapper", "wrapHandle").format(type=p["type"], expr=p["name"])
+            args.append(surf.part("wrapper", "wrapHandle").format(type=p["type"], expr=p["name"] + p.get("length", ""))
                         if p["role"] == "view" else p["name"])
     raw_ps = "".join(f", {p.get('raw_type', p['type'])} {p['name']}" for p in params)
     return types, raw_ps, "".join(wraps), ", ".join(args)
@@ -113,7 +113,7 @@ def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()
                                          or (v.startswith("view:") and is_ascii_id(v[5:])))
             if not ok:
                 return f"override field '{sym}.result' has unknown value '{v}'"
-        elif k not in OV_VALUES and k not in ("availability", "blocking"):
+        elif k not in OV_VALUES and k not in ("availability", "blocking", "length"):
             return f"override for '{sym}' has unknown field '{k}'"
         elif (not isinstance(v, str) or (k == "blocking" and v and v not in blocking_kinds)
               or (k in OV_VALUES and v not in OV_VALUES[k])):
@@ -210,37 +210,6 @@ def rt_zero_return(surf: Surface, ret_role: str, ret_type: str, ret_handle: str,
     return wp("retStmt").format(expr=expr).lstrip()
 
 
-def emit_foreign_views(surf: Surface, used_views: set[str]) -> list[str]:
-    """Emits `ForeignReadView` and `ForeignWriteView` structs on demand when referenced."""
-    rv, wv = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName")
-    out = []
-    if rv in used_views or wv in used_views:
-        out.append(surf.part("cb", "readViewStruct"))
-    if wv in used_views:
-        out.append(surf.part("cb", "writeViewStruct"))
-    return out
-
-
-def emit_handle_class(surf: Surface, h: HandleSpec, hlp_fn, float_types: frozenset[str]) -> str:
-    """Emits one safe handle class with `rawHandle`, `rawHandleRt`, `rawAddress`, and optional memory views."""
-    is_ptr = h.raw_type == surf.part("module", "rawPtr")
-    body = (surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(release_fn=hlp_fn(h.release))
-            if h.release else "")
-    send = surf.part("handle", "sendMark") if h.send else ""
-    extra = (surf.part("handle", "rawGetter").format(send=send, raw_type=h.raw_type, name=h.name)
-             + surf.part("handle", "rawRtGetter").format(send=send, raw_type=h.raw_type,
-                                                         zero=zero_literal(surf, h.raw_type, float_types))
-             + (surf.part("handle", "rawAddrMethod") if is_ptr else "")
-             + (surf.part("handle", "memReadMethods") if h.memory in ("readOnly", "readWrite") else "")
-             + (surf.part("handle", "memWriteMethods") if h.memory == "readWrite" else ""))
-    if h.ownership == "unique":
-        extra += surf.part("handle", "consumeClosesMethod" if h.closes else "consumeMethod").format(
-            raw_type=h.raw_type, name=h.name)
-    if h.closes:
-        extra += surf.part("handle", "closeMethod").format(close_body=body or surf.part("handle", "noopRelease"))
-    return surf.main("handle").format(name=h.name, raw_type=h.raw_type, dtor_body=body, extra=extra)
-
-
 def emit_xplat_param(surf: Surface, fn, p, decls: list[str], preps: list[str], outs: list,
                      arg_by_idx: dict[int, str], type_ranges: dict[str, tuple[int, int]] | None,
                      rt_guards: list[str]) -> bool:
@@ -331,7 +300,7 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict], extra: di
             "name": f.sym_key, "kind": f.kind, "result": f.emitted_result or f.ret_type, "result_role": f.ret_role,
             "result_raw": f.c_result, "result_ownership": f.ret_ownership, "result_tier": f.ret_tier,
             "status": f.status.get("check", ""), "thread": f.thread, "blocking": f.blocking,
-            "availability": f.availability, **({"realtime": True} if f.realtime else {}),
+            "availability": f.availability, **({"realtime": True} if f.realtime else {}), "length": f.length,
             "params": [{"name": p.name, "role": p.role, "type": p.btrc_type, "raw": p.raw_c,
                         "nullable": p.nullable, "ownership": p.ownership, "tier": p.tier} for p in f.params],
         } for f in mod.functions],

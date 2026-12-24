@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from . import bind_eval, bind_report as brep
+from . import bind_eval, bind_memory as bmem, bind_report as brep
 from .bind_rules import format_c_abi
 from .conventions import (C_ABI_RE, BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
@@ -237,7 +237,8 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
             oh = handles[o.handle]
             if oh.raw_type == raw_ptr and oh.release and not oh.out_retain:
                 body_lines.append(brep.wrap_opt_handle(surf, oh.name, True, oh.retain,
-                                                       f"{o.name}_out", f"{o.name}_wrap", False))
+                                                       f"{o.name}_out", f"{o.name}_wrap", False,
+                                                       fn.length if oh.memory else ""))
                 pre_wrapped.add(o.name)
                 if oh.closes:
                     pre_closes.append(f"{o.name}_wrap")
@@ -268,15 +269,15 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
 
 
 def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bool, needs_ret: bool,
-                 force_local: bool = False) -> tuple[list[str], str]:
-    wp = lambda k: surf.part("wrapper", k)
+                 force_local: bool, length: str) -> tuple[list[str], str]:
+    wp, length = lambda k: surf.part("wrapper", k), length if h.memory else ""
     if nullable:
         return [brep.wrap_opt_handle(surf, h.name, h.raw_type == surf.part("module", "rawPtr"),
-                                     h.retain, expr, out, needs_ret)], out
+                                     h.retain, expr, out, needs_ret, length)], out
     pre = [wp("retainStmt").format(retain_fn=brep.hlp_name(h.retain), expr=expr)] if needs_ret else []
     if force_local:
-        return [*pre, wp("wrapHandleLocal").format(type=h.name, out=out, expr=expr)], out
-    return pre, wp("wrapHandle").format(type=h.name, expr=expr)
+        return [*pre, wp("wrapHandleLocal").format(type=h.name, out=out, expr=expr + length)], out
+    return pre, wp("wrapHandle").format(type=h.name, expr=expr + length)
 
 
 def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
@@ -285,12 +286,14 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
-        pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local)
+        pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
         if fn.kind in ("jvm_fn", "com_fn") and not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr"):
             pl = [wp("nullResGuard").format(op=fn.name), *pl]
         return fn.ret_type, pl, pe
     if fn.ret_role == "view":
-        return fn.ret_type, [], wp("wrapHandle").format(type=fn.ret_handle, expr="raw_res")
+        return fn.ret_type, [], wp("wrapHandle").format(type=fn.ret_handle, expr="raw_res" + fn.length)
+    if fn.ret_role == "copy":
+        return fn.ret_type, [wp("wrapCopy").format(length=fn.length, op=fn.name)], "res_out"
     if fn.ret_role == "text":
         k = (("wrapOptJniText" if fn.ret_nullable else "wrapJniText") if fn.kind == "jvm_fn"
              else ("wrapOptText" if fn.ret_nullable else "wrapText"))
@@ -310,10 +313,10 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
         has_throw_after = any(o.role == "out_handle" and not o.nullable
                               and (o.name in pre_wrapped or handles[o.handle].raw_type == raw_ptr) for o in outs)
         if fn.ret_role != "unit" and not status_consumes:
-            has_throw_after = has_throw_after or fn.ret_role == "text"
+            has_throw_after = has_throw_after or fn.ret_role in ("text", "copy")
             pt, pl, pe = _wrap_primary(surf, fn, handles, force_local=has_throw_after)
             r_types.append(pt)
-            (text_pre if fn.ret_role == "text" else handle_pre).extend(pl)
+            (text_pre if fn.ret_role in ("text", "copy") else handle_pre).extend(pl)
             r_exprs.append(pe)
         for o in outs:
             if o.role == "out_array":
@@ -325,14 +328,14 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                 is_opt = o.nullable or oh.raw_type == raw_ptr
                 if o.name not in pre_wrapped:
                     pl, out_v = _wrap_handle(surf, oh, f"{o.name}_out", out_v, is_opt,
-                                             oh.out_retain and bool(oh.retain), has_throw_after)
+                                             oh.out_retain and bool(oh.retain), has_throw_after, fn.length)
                     handle_pre.extend(pl)
                 if not o.nullable and (o.name in pre_wrapped or oh.raw_type == raw_ptr):
                     guard_pre.append(wp("outHandleGuard").format(out=out_v, op=fn.name))
                 r_exprs.append(out_v)
             elif o.role == "out_view":
                 r_types.append(o.handle)
-                r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out"))
+                r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out{fn.length}"))
             elif o.role == "inout_buffer":
                 r_types.append(o.len_type)
                 r_exprs.append(f"{o.name}_out")
@@ -414,11 +417,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         if fn.safe_name not in emitted_raw:
             emitted_raw.add(fn.safe_name)
             blocks.append(emit_extern(surf, conv, fn, unit))
-    rv, wv = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName")
-    used_views = set(mod.used_views) | {rv for h in mod.handles.values() if h.memory in ("readOnly", "readWrite")} | {
-        wv for h in mod.handles.values() if h.memory == "readWrite"}
-    blocks.extend(brep.emit_foreign_views(surf, used_views))
-    blocks.extend(brep.emit_handle_class(surf, h, brep.hlp_name, float_types)
+    blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
+    blocks.extend(bmem.emit_handle_class(surf, h, brep.hlp_name, float_types)
                   for h in sorted(mod.handles.values(), key=lambda x: x.name) if h.name not in skip_handles)
     blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:

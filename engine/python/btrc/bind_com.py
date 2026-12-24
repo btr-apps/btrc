@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from . import bind_emit as bemit, bind_handles as bhand, bind_rec as brec, bind_report as brep, bind_rules as br
+from . import bind_rec as brec, bind_report as brep, bind_rules as br
+from .bind_emit import emit_extern, emit_func
+from .bind_memory import resolve_lengths
 from .bind_report import check_bind
-from .conventions import BoundFunc, BoundParam, ClassifiedModule, Convention, HandleSpec, RawUnit, Surface
+from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawUnit, Surface
 
 COM_PARAM_KEYS = frozenset({"name", "role", "c-type", "type", "handle", "view", "elem", "nullable"})
 COM_FORBID = frozenset({"target", "target_raw", "raw_res", "err_code", "res_out", "e_prep"})
@@ -65,16 +67,13 @@ def _com_param(conv: Convention, surf: Surface, p: dict, what: str, ct: str, mat
             "c_type": valrec_map[bt] if rec else inner, "check": "out_valrec" if rec else ""}
 
 
-def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: frozenset[str],
-                  reserved: frozenset[str], handle_meta: dict[str, HandleSpec], valid_views: dict[str, str],
-                  used_views: set[str], signed_types: frozenset[str], int_types: frozenset[str],
-                  float_types: frozenset[str], used_top: set[str],
-                  mod: ClassifiedModule, unit: RawUnit) -> tuple[list[str], dict]:
-    """Emits the bridge and safe function of one `[[native.bindings.com-calls]]`, a method at `slot` of a handle."""
+def _com_func(surf: Surface, conv: Convention, spec: dict, scalar_types: frozenset[str], reserved: frozenset[str],
+              handle_meta: dict[str, HandleSpec], valid_views: dict[str, str], used_views: set[str],
+              signed_types: frozenset[str], int_types: frozenset[str], used_top: set[str], mat_h) -> BoundFunc:
+    """The function of one `[[native.bindings.com-calls]]`, a method at `slot` of a handle."""
     mp = lambda k: surf.part("module", k)
     raw_void, raw_ptr, c_vp = mp("rawVoid"), mp("rawPtr"), surf.part("cb", "cVoidPtr")
     valrec_map = {tm["to"]: tm["foreign"] for tm in conv.type_maps.values() if tm.get("valueRecord")}
-    mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top, reserved)
     name, handle = spec["name"], spec["handle"]
     rt, res_null = bool(spec.get("realtime", False)), bool(spec.get("nullable", False))
     check_bind(any(n in reserved or n in used_top for n in (name, f"raw_{name}")),
@@ -135,13 +134,27 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
     check_bind(brep.has_multi_closes(ret_role, rh, status, outs, handle_meta),
                f"multi-value com-call '{name}' contains '@closes' handle")
     result = brep.compute_emitted_result(ret_role, ret_type, status, outs, surf)
-    fn = BoundFunc(name, "", "com_fn", handle, False, str(spec["slot"]), raw_res, c_res, ret_role, ret_type, res_null,
-                   "owned", rh or rv, "manifest", status, params, safe_name=name, emitted_result=result, realtime=rt)
-    return [bemit.emit_extern(surf, conv, fn, unit),
-            bemit.emit_func(surf, fn, handle_meta, float_types, {}, frozenset(valrec_map))], {
-        "name": name, "handle": handle, "slot": spec["slot"], "c_result": c_res, "result": result, "status": st,
-        "params": [{"name": p.name, "role": p.role, "c_type": p.raw_c, "type": p.btrc_type} for p in params[1:]],
-        **({"realtime": True} if rt else {})}
+    return BoundFunc(name, "", "com_fn", handle, False, str(spec["slot"]), raw_res, c_res, ret_role, ret_type,
+                     res_null, "owned", rh or rv, "manifest", status, params, safe_name=name, emitted_result=result,
+                     realtime=rt, length=spec.get("length", ""))
+
+
+def emit_com_calls(surf: Surface, conv: Convention, specs: list[dict], scalar_types: frozenset[str],
+                   reserved: frozenset[str], handle_meta: dict[str, HandleSpec], valid_views: dict[str, str],
+                   used_views: set[str], signed_types: frozenset[str], int_types: frozenset[str],
+                   float_types: frozenset[str], used_top: set[str], unit: RawUnit,
+                   mat_h) -> tuple[list[str], list[dict]]:
+    """Emits the bridge and the safe function of each `[[native.bindings.com-calls]]`."""
+    fns = [_com_func(surf, conv, spec, scalar_types, reserved, handle_meta, valid_views, used_views, signed_types,
+                     int_types, used_top, mat_h) for spec in specs]
+    resolve_lengths(surf, conv, fns, handle_meta, int_types)
+    records = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("valueRecord"))
+    return [text for fn in fns for text in (emit_extern(surf, conv, fn, unit),
+                                            emit_func(surf, fn, handle_meta, float_types, {}, records))], [{
+        "name": fn.name, "handle": fn.owner, "slot": fn.jni_sig, "c_result": fn.c_result, "result": fn.emitted_result,
+        "status": fn.status.get("check", ""), "realtime": fn.realtime, "length": fn.length,
+        "params": [{"name": p.name, "role": p.role, "c_type": p.raw_c, "type": p.btrc_type} for p in fn.params[1:]],
+    } for fn in fns]
 
 
 def classify_call(cls, cb: dict, call: dict) -> BoundFunc:

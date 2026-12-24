@@ -11,6 +11,7 @@ import re
 from . import bind_com as bcom, bind_handles as bhand, bind_rules as br, bind_valrec as bv
 from .bind_c_decl import parse_variadic_types
 from .bind_eval import parse_const_int
+from .bind_memory import resolve_lengths
 from .bind_rules import pascal_handle
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
@@ -295,12 +296,11 @@ class Classifier:
         status = br.status_rule(fn, ov, self.conv, self._infallible)
         if br.is_callback_ref(rref, self.unit):
             raise self._err(f"callback result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
-        ret_role, ret_type, raw_res, ret_null = "unit", raw_void, raw_void, False
-        ret_own, ret_h, ret_tier, rtm = "", "", "convention", bv.type_map_for(self.conv, rref)
+        ret_role, ret_type, raw_res, ret_null, ret_own, ret_h = "unit", raw_void, raw_void, False, "", ""
         no_null_chk = status.get("check") in ("nullErrno", "nullWin", "invalidWin")
-        ov_res = ov.get("result", "")
-        if ov_res.startswith("view:"):
-            ret_role, ret_h, raw_res, ret_type, ret_tier = bv.classify_view_result(self, ov_res, rref, sym_key)
+        ov_res, ret_tier, rtm = ov.get("result", ""), "convention", bv.type_map_for(self.conv, rref)
+        if ov_res.startswith("view:") or ov_res == "copy":
+            ret_role, ret_h, raw_res, ret_type, ret_tier = bv.classify_memory_result(self, ov_res, rref, sym_key)
         elif rref.seq_elem:
             if not (et := self._seq_elem_type(rref.seq_elem)) or et == raw_void:
                 raise self._err(f"unknown sequence element '{rref.seq_elem}' in '{sym_key}'")
@@ -337,7 +337,7 @@ class Classifier:
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
         else:
             raise self._err(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")
-        if ov_res and not ov_res.startswith("view:") and ((ov_res == "text") != (ret_role == "text")
+        if ov_res and ret_tier != "manifest" and ((ov_res == "text") != (ret_role == "text")
                                                           or (ov_res != "text" and ret_role != "handle")):
             raise self._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
         if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self._mp("rawPtr"),
@@ -359,7 +359,8 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking,
                          ov.get("availability", fn.availability), fn.header, sname,
-                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt)
+                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt,
+                         ov.get("length", ""))
 
     def classify_const(self, c: RawConst, sym_key: str, inline_lit: bool = False) -> BoundConst:
         safe = self._alloc_top_name(c.name, "item")
@@ -424,6 +425,7 @@ class Classifier:
             else:
                 raise self._err(f"symbol '{sym}' not found in declared headers/sources")
         funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]
+        resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise self._err(f"handle '{collide[0]}' collides with another symbol in module")
         if enforce_c_hdr and (herr := br.check_helper_headers(self.handles, self.conv, self.unit)):

@@ -280,8 +280,13 @@ SAMPLES = (
     "    chunk->length = length;\n    chunk->levels = levels;\n    chunk->level_count = 2;\n}\n"
     "typedef void (*chunk_fn)(void *context, const void *data, uint64_t size);\n"
     "static inline void samples_send(chunk_fn fn, void *context, uint64_t size) { fn(context, samples, size); }\n"
-    "static inline void *pool_open(int64_t length) { static uint8_t memory[16]; (void)length; return memory; }\n"
-    "static inline void pool_close(void *memory) { (void)memory; }\n")
+    "static inline const int32_t *numbers(uint64_t count) { static const int32_t all[4] = { 1, 2, 3, 4 };\n"
+    "    (void)count; return all; }\n"
+    "static inline const char *letters(size_t *count) { *count = 4; return \"abcdef\"; }\n"
+    "static inline const Pool *pools(int32_t count) { static const Pool all[3] = { { { 0 }, 5 }, { { 0 }, 6 }, { { 0 }, 7 } };\n"
+    "    (void)count; return all; }\n"
+    "static inline Pool *pool_open(int64_t length) { static Pool pool; pool.length = length; return &pool; }\n"
+    "static inline void pool_close(Pool *pool) { pool->length = 0; }\n")
 VIEW_OF_PARAMETER = '[native.bindings.overrides.samples_all]\nresult = "view:ForeignReadView"\n'
 VIEW_OF_FUNCTION = '[native.bindings.overrides.row_bytes]\nresult = "view:ForeignReadView"\n'
 SHOW = (
@@ -293,7 +298,6 @@ SHOW = (
 class Lengths(Interop):
     """Memory that C hands out is read up to the length that the manifest names, and never past it."""
 
-    @unittest.expectedFailure  # an override has no 'length', and a view reads any address
     def test_length_from_a_parameter(self):
         self.prints(
             ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 0 0 false 0", "0: 0 0 false 0", "0: 0 0 false 0",
@@ -308,7 +312,6 @@ class Lengths(Interop):
             "\tview.writeByteAt(1, 0);\n"
             '\tConsole.print(f"{view.length()}: {view.readU32At(1)} {view.readByteAt(1)} {view.readByteAt(3)}");\n}\n')
 
-    @unittest.expectedFailure  # as above
     def test_length_from_a_function(self):
         self.prints(
             ["4: 3 1027 true 3", "4: 4 0 false 0", "0: 0 0 false 0", "0: 0 0 false 0"],
@@ -316,7 +319,6 @@ class Lengths(Interop):
             SHOW + "void main() {\n\tConsole.print(show(row_bytes(0), 2));\n\tConsole.print(show(row_bytes(0), 3));\n"
             "\tConsole.print(show(row_bytes(7), 0));\n\tConsole.print(show(row_bytes(-1), 0));\n}\n")
 
-    @unittest.expectedFailure  # a field has no 'length'
     def test_length_from_a_field(self):
         chunk = (
             '[[native.bindings.records]]\nname = "Chunk"\nc-type = "Chunk"\nfields = [\n'
@@ -325,7 +327,7 @@ class Lengths(Interop):
             '    { name = "data", kind = "view", view = "ForeignReadView", length = "length" },\n'
             '    { name = "levels", kind = "view", view = "ForeignReadView", length = "level_count" },\n]\n')
         self.prints(
-            ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 2.0 0.0", "0: 0 0 false 0"],
+            ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 2 0", "0: 0 0 false 0"],
             'symbols = ["chunk_fill"]\n' + chunk, SAMPLES,
             SHOW + "void main() {\n\tChunk chunk = Chunk();\n\tchunk_fill(chunk, 8);\n"
             "\tConsole.print(show(chunk.data(), 6));\n\tConsole.print(show(chunk.data(), 7));\n"
@@ -333,20 +335,23 @@ class Lengths(Interop):
             '\tConsole.print(f"{levels.length()}: {levels.readF32At(4)} {levels.readF32At(8)}");\n'
             "\tchunk_fill(chunk, -8);\n\tConsole.print(show(chunk.data(), 0));\n}\n")
 
-    @unittest.expectedFailure  # a callback's parameter has no 'length'
     def test_length_from_a_parameter_of_a_callback(self):
         self.prints(
-            ["8: 7 2055 true 7", "0: 0 0 false 0"],
+            ["8 7 0", "0 0 0"],
             '[[native.bindings.callbacks]]\nname = "Send"\nparams = [\n'
             '    { name = "context", c-type = "void *", role = "context" },\n    { name = "data", role = "view", '
             'view = "ForeignReadView", c-type = "const void *", length = "size" },\n'
             '    { name = "size", c-type = "uint64_t", type = "u64" },\n]\n'
             'calls = [{ symbol = "samples_send", fn = "fn", ctx = "context" }]\n', SAMPLES,
-            SHOW + "void main() {\n\tSend send = Send((ForeignReadView data, u64 size) => {\n"
-            "\t\tConsole.print(show(data, 6));\n\t});\n\tsamples_send(send, 8);\n"
-            "\tsamples_send(send, 18446744073709551615);\n\tsend.close();\n}\n")
+            "class Seen {\n\tpublic i64 length = 0;\n\tpublic u8 inside = 0;\n\tpublic u8 outside = 0;\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tSend send = Send((ForeignReadView data, u64 size) => {\n"
+            "\t\tseen.length = data.length();\n\t\tseen.inside = data.readByteAt(6);\n"
+            "\t\tseen.outside = data.readByteAt(8);\n\t});\n\ttry {\n\t\tsamples_send(send, 8);\n"
+            '\t\tConsole.print(f"{seen.length} {seen.inside} {seen.outside}");\n'
+            "\t\tsamples_send(send, 18446744073709551615);\n"
+            '\t\tConsole.print(f"{seen.length} {seen.inside} {seen.outside}");\n'
+            "\t} finally {\n\t\tsend.close();\n\t}\n}\n")
 
-    @unittest.expectedFailure  # an override has no 'length' and a result can't be copied
     def test_a_copy_is_as_long_as_the_length(self):
         self.prints(
             ["4 4", "0", "0", "samples_all"],
@@ -358,7 +363,6 @@ class Lengths(Interop):
             '\tConsole.print(f"{samples_all(0).length}");\n\ttry {\n\t\tsamples_all(1000);\n'
             "\t} catch (PlatformError e) {\n\t\tConsole.print(e.operation);\n\t}\n}\n")
 
-    @unittest.expectedFailure  # as above: a handle to memory has no length either
     def test_a_handle_to_memory_has_the_length_it_was_made_with(self):
         self.prints(
             ["16: 9 0", "0: 0"],
@@ -368,18 +372,53 @@ class Lengths(Interop):
             '\t\tConsole.print(f"{pool.length()}: {pool.readByteAt(15)} {pool.asReadView().readByteAt(16)}");\n\t}\n'
             "\tPoolMemory? none = pool_open(-4);\n\tif (none != null) {\n"
             '\t\tConsole.print(f"{none.length()}: {none.readByteAt(0)}");\n\t}\n}\n',
-            BOX_RULES.replace("^Box\\\\s*", "^void\\\\s*").replace('"BoxHandle"', '"PoolMemory"').replace(
+            BOX_RULES.replace("^Box\\\\s*", "^Pool\\\\s*").replace('"BoxHandle"', '"PoolMemory"').replace(
                 "box_close", "pool_close").replace("release =", 'memory = "readWrite", release ='))
 
-    @unittest.expectedFailure  # the message is "unknown field 'length'" for each
+    def test_a_length_counts_what_the_pointer_points_to(self):
+        overrides = "".join(
+            f'[native.bindings.overrides.{name}]\nrealtime = {fast}\nresult = "view:{view}"\nlength = "count"\n{more}'
+            for name, fast, view, more in (("numbers", "true", "ForeignReadView", ""), ("pools", "true", "PoolView", ""),
+                                           ("letters", "false", "ForeignReadView", 'parameters = { count = "out" }\n')))
+        self.prints(
+            ["12: 3 0", "0: 0 0", "abcd 0", "7 0 0", "0 0 0"],
+            f'symbols = ["numbers", "letters", "pools"]\n{overrides}[[native.bindings.records]]\nname = "Pool"\n'
+            'c-type = "Pool"\nview = true\nfields = [{ name = "length", type = "i64", read-only = true }]\n', SAMPLES,
+            "@realtime @noThrow i32 at(u64 count, i64 offset) {\n\treturn numbers(count).readI32At(offset);\n}\n\n"
+            'void show(u64 count) {\n\tConsole.print(f"{numbers(count).length()}: {at(count, 8)} {at(count, 12)}");\n}\n\n'
+            "void main() {\n\tshow(3);\n\tshow(4611686018427387905);\n\tvar (text, count) = letters();\n"
+            '\tConsole.print(f"{text.readCStringAt(0, 100)} {text.readCStringAt(5, 100).length}");\n'
+            "\tfor (i32 given = 3; given > -4; given -= 6) {\n\t\tPoolView all = pools(given);\n"
+            '\t\tConsole.print(f"{all.atOffset(2).length()} {all.atOffset(3).length()} {all.atOffset(-1).length()}");\n'
+            "\t}\n}\n")
+
+    def test_length_from_another_method_of_an_object(self):
+        method = '[[native.bindings.com-calls]]\nhandle = "BoxHandle"\nrealtime = true\nname = '
+        self.prints(
+            ["4: 4 0", "close 4"],
+            f'symbols = ["box_open"]\n{method}"memory"\nslot = 0\nresult-view = "ForeignReadView"\n'
+            f'c-result = "const void *"\nlength = "size"\n{method}"size"\nslot = 1\nresult = "u64"\n'
+            'c-result = "uint64_t"\n',
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef struct Box Box;\n"
+            "typedef struct { const void *(*memory)(void *box); uint64_t (*size)(void *box); } Methods;\n"
+            "struct Box { const Methods *methods; };\n"
+            "static inline const void *box_memory(void *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
+            "static inline uint64_t box_size(void *box) { (void)box; return 4; }\n"
+            "static inline Box *box_open(void) {\n    static const Methods methods = { box_memory, box_size };\n"
+            "    static Box box = { &methods };\n    return &box;\n}\n"
+            'static inline void box_close(Box *box) { (void)box; puts("close 4"); fflush(stdout); }\n',
+            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = memory(box);\n"
+            '\t\tConsole.print(f"{all.length()}: {all.readByteAt(3)} {all.readByteAt(4)}");\n\t}\n}\n')
+
     def test_a_length_that_means_nothing_is_refused(self):
-        symbols = 'symbols = ["samples_all", "row_bytes", "row_length", "samples_map"]\n'
-        for name, manifest in (
-                ("missing", VIEW_OF_PARAMETER + 'length = "missing"\n'),
-                ("samples_map", VIEW_OF_FUNCTION + 'length = "samples_map"\n'),
-                ("row", '[native.bindings.overrides.row_length]\nlength = "row"\n')):
+        for name, symbols, manifest in (
+                ("missing", '"samples_all"', VIEW_OF_PARAMETER),
+                ("row_length", '"row_bytes"', VIEW_OF_FUNCTION),
+                ("chunk_fill", '"row_bytes", "chunk_fill"', VIEW_OF_FUNCTION),
+                ("row", '"row_length"', "[native.bindings.overrides.row_length]\n")):
             with self.subTest(name):
-                self.refuses(f"length '{name}' of '", symbols + manifest, SAMPLES)
+                self.refuses(f"length '{name}' of '", f'symbols = [{symbols}]\n{manifest}length = "{name}"\n'
+                             '[[native.bindings.records]]\nname = "Chunk"\nc-type = "Chunk"\nfields = []\n', SAMPLES)
 
 
 class Constants(Interop):

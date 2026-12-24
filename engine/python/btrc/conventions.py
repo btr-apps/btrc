@@ -81,6 +81,7 @@ class BoundFunc:
     safe_name: str = ""
     emitted_result: str = ""
     realtime: bool = False
+    length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
 
 
 @dataclass

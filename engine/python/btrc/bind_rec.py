@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .bind_memory import field_length, lend_lengths
 from .bind_report import c_ptr_info, check_bind, hlp_name, zero_literal
 from .conventions import C_ABI_RE, BindingError, Convention, HandleSpec, RawUnit, Surface
 
@@ -11,10 +12,10 @@ C_FIELD_RE = re.compile(
     r"\A[A-Za-z_][A-Za-z0-9_]*(?:\[(?:0|[1-9][0-9]*)\])*(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[(?:0|[1-9][0-9]*)\])*)*\Z")
 C_FNPTR_TYPEDEF_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 C_FNPTR_ABS_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_ *]*\(\s*\*\s*\)\s*\([A-Za-z0-9_ *,.]*\)\Z")
-PARAM_KEYS = frozenset({"name", "c-type", "type", "role", "view", "handle"})
+PARAM_KEYS = frozenset({"name", "c-type", "type", "role", "view", "handle", "length"})
 FIELD_KEYS = frozenset({"name", "btrc", "kind", "type", "c-type", "read-only", "write-only", "take",
                         "max-len", "callback", "ctx-field", "fn-c-type", "handle", "view",
-                        "len-field", "len-c-type", "count-field", "count-c-type"})
+                        "length", "len-field", "len-c-type", "count-field", "count-c-type"})
 
 
 def _pascal(s: str) -> str:
@@ -83,7 +84,7 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
                    scalar_types: frozenset[str], reserved: frozenset[str],
                    forbid_names: frozenset[str] = frozenset(), valid_views: dict[str, str] = (),
                    handle_meta: dict[str, HandleSpec] = (), used_views: set[str] | None = None,
-                   realtime: bool = False, allow_vh: bool = False, mat_h=None) -> list[dict]:
+                   realtime: bool = False, allow_vh: bool = False, mat_h=None, int_types=()) -> list[dict]:
     """Validates and normalizes parameter tables for callbacks, delegates, and COM sinks."""
     check_bind(not isinstance(raw_ps, list), "parameter list must be an array of tables")
     out, ctx_seen, seen_names = [], False, set()
@@ -121,7 +122,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
             check_bind(realtime or not lent or bad_ptr,
                        f"callback param '{pname}' needs a non-realtime borrowed or reference-counted handle")
             out.append({"name": pname, "role": "handle", "c_type": ct, "type": hn, "raw_type": hm.raw_type,
-                        "is_ptr": hm.is_ptr, "retain": hm.retain if hm.ownership == "rc" else ""})
+                        "is_ptr": hm.is_ptr, "retain": hm.retain if hm.ownership == "rc" else "",
+                        "memory": hm.memory})
         elif role == "value":
             ct = norm_c_abi(p.get("c-type", ""), "type")
             check_bind("*" in ct or ct == raw_void, f"invalid C type '{ct}' for scalar parameter '{pname}'")
@@ -130,6 +132,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
             out.append({"name": pname, "role": "value", "c_type": ct, "type": bt})
         else:
             raise BindingError("E0144", f"unknown or disallowed parameter role '{role}' on '{pname}'")
+        out[-1]["length"] = p.get("length", "")
+    lend_lengths(surf, conv, out, int_types)
     return out
 
 
@@ -267,12 +271,12 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                 check_bind(stars != 1 or (not wo and valid_views[vn] == "rw" and is_c)
                            or (not ro and valid_views[vn] == "ro" and not is_c),
                            f"record '{owner}' view c-type '{fct}' incompatible with '{vn}'")
+            length = field_length(surf, conv, unit, raw_fields, f, ct, tr, fct, vn)
             if not wo:
                 _chk_m(btrc, reserved, used_m, owner)
-                vk = "Mut" if valid_views[vn] == "rw" else "Ro"
-                methods.append(cp(f"recGetView{vk}").format(view=vn, btrc=btrc, c_type=ct, field=fname))
-                if has_view:
-                    v_methods.append(cp(f"recViewGetView{vk}").format(view=vn, btrc=btrc, c_type=ct, field=fname))
+                methods.append(cp("recGetView").format(view=vn, btrc=btrc, c_type=ct, field=fname, length=length,
+                                                       get=cp(f"recGetR{valid_views[vn][1]}")))
+                v_methods += methods[-1:] if has_view else []
             if not ro:
                 check_bind(not fct or fct == raw_void, f"record '{owner}' writable view requires 'c-type'")
                 sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
@@ -281,7 +285,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                     v_methods.append(cp("recViewSetView").format(setter=sn, view=vn, c_type=ct, field=fname,
                                                                  field_c=fct))
             rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "view": vn, "read_only": ro,
-                               "write_only": wo, "c_type": fct})
+                               "write_only": wo, "c_type": fct, "length": length})
         elif kind == "handle":
             hn = f.get("handle", "")
             hm = mat_h(hn) if mat_h is not None else handle_meta.get(hn)
@@ -289,6 +293,8 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
             fct = norm_c_abi(f.get("c-type", "") or hm.c_type, "field type")
             own, z_e = hm.ownership, zero_literal(surf, hm.raw_type, float_types)
             nc = cp("recNullPtr" if hm.is_ptr else "recNullScalar")
+            check_bind("length" in f and (not hm.memory or wo or take), f"record '{owner}' has a length but no memory")
+            length = field_length(surf, conv, unit, raw_fields, f, ct, tr, fct)
             if take:
                 check_bind(own != "unique" or not hm.is_ptr,
                            f"record '{owner}' take = true requires unique pointer handle")
@@ -310,13 +316,14 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                         rs = cp("recHandleRetain").format(retain_fn=hlp_name(hm.retain)) if (
                             own == "rc" and hm.retain) else ""
                         methods.append(cp("recGetHandle").format(handle=hn, btrc=btrc, raw_type=hm.raw_type,
-                                                                 c_type=ct, field=fname, null_cond=nc, retain=rs))
+                                                                 c_type=ct, field=fname, null_cond=nc, retain=rs,
+                                                                 length=length))
                 if not ro:
                     sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
                     methods.append(cp("recSetHandle").format(setter=sn, handle=hn, raw_type=hm.raw_type, zero=z_e,
                                                              pin_id=pid, c_type=ct, field=fname, field_c=fct))
             rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "handle": hn, "c_type": fct,
-                               "read_only": ro, "write_only": wo, "take": take})
+                               "read_only": ro, "write_only": wo, "take": take, "length": length})
         elif kind in ("cstr_ptr", "wstr_ptr"):
             is_c = kind == "cstr_ptr"
             ml = 0 if is_c else f.get("max-len", 32768)
@@ -397,7 +404,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
     methods.extend((
         cp("recByteSize").format(c_type=ct), surf.part("handle", "rawAddrMethod"),
         surf.part("handle", "rawRtGetter").format(send="", raw_type=raw_ptr, zero=wp("zeroPtr")),
-        *(cp("recAsView").format(name=name) for _ in range(int(has_view))),
+        *(cp("recAsView").format(name=name, count=cp("recAfter") if has_arr else 1) for _ in range(int(has_view))),
         cp("recRawOwned" if (rel or rec.get("closes")) else "recRawSend").format(name=name),
     ))
     ctor = (cp("recArrAllocCtor").format(name=name, c_type=ct) if has_arr

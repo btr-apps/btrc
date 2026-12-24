@@ -368,14 +368,18 @@ def classify_callback_fn(cls, pname: str, c_type: str, cbn: str, sym_key: str, i
                       "manifest", handle=cbn, orig_idx=idx)
 
 
-def classify_view_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
-    """Validates and classifies a `result = "view:<ViewName>"` override."""
-    vn = ov_res[5:]
-    if (vn not in cls.valid_views or rref.pointers != 1 or rref.array_len is not None
-            or (cls.valid_views[vn] == "rw" and rref.is_const)):
+def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
+    """Validates and classifies a `result = "view:<ViewName>"` or `result = "copy"` override."""
+    vn, raw_ptr, byte = ov_res[5:], cls._mp("rawPtr"), cls._mp("rawByte")
+    copy = ov_res == "copy"
+    if rref.pointers != 1 or rref.array_len is not None or (
+            cls._buf_elem(rref) not in cls.byte_types if copy
+            else vn not in cls.valid_views or (cls.valid_views[vn] == "rw" and rref.is_const)):
         raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
+    if copy:
+        return ov_res, "", raw_ptr, cls._mp("rangeType").format(elem=byte), "manifest"
     cls.used_views.add(vn)
-    return "view", vn, cls._mp("rawPtr"), vn, "manifest"
+    return "view", vn, raw_ptr, vn, "manifest"
 
 
 def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, blocking: str,

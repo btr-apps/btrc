@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from . import bind_handles as bhand
-from .bind_com import emit_com_call
+from .bind_com import emit_com_calls
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context
 from .bind_rules import format_c_abi, resolve_alias
@@ -31,7 +31,7 @@ DEL_KEYS = frozenset({"name", "objc-name", "super", "protocols", "thread", "hand
                       "methods"})
 COM_SINK_KEYS = frozenset({"name", "iids", "handle-pattern", "handle-c-type", "methods"})
 COM_CALL_KEYS = frozenset({"name", "handle", "slot", "c-result", "result", "result-handle", "result-view",
-                           "nullable", "status", "realtime", "params"})
+                           "nullable", "status", "realtime", "params", "length"})
 DEL_M_KEYS = frozenset({"name", "selector", "c-result", "result", "closed-value", "encoding", "params"})
 COM_M_KEYS = frozenset({"name", "c-result", "result", "closed-value", "params"})
 THREAD_VALS = frozenset({"", "ui", "worker"})
@@ -248,7 +248,8 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, unit: RawUnit,
         c_res, res_t = c_res or dc, res_t or db
     c_res, res_t = resolve_scalar_result(c_res, res_t, conv, scalar_types, raw_void, f"callback '{name}' result")
     ps = resolve_params(raw_ps or [], conv, surf, has_ctx, scalar_types, reserved,
-                        frozenset({"cb_handler", "blk_ctx"}), valid_views, handle_meta, used_views, rt, True, mat_h)
+                        frozenset({"cb_handler", "blk_ctx"}), valid_views, handle_meta, used_views, rt, True, mat_h,
+                        type_ranges)
     check_bind(has_ctx and not any(p["role"] == "context" for p in ps),
                f"callback '{name}' requires one parameter with role = 'context'")
     val_ps, eff = [p for p in ps if p["role"] != "context"], _eff_prefix(surf, rt, thread)
@@ -316,7 +317,7 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
                                              f"{kind} '{name}.{mname}' result")
         ps = resolve_params(raw_ps or [], conv, surf, False, scalar_types, reserved,
                             frozenset({"cb_hold", "self_obj", "cmd_sel"}), valid_views, handle_meta, used_views,
-                            False, True, mat_h)
+                            False, True, mat_h, type_ranges)
         fn_ps, extra_p, wraps, disp_args = dispatch_params(surf, ps)
         fn_t = cp("fnType").format(effects=eff, ret=res_t, params=", ".join(fn_ps))
         h_fields.append(cp("holdField").format(type=fn_t, name=mname))
@@ -385,7 +386,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
     cb_names = {c["name"] for c in entry.get("callbacks", ()) if c.get("mode", "c") == "c"}
     cb_ctx_names = {c["name"] for c in entry.get("callbacks", ()) if takes_context(c)}
     rep = {"records": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": [], "com_calls": []}
-    for key in ("callbacks", "handle-arrays", "records", "delegates", "com-sinks", "com-calls"):
+    for key in ("callbacks", "handle-arrays", "records", "delegates", "com-sinks"):
         items = order_records(list(entry.get(key, ()))) if key == "records" else entry.get(key, ())
         for it in items:
             if key == "records":
@@ -407,17 +408,15 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                                         views, handle_meta, mod.used_views, mat_h)
                          if key == "callbacks" else _emit_multi_sink(
                              surf, conv, "objc" if key == "delegates" else "com", it, unit, reserved, scalar_types,
-                             type_ranges, used_top, views, handle_meta, mod.used_views, mat_h)
-                         if key in ("delegates", "com-sinks") else emit_com_call(
-                             surf, conv, it, scalar_types, reserved, handle_meta, views, mod.used_views,
-                             signed_types, int_types, float_types, used_top, mod, unit))
+                             type_ranges, used_top, views, handle_meta, mod.used_views, mat_h))
             blocks.extend(bs)
             rep[key.replace("-", "_")].append(r)
+    bs, rep["com_calls"] = emit_com_calls(
+        surf, conv, entry.get("com-calls", ()), scalar_types, reserved, handle_meta, views, mod.used_views,
+        signed_types, int_types, float_types, used_top, unit, mat_h)
+    blocks.extend(bs)
     rv, wv = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName")
-    all_views = (set(mod.used_views) | {rv for h in mod.handles.values() if h.memory in ("readOnly", "readWrite")}
-                 | {wv for h in mod.handles.values() if h.memory == "readWrite"})
-    if wv in all_views:
-        all_views.add(rv)
     for vn in (rv, wv):
-        check_bind(vn in all_views and vn in used_top, f"built-in view '{vn}' collides with existing symbol")
+        check_bind(vn in used_top and bool(mod.used_views & {vn, wv}),
+                   f"built-in view '{vn}' collides with existing symbol")
     return blocks, {k: v for k, v in rep.items() if v}
