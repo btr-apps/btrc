@@ -12,7 +12,7 @@ from pathlib import Path
 from . import jobs
 from .build import LANGUAGE
 from .lexer import END, NAME, NUMBER, STRING, SYMBOL, LexError, Tokens, lex, location
-from .loader import LITERAL, ONE, REPEAT, Language
+from .loader import LITERAL, ONE, REPEAT, TYPE, Language
 from .parser import LEAF, MANY, NODE, ParseError, Parser
 
 class FormatError(RuntimeError):
@@ -170,6 +170,12 @@ def format_source(source: str, loaded: Language) -> str:
         if 0 < idx < n and idx not in raw_gaps:
             breaks[idx] = True
 
+    def is_array(node: list) -> bool:
+        return node[0] == NODE and (each := loaded.grammar.patterns[node[1]][0]).right and each.kind == TYPE
+
+    def starts_line(idx: int) -> bool:
+        return 0 < idx < n and "\n" in source[tokens.ends[idx - 1]:tokens.starts[idx]]
+
     def walk_node(node: list, base: int, bound_end: int, taken: int = 0) -> tuple[int, int]:
         """Annotates gaps inside `node`, returning `(token_index, taken)` immediately after `node`."""
         tag = node[0]
@@ -189,6 +195,13 @@ def format_source(source: str, loaded: Language) -> str:
             for ch in node[1]:
                 cur, cur_t = walk_node(ch, base, bound_end, cur_t)
             return cur, cur_t
+        nested = [node]  # in `f32[2][3]` the outer type comes first, and the source has the element's type first
+        while is_array(nested[-1]) and is_array(inner := nested[-1][4][0]) and inner[2] > node[2]:
+            nested.append(inner)
+        if len(nested) > 1:
+            node = nested[-1][4][0]
+            for each in nested:
+                node = [*each[:4], [node, *each[4][1:]]]
         feat = loaded.grammar.patterns[node[1]][0]
         absent = set(loaded.grammar.absent[node[1]])
         pitems, is_interp = spacing_cache[id(feat)]
@@ -320,7 +333,11 @@ def format_source(source: str, loaded: Language) -> str:
                 child_i += 1
                 p_idx += 1
                 continue
-            # Inline repeating sequence (possibly with separator or group literals).
+            # Inline repeating sequence (possibly with separator or group literals). A list keeps the lines of
+            # its items where the source has a line break after the literal that opens it.
+            rows = p_idx == 1 and sep is not None and count > 0 and starts_line(pos)
+            if rows:
+                ind_after[pos - 1] = ind_after.get(pos - 1, 0) + 1
             for item_i in range(count):
                 if item_i > 0 and sep is not None:
                     s_tok, s_taken = find_lit(tokens, sep, pos, taken, bound_end)
@@ -329,6 +346,8 @@ def format_source(source: str, loaded: Language) -> str:
                             set_space(s_tok, False)
                         pos, taken = (s_tok, s_taken) if s_taken > 0 else (s_tok + 1, 0)
                         prev_sp, skipped_opt = True, False
+                if rows and starts_line(pos):
+                    set_break(pos)
                 slot = 0
                 for s_kind, s_val in steps:
                     if s_kind == LITERAL:
@@ -344,6 +363,9 @@ def format_source(source: str, loaded: Language) -> str:
                         pos, taken = walk_node(children[child_i + slot][1][item_i], base, bound_end, taken)
                         prev_sp = sp_a
                         slot += 1
+            if rows:
+                set_break(pos)
+                ind_before[pos] = ind_before.get(pos, 0) - 1
             child_i += len(param_steps)
             prev_sp, skipped_opt = None, True
             p_idx += 1

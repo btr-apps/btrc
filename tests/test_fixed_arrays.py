@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import jobs  # noqa: E402
 from btrc.build import build  # noqa: E402
+from btrc.formatter import format_source  # noqa: E402
 
 STRUCTS = """public struct Light { public f32x3 at; public f32 power = 1.0; }
 public struct Scene {
@@ -345,6 +346,18 @@ void main() {}
         self.assertEqual(build(package, self.folder / "store").diagnostics, [
             "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it",
             "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
+
+    def test_a_table_keeps_its_lines(self):
+        table = "const i32[5] CODES = [\n\t1, 2, 3,\n\t4, 5\n];\n"
+        grid = "void main() {\n\tf32[2][2] made = [\n\t\t[1, 0],\n\t\t[0, 1]\n\t];\n}\n"
+        language = jobs.language({"language": str(ROOT / "spec"), "identity": ""})
+        for source, expected in (
+                (table, table), (grid, grid),
+                ("struct Grid { public f32[1][2][3] at; public Vector<i32[4][5]>[2] rows; }\n",
+                 "struct Grid {\n\tpublic f32[1][2][3] at;\n\tpublic Vector<i32[4][5]>[2] rows;\n}\n"),
+                ("const i32[5] CODES = [\n1,2, 3,\n    4,5];\n", table),
+                ("const i32[3] CODES = [1,\n\t2, 3];\n", "const i32[3] CODES = [1, 2, 3];\n")):
+            self.assertEqual(format_source(source, language), expected)
 
 
 class Offsets(Programs):
