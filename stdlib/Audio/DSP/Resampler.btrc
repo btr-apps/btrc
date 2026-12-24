@@ -1,8 +1,8 @@
 //! Resampler: changes the sample rate of sound by any factor, which may change a little while it runs.
 //!
-//! Each output frame is the sum of the 32 input frames around it, weighted by a sinc under a Kaiser window. The weights
-//! are computed once, for 512 positions between two input frames, and interpolated in between. The sound comes out
-//! `LATENCY_FRAMES` input frames late.
+//! Each output frame is the sum of the input frames around it, weighted by a sinc under a Kaiser window. The weights are
+//! computed once, for many positions between two input frames, and interpolated in between. The more frames, the closer to half
+//! the rate the filter is exact, and the later the sound comes out: `latencyFrames` input frames.
 //! ```btrc
 //! import Library.Audio.DSP.Resampler;
 //!
@@ -14,13 +14,29 @@
 
 import Library.Audio.DSP.AudioMath;
 
-/// Input frames that one output frame is made of, when the output has the higher rate. A lower rate needs more, so that
-/// the sound above half of it doesn't fold back.
-const i64 TAPS = 32;
-/// Positions between two input frames that have weights of their own.
-const i64 PHASES = 512;
-/// Shape of the Kaiser window: a higher number has less noise and a wider transition.
-const f64 KAISER_BETA = 9.0;
+/// How exact a `Resampler` is, and how late its sound. Between 44100 and 48000 Hz:
+/// - `Live` is 16 to 18 frames late. Images and aliases of a sound up to 15 kHz are 95 dB below it, and those of one at
+///   20 kHz 24 dB.
+/// - `Mix` is 48 to 54 frames late, and they are 100 dB below the sound up to 20 kHz.
+public enum ResamplerQuality : u8 { Live = 0, Mix = 1 }
+
+/// The filter of a quality.
+struct ResamplerFilter {
+	/// Input frames that one output frame is made of, when the output has the higher rate. A lower rate needs more, so that
+	/// the sound above half of it doesn't fold back.
+	i64 taps;
+	/// Positions between two input frames that have weights of their own.
+	i64 phases;
+	/// Shape of the Kaiser window: a higher number has less noise and a wider transition.
+	f64 beta;
+
+	ResamplerFilter(ResamplerQuality quality) {
+		bool isLive = quality == ResamplerQuality.Live;
+		self.taps = isLive ? 32 : 96;
+		self.phases = isLive ? 512 : 1024;
+		self.beta = isLive ? 9.0 : 12.3;
+	}
+}
 
 /// The modified Bessel function of the first kind and order zero, which the Kaiser window is made of.
 f64 besselI0(f64 x) {
@@ -49,8 +65,9 @@ f64 besselI0(f64 x) {
 /// when it is made.
 public class Resampler {
 	i64 taps;
+	i64 phases;
 	i64 channelCount;
-	/// `PHASES + 1` rows of `taps` weights.
+	/// `phases + 1` rows of `taps` weights.
 	MemoryRange<f32> weights;
 	/// The last `taps` input samples of each channel, twice in a row, so that they are always in one piece.
 	MemoryRange<f32> history;
@@ -60,37 +77,39 @@ public class Resampler {
 	f64 nominalStep;
 	f64 step;
 
-	public Resampler(f64 inputRate, f64 outputRate, i64 channels = 1) {
+	public Resampler(f64 inputRate, f64 outputRate, i64 channels = 1, ResamplerQuality quality = ResamplerQuality.Live) {
 		requireValidSampleRate(inputRate, "Resampler");
 		requireValidSampleRate(outputRate, "Resampler");
 		if (channels <= 0) {
 			throw InvalidArgumentError("Resampler: channels must be positive");
 		}
 		f64 step = inputRate / outputRate;
-		i64 taps = step <= 1.0 ? TAPS : i64(Math.ceil(f64(TAPS) * step / 4.0)) * 4;
+		ResamplerFilter filter = ResamplerFilter(quality);
+		i64 taps = step <= 1.0 ? filter.taps : i64(Math.ceil(f64(filter.taps) * step / 4.0)) * 4;
 		self.taps = taps;
+		self.phases = filter.phases;
 		self.channelCount = channels;
 		self.nominalStep = step;
 		self.step = step;
 		self.history = MemoryRange.allocate<f32>(channels * taps * 2);
-		self.weights = Resampler.windowedSinc(taps, 0.5 * Math.min(1.0, 1.0 / step));
+		self.weights = Resampler.windowedSinc(taps, filter.phases, filter.beta, 0.5 * Math.min(1.0, 1.0 / step));
 	}
 
 	/// The weights of a low-pass filter for sound up to `cutoff` cycles per input frame. Each row sums to one.
-	private static MemoryRange<f32> windowedSinc(i64 taps, f64 cutoff) {
-		MemoryRange<f32> weights = MemoryRange.allocate<f32>((PHASES + 1) * taps);
+	private static MemoryRange<f32> windowedSinc(i64 taps, i64 phases, f64 beta, f64 cutoff) {
+		MemoryRange<f32> weights = MemoryRange.allocate<f32>((phases + 1) * taps);
 		Vector<f64> row = Vector<f64>();
 		f64 half = f64(taps) / 2.0;
-		f64 scale = besselI0(KAISER_BETA);
-		for (i64 phase = 0; phase <= PHASES; phase += 1) {
+		f64 scale = besselI0(beta);
+		for (i64 phase = 0; phase <= phases; phase += 1) {
 			row.clear();
 			f64 sum = 0.0;
 			for (i64 tap = 0; tap < taps; tap += 1) {
-				f64 x = f64(tap) - (half - 1.0) - f64(phase) / f64(PHASES);
+				f64 x = f64(tap) - (half - 1.0) - f64(phase) / f64(phases);
 				f64 w = x / half;
 				f64 angle = Math.tau() * cutoff * x;
 				f64 value = Math.absFloat(angle) < 1.0e-9 ? 1.0 : Math.sin(angle) / angle;
-				value *= besselI0(KAISER_BETA * Math.sqrt(Math.max(0.0, 1.0 - w * w))) / scale;
+				value *= besselI0(beta * Math.sqrt(Math.max(0.0, 1.0 - w * w))) / scale;
 				row.push(value);
 				sum += value;
 			}
@@ -145,9 +164,9 @@ public class Resampler {
 	/// Writes output frame `index` of `packed`.
 	@dsp public void pull(MemoryRange<f32> packed, i64 index) {
 		i64 taps = self.taps;
-		f64 exact = Math.clamp(self.position, 0.0, 1.0) * f64(PHASES);
+		f64 exact = Math.clamp(self.position, 0.0, 1.0) * f64(self.phases);
 		i64 phase = i64(exact);
-		phase = phase >= PHASES ? PHASES - 1 : phase;
+		phase = phase >= self.phases ? self.phases - 1 : phase;
 		f32 mix = f32(exact - f64(phase));
 		i64 row = phase * taps;
 		i64 oldest = self.newest + 1;
@@ -195,8 +214,8 @@ public class Resampler {
 	}
 
 	/// All of `samples` at another rate, with the filter's latency taken out: a sound keeps its place and its length.
-	public static MemoryRange<f32> convert(MemoryRange<f32> samples, f64 inputRate, f64 outputRate) {
-		Resampler resampler = Resampler(inputRate, outputRate);
+	public static MemoryRange<f32> convert(MemoryRange<f32> samples, f64 inputRate, f64 outputRate, ResamplerQuality quality = ResamplerQuality.Mix) {
+		Resampler resampler = Resampler(inputRate, outputRate, 1, quality);
 		i64 count = i64(Math.round(f64(samples.length) / resampler.nominalRatio));
 		MemoryRange<f32> output = MemoryRange.allocate<f32>(count);
 		i64 next = 0;
