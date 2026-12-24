@@ -1,4 +1,0 @@
-//! Thin Linux/Android POSIX Unix socket hooks dispatch shim (`UnixOsLinux`).
-
-@render("file", body = "//! Generated Linux/Android POSIX Unix socket hooks dispatch shim. Do not edit.\n\nimport Library.Net.UnixOsLinux;\n\nvoid posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {{ linuxConfigureSocketNoSigpipe(fd, allowPeerReset); }}\n@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {{ return linuxWriteSocketNoSigpipe(fd, data); }}\n")
-render file;

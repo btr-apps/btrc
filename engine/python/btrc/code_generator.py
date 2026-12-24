@@ -23,7 +23,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import calls, holder, is_weak_expr, owns, runs_functions
+from .releases import calls, holder, is_weak_expr, owns
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -100,7 +100,7 @@ class Writer(Control):
             (self.preconditions if feature.contract == "precondition" else self.postconditions).append(core)
         self.queue_effect_hooks(core)
         emit = self.target.emit(core, self.types)
-        template, main = emit.named.get(name), emit.template
+        template, main = closure_emit.chosen(self, core, emit, name), emit.template
         if template is not None:
             saved_ret, saved_params, saved_weak = self.return_type, self.fn_params, self.in_weak
             saved_hooks = (self.fn_entered, self.in_inline, self.current_word, self.struct_info)
@@ -172,9 +172,7 @@ class Writer(Control):
         elif called and (lit := layout.emit_const_ctor(self, core, called)) is not None:
             return lit, 0, ""
         emit = self.target.emit(core, self.types)
-        template = emit.named.get(self.profile_tpl, emit.template) if self.profile_tpl else emit.template
-        if "calling" in emit.named and any(map(runs_functions, flow_analysis.every(core))):
-            template = emit.named["calling"]
+        template = closure_emit.chosen(self, core, emit)
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
         if core.feature.contract:
@@ -298,7 +296,7 @@ class Writer(Control):
             self.scopes.append([])
         if parameter.has("body") and self.fn_params:
             texts += closure_emit.box_params(self, self.fn_params)
-        saved_hook_state = self.enter_body_hooks(value, texts) if parameter.has("body") else None
+        saved_hook_state = self.enter_body_hooks(texts) if parameter.has("body") else None
         if parameter.has("body") and self.preconditions and not self.pre_done:
             texts += self.emit_contracts(self.preconditions)
         if branch:

@@ -54,8 +54,7 @@ symbols = [
 [[native.bindings]]
 module = "Library.GPU.RawMetalCA"
 os = ["macos", "ios", "ipados"]
-conventions = "metal_ca"
-conventions-file = "metal_ca.btrd"
+conventions = "apple"
 sdk-header = [
 	"QuartzCore/CATransaction.h",
 ]

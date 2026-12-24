@@ -1,20 +1,32 @@
 //! Permissions: sandbox capability allowlist and execution resource budgets.
 
+import Library.Core.Time.Duration;
+
 const i64 DEFAULT_MAX_INSTRUCTIONS = 100000;
 const i64 DEFAULT_MAX_CALL_DEPTH = 64;
 const i64 DEFAULT_MAX_MEMORY_ITEMS = 10000;
 
-/// Sandbox policy governing instruction budgets, call depth, allocations, mutations, and builtins.
+/// Sandbox policy governing instruction and time budgets, call depth, memory in use, mutations, builtins, and host functions.
 public class ScriptPermissions {
+	/// How many bytecode instructions one call from the host may run. Long work inside one instruction counts too: each list
+	/// item, and each 64 bytes of text, that a builtin or an operator goes through is like an instruction. Compiling a script
+	/// may take as much again: each 64 bytes of its source and each instruction made of them count as one.
 	public i64 maxInstructions = DEFAULT_MAX_INSTRUCTIONS;
 	public i64 maxCallDepth = DEFAULT_MAX_CALL_DEPTH;
+
+	/// How much memory the script may have in use at once, over all calls: values in lists and maps, variables of running
+	/// functions, and 64 bytes of text count as one each. Memory counts until nothing refers to it any more. A list that
+	/// holds itself counts until the cycle collector frees it.
 	public i64 maxMemoryItems = DEFAULT_MAX_MEMORY_ITEMS;
+	Duration? maxTime = null;
+	Function<i64()>? clock = null;
 	public bool allowMutation = true;
 	public bool allowAllBuiltins = true;
 	public Set<string> allowedBuiltins;
 	public Set<string> deniedBuiltins;
+	Set<string> granted = Set<string>();
 
-	/// Creates a permissions policy with safe defaults (100k instructions, depth 64, 10k items).
+	/// Creates a permissions policy with safe defaults (100k instructions, depth 64, 10k items, no host functions).
 	public ScriptPermissions() {
 		self.allowedBuiltins = Set<string>();
 		self.deniedBuiltins = Set<string>();
@@ -51,6 +63,8 @@ public class ScriptPermissions {
 		copy.maxInstructions = self.maxInstructions;
 		copy.maxCallDepth = self.maxCallDepth;
 		copy.maxMemoryItems = self.maxMemoryItems;
+		copy.maxTime = self.maxTime;
+		copy.clock = self.clock;
 		copy.allowMutation = self.allowMutation;
 		copy.allowAllBuiltins = self.allowAllBuiltins;
 		for name in self.allowedBuiltins {
@@ -59,7 +73,36 @@ public class ScriptPermissions {
 		for name in self.deniedBuiltins {
 			copy.deniedBuiltins.add(name);
 		}
+		for name in self.granted {
+			copy.granted.add(name);
+		}
 		return copy;
+	}
+
+	/// Stops a call from the host that takes longer than `limit`. `clock` gives the time in nanoseconds, and `Library.System`
+	/// has one: `permissions.limitTime(Duration.fromMillis(5), () => Clock.monotonicNanos())`. The time in host functions
+	/// counts, but they aren't stopped.
+	public void limitTime(Duration limit, Function<i64()> clock) {
+		if (limit.totalNanos <= 0) {
+			throw InvalidArgumentError("a script's time limit must be more than nothing");
+		}
+		self.maxTime = limit;
+		self.clock = clock;
+	}
+
+	/// Lets scripts call the host functions that need `permission`. Without it, such a call stops the script.
+	public void grant(string permission) {
+		self.granted.add(permission);
+	}
+
+	/// Takes `permission` away again.
+	public void revoke(string permission) {
+		self.granted.remove(permission);
+	}
+
+	/// Whether scripts may call the host functions that need `permission`.
+	public bool isGranted(string permission) {
+		return self.granted.has(permission);
 	}
 
 	/// Explicitly allows calling built-in function `name`.

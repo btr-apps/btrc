@@ -791,10 +791,8 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                      ["NSCollectionLayoutGroupCustomItem.zIndex"], ("NSArray", "NSCollectionLayoutGroupCustomItem", "NSObject")),
                     ("cg", "#include <CoreGraphics/CGPattern.h>\n", [], ("info", "context")),
                 ):
-                    hp = Path(td) / f"{nm}.h"
-                    hp.write_text(hdr)
-                    r = bind_c.CReader(self.convs["apple"], [Path(td)], type_ranges=self.tr)
-                    r.read_header(f"{nm}.h", hp)
+                    r = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+                    r.read_text(hdr, names=[])
                     for fb in clean:
                         self.assertFalse(fb in r.unit.types and r.unit.types[fb].kind == "unbindable", (nm, fb))
                     if syms:

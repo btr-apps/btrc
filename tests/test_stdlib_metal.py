@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from tests import real_headers  # noqa: E402
 from native_macos import live_metal  # noqa: E402
 
 
@@ -82,7 +83,7 @@ class TestStdlibMetal(unittest.TestCase):
                 "}\n"
             )
             for tgt in ("windows", "web"):
-                with self.subTest(target=tgt):
+                with self.subTest(target=tgt), real_headers.for_target(tgt, self):
                     r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
                     r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)

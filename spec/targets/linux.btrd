@@ -2,6 +2,7 @@
 
 @extends(c)
 @flags("-lpthread", "-ldl", stage = link)
+@flags("-Wl,--gc-sections", stage = link, profile = release)
 @predefined("_LP64", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608", "__ELF__", "__FLOAT128__",
 	"__FLT16_DECIMAL_DIG__=5", "__FLT16_DENORM_MIN__=5.9604644775390625e-8F16", "__FLT16_DIG__=3",
 	"__FLT16_EPSILON__=9.765625e-4F16", "__FLT16_HAS_DENORM__", "__FLT16_HAS_INFINITY__", "__FLT16_HAS_QUIET_NAN__",

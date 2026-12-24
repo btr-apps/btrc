@@ -23,23 +23,28 @@ symbols = [
 	"open", "close", "read", "write", "pread", "pwrite", "lseek", "fsync", "ftruncate",
 	"dup", "dup2", "pipe", "unlink", "rmdir", "symlink", "readlink", "getcwd", "chdir", "isatty",
 	"getpid", "getppid", "getuid", "geteuid", "getgid", "gethostname", "sysconf",
-	"stat", "lstat", "fstat", "mkdir", "chmod",
-	"opendir", "readdir",
+	"mkdir", "chmod",
+	"opendir", "fdopendir", "readdir",
 	"getenv", "setenv", "unsetenv",
 	"clock_gettime", "nanosleep",
 	"pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_unlock",
 	"pthread_cond_init", "pthread_cond_destroy", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_wait",
-	"posix_spawn", "posix_spawnp", "waitpid", "kill",
+	"posix_spawn", "posix_spawnp", "waitpid", "waitid", "kill",
 	"socket", "shutdown", "poll",
 	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND",
 	"EINTR", "ERANGE",
 	"SEEK_SET", "SEEK_CUR", "SEEK_END",
 	"S_IFMT", "S_IFDIR", "S_IFREG", "S_IFLNK",
-	"CLOCK_REALTIME", "CLOCK_MONOTONIC", "WNOHANG",
+	"CLOCK_REALTIME", "WNOHANG", "P_PID", "WEXITED", "WNOWAIT",
+	"STDIN_FILENO", "STDOUT_FILENO", "STDERR_FILENO",
 ]
 
 [native.bindings.overrides.open]
 variadic = ["mode_t"]
+
+# Nothing can be done about an error here: the descriptor is gone either way. `fsync` before it reports what matters.
+[native.bindings.overrides.close]
+status = "none"
 
 [native.bindings.overrides.getenv]
 result = "text"
@@ -51,12 +56,11 @@ status = "nullErrno"
 
 [native.bindings.overrides.opendir]
 status = "nullErrno"
+[native.bindings.overrides.fdopendir]
+status = "nullErrno"
 
 [native.bindings.overrides.readdir]
-status = "none"
-
-[native.bindings.overrides.nanosleep.parameters]
-arg1 = "nullable"
+status = "endErrno"
 
 [native.bindings.overrides.pthread_mutex_init]
 status = "nonZero"
@@ -103,23 +107,22 @@ arg0 = "out"
 arg2 = "nullable"
 arg3 = "nullable"
 
-[native.bindings.overrides.waitpid.parameters]
-arg1 = "out"
+# glibc gives these two results types with names of its own, which the convention doesn't know.
+[native.bindings.overrides.lseek]
+status = "errno"
+[native.bindings.overrides.waitpid]
+status = "errno"
+parameters = { arg1 = "out" }
+# It fails only for a clock that the system doesn't have, and every system has the ones that are asked for.
+[native.bindings.overrides.clock_gettime]
+status = "none"
+realtime = true
+parameters = { arg1 = "out" }
+[native.bindings.overrides.nanosleep.parameters]
+arg1 = "null"
 
 [native.bindings.overrides.poll.parameters]
 arg0 = "nullable"
-
-[[native.bindings.records]]
-name = "StatBuf"
-c-type = "struct stat"
-fields = [
-	{ name = "st_size", btrc = "size", type = "i64", read-only = true },
-	{ name = "st_mode", btrc = "mode", type = "u32", read-only = true },
-	{ name = "st_uid", btrc = "uid", type = "u32", read-only = true },
-	{ name = "st_gid", btrc = "gid", type = "u32", read-only = true },
-	{ name = "st_nlink", btrc = "links", type = "u64", read-only = true },
-	{ name = "st_mtime", btrc = "modifiedSec", type = "i64", read-only = true },
-]
 
 [[native.bindings.records]]
 name = "DirEntry"
@@ -133,10 +136,16 @@ fields = [
 [[native.bindings.records]]
 name = "Timespec"
 c-type = "struct timespec"
+by-value = true
 fields = [
 	{ name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },
 	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
 ]
+
+[[native.bindings.records]]
+name = "SignalInfo"
+c-type = "siginfo_t"
+fields = [{ name = "si_signo", btrc = "signalNumber", type = "i32", read-only = true }]
 
 [[native.bindings.records]]
 name = "PthreadMutex"
@@ -180,6 +189,108 @@ conventions = "posix"
 sdk-header = ["sys/eventfd.h", "sys/epoll.h", "sys/random.h"]
 symbols = ["eventfd", "EFD_NONBLOCK", "EFD_CLOEXEC", "epoll_create1", "EPOLL_CLOEXEC", "getrandom"]
 
+# The clock that stands still while the machine sleeps.
+[[native.bindings]]
+module = "Interop.Posix.RawClock"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["time.h"]
+symbols = ["CLOCK_UPTIME_RAW"]
+
+[[native.bindings]]
+module = "Interop.Posix.RawClock"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["time.h"]
+symbols = ["CLOCK_MONOTONIC"]
+
+# File metadata. Only the names of the fields differ between the systems.
+[[native.bindings]]
+module = "Interop.Posix.RawStat"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["sys/stat.h", "sys/param.h", "sys/mount.h"]
+symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+
+[native.bindings.overrides.stat.parameters]
+arg1 = "out"
+[native.bindings.overrides.lstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstatat.parameters]
+arg2 = "out"
+[native.bindings.overrides.statfs.parameters]
+arg1 = "out"
+
+[[native.bindings.records]]
+name = "FileStat"
+c-type = "struct stat"
+by-value = true
+fields = [
+	{ name = "st_size", btrc = "size", type = "i64" },
+	{ name = "st_mode", btrc = "mode", type = "u32" },
+	{ name = "st_uid", btrc = "uid", type = "u32" },
+	{ name = "st_gid", btrc = "gid", type = "u32" },
+	{ name = "st_nlink", btrc = "links", type = "u64" },
+	{ name = "st_dev", btrc = "device", type = "u64" },
+	{ name = "st_ino", btrc = "file", type = "u64" },
+	{ name = "st_mtimespec.tv_sec", btrc = "modifiedSec", type = "i64" },
+	{ name = "st_mtimespec.tv_nsec", btrc = "modifiedNsec", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "VolumeStat"
+c-type = "struct statfs"
+by-value = true
+fields = [
+	{ name = "f_bavail", btrc = "freeBlocks", type = "u64" },
+	{ name = "f_bsize", btrc = "blockSize", type = "u64" },
+]
+
+[[native.bindings]]
+module = "Interop.Posix.RawStat"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/stat.h", "sys/vfs.h"]
+symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+
+[native.bindings.overrides.stat.parameters]
+arg1 = "out"
+[native.bindings.overrides.lstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstatat.parameters]
+arg2 = "out"
+[native.bindings.overrides.statfs.parameters]
+arg1 = "out"
+
+[[native.bindings.records]]
+name = "FileStat"
+c-type = "struct stat"
+by-value = true
+fields = [
+	{ name = "st_size", btrc = "size", type = "i64" },
+	{ name = "st_mode", btrc = "mode", type = "u32" },
+	{ name = "st_uid", btrc = "uid", type = "u32" },
+	{ name = "st_gid", btrc = "gid", type = "u32" },
+	{ name = "st_nlink", btrc = "links", type = "u64" },
+	{ name = "st_dev", btrc = "device", type = "u64" },
+	{ name = "st_ino", btrc = "file", type = "u64" },
+	{ name = "st_mtim.tv_sec", btrc = "modifiedSec", type = "i64" },
+	{ name = "st_mtim.tv_nsec", btrc = "modifiedNsec", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "VolumeStat"
+c-type = "struct statfs"
+by-value = true
+fields = [
+	{ name = "f_bavail", btrc = "freeBlocks", type = "u64" },
+	{ name = "f_frsize", btrc = "blockSize", type = "u64" },
+]
+
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = ["Fd.btrc", "FileSystem.btrc", "Process.btrc", "Sync.btrc"]
@@ -187,3 +298,13 @@ modules = ["Fd.btrc", "FileSystem.btrc", "Process.btrc", "Sync.btrc"]
 [[platform.modules]]
 os = ["linux", "android"]
 modules = ["LinuxExtra.btrc"]
+
+[[platform.modules]]
+module = "Interop.Posix.UptimeClock"
+os = ["macos", "ios", "ipados"]
+file = "UptimeClockApple.btrc"
+
+[[platform.modules]]
+module = "Interop.Posix.UptimeClock"
+os = ["linux", "android"]
+file = "UptimeClockLinux.btrc"

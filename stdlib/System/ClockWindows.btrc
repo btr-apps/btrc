@@ -1,0 +1,92 @@
+//! The clocks of Windows, which don't allocate, and waiting on a timer, whose handle is one allocation.
+
+import Interop.Windows.Win32;
+import Library.Core.Time.Duration;
+import Library.System.Error;
+import Library.System.RawWinFs;
+import Library.System.RawWinPseudo;
+
+const u64 WIN32_EPOCH_DIFF_100NS = 116444736000000000;
+const i64 WIN32_NANOS_PER_100NS = 100;
+
+/// `ticks` of a counter with `perSecond` ticks in a second, in nanoseconds. Dividing whole numbers could throw, which audio and frame
+/// code can't have, so floating-point numbers divide, and the seconds are then set right with whole numbers.
+@inline @realtime i64 qpcTicksToNanos(i64 ticks, i64 perSecond) {
+	if (ticks <= 0 || perSecond <= 0) {
+		return 0;
+	}
+	i64 seconds = i64(f64(ticks) / f64(perSecond));
+	i64 rest = ticks - seconds * perSecond;
+	if (rest < 0) {
+		seconds -= 1;
+		rest += perSecond;
+	}
+	return Math.satAdd(Math.satMul(seconds, NANOS_PER_SECOND), i64(f64(rest) * f64(NANOS_PER_SECOND) / f64(perSecond)));
+}
+
+/// Converts a Win32 `FILETIME` (`100ns` ticks since 1601-01-01) into Unix epoch nanoseconds.
+@inline @realtime i64 filetimeToUnixNanos(u32 low, u32 high) {
+	u64 ticks = (u64(high) << 32) | u64(low);
+	if (ticks <= WIN32_EPOCH_DIFF_100NS) {
+		return 0;
+	}
+	u64 unix100 = ticks - WIN32_EPOCH_DIFF_100NS;
+	return unix100 > u64(I64_MAX) ? I64_MAX : Math.satMul(i64(unix100), WIN32_NANOS_PER_100NS);
+}
+
+/// Monotonic clock reading in nanoseconds backed by by-value `QueryPerformanceCounter` / `QueryPerformanceFrequency` (zero heap allocations).
+@realtime i64 platformMonotonicNanos() {
+	return qpcTicksToNanos(performanceCounter(), performanceFrequency());
+}
+
+/// Real-time wall clock in nanoseconds since the Unix epoch backed by by-value `GetSystemTimePreciseAsFileTime` (zero heap allocations).
+@realtime i64 platformRealtimeNanos() {
+	WinFileTime ft = GetSystemTimePreciseAsFileTime();
+	return filetimeToUnixNanos(ft.low, ft.high);
+}
+
+/// Waits once for `nanos` nanoseconds, on a timer that ends within about half a millisecond of its time. Windows before
+/// version 1803 refuses that kind, and its other timers end with a tick of the system, of which there are 64 in a second.
+void waitOnTimer(i64 nanos) {
+	u32 access = u32(TIMER_MODIFY_STATE() | SYNCHRONIZE());
+	WinPseudoHandle? precise = CreateWaitableTimerExW(u32(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION()), access);
+	WinPseudoHandle? timer = precise != null ? precise : CreateWaitableTimerExW(0, access);
+	if (timer == null) {
+		throw SystemError.fromWin32("CreateWaitableTimerExW", i32(GetLastError()));
+	}
+	try {
+		// A time below zero counts from now.
+		WinDueTime due = WinDueTime();
+		due.hundredNanos = -((nanos - 1) / WIN32_NANOS_PER_100NS + 1);
+		SetWaitableTimer(timer, due, 0, 0);
+		if (WaitForSingleObject(timer, u32(INFINITE())) != u32(WAIT_OBJECT_0())) {
+			throw SystemError.fromWin32("WaitForSingleObject", i32(GetLastError()));
+		}
+	} finally {
+		CloseHandle(timer);
+	}
+}
+
+/// Suspends the calling thread for at least `nanos` nanoseconds. A timer and the clock may disagree a little, so it asks the clock.
+void platformSleepNanos(i64 nanos) {
+	i64 deadline = Math.satAdd(platformMonotonicNanos(), nanos);
+	i64 left = nanos;
+	try {
+		while (left > 0) {
+			waitOnTimer(left);
+			left = deadline - platformMonotonicNanos();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Suspends the calling thread for up to `millis` milliseconds in the Windows kernel (`@noThrow @send`).
+@noThrow @send void platformWaitMillisSend(i64 millis) {
+	if (millis <= 0) {
+		return;
+	}
+	try {
+		waitOnTimer(Math.satMul(millis, NANOS_PER_MILLI));
+	} catch (IError ignored) {}
+}

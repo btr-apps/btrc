@@ -128,6 +128,17 @@ i64 run(string name, i64 items, i64 rounds) {
 		} else if (name == "copy 64 bytes") {
 			others.tryCopyRange(0, bytes, 0, items * 64);
 			sum += i64(others[round % items]);
+		} else if (name == "multiply 128 bits") {
+			u64 mixed = u64(round);
+			for (i64 i = 0; i < items; i += 1) {
+				var (high, low) = Math.mulU64Wide(mixed + u64(i), 0x9E3779B97F4A7C15);
+				mixed = high ^ low;
+			}
+			sum += i64(mixed & 1);
+		} else if (name == "round to whole") {
+			f64 total = 0.0;
+			for (i64 i = 0; i < items; i += 1) { total += Math.round(f64(i) * 0.37 + f64(round)); }
+			sum += i64(total);
 		}
 	}
 	return sum;
@@ -140,7 +151,8 @@ void main() {
 """
 CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set number", "Vector set object",
          "Vector set string", "Array set number", "Map set", "Map get", "new map", "f-string", "text + text", "find text",
-         "FlatIntMap set", "Deque turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes")
+         "FlatIntMap set", "Deque turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes",
+         "multiply 128 bits", "round to whole")
 BUILD = """import json, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], jobs=int(sys.argv[3]), profile="release")

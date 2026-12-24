@@ -3,6 +3,7 @@
 @extends(c)
 @flags("-D_DARWIN_C_SOURCE")
 @flags("-lpthread", stage = link)
+@flags("-Wl,-dead_strip", stage = link, profile = release)
 @flags("-undefined", "dynamic_lookup", profile = patch)
 @predefined("TARGET_IPHONE_SIMULATOR=0", "TARGET_OS_DRIVERKIT=0", "TARGET_OS_EMBEDDED=0", "TARGET_OS_IOS=0",
 	"TARGET_OS_IPHONE=0", "TARGET_OS_LINUX=0", "TARGET_OS_MAC", "TARGET_OS_MACCATALYST=0", "TARGET_OS_NANO=0",
