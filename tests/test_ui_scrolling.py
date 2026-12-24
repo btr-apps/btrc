@@ -252,8 +252,7 @@ void main() {
 """, UI), [f"{name}: true 0 frames allocated, 0 at most"
            for name in ("list", "list by the pixel", "grid", "strip", "tree", "log")])
 
-    # Each string literal makes an object, and nothing else does while no new row comes in.
-    @unittest.expectedFailure
+    # Showing a new row makes 7 objects for its native text, and nothing else allocates.
     @live_macos
     def test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows(self):
         self.assertEqual(self.lines("""import Library.Testing.Measure;
