@@ -3,11 +3,15 @@
 import Library.System.{Clock, Directory, Env, Error, File, Path, Process, Terminal};
 import SystemChecks.ConsoleWindow;
 
+/// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
+const i64 LONGEST_READ_MILLIS = 300000;
+
 /// Reads `path` until a file `stop` appears. Returns 0 if each read found one whole content: 100,000 times the same letter.
 i32 readUntil(string path, string stop) {
 	i32 reads = 0;
 	i32 failed = 0;
-	while (!File.exists(stop)) {
+	i64 end = Clock.monotonicMillis() + LONGEST_READ_MILLIS;
+	while (!File.exists(stop) && Clock.monotonicMillis() < end) {
 		reads += 1;
 		try {
 			string text = File.readText(path);
