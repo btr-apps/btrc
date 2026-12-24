@@ -4,6 +4,7 @@
 """
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -257,6 +258,39 @@ class PackageCache(unittest.TestCase):
         self.write(self.app, {"btrc.toml": '[package]\nname = "App"\nstdlib = ["Library.Core"]\n\n[dependencies]\n'
                                            'Shapes = { path = "../One" }\nDoors = { path = "../Doors" }\n'})
         self.refuses("a program has one Shapes: App wants ../One, and Doors wants ../Two")
+
+    @unittest.expectedFailure
+    def test_what_the_bindings_of_a_fetched_package_read(self):
+        """The author of a program can name any file of the computer. A package from a repository names its own, and the
+        headers that the SDK has."""
+        self.write(self.root, {"elsewhere/size.h": "static inline int size(void) { return 7; }\n"})
+        bound = '\n[[native.bindings]]\nmodule = "{}.Raw"\nconventions = "c"\nheader = ["size.h"]\nsymbols = ["size"]\n'
+        rooms = "import {}.Raw;\n\npublic i64 room() {{\n\treturn size();\n}}\n"
+        head = (self.shapes / "btrc.toml").read_text()
+        files = {"native/size.h": "static inline int size(void) { return 5; }\n", "Rooms.btrc": rooms.format("Shapes")}
+        inside = head + bound.format("Shapes")
+        self.publish(self.shapes, {**files, "btrc.toml": f'{inside}include-dirs = [".", "native"]\n'}, "v5")
+        self.uses("Shapes", "v5")
+        self.prints("5")
+        outside = f"{self.root}/elsewhere"
+        for n, (key, value) in enumerate((
+                ("header", f"{outside}/size.h"), ("header", "native/../../../elsewhere/size.h"),
+                ("sdk-header", f"{outside}/size.h"), ("include-dirs", outside), ("include-dirs", "native/.."),
+                ("conventions-file", f"{outside}/c.btrd"))):
+            with self.subTest(key, value=value):
+                said = value if key == "conventions-file" else [value]
+                text = inside.replace('header = ["size.h"]\n', "") if key == "header" else inside
+                self.publish(self.shapes, {**files, "btrc.toml": f"{text}{key} = {json.dumps(said)}\n"}, f"v6.{n}")
+                self.uses("Shapes", f"v6.{n}")
+                self.refuses(f"'{value}' in 'native.bindings.{key}' isn't a path that stays in its folder")
+        # A package in a folder of this computer is the author's own.
+        self.write(self.root / "Doors", {"btrc.toml": f'[package]\nname = "Doors"\n{bound.format("Doors")}'
+                                                      f'include-dirs = ["{outside}"]\n',
+                                         "Rooms.btrc": rooms.format("Doors")})
+        self.write(self.app, {"btrc.toml": '[package]\nname = "App"\nstdlib = ["Library.Core"]\n\n[dependencies]\n'
+                                           'Doors = { path = "../Doors" }\n',
+                              "Program.btrc": "import Doors.Rooms;\n\nvoid main() {\n\tConsole.print(room());\n}\n"})
+        self.prints("7")
 
     def test_packages_inside_one_repository(self):
         self.publish(self.shapes, {
