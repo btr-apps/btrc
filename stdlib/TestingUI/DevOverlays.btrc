@@ -12,7 +12,6 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 
-const f64 NANOS_PER_SEC_F64 = 1000000000.0;
 const f64 NANOS_PER_MS_F64 = 1000000.0;
 const f64 BYTES_PER_MIB_F64 = 1048576.0;
 const f64 MAX_FORMAT_TENTHS_ABS = 900000000000000000.0;
@@ -34,7 +33,7 @@ const f64 MAX_FORMAT_TENTHS_ABS = 900000000000000000.0;
 public class TelemetryOverlay implements IUiWidget {
 	private u64 rootH;
 	private u64 titleH;
-	private u64 fpsH;
+	private u64 meanH;
 	private u64 p99H;
 	private u64 hitchesH;
 	private u64 allocsH;
@@ -54,7 +53,7 @@ public class TelemetryOverlay implements IUiWidget {
 		u64 surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "root"));
 		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
 		u64 titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
-		u64 fpsLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "fps"));
+		u64 meanLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "mean"));
 		u64 p99Lbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "p99"));
 		u64 hitchLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "hitches"));
 		u64 allocLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "allocs"));
@@ -62,7 +61,7 @@ public class TelemetryOverlay implements IUiWidget {
 
 		self.rootH = surf;
 		self.titleH = titleLbl;
-		self.fpsH = fpsLbl;
+		self.meanH = meanLbl;
 		self.p99H = p99Lbl;
 		self.hitchesH = hitchLbl;
 		self.allocsH = allocLbl;
@@ -80,8 +79,8 @@ public class TelemetryOverlay implements IUiWidget {
 		f64 headPt = f64(typeScaleSize(TypeScale.Caption));
 		host.tree.setText(titleLbl, title);
 		host.tree.setFontSize(titleLbl, headPt);
-		host.tree.setText(fpsLbl, "FPS --");
-		host.tree.setFontSize(fpsLbl, headPt);
+		host.tree.setText(meanLbl, "Mean --");
+		host.tree.setFontSize(meanLbl, headPt);
 		host.tree.setText(p99Lbl, "P99 --");
 		host.tree.setFontSize(p99Lbl, headPt);
 		host.tree.setText(hitchLbl, "Hitches --");
@@ -93,7 +92,7 @@ public class TelemetryOverlay implements IUiWidget {
 
 		host.appendChild(surf, grid);
 		host.appendChild(grid, titleLbl);
-		host.appendChild(grid, fpsLbl);
+		host.appendChild(grid, meanLbl);
 		host.appendChild(grid, p99Lbl);
 		host.appendChild(grid, hitchLbl);
 		host.appendChild(grid, allocLbl);
@@ -107,7 +106,7 @@ public class TelemetryOverlay implements IUiWidget {
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 fpsLabelHandle { get => self.fpsH; }
+	@inline @realtime public u64 meanLabelHandle { get => self.meanH; }
 	@inline @realtime public u64 frameTimeLabelHandle { get => self.p99H; }
 	@inline @realtime public u64 hitchesLabelHandle { get => self.hitchesH; }
 	@inline @realtime public u64 allocsLabelHandle { get => self.allocsH; }
@@ -123,22 +122,25 @@ public class TelemetryOverlay implements IUiWidget {
 		}
 	}
 
-	/// Updates live HUD labels from `TelemetryStats` and an optional `ProcessSnapshot`.
+	/// Shows how long the work of a frame took, on average and for the slowest 1 in 100, how many frames were late, and
+	/// what the app allocated and holds. What wasn't measured is `--`.
 	public void update(ControlHost host, TelemetryStats stats, ProcessSnapshot? proc = null) {
 		if (!host.tree.isValid(self.rootH)) {
 			return;
 		}
-		string hzTxt = formatTenths(stats.displayRefreshHz);
-		if (stats.sampleCount > 0 && stats.meanNs > 0) {
-			f64 fps = NANOS_PER_SEC_F64 / f64(stats.meanNs);
-			host.tree.setText(self.fpsH, f"FPS {formatTenths(fps)} / {hzTxt}Hz");
-		} else {
-			host.tree.setText(self.fpsH, f"FPS -- / {hzTxt}Hz");
-		}
-		f64 p99Ms = f64(stats.p99Ns) / NANOS_PER_MS_F64;
 		f64 budgetMs = f64(stats.frameBudgetNs) / NANOS_PER_MS_F64;
-		host.tree.setText(self.p99H, f"P99 {formatTenths(p99Ms)}ms / {formatTenths(budgetMs)}ms");
-		host.tree.setText(self.hitchesH, f"Hitches {stats.hitchCount}");
+		i64? p99Ns = stats.timedP99Ns;
+		if (p99Ns != null) {
+			host.tree.setText(self.meanH, f"Mean {formatTenths(f64(stats.meanNs) / NANOS_PER_MS_F64)}ms / {formatTenths(stats.displayRefreshHz)}Hz");
+			host.tree.setText(self.p99H, f"P99 {formatTenths(f64(p99Ns) / NANOS_PER_MS_F64)}ms / {formatTenths(budgetMs)}ms");
+			host.tree.setText(self.hitchesH, f"Hitches {stats.hitchCount}");
+			self.hitchTone = stats.hitchCount == 0 ? ColorToken.Success : ColorToken.Danger;
+		} else {
+			host.tree.setText(self.meanH, "Mean --");
+			host.tree.setText(self.p99H, f"P99 -- / {formatTenths(budgetMs)}ms");
+			host.tree.setText(self.hitchesH, "Hitches --");
+			self.hitchTone = ColorToken.TextSecondary;
+		}
 		host.tree.setText(self.allocsH, f"Allocs {Measure.text(stats.maxAllocDelta)}");
 		if (proc != null) {
 			f64 rssMib = f64(proc.rssBytes) / BYTES_PER_MIB_F64;
@@ -146,7 +148,6 @@ public class TelemetryOverlay implements IUiWidget {
 		} else {
 			host.tree.setText(self.rssH, "RSS --");
 		}
-		self.hitchTone = stats.hitchCount == 0 ? ColorToken.Success : ColorToken.Danger;
 		self.allocTone = stats.maxAllocDelta == 0 ? ColorToken.Success : ColorToken.Warning;
 		host.tree.setForeground(self.hitchesH, themeColorRgba(self.mode, self.hitchTone));
 		host.tree.setForeground(self.allocsH, themeColorRgba(self.mode, self.allocTone));
@@ -169,7 +170,7 @@ public class TelemetryOverlay implements IUiWidget {
 		u32 pri = themeColorRgba(themeMode, ColorToken.TextPrimary);
 		u32 sec = themeColorRgba(themeMode, ColorToken.TextSecondary);
 		host.tree.setForeground(self.titleH, pri);
-		host.tree.setForeground(self.fpsH, pri);
+		host.tree.setForeground(self.meanH, pri);
 		host.tree.setForeground(self.p99H, pri);
 		host.tree.setForeground(self.hitchesH, themeColorRgba(themeMode, self.hitchTone));
 		host.tree.setForeground(self.allocsH, themeColorRgba(themeMode, self.allocTone));

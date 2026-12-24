@@ -56,6 +56,15 @@ public struct KeyName {
 
 	@inline @realtime bool isNone { get => (self.high | self.low) == 0; }
 
+	/// Whether the name is one character, such as `z` or `é`, and not a word such as `tab`.
+	@realtime bool isOneCharacter { get {
+		i64 characters = 0;
+		for (u64 rest = self.low; rest != 0; rest >>= 8) {
+			characters += (rest & 0xC0) != 0x80 ? 1 : 0; // the other bytes of a character in UTF-8 are 10xxxxxx
+		}
+		return self.high == 0 && characters == 1;
+	} }
+
 	/// The name as text.
 	public string toString() {
 		StringBuilder made = StringBuilder();
@@ -99,6 +108,10 @@ public struct KeyChord {
 
 	/// The key's name in lower case.
 	public string key { get => self.name.toString(); }
+
+	/// Whether the key types a character: it has a name of one character, or is the space bar, and no modifier but Shift is
+	/// held with it.
+	public bool isCharacter { get => (self.modifiers & ~MODIFIER_SHIFT) == 0 && (self.name.isOneCharacter || self.name == KeyName.of("space")); }
 
 	/// Reads a chord such as `"Primary+Shift+Z"`, `"Cmd+K"`, `"Ctrl+0"` or `"Escape"`. Null when a modifier isn't known,
 	/// or when the key has no name or one longer than 16 bytes. Reading a chord allocates nothing.
@@ -204,6 +217,11 @@ struct KeyBinding {
 public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo = 3, FocusNext = 4, FocusPrev = 5, Cancel = 6, Activate = 7 }
 
 /// Keyboard shortcut registry dispatching chords to `Library.Core.Commands.CommandDispatcher` and focus traversal.
+///
+/// Who gets a key, first to last: Escape, Tab and Shift+Tab, the app's own bindings, undo and redo, and then the control
+/// with the focus, which Space and Return click. So in an app that binds Space to play and pause, Space does that also when
+/// a button has the focus, and Return still clicks the button. In an app that binds neither, both click it. `UiSession`
+/// keeps a character that is typed into a field from all of them.
 public class Keymap {
 	Vector<KeyBinding> bindings;
 	KeyChord undoChord;

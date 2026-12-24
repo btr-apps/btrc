@@ -176,6 +176,8 @@ def check(checker, declaration: Core) -> None:
         if feat.callable == "statements" and node.closure is not None:
             sub = Env({c: cur.iv[c] for c in node.closure.get("captures", ()) if not c.boxed and c in cur.iv})
             walk_code(next(v for p, v in zip(feat.parameters, node.values) if p.has("body")), sub, None)
+            if may_mutate_props(node, checker):
+                drop_matching(cur, lambda k: isinstance(k, tuple))
             return
         if feat.callable in ("reference", "bound"):
             for p, v in zip(feat.parameters, node.values):
@@ -186,6 +188,8 @@ def check(checker, declaration: Core) -> None:
             if fn_v is not None and fn_v.get("param_ranges"):
                 raise CheckError(node.word, "E0142",
                                  f"'{fn_v['name']}' has range constraints and can't be used as a function value")
+            if may_mutate_props(node, checker):
+                drop_matching(cur, lambda k: isinstance(k, tuple))
             return
         if feat.condition is not None:
             c_idx = feat.order[feat.condition]
@@ -202,12 +206,14 @@ def check(checker, declaration: Core) -> None:
                         if changes(sub_node, checker):
                             drop_matching(cur, lambda k: isinstance(k, tuple))
             return
-        for v in node.values:
-            if isinstance(v, (Core, list)):
-                walk_expr(v, cur)
-        if feat.callable == "apply":
-            drop_matching(cur, lambda k: isinstance(k, tuple))
-        elif (parts := call_parts(node)) is not None:
+        operands = [v for v in node.values if isinstance(v, (Core, list))]
+        for n, v in enumerate(operands):
+            # A read without a check can run after a later operand, because only what can throw goes before a statement.
+            if any(changes(later, checker) for later in operands[n + 1:]):
+                drop_matching(cur, lambda k: isinstance(k, tuple))
+            walk_expr(v, cur)
+        orig_proven = ()
+        if (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
             fn = devirtualize_inline(node, fn_idx, fn, recv, cur, checker)
             ml = recv if isinstance(recv, Local) else layout.root_value_local(checker.types, recv)
@@ -232,10 +238,10 @@ def check(checker, declaration: Core) -> None:
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
-            if may_mutate_props(node, checker, orig_proven):
-                drop_matching(cur, lambda k: isinstance(k, tuple))
         if feat.assigns:
             apply_assigns(node, cur, checker)
+        elif may_mutate_props(node, checker, orig_proven):
+            drop_matching(cur, lambda k: isinstance(k, tuple))
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:
         if isinstance(code, list):

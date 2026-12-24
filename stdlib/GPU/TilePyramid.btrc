@@ -135,7 +135,8 @@ public class TilePyramidCache {
 	BlockingQueue<PendingTileUpload> readyQueue;
 	Vector<PendingTileUpload> deferredUploads;
 	Vector<PendingTileUpload> deferredScratch;
-	Map<i64, TileKey> slotKeys;
+	/// The tile in each slot.
+	Vector<TileKey?> slotKeys;
 	bool closedFlag = false;
 
 	/// Creates a tile pyramid cache with `maxSlots` recycled slots, `maxMemoryBytes` LRU weight budget,
@@ -148,13 +149,14 @@ public class TilePyramidCache {
 			throw InvalidArgumentError("TilePyramidCache lane out of WorkScheduler laneCount");
 		}
 		SlotPool<TileEntry> pool = SlotPool<TileEntry>(maxSlots);
-		Map<i64, TileKey> keys = Map<i64, TileKey>();
+		Vector<TileKey?> keys = Vector<TileKey?>(maxSlots);
+		keys.resize(maxSlots, null);
 		WeightedCache<TileKey, TileEntry> cache = WeightedCache<TileKey, TileEntry>(maxMemoryBytes, (TileKey evictedKey, TileEntry evictedEntry) => {
 			i64 evSlot = evictedEntry.slotIndex;
 			TileKey? curKey = keys[evSlot];
 			if (curKey == evictedKey) {
 				pool.releaseSlot(evSlot);
-				keys.remove(evSlot);
+				keys[evSlot] = null;
 			}
 		});
 		self.slotPool = pool;
@@ -240,7 +242,8 @@ public class TilePyramidCache {
 		return self.byteCache[key];
 	}
 
-	private bool commitRefinement(TileKey key, TileLodState lod, i64 viewportGen, MemoryRange<u8> pixels) {
+	/// Whether a refinement is still wanted, and has room in an empty cache.
+	private bool isWanted(TileKey key, TileLodState lod, i64 viewportGen, MemoryRange<u8> pixels) {
 		if (lod == TileLodState.Empty) {
 			return false;
 		}
@@ -252,7 +255,16 @@ public class TilePyramidCache {
 			return false;
 		}
 		TileEntry? cur = self.byteCache.peek(key);
-		if (cur != null && tileLodRank(cur.lod) >= tileLodRank(lod)) {
+		return cur == null || tileLodRank(cur.lod) < tileLodRank(lod);
+	}
+
+	private bool commitRefinement(TileKey key, TileLodState lod, i64 viewportGen, MemoryRange<u8> pixels) {
+		if (!self.isWanted(key, lod, viewportGen, pixels)) {
+			return false;
+		}
+		// Making the entry can run a destructor that refines a tile, so it has no slot yet, and everything is read after it.
+		TileEntry entry = TileEntry(key, lod, -1, 0, viewportGen, pixels);
+		if (!self.isWanted(key, lod, viewportGen, pixels)) {
 			return false;
 		}
 		var (slot, slotGen) = self.slotPool.acquireSlot(key.packedKey);
@@ -262,19 +274,27 @@ public class TilePyramidCache {
 		TileKey? displaced = self.slotKeys[slot];
 		if (displaced != null && displaced != key) {
 			self.byteCache.remove(displaced);
-			self.slotKeys.remove(slot);
+			self.slotKeys[slot] = null;
 		}
-		TileEntry entry = TileEntry(key, lod, slot, slotGen, viewportGen, pixels);
-		bool kept = self.byteCache.put(key, entry, pixels.length);
+		entry.slotIdx = slot;
+		entry.slotGen = slotGen;
+		bool kept = false;
+		try {
+			kept = self.byteCache.put(key, entry, pixels.length);
+		} finally {
+			// Without memory a tile that was there stays, with its slot. A new one gives the slot back.
+			if (!self.byteCache.has(key)) {
+				self.slotKeys[slot] = null;
+				self.slotPool.releaseSlot(slot);
+			}
+		}
 		if (!kept) {
-			self.slotPool.releaseSlot(slot);
-			self.slotKeys.remove(slot);
 			return false;
 		}
 		if (!self.slotPool.commit(slot, slotGen, entry)) {
 			self.byteCache.remove(key);
+			self.slotKeys[slot] = null;
 			self.slotPool.releaseSlot(slot);
-			self.slotKeys.remove(slot);
 			self.staleDropped += 1;
 			return false;
 		}

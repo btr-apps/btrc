@@ -1,0 +1,433 @@
+//! KeyTable: what `Map` and `Set` share, keys in insertion order and the hash table that finds them.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Error;
+import Library.Core.IHashable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+import Library.Core.Vector;
+
+/// Up to this many keys are found by their tags, without a hash table.
+const i64 KEY_TABLE_TAGS = 8;
+/// The most keys that a table of 2^32 slots has room for.
+const i64 KEY_TABLE_MAX = i64(3) << 30;
+/// The half of a slot that holds the key's index plus 1. The other half holds the upper half of its hash.
+const u64 KEY_TABLE_INDEX = 0xFFFFFFFF;
+/// How often a search starts again when the program's code changes the table during it.
+const i64 KEY_TABLE_ATTEMPTS = 100;
+/// The lowest and the highest bit of each byte.
+const u64 EACH_BYTE_LOW = 0x0101010101010101;
+const u64 EACH_BYTE_HIGH = 0x8080808080808080;
+
+/// Keys in insertion order, and an open-addressing hash table with linear probing that finds the index of a key.
+///
+/// A slot of the table holds half of a key's hash and its index, so a search seldom reads another key, and a larger
+/// table is made from the slots alone. Up to 8 keys need no table: `tags` has a byte with 7 bits of each key's hash,
+/// and a search compares all of them at once. Removing a key moves the slots behind it back, so the table has no
+/// tombstones.
+///
+/// With a table, a removed key leaves its index empty, so that no other key moves. Behind the slots is a list of the
+/// empty indices, two numbers for each 64 indices: a bit for each empty one, and room for how many are empty before
+/// them, which only `compact` uses. It closes the gaps when the room runs out or somebody asks for a key by its number.
+/// The last index is never empty. `Map` keeps the value of a key at the key's index in storage of its own, and moves it
+/// with the key.
+///
+/// The `==` and `hashCode` of a key and the destructors are the program's code, and can change the table while it uses
+/// them. `changes` counts whatever gives a key another index or slot, and `find` starts again when it finds it changed.
+/// After its last look at `changes` nothing runs the program's code, so what it returns is right until the caller calls
+/// a key's `==` or `hashCode`, lets a key or value go, or makes an object. `insert`, `takeOut` and `compact` do none of
+/// that.
+abstract class KeyTable<K : IEquatable> {
+	Storage<K> keyStorage;
+	Storage<u64> slots;
+	/// The number of slots minus 1, or 0 when there is no table.
+	u64 mask;
+	i64 gaps = 0;
+	u64 tags = 0;
+	i64 changes = 0;
+
+	KeyTable(i64 capacity) {
+		self.keyStorage = Storage.withRoom<K>(capacity);
+		i64 count = KeyTable.slotCount<K>(capacity);
+		self.slots = KeyTable.freeSlots<K>(count);
+		self.mask = count == 0 ? 0 : u64(count - 1);
+	}
+
+	/// How many entries there are.
+	@inline @realtime @range(min = 0) public i64 length { get => self.keyStorage.count - self.gaps; }
+
+	/// Whether there are no entries.
+	@inline @realtime public bool isEmpty { get => self.keyStorage.count == 0; }
+
+	/// Moves the values to storage with room for `capacity`, or throws and changes nothing.
+	abstract void growValues(i64 capacity);
+
+	/// Moves `count` values down to an index, after which the values end.
+	@noThrow abstract void moveValues(i64 to, i64 from, i64 count);
+
+	/// Ends all values.
+	@noThrow abstract void endValues();
+
+	/// How many slots a table for `capacity` keys has: at most three quarters of them are in use.
+	private static i64 slotCount(i64 capacity) {
+		if (capacity > KEY_TABLE_MAX) {
+			throw OutOfMemory(capacity);
+		}
+		return capacity <= KEY_TABLE_TAGS ? 0 : i64(Math.nextPow2(u64(capacity + (capacity + 2) / 3)));
+	}
+
+	/// Free slots, and no empty index behind them.
+	private static Storage<u64> freeSlots(i64 count) {
+		return Storage.zeroed<u64>(count == 0 ? 0 : count + (count / 64 + 1) * 2);
+	}
+
+	/// C compilers make a memset of this loop.
+	@noThrow private static void fillWithZero(Address<u64> slots, i64 first, i64 end) {
+		for (i64 slot = first; slot < end; slot += 1) {
+			Memory.initialize(slots, slot, 0);
+		}
+	}
+
+	/// Spreads a hash over all bits, of which a slot has the upper half and a tag the upper 7.
+	@noThrow @inline private static u64 mix(u64 hash) {
+		return (hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15;
+	}
+
+	/// The hash of a key, spread over all bits. It is a method of its own, because an error is looked for after a call.
+	@inline private static u64 hashOf(K key) {
+		return KeyTable.mix<K>(@hashWith<IHashable>(key));
+	}
+
+	/// The hash of the key at an index, for a table's first slots.
+	u64 hashAt(i64 index) {
+		return KeyTable.hashOf<K>(Memory.read(self.keyStorage.start, index));
+	}
+
+	@noThrow @inline private static u64 tagOf(u64 hash) {
+		return hash >> 56 | 0x80;
+	}
+
+	/// Finds a key, and returns its slot, or its index while there is no table, and the hash. For a key that isn't there it
+	/// returns the complement of the free slot where the key belongs. Two keys are the same if they are equal, or if
+	/// neither equals itself, as NaN. Another key is read only when half of its hash, or its tag, is the same.
+	@inline (i64, u64) find(K key) {
+		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
+			u64 hash = KeyTable.hashOf<K>(key);
+			i64 changes = self.changes;
+			if (self.mask == 0) {
+				u64 differ = self.tags ^ KeyTable.tagOf<K>(hash) * EACH_BYTE_LOW;
+				u64 equal = (differ - EACH_BYTE_LOW) & ~differ & EACH_BYTE_HIGH;
+				while (equal != 0) {
+					u64 lowest = equal & (0 - equal);
+					i64 index = i64((((lowest - 1) & EACH_BYTE_LOW) * EACH_BYTE_LOW) >> 56) - 1;
+					bool isSame = false;
+					{
+						K other = Memory.read(self.keyStorage.start, index);
+						isSame = other == key || (!(key == key) && !(other == other));
+					}
+					if (self.changes != changes) {
+						break;
+					}
+					if (isSame) {
+						return (index, hash);
+					}
+					equal ^= lowest;
+				}
+				if (equal == 0) {
+					return (-1, hash);
+				}
+				continue;
+			}
+			u64 slot = KeyTable.home<K>(hash, self.mask);
+			while (true) {
+				u64 entry = Memory.read(self.slots.start, i64(slot));
+				if (entry == 0) {
+					return (~i64(slot), hash);
+				}
+				i64 index = i64(entry & KEY_TABLE_INDEX) - 1;
+				if ((entry ^ hash) >> 32 == 0) {
+					bool isSame = false;
+					{
+						K other = Memory.read(self.keyStorage.start, index);
+						isSame = other == key || (!(key == key) && !(other == other));
+					}
+					if (self.changes != changes) {
+						break;
+					}
+					if (isSame) {
+						return (i64(slot), hash);
+					}
+				}
+				slot = (slot + 1) & self.mask;
+			}
+		}
+		return (self.giveUp(), 0);
+	}
+
+	i64 giveUp() {
+		throw StateError("the == or hashCode of a key changes the container each time it is called");
+	}
+
+	/// The slot that a mixed hash, or a slot with half of it, belongs in.
+	@noThrow @inline static u64 home(u64 hash, u64 mask) {
+		return (hash >> 32) & mask;
+	}
+
+	/// The index of a key that `find` found.
+	@noThrow @inline i64 indexAt(i64 slot) {
+		return self.mask == 0 ? slot : i64(Memory.read(self.slots.start, slot) & KEY_TABLE_INDEX) - 1;
+	}
+
+	/// Adds `key` and returns its index, or returns the complement of its index when it was there already.
+	@inline i64 addKey(K key) {
+		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
+			var (slot, hash) = self.find(key);
+			if (slot >= 0) {
+				return ~self.indexAt(slot);
+			}
+			if (self.keyStorage.count < self.keyStorage.capacity) {
+				return self.insert(slot, hash, key);
+			}
+			self.makeRoom();
+		}
+		return self.giveUp();
+	}
+
+	/// Adds a key that `find` didn't find, for which there is room, and returns its index.
+	@noThrow @inline i64 insert(i64 slot, u64 hash, K key) {
+		i64 index = self.keyStorage.count;
+		Memory.initialize(self.keyStorage.start, index, key);
+		self.keyStorage.count = index + 1;
+		self.changes += 1;
+		if (self.mask == 0) {
+			self.tags |= KeyTable.tagOf<K>(hash) << u64(index * 8);
+		} else {
+			Memory.initialize(self.slots.start, ~slot, KeyTable.slotFor<K>(hash, index));
+		}
+		return index;
+	}
+
+	@noThrow @inline private static u64 slotFor(u64 hash, i64 index) {
+		return (hash & ~KEY_TABLE_INDEX) | u64(index + 1);
+	}
+
+	/// Puts an entry in the first free slot from its own on.
+	@noThrow private static void place(Address<u64> slots, u64 mask, u64 entry) {
+		u64 slot = KeyTable.home<K>(entry, mask);
+		while (Memory.read(slots, i64(slot)) != 0) {
+			slot = (slot + 1) & mask;
+		}
+		Memory.initialize(slots, i64(slot), entry);
+	}
+
+	/// Makes room for more keys: without the empty indices if at least half are empty, and with more storage otherwise.
+	/// When an error stops it, or the program's code changes the table meanwhile, the table is as good as before.
+	void makeRoom() {
+		if (self.gaps > 0) {
+			self.compact();
+		}
+		i64 capacity = self.keyStorage.capacity;
+		if (self.keyStorage.count < capacity && self.keyStorage.count * 2 <= capacity) {
+			return;
+		}
+		if (capacity < KEY_TABLE_TAGS) {
+			capacity = capacity < 4 ? 4 : KEY_TABLE_TAGS;
+		} else {
+			i64 count = KeyTable.slotCount<K>(capacity + 1);
+			if (!self.makeSlots(count)) {
+				return;
+			}
+			capacity = count / 4 * 3;
+		}
+		// All of the new storage is there before any of it is stored.
+		Storage<K> larger = Storage.withRoom<K>(capacity);
+		self.growValues(capacity);
+		self.keyStorage = KeyTable.handOver<K, K>(self.keyStorage, larger);
+	}
+
+	/// Moves all values to storage that has room for them, and returns that.
+	@noThrow static Storage<T> handOver<T>(Storage<T> from, Storage<T> to) {
+		if (from.count > 0) {
+			Memory.move(to.start, from.start, from.count);
+			to.count = from.count;
+			from.count = 0;
+		}
+		return to;
+	}
+
+	/// Makes a table with `count` slots, or returns false when the program's code changed something meanwhile.
+	private bool makeSlots(i64 count) {
+		Storage<u64> slots = KeyTable.freeSlots<K>(count);
+		u64 mask = u64(count - 1);
+		if (self.mask == 0) {
+			i64 changes = self.changes;
+			for (i64 index = 0; index < self.keyStorage.count; index += 1) {
+				u64 hash = self.hashAt(index);
+				if (self.changes != changes) {
+					return false;
+				}
+				KeyTable.place<K>(slots.start, mask, KeyTable.slotFor<K>(hash, index));
+			}
+		} else {
+			for (u64 slot = 0; slot <= self.mask; slot += 1) {
+				u64 entry = Memory.read(self.slots.start, i64(slot));
+				if (entry != 0) {
+					KeyTable.place<K>(slots.start, mask, entry);
+				}
+			}
+		}
+		self.slots = slots;
+		self.mask = mask;
+		self.changes += 1;
+		return true;
+	}
+
+	/// Where the bits of 64 indices are, one of which is `index`. The number of empty indices before them is next to it.
+	@noThrow @inline private i64 gapsAt(i64 index) {
+		return i64(self.mask) + 1 + index / 64 * 2;
+	}
+
+	/// Moves the keys and values over the empty indices. It allocates nothing.
+	@noThrow void compact() {
+		Address<u64> slots = self.slots.start;
+		i64 end = 0;
+		i64 index = 0;
+		while (index < self.keyStorage.count) {
+			i64 at = self.gapsAt(index);
+			u64 bits = Memory.read(slots, at) >> u64(index % 64);
+			if (index % 64 == 0) {
+				Memory.initialize(slots, at + 1, u64(index - end));
+			}
+			i64 from = index;
+			i64 stop = Math.min(self.keyStorage.count, index - index % 64 + 64);
+			while (index < stop && (bits & 1) == 0) {
+				index += 1;
+				bits = bits >> 1;
+			}
+			if (index == from) {
+				index += 1;
+				continue;
+			}
+			Memory.move(Memory.offset(self.keyStorage.start, end), Memory.offset(self.keyStorage.start, from), index - from);
+			self.moveValues(end, from, index - from);
+			end += index - from;
+		}
+		for (u64 slot = 0; slot <= self.mask; slot += 1) {
+			u64 entry = Memory.read(slots, i64(slot));
+			if (entry != 0) {
+				i64 old = i64(entry & KEY_TABLE_INDEX) - 1;
+				i64 at = self.gapsAt(old);
+				u64 before = Memory.read(slots, at) & ((u64(1) << u64(old % 64)) - 1);
+				u64 gaps = Memory.read(slots, at + 1) + u64(Bits.popcount64(before));
+				Memory.initialize(slots, i64(slot), entry - gaps);
+			}
+		}
+		i64 first = self.gapsAt(0);
+		KeyTable.fillWithZero<K>(slots, first, self.slots.capacity);
+		self.keyStorage.count = end;
+		self.gaps = 0;
+		self.changes += 1;
+	}
+
+	/// Takes the key out that `find` found, after the caller has taken the value, and returns it.
+	@noThrow @inline K takeOut(i64 slot) {
+		i64 index = self.indexAt(slot);
+		i64 count = self.keyStorage.count - 1;
+		K key = Memory.take(self.keyStorage.start, index);
+		self.changes += 1;
+		if (self.mask == 0) {
+			Memory.move(Memory.offset(self.keyStorage.start, index), Memory.offset(self.keyStorage.start, index + 1), count - index);
+			self.moveValues(index, index + 1, count - index);
+			u64 before = (u64(1) << u64(index * 8)) - 1;
+			self.tags = (self.tags & before) | (self.tags >> 8 & ~before);
+			self.keyStorage.count = count;
+			return key;
+		}
+		self.freeSlot(u64(slot));
+		if (index < count) {
+			i64 at = self.gapsAt(index);
+			Memory.initialize(self.slots.start, at, Memory.read(self.slots.start, at) | u64(1) << u64(index % 64));
+			self.gaps += 1;
+			return key;
+		}
+		while (count > 0 && self.isGap(count - 1)) {
+			count -= 1;
+			i64 at = self.gapsAt(count);
+			Memory.initialize(self.slots.start, at, Memory.read(self.slots.start, at) ^ u64(1) << u64(count % 64));
+			self.gaps -= 1;
+		}
+		self.moveValues(count, count, 0);
+		self.keyStorage.count = count;
+		return key;
+	}
+
+	@noThrow @inline private bool isGap(i64 index) {
+		return (Memory.read(self.slots.start, self.gapsAt(index)) >> u64(index % 64) & 1) != 0;
+	}
+
+	/// Frees a slot and moves the ones behind it back, so that a search from any key's own slot still reaches it.
+	@noThrow private void freeSlot(u64 slot) {
+		u64 free = slot;
+		u64 next = slot;
+		while (true) {
+			next = (next + 1) & self.mask;
+			u64 entry = Memory.read(self.slots.start, i64(next));
+			if (entry == 0) {
+				break;
+			}
+			if (((next - KeyTable.home<K>(entry, self.mask)) & self.mask) >= ((next - free) & self.mask)) {
+				Memory.initialize(self.slots.start, i64(free), entry);
+				free = next;
+			}
+		}
+		Memory.initialize(self.slots.start, i64(free), 0);
+	}
+
+	/// The key at a number in insertion order.
+	@inline K keyNumber(i64 index) {
+		if (self.gaps > 0) {
+			self.compact();
+		}
+		if (index < 0 || index >= self.keyStorage.count) {
+			return self.noKey(index);
+		}
+		return Memory.read(self.keyStorage.start, index);
+	}
+
+	/// Throws in a method of its own, so that `keyNumber` stays small in every loop.
+	private K noKey(i64 index) {
+		throw IndexError(index, self.keyStorage.count);
+	}
+
+	/// All keys in insertion order.
+	Vector<K> allKeys() {
+		Vector<K> keys = Vector<K>(self.length);
+		for (i64 index = 0; index < self.length; index += 1) {
+			keys.push(self.keyNumber(index));
+		}
+		return keys;
+	}
+
+	/// Removes all entries and keeps the room for new ones.
+	public void clear() {
+		i64 count = self.keyStorage.count;
+		if (count == 0) {
+			return;
+		}
+		if (self.mask != 0) {
+			KeyTable.fillWithZero<K>(self.slots.start, 0, self.slots.capacity);
+		}
+		self.tags = 0;
+		self.gaps = 0;
+		self.changes += 1;
+		// There is no room until the last entry has ended, as in `Storage.shorten`.
+		Storage<K> keys = self.keyStorage;
+		i64 capacity = keys.capacity;
+		keys.count = 0;
+		keys.capacity = 0;
+		self.endValues();
+		Memory.destroy(keys.start, count);
+		keys.capacity = capacity;
+	}
+}

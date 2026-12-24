@@ -11,8 +11,8 @@ import Library.Testing.PlatformBridge;
 /// import Library.Testing.Measure;
 ///
 /// void main() {
-/// 	Console.print(Measure.between(3, 10)); // => 7
-/// 	Console.print(Measure.between(null, 10) == null); // => true
+/// 	Console.print(Measure.text(Measure.between(3, 10))); // => 7
+/// 	Console.print(Measure.text(Measure.between(null, 10))); // => not measured
 /// }
 /// ```
 public class Measure {

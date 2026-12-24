@@ -23,7 +23,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import calls, is_weak_expr, owns, runs_functions
+from .releases import calls, holder, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -50,13 +50,13 @@ class Writer(Control):
         self.counts, self.includes, self.uses, self.scopes = {}, set(), set(), []
         self.statements, self.loops, self.needs, self.entries = [([], [])], [(0, 0, False)], {}, {}
         self.temporaries, self.released, self.item_number, self.return_type = 0, False, "", None
-        self.hoisted, self.handlers = set(), []
+        self.hoisted, self.handlers, self.held = {}, [], {}
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.closures = [], False, []
         self.closure_count, self.env_map, self.boxed_active, self.raw_cell = 0, {}, set(), False
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave, self.fn_entered = [], {}, [], [], False
         self.in_inline, self.in_weak, self.own, self.placed = False, False, own or {}, True
-        self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
+        self.skip_weak_id, self.current_word, self.struct_info, self.moved = 0, None, None, None
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -124,7 +124,7 @@ class Writer(Control):
                                 if (i := feature.by_name.get(s.name)) is not None)):
                     self.statements.append(([], []))
                     filled = {(s.name, s.named, s.prefix, s.separator): self.slot(core, s)[0] for s in template.slots}
-                    before, after = self.statements.pop()
+                    before, after = self.statement()
                     if (before or after) and clean_key not in emit.named:
                         raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
                                          f"'{feature.label}' with hoisted expressions")
@@ -159,6 +159,8 @@ class Writer(Control):
             self.current_word = prev_word
 
     def emit_core(self, core: Core) -> tuple[str, int, str]:
+        if id(core) in self.held:
+            return self.local(self.held[id(core)]), 0, ""
         called = self.target.calls.get(core.feature.name)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
@@ -184,6 +186,8 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
+        if (held := holder(self.types, core)) is not None and id(held[1]) not in self.held:
+            return ownership.hold(self, core, *held)
         if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
@@ -213,13 +217,8 @@ class Writer(Control):
             if (core.feature.annotation("terminates") is not None and not (err and err in core.feature.effects)
                     and (ret := self.emit_return(core, emit)) is not None):
                 return ret
-        if cleanup is not None:  # evaluate slots once, then pick cleanup or plain exit template
-            filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
-            text = cleanup.fill(lambda s: filled[(s.name, s.named)] if (s.name, s.named) in filled
-                                else self.slot(core, s)[0])
-            if self.released:
-                return text, 0, ""
-            return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
+        if cleanup is not None:
+            return self.emit_exit(core, template, cleanup)
         if template.passthrough:
             return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
         saved_ret, saved_params, prev_saved, prev_si = (
@@ -315,7 +314,7 @@ class Writer(Control):
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
             if is_stmt:  # a statement: its temporaries are declared before it and released after it
-                before, after = self.statements.pop()
+                before, after = self.statement()
                 text = "\n".join([*before, text, *after]) if text else text
                 if (self.emit_lines and "\n" in slot.separator and isinstance(each, Core) and text
                         and (tok := origin(each.word)) >= 0):
@@ -401,7 +400,7 @@ class Writer(Control):
                 for p, v in zip(core.feature.parameters, core.values)))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
-            hoisted = id(source) in self.hoisted
+            hoisted = id(source) in self.hoisted or id(value) in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
@@ -412,9 +411,10 @@ class Writer(Control):
             from_field = (not hoisted and not new and (boxed_recv or (
                 passed and source.feature.annotation("lvalue") is not None
                 and not any(isinstance(each, Local) and not each.boxed for each in source.values))))
-            if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
-                text, precedence, operator = self.type(type.name, "retain", text), 1, ""
-            elif not stored and (new or from_field):
+            if stored:  # what takes nothing, like `null`, has no reference
+                if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
+                    text, precedence, operator = self.type(type.name, "retain", text), 1, ""
+            elif new or from_field:
                 text, precedence, operator = self.hold_temp(type.name, text, from_field), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify

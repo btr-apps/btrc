@@ -27,10 +27,12 @@ public class MemoryRange<T> implements IIterable<T> {
 
 	/// Allocates a new zero-initialized range of `count` plain value elements.
 	@when(T : plain) public static MemoryRange<T> allocate(i64 count) {
-		Storage<T> storage = Storage<T>(count);
-		storage.count = count;
+		Storage<T> storage = Storage.zeroed<T>(count);
 		return MemoryRange<T>(storage, storage.start, count, 0);
 	}
+
+	/// Where the first element is. The range keeps it alive.
+	@inline @realtime Address<T> address { get => self.rangeAddr; }
 
 	/// Number of elements in the range.
 	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
@@ -137,6 +139,12 @@ public class MemoryRange<T> implements IIterable<T> {
 			return false;
 		}
 		if (count == 0) {
+			return true;
+		}
+		Address<T> to = Memory.offset(self.rangeAddr, dstOffset);
+		Address<T> from = Memory.offset(source.rangeAddr, srcOffset);
+		if (!Memory.holdsReferences(to)) {
+			Memory.move(to, from, count);
 			return true;
 		}
 		u64 elemSize = u64(@sizeOf<T>());

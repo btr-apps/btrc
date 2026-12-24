@@ -4,11 +4,13 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_containers
 """
 
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -57,15 +59,19 @@ void main() {
 
 
 class Containers(unittest.TestCase):
-    def prints(self, expected: list[str], imports: str, code: str) -> None:
+    def prints(self, expected: list[str], imports: str, code: str, compiler: str = "cc") -> None:
         """Compares the lines that `run` in `code` prints, with `Item`, `ids` and `idOf` at hand."""
         with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "compiler"
+            script.write_text(f'#!/bin/sh\nexec {compiler} "$@"\n')
+            script.chmod(0o755)
             package = Path(folder) / "Lists"
             package.mkdir()
             (package / "package.btrd").write_text("package Lists;\ndependency Library.Core;\n")
             names = "".join(f"import Library.Core.{name};\n" for name in imports.split())
             (package / "Main.btrc").write_text(f"{names}{ITEM}{code}")
-            result = build(package, Path(folder) / "store", jobs=2)
+            with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):
+                result = build(package, Path(folder) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), ([*expected, "errors in destructors: 0"], "", 0))
@@ -264,7 +270,7 @@ void run() {
 """)
 
     def test_a_vector_that_is_replaced_or_dropped(self):
-        self.prints(["1: 9 ", "2: 9 ", "replaced", "3: 0"], "", """
+        self.prints(["1: 9 ", "2: 9 ", "replaced", "3: 1"], "", """
 class Owner { public Vector<Item> items = []; }
 void run() {
 	Owner owner = Owner();
@@ -488,14 +494,15 @@ void run() {
 
 
 class TheCollector(Containers):
-    """The cycle collector can start at any release, and it runs the destructors of what it finds."""
+    """The cycle collector runs the destructors of what it finds, so it starts only where an object or a function value is
+    made, and not at a release halfway through a method."""
 
-    def test_a_vector_that_the_collector_changes_while_it_gives_up_a_value(self):
-        # A release makes its object a candidate, and enough candidates start the collector. So one of these rounds
-        # starts it inside the call, where the destructor of an object that was lost changes the same list.
+    def test_the_collector_waits_until_a_vector_has_given_up_a_value(self):
+        # A release makes its object a candidate, and enough candidates make a collection due. So in one of these rounds
+        # it is due inside the call. The destructor of an object that was lost changes the same list, after the call.
         for call, left in (("pop()", "1 "), ("removeAt(0)", "4 "), ("swapRemove(0)", "2 ")):
             with self.subTest(call=call):
-                self.prints([f"inside true, wrong 0, left {left}"], "", f"""
+                self.prints([f"inside false, wrong 0, left {left}"], "", f"""
 class Round {{
 	public bool calling = false;
 	public bool inside = false;
@@ -532,13 +539,118 @@ void run() {{
 	string left = "";
 	for (i64 candidates = 200; candidates < 270; candidates += 1) {{
 		Round round = play(candidates);
-		if (round.inside) {{
-			inside = true;
-			left = round.left;
-			// Three items end in the calls, and the last one ends with the list.
-			if (round.ended != 4) {{ wrong += 1; }}
-		}}
+		inside = inside || round.inside;
+		left = round.left;
+		// Three items end in the calls, and the last one ends with the list.
+		if (round.ended != 4) {{ wrong += 1; }}
 	}}
 	Console.print(f"inside {{inside}}, wrong {{wrong}}, left {{left}}");
 }}
 """)
+
+
+class WithNothingInIt(Containers):
+    """An empty container has no memory, and C allows no copy from an address that is null, not even of no bytes. UBSan
+    stops the program at such a copy, with a C library that says so in its headers, as glibc does."""
+
+    def test_every_change_of_an_empty_container(self):
+        self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.HandleTable Collections.Heap
+                    Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.Bytes""", """
+void check<T>(T value) {
+	HandleTable<T> handles = HandleTable<T>();
+	handles.clear();
+	handles.remove(0);
+	handles.remove(handles.insert(value));
+	handles.clear();
+	for (i64 count = 0; count < 20; count += 1) { handles.insert(value); }
+
+	Vector<T>().clear();
+	Vector<T>().pop();
+	Vector<T>().reverse();
+	Vector<T>().reserve(0);
+	Vector<T>().resize(0, value);
+	Vector<T>().extend(Vector<T>());
+	Vector<T>().clone().push(value);
+	Vector<T>().slice(0, 0).insert(0, value);
+	Vector<T>().sortBy((T a, T b) => 0);
+	MemoryRange<T> nothing = Vector<T>().memoryRange();
+	nothing.fill(value);
+	nothing.copyFrom(nothing.slice(0, 0));
+
+	Array<T> none = Array<T>(0);
+	none.fill(value);
+	none.copyRange(0, none.clone(), 0, 0);
+	none.slice(0, 0).memoryRange().fill(value);
+	Array.fromIterable<T>(none);
+
+	Deque<T> front = Deque<T>();
+	front.clear();
+	front.popFront();
+	front.popBack();
+	front.reserve(0);
+	front.pushFront(value);
+	Deque<T>().pushBack(value);
+
+	Heap<T> heap = Heap<T>((T a, T b) => 0);
+	heap.clear();
+	heap.pop();
+	heap.push(value);
+
+	IntervalIndex<T> spans = IntervalIndex<T>();
+	spans.clear();
+	spans.queryPoint(0);
+	spans.insert(0, 1, value);
+	spans.queryPoint(0);
+
+	Map<i64, T> map = Map<i64, T>();
+	map.clear();
+	map.remove(1);
+	map.keys();
+	map.values();
+	map[1] = value;
+	map.remove(1);
+	map.clear();
+	map[1] = value;
+
+	Set<i64> set = Set<i64>();
+	set.clear();
+	set.remove(1);
+	set.toVector();
+	set.unionWith(set).intersectWith(set).differenceWith(set).add(1);
+
+	WeightedCache<i64, T> cache = WeightedCache<i64, T>(4);
+	cache.clear();
+	cache.remove(1);
+	for (i64 key = 0; key < 20; key += 1) { cache.put(key, value); }
+
+	PersistentMap<i64, T> tree = PersistentMap<i64, T>();
+	tree.remove(1).entries();
+	tree.set(1, value).remove(1).set(2, value);
+}
+void run() {
+	check<i64>(7);
+	check<bool>(true);
+	check<string>("seven");
+	check<Item>(Item(7));
+	check<Item?>(null);
+
+	FlatIntMap numbers = FlatIntMap(0);
+	numbers.clear();
+	numbers.remove(1);
+	numbers.put(1, 2);
+
+	ByteBuffer bytes = ByteBuffer();
+	bytes.clear();
+	bytes.writeBytes(bytes.toMemoryRange());
+	bytes.writeString("");
+	bytes.writeBytes(bytes.take());
+	bytes.toString();
+	bytes.writeU8(1);
+
+	StringBuilder text = StringBuilder();
+	text.appendBytes(Bytes.fromString(""));
+	text.append(text.toString() + "" + string.fromBytes(Bytes.fromString("")));
+	text.append("done");
+	Console.print(text.toString());
+}
+""", "cc -fsanitize=undefined -fno-sanitize-recover=undefined")

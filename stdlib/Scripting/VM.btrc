@@ -725,12 +725,12 @@ public class ScriptVM {
 		CompiledScript verified = CompiledScript(cloned);
 		verified.verify();
 		i64 baseFunc = self.functions.length;
+		ScriptClosure entry = ScriptClosure(baseFunc, baseFunc, Vector<ScriptCell>());
 		self.functions.extend(cloned);
 		self.executedCount = 0;
 		self.stack.clear();
 		self.frames.clear();
 		self.tryHandlers.clear();
-		ScriptClosure entry = ScriptClosure(baseFunc, baseFunc, Vector<ScriptCell>());
 		try {
 			self.pushCallFrame(entry, Vector<ScriptValue>(), 0);
 		} catch (IError err) {

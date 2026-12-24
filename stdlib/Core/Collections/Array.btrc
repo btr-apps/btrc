@@ -20,7 +20,7 @@ public class Array<T> implements IIterable<T> {
 			throw IndexError(length, 0);
 		}
 		if (length == 0) {
-			return Storage<T>(0);
+			return Storage.withRoom<T>(0);
 		}
 		if (initial == null) {
 			throw InvalidArgumentError("non-empty Array requires an initial value");
@@ -39,27 +39,22 @@ public class Array<T> implements IIterable<T> {
 			throw IndexError(length, 0);
 		}
 		Array<T> out = Array<T>(0);
-		if (length == 0) {
-			return out;
-		}
-		Storage<T> buf = Storage<T>(length);
-		buf.count = length;
-		out.storage = buf;
+		out.storage = Storage.zeroed<T>(length);
 		return out;
 	}
 
 	/// Creates a fixed array copied from any `IIterable<T>`.
 	public static Array<T> fromIterable(IIterable<T> items) {
-		i64 n = items.length;
 		Array<T> out = Array<T>(0);
+		i64 n = items.length;
 		if (n == 0) {
 			return out;
 		}
-		Storage<T> buf = Storage<T>(n);
+		Storage<T> buf = Storage.withRoom<T>(n);
 		for (i64 i = 0; i < n; i += 1) {
 			Memory.initialize(buf.start, i, items.get(i));
+			buf.count += 1;
 		}
-		buf.count = n;
 		out.storage = buf;
 		return out;
 	}
@@ -125,6 +120,12 @@ public class Array<T> implements IIterable<T> {
 		if (count == 0) {
 			return;
 		}
+		Address<T> to = Memory.offset(self.storage.start, dstOffset);
+		Address<T> from = Memory.offset(source.storage.start, srcOffset);
+		if (!Memory.holdsReferences(to)) {
+			Memory.move(to, from, count);
+			return;
+		}
 		bool same = @addressInt(self.storage.start) == @addressInt(source.storage.start);
 		if (same && dstOffset > srcOffset) {
 			for (i64 i = count - 1; i >= 0; i -= 1) {
@@ -147,9 +148,14 @@ public class Array<T> implements IIterable<T> {
 		if (n == 0) {
 			return out;
 		}
-		Storage<T> buf = Storage<T>(n);
-		for (i64 i = 0; i < n; i += 1) {
-			Memory.initialize(buf.start, i, Memory.read(self.storage.start, start + i));
+		Storage<T> buf = Storage.withRoom<T>(n);
+		Address<T> from = Memory.offset(self.storage.start, start);
+		if (!Memory.holdsReferences(from)) {
+			Memory.move(buf.start, from, n);
+		} else {
+			for (i64 i = 0; i < n; i += 1) {
+				Memory.initialize(buf.start, i, Memory.read(from, i));
+			}
 		}
 		buf.count = n;
 		out.storage = buf;

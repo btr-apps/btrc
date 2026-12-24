@@ -70,15 +70,13 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
     object = next(value for parameter, value in zip(parameters, function.values) if parameter.has("self"))
     before = [each for parameter, value in zip(parameters, function.values) if parameter.takes == "code"
               and not parameter.has("body") for each in value]
-    for node in every(checker.preconditions):
-        if any(value is object and not parameter.has("self")
-               for parameter, value in zip(node.feature.parameters, node.values)):
-            raise CheckError(node.word, "E0116", f"'{object.text}' can't be used in a constructor's precondition")
-    for node in every(before):  # what runs before the body: the constructor of the type that this one extends
-        if any(value is object and not parameter.has("self")
-               for parameter, value in zip(node.feature.parameters, node.values)):
-            raise CheckError(node.word, "E0116", f"'{object.text}' can't be used before the constructor of the type "
-                                                 f"that its type extends has run")
+    # What runs before the body has the constructor of the type that this one extends in it.
+    for code, why in ((checker.preconditions, "in a constructor's precondition"),
+                      (before, "before the constructor of the type that its type extends has run")):
+        for node in every(code):
+            if any(value is object and not parameter.has("self")
+                   for parameter, value in zip(node.feature.parameters, node.values)):
+                raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
     # Until every field with no initial value is set, a statement of the constructor may assign to
     # a field of the object, and may not use the object for anything else.
     own_type = checker.types[object.type]

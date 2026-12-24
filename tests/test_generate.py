@@ -250,12 +250,9 @@ void main() {
 \tConsole.print(hashOf(true) != hashOf(false));
 \tConsole.print(hashOf(Color.Red) != hashOf(Color.Blue));
 \tConsole.print(hashOf(Plain.Item(5)) != hashOf(Plain.Item(6)));
-\tAddress<u64>? a = Memory.allocateZeroed<u64>(2);
-\tif (a != null) {
-\t\tAddress<u8> b = @reinterpretAddress<u8>(a);
-\t\tConsole.print(@addressInt(a) == @addressInt(b));
-\t\tMemory.free(a);
-\t}
+\tAddress<u8> a = @bytes("some");
+\tAddress<u64> b = @reinterpretAddress<u64>(a);
+\tConsole.print(@addressInt(a) == @addressInt(b));
 }
 """)
         res = build(nat, self.store)

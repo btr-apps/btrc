@@ -77,6 +77,7 @@ Optional<To> tryAs<T, To : object>(Type<To> target, T value);
 u64 hashBits<T>(T value);
 
 /// Zero-allocation hash dispatching `H` (such as `IHashable`) directly on classes and structs, or
-/// falling back to deterministic value hashing (`@native` only).
-@native @irreducible("@hashWith<target>(value)")
+/// falling back to deterministic value hashing (`@native` only). It has the effects of the methods that
+/// it runs: a `hashCode` that throws ends the statement, and one that allocates isn't for realtime code.
+@native @effect(throws) @irreducible("@hashWith<target>(value)")
 u64 hashWith<T, H : interface>(Type<H> target, T value);

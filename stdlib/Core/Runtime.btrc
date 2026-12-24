@@ -8,7 +8,9 @@ import Library.Core.Vector;
 
 /// Runtime memory, cycle-collection, CPU, and process-argument utilities.
 public class Runtime {
-	/// Runs the cycle collector immediately and returns how many unreachable cyclic objects were freed.
+	/// Runs the cycle collector now and returns how many objects it freed. By itself it starts only where the program
+	/// makes an object, or a function value that keeps one, once enough objects may be in a cycle that nothing refers to.
+	/// So a program that makes neither any more keeps its last such cycles until it calls this, however many they are.
 	@blocking(compute) public static i64 collectCycles() {
 		return Memory.collectCycles();
 	}

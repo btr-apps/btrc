@@ -157,15 +157,15 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     saved = (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
              writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
              writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-             writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered)
+             writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved)
     saved_emitted = {loc: loc.emitted for loc in param_locals}
     for loc in param_locals:
         loc.emitted = ""
     writer.counts, writer.scopes, writer.statements = {}, [], [([], [])]
-    writer.loops, writer.temporaries, writer.hoisted, writer.handlers = [(0, 0, False)], 0, set(), []
+    writer.loops, writer.temporaries, writer.hoisted, writer.handlers = [(0, 0, False)], 0, {}, []
     writer.preconditions, writer.postconditions, writer.pre_done = [], [], False
     writer.pending_locals, writer.defer_locals, writer.fn_params, writer.saved_emitted = [], False, [], {}
-    writer.fn_hooks, writer.fn_leave, writer.fn_entered = [], [], False
+    writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved = [], [], False, None
     c_enter: list[str] = []
     if c_forbids := core.closure.get("forbids"):
         for ef in writer.target.language.features:
@@ -189,7 +189,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         for stmt in stmts:
             writer.statements.append(([], []))
             line = writer.emit(stmt)[0]
-            before, after = writer.statements.pop()
+            before, after = writer.statement()
             body_lines.append("\n".join([*before, line, *after]) if line else "")
             if writer.pending_locals and writer.scopes:
                 writer.scopes[-1].extend(writer.pending_locals)
@@ -204,7 +204,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
          writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
          writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-         writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered) = saved
+         writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved) = saved
     if not captures:
         return written(emit.named["staticDef"], emit.template)
     extra = {name: [] for name in ("fields", "drops", "visits", "envParams", "inits", "captureArgs")}

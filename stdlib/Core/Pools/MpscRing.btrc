@@ -21,6 +21,7 @@ import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.MemoryRange;
+import Library.Core.Storage;
 
 /// Maximum supported MPSC ring capacity (`2^20` slots).
 public const i64 MPSC_MAX_CAPACITY = 1048576;
@@ -28,7 +29,7 @@ public const i64 MPSC_MAX_CAPACITY = 1048576;
 /// Lock-free multi-producer single-consumer bounded ring buffer for plain value elements.
 public class MpscRing<T : plain> {
 	MemoryRange<T> slots;
-	Address<AtomicCell<i64>> seqs;
+	Storage<AtomicCell<i64>> seqs;
 	i64 cap;
 	i64 mask;
 	Atomic<i64> tail;
@@ -45,19 +46,10 @@ public class MpscRing<T : plain> {
 		self.slots = MemoryRange.allocate<T>(cap);
 		self.tail = Atomic<i64>(0);
 		self.head = Atomic<i64>(0);
-		Address<AtomicCell<i64>>? allocated = Memory.allocateZeroed<AtomicCell<i64>>(cap);
-		if (allocated == null) {
-			throw OutOfMemory(cap);
-		}
-		self.seqs = allocated;
+		self.seqs = Storage.zeroed<AtomicCell<i64>>(cap);
 		for (i64 i = 0; i < cap; i += 1) {
-			Memory.atomicStore(Memory.offset(self.seqs, i), i, i32(MemoryOrder.Relaxed));
+			Memory.atomicStore(Memory.read(self.seqs.start, i), i, i32(MemoryOrder.Relaxed));
 		}
-	}
-
-	/// Frees the contiguous per-slot atomic sequence array.
-	public ~MpscRing() {
-		Memory.free(self.seqs);
 	}
 
 	/// Fixed power-of-two capacity of this ring buffer.
@@ -86,15 +78,14 @@ public class MpscRing<T : plain> {
 			if (idx < 0 || idx >= self.cap) {
 				break;
 			}
-			Address<AtomicCell<i64>> cell = Memory.offset(self.seqs, idx);
-			i64 seq = Memory.atomicLoad(cell, i32(MemoryOrder.Acquire));
+			i64 seq = Memory.atomicLoad(Memory.read(self.seqs.start, idx), i32(MemoryOrder.Acquire));
 			i64 diff = seq - pos;
 			if (diff == 0) {
 				if (self.tail.trySet(pos, pos + 1, MemoryOrder.Relaxed)) {
 					if (idx >= 0 && idx < buf.length) {
 						buf[idx] = value;
 					}
-					Memory.atomicStore(cell, pos + 1, i32(MemoryOrder.Release));
+					Memory.atomicStore(Memory.read(self.seqs.start, idx), pos + 1, i32(MemoryOrder.Release));
 					return true;
 				}
 			} else if (diff < 0) {
@@ -112,8 +103,7 @@ public class MpscRing<T : plain> {
 		if (idx < 0 || idx >= self.cap) {
 			return null;
 		}
-		Address<AtomicCell<i64>> cell = Memory.offset(self.seqs, idx);
-		i64 seq = Memory.atomicLoad(cell, i32(MemoryOrder.Acquire));
+		i64 seq = Memory.atomicLoad(Memory.read(self.seqs.start, idx), i32(MemoryOrder.Acquire));
 		if (seq - (pos + 1) != 0) {
 			return null;
 		}
@@ -121,7 +111,7 @@ public class MpscRing<T : plain> {
 			return null;
 		}
 		T val = buf[idx];
-		Memory.atomicStore(cell, pos + self.cap, i32(MemoryOrder.Release));
+		Memory.atomicStore(Memory.read(self.seqs.start, idx), pos + self.cap, i32(MemoryOrder.Release));
 		self.head.set(pos + 1, MemoryOrder.Release);
 		return val;
 	}
