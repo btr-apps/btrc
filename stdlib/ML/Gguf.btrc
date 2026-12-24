@@ -261,11 +261,13 @@ public class GgufFile {
 		i64 start = header.position;
 		for (i64 i = 0; i < i64(count); i += 1) {
 			string key = header.key();
-			if (!self.keys.add(key)) {
-				throw FormatError(f"GGUF: duplicate metadata key '{key}'");
-			}
+			self.keys.add(key);
 			self.valueStarts.push(header.position - start);
 			header.checkValue(key, header.type(), 0);
+		}
+		string? repeated = self.keys.sort();
+		if (repeated != null) {
+			throw FormatError(f"GGUF: duplicate metadata key '{repeated}'");
 		}
 		self.metadataBytes = self.source.read(start, header.position - start);
 		self.alignBytes = self.readAlignment();
@@ -296,6 +298,10 @@ public class GgufFile {
 		header.requireValues(count, GGUF_LEAST_TENSOR_BYTES);
 		for (i64 i = 0; i < i64(count); i += 1) {
 			self.readTensor(header);
+		}
+		string? repeated = self.directory.names.sort();
+		if (repeated != null) {
+			throw FormatError(f"GGUF: duplicate tensor name '{repeated}'");
 		}
 		i64 past = header.position % self.alignBytes;
 		self.dataStart = header.position + (past == 0 ? 0 : self.alignBytes - past);
@@ -348,9 +354,7 @@ public class GgufFile {
 		if (i64(offset) % self.alignBytes != 0) {
 			throw FormatError("GGUF: tensor offset is not aligned to general.alignment");
 		}
-		if (!self.directory.add(name, type, shape, i64(offset), size)) {
-			throw FormatError(f"GGUF: duplicate tensor name '{name}'");
-		}
+		self.directory.add(name, type, shape, i64(offset), size);
 	}
 
 	/// Checks that no two tensors share a byte, and that each ends inside the `dataLength` bytes of data. The last one's padding

@@ -412,6 +412,35 @@ void main() {
             "none F32 rank 2, 0 bytes", "Safetensors: tensor 'none' has no elements, which a Tensor can't hold",
         ] * 2)
 
+    def test_a_name_that_is_there_twice_is_refused(self):
+        entry = '{"dtype":"U8","shape":[0],"data_offsets":[0,0]EXTRA}'
+        heads = [
+            '{"z":%s,"b":%s,"m":%s,"b":%s,"z":%s}' % ((entry.replace("EXTRA", ""),) * 5),
+            '{"__metadata__":{"k":"1","a":"2","k":"3"},"t":%s}' % entry.replace("EXTRA", ""),
+            '{"t":%s}' % entry.replace("EXTRA", ',"y":1,"x":[2],"y":{}'),
+            '{"t":%s}' % entry.replace("EXTRA", ',"shape":[0]'),
+            '{"z":%s,"b":%s,"":%s}' % ((entry.replace("EXTRA", ',"y":1,"x":2'),) * 3)]
+        for number, head in enumerate(heads):
+            self.write(f"{number}.safetensors", struct.pack("<Q", len(head)) + head.encode())
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.ML.Safetensors;
+import Library.System.File;
+
+void main() {
+	for (i64 i = 0; i < 5; i += 1) {
+		try {
+			SafetensorsFile file = SafetensorsCodec.decode(File.readBytes(f"DIR/{i}.safetensors"));
+			Console.print(f"{file.length} {file.findTensor("") != null} {file.findTensor("b") != null} {file.findTensor("a") == null}");
+		} catch (FormatError e) {
+			Console.print(e.message());
+		}
+	}
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, [
+            "Safetensors: duplicate tensor name 'b'", "Safetensors: duplicate metadata key 'k'",
+            "Safetensors: tensor 't' has two fields 'y'", "Safetensors: tensor 't' has two fields 'shape'", "3 true true true"])
+
     def test_bytes_that_belong_to_no_tensor_are_refused(self):
         entry = {"dtype": "F32", "shape": [1], "data_offsets": [4, 8]}
         hole = self.write("hole.safetensors", safetensors({"a": entry}, bytes(8)))

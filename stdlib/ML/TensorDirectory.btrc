@@ -33,26 +33,43 @@ class TextList {
 		return string.fromBytes(self.bytes.slice(start, self.ends[index] - start));
 	}
 
-	bool isAt(i64 index, string text) {
+	/// Less than 0 if text `index` comes before `text` in the order of their bytes, 0 if they are the same.
+	i64 compare(i64 index, string text) {
 		i64 start = self.startOf(index);
-		if (self.ends[index] - start != text.length) {
-			return false;
-		}
-		for (i64 i = 0; i < text.length; i += 1) {
-			if (self.bytes[start + i] != text.byteAt(i)) {
-				return false;
+		i64 length = self.ends[index] - start;
+		i64 common = Math.min(length, text.length);
+		for (i64 i = 0; i < common; i += 1) {
+			i64 difference = i64(self.bytes[start + i]) - i64(text.byteAt(i));
+			if (difference != 0) {
+				return difference;
 			}
 		}
-		return true;
+		return length - text.length;
+	}
+
+	/// The same for texts `a` and `b`.
+	i64 compareAt(i64 a, i64 b) {
+		i64 startA = self.startOf(a);
+		i64 startB = self.startOf(b);
+		i64 lengthA = self.ends[a] - startA;
+		i64 lengthB = self.ends[b] - startB;
+		i64 common = Math.min(lengthA, lengthB);
+		for (i64 i = 0; i < common; i += 1) {
+			i64 difference = i64(self.bytes[startA + i]) - i64(self.bytes[startB + i]);
+			if (difference != 0) {
+				return difference;
+			}
+		}
+		return lengthA - lengthB;
 	}
 }
 
-/// Names by number, each of them once, and the number of each by its name.
+/// Names by number, and the number of each by its name. A file chooses the names, so they are sorted: a hash table would be
+/// slow for names that are made to collide in it.
 class NameList {
 	TextList names = TextList();
-	Vector<u64> hashes = Vector<u64>();
-	/// A hash table with open addressing: the number of a name plus 1, or 0. The length is a power of two.
-	MemoryRange<i64> slots = MemoryRange.allocate<i64>(16);
+	/// The numbers of the names in the order of these, once `sort` has made it.
+	private Vector<i64> order = Vector<i64>();
 
 	i64 length { get => self.names.length; }
 
@@ -60,57 +77,50 @@ class NameList {
 		return self.names[index];
 	}
 
-	/// The slot of the name, or the free one where it would go.
-	private i64 slotOf(string name, u64 hash) {
-		u64 mask = u64(self.slots.length - 1);
-		u64 slot = NameList.firstSlot(hash, mask);
-		i64 index = self.slots[i64(slot)] - 1;
-		while (index >= 0 && !(self.hashes[index] == hash && self.names.isAt(index, name))) {
-			slot = (slot + 1) & mask;
-			index = self.slots[i64(slot)] - 1;
-		}
-		return i64(slot);
+	/// Adds a name. `sort` has to come after the last one.
+	void add(string name) {
+		self.names.add(name);
 	}
 
-	/// The low bits of a text's hash depend on the low bits of its bytes only, so all of the hash is mixed into them.
-	private static u64 firstSlot(u64 hash, u64 mask) {
-		u64 mixed = (hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15;
-		return (mixed >> 32) & mask;
+	/// Sorts the names, so that `find` finds them. Returns the first one that was there before, or `null` if all are different.
+	string? sort() {
+		Vector<i64> order = Vector<i64>(self.length);
+		bool isSorted = true;
+		for (i64 i = 0; i < self.length; i += 1) {
+			isSorted = isSorted && (i == 0 || self.names.compareAt(i - 1, i) <= 0);
+			order.push(i);
+		}
+		if (!isSorted) {
+			order.sortBy((a, b) => self.names.compareAt(a, b));
+		}
+		self.order = order;
+		i64 repeated = self.length;
+		for (i64 i = 1; i < order.length; i += 1) {
+			// Names that are the same are in the order of their numbers.
+			if (order[i] < repeated && self.names.compareAt(order[i - 1], order[i]) == 0) {
+				repeated = order[i];
+			}
+		}
+		return repeated < self.length ? self.names[repeated] : null;
 	}
 
 	/// The number of `name`, or `null` if it isn't in the list.
 	i64? find(string name) {
-		i64 index = self.slots[self.slotOf(name, name.hashCode())] - 1;
-		return index < 0 ? null : index;
-	}
-
-	/// Adds `name`, and returns whether it is new.
-	bool add(string name) {
-		if (self.length * 2 >= self.slots.length) {
-			self.grow();
-		}
-		u64 hash = name.hashCode();
-		i64 slot = self.slotOf(name, hash);
-		if (self.slots[slot] != 0) {
-			return false;
-		}
-		self.names.add(name);
-		self.hashes.push(hash);
-		self.slots[slot] = self.length;
-		return true;
-	}
-
-	private void grow() {
-		MemoryRange<i64> slots = MemoryRange.allocate<i64>(self.slots.length * 2);
-		u64 mask = u64(slots.length - 1);
-		for (i64 index = 0; index < self.length; index += 1) {
-			u64 slot = NameList.firstSlot(self.hashes[index], mask);
-			while (slots[i64(slot)] != 0) {
-				slot = (slot + 1) & mask;
+		i64 low = 0;
+		i64 high = self.order.length;
+		while (low < high) {
+			i64 middle = (low + high) / 2;
+			i64 difference = self.names.compare(self.order[middle], name);
+			if (difference == 0) {
+				return self.order[middle];
 			}
-			slots[i64(slot)] = index + 1;
+			if (difference < 0) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
 		}
-		self.slots = slots;
+		return null;
 	}
 }
 
@@ -128,11 +138,9 @@ class TensorDirectory {
 
 	i64 length { get => self.names.length; }
 
-	/// Adds a tensor, and returns whether its name is new.
-	bool add(string name, u32 type, Vector<i64> shape, i64 offset, i64 size) {
-		if (!self.names.add(name)) {
-			return false;
-		}
+	/// Adds a tensor. `names.sort` has to come after the last one.
+	void add(string name, u32 type, Vector<i64> shape, i64 offset, i64 size) {
+		self.names.add(name);
 		self.types.push(type);
 		self.offsets.push(offset);
 		self.sizes.push(size);
@@ -140,7 +148,6 @@ class TensorDirectory {
 			self.extents.push(extent);
 		}
 		self.extentEnds.push(self.extents.length);
-		return true;
 	}
 
 	Vector<i64> shape(i64 index) {

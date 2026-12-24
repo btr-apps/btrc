@@ -139,6 +139,10 @@ public class SafetensorsFile {
 		if (values > SAFETENSORS_MAX_VALUES) {
 			throw FormatError(f"Safetensors: the header has more than {SAFETENSORS_MAX_VALUES} tensors and metadata keys");
 		}
+		string? repeated = self.directory.names.sort();
+		if (repeated != null) {
+			throw FormatError(f"Safetensors: duplicate tensor name '{repeated}'");
+		}
 	}
 
 	private void readMetadata(JSONTape tape, i64 object) {
@@ -148,11 +152,13 @@ public class SafetensorsFile {
 			if (tape.kindAt(at + 1) != JSONTapeKind.Text) {
 				throw FormatError("Safetensors: __metadata__ values must be strings");
 			}
-			if (!self.metadataKeys.add(key)) {
-				throw FormatError(f"Safetensors: duplicate metadata key '{key}'");
-			}
+			self.metadataKeys.add(key);
 			self.metadataValues.add(tape.textAt(at + 1));
 			at += 2;
+		}
+		string? repeated = self.metadataKeys.sort();
+		if (repeated != null) {
+			throw FormatError(f"Safetensors: duplicate metadata key '{repeated}'");
 		}
 	}
 
@@ -179,13 +185,17 @@ public class SafetensorsFile {
 				offsets = value;
 			} else {
 				NameList names = others || NameList();
-				isNew = names.add(tape.textAt(at));
+				names.add(tape.textAt(at));
 				others = names;
 			}
 			if (!isNew) {
 				throw FormatError(f"Safetensors: tensor '{name}' has two fields '{tape.textAt(at)}'");
 			}
 			at = tape.nextSibling(value);
+		}
+		string? repeated = others == null ? null : others.sort();
+		if (repeated != null) {
+			throw FormatError(f"Safetensors: tensor '{name}' has two fields '{repeated}'");
 		}
 		if (dtype == null || extents == null || offsets == null) {
 			throw FormatError("Safetensors: tensor entry missing dtype, shape, or data_offsets");
@@ -214,9 +224,7 @@ public class SafetensorsFile {
 		if (span[1] - span[0] != size) {
 			throw FormatError(f"Safetensors: tensor '{name}' has {span[1] - span[0]} bytes, and its shape and type {stored.name} take {size}");
 		}
-		if (!self.directory.add(name, u32(type), shape, span[0], size)) {
-			throw FormatError(f"Safetensors: duplicate tensor name '{name}'");
-		}
+		self.directory.add(name, u32(type), shape, span[0], size);
 	}
 
 	/// The numbers of the array `field`, none of them negative.
@@ -269,7 +277,7 @@ public class SafetensorsFile {
 
 /// Reads and writes Safetensors files. A file that breaks a rule of the format is refused with a `FormatError` that names the
 /// rule: a key that is there twice, bytes that belong to no tensor or to two, a size that isn't that of the shape and type.
-/// A header may have at most 262,144 tensors and metadata keys together, and reading it takes time in proportion to its bytes.
+/// A header may have at most 262,144 tensors and metadata keys together, and no choice of names makes reading it slow.
 public class SafetensorsCodec {
 	/// Reads a Safetensors file whose bytes are in memory. The tensors are slices of `bytes`.
 	public static SafetensorsFile decode(MemoryRange<u8> bytes) {
