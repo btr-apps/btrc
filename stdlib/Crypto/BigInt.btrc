@@ -1,7 +1,10 @@
-//! BigInt: pure-btrc unsigned big integer and constant-time CIOS Montgomery arithmetic for P-256, Ed25519, and RSA.
+//! BigInt: unsigned big integers for public numbers, and constant-time CIOS Montgomery arithmetic for RSA, the NIST curves and Ed25519.
+//!
+//! A `BigInt` drops leading zero limbs and `%` branches on every bit, so secrets stay in fixed-width limbs (`Limbs`) and `MontgomeryContext`.
 
 import Library.Core.Bytes.{Bits, Hex};
 import Library.Crypto.ConstantTime;
+import Library.Crypto.Limbs;
 
 /// Arbitrary-precision non-negative integer stored as little-endian 32-bit limbs (`base 2^32`).
 public class BigInt {
@@ -182,6 +185,22 @@ public class BigInt {
 		return self.limbs[i];
 	}
 
+	/// The low `count` limbs, with zeros above the highest one in use. A secret passes through here once, when its key is loaded.
+	MemoryRange<u32> toLimbs(i64 count) {
+		MemoryRange<u32> out = MemoryRange.allocate<u32>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			out[i] = self.limbAt(i);
+		}
+		return out;
+	}
+
+	/// The number in `limbs`, which must be public: the result has no leading zero limbs.
+	static BigInt fromLimbs(MemoryRange<u32> limbs) {
+		Vector<u32> copy = Vector<u32>(limbs.length);
+		copy.extend(limbs);
+		return BigInt(copy);
+	}
+
 	/// Position of the highest set bit plus 1 (`0` for zero).
 	@range(min = 0) public i64 bitLength { get {
 		if (self.limbs.length == 0) {
@@ -204,17 +223,18 @@ public class BigInt {
 		return (self.limbs[limbIdx] >> u32(bitIndex & 31)) & 1;
 	}
 
-	/// Compares `self` with `other`: returns `-1`, `0`, or `1`.
+	/// Compares `self` with `other`: returns `-1`, `0`, or `1`. Only the two limb counts decide how long it takes.
 	public i64 compare(BigInt other) {
-		if (self.limbs.length != other.limbs.length) {
-			return self.limbs.length < other.limbs.length ? -1 : 1;
+		i64 n = Math.max(self.limbs.length, other.limbs.length);
+		u64 borrow = 0;
+		u32 differs = 0;
+		for (i64 i = 0; i < n; i += 1) {
+			u32 a = self.limbAt(i);
+			u32 b = other.limbAt(i);
+			borrow = ((u64(a) - u64(b) - borrow) >> 63) & 1;
+			differs |= a ^ b;
 		}
-		for (i64 i = self.limbs.length - 1; i >= 0; i -= 1) {
-			if (self.limbs[i] != other.limbs[i]) {
-				return self.limbs[i] < other.limbs[i] ? -1 : 1;
-			}
-		}
-		return 0;
+		return i64(ConstantTime.maskU32(differs) & 1) - 2 * i64(borrow);
 	}
 
 	/// Value equality.
@@ -271,15 +291,9 @@ public class BigInt {
 		Vector<u32> out = Vector<u32>(self.limbs.length);
 		u64 borrow = 0;
 		for (i64 i = 0; i < self.limbs.length; i += 1) {
-			u64 a = u64(self.limbs[i]);
-			u64 b = u64(other.limbAt(i)) + borrow;
-			if (a >= b) {
-				out.push(u32(a - b));
-				borrow = 0;
-			} else {
-				out.push(u32((u64(1) << 32) + a - b));
-				borrow = 1;
-			}
+			u64 difference = u64(self.limbs[i]) - u64(other.limbAt(i)) - borrow;
+			out.push(u32(difference & 0xffffffff));
+			borrow = (difference >> 63) & 1;
 		}
 		return BigInt(out);
 	}
@@ -473,52 +487,24 @@ public class BigInt {
 		}
 	}
 
-	/// Constant-time modular exponentiation `self^exp mod m` with fixed `bitWidth`-step Montgomery ladder.
-	///
-	/// Always iterates `bitWidth` steps (defaulting to `m.bitLength`), uses branchless limb swaps
-	/// and branchless CIOS Montgomery multiplication, and wipes all secret temporaries in `finally`.
+	/// Modular exponentiation `self^exp mod m` that takes `bitWidth` steps (`m.bitLength` by default) whatever `exp` is.
 	public BigInt modPowConstantTime(BigInt exp, BigInt m, i64 bitWidth = 0) {
 		if (m <= BigInt.one() || !m.isOdd) {
 			throw InvalidArgumentError("modPowConstantTime requires an odd modulus > 1");
 		}
 		i64 width = bitWidth > 0 ? bitWidth : m.bitLength;
-		i64 n = m.limbs.length;
-		i64 expLimbs = (width + 31) >> 5;
-		MemoryRange<u32> expArr = MemoryRange.allocate<u32>(expLimbs);
-		MemoryRange<u32> r0 = MemoryRange.allocate<u32>(0);
-		MemoryRange<u32> r1 = MemoryRange.allocate<u32>(0);
-		MemoryRange<u32> prod = MemoryRange.allocate<u32>(n);
-		MemoryRange<u32> sq = MemoryRange.allocate<u32>(n);
+		if (exp.bitLength > width) {
+			throw InvalidArgumentError("modPowConstantTime bitWidth smaller than exponent width");
+		}
+		MontgomeryContext ctx = MontgomeryContext(m);
+		MemoryRange<u32> power = exp.toLimbs((width + 31) >> 5);
+		MemoryRange<u32> value = ctx.toMont(self);
 		try {
-			if (exp.limbCount > expLimbs) {
-				throw InvalidArgumentError("modPowConstantTime bitWidth smaller than exponent width");
-			}
-			for (i64 i = 0; i < expLimbs; i += 1) {
-				expArr[i] = exp.limbAt(i);
-			}
-			i64 topRem = width & 31;
-			if (topRem != 0 && expLimbs > 0 && (expArr[expLimbs - 1] >> u32(topRem)) != 0) {
-				throw InvalidArgumentError("modPowConstantTime bitWidth smaller than exponent bit length");
-			}
-			MontgomeryContext ctx = MontgomeryContext(m);
-			r0 = ctx.toMont(BigInt.one());
-			r1 = ctx.toMontDoubleWidth(self);
-			for (i64 i = width - 1; i >= 0; i -= 1) {
-				u32 bit = (expArr[i >> 5] >> u32(i & 31)) & 1;
-				ctx.cswap(bit, r0, r1);
-				ctx.mulInto(r0, r1, prod);
-				ctx.mulInto(r0, r0, sq);
-				r0.copyFrom(sq);
-				r1.copyFrom(prod);
-				ctx.cswap(bit, r0, r1);
-			}
-			return ctx.fromMont(r0);
+			ctx.powInto(value, power, width, value);
+			return ctx.fromMont(value);
 		} finally {
-			ConstantTime.wipeU32(expArr);
-			ConstantTime.wipeU32(r0);
-			ConstantTime.wipeU32(r1);
-			ConstantTime.wipeU32(prod);
-			ConstantTime.wipeU32(sq);
+			ConstantTime.wipeU32(power);
+			ConstantTime.wipeU32(value);
 		}
 	}
 
@@ -546,19 +532,9 @@ public class BigInt {
 			return result;
 		}
 		MontgomeryContext ctx = MontgomeryContext(m);
-		MemoryRange<u32> montBase = ctx.toMont(self);
-		MemoryRange<u32> montAcc = ctx.toMont(BigInt.one());
-		MemoryRange<u32> montTmp = MemoryRange.allocate<u32>(ctx.n);
-		i64 bits = exp.bitLength;
-		for (i64 i = bits - 1; i >= 0; i -= 1) {
-			ctx.mulInto(montAcc, montAcc, montTmp);
-			montAcc.copyFrom(montTmp);
-			if (exp.getBit(i) != 0) {
-				ctx.mulInto(montAcc, montBase, montTmp);
-				montAcc.copyFrom(montTmp);
-			}
-		}
-		return ctx.fromMont(montAcc);
+		MemoryRange<u32> value = ctx.toMont(self.limbCount > ctx.n * 2 ? self % m : self);
+		ctx.powPublicInto(value, exp, value);
+		return ctx.fromMont(value);
 	}
 
 	/// Computes the modular inverse `self^(-1) mod m` via the extended Euclidean algorithm.
@@ -587,94 +563,57 @@ public class BigInt {
 		}
 		return t0;
 	}
-
-	/// Constant-time fixed-width modular reduction `self mod m` for odd `m > 1` and `self < R^2`.
-	public BigInt modReduceConstantTime(BigInt m) {
-		MontgomeryContext ctx = MontgomeryContext(m);
-		MemoryRange<u32> mx = ctx.toMontDoubleWidth(self);
-		try {
-			return ctx.fromMont(mx);
-		} finally {
-			ConstantTime.wipeU32(mx);
-		}
-	}
-
-	/// Constant-time modular multiplication `(self * other) mod m` for odd `m > 1`.
-	public BigInt modMulConstantTime(BigInt other, BigInt m) {
-		MontgomeryContext ctx = MontgomeryContext(m);
-		MemoryRange<u32> ma = ctx.toMontDoubleWidth(self);
-		MemoryRange<u32> mb = ctx.toMontDoubleWidth(other);
-		MemoryRange<u32> prod = MemoryRange.allocate<u32>(ctx.n);
-		try {
-			ctx.mulInto(ma, mb, prod);
-			return ctx.fromMont(prod);
-		} finally {
-			ConstantTime.wipeU32(ma);
-			ConstantTime.wipeU32(mb);
-			ConstantTime.wipeU32(prod);
-		}
-	}
-
-	/// Constant-time modular addition `(self + other) mod m` for odd `m > 1`.
-	public BigInt modAddConstantTime(BigInt other, BigInt m) {
-		MontgomeryContext ctx = MontgomeryContext(m);
-		MemoryRange<u32> ma = ctx.toMontDoubleWidth(self);
-		MemoryRange<u32> mb = ctx.toMontDoubleWidth(other);
-		MemoryRange<u32> sum = MemoryRange.allocate<u32>(0);
-		try {
-			sum = ctx.add(ma, mb);
-			return ctx.fromMont(sum);
-		} finally {
-			ConstantTime.wipeU32(ma);
-			ConstantTime.wipeU32(mb);
-			ConstantTime.wipeU32(sum);
-		}
-	}
 }
 
-/// Reusable branchless constant-time CIOS Montgomery arithmetic context over an odd modulus > 1.
+/// Constant-time arithmetic modulo an odd number > 1, on residues in Montgomery form (`x * R mod m`, with `R = 2^(32 n)`).
+///
+/// A context has working memory, so each thread needs its own.
 public class MontgomeryContext {
 	private i64 limbCount;
 	private u32 n0Inv;
-	private BigInt modulus;
 	private MemoryRange<u32> mArr;
 	private MemoryRange<u32> r2Arr;
 	private MemoryRange<u32> r3Arr;
 	private MemoryRange<u32> oneArr;
 	private MemoryRange<u32> scratch;
+	private MemoryRange<u32> part;
+	private MemoryRange<u32> sumA;
+	private MemoryRange<u32> sumB;
 	private Atomic<u64> wipeFence;
 
-	/// Precomputes `m' = -m^(-1) mod 2^32`, `R^2 mod m`, and `R^3 mod m` for odd `modulus > 1`.
+	/// Precomputes `-m^(-1) mod 2^32`, `R^2 mod m` and `R^3 mod m` for an odd `modulus > 1`, in time that only its limb count decides.
 	public MontgomeryContext(BigInt modulus) {
 		if (modulus <= BigInt.one() || !modulus.isOdd) {
 			throw InvalidArgumentError("MontgomeryContext requires an odd modulus > 1");
 		}
 		i64 limbLen = modulus.limbCount;
-		MemoryRange<u32> mBuf = MemoryRange.allocate<u32>(limbLen);
-		for (i64 i = 0; i < limbLen; i += 1) {
-			mBuf[i] = modulus.limbAt(i);
-		}
-		BigInt r2 = BigInt.one().shiftLeft(limbLen * 64) % modulus;
-		MemoryRange<u32> r2Buf = MemoryRange.allocate<u32>(limbLen);
-		for (i64 i = 0; i < limbLen; i += 1) {
-			r2Buf[i] = r2.limbAt(i);
-		}
-		BigInt r3 = BigInt.one().shiftLeft(limbLen * 96) % modulus;
-		MemoryRange<u32> r3Buf = MemoryRange.allocate<u32>(limbLen);
-		for (i64 i = 0; i < limbLen; i += 1) {
-			r3Buf[i] = r3.limbAt(i);
-		}
-		MemoryRange<u32> oneBuf = MemoryRange.allocate<u32>(limbLen);
-		oneBuf[0] = 1;
 		self.limbCount = limbLen;
-		self.n0Inv = BigInt.montInv32(mBuf[0]);
-		self.modulus = modulus;
-		self.mArr = mBuf;
-		self.r2Arr = r2Buf;
-		self.r3Arr = r3Buf;
-		self.oneArr = oneBuf;
+		self.mArr = modulus.toLimbs(limbLen);
+		self.n0Inv = BigInt.montInv32(modulus.limbAt(0));
+		self.r2Arr = MemoryRange.allocate<u32>(limbLen);
+		self.r3Arr = MemoryRange.allocate<u32>(limbLen);
+		self.oneArr = MemoryRange.allocate<u32>(limbLen);
 		self.scratch = MemoryRange.allocate<u32>(limbLen + 2);
+		self.part = MemoryRange.allocate<u32>(limbLen);
+		self.sumA = MemoryRange.allocate<u32>(limbLen);
+		self.sumB = MemoryRange.allocate<u32>(limbLen);
 		self.wipeFence = Atomic<u64>(0);
+		self.oneArr[0] = 1;
+		// Doubling 1 gives 2^k R mod m; squaring that in Montgomery form doubles k. k ends at 32 n, which is R^2.
+		i64 k = limbLen * 32;
+		i64 squarings = 0;
+		while ((k & 1) == 0) {
+			k >>= 1;
+			squarings += 1;
+		}
+		self.r2Arr[0] = 1;
+		for (i64 i = 0; i < limbLen * 32 + k; i += 1) {
+			self.addInto(self.r2Arr, self.r2Arr, self.r2Arr);
+		}
+		for (i64 i = 0; i < squarings; i += 1) {
+			self.mulInto(self.r2Arr, self.r2Arr, self.r2Arr);
+		}
+		self.mulInto(self.r2Arr, self.r2Arr, self.r3Arr);
 	}
 
 	/// Number of 32-bit limbs in the Montgomery modulus.
@@ -683,74 +622,120 @@ public class MontgomeryContext {
 		return count >= 1 ? count : 1;
 	} }
 
+	/// The modulus in `n` limbs.
+	@inline @realtime MemoryRange<u32> modulus { get => self.mArr; }
+
 	~MontgomeryContext() {
 		ConstantTime.wipeU32WithFence(self.mArr, self.wipeFence);
 		ConstantTime.wipeU32WithFence(self.r2Arr, self.wipeFence);
 		ConstantTime.wipeU32WithFence(self.r3Arr, self.wipeFence);
+		self.wipeScratch();
+	}
+
+	/// Wipes the working memory.
+	@noThrow public void wipeScratch() {
 		ConstantTime.wipeU32WithFence(self.scratch, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.part, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.sumA, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.sumB, self.wipeFence);
 	}
 
-	/// Branchless constant-time conversion of `0 <= x < R^2` into Montgomery domain `x * R mod m`.
-	public MemoryRange<u32> toMontDoubleWidth(BigInt x) {
-		if (x.limbCount > self.n * 2) {
-			throw InvalidArgumentError("toMontDoubleWidth input exceeds 2*n limbs");
+	/// `out = x mod m` in Montgomery form, for any `x` of at most `2 n` limbs.
+	void reduceInto(MemoryRange<u32> x, MemoryRange<u32> out) {
+		if (x.length > self.n * 2) {
+			throw InvalidArgumentError("Montgomery input exceeds 2*n limbs");
 		}
-		MemoryRange<u32> lo = MemoryRange.allocate<u32>(self.n);
-		MemoryRange<u32> hi = MemoryRange.allocate<u32>(self.n);
-		MemoryRange<u32> loM = MemoryRange.allocate<u32>(self.n);
-		MemoryRange<u32> hiM = MemoryRange.allocate<u32>(self.n);
+		i64 low = Math.min(x.length, self.n);
+		self.part.fill(0);
+		self.part.copyRange(0, x, 0, low);
+		self.mulInto(self.part, self.r2Arr, self.sumA);
+		self.part.fill(0);
+		self.part.copyRange(0, x, low, x.length - low);
+		self.mulInto(self.part, self.r3Arr, self.sumB);
+		self.addInto(self.sumA, self.sumB, out);
+	}
+
+	/// `out = mx * R^(-1) mod m`: the plain number of a residue in Montgomery form.
+	void leaveInto(MemoryRange<u32> mx, MemoryRange<u32> out) {
+		self.mulInto(mx, self.oneArr, out);
+	}
+
+	/// `out = base^exp mod m` in Montgomery form, in `bits` steps of a Montgomery ladder; `out` may be `base`.
+	void powInto(MemoryRange<u32> base, MemoryRange<u32> exp, i64 bits, MemoryRange<u32> out) {
+		MemoryRange<u32> work = MemoryRange.allocate<u32>(self.n * 3);
+		MemoryRange<u32> r0 = work.slice(0, self.n);
+		MemoryRange<u32> r1 = work.slice(self.n, self.n);
+		MemoryRange<u32> prod = work.slice(self.n * 2, self.n);
 		try {
-			for (i64 i = 0; i < self.n; i += 1) {
-				lo[i] = x.limbAt(i);
-				hi[i] = x.limbAt(self.n + i);
+			self.reduceInto(self.oneArr, r0);
+			r1.copyFrom(base);
+			for (i64 i = bits - 1; i >= 0; i -= 1) {
+				u32 bit = (exp[i >> 5] >> u32(i & 31)) & 1;
+				self.cswap(bit, r0, r1);
+				self.mulInto(r0, r1, prod);
+				self.mulInto(r0, r0, r0);
+				r1.copyFrom(prod);
+				self.cswap(bit, r0, r1);
 			}
-			BigInt.montMulInto(lo, self.r2Arr, self.mArr, self.n0Inv, self.n, self.scratch, loM);
-			BigInt.montMulInto(hi, self.r3Arr, self.mArr, self.n0Inv, self.n, self.scratch, hiM);
-			return self.add(loM, hiM);
+			out.copyFrom(r0);
 		} finally {
-			ConstantTime.wipeU32WithFence(lo, self.wipeFence);
-			ConstantTime.wipeU32WithFence(hi, self.wipeFence);
-			ConstantTime.wipeU32WithFence(loM, self.wipeFence);
-			ConstantTime.wipeU32WithFence(hiM, self.wipeFence);
+			ConstantTime.wipeU32WithFence(work, self.wipeFence);
 		}
 	}
 
-	/// Converts `x` into Montgomery representation `x * R mod m`.
-	public MemoryRange<u32> toMont(BigInt x) {
-		BigInt red = x >= self.modulus ? x % self.modulus : x;
-		MemoryRange<u32> raw = MemoryRange.allocate<u32>(self.n);
+	/// `out = base^exp mod m` in Montgomery form for a public exponent, whose bits decide the work; `out` may be `base`.
+	void powPublicInto(MemoryRange<u32> base, BigInt exp, MemoryRange<u32> out) {
+		MemoryRange<u32> acc = MemoryRange.allocate<u32>(self.n);
+		self.reduceInto(self.oneArr, acc);
+		for (i64 i = exp.bitLength - 1; i >= 0; i -= 1) {
+			self.mulInto(acc, acc, acc);
+			if (exp.getBit(i) != 0) {
+				self.mulInto(acc, base, acc);
+			}
+		}
+		out.copyFrom(acc);
+		ConstantTime.wipeU32WithFence(acc, self.wipeFence);
+	}
+
+	/// `out = a^(-1)` in Montgomery form for a prime modulus, as `a^(m - 2)`; zero gives zero.
+	void invertInto(MemoryRange<u32> a, MemoryRange<u32> out) {
+		MemoryRange<u32> exp = MemoryRange.allocate<u32>(self.n);
+		u64 borrow = 2;
 		for (i64 i = 0; i < self.n; i += 1) {
-			raw[i] = red.limbAt(i);
+			u64 difference = u64(self.mArr[i]) - borrow;
+			exp[i] = u32(difference & 0xffffffff);
+			borrow = (difference >> 63) & 1;
 		}
-		MemoryRange<u32> out = MemoryRange.allocate<u32>(self.n);
-		BigInt.montMulInto(raw, self.r2Arr, self.mArr, self.n0Inv, self.n, self.scratch, out);
-		ConstantTime.wipeU32WithFence(raw, self.wipeFence);
-		return out;
+		self.powInto(a, exp, self.n * 32, out);
 	}
 
-	/// Converts a Montgomery residue `mx` back into a canonical `BigInt` in `[0, m)`.
+	/// Converts `x`, of at most `2 n` limbs, into Montgomery form.
+	public MemoryRange<u32> toMont(BigInt x) {
+		MemoryRange<u32> wide = x.toLimbs(Math.max(x.limbCount, self.n));
+		try {
+			MemoryRange<u32> out = MemoryRange.allocate<u32>(self.n);
+			self.reduceInto(wide, out);
+			return out;
+		} finally {
+			ConstantTime.wipeU32WithFence(wide, self.wipeFence);
+		}
+	}
+
+	/// Converts a residue in Montgomery form back into a canonical `BigInt` in `[0, m)`.
 	public BigInt fromMont(MemoryRange<u32> mx) {
 		MemoryRange<u32> out = MemoryRange.allocate<u32>(self.n);
-		BigInt.montMulInto(mx, self.oneArr, self.mArr, self.n0Inv, self.n, self.scratch, out);
-		Vector<u32> vec = Vector<u32>(self.n);
-		vec.extend(out);
+		self.leaveInto(mx, out);
+		BigInt made = BigInt.fromLimbs(out);
 		ConstantTime.wipeU32WithFence(out, self.wipeFence);
-		return BigInt(vec);
+		return made;
 	}
 
-	/// Writes branchless Montgomery product `(a * b * R^(-1)) mod m` into `out`.
+	/// `out = a * b * R^(-1) mod m`; `out` may be `a` or `b`.
 	public void mulInto(MemoryRange<u32> a, MemoryRange<u32> b, MemoryRange<u32> out) {
 		BigInt.montMulInto(a, b, self.mArr, self.n0Inv, self.n, self.scratch, out);
 	}
 
-	/// Branchless Montgomery multiplication `(a * b * R^(-1)) mod m`.
-	public MemoryRange<u32> mul(MemoryRange<u32> a, MemoryRange<u32> b) {
-		MemoryRange<u32> out = MemoryRange.allocate<u32>(self.n);
-		BigInt.montMulInto(a, b, self.mArr, self.n0Inv, self.n, self.scratch, out);
-		return out;
-	}
-
-	/// Branchless constant-time modular addition `(a + b) mod m` into `out` reusing internal scratch (zero allocations).
+	/// `out = (a + b) mod m`; `out` may be `a` or `b`.
 	public void addInto(MemoryRange<u32> a, MemoryRange<u32> b, MemoryRange<u32> out) {
 		u64 carry = 0;
 		for (i64 i = 0; i < self.n; i += 1) {
@@ -771,15 +756,7 @@ public class MontgomeryContext {
 		}
 	}
 
-	/// Branchless constant-time modular addition `(a + b) mod m` in Montgomery domain.
-	public MemoryRange<u32> add(MemoryRange<u32> a, MemoryRange<u32> b) {
-		MemoryRange<u32> diff = MemoryRange.allocate<u32>(self.n);
-		self.addInto(a, b, diff);
-		ConstantTime.wipeU32WithFence(self.scratch.slice(0, self.n), self.wipeFence);
-		return diff;
-	}
-
-	/// Branchless constant-time modular subtraction `(a - b) mod m` into `out` (zero allocations).
+	/// `out = (a - b) mod m`; `out` may be `a` or `b`.
 	public void subInto(MemoryRange<u32> a, MemoryRange<u32> b, MemoryRange<u32> out) {
 		u64 borrow = 0;
 		for (i64 i = 0; i < self.n; i += 1) {
@@ -796,43 +773,8 @@ public class MontgomeryContext {
 		}
 	}
 
-	/// Branchless constant-time modular subtraction `(a - b) mod m` in Montgomery domain.
-	public MemoryRange<u32> sub(MemoryRange<u32> a, MemoryRange<u32> b) {
-		MemoryRange<u32> out = MemoryRange.allocate<u32>(self.n);
-		self.subInto(a, b, out);
-		return out;
-	}
-
-	/// Wipes the internal Montgomery scratch buffer with a sequentially consistent memory fence.
-	@noThrow public void wipeScratch() {
-		ConstantTime.wipeU32WithFence(self.scratch, self.wipeFence);
-	}
-
-	/// Branchless constant-time in-place conditional swap of `n`-limb residues `a` and `b`.
+	/// Swaps `a` and `b` when `swapBit` is 1, with the same work when it is 0.
 	public void cswap(u32 swapBit, MemoryRange<u32> a, MemoryRange<u32> b) {
-		u32 mask = 0 - (swapBit & 1);
-		for (i64 i = 0; i < self.n; i += 1) {
-			u32 diff = mask & (a[i] ^ b[i]);
-			a[i] ^= diff;
-			b[i] ^= diff;
-		}
-	}
-
-	/// Constant-time check whether Montgomery residue `a` equals zero.
-	public bool isZero(MemoryRange<u32> a) {
-		u32 acc = 0;
-		for (i64 i = 0; i < self.n; i += 1) {
-			acc |= a[i];
-		}
-		return ConstantTime.maskU32(acc) == 0;
-	}
-
-	/// Constant-time equality of two Montgomery residues.
-	public bool equals(MemoryRange<u32> a, MemoryRange<u32> b) {
-		u32 diff = 0;
-		for (i64 i = 0; i < self.n; i += 1) {
-			diff |= a[i] ^ b[i];
-		}
-		return ConstantTime.maskU32(diff) == 0;
+		Limbs.swapIf(swapBit, a, b);
 	}
 }

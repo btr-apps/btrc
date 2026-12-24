@@ -17,48 +17,66 @@ public class X25519 {
 			throw InvalidKeyError("X25519 u-coordinate must be 32 bytes");
 		}
 		MemoryRange<u8> k = MemoryRange.allocate<u8>(32);
+		Field25519Memory memory = Field25519Memory(12);
+		Field25519Powers powers = Field25519Powers();
 		try {
 			k.copyFrom(scalar);
 			k[0] &= 0xF8;
 			k[31] = (k[31] & 0x7F) | 0x40;
 
-			Field25519 x1 = Field25519.fromBytes(uCoord);
-			Field25519 x2 = Field25519.one();
-			Field25519 z2 = Field25519.zero();
-			Field25519 x3 = x1;
-			Field25519 z3 = Field25519.one();
+			Field25519 x1 = memory.take();
+			Field25519 x2 = memory.take();
+			Field25519 z2 = memory.take();
+			Field25519 x3 = memory.take();
+			Field25519 z3 = memory.take();
+			Field25519 a = memory.take();
+			Field25519 aa = memory.take();
+			Field25519 b = memory.take();
+			Field25519 bb = memory.take();
+			Field25519 c = memory.take();
+			Field25519 d = memory.take();
+			Field25519 e = memory.take();
+			x1.setBytes(uCoord);
+			x2.setSmall(1);
+			x3.set(x1);
+			z3.setSmall(1);
 			i64 swap = 0;
 
 			for (i64 t = 254; t >= 0; t -= 1) {
 				i64 kt = i64((k[t >> 3] >> u8(t & 7)) & 1);
 				swap ^= kt;
-				var (nx2, nx3) = Field25519.cswap(swap, x2, x3);
-				var (nz2, nz3) = Field25519.cswap(swap, z2, z3);
-				x2 = nx2;
-				x3 = nx3;
-				z2 = nz2;
-				z3 = nz3;
+				x2.swapWithIf(swap, x3);
+				z2.swapWithIf(swap, z3);
 				swap = kt;
 
-				Field25519 a = x2 + z2;
-				Field25519 aa = a.sq();
-				Field25519 b = x2 - z2;
-				Field25519 bb = b.sq();
-				Field25519 e = aa - bb;
-				Field25519 c = x3 + z3;
-				Field25519 d = x3 - z3;
-				Field25519 da = d * a;
-				Field25519 cb = c * b;
-				x3 = (da + cb).sq();
-				z3 = x1 * (da - cb).sq();
-				x2 = aa * bb;
-				z2 = e * (aa + e.mul121665());
+				a.setSum(x2, z2);
+				aa.setSquared(a);
+				b.setDifference(x2, z2);
+				bb.setSquared(b);
+				e.setDifference(aa, bb);
+				c.setSum(x3, z3);
+				c.setProduct(c, b);
+				d.setDifference(x3, z3);
+				d.setProduct(d, a);
+				x3.setSum(d, c);
+				x3.setSquared(x3);
+				z3.setDifference(d, c);
+				z3.setSquared(z3);
+				z3.setProduct(x1, z3);
+				x2.setProduct(aa, bb);
+				z2.setTimes121665(e);
+				z2.setSum(aa, z2);
+				z2.setProduct(e, z2);
 			}
-			var (fx2, _) = Field25519.cswap(swap, x2, x3);
-			var (fz2, _) = Field25519.cswap(swap, z2, z3);
-			return (fx2 * fz2.inv()).toBytes();
+			x2.swapWithIf(swap, x3);
+			z2.swapWithIf(swap, z3);
+			powers.invertInto(z2, z2);
+			x2.setProduct(x2, z2);
+			return x2.toBytes();
 		} finally {
 			ConstantTime.wipe(k);
+			memory.wipe();
+			powers.wipe();
 		}
 	}
 

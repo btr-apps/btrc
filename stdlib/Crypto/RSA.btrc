@@ -5,6 +5,7 @@ import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
+import Library.Crypto.Limbs;
 import Library.Crypto.SystemRandom;
 
 const i64 RSA_MIN_MODULUS_BITS = 512;
@@ -61,16 +62,103 @@ public class RSAPublicKey {
 	}
 }
 
-/// RSA private key `(n, e, d)` with optional PKCS#1 CRT factors `(p, q, dP, dQ, qInv)`, constant-time exponentiation, and zeroing destructor.
+/// The PKCS#1 CRT parameters of an RSA key: signing modulo each prime takes about a quarter of the work.
+class RSAPrimes {
+	private BigInt p;
+	private BigInt q;
+	private MemoryRange<u32> dP;
+	private MemoryRange<u32> dQ;
+	private MemoryRange<u32> qInverse;
+	private Atomic<u64> wipeFence;
+
+	private RSAPrimes(BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
+		self.p = p + BigInt.zero();
+		self.q = q + BigInt.zero();
+		self.dP = dP.toLimbs(p.limbCount);
+		self.dQ = dQ.toLimbs(p.limbCount);
+		self.qInverse = qInv.toLimbs(p.limbCount);
+		self.wipeFence = Atomic<u64>(0);
+	}
+
+	~RSAPrimes() {
+		self.p.wipeWithFence(self.wipeFence);
+		self.q.wipeWithFence(self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.dP, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.dQ, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.qInverse, self.wipeFence);
+	}
+
+	/// The parameters if they fit `n`, else null: both primes need the same number of limbs, `p q = n` and `q qInv = 1 mod p`.
+	///
+	/// A wrong `dP` or `dQ` isn't found here but by the check `sign` makes of every signature.
+	static RSAPrimes? of(BigInt n, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
+		i64 width = p.limbCount;
+		if (q.limbCount != width || n.limbCount > 2 * width || !p.isOdd || !q.isOdd || dP.limbCount > width || dQ.limbCount > width || qInv.limbCount > width) {
+			return null;
+		}
+		RSAPrimes made = RSAPrimes(p, q, dP, dQ, qInv);
+		MontgomeryContext moduloP = MontgomeryContext(p);
+		MemoryRange<u32> plainP = p.toLimbs(width);
+		MemoryRange<u32> plainQ = q.toLimbs(width);
+		MemoryRange<u32> check = MemoryRange.allocate<u32>(width);
+		MemoryRange<u32> product = MemoryRange.allocate<u32>(2 * width);
+		try {
+			Limbs.mulAddInto(plainP, plainQ, check, product);
+			moduloP.reduceInto(plainQ, check);
+			moduloP.mulInto(check, made.qInverse, check);
+			u32 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
+			return fits == 1 ? made : null;
+		} finally {
+			ConstantTime.wipeU32WithFence(plainP, made.wipeFence);
+			ConstantTime.wipeU32WithFence(plainQ, made.wipeFence);
+			ConstantTime.wipeU32WithFence(check, made.wipeFence);
+			ConstantTime.wipeU32WithFence(product, made.wipeFence);
+		}
+	}
+
+	/// `message^d mod n`, or null if raising it to `e` doesn't give `message` back: a wrong half gives away the primes (Boneh, DeMillo, Lipton).
+	BigInt? sign(BigInt message, BigInt n, BigInt e) {
+		i64 width = self.p.limbCount;
+		i64 bits = width * 32;
+		MontgomeryContext moduloP = MontgomeryContext(self.p);
+		MontgomeryContext moduloQ = MontgomeryContext(self.q);
+		MemoryRange<u32> work = MemoryRange.allocate<u32>(4 * width);
+		MemoryRange<u32> byP = work.slice(0, width);
+		MemoryRange<u32> byQ = work.slice(width, width);
+		MemoryRange<u32> signature = work.slice(2 * width, 2 * width);
+		MemoryRange<u32> other = signature.slice(0, width);
+		MemoryRange<u32> wide = message.toLimbs(2 * width);
+		try {
+			moduloP.reduceInto(wide, byP);
+			moduloP.powInto(byP, self.dP, bits, byP);
+			moduloQ.reduceInto(wide, byQ);
+			moduloQ.powInto(byQ, self.dQ, bits, byQ);
+			moduloQ.leaveInto(byQ, byQ);
+			// byP = (byP - byQ) qInv mod p, then signature = byP q + byQ
+			moduloP.reduceInto(byQ, other);
+			moduloP.subInto(byP, other, byP);
+			moduloP.mulInto(byP, self.qInverse, byP);
+			Limbs.mulAddInto(byP, moduloQ.modulus, byQ, signature);
+			BigInt made = BigInt.fromLimbs(signature);
+			if (made.modPow(e, n) == message) {
+				return made;
+			}
+			made.wipeWithFence(self.wipeFence);
+			return null;
+		} finally {
+			ConstantTime.wipeU32WithFence(work, self.wipeFence);
+		}
+	}
+}
+
+/// RSA private key `(n, e, d)`, with the PKCS#1 CRT parameters `(p, q, dP, dQ, qInv)` when it has them.
+///
+/// Signing runs in time that only the sizes of `n`, `p` and `q` decide, and changes nothing in the key, which wipes itself.
 public class RSAPrivateKey {
 	private BigInt modulus;
 	private BigInt exponent;
-	private BigInt d;
-	private BigInt? crtP = null;
-	private BigInt? crtQ = null;
-	private BigInt? crtDp = null;
-	private BigInt? crtDq = null;
-	private BigInt? crtQInv = null;
+	private MemoryRange<u32> d;
+	private RSAPrimes? primes = null;
 	private i64 modBytes;
 	private Atomic<u64> wipeFence;
 
@@ -82,65 +170,20 @@ public class RSAPrivateKey {
 		}
 		self.modulus = n;
 		self.exponent = e;
-		self.d = d + BigInt.zero();
+		self.d = d.toLimbs(n.limbCount);
 		self.modBytes = modBytes;
 		self.wipeFence = Atomic<u64>(0);
 	}
 
-	/// Creates an RSA private key with PKCS#1 CRT factors `(p, q, dP, dQ, qInv)` for ~4x faster signing with Bellcore verification.
+	/// Creates an RSA private key with PKCS#1 CRT parameters. Ones that don't fit the key aren't used: it then signs with `d` alone.
 	public static RSAPrivateKey fromCrt(BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
 		RSAPrivateKey key = RSAPrivateKey(n, e, d);
-		BigInt one = BigInt.one();
-		BigInt? prod = null;
-		BigInt? pm1 = null;
-		BigInt? qm1 = null;
-		BigInt? dpe = null;
-		BigInt? dqe = null;
-		BigInt? remDp = null;
-		BigInt? remDq = null;
-		BigInt? chkQInv = null;
-		try {
-			if (p > one && q > one && p != q && p.isOdd && q.isOdd) {
-				prod = p * q;
-				if (prod == n) {
-					pm1 = p - one;
-					qm1 = q - one;
-					if (!dP.isZero && dP < pm1 && !dQ.isZero && dQ < qm1 && !qInv.isZero && qInv < p) {
-						dpe = dP * e;
-						dqe = dQ * e;
-						remDp = dpe % pm1;
-						remDq = dqe % qm1;
-						chkQInv = q.modMul(qInv, p);
-						if (remDp == one && remDq == one && chkQInv == one) {
-							key.crtP = p + BigInt.zero();
-							key.crtQ = q + BigInt.zero();
-							key.crtDp = dP + BigInt.zero();
-							key.crtDq = dQ + BigInt.zero();
-							key.crtQInv = qInv + BigInt.zero();
-						}
-					}
-				}
-			}
-		} finally {
-			prod?.wipeWithFence(key.wipeFence);
-			pm1?.wipeWithFence(key.wipeFence);
-			qm1?.wipeWithFence(key.wipeFence);
-			dpe?.wipeWithFence(key.wipeFence);
-			dqe?.wipeWithFence(key.wipeFence);
-			remDp?.wipeWithFence(key.wipeFence);
-			remDq?.wipeWithFence(key.wipeFence);
-			chkQInv?.wipeWithFence(key.wipeFence);
-		}
+		key.primes = RSAPrimes.of(n, p, q, dP, dQ, qInv);
 		return key;
 	}
 
 	~RSAPrivateKey() {
-		self.d.wipeWithFence(self.wipeFence);
-		self.crtP?.wipeWithFence(self.wipeFence);
-		self.crtQ?.wipeWithFence(self.wipeFence);
-		self.crtDp?.wipeWithFence(self.wipeFence);
-		self.crtDq?.wipeWithFence(self.wipeFence);
-		self.crtQInv?.wipeWithFence(self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.d, self.wipeFence);
 	}
 
 	/// RSA modulus `n`.
@@ -165,71 +208,16 @@ public class RSAPrivateKey {
 		return RSAPublicKey(self.modulus, self.exponent);
 	}
 
-	/// Computes `m^d mod n` in constant time (using CRT with Bellcore fault check when available).
-	BigInt rawSign(BigInt msgInt) {
-		BigInt? p = self.crtP;
-		BigInt? q = self.crtQ;
-		BigInt? dP = self.crtDp;
-		BigInt? dQ = self.crtDq;
-		BigInt? qInv = self.crtQInv;
-		if (p != null && q != null && dP != null && dQ != null && qInv != null) {
-			BigInt? mp = null;
-			BigInt? mq = null;
-			BigInt? m1 = null;
-			BigInt? m2 = null;
-			BigInt? m2ModP = null;
-			BigInt? h = null;
-			BigInt? hq = null;
-			BigInt? cand = null;
-			try {
-				mp = msgInt.limbCount <= p.limbCount * 2 ? msgInt.modReduceConstantTime(p) : msgInt % p;
-				mq = msgInt.limbCount <= q.limbCount * 2 ? msgInt.modReduceConstantTime(q) : msgInt % q;
-				m1 = mp.modPowConstantTime(dP, p, p.bitLength);
-				m2 = mq.modPowConstantTime(dQ, q, q.bitLength);
-				BigInt m2ForP = m2;
-				if (m2.limbCount > p.limbCount * 2) {
-					m2ModP = m2 % p;
-					m2ForP = m2ModP;
-				}
-				MontgomeryContext pCtx = MontgomeryContext(p);
-				MemoryRange<u32> mm1 = pCtx.toMontDoubleWidth(m1);
-				MemoryRange<u32> mm2 = pCtx.toMontDoubleWidth(m2ForP);
-				MemoryRange<u32> mqInv = pCtx.toMontDoubleWidth(qInv);
-				MemoryRange<u32> mDiff = MemoryRange.allocate<u32>(pCtx.n);
-				MemoryRange<u32> mh = MemoryRange.allocate<u32>(pCtx.n);
-				try {
-					pCtx.subInto(mm1, mm2, mDiff);
-					pCtx.mulInto(mDiff, mqInv, mh);
-					h = pCtx.fromMont(mh);
-				} finally {
-					ConstantTime.wipeU32WithFence(mm1, self.wipeFence);
-					ConstantTime.wipeU32WithFence(mm2, self.wipeFence);
-					ConstantTime.wipeU32WithFence(mqInv, self.wipeFence);
-					ConstantTime.wipeU32WithFence(mDiff, self.wipeFence);
-					ConstantTime.wipeU32WithFence(mh, self.wipeFence);
-					pCtx.wipeScratch();
-				}
-				if (h != null) {
-					hq = h * q;
-					cand = m2 + hq;
-					if (cand < self.modulus && cand.modPow(self.exponent, self.modulus) == msgInt) {
-						BigInt verified = cand;
-						cand = null;
-						return verified;
-					}
-				}
-			} finally {
-				mp?.wipeWithFence(self.wipeFence);
-				mq?.wipeWithFence(self.wipeFence);
-				m1?.wipeWithFence(self.wipeFence);
-				m2?.wipeWithFence(self.wipeFence);
-				m2ModP?.wipeWithFence(self.wipeFence);
-				h?.wipeWithFence(self.wipeFence);
-				hq?.wipeWithFence(self.wipeFence);
-				cand?.wipeWithFence(self.wipeFence);
-			}
+	/// `message^d mod n` for a padded message, which its signature gives to anyone.
+	BigInt rawSign(BigInt message) {
+		BigInt? quick = self.primes?.sign(message, self.modulus, self.exponent);
+		if (quick != null) {
+			return quick;
 		}
-		return msgInt.modPowConstantTime(self.d, self.modulus, self.modulus.bitLength);
+		MontgomeryContext modulo = MontgomeryContext(self.modulus);
+		MemoryRange<u32> value = modulo.toMont(message);
+		modulo.powInto(value, self.d, self.modulus.bitLength, value);
+		return modulo.fromMont(value);
 	}
 }
 

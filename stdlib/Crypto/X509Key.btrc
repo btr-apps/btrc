@@ -594,15 +594,21 @@ public class X509PrivateKey {
 	/// Parses a PEM-encoded private key (`PRIVATE KEY`, `EC PRIVATE KEY`, or `RSA PRIVATE KEY`).
 	public static X509PrivateKey parsePem(string pemText) {
 		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText);
-		for blk in blocks {
-			if (blk.label == "PRIVATE KEY") {
-				return X509PrivateKey.parsePkcs8Der(blk.der);
+		try {
+			for blk in blocks {
+				if (blk.label == "PRIVATE KEY") {
+					return X509PrivateKey.parsePkcs8Der(blk.der);
+				}
+				if (blk.label == "EC PRIVATE KEY") {
+					return X509PrivateKey.parseSec1EcDer(blk.der);
+				}
+				if (blk.label == "RSA PRIVATE KEY") {
+					return X509PrivateKey.parsePkcs1RsaDer(blk.der);
+				}
 			}
-			if (blk.label == "EC PRIVATE KEY") {
-				return X509PrivateKey.parseSec1EcDer(blk.der);
-			}
-			if (blk.label == "RSA PRIVATE KEY") {
-				return X509PrivateKey.parsePkcs1RsaDer(blk.der);
+		} finally {
+			for blk in blocks {
+				ConstantTime.wipe(blk.der);
 			}
 		}
 		throw FormatError("no supported private key PEM block found");

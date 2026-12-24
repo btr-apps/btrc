@@ -528,6 +528,17 @@ void main() {
 """
 
 
+class TestInternalArithmetic(_SharedStoreTestCase):
+    def test_no_other_package_can_use_it(self) -> None:
+        for module, name, code in (
+            ("ShortWeierstrass", "NistCurve", "NistCurve c = NistCurve.p256();"), ("ShortWeierstrass", "CurvePoint", "CurvePoint p = CurvePoint(8);"),
+            ("Edwards25519", "EdPoint", "EdPoint p = EdPoint();"), ("Field25519", "Field25519Memory", "Field25519Memory m = Field25519Memory(1);"),
+            ("Limbs", "Limbs", "u32 z = Limbs.isZero(MemoryRange.allocate<u32>(1));"),
+        ):
+            found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {code} }}\n")
+            self.assertTrue(any(name in d for d in found), (code, found))
+
+
 class TestNoBranchOnSecrets(_SharedStoreTestCase):
     """Runs one operation with two secrets and compares how often each branch of the generated C ran, as clang's counters say."""
 
@@ -575,16 +586,12 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
         self.same_branches("ed25519-key", (full,), (small,))
         self.same_branches("ed25519-sign", (full,), (small,))
 
-    # Today: the private key and every secret after it is a `BigInt`, which drops leading zero limbs and compares limb by limb.
-    @unittest.expectedFailure
     def test_p256(self) -> None:
         full, small = "7d" * 32, "00" * 31 + "03"
         self.same_branches("p256-key", (full,), (small,))
         self.same_branches("p256-ecdh", (full, ECDH_GR), (small, ECDH_GR))
         self.same_branches("p256-sign", (full,), (small,))
 
-    # Today: the same as for P-256.
-    @unittest.expectedFailure
     def test_p384(self) -> None:
         full, small = "7d" * 48, "00" * 47 + "03"
         peer = P384_G
@@ -592,8 +599,6 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
         self.same_branches("p384-ecdh", (full, peer), (small, peer))
         self.same_branches("p384-sign", (full,), (small,))
 
-    # Today: R mod p, the CRT checks and the reductions go through `BigInt %`, a division that branches on every bit of the quotient.
-    @unittest.expectedFailure
     def test_rsa(self) -> None:
         order = (RSA_P - 1) * (RSA_Q - 1) // 2
         d = pow(65537, -1, order)

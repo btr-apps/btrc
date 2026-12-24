@@ -1,0 +1,118 @@
+//! Limbs: numbers of a fixed width as little-endian arrays of 32-bit limbs, for secrets.
+//!
+//! The work depends on the width alone. `BigInt` drops leading zero limbs and is for public numbers.
+
+import Library.Crypto.ConstantTime;
+
+const i64 LIMB_BYTES = 4;
+
+/// Fixed-width arithmetic whose branches and memory accesses don't depend on the values.
+class Limbs {
+	/// Whether `bytes` fits `count` limbs; both lengths are public.
+	private static void requireRoom(i64 bytes, i64 count) {
+		if (bytes > count * LIMB_BYTES) {
+			throw InvalidArgumentError("number is wider than its limbs");
+		}
+	}
+
+	/// Reads a big-endian number of at most `count` limbs.
+	static MemoryRange<u32> fromBigEndian(MemoryRange<u8> bytes, i64 count) {
+		Limbs.requireRoom(bytes.length, count);
+		MemoryRange<u32> out = MemoryRange.allocate<u32>(count);
+		i64 last = bytes.length - 1;
+		for (i64 i = 0; i < bytes.length; i += 1) {
+			i64 limb = i >> 2;
+			out[limb] |= u32(bytes[last - i]) << u32((i & 3) * 8);
+		}
+		return out;
+	}
+
+	/// Reads a little-endian number of at most `count` limbs.
+	static MemoryRange<u32> fromLittleEndian(MemoryRange<u8> bytes, i64 count) {
+		Limbs.requireRoom(bytes.length, count);
+		MemoryRange<u32> out = MemoryRange.allocate<u32>(count);
+		for (i64 i = 0; i < bytes.length; i += 1) {
+			i64 limb = i >> 2;
+			out[limb] |= u32(bytes[i]) << u32((i & 3) * 8);
+		}
+		return out;
+	}
+
+	/// Writes `a` as `byteLen` big-endian bytes; the bytes that don't fit must be zero, as they are for a number below its modulus.
+	static MemoryRange<u8> toBigEndian(MemoryRange<u32> a, i64 byteLen) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(byteLen);
+		i64 count = Math.min(byteLen, a.length * LIMB_BYTES);
+		for (i64 i = 0; i < count; i += 1) {
+			out[byteLen - 1 - i] = u8((a[i >> 2] >> u32((i & 3) * 8)) & 0xff);
+		}
+		return out;
+	}
+
+	/// Writes `a` as `byteLen` little-endian bytes; the bytes that don't fit must be zero.
+	static MemoryRange<u8> toLittleEndian(MemoryRange<u32> a, i64 byteLen) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(byteLen);
+		i64 count = Math.min(byteLen, a.length * LIMB_BYTES);
+		for (i64 i = 0; i < count; i += 1) {
+			out[i] = u8((a[i >> 2] >> u32((i & 3) * 8)) & 0xff);
+		}
+		return out;
+	}
+
+	/// `1` if `a < b`, else `0`; both have the same width.
+	static u32 isLess(MemoryRange<u32> a, MemoryRange<u32> b) {
+		u64 borrow = 0;
+		for (i64 i = 0; i < a.length; i += 1) {
+			borrow = ((u64(a[i]) - u64(b[i]) - borrow) >> 63) & 1;
+		}
+		return u32(borrow);
+	}
+
+	/// `1` if `a` is zero, else `0`.
+	static u32 isZero(MemoryRange<u32> a) {
+		u32 any = 0;
+		for (i64 i = 0; i < a.length; i += 1) {
+			any |= a[i];
+		}
+		return (ConstantTime.maskU32(any) & 1) ^ 1;
+	}
+
+	/// `1` if `a == b`, else `0`; both have the same width.
+	static u32 isEqual(MemoryRange<u32> a, MemoryRange<u32> b) {
+		u32 any = 0;
+		for (i64 i = 0; i < a.length; i += 1) {
+			any |= a[i] ^ b[i];
+		}
+		return (ConstantTime.maskU32(any) & 1) ^ 1;
+	}
+
+	/// Whether `1 <= a < limit`, which is what a private scalar must be. Only the answer is public.
+	static bool isScalar(MemoryRange<u32> a, MemoryRange<u32> limit) {
+		return ((Limbs.isZero(a) ^ 1) & Limbs.isLess(a, limit)) == 1;
+	}
+
+	/// Swaps `a` and `b`, of the same width, when `bit` is 1, with the same work when it is 0.
+	static void swapIf(u32 bit, MemoryRange<u32> a, MemoryRange<u32> b) {
+		u32 mask = 0 - (bit & 1);
+		for (i64 i = 0; i < a.length; i += 1) {
+			u32 difference = mask & (a[i] ^ b[i]);
+			a[i] ^= difference;
+			b[i] ^= difference;
+		}
+	}
+
+	/// `out = a * b + c`, where `out` has the limbs of `a` and `b` together and `c` no more than `a`.
+	static void mulAddInto(MemoryRange<u32> a, MemoryRange<u32> b, MemoryRange<u32> c, MemoryRange<u32> out) {
+		out.fill(0);
+		out.copyRange(0, c, 0, c.length);
+		for (i64 j = 0; j < b.length; j += 1) {
+			u64 carry = 0;
+			u64 factor = u64(b[j]);
+			for (i64 i = 0; i < a.length; i += 1) {
+				u64 cur = u64(out[i + j]) + u64(a[i]) * factor + carry;
+				out[i + j] = u32(cur & 0xffffffff);
+				carry = cur >> 32;
+			}
+			out[j + a.length] = u32(carry);
+		}
+	}
+}

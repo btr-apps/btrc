@@ -1,327 +1,36 @@
-//! P384: NIST P-384 (`secp384r1`) constant-time complete projective arithmetic (Renes-Costello-Batina 2015), ECDH, and RFC 6979 ECDSA.
+//! P384: NIST P-384 (`secp384r1`) ECDH and RFC 6979 ECDSA.
 
-import Library.Crypto.BigInt;
-import Library.Crypto.ConstantTime;
-import Library.Crypto.Errors;
-import Library.Crypto.HMAC;
 import Library.Crypto.KeyPair;
 import Library.Crypto.SHA512;
 import Library.Crypto.ShortWeierstrass;
-import Library.Crypto.SystemRandom;
 
-const i64 P384_SCALAR_BYTES = 48;
-const i64 P384_PUBKEY_BYTES = 97;
-const i64 P384_RAW_SIG_BYTES = 96;
-const i64 P384_BITS = 384;
-const i64 P384_LIMBS = 12;
-const u8 P384_SEC1_UNCOMPRESSED = 0x04;
-const i64 P384_KEYGEN_MAX_ATTEMPTS = 256;
-const i64 P384_NONCE_MAX_ATTEMPTS = 1024;
-
-/// Point on NIST P-384 (`secp384r1`) in homogeneous projective coordinates `(X : Y : Z)` (`Z == 0` is infinity).
-class P384Point {
-	BigInt x;
-	BigInt y;
-	BigInt z;
-
-	P384Point(BigInt x, BigInt y, BigInt z) {
-		self.x = x;
-		self.y = y;
-		self.z = z;
-	}
-
-	/// Field prime `p` of NIST P-384 (`2^384 - 2^128 - 2^96 + 2^32 - 1`).
-	static BigInt prime() {
-		return BigInt.fromHex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff");
-	}
-
-	/// Group order `n` of NIST P-384.
-	static BigInt order() {
-		return BigInt.fromHex("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973");
-	}
-
-	/// Curve parameter `b` of NIST P-384 (`y^2 = x^3 - 3x + b mod p`).
-	static BigInt paramB() {
-		return BigInt.fromHex("b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef");
-	}
-
-	/// Point at infinity `(0 : 1 : 0)`.
-	static P384Point infinity() {
-		return P384Point(BigInt.zero(), BigInt.one(), BigInt.zero());
-	}
-
-	/// Standard NIST P-384 base point `G`.
-	static P384Point generator() {
-		return P384Point(BigInt.fromHex("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"), BigInt.fromHex("3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"), BigInt.one());
-	}
-
-	/// Whether this point is the point at infinity.
-	@inline @realtime bool isInfinity { get => self.z.isZero; }
-
-	/// Wipes projective coordinates in place.
-	@noThrow void wipe() {
-		self.x.wipe();
-		self.y.wipe();
-		self.z.wipe();
-	}
-
-	/// Converts `(X : Y : Z)` to affine `(X/Z, Y/Z)` in constant time.
-	(BigInt, BigInt) toAffineConstantTime() {
-		if (self.z.isZero) {
-			throw InvalidKeyError("cannot convert P-384 point at infinity to affine coordinates");
-		}
-		BigInt p = P384Point.prime();
-		BigInt zInv = self.z.modPowConstantTime(p - BigInt.fromU64(2), p, P384_BITS);
-		try {
-			return (self.x.modMulConstantTime(zInv, p), self.y.modMulConstantTime(zInv, p));
-		} finally {
-			zInv.wipe();
-		}
-	}
-
-	/// Complete projective point addition `self + other`.
-	P384Point addPoint(P384Point other, BigInt p) {
-		var (rx, ry, rz) = ShortWeierstrass.addProjective(p, P384Point.paramB(), self.x, self.y, self.z, other.x, other.y, other.z);
-		return P384Point(rx, ry, rz);
-	}
-
-	/// Constant-time 384-bit Montgomery ladder scalar multiplication using shared RCB workspace with full secret wipe.
-	P384Point scalarMult(BigInt scalar) {
-		var (rx, ry, rz) = ShortWeierstrass.scalarMultProjective(P384Point.prime(), P384Point.paramB(), P384_BITS, P384_LIMBS, self.x, self.y, self.z, scalar);
-		return P384Point(rx, ry, rz);
-	}
-
-	/// Validates that affine `(x, y)` lies on NIST P-384 (`0 <= x, y < p` and `y^2 == x^3 - 3x + b mod p`).
-	static bool isOnCurve(BigInt x, BigInt y) {
-		return ShortWeierstrass.isOnCurve(P384Point.prime(), P384Point.paramB(), x, y);
-	}
-
-	/// Encodes this non-infinity point in SEC1 uncompressed form (`0x04 || X(48) || Y(48)`).
-	MemoryRange<u8> encodeUncompressed() {
-		var (ax, ay) = self.toAffineConstantTime();
-		MemoryRange<u8> xb = ax.toBigEndian(P384_SCALAR_BYTES);
-		MemoryRange<u8> yb = ay.toBigEndian(P384_SCALAR_BYTES);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(P384_PUBKEY_BYTES);
-		out[0] = P384_SEC1_UNCOMPRESSED;
-		out.copyRange(1, xb, 0, P384_SCALAR_BYTES);
-		out.copyRange(1 + P384_SCALAR_BYTES, yb, 0, P384_SCALAR_BYTES);
-		return out;
-	}
-
-	/// Decodes and validates a 97-byte SEC1 uncompressed P-384 point, throwing `InvalidKeyError` if invalid.
-	static P384Point decodeUncompressed(MemoryRange<u8> bytes) {
-		if (bytes.length != P384_PUBKEY_BYTES || bytes[0] != P384_SEC1_UNCOMPRESSED) {
-			throw InvalidKeyError("P-384 public key must be 97-byte SEC1 uncompressed encoding (0x04 || X || Y)");
-		}
-		BigInt x = BigInt.fromBigEndian(bytes.slice(1, P384_SCALAR_BYTES));
-		BigInt y = BigInt.fromBigEndian(bytes.slice(1 + P384_SCALAR_BYTES, P384_SCALAR_BYTES));
-		if (!P384Point.isOnCurve(x, y)) {
-			throw InvalidKeyError("P-384 public key point is not on curve");
-		}
-		return P384Point(x, y, BigInt.one());
-	}
-}
+const i64 P384_HASH_BYTES = 48;
 
 /// NIST P-384 (`secp384r1`) ECDH key agreement and RFC 6979 deterministic ECDSA signatures.
 public class P384 {
-	private static BigInt validateScalar(MemoryRange<u8> privateKey) {
-		if (privateKey.length != P384_SCALAR_BYTES) {
-			throw InvalidKeyError("P-384 private key must be 48 bytes");
-		}
-		BigInt d = BigInt.fromBigEndian(privateKey);
-		BigInt n = P384Point.order();
-		if (d.isZero || d >= n) {
-			d.wipe();
-			throw InvalidKeyError("P-384 private key scalar must satisfy 1 <= d < n");
-		}
-		return d;
-	}
-
-	private static MemoryRange<u8> hmacConcatSha384(MemoryRange<u8> key, MemoryRange<u8> v, u8 sep, MemoryRange<u8> a, MemoryRange<u8> b) {
-		HMAC mac = HMAC(HashAlgorithm.SHA384, key);
-		mac.update(v);
-		MemoryRange<u8> sepBuf = MemoryRange.allocate<u8>(1);
-		sepBuf[0] = sep;
-		mac.update(sepBuf);
-		if (a.length > 0) {
-			mac.update(a);
-		}
-		if (b.length > 0) {
-			mac.update(b);
-		}
-		return mac.finish();
-	}
-
 	/// Returns `true` when `publicKey` is a valid 97-byte SEC1 uncompressed NIST P-384 point on the curve.
 	public static bool isValidPublicKey(MemoryRange<u8> publicKey) {
-		try {
-			P384Point.decodeUncompressed(publicKey);
-			return true;
-		} catch (InvalidKeyError ignored) {
-			return false;
-		}
+		return NistCurve.p384().isValidPublicKey(publicKey);
 	}
 
 	/// Derives the 97-byte SEC1 uncompressed P-384 public key for a 48-byte private key.
 	public static MemoryRange<u8> publicKey(MemoryRange<u8> privateKey) {
-		BigInt d = P384.validateScalar(privateKey);
-		try {
-			return P384Point.generator().scalarMult(d).encodeUncompressed();
-		} finally {
-			d.wipe();
-		}
+		return NistCurve.p384().publicKey(privateKey);
 	}
 
 	/// Computes the 48-byte P-384 ECDH shared secret (affine X coordinate), validating the peer point.
 	public static MemoryRange<u8> sharedSecret(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
-		BigInt d = P384.validateScalar(privateKey);
-		P384Point shared = P384Point.infinity();
-		BigInt sx = BigInt.zero();
-		BigInt sy = BigInt.zero();
-		try {
-			P384Point peer = P384Point.decodeUncompressed(peerPublicKey);
-			shared = peer.scalarMult(d);
-			if (shared.isInfinity) {
-				throw InvalidKeyError("P-384 ECDH produced point at infinity");
-			}
-			var (ax, ay) = shared.toAffineConstantTime();
-			sx = ax;
-			sy = ay;
-			return sx.toBigEndian(P384_SCALAR_BYTES);
-		} finally {
-			d.wipe();
-			shared.wipe();
-			sx.wipe();
-			sy.wipe();
-		}
+		return NistCurve.p384().sharedSecret(privateKey, peerPublicKey);
 	}
 
 	/// Generates a fresh NIST P-384 `KeyPair` (`publicKey`: 97-byte SEC1, `secretKey`: 48 bytes) via rejection sampling.
 	public static KeyPair generateKeyPair() {
-		BigInt n = P384Point.order();
-		for (i64 attempt = 0; attempt < P384_KEYGEN_MAX_ATTEMPTS; attempt += 1) {
-			MemoryRange<u8> priv = SystemRandom.bytes(P384_SCALAR_BYTES);
-			BigInt? d = null;
-			try {
-				BigInt cand = BigInt.fromBigEndian(priv);
-				d = cand;
-				if (!cand.isZero && cand < n) {
-					MemoryRange<u8> pub = P384Point.generator().scalarMult(cand).encodeUncompressed();
-					return KeyPair(pub, priv);
-				}
-			} finally {
-				d?.wipe();
-				ConstantTime.wipe(priv);
-			}
-		}
-		throw RandomSourceError("P-384 key generation failed rejection sampling");
+		return NistCurve.p384().generateKeyPair();
 	}
 
 	/// Signs a precomputed 48-byte SHA-384 digest `hash48` with 48-byte P-384 `privateKey`, returning 96-byte `r || s`.
 	public static MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash48) {
-		if (privateKey.length != P384_SCALAR_BYTES) {
-			throw InvalidKeyError("ECDSA P-384 private key must be 48 bytes");
-		}
-		if (hash48.length != P384_SCALAR_BYTES) {
-			throw InvalidArgumentError("ECDSA P-384 hash must be 48 bytes");
-		}
-		BigInt n = P384Point.order();
-		BigInt d = BigInt.fromBigEndian(privateKey);
-		MemoryRange<u8> xBytes = MemoryRange.allocate<u8>(0);
-		MemoryRange<u8> v = MemoryRange.allocate<u8>(0);
-		MemoryRange<u8> kKey = MemoryRange.allocate<u8>(0);
-		try {
-			if (d.isZero || d >= n) {
-				throw InvalidKeyError("ECDSA P-384 private key must satisfy 1 <= d < n");
-			}
-			BigInt zMod = BigInt.fromBigEndian(hash48) % n;
-			xBytes = d.toBigEndian(P384_SCALAR_BYTES);
-			MemoryRange<u8> hBytes = zMod.toBigEndian(P384_SCALAR_BYTES);
-			MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
-
-			// RFC 6979 §3.2 deterministic HMAC-DRBG initialization (SHA-384, qlen == hlen == 384).
-			v = MemoryRange.allocate<u8>(P384_SCALAR_BYTES);
-			v.fill(0x01);
-			kKey = MemoryRange.allocate<u8>(P384_SCALAR_BYTES);
-			MemoryRange<u8> nextK = P384.hmacConcatSha384(kKey, v, 0x00, xBytes, hBytes);
-			ConstantTime.wipe(kKey);
-			kKey = nextK;
-			MemoryRange<u8> nextV = HMAC.compute(HashAlgorithm.SHA384, kKey, v);
-			ConstantTime.wipe(v);
-			v = nextV;
-			nextK = P384.hmacConcatSha384(kKey, v, 0x01, xBytes, hBytes);
-			ConstantTime.wipe(kKey);
-			kKey = nextK;
-			nextV = HMAC.compute(HashAlgorithm.SHA384, kKey, v);
-			ConstantTime.wipe(v);
-			v = nextV;
-
-			P384Point g = P384Point.generator();
-			BigInt nMinus2 = n - BigInt.fromU64(2);
-			for (i64 attempt = 0; attempt < P384_NONCE_MAX_ATTEMPTS; attempt += 1) {
-				if (attempt > 0) {
-					nextK = P384.hmacConcatSha384(kKey, v, 0x00, empty, empty);
-					ConstantTime.wipe(kKey);
-					kKey = nextK;
-					nextV = HMAC.compute(HashAlgorithm.SHA384, kKey, v);
-					ConstantTime.wipe(v);
-					v = nextV;
-				}
-				nextV = HMAC.compute(HashAlgorithm.SHA384, kKey, v);
-				ConstantTime.wipe(v);
-				v = nextV;
-				BigInt k = BigInt.fromBigEndian(v);
-				P384Point rPt = P384Point.infinity();
-				BigInt rx = BigInt.zero();
-				BigInt ry = BigInt.zero();
-				BigInt kInv = BigInt.zero();
-				BigInt rd = BigInt.zero();
-				BigInt zPlusRd = BigInt.zero();
-				try {
-					if (k.isZero || k >= n) {
-						continue;
-					}
-					rPt = g.scalarMult(k);
-					if (rPt.isInfinity) {
-						continue;
-					}
-					var (ax, ay) = rPt.toAffineConstantTime();
-					rx = ax;
-					ry = ay;
-					BigInt r = rx.modReduceConstantTime(n);
-					if (r.isZero) {
-						continue;
-					}
-					kInv = k.modPowConstantTime(nMinus2, n, P384_BITS);
-					rd = r.modMulConstantTime(d, n);
-					zPlusRd = zMod.modAddConstantTime(rd, n);
-					BigInt s = kInv.modMulConstantTime(zPlusRd, n);
-					if (s.isZero) {
-						continue;
-					}
-					MemoryRange<u8> rOut = r.toBigEndian(P384_SCALAR_BYTES);
-					MemoryRange<u8> sOut = s.toBigEndian(P384_SCALAR_BYTES);
-					MemoryRange<u8> sig = MemoryRange.allocate<u8>(P384_RAW_SIG_BYTES);
-					sig.copyRange(0, rOut, 0, P384_SCALAR_BYTES);
-					sig.copyRange(P384_SCALAR_BYTES, sOut, 0, P384_SCALAR_BYTES);
-					return sig;
-				} finally {
-					k.wipe();
-					rPt.wipe();
-					rx.wipe();
-					ry.wipe();
-					kInv.wipe();
-					rd.wipe();
-					zPlusRd.wipe();
-				}
-			}
-			throw CryptoError("RFC 6979 failed to derive valid P-384 ECDSA nonce");
-		} finally {
-			d.wipe();
-			ConstantTime.wipe(xBytes);
-			ConstantTime.wipe(kKey);
-			ConstantTime.wipe(v);
-		}
+		return NistCurve.p384().signHash(privateKey, hash48);
 	}
 
 	/// Signs `message` (hashed with SHA-384) under 48-byte P-384 `privateKey`, returning 96-byte `r || s`.
@@ -331,38 +40,12 @@ public class P384 {
 
 	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over an arbitrary digest (FIPS 186-4 left-truncation to 384 bits).
 	public static bool verifyDigest(MemoryRange<u8> publicKey, MemoryRange<u8> digestBytes, MemoryRange<u8> signature) {
-		if (publicKey.length != P384_PUBKEY_BYTES || digestBytes.length == 0 || signature.length != P384_RAW_SIG_BYTES) {
-			return false;
-		}
-		P384Point q = P384Point.infinity();
-		try {
-			q = P384Point.decodeUncompressed(publicKey);
-		} catch (InvalidKeyError e) {
-			return false;
-		}
-		BigInt n = P384Point.order();
-		BigInt r = BigInt.fromBigEndian(signature.slice(0, P384_SCALAR_BYTES));
-		BigInt s = BigInt.fromBigEndian(signature.slice(P384_SCALAR_BYTES, P384_SCALAR_BYTES));
-		if (r.isZero || r >= n || s.isZero || s >= n) {
-			return false;
-		}
-		MemoryRange<u8> zBytes = digestBytes.length > P384_SCALAR_BYTES ? digestBytes.slice(0, P384_SCALAR_BYTES) : digestBytes;
-		BigInt z = BigInt.fromBigEndian(zBytes) % n;
-		BigInt w = s.modPow(n - BigInt.fromU64(2), n);
-		BigInt u1 = z.modMul(w, n);
-		BigInt u2 = r.modMul(w, n);
-		BigInt p = P384Point.prime();
-		P384Point pt = P384Point.generator().scalarMult(u1).addPoint(q.scalarMult(u2), p);
-		if (pt.isInfinity) {
-			return false;
-		}
-		var (px, _) = pt.toAffineConstantTime();
-		return px % n == r;
+		return NistCurve.p384().verifyDigest(publicKey, digestBytes, signature);
 	}
 
 	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over a 48-byte SHA-384 digest `hash48`.
 	public static bool verifyHash(MemoryRange<u8> publicKey, MemoryRange<u8> hash48, MemoryRange<u8> signature) {
-		if (hash48.length != P384_SCALAR_BYTES) {
+		if (hash48.length != P384_HASH_BYTES) {
 			return false;
 		}
 		return P384.verifyDigest(publicKey, hash48, signature);

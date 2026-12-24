@@ -1,226 +1,484 @@
-//! ShortWeierstrass: shared constant-time complete projective `a = -3` curve arithmetic (Renes-Costello-Batina 2015) with scratch reuse.
+//! ShortWeierstrass: the NIST curves P-256 and P-384 (`y^2 = x^3 - 3x + b`) with ECDH and RFC 6979 ECDSA.
+//!
+//! Points use the complete projective formulas of Renes, Costello and Batina (2015). Scalars, nonces and shared points stay in
+//! fixed-width limbs: they decide no branch and no memory address, and are wiped after use.
 
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
+import Library.Crypto.Digest;
+import Library.Crypto.Errors;
+import Library.Crypto.HMAC;
+import Library.Crypto.KeyPair;
+import Library.Crypto.Limbs;
+import Library.Crypto.SystemRandom;
 
-/// Preallocated Montgomery-limb scratch buffers for zero-allocation RCB projective addition, doubling, and Montgomery ladders.
-class ShortWeierstrassScratch {
-	MemoryRange<u32> t0;
-	MemoryRange<u32> t1;
-	MemoryRange<u32> t2;
-	MemoryRange<u32> t3;
-	MemoryRange<u32> t4;
-	MemoryRange<u32> t5;
-	private Atomic<u64> wipeFence;
+const u8 SEC1_UNCOMPRESSED = 0x04;
+const i64 CURVE_WORK_NUMBERS = 6;
+/// A random scalar or nonce is out of range less than once in 2^32 times, so this many in a row means a broken source.
+const i64 SCALAR_MAX_ATTEMPTS = 256;
 
-	ShortWeierstrassScratch(i64 limbs) {
-		self.t0 = MemoryRange.allocate<u32>(limbs);
-		self.t1 = MemoryRange.allocate<u32>(limbs);
-		self.t2 = MemoryRange.allocate<u32>(limbs);
-		self.t3 = MemoryRange.allocate<u32>(limbs);
-		self.t4 = MemoryRange.allocate<u32>(limbs);
-		self.t5 = MemoryRange.allocate<u32>(limbs);
-		self.wipeFence = Atomic<u64>(0);
+/// A point `(X : Y : Z)` with coordinates in Montgomery form; `Z == 0` is the point at infinity.
+class CurvePoint {
+	MemoryRange<u32> limbs;
+	MemoryRange<u32> x;
+	MemoryRange<u32> y;
+	MemoryRange<u32> z;
+
+	CurvePoint(i64 n) {
+		MemoryRange<u32> all = MemoryRange.allocate<u32>(3 * n);
+		self.limbs = all;
+		self.x = all.slice(0, n);
+		self.y = all.slice(n, n);
+		self.z = all.slice(2 * n, n);
 	}
 
 	@noThrow void wipe() {
-		ConstantTime.wipeU32WithFence(self.t0, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.t1, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.t2, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.t3, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.t4, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.t5, self.wipeFence);
+		ConstantTime.wipeU32(self.limbs);
 	}
 }
 
-/// Shared Renes-Costello-Batina (2015) complete projective arithmetic for NIST `a = -3` short Weierstrass curves (P-256 & P-384).
-class ShortWeierstrass {
-	/// Complete RCB Algorithm 4 projective addition `(x3, y3, z3) = (x1, y1, z1) + (x2, y2, z2)` (zero allocations; outputs distinct from inputs).
-	static void rcbAddInto(MontgomeryContext ctx, MemoryRange<u32> mb, ShortWeierstrassScratch sc, MemoryRange<u32> x1, MemoryRange<u32> y1, MemoryRange<u32> z1, MemoryRange<u32> x2, MemoryRange<u32> y2, MemoryRange<u32> z2, MemoryRange<u32> x3, MemoryRange<u32> y3, MemoryRange<u32> z3) {
-		ctx.mulInto(x1, x2, sc.t0);
-		ctx.mulInto(y1, y2, sc.t1);
-		ctx.mulInto(z1, z2, sc.t2);
-		ctx.addInto(x1, y1, sc.t3);
-		ctx.addInto(x2, y2, sc.t4);
-		ctx.mulInto(sc.t3, sc.t4, sc.t5);
-		ctx.addInto(sc.t0, sc.t1, sc.t4);
-		ctx.subInto(sc.t5, sc.t4, sc.t3);
-		ctx.addInto(y1, z1, sc.t4);
-		ctx.addInto(y2, z2, x3);
-		ctx.mulInto(sc.t4, x3, sc.t5);
-		ctx.addInto(sc.t1, sc.t2, x3);
-		ctx.subInto(sc.t5, x3, sc.t4);
-		ctx.addInto(x1, z1, x3);
-		ctx.addInto(x2, z2, y3);
-		ctx.mulInto(x3, y3, sc.t5);
-		ctx.addInto(sc.t0, sc.t2, y3);
-		ctx.subInto(sc.t5, y3, y3);
-		ctx.mulInto(mb, sc.t2, z3);
-		ctx.subInto(y3, z3, x3);
-		ctx.addInto(x3, x3, z3);
-		ctx.addInto(x3, z3, x3);
-		ctx.subInto(sc.t1, x3, z3);
-		ctx.addInto(sc.t1, x3, x3);
-		ctx.mulInto(mb, y3, sc.t5);
-		ctx.addInto(sc.t2, sc.t2, sc.t1);
-		ctx.addInto(sc.t1, sc.t2, sc.t2);
-		ctx.subInto(sc.t5, sc.t2, y3);
-		ctx.subInto(y3, sc.t0, y3);
-		ctx.addInto(y3, y3, sc.t1);
-		ctx.addInto(sc.t1, y3, y3);
-		ctx.addInto(sc.t0, sc.t0, sc.t1);
-		ctx.addInto(sc.t1, sc.t0, sc.t0);
-		ctx.subInto(sc.t0, sc.t2, sc.t0);
-		ctx.mulInto(sc.t4, y3, sc.t1);
-		ctx.mulInto(sc.t0, y3, sc.t2);
-		ctx.mulInto(x3, z3, y3);
-		ctx.addInto(y3, sc.t2, y3);
-		ctx.mulInto(sc.t3, x3, sc.t5);
-		ctx.subInto(sc.t5, sc.t1, x3);
-		ctx.mulInto(sc.t4, z3, sc.t5);
-		ctx.mulInto(sc.t3, sc.t0, sc.t1);
-		ctx.addInto(sc.t5, sc.t1, z3);
+/// The nonces RFC 6979 section 3.2 derives from a private key and a message hash.
+class DeterministicNonce {
+	private HashAlgorithm algo;
+	private MemoryRange<u8> key;
+	private MemoryRange<u8> value;
+
+	/// `secret` and `hash` are as long as the output of `algo`.
+	DeterministicNonce(HashAlgorithm algo, MemoryRange<u8> secret, MemoryRange<u8> hash) {
+		self.algo = algo;
+		self.key = MemoryRange.allocate<u8>(hash.length);
+		self.value = MemoryRange.allocate<u8>(hash.length);
+		self.value.fill(0x01);
+		self.mix(0x00, secret, hash);
+		self.mix(0x01, secret, hash);
 	}
 
-	/// Complete RCB Algorithm 6 projective doubling `(x3, y3, z3) = 2 * (x, y, z)` (zero allocations; outputs distinct from inputs).
-	static void rcbDoubleInto(MontgomeryContext ctx, MemoryRange<u32> mb, ShortWeierstrassScratch sc, MemoryRange<u32> x, MemoryRange<u32> y, MemoryRange<u32> z, MemoryRange<u32> x3, MemoryRange<u32> y3, MemoryRange<u32> z3) {
-		ctx.mulInto(x, x, sc.t0);
-		ctx.mulInto(y, y, sc.t1);
-		ctx.mulInto(z, z, sc.t2);
-		ctx.mulInto(x, y, sc.t3);
-		ctx.addInto(sc.t3, sc.t3, sc.t3);
-		ctx.mulInto(x, z, z3);
-		ctx.addInto(z3, z3, z3);
-		ctx.mulInto(mb, sc.t2, y3);
-		ctx.subInto(y3, z3, y3);
-		ctx.addInto(y3, y3, x3);
-		ctx.addInto(x3, y3, y3);
-		ctx.subInto(sc.t1, y3, x3);
-		ctx.addInto(sc.t1, y3, y3);
-		ctx.mulInto(x3, y3, sc.t5);
-		y3.copyFrom(sc.t5);
-		ctx.mulInto(x3, sc.t3, sc.t5);
-		x3.copyFrom(sc.t5);
-		ctx.addInto(sc.t2, sc.t2, sc.t3);
-		ctx.addInto(sc.t2, sc.t3, sc.t2);
-		ctx.mulInto(mb, z3, sc.t5);
-		ctx.subInto(sc.t5, sc.t2, z3);
-		ctx.subInto(z3, sc.t0, z3);
-		ctx.addInto(z3, z3, sc.t3);
-		ctx.addInto(z3, sc.t3, z3);
-		ctx.addInto(sc.t0, sc.t0, sc.t3);
-		ctx.addInto(sc.t3, sc.t0, sc.t0);
-		ctx.subInto(sc.t0, sc.t2, sc.t0);
-		ctx.mulInto(sc.t0, z3, sc.t5);
-		ctx.addInto(y3, sc.t5, y3);
-		ctx.mulInto(y, z, sc.t0);
-		ctx.addInto(sc.t0, sc.t0, sc.t0);
-		ctx.mulInto(sc.t0, z3, sc.t5);
-		ctx.subInto(x3, sc.t5, x3);
-		ctx.mulInto(sc.t0, sc.t1, z3);
-		ctx.addInto(z3, z3, z3);
-		ctx.addInto(z3, z3, z3);
+	private void step() {
+		MemoryRange<u8> made = HMAC.compute(self.algo, self.key, self.value);
+		self.value.copyFrom(made);
+		ConstantTime.wipe(made);
 	}
 
-	/// Complete projective addition returning `(rx, ry, rz)` or `(0, 1, 0)` on infinity.
-	static (BigInt, BigInt, BigInt) addProjective(BigInt prime, BigInt paramB, BigInt x1, BigInt y1, BigInt z1, BigInt x2, BigInt y2, BigInt z2) {
-		MontgomeryContext ctx = MontgomeryContext(prime);
-		ShortWeierstrassScratch sc = ShortWeierstrassScratch(ctx.n);
-		MemoryRange<u32> mb = ctx.toMont(paramB);
-		MemoryRange<u32> mx1 = ctx.toMont(x1);
-		MemoryRange<u32> my1 = ctx.toMont(y1);
-		MemoryRange<u32> mz1 = ctx.toMont(z1);
-		MemoryRange<u32> mx2 = ctx.toMont(x2);
-		MemoryRange<u32> my2 = ctx.toMont(y2);
-		MemoryRange<u32> mz2 = ctx.toMont(z2);
-		MemoryRange<u32> rx = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> ry = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> rz = MemoryRange.allocate<u32>(ctx.n);
+	private void mix(u8 separator, MemoryRange<u8> secret, MemoryRange<u8> hash) {
+		MemoryRange<u8> mark = MemoryRange.allocate<u8>(1);
+		mark[0] = separator;
+		HMAC mac = HMAC(self.algo, self.key);
+		mac.update(self.value);
+		mac.update(mark);
+		mac.update(secret);
+		mac.update(hash);
+		MemoryRange<u8> made = mac.finish();
+		self.key.copyFrom(made);
+		ConstantTime.wipe(made);
+		self.step();
+	}
+
+	/// The next candidate, valid until the call after it.
+	MemoryRange<u8> next() {
+		self.step();
+		return self.value;
+	}
+
+	/// Moves on after a candidate that can't be used.
+	void reject() {
+		MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
+		self.mix(0x00, none, none);
+	}
+
+	@noThrow void wipe() {
+		ConstantTime.wipe(self.key);
+		ConstantTime.wipe(self.value);
+	}
+}
+
+/// One NIST curve with its working memory, so each thread needs its own.
+class NistCurve {
+	private string name;
+	private i64 bytes;
+	private i64 n;
+	private HashAlgorithm algo;
+	private MontgomeryContext field;
+	private MontgomeryContext order;
+	private MemoryRange<u32> b;
+	private CurvePoint generator;
+	private MemoryRange<u32> work;
+
+	private NistCurve(string name, i64 bytes, HashAlgorithm algo, string prime, string order, string b, string gx, string gy) {
+		i64 n = bytes / LIMB_BYTES;
+		MontgomeryContext field = MontgomeryContext(BigInt.fromHex(prime));
+		CurvePoint generator = CurvePoint(n);
+		generator.x.copyFrom(field.toMont(BigInt.fromHex(gx)));
+		generator.y.copyFrom(field.toMont(BigInt.fromHex(gy)));
+		generator.z.copyFrom(field.toMont(BigInt.one()));
+		self.name = name;
+		self.bytes = bytes;
+		self.n = n;
+		self.algo = algo;
+		self.field = field;
+		self.order = MontgomeryContext(BigInt.fromHex(order));
+		self.b = field.toMont(BigInt.fromHex(b));
+		self.generator = generator;
+		self.work = MemoryRange.allocate<u32>(CURVE_WORK_NUMBERS * n);
+	}
+
+	/// NIST P-256 (`secp256r1`), with SHA-256.
+	static NistCurve p256() {
+		return NistCurve("P-256", 32, HashAlgorithm.SHA256, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+	}
+
+	/// NIST P-384 (`secp384r1`), with SHA-384.
+	static NistCurve p384() {
+		return NistCurve("P-384", 48, HashAlgorithm.SHA384, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef", "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7", "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f");
+	}
+
+	/// Wipes the working memory; every operation on a secret ends with it.
+	@noThrow private void wipeWork() {
+		ConstantTime.wipeU32(self.work);
+		self.field.wipeScratch();
+		self.order.wipeScratch();
+	}
+
+	/// `out = p + q` for any two points (algorithm 4); `out` is neither of them.
+	private void addInto(CurvePoint p, CurvePoint q, CurvePoint out) {
+		MontgomeryContext f = self.field;
+		MemoryRange<u32> t0 = self.work.slice(0 * self.n, self.n);
+		MemoryRange<u32> t1 = self.work.slice(1 * self.n, self.n);
+		MemoryRange<u32> t2 = self.work.slice(2 * self.n, self.n);
+		MemoryRange<u32> t3 = self.work.slice(3 * self.n, self.n);
+		MemoryRange<u32> t4 = self.work.slice(4 * self.n, self.n);
+		MemoryRange<u32> t5 = self.work.slice(5 * self.n, self.n);
+		MemoryRange<u32> x3 = out.x;
+		MemoryRange<u32> y3 = out.y;
+		MemoryRange<u32> z3 = out.z;
+		f.mulInto(p.x, q.x, t0);
+		f.mulInto(p.y, q.y, t1);
+		f.mulInto(p.z, q.z, t2);
+		f.addInto(p.x, p.y, t3);
+		f.addInto(q.x, q.y, t4);
+		f.mulInto(t3, t4, t5);
+		f.addInto(t0, t1, t4);
+		f.subInto(t5, t4, t3);
+		f.addInto(p.y, p.z, t4);
+		f.addInto(q.y, q.z, x3);
+		f.mulInto(t4, x3, t5);
+		f.addInto(t1, t2, x3);
+		f.subInto(t5, x3, t4);
+		f.addInto(p.x, p.z, x3);
+		f.addInto(q.x, q.z, y3);
+		f.mulInto(x3, y3, t5);
+		f.addInto(t0, t2, y3);
+		f.subInto(t5, y3, y3);
+		f.mulInto(self.b, t2, z3);
+		f.subInto(y3, z3, x3);
+		f.addInto(x3, x3, z3);
+		f.addInto(x3, z3, x3);
+		f.subInto(t1, x3, z3);
+		f.addInto(t1, x3, x3);
+		f.mulInto(self.b, y3, t5);
+		f.addInto(t2, t2, t1);
+		f.addInto(t1, t2, t2);
+		f.subInto(t5, t2, y3);
+		f.subInto(y3, t0, y3);
+		f.addInto(y3, y3, t1);
+		f.addInto(t1, y3, y3);
+		f.addInto(t0, t0, t1);
+		f.addInto(t1, t0, t0);
+		f.subInto(t0, t2, t0);
+		f.mulInto(t4, y3, t1);
+		f.mulInto(t0, y3, t2);
+		f.mulInto(x3, z3, y3);
+		f.addInto(y3, t2, y3);
+		f.mulInto(t3, x3, t5);
+		f.subInto(t5, t1, x3);
+		f.mulInto(t4, z3, t5);
+		f.mulInto(t3, t0, t1);
+		f.addInto(t5, t1, z3);
+	}
+
+	/// `out = 2 p` for any point (algorithm 6); `out` is not `p`.
+	private void doubleInto(CurvePoint p, CurvePoint out) {
+		MontgomeryContext f = self.field;
+		MemoryRange<u32> t0 = self.work.slice(0 * self.n, self.n);
+		MemoryRange<u32> t1 = self.work.slice(1 * self.n, self.n);
+		MemoryRange<u32> t2 = self.work.slice(2 * self.n, self.n);
+		MemoryRange<u32> t3 = self.work.slice(3 * self.n, self.n);
+		MemoryRange<u32> t4 = self.work.slice(4 * self.n, self.n);
+		MemoryRange<u32> t5 = self.work.slice(5 * self.n, self.n);
+		MemoryRange<u32> x3 = out.x;
+		MemoryRange<u32> y3 = out.y;
+		MemoryRange<u32> z3 = out.z;
+		f.mulInto(p.x, p.x, t0);
+		f.mulInto(p.y, p.y, t1);
+		f.mulInto(p.z, p.z, t2);
+		f.mulInto(p.x, p.y, t3);
+		f.addInto(t3, t3, t3);
+		f.mulInto(p.x, p.z, z3);
+		f.addInto(z3, z3, z3);
+		f.mulInto(self.b, t2, y3);
+		f.subInto(y3, z3, y3);
+		f.addInto(y3, y3, x3);
+		f.addInto(x3, y3, y3);
+		f.subInto(t1, y3, x3);
+		f.addInto(t1, y3, y3);
+		f.mulInto(x3, y3, t5);
+		y3.copyFrom(t5);
+		f.mulInto(x3, t3, t5);
+		x3.copyFrom(t5);
+		f.addInto(t2, t2, t3);
+		f.addInto(t2, t3, t2);
+		f.mulInto(self.b, z3, t5);
+		f.subInto(t5, t2, z3);
+		f.subInto(z3, t0, z3);
+		f.addInto(z3, z3, t3);
+		f.addInto(z3, t3, z3);
+		f.addInto(t0, t0, t3);
+		f.addInto(t3, t0, t0);
+		f.subInto(t0, t2, t0);
+		f.mulInto(t0, z3, t5);
+		f.addInto(y3, t5, y3);
+		f.mulInto(p.y, p.z, t0);
+		f.addInto(t0, t0, t0);
+		f.mulInto(t0, z3, t5);
+		f.subInto(x3, t5, x3);
+		f.mulInto(t0, t1, z3);
+		f.addInto(z3, z3, z3);
+		f.addInto(z3, z3, z3);
+	}
+
+	/// `scalar * p` by a Montgomery ladder over every bit of the scalar's width.
+	private CurvePoint multiply(MemoryRange<u32> scalar, CurvePoint p) {
+		CurvePoint low = CurvePoint(self.n);
+		CurvePoint high = CurvePoint(self.n);
+		CurvePoint sum = CurvePoint(self.n);
+		CurvePoint twice = CurvePoint(self.n);
+		low.y.copyFrom(self.generator.z);
+		high.limbs.copyFrom(p.limbs);
 		try {
-			ShortWeierstrass.rcbAddInto(ctx, mb, sc, mx1, my1, mz1, mx2, my2, mz2, rx, ry, rz);
-			if (ctx.isZero(rz)) {
-				return (BigInt.zero(), BigInt.one(), BigInt.zero());
+			for (i64 i = self.bytes * 8 - 1; i >= 0; i -= 1) {
+				u32 bit = (scalar[i >> 5] >> u32(i & 31)) & 1;
+				Limbs.swapIf(bit, low.limbs, high.limbs);
+				self.addInto(low, high, sum);
+				self.doubleInto(low, twice);
+				low.limbs.copyFrom(twice.limbs);
+				high.limbs.copyFrom(sum.limbs);
+				Limbs.swapIf(bit, low.limbs, high.limbs);
 			}
-			return (ctx.fromMont(rx), ctx.fromMont(ry), ctx.fromMont(rz));
+			return low;
 		} finally {
-			sc.wipe();
-			ctx.wipeScratch();
+			high.wipe();
+			sum.wipe();
+			twice.wipe();
 		}
 	}
 
-	/// Constant-time Montgomery ladder scalar multiplication with zero per-bit allocations and fenced secret wipe in `finally`.
-	static (BigInt, BigInt, BigInt) scalarMultProjective(BigInt prime, BigInt paramB, i64 bits, i64 limbs, BigInt px, BigInt py, BigInt pz, BigInt scalar) {
-		MontgomeryContext ctx = MontgomeryContext(prime);
-		ShortWeierstrassScratch sc = ShortWeierstrassScratch(ctx.n);
-		MemoryRange<u32> mb = ctx.toMont(paramB);
-		MemoryRange<u32> kWords = MemoryRange.allocate<u32>(limbs);
-		for (i64 i = 0; i < limbs; i += 1) {
-			kWords[i] = scalar.limbAt(i);
+	/// Whether `p` is the point at infinity; only the answer is public.
+	private bool isInfinity(CurvePoint p) {
+		return Limbs.isZero(p.z) == 1;
+	}
+
+	/// Replaces `X` and `Y` with the plain affine coordinates of a point other than infinity.
+	private void makeAffine(CurvePoint p) {
+		if (self.isInfinity(p)) {
+			throw InvalidKeyError(f"the {self.name} point at infinity has no affine coordinates");
 		}
-		MemoryRange<u32> r0x = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> r0y = ctx.toMont(BigInt.one());
-		MemoryRange<u32> r0z = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> r1x = ctx.toMont(px);
-		MemoryRange<u32> r1y = ctx.toMont(py);
-		MemoryRange<u32> r1z = ctx.toMont(pz);
-		MemoryRange<u32> ax = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> ay = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> az = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> dx = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> dy = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> dz = MemoryRange.allocate<u32>(ctx.n);
-		Atomic<u64> fence = Atomic<u64>(0);
+		self.field.invertInto(p.z, p.z);
+		self.field.mulInto(p.x, p.z, p.x);
+		self.field.mulInto(p.y, p.z, p.y);
+		self.field.leaveInto(p.x, p.x);
+		self.field.leaveInto(p.y, p.y);
+	}
+
+	/// The length of an encoded public key: `0x04 || X || Y`.
+	@inline private i64 publicKeyBytes { get => 1 + 2 * self.bytes; }
+
+	/// Decodes a SEC 1 uncompressed point, or null if the bytes aren't one: wrong length or form, a coordinate `>= p`, or off the curve.
+	private CurvePoint? decode(MemoryRange<u8> encoded) {
+		if (encoded.length != self.publicKeyBytes || encoded[0] != SEC1_UNCOMPRESSED) {
+			return null;
+		}
+		MontgomeryContext f = self.field;
+		MemoryRange<u32> x = Limbs.fromBigEndian(encoded.slice(1, self.bytes), self.n);
+		MemoryRange<u32> y = Limbs.fromBigEndian(encoded.slice(1 + self.bytes, self.bytes), self.n);
+		if (Limbs.isLess(x, f.modulus) == 0 || Limbs.isLess(y, f.modulus) == 0) {
+			return null;
+		}
+		CurvePoint p = CurvePoint(self.n);
+		f.reduceInto(x, p.x);
+		f.reduceInto(y, p.y);
+		p.z.copyFrom(self.generator.z);
+		// y^2 == (x^2 - 3) x + b
+		MemoryRange<u32> left = MemoryRange.allocate<u32>(self.n);
+		MemoryRange<u32> right = MemoryRange.allocate<u32>(self.n);
+		f.mulInto(p.y, p.y, left);
+		f.mulInto(p.x, p.x, right);
+		for (i64 i = 0; i < 3; i += 1) {
+			f.subInto(right, p.z, right);
+		}
+		f.mulInto(right, p.x, right);
+		f.addInto(right, self.b, right);
+		return Limbs.isEqual(left, right) == 1 ? p : null;
+	}
+
+	/// Whether `publicKey` is the uncompressed encoding of a point on this curve.
+	bool isValidPublicKey(MemoryRange<u8> publicKey) {
+		return self.decode(publicKey) != null;
+	}
+
+	/// Reads a private key, which must be in `1 ..< order`.
+	private MemoryRange<u32> privateScalar(MemoryRange<u8> privateKey) {
+		if (privateKey.length != self.bytes) {
+			throw InvalidKeyError(f"a {self.name} private key must be {self.bytes} bytes");
+		}
+		MemoryRange<u32> d = Limbs.fromBigEndian(privateKey, self.n);
+		if (!Limbs.isScalar(d, self.order.modulus)) {
+			ConstantTime.wipeU32(d);
+			throw InvalidKeyError(f"a {self.name} private key must be at least 1 and less than the group order");
+		}
+		return d;
+	}
+
+	/// The public key of a private key.
+	MemoryRange<u8> publicKey(MemoryRange<u8> privateKey) {
+		MemoryRange<u32> d = self.privateScalar(privateKey);
+		CurvePoint p = CurvePoint(self.n);
 		try {
-			for (i64 i = bits - 1; i >= 0; i -= 1) {
-				u32 bit = (kWords[i >> 5] >> u32(i & 31)) & 1;
-				ctx.cswap(bit, r0x, r1x);
-				ctx.cswap(bit, r0y, r1y);
-				ctx.cswap(bit, r0z, r1z);
-				ShortWeierstrass.rcbAddInto(ctx, mb, sc, r0x, r0y, r0z, r1x, r1y, r1z, ax, ay, az);
-				ShortWeierstrass.rcbDoubleInto(ctx, mb, sc, r0x, r0y, r0z, dx, dy, dz);
-				r0x.copyFrom(dx);
-				r0y.copyFrom(dy);
-				r0z.copyFrom(dz);
-				r1x.copyFrom(ax);
-				r1y.copyFrom(ay);
-				r1z.copyFrom(az);
-				ctx.cswap(bit, r0x, r1x);
-				ctx.cswap(bit, r0y, r1y);
-				ctx.cswap(bit, r0z, r1z);
-			}
-			if (ctx.isZero(r0z)) {
-				return (BigInt.zero(), BigInt.one(), BigInt.zero());
-			}
-			return (ctx.fromMont(r0x), ctx.fromMont(r0y), ctx.fromMont(r0z));
+			p = self.multiply(d, self.generator);
+			self.makeAffine(p);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(self.publicKeyBytes);
+			out[0] = SEC1_UNCOMPRESSED;
+			out.copyRange(1, Limbs.toBigEndian(p.x, self.bytes), 0, self.bytes);
+			out.copyRange(1 + self.bytes, Limbs.toBigEndian(p.y, self.bytes), 0, self.bytes);
+			return out;
 		} finally {
-			sc.wipe();
-			ctx.wipeScratch();
-			ConstantTime.wipeU32WithFence(kWords, fence);
-			ConstantTime.wipeU32WithFence(r0x, fence);
-			ConstantTime.wipeU32WithFence(r0y, fence);
-			ConstantTime.wipeU32WithFence(r0z, fence);
-			ConstantTime.wipeU32WithFence(r1x, fence);
-			ConstantTime.wipeU32WithFence(r1y, fence);
-			ConstantTime.wipeU32WithFence(r1z, fence);
-			ConstantTime.wipeU32WithFence(ax, fence);
-			ConstantTime.wipeU32WithFence(ay, fence);
-			ConstantTime.wipeU32WithFence(az, fence);
-			ConstantTime.wipeU32WithFence(dx, fence);
-			ConstantTime.wipeU32WithFence(dy, fence);
-			ConstantTime.wipeU32WithFence(dz, fence);
+			ConstantTime.wipeU32(d);
+			p.wipe();
+			self.wipeWork();
 		}
 	}
 
-	/// Checks whether affine `(x, y)` satisfies `0 <= x, y < p` and `y^2 == x^3 - 3x + b mod p`.
-	static bool isOnCurve(BigInt prime, BigInt paramB, BigInt x, BigInt y) {
-		if (x >= prime || y >= prime) {
+	/// The ECDH shared secret: the X coordinate of `privateKey * peerPublicKey`.
+	MemoryRange<u8> sharedSecret(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
+		CurvePoint? peer = self.decode(peerPublicKey);
+		if (peer == null) {
+			throw InvalidKeyError(f"a {self.name} public key must be the {self.publicKeyBytes}-byte uncompressed encoding of a point on the curve");
+		}
+		MemoryRange<u32> d = self.privateScalar(privateKey);
+		CurvePoint p = CurvePoint(self.n);
+		try {
+			p = self.multiply(d, peer);
+			self.makeAffine(p);
+			return Limbs.toBigEndian(p.x, self.bytes);
+		} finally {
+			ConstantTime.wipeU32(d);
+			p.wipe();
+			self.wipeWork();
+		}
+	}
+
+	/// A fresh key pair, drawing random keys until one is in range.
+	KeyPair generateKeyPair() {
+		for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
+			MemoryRange<u8> key = SystemRandom.bytes(self.bytes);
+			MemoryRange<u32> d = Limbs.fromBigEndian(key, self.n);
+			try {
+				if (Limbs.isScalar(d, self.order.modulus)) {
+					return KeyPair(self.publicKey(key), key);
+				}
+			} finally {
+				ConstantTime.wipe(key);
+				ConstantTime.wipeU32(d);
+			}
+		}
+		throw RandomSourceError(f"no random {self.name} key was in range");
+	}
+
+	/// Signs a hash as long as the curve's scalars, returning `r || s`. The nonce is the one of RFC 6979.
+	MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash) {
+		if (hash.length != self.bytes) {
+			throw InvalidArgumentError(f"an ECDSA {self.name} hash must be {self.bytes} bytes");
+		}
+		MontgomeryContext m = self.order;
+		// d, z, k, r and s modulo the order, in Montgomery form unless a line says otherwise.
+		MemoryRange<u32> numbers = MemoryRange.allocate<u32>(4 * self.n);
+		MemoryRange<u32> d = numbers.slice(0, self.n);
+		MemoryRange<u32> z = numbers.slice(self.n, self.n);
+		MemoryRange<u32> r = numbers.slice(2 * self.n, self.n);
+		MemoryRange<u32> s = numbers.slice(3 * self.n, self.n);
+		MemoryRange<u32> plainD = self.privateScalar(privateKey);
+		m.reduceInto(plainD, d);
+		ConstantTime.wipeU32(plainD);
+		m.reduceInto(Limbs.fromBigEndian(hash, self.n), z);
+		m.leaveInto(z, s);
+		DeterministicNonce nonces = DeterministicNonce(self.algo, privateKey, Limbs.toBigEndian(s, self.bytes));
+		try {
+			for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
+				MemoryRange<u32> k = Limbs.fromBigEndian(nonces.next(), self.n);
+				CurvePoint p = CurvePoint(self.n);
+				try {
+					if (Limbs.isScalar(k, m.modulus)) {
+						p = self.multiply(k, self.generator);
+						self.makeAffine(p);
+						m.reduceInto(p.x, r);
+						// s = (z + r d) / k
+						m.mulInto(r, d, s);
+						m.addInto(s, z, s);
+						m.reduceInto(k, k);
+						m.invertInto(k, k);
+						m.mulInto(s, k, s);
+						m.leaveInto(r, r);
+						m.leaveInto(s, s);
+						if (Limbs.isZero(r) == 0 && Limbs.isZero(s) == 0) {
+							MemoryRange<u8> signature = MemoryRange.allocate<u8>(2 * self.bytes);
+							signature.copyRange(0, Limbs.toBigEndian(r, self.bytes), 0, self.bytes);
+							signature.copyRange(self.bytes, Limbs.toBigEndian(s, self.bytes), 0, self.bytes);
+							return signature;
+						}
+					}
+				} finally {
+					ConstantTime.wipeU32(k);
+					p.wipe();
+				}
+				nonces.reject();
+			}
+			throw CryptoError(f"RFC 6979 gave no usable {self.name} nonce");
+		} finally {
+			nonces.wipe();
+			ConstantTime.wipeU32(numbers);
+			self.wipeWork();
+		}
+	}
+
+	/// Whether `signature`, as `r || s`, is valid for a digest of any length; one longer than a scalar counts by its leftmost bytes.
+	bool verifyDigest(MemoryRange<u8> publicKey, MemoryRange<u8> digest, MemoryRange<u8> signature) {
+		if (digest.length == 0 || signature.length != 2 * self.bytes) {
 			return false;
 		}
-		BigInt lhs = y.modMul(y, prime);
-		BigInt x2 = x.modMul(x, prime);
-		BigInt x3 = x2.modMul(x, prime);
-		BigInt threeX = x.modAdd(x, prime).modAdd(x, prime);
-		BigInt rhs = x3.modSub(threeX, prime).modAdd(paramB, prime);
-		return lhs == rhs;
+		CurvePoint? key = self.decode(publicKey);
+		if (key == null) {
+			return false;
+		}
+		MontgomeryContext m = self.order;
+		MemoryRange<u32> r = Limbs.fromBigEndian(signature.slice(0, self.bytes), self.n);
+		MemoryRange<u32> s = Limbs.fromBigEndian(signature.slice(self.bytes, self.bytes), self.n);
+		if (!Limbs.isScalar(r, m.modulus) || !Limbs.isScalar(s, m.modulus)) {
+			return false;
+		}
+		// u1 = z / s and u2 = r / s; dividing in Montgomery form by a number that has left it leaves plain numbers.
+		MemoryRange<u32> inverse = MemoryRange.allocate<u32>(self.n);
+		m.reduceInto(s, inverse);
+		m.invertInto(inverse, inverse);
+		MemoryRange<u32> u1 = Limbs.fromBigEndian(digest.slice(0, Math.min(digest.length, self.bytes)), self.n);
+		MemoryRange<u32> u2 = MemoryRange.allocate<u32>(self.n);
+		m.mulInto(u1, inverse, u1);
+		m.mulInto(r, inverse, u2);
+		CurvePoint p = CurvePoint(self.n);
+		self.addInto(self.multiply(u1, self.generator), self.multiply(u2, key), p);
+		if (self.isInfinity(p)) {
+			return false;
+		}
+		self.makeAffine(p);
+		m.reduceInto(p.x, u1);
+		m.leaveInto(u1, u1);
+		return Limbs.isEqual(u1, r) == 1;
 	}
 }
