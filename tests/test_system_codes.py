@@ -38,21 +38,22 @@ class TestSystemCodes(unittest.TestCase):
                     headers.compile([str(source)], Path(folder))
 
     def test_an_errno_has_the_number_that_the_headers_give_it(self):
-        *rows, last = _run_prog("""import Library.System.Error;
+        *rows, last = _run_prog("""import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
 
 @realtime i64 wrongKinds(ErrorPlatform here) {
 	i64 wrong = 0;
 	for (i32 code = 0; code < 4096; code += 1) {
-		wrong += SystemError.kindFromErrno(code) == SystemError.kindFromPlatform(here, code) ? 0 : 1;
+		wrong += hostErrorFacts(code).kind == errorFacts(here, code).kind ? 0 : 1;
 	}
 	return wrong;
 }
 
 void main() {
 	for (i32 code = 0; code < 4096; code += 1) {
-		Console.print(f"posix {SystemError.symbolFromPlatform(ErrorPlatform.Posix, code)} {code}");
-		Console.print(f"linux {SystemError.symbolFromPlatform(ErrorPlatform.Linux, code)} {code}");
-		Console.print(f"darwin {SystemError.symbolFromPlatform(ErrorPlatform.Darwin, code)} {code}");
+		Console.print(f"posix {errorFacts(ErrorPlatform.Posix, code).symbol} {code}");
+		Console.print(f"linux {errorFacts(ErrorPlatform.Linux, code).symbol} {code}");
+		Console.print(f"darwin {errorFacts(ErrorPlatform.Apple, code).symbol} {code}");
 	}
 	Console.print(f"{wrongKinds(ErrorPlatform.HERE)} wrong");
 }
@@ -89,12 +90,13 @@ void main() {{
 
     @unittest.skipUnless(sys.platform == "darwin", "these are numbers of Apple's systems")
     def test_an_error_of_apple_has_its_name(self):
-        self.assertEqual(_run_prog("""import Library.System.Error;
+        self.assertEqual(_run_prog("""import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
 
 void main() {
-	Console.print(SystemError.fromErrno("connect", 39).message());
-	Console.print(SystemError.kindFromErrno(39) == SystemErrorKind.InvalidPath);
-	Console.print(SystemError.fromErrno("send", 40).message());
+	Console.print(PlatformError("connect", 39).message());
+	Console.print(hostErrorFacts(39).kind == ErrorKind.InvalidPath);
+	Console.print(PlatformError("send", 40).message());
 }
 """), ["connect: destination address required (code 39)", "true", "send: message too long (code 40)"])
 

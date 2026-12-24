@@ -1,7 +1,6 @@
 //! POSIX monotonic/wall clock and EINTR-safe sleep provider for `Library.System.Clock`.
 
 import Library.Interop.Posix.Process;
-import Library.System.Error;
 
 /// Monotonic clock reading in nanoseconds.
 @realtime i64 platformMonotonicNanos() {
@@ -15,11 +14,7 @@ import Library.System.Error;
 
 /// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
 void platformSleepNanos(i64 nanos) {
-	try {
-		sleepNanos(nanos);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	sleepNanos(nanos);
 }
 
 /// Suspends the calling thread for up to `millis` milliseconds in the OS kernel (`@noThrow @send`).

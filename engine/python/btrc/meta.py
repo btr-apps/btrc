@@ -3,6 +3,7 @@ files can use. The loader checks each annotation it reads against this, so a lan
 what the compiler reads.
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -54,22 +55,6 @@ class Meta:
                     raise LanguageError(f"{where}: @{name} has no value named `{key}`")
             for word in sorted(annotation.words() - set(words)) if words is not None else []:
                 raise LanguageError(f"{where}: @{name} has no word `{word}`")
-
-    def stdlib_packages(self) -> dict[str, str]:
-        """Maps declared package names under `stdlib/` to their resolved folder paths."""
-        root, found = META.parents[1] / "stdlib", {}
-        if not root.is_dir():
-            return found
-        for pkg_file in sorted(root.rglob("package.btrd")):
-            if "build" in pkg_file.relative_to(root).parts:
-                continue
-            try:
-                decls = read(pkg_file, str(pkg_file))
-                if decls and isinstance(decls[0], Declaration) and decls[0].keyword == "package":
-                    found[decls[0].name] = str(pkg_file.parent.resolve())
-            except LanguageError:
-                pass
-        return found
 
 
 def declare_alias(language, declaration: Declaration) -> bool:

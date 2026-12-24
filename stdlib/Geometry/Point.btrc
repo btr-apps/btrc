@@ -7,7 +7,7 @@
 /// void main() {
 /// 	Point corner = Point(30.0, 40.0);
 /// 	Point middle = corner * 0.5;
-/// 	Console.print(f"{middle} {corner.length}"); // => (15, 20) 50
+/// 	Console.print(f"{middle} {corner.length}"); // => Point(15, 20) 50
 /// }
 /// ```
 public struct Point implements IFormattable {
@@ -55,7 +55,7 @@ public struct Point implements IFormattable {
 	}
 
 	public string toString() {
-		return f"({self.x}, {self.y})";
+		return f"Point({self.x}, {self.y})";
 	}
 }
 

@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 STDLIB = ROOT / "stdlib"
 
@@ -34,7 +35,7 @@ class TestCodes(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-codes-") as raw:
             app = Path(raw) / "Codes"
             app.mkdir()
-            (app / "package.btrd").write_text("package Codes;\n" + "".join(f"dependency {p};\n" for p in packages))
+            (app / "btrc.toml").write_text(manifest("Codes", *packages))
             (app / "Main.btrc").write_text(code)
             result = build(app, Path(raw) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])

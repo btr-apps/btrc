@@ -1,0 +1,5 @@
+# Declarative audio standard library: preallocated audio block pool, composable `@dsp` processors,
+# topological signal graph, hierarchical bus mixer, sample-accurate transport, WAV/FLAC codecs, and MIDI/MPE.
+[package]
+name = "Library.Audio"
+stdlib = ["Library.Core", "Library.Crypto"]

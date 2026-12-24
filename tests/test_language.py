@@ -12,6 +12,8 @@ from pathlib import Path
 
 from test_build import HELLO, ROOT, Workspace
 
+from btrc.manifest import FORM, OLD
+
 GEOMETRY = "import Hello.Geometry;\n\n"  # with this before `main`, the first line of its body is line 4
 COUNTERS = "import Objects.Counters;\n\n"
 OBJECTS = ["3", "0", "1", "2", "2", "3", "10", "20", "30", "31", "true", "22", "3"]  # what the Objects package prints
@@ -781,14 +783,15 @@ class Errors(Case):
 
     def test_a_package_has_a_package_file(self):
         workspace = self.workspace()
-        workspace.write("package.btrd", '@version("0.1.0")\npackage Hello;\n')
-        self.assertEqual(workspace.build().diagnostics, ["error E0004: package.btrd:1: there's no annotation @version"])
-        for declared in ("package Hello<T>;\n", "package<T> Hello;\n"):
-            workspace.write("package.btrd", declared)
-            self.assertEqual(workspace.build().diagnostics,
-                             ["error E0004: package.btrd:1: only a type or helper takes type parameters, after its name"])
-        (workspace.package / "package.btrd").unlink()
-        self.assertEqual(workspace.build().diagnostics, ["package.btrd: error E0004: a package needs a package.btrd"])
+        for declared in ('version = "0.1.0"\n', "stdlib = [1]\n", "native = 1\n", '[dependencies]\nShapes = "../Shapes"\n',
+                         '[dependencies.Shapes]\npath = "../Shapes"\nversion = "1"\n'):
+            workspace.write("btrc.toml", f'[package]\nname = "Hello"\n{declared}')
+            self.assertEqual(workspace.build().diagnostics, [f"error E0004: btrc.toml: {FORM}"])
+        workspace.write(OLD, "")
+        self.assertEqual(workspace.build().diagnostics, [f"{OLD}: error E0004: delete this file: {FORM}"])
+        (workspace.package / OLD).unlink()
+        (workspace.package / "btrc.toml").unlink()
+        self.assertEqual(workspace.build().diagnostics, ["btrc.toml: error E0004: a package needs a btrc.toml"])
 
     def test_reference_identity_operators(self):
         before = (
