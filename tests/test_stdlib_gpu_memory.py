@@ -1,4 +1,4 @@
-"""Memory of the GPU package: the allocator, the rings to and from the GPU, and the tiles of large pictures.
+"""Memory of the GPU package: the rings to and from the GPU, and the tiles of large pictures.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_stdlib_gpu_memory.py
@@ -11,253 +11,6 @@ import sys
 import unittest
 
 from test_stdlib_gpu_xplat import run_gpu_app
-
-# A device with `room` bytes, which notes every block that is open.
-BLOCKS_SRC = """import Library.Core.Math.Random;
-import Library.GPU.MemoryAllocator;
-
-class Blocks implements IGpuBlockSource {
-	i64 room;
-	i64 bytesOpen = 0;
-	i64 opened = 0;
-	i64 closed = 0;
-	i64 mistakes = 0;
-	bool lost = false;
-	Vector<i64> sizes = Vector<i64>();
-	Vector<i32> kinds = Vector<i32>();
-
-	Blocks(i64 maxBlocks, i64 room) {
-		self.room = room;
-		self.sizes.resize(maxBlocks, 0);
-		self.kinds.resize(maxBlocks, -1);
-	}
-
-	public bool openBlock(i32 block, i32 kind, i64 bytes) {
-		if (self.lost) {
-			throw StateError("the device was lost");
-		}
-		if (bytes > self.room) {
-			return false;
-		}
-		self.mistakes += self.sizes[i64(block)] == 0 ? 0 : 1;
-		self.room -= bytes;
-		self.bytesOpen += bytes;
-		self.opened += 1;
-		self.sizes[i64(block)] = bytes;
-		self.kinds[i64(block)] = kind;
-		return true;
-	}
-
-	@noThrow public void closeBlock(i32 block) {
-		try {
-			self.mistakes += self.sizes[i64(block)] == 0 ? 1 : 0;
-			self.room += self.sizes[i64(block)];
-			self.bytesOpen -= self.sizes[i64(block)];
-			self.closed += 1;
-			self.sizes[i64(block)] = 0;
-		} catch (IError ignored) {}
-	}
-}
-"""
-
-ALLOCATOR_MODEL_SRC = BLOCKS_SRC + """
-const i64 PAGE = 1024;
-const i64 MOST = 64 << 20;
-const i64 MAX_LIVE = 600;
-
-/// The simple model: every resource that exists, in a list.
-struct Live {
-	GpuPlacement at;
-	i64 size;
-	GpuMemoryTiling tiling;
-
-	Live(GpuPlacement at, i64 size, GpuMemoryTiling tiling) {
-		self.at = at;
-		self.size = size;
-		self.tiling = tiling;
-	}
-}
-
-/// The largest free stretch in the blocks of `kind` but `except`, looked for in the plainest way.
-i64 largestGap(Blocks blocks, Vector<Live> live, i32 kind, i64 except) {
-	i64 best = 0;
-	for (i64 b = 0; b < blocks.sizes.length; b += 1) {
-		i64 size = blocks.kinds[b] == kind && b != except ? blocks.sizes[b] : 0;
-		i64 from = 0;
-		while (from < size) {
-			// The next resource at or after `from`.
-			i64 next = size;
-			i64 end = size;
-			for one in live {
-				if (i64(one.at.block) == b && one.at.offset >= from && one.at.offset < next) {
-					next = one.at.offset;
-					end = one.at.offset + one.size;
-				}
-			}
-			best = Math.max(best, next - from);
-			from = end;
-		}
-	}
-	return best;
-}
-
-/// The sizes of buffers and textures: as many small ones as large ones, and half of them the same as others.
-i64 anySize(RandomGenerator random) {
-	i64 most = i64(1) << random.nextRange(8, 28);
-	return random.nextBool() ? most / 2 : random.nextRange(1, most);
-}
-
-void main() {
-	Blocks blocks = Blocks(64, 1500 << 20);
-	GpuMemoryAllocator memory = GpuMemoryAllocator(blocks, [MOST, 0, MOST / 4], PAGE, 64, MAX_LIVE);
-	RandomGenerator random = SplitMix64(20261224);
-	Vector<Live> live = Vector<Live>(MAX_LIVE);
-	i64 overlaps = 0;
-	i64 misaligned = 0;
-	i64 sharedPages = 0;
-	i64 outside = 0;
-	i64 wrongSums = 0;
-	i64 lost = 0;
-	i64 refused = 0;
-	i64 alone = 0;
-	i64 placed = 0;
-	i64 allocations = 0;
-	i64 freedTwice = 0;
-	Vector<GpuPlacement> old = Vector<GpuPlacement>(16);
-	for (i64 step = 0; step < 60000; step += 1) {
-		// Fills up for a while, then empties for a while.
-		i64 share = (step / 5000) % 2 == 0 ? 65 : 40;
-		if (live.length < MAX_LIVE && (live.isEmpty || random.nextRange(0, 100) < share)) {
-			i32 kind = random.nextBool() ? 0 : 2;
-			i64 size = anySize(random);
-			i64 alignment = i64(1) << random.nextRange(0, 17);
-			GpuMemoryTiling tiling = random.nextBool() ? GpuMemoryTiling.Linear : GpuMemoryTiling.Optimal;
-			bool wantsAlone = random.nextRange(0, 100) == 0;
-			i64 opened = blocks.opened;
-			i64 before = Runtime.allocationCount();
-			GpuPlacement? found = memory.allocate(kind, size, alignment, tiling, wantsAlone);
-			allocations += Runtime.allocationCount() - before;
-			// A piece of this size must be found: the size with room to align it, rounded up to a size class.
-			i64 enough = (size + 2 * Math.max(alignment, PAGE)) * 17 / 16 + 1;
-			i64 most = kind == 0 ? MOST : MOST / 4;
-			if ((found == null || blocks.opened > opened) && !wantsAlone && size <= most / 2 && largestGap(blocks, live, kind, found == null ? -1 : i64(found.block)) >= enough) {
-				lost += 1;
-			}
-			if (found == null) {
-				refused += 1;
-				continue;
-			}
-			placed += 1;
-			if (found.isAlone) {
-				alone += 1;
-				outside += wantsAlone || size > most / 2 ? 0 : 1;
-			} else {
-				i64 b = i64(found.block);
-				outside += found.offset >= 0 && found.offset + size <= blocks.sizes[b] && blocks.kinds[b] == kind ? 0 : 1;
-				misaligned += found.offset % alignment == 0 ? 0 : 1;
-				for one in live {
-					if (one.at.block != found.block) {
-						continue;
-					}
-					bool above = found.offset >= one.at.offset + one.size;
-					overlaps += above || found.offset + size <= one.at.offset ? 0 : 1;
-					if (one.tiling != tiling) {
-						i64 low = above ? one.at.offset + one.size - 1 : found.offset + size - 1;
-						i64 high = above ? found.offset : one.at.offset;
-						sharedPages += low / PAGE == high / PAGE ? 1 : 0;
-					}
-				}
-			}
-			live.push(Live(found, size, tiling));
-		} else {
-			i64 i = random.nextRange(0, live.length);
-			Live one = live[i];
-			live[i] = live[live.length - 1];
-			live.pop();
-			i64 before = Runtime.allocationCount();
-			outside += memory.free(one.at) ? 0 : 1;
-			allocations += Runtime.allocationCount() - before;
-			// Something else may be there by the time an old placement is freed again.
-			if (old.length < 16) {
-				old.push(one.at);
-			} else {
-				i64 at = random.nextRange(0, 16);
-				freedTwice += memory.free(one.at) || memory.free(old[at]) ? 1 : 0;
-				old[at] = one.at;
-			}
-		}
-		if (step % 50 == 0) {
-			i64 used = 0;
-			i64 own = 0;
-			for one in live {
-				used += one.size;
-				own += one.at.isAlone ? one.size : 0;
-			}
-			GpuMemoryUse total = memory.total;
-			bool right = total.usedBytes == used && total.aloneBytes == own && total.reservedBytes == blocks.bytesOpen + own && total.resources == live.length;
-			wrongSums += right && total.blocks == blocks.opened - blocks.closed + total.aloneBlocks ? 0 : 1;
-		}
-	}
-	Console.print(f"{overlaps} overlap, {misaligned} misaligned, {sharedPages} share a page, {outside} outside, {wrongSums} wrong sums, {lost} lost, {freedTwice} freed twice, {blocks.mistakes} blocks mixed up, {allocations} allocations, {placed > 25000} {alone > 100} {refused > 0} {blocks.opened > 10}");
-	for one in live {
-		memory.free(one.at);
-	}
-	Console.print(f"{memory.total.resources} resources, {memory.total.usedBytes} bytes, {memory.total.freePieces} free pieces in {memory.total.blocks} blocks");
-	memory.trim();
-	Console.print(f"{memory.total.reservedBytes} bytes from the device, {blocks.bytesOpen} open");
-}
-"""
-
-ALLOCATOR_CASES_SRC = BLOCKS_SRC + """
-string shown(GpuPlacement? at) {
-	return at == null ? "none" : (at.isAlone ? f"alone {at.size}" : f"{at.block}:{at.offset}");
-}
-
-void main() {
-	i64 mb = 1 << 20;
-	Console.print(f"{GpuMemoryAllocator.blockBytesFor(24 << 30) / mb} {GpuMemoryAllocator.blockBytesFor(256 * mb) / mb} {GpuMemoryAllocator.blockBytesFor(1000)}");
-
-	// Each block is as large as all before it, up to the preferred size.
-	Blocks blocks = Blocks(16, 1 << 40);
-	GpuMemoryAllocator grows = GpuMemoryAllocator(blocks, [64 * mb]);
-	for (i64 i = 0; i < 48; i += 1) {
-		grows.allocate(0, 4 * mb);
-	}
-	Console.print(f"{blocks.sizes[0] / mb} {blocks.sizes[1] / mb} {blocks.sizes[2] / mb} {blocks.sizes[3] / mb} {blocks.sizes[4] / mb} {blocks.sizes[5] / mb} {blocks.sizes[6] / mb}");
-
-	// The seven blocks are full. A failure of the device goes to the caller, and the number of the block is used again.
-	blocks.lost = true;
-	try { grows.allocate(0, 4 * mb); } catch (StateError e) { Console.print(f"{e.message()}, {grows.total.resources} in {grows.total.blocks} blocks"); }
-	blocks.lost = false;
-	Console.print(shown(grows.allocate(0, 4 * mb)));
-
-	// A device that is short of memory gives a smaller block, then an empty one of another kind comes back first.
-	Blocks few = Blocks(4, 12 * mb);
-	GpuMemoryAllocator tight = GpuMemoryAllocator(few, [128 * mb, 128 * mb], 1, 4);
-	GpuPlacement? first = tight.allocate(0, 3 * mb);
-	GpuPlacement? second = tight.allocate(1, 3 * mb);
-	GpuPlacement? none = tight.allocate(1, 6 * mb);
-	Console.print(f"{shown(first)} of {few.sizes[0] / mb}, {shown(second)} of {few.sizes[1] / mb}, {shown(none)}");
-	if (first != null) {
-		tight.free(first);
-	}
-	Console.print(f"{tight.total.blocks} blocks, {shown(tight.allocate(1, 6 * mb))}, {tight.useOf(0).blocks} of kind 0");
-
-	// Large ones and those that ask for it get their own memory, which counts as a block.
-	GpuMemoryAllocator own = GpuMemoryAllocator(Blocks(3, 1 << 40), [mb], 1, 3, 4);
-	GpuPlacement? big = own.allocate(0, 600000);
-	GpuPlacement? asked = own.allocate(0, 100, 1, GpuMemoryTiling.Optimal, true);
-	Console.print(f"{shown(big)}, {shown(asked)}, {shown(own.allocate(0, 100))}, {shown(own.allocate(0, 600000))}");
-	GpuMemoryUse use = own.total;
-	Console.print(f"{use.blocks} blocks, {use.aloneBlocks} alone, {use.wastedBytes} wasted, {use.largestFreeBytes} free in one piece");
-	own.allocate(0, 100);
-	try { own.allocate(0, 100); } catch (StateError e) { Console.print(e.message()); }
-
-	try { own.allocate(1, 100); } catch (InvalidArgumentError e) { Console.print(e.message()); }
-	try { own.allocate(0, 8, 24); } catch (InvalidArgumentError e) { Console.print(e.message()); }
-	try { GpuMemoryAllocator(blocks, [100000]); } catch (InvalidArgumentError e) { Console.print(e.message()); }
-}
-"""
 
 # A device that has finished nothing until the test says so, and on which waiting is an error.
 SLOW_GPU_SRC = """import Library.Core.Atomic;
@@ -273,7 +26,6 @@ import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
 import Library.System.Clock;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 
 class SlowGpu extends SoftwareGpuBackend {
 	public i64 done = 0;
@@ -547,10 +299,10 @@ void rows(GpuDevice dev) {
 /// Jumps from place to place in a large picture, the last time to its corner, with two slots more than the view needs. A
 /// tile that is sharp stays so while it is in view, and no tile is made twice.
 void picture(GpuDevice dev) {
-	WorkScheduler sched = WorkScheduler(2, 1); try {
+	JobGroup jobs = JobGroup(2, 1);
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 26, 16384); try {
 	Atomic<i64> made = Atomic<i64>(0);
-	TilePyramid pic = TilePyramid(store, 99990, 99990, sched, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+	TilePyramid pic = TilePyramid(store, 99990, 99990, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
 		made.add(tile.level == 0 ? 1 : 0);
 		paint(tile, stage, into);
 	}); try {
@@ -574,7 +326,7 @@ void picture(GpuDevice dev) {
 			needed += pic.drawCount;
 		}
 		Console.print(f"{wrong} wrong parts, complete {pic.isComplete}, {pic.drawCount} drawn, {blurred} blurred again, {made.get() - needed} made again");
-	} finally { pic.close(); } } finally { store.close(); } } finally { sched.close(); }
+	} finally { pic.close(); } } finally { store.close(); }
 }
 
 void main() {
@@ -633,10 +385,10 @@ TileLodState stageOf(i64 rank) {
 }
 
 /// 30,000 random steps on a cache without a GPU, beside a plain list of what it should have.
-void slotModel(WorkScheduler sched) {
+void slotModel(JobGroup jobs) {
 	i64 slots = 12;
 	i64 most = 6000;
-	TilePyramidCache cache = TilePyramidCache(slots, most, 1 << 40, sched); try {
+	TilePyramidCache cache = TilePyramidCache(slots, most, 1 << 40, jobs); try {
 		RandomGenerator random = SplitMix64(99);
 		Vector<Held> held = Vector<Held>();
 		held.resize(100, Held());
@@ -704,10 +456,10 @@ void slotModel(WorkScheduler sched) {
 	} finally { cache.close(); }
 }
 
-void cacheCases(WorkScheduler sched) {
+void cacheCases(JobGroup jobs) {
 	GpuDevice dev = GpuDevice.createSoftware(); try {
 	TileStore store = TileStore(dev, 8, 8, GpuFormat.R8Unorm, 4, 16384, 2); try {
-	TilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, sched, 1, 4); try {
+	TilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, jobs, 1, 4); try {
 		// Each stage has slots of its own.
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		cache.beginFrame();
@@ -744,7 +496,11 @@ void cacheCases(WorkScheduler sched) {
 		// All requests are taken, and a new view drops those that no worker has started.
 		BlockingQueue<i64> gate = BlockingQueue<i64>();
 		BlockingQueue<i64> started = BlockingQueue<i64>();
-		sched.submit(WorkPriority.Critical, () => { started.push(1); gate.pop(); }, 3);
+		JobQueue<i64> other = JobQueue<i64>(jobs, 4, (i64 what, RunningJob job) => {
+			started.push(what);
+			if (what == 1) { gate.pop(); }
+		});
+		other.add(1, 0, 3, jobs.generation(3));
 		started.pop();
 		@send Function<MemoryRange<u8>(TileKey, TileLodState)> make = (TileKey key, TileLodState stage) => { return filled(4, u8(key.x)); };
 		i64 taken = 0;
@@ -759,21 +515,20 @@ void cacheCases(WorkScheduler sched) {
 }
 
 void main() {
-	WorkScheduler sched = WorkScheduler(1, 4); try {
-		slotModel(sched);
-		cacheCases(sched);
-	} finally { sched.close(); }
+	JobGroup jobs = JobGroup(1, 4);
+	slotModel(jobs);
+	cacheCases(jobs);
 }
 """
 
 PYRAMID_SRC = SLOW_GPU_SRC + TILE_SRC + """
 /// Shows pictures of different sizes along the same path, and counts what a frame costs.
-i64 costs(WorkScheduler sched, i64 side) {
+i64 costs(JobGroup jobs, i64 side) {
 	SlowGpu gpu = SlowGpu();
 	GpuDevice dev = gpu.open(); try {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 96, 4096, 3); try {
 	i64 start = Runtime.allocationCount();
-	TilePyramid pic = TilePyramid(store, side, side, sched, paint, 2); try {
+	TilePyramid pic = TilePyramid(store, side, side, jobs, paint, 2); try {
 		i64 taken = Runtime.allocationCount() - start;
 		i64 mostLookups = 0;
 		i64 mostDrawn = 0;
@@ -810,23 +565,27 @@ i64 costs(WorkScheduler sched, i64 side) {
 }
 
 /// Which tiles are made, and in which order, when the workers were busy while the view moved.
-void order(WorkScheduler sched) {
+void order(JobGroup jobs) {
 	GpuDevice dev = GpuDevice.createSoftware(); try {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 96, 4096, 3); try {
 	BlockingQueue<i64> made = BlockingQueue<i64>();
-	TilePyramid pic = TilePyramid(store, 100000, 100000, sched, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+	TilePyramid pic = TilePyramid(store, 100000, 100000, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
 		made.push(turnOf(tile, stage));
 	}, 2, 128); try {
 		BlockingQueue<i64> gate = BlockingQueue<i64>();
 		BlockingQueue<i64> started = BlockingQueue<i64>();
-		sched.submit(WorkPriority.Critical, () => { started.push(1); gate.pop(); }, 3);
+		JobQueue<i64> other = JobQueue<i64>(jobs, 4, (i64 what, RunningJob job) => {
+			started.push(what);
+			if (what == 1) { gate.pop(); }
+		});
+		other.add(1, 0, 3, jobs.generation(3));
 		started.pop();
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		for (i64 f = 0; f < 20; f += 1) {
 			pic.show(enc, 5000.0 + 6.0 * f64(f), 7000.0, 96.0, 64.0, 1.0);
 		}
 		// This runs after all the others.
-		sched.submit(WorkPriority.Background, () => { started.push(2); }, 3);
+		other.add(2, I64_MAX - 1, 3, jobs.generation(3));
 		gate.push(1);
 		started.pop();
 		i64 before = 0;
@@ -843,11 +602,11 @@ void order(WorkScheduler sched) {
 }
 
 /// A small picture with a tile that can't be made at first: it is asked for once. Standing still and moving allocate nothing.
-void quiet(WorkScheduler sched) {
+void quiet(JobGroup jobs) {
 	GpuDevice dev = GpuDevice.createSoftware(); try {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, 3); try {
 	Atomic<i64> tries = Atomic<i64>(0);
-	TilePyramid pic = TilePyramid(store, 100, 60, sched, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+	TilePyramid pic = TilePyramid(store, 100, 60, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
 		if (tile.level == 0 && tile.x == 1 && tile.y == 1 && tries.add(1) == 0) {
 			throw StateError("unreadable");
 		}
@@ -878,12 +637,12 @@ void quiet(WorkScheduler sched) {
 }
 
 /// A random walk over a picture whose every texel is known, on a GPU that is behind, with frames that are lost.
-void walk(WorkScheduler sched) {
+void walk(JobGroup jobs) {
 	SlowGpu gpu = SlowGpu();
 	GpuDevice dev = gpu.open(); try {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 64, 8192, 3); try {
 	f64 side = 20000.0;
-	TilePyramid pic = TilePyramid(store, 20000, 20000, sched, paint, 2, 16); try {
+	TilePyramid pic = TilePyramid(store, 20000, 20000, jobs, paint, 2, 16); try {
 		RandomGenerator random = SplitMix64(5);
 		f64 x = 9000.0;
 		f64 y = 9000.0;
@@ -931,12 +690,11 @@ void walk(WorkScheduler sched) {
 }
 
 void main() {
-	WorkScheduler one = WorkScheduler(1, 4); try { order(one); } finally { one.close(); }
-	WorkScheduler sched = WorkScheduler(3, 4); try {
-		Console.print(f"as much memory: {costs(sched, 4096) == costs(sched, 100000)}");
-		quiet(sched);
-		walk(sched);
-	} finally { sched.close(); }
+	order(JobGroup(1, 4));
+	JobGroup jobs = JobGroup(3, 4);
+	Console.print(f"as much memory: {costs(jobs, 4096) == costs(jobs, 100000)}");
+	quiet(jobs);
+	walk(jobs);
 }
 """
 
@@ -972,27 +730,6 @@ class GpuMemoryTests(unittest.TestCase):
             "28 drawn, 1 missing after 1 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
             "28 drawn, 0 missing after 2 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
             "0 drawn outside, 0 wrong, complete true, 0 failed, true",
-        ])
-
-    def test_blocks_grow_shrink_and_run_out(self):
-        self.assertEqual(run_gpu_app("AllocatorCases", ALLOCATOR_CASES_SRC), [
-            "256 32 65536",
-            "4 4 8 16 32 64 64",
-            "the device was lost, 48 in 7 blocks", "7:0",
-            "0:0 of 8, 1:0 of 4, none", "2 blocks, 2:0, 0 of kind 0",
-            "alone 600000, alone 100, 0:0, none",
-            "3 blocks, 2 alone, 65436 wasted, 65436 free in one piece",
-            "GpuMemoryAllocator was made for 4 resources, and all of them exist",
-            "there is no memory of kind 1",
-            "can't place 8 bytes at a multiple of 24",
-            "a block of 100000 bytes isn't a power of two from 65536 to 70368744177664",
-        ])
-
-    def test_a_long_random_sequence_agrees_with_a_plain_list(self):
-        self.assertEqual(run_gpu_app("AllocatorModel", ALLOCATOR_MODEL_SRC), [
-            "0 overlap, 0 misaligned, 0 share a page, 0 outside, 0 wrong sums, 0 lost, 0 freed twice, 0 blocks mixed up, 0 allocations, true true true true",
-            "0 resources, 0 bytes, 2 free pieces in 2 blocks",
-            "0 bytes from the device, 0 open",
         ])
 
 

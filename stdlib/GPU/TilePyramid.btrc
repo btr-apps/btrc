@@ -8,12 +8,13 @@
 import Library.Core.Collections.FlatIntMap;
 import Library.GPU.CommandEncoder;
 import Library.GPU.TileStore;
-import Library.System.WorkScheduler;
 
 // How many tiles that couldn't be made are remembered, so that they aren't asked for in every frame.
 const i64 MAX_FAILED_TILES = 1024;
-// As many scores as a `WorkScheduler` has between two priorities.
-const i64 TILE_PRIORITY_BAND = 1000000;
+// The scores of tiles in view start at the first, and those of tiles that the view moves towards at the second. The pool
+// does the jobs of all queues in one order, so what must come before any tile has a score below them.
+const i64 SHOWN_TILES = 1000000;
+const i64 COMING_TILES = 2000000;
 
 const u64 TILE_HASH_MIX_A = 0xBF58476D1CE4E5B9;
 const u64 TILE_HASH_MIX_B = 0x94D049BB133111EB;
@@ -165,23 +166,23 @@ public class TilePyramidCache {
 	bool closedFlag = false;
 
 	/// Creates a cache with `maxSlots` slots for each stage, `maxMemoryBytes` for all tiles, and room for
-	/// `frameUploadBudgetBytes` of new pixels in each frame. Up to `maxRequests` tiles are made at a time, on `lane` of
-	/// `scheduler`.
-	public TilePyramidCache(i64 maxSlots, i64 maxMemoryBytes, i64 frameUploadBudgetBytes, WorkScheduler scheduler, i64 lane = 0, i64 maxRequests = 64) {
+	/// `frameUploadBudgetBytes` of new pixels in each frame. Up to `maxRequests` tiles are asked for at a time, in
+	/// `lane` of `group`, which says how many are made at once.
+	public TilePyramidCache(i64 maxSlots, i64 maxMemoryBytes, i64 frameUploadBudgetBytes, JobGroup group, i64 lane = 0, i64 maxRequests = 64) {
 		if (maxSlots < 1 || maxMemoryBytes < 1 || frameUploadBudgetBytes < 1) {
 			throw InvalidArgumentError("TilePyramidCache capacities and budgets must be positive");
 		}
 		if (maxRequests < 1 || maxRequests > 1024) {
 			throw InvalidArgumentError("TilePyramidCache maxRequests must be in 1..1024");
 		}
-		if (lane < 0 || lane >= scheduler.laneCount) {
-			throw InvalidArgumentError("TilePyramidCache lane out of WorkScheduler laneCount");
+		if (lane < 0 || lane >= group.laneCount) {
+			throw InvalidArgumentError("TilePyramidCache lane isn't one of its JobGroup");
 		}
 		TileSlots places = TileSlots(maxSlots);
 		FlatIntMap refused = FlatIntMap();
 		refused.reserve(MAX_FAILED_TILES + 1);
 		self.slots = places;
-		self.requests = TileQueue(places, maxRequests, scheduler, lane);
+		self.requests = TileQueue(places, maxRequests, group, lane);
 		self.failed = refused;
 		self.mostBytes = maxMemoryBytes;
 		self.frameUploadBudget = frameUploadBudgetBytes;
@@ -189,8 +190,8 @@ public class TilePyramidCache {
 
 	/// Creates a cache like the constructor does, with the slots of `store`, where the pixels live. The caller closes
 	/// `store` after the cache.
-	public static TilePyramidCache inStore(TileStore store, i64 maxMemoryBytes, i64 frameUploadBudgetBytes, WorkScheduler scheduler, i64 lane = 0, i64 maxRequests = 64) {
-		TilePyramidCache cache = TilePyramidCache(i64(store.slotCount), maxMemoryBytes, frameUploadBudgetBytes, scheduler, lane, maxRequests);
+	public static TilePyramidCache inStore(TileStore store, i64 maxMemoryBytes, i64 frameUploadBudgetBytes, JobGroup group, i64 lane = 0, i64 maxRequests = 64) {
+		TilePyramidCache cache = TilePyramidCache(i64(store.slotCount), maxMemoryBytes, frameUploadBudgetBytes, group, lane, maxRequests);
 		cache.store = store;
 		return cache;
 	}
@@ -414,10 +415,10 @@ public class TilePyramidCache {
 
 	@noThrow private void closeInternal() {
 		self.closedFlag = true;
-		self.requests.pool.close();
+		self.requests.close();
 	}
 
-	/// Stops making tiles. A worker that has started one finishes it, and nothing waits for it.
+	/// Stops making tiles, and waits for those that a worker has started. After this none of them is being made any more.
 	@closes @noThrow public void close() {
 		self.closeInternal();
 	}
@@ -431,7 +432,7 @@ public class TilePyramidCache {
 ///
 /// Level 0 has the picture's own pixels, and each level above has half as many in both directions, up to one that is a
 /// single tile. `show` finds the level for the scale and draws its tiles. Where one isn't there yet, it draws the piece
-/// of the finest coarser tile that is. Missing tiles are made by `fill` on the workers of a `WorkScheduler`: first those
+/// of the finest coarser tile that is. Missing tiles are made by `fill` in the jobs of a `JobGroup`: first those
 /// that are in view, from the centre outwards, then those that the view moves towards, in quarter resolution. A tile
 /// that will be out of view before it can arrive is made in half resolution only. Requests that the view has left behind
 /// are dropped, and the others go on while the view moves.
@@ -440,7 +441,7 @@ public class TilePyramidCache {
 /// for a tile or for the GPU.
 ///
 ///     TileStore store = TileStore(device, 256, 256, GpuFormat.RGBA8Unorm, 512, 8 << 20);
-///     TilePyramid picture = TilePyramid(store, 100000, 100000, scheduler, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+///     TilePyramid picture = TilePyramid(store, 100000, 100000, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
 ///         decode(tile, stage, into);
 ///     });
 ///     // In each frame, before the render pass:
@@ -480,9 +481,9 @@ public class TilePyramid {
 
 	/// Shows a picture of `width` by `height` pixels. `fill` writes the pixels of a tile, whose rows have no padding, in
 	/// one of three sizes: that of a tile of `store` for `FullRes`, half as wide and high for `MidRes`, and a quarter for
-	/// `LowRes`. It runs on several workers at a time, up to `maxRequests`. Texels beyond the edge of the picture aren't
+	/// `LowRes`. It runs on several threads at a time, up to the limit of `group`. Texels beyond the edge of the picture aren't
 	/// shown. The caller closes `store` after the pyramid.
-	public TilePyramid(TileStore store, i64 width, i64 height, WorkScheduler scheduler, @send Function<void(TileKey, TileLodState, MemoryRange<u8>)> fill, i64 lane = 0, i64 maxRequests = 32) {
+	public TilePyramid(TileStore store, i64 width, i64 height, JobGroup group, @send Function<void(TileKey, TileLodState, MemoryRange<u8>)> fill, i64 lane = 0, i64 maxRequests = 32) {
 		i64 tileWidth = i64(store.texture.width);
 		i64 tileHeight = i64(store.texture.height);
 		if (width < 1 || height < 1 || (width - 1) / tileWidth > 65535 || (height - 1) / tileHeight > 65535) {
@@ -499,7 +500,7 @@ public class TilePyramid {
 		}
 		Vector<TileWish> places = Vector<TileWish>(maxRequests);
 		places.resize(maxRequests, TileWish(TileKey(0, 0, 0), TileLodState.LowRes, 0));
-		self.cache = TilePyramidCache.inStore(store, all, I64_MAX, scheduler, lane, maxRequests);
+		self.cache = TilePyramidCache.inStore(store, all, I64_MAX, group, lane, maxRequests);
 		self.store = store;
 		self.width = width;
 		self.height = height;
@@ -727,7 +728,7 @@ public class TilePyramid {
 		if (asks) {
 			TileKey key = TileKey(level, i32(x), i32(y));
 			TileLodState wanted = self.staysInView(x, y) ? TileLodState.FullRes : TileLodState.MidRes;
-			i64 score = i64(WorkPriority.Visible) * TILE_PRIORITY_BAND + self.distance(level, x, y);
+			i64 score = SHOWN_TILES + self.distance(level, x, y);
 			if (tileLodRank(stage) < tileLodRank(wanted)) {
 				self.wish(key, wanted, score);
 				// A worker may make a coarser stage of it already, from when it was still ahead or was about to leave.
@@ -754,7 +755,7 @@ public class TilePyramid {
 		f64 size = f64(i64(1) << level);
 		f64 dx = ((f64(x) + 0.5) * self.tileWidth * size - (self.view.left + self.view.right) / 2.0) / unitX;
 		f64 dy = ((f64(y) + 0.5) * self.tileHeight * size - (self.view.top + self.view.bottom) / 2.0) / unitY;
-		return i64(Math.min(dx * dx + dy * dy, f64(TILE_PRIORITY_BAND - 2)));
+		return i64(Math.min(dx * dx + dy * dy, f64(COMING_TILES - SHOWN_TILES - 2)));
 	}
 
 	/// Adds the tile at `x`, `y` of the view's level to what is drawn, with pixels from `place`, a tile of `from`.
@@ -806,7 +807,7 @@ public class TilePyramid {
 				if (place >= 0) {
 					self.cache.slots.touch(place);
 				} else {
-					self.wish(TileKey(next.level, i32(x), i32(y)), TileLodState.LowRes, i64(WorkPriority.Prefetch) * TILE_PRIORITY_BAND + self.distance(next.level, x, y));
+					self.wish(TileKey(next.level, i32(x), i32(y)), TileLodState.LowRes, COMING_TILES + self.distance(next.level, x, y));
 				}
 			}
 		}
@@ -844,7 +845,7 @@ public class TilePyramid {
 		self.wantsMore = true;
 	}
 
-	/// Stops making tiles. A worker that has started one finishes it, and nothing waits for it.
+	/// Stops making tiles, and waits until `fill` has ended everywhere. It isn't called again after this.
 	@closes @noThrow public void close() {
 		self.cache.close();
 	}

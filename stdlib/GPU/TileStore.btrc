@@ -13,7 +13,6 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.TilePyramid;
 import Library.GPU.UploadRing;
-import Library.System.WorkScheduler;
 
 // Full, half and quarter size, one mip level for each stage of refinement.
 const i32 TILE_MIP_LEVELS = 3;
@@ -341,7 +340,7 @@ class TileRequests {
 	private Vector<TileRequest> all;
 	// What a request without a result has for its pixels.
 	private MemoryRange<u8> noPixels;
-	// Jobs in the scheduler that haven't started. Each of them runs the best request that it finds then.
+	// Jobs that haven't started. Each of them runs the best request that it finds then.
 	private Atomic<i64> jobs = Atomic<i64>(0);
 	private Atomic<i32> closed = Atomic<i32>(0);
 	private @send Function<void(TileKey, TileLodState, MemoryRange<u8>)>? fill = null;
@@ -433,9 +432,8 @@ class TileRequests {
 		one.state.set(i32(TileRequestState.Free), MemoryOrder.Release);
 	}
 
-	/// How many more jobs the scheduler needs so that each queued request finds one, or one more job for a request that
-	/// may come before the others. Jobs whose requests were dropped stay in the scheduler, but there are never more than
-	/// two for each request.
+	/// How many more jobs it takes so that each queued request finds one, or one more job for a request that may come before
+	/// the others. The jobs of dropped requests stay where they are, but there are never more than two for each request.
 	@send i64 missingJobs() {
 		i64 queued = 0;
 		for (i64 i = 0; i < self.all.length; i += 1) {
@@ -445,12 +443,12 @@ class TileRequests {
 		return Math.max(queued, Math.min(have + 1, self.all.length * 2)) - have;
 	}
 
-	/// Counts a job more, or one less that the scheduler didn't take.
+	/// Counts a job more, or one less that wasn't taken.
 	@send void addJob(i64 more) {
 		self.jobs.add(more, MemoryOrder.SequentiallyConsistent);
 	}
 
-	/// Says that the scheduler dropped all jobs.
+	/// Says that all jobs were dropped.
 	@send void forgetJobs() {
 		self.jobs.set(0, MemoryOrder.SequentiallyConsistent);
 	}
@@ -497,19 +495,18 @@ class TileQueue {
 	// For each request, the last view that wanted it, and the frame that asked.
 	MemoryRange<i64> views;
 	MemoryRange<i64> askedIn;
-	WorkScheduler scheduler;
+	JobGroup group;
 	i64 lane;
-	// The lane's generation when the jobs in it were scheduled.
+	// The lane's generation when the jobs in it were given.
 	i64 jobsGeneration;
-	// One job for the scheduler, made once, so that a request needs no closure of its own.
-	@send Function<void()> job;
+	JobQueue<TileRequests> jobs;
 	// Counts frames.
 	i64 frame = 0;
 	// How many requests were dropped because no view wanted them any more.
 	i64 dropped = 0;
 
-	/// Up to `count` tiles are made at a time, on `lane` of `scheduler`.
-	TileQueue(TileSlots slots, i64 count, WorkScheduler scheduler, i64 lane) {
+	/// Up to `count` tiles are asked for at a time, by jobs in `lane` of `group`.
+	TileQueue(TileSlots slots, i64 count, JobGroup group, i64 lane) {
 		TileRequests requests = TileRequests(count, slots.noPixels);
 		FlatIntMap keys = FlatIntMap();
 		keys.reserve(count + 1);
@@ -518,12 +515,13 @@ class TileQueue {
 		self.asked = keys;
 		self.views = MemoryRange.allocate<i64>(count);
 		self.askedIn = MemoryRange.allocate<i64>(count);
-		self.scheduler = scheduler;
+		self.group = group;
 		self.lane = lane;
-		self.jobsGeneration = scheduler.laneGeneration(lane);
-		self.job = () => {
-			requests.runBest();
-		};
+		self.jobsGeneration = group.generation(lane);
+		// Stale jobs keep their room until their turn comes, so there is some to spare.
+		self.jobs = JobQueue<TileRequests>(group, count * 4, (TileRequests shared, RunningJob job) => {
+			shared.runBest();
+		});
 	}
 
 	@inline private static i64 requestKey(TileKey key, TileLodState stage) {
@@ -580,25 +578,25 @@ class TileQueue {
 		self.askedIn[at] = self.frame;
 		self.asked[TileQueue.requestKey(key, stage)] = at;
 		self.pool.queue(at, key, stage, producer, score);
-		if (!self.scheduleJobs(score)) {
+		if (!self.giveJobs(score)) {
 			self.drop(at);
 			return false;
 		}
 		return true;
 	}
 
-	/// Schedules a job with this score, and more if there are fewer than queued requests. Returns false if the scheduler
-	/// takes none.
-	private bool scheduleJobs(i64 score) {
-		i64 generation = self.scheduler.laneGeneration(self.lane);
+	/// Gives a job with this score, and more if there are fewer than queued requests. Returns false if there is no room for
+	/// one.
+	private bool giveJobs(i64 score) {
+		i64 generation = self.group.generation(self.lane);
 		if (generation != self.jobsGeneration) {
-			// Someone else advanced the lane, which dropped the jobs in it.
+			// Someone else started a generation in the lane, which made the jobs in it stale.
 			self.jobsGeneration = generation;
 			self.pool.forgetJobs();
 		}
 		for (i64 missing = self.pool.missingJobs(); missing > 0; missing -= 1) {
 			self.pool.addJob(1);
-			if (!self.scheduler.schedule(score, self.lane, generation, self.job)) {
+			if (!self.jobs.add(self.pool, score, self.lane, generation)) {
 				self.pool.addJob(-1);
 				return false;
 			}
@@ -615,6 +613,12 @@ class TileQueue {
 		self.dropped += 1;
 		self.asked.remove(key);
 		return true;
+	}
+
+	/// Lets no worker start another tile, and waits for those that one has started.
+	@noThrow void close() {
+		self.pool.close();
+		self.jobs.close();
 	}
 
 	/// Frees a request whose result was taken.
