@@ -247,10 +247,16 @@ public class Commands {
 	@inline @realtime @range(min = 0) public i64 redoCount { get => self.history.redoCount; }
 
 	/// The label of what `undo` would undo, or null when there is nothing: "Undo Rename Layer" in a menu.
-	public string? undoLabel { get => self.history.lastDone.label; }
+	public string? undoLabel { get {
+		UndoEntry? last = self.history.lastDone;
+		return last == null ? null : last.label;
+	} }
 
 	/// The label of what `redo` would make again, or null when there is nothing.
-	public string? redoLabel { get => self.history.lastUndone.label; }
+	public string? redoLabel { get {
+		UndoEntry? last = self.history.lastUndone;
+		return last == null ? null : last.label;
+	} }
 
 	/// Undoes the last step. False when there is none. An open preview is dropped first.
 	public bool undo() {

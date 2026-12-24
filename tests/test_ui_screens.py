@@ -284,8 +284,8 @@ void main() {
 		UI.window("Sound", 400, 300).body(UI.form([slider, UI.slider(cutoff), picker, toggle, field, button, percent])).mount(host);
 		session.sync();
 		Function<void(string)> state = (what) => {
-			session.sync();
-			Console.print(f"{what}: {session.tree.textOf(percent.handle)} {device.text} {muted.value} {title.value}, {commands.undoCount} steps");
+			host.syncFrame(400.0, 300.0);
+			Console.print(f"{what}: {host.tree.textOf(percent.handle)} {device.text} {muted.value} {title.value}, {commands.undoCount} steps");
 		};
 		state("at first");
 		Vector<f64> places = [0.7, 0.6, 0.5];
@@ -373,7 +373,23 @@ class Screens(test_stdlib_ui.UiProgram):
             "one column true", "slider 0.25", "Sea 240, enabled false", "Lake 400, slider 1", "Lake"])
 
     def test_an_edit_of_a_document_is_one_undo_step(self):
-        self.assertEqual(self._run_ui_prog(DOCUMENT), [])
+        self.assertEqual(self._run_ui_prog(DOCUMENT), [
+            "at first: 80% Speakers false Song, 0 steps",
+            "while dragging: 50% Speakers false Song, 0 steps",
+            "dragged: 40% Speakers false Song, 1 steps",
+            "cancelled: 40% Speakers false Song, 1 steps",
+            "changed: 40% Headphones true So, 4 steps",
+            "typing taken back: 40% Headphones true So, 4 steps",
+            "reset: 80% Headphones false So, 5 steps",
+            "reset undone: 40% Headphones true So, 4 steps",
+            "all undone: 80% Speakers false Song, 0 steps",
+            "all again: 80% Headphones false So, 5 steps",
+            "by a call: 100% Speakers false So, 7 steps",
+            "option: refused",
+            "outside a command: too late",
+            "after a part failed: 30% Speakers false So, 8 steps",
+            "and undone: 100% Speakers false So, 7 steps",
+        ])
 
 
 if __name__ == "__main__":

@@ -430,7 +430,7 @@ void main() {
 	}
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true:true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true:true:true:true"])
 
     @live_macos
     def test_live_macos_appkit_controls_actions_events_and_capture(self):

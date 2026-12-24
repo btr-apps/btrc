@@ -642,7 +642,7 @@ import Library.UI.Widgets.StripView;
 import Library.UI.Widgets.TreeView;
 
 Handle<View> part(ControlHost host, Handle<View> parent, string tag) {
-	u64 made = host.createNode(ControlKind.Grid, tag);
+	Handle<View> made = host.createNode(ControlKind.Grid, tag);
 	host.tree.setFlexGrow(made, 1.0);
 	host.appendChild(parent, made);
 	return made;
