@@ -159,7 +159,7 @@ class ProfilesAndLines(unittest.TestCase):
             (package / "Main.btrc").write_text(
                 'i32 main(Vector<string> args) {\n\tConsole.print(string.join(args.slice(1, args.length), "|"));\n\treturn 3;\n}\n')
             ran = subprocess.run(
-                [sys.executable, "-B", "-m", "btrc", "run", package, f"--store={home}/store", "--", "a b", "--store", "--", "=c"],
+                [sys.executable, "-B", "-m", "btrc.cli", "run", package, f"--store={home}/store", "--", "a b", "--store", "--", "=c"],
                 capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
         self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, "a b|--store|--|=c\n", ""))
 
