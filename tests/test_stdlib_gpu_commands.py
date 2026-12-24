@@ -64,13 +64,13 @@ class Model {
 void main() {
 	i64 seed = 0;
 	while (seed < 20) {
-		Random random = Random(u64(seed) + 1);
+		SplitMix64 random = SplitMix64(u64(seed) + 1);
 		Model model = Model();
 		for (i64 serial = 1; serial <= 400; serial += 1) {
 			for (i32 i = 0; i < 12; i += 1) {
-				model.bind(random.rangeI64(1, 30), random.rangeI64(1, 4), serial, random.rangeI64(0, 20) == 0);
+				model.bind(random.nextRange(1, 30), random.nextRange(1, 4), serial, random.nextRange(0, 20) == 0);
 			}
-			model.finished = Math.max(model.finished, serial - random.rangeI64(1, 4));
+			model.finished = Math.max(model.finished, serial - random.nextRange(1, 4));
 		}
 		if (model.mistakes != 0) {
 			Console.print(f"seed {seed}: {model.mistakes} mistakes");

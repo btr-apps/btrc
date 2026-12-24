@@ -264,9 +264,11 @@ def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
     (folder / "counting.h").write_text(COUNTING_H)
     (folder / "counting.c").write_text(COUNTING_C)
     sources = [folder / "counting.c"]
-    built_objects = Path(made["build"]) / "objects"
-    for number, unchanged in enumerate(sorted(built_objects.rglob("*.o"))):
-        text = (Path(made["build"]) / unchanged.relative_to(built_objects)).with_suffix(".c").read_text()
+    build = Path(made["build"])
+    for number, linked in enumerate(sorted((build / "objects").rglob("*.o"))):
+        # An object is in objects/<target>/ or, for a module's generic instances, in objects/instances/<target>/.
+        *kind, target = linked.parent.relative_to(build / "objects").parts
+        text = build.joinpath(target, *kind, f"{linked.stem}.c").read_text()
         for head, line in BODIES.items():
             text = re.sub(rf"^{head} \{{\n", lambda found, line=line: f"{found[0]}\t{line}\n", text, flags=re.MULTILINE)
         text = re.sub(r"^[\w *]*\bLibrary__GPU__RawVulkan__raw_(?P<name>vk\w+)\([^;{}]*\) \{\n", vulkan, text, flags=re.MULTILINE)
