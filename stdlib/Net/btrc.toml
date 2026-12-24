@@ -127,6 +127,7 @@ symbols = [
 	"FetchHeaders.entriesFlat",
 	"FetchResponse.status",
 	"FetchResponse.statusText",
+	"FetchResponse.type",
 	"FetchResponse.headers",
 	"FetchResponse.bytes",
 ]

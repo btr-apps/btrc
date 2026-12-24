@@ -69,50 +69,50 @@ class TlsCursor {
 struct ParsedServerHello {
 	MemoryRange<u8> random;
 	MemoryRange<u8> legacySessionIdEcho;
-	TlsCipherSuite cipherSuite;
-	bool isHelloRetryRequest;
-	TlsNamedGroup? selectedGroup;
 	MemoryRange<u8>? peerKeyShare;
 	MemoryRange<u8>? cookie;
+	TlsNamedGroup? selectedGroup;
+	TlsCipherSuite cipherSuite;
+	bool isHelloRetryRequest;
 
-	ParsedServerHello(MemoryRange<u8> random, MemoryRange<u8> sidEcho, TlsCipherSuite suite, bool isHrr, TlsNamedGroup? grp, MemoryRange<u8>? share, MemoryRange<u8>? cookie) {
+	@inline @noThrow ParsedServerHello(MemoryRange<u8> random, MemoryRange<u8> sidEcho, TlsCipherSuite suite, bool isHrr, TlsNamedGroup? grp, MemoryRange<u8>? share, MemoryRange<u8>? cookie) {
 		self.random = random;
 		self.legacySessionIdEcho = sidEcho;
-		self.cipherSuite = suite;
-		self.isHelloRetryRequest = isHrr;
-		self.selectedGroup = grp;
 		self.peerKeyShare = share;
 		self.cookie = cookie;
+		self.selectedGroup = grp;
+		self.cipherSuite = suite;
+		self.isHelloRetryRequest = isHrr;
 	}
 }
 
 /// Decoded RFC 8446 `ClientHello`.
 struct ParsedClientHello {
+	i64 keyShareCount;
 	MemoryRange<u8> legacySessionId;
+	MemoryRange<u8>? cookie;
 	Vector<u16> cipherSuites;
 	string serverName;
-	bool supportsTls13;
 	Vector<TlsNamedGroup> supportedGroups;
 	Vector<TlsSignatureScheme> sigSchemes;
 	Vector<TlsSignatureScheme> certSigSchemes;
 	Vector<string> alpnProtocols;
 	Vector<(TlsNamedGroup, MemoryRange<u8>)> keyShares;
-	i64 keyShareCount;
-	MemoryRange<u8>? cookie;
+	bool supportsTls13;
 	bool offeredStatusRequest;
 
-	ParsedClientHello(MemoryRange<u8> sid, Vector<u16> suites, string sni, bool tls13, Vector<TlsNamedGroup> groups, Vector<TlsSignatureScheme> sigs, Vector<TlsSignatureScheme> certSigs, Vector<string> alpn, Vector<(TlsNamedGroup, MemoryRange<u8>)> shares, i64 keyShareCount, MemoryRange<u8>? cookie, bool statusReq) {
+	@inline @noThrow ParsedClientHello(MemoryRange<u8> sid, Vector<u16> suites, string sni, bool tls13, Vector<TlsNamedGroup> groups, Vector<TlsSignatureScheme> sigs, Vector<TlsSignatureScheme> certSigs, Vector<string> alpn, Vector<(TlsNamedGroup, MemoryRange<u8>)> shares, i64 keyShareCount, MemoryRange<u8>? cookie, bool statusReq) {
+		self.keyShareCount = keyShareCount;
 		self.legacySessionId = sid;
+		self.cookie = cookie;
 		self.cipherSuites = suites;
 		self.serverName = sni;
-		self.supportsTls13 = tls13;
 		self.supportedGroups = groups;
 		self.sigSchemes = sigs;
 		self.certSigSchemes = certSigs;
 		self.alpnProtocols = alpn;
 		self.keyShares = shares;
-		self.keyShareCount = keyShareCount;
-		self.cookie = cookie;
+		self.supportsTls13 = tls13;
 		self.offeredStatusRequest = statusReq;
 	}
 }
@@ -122,7 +122,7 @@ struct ParsedEncryptedExtensions {
 	string alpnProtocol;
 	bool serverNameAcked;
 
-	ParsedEncryptedExtensions(string alpnProtocol, bool serverNameAcked) {
+	@inline @noThrow ParsedEncryptedExtensions(string alpnProtocol, bool serverNameAcked) {
 		self.alpnProtocol = alpnProtocol;
 		self.serverNameAcked = serverNameAcked;
 	}
@@ -131,13 +131,13 @@ struct ParsedEncryptedExtensions {
 /// Decoded RFC 8446 `Certificate` message including optional leaf OCSP stapled response.
 struct ParsedCertificateMsg {
 	MemoryRange<u8> requestContext;
-	Vector<MemoryRange<u8>> certsDer;
 	MemoryRange<u8>? leafOcspResponse;
+	Vector<MemoryRange<u8>> certsDer;
 
-	ParsedCertificateMsg(MemoryRange<u8> ctx, Vector<MemoryRange<u8>> certsDer, MemoryRange<u8>? ocsp) {
+	@inline @noThrow ParsedCertificateMsg(MemoryRange<u8> ctx, Vector<MemoryRange<u8>> certsDer, MemoryRange<u8>? ocsp) {
 		self.requestContext = ctx;
-		self.certsDer = certsDer;
 		self.leafOcspResponse = ocsp;
+		self.certsDer = certsDer;
 	}
 }
 
@@ -146,7 +146,7 @@ struct ParsedCertificateRequest {
 	MemoryRange<u8> requestContext;
 	Vector<TlsSignatureScheme> sigSchemes;
 
-	ParsedCertificateRequest(MemoryRange<u8> ctx, Vector<TlsSignatureScheme> sigs) {
+	@inline @noThrow ParsedCertificateRequest(MemoryRange<u8> ctx, Vector<TlsSignatureScheme> sigs) {
 		self.requestContext = ctx;
 		self.sigSchemes = sigs;
 	}
@@ -154,15 +154,15 @@ struct ParsedCertificateRequest {
 
 /// Decoded RFC 8446 `NewSessionTicket` message.
 struct ParsedNewSessionTicket {
-	u32 lifetimeSeconds;
-	u32 ageAdd;
 	MemoryRange<u8> nonce;
 	MemoryRange<u8> ticket;
+	u32 lifetimeSeconds;
+	u32 ageAdd;
 
-	ParsedNewSessionTicket(u32 lifetimeSeconds, u32 ageAdd, MemoryRange<u8> nonce, MemoryRange<u8> ticket) {
-		self.lifetimeSeconds = lifetimeSeconds;
-		self.ageAdd = ageAdd;
+	@inline @noThrow ParsedNewSessionTicket(u32 lifetimeSeconds, u32 ageAdd, MemoryRange<u8> nonce, MemoryRange<u8> ticket) {
 		self.nonce = nonce;
 		self.ticket = ticket;
+		self.lifetimeSeconds = lifetimeSeconds;
+		self.ageAdd = ageAdd;
 	}
 }

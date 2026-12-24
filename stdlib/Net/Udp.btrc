@@ -9,12 +9,12 @@ const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
 
 /// A received UDP datagram paired with its sender's `SocketAddr`.
 public struct UdpDatagram {
-	public MemoryRange<u8> data;
 	public SocketAddr sender;
+	public MemoryRange<u8> data;
 
 	@inline @noThrow public UdpDatagram(MemoryRange<u8> data, SocketAddr sender) {
-		self.data = data;
 		self.sender = sender;
+		self.data = data;
 	}
 
 	/// Decodes the datagram payload as UTF-8 text.

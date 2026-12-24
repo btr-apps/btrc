@@ -9,6 +9,7 @@ interface FetchHeaders {
 interface FetchResponse {
   readonly attribute unsigned short status;
   readonly attribute ByteString statusText;
+  readonly attribute ByteString? type;
   readonly attribute boolean redirected;
   readonly attribute USVString url;
   readonly attribute FetchHeaders headers;

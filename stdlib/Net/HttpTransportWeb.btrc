@@ -5,6 +5,10 @@ import Library.Net.HttpFraming;
 import Library.Net.HttpStatus;
 import Library.Net.RawWebFetch;
 import Library.Net.Url;
+import Library.System.Error;
+
+/// Per-header wire overhead (`": "` + `"\r\n"`) counted toward `HttpClientConfig.maxHeaderBytes`.
+const i64 WEB_HEADER_LINE_OVERHEAD = 4;
 
 /// Per-`HttpClient` browser transport session backed directly by the WHATWG Fetch API (`FetchApi.fetch`).
 public class WebHttpTransportSession {
@@ -19,24 +23,62 @@ public class WebHttpTransportSession {
 		return sb.toString();
 	}
 
+	private static void validateWebTlsOptions(string urlStr, HttpClientConfig config, bool stripClientAuth) {
+		if (!config.verifyCertificates) {
+			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "disabling TLS certificate verification is not supported by browser Fetch API");
+		}
+		Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDer;
+		if (pinned != null && !pinned.isEmpty) {
+			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "custom pinned root CA certificates are not supported by browser Fetch API");
+		}
+		if (config.certificateVerifier != null) {
+			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "custom ICertificateVerifier hooks are not supported by browser Fetch API");
+		}
+		if (!stripClientAuth) {
+			Vector<MemoryRange<u8>>? cliCerts = config.clientCertChainDer;
+			if ((cliCerts != null && !cliCerts.isEmpty) || config.clientPrivateKey != null) {
+				throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "programmatic mutual TLS client certificates are not supported by browser Fetch API");
+			}
+		}
+	}
+
 	/// Executes one HTTP/HTTPS request through the browser Fetch API (`FetchApi_fetch`).
 	public HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool stripClientAuth = false) {
 		string urlStr = WebHttpTransportSession.requestUrlString(url, port);
+		WebHttpTransportSession.validateWebTlsOptions(urlStr, config, stripClientAuth);
 		FetchHeaders reqHeaders = FetchApi_createHeaders();
 		for entry in headers.entries() {
 			var (k, v) = entry;
 			FetchHeaders_append(reqHeaders, k, v);
 		}
-		FetchResponse rawResp = FetchApi_fetch(urlStr, httpMethodName(method), reqHeaders, body, config.followRedirects, config.readTimeoutMs);
+		if (!headers.has("User-Agent") && !config.userAgent.isEmpty) {
+			FetchHeaders_append(reqHeaders, "User-Agent", config.userAgent);
+		}
+		if (!headers.has("Accept")) {
+			FetchHeaders_append(reqHeaders, "Accept", "*/*");
+		}
+		bool follow = config.followRedirects && config.maxRedirects > 0;
+		FetchResponse rawResp = FetchApi_fetch(urlStr, httpMethodName(method), reqHeaders, body, follow, config.readTimeoutMs);
 		u16 status = FetchResponse_status(rawResp);
 		if (status == 0) {
+			string? respType = FetchResponse_type(rawResp);
+			if (!follow && respType != null && respType == "opaqueredirect") {
+				throw StateError(f"Web Fetch received opaque redirect for '{urlStr}' with redirects disabled (browser Fetch hides Location header)");
+			}
 			throw StateError(f"Web Fetch request failed for '{urlStr}' (status 0)");
 		}
 		FetchHeaders rawHeaders = FetchResponse_headers(rawResp);
 		MemoryRange<string> flat = FetchHeaders_entriesFlat(rawHeaders);
 		HttpHeaders respHeaders = HttpHeaders();
+		i64 headerBytes = 0;
 		for (i64 i = 0; i + 1 < flat.length; i += 2) {
-			respHeaders.add(flat[i], flat[i + 1]);
+			string hk = flat[i];
+			string hv = flat[i + 1];
+			headerBytes += hk.length + hv.length + WEB_HEADER_LINE_OVERHEAD;
+			if (headerBytes > config.maxHeaderBytes) {
+				throw FormatError("HTTP response headers exceed maxHeaderBytes");
+			}
+			respHeaders.add(hk, hv);
 		}
 		MemoryRange<u8> respBody = method == HttpMethod.Head ? MemoryRange.allocate<u8>(0) : FetchResponse_bytes(rawResp);
 		if (respBody.length > config.maxBodyBytes) {

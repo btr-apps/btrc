@@ -45,9 +45,18 @@ class TestStdlibNetCrossPlatform(unittest.TestCase):
                 "WebNetApp",
                 ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
                 r"""
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{Bytes, Hex};
 import Library.Core.Compression.Gzip;
-import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Transport, Url};
+import Library.Crypto.X509;
+import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, TlsKeySchedule, Transport, Url};
+import Library.System.Error;
+
+class DummyWebVerifier implements ICertificateVerifier {
+	public DummyWebVerifier() {}
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		throw StateError("unused");
+	}
+}
 
 void main() {
 	// 1. Value struct IHashable IPv4Addr & IPv6Addr work on target="web"
@@ -88,7 +97,52 @@ void main() {
 	} catch (StateError e) {
 		webFetchThrown = e.message().contains("Web Fetch");
 	}
-	Console.print(f"{ipHashOk}:{transportOk}:{webFetchThrown}");
+
+	// 4. WebHttpTransportSession fails closed on custom TLS security overrides browser fetch() cannot honor!
+	bool noVerifyBlocked = false;
+	try {
+		HttpClientConfig c1 = HttpClientConfig();
+		c1.verifyCertificates = false;
+		HttpClient(c1).get("https://btr.dev/insecure");
+	} catch (SystemError e) {
+		noVerifyBlocked = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool pinnedBlocked = false;
+	try {
+		HttpClientConfig c2 = HttpClientConfig.withPinnedRootsDer([Hex.decode("3000")]);
+		HttpClient(c2).get("https://btr.dev/pinned");
+	} catch (SystemError e) {
+		pinnedBlocked = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool verifierBlocked = false;
+	try {
+		HttpClientConfig c3 = HttpClientConfig();
+		c3.certificateVerifier = DummyWebVerifier();
+		HttpClient(c3).get("https://btr.dev/verifier");
+	} catch (SystemError e) {
+		verifierBlocked = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool mtlsBlocked = false;
+	try {
+		HttpClientConfig c4 = HttpClientConfig();
+		c4.clientCertChainDer = [Hex.decode("3000")];
+		HttpClient(c4).get("https://btr.dev/mtls");
+	} catch (SystemError e) {
+		mtlsBlocked = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool failClosedOk = noVerifyBlocked && pinnedBlocked && verifierBlocked && mtlsBlocked;
+
+	// 5. maxRedirects == 0 also dispatches cleanly with follow = false!
+	bool maxRedirZeroThrown = false;
+	try {
+		HttpClientConfig c5 = HttpClientConfig();
+		c5.maxRedirects = 0;
+		HttpClient(c5).get("https://btr.dev/noredir");
+	} catch (StateError e) {
+		maxRedirZeroThrown = e.message().contains("Web Fetch");
+	}
+
+	Console.print(f"{ipHashOk}:{transportOk}:{webFetchThrown}:{failClosedOk}:{maxRedirZeroThrown}");
 }
 """,
             )
@@ -114,7 +168,7 @@ void main() {
             )
             self.assertEqual(comp.returncode, 0, comp.stderr)
             out = subprocess.check_output([str(exe)], text=True, timeout=15).strip()
-            self.assertEqual(out, "true:true:true")
+            self.assertEqual(out, "true:true:true:true:true")
 
             # Clean check: no build/ left inside stdlib/Net
             self.assertFalse((STDLIB / "Net" / "build").exists())
