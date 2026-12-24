@@ -33,7 +33,7 @@ PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wid
                              "raw_buffer", "nullable_raw_buffer",
                              "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"})
 PARAM_OV_PREFIXES = ("view:", "out_view:", "out_handle:", "nullable_out_handle:",
-                     "callback_ctx:", "nullable_callback_ctx:", "as:",
+                     "callback_ctx:", "nullable_callback_ctx:", "as:", "constant:",
                      "buffer:", "inout_buffer:", "nullable_inout_buffer:")
 
 

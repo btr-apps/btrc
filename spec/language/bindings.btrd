@@ -57,6 +57,10 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 @extern @irreducible("@abiUnion(cType) type name")
 ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
+/// One parameter that gets a constant of the header, such as `SQLITE_TRANSIENT`, and not what btrc passes.
+@extern @irreducible("@abiConstant(value) type name")
+ExternParam externConstantParam<T>(String value, Type<T> type, @declares Variable<T> name);
+
 /// One `T *` out-parameter converting a C struct result back into a btrc value struct.
 @extern @irreducible("@abiOutStruct(cType) type name")
 ExternParam externOutStructParam<T : struct>(String cType, Type<Address<T>> type,
@@ -469,6 +473,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",
 	abiArrayParam = "@abiArray(\"{c_type}\", {count}) {raw_type} {name}",
 	abiInoutArrayParam = "@abiInoutArray(\"{c_type}\", {count}) {raw_type} {name}",
+	abiConstantParam = "@abiConstant(\"{c_type}\") {raw_type} {name}",
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
 	rawByte = "u8",

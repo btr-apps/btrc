@@ -358,11 +358,16 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
 
 
 def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str, sym_key: str,
-                      idx: int) -> BoundParam:
-    """Classifies a pointer that the btrc function doesn't have and that C gets as null, whatever it points to."""
+                      idx: int, constant: str) -> BoundParam:
+    """Classifies a pointer that the btrc function doesn't have. C gets null or a constant, whatever it points to."""
     name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
     if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or ref.array_len is not None):
         raise cls._err(f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
+    if constant:
+        check_bind(constant not in cls.unit.macros,
+                   f"override '{sym_key}.parameters.{name}' names '{constant}', which no header defines")
+        return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant, p.type.raw, "manifest", check="constant",
+                          orig_idx=idx)
     if idx in fn.never_null or ref.nullable is False or (
             ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir)):
         raise cls._err(f"parameter '{name}' of '{sym_key}' is never null, so it can't be left out")

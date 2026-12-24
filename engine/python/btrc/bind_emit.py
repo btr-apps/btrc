@@ -13,7 +13,7 @@ from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, Classif
 
 COPIES = ("text", "copy", "str_array")
 ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_valrec": "abiOutStructParam",
-              "in_records": "abiArrayParam", "inout_records": "abiInoutArrayParam"}
+              "in_records": "abiArrayParam", "inout_records": "abiInoutArrayParam", "constant": "abiConstantParam"}
 
 
 def _check_lit(val: str, what: str, forbid: str = "") -> str:

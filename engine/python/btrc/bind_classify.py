@@ -185,7 +185,8 @@ class Classifier:
         by_name = {**{f"arg{j}": j for j in range(len(raw_params))},
                    **{pnames[j]: j for j in range(len(raw_params))},
                    **{q.name: j for j, q in enumerate(raw_params) if q.name}}
-        left_out = {by_name.get(k) for k, v in p_ov.items() if v == self.surf.part("host", "leftOut")}
+        left_out = {by_name.get(k) for k, v in p_ov.items() if v == self.surf.part("host", "leftOut")
+                    or v.startswith("constant:")}
         for i, p in enumerate(raw_params):
             if p.type.sal_count and p.type.sal_count in by_name and i not in left_out:
                 lidx = by_name[p.type.sal_count]
@@ -203,7 +204,7 @@ class Classifier:
                 seen_ov.add(okey)
             po = p_ov.get(okey, "")
             if i in left_out:
-                params.append(bv.classify_left_out(self, fn, p, ref, pname, sym_key, i))
+                params.append(bv.classify_left_out(self, fn, p, ref, pname, sym_key, i, po.partition(":")[2]))
                 continue
             nxt = raw_params[i + 1] if i + 1 < n and (i + 1) not in skip else None
             if po.startswith("callback_fn:"):

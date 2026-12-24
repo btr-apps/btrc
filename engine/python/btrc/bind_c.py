@@ -87,7 +87,7 @@ class CReader:
         """Works out what each macro is worth after the last line, where a program uses it. A macro that another names
         comes first, and stays a name in the other if it is one operand."""
         unit, left, known = self.unit, dict(self.pp.shown), dict(self.enum_vals)
-        unit.consts, unit.sized = dict(self.consts), {}
+        unit.consts, unit.sized, unit.macros = dict(self.consts), {}, frozenset(left)
         texts = {name: kind for name, kind in self._c_macros.items() if self.pp.macros.get(name, ((),))[0] is not None}
         todo, seen = [(name, False) for name in left], set()
         while todo:

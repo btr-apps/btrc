@@ -853,7 +853,6 @@ class LeftOut(Interop):
         "static inline int take(const char *policy, int n, free_fn done) {\n"
         "    return n + (policy == POLICY_SSL) + 2 * (done == TRANSIENT);\n}\n")
 
-    @unittest.expectedFailure  # E0144: override 'take.parameters.policy' has unknown value 'constant:POLICY_SSL'
     def test_c_gets_a_constant_of_its_header(self):
         """SQLITE_TRANSIENT and CERT_CHAIN_POLICY_SSL are numbers in place of a pointer, which a program can't choose."""
         entry = 'symbols = ["take"]\n[native.bindings.overrides.take]\nparameters = { policy = "constant:%s", done = "constant:TRANSIENT" }\n'

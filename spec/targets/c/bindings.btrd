@@ -89,6 +89,10 @@ irreducible externPtrParam;
 @include("stdint.h")
 irreducible externUnionParam;
 
+@emit("{type} {name}", name = "{name}", arg = "{value}", abi = "void *", objcArg = "{value}", objcAbi = "void *",
+	pre = "", post = "")
+irreducible externConstantParam;
+
 @emit("{T} *{name}", name = "{name}", arg = "&btrc__out__{name}", abi = "{cType} *",
 	objcArg = "&btrc__out__{name}", objcAbi = "{cType} *",
 	pre = "{cType} btrc__out__{name} = {{ 0 }};",
