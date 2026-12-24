@@ -22,15 +22,6 @@ public struct WebPowerState {
 		self.charging = charging;
 		self.levelPercent = levelPercent;
 	}
-
-	@inline @realtime public bool operator ==(WebPowerState other) {
-		u8? level = self.levelPercent;
-		u8? otherLevel = other.levelPercent;
-		if (level == null || otherLevel == null) {
-			return self.charging == other.charging && level == null && otherLevel == null;
-		}
-		return self.charging == other.charging && level == otherLevel;
-	}
 }
 
 bool isValidPortTail(string text, i64 start) {

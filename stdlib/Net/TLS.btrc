@@ -1,35 +1,35 @@
-//! Tls: RFC 8446 TLS 1.3 stream (`@closes` `TlsStream`), TCP/host dialers, and client handshake.
+//! TLS: RFC 8446 TLS 1.3 stream (`@closes` `TLSStream`), TCP/host dialers, and client handshake.
 
 import Library.Core.Bytes.ByteStream;
 import Library.Crypto.X509;
 import Library.Net.Socket;
-import Library.Net.Tcp;
-import Library.Net.TlsConfig;
-import Library.Net.TlsHandshake;
-import Library.Net.TlsKeySchedule;
-import Library.Net.TlsRecord;
-import Library.Net.TlsWireTable;
+import Library.Net.TCP;
+import Library.Net.TLSConfig;
+import Library.Net.TLSHandshake;
+import Library.Net.TLSKeySchedule;
+import Library.Net.TLSRecord;
+import Library.Net.TLSWireTable;
 import Library.Net.Transport;
 
 /// Owned RFC 8446 TLS 1.3 stream (`@closes`, implements `ITransport`) supporting client, server, mTLS, exporters, and `KeyUpdate`.
-public class TlsStream extends ByteStream implements ITransport {
-	TlsRecordEngine engine;
+public class TLSStream extends ByteStream implements ITransport {
+	TLSRecordEngine engine;
 	/// The peer's address, or null if the stream runs over something other than TCP or the peer had already gone.
 	public const SocketAddr? peerAddress;
 
-	TlsStream(@closes ITransport transport, SocketAddr? peerAddress, bool isServer) {
+	TLSStream(@closes ITransport transport, SocketAddr? peerAddress, bool isServer) {
 		self.peerAddress = peerAddress;
-		self.engine = TlsRecordEngine(transport, isServer);
+		self.engine = TLSRecordEngine(transport, isServer);
 	}
 
-	~TlsStream() {
+	~TLSStream() {
 		self.engine.close();
 	}
 
 	/// Negotiated TLS 1.3 cipher suite.
-	@inline @realtime public TlsCipherSuite cipherSuite { get => self.engine.cipherSuite; }
+	@inline @realtime public TLSCipherSuite cipherSuite { get => self.engine.cipherSuite; }
 	/// Negotiated ECDHE named group (`x25519`, `secp256r1`, or `secp384r1`).
-	@inline @realtime public TlsNamedGroup namedGroup { get => self.engine.namedGroup; }
+	@inline @realtime public TLSNamedGroup namedGroup { get => self.engine.namedGroup; }
 	/// Negotiated ALPN protocol string, or `""` if none was negotiated.
 	@inline @realtime public string alpnProtocol { get => self.engine.alpnProtocol; }
 	/// Peer SNI hostname observed on server connections, or target serverName on client connections.
@@ -40,7 +40,7 @@ public class TlsStream extends ByteStream implements ITransport {
 	/// proves that the server has its key.
 	@inline @realtime public X509Certificate? unverifiedPeerCertificate { get => self.engine.unverifiedPeerCertificate; }
 	/// OCSP response bytes stapled to the peer leaf certificate, if requested and provided.
-	@inline @realtime public MemoryRange<u8>? peerOcspResponse { get => self.engine.peerOcspResponse; }
+	@inline @realtime public MemoryRange<u8>? peerOCSPResponse { get => self.engine.peerOCSPResponse; }
 	/// Whether this connection completed a HelloRetryRequest round trip.
 	@inline @realtime public bool usedHelloRetryRequest { get => self.engine.usedHelloRetryRequest; }
 	/// Number of TLS 1.3 `KeyUpdate` rotations completed on this connection.
@@ -142,32 +142,32 @@ public class TlsStream extends ByteStream implements ITransport {
 	}
 
 	/// Connects a TLS 1.3 client over TCP to IPv4 or IPv6 `addr`.
-	public static TlsStream connect(SocketAddr addr, TlsConfig config) {
-		return TlsStream.clientOverTcp(TcpStream.connect(addr, config.connectTimeoutMs), config, config.serverName);
+	public static TLSStream connect(SocketAddr addr, TLSConfig config) {
+		return TLSStream.clientOverTCP(TCPStream.connect(addr, config.connectTimeoutMs), config, config.serverName);
 	}
 
 	/// Resolves `host` (IPv4 + IPv6) and connects a TLS 1.3 client without mutating `config.serverName`.
-	public static TlsStream connectHost(string host, u16 port, TlsConfig config) {
+	public static TLSStream connectHost(string host, u16 port, TLSConfig config) {
 		string effectiveName = config.serverName.isEmpty ? host : config.serverName;
-		return TlsStream.clientOverTcp(TcpStream.connectHost(host, port, config.connectTimeoutMs), config, effectiveName);
+		return TLSStream.clientOverTCP(TCPStream.connectHost(host, port, config.connectTimeoutMs), config, effectiveName);
 	}
 
 	/// Runs the client's side of the handshake over `tcp`, and remembers where that leads.
-	static TlsStream clientOverTcp(@closes TcpStream tcp, TlsConfig config, string serverName) {
-		TcpStream? holder = tcp;
+	static TLSStream clientOverTCP(@closes TCPStream tcp, TLSConfig config, string serverName) {
+		TCPStream? holder = tcp;
 		try {
-			SocketAddr? peer = TlsStream.addressOf(holder);
+			SocketAddr? peer = TLSStream.addressOf(holder);
 			holder.setNoDelay(true);
-			TcpStream mine = holder;
+			TCPStream mine = holder;
 			holder = null;
-			return TlsStream.startClient(mine, peer, config, serverName);
+			return TLSStream.startClient(mine, peer, config, serverName);
 		} finally {
 			holder?.close();
 		}
 	}
 
 	/// Where `tcp` leads, or null if the peer has already gone.
-	static SocketAddr? addressOf(TcpStream tcp) {
+	static SocketAddr? addressOf(TCPStream tcp) {
 		try {
 			return tcp.peerAddr();
 		} catch (PlatformError gone) {
@@ -175,20 +175,20 @@ public class TlsStream extends ByteStream implements ITransport {
 		}
 	}
 
-	/// Runs an RFC 8446 TLS 1.3 client handshake over any `ITransport` (`TcpStream`, `MemoryTransport`, etc.).
-	public static TlsStream clientOverTransport(@closes ITransport transport, TlsConfig config, string? effectiveServerName = null) {
-		return TlsStream.startClient(transport, null, config, effectiveServerName || config.serverName);
+	/// Runs an RFC 8446 TLS 1.3 client handshake over any `ITransport` (`TCPStream`, `MemoryTransport`, etc.).
+	public static TLSStream clientOverTransport(@closes ITransport transport, TLSConfig config, string? effectiveServerName = null) {
+		return TLSStream.startClient(transport, null, config, effectiveServerName || config.serverName);
 	}
 
 	/// Runs the client's side of the handshake over `transport`, which leads to `peer` if that is known.
-	private static TlsStream startClient(@closes ITransport transport, SocketAddr? peer, TlsConfig config, string serverName) {
-		TlsStream? holder = TlsStream(transport, peer, false);
-		TlsRecordEngine engine = holder.engine;
+	private static TLSStream startClient(@closes ITransport transport, SocketAddr? peer, TLSConfig config, string serverName) {
+		TLSStream? holder = TLSStream(transport, peer, false);
+		TLSRecordEngine engine = holder.engine;
 		try {
 			engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
 			engine.startHandshake(config.handshakeTimeoutMs);
-			TlsClientHandshake.run(engine, config, serverName);
-			TlsStream established = holder;
+			TLSClientHandshake.run(engine, config, serverName);
+			TLSStream established = holder;
 			holder = null;
 			return established;
 		} catch (IError e) {
@@ -199,14 +199,14 @@ public class TlsStream extends ByteStream implements ITransport {
 	}
 
 	/// Runs the server's side of the handshake over `transport`, which leads to `peer` if that is known.
-	static TlsStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TlsServerConfig config) {
-		TlsStream? holder = TlsStream(transport, peer, true);
-		TlsRecordEngine engine = holder.engine;
+	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerConfig config) {
+		TLSStream? holder = TLSStream(transport, peer, true);
+		TLSRecordEngine engine = holder.engine;
 		try {
 			engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
 			engine.startHandshake(config.handshakeTimeoutMs);
-			TlsServerHandshake.run(engine, config);
-			TlsStream established = holder;
+			TLSServerHandshake.run(engine, config);
+			TLSStream established = holder;
 			holder = null;
 			return established;
 		} catch (IError e) {

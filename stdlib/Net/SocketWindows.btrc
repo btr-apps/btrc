@@ -89,12 +89,12 @@ Vector<SocketAddr> windowsResolveHost(string host) {
 			WinAddrInfoView each = found;
 			for (i64 i = 0; !each.isNull() && i < WIN_DNS_MAX_RESULTS; i += 1) {
 				ForeignReadView address = each.addr();
-				bool isIpv6 = each.family() == i32(AF_INET6());
-				i64 size = isIpv6 ? WinSockAddrInet.byteSize() : WinSockAddrIn.byteSize();
-				if (!address.isNull() && (isIpv6 || each.family() == i32(AF_INET())) && each.addrLen() >= size) {
+				bool isIPv6 = each.family() == i32(AF_INET6());
+				i64 size = isIPv6 ? WinSockAddrInet.byteSize() : WinSockAddrIn.byteSize();
+				if (!address.isNull() && (isIPv6 || each.family() == i32(AF_INET())) && each.addrLen() >= size) {
 					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
 					address.copyBytesAt(0, bytes);
-					addHostAddress(all, bytes, isIpv6);
+					addHostAddress(all, bytes, isIPv6);
 				}
 				each = each.next();
 			}
@@ -307,7 +307,7 @@ class PlatformRawSocket {
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr`.
-	static PlatformRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+	static PlatformRawSocket bindTCPListener(SocketAddr addr, i32 backlog) {
 		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
@@ -327,7 +327,7 @@ class PlatformRawSocket {
 	}
 
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
-	static PlatformRawSocket bindUdp(SocketAddr addr) {
+	static PlatformRawSocket bindUDP(SocketAddr addr) {
 		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
 		try {
 			if (holder == null) {
@@ -360,7 +360,7 @@ class PlatformRawSocket {
 				return PlatformRawSocket.adopt(client);
 			} catch (PlatformError e) {
 				if (e.code != i32(WSAECONNRESET())) {
-					self.waitToRetry(e, i16(POLLIN()), null, "accept", "TcpListener.accept");
+					self.waitToRetry(e, i16(POLLIN()), null, "accept", "TCPListener.accept");
 				}
 			}
 		}
@@ -374,7 +374,7 @@ class PlatformRawSocket {
 		}
 		MemoryRange<u8> chunk = winSockChunk(buffer);
 		if (self.drained && self.waitFor(i16(POLLIN()), deadlineNs) == 0) {
-			throw SocketDeadline.timeOut("TcpStream.read");
+			throw SocketDeadline.timeOut("TCPStream.read");
 		}
 		while (true) {
 			try {
@@ -382,7 +382,7 @@ class PlatformRawSocket {
 				self.drained = got < chunk.length;
 				return got;
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "recv", "TcpStream.read");
+				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "recv", "TCPStream.read");
 			}
 		}
 		return 0;
@@ -395,7 +395,7 @@ class PlatformRawSocket {
 		}
 		MemoryRange<u8> chunk = winSockChunk(data);
 		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
-			throw SocketDeadline.timeOut("TcpStream.write");
+			throw SocketDeadline.timeOut("TCPStream.write");
 		}
 		while (true) {
 			try {
@@ -403,7 +403,7 @@ class PlatformRawSocket {
 				self.full = wrote < chunk.length;
 				return wrote;
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "send", "TcpStream.write");
+				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "send", "TCPStream.write");
 			}
 		}
 		return 0;
@@ -413,7 +413,7 @@ class PlatformRawSocket {
 	bool waitReadableOrWritable(i64? deadlineNs) {
 		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
 		if (rev == 0) {
-			throw SocketDeadline.timeOut("TcpStream.write");
+			throw SocketDeadline.timeOut("TCPStream.write");
 		}
 		self.full = false;
 		return (rev & ~i16(POLLOUT())) != 0;
@@ -427,7 +427,7 @@ class PlatformRawSocket {
 			try {
 				return i64(sendto(self.sock, chunk, 0, raw, winSockAddrLength(dest)));
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLOUT()), null, "sendto", "UdpSocket.sendTo", dest.toString());
+				self.waitToRetry(e, i16(POLLOUT()), null, "sendto", "UDPSocket.sendTo", dest.toString());
 			}
 		}
 		return 0;
@@ -446,7 +446,7 @@ class PlatformRawSocket {
 					// The datagram was longer: Windows filled `buffer`, wrote the sender, and calls that an error.
 					return (buffer.length, decodeWinSockAddr(raw, rawSize));
 				}
-				self.waitToRetry(e, i16(POLLIN()), null, "recvfrom", "UdpSocket.recvFrom");
+				self.waitToRetry(e, i16(POLLIN()), null, "recvfrom", "UDPSocket.recvFrom");
 			}
 		}
 		throw PlatformError("recvfrom", kind = ErrorKind.Other, detail = "unreachable");

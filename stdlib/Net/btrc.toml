@@ -16,14 +16,14 @@ os = ["windows"]
 file = "SocketWindows.btrc"
 
 [[platform.modules]]
-module = "Library.Net.HttpTransportBackend"
+module = "Library.Net.HTTPTransportBackend"
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
-file = "HttpTransportNative.btrc"
+file = "HTTPTransportNative.btrc"
 
 [[platform.modules]]
-module = "Library.Net.HttpTransportBackend"
+module = "Library.Net.HTTPTransportBackend"
 os = ["web"]
-file = "HttpTransportWeb.btrc"
+file = "HTTPTransportWeb.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
@@ -90,16 +90,16 @@ os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
 	"ChannelStream.btrc",
 	"ConnectRace.btrc",
-	"Tcp.btrc",
-	"Udp.btrc",
-	"Dns.btrc",
+	"TCP.btrc",
+	"UDP.btrc",
+	"DNS.btrc",
 	"HostLookup.btrc",
 	"TrustStore.btrc",
-	"TlsConfig.btrc",
-	"TlsHandshake.btrc",
-	"TlsRecord.btrc",
-	"Tls.btrc",
-	"TlsServer.btrc",
+	"TLSConfig.btrc",
+	"TLSHandshake.btrc",
+	"TLSRecord.btrc",
+	"TLS.btrc",
+	"TLSServer.btrc",
 ]
 
 [[platform.modules]]
@@ -230,7 +230,7 @@ fields = [
 ]
 
 [[native.bindings]]
-module = "Library.Net.RawNetDns"
+module = "Library.Net.RawNetDNS"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
 sdk-header = [

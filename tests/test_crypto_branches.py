@@ -120,13 +120,13 @@ MemoryRange<u8> run(string operation) {
 		return message;
 	}
 	if (operation == "pem") {
-		return X509PrivateKey.parsePemBytes(secret(2)).sign(X509SignatureAlgorithm.Ed25519, message);
+		return X509PrivateKey.parsePEMBytes(secret(2)).sign(X509SignatureAlgorithm.Ed25519, message);
 	}
 	if (operation == "rsa-d") {
-		return RSA.signPkcs1v15(RSAPrivateKey(number(2), number(3), number(4)), message);
+		return RSA.signPKCS1v15(RSAPrivateKey(number(2), number(3), number(4)), message);
 	}
 	if (operation == "rsa-crt") {
-		return RSA.signPkcs1v15(RSAPrivateKey.fromCrt(number(2), number(3), number(4), number(5), number(6), number(7), number(8), number(9)), message);
+		return RSA.signPKCS1v15(RSAPrivateKey.fromCRT(number(2), number(3), number(4), number(5), number(6), number(7), number(8), number(9)), message);
 	}
 	throw InvalidArgumentError(f"no operation {operation}");
 }

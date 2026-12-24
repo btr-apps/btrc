@@ -1,8 +1,8 @@
-//! HttpReader: reads the head, the lines and the body of an HTTP/1.1 message (RFC 9112), from a connection or from bytes that are all there.
+//! HTTPReader: reads the head, the lines and the body of an HTTP/1.1 message (RFC 9112), from a connection or from bytes that are all there.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
-import Library.Net.Http;
+import Library.Net.HTTP;
 import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
@@ -11,7 +11,7 @@ const i64 HTTP_READ_AHEAD_BYTES = 16384;
 const i64 HTTP_BODY_INIT_CAPACITY = 4096;
 
 /// Reads each byte of a message once, looking for line ends only in what is new.
-class HttpReader {
+class HTTPReader {
 	private ITransport? transport;
 	private ReceiveBuffer buffer;
 	private i64 readAhead;
@@ -23,7 +23,7 @@ class HttpReader {
 	///
 	/// All reads together end at `deadlineNs`, a time of `Clock.monotonicNanos()`, also if the peer never stops sending: after that time one
 	/// more read takes what is there.
-	HttpReader(ITransport? transport, i64 readAhead = HTTP_READ_AHEAD_BYTES, i64? deadlineNs = null) {
+	HTTPReader(ITransport? transport, i64 readAhead = HTTP_READ_AHEAD_BYTES, i64? deadlineNs = null) {
 		self.transport = transport;
 		self.deadlineNs = deadlineNs;
 		self.readAhead = readAhead;
@@ -31,8 +31,8 @@ class HttpReader {
 	}
 
 	/// Reads a message that has arrived in full.
-	static HttpReader over(MemoryRange<u8> message) {
-		HttpReader reader = HttpReader(null, 0);
+	static HTTPReader over(MemoryRange<u8> message) {
+		HTTPReader reader = HTTPReader(null, 0);
 		reader.buffer = ReceiveBuffer.over(message);
 		return reader;
 	}
@@ -55,7 +55,7 @@ class HttpReader {
 
 	/// The status line of the head that `hasHead` has found, which stays unread.
 	string firstLine() {
-		return HttpReader.over(self.buffer.waiting()).readLine(self.buffered);
+		return HTTPReader.over(self.buffer.waiting()).readLine(self.buffered);
 	}
 
 	/// Waits for more bytes, until `untilNs` at most. Returns `false` once there are none.
@@ -137,7 +137,7 @@ class HttpReader {
 		ByteWriter body = ByteWriter(HTTP_BODY_INIT_CAPACITY);
 		MemoryRange<u8> lineEnd = MemoryRange.allocate<u8>(2);
 		while (true) {
-			i64 size = HttpReader.chunkSize(self.readLine(maxTrailerBytes), maxBodyBytes);
+			i64 size = HTTPReader.chunkSize(self.readLine(maxTrailerBytes), maxBodyBytes);
 			if (size == 0) {
 				break;
 			}
@@ -151,14 +151,14 @@ class HttpReader {
 			}
 		}
 		i64 left = maxTrailerBytes;
-		HttpHeaders trailer = HttpHeaders();
+		HTTPHeaders trailer = HTTPHeaders();
 		while (true) {
 			string line = self.readLine(left);
 			if (line.isEmpty) {
 				return body.toMemoryRange();
 			}
 			left = Math.max(left - line.length, 0);
-			HttpReader.addHeaderLine(line, trailer);
+			HTTPReader.addHeaderLine(line, trailer);
 		}
 		throw FormatError("unreachable");
 	}
@@ -167,7 +167,7 @@ class HttpReader {
 	private static i64 chunkSize(string line, i64 maxBytes) {
 		validateHeaderValue(line);
 		i64 extensions = line.indexOf(";");
-		return HttpCodec.parseHexSize(extensions < 0 ? line : HttpReader.trimEnd(line.slice(0, extensions)), maxBytes);
+		return HTTPCodec.parseHexSize(extensions < 0 ? line : HTTPReader.trimEnd(line.slice(0, extensions)), maxBytes);
 	}
 
 	private static bool isBlank(u8 ch) {
@@ -176,7 +176,7 @@ class HttpReader {
 
 	private static string trimEnd(string text) {
 		i64 end = text.length;
-		while (end > 0 && HttpReader.isBlank(text.byteAt(end - 1))) {
+		while (end > 0 && HTTPReader.isBlank(text.byteAt(end - 1))) {
 			end -= 1;
 		}
 		return text.slice(0, end);
@@ -185,37 +185,37 @@ class HttpReader {
 	/// `text` without the blanks that RFC 9110, 5.6.3 allows around a value: spaces and tabs, and no other control character.
 	static string trimBlanks(string text) {
 		i64 start = 0;
-		while (start < text.length && HttpReader.isBlank(text.byteAt(start))) {
+		while (start < text.length && HTTPReader.isBlank(text.byteAt(start))) {
 			start += 1;
 		}
-		return HttpReader.trimEnd(text.slice(start, text.length));
+		return HTTPReader.trimEnd(text.slice(start, text.length));
 	}
 
-	private static void addHeaderLine(string line, HttpHeaders headers) {
+	private static void addHeaderLine(string line, HTTPHeaders headers) {
 		i64 colon = line.indexOf(":");
 		if (colon <= 0) {
 			throw FormatError(f"malformed HTTP header line '{line}'");
 		}
 		// The name isn't trimmed: RFC 9112, 5.1 forbids blanks before the colon, and `add` refuses them.
-		headers.add(line.slice(0, colon), HttpReader.trimBlanks(line.slice(colon + 1, line.length)));
+		headers.add(line.slice(0, colon), HTTPReader.trimBlanks(line.slice(colon + 1, line.length)));
 	}
 
 	/// The headers of a head from `readHead`. A line that continues the one before (RFC 9112, 5.2) becomes one with it if `joinsLines`, as a
 	/// client has to, and is an error otherwise.
-	static HttpHeaders headersOf(Vector<string> head, bool joinsLines) {
-		HttpHeaders headers = HttpHeaders();
+	static HTTPHeaders headersOf(Vector<string> head, bool joinsLines) {
+		HTTPHeaders headers = HTTPHeaders();
 		string line = "";
 		for (i64 i = 1; i < head.length; i += 1) {
 			string next = head[i];
-			if (!next.isEmpty && HttpReader.isBlank(next.byteAt(0))) {
+			if (!next.isEmpty && HTTPReader.isBlank(next.byteAt(0))) {
 				if (!joinsLines || line.isEmpty) {
 					throw FormatError("HTTP header line starts with a blank");
 				}
-				line = f"{HttpReader.trimEnd(line)} {HttpReader.trimBlanks(next)}";
+				line = f"{HTTPReader.trimEnd(line)} {HTTPReader.trimBlanks(next)}";
 				continue;
 			}
 			if (!line.isEmpty) {
-				HttpReader.addHeaderLine(line, headers);
+				HTTPReader.addHeaderLine(line, headers);
 			}
 			if (next.isEmpty) {
 				throw FormatError("empty HTTP header line");
@@ -223,7 +223,7 @@ class HttpReader {
 			line = next;
 		}
 		if (!line.isEmpty) {
-			HttpReader.addHeaderLine(line, headers);
+			HTTPReader.addHeaderLine(line, headers);
 		}
 		return headers;
 	}
@@ -231,7 +231,7 @@ class HttpReader {
 	/// The body of a message, whose head says how long it is (RFC 9112, 6.3). A head that says so twice or in a way that this program doesn't
 	/// know is an error, since the next reader might understand it differently. Without a length a response goes on until the connection ends,
 	/// and a request has no body.
-	MemoryRange<u8> readBody(HttpHeaders headers, string version, bool untilEnd, i64 maxBodyBytes, i64 maxTrailerBytes) {
+	MemoryRange<u8> readBody(HTTPHeaders headers, string version, bool untilEnd, i64 maxBodyBytes, i64 maxTrailerBytes) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		if (headers.has("Transfer-Encoding")) {
 			if (!lengths.isEmpty || version == "HTTP/1.0") {
@@ -244,7 +244,7 @@ class HttpReader {
 			throw FormatError("HTTP message contains duplicate Content-Length headers");
 		}
 		if (lengths.length == 1) {
-			i64 length = HttpCodec.parseDecimalLength(lengths[0], "Content-Length");
+			i64 length = HTTPCodec.parseDecimalLength(lengths[0], "Content-Length");
 			if (length > maxBodyBytes) {
 				throw FormatError(f"HTTP body of {length} bytes exceeds {maxBodyBytes} bytes");
 			}

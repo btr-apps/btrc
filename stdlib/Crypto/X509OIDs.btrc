@@ -1,5 +1,5 @@
-//! X509Oids: the object identifiers of algorithms, curves, names, certificate extensions and what these refer to, as the text that
-//! `Asn1Element.asOidString` gives.
+//! X509OIDs: the object identifiers of algorithms, curves, names, certificate extensions and what these refer to, as the text that
+//! `ASN1Element.asOIDString` gives.
 
 /// X.500 `commonName` (`2.5.4.3`).
 @inline public string oidCommonName() {
@@ -7,22 +7,22 @@
 }
 
 /// Digest algorithm `id-sha256` (`2.16.840.1.101.3.4.2.1`).
-@inline public string oidSha256() {
+@inline public string oidSHA256() {
 	return "2.16.840.1.101.3.4.2.1";
 }
 
 /// Digest algorithm `id-sha384` (`2.16.840.1.101.3.4.2.2`).
-@inline public string oidSha384() {
+@inline public string oidSHA384() {
 	return "2.16.840.1.101.3.4.2.2";
 }
 
 /// Digest algorithm `id-sha512` (`2.16.840.1.101.3.4.2.3`).
-@inline public string oidSha512() {
+@inline public string oidSHA512() {
 	return "2.16.840.1.101.3.4.2.3";
 }
 
 /// Public key / PKCS#8 `rsaEncryption` (`1.2.840.113549.1.1.1`).
-@inline public string oidRsaEncryption() {
+@inline public string oidRSAEncryption() {
 	return "1.2.840.113549.1.1.1";
 }
 
@@ -32,22 +32,22 @@
 }
 
 /// Signature / SPKI `id-RSASSA-PSS` (`1.2.840.113549.1.1.10`).
-@inline public string oidRsaSsaPss() {
+@inline public string oidRSAPSS() {
 	return "1.2.840.113549.1.1.10";
 }
 
 /// Signature `sha256WithRSAEncryption` (`1.2.840.113549.1.1.11`).
-@inline public string oidSha256WithRsa() {
+@inline public string oidSHA256WithRSA() {
 	return "1.2.840.113549.1.1.11";
 }
 
 /// Signature `sha384WithRSAEncryption` (`1.2.840.113549.1.1.12`).
-@inline public string oidSha384WithRsa() {
+@inline public string oidSHA384WithRSA() {
 	return "1.2.840.113549.1.1.12";
 }
 
 /// Signature `sha512WithRSAEncryption` (`1.2.840.113549.1.1.13`).
-@inline public string oidSha512WithRsa() {
+@inline public string oidSHA512WithRSA() {
 	return "1.2.840.113549.1.1.13";
 }
 
@@ -67,17 +67,17 @@
 }
 
 /// Signature `ecdsa-with-SHA256` (`1.2.840.10045.4.3.2`).
-@inline public string oidEcdsaWithSha256() {
+@inline public string oidECDSAWithSHA256() {
 	return "1.2.840.10045.4.3.2";
 }
 
 /// Signature `ecdsa-with-SHA384` (`1.2.840.10045.4.3.3`).
-@inline public string oidEcdsaWithSha384() {
+@inline public string oidECDSAWithSHA384() {
 	return "1.2.840.10045.4.3.3";
 }
 
 /// Signature `ecdsa-with-SHA512` (`1.2.840.10045.4.3.4`).
-@inline public string oidEcdsaWithSha512() {
+@inline public string oidECDSAWithSHA512() {
 	return "1.2.840.10045.4.3.4";
 }
 

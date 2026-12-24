@@ -2,9 +2,9 @@
 
 import Library.Core.Bytes.{Ascii, ByteWriter};
 import Library.Core.Text.UTF8;
-import Library.Net.HttpReader;
-import Library.Net.HttpStatus;
-import Library.Net.IpAddr;
+import Library.Net.HTTPReader;
+import Library.Net.HTTPStatus;
+import Library.Net.IPAddr;
 
 const i64 HTTP_MAX_CHUNK_SIZE = 1073741824;
 const i64 DEFAULT_CHUNK_SIZE = 4096;
@@ -16,65 +16,65 @@ const i32 HTTP_STATUS_MULTIPLE = 300;
 const i32 HTTP_STATUS_NOT_MODIFIED = 304;
 
 /// Standard RFC 9110 HTTP request methods.
-public enum HttpMethod : i32 { Get = 0, Head = 1, Post = 2, Put = 3, Delete = 4, Connect = 5, Options = 6, Trace = 7, Patch = 8 }
+public enum HTTPMethod : i32 { Get = 0, Head = 1, Post = 2, Put = 3, Delete = 4, Connect = 5, Options = 6, Trace = 7, Patch = 8 }
 
-/// Returns the canonical uppercase token for an `HttpMethod`.
-@inline @noThrow public string httpMethodName(HttpMethod method) {
+/// Returns the canonical uppercase token for an `HTTPMethod`.
+@inline @noThrow public string httpMethodName(HTTPMethod method) {
 	switch (method) {
-		case HttpMethod.Get:
+		case HTTPMethod.Get:
 			return "GET";
-		case HttpMethod.Head:
+		case HTTPMethod.Head:
 			return "HEAD";
-		case HttpMethod.Post:
+		case HTTPMethod.Post:
 			return "POST";
-		case HttpMethod.Put:
+		case HTTPMethod.Put:
 			return "PUT";
-		case HttpMethod.Delete:
+		case HTTPMethod.Delete:
 			return "DELETE";
-		case HttpMethod.Connect:
+		case HTTPMethod.Connect:
 			return "CONNECT";
-		case HttpMethod.Options:
+		case HTTPMethod.Options:
 			return "OPTIONS";
-		case HttpMethod.Trace:
+		case HTTPMethod.Trace:
 			return "TRACE";
-		case HttpMethod.Patch:
+		case HTTPMethod.Patch:
 			return "PATCH";
 	}
 }
 
-/// Parses an HTTP method token into `HttpMethod`, throwing `FormatError` if unrecognized.
-public HttpMethod parseHttpMethod(string token) {
+/// Parses an HTTP method token into `HTTPMethod`, throwing `FormatError` if unrecognized.
+public HTTPMethod parseHTTPMethod(string token) {
 	if (token == "GET") {
-		return HttpMethod.Get;
+		return HTTPMethod.Get;
 	}
 	if (token == "HEAD") {
-		return HttpMethod.Head;
+		return HTTPMethod.Head;
 	}
 	if (token == "POST") {
-		return HttpMethod.Post;
+		return HTTPMethod.Post;
 	}
 	if (token == "PUT") {
-		return HttpMethod.Put;
+		return HTTPMethod.Put;
 	}
 	if (token == "DELETE") {
-		return HttpMethod.Delete;
+		return HTTPMethod.Delete;
 	}
 	if (token == "CONNECT") {
-		return HttpMethod.Connect;
+		return HTTPMethod.Connect;
 	}
 	if (token == "OPTIONS") {
-		return HttpMethod.Options;
+		return HTTPMethod.Options;
 	}
 	if (token == "TRACE") {
-		return HttpMethod.Trace;
+		return HTTPMethod.Trace;
 	}
 	if (token == "PATCH") {
-		return HttpMethod.Patch;
+		return HTTPMethod.Patch;
 	}
 	throw FormatError(f"unsupported HTTP method '{token}'");
 }
 
-bool isHttpTokenChar(u8 ch) {
+bool isHTTPTokenChar(u8 ch) {
 	if (Ascii.isAlphaNum(ch)) {
 		return true;
 	}
@@ -86,7 +86,7 @@ void validateHeaderName(string name) {
 		throw FormatError("empty HTTP header name");
 	}
 	for (i64 i = 0; i < name.length; i += 1) {
-		if (!isHttpTokenChar(name.byteAt(i))) {
+		if (!isHTTPTokenChar(name.byteAt(i))) {
 			throw FormatError(f"invalid character in HTTP header name '{name}'");
 		}
 	}
@@ -101,7 +101,7 @@ void validateHeaderValue(string value) {
 	}
 }
 
-void validateHttpVersion(string version) {
+void validateHTTPVersion(string version) {
 	if (version.length != 8 || !version.startsWith("HTTP/")) {
 		throw FormatError(f"invalid HTTP version '{version}'");
 	}
@@ -114,7 +114,7 @@ void validateHttpVersion(string version) {
 }
 
 /// Throws unless `Transfer-Encoding` is exactly `chunked`, the only coding that this program reads and writes.
-void validateChunked(HttpHeaders headers) {
+void validateChunked(HTTPHeaders headers) {
 	Vector<string> codings = headers.getAll("Transfer-Encoding");
 	if (codings.length != 1 || codings[0].toLowerAscii() != "chunked") {
 		throw FormatError("unsupported or malformed HTTP Transfer-Encoding");
@@ -133,12 +133,12 @@ void validateRequestToken(string s, string fieldName) {
 	}
 }
 
-struct HttpHeader {
+struct HTTPHeader {
 	public string name;
 	public string lowerName;
 	public string value;
 
-	@inline @noThrow public HttpHeader(string name, string lowerName, string value) {
+	@inline @noThrow public HTTPHeader(string name, string lowerName, string value) {
 		self.name = name;
 		self.lowerName = lowerName;
 		self.value = value;
@@ -146,11 +146,11 @@ struct HttpHeader {
 }
 
 /// Case-insensitive HTTP header collection preserving insertion order and validating RFC 9110 syntax.
-public class HttpHeaders {
-	Vector<HttpHeader> items;
+public class HTTPHeaders {
+	Vector<HTTPHeader> items;
 
-	public HttpHeaders() {
-		self.items = Vector<HttpHeader>();
+	public HTTPHeaders() {
+		self.items = Vector<HTTPHeader>();
 	}
 
 	/// Number of header entries stored.
@@ -174,14 +174,14 @@ public class HttpHeaders {
 		validateHeaderName(name);
 		validateHeaderValue(value);
 		self.remove(name);
-		self.items.push(HttpHeader(name, name.toLowerAscii(), value));
+		self.items.push(HTTPHeader(name, name.toLowerAscii(), value));
 	}
 
 	/// Appends a `(name, value)` header without removing existing values for `name`.
 	public void add(string name, string value) {
 		validateHeaderName(name);
 		validateHeaderValue(value);
-		self.items.push(HttpHeader(name, name.toLowerAscii(), value));
+		self.items.push(HTTPHeader(name, name.toLowerAscii(), value));
 	}
 
 	/// Returns the first value matching `name` (case-insensitively), or `null` if absent.
@@ -215,7 +215,7 @@ public class HttpHeaders {
 	/// Removes all entries matching `name` (case-insensitively).
 	public void remove(string name) {
 		string key = name.toLowerAscii();
-		Vector<HttpHeader> kept = Vector<HttpHeader>();
+		Vector<HTTPHeader> kept = Vector<HTTPHeader>();
 		for h in self.items {
 			if (h.lowerName != key) {
 				kept.push(h);
@@ -235,24 +235,24 @@ public class HttpHeaders {
 }
 
 /// Parsed or outbound HTTP/1.1 request message.
-public class HttpRequest {
-	public HttpMethod method;
+public class HTTPRequest {
+	public HTTPMethod method;
 	public string target;
 	public string version;
-	public HttpHeaders headers;
+	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HttpRequest(HttpMethod method, string target, HttpHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HTTPRequest(HTTPMethod method, string target, HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.method = method;
 		self.target = target;
 		self.version = version;
-		self.headers = headers || HttpHeaders();
+		self.headers = headers || HTTPHeaders();
 		self.body = body || MemoryRange.allocate<u8>(0);
 	}
 
 	/// Convenience constructor creating an HTTP request with a UTF-8 text body.
-	public static HttpRequest withText(HttpMethod method, string target, string bodyText, HttpHeaders? headers = null) {
-		return HttpRequest(method, target, headers, bodyText.toBytes(), "HTTP/1.1");
+	public static HTTPRequest withText(HTTPMethod method, string target, string bodyText, HTTPHeaders? headers = null) {
+		return HTTPRequest(method, target, headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
 	/// The body as text. What isn't UTF-8 becomes U+FFFD.
@@ -262,24 +262,24 @@ public class HttpRequest {
 }
 
 /// Parsed or outbound HTTP/1.1 response message.
-public class HttpResponse {
+public class HTTPResponse {
 	public string version;
 	public i32 statusCode;
 	public string reasonPhrase;
-	public HttpHeaders headers;
+	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HttpResponse(i32 statusCode, string reasonPhrase = "", HttpHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HTTPResponse(i32 statusCode, string reasonPhrase = "", HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.version = version;
 		self.statusCode = statusCode;
-		self.reasonPhrase = reasonPhrase.isEmpty ? HttpStatus.reasonPhrase(statusCode) : reasonPhrase;
-		self.headers = headers || HttpHeaders();
+		self.reasonPhrase = reasonPhrase.isEmpty ? HTTPStatus.reasonPhrase(statusCode) : reasonPhrase;
+		self.headers = headers || HTTPHeaders();
 		self.body = body || MemoryRange.allocate<u8>(0);
 	}
 
 	/// Convenience constructor creating an HTTP response with a UTF-8 text body.
-	public static HttpResponse withText(i32 statusCode, string bodyText, HttpHeaders? headers = null) {
-		return HttpResponse(statusCode, "", headers, bodyText.toBytes(), "HTTP/1.1");
+	public static HTTPResponse withText(i32 statusCode, string bodyText, HTTPHeaders? headers = null) {
+		return HTTPResponse(statusCode, "", headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
 	/// The body as text. What isn't UTF-8 becomes U+FFFD.
@@ -289,7 +289,7 @@ public class HttpResponse {
 }
 
 /// Hardened pure-btrc HTTP/1.1 serializer and parser supporting Content-Length and chunked transfer encoding.
-public class HttpCodec {
+public class HTTPCodec {
 	/// Strict ASCII-digits-only decimal length parser (rejects `+`, `-`, spaces, non-digits, and overflow).
 	static i64 parseDecimalLength(string text, string fieldName) {
 		if (text.isEmpty) {
@@ -350,7 +350,7 @@ public class HttpCodec {
 
 	/// Decodes an RFC 9112 chunked transfer-encoded payload into contiguous body bytes. Nothing may follow it.
 	public static MemoryRange<u8> decodeChunked(MemoryRange<u8> raw) {
-		HttpReader reader = HttpReader.over(raw);
+		HTTPReader reader = HTTPReader.over(raw);
 		MemoryRange<u8> body = reader.readChunked(raw.length, raw.length);
 		reader.expectEnd();
 		return body;
@@ -358,7 +358,7 @@ public class HttpCodec {
 
 	/// Writes a whole message. The body decides how it is framed: a `Transfer-Encoding` or `Content-Length` of the caller has to agree with it.
 	/// With `sendsBody` off, as for the answer to HEAD, the headers may speak of a body that isn't there.
-	private static MemoryRange<u8> encodeMessage(string startLine, HttpHeaders headers, MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
+	private static MemoryRange<u8> encodeMessage(string startLine, HTTPHeaders headers, MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		bool hasCoding = headers.has("Transfer-Encoding");
 		if (hasCoding) {
@@ -368,7 +368,7 @@ public class HttpCodec {
 			}
 		}
 		if (!chunked && lengths.length > 0) {
-			bool agrees = lengths.length == 1 && (HttpCodec.parseDecimalLength(lengths[0], "Content-Length") == body.length || !sendsBody);
+			bool agrees = lengths.length == 1 && (HTTPCodec.parseDecimalLength(lengths[0], "Content-Length") == body.length || !sendsBody);
 			if (!agrees) {
 				throw FormatError(f"the caller's Content-Length isn't the {body.length} bytes of the HTTP body");
 			}
@@ -390,37 +390,37 @@ public class HttpCodec {
 		}
 		out.writeString("\r\n");
 		if (sendsBody) {
-			out.writeBytes(chunked ? HttpCodec.encodeChunked(body) : body);
+			out.writeBytes(chunked ? HTTPCodec.encodeChunked(body) : body);
 		}
 		return out.toMemoryRange();
 	}
 
-	/// Serializes an `HttpRequest` to HTTP/1.1 wire bytes (Content-Length or chunked).
-	public static MemoryRange<u8> encodeRequest(HttpRequest req, bool chunked = false) {
+	/// Serializes an `HTTPRequest` to HTTP/1.1 wire bytes (Content-Length or chunked).
+	public static MemoryRange<u8> encodeRequest(HTTPRequest req, bool chunked = false) {
 		validateRequestToken(req.target, "request target");
-		validateHttpVersion(req.version);
-		if (req.method == HttpMethod.Trace && req.body.length > 0) {
+		validateHTTPVersion(req.version);
+		if (req.method == HTTPMethod.Trace && req.body.length > 0) {
 			throw FormatError("an HTTP TRACE request has no body");
 		}
 		string startLine = f"{httpMethodName(req.method)} {req.target} {req.version}";
-		bool needsLength = req.method == HttpMethod.Post || req.method == HttpMethod.Put || req.method == HttpMethod.Patch;
-		return HttpCodec.encodeMessage(startLine, req.headers, req.body, chunked, true, needsLength);
+		bool needsLength = req.method == HTTPMethod.Post || req.method == HTTPMethod.Put || req.method == HTTPMethod.Patch;
+		return HTTPCodec.encodeMessage(startLine, req.headers, req.body, chunked, true, needsLength);
 	}
 
-	/// Parses HTTP/1.1 wire bytes, which hold one whole request and nothing after it, into an `HttpRequest`.
-	public static HttpRequest decodeRequest(MemoryRange<u8> raw) {
-		HttpReader reader = HttpReader.over(raw);
+	/// Parses HTTP/1.1 wire bytes, which hold one whole request and nothing after it, into an `HTTPRequest`.
+	public static HTTPRequest decodeRequest(MemoryRange<u8> raw) {
+		HTTPReader reader = HTTPReader.over(raw);
 		Vector<string> head = reader.readHead(raw.length);
 		Vector<string> parts = head[0].split(" ");
 		if (parts.length != 3) {
 			throw FormatError(f"malformed HTTP request line '{head[0]}'");
 		}
-		HttpMethod method = parseHttpMethod(parts[0]);
+		HTTPMethod method = parseHTTPMethod(parts[0]);
 		string target = parts[1];
 		string version = parts[2];
 		validateRequestToken(target, "request target");
-		validateHttpVersion(version);
-		HttpHeaders headers = HttpReader.headersOf(head, false);
+		validateHTTPVersion(version);
+		HTTPHeaders headers = HTTPReader.headersOf(head, false);
 		MemoryRange<u8> body = reader.readBody(headers, version, false, raw.length, raw.length);
 		reader.expectEnd();
 		// RFC 9112, 3.2: with two hosts the next reader might pick the other one.
@@ -428,13 +428,13 @@ public class HttpCodec {
 		if (hosts > 1 || (hosts == 0 && version != "HTTP/1.0")) {
 			throw FormatError(f"HTTP request has {hosts} Host headers instead of one");
 		}
-		return HttpRequest(method, target, headers, body, version);
+		return HTTPRequest(method, target, headers, body, version);
 	}
 
-	/// Serializes the `HttpResponse` to a request of `requestMethod` to HTTP/1.1 wire bytes (Content-Length or chunked). The answer to HEAD
+	/// Serializes the `HTTPResponse` to a request of `requestMethod` to HTTP/1.1 wire bytes (Content-Length or chunked). The answer to HEAD
 	/// goes out without its body.
-	public static MemoryRange<u8> encodeResponse(HttpResponse resp, bool chunked = false, HttpMethod requestMethod = HttpMethod.Get) {
-		validateHttpVersion(resp.version);
+	public static MemoryRange<u8> encodeResponse(HTTPResponse resp, bool chunked = false, HTTPMethod requestMethod = HTTPMethod.Get) {
+		validateHTTPVersion(resp.version);
 		validateHeaderValue(resp.reasonPhrase);
 		if (resp.statusCode < 100 || resp.statusCode > 999) {
 			throw FormatError(f"invalid HTTP status code {resp.statusCode}");
@@ -448,7 +448,7 @@ public class HttpCodec {
 			throw FormatError(f"an HTTP {resp.statusCode} response has no Content-Length");
 		}
 		string startLine = f"{resp.version} {resp.statusCode} {resp.reasonPhrase}";
-		return HttpCodec.encodeMessage(startLine, resp.headers, resp.body, chunked, !neverBody && requestMethod != HttpMethod.Head, !neverBody);
+		return HTTPCodec.encodeMessage(startLine, resp.headers, resp.body, chunked, !neverBody && requestMethod != HTTPMethod.Head, !neverBody);
 	}
 
 	/// The version, status code and reason of a status line.
@@ -459,11 +459,11 @@ public class HttpCodec {
 			throw FormatError(f"malformed HTTP status line '{line}'");
 		}
 		string version = line.slice(0, space);
-		validateHttpVersion(version);
+		validateHTTPVersion(version);
 		string rest = line.slice(space + 1, line.length);
 		i64 second = rest.indexOf(" ");
 		string code = second >= 0 ? rest.slice(0, second) : rest;
-		i64 number = HttpCodec.parseDecimalLength(code, "HTTP status code");
+		i64 number = HTTPCodec.parseDecimalLength(code, "HTTP status code");
 		if (code.length != 3 || number < 100) {
 			throw FormatError(f"invalid HTTP status code '{code}'");
 		}
@@ -471,21 +471,21 @@ public class HttpCodec {
 	}
 
 	/// Whether a response of `statusCode` to a request of `method` goes on after its head, whatever that says of a length (RFC 9112, 6.3).
-	static bool mayHaveBody(i32 statusCode, HttpMethod method) {
-		bool isTunnel = method == HttpMethod.Connect && statusCode >= HTTP_STATUS_OK && statusCode < HTTP_STATUS_MULTIPLE;
-		return method != HttpMethod.Head && !isTunnel && statusCode >= HTTP_STATUS_OK && statusCode != HTTP_STATUS_NO_CONTENT && statusCode != HTTP_STATUS_NOT_MODIFIED;
+	static bool mayHaveBody(i32 statusCode, HTTPMethod method) {
+		bool isTunnel = method == HTTPMethod.Connect && statusCode >= HTTP_STATUS_OK && statusCode < HTTP_STATUS_MULTIPLE;
+		return method != HTTPMethod.Head && !isTunnel && statusCode >= HTTP_STATUS_OK && statusCode != HTTP_STATUS_NO_CONTENT && statusCode != HTTP_STATUS_NOT_MODIFIED;
 	}
 
-	/// Parses HTTP/1.1 wire bytes, which hold one whole response to a request of `requestMethod` and nothing after it, into an `HttpResponse`.
+	/// Parses HTTP/1.1 wire bytes, which hold one whole response to a request of `requestMethod` and nothing after it, into an `HTTPResponse`.
 	/// The answer to HEAD has no body, although its headers may speak of one, and neither has one with status 1xx, 204 or 304.
-	public static HttpResponse decodeResponse(MemoryRange<u8> raw, HttpMethod requestMethod = HttpMethod.Get) {
-		HttpReader reader = HttpReader.over(raw);
+	public static HTTPResponse decodeResponse(MemoryRange<u8> raw, HTTPMethod requestMethod = HTTPMethod.Get) {
+		HTTPReader reader = HTTPReader.over(raw);
 		Vector<string> head = reader.readHead(raw.length);
-		var (version, statusCode, reason) = HttpCodec.parseStatusLine(head[0]);
-		HttpHeaders headers = HttpReader.headersOf(head, true);
-		bool hasBody = HttpCodec.mayHaveBody(statusCode, requestMethod);
+		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(head[0]);
+		HTTPHeaders headers = HTTPReader.headersOf(head, true);
+		bool hasBody = HTTPCodec.mayHaveBody(statusCode, requestMethod);
 		MemoryRange<u8> body = hasBody ? reader.readBody(headers, version, true, raw.length, raw.length) : MemoryRange.allocate<u8>(0);
 		reader.expectEnd();
-		return HttpResponse(statusCode, reason, headers, body, version);
+		return HTTPResponse(statusCode, reason, headers, body, version);
 	}
 }

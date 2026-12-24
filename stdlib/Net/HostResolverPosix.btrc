@@ -2,7 +2,7 @@
 
 import Library.Net.HostLookup;
 import Library.Net.RawNet;
-import Library.Net.RawNetDns;
+import Library.Net.RawNetDNS;
 import Library.Net.Socket;
 
 const i64 POSIX_DNS_MAX_RESULTS = 256;
@@ -29,12 +29,12 @@ Vector<SocketAddr> osResolveHost(string host) {
 			AddrInfoView each = found;
 			for (i64 i = 0; !each.isNull() && i < POSIX_DNS_MAX_RESULTS; i += 1) {
 				ForeignReadView address = each.addr();
-				bool isIpv6 = each.family() == i32(AF_INET6());
-				i64 size = isIpv6 ? SockAddrInet.byteSize() : SockAddrIn.byteSize();
-				if (!address.isNull() && (isIpv6 || each.family() == i32(AF_INET())) && i64(each.addrLen()) >= size) {
+				bool isIPv6 = each.family() == i32(AF_INET6());
+				i64 size = isIPv6 ? SockAddrInet.byteSize() : SockAddrIn.byteSize();
+				if (!address.isNull() && (isIPv6 || each.family() == i32(AF_INET())) && i64(each.addrLen()) >= size) {
 					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
 					address.copyBytesAt(0, bytes);
-					addHostAddress(all, bytes, isIpv6);
+					addHostAddress(all, bytes, isIPv6);
 				}
 				each = each.next();
 			}

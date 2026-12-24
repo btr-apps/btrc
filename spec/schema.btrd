@@ -713,10 +713,10 @@ annotation immutable;
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed
 /// category (or the `grant` category when specified) iff all of its instance fields (including
 /// private fields, or type arguments for a generic type) satisfy that category. With `minFields = N`,
-/// the type must also declare at least N instance fields. With `member = name`, the type gets the member that this
+/// the type must also declare at least N instance fields. With `makes = name`, the type gets the member that this
 /// @reducible feature makes from the type and the names of its fields, and the category with it, if it neither declares
 /// the operator of that category nor has the category for another reason.
-@on(feature, type) @takes(1, any) @named(minFields, grant, member)
+@on(feature, type) @takes(1, any) @named(minFields, grant, makes)
 annotation derives;
 
 /// Marks a declaration wrapper that specifies an explicit power-of-two byte alignment (`@align(N)`)

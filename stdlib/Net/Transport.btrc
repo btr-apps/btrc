@@ -16,7 +16,7 @@ public const i32 DEFAULT_CLOSE_TIMEOUT_MS = 2000;
 /// What a direction of a `MemoryTransport` has room for at first.
 const i64 MEMORY_TRANSPORT_BYTES = 1024;
 
-/// A stream that a protocol runs over: a connection, whose reads and writes can be told when to end. Implemented by `TcpStream`, `TlsStream`
+/// A stream that a protocol runs over: a connection, whose reads and writes can be told when to end. Implemented by `TCPStream`, `TLSStream`
 /// and `MemoryTransport`.
 public interface ITransport extends IByteStream {
 	/// When a read that starts now has to have something, as a time of the monotonic clock in nanoseconds, or null for no limit.

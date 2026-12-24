@@ -20,7 +20,7 @@ public class Error implements IError {
 
 	/// Default handler called when an error escapes `main`.
 	public static void report(IError error) {
-		string.printError(f"unhandled error: {error.message()}");
+		Console.printError(f"unhandled error: {error.message()}");
 	}
 }
 

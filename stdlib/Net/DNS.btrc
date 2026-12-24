@@ -1,9 +1,9 @@
 //! Host resolution through the OS resolver, plus hosts-file and RFC 1035 DNS packet codecs.
 
 import Library.Core.Bytes.{Ascii, ByteReader, ByteWriter};
-import Library.Net.DnsPackets;
+import Library.Net.DNSPackets;
 import Library.Net.HostLookup;
-import Library.Net.IpAddr;
+import Library.Net.IPAddr;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
@@ -25,7 +25,7 @@ const i64 DNS_IPV4_RDATA_LEN = 4;
 const i64 DNS_IPV6_RDATA_LEN = 16;
 
 /// Hostname resolution and RFC 1035 DNS packet encoder/decoder.
-public class Dns {
+public class DNS {
 	static Vector<string> splitAsciiWhitespace(string line) {
 		Vector<string> tokens = Vector<string>();
 		i64 pos = 0;
@@ -59,7 +59,7 @@ public class Dns {
 			if (hash >= 0) {
 				line = line.slice(0, hash);
 			}
-			Vector<string> tokens = Dns.splitAsciiWhitespace(line);
+			Vector<string> tokens = DNS.splitAsciiWhitespace(line);
 			if (tokens.length < 2) {
 				continue;
 			}
@@ -79,7 +79,7 @@ public class Dns {
 	/// Encodes a standard RFC 1035 DNS query packet (default QTYPE `A`, QCLASS `IN`, max 255-byte QNAME).
 	public static MemoryRange<u8> encodeQuery(string domain, u16 id, u16 qtype = DNS_TYPE_A) {
 		ByteWriter pkt = ByteWriter(64);
-		DnsHeader(id, DNS_FLAG_RD, 1, 0, 0, 0).write(pkt);
+		DNSHeader(id, DNS_FLAG_RD, 1, 0, 0, 0).write(pkt);
 		string clean = domain.trim();
 		if (clean.endsWith(".")) {
 			clean = clean.slice(0, clean.length - 1);
@@ -132,18 +132,18 @@ public class Dns {
 		Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 		ByteReader reader = ByteReader(packet, "DNS: the message is cut off");
 		try {
-			DnsHeader header = DnsHeader.read(reader);
+			DNSHeader header = DNSHeader.read(reader);
 			bool isAnswer = (header.flags & (DNS_FLAG_QR | DNS_FLAG_TC | DNS_RCODE_MASK)) == DNS_FLAG_QR;
 			if (!isAnswer || (expectedTxId != null && header.id != expectedTxId)) {
 				return out;
 			}
 			for (i64 i = 0; i < i64(header.qdCount); i += 1) {
-				Dns.skipName(reader);
+				DNS.skipName(reader);
 				reader.skip(DNS_QUESTION_TRAILER_BYTES);
 			}
 			for (i64 i = 0; i < i64(header.anCount); i += 1) {
-				Dns.skipName(reader);
-				DnsRrFixed record = DnsRrFixed.read(reader);
+				DNS.skipName(reader);
+				DNSRecordHead record = DNSRecordHead.read(reader);
 				MemoryRange<u8> data = reader.readBytes(i64(record.rdLength));
 				if (record.rtype == type && record.rclass == DNS_CLASS_IN && data.length == length) {
 					out.push(data);
@@ -155,18 +155,18 @@ public class Dns {
 
 	/// Decodes IPv4 `A` records from an RFC 1035 DNS response packet, enforcing QR=1, TC=0, RCODE=0, and optional TXID match.
 	public static Vector<IPv4Addr> decodeARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
-		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_A, DNS_IPV4_RDATA_LEN).map((data) => IPv4Addr.fromBytes(data));
+		return DNS.recordsOf(packet, expectedTxId, DNS_TYPE_A, DNS_IPV4_RDATA_LEN).map((data) => IPv4Addr.fromBytes(data));
 	}
 
 	/// Decodes IPv6 `AAAA` records from an RFC 1035 / RFC 3596 DNS response packet.
 	public static Vector<IPv6Addr> decodeAAAARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
-		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_AAAA, DNS_IPV6_RDATA_LEN).map((data) => IPv6Addr.fromBytes(data));
+		return DNS.recordsOf(packet, expectedTxId, DNS_TYPE_AAAA, DNS_IPV6_RDATA_LEN).map((data) => IPv6Addr.fromBytes(data));
 	}
 
 	/// Resolves `host` to its IPv4 addresses, in the order of `resolveAddrs`.
 	public static Vector<IPv4Addr> resolveIPv4(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv4Addr> out = Vector<IPv4Addr>();
-		for addr in Dns.resolveAddrs(host, timeoutMs) {
+		for addr in DNS.resolveAddrs(host, timeoutMs) {
 			switch (addr) {
 				case IPAddr.V4(v4):
 					out.push(v4);
@@ -180,7 +180,7 @@ public class Dns {
 	/// Resolves `host` to its IPv6 addresses, in the order of `resolveAddrs`.
 	public static Vector<IPv6Addr> resolveIPv6(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv6Addr> out = Vector<IPv6Addr>();
-		for addr in Dns.resolveAddrs(host, timeoutMs) {
+		for addr in DNS.resolveAddrs(host, timeoutMs) {
 			switch (addr) {
 				case IPAddr.V4(_):
 					continue;
@@ -193,7 +193,7 @@ public class Dns {
 
 	/// The addresses of `host` without their interface; see `resolveEndpoints`.
 	public static Vector<IPAddr> resolveAddrs(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		return Dns.resolveEndpoints(host, 0, timeoutMs).map((endpoint) => endpoint.addr);
+		return DNS.resolveEndpoints(host, 0, timeoutMs).map((endpoint) => endpoint.addr);
 	}
 
 	/// Resolves `host` (a name, or an IPv4 or IPv6 literal) with one question to the system's resolver, keeping the RFC 6724 order it returns.
@@ -202,7 +202,7 @@ public class Dns {
 	/// Throws `PlatformError` after `timeoutMs` (`< 0` for no limit), or with the system's code: `NotFound` for a name that doesn't exist, and
 	/// another kind if the name server gave no answer.
 	public static Vector<SocketAddr> resolveEndpoints(string host, u16 port, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		return Dns.resolveBefore(host, port, SocketDeadline.after(timeoutMs));
+		return DNS.resolveBefore(host, port, SocketDeadline.after(timeoutMs));
 	}
 
 	static Vector<SocketAddr> resolveBefore(string host, u16 port, i64? deadlineNs) {
@@ -230,7 +230,7 @@ public class Dns {
 	/// Resolves `host` to canonical IP address strings (IPv4 and IPv6).
 	public static Vector<string> resolve(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<string> out = Vector<string>();
-		for addr in Dns.resolveAddrs(host, timeoutMs) {
+		for addr in DNS.resolveAddrs(host, timeoutMs) {
 			switch (addr) {
 				case IPAddr.V4(v4):
 					out.push(v4.toString());
