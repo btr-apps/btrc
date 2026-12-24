@@ -21,15 +21,25 @@ class ReadyPipeline {
 	}
 }
 
-/// Runs `@gpu(compute)` functions with the buffers, textures and values that an app passes to them:
+/// Runs `@gpu` functions with the buffers, textures and values that an app passes to them:
 ///
 ///     ShaderCalls shaders = ShaderCalls(device);
 ///     encoder.beginComputePass();
 ///     shaders.dispatch(encoder, Gpu.call(brighten, input.argument(), output.argument(), 1.5), width, height);
 ///     encoder.endComputePass();
 ///
-/// The program has each function compiled for the GPUs of its system. The first call of one makes its pipeline, which
+/// The program has each function compiled for the GPUs of its system. The first dispatch of one makes its pipeline, which
 /// takes long: `prepare` does it ahead of time.
+///
+/// An app makes the pipeline of a draw itself, since it says more than two functions do. `module` has the functions for
+/// it, and `bind` passes the arguments of each:
+///
+///     desc.vertexShader = shaders.module(Gpu.call(corner, corners.argument(), place));
+///     ...
+///     encoder.setRenderPipeline(pipeline.id);
+///     shaders.bind(encoder, Gpu.call(corner, corners.argument(), place));
+///     shaders.bind(encoder, Gpu.call(shade, picture.argument(), smooth.argument(), 0.5));
+///     encoder.draw(3);
 public class ShaderCalls {
 	GpuDevice device;
 	// By the number of the function.
@@ -90,25 +100,32 @@ public class ShaderCalls {
 	public void dispatch(GpuCommandEncoder encoder, GpuCall call, i32 width, i32 height = 1, i32 depth = 1) {
 		ReadyPipeline ready = self.pipelineOf(call);
 		encoder.setComputePipeline(ready.pipeline.id);
+		self.bind(encoder, call);
+		encoder.dispatch(groups(width, ready.pipeline.workgroupX), groups(height, ready.pipeline.workgroupY), groups(depth, ready.pipeline.workgroupZ));
+	}
+
+	/// Passes the call's arguments to the function in the encoder's pass, for the draws or dispatches that follow. The
+	/// other function of a draw keeps what it has.
+	public void bind(GpuCommandEncoder encoder, GpuCall call) {
+		u32 stage = GpuArguments.isCompute(call) ? SHADER_STAGE_COMPUTE : (GpuArguments.isVertex(call) ? SHADER_STAGE_VERTEX : SHADER_STAGE_PIXEL);
 		for (u32 n = 0; n < GpuArguments.count(call); n += 1) {
 			i32 slot = i32(n);
 			switch (GpuArguments.at(call, n)) {
 				case GpuArgument.Buffer(handle, offset, read, written):
-					encoder.bindBuffer(slot, Handle<GpuBuffer>(handle), i64(offset));
+					encoder.bindBuffer(slot, Handle<GpuBuffer>(handle), i64(offset), stage);
 				case GpuArgument.Texture(handle):
-					encoder.bindTexture(slot, Handle<GpuTexture>(handle));
+					encoder.bindTexture(slot, Handle<GpuTexture>(handle), stage);
 				case GpuArgument.Sampler(handle):
-					encoder.bindSampler(slot, Handle<GpuSampler>(handle));
+					encoder.bindSampler(slot, Handle<GpuSampler>(handle), stage);
 				case GpuArgument.Value(size):
 					{
 						GpuArguments.copyValue(call, n, self.value);
-						encoder.setPushConstants(slot, SHADER_STAGE_COMPUTE, self.value.slice(0, i64(size)));
+						encoder.setPushConstants(slot, stage, self.value.slice(0, i64(size)));
 					}
 				case GpuArgument.None:
 					{}
 			}
 		}
-		encoder.dispatch(groups(width, ready.pipeline.workgroupX), groups(height, ready.pipeline.workgroupY), groups(depth, ready.pipeline.workgroupZ));
 	}
 
 	/// Closes the pipelines. A call makes its own again.
