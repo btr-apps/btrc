@@ -1,56 +1,53 @@
-//! Set: O(1) amortized insertion-order hash set.
+//! Set: unique values in insertion order.
 
 import Library.Core.IIterable;
-import Library.Core.Map;
+import Library.Core.KeyTable;
+import Library.Core.Storage;
 import Library.Core.Vector;
 
-/// Unique values stored in insertion order with O(1) amortized membership checks.
-public class Set<T : IEquatable> implements IIterable<T> {
-	Map<T, bool> items;
-
-	/// An empty set with optional initial `capacity`.
+/// Unique values, in the order in which they were added. It is a `Map` without values, and a loop over it, `remove` and
+/// `clear` do what they do there.
+public class Set<T : IEquatable> extends KeyTable<T> implements IIterable<T> {
+	/// An empty set with room for `capacity` values.
 	public Set(i64 capacity = 0) {
-		self.items = Map<T, bool>(capacity);
+		super(capacity);
 	}
 
-	/// Number of unique elements in the set.
-	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
+	override void growValues(i64 capacity, i64 changes) {}
 
-	/// Whether the set is empty.
-	@inline @realtime public bool isEmpty { get => self.items.isEmpty; }
+	@noThrow override void moveValues(i64 to, i64 from, i64 count) {}
+
+	@noThrow override void endValues() {}
 
 	/// Adds `value`, returning `true` if it was newly inserted.
 	public bool add(T value) {
-		if (self.items.has(value)) {
-			return false;
-		}
-		self.items[value] = true;
-		return true;
+		return self.addKey(value) >= 0;
 	}
 
 	/// Whether `value` is in the set.
 	public bool has(T value) {
-		return self.items.has(value);
+		var (slot, _) = self.find(value);
+		return slot >= 0;
 	}
 
 	/// Removes `value`, returning `true` if it was present.
 	public bool remove(T value) {
-		return self.items.remove(value) != null;
-	}
-
-	/// Removes all elements from the set.
-	public void clear() {
-		self.items.clear();
+		var (slot, _) = self.find(value);
+		if (slot < 0) {
+			return false;
+		}
+		T removed = self.takeOut(slot);
+		return true;
 	}
 
 	/// Element at insertion-order `index`.
 	public T get(i64 index) {
-		return self.items.keyAt(index);
+		return self.keyNumber(index);
 	}
 
 	/// Snapshot of all elements in insertion order.
 	public Vector<T> toVector() {
-		return self.items.keys();
+		return self.allKeys();
 	}
 
 	/// Returns a new set containing elements present in either this set or `other`.
