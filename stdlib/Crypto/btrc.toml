@@ -2,11 +2,6 @@
 # SECURITY: Never place AES S-box, AES T-tables, or GHASH lookup tables here.
 
 [[generate]]
-module = "Library.Crypto.SHA512Table"
-schema = ["tables/sha512_constants.btrd"]
-template = "tables/sha512_emit.btrd"
-
-[[generate]]
 module = "Library.Crypto.BLAKE2bTable"
 schema = ["tables/blake2b_sigma.btrd"]
 template = "tables/blake2b_emit.btrd"
