@@ -978,6 +978,24 @@ class Soundness(Case):
         void each(Function<void(i64)> work) { work(3); }
         """)
 
+    # Today `Atomic.get`, `set` and `trySet` don't say that any thread can call them, so a closure that has an Atomic
+    # can't change an object that it made itself.
+    @unittest.expectedFailure
+    def test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes(self):
+        work = ("class Work {\n\ti64 n = 0;\n\tpublic void step() { self.n += 1; }\n"
+                "\tpublic i64 total() { return self.n; }\n}\n\n")
+        self.prints(["6"], "Atomic<bool> stop = Atomic<bool>(false);", "Atomic<i64> sum = Atomic<i64>(0);",
+                    "VoidTask task = spawn(() => {", "\tWork work = Work();", "\tVector<i64> list = [1];",
+                    "\tlist.push(2);", "\twhile (!stop.get()) {", "\t\twork.step();",
+                    "\t\tstop.set(work.total() > 3);", "\t}", "\tsum.add(list.length + work.total());", "});",
+                    "task.join();", "Console.print(sum.get());", before=work)
+
+    # Today only the methods that a spawned closure calls are checked, and not the fields that it writes: phase 3.
+    @unittest.expectedFailure
+    def test_a_spawned_closure_cant_write_a_field_of_an_object_that_it_was_given(self):
+        self.reports_code("E0136", "Counter c = Counter();", "VoidTask task = spawn(() => { c.n += 1; });",
+                          "c.n += 1;", "task.join();", before="class Counter {\n\tpublic i64 n = 0;\n}\n\n")
+
 
 if __name__ == "__main__":
     unittest.main()
