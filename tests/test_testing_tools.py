@@ -208,9 +208,11 @@ import Library.Testing.QaSuite;
 class App {
 	public string state = "closed";
 	public bool stuck = false;
+	Vector<i64> waits = [];
 	public App() {}
 
 	public void open(i64 millis) {
+		self.waits = [millis]; // allocates, whatever the clock does
 		Clock.sleepMillis(millis);
 		self.state = self.stuck ? "closed" : "open";
 	}

@@ -9,6 +9,7 @@ import gzip
 import io
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -185,6 +186,31 @@ i32 main(Vector<string> args) {
             self.assertEqual(archive.namelist(), ["plain.txt", "é/中.txt", "😀", b"half\xc3".decode("cp437")])
             self.assertIsNone(archive.testzip())
         self.assertEqual(lines[1:], [b"a\xffb".hex()])
+
+    def test_a_count_of_entries_that_the_directory_has_no_room_for(self):
+        self.run_program("ZipCount", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{CompressionError, Zip};
+
+i32 main(Vector<string> args) {
+	for (i64 i = 1; i < args.length; i += 1) {
+		try {
+			Console.print(ZipReader.open(Bytes.hexDecode(args[i])).entries().length);
+		} catch (CompressionError error) {
+			Console.print(error.message());
+		}
+	}
+	return 0;
+}
+""")
+        kept = io.BytesIO()
+        with zipfile.ZipFile(kept, "w") as archive:
+            archive.writestr("a", "")
+        right = kept.getvalue()
+        claims = [data[:-14] + struct.pack("<HH", count, count) + data[-10:]
+                  for data, count in ((right, 1), (right, 2), (bytes.fromhex("504b0506") + bytes(18), 65534))]
+        short = "the ZIP directory is too short for its entries"
+        self.assertEqual(self.run_again([claim.hex() for claim in claims]), ["1", short, short])
 
 
 class RegularExpressions(Text):

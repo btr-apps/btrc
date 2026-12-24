@@ -250,7 +250,7 @@ class CReader:
         clean, meta = self._clean_attrs(stmt)
         lhs = clean[:(eq_i := clean.index("=") if "=" in clean else len(clean))]
         if (len(lhs) >= 2 and not ({"{", "(", ","} & set(lhs)) and lhs[-1].isidentifier()
-                and any(t in self.s_const for t in lhs[:-1])):
+                and (any(t in self.s_const for t in lhs[:-1]) or "".join(lhs).count("*") == 2)):
             tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
             tv = self._eval_typed(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
             self.defines.drop(cn, False)

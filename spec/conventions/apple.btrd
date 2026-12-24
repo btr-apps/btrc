@@ -204,20 +204,6 @@ rule apple_sdk_fw_ver_headers;
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")
 rule apple_infallible;
 
-// Apple enum scalars used by AppKit / CoreGraphics / CoreText UI bindings.
-@map(kind = "enum_scalar", foreign = "NSApplicationActivationPolicy", to = "i64")
-rule apple_enum_app_policy;
-@map(kind = "enum_scalar", foreign = "NSWindowStyleMask", to = "u64")
-rule apple_enum_window_style;
-@map(kind = "enum_scalar", foreign = "NSVisualEffectMaterial", to = "i64")
-rule apple_enum_ve_material;
-@map(kind = "enum_scalar", foreign = "NSVisualEffectBlendingMode", to = "i64")
-rule apple_enum_ve_blending;
-@map(kind = "enum_scalar", foreign = "NSBackingStoreType", to = "u64")
-rule apple_enum_backing_store;
-@map(kind = "enum_scalar", foreign = "NSControlStateValue", to = "i64")
-rule apple_enum_control_state;
-
 // Declarative linker flag rules keyed by header prefix.
 @map(kind = "link_flags", prefix = "CoreFoundation/", flags = "-framework,CoreFoundation")
 rule apple_fw_cf;

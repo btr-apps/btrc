@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .bind_eval import parse_const_int
+from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_report import (  # noqa: F401
     OV_VALUES,
     PARAM_OV_VALUES,
@@ -141,7 +141,8 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
 
 
 def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
-    """Maps a valid C `choice_set` enum (typedef or named tag, chasing simple macro aliases)."""
+    """The integer that a convention gives a valid C `choice_set` (typedef or named tag, chasing simple macro
+    aliases), or else the one it is declared with or that holds its values."""
     ek = conv.first_token("enum_kw")
     if ref.pointers != 0 or ref.c_tag not in ("", ek):
         return ""
@@ -158,13 +159,17 @@ def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
         if ref.c_tag == ek and ek:
             keys.add(f"{ek} {nm}")
     hit = next((r.get("to", "") for r in conv.rules_of("enum_scalar") if r.get("foreign") in keys), "")
-    if not hit:
-        return ""
     if ref.c_tag == ek and ek:
         td = next((unit.tags[nm] for nm in chain if nm in unit.tags), None)
     else:
         td = next((unit.types[nm] for nm in chain if nm in unit.types), None)
-    return hit if (td is not None and td.kind == "choice_set" and not td.eval_failed) else ""
+    if td is None or td.kind != "choice_set" or td.eval_failed:
+        return ""
+    if hit or not td.variants or conv.reader != "c":
+        return hit
+    under = td.underlying or conv.syntax["enum_types"][enum_underlying_kind(td.variants)]
+    under = resolve_alias(RawTypeRef(under, under), unit, conv, lambda _r, _t="": False).raw
+    return conv.type_maps.get(under, {}).get("to", "")
 
 
 def find_choice_type(sym: str, unit: RawUnit):
@@ -235,7 +240,7 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
     rules = conv.rules_of("status")
     if "status" in ov:
         st = ov["status"]
-        non_c = ("nullErrno", "nullWin", "invalidWin", "jniException", "errno", "wsa")
+        non_c = ("nullErrno", "nullWin", "invalidWin", "invalidErrno", "endErrno", "jniException", "errno", "wsa")
         res_ts = {fn.result.base, fn.result.raw}
         fval = next((r.get("fail", "-1") for r in rules if r.get("check") == st and not fn.result.c_tag
                      and (res_ts & {t.strip() for t in r.get("types", "").split(",")})), "-1")
@@ -291,7 +296,8 @@ def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw
                         signed_types: frozenset[str], int_types: frozenset[str]) -> bool:
     """True when `chk` is incompatible with the function's kind and classified result type."""
     return bool(
-        (chk in ("nullErrno", "nullWin", "invalidWin") and raw_res != raw_ptr)
+        (chk in ("nullErrno", "nullWin", "invalidWin", "invalidErrno") and raw_res != raw_ptr)
+        or (chk == "endErrno" and raw_res != raw_ptr and (ret_role != "scalar" or raw_res not in signed_types))
         or (chk == "jniException" and fn_kind != "jvm_fn")
         or (chk == "wsa" and not ((ret_role == "scalar" and raw_res in signed_types)
                                   or (ret_role == "handle" and raw_res in int_types)))

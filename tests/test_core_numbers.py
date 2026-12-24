@@ -485,13 +485,19 @@ void main() {
 	Console.print(JSON.stringify(JSONValue.Number(value)));
 	Console.print(TOML.stringify({"value": TOMLValue.Float(value)}).trim());
 	Console.print("3.25".parseF64() == value);
+	Console.print(value);
+	Console.print(small);
+	f16 half = 0.1;
+	Console.print(half);
+	bf16 brain = 1.5;
+	Console.print(brain);
 }
 """, '[[native.bindings]]\nmodule = "Locale.Raw"\nconventions = "posix"\nsdk-header = ["locale.h"]\n'
                           'symbols = ["setlocale", "LC_ALL"]\n[native.bindings.overrides.setlocale]\nresult = "text"\n')
         found, *lines = program.lines()
         if found == "false":
             self.skipTest("this machine has no German locale")
-        self.assertEqual(lines, ["3.25 0.5 3.25e+200", "3.25", "value = 3.25", "true"])
+        self.assertEqual(lines, ["3.25 0.5 3.25e+200", "3.25", "value = 3.25", "true", "3.25", "0.5", "0.1", "1.5"])
 
 
 if __name__ == "__main__":

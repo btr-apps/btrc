@@ -159,7 +159,7 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Conventio
     return extras, missing, edges
 
 
-def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool, str]], list[str],
+def resolve_inputs(root: str, entry: dict, loaded, flags: list[str]) -> tuple[list[tuple[str, bool, str]], list[str],
                                                             list[tuple[str, str]], list[str], list, bool, bool, list]:
     """Resolves headers/jars/idls, recursive `#include`s, conventions, and absent candidate paths."""
     root_p, files, convs, absent, diags = Path(root), [], [], [], []
@@ -182,6 +182,7 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     except reader.LanguageError as err:
         diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: {err}"])
     if conv is not None:
+        conv = conv.compiled_with(flags)
         allowed = (("sdk-header", "header") if conv.reader == "c"
                    else (("jar", "sdk-jar") if conv.reader == "java" else ("idl",)))
         for k in ("sdk-header", "header", "jar", "sdk-jar", "idl"):
@@ -255,6 +256,7 @@ def run_bind_job(job: dict) -> bytes:
         all_convs = conventions.load_conventions(loaded, c_specs)
         if (conv := all_convs.get(job["conventions"])) is None:
             raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
+        conv = conv.compiled_with(job["flags"])
         files = [(name, is_sdk, Path(real)) for name, is_sdk, real in job["files"]]
         type_ranges = {name: (t.lowest, t.highest) for name, t in loaded.types.items()
                        if t.lowest is not None and t.highest is not None and t.mantissa is None}
@@ -276,9 +278,9 @@ def run_bind_job(job: dict) -> bytes:
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         extras_cfg = job.get("extras", {})
         aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-        valid_views, cb_names = bind_cb.collect_views_and_cbs(extras_cfg, surf)
+        valid_views = bind_cb.collect_views(extras_cfg, surf)
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
-                         byte_types, int_types, signed_types, type_ranges, valid_views, cb_names)
+                         byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
@@ -318,7 +320,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
                 "deps": [], "absent": [], "link_flags": []}
     if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
-    files, extras, convs, absent, edges, has_sdk, has_local_c, res_diags = resolve_inputs(root, entry, run.language)
+    files, extras, convs, absent, edges, has_sdk, has_local_c, res_diags = resolve_inputs(
+        root, entry, run.language, run.flags)
     conv_paths = [real for _, real in convs]
     if res_diags:
         if conv_paths:
@@ -340,10 +343,10 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     job = {**run.base, "module": mod_name, "conventions": entry.get("conventions", ""),
            "files": files, "conv_files": convs, "search_dirs": custom_inc, "quote_dirs": quote_dirs,
            "symbols": list(entry.get("symbols", ())), "overrides": dict(entry.get("overrides", {})),
-           "extras": extras_cfg, "lock_digest": lock_expected}
+           "extras": extras_cfg, "lock_digest": lock_expected, "flags": run.flags}
     logicals = [[name, is_sdk] for name, is_sdk, _ in files]
     conv_labels = [rel for rel, _ in convs]
-    bkey = key("bind", run.identity, host, mod_name, entry.get("conventions", ""), logicals, conv_labels,
+    bkey = key("bind", run.identity, host, run.flags, mod_name, entry.get("conventions", ""), logicals, conv_labels,
                entry.get("symbols", []), entry.get("overrides", {}), extras_cfg,
                f_digs, e_digs, c_digs, edges, lock_expected)
     res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))

@@ -7,8 +7,11 @@ convention posix;
 // LP64 and Darwin UNIX03 preprocessor macro truth table (skips dead 32-bit/Win32 `#else` typedef branches).
 @syntax("__LP64__", "_LP64", "__DARWIN_UNIX03")
 syntax pp_true;
-@syntax("__LLP64__", "_WIN32", "_WIN64", "__USE_GNU", "__fortify_function", "__BIONIC_FORTIFY")
+@syntax("__LLP64__", "_WIN32", "_WIN64", "__fortify_function", "__BIONIC_FORTIFY")
 syntax pp_false;
+// Macros that the headers define if the C compiler gets the flag.
+@map(kind = "flag_macro", flag = "-D_GNU_SOURCE", macros = "_GNU_SOURCE,__USE_GNU")
+rule posix_gnu_source;
 
 // POSIX/Darwin header macro attributes found in `<unistd.h>`, `<stdio.h>`, etc.
 @syntax("API_AVAILABLE", "__API_AVAILABLE", "__OSX_AVAILABLE_STARTING")
@@ -30,6 +33,10 @@ syntax ignored;
 @syntax("__IOS_PROHIBITED", "__TVOS_PROHIBITED", "__WATCHOS_PROHIBITED", "__WATCHOS_UNAVAILABLE",
 	"__TVOS_UNAVAILABLE", "__SWIFT_UNAVAILABLE", "__THROW", "__wur", "__CLOCK_AVAILABILITY",
 	"__nodiscard", "__BIONIC_COMPLICATED_NULLNESS",
+	"__STDIO_INLINE", "__extern_inline", "__extern_always_inline", "__always_inline",
+	"__BIONIC_STDLIB_INLINE", "__BIONIC_STRINGS_INLINE", "__BIONIC_SWAB_INLINE", "__BIONIC_TERMIOS_INLINE",
+	"__BIONIC_TERMIOS_WINSIZE_INLINE", "__BIONIC_THREADS_INLINE", "__BIONIC_CTYPE_INLINE",
+	"__BIONIC_GET_DEVICE_API_LEVEL_INLINE",
 	"_LIBC_SINGLE", "_LIBC_UNSAFE_INDEXABLE", "_LIBC_CSTR", "_LIBC_NULL_TERMINATED",
 	"_LIBC_COUNT__PATH_MAX", "_LIBC_COUNT__L_CTERMID", "_LIBC_COUNT__MB_LEN_MAX",
 	"AVAILABLE_MAC_OS_X_VERSION_10_0_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_1_AND_LATER",
@@ -59,8 +66,6 @@ typeMap p_nfds_t;
 typeMap p_useconds_t;
 @map(foreign = "suseconds_t", to = "i32", compat = "sameSign")
 typeMap p_suseconds_t;
-@map(kind = "enum_scalar", foreign = "clockid_t", to = "i32")
-rule posix_clockid_enum;
 
 // Standard POSIX handles.
 @map(pattern = "^FILE\\s*\\*$", name = "CFile", ownership = "unique", release = "fclose", closes = "true", noTag = "true", rawType = "Address<u8>", cType = "FILE *")

@@ -4,10 +4,10 @@ import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
-import Library.Testing.PosixOsHooks;
+import Library.Testing.PosixClockBackend;
 
 /// POSIX runtime services backing `Library.Testing.PlatformBridge`.
-class TestingPlatformPosix {
+class TestingPlatformBackend {
 	/// Whether the active target supports preemptive background OS threads.
 	@inline @realtime static bool hasBackgroundThreads() {
 		return true;

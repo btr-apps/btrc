@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from test_bindings_tags import Bindings  # noqa: E402
 
-from btrc import build  # noqa: E402
+from btrc import build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -43,7 +43,8 @@ class Interop(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve()
 
-    def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES) -> build.Result:
+    def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES,
+                target: str = "") -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
         (package / "package.btrd").write_text(
@@ -52,11 +53,11 @@ class Interop(unittest.TestCase):
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)
-        return build.build(package, self.folder / "store", language=ROOT / "spec")
+        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target)
 
     def prints(self, lines: list[str], manifest: str, header: str, program: str, rules: str = BOX_RULES,
-               **environment: str) -> str:
-        result = self.package(manifest, header, program, rules)
+               target: str = "", **environment: str) -> str:
+        result = self.package(manifest, header, program, rules, target)
         self.assertEqual([], result.diagnostics)
         ran = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60,
                              env={**os.environ, **environment})
@@ -230,6 +231,313 @@ class LateCallbacks(Interop):
     @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
     def test_realtime_code_cannot_let_go_of_a_handle(self):
         self.let_go("handle")
+
+
+EACH = (
+    "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
+    "static inline int32_t each_byte(const char *label, const uint8_t *data, size_t length, seen_fn seen,\n"
+    "                                void *user, int32_t *total, const char *hint) {\n"
+    "    if (strcmp(label, \"ok\") != 0) return -1;\n    *total = hint ? (int32_t)strlen(hint) : 0;\n"
+    "    for (size_t i = 0; i < length; i++) { seen(user, data[i]); *total += data[i]; }\n    return 0;\n}\n")
+
+
+class CallsWithCallbacks(Interop):
+    MANIFEST = (
+        '[native.bindings.overrides.each_byte]\nstatus = "negative"\n'
+        'parameters = { label = "text", data = "buffer:length", total = "out", hint = "nullable_text" }\n'
+        '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+        'calls = [{ symbol = "each_byte", fn = "seen", ctx = "user" }]\n')
+
+    def test_a_call_with_a_callback_takes_all_that_others_take(self):
+        self.prints(
+            ["6 6", "9 12", "refused"], self.MANIFEST, EACH,
+            "class Sum {\n\tpublic i32 value = 0;\n}\n\nvoid main() {\n\tSum sum = Sum();\n\tSeen seen = Seen((i32 byte) => {\n"
+            "\t\tsum.value += byte;\n\t});\n\ttry {\n\t\tMemoryRange<u8> data = MemoryRange.allocate<u8>(3);\n"
+            "\t\tfor (i64 i = 0; i < 3; i += 1) {\n\t\t\tdata[i] = u8(i + 1);\n\t\t}\n"
+            '\t\ti32 total = each_byte(seen, "ok", data, null);\n\t\tConsole.print(f"{total} {sum.value}");\n'
+            '\t\ttotal = each_byte(seen, "ok", data, "abc");\n\t\tConsole.print(f"{total} {sum.value}");\n'
+            '\t\ttotal = each_byte(seen, "wrong", data, null);\n\t} catch (PlatformError e) {\n'
+            '\t\tConsole.print("refused");\n\t} finally {\n\t\tseen.close();\n\t}\n}\n')
+
+    def test_the_context_of_a_callback_is_a_context_argument(self):
+        self.refuses(
+            "'name' of 'say'", '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+            'calls = [{ symbol = "say", fn = "seen", ctx = "name" }]\n',
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
+            "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
+
+
+SAMPLES = (
+    "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n"
+    "typedef struct Pool Pool;\nstruct Pool { uint8_t bytes[8]; int64_t length; };\n"
+    "typedef struct { const void *data; int64_t length; const float *levels; uint32_t level_count; } Chunk;\n"
+    "static const uint8_t samples[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };\nstatic const float levels[2] = { 0.5f, 2.0f };\n"
+    "static inline const void *samples_all(int64_t length) { return length == 1000 ? NULL : samples; }\n"
+    "static inline int samples_map(uint64_t size, void **out) {\n"
+    "    static uint8_t mapped[8];\n    memset(mapped, 7, 8);\n    *out = mapped;\n    return size == 3 ? -1 : 0;\n}\n"
+    "static inline const uint8_t *row_bytes(int32_t row) { return row < 0 ? NULL : samples + row; }\n"
+    "static inline int32_t row_length(int32_t row) { return row == 7 ? -5 : 4 - row; }\n"
+    "static inline void chunk_fill(Chunk *chunk, int64_t length) {\n    chunk->data = samples;\n"
+    "    chunk->length = length;\n    chunk->levels = levels;\n    chunk->level_count = 2;\n}\n"
+    "typedef void (*chunk_fn)(void *context, const void *data, uint64_t size);\n"
+    "static inline void samples_send(chunk_fn fn, void *context, uint64_t size) { fn(context, samples, size); }\n"
+    "static inline const int32_t *numbers(uint64_t count) { static const int32_t all[4] = { 1, 2, 3, 4 };\n"
+    "    (void)count; return all; }\n"
+    "static inline const char *letters(size_t *count) { *count = 4; return \"abcdef\"; }\n"
+    "static inline const Pool *pools(int32_t count) { static const Pool all[3] = { { { 0 }, 5 }, { { 0 }, 6 }, { { 0 }, 7 } };\n"
+    "    (void)count; return all; }\n"
+    "static inline Pool *pool_open(int64_t length) { static Pool pool; pool.length = length; return &pool; }\n"
+    "static inline void pool_close(Pool *pool) { pool->length = 0; }\n")
+VIEW_OF_PARAMETER = '[native.bindings.overrides.samples_all]\nresult = "view:ForeignReadView"\n'
+VIEW_OF_FUNCTION = '[native.bindings.overrides.row_bytes]\nresult = "view:ForeignReadView"\n'
+SHOW = (
+    "string show(ForeignReadView view, i64 at) {\n\tMemoryRange<u8> two = MemoryRange.allocate<u8>(2);\n"
+    "\tbool copied = view.copyBytesAt(at, two);\n"
+    '\treturn f"{view.length()}: {view.readByteAt(at)} {view.readU16At(at)} {copied} {two[0]}";\n}\n\n')
+
+
+class Lengths(Interop):
+    """Memory that C hands out is read up to the length that the manifest names, and never past it."""
+
+    def test_length_from_a_parameter(self):
+        self.prints(
+            ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 0 0 false 0", "0: 0 0 false 0", "0: 0 0 false 0",
+             "0: 0 0 false 0", "4: 0 0 7"],
+            'symbols = ["samples_all", "samples_map"]\n' + VIEW_OF_PARAMETER + 'length = "length"\n'
+            '[native.bindings.overrides.samples_map]\nstatus = "negative"\nlength = "arg0"\n'
+            'parameters = { out = "out_view:ForeignWriteView" }\n', SAMPLES,
+            SHOW + "void main() {\n\tfor (i64 at = 6; at < 9; at += 1) {\n\t\tConsole.print(show(samples_all(8), at));\n\t}\n"
+            "\tConsole.print(show(samples_all(-1), 0));\n\tConsole.print(show(samples_all(1000), 0));\n"
+            "\tConsole.print(show(samples_map(18446744073709551615).asReadOnly(), 0));\n"
+            "\tForeignWriteView view = samples_map(4);\n\tview.writeU32At(2, 0);\n\tview.writeByteAt(-1, 9);\n"
+            "\tview.writeByteAt(1, 0);\n"
+            '\tConsole.print(f"{view.length()}: {view.readU32At(1)} {view.readByteAt(1)} {view.readByteAt(3)}");\n}\n')
+
+    def test_length_from_a_function(self):
+        self.prints(
+            ["4: 3 1027 true 3", "4: 4 0 false 0", "0: 0 0 false 0", "0: 0 0 false 0"],
+            'symbols = ["row_bytes", "row_length"]\n' + VIEW_OF_FUNCTION + 'length = "row_length"\n', SAMPLES,
+            SHOW + "void main() {\n\tConsole.print(show(row_bytes(0), 2));\n\tConsole.print(show(row_bytes(0), 3));\n"
+            "\tConsole.print(show(row_bytes(7), 0));\n\tConsole.print(show(row_bytes(-1), 0));\n}\n")
+
+    def test_length_from_a_field(self):
+        chunk = (
+            '[[native.bindings.records]]\nname = "Chunk"\nc-type = "Chunk"\nfields = [\n'
+            '    { name = "length", type = "i64", read-only = true },\n'
+            '    { name = "level_count", type = "u32", read-only = true },\n'
+            '    { name = "data", kind = "view", view = "ForeignReadView", length = "length" },\n'
+            '    { name = "levels", kind = "view", view = "ForeignReadView", length = "level_count" },\n]\n')
+        self.prints(
+            ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 2 0", "0: 0 0 false 0"],
+            'symbols = ["chunk_fill"]\n' + chunk, SAMPLES,
+            SHOW + "void main() {\n\tChunk chunk = Chunk();\n\tchunk_fill(chunk, 8);\n"
+            "\tConsole.print(show(chunk.data(), 6));\n\tConsole.print(show(chunk.data(), 7));\n"
+            "\tForeignReadView levels = chunk.levels();\n"
+            '\tConsole.print(f"{levels.length()}: {levels.readF32At(4)} {levels.readF32At(8)}");\n'
+            "\tchunk_fill(chunk, -8);\n\tConsole.print(show(chunk.data(), 0));\n}\n")
+
+    def test_length_from_a_parameter_of_a_callback(self):
+        self.prints(
+            ["8 7 0", "0 0 0"],
+            '[[native.bindings.callbacks]]\nname = "Send"\nparams = [\n'
+            '    { name = "context", c-type = "void *", role = "context" },\n    { name = "data", role = "view", '
+            'view = "ForeignReadView", c-type = "const void *", length = "size" },\n'
+            '    { name = "size", c-type = "uint64_t", type = "u64" },\n]\n'
+            'calls = [{ symbol = "samples_send", fn = "fn", ctx = "context" }]\n', SAMPLES,
+            "class Seen {\n\tpublic i64 length = 0;\n\tpublic u8 inside = 0;\n\tpublic u8 outside = 0;\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tSend send = Send((ForeignReadView data, u64 size) => {\n"
+            "\t\tseen.length = data.length();\n\t\tseen.inside = data.readByteAt(6);\n"
+            "\t\tseen.outside = data.readByteAt(8);\n\t});\n\ttry {\n\t\tsamples_send(send, 8);\n"
+            '\t\tConsole.print(f"{seen.length} {seen.inside} {seen.outside}");\n'
+            "\t\tsamples_send(send, 18446744073709551615);\n"
+            '\t\tConsole.print(f"{seen.length} {seen.inside} {seen.outside}");\n'
+            "\t} finally {\n\t\tsend.close();\n\t}\n}\n")
+
+    def test_a_copy_is_as_long_as_the_length(self):
+        self.prints(
+            ["4 4", "0", "0", "samples_all"],
+            'symbols = ["samples_all", "row_bytes", "row_length"]\n[native.bindings.overrides.samples_all]\n'
+            'result = "copy"\nlength = "length"\n[native.bindings.overrides.row_bytes]\nresult = "copy"\n'
+            'length = "row_length"\n', SAMPLES,
+            "void main() {\n\tMemoryRange<u8> row = row_bytes(0);\n"
+            '\tConsole.print(f"{row.length} {row[3]}");\n\tConsole.print(f"{row_bytes(7).length}");\n'
+            '\tConsole.print(f"{samples_all(0).length}");\n\ttry {\n\t\tsamples_all(1000);\n'
+            "\t} catch (PlatformError e) {\n\t\tConsole.print(e.operation);\n\t}\n}\n")
+
+    def test_a_handle_to_memory_has_the_length_it_was_made_with(self):
+        self.prints(
+            ["16: 9 0", "0: 0"],
+            'symbols = ["pool_open", "pool_close"]\n[native.bindings.overrides.pool_open]\nlength = "length"\n', SAMPLES,
+            "void main() {\n\tPoolMemory? pool = pool_open(16);\n\tif (pool != null) {\n"
+            "\t\tpool.writeByteAt(15, 9);\n\t\tpool.writeByteAt(16, 9);\n"
+            '\t\tConsole.print(f"{pool.length()}: {pool.readByteAt(15)} {pool.asReadView().readByteAt(16)}");\n\t}\n'
+            "\tPoolMemory? none = pool_open(-4);\n\tif (none != null) {\n"
+            '\t\tConsole.print(f"{none.length()}: {none.readByteAt(0)}");\n\t}\n}\n',
+            BOX_RULES.replace("^Box\\\\s*", "^Pool\\\\s*").replace('"BoxHandle"', '"PoolMemory"').replace(
+                "box_close", "pool_close").replace("release =", 'memory = "readWrite", release ='))
+
+    def test_a_length_counts_what_the_pointer_points_to(self):
+        overrides = "".join(
+            f'[native.bindings.overrides.{name}]\nrealtime = {fast}\nresult = "view:{view}"\nlength = "count"\n{more}'
+            for name, fast, view, more in (("numbers", "true", "ForeignReadView", ""), ("pools", "true", "PoolView", ""),
+                                           ("letters", "false", "ForeignReadView", 'parameters = { count = "out" }\n')))
+        self.prints(
+            ["12: 3 0", "0: 0 0", "abcd 0", "7 0 0", "0 0 0"],
+            f'symbols = ["numbers", "letters", "pools"]\n{overrides}[[native.bindings.records]]\nname = "Pool"\n'
+            'c-type = "Pool"\nview = true\nfields = [{ name = "length", type = "i64", read-only = true }]\n', SAMPLES,
+            "@realtime @noThrow i32 at(u64 count, i64 offset) {\n\treturn numbers(count).readI32At(offset);\n}\n\n"
+            'void show(u64 count) {\n\tConsole.print(f"{numbers(count).length()}: {at(count, 8)} {at(count, 12)}");\n}\n\n'
+            "void main() {\n\tshow(3);\n\tshow(4611686018427387905);\n\tvar (text, count) = letters();\n"
+            '\tConsole.print(f"{text.readCStringAt(0, 100)} {text.readCStringAt(5, 100).length}");\n'
+            "\tfor (i32 given = 3; given > -4; given -= 6) {\n\t\tPoolView all = pools(given);\n"
+            '\t\tConsole.print(f"{all.atOffset(2).length()} {all.atOffset(3).length()} {all.atOffset(-1).length()}");\n'
+            "\t}\n}\n")
+
+    def test_length_from_another_method_of_an_object(self):
+        method = '[[native.bindings.com-calls]]\nhandle = "BoxHandle"\nrealtime = true\nname = '
+        self.prints(
+            ["4: 4 0", "close 4"],
+            f'symbols = ["box_open"]\n{method}"memory"\nslot = 0\nresult-view = "ForeignReadView"\n'
+            f'c-result = "const void *"\nlength = "size"\n{method}"size"\nslot = 1\nresult = "u64"\n'
+            'c-result = "uint64_t"\n',
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef struct Box Box;\n"
+            "typedef struct { const void *(*memory)(void *box); uint64_t (*size)(void *box); } Methods;\n"
+            "struct Box { const Methods *methods; };\n"
+            "static inline const void *box_memory(void *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
+            "static inline uint64_t box_size(void *box) { (void)box; return 4; }\n"
+            "static inline Box *box_open(void) {\n    static const Methods methods = { box_memory, box_size };\n"
+            "    static Box box = { &methods };\n    return &box;\n}\n"
+            'static inline void box_close(Box *box) { (void)box; puts("close 4"); fflush(stdout); }\n',
+            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = memory(box);\n"
+            '\t\tConsole.print(f"{all.length()}: {all.readByteAt(3)} {all.readByteAt(4)}");\n\t}\n}\n')
+
+    def test_a_length_that_means_nothing_is_refused(self):
+        for name, symbols, manifest in (
+                ("missing", '"samples_all"', VIEW_OF_PARAMETER),
+                ("row_length", '"row_bytes"', VIEW_OF_FUNCTION),
+                ("chunk_fill", '"row_bytes", "chunk_fill"', VIEW_OF_FUNCTION),
+                ("row", '"row_length"', "[native.bindings.overrides.row_length]\n")):
+            with self.subTest(name):
+                self.refuses(f"length '{name}' of '", f'symbols = [{symbols}]\n{manifest}length = "{name}"\n'
+                             '[[native.bindings.records]]\nname = "Chunk"\nc-type = "Chunk"\nfields = []\n', SAMPLES)
+
+
+QUEUE = (
+    "#include <errno.h>\n#include <stdint.h>\n#include <stddef.h>\ntypedef struct Entry { int32_t value; } Entry;\n"
+    "static inline Entry *queue_next(int32_t turn) {\n    static Entry entry = { 7 };\n"
+    "    if (turn == 0) { errno = 9; return &entry; }\n    if (turn == 2) errno = 5;\n    return NULL;\n}\n"
+    "static inline long queue_limit(int32_t turn) {\n    if (turn == 0) { errno = 9; return 4; }\n"
+    "    if (turn == 2) errno = 22;\n    return -1;\n}\n"
+    "static inline void *queue_map(uint64_t size) {\n    static uint8_t memory[4] = { 1, 2, 3, 4 };\n"
+    "    if (size > 4) { errno = 12; return (void *)-1; }\n    return memory;\n}\n")
+
+
+class ErrorNumbers(Interop):
+    def test_the_end_is_no_error_unless_errno_says_so(self):
+        self.prints(
+            ["7 4", "end -1", "5 22"],
+            'symbols = ["queue_next", "queue_limit"]\n[native.bindings.overrides.queue_next]\nstatus = "endErrno"\n'
+            '[native.bindings.overrides.queue_limit]\nstatus = "endErrno"\n[[native.bindings.records]]\n'
+            'name = "Entry"\nc-type = "Entry"\nalloc = false\nfields = [{ name = "value", type = "i32" }]\n', QUEUE,
+            "void main() {\n\tfor (i32 turn = 0; turn < 2; turn += 1) {\n\t\tEntry? entry = queue_next(turn);\n"
+            '\t\tstring value = entry == null ? "end" : f"{entry.value()}";\n'
+            '\t\tConsole.print(f"{value} {queue_limit(turn)}");\n\t}\n\ti32 first = 0;\n'
+            "\ttry {\n\t\tqueue_next(2);\n\t} catch (PlatformError e) {\n\t\tfirst = e.code;\n\t}\n"
+            "\ttry {\n\t\tqueue_limit(2);\n\t} catch (PlatformError e) {\n"
+            '\t\tConsole.print(f"{first} {e.code}");\n\t}\n}\n')
+
+    def test_an_address_of_minus_one_is_an_error(self):
+        self.prints(
+            ["3 12"],
+            'symbols = ["queue_map"]\n[native.bindings.overrides.queue_map]\nstatus = "invalidErrno"\n'
+            'result = "view:ForeignReadView"\nlength = "size"\n', QUEUE,
+            "void main() {\n\tu8 third = queue_map(4).readByteAt(2);\n\ttry {\n\t\tqueue_map(5);\n"
+            '\t} catch (PlatformError e) {\n\t\tConsole.print(f"{third} {e.code}");\n\t}\n}\n')
+
+    def test_a_list_of_text_that_ends_with_null(self):
+        override = '[native.bindings.overrides.{}]\nresult = "str_array"\n'
+        self.prints(
+            ["3: one, zwölf, ", "0"],
+            'symbols = ["names", "names_of"]\n' + override.format("names") + override.format("names_of"),
+            "#include <stddef.h>\nstatic char *all[] = { \"one\", \"zwölf\", \"\", NULL };\nextern char **names;\n"
+            "char **names = all;\nstatic inline char **names_of(int from) { return from < 0 ? NULL : all + from; }\n",
+            'void main() {\n\tVector<string> all = names();\n\tConsole.print(f"{all.length}: {string.join(all, ", ")}");\n'
+            '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n}\n')
+
+    def test_the_functions_that_linux_declares_for_gnu_source(self):
+        self.prints(
+            ["7"], 'symbols = ["next_number"]\n',
+            "#include <stdint.h>\n#define __USE_GNU 1\n#define __STDIO_INLINE static inline\n#ifdef __USE_GNU\n"
+            "__STDIO_INLINE int32_t next_number(void) { return 7; }\n#endif\n",
+            'void main() {\n\tConsole.print(f"{next_number()}");\n}\n', BOX_RULES.replace("extends(c)", "extends(posix)"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux declare environ")
+    def test_the_functions_of_linux_that_need_these(self):
+        rules = {"opendir": "nullErrno", "readdir": "endErrno", "sysconf": "endErrno", "mmap": "invalidErrno"}
+        (self.folder / "listed").mkdir()
+        (self.folder / "listed" / "file").write_text("")
+        self.prints(
+            ["3 true true 4096 0 22"],
+            'symbols = []\n[[native.bindings]]\nmodule = "App.System"\nconventions = "posix"\n'
+            'sdk-header = ["dirent.h", "sys/mman.h", "unistd.h"]\nsymbols = ["opendir", "readdir", "sysconf", "environ", '
+            '"mmap", "PROT_READ", "MAP_PRIVATE", "MAP_ANONYMOUS", "_SC_OPEN_MAX"]\n'
+            + "".join(f'[native.bindings.overrides.{name}]\nstatus = "{status}"\n' for name, status in rules.items())
+            + 'result = "view:ForeignReadView"\nlength = "arg1"\nparameters = { arg0 = "nullable_raw_buffer" }\n'
+            '[native.bindings.overrides.environ]\nresult = "str_array"\n[[native.bindings.records]]\nname = "Entry"\n'
+            'c-type = "struct dirent"\nalloc = false\nfields = [{ name = "d_name", btrc = "name", kind = "cstr" }]\n',
+            "#include <stdint.h>\n",
+            f'import App.System;\n\nvoid main() {{\n\tDirectoryStream folder = opendir("{self.folder}/listed");\n'
+            "\ti32 count = 0;\n\ttry {\n\t\tEntry? entry = readdir(folder);\n\t\twhile (entry != null) {\n"
+            "\t\t\tcount += 1;\n\t\t\tentry = readdir(folder);\n\t\t}\n\t} finally {\n\t\tfolder.close();\n\t}\n"
+            "\tbool found = false;\n\tfor item in environ() {\n"
+            '\t\tfound = found || item == "BTRC_PROBE=zwölf";\n\t}\n'
+            "\ti32 how = i32(MAP_PRIVATE()) | i32(MAP_ANONYMOUS());\n"
+            "\tForeignReadView page = mmap(null, 4096, i32(PROT_READ()), how, -1, 0);\n\ti32 code = 0;\n"
+            "\ttry {\n\t\tmmap(null, 0, i32(PROT_READ()), how, -1, 0);\n\t} catch (PlatformError e) {\n"
+            "\t\tcode = e.code;\n\t}\n\tbool many = sysconf(i32(SC_OPEN_MAX())) > 0;\n"
+            '\tConsole.print(f"{count} {found} {many} {page.length()} {page.readByteAt(4095)} {code}");\n}\n',
+            target="linux", BTRC_PROBE="zwölf")
+
+
+class WhatTheCompilerSees(Interop):
+    """A binding has the types and the macros that the C compiler has."""
+
+    def test_an_enum_is_an_integer(self):
+        self.prints(
+            ["-1 -1 3 2147483648 -1"], 'symbols = ["who_value", "who_next", "blend", "mask_all", "who_swap"]\n'
+            '[native.bindings.overrides.who_swap]\nparameters = { who = "inout" }\n',
+            "#pragma GCC system_header\n#include <stdint.h>\n#include <stddef.h>\nenum who { SELF = 0, CHILDREN = -1 };\n"
+            "typedef enum who who_t;\ntypedef enum { RED = 1, GREEN = 2, YELLOW = 3 } colour;\n"
+            "enum mask { NOTHING = 0, ALL = 0x80000000u };\n"
+            "static inline int32_t who_value(who_t who) { return who == CHILDREN ? -1 : 1; }\n"
+            "static inline enum who who_next(enum who who) { return who == SELF ? CHILDREN : SELF; }\n"
+            "static inline colour blend(const colour *colours, size_t count) {\n    unsigned all = 0;\n"
+            "    for (size_t i = 0; i < count; i++) all |= (unsigned)colours[i];\n    return (colour)all;\n}\n"
+            "static inline enum mask mask_all(enum mask mask) { return mask == ALL ? ALL : NOTHING; }\n"
+            "static inline void who_swap(enum who *who) { *who = *who == SELF ? CHILDREN : SELF; }\n",
+            "void main() {\n\tMemoryRange<i32> colours = MemoryRange.allocate<i32>(2);\n\tcolours[0] = 1;\n\tcolours[1] = 2;\n"
+            "\tu32 all = mask_all(2147483648);\n"
+            '\tConsole.print(f"{who_value(-1)} {who_next(0)} {blend(colours)} {all} {who_swap(0)}");\n}\n')
+        self.refuses(
+            "cannot classify parameter 'who' of 'find'", 'symbols = ["find"]\n',
+            "enum who { SELF = 0, CHILDREN = -1 };\nstatic inline void find(enum who *who) { *who = SELF; }\n")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
+    def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
+        self.prints(
+            ["2097152"], 'symbols = []\n[[native.bindings]]\nmodule = "App.Files"\nconventions = "posix"\n'
+            'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
+            'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
+
+    def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
+        language = loader.load(ROOT / "spec")
+        posix = conventions.load_conventions(language)["posix"]
+        for name, flag in (("c", True), ("linux", True), ("android", True), ("windows", False), ("web", False)):
+            flags = templates.load(language, name).flags_for("")
+            self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
+            defined = posix.compiled_with(flags)
+            self.assertEqual((flag, not flag), tuple(
+                "__USE_GNU" in defined.syntax_set(role) for role in ("pp_true", "pp_false")), name)
 
 
 class Constants(Interop):
