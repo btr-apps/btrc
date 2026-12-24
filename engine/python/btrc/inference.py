@@ -75,10 +75,7 @@ class Core:
         """What a parameter expects here: (True, a type), or (False, what is known of it) while a
         type parameter in it has no type yet. A feature's type parameter can be a type parameter
         of the function it calls, which has a type in its turn."""
-        if wanted in self.generics:
-            if wanted not in self.types:
-                return False, wanted
-            wanted = self.types[wanted]
+        for _ in range(2):
             if wanted in self.generics:
                 if wanted not in self.types:
                     return False, wanted

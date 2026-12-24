@@ -5,7 +5,7 @@ that nothing stores at the end of its statement. bounds.py forgets there what it
 objects, and code_generator.py leaves out what an object that owns nothing doesn't need.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 from .flow_analysis import every, variable
 from .inference import Core
@@ -38,10 +38,13 @@ def source(types: Types, core: Core) -> Core:
     return core
 
 
-def is_weak_field(types: Types, obj_type: str | None, field_name: str) -> bool:
-    """Whether `field_name` on `obj_type` (or an extended ancestor) is declared `@weak`."""
-    info = next((each.fields[field_name] for each in types.chain(obj_type) if field_name in each.fields), ())
-    return len(info) > 3 and bool(info[3])
+def field_of(types: Types, place: Core) -> tuple[str, Sequence]:
+    """The name of the field that a place is, and what its type declares of it. Nothing if it is no field of a value."""
+    named = {parameter.takes: value for parameter, value in zip(place.feature.parameters, place.values)}
+    field, value = named.get("Field"), named.get("value")
+    if not isinstance(field, Word) or not isinstance(value, Core):
+        return "", ()
+    return field.text, next((each.fields[field.text] for each in types.chain(value.type) if field.text in each.fields), ())
 
 
 def is_weak_expr(types: Types, core) -> bool:
@@ -50,13 +53,8 @@ def is_weak_expr(types: Types, core) -> bool:
         return False
     if len(core.values) == 1 and isinstance(core.values[0], Local):
         return core.values[0].weak
-    field_idx = next((i for i, p in enumerate(core.feature.parameters)
-                      if p.takes == "Field" and p.has("memberOf")), None)
-    if field_idx is None or not isinstance(core.values[field_idx], Word):
-        return False
-    recv_idx = next((i for i, p in enumerate(core.feature.parameters)
-                     if p.takes == "value" and isinstance(core.values[i], Core) and core.values[i].type), None)
-    return recv_idx is not None and is_weak_field(types, core.values[recv_idx].type, core.values[field_idx].text)
+    declared = field_of(types, core)[1]
+    return len(declared) > 3 and bool(declared[3])
 
 
 def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
@@ -155,12 +153,8 @@ def flows(types: Types, node: Core) -> list[tuple[str, str]]:
 
 def unset(types: Types, place: Core) -> str | None:
     """The field that a place is, if the field has no value until a constructor sets it."""
-    named = {parameter.takes: value for parameter, value in zip(place.feature.parameters, place.values)}
-    if not {"Field", "value"} <= named.keys():
-        return None
-    field = named["Field"].text
-    return next((field for each in types.chain(named["value"].type) if field in each.fields and each.fields[field][2]),
-                None)
+    name, declared = field_of(types, place)
+    return name if declared and declared[2] else None
 
 
 def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list[tuple[str, str]]]:
@@ -245,16 +239,15 @@ def runs_methods(feature: Feature) -> bool:
 
 def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
     """The methods that a node runs without naming them, each with the type that has it: those that the interface it
-    is given wants, of the value it is given and of the values in that. An object can be of a class that extends its own."""
+    is given wants, of the value it is given and of the values in that. An object can be of a class that extends its
+    own."""
     if not runs_methods(node.feature):
         return []
     wanted = next(node.resolve(each.of)[1] for each in node.feature.parameters if each.takes == TYPE)
     todo = [value.type for value in node.values if isinstance(value, Core)]
     found = []
     for name in todo:
-        own = [] if not types.subtype(name, wanted) else [
-            (each, one) for each in types.chain(name) for method in types[wanted].functions
-            for one in each.functions.get(method, ())]
+        own = [types.used(name, method) for method in types[wanted].functions if types.subtype(name, wanted)]
         if own or types[name].heap or types[name].abstract and types[name].reference_counted:
             found += own or [(types[wanted], one) for each in types[wanted].functions.values() for one in each]
         else:
@@ -264,8 +257,9 @@ def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
 
 def runs_functions(node: Core) -> bool:
     """Whether a node calls a function that the program or a package has code for."""
-    return node.feature.callable == "apply" or runs_methods(node.feature) or any(calls(parameter) and isinstance(value, dict) and "names" not in value
-                                                   for parameter, value in zip(node.feature.parameters, node.values))
+    return node.feature.callable == "apply" or runs_methods(node.feature) or any(
+        calls(parameter) and isinstance(value, dict) and "names" not in value
+        for parameter, value in zip(node.feature.parameters, node.values))
 
 
 def may_end(code: Core | list) -> bool:
