@@ -1,5 +1,5 @@
-"""The real headers and C compilers of systems that this machine isn't: MinGW-w64, musl and WASI from zig, Android's
-from the NDK.
+"""The real headers and C compilers of systems that this machine isn't: MinGW-w64, musl, WASI and Darwin's C library from
+zig, Android's from the NDK.
 
     with real_headers.system("windows", self) as windows:
         result = build.build(package, store, target="windows")
@@ -28,6 +28,7 @@ STORE = Path("/nix/store")
 # The folders of zig's headers that together are one system's.
 LINUX_PARTS = {"x86_64": ("x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any"),
                "aarch64": ("aarch64-linux-musl", "generic-musl", "aarch64-linux-any", "any-linux-any")}
+APPLE = ("macos", "ios", "ipados")
 WINDOWS_LIBRARIES = ("-lbcrypt", "-lpsapi", "-ladvapi32", "-municode")
 
 
@@ -136,6 +137,10 @@ def _find(target: str, test: unittest.TestCase, root: Path) -> System | None:
             for processor in ("x86_64", "aarch64")})
     if target == "web":
         return System(test, root, {"wasm32": [str(program), "cc", "-target", "wasm32-wasi-musl"]})
+    if target in APPLE:  # only to read: these are the C library's headers, without frameworks
+        (root / "usr").mkdir()
+        (root / "usr/include").symlink_to(headers / "any-darwin-any")
+        return System(test, root, {})
     raise ValueError(f"no headers are known for {target}")
 
 
@@ -160,5 +165,6 @@ def system(target: str, test: unittest.TestCase):
 
 
 def for_target(target: str, test: unittest.TestCase):
-    """What a loop over several targets needs for `target`: Windows' headers, and nothing for the others."""
-    return system(target, test) if target == "windows" else contextlib.nullcontext()
+    """What a loop over several targets needs for `target`: the headers of Windows, and of Apple's systems where this isn't a Mac."""
+    needed = target == "windows" or target in APPLE and sys.platform != "darwin"
+    return system(target, test) if needed else contextlib.nullcontext()
