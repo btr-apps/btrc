@@ -5,14 +5,15 @@
 //! back keeps what they read in place until they scroll to the end again or turn the switch on.
 
 import Library.Core.Pools.RingWindow;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 LOG_ROW_TEMPLATE_ID = 5;

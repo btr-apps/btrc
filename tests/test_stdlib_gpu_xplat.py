@@ -379,7 +379,6 @@ import Library.GPU.ReadbackRing;
 import Library.GPU.TilePyramid;
 import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
-import Library.System.WorkScheduler;
 
 MemoryRange<u8> filled(i64 length, u8 first) {
 \tMemoryRange<u8> out = MemoryRange.allocate<u8>(length);
@@ -410,9 +409,13 @@ void buffers(GpuDevice dev) {
 }
 
 void tiles(GpuDevice dev) {
-\tWorkScheduler sched = WorkScheduler(1, 4); try {
-\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, 2560, 2); try {
-\tTilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, sched); try {
+\tJobGroup jobs = JobGroup(1, 4);
+\t// Devices pad rows to different lengths. A frame has room for a small and a full tile, and a byte too little for one more.
+\ti64 row = dev.limits.textureRowPitchAlignment;
+\ti64 smallTile = (8 + row - 1) / row * row * 2;
+\ti64 fullTile = (32 + row - 1) / row * row * 8;
+\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, 2); try {
+\tTilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, jobs); try {
 \t\tTileKey a = TileKey(0, 1, 2, 3);
 \t\tTileKey b = TileKey(0, 1, 2, 4);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("tiles");
@@ -436,7 +439,7 @@ void tiles(GpuDevice dev) {
 \t\tGpuCommandEncoder next = dev.createCommandEncoder("next");
 \t\tConsole.print(cache.refineTileSync(a, TileLodState.FullRes, filled(256, 2), next));
 \t\tstore.endFrame(dev.queue.submit(next.finish()));
-\t} finally { cache.close(); } } finally { store.close(); } } finally { sched.close(); }
+\t} finally { cache.close(); } } finally { store.close(); }
 }
 
 void main() {

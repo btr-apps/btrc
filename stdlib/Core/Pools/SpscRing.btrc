@@ -31,7 +31,7 @@ const i64 TAIL = 1;
 
 /// Lock-free, wait-free single-producer single-consumer ring buffer for plain value elements.
 public class SpscRing<T : plain> {
-	MemoryRange<T> slots;
+	private MemoryRange<T> slots;
 	i64 cap;
 	i64 mask;
 	/// The two indexes, each alone in its cache line: a thread that writes one doesn't slow down one that writes the other.
