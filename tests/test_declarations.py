@@ -136,7 +136,8 @@ class Declarations(unittest.TestCase):
                  "offsetof(struct Song, next)", "sizeof(struct tuning)", "offsetof(struct tuning, by)",
                  "sizeof(BandResult)", "(BandResult)-1 < 0", "sizeof(BandStyle)", "(BandStyle)-1 < 0",
                  "sizeof(BandMask)", "(BandMask)-1 < 0", "sizeof(Band)", "sizeof(BAND_VERSION)", "BAND_LIMIT",
-                 "BAND_BUSY", "BAND_ALL", "_Generic(&band_open, BandResult (*)(const char *, uint32_t, struct band **): 1)",
+                 "BAND_BUSY", "BAND_ALL",
+                 "_Generic(&band_open, BandResult (*)(const char *, uint32_t, struct band **): 1)",
                  "_Generic(&tuning, int (*)(const struct tuning *, size_t): 1)"]
         answers = []
         for name, top in (("header", '#include "band.h"\n'), ("file", "\n".join(rows.values()) + "\n")):

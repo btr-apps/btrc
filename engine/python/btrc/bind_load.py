@@ -25,7 +25,7 @@ def check(surf: Surface, unit: RawUnit, fn: BoundFunc, outs: list, floats: froze
     absent = part("absentAt" if fn.table else "absentUnopened" if waits else "absent").format(
         name=fn.safe_name, symbol=symbol(unit, fn.sym_key or fn.name))
     if not fn.realtime:
-        return part("check").format(absent=absent, op=fn.name)
+        return part("check").format(absent=absent, op=fn.name, why=part("noFunction" if fn.table else "noLibrary"))
     return part("checkRealtime").format(absent=absent, ret_zero=rt_zero_return(
         surf, fn.ret_role, fn.ret_type, fn.ret_handle, outs, floats, records))
 
@@ -77,5 +77,6 @@ def table(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
     return part("table").format(
         **cases(surf, name, {each: part("foundAt").format(name=each) for each in own}), owner=owner.name,
         raw_type=owner.raw_type, lookup=look.name, owner_type=types[0], name_type=types[1], fields=lines("place"),
-        finds=lines("find"), check=mod.load and inside(part("check").format(absent=absent, op=look.name)) + "\n" or "",
+        finds=lines("find"), check=mod.load and inside(part("check").format(
+            absent=absent, op=look.name, why=part("noLibrary"))) + "\n" or "",
         methods="\n\n".join(map(inside, made)))

@@ -195,11 +195,12 @@ class LoadedLibrary(unittest.TestCase):
         result = self.build()
         self.assertEqual(result.diagnostics, [])
         # Code for the UI thread and realtime code never wait for a library to open.
-        alone = ["square 12 0 -1", "shape_new failed (-1)", "false false false", "shape_gone failed (-1)"]
+        lacks = "this computer has no library with this function"
+        alone = ["square 12 0 -1", f"shape_new: {lacks}", "false false false", f"shape_gone: {lacks}"]
         self.assertEqual(self.prints(result.executable, self.root), alone)
         self.assertEqual(self.prints(result.executable, self.library("there")), [
             "square 12 0 -1", "area 12, level 5, 1 there", "tall: true, 27, 4", "flat: false, 16, 0",
-            "shape_turn failed (-1)", "true true false", "shape_gone failed (-1)"])
+            "shape_turn: the library has no such function for this object", "true true false", f"shape_gone: {lacks}"])
         # Without the function that gives a shape back, it's another library.
         text = LIBRARY.replace("void shape_free(Shape *shape) {", "void shape_lost(Shape *shape) {")
         self.assertEqual(self.prints(result.executable, self.library("lacks", text)), alone)
