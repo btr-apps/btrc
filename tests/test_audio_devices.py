@@ -430,7 +430,7 @@ void main() {
 }
 """)
         # Block 7 is due after 7 * 128 frames and is heard one block later; the virtual clock starts at one second.
-        self.assertEqual(lines, ["true 0", f"7 768 {1000000000 + 8 * 128 * 1000000000 // 48000}", "true", "the audio stream lost its device",
+        self.assertEqual(lines, ["true 0", f"7 768 {1000000000 + 8 * 128 * 1000000000 // 48000}", "true", "the audio stream lost its device; AudioDeviceHost.update starts it again when there is one",
                                  "true true true", "no audio here"])
 
 

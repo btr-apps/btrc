@@ -4,6 +4,7 @@
 //! in a ring, and the output's takes them out through a `Resampler` whose speed follows the difference between the clocks.
 
 import Library.Audio.DSP.Resampler;
+import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.BlockRunner;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;

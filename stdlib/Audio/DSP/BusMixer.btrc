@@ -21,6 +21,7 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Effects;
 import Library.Audio.DSP.MixerPlan;
 import Library.Audio.DSP.SignalGraph;
+import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Collections.HandleTable;
 
@@ -65,7 +66,7 @@ class BusState {
 /// Generalized hierarchical audio bus mixer backed by `HandleTable` bus handles and `SignalGraph`.
 /// Each bus routes `voices -> gate -> sum(+ children) -> processors -> fader -> parent/output`,
 /// so muting/ducking silences wet insert tails and parent faders never shift child insert drive.
-public class AudioBusMixer {
+public class AudioBusMixer implements IStereoSource {
 	f64 rate;
 	i64 blockCap;
 	SignalGraph graph;

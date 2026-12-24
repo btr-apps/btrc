@@ -302,7 +302,12 @@ AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) 
 
 /// Native Apple CoreAudio backend (`macos`, `ios`, `ipados`).
 public class CoreAudioBackend implements IAudioDeviceBackend {
-	public CoreAudioBackend() {}
+	/// `records` says that the app also uses inputs, which iOS lists only for such an app.
+	public CoreAudioBackend(bool records = false) {
+		if (records) {
+			coreAudioAllowInput();
+		}
+	}
 
 	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.CoreAudio; }
 	public string name { get => "CoreAudio"; }
@@ -315,9 +320,8 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 		return coreAudioDeviceVersion();
 	}
 
-	/// The unit converts the rate of its output but not of its input, so both have to run at the device's.
 	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
-		return output.id == input.id && output.outputs.sampleRate == sampleRate && input.inputs.sampleRate == sampleRate;
+		return coreAudioRunsTogether(output, input, sampleRate);
 	}
 
 	public DeviceStream open(DeviceRequest request) {

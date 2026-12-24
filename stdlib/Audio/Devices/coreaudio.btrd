@@ -59,13 +59,10 @@ handle ca_audio_component;
 @map(pattern = "^(AudioComponentInstance|AudioUnit)$", name = "AudioUnitHandle", ownership = "unique", release = "AudioComponentInstanceDispose", closes = "true", rawType = "Address<u8>", cType = "AudioComponentInstance", unify = "true")
 handle ca_audio_unit;
 
-@map(pattern = "^(CFTypeRef|CFArrayRef|CFStringRef)$", name = "CaRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
-handle ca_cf_ref;
-
-@map(pattern = "^(NSArray|NSString|AVAudioSession)\\s*\\*$", name = "CaRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+@map(pattern = "^(NSArray|NSString|NSError|AVAudioSession|AVAudioSessionRouteDescription|AVAudioSessionPortDescription|ObjectType)\\s*\\*$", name = "AppleRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle ca_objc_ref;
 
-@map(pattern = "^(ObjectType|id)$", name = "CaRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+@map(pattern = "^(ObjectType|id|AVAudioSessionCategory)$", name = "AppleRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle ca_objc_id;
 
 @map(kind = "buffer_pair", lenNames = "inDataSize,len,length,size,count,nbyte,nbytes,n")

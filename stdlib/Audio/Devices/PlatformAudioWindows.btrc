@@ -10,6 +10,6 @@ import Library.Audio.Devices.WasapiBackend;
 }
 
 /// The system's own audio backend.
-IAudioDeviceBackend createPlatformAudioBackend() {
+IAudioDeviceBackend createPlatformAudioBackend(bool records) {
 	return WasapiBackend();
 }

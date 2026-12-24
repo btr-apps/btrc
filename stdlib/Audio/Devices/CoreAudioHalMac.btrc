@@ -160,6 +160,14 @@ i64 coreAudioDeviceVersion() {
 	return i64(hash >> 1);
 }
 
+/// macOS shows every input at once, and asks the user when a stream records for the first time.
+void coreAudioAllowInput() {}
+
+/// The unit converts the rate of its output but not of its input, so both have to run at the device's.
+bool coreAudioRunsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
+	return output.id == input.id && output.outputs.sampleRate == sampleRate && input.inputs.sampleRate == sampleRate;
+}
+
 /// Whether the stream's device was unplugged, or changed the sample rate that an input depends on.
 bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool isRunning) {
 	try {

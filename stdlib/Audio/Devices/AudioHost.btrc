@@ -48,9 +48,10 @@ public class AudioDeviceHost {
 		return platformAudioBackendKind();
 	}
 
-	/// The devices of this system.
-	public static AudioDeviceHost system() {
-		return AudioDeviceHost(createPlatformAudioBackend());
+	/// The devices of this system. `records` says that the app also uses inputs: iOS lists them only for such an app.
+	/// macOS and iOS ask the user when the app records for the first time; an app for Android asks for the permission itself.
+	public static AudioDeviceHost system(bool records = false) {
+		return AudioDeviceHost(createPlatformAudioBackend(records));
 	}
 
 	/// The devices of another backend, such as `VirtualAudioBackend`.

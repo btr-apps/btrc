@@ -70,6 +70,19 @@ public class AudioBlock {
 	}
 }
 
+/// One frame of a stream and the moment it passes the speaker or the microphone.
+public struct AudioStreamTime {
+	/// Counted from the first frame of the stream.
+	public i64 frame = 0;
+	/// On the system's monotonic clock; zero while the device hasn't reported a time.
+	public i64 nanoseconds = 0;
+
+	@inline @noThrow public AudioStreamTime(i64 frame = 0, i64 nanoseconds = 0) {
+		self.frame = frame;
+		self.nanoseconds = nanoseconds;
+	}
+}
+
 /// What an app does with the sound of a stream.
 public interface IAudioCallback {
 	/// Reads `block.inputs` and fills `block.outputs`. It runs on the device's audio thread, so it may not allocate, lock,

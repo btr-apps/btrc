@@ -20,6 +20,7 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Effects;
 import Library.Audio.DSP.GraphPlan;
 import Library.Audio.DSP.ProcessorState;
+import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.HandleTable;
@@ -137,7 +138,7 @@ class NodeMemory {
 
 /// Directed acyclic stereo audio graph with generational handles, pluggable `IAudioProcessor` nodes,
 /// deterministic scheduling, and offline/live bit-exact parity.
-public class SignalGraph {
+public class SignalGraph implements IStereoSource {
 	f64 rate;
 	HandleTable<SignalNode> nodeTable;
 	/// The live nodes in the order they were added.

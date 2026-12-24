@@ -51,28 +51,40 @@ def _make_consumer_pkg(tmp: Path, name: str, main_src: str) -> Path:
 
 
 XPLAT_MAIN = """\
+import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioStream;
 import Library.Hardware.Backends.HardwareHost;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Hid;
 import Library.Hardware.Usb;
 
-class SilentCallback implements IAudioRenderCallback {
-\t@dsp public void render(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames) {
-\t\toutLeft.tryFillRange(0.0, 0, frames);
-\t\toutRight.tryFillRange(0.0, 0, frames);
+class SilentCallback implements IAudioCallback {
+\t@dsp public void process(AudioBlock block) {
+\t\tVector<MemoryRange<f32>> outputs = block.outputs;
+\t\tfor (i64 c = 0; c < outputs.length; c += 1) {
+\t\t\toutputs[c].tryFillRange(0.0, 0, block.frames);
+\t\t}
 \t}
-
-\t@dsp public void capture(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {}
 }
 
 void main() {
 \tAudioDeviceHost ahost = AudioDeviceHost.system();
 \tAudioBackendKind ak = AudioDeviceHost.platformBackendKind();
-\tVector<AudioDeviceInfo> adevs = ahost.enumerateDevices();
-\tAudioDeviceInfo? defOut = ahost.defaultOutputDevice();
-\tAudioDeviceInfo? defIn = ahost.defaultInputDevice();
+\tVector<AudioDevice> adevs = ahost.devices();
+\tAudioDevice? defOut = ahost.defaultOutput();
+\tAudioDevice? defIn = ahost.defaultInput();
+\tif (defOut != null) {
+\t\tAudioStream stream = ahost.open(AudioStreamConfig(output = AudioEndpoint(), bufferFrames = 256), SilentCallback());
+\t\ttry {
+\t\t\tstream.start();
+\t\t\tahost.update();
+\t\t\tConsole.print(f"{stream.sampleRate} {stream.conversions.length} {stream.xrunCount} {stream.hasRealtimePriority}");
+\t\t} finally {
+\t\t\tstream.close();
+\t\t}
+\t}
 \tHardwareHost hhost = HardwareHost.system();
 \tHardwareBackendKind hk = HardwareHost.platformBackendKind();
 \tVector<HidDeviceInfo> hids = hhost.enumerateHidDevices();
@@ -161,6 +173,9 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
         table = (STDLIB / "Audio" / "tables" / "audio_formats.btrd").read_text()
         rows = re.findall(r'^@row\("(\w+)", native_(?:name|symbol) = "(\w+)", native_code = (-?\d+)\)', table, re.M)
         rows = [(symbol, code) for schema, symbol, code in rows if schema in schemas and symbol not in NOT_IN_A_HEADER]
+        if "wasapi_status" in schemas:
+            backend = (STDLIB / "Audio" / "Devices" / "WasapiBackend.btrc").read_text()
+            rows += re.findall(r"^const i64 (AUDCLNT_\w+) = (-?\d+);", backend, re.M)
         self.assertTrue(rows)
         source = folder / "codes.c"
         source.write_text(headers + "".join(
@@ -190,11 +205,14 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "live macOS CoreAudio + IOKit host test")
     def test_live_macos_coreaudio_iokit_and_virtual_dsp(self):
-        """Runs live macOS CoreAudio HAL + IOKit HID/USB enumeration plus lock-free @dsp pipeline."""
+        """Runs live macOS CoreAudio HAL + IOKit HID/USB enumeration plus a graph and a ring on a device in memory."""
         main_src = """\
 import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Devices.AudioCallbacks;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.VirtualAudio;
 import Library.Hardware.Backends.HardwareHost;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Hid;
@@ -202,60 +220,56 @@ import Library.Hardware.Usb;
 
 void main() {
 \tAudioDeviceHost ahost = AudioDeviceHost.system();
-\tVector<AudioDeviceInfo> adevs = ahost.enumerateDevices();
-\tAudioDeviceInfo? defOut = ahost.defaultOutputDevice();
-\tbool rateValid = defOut == null || (defOut.nominalSampleRate > 0.0 && defOut.preferredBufferFrames > 0);
+\tVector<AudioDevice> adevs = ahost.devices();
+\tAudioDevice? defOut = ahost.defaultOutput();
+\tbool rateValid = defOut == null || (defOut.outputs.sampleRate > 0.0 && defOut.outputs.bufferFrames > 0);
 
-\t// Deterministic VirtualAudioDeviceBackend + SignalGraphRenderCallback + SpscAudioRingBridge
-\tf64 testRate = defOut != null && defOut.nominalSampleRate > 0.0 ? defOut.nominalSampleRate : 48000.0;
-\ti64 testFrames = defOut != null && defOut.preferredBufferFrames > 0 ? Math.min(defOut.preferredBufferFrames, 256) : 128;
+\t// The same graph on a device in memory, at the rate of the real one.
+\tf64 testRate = defOut != null ? defOut.outputs.sampleRate : 48000.0;
+\ti64 testFrames = defOut != null ? Math.min(defOut.outputs.bufferFrames, 256) : 128;
 \tSignalGraph g = SignalGraph(testRate);
 \tu64 osc = g.addSineOsc(440.0, 0.5);
 \tu64 outNode = g.addOutput();
 \tg.connect(osc, outNode);
 \tg.prepare(testFrames);
-\tSignalGraphRenderCallback graphCb = SignalGraphRenderCallback(g);
-\tVirtualAudioDeviceBackend vback = VirtualAudioDeviceBackend(testRate, testFrames, 2, 2);
-\tMemoryRange<f32> bL = MemoryRange.allocate<f32>(testFrames);
-\tMemoryRange<f32> bR = MemoryRange.allocate<f32>(testFrames);
-\tf32 peak = 0.0;
-\tVirtualAudioStream vstream = VirtualAudioStream(AudioStreamConfig(), graphCb, testRate, testFrames);
+\tVirtualAudioBackend vback = VirtualAudioBackend.simple(testRate, testFrames);
+\tAudioDeviceHost vhost = AudioDeviceHost.withBackend(vback);
+\tAudioStream vstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(g));
 \ttry {
 \t\tvstream.start();
-\t\tvar (pL, pR) = vstream.pumpBlock(testFrames);
-\t\tbL.copyFrom(pL);
-\t\tbR.copyFrom(pR);
-\t\tfor (i64 i = 0; i < bL.length; i += 1) {
-\t\t\tf32 a = f32(Math.absFloat(f64(bL[i])));
-\t\t\tif (a > peak) {
-\t\t\t\tpeak = a;
-\t\t\t}
-\t\t}
-\t\tvstream.stop();
+\t\tvback.run(0.1);
 \t} finally {
 \t\tvstream.close();
 \t}
+\tf32 peak = 0.0;
+\tfor sample in vback.played("virtual", 0) {
+\t\tpeak = f32(Math.max(f64(peak), Math.absFloat(f64(sample))));
+\t}
 
-\tSpscAudioRingBridge bridge = SpscAudioRingBridge(testFrames * 2);
-\ti64 pushed = bridge.writeStereo(bL, bR, testFrames);
-\tMemoryRange<f32> pulledL = MemoryRange.allocate<f32>(testFrames);
-\tMemoryRange<f32> pulledR = MemoryRange.allocate<f32>(testFrames);
-\tbridge.render(pulledL, pulledR, testFrames);
-\tbool ringMatch = pushed == testFrames && pulledL[1] == bL[1] && bridge.underrunCount == 0;
-
-\tAudioDeviceHost vhost = AudioDeviceHost.withBackend(vback);
-\tAudioDeviceStream managed = vhost.openDefaultOutput(bridge);
+\t// A ring takes sound from this thread to the device's.
+\tVector<MemoryRange<f32>> put = [MemoryRange.allocate<f32>(testFrames), MemoryRange.allocate<f32>(testFrames)];
+\tVector<MemoryRange<f32>> taken = [MemoryRange.allocate<f32>(testFrames), MemoryRange.allocate<f32>(testFrames)];
+\tg.processBlock(put[0], put[1], testFrames);
+\tAudioRing ring = AudioRing(2, testFrames * 2);
+\ti64 pushed = ring.put(put, testFrames);
+\tbool ringMatch = pushed == testFrames && ring.take(taken, testFrames) == testFrames && taken[0][1] == put[0][1] && taken[1][1] == put[1][1];
+\tRingCallback managed = RingCallback(ring);
+\tAudioStream rstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), managed);
 \ttry {
-\t\tmanaged.start();
-\t\tmanaged.stop();
+\t\tring.put(put, testFrames);
+\t\tring.put(put, testFrames);
+\t\trstream.start();
+\t\tvback.run(1.5 * f64(testFrames) / testRate);
+\t\tringMatch = ringMatch && managed.underrunCount == 0 && ring.available == testFrames;
+\t\trstream.stop();
 \t} finally {
-\t\tmanaged.close();
+\t\trstream.close();
 \t}
 
 \tHardwareHost hhost = HardwareHost.system();
 \tVector<HidDeviceInfo> hids = hhost.enumerateHidDevices();
 \tVector<UsbDeviceInfo> usbs = hhost.enumerateUsbDevices();
-\tConsole.print(f"{ahost.backend.name}|{rateValid}|{peak > 0.1}|{ringMatch}|{hhost.hidProvider.name}|{hhost.usbProvider.name}|{adevs.length >= 0}|{hids.length >= 0}|{usbs.length >= 0}");
+\tConsole.print(f"{ahost.backend.name}|{rateValid}|{peak > 0.1}|{ringMatch}|{hhost.hidProvider.name}|{hhost.usbProvider.name}|{adevs.length > 0 == (defOut != null || ahost.defaultInput() != null)}|{hids.length >= 0}|{usbs.length >= 0}");
 }
 """
         with tempfile.TemporaryDirectory() as td:
@@ -268,32 +282,31 @@ void main() {
             self.assertEqual(proc.stdout.strip(), "CoreAudio|true|true|true|IOKit HID|IOKit USB|true|true|true")
 
     def test_closes_and_dsp_effect_guarantees(self):
-        """Static checks: unclosed AudioDeviceStream -> E0141; allocating @dsp render -> E0136."""
+        """Static checks: an unclosed AudioStream -> E0141; allocating @dsp render -> E0136."""
         leak_src = """\
-import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.VirtualAudio;
 
-class QuietCb implements IAudioRenderCallback {
-\t@dsp public void render(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames) {}
-\t@dsp public void capture(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {}
+class QuietCb implements IAudioCallback {
+\t@dsp public void process(AudioBlock block) {}
 }
 
 void main() {
-\tVirtualAudioDeviceBackend vb = VirtualAudioDeviceBackend(48000.0, 128);
-\tAudioDeviceHost host = AudioDeviceHost.withBackend(vb);
-\tAudioDeviceStream leaked = host.openDefaultOutput(QuietCb());
+\tAudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
+\tAudioStream leaked = host.open(AudioStreamConfig(output = AudioEndpoint()), QuietCb());
 \tleaked.start();
 }
 """
         bad_dsp_src = """\
-import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioBlock;
 
-class BadAllocCb implements IAudioRenderCallback {
-\t@dsp public void render(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames) {
+class BadAllocCb implements IAudioCallback {
+\t@dsp public void process(AudioBlock block) {
 \t\tVector<f32> illegal = Vector<f32>();
 \t\tillegal.push(0.0);
 \t}
-\t@dsp public void capture(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {}
 }
 
 void main() {}

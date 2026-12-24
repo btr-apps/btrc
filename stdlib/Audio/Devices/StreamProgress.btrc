@@ -1,19 +1,7 @@
 //! StreamProgress: what the audio thread of a stream tells the other threads, without a lock on either side.
 
+import Library.Audio.Devices.AudioBlock;
 import Library.Core.Atomic;
-
-/// One frame of a stream and the moment it passes the speaker or the microphone.
-public struct AudioStreamTime {
-	/// Counted from the first frame of the stream.
-	public i64 frame = 0;
-	/// On the system's monotonic clock; zero while the device hasn't reported a time.
-	public i64 nanoseconds = 0;
-
-	@inline @noThrow public AudioStreamTime(i64 frame = 0, i64 nanoseconds = 0) {
-		self.frame = frame;
-		self.nanoseconds = nanoseconds;
-	}
-}
 
 /// The latest time of a device's clock. One audio thread sets it, any thread reads it.
 class DeviceTime {

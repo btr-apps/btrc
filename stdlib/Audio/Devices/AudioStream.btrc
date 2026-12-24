@@ -229,11 +229,11 @@ public class AudioStream {
 	/// Starts the callback. The sound fades in over a few milliseconds.
 	public void start() {
 		self.requireOpen();
+		if (self.isLost) {
+			throw StateError("the audio stream lost its device; AudioDeviceHost.update starts it again when there is one");
+		}
 		if (self.isStarted) {
 			return;
-		}
-		if (self.isLost) {
-			throw StateError("the audio stream lost its device");
 		}
 		self.startDevices();
 		self.isStarted = true;
@@ -291,7 +291,12 @@ public class AudioStream {
 	private bool runsOn(AudioDevice? output, AudioDevice? input) {
 		StreamRoute? route = self.route;
 		DeviceStream? device = self.device;
-		return route != null && device != null && !self.isLost && StreamRoute.isSame(route.output, output) && StreamRoute.isSame(route.input, input) && (output == null || output.outputs.sampleRate == device.format.deviceRate);
+		if (route == null || device == null || self.isLost || !StreamRoute.isSame(route.output, output) || !StreamRoute.isSame(route.input, input)) {
+			return false;
+		}
+		// A backend may list another rate than the one it opened the device with. Either is what the stream was made for.
+		AudioDevice? opened = route.output;
+		return output == null || opened == null || output.outputs.sampleRate == device.format.deviceRate || output.outputs.sampleRate == opened.outputs.sampleRate;
 	}
 
 	private void startDevices() {
