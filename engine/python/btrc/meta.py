@@ -270,13 +270,15 @@ def escape_byte(pattern: str, byte: int, where: str) -> str:
     return re.sub(r"\{\{|\}\}|\{(\w+)\}", replace, pattern)
 
 
-def byte_escapes(declaration: Declaration, name: str, cores: dict) -> tuple[str, ...] | None:
-    """How a target writes each of the 256 byte values in a `String` parameter."""
+def byte_escapes(declaration: Declaration, name: str, templates: dict) -> tuple[str, ...] | None:
+    """How a target writes each of the 256 byte values in a `String` parameter. One that writes none needs no `@escape`."""
     escapes = declaration.all("escape")
     if len(escapes) > 1:
         raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
     if not escapes:
-        if any(parameter.takes == "String" for feature in cores.values() for parameter in feature.parameters):
+        if any(parameter.takes == "String" and f"{{{parameter.name}" in text
+               for feature, written in templates.values() for parameter in feature.parameters
+               for each in written for emit in each.all("emit") for text in (emit.text(), *emit.named.values())):
             raise LanguageError(f"{declaration.where}: {name} needs @escape for `String` parameters")
         return None
     texts = escapes[0].texts()
