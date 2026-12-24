@@ -4,7 +4,7 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 `@callable` and `@synthesized(cell)` templates.
 """
 
-from . import flow_analysis, layout
+from . import flow_analysis, layout, releases
 from .inference import Core
 from .loader import HELPER
 from .symbol_table import CheckError, Local
@@ -133,6 +133,34 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
     return fill_cell(writer, local.type, "declareBox", name=raw)
 
 
+def chosen(writer, core: Core, emit, name: str = ""):
+    """The template of a node: its main one or the one with this name, or the form of it that the node needs."""
+    if name:  # what an object's table has for an @inline method raises the realtime depth, if that can matter
+        entered = emit.named.get(f"{name}Entered") if writer.fn_hooks and core.values else None
+        body = next((value for each, value in zip(core.feature.parameters, core.values or ()) if each.has("body")), [])
+        enters = entered and (writer.preconditions or writer.postconditions
+                              or releases.may_release(writer.types, writer.borrowed_locals, body))
+        return entered if enters else emit.named.get(name)
+    function = releases.called(core)
+    form = function.get("inline") and ("entry" if function.get("entry") else "inline")
+    if "calling" in emit.named and any(map(releases.runs_functions, flow_analysis.every(core))):
+        form = "calling"
+    return emit.named.get(form) or emit.named.get(writer.profile_tpl, emit.template)
+
+
+def hooks(writer, promised) -> dict[str, list[str]]:
+    """The lines that code has first and last for the effects that it promises, such as raising the realtime depth."""
+    found: dict[str, list[str]] = {"enter": [], "leave": []}
+    for each in writer.target.language.features:
+        if each.forbids and each.kind in writer.target.language.effect_kinds and promised(each):
+            emit = writer.target.emits.get(each.name, [None])[-1]
+            if emit is not None and found.keys() <= emit.named.keys():
+                writer.includes.update(emit.includes)
+                for name, lines in found.items():
+                    lines.append(emit.named[name].fill(lambda s: writer.helper(s.named)))
+    return found
+
+
 def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     """Emits a hoisted closure or function-value thunk and returns its expression."""
     sep = writer.target.separator
@@ -148,6 +176,8 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         return text, value.precedence, value.operator
 
     if core.feature.callable in ("reference", "bound"):
+        promises = releases.called(core).get("promises", ())
+        extra = dict(zip(("before", "after"), hooks(writer, lambda each: each.name in promises).values()))
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
     body_core = next(v for p, v in zip(core.feature.parameters, core.values) if p.has("body"))
@@ -165,18 +195,8 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     writer.loops, writer.temporaries, writer.hoisted, writer.handlers = [(0, 0, False)], 0, {}, []
     writer.preconditions, writer.postconditions, writer.pre_done = [], [], False
     writer.pending_locals, writer.defer_locals, writer.fn_params, writer.saved_emitted = [], False, [], {}
-    writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved = [], [], False, None
-    c_enter: list[str] = []
-    if c_forbids := core.closure.get("forbids"):
-        for ef in writer.target.language.features:
-            if (ef.forbids and ef.kind in writer.target.language.effect_kinds and frozenset(ef.forbids) <= c_forbids
-                    and ef.name in writer.target.emits):
-                e_emit = writer.target.emits[ef.name][-1]
-                if "enter" in e_emit.named and "leave" in e_emit.named:
-                    writer.includes.update(e_emit.includes)
-                    c_enter.append(e_emit.named["enter"].fill(lambda s: writer.helper(s.named)))
-                    writer.fn_leave.append(e_emit.named["leave"].fill(lambda s: writer.helper(s.named)))
-    writer.fn_entered = bool(c_enter)
+    c_enter, leave = hooks(writer, lambda each: {*each.forbids} <= {*(core.closure.get("forbids") or ())}).values()
+    writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved = [], leave, bool(c_enter), None
     writer.return_type = None if writer.types[r_type].void else r_type
     writer.env_map = {cap: fill_cell(writer, cap.type, "envRead", register=False, name=f"c{sep}{i}")
                       for i, cap in enumerate(captures)}

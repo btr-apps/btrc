@@ -281,32 +281,6 @@ irreducible ensuresDeclaration;
 	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
 	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
 irreducible ensuresMember;
-@emit("")
-irreducible blockIo;
-@emit("")
-irreducible blockGpuWait;
-@emit("")
-irreducible blockThreadWait;
-@emit("")
-irreducible blockCompute;
-@emit("")
-irreducible blockSpawn;
-@emit("")
-irreducible noThrowEffect;
-@emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
-irreducible realtimeEffect;
-@emit("")
-irreducible allocNoneEffect;
-@emit("")
-irreducible allocArenaEffect;
-@emit("")
-irreducible uiEffect;
-@emit("")
-irreducible blockingEffect;
-@emit("")
-irreducible allocatesEffect;
-@emit("")
-irreducible arenaAllocatesEffect;
 
 // The program's own `main` defines the thread-local error/realtime state, process args, and cycle collector.
 @emit("{helper.entryState}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}",
@@ -478,7 +452,8 @@ irreducible destructor;
 // A method. `{name}__direct__` is its code. `{name}` is how it is called on an object: through
 // the object's class, whose table has the method that the object's own class has for it at
 // `place`. It takes any object, so a call needs no cast. `direct` is the name of a method that
-// can't be replaced.
+// can't be replaced. An `@inline` method is code of its caller, so with effects its code is `{name}__inline__`, and
+// `{name}__direct__`, which the table has, does what a method with these effects does first and last.
 @when(R, void)
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -486,7 +461,9 @@ irreducible destructor;
 	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	inlineDeclarationsEntered = "static inline void {name}__inline__(void *self__{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline void {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n}}")
 irreducible method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
@@ -495,7 +472,9 @@ irreducible method;
 	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	inlineDeclarationsEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{result} result__ = {name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n\treturn result__;\n}}")
 irreducible method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
@@ -508,10 +487,21 @@ irreducible method;
 irreducible genericMethod;
 
 // A method that replaces one has only its code: a call names the method that it replaces.
+@when(R, void)
+@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });",
+	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
+	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	inlineDeclarationsEntered = "static inline void {name}__inline__(void *self__{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__",
+	inlineHelpersEntered = "static inline void {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n}}")
+irreducible overrideMethod;
+
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
-	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	inlineDeclarationsEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__",
+	inlineHelpersEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{result} result__ = {name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n\treturn result__;\n}}")
 irreducible overrideMethod;
 
 @when(R, void)
@@ -789,11 +779,11 @@ irreducible read;
 irreducible member;
 @emit("{function}({arguments:, })")
 irreducible call;
-@emit("{method}({object}{arguments+:, })")
+@emit("{method}({object}{arguments+:, })", entry = "{method}__direct__({object}{arguments+:, })")
 irreducible callMethod;
-@emit("{method}__direct__({self}{arguments+:, })")
+@emit("{method}__direct__({self}{arguments+:, })", inline = "{method}({self}{arguments+:, })")
 irreducible callInherited;
-@emit("{method}({variable}{arguments+:, })")
+@emit("{method}({variable}{arguments+:, })", entry = "{method}__direct__({variable}{arguments+:, })")
 irreducible callOn;
 @emit("{function}({arguments:, })")
 irreducible callStatic;
@@ -865,35 +855,35 @@ irreducible blockLambda;
 irreducible blockLambda;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\t{function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{function}({P.argName:, });{after+:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible functionValue;
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\treturn {function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{R} result__ = {function}({P.argName:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible functionValue;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\t{function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{function}({P.argName:, });{after+:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible staticMethodValue;
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\treturn {function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{R} result__ = {function}({P.argName:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible staticMethodValue;
 @when(O, referenceCounted) @when(R, void)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{method}(env__->receiver__{P.argName+:, });{after+:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @when(O, referenceCounted)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}(env__->receiver__{P.argName+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
-@emit("{field}({object})")
+@emit("{field}({object})", entry = "{field}__direct__({object})")
 irreducible readProperty;
-@emit("{field}({object}, {value})")
+@emit("{field}({object}, {value})", entry = "{field}__direct__({object}, {value})")
 irreducible writeProperty;
 
 // Writes a number that snprintf made. A locale can put another sign than a point into it, of several bytes even.
