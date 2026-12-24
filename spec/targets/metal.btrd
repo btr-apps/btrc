@@ -41,6 +41,26 @@ type Mat3;
 @when(T, f32, f16) @emit("{T}4x4", eq = "btrc_qeq_{name}",
 	helpers = "static inline bool btrc_qeq_{name}({T}4x4 a, {T}4x4 b) {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]) && all(a[3] == b[3]);\n}}")
 type Mat4;
+@when(T, vector) @emit("all(a_q.items[i_q] == b_q.items[i_q])") helper equalItem<T>;
+@when(T, matrix, struct, array) @emit("{T.eq}(a_q.items[i_q], b_q.items[i_q])") helper equalItem<T>;
+@emit("a_q.items[i_q] == b_q.items[i_q]") helper equalItem<T>;
+@emit("{name}", layouts = "struct {name} {{\n\t{T} items[{N}];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static inline bool btrc_qeq_{name}({name} a_q, {name} b_q) {{\n\tfor (int i_q = 0; i_q < {N}; i_q++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
+type FixedArray;
+@emit("btrc_qfill_{FixedArray<T,N>}({value})", init = "{FixedArray<T,N>}{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} btrc_qfill_{FixedArray<T,N>}({T} value_q) {{\n\t{FixedArray<T,N>} made_q;\n\tfor (int i_q = 0; i_q < {length}; i_q++) {{\n\t\tmade_q.items[i_q] = value_q;\n\t}}\n\treturn made_q;\n}}")
+irreducible arrayFill;
+
+// A constant array is stored once, in the memory of constants, and an index reads one element there.
+
+@when(T, array) @emit("", declarations = "constant {type} {name} = {value.init};") irreducible constant;
+@when(T, vector, matrix, struct) @emit("", declarations = "#define {name} ({value})") irreducible constant;
+@emit("", declarations = "#define {name} (({type})({value}))") irreducible constant;
+@when(T, array) @emit("", staticDecls = "constant {type} {enclosing}_q{name} = {value.init};") irreducible staticConstant;
+@when(T, vector, matrix, struct) @emit("", staticDecls = "#define {enclosing}_q{name} ({value})")
+irreducible staticConstant;
+@emit("", staticDecls = "#define {enclosing}_q{name} (({type})({value}))") irreducible staticConstant;
+
 @emit("const device {T}*") type ReadBuffer;
 @emit("device {T}*") type ReadWriteBuffer;
 @emit("device {T}*") type WriteBuffer;

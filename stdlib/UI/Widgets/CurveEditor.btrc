@@ -2,12 +2,12 @@
 //! + `Canvas` + mounted draggable control-point handle nodes, with zero-alloc `@realtime` evaluation.
 
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Virtual.ViewportMode;
 
 const i64 MAX_CURVE_POINTS = 32;
 const f64 MIN_POINT_DX = 0.004;
@@ -84,7 +84,7 @@ public class CurveEditor implements IUiWidget {
 			host.tree.setGridPlacement(hBtn, 0, 0, 1, 1);
 			host.tree.setZIndex(hBtn, 10 + i);
 			host.tree.setPreferredSize(hBtn, CURVE_HANDLE_HIT_SIZE, CURVE_HANDLE_HIT_SIZE);
-			host.tree.setCornerRadius(hBtn, f64(radiusPx(RadiusToken.Full)));
+			host.tree.setCornerRadius(hBtn, f64(radiusPx(Corner.Full)));
 			host.tree.setVisible(hBtn, false);
 			host.appendChild(stage, hBtn);
 			self.handleNodes[i] = hBtn;

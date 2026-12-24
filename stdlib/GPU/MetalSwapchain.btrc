@@ -12,19 +12,19 @@ import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
+import Library.GPU.RawMetalCA;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 
 const i32 MTL_MAX_SWAPCHAIN_DIM = 16384;
 const i64 MTL_SWAPCHAIN_ROW_ALIGN = 256;
 
-/// The layer and the drawables of a `MetalSwapchain`. The device can hold it: it needs no `close`.
+/// The layer and the drawables of a `MetalSwapchain`. The device holds it too, and closes it if the program doesn't.
 class MetalSwapchainState {
 	MetalObjects objects;
-	MetalAutoreleaseHelper poolHelper;
-	MtlObject mtlQueue;
 	MetalQueueTracker queueTracker;
-	MetalInvocationBridge bridge;
+	// These two are null once the swapchain is closed.
+	MetalInvocationBridge? bridge;
 	MtlObject? caLayer;
 	bool adoptedExternalLayer;
 	SwapchainDesc desc;
@@ -32,32 +32,24 @@ class MetalSwapchainState {
 	// By frame: the drawable, until it's on its way to the display.
 	Vector<MtlObject?> drawables;
 
-	MetalSwapchainState(MetalObjects objects, GpuResourceTable resources, MetalAutoreleaseHelper poolHelper, MtlObject device, MtlObject queue, MetalQueueTracker queueTracker, MetalInvocationBridge bridge, SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	/// It needs an autorelease pool and an open `CATransaction`.
+	MetalSwapchainState(MetalObjects objects, GpuResourceTable resources, MtlObject device, MetalQueueTracker queueTracker, MetalInvocationBridge bridge, SwapchainDesc desc, u64 nativeSurfaceHandle) {
 		if (desc.format != GpuFormat.BGRA8Unorm && desc.format != GpuFormat.BGRA8UnormSrgb && desc.format != GpuFormat.RGBA16Float && desc.format != GpuFormat.RGB10A2Unorm) {
 			throw InvalidArgumentError("MetalSwapchain requires BGRA8Unorm, BGRA8UnormSrgb, RGBA16Float, or RGB10A2Unorm format");
 		}
 		if (desc.width > MTL_MAX_SWAPCHAIN_DIM || desc.height > MTL_MAX_SWAPCHAIN_DIM) {
 			throw InvalidArgumentError("MetalSwapchain dimensions exceed maximum Metal texture dimension");
 		}
-		MtlObject? layer = null;
-		f64 rateHz = 0.0;
-		PoolRef? pool = poolHelper.pushPool();
-		try {
-			layer = nativeSurfaceHandle != 0 ? bridge.adoptNativeObject(nativeSurfaceHandle) : bridge.newObjcObject("CAMetalLayer");
-			if (layer == null) {
-				throw StateError("MetalSwapchain failed to create or adopt CAMetalLayer");
-			}
-			rateHz = desc.rateOrDisplay(desc.refreshRateHz > 0.0 ? null : bridge.displayRateHz(layer));
-			bridge.configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
-		} finally {
-			poolHelper.drainPool(pool);
+		MtlObject? layer = nativeSurfaceHandle != 0 ? bridge.adoptNativeObject(nativeSurfaceHandle) : bridge.newObjcObject("CAMetalLayer");
+		if (layer == null) {
+			throw StateError("MetalSwapchain failed to create or adopt CAMetalLayer");
 		}
+		f64 rateHz = desc.rateOrDisplay(desc.refreshRateHz > 0.0 ? null : bridge.displayRateHz(layer));
+		bridge.configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
 		FrameRing ring = FrameRing(resources, desc, rateHz, queueTracker.finishTimes);
 		Vector<MtlObject?> drawables = Vector<MtlObject?>(i64(desc.bufferCount));
 		drawables.resize(i64(desc.bufferCount), null);
 		self.objects = objects;
-		self.poolHelper = poolHelper;
-		self.mtlQueue = queue;
 		self.queueTracker = queueTracker;
 		self.bridge = bridge;
 		self.caLayer = layer;
@@ -80,52 +72,54 @@ class MetalSwapchainState {
 		}
 	}
 
-	@inline @realtime bool isClosed { get => self.ring.closed || self.objects.closed; }
+	@inline @realtime bool isClosed { get => self.ring.closed; }
+
+	private MetalInvocationBridge requireBridge() {
+		MetalInvocationBridge? bridge = self.bridge;
+		if (bridge == null) {
+			throw StateError("the swapchain is closed");
+		}
+		return bridge;
+	}
 
 	private MtlObject requireLayer() {
 		MtlObject? layer = self.caLayer;
-		if (self.isClosed || layer == null) {
+		if (layer == null) {
 			throw StateError("the swapchain is closed");
 		}
 		return layer;
 	}
 
 	u64 layerHandle() {
-		MtlObject? layer = self.caLayer;
-		return self.isClosed || layer == null ? 0 : self.bridge.objectRawHandle(layer);
+		return self.caLayer?.rawAddress() || 0;
 	}
 
 	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
-		MtlObject layer = self.requireLayer();
+		MetalInvocationBridge bridge = self.requireBridge();
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
-		i64 done = Math.max(completedFence, self.queueTracker.pollCompleted());
+		i64 done = self.ring.lastDone(completedFence, self.queueTracker.pollCompleted());
 		if (!self.ring.hasFree(done)) {
 			return null;
 		}
-		MtlObject? drawable = null;
-		MtlObject? texture = null;
-		PoolRef? pool = self.poolHelper.pushPool();
+		PoolRef? pool = self.queueTracker.pools.pushPool();
 		try {
-			MtlObject? next = self.bridge.nextMetalDrawable(layer);
-			if (next != null) {
-				drawable = next;
-				texture = self.bridge.drawableTexture(next);
+			MtlObject? drawable = bridge.nextMetalDrawable(self.requireLayer());
+			MtlObject? texture = drawable == null ? null : bridge.drawableTexture(drawable);
+			if (drawable == null || texture == null) {
+				self.ring.stream.recordDroppedFrame();
+				return null;
 			}
+			SwapchainFrame? frame = self.ring.acquire(done, nowNs);
+			if (frame != null) {
+				self.objects.texture(frame.textureId).texture = texture;
+				self.drawables[i64(frame.slotIndex)] = drawable;
+			}
+			return frame;
 		} finally {
-			self.poolHelper.drainPool(pool);
+			self.queueTracker.pools.drainPool(pool);
 		}
-		if (drawable == null || texture == null) {
-			self.ring.stream.recordDroppedFrame();
-			return null;
-		}
-		SwapchainFrame? frame = self.ring.acquire(done, nowNs);
-		if (frame != null) {
-			self.objects.texture(frame.textureId).texture = texture;
-			self.drawables[i64(frame.slotIndex)] = drawable;
-		}
-		return frame;
 	}
 
 	void requireAcquired(SwapchainFrame frame) {
@@ -136,47 +130,45 @@ class MetalSwapchainState {
 	/// The drawable of `frame`, for the command buffer that shows it. `present` then only notes the frame's time.
 	MtlObject? takeDrawable(SwapchainFrame frame) {
 		self.requireAcquired(frame);
-		i64 at = i64(frame.slotIndex);
-		MtlObject? drawable = self.drawables[at];
-		self.drawables[at] = null;
+		MtlObject? drawable = self.drawables[i64(frame.slotIndex)];
+		self.forget(frame);
 		return drawable;
+	}
+
+	/// Whether no command buffer shows `frame` yet. In a function of its own, so nothing here holds the drawable for
+	/// longer than the caller's pool lasts.
+	private bool hasDrawable(SwapchainFrame frame) {
+		return self.drawables[i64(frame.slotIndex)] != null;
 	}
 
 	void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
 		self.requireLayer();
 		self.ring.requirePresent(frame, submittedFence, nowNs);
-		MtlObject? drawable = self.takeDrawable(frame);
-		if (drawable != null) {
+		if (self.hasDrawable(frame)) {
+			PoolRef? pool = self.queueTracker.pools.pushPool();
 			try {
-				self.show(drawable);
+				self.queueTracker.commitAsync(self.queueTracker.newCommandBuffer(), 0, self.takeDrawable(frame));
 			} catch (IError err) {
 				self.ring.refused(frame, submittedFence);
 				self.forget(frame);
 				throw err;
+			} finally {
+				self.queueTracker.pools.drainPool(pool);
 			}
 		}
 		self.ring.presented(frame, submittedFence, nowNs);
-		self.forget(frame);
-	}
-
-	private void show(MtlObject drawable) {
-		PoolRef? pool = self.poolHelper.pushPool();
-		try {
-			MtlObject? made = MTLCommandQueue_commandBuffer(self.mtlQueue);
-			if (made == null) {
-				throw StateError("MTLCommandQueue.commandBuffer returned null");
-			}
-			self.queueTracker.commitAsync(made, 0, drawable);
-		} finally {
-			self.poolHelper.drainPool(pool);
-		}
 	}
 
 	/// The layer takes back a drawable that nobody shows, as soon as nothing holds it.
 	void cancel(SwapchainFrame frame) {
 		if (!self.isClosed && frame.isAcquired) {
 			self.ring.cancel(frame);
-			self.forget(frame);
+			PoolRef? pool = self.queueTracker.pools.pushPool();
+			try {
+				self.forget(frame);
+			} finally {
+				self.queueTracker.pools.drainPool(pool);
+			}
 		}
 	}
 
@@ -189,24 +181,36 @@ class MetalSwapchainState {
 
 	/// The next drawables have the new size. Frames that are still on their way keep theirs.
 	void resize(i32 width, i32 height) {
-		MtlObject layer = self.requireLayer();
+		MetalInvocationBridge bridge = self.requireBridge();
 		if (!self.ring.requireResize(width, height, MTL_MAX_SWAPCHAIN_DIM)) {
 			return;
 		}
-		PoolRef? pool = self.poolHelper.pushPool();
+		PoolRef? pool = self.queueTracker.pools.pushPool();
 		try {
-			self.bridge.setLayerDrawableSizeAtomic(layer, f64(width), f64(height));
+			bridge.setLayerDrawableSizeAtomic(self.requireLayer(), f64(width), f64(height));
+			self.makeEntries(width, height);
 		} finally {
-			self.poolHelper.drainPool(pool);
+			self.queueTracker.pools.drainPool(pool);
 		}
-		self.makeEntries(width, height);
 		self.ring.resized(width, height);
 	}
 
+	/// Without the transaction, Core Animation would keep the layer until the thread's run loop turns, and a program
+	/// without a window has none.
 	@noThrow void close() {
 		if (self.ring.closed) {
 			return;
 		}
+		try {
+			CATransaction_begin();
+			PoolRef? pool = self.queueTracker.pools.pushPool();
+			self.letGo();
+			self.queueTracker.pools.drainPool(pool);
+			CATransaction_commit();
+		} catch (IError ignored) {}
+	}
+
+	@noThrow private void letGo() {
 		for frame in self.ring.frames {
 			self.objects.swapchains.drop(frame.textureId.bits);
 			self.objects.textures.drop(frame.textureId.bits);
@@ -216,6 +220,7 @@ class MetalSwapchainState {
 			self.drawables.clear();
 		} catch (IError ignored) {}
 		self.caLayer = null;
+		self.bridge = null;
 	}
 }
 
@@ -248,7 +253,7 @@ public class MetalSwapchain implements IGpuSwapchain {
 		return self.state.acquireNextDrawable(completedFence, nowNs);
 	}
 
-	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
 		self.state.present(frame, submittedFence, nowNs);
 	}
 

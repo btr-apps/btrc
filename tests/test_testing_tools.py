@@ -632,7 +632,7 @@ void main() {
 """, UI), ["true passes 0", "false goals_failed 1", "false goals_failed 1", "false monkey_did_nothing"])
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Widgets.ListView;
@@ -667,7 +667,7 @@ void main() {
 			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
 			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
-			u32 accent = themeColorRgba(ThemeMode.Dark, ColorToken.Accent);
+			u32 accent = themeColorRgba(ThemeMode.Dark, Ink.Accent);
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
 			Console.print(f"{picked != null && picked.bgRgba == accent} {other != null && other.bgRgba == accent}");
@@ -753,7 +753,7 @@ void main() {
 """, UI), [f"{name}: true false, true false true, true false" for name in ("list", "grid", "strip", "tree", "log")] + ["0"])
 
     def test_a_click_reaches_the_container_it_is_in(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
 import Library.UI.Inspection;
 
 u64 inside(UiSession session, u64 parent, ControlKind kind, string tag) {

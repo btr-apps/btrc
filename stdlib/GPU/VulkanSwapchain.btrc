@@ -442,7 +442,7 @@ class VulkanSwapchainState {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
 		self.submits.poll();
-		i64 done = Math.max(completedFence, self.submits.finishedTicket);
+		i64 done = self.ring.lastDone(completedFence, self.submits.finishedTicket);
 		if (!self.ring.hasFree(done)) {
 			return null;
 		}
@@ -689,7 +689,7 @@ public class VulkanSwapchain implements IGpuSwapchain {
 		return self.state.acquireNextDrawable(completedFence, nowNs);
 	}
 
-	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
 		self.state.present(frame, submittedFence, nowNs);
 	}
 

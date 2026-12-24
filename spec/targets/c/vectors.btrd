@@ -1,5 +1,5 @@
 //! ISO C11 companion templates for `f16`/`bf16`, aligned SIMD lane vectors, matrices,
-//! swizzles, `@dsp`, and CPU fallbacks for `@gpu(...)` declarations.
+//! swizzles, `@dsp`, CPU fallbacks for `@gpu(...)` declarations, and fixed arrays.
 
 // 16-bit float types stored as `uint16_t` with strict-aliasing-safe IEEE-754 RNE helpers.
 
@@ -831,6 +831,79 @@ irreducible gpuPixel4;
 @partial irreducible workgroupBarrier;
 @partial irreducible discardPixel;
 
+// Fixed arrays: a struct around a C array, so that assigning one, passing it and returning it copy it.
+
+@when(T, struct, vector, matrix, array) @emit("{T.eq}(a__.items[i__], b__.items[i__])")
+helper equalItem<T>;
+@when(T, f16) @emit("{helper.f16ToF32}(a__.items[i__]) == {helper.f16ToF32}(b__.items[i__])")
+helper equalItem<T>;
+@when(T, bf16) @emit("{helper.bf16ToF32}(a__.items[i__]) == {helper.bf16ToF32}(b__.items[i__])")
+helper equalItem<T>;
+@emit("a__.items[i__] == b__.items[i__]")
+helper equalItem<T>;
+
+@when(T, referenceCounted)
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
+	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tvalue.items[i__] = {T.keep}(value.items[i__]);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.drop}(value.items[i__]);\n\t}}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.visit}(value.items[i__], cb__, ctx__);\n\t}}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", hash = "{name}__hash__", empty = "({name}){{ 0 }}",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} temporary__{n} = {{ 0 }};",
+	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
+@include("stdint.h")
+type FixedArray;
+
+@when(T, structuralEq)
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
+	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}\n\nstatic inline bool {name}__eq__({name} a__, {name} b__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}",
+	hash = "{name}__hash__", eq = "{name}__eq__")
+@include("stdbool.h", "stdint.h")
+type FixedArray;
+
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
+	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
+	hash = "{name}__hash__")
+@include("stdint.h")
+type FixedArray;
+
+@when(T, array)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible field;
+@when(T, array)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible uninitializedField;
+
+// A module's constant is defined once in the program, in the module's own file.
+@when(T, array)
+@emit("const {type} {name} = {name}__init;", declarations = "#define {name}__init {value.init}\nextern const {type} {name};")
+irreducible constant;
+@when(T, array)
+@emit("", statics = "const {type} {enclosing}__{name} = {enclosing}__{name}__init;",
+	staticDecls = "#define {enclosing}__{name}__init {value.init}\nextern const {type} {enclosing}__{name};")
+irreducible staticConstant;
+
+@emit("({FixedArray<T,N>}){{ {{ {items:, } }} }}", init = "{{ {{ {items.init:, } }} }}")
+irreducible arrayLiteral;
+@when(T, referenceCounted)
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	into = "*btrc__fill__into__{FixedArray<T,N>}(&{place}, {value})", init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} *btrc__fill__into__{FixedArray<T,N>}({FixedArray<T,N>} *made, {T} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade->items[i__] = i__ == 0 ? value : {T.keep}(value);\n\t}}\n\treturn made;\n}}\n\nstatic inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\treturn *btrc__fill__into__{FixedArray<T,N>}(&made, value);\n}}")
+irreducible arrayFill;
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	into = "*btrc__fill__into__{FixedArray<T,N>}(&{place}, {value})", init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} *btrc__fill__into__{FixedArray<T,N>}({FixedArray<T,N>} *made, {T} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade->items[i__] = value;\n\t}}\n\treturn made;\n}}\n\nstatic inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\treturn *btrc__fill__into__{FixedArray<T,N>}(&made, value);\n}}")
+irreducible arrayFill;
+@emit("{values}.items[{index}]")
+irreducible arrayElement;
+@emit("{values}.items[{index}]")
+irreducible arrayElementI;
+@emit("({array}).items")
+irreducible arrayStart;
+@emit("{FixedArray<T,N>.eq}({a}, {b})")
+irreducible arrayEqual;
+@emit("({helper.raise}({value}, btrc__report__{fn}__), ({T}){{ 0 }})",
+	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
+irreducible raised;
 // Shader math that host code shares: see spec/language/gpu.btrd.
 
 @when(T, f16, bf16) @partial irreducible fusedMultiplyAdd;

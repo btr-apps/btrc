@@ -5,7 +5,6 @@
 //! pixels out in one bulk `NSData.getBytes:length:` copy — zero C shims and zero Screen Recording permission.
 
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
@@ -111,7 +110,7 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 	MemoryRange<u8> rawBuf = MemoryRange.allocate<u8>(needLen);
 	NSData_getBytes_length(rawData, rawBuf);
 
-	u32 canvasBg = themeColorRgba(theme, ColorToken.Canvas);
+	u32 canvasBg = themeColorRgba(theme, Ink.Canvas);
 	i64 bgR = i64(rgbaR(canvasBg));
 	i64 bgG = i64(rgbaG(canvasBg));
 	i64 bgB = i64(rgbaB(canvasBg));

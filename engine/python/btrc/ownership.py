@@ -10,6 +10,7 @@ from . import closes, layout, releases
 from .flow_analysis import declared, every, variable, within
 from .inference import Core
 from .loader import HELPER, VALUE
+from .lowering import repeatable
 from .reader import Parameter
 from .symbol_table import CheckError, Local, UserType, Word
 from .templates import Emit, Slot
@@ -243,6 +244,23 @@ def returned(writer, core: Core) -> Local | bool:
     value = next((v for p, v in zip(core.feature.parameters, core.values) if p.has("result")), None)
     local = variable(writer.source(value)) if isinstance(value, Core) else None
     return bool(local) and not local.boxed and any(local in scope for scope in writer.scopes) and local
+
+
+def place(writer, core: Core, emit) -> None:
+    """Has a value that is stored be made in its place, if it has an `into` template and the place can be read twice.
+    An array of equal elements would be on the stack twice before it is stored."""
+    where = emit.named.get("place")
+    value = writer.source(core.values[-1]) if where and where.slots and isinstance(core.values[-1], Core) else None
+    if value is not None and "into" in writer.target.emit(value, writer.types).named and all(
+            repeatable(writer.types, each) for each in core.values[:-1] if isinstance(each, Core)):
+        writer.places[id(value)] = where.fill(lambda slot: writer.slot(core, slot)[0])
+
+
+def stays(writer, core: Core) -> bool:
+    """Whether what a return gives is in a variable of the function that nothing which ends there can change."""
+    local = next((variable(v) for p, v in zip(core.feature.parameters, core.values) if p.has("result")), None)
+    return bool(writer.moved) or local is not None and not (
+        local.module or local.boxed or local.by_ref or writer.types[local.type].reference_counted)
 
 
 def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:

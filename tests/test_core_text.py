@@ -923,12 +923,12 @@ i32 main(Vector<string> args) {
         photo = b"II*\0" + (8).to_bytes(4, "little") + b"\1\0" + struct.pack("<HHII", 0x010E, 2, len(caption), 26) + bytes(4) + caption
         lines = self.run_program("Caption", f"""
 import Library.Core.Bytes.Bytes;
-import Library.Media.{{Exif, ExifTables}};
+import Library.Image.{{Exif, ExifTables}};
 
 void main() {{
 	Console.print(ExifReader.parse(Bytes.hexDecode("{photo.hex()}")).getString(ExifTag.ImageDescription) || "none");
 }}
-""", {"package.btrd": "package Caption;\ndependency Library.Core;\ndependency Library.Media;\n"})
+""", {"package.btrd": "package Caption;\ndependency Library.Core;\ndependency Library.Image;\n"})
         self.assertEqual(lines, ["caf\ufffd"])
 
 

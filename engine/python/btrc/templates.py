@@ -123,7 +123,8 @@ class Emit:
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
             + ("env",) * (feature.callable in ("statements", "reference", "bound"))
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares) + ("enclosing", "result") * (feature.kind == VALUE)
+            + ("enclosing",) * ("Variable" in feature.declares)
+            + ("enclosing", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))
@@ -235,7 +236,9 @@ class Target:
             emit = types[type][-1].only("emit")
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
-        self.helpers: dict[str, list[Emit]] = {}  # each helper, which the templates after it in the file can use
+        # Each helper, and each that is written for a type, which the templates after it in the file can use.
+        self.helpers: dict[str, list[Emit]] = {}
+        self.type_helpers: dict[str, list[Emit]] = {}
         for helper, written in file.templates[HELPER].items():
             generics = written[0].generics
             if any(each.generics != generics for each in written) or len(generics) > 1:
@@ -244,7 +247,7 @@ class Target:
             emits = self.templates(feature, written, ("n",) if generics else (COMPILED,))
             for each in emits:
                 each.param = next(iter(generics), None)
-            self.helpers[helper] = emits
+            (self.type_helpers if generics else self.helpers)[helper] = emits
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
         if not lazy:
             for each in (each for written in self.natives.values() for each in written if each.all("emit")):
@@ -273,6 +276,11 @@ class Target:
         else:
             self.emits = {name: self.templates(*spec) for name, spec in raw_emits.items()}
             self.generic = {name: self.templates(*spec) for name, spec in raw_generic.items()}
+            # A function that the target supplies is compiled when a program first calls it. Its words are reserved from
+            # the start, so that the name of a variable doesn't depend on which was called before.
+            for emit in (each for written in self.natives.values() for one in written for each in one.all("emit")):
+                for text in (emit.text(), *emit.named.values()):
+                    Template(text, self)
         active_cores = {n: cores[n] for n in raw_emits}
         self.escaped = byte_escapes(declaration, name, active_cores)
 
@@ -355,20 +363,19 @@ class Target:
         made = Template(text, self)
         for slot in made.slots:
             named = [*feature.generics, *(parameter.name for parameter in feature.parameters), *more]
-            if slot.name == HELPER and (slot.named not in self.helpers
-                                        or self.helpers[slot.named][-1].param is not None):
+            if slot.name == HELPER and slot.named not in self.helpers:
                 raise LanguageError(f"{where}: there's no helper '{slot.named}' before '{feature.name}'")
             if slot.name not in [*named, HELPER] and not (
                     "<" in slot.name and self.language.typed(slot.name, feature.generics)):
                 raise LanguageError(f"{where}: '{feature.name}' has no parameter or type parameter '{slot.name}'")
             if slot.named and slot.name == feature.variadic:
-                if slot.named not in self.helpers or self.helpers[slot.named][-1].param is None:
+                if slot.named not in self.type_helpers:
                     raise LanguageError(f"{where}: there's no parameterized helper '{slot.named}' before "
                                         f"'{feature.name}'")
                 continue
             if slot.named in ("before", "after") and isinstance(feature, Feature) and slot.name in feature.by_name:
                 continue
-            for type in types.get(slot.name, []) if slot.named else []:
+            for type in types.get(slot.name, []) if slot.named and slot.named not in self.type_helpers else []:
                 if type.name in self.types and slot.named not in self.types[type.name][0].named:
                     raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")
         return made

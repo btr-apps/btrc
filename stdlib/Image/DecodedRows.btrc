@@ -1,0 +1,80 @@
+//! DecodedRows: which rows of a decoded image are whole, by one rule for the files of every format.
+
+import Library.Image.Image;
+
+/// What is known about the data that some rows come from. `Unchecked`: the format has no checksum for it. `Confirmed`: every
+/// checksum that covers it was read and is right. `Unconfirmed`: one of these is wrong or was not reached, or the data is damaged
+/// in a way that says nothing about the place.
+enum RowCheck : u8 { Unchecked = 0, Confirmed = 1, Unconfirmed = 2 }
+
+/// What a decoder knows about the rows of its image. It adds them from the top down, and `finish` tells the image.
+///
+/// A row is whole if all of its pixels are there, and if every checksum that covers their data was read and is right or the
+/// format has none. `Image.completeRows` counts the whole rows before the first one that isn't.
+class DecodedRows {
+	i64 height;
+	/// How many rows were added, how many of them are whole before the first that isn't, and how many no checksum confirms.
+	i64 added = 0;
+	i64 whole = 0;
+	i64 unconfirmed = 0;
+	/// The row after the last one that has any pixels.
+	i64 shownEnd = 0;
+	/// The first thing that is wrong with the data of the image, and with what the file has around it.
+	string? damage = null;
+	string? remark = null;
+
+	DecodedRows(i64 height) {
+		self.height = height;
+	}
+
+	/// Adds the next `count` rows. If they aren't `isComplete`, they lack some of their pixels or detail.
+	void add(i64 count, RowCheck check, bool isComplete = true) {
+		i64 rows = Math.clamp(count, 0, self.height - self.added);
+		if (rows == 0) {
+			return;
+		}
+		if (check == RowCheck.Unconfirmed) {
+			self.unconfirmed += rows;
+		} else if (isComplete && self.whole == self.added) {
+			self.whole += rows;
+		}
+		self.added += rows;
+		self.shownEnd = self.added;
+	}
+
+	/// Goes past the next `count` rows, which have no pixels.
+	void skip(i64 count) {
+		self.added = Math.min(self.added + Math.max(count, 0), self.height);
+	}
+
+	/// Notes what is wrong with the data of the image. Only the first such problem is told.
+	void noteDamage(string problem) {
+		if (self.damage == null) {
+			self.damage = problem;
+		}
+	}
+
+	/// Notes what is wrong in the file but not with the image. It is told if the image's own data has no problem.
+	void noteAround(string problem) {
+		if (self.remark == null) {
+			self.remark = problem;
+		}
+	}
+
+	/// Tells `image` what is wrong, if anything is, and makes the rows after the last ones that were added empty. Throws if no
+	/// row has any pixels.
+	Image finish(Image image) {
+		string? problem = self.damage || self.remark;
+		if (self.shownEnd == 0) {
+			throw FormatError(problem || "the file has no rows of its image");
+		}
+		if (self.shownEnd < self.height) {
+			image.clearFrom(self.shownEnd);
+		}
+		if (self.whole == self.height) {
+			return problem == null ? image : image.damaged(problem, self.whole);
+		}
+		string said = f"{problem || "a part of the image is missing"}, so only {self.whole} of {self.height} rows are whole";
+		return image.damaged(self.unconfirmed == 0 ? said : f"{said}, and no checksum confirms {self.unconfirmed} others that are shown", self.whole);
+	}
+}

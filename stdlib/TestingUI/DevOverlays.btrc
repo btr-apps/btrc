@@ -40,8 +40,8 @@ public class TelemetryOverlay implements IUiWidget {
 	private u64 rssH;
 	private string prefix;
 	private ThemeMode mode;
-	private ColorToken hitchTone = ColorToken.TextSecondary;
-	private ColorToken allocTone = ColorToken.TextSecondary;
+	private Ink hitchTone = Ink.TextSecondary;
+	private Ink allocTone = Ink.TextSecondary;
 	private bool visibleFlag = true;
 	private bool unmounted = false;
 
@@ -68,7 +68,7 @@ public class TelemetryOverlay implements IUiWidget {
 		self.rssH = rssLbl;
 
 		host.tree.setMaterial(surf, MaterialKind.Hud);
-		host.tree.setCornerRadius(surf, f64(radiusPx(RadiusToken.Md)));
+		host.tree.setCornerRadius(surf, f64(radiusPx(Corner.Medium)));
 		host.tree.setPaddingUniform(surf, f64(spacingPx(SpacingToken.Sm)));
 		host.tree.setBorderWidth(surf, 1.0);
 		host.tree.setZIndex(surf, zIndex);
@@ -76,7 +76,7 @@ public class TelemetryOverlay implements IUiWidget {
 		host.tree.setGap(grid, f64(spacingPx(SpacingToken.Xs)));
 		host.tree.setAlign(grid, LayoutAlign.Start);
 
-		f64 headPt = f64(typeScaleSize(TypeScale.Caption));
+		f64 headPt = f64(typeScaleSize(Font.Caption));
 		host.tree.setText(titleLbl, title);
 		host.tree.setFontSize(titleLbl, headPt);
 		host.tree.setText(meanLbl, "Mean --");
@@ -134,12 +134,12 @@ public class TelemetryOverlay implements IUiWidget {
 			host.tree.setText(self.meanH, f"Mean {formatTenths(f64(stats.meanNs) / NANOS_PER_MS_F64)}ms / {formatTenths(stats.displayRefreshHz)}Hz");
 			host.tree.setText(self.p99H, f"P99 {formatTenths(f64(p99Ns) / NANOS_PER_MS_F64)}ms / {formatTenths(budgetMs)}ms");
 			host.tree.setText(self.hitchesH, f"Hitches {stats.hitchCount}");
-			self.hitchTone = stats.hitchCount == 0 ? ColorToken.Success : ColorToken.Danger;
+			self.hitchTone = stats.hitchCount == 0 ? Ink.Success : Ink.Danger;
 		} else {
 			host.tree.setText(self.meanH, "Mean --");
 			host.tree.setText(self.p99H, f"P99 -- / {formatTenths(budgetMs)}ms");
 			host.tree.setText(self.hitchesH, "Hitches --");
-			self.hitchTone = ColorToken.TextSecondary;
+			self.hitchTone = Ink.TextSecondary;
 		}
 		host.tree.setText(self.allocsH, f"Allocs {Measure.text(stats.maxAllocDelta)}");
 		if (proc != null) {
@@ -148,7 +148,7 @@ public class TelemetryOverlay implements IUiWidget {
 		} else {
 			host.tree.setText(self.rssH, "RSS --");
 		}
-		self.allocTone = stats.maxAllocDelta == 0 ? ColorToken.Success : ColorToken.Warning;
+		self.allocTone = stats.maxAllocDelta == 0 ? Ink.Success : Ink.Warning;
 		host.tree.setForeground(self.hitchesH, themeColorRgba(self.mode, self.hitchTone));
 		host.tree.setForeground(self.allocsH, themeColorRgba(self.mode, self.allocTone));
 	}
@@ -167,8 +167,8 @@ public class TelemetryOverlay implements IUiWidget {
 		}
 		host.tree.setBackground(self.rootH, materialTintRgba(themeMode, MaterialKind.Hud));
 		host.tree.setBorderColor(self.rootH, materialBorderRgba(themeMode, MaterialKind.Hud));
-		u32 pri = themeColorRgba(themeMode, ColorToken.TextPrimary);
-		u32 sec = themeColorRgba(themeMode, ColorToken.TextSecondary);
+		u32 pri = themeColorRgba(themeMode, Ink.TextPrimary);
+		u32 sec = themeColorRgba(themeMode, Ink.TextSecondary);
 		host.tree.setForeground(self.titleH, pri);
 		host.tree.setForeground(self.meanH, pri);
 		host.tree.setForeground(self.p99H, pri);
@@ -232,7 +232,7 @@ public class GoalsDrawer implements IUiWidget {
 		self.rowsH = rows;
 
 		host.tree.setMaterial(surf, MaterialKind.Popover);
-		host.tree.setCornerRadius(surf, f64(radiusPx(RadiusToken.Md)));
+		host.tree.setCornerRadius(surf, f64(radiusPx(Corner.Medium)));
 		host.tree.setPaddingUniform(surf, f64(spacingPx(SpacingToken.Md)));
 		host.tree.setBorderWidth(surf, 1.0);
 		host.tree.setZIndex(surf, zIndex);
@@ -242,10 +242,10 @@ public class GoalsDrawer implements IUiWidget {
 		host.tree.setAlign(grid, LayoutAlign.Start);
 
 		host.tree.setText(titleLbl, title);
-		host.tree.setFontSize(titleLbl, f64(typeScaleSize(TypeScale.Headline)));
+		host.tree.setFontSize(titleLbl, f64(typeScaleSize(Font.Headline)));
 
 		host.tree.setText(sumLbl, "No report");
-		host.tree.setFontSize(sumLbl, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setFontSize(sumLbl, f64(typeScaleSize(Font.Caption)));
 
 		host.tree.setProgress(prog, 0.0);
 
@@ -276,14 +276,14 @@ public class GoalsDrawer implements IUiWidget {
 		return v >= 0 ? v : 0;
 	} }
 
-	@inline @realtime private static ColorToken statusColorToken(GoalStatus st) {
+	@inline @realtime private static Ink statusColorToken(GoalStatus st) {
 		switch (st) {
 			case GoalStatus.Passed:
-				return ColorToken.Success;
+				return Ink.Success;
 			case GoalStatus.Failed:
-				return ColorToken.Danger;
+				return Ink.Danger;
 			case GoalStatus.Pending:
-				return ColorToken.TextSecondary;
+				return Ink.TextSecondary;
 		}
 	}
 
@@ -361,7 +361,7 @@ public class GoalsDrawer implements IUiWidget {
 		host.tree.setAlign(row, LayoutAlign.Start);
 
 		host.tree.setText(lbl, GoalsDrawer.formatGoalRowText(ev));
-		host.tree.setFontSize(lbl, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setFontSize(lbl, f64(typeScaleSize(Font.Caption)));
 		host.tree.setForeground(lbl, themeColorRgba(self.mode, GoalsDrawer.statusColorToken(ev.status)));
 
 		host.tree.setProgress(bar, ev.passed ? 1.0 : 0.0);
@@ -412,8 +412,8 @@ public class GoalsDrawer implements IUiWidget {
 			for ms in milestones {
 				u64 msLbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"ms_{msIdx}"));
 				host.tree.setText(msLbl, ms.title);
-				host.tree.setFontSize(msLbl, f64(typeScaleSize(TypeScale.Body)));
-				host.tree.setForeground(msLbl, themeColorRgba(self.mode, ColorToken.TextPrimary));
+				host.tree.setFontSize(msLbl, f64(typeScaleSize(Font.Body)));
+				host.tree.setForeground(msLbl, themeColorRgba(self.mode, Ink.TextPrimary));
 				host.appendChild(self.rowsH, msLbl);
 				self.mountedRowHandles.push(msLbl);
 				self.milestoneHeaderHandles.push(msLbl);
@@ -456,8 +456,8 @@ public class GoalsDrawer implements IUiWidget {
 		}
 		host.tree.setBackground(self.rootH, materialTintRgba(themeMode, MaterialKind.Popover));
 		host.tree.setBorderColor(self.rootH, materialBorderRgba(themeMode, MaterialKind.Popover));
-		u32 pri = themeColorRgba(themeMode, ColorToken.TextPrimary);
-		u32 sec = themeColorRgba(themeMode, ColorToken.TextSecondary);
+		u32 pri = themeColorRgba(themeMode, Ink.TextPrimary);
+		u32 sec = themeColorRgba(themeMode, Ink.TextSecondary);
 		host.tree.setForeground(self.titleH, pri);
 		host.tree.setForeground(self.summaryH, sec);
 		for mh in self.milestoneHeaderHandles {
@@ -469,7 +469,7 @@ public class GoalsDrawer implements IUiWidget {
 			u64? lh = self.goalLabelHandles[id];
 			GoalStatus? st = self.goalStatuses[id];
 			if (lh != null && host.tree.isValid(lh)) {
-				ColorToken tok = st != null ? GoalsDrawer.statusColorToken(st) : ColorToken.TextSecondary;
+				Ink tok = st != null ? GoalsDrawer.statusColorToken(st) : Ink.TextSecondary;
 				host.tree.setForeground(lh, themeColorRgba(themeMode, tok));
 			}
 		}

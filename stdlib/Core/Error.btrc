@@ -61,7 +61,7 @@ public class ArithmeticError extends Error {
 
 	@proven(safeDiv => divideSignedUnchecked) @proven(nonzero => divideSignedNonZero) @inline public static T divideSigned<T : signed>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("division by zero");
+			return divisionByZero<T>();
 		}
 		if (b == -1) {
 			return -a;
@@ -71,14 +71,14 @@ public class ArithmeticError extends Error {
 
 	@proven(nonzero => divideUnsignedUnchecked) @inline public static T divideUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("division by zero");
+			return divisionByZero<T>();
 		}
 		return @divideUnchecked(a, b);
 	}
 
 	@proven(safeDiv => remainderSignedUnchecked) @proven(nonzero => remainderSignedNonZero) @inline public static T remainderSigned<T : signed>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("remainder by zero");
+			return remainderByZero<T>();
 		}
 		if (b == -1) {
 			return 0;
@@ -88,14 +88,26 @@ public class ArithmeticError extends Error {
 
 	@proven(nonzero => remainderUnsignedUnchecked) @inline public static T remainderUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("remainder by zero");
+			return remainderByZero<T>();
 		}
 		return @remainderUnchecked(a, b);
 	}
 }
 
+/// Throws an `ArithmeticError` and gives nothing, like `throwOutside`: a checked division has only the comparison and the
+/// division in its callers.
+@send T divisionByZero<T>() {
+	throw ArithmeticError("division by zero");
+}
+
+/// The same for a checked remainder.
+@send T remainderByZero<T>() {
+	throw ArithmeticError("remainder by zero");
+}
+
 /// Thrown when an index or capacity is out of range.
 public class IndexError extends Error {
+	/// The index. A `u64` from 2^63 up is negative here.
 	public i64 index;
 	public i64 length;
 
@@ -214,9 +226,10 @@ public class EncodingError extends FormatError {
 	}
 }
 
-/// Thrown when a collection cannot relocate while a `MemoryRange` pins its storage.
+/// Thrown where a list would grow or shrink while something has the address of its values: a `MemoryRange` that is open,
+/// or a method that changes one of them.
 public class RangeOpenError extends StateError {
-	public RangeOpenError(string text = "cannot relocate vector while a MemoryRange is open") {
+	public RangeOpenError(string text = "a list can't grow or shrink while a MemoryRange of it is open, or while a method changes one of its values") {
 		super(text);
 	}
 }
