@@ -61,11 +61,12 @@ def ask(cc: str, store: Store) -> tuple[list, list]:
 def probe(job: dict) -> bytes:
     """The commands that compile C from standard input and link objects, checked against `cc`,
     each None where only `cc` will do. `ok` is True iff `cc` both compiles and links the target
-    probe program with the target's compile and link flags."""
+    probe program with the target's compile and link flags, and `why` is its error otherwise."""
     cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
     ext = job.get("ext") or ""
     sfx = f".{ext}" if ext else ""
-    found = {"compile": None, "link": None, "ok": False}
+    found = {"compile": None, "link": None, "ok": False, "why": ""}
+    said: list[str] = []
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
@@ -74,20 +75,20 @@ def probe(job: dict) -> bytes:
         out_bin, prog1, prog2 = first / f"out{sfx}", first / f"program{sfx}", second / f"program{sfx}"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
         through_cc = [cc, *flags, "-x", "c", "-", "-c", "-o", OUTPUT]
-        compiled = Background(lambda: run(fill(through_cc, wrapped), first, program))
+        compiled = Background(lambda: run(fill(through_cc, wrapped), first, program, said))
         compiler = Background(lambda: driver(fill(through_cc, first / "out.o"), first))
         linkers = Background(lambda: candidates(
             driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first), first))
         if compiled.result() is None:
-            return json.dumps(found).encode()
-        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first))
+            return json.dumps({**found, "why": first_error(said)}).encode()
+        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first, said=said))
         # Tries run in another directory, so a command that depends on where it runs is caught.
         compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
         compile = compile and [argument.replace(os.path.realpath(first), DIRECTORY) for argument in compile]
         if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
             found["compile"] = compile
         if linked.result() is None:
-            return json.dumps(found).encode()
+            return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
         for command in linkers.result():
             link = template(command, {str(stand_in): OBJECT, str(out_bin): OUTPUT})
@@ -143,16 +144,17 @@ def compile_shared(job: dict) -> str | None:
 
 
 def link(job: dict) -> bytes:
-    """Links the object files at `objects` into an executable and returns its bytes."""
+    """Links the object files at `objects` into an executable or a library and returns its bytes."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        ext = job.get("ext") or ""
-        output = Path(directory) / (f"program.{ext}" if ext else "program")
-        extra_flags, target_flags = job.get("link_flags") or [], job.get("target_link_flags") or []
-        if job["command"] and not extra_flags:
+        output = Path(directory) / job["file"]  # a library has the name inside too, and a program looks for that
+        if job["archive"]:
+            ar = os.environ.get("BTRC_AR") or start([job["cc"], "-print-prog-name=ar"]).stdout.strip()
+            command = [ar, *job["archive"], str(output), *job["digests"]]
+        elif job["command"]:
             command = fill(job["command"], output, job["digests"])
         else:
-            command = [job["cc"], *job["digests"], *target_flags, *extra_flags, "-o", str(output)]
-        process = start(command)
+            command = [job["cc"], *job["digests"], *job["flags"], "-o", str(output)]
+        process = start([word.replace("{file}", job["file"]) for word in command])
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
         return output.read_bytes()
@@ -219,9 +221,16 @@ def unwrap(command: list[str] | None, directory: Path) -> list[str] | None:
     return [program, *sections.get("extra before", []), *sections["original"], *sections.get("extra after", [])]
 
 
-def run(command: list[str], directory: Path, stdin: str = "") -> Path | None:
-    """Runs a probe command; the output file it names, or None if it failed."""
+def first_error(said: list[str]) -> str:
+    lines = "\n".join(said).strip().splitlines()
+    return next((line for line in lines if "error" in line), "".join(lines[:1]))
+
+
+def run(command: list[str], directory: Path, stdin: str = "", said: list[str] | None = None) -> Path | None:
+    """Runs a probe command; the output file it names, or None if it failed, with its messages in `said`."""
     process = start(command, stdin, directory)
+    if said is not None:
+        said.append(process.stderr)
     output = Path(command[command.index("-o") + 1]) if "-o" in command else None
     return output if process.returncode == 0 and output is not None and output.exists() else None
 
