@@ -1,21 +1,9 @@
-# The icon table, OS-dispatched services & LOD fallbacks, platform module filtering, and macOS AppKit SDK bindings.
+# The icon table, OS-dispatched services, platform module filtering, and macOS AppKit SDK bindings.
 
 [[generate]]
 module = "Library.UI.IconCatalog"
 schema = ["tables/icons.btrd"]
 template = "tables/icons_emit.btrd"
-
-[[generate]]
-module = "Library.UI.Virtual.LodRefinery"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/lod_worker_posix.btrd"]
-template = "tables/lod_refinery_emit.btrd"
-
-[[generate]]
-module = "Library.UI.Virtual.LodRefinery"
-os = ["windows", "web"]
-schema = ["tables/lod_worker_fallback.btrd"]
-template = "tables/lod_refinery_emit.btrd"
 
 [[generate]]
 module = "Library.UI.Services.PlatformServices"
@@ -28,14 +16,6 @@ module = "Library.UI.Services.PlatformServices"
 os = ["ios", "ipados", "linux", "windows", "android", "web"]
 schema = ["tables/ui_backend_marker.btrd"]
 template = "tables/services_fallback.btrd"
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados", "linux", "android"]
-modules = ["Virtual/LodWorkerPosix.btrc"]
-
-[[platform.modules]]
-os = ["windows", "web"]
-modules = ["Virtual/LodWorkerFallback.btrc"]
 
 [[platform.modules]]
 os = ["ios", "ipados", "linux", "windows", "android", "web"]
