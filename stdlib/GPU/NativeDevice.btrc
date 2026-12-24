@@ -1,0 +1,45 @@
+//! NativeDevice: a device of this system's own GPU backend, which is Metal, Vulkan or Direct3D 12.
+//!
+//! A program that imports this module needs that backend's headers to build and its library to run.
+//! One that uses only `GpuDevice.createSoftware()` needs neither.
+
+import Library.GPU.Device;
+import Library.GPU.NativeBackend;
+import Library.GPU.PipelineState;
+
+/// The kind of GPU backend that belongs to this system: Metal, Vulkan, Direct3D 12 or WebGPU.
+@inline @realtime public GpuBackendKind nativeBackendKind() {
+	return nativeKind();
+}
+
+/// Whether `createForBackend` can open `kind`: the software device, and this system's own backend.
+@inline @realtime public bool isBackendAvailable(GpuBackendKind kind) {
+	return kind == GpuBackendKind.Software || (hasNativeBackend() && kind == nativeKind());
+}
+
+/// Opens this system's own GPU.
+///
+/// It throws a `StateError` when it finds no GPU that the backend can use, and on the web, where btrc has no
+/// backend yet. A call to the system that fails is a `PlatformError`: `vkCreateInstance` on a computer without
+/// any Vulkan driver is one. A program that catches `Error` can use `GpuDevice.createSoftware()` instead.
+///
+/// It can't catch a missing Vulkan library on Linux, because a program that imports this module is linked with
+/// `libvulkan.so.1`. Without Vulkan's headers its build ends with E0144, and on a computer without the library
+/// the program doesn't start: the system says that it can't open `libvulkan.so.1` before `main` runs.
+public GpuDevice openNativeDevice(GpuLimits? customLimits = null) {
+	return GpuDevice.fromBackend(openNativeBackend(), customLimits);
+}
+
+/// Opens the software device or this system's own GPU.
+///
+/// Every other backend links a library that a program may not want, so a program that does want it
+/// imports it: `GpuDevice.fromBackend(CudaGpuBackend.open())`.
+public GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? customLimits = null) {
+	if (kind == GpuBackendKind.Software) {
+		return GpuDevice.createSoftware("btrc Software Reference GPU", customLimits);
+	}
+	if (kind != nativeKind()) {
+		throw StateError("createForBackend opens the software device and this system's own GPU backend: open another one through its module and pass it to GpuDevice.fromBackend");
+	}
+	return openNativeDevice(customLimits);
+}

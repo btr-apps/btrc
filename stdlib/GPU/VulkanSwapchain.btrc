@@ -1,0 +1,711 @@
+//! VulkanSwapchain: `IGpuSwapchain` over `VK_KHR_swapchain` for a `VkSurfaceKHR`, or over a ring of
+//! offscreen images without one. `FrameStream` paces it to the display.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.FrameRing;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawVulkan;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanFrames;
+import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanResources;
+import Library.GPU.VulkanSync;
+
+/// The images of one `VkSwapchainKHR`, each with what its frame needs.
+class VkSwapchainImages {
+	VkSwapchainKHR handle;
+	i32 width;
+	i32 height;
+	Vector<VkImage> images;
+	Vector<VkImageView> views;
+	Vector<VkSyncTrack> tracks;
+	// The display waits for `rendered[i]` before it shows image `i`, so that one is free again when the image is.
+	Vector<VkSemaphore> rendered;
+	// Signaled when the display has given image `i` back.
+	Vector<VkSemaphore> acquired;
+	// The semaphore for the next acquire. It then changes places with the one of the image: the commands that waited
+	// for that one are done, as the display has shown the image since.
+	VkSemaphore? spare = null;
+	// Images that a frame gave back without showing them. Only a present returns an image to the display.
+	Vector<i64> kept;
+	// Whether the surface has changed, so there has to be a new swapchain.
+	bool outdated = false;
+	// The first submission after the last present.
+	i64 afterPresent = 0;
+
+	VkSwapchainImages(VkSwapchainKHR handle, i32 width, i32 height) {
+		self.handle = handle;
+		self.width = width;
+		self.height = height;
+		self.images = Vector<VkImage>();
+		self.views = Vector<VkImageView>();
+		self.tracks = Vector<VkSyncTrack>();
+		self.rendered = Vector<VkSemaphore>();
+		self.acquired = Vector<VkSemaphore>();
+		self.kept = Vector<i64>();
+	}
+
+	void load(VkDevice dev, GpuFormat format) {
+		u32 count = vkGetSwapchainImagesKHR(dev, self.handle, 0, null);
+		if (count == 0) {
+			throw StateError("Vulkan swapchain has no images");
+		}
+		VkImageArray all = VkImageArray(i64(count));
+		u32 got = vkGetSwapchainImagesKHR(dev, self.handle, count, all);
+		self.spare = createVkSemaphore(dev);
+		for (i64 i = 0; i < i64(got); i += 1) {
+			VkImage? image = all.at(i);
+			if (image == null) {
+				throw StateError("vkGetSwapchainImagesKHR returned a null image");
+			}
+			self.images.push(image);
+			self.tracks.push(VkSyncTrack(1));
+			self.views.push(createVkImageView(dev, image, GpuTextureDimension.D2, format, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+			self.rendered.push(createVkSemaphore(dev));
+			self.acquired.push(createVkSemaphore(dev));
+		}
+	}
+
+	/// Takes the next image without waiting. Returns its index, or -1 if the display has all of them or if the
+	/// swapchain is outdated.
+	i64 acquire(VkDevice dev) {
+		i64? back = self.kept.pop();
+		if (back != null) {
+			return back;
+		}
+		VkSemaphore? signal = self.spare;
+		if (signal == null) {
+			return -1;
+		}
+		var (rc, index) = vkAcquireNextImageKHR(dev, self.handle, 0, signal, null);
+		if (rc == VK_NOT_READY || rc == VK_TIMEOUT) {
+			return -1;
+		}
+		if (rc == VK_ERROR_OUT_OF_DATE_KHR) {
+			self.outdated = true;
+			return -1;
+		}
+		if (rc < 0) {
+			throw PlatformError("vkAcquireNextImageKHR", rc);
+		}
+		i64 at = i64(index);
+		self.spare = self.acquired[at];
+		self.acquired[at] = signal;
+		self.tracks[at].restart(signal, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+		return at;
+	}
+
+	/// The submission after which nothing uses the swapchain any more. When one after the last present has finished,
+	/// the queue is past the present as well, which is all that `vkQueueWaitIdle` could tell.
+	i64 lastUse() {
+		i64 last = self.afterPresent;
+		for t in self.tracks {
+			last = Math.max(last, t.lastSerial);
+		}
+		return last;
+	}
+
+	/// Destroys the swapchain. Nothing may use its images any more.
+	void destroy(VkDevice dev) {
+		for s in self.rendered {
+			vkDestroySemaphore(dev, s, null);
+		}
+		for s in self.acquired {
+			vkDestroySemaphore(dev, s, null);
+		}
+		VkSemaphore? last = self.spare;
+		if (last != null) {
+			vkDestroySemaphore(dev, last, null);
+		}
+		for v in self.views {
+			vkDestroyImageView(dev, v, null);
+		}
+		vkDestroySwapchainKHR(dev, self.handle, null);
+	}
+}
+
+VkSemaphore createVkSemaphore(VkDevice dev) {
+	VkSemaphoreCreateInfo ci = VkSemaphoreCreateInfo();
+	ci.setSType(VK_STYPE_SEMAPHORE_CREATE_INFO);
+	VkSemaphore? made = vkCreateSemaphore(dev, ci, null);
+	if (made == null) {
+		throw StateError("vkCreateSemaphore returned null");
+	}
+	return made;
+}
+
+/// Keeps the format of `desc` if the surface has it with the color space, and otherwise takes the same encoding with
+/// red and blue swapped.
+GpuFormat chooseVkFormat(VkPhysicalDevice physical, VkSurfaceKHR window, SwapchainDesc desc) {
+	u32 total = vkGetPhysicalDeviceSurfaceFormatsKHR(physical, window, 0, null);
+	if (total == 0) {
+		throw StateError("the Vulkan surface has no formats");
+	}
+	VkSurfaceFormatKHRArray all = VkSurfaceFormatKHRArray(i64(total));
+	u32 got = vkGetPhysicalDeviceSurfaceFormatsKHR(physical, window, total, all);
+	for candidate in [desc.format, swapRedBlue(desc.format)] {
+		for (i64 i = 0; i < i64(got); i += 1) {
+			if (all.at(i).format() == u32(vulkanFormat(candidate)) && all.at(i).colorSpace() == vulkanColorSpace(desc.colorSpace)) {
+				return candidate;
+			}
+		}
+	}
+	throw StateError("the Vulkan surface has neither the requested format nor its red and blue swapped form in this color space");
+}
+
+/// Keeps `wanted` if the surface has it, and otherwise takes FIFO, which every surface has.
+GpuPresentMode chooseVkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR window, GpuPresentMode wanted) {
+	u32 total = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, window, 0, null);
+	MemoryRange<u32> modes = MemoryRange.allocate<u32>(Math.max(i64(total), 1));
+	u32 got = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, window, total, modes);
+	for (i64 i = 0; i < i64(got); i += 1) {
+		if (modes[i] == vulkanPresentMode(wanted)) {
+			return wanted;
+		}
+	}
+	return GpuPresentMode.Fifo;
+}
+
+/// What a program can do with images that Vulkan makes with `supported` usage.
+u32 swapchainUsage(u32 supported) {
+	u32 usage = GPU_TEXTURE_USAGE_RENDER_TARGET;
+	if ((supported & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0) {
+		usage |= GPU_TEXTURE_USAGE_COPY_SRC;
+	}
+	if ((supported & VK_IMAGE_USAGE_SAMPLED_BIT) != 0) {
+		usage |= GPU_TEXTURE_USAGE_SAMPLED;
+	}
+	return usage;
+}
+
+/// The Vulkan side of a `VulkanSwapchain`, which the backend also reaches to submit a frame.
+class VulkanSwapchainState {
+	VkOpenDevice gpu;
+	VkSubmitQueue submits;
+	VkObjects objects;
+	// The caller's surface, or null for offscreen images.
+	VkSurfaceKHR? surface;
+	VkSurfaceCapabilitiesKHR caps;
+	// Null for offscreen images, and while the window has no area.
+	VkSwapchainImages? chain = null;
+	// Earlier swapchains that the device or the display may still use.
+	Vector<VkSwapchainImages> former;
+	// `format` and `presentMode` are what the surface has.
+	SwapchainDesc desc;
+	// The size that the program asked for. A surface can have its own.
+	i32 wantedWidth;
+	i32 wantedHeight;
+	FrameRing ring;
+	// By frame: the index of its image, or -1, and whether a submission hands the image to the display.
+	Vector<i64> images;
+	Vector<bool> handedOver;
+	VkSwapchainKHRArray presentChain;
+	VkSemaphoreArray presentWait;
+	MemoryRange<u8> presentImage;
+	VkPresentInfoKHR presentInfo;
+
+	private VulkanSwapchainState(VkOpenDevice gpu, VkSubmitQueue submits, VkObjects objects, VkSurfaceKHR? surface, VkSurfaceCapabilitiesKHR caps, SwapchainDesc desc, FrameRing ring) {
+		self.gpu = gpu;
+		self.submits = submits;
+		self.objects = objects;
+		self.surface = surface;
+		self.caps = caps;
+		self.former = Vector<VkSwapchainImages>();
+		self.desc = desc;
+		self.wantedWidth = desc.width;
+		self.wantedHeight = desc.height;
+		self.ring = ring;
+		Vector<i64> images = Vector<i64>();
+		images.resize(ring.frames.length, -1);
+		self.images = images;
+		Vector<bool> handed = Vector<bool>();
+		handed.resize(ring.frames.length, false);
+		self.handedOver = handed;
+		VkSwapchainKHRArray chains = VkSwapchainKHRArray(1);
+		VkSemaphoreArray waits = VkSemaphoreArray(1);
+		MemoryRange<u8> imageIndex = MemoryRange.allocate<u8>(4);
+		VkPresentInfoKHR pi = VkPresentInfoKHR();
+		pi.setSType(VK_STYPE_PRESENT_INFO_KHR);
+		pi.setWaitSemaphoreCount(1);
+		pi.setPWaitSemaphores(waits);
+		pi.setSwapchainCount(1);
+		pi.setPSwapchains(chains);
+		pi.setPImageIndices(imageIndex);
+		self.presentChain = chains;
+		self.presentWait = waits;
+		self.presentImage = imageIndex;
+		self.presentInfo = pi;
+	}
+
+	/// Opens a swapchain on `surface`, or on offscreen images without one.
+	static VulkanSwapchainState open(VkOpenDevice gpu, VkSubmitQueue submits, VkObjects objects, GpuResourceTable resources, SwapchainDesc wanted, VkSurfaceKHR? surface) {
+		// Vulkan 1.3 has no call that tells the rate of the display behind a surface.
+		f64 rateHz = wanted.rateOrDisplay(null);
+		VkSurfaceCapabilitiesKHR caps = VkSurfaceCapabilitiesKHR();
+		SwapchainDesc desc = wanted;
+		u32 usage = SWAPCHAIN_TEXTURE_USAGE;
+		if (surface != null) {
+			if (!gpu.canPresent) {
+				throw StateError("this Vulkan device or loader can't present to a window");
+			}
+			if (vkGetPhysicalDeviceSurfaceSupportKHR(gpu.physical, gpu.queueFamily, surface) == 0) {
+				throw StateError("the Vulkan queue can't present to this surface");
+			}
+			vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, caps);
+			usage = swapchainUsage(caps.supportedUsageFlags());
+			GpuFormat format = chooseVkFormat(gpu.physical, surface, wanted);
+			GpuPresentMode mode = chooseVkPresentMode(gpu.physical, surface, wanted.presentMode);
+			desc = SwapchainDesc(wanted.width, wanted.height, rateHz, format, wanted.bufferCount, mode, wanted.colorSpace, wanted.framebufferOnly, wanted.opaque, wanted.label);
+		}
+		FrameRing ring = FrameRing(resources, desc, rateHz, submits.finishTimes, usage);
+		VulkanSwapchainState state = VulkanSwapchainState(gpu, submits, objects, surface, caps, desc, ring);
+		try {
+			for frame in ring.frames {
+				objects.swapchains.put(frame.textureId.bits, state);
+			}
+			if (surface == null) {
+				state.makeOffscreen(desc.width, desc.height);
+			} else {
+				state.build(surface);
+			}
+		} catch (IError err) {
+			state.close();
+			throw err;
+		}
+		return state;
+	}
+
+	@inline @realtime bool isClosed { get => self.ring.closed || self.objects.closed; }
+
+	private void requireOpen() {
+		if (self.isClosed) {
+			throw StateError("the swapchain is closed");
+		}
+	}
+
+	/// Makes offscreen images. Those of the size before go when the device has finished with them.
+	private void makeOffscreen(i32 width, i32 height) {
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.desc.format, SWAPCHAIN_TEXTURE_USAGE | GPU_TEXTURE_USAGE_COPY_DST);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.desc.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		Vector<VkTextureEntry> made = Vector<VkTextureEntry>();
+		try {
+			for frame in self.ring.frames {
+				made.push(createVkTexture(self.gpu.physical, self.gpu.device, self.gpu.memory, texture, mips));
+			}
+		} catch (IError err) {
+			for entry in made {
+				VkRetired.ofTexture(0, entry).destroy(self.gpu.device);
+			}
+			throw err;
+		}
+		self.dropEntries();
+		for (i64 i = 0; i < made.length; i += 1) {
+			self.objects.textures.put(self.ring.frames[i].textureId.bits, made[i]);
+		}
+	}
+
+	/// Forgets the frames' textures. Offscreen images go when the device has finished with them.
+	private void dropEntries() {
+		for frame in self.ring.frames {
+			VkTextureEntry? entry = self.objects.textures.at(frame.textureId.bits);
+			self.objects.textures.drop(frame.textureId.bits);
+			if (entry != null && self.surface == null) {
+				self.submits.retire(VkRetired.ofTexture(entry.sync.lastSerial, entry));
+			}
+		}
+	}
+
+	/// Makes a swapchain at the surface's size, which is the size that was asked for if the surface has none of its own.
+	/// Returns false, and leaves the earlier one, while the window has no area.
+	private bool build(VkSurfaceKHR window) {
+		vkGetPhysicalDeviceSurfaceCapabilitiesKHR(self.gpu.physical, window, self.caps);
+		VkSurfaceCapabilitiesKHR can = self.caps;
+		u32 width = can.currentWidth();
+		u32 height = can.currentHeight();
+		if (width == VK_EXTENT_FROM_SWAPCHAIN) {
+			width = Math.max(can.minWidth(), Math.min(u32(self.wantedWidth), can.maxWidth()));
+			height = Math.max(can.minHeight(), Math.min(u32(self.wantedHeight), can.maxHeight()));
+		}
+		if (width == 0 || height == 0) {
+			return false;
+		}
+		u32 images = Math.max(u32(self.desc.bufferCount), can.minImageCount());
+		if (can.maxImageCount() != 0) {
+			images = Math.min(images, can.maxImageCount());
+		}
+		u32 copied = self.desc.framebufferOnly ? 0 : can.supportedUsageFlags() & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+		bool identity = (can.supportedTransforms() & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0;
+		VkSwapchainCreateInfoKHR ci = VkSwapchainCreateInfoKHR();
+		ci.setSType(VK_STYPE_SWAPCHAIN_CREATE_INFO_KHR);
+		ci.setSurface(window);
+		ci.setMinImageCount(images);
+		ci.setImageFormat(u32(vulkanFormat(self.desc.format)));
+		ci.setImageColorSpace(vulkanColorSpace(self.desc.colorSpace));
+		ci.setExtentWidth(width);
+		ci.setExtentHeight(height);
+		ci.setImageArrayLayers(1);
+		ci.setImageUsage(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | copied);
+		ci.setImageSharingMode(VK_SHARING_MODE_EXCLUSIVE);
+		ci.setPreTransform(identity ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : can.currentTransform());
+		ci.setCompositeAlpha(chooseVkAlpha(can.supportedCompositeAlpha(), self.desc.opaque));
+		ci.setPresentMode(vulkanPresentMode(self.desc.presentMode));
+		ci.setClipped(1);
+		VkSwapchainImages? before = self.chain;
+		if (before != null) {
+			// Vulkan retires it even when it can't make the new one. The frames that are still on their way are shown.
+			ci.setOldSwapchain(before.handle);
+			self.former.push(before);
+			self.chain = null;
+		}
+		VkSwapchainKHR? handle = vkCreateSwapchainKHR(self.gpu.device, ci, null);
+		if (handle == null) {
+			throw StateError("vkCreateSwapchainKHR returned null");
+		}
+		VkSwapchainImages made = VkSwapchainImages(handle, i32(width), i32(height));
+		try {
+			made.load(self.gpu.device, self.desc.format);
+			self.makeEntries(made.width, made.height);
+		} catch (IError err) {
+			made.destroy(self.gpu.device);
+			throw err;
+		}
+		self.presentChain.set(0, handle);
+		self.chain = made;
+		self.ring.resized(made.width, made.height);
+		return true;
+	}
+
+	/// The frames' textures at a size. Each gets its image when the frame is acquired.
+	private void makeEntries(i32 width, i32 height) {
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.desc.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		for frame in self.ring.frames {
+			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, mips);
+			entry.presentable = true;
+			self.objects.textures.put(frame.textureId.bits, entry);
+		}
+	}
+
+	/// The swapchain that fits the surface, or null if there is none now. If the surface has changed it's made again,
+	/// once the program has no frame of the earlier one.
+	private VkSwapchainImages? current(VkSurfaceKHR window) {
+		VkSwapchainImages? chain = self.chain;
+		if (chain != null && !chain.outdated) {
+			return chain;
+		}
+		return !self.ring.isHeld && self.build(window) ? self.chain : null;
+	}
+
+	/// Destroys the earlier swapchains that nothing uses any more.
+	private void collect() {
+		i64 kept = 0;
+		for (i64 i = 0; i < self.former.length; i += 1) {
+			VkSwapchainImages chain = self.former[i];
+			if (chain.lastUse() <= self.submits.finishedSerial) {
+				chain.destroy(self.gpu.device);
+			} else {
+				self.former[kept] = chain;
+				kept += 1;
+			}
+		}
+		while (self.former.length > kept) {
+			VkSwapchainImages? dropped = self.former.pop();
+		}
+	}
+
+	/// Takes an image of the display without waiting. Returns -1 if there's none now.
+	private i64 takeImage(VkSurfaceKHR window) {
+		self.collect();
+		// A swapchain can turn out to be outdated only here, and then a new one has a free image.
+		for (i32 attempt = 0; attempt < 2; attempt += 1) {
+			VkSwapchainImages? chain = self.current(window);
+			if (chain == null) {
+				return -1;
+			}
+			i64 image = chain.acquire(self.gpu.device);
+			if (image >= 0 || !chain.outdated) {
+				return image;
+			}
+		}
+		return -1;
+	}
+
+	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
+		self.requireOpen();
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
+		}
+		self.submits.poll();
+		i64 done = self.ring.lastDone(completedFence, self.submits.finishedTicket);
+		if (!self.ring.hasFree(done)) {
+			return null;
+		}
+		VkSurfaceKHR? window = self.surface;
+		if (window == null) {
+			return self.ring.acquire(done, nowNs);
+		}
+		i64 image = self.takeImage(window);
+		VkSwapchainImages? chain = self.chain;
+		if (image < 0 || chain == null) {
+			self.ring.stream.recordDroppedFrame();
+			return null;
+		}
+		SwapchainFrame? frame = self.ring.acquire(done, nowNs);
+		if (frame != null) {
+			VkTextureEntry entry = self.objects.texture(frame.textureId);
+			entry.image = chain.images[image];
+			entry.sampledView = chain.views[image];
+			entry.attachmentViews[0] = chain.views[image];
+			entry.sync = chain.tracks[image];
+			self.images[i64(frame.slotIndex)] = image;
+		}
+		return frame;
+	}
+
+	void requireAcquired(SwapchainFrame frame) {
+		self.requireOpen();
+		self.ring.required(frame);
+	}
+
+	/// Records the barrier that hands the image of `frame` to the display. Returns the semaphore that the submission has
+	/// to signal, or null for an offscreen image.
+	VkSemaphore? recordHandover(VkCommandBuffer cb, SwapchainFrame frame) {
+		VkSwapchainImages? chain = self.chain;
+		if (chain == null) {
+			return null;
+		}
+		self.objects.texture(frame.textureId).useWhole(self.submits.sync, cb, VkUse.present());
+		return chain.rendered[self.images[i64(frame.slotIndex)]];
+	}
+
+	/// Notes that the submission with the barrier of `recordHandover` was made.
+	void noteHandover(SwapchainFrame frame) {
+		self.handedOver[i64(frame.slotIndex)] = true;
+	}
+
+	/// Hands the image over in a submission of its own, for a program that submits and presents separately.
+	private void submitHandover(SwapchainFrame frame) {
+		VkSubmitSlot commands = self.submits.begin();
+		try {
+			self.submits.submit(commands, 0, self.recordHandover(commands.commands, frame));
+		} catch (IError err) {
+			self.submits.abandon();
+			throw err;
+		}
+		self.noteHandover(frame);
+	}
+
+	void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
+		self.requireOpen();
+		self.ring.requirePresent(frame, submittedFence, nowNs);
+		VkSurfaceKHR? window = self.surface;
+		if (window != null) {
+			try {
+				self.queuePresent(frame, window);
+			} catch (IError err) {
+				self.keepImage(frame);
+				self.ring.refused(frame, submittedFence);
+				throw err;
+			}
+			self.forget(frame);
+		}
+		self.ring.presented(frame, submittedFence, nowNs);
+	}
+
+	private void queuePresent(SwapchainFrame frame, VkSurfaceKHR window) {
+		i64 at = i64(frame.slotIndex);
+		VkSwapchainImages? chain = self.chain;
+		if (chain == null) {
+			throw StateError("the frame has no image");
+		}
+		if (!self.handedOver[at]) {
+			self.submitHandover(frame);
+		}
+		self.presentWait.set(0, chain.rendered[self.images[at]]);
+		CodecOps.writeU32LE(self.presentImage, 0, u32(self.images[at]));
+		chain.afterPresent = self.submits.lastSerial + 1;
+		i32 rc = vkQueuePresentKHR(self.gpu.queue, self.presentInfo);
+		if (rc == VK_ERROR_OUT_OF_DATE_KHR || (rc == VK_SUBOPTIMAL_KHR && self.surfaceResized(window))) {
+			chain.outdated = true;
+		} else if (rc < 0) {
+			throw PlatformError("vkQueuePresentKHR", rc);
+		}
+	}
+
+	/// Whether the surface has another size than the swapchain. A surface can stay suboptimal for other
+	/// reasons, such as a rotated display, that a new swapchain would not change.
+	private bool surfaceResized(VkSurfaceKHR window) {
+		vkGetPhysicalDeviceSurfaceCapabilitiesKHR(self.gpu.physical, window, self.caps);
+		u32 width = self.caps.currentWidth();
+		return width != VK_EXTENT_FROM_SWAPCHAIN && (width != u32(self.ring.width) || self.caps.currentHeight() != u32(self.ring.height));
+	}
+
+	/// Takes the image of a frame that isn't shown, for the next one. An image that was already handed over has a
+	/// signaled semaphore that nothing waits for, so then there has to be a new swapchain.
+	private void keepImage(SwapchainFrame frame) {
+		i64 at = i64(frame.slotIndex);
+		VkSwapchainImages? chain = self.chain;
+		if (chain != null) {
+			if (self.handedOver[at]) {
+				chain.outdated = true;
+			} else {
+				chain.kept.push(self.images[at]);
+			}
+		}
+		self.forget(frame);
+	}
+
+	private void forget(SwapchainFrame frame) {
+		VkTextureEntry entry = self.objects.texture(frame.textureId);
+		entry.image = null;
+		entry.sampledView = null;
+		entry.attachmentViews[0] = null;
+		self.images[i64(frame.slotIndex)] = -1;
+		self.handedOver[i64(frame.slotIndex)] = false;
+	}
+
+	void cancel(SwapchainFrame frame) {
+		if (self.isClosed || !frame.isAcquired) {
+			return;
+		}
+		self.ring.required(frame);
+		if (self.surface != null) {
+			self.keepImage(frame);
+		}
+		self.ring.cancel(frame);
+	}
+
+	void resize(i32 width, i32 height) {
+		self.requireOpen();
+		if (!self.ring.requireResize(width, height, self.gpu.promised.maxTextureDimension2D)) {
+			return;
+		}
+		VkSurfaceKHR? window = self.surface;
+		if (window == null) {
+			self.makeOffscreen(width, height);
+			self.ring.resized(width, height);
+			return;
+		}
+		self.wantedWidth = width;
+		self.wantedHeight = height;
+		VkSwapchainImages? chain = self.chain;
+		if (chain != null) {
+			chain.outdated = true;
+		}
+		self.submits.poll();
+		self.collect();
+		self.current(window);
+	}
+
+	@noThrow void close() {
+		if (self.ring.closed) {
+			return;
+		}
+		try {
+			if (self.surface != null) {
+				self.destroyChains();
+			}
+			self.dropEntries();
+		} catch (IError ignored) {}
+		for frame in self.ring.frames {
+			self.objects.swapchains.drop(frame.textureId.bits);
+		}
+		self.ring.close();
+	}
+
+	/// The program destroys its surface next, so this waits until nothing uses a swapchain on it.
+	private void destroyChains() {
+		try {
+			self.submits.waitIdle();
+			vkDeviceWaitIdle(self.gpu.device);
+		} catch (IError lost) {
+			// A lost device has no work left that uses the images, and they have to go before the device.
+		}
+		VkSwapchainImages? last = self.chain;
+		if (last != null) {
+			self.former.push(last);
+			self.chain = null;
+		}
+		for chain in self.former {
+			chain.destroy(self.gpu.device);
+		}
+		self.former.clear();
+	}
+}
+
+/// The format with red and blue swapped, or `format` itself if it has no such pair.
+GpuFormat swapRedBlue(GpuFormat format) {
+	if (format == GpuFormat.BGRA8Unorm) {
+		return GpuFormat.RGBA8Unorm;
+	}
+	if (format == GpuFormat.RGBA8Unorm) {
+		return GpuFormat.BGRA8Unorm;
+	}
+	if (format == GpuFormat.BGRA8UnormSrgb) {
+		return GpuFormat.RGBA8UnormSrgb;
+	}
+	return format == GpuFormat.RGBA8UnormSrgb ? GpuFormat.BGRA8UnormSrgb : format;
+}
+
+/// The surface's best way to blend the window: opaque or premultiplied as asked, or else the
+/// window system's own setting.
+u32 chooseVkAlpha(u32 supported, bool wantOpaque) {
+	u32 wanted = wantOpaque ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+	if ((supported & wanted) != 0) {
+		return wanted;
+	}
+	if ((supported & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0) {
+		return VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+	}
+	// A surface supports at least one, so take its lowest bit.
+	return supported & (~supported + 1);
+}
+
+/// A swapchain on a `VkSurfaceKHR`, or on offscreen images.
+public class VulkanSwapchain implements IGpuSwapchain {
+	VulkanSwapchainState state;
+
+	VulkanSwapchain(VulkanSwapchainState state) {
+		self.state = state;
+	}
+
+	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.ring.width); }
+	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.ring.height); }
+	@inline @realtime public GpuFormat format { get => self.state.ring.format; }
+	@inline @realtime public f64 refreshRateHz { get => self.state.ring.stream.displayRateHz; }
+	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.ring.stream.bufferCount); }
+	@inline @realtime public GpuPresentMode presentMode { get => self.state.ring.presentMode; }
+	@inline @realtime public GpuColorSpace colorSpace { get => self.state.ring.colorSpace; }
+	@inline @realtime public bool isClosed { get => self.state.isClosed; }
+	@inline @realtime public FrameStream frameStream { get => self.state.ring.stream; }
+
+	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
+		return self.state.acquireNextDrawable(completedFence, nowNs);
+	}
+
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
+		self.state.present(frame, submittedFence, nowNs);
+	}
+
+	public void requireAcquired(SwapchainFrame frame) {
+		self.state.requireAcquired(frame);
+	}
+
+	public void cancel(SwapchainFrame frame) {
+		self.state.cancel(frame);
+	}
+
+	public void resize(i32 width, i32 height) {
+		self.state.resize(width, height);
+	}
+
+	@closes @noThrow public void close() {
+		self.state.close();
+	}
+}

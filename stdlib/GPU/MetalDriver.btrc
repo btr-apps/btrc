@@ -1,0 +1,592 @@
+//! MetalDriver: Apple's Metal as an `IGpuBackend`.
+
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
+import Library.GPU.Formats;
+import Library.GPU.Handles;
+import Library.GPU.MetalBlit;
+import Library.GPU.MetalEncoder;
+import Library.GPU.MetalPool;
+import Library.GPU.MetalQueue;
+import Library.GPU.MetalRender;
+import Library.GPU.MetalResources;
+import Library.GPU.MetalShaderCache;
+import Library.GPU.MetalSwapchain;
+import Library.GPU.MetalTransfer;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawApplePool;
+import Library.GPU.RawMetal;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+import Library.GPU.ShaderModule;
+
+const u64 MTL_TEXTURE_TYPE_2D_MS = 4;
+const u64 MTL_TEXTURE_TYPE_2D_MS_ARRAY = 8;
+const u64 MTL_TEXTURE_USAGE_SHADER_READ = 1;
+const u64 MTL_TEXTURE_USAGE_SHADER_WRITE = 2;
+const u64 MTL_TEXTURE_USAGE_RENDER_TARGET = 4;
+const i64 MTL_MAX_BUFFER_SLOTS = 31;
+const i64 MTL_MAX_TEXTURE_SLOTS = 31;
+const i32 UNIFORM_SLOT_NONE = -1;
+// From Apple's table of what each GPU family can do, for Apple5 (A12) and Mac2 and later.
+const i32 MTL_MAX_TEXTURE_SIDE = 16384;
+const i32 MTL_MAX_TEXTURE_LAYERS = 2048;
+const i32 MTL_MAX_TEXTURE_3D_SIDE = 2048;
+const i64 MTL_UNIFORM_OFFSET_ALIGNMENT = 256;
+// The largest alignment of a type in Metal's shading language.
+const i64 MTL_STORAGE_OFFSET_ALIGNMENT = 16;
+const i64 MTL_ROW_PITCH_ALIGNMENT = 16;
+// Metal has 31 slots for buffers, of which 8 are for vertices, 31 for textures and 16 for samplers.
+const i32 MTL_BIND_SLOTS = 16;
+const i32 MTL_VERTEX_BUFFERS = 8;
+const i32 MTL_COLOR_ATTACHMENTS = 8;
+// Metal takes any number of workgroups that fits. Other devices stop here.
+const i32 MTL_MAX_WORKGROUPS = 65535;
+
+/// Apple's Metal. A program makes one through `MetalGpuBackend` or `openNativeDevice`.
+public class MetalDriver implements IGpuBackend {
+	MetalAutoreleaseHelper poolHelper;
+	MtlObject? mtlDevice;
+	MtlObject? mtlQueue;
+	MetalInvocationBridge? bridge;
+	MetalQueueTracker queueTracker;
+	MetalShaderCache shaderCache;
+	string devName;
+	bool unifiedFlag;
+	GpuLimits limitsVal;
+	GpuResourceTable table;
+	MetalObjects objects;
+	Vector<MtlObject> libraries;
+	MetalCommandBatch batch;
+	MetalEncoder encoder;
+	i64 drawsCount = 0;
+	i64 dispatchesCount = 0;
+	i64 copiesCount = 0;
+	i64 barriersCount = 0;
+	i64 cmdBuffersCount = 0;
+	bool closedFlag = false;
+
+	MetalDriver(MetalAutoreleaseHelper poolHelper, MtlObject device, MtlObject queue, MetalInvocationBridge bridge, string name, bool unifiedMemory, GpuLimits limits) {
+		MetalObjects objects = MetalObjects();
+		MetalCommandBatch batch = MetalCommandBatch(queue);
+		self.poolHelper = poolHelper;
+		self.mtlDevice = device;
+		self.mtlQueue = queue;
+		self.bridge = bridge;
+		self.queueTracker = MetalQueueTracker();
+		self.shaderCache = MetalShaderCache();
+		self.devName = name;
+		self.unifiedFlag = unifiedMemory;
+		self.limitsVal = limits;
+		self.table = GpuResourceTable();
+		self.objects = objects;
+		self.libraries = Vector<MtlObject>();
+		self.batch = batch;
+		self.encoder = MetalEncoder(device, bridge, objects, batch);
+	}
+
+	private static GpuLimits readLimits(MtlObject dev, MetalInvocationBridge bridge) {
+		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
+		var (x, y, z) = bridge.largestThreadgroup(dev);
+		// Apple states no smaller number for the product than for a side.
+		return GpuLimits(maxBytes, MTL_MAX_TEXTURE_SIDE, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, MTL_VERTEX_BUFFERS, i32(x), i32(y), i32(z), i32(Math.max(x, Math.max(y, z))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE);
+	}
+
+	static (MetalAutoreleaseHelper, MtlObject, MtlObject, MetalInvocationBridge, string, bool, GpuLimits) acquireMetalHardware() {
+		MetalAutoreleaseHelper poolHelper = MetalAutoreleaseHelper();
+		MtlObject? dev = null;
+		MtlObject? queue = null;
+		MetalInvocationBridge? bridge = null;
+		string name = "Apple Metal GPU";
+		bool unified = false;
+		GpuLimits limits = GpuLimits();
+		PoolRef? pool = poolHelper.pushPool();
+		try {
+			MtlObject? d = MetalInvocationBridge.acquireSystemDefaultDevice();
+			if (d == null) {
+				throw StateError("no Metal GPU device available on this host");
+			}
+			MtlObject? q = MTLDevice_newCommandQueue(d);
+			if (q == null) {
+				throw StateError("MTLDevice.newCommandQueue failed");
+			}
+			NSString nameObj = MTLDevice_name(d);
+			name = NSString_UTF8String(nameObj) || "Apple Metal GPU";
+			unified = MTLDevice_hasUnifiedMemory(d);
+			dev = d;
+			queue = q;
+			MetalInvocationBridge made = MetalInvocationBridge(d);
+			bridge = made;
+			limits = MetalDriver.readLimits(d, made);
+		} finally {
+			poolHelper.drainPool(pool);
+		}
+		if (dev == null || queue == null || bridge == null) {
+			throw StateError("no Metal GPU device available on this host");
+		}
+		return (poolHelper, dev, queue, bridge, name, unified, limits);
+	}
+
+	/// Creates a live `MetalDriver` attached to the system default Apple Metal GPU device.
+	static MetalDriver createDriver() {
+		var (poolHelper, dev, queue, bridge, name, unified, limits) = MetalDriver.acquireMetalHardware();
+		return MetalDriver(poolHelper, dev, queue, bridge, name, unified, limits);
+	}
+
+	/// Opens the system default GPU for `GpuDevice.fromBackend`.
+	public static OpenedBackend open() {
+		MetalDriver driver = MetalDriver.createDriver();
+		return OpenedBackend(driver, driver.deviceName, "Apple", driver.hasUnifiedMemory);
+	}
+
+	@inline @realtime public string deviceName { get => self.devName; }
+	@inline @realtime public bool hasUnifiedMemory { get => self.unifiedFlag; }
+	@inline @realtime @range(min = 0) public i64 maxBufferLength { get => clampMin0I64(self.limitsVal.maxBufferBytes); }
+	@inline @realtime @range(min = 0) public i64 executedCommandBuffers { get => clampMin0I64(self.cmdBuffersCount); }
+
+	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Metal; }
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline public GpuLimits limits { get => self.limitsVal; }
+	@inline public GpuResourceTable resources { get => self.table; }
+	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
+	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
+	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
+	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		MtlObject dev = self.requireDevice("ask for a format");
+		u32 samples = 0;
+		for (u32 count = 1; count <= EVERY_SAMPLE_COUNT; count *= 2) {
+			samples |= MTLDevice_supportsTextureSampleCount(dev, u64(count)) ? count : 0;
+		}
+		return GpuFormatSupport(everyFormatSupport(format).usages, samples, true, true, true);
+	}
+
+	private MtlObject requireDevice(string what) {
+		MtlObject? dev = self.mtlDevice;
+		if (self.closedFlag || dev == null) {
+			throw StateError(f"cannot {what} on closed GpuDevice");
+		}
+		return dev;
+	}
+
+	private MtlObject requireQueue(string what) {
+		MtlObject? q = self.mtlQueue;
+		if (self.closedFlag || q == null) {
+			throw StateError(f"cannot {what} on closed GpuDevice");
+		}
+		return q;
+	}
+
+	private MetalInvocationBridge requireBridge(string what) {
+		MetalInvocationBridge? b = self.bridge;
+		if (self.closedFlag || b == null) {
+			throw StateError(f"cannot {what} on closed GpuDevice");
+		}
+		return b;
+	}
+
+	public i64 pollCompletedFence() {
+		return self.closedFlag ? self.queueTracker.completedFence : self.queueTracker.pollCompleted();
+	}
+
+	public i64 finishedNs(i64 ticket) {
+		return self.queueTracker.finishTimes.finishedNs(ticket);
+	}
+
+	public void waitForFence(i64 ticket) {
+		if (!self.closedFlag) {
+			self.queueTracker.waitForTicket(ticket);
+		}
+	}
+
+	public void waitUntilIdle() {
+		if (!self.closedFlag) {
+			self.queueTracker.waitIdle();
+		}
+	}
+
+	/// Compiles Metal Shading Language source into a cached `MTLLibrary` and registers it on this backend.
+	public void loadLibrary(string mslSource) {
+		MtlObject dev = self.requireDevice("compile Metal library");
+		MetalInvocationBridge bridge = self.requireBridge("compile Metal library");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			self.libraries.push(self.shaderCache.compileSourceLibrary(dev, bridge, mslSource));
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	/// Compiles `mslSource` and makes a compute pipeline of its function `entryPoint`.
+	public GpuComputePipelineId compileComputePipeline(string mslSource, string entryPoint, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1) {
+		if (entryPoint.isEmpty) {
+			throw InvalidArgumentError("compute pipeline entryPoint must not be empty");
+		}
+		MtlObject dev = self.requireDevice("compile compute pipeline");
+		MetalInvocationBridge bridge = self.requireBridge("compile compute pipeline");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			MtlObject lib = self.shaderCache.compileSourceLibrary(dev, bridge, mslSource);
+			MtlObject? fn = MTLLibrary_newFunctionWithName(lib, MetalInvocationBridge.makeNSString(entryPoint));
+			if (fn == null) {
+				throw InvalidArgumentError(f"Metal compute function '{entryPoint}' not found in compiled library");
+			}
+			return self.addCompute(dev, fn, GpuPipelineFacts(), workgroupX, workgroupY, workgroupZ);
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	private GpuComputePipelineId addCompute(MtlObject dev, MtlObject function, GpuPipelineFacts facts, i32 x, i32 y, i32 z) {
+		var (pso, reflection, err) = MTLDevice_newComputePipelineStateWithFunction_options_reflection_error(dev, function, MTL_PIPELINE_OPTION_BINDING_INFO);
+		if (pso == null) {
+			string reason = MetalInvocationBridge.describeError(err);
+			throw StateError(f"Metal compute pipeline creation failed: {reason}");
+		}
+		u64 most = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(pso);
+		if (MetalInvocationBridge.threadgroupExceedsLimit(x, y, z, most)) {
+			throw InvalidArgumentError(f"the workgroup is {x}x{y}x{z}, and Metal allows this function {most} invocations");
+		}
+		if (reflection != null) {
+			Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+			addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
+			facts.compiled(found);
+		}
+		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, x, y, z);
+		GpuComputePipelineId id = self.table.addComputePipeline(facts);
+		self.objects.computePipelines.put(id.bits, entry);
+		return id;
+	}
+
+	/// Runs a compute pipeline over a grid of `threadsX` x `threadsY` x `threadsZ` invocations at once, without a
+	/// queue: buffer `i` is `buffers[i]`, texture `i` is `textures[i]`, and `uniformBytes` go to buffer `uniformSlot`.
+	/// A workgroup size of 0 takes the pipeline's.
+	public void dispatchComputeResources(GpuComputePipelineId pipelineId, Vector<GpuBufferId> buffers, Vector<GpuTextureId> textures, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
+		if (threadsX <= 0 || threadsY <= 0 || threadsZ <= 0) {
+			throw InvalidArgumentError("dispatchComputeResources dimensions must be positive");
+		}
+		if (tgX < 0 || tgY < 0 || tgZ < 0) {
+			throw InvalidArgumentError("dispatchComputeResources threadgroup dimensions must be non-negative");
+		}
+		if (buffers.length > MTL_MAX_BUFFER_SLOTS || textures.length > MTL_MAX_TEXTURE_SLOTS) {
+			throw InvalidArgumentError("dispatchComputeResources exceeds Metal's 31 slots");
+		}
+		if (uniformBytes != null && (uniformSlot < 0 || i64(uniformSlot) >= MTL_MAX_BUFFER_SLOTS || uniformBytes.length > MTL_MAX_INLINE_BYTES)) {
+			throw InvalidArgumentError(f"dispatchComputeResources takes at most {MTL_MAX_INLINE_BYTES} uniformBytes, at slot 0 to 30");
+		}
+		MetalInvocationBridge bridge = self.requireBridge("dispatch compute");
+		if (self.table.computeIds.find(pipelineId.bits) < 0) {
+			throw self.table.computeIds.refusal(pipelineId.bits, "the compute pipeline");
+		}
+		MetalComputePipelineEntry? pipe = self.objects.computePipelines.at(pipelineId.bits);
+		if (pipe == null) {
+			throw StateError("the compute pipeline is closed");
+		}
+		for id in buffers {
+			if (self.table.bufferIds.find(id.bits) < 0) {
+				throw self.table.bufferIds.refusal(id.bits, "the dispatch's buffer");
+			}
+		}
+		for id in textures {
+			if (self.table.textureIds.find(id.bits) < 0) {
+				throw self.table.textureIds.refusal(id.bits, "the dispatch's texture");
+			}
+		}
+		u64 most = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(pipe.pso);
+		i32 x = tgX > 0 ? tgX : Math.min(threadsX, pipe.workgroupX);
+		i32 y = tgY > 0 ? tgY : Math.min(threadsY, pipe.workgroupY);
+		i32 z = tgZ > 0 ? tgZ : Math.min(threadsZ, pipe.workgroupZ);
+		if (MetalInvocationBridge.threadgroupExceedsLimit(x, y, z, most)) {
+			throw InvalidArgumentError(f"the workgroup is {x}x{y}x{z}, and Metal allows this function {most} invocations");
+		}
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			self.batch.begin(self.queueTracker);
+			MtlObject enc = self.batch.computeEncoder();
+			MTLComputeCommandEncoder_setComputePipelineState(enc, pipe.pso);
+			for (i64 slot = 0; slot < buffers.length; slot += 1) {
+				MetalBufferEntry buffer = self.objects.buffer(buffers[slot]);
+				self.batch.use(buffer);
+				MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, buffer.buffer, 0, u64(slot));
+			}
+			for (i64 slot = 0; slot < textures.length; slot += 1) {
+				MTLComputeCommandEncoder_setTexture_atIndex(enc, self.objects.texture(textures[slot]).live(), u64(slot));
+			}
+			if (uniformBytes != null) {
+				MTLComputeCommandEncoder_setBytes_length_atIndex(enc, uniformBytes, u64(uniformBytes.length), u64(uniformSlot));
+			}
+			bridge.invokeDispatchThreads(enc, u64(threadsX), u64(threadsY), u64(threadsZ), u64(x), u64(y), u64(z));
+			self.batch.commit(self.queueTracker, 0, null);
+			self.cmdBuffersCount += 1;
+			self.dispatchesCount += 1;
+		} finally {
+			self.batch.abort();
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	/// `dispatchComputeResources` with buffers only.
+	public void dispatchComputeThreads(GpuComputePipelineId pipelineId, Vector<GpuBufferId> buffers, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
+		self.dispatchComputeResources(pipelineId, buffers, [], threadsX, threadsY, threadsZ, tgX, tgY, tgZ, uniformBytes, uniformSlot);
+	}
+
+	public GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
+		MtlObject dev = self.requireDevice("create buffer");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			MtlObject? made = MTLDevice_newBufferWithLength_options(dev, u64(checkedAlignUp(alignedByteLength, MTL_BLIT_ALIGN_BYTES)), MTL_RESOURCE_STORAGE_MODE_SHARED);
+			if (made == null) {
+				throw OutOfMemory(alignedByteLength);
+			}
+			MetalBufferEntry entry = MetalBufferEntry(made, byteLength);
+			GpuBufferId id = self.table.addBuffer(byteLength, usage);
+			self.objects.buffers.put(id.bits, entry);
+			return id;
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	private void requireOpen(string what) {
+		if (self.closedFlag) {
+			throw StateError(f"cannot {what} on closed GpuDevice");
+		}
+	}
+
+	public void writeBufferBytes(GpuBufferId bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+		self.requireOpen("write a buffer");
+		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
+	}
+
+	public void readBufferInto(GpuBufferId bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+		self.requireOpen("read a buffer");
+		MetalBufferEntry entry = self.objects.buffer(bufferId);
+		self.queueTracker.waitForCommit(entry.lastCommit);
+		if (byteCount > 0) {
+			entry.memory.asWriteView().copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
+		}
+	}
+
+	@noThrow public void destroyBuffer(GpuBufferId bufferId) {
+		self.objects.buffers.drop(bufferId.bits);
+		self.table.removeBuffer(bufferId);
+	}
+
+	/// The Metal description of `desc`.
+	private static MTLTextureDescriptor describeTexture(GpuTextureDesc desc) {
+		MTLTextureDescriptor out = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(desc.format)), u64(desc.width), u64(desc.height), desc.mipLevels > 1);
+		MTLTextureDescriptor_setMipmapLevelCount(out, u64(desc.mipLevels));
+		bool layered = desc.dimension == GpuTextureDimension.D2Array;
+		if (desc.sampleCount > 1) {
+			MTLTextureDescriptor_setTextureType(out, layered ? MTL_TEXTURE_TYPE_2D_MS_ARRAY : MTL_TEXTURE_TYPE_2D_MS);
+			MTLTextureDescriptor_setSampleCount(out, u64(desc.sampleCount));
+		} else {
+			MTLTextureDescriptor_setTextureType(out, u64(metalTextureDimension(desc.dimension)));
+		}
+		if (desc.dimension == GpuTextureDimension.D3) {
+			MTLTextureDescriptor_setDepth(out, u64(desc.depthOrArrayLayers));
+		} else if (layered) {
+			MTLTextureDescriptor_setArrayLength(out, u64(desc.depthOrArrayLayers));
+		}
+		u64 usage = MTL_TEXTURE_USAGE_SHADER_READ;
+		if ((desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+			usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
+		}
+		if ((desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+			usage |= MTL_TEXTURE_USAGE_RENDER_TARGET;
+		}
+		MTLTextureDescriptor_setUsage(out, usage);
+		MTLTextureDescriptor_setStorageMode(out, MTL_STORAGE_MODE_PRIVATE);
+		return out;
+	}
+
+	public (GpuTextureId, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+		MtlObject dev = self.requireDevice("create texture");
+		bool is3d = desc.dimension == GpuTextureDimension.D3;
+		var (mips, layerBytes) = buildMipChain(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1, desc.mipLevels, desc.format, Math.max(rowPitchAlignment, MTL_ROW_PITCH_ALIGNMENT), desc.dimension);
+		i64 total = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
+		if (total > maxMemoryBytes) {
+			throw InvalidArgumentError(f"the texture needs {total} bytes, and the device allows {maxMemoryBytes}");
+		}
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			MtlObject? made = MTLDevice_newTextureWithDescriptor(dev, MetalDriver.describeTexture(desc));
+			if (made == null) {
+				throw OutOfMemory(total);
+			}
+			MetalTextureEntry entry = MetalTextureEntry(made, desc, mips);
+			GpuTextureId id = self.table.addTexture(desc);
+			self.objects.textures.put(id.bits, entry);
+			return (id, total);
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	public i64 textureMipRowPitch(GpuTextureId textureId, i32 mipLevel) {
+		self.requireOpen("ask for a texture's layout");
+		return self.objects.texture(textureId).mipAt(mipLevel).rowPitch;
+	}
+
+	public i64 textureMipByteSize(GpuTextureId textureId, i32 mipLevel) {
+		self.requireOpen("ask for a texture's layout");
+		return self.objects.texture(textureId).mipAt(mipLevel).byteSize;
+	}
+
+	public MemoryRange<u8> readTextureMipBytes(GpuTextureId textureId, i32 mipLevel, i32 layer) {
+		MtlObject dev = self.requireDevice("read a texture");
+		MtlObject queue = self.requireQueue("read a texture");
+		MetalInvocationBridge bridge = self.requireBridge("read a texture");
+		MetalTextureEntry entry = self.objects.texture(textureId);
+		GpuTextureDesc desc = entry.desc;
+		MipLevelLayout mip = entry.mipAt(mipLevel);
+		bool is3d = desc.dimension == GpuTextureDimension.D3;
+		self.queueTracker.waitIdle();
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			self.cmdBuffersCount += 1;
+			if (hasStencil(desc.format)) {
+				return readMetalDepthStencilMipBytes(dev, queue, bridge, entry, mipLevel, layer);
+			}
+			MtlObject? staging = MTLDevice_newBufferWithLength_options(dev, u64(checkedAlignUp(mip.byteSize, MTL_BLIT_ALIGN_BYTES)), MTL_RESOURCE_STORAGE_MODE_SHARED);
+			if (staging == null) {
+				throw OutOfMemory(mip.byteSize);
+			}
+			i64 pitch = desc.dimension == GpuTextureDimension.D1 ? 0 : mip.rowPitch;
+			bridge.blitTextureToBufferSync(queue, entry.live(), is3d ? 0 : layer, mipLevel, 0, 0, is3d ? layer : 0, textureMipExtent(desc.width, mipLevel), textureMipExtent(desc.height, mipLevel), staging, 0, pitch, 0, MTL_BLIT_OPTION_NONE);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
+			MTLBuffer_contents(staging).copyBytesAt(0, out);
+			return out;
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	@noThrow public void destroyTexture(GpuTextureId textureId) {
+		self.objects.textures.drop(textureId.bits);
+		self.table.removeTexture(textureId);
+	}
+
+	public GpuSamplerId createSampler(SamplerDesc desc) {
+		MtlObject dev = self.requireDevice("create sampler");
+		MetalInvocationBridge bridge = self.requireBridge("create sampler");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			MtlObject made = buildMetalSampler(dev, bridge, desc);
+			GpuSamplerId id = self.table.addSampler();
+			self.objects.samplers.put(id.bits, made);
+			return id;
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	@noThrow public void destroySampler(GpuSamplerId samplerId) {
+		self.objects.samplers.drop(samplerId.bits);
+		self.table.removeSampler(samplerId);
+	}
+
+	public GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc) {
+		MtlObject dev = self.requireDevice("create render pipeline");
+		MetalInvocationBridge bridge = self.requireBridge("create render pipeline");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
+			MetalRenderPipelineEntry entry = buildMetalRenderPipeline(dev, bridge, self.shaderCache, self.libraries, desc, facts);
+			GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
+			self.objects.renderPipelines.put(id.bits, entry);
+			return id;
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	@noThrow public void destroyRenderPipeline(GpuRenderPipelineId pipelineId) {
+		self.objects.renderPipelines.drop(pipelineId.bits);
+		self.table.removeRenderPipeline(pipelineId);
+	}
+
+	public GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
+		return self.makeCompute(null, entryPoint, Vector<ShaderSpecConstant>(), workgroupX, workgroupY, workgroupZ);
+	}
+
+	public GpuComputePipelineId createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+		ShaderReflection declared = shader.reflection;
+		return self.makeCompute(shader, declared.entryPoint, specializationConstants || Vector<ShaderSpecConstant>(), declared.workgroupX, declared.workgroupY, declared.workgroupZ);
+	}
+
+	private GpuComputePipelineId makeCompute(ShaderModule? shader, string entryPoint, Vector<ShaderSpecConstant> constants, i32 x, i32 y, i32 z) {
+		MtlObject dev = self.requireDevice("create compute pipeline");
+		MetalInvocationBridge bridge = self.requireBridge("create compute pipeline");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			MtlObject function = self.shaderCache.resolveFunction(dev, bridge, self.libraries, shader, entryPoint, GpuShaderStage.Compute, constants);
+			GpuPipelineFacts facts = GpuPipelineFacts();
+			facts.addNeeds(shader.reflection, STAGE_FIRST);
+			return self.addCompute(dev, function, facts, x, y, z);
+		} finally {
+			self.poolHelper.drainPool(pool);
+		}
+	}
+
+	@noThrow public void destroyComputePipeline(GpuComputePipelineId pipelineId) {
+		self.objects.computePipelines.drop(pipelineId.bits);
+		self.table.removeComputePipeline(pipelineId);
+	}
+
+	/// Creates a typed `MetalSwapchain` backed by a new or adopted `CAMetalLayer`.
+	public MetalSwapchain createMetalSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle = 0) {
+		MtlObject dev = self.requireDevice("create swapchain");
+		MtlObject queue = self.requireQueue("create swapchain");
+		MetalInvocationBridge bridge = self.requireBridge("create swapchain");
+		return MetalSwapchain(MetalSwapchainState(self.objects, self.table, self.poolHelper, dev, queue, self.queueTracker, bridge, desc, nativeSurfaceHandle));
+	}
+
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+		return self.createMetalSwapchain(desc, nativeSurfaceHandle);
+	}
+
+	@noThrow public void closeBackend() {
+		self.closedFlag = true;
+		self.batch.abort();
+		self.queueTracker.closeDrain();
+		self.shaderCache.clear();
+		self.objects.close();
+		try {
+			self.libraries.clear();
+		} catch (IError ignored) {}
+		self.bridge = null;
+		self.mtlQueue = null;
+		self.mtlDevice = null;
+	}
+
+	/// The drawable of `frame` is shown by the same Metal command buffer, so `present` has nothing left to submit.
+	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+		self.requireOpen("submit");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			self.batch.begin(self.queueTracker);
+			self.encoder.encode(cmdBuf);
+			MtlObject? drawable = null;
+			if (frame != null) {
+				MetalSwapchainState? chain = self.objects.swapchains.at(frame.textureId.bits);
+				drawable = chain?.takeDrawable(frame);
+			}
+			if (self.batch.commit(self.queueTracker, fenceTicket, drawable)) {
+				self.cmdBuffersCount += 1;
+			}
+			self.drawsCount += self.encoder.draws;
+			self.dispatchesCount += self.encoder.dispatches;
+			self.copiesCount += self.encoder.copies;
+			self.barriersCount += self.encoder.barriers;
+		} finally {
+			self.batch.abort();
+			self.poolHelper.drainPool(pool);
+		}
+	}
+}

@@ -1,7 +1,14 @@
-//! UploadRing: preallocated ring-buffered staging uploader with aligned wrap-around,
-//! per-frame byte budget enforcement, monotonic fence-based retirement, and zero steady-state allocations.
+//! UploadRing: a ring of upload memory with aligned wrap-around, a byte budget per frame, and frames that
+//! give their bytes back when the GPU has passed their fence. It allocates nothing after the constructor.
 
 import Library.Core.Pools.RingWindow;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+
+// Direct3D 12 copies to a texture only from a buffer offset with this alignment, the largest of any system.
+const i64 TEXTURE_COPY_ALIGNMENT = 512;
 
 /// Fixed preallocated frame slot tracking ring bytes bound to one submitted GPU fence.
 class UploadFrameSlot {
@@ -11,12 +18,15 @@ class UploadFrameSlot {
 	public UploadFrameSlot() {}
 }
 
-/// Preallocated staging ring buffer backed by one contiguous `MemoryRange<u8>`.
+/// Upload memory for the frames that are in flight.
 ///
-/// Tracks per-frame allocations in fixed preallocated fence slots and records recent per-frame
-/// payload totals in a `RingWindow<i64>` so steady-state frames perform zero heap allocations.
+/// With a device it is one mapped GPU buffer: the CPU writes into it and the GPU copies out of it. Without
+/// one it is CPU memory for a program that copies by itself, and only then can its bytes be read back.
+/// A frame's bytes are free again when `retireFrame` is told that the GPU has passed the frame's fence.
 public class UploadRing {
 	MemoryRange<u8> staging;
+	GpuBuffer? gpuMemory = null;
+	i64 rowAlignment = 1;
 	Vector<UploadFrameSlot> slots;
 	RingWindow<i64> frameHistory;
 	i64 capBytes;
@@ -33,7 +43,8 @@ public class UploadRing {
 	i64 wrapCount = 0;
 	bool frameOpen = false;
 
-	/// Preallocates a staging ring of `capacityBytes` with `perFrameBudgetBytes` and `maxFramesInFlight` fence slots.
+	/// Allocates a ring of `capacityBytes` in CPU memory, of which one frame can use `perFrameBudgetBytes`. At most
+	/// `maxFramesInFlight` frames can wait for the GPU.
 	public UploadRing(i64 capacityBytes, i64 perFrameBudgetBytes, i64 maxFramesInFlight = 3, i64 historyFrames = 64) {
 		if (capacityBytes <= 0 || perFrameBudgetBytes <= 0 || perFrameBudgetBytes > capacityBytes) {
 			throw InvalidArgumentError("UploadRing requires 0 < perFrameBudgetBytes <= capacityBytes");
@@ -56,14 +67,27 @@ public class UploadRing {
 		self.maxFrames = maxFramesInFlight;
 	}
 
+	/// Creates a ring like the constructor does, but in a buffer of `device`, so that the GPU can copy out of it.
+	public static UploadRing forDevice(GpuDevice device, i64 capacityBytes, i64 perFrameBudgetBytes, i64 maxFramesInFlight = 3, i64 historyFrames = 64) {
+		UploadRing ring = UploadRing(capacityBytes, perFrameBudgetBytes, maxFramesInFlight, historyFrames);
+		ring.gpuMemory = device.createBuffer(capacityBytes, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload ring");
+		// Metal copies rows whose pitch is a multiple of 4 at least.
+		ring.rowAlignment = Math.max(device.limits.textureRowPitchAlignment, 4);
+		ring.staging = MemoryRange.allocate<u8>(0);
+		return ring;
+	}
+
 	/// Total ring buffer capacity in bytes.
-	@inline @realtime @range(min = 0) public i64 capacityBytes { get => self.staging.length; }
+	@inline @realtime @range(min = 0) public i64 capacityBytes { get => clampMin0I64(self.capBytes); }
 
 	/// Maximum payload bytes allowed within a single frame.
 	@inline @realtime @range(min = 1) public i64 perFrameBudgetBytes { get {
 		i64 v = self.frameBudget;
 		return v >= 1 ? v : 1;
 	} }
+
+	/// How many submitted frames can wait for the GPU.
+	@inline @realtime @range(min = 1) public i64 maxFramesInFlight { get => clampMin1I64(self.maxFrames); }
 
 	/// Total ring bytes currently occupied by live in-flight frames plus the open frame.
 	@inline @realtime @range(min = 0) public i64 usedBytes { get {
@@ -132,17 +156,14 @@ public class UploadRing {
 		self.curFrameRing = 0;
 	}
 
-	/// Sub-allocates `size` bytes aligned to power-of-two `align` without heap allocation.
-	/// Returns the aligned byte offset in `[0, capacityBytes)`, or `null` if invalid or budget/ring space is exhausted.
-	@realtime public i64? tryAllocate(i64 size, i64 align = 256) {
+	/// Where `size` bytes aligned to `align` would start, and how many ring bytes they would take with the padding
+	/// before them, or `null` if they don't fit into the ring or the frame's budget.
+	@realtime private (i64, i64)? findRoom(i64 size, i64 align) {
 		if (!self.frameOpen || size <= 0 || align <= 0 || (align & (align - 1)) != 0) {
 			return null;
 		}
-		if (size > self.capBytes || size > self.frameBudget - self.curFramePayload) {
-			return null;
-		}
 		i64 freeSpace = self.capBytes - self.used;
-		if (size > freeSpace) {
+		if (size > freeSpace || size > self.frameBudget - self.curFramePayload) {
 			return null;
 		}
 		i64 mask = align - 1;
@@ -150,34 +171,91 @@ public class UploadRing {
 		i64 tailRoom = self.capBytes - self.head;
 		if (alignPad <= tailRoom && size <= tailRoom - alignPad) {
 			i64 need = alignPad + size;
-			if (need <= freeSpace) {
-				i64 offset = self.head + alignPad;
-				self.head = offset + size;
-				if (self.head == self.capBytes) {
-					self.head = 0;
-				}
-				self.used += need;
-				self.curFrameRing += need;
-				self.curFramePayload += size;
-				return offset;
-			}
+			return need <= freeSpace ? (self.head + alignPad, need) : null;
+		}
+		// Skip the end of the ring: offset 0 suits every alignment.
+		return size <= freeSpace - tailRoom ? (0, tailRoom + size) : null;
+	}
+
+	/// Sub-allocates `size` bytes aligned to power-of-two `align` without heap allocation.
+	/// Returns the aligned byte offset in `[0, capacityBytes)`, or `null` if invalid or budget/ring space is exhausted.
+	@realtime public i64? tryAllocate(i64 size, i64 align = 256) {
+		(i64, i64)? room = self.findRoom(size, align);
+		if (room == null) {
 			return null;
 		}
-		// Wrap around to offset 0 (always aligned to any power-of-two alignment <= capacity).
-		i64 wrapPad = tailRoom;
-		if (wrapPad > freeSpace || size > freeSpace - wrapPad) {
-			return null;
+		var (offset, need) = room;
+		if (offset < self.head) {
+			self.wrapCount += 1;
 		}
-		i64 needWrap = wrapPad + size;
-		self.head = size;
+		self.head = offset + size;
 		if (self.head == self.capBytes) {
 			self.head = 0;
 		}
-		self.used += needWrap;
-		self.curFrameRing += needWrap;
+		self.used += need;
+		self.curFrameRing += need;
 		self.curFramePayload += size;
-		self.wrapCount += 1;
-		return 0;
+		return offset;
+	}
+
+	/// The mapped GPU buffer that this ring is, or `null` if it is CPU memory.
+	@inline @realtime public GpuBuffer? buffer { get => self.gpuMemory; }
+
+	/// Copies `src` through the ring to `dst` at `dstOffset`, recording the GPU's part in `enc`. The offset and
+	/// the length must be multiples of 4.
+	/// Returns false when the frame's budget or the ring is used up: try again in a later frame.
+	public bool uploadToBuffer(GpuCommandEncoder enc, GpuBuffer dst, i64 dstOffset, MemoryRange<u8> src) {
+		GpuBuffer? memory = self.gpuMemory;
+		if (memory == null) {
+			throw StateError("this UploadRing is CPU memory: create it with forDevice to upload to the GPU");
+		}
+		if (((dstOffset | src.length) & 3) != 0) {
+			throw InvalidArgumentError("upload offset and length must be multiples of 4");
+		}
+		i64? at = self.tryAllocate(src.length, 4);
+		if (at == null) {
+			return false;
+		}
+		memory.writeBytes(at, src);
+		enc.copyBufferToBuffer(memory.id, at, dst.id, dstOffset, src.length);
+		return true;
+	}
+
+	/// Copies `pixels`, whose rows have no padding, through the ring to a rectangle of one mip level and layer of
+	/// `dst`, recording the GPU's part in `enc`. Returns false when the frame's budget or the ring is used up.
+	public bool uploadToTexture(GpuCommandEncoder enc, GpuTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height, MemoryRange<u8> pixels) {
+		GpuBuffer? memory = self.gpuMemory;
+		if (memory == null) {
+			throw StateError("this UploadRing is CPU memory: create it with forDevice to upload to the GPU");
+		}
+		i64 rowBytes = bytesPerPixel(dst.format) * i64(width);
+		if (pixels.length != rowBytes * i64(height)) {
+			throw InvalidArgumentError(f"texture upload of {width}x{height} texels needs {rowBytes * i64(height)} bytes, not {pixels.length}");
+		}
+		i64 pitch = checkedAlignUp(rowBytes, self.rowAlignment);
+		i64? at = self.tryAllocate(pitch * i64(height), TEXTURE_COPY_ALIGNMENT);
+		if (at == null) {
+			return false;
+		}
+		if (pitch == rowBytes) {
+			memory.writeBytes(at, pixels);
+		} else {
+			for (i64 row = 0; row < i64(height); row += 1) {
+				memory.writeBytes(at + row * pitch, pixels, row * rowBytes, rowBytes);
+			}
+		}
+		enc.copyBufferToTextureLayer(memory.id, at, pitch, dst.id, mipLevel, layer, x, y, width, height);
+		return true;
+	}
+
+	/// How many ring bytes `uploadToTexture` takes, besides aligning the start: this device may want padded rows.
+	public i64 textureUploadBytes(GpuFormat format, i32 width, i32 height) {
+		return checkedAlignUp(bytesPerPixel(format) * i64(width), self.rowAlignment) * i64(height);
+	}
+
+	/// Whether `uploadToTexture` would find room for `size` bytes now.
+	@realtime public bool hasTextureRoom(i64 size) {
+		return self.findRoom(size, TEXTURE_COPY_ALIGNMENT) != null;
 	}
 
 	/// Reads a single byte from the staging ring at `offset` (`ring[offset]`).
@@ -200,9 +278,14 @@ public class UploadRing {
 		return self.staging[offset];
 	}
 
-	/// Copies `src` bytes into the staging ring starting at `offset` (zero heap allocations).
+	/// Copies `src` bytes into the ring starting at `offset` (zero heap allocations).
 	public void writeBytesAt(i64 offset, MemoryRange<u8> src) {
-		self.staging.copyRange(offset, src, 0, src.length);
+		GpuBuffer? memory = self.gpuMemory;
+		if (memory != null) {
+			memory.writeBytes(offset, src);
+		} else {
+			self.staging.copyRange(offset, src, 0, src.length);
+		}
 	}
 
 	/// Returns a zero-copy `MemoryRange<u8>` slice over `[offset, offset + length)`.

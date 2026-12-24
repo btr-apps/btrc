@@ -43,12 +43,8 @@ public class View {
 	/// Shows what `read` returns with `show`, now and whenever a state that `read` has read changes.
 	View bind<T>(Function<T()> read, Function<void(ControlHost, Handle<View>, T)> show) {
 		return self.with((host, node) => {
-			// The host keeps the binding, so the binding must not keep the host.
-			host.bind(node, () => {
-				ControlHost? live = @weak(host);
-				if (live != null) {
-					show(live, node, read());
-				}
+			host.bind(node, (live) => {
+				show(live, node, read());
 			});
 		});
 	}

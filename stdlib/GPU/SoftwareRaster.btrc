@@ -648,9 +648,6 @@ class SoftwareRasterizer {
 	}
 
 	private void clipAndRasterizeTriangle(SoftwareRenderPipelineData pipe, SoftwareVertexOutput v0, SoftwareVertexOutput v1, SoftwareVertexOutput v2) {
-		if (pipe.pixelFn == null && !pipe.desc.isDepthOnly) {
-			return;
-		}
 		for (i64 k = 0; k < SW_MAX_VARYINGS * 4; k += 1) {
 			self.provVar[k] = v0.varFloats[k];
 		}
@@ -669,9 +666,6 @@ class SoftwareRasterizer {
 	}
 
 	private void rasterizePoint(SoftwareRenderPipelineData pipe, SoftwareVertexOutput v) {
-		if (pipe.pixelFn == null && !pipe.desc.isDepthOnly) {
-			return;
-		}
 		f32x4 p = v.pos;
 		if (!Math.isFinite(f64(p.x)) || !Math.isFinite(f64(p.y)) || !Math.isFinite(f64(p.z)) || !Math.isFinite(f64(p.w)) || !(p.w >= CLIP_W_EPS) || p.z < 0.0 || p.z > p.w || p.x < -p.w || p.x > p.w || p.y < -p.w || p.y > p.w) {
 			return;
@@ -690,9 +684,6 @@ class SoftwareRasterizer {
 	}
 
 	private void rasterizeLine(SoftwareRenderPipelineData pipe, SoftwareVertexOutput v0, SoftwareVertexOutput v1) {
-		if (pipe.pixelFn == null && !pipe.desc.isDepthOnly) {
-			return;
-		}
 		var (vis, tMin, tMax) = clipLine4D(v0.pos, v1.pos);
 		if (!vis) {
 			return;
@@ -749,8 +740,12 @@ class SoftwareRasterizer {
 				throw InvalidArgumentError("indexBufferOffset must be aligned to index element size");
 			}
 		}
-		if (pipe.vertexFn == null || (pipe.pixelFn == null && !pipe.desc.isDepthOnly)) {
-			return;
+		if (pipe.vertexFn == null) {
+			throw StateError(f"no software shader is registered as '{pipe.desc.vertexEntry}'");
+		}
+		// Only a depth pass can go without a pixel shader.
+		if (pipe.pixelFn == null && !(pipe.desc.isDepthOnly && pipe.desc.pixelEntry.isEmpty)) {
+			throw StateError(f"no software shader is registered as '{pipe.desc.pixelEntry}'");
 		}
 		GpuTopology topo = pipe.desc.topology;
 		for (i32 inst = 0; inst < instanceCount; inst += 1) {
