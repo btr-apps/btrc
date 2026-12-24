@@ -141,7 +141,8 @@ def _thread_sanitizer(folder: Path) -> str | None:
     # Apple's own compiler looks for its SDK in these variables, which the development shell points elsewhere.
     for number, compiler in enumerate(("clang", "cc", "env -u DEVELOPER_DIR -u SDKROOT /usr/bin/clang")):
         wrapper = folder / f"tsan-{number}"
-        wrapper.write_text(f'#!/bin/sh\nexec {compiler} -fsanitize=thread -g "$@"\n')
+        # With ThreadSanitizer, gcc no longer sees that the end of `JSONTape.toValue` can't be reached.
+        wrapper.write_text(f'#!/bin/sh\nexec {compiler} -fsanitize=thread -g "$@" -Wno-error=return-type\n')
         wrapper.chmod(0o755)
         try:
             subprocess.run([wrapper, source, "-o", folder / "probe"], check=True, capture_output=True)

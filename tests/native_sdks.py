@@ -129,7 +129,7 @@ def host_audio(test: unittest.TestCase, folder: Path) -> dict[str, str]:
         libraries += [f"-L{prefix}/lib", f"-Wl,-rpath,{prefix}/lib"]
     headers = linux_sdk.compiler[linux_sdk.compiler.index("-idirafter"):]
     return {"SDKROOT": str(linux_sdk.root),
-            "BTRC_CC": _script(folder / "cc-audio", ["cc", "-Wno-unused-command-line-argument", *headers], shlex.join(libraries))}
+            "BTRC_CC": _script(folder / "cc-audio", [os.environ.get("BTRC_CC", "cc"), "-Wno-unused-command-line-argument", *headers], shlex.join(libraries))}
 
 
 def refused(sdk: Sdk, sources: list[Path], include: Path, folder: Path) -> list[str]:
