@@ -360,8 +360,8 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     statement."""
     feature, types, itself = core.feature, writer.types, layout.is_mutating(core)
 
-    def runs(code) -> bool:
-        return any(runs_other_code(types, node) for node in every(code))
+    def runs(code) -> bool:  # a method that changes only its own structure is no other code, but it changes that
+        return any(runs_other_code(types, node) or layout.is_mutating(node) for node in every(code))
 
     changed = [layout._mut_recv_idx(core)] if itself or feature.setter_for is not None else ()
     owners = [releases.owner(types, core, place) for place in changed if place is not None] or [
