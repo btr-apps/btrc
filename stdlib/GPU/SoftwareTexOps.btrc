@@ -100,7 +100,7 @@ struct SoftwareSrgbTable {
 }
 
 /// Writes the channels that an integer `format` has.
-@send void writeIntegerPixel(const MemoryRange<u8> dst, i64 off, GpuFormat format, u32x4 bits) {
+@send void writeIntegerPixel(MemoryRange<u8> dst, i64 off, GpuFormat format, u32x4 bits) {
 	if (format == GpuFormat.R16Uint) {
 		Bytes.writeU16LE(dst, off, u16(Math.min(bits.x, SW_U16_MAX)));
 		return;
@@ -134,7 +134,7 @@ struct SoftwareSrgbTable {
 	return src[off + (format == GpuFormat.D24PlusStencil8 ? 3 : 4)];
 }
 
-@inline @send void writeStencilU8(const MemoryRange<u8> dst, i64 off, GpuFormat format, u8 stencil) {
+@inline @send void writeStencilU8(MemoryRange<u8> dst, i64 off, GpuFormat format, u8 stencil) {
 	dst[off + (format == GpuFormat.D24PlusStencil8 ? 3 : 4)] = stencil;
 }
 
@@ -150,7 +150,7 @@ struct SoftwareSrgbTable {
 }
 
 /// Writes a depth in the steps of `depthToStored`, and leaves the stencil value next to it alone.
-@inline @send void writeStoredDepth(const MemoryRange<u8> dst, i64 off, GpuFormat format, f32 stored) {
+@inline @send void writeStoredDepth(MemoryRange<u8> dst, i64 off, GpuFormat format, f32 stored) {
 	if (format == GpuFormat.D24PlusStencil8) {
 		Bytes.writeU32LE(dst, off, (Bytes.readU32LE(dst, off) & SW_STENCIL_MASK) | u32(i64(stored)));
 	} else {
@@ -385,7 +385,7 @@ class SoftwareTextureData {
 }
 
 /// Fills all samples of a mip level's slice with one color. `scratch` has room for one texel.
-void clearSoftwareColor(SoftwareTextureData tex, i32 mip, i32 layer, f32x4 rgba, const MemoryRange<u8> scratch) {
+void clearSoftwareColor(SoftwareTextureData tex, i32 mip, i32 layer, f32x4 rgba, MemoryRange<u8> scratch) {
 	i64 texel = tex.texelBytes;
 	i64 first = tex.sliceBaseOffset(mip, layer);
 	tex.write(first, rgba);

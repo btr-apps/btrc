@@ -320,7 +320,7 @@ public class Tilemap {
 	}
 
 	/// Writes dense indices of chunks intersecting `camera`'s frustum into `outIndices`.
-	@realtime @range(min = 0) public i64 queryVisibleChunksInto(Camera2D camera, MemoryRange<i32> outIndices) {
+	@realtime @range(min = 0) public i64 queryVisibleChunksInto(Camera2D camera, const MemoryRange<i32> outIndices) {
 		if (self.chunkList.isEmpty || outIndices.length <= 0) {
 			return 0;
 		}

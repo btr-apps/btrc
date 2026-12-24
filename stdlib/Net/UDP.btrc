@@ -13,7 +13,7 @@ public struct UDPDatagram {
 	/// Whether the datagram was longer than the receiver allowed: `data` is its start, and the rest is lost.
 	public bool truncated;
 
-	@inline @noThrow public UDPDatagram(const MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
+	@inline @noThrow public UDPDatagram(MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
 		self.sender = sender;
 		self.data = data;
 		self.truncated = truncated;

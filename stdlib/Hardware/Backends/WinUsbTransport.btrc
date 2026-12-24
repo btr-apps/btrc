@@ -172,7 +172,7 @@ public class WinUsbTransport implements IUsbTransport {
 		}
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		WinUsbInterface entry = self.requireEndpoint(endpointAddress);
 		return payload.isEmpty ? 0 : i64(WinUsb_WritePipe(entry.handle, endpointAddress, payload, null));
 	}

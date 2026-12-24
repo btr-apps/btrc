@@ -185,7 +185,7 @@ class JpegBands {
 	string? problem = null;
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
-	JpegBands(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, const MemoryRange<u8> out) {
+	JpegBands(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
 		self.frame = frame;
 		self.colors = colors;
 		self.inks = inks;

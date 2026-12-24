@@ -240,7 +240,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		return self.requireBuffer(bufferId).bytes;
 	}
 
-	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		dst.copyRange(dstOffset, self.requireBuffer(bufferId).bytes, srcOffset, byteCount);
 	}
 

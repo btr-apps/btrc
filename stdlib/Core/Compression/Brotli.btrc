@@ -25,7 +25,7 @@ public class Brotli {
 	}
 
 	/// Compresses `input` into a valid RFC 7932 Brotli stream using uncompressed meta-blocks.
-	public static MemoryRange<u8> compressStored(const MemoryRange<u8> input) {
+	public static MemoryRange<u8> compressStored(MemoryRange<u8> input) {
 		BitWriter bw = BitWriter(input.length + 16);
 		bw.writeBitsLSB(0, 1); // WBITS = 16
 		i64 n = input.length;

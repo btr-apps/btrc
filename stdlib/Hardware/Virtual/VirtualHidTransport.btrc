@@ -49,13 +49,13 @@ public class VirtualHidTransport implements IHidTransport {
 		return self.inputQueue.popFront();
 	}
 
-	public i64 writeReport(MemoryRange<u8> report) {
+	public i64 writeReport(const MemoryRange<u8> report) {
 		self.requireOpen();
 		self.sentReports.push(copyBytes(report));
 		return report.length;
 	}
 
-	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		self.featureReports[reportId] = copyBytes(payload);
 	}

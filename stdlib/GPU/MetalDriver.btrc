@@ -331,7 +331,7 @@ public class MetalDriver implements IGpuBackend {
 		return null;
 	}
 
-	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.requireOpen("read a buffer");
 		MetalBufferEntry entry = self.objects.buffer(bufferId);
 		self.queueTracker.waitForCommit(entry.lastCommit);

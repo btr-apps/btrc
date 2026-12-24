@@ -23,7 +23,7 @@ struct InkTable {
 	private InkTable(IccTable table) {
 		f32x3x3 toLinear = Gamut.SRGB.fromXyz * iccToDaylight();
 		TransferTable curve = TransferTable(TransferFunction.SRGB);
-		MemoryRange<u16> colors = self.colors;
+		const MemoryRange<u16> colors = self.colors;
 		table.eachColor(INK_NODES, (i, light) => {
 			f32x3 linear = toLinear * light;
 			colors[i * 3] = InkTable.stored(curve, linear.x);
@@ -53,8 +53,8 @@ struct InkTable {
 
 	/// Replaces the first three values of `width` pixels from `at` on in `out`, the light that cyan, magenta and yellow let
 	/// through, with the sRGB colors that they give with the values of black from `blackAt` on.
-	@send void convert(const MemoryRange<u8> out, i64 at, const MemoryRange<u8> black, i64 blackAt, i64 width) {
-		MemoryRange<u16> colors = self.colors;
+	@send void convert(MemoryRange<u8> out, i64 at, const MemoryRange<u8> black, i64 blackAt, i64 width) {
+		const MemoryRange<u16> colors = self.colors;
 		for (i64 x = 0; x < width; x += 1) {
 			i64 c = i64(out[at + x * 4]);
 			i64 m = i64(out[at + x * 4 + 1]);

@@ -161,7 +161,7 @@ class BiquadState implements IAudioProcessorState {
 		self.rightFilter.reset();
 	}
 
-	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
@@ -234,7 +234,7 @@ class DelayState implements IAudioProcessorState {
 		self.delayR.reset();
 	}
 
-	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
@@ -294,7 +294,7 @@ class ReverbState implements IAudioProcessorState {
 		self.tank.reset();
 	}
 
-	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
@@ -365,7 +365,7 @@ class DynamicsState implements IAudioProcessorState {
 		self.lastGrDb.set(0.0);
 	}
 
-	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
@@ -484,7 +484,7 @@ class WaveshaperState implements IAudioProcessorState {
 		self.prevR = 0.0;
 	}
 
-	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
@@ -609,7 +609,7 @@ class MeterState implements IAudioProcessorState {
 		self.clippedFlag.set(false);
 	}
 
-	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;

@@ -118,7 +118,7 @@ public class SHA1 implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least 20 bytes) and resets for reuse.
-	public void finishInto(const MemoryRange<u8> out) {
+	public void finishInto(MemoryRange<u8> out) {
 		if (out.length < 20) {
 			throw InvalidArgumentError("SHA1 output buffer must be at least 20 bytes");
 		}
@@ -297,7 +297,7 @@ public class MD5 implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least 16 bytes) and resets for reuse.
-	public void finishInto(const MemoryRange<u8> out) {
+	public void finishInto(MemoryRange<u8> out) {
 		if (out.length < 16) {
 			throw InvalidArgumentError("MD5 output buffer must be at least 16 bytes");
 		}

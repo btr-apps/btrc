@@ -256,14 +256,15 @@ class Inference(TypeCode):
     def other(self, value: Core, type: str) -> list | None:
         """How to make an expression of the type its context expects from an overload that wasn't chosen for
         it: that overload, and then @coercion features. A list literal is a `Vector`, and a fixed array where
-        one is expected."""
+        one is expected. The chosen one fits again if each of its expressions converts: `[square]` as a `Vector<IShape>`."""
         for feature, order, given in value.others:
             made = Core(feature, [], value.word)
             if self.binds(made, feature.result, type, value.word):
                 [found] = self.fit(feature, order, given, value.word, [], made.types)
-                if isinstance(found, CheckError):
+                if isinstance(found, Core):
+                    return [found]
+                if feature is not value.feature:
                     raise found
-                return [found]
         for feature, types, known, source in self.makers(type, value.word) if value.others else ():
             if known and (steps := self.other(value, source)) is not None:
                 return [*steps, (feature, types)]

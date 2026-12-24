@@ -164,7 +164,7 @@ public struct RawImage {
 	}
 
 	/// Works out how much light each photosite of some rows got, with the gain of its color.
-	@send private void normalize(RowBand band, const MemoryRange<f32> light) {
+	@send private void normalize(RowBand band, MemoryRange<f32> light) {
 		f32 black = self.profile.blackLevel;
 		f32 scale = 1.0 / (self.profile.whiteLevel - black);
 		for (i64 y = band.from; y < band.end; y += 1) {

@@ -23,9 +23,9 @@ public class X509NameConstraints {
 	/// Excluded DNS name subtrees.
 	public Vector<string> excludedDNS;
 	/// Permitted IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
-	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIP;
+	public Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permittedIP;
 	/// Excluded IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
-	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIP;
+	public Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> excludedIP;
 	/// Permitted `directoryName` subtrees in canonical DN form (empty means unrestricted).
 	public Vector<string> permittedDirectoryNames;
 	/// Excluded `directoryName` subtrees in canonical DN form.
@@ -33,7 +33,7 @@ public class X509NameConstraints {
 	/// Unsupported `GeneralName` ASN.1 tags constrained by this extension (a certificate with a SAN of that type is rejected).
 	public Vector<u8> constrainedUnsupportedTags;
 
-	public X509NameConstraints(Vector<string> permittedDNS, Vector<string> excludedDNS, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIP, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIP, Vector<string> permittedDirectoryNames, Vector<string> excludedDirectoryNames, Vector<u8> constrainedUnsupportedTags) {
+	public X509NameConstraints(Vector<string> permittedDNS, Vector<string> excludedDNS, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permittedIP, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> excludedIP, Vector<string> permittedDirectoryNames, Vector<string> excludedDirectoryNames, Vector<u8> constrainedUnsupportedTags) {
 		self.permittedDNS = permittedDNS;
 		self.excludedDNS = excludedDNS;
 		self.permittedIP = permittedIP;
@@ -192,7 +192,7 @@ public class X509NameConstraints {
 		return false;
 	}
 
-	private static void parseSubtrees(ASN1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<string> dirOut, Vector<u8> unsupportedTags) {
+	private static void parseSubtrees(ASN1Element seq, Vector<string> dnsOut, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> ipOut, Vector<string> dirOut, Vector<u8> unsupportedTags) {
 		Vector<ASN1Element> subtrees = seq.children();
 		if (subtrees.isEmpty) {
 			throw FormatError("empty GeneralSubtrees in NameConstraints");
@@ -211,11 +211,11 @@ public class X509NameConstraints {
 				dnsOut.push(gn.asIA5Text().toLowerASCII());
 			} else if (gn.tag == X509_GN_IP_TAG) {
 				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
-					MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
+					const MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
 					X509NameConstraints.validateContiguousCidrMask(mask4);
 					ipOut.push((gn.content.slice(0, X509_IPV4_BYTES), mask4));
 				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
-					MemoryRange<u8> mask6 = gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES);
+					const MemoryRange<u8> mask6 = gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES);
 					X509NameConstraints.validateContiguousCidrMask(mask6);
 					ipOut.push((gn.content.slice(0, X509_IPV6_BYTES), mask6));
 				} else {
@@ -239,8 +239,8 @@ public class X509NameConstraints {
 		}
 		Vector<string> permDNS = Vector<string>();
 		Vector<string> exclDNS = Vector<string>();
-		Vector<(MemoryRange<u8>, MemoryRange<u8>)> permIP = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
-		Vector<(MemoryRange<u8>, MemoryRange<u8>)> exclIP = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
+		Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permIP = Vector<(const MemoryRange<u8>, const MemoryRange<u8>)>();
+		Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> exclIP = Vector<(const MemoryRange<u8>, const MemoryRange<u8>)>();
 		Vector<string> permDir = Vector<string>();
 		Vector<string> exclDir = Vector<string>();
 		Vector<u8> unsupportedTags = Vector<u8>();

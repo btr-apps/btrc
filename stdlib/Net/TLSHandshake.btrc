@@ -326,7 +326,7 @@ class TLSClientHandshake extends TLSHandshake {
 		return request;
 	}
 
-	private X509Certificate checkServerCertificate(Vector<MemoryRange<u8>> chainDER) {
+	private X509Certificate checkServerCertificate(Vector<const MemoryRange<u8>> chainDER) {
 		if (!self.config.verifyCertificates) {
 			return X509Certificate.parseDER(chainDER[0]);
 		}
@@ -341,7 +341,7 @@ class TLSClientHandshake extends TLSHandshake {
 		X509Identity? identity = self.config.identity;
 		TLSSignatureScheme? scheme = identity == null ? null : TLSHandshake.selectSigningScheme(identity.privateKey, request.sigSchemes);
 		if (identity == null || scheme == null) {
-			self.send(TLSWireCodec.buildCertificate(request.requestContext, Vector<MemoryRange<u8>>()));
+			self.send(TLSWireCodec.buildCertificate(request.requestContext, Vector<const MemoryRange<u8>>()));
 			return;
 		}
 		self.send(TLSWireCodec.buildCertificate(request.requestContext, identity.chainDER));
@@ -360,7 +360,7 @@ class TLSServerHandshake extends TLSHandshake {
 		throw TLSError("no mutually supported TLS 1.3 cipher suite", TLSAlertDescription.HandshakeFailure);
 	}
 
-	private static string selectALPN(TLSServerConfig config, Vector<MemoryRange<u8>> offered) {
+	private static string selectALPN(TLSServerConfig config, Vector<const MemoryRange<u8>> offered) {
 		if (config.alpnProtocols.isEmpty || offered.isEmpty) {
 			return "";
 		}

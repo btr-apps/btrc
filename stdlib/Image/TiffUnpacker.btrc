@@ -69,7 +69,7 @@ class TiffUnpacker {
 	/// it goes on below the image. If the file `isCut`, `data` goes only to its end.
 	///
 	/// Returns how many rows there are before the place where the data ends or is damaged. `check` says what is known about them.
-	i64 unpack(const MemoryRange<u8> data, const MemoryRange<u8> out, i64 below, bool isCut) {
+	i64 unpack(const MemoryRange<u8> data, MemoryRange<u8> out, i64 below, bool isCut) {
 		self.check = RowCheck.Unchecked;
 		i64 got = 0;
 		if (self.compression == TIFF_NONE) {
@@ -99,7 +99,7 @@ class TiffUnpacker {
 	}
 
 	/// Undoes the compression of a strip or tile and returns how many bytes it has. Those that don't fit into `out` are only counted.
-	private i64 unpackToEnd(const MemoryRange<u8> data, const MemoryRange<u8> out, i64 below, bool isCut) {
+	private i64 unpackToEnd(const MemoryRange<u8> data, MemoryRange<u8> out, i64 below, bool isCut) {
 		i64 due = Math.satAdd(out.length, below);
 		// Without a checksum at the end, one byte too many is enough to know.
 		i64 most = Math.min(due, out.length + self.spare) + 1;
@@ -139,9 +139,9 @@ class TiffUnpacker {
 	}
 
 	/// Undoes Deflate into `out`, and reads on to the end of the stream, where its checksum is. Returns how many bytes that gave.
-	private i64 inflate(const MemoryRange<u8> data, const MemoryRange<u8> out) {
+	private i64 inflate(const MemoryRange<u8> data, MemoryRange<u8> out) {
 		self.isAtEnd = false;
-		Vector<MemoryRange<u8>> parts = [data];
+		Vector<const MemoryRange<u8>> parts = [data];
 		Inflater? opened = null;
 		try {
 			Inflater stream = Inflater.zlib(parts);
@@ -163,13 +163,13 @@ class TiffUnpacker {
 	}
 
 	/// Adds the byte of the pixel before to each byte of a row.
-	private void addBytes(const MemoryRange<u8> out, i64 start) {
+	private void addBytes(MemoryRange<u8> out, i64 start) {
 		for (i64 at = start + self.perPixel; at < start + self.rowBytes; at += 1) {
 			out[at] = u8((i32(out[at]) + i32(out[at - self.perPixel])) & 0xFF);
 		}
 	}
 
-	private void addWords(const MemoryRange<u8> out, i64 start) {
+	private void addWords(MemoryRange<u8> out, i64 start) {
 		i64 back = self.perPixel * 2;
 		for (i64 at = start + back; at < start + self.rowBytes; at += 2) {
 			if (self.isBigEndian) {
@@ -181,7 +181,7 @@ class TiffUnpacker {
 	}
 
 	/// Puts the floats of a row together, which has the high bytes of all of them first.
-	private void joinFloats(const MemoryRange<u8> out, i64 start) {
+	private void joinFloats(MemoryRange<u8> out, i64 start) {
 		self.row.copyRange(0, out, start, self.rowBytes);
 		i64 size = self.bits / 8;
 		i64 count = self.rowBytes / size;
@@ -194,7 +194,7 @@ class TiffUnpacker {
 
 	/// Undoes TIFF's LZW compression into `out` and returns how many bytes that gave. When `out` is full it only counts them, up to
 	/// `most`.
-	private i64 unpackLzw(const MemoryRange<u8> data, const MemoryRange<u8> out, i64 most) {
+	private i64 unpackLzw(const MemoryRange<u8> data, MemoryRange<u8> out, i64 most) {
 		if (data.length >= 2 && data[0] == 0 && (data[1] & 1) == 1) {
 			throw FormatError("TIFF: LZW data in the bit order from before TIFF 6.0 isn't supported");
 		}
@@ -256,7 +256,7 @@ class TiffUnpacker {
 
 	/// Undoes PackBits' runs of equal bytes into `out` and returns how many bytes that gave. When `out` is full it only counts
 	/// them, up to `most`.
-	private i64 unpackBits(const MemoryRange<u8> data, const MemoryRange<u8> out, i64 most) {
+	private i64 unpackBits(const MemoryRange<u8> data, MemoryRange<u8> out, i64 most) {
 		self.isAtEnd = true;
 		i64 pos = 0;
 		i64 done = 0;

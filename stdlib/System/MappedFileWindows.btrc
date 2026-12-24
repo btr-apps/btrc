@@ -11,7 +11,7 @@ class WinMapping implements MappedMemory {
 		self.view = view;
 	}
 
-	public void copyBytesAt(i64 offset, const MemoryRange<u8> dst) {
+	public void copyBytesAt(i64 offset, MemoryRange<u8> dst) {
 		self.view.copyBytesAt(offset, dst);
 	}
 

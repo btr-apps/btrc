@@ -80,7 +80,7 @@ class ChainPlan {
 		return stage != null && stage.bypassed.get();
 	}
 
-	@dsp void run(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames, bool startOver) {
+	@dsp void run(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames, bool startOver) {
 		if (startOver) {
 			Vector<PlanStage> list = self.stages;
 			for (i64 i = 0; i < list.length; i += 1) {
@@ -106,7 +106,7 @@ class ChainPlan {
 		}
 	}
 
-	@dsp private void runStages(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp private void runStages(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		Vector<PlanStage> list = self.stages;
 		for (i64 i = 0; i < list.length; i += 1) {
 			PlanStage stage = list[i];
@@ -279,7 +279,7 @@ public class EffectChain {
 
 	/// Processes `frames` stereo samples in-place through all non-bypassed stages (`@dsp`, zero allocations). One thread at a time
 	/// runs the chain: a second one that calls this meanwhile gets its samples back as they were.
-	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;

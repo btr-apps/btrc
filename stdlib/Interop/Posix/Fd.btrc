@@ -6,9 +6,9 @@ import Library.Interop.Posix.Raw;
 /// macOS refuses to read or write more than this at once, and Linux stops a little before it.
 const i64 MAX_TRANSFER = 0x7FFFFFFF;
 
-/// As much of `bytes` as one call may read or write.
-@inline @send public MemoryRange<u8> oneTransfer(const MemoryRange<u8> bytes) {
-	return bytes.length > MAX_TRANSFER ? bytes.sliceTo(MAX_TRANSFER) : bytes;
+/// How many of `length` bytes one call may read or write.
+@inline @realtime public i64 oneTransfer(i64 length) {
+	return Math.min(length, MAX_TRANSFER);
 }
 
 /// An owned POSIX file descriptor closed deterministically via `close()` or on destruction.
@@ -47,13 +47,13 @@ public class FileDescriptor {
 	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
 
 	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
-	@send public i64 readBytes(const MemoryRange<u8> buffer) {
-		return read(self.raw(), oneTransfer(buffer));
+	@send public i64 readBytes(MemoryRange<u8> buffer) {
+		return read(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)));
 	}
 
 	/// Writes up to `data.length` bytes, returning the byte count written.
 	@send public i64 writeBytes(const MemoryRange<u8> data) {
-		return write(self.raw(), oneTransfer(data));
+		return write(self.raw(), data.sliceTo(oneTransfer(data.length)));
 	}
 
 	/// Writes every byte in `data`, looping on short writes and on writes that a signal interrupts.
@@ -77,13 +77,13 @@ public class FileDescriptor {
 	}
 
 	/// Reads at an explicit byte offset without moving the file cursor.
-	public i64 preadBytes(const MemoryRange<u8> buffer, i64 offset) {
-		return pread(self.raw(), oneTransfer(buffer), offset);
+	public i64 preadBytes(MemoryRange<u8> buffer, i64 offset) {
+		return pread(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)), offset);
 	}
 
 	/// Writes at an explicit byte offset without moving the file cursor.
 	public i64 pwriteBytes(const MemoryRange<u8> data, i64 offset) {
-		return pwrite(self.raw(), oneTransfer(data), offset);
+		return pwrite(self.raw(), data.sliceTo(oneTransfer(data.length)), offset);
 	}
 
 	/// Moves the descriptor offset relative to `whence` (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).

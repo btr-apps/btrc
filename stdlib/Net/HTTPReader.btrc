@@ -39,7 +39,7 @@ class HTTPReader {
 
 	@inline @realtime i64 buffered { get => self.buffer.length; }
 
-	private i64 read(ITransport from, const MemoryRange<u8> into, i64? untilNs = null) {
+	private i64 read(ITransport from, MemoryRange<u8> into, i64? untilNs = null) {
 		if (self.isLate) {
 			throw SocketDeadline.timeOut("HTTP read");
 		}
@@ -98,7 +98,7 @@ class HTTPReader {
 		return UTF8.decodeLossy(self.readUntil("\r\n", maxBytes, "HTTP chunk line"));
 	}
 
-	private void readInto(const MemoryRange<u8> body) {
+	private void readInto(MemoryRange<u8> body) {
 		i64 done = self.buffer.moveTo(body);
 		ITransport? from = self.transport;
 		while (done < body.length) {

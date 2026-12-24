@@ -269,7 +269,7 @@ public class CudaGpuBackend implements IGpuBackend {
 	}
 
 	/// Waits for the work that writes the buffer, not for the rest.
-	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.ensureOpen();
 		CudaBuffer buffer = self.bufferAt(bufferId);
 		self.timeline.waitFor(buffer.written);

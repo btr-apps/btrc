@@ -143,7 +143,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 
 	/// Reads a buffer after the last submission that uses it. A buffer in GPU memory is copied first, which
 	/// also waits for the submissions in between: `COPY_DST | MAP_READ` buffers have no such copy.
-	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		D3d12Objects d3d = self.live();
 		D3d12BufferEntry buf = d3d.entries.buffer(bufferId);
 		if (byteCount == 0) {

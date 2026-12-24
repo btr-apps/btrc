@@ -7,7 +7,7 @@ import Library.Crypto.X25519;
 /// Elliptic-curve Diffie-Hellman key agreement. A program that knows its curve uses `X25519` or `NistCurve` itself.
 public class ECDH {
 	/// Computes the shared secret of `privateKey` and `peerPublicKey` on `curve`, which must be one for key agreement.
-	public static MemoryRange<u8> sharedSecret(NamedCurve curve, const MemoryRange<u8> privateKey, const MemoryRange<u8> peerPublicKey) {
+	public static MemoryRange<u8> sharedSecret(NamedCurve curve, MemoryRange<u8> privateKey, const MemoryRange<u8> peerPublicKey) {
 		switch (curve) {
 			case NamedCurve.X25519:
 				return X25519.scalarMult(privateKey, peerPublicKey);

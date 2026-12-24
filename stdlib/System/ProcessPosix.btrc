@@ -277,7 +277,7 @@ class PosixOutputReader {
 /// Writes a child's input without ever waiting for it.
 class PosixInputWriter {
 	private PipePair pipe = privatePipe();
-	private MemoryRange<u8> data;
+	private const MemoryRange<u8> data;
 	private QuietPipeWriter writer = QuietPipeWriter();
 	private i64 sent = 0;
 
@@ -348,7 +348,7 @@ class PosixRun {
 
 	PosixRun(ProcessRun run) {
 		self.run = run;
-		MemoryRange<u8>? data = run.stdinData;
+		const MemoryRange<u8>? data = run.stdinData;
 		if (data != null) {
 			self.input = PosixInputWriter(data);
 		}

@@ -147,7 +147,7 @@ class TLSWireCodec {
 	}
 
 	/// The first of `mine` that is also in `theirs`, or null. A protocol label is any bytes, not always text (RFC 7301, RFC 8701).
-	static string? firstOffered(Vector<string> mine, Vector<MemoryRange<u8>> theirs) {
+	static string? firstOffered(Vector<string> mine, Vector<const MemoryRange<u8>> theirs) {
 		for label in mine {
 			MemoryRange<u8> bytes = label.toBytes();
 			for other in theirs {
@@ -291,7 +291,7 @@ class TLSWireCodec {
 		if (reader.readU16BE() != TLS_LEGACY_VERSION) {
 			throw TLSError("ServerHello legacy_version must be 0x0303", TLSAlertDescription.ProtocolVersion);
 		}
-		MemoryRange<u8> random = reader.readBytes(TLS_RANDOM_BYTES);
+		const MemoryRange<u8> random = reader.readBytes(TLS_RANDOM_BYTES);
 		bool isRetry = ConstantTime.equals(random, TLSWireCodec.hrrSentinelRandom());
 		if (!isRetry && (Bytes.readU64BE(random, TLS_RANDOM_BYTES - 8) & ~u64(1)) == TLS_DOWNGRADE_CANARY) {
 			throw TLSError("TLS 1.3 downgrade canary detected in ServerHello.random", TLSAlertDescription.IllegalParameter);
@@ -361,7 +361,8 @@ class TLSWireCodec {
 			} else if (extension.isAt(TLSExtensionType.ALPN) && !offeredALPN.isEmpty) {
 				// A list of exactly one label.
 				TLSReader list = TLSReader(extension.onlyBlock(2, 1));
-				string? selected = TLSWireCodec.firstOffered(offeredALPN, [list.readBlock(1, 1)]);
+				const MemoryRange<u8> label = list.readBlock(1, 1);
+				string? selected = TLSWireCodec.firstOffered(offeredALPN, [label]);
 				list.expectEnd();
 				if (selected == null) {
 					throw TLSError("server selected unoffered ALPN protocol", TLSAlertDescription.IllegalParameter);
@@ -607,7 +608,7 @@ class TLSWireCodec {
 	}
 
 	/// A `Certificate` message without extensions.
-	static MemoryRange<u8> buildCertificate(const MemoryRange<u8> requestContext, Vector<MemoryRange<u8>> certsDER) {
+	static MemoryRange<u8> buildCertificate(const MemoryRange<u8> requestContext, Vector<const MemoryRange<u8>> certsDER) {
 		TLSWriter out = TLSWriter();
 		out.writeMessage(TLSHandshakeType.Certificate, () => {
 			out.writeBytesBlock(1, requestContext);

@@ -140,7 +140,7 @@ class FlacFrameDecoder {
 	}
 
 	/// Copies the first `count` samples of `channel` in the last frame to `out` from `offset` on.
-	public void copyTo(const MemoryRange<i32> out, i64 offset, i64 channel, i64 count) {
+	public void copyTo(MemoryRange<i32> out, i64 offset, i64 channel, i64 count) {
 		i64 limit = 1 << (self.sampleBits - 1);
 		MemoryRange<i64> block = self.blocks[channel];
 		for (i64 i = 0; i < count; i += 1) {
@@ -240,7 +240,7 @@ class FlacFrameDecoder {
 		}
 	}
 
-	private void decodeSubframe(const MemoryRange<i64> out, i64 count, i64 fullWidth) {
+	private void decodeSubframe(MemoryRange<i64> out, i64 count, i64 fullWidth) {
 		if (self.read(1) != 0) {
 			throw FormatError("FLAC subframe header starts with a one");
 		}
@@ -269,7 +269,7 @@ class FlacFrameDecoder {
 		}
 	}
 
-	private void readSamples(const MemoryRange<i64> out, i64 count, i64 width) {
+	private void readSamples(MemoryRange<i64> out, i64 count, i64 width) {
 		if (count > self.maxBlock) {
 			throw FormatError("FLAC predictor is longer than its block");
 		}
@@ -279,7 +279,7 @@ class FlacFrameDecoder {
 	}
 
 	/// Prediction by the polynomial through the last `order` samples: the coefficients are fixed.
-	private void decodeFixed(const MemoryRange<i64> out, i64 count, i64 width, i64 order) {
+	private void decodeFixed(MemoryRange<i64> out, i64 count, i64 width, i64 order) {
 		MemoryRange<i64> weights = self.coefficients;
 		i64 weight = 1;
 		for (i64 i = 0; i < order; i += 1) {
@@ -292,7 +292,7 @@ class FlacFrameDecoder {
 		self.predict(out, count, width, order, 0);
 	}
 
-	private void decodeLinear(const MemoryRange<i64> out, i64 count, i64 width, i64 order) {
+	private void decodeLinear(MemoryRange<i64> out, i64 count, i64 width, i64 order) {
 		self.readSamples(out, order, width);
 		i64 precision = self.read(4) + 1;
 		if (precision == 16) {
@@ -310,7 +310,7 @@ class FlacFrameDecoder {
 	}
 
 	/// Reads what the prediction leaves over into `out[order]` and up. Each partition has its own Rice parameter.
-	private void readResidual(const MemoryRange<i64> out, i64 count, i64 order) {
+	private void readResidual(MemoryRange<i64> out, i64 count, i64 order) {
 		i64 method = self.read(2);
 		if (method > 1) {
 			throw FormatError("FLAC residual coding method is reserved");
@@ -341,7 +341,7 @@ class FlacFrameDecoder {
 	}
 
 	/// Adds to each residual the prediction from the `order` samples before it.
-	private void predict(const MemoryRange<i64> out, i64 count, i64 width, i64 order, i64 shift) {
+	private void predict(MemoryRange<i64> out, i64 count, i64 width, i64 order, i64 shift) {
 		MemoryRange<i64> weights = self.coefficients;
 		i64 limit = 1 << (width - 1);
 		for (i64 i = order; i < count; i += 1) {

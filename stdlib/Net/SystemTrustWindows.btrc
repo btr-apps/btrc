@@ -56,8 +56,8 @@ WinCertStoreGuard winOpenSystemStore(string storeName) {
 }
 
 /// Enumerates all DER-encoded certificates of the Windows CryptoAPI system store `storeName`, throwing when it cannot be read to its end.
-Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
-	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+Vector<const MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
+	Vector<const MemoryRange<u8>> out = Vector<const MemoryRange<u8>>();
 	WinCertStoreGuard guard = winOpenSystemStore(storeName);
 	try {
 		CertStore? h = guard.handle();
@@ -90,12 +90,12 @@ Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
 }
 
 /// DER-encoded trusted root CA certificates of the Windows `ROOT` system store.
-Vector<MemoryRange<u8>> osSystemAnchorDERs() {
+Vector<const MemoryRange<u8>> osSystemAnchorDERs() {
 	return winEnumSystemStoreDERs("ROOT");
 }
 
 /// DER-encoded certificates of the Windows `DISALLOWED` system store, which no chain may use.
-Vector<MemoryRange<u8>> osDistrustedDERs() {
+Vector<const MemoryRange<u8>> osDistrustedDERs() {
 	return winEnumSystemStoreDERs("DISALLOWED");
 }
 

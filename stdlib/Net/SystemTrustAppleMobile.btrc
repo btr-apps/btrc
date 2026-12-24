@@ -4,13 +4,13 @@ import Library.Net.NetOsAppleCommon;
 import Library.Net.TLSKeySchedule;
 
 /// None: the system doesn't list its roots.
-Vector<MemoryRange<u8>> osSystemAnchorDERs() {
-	return Vector<MemoryRange<u8>>();
+Vector<const MemoryRange<u8>> osSystemAnchorDERs() {
+	return Vector<const MemoryRange<u8>>();
 }
 
 /// None: the system doesn't list what it distrusts, and applies that itself.
-Vector<MemoryRange<u8>> osDistrustedDERs() {
-	return Vector<MemoryRange<u8>>();
+Vector<const MemoryRange<u8>> osDistrustedDERs() {
+	return Vector<const MemoryRange<u8>>();
 }
 
 /// The verifier that asks the system whether it trusts a chain.

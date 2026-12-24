@@ -19,7 +19,7 @@ class ReceiveBuffer {
 	}
 
 	/// A queue whose memory is `bytes`, all of which wait.
-	static ReceiveBuffer over(const MemoryRange<u8> bytes) {
+	static ReceiveBuffer over(MemoryRange<u8> bytes) {
 		ReceiveBuffer made = ReceiveBuffer(0);
 		made.memory = bytes;
 		made.end = bytes.length;
@@ -80,7 +80,7 @@ class ReceiveBuffer {
 	}
 
 	/// Takes as many bytes as there are and `out` has room for, and returns how many.
-	@send i64 moveTo(const MemoryRange<u8> out) {
+	@send i64 moveTo(MemoryRange<u8> out) {
 		i64 count = Math.min(out.length, self.length);
 		out.copyFrom(self.take(count));
 		return count;

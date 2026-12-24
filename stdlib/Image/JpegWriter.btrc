@@ -26,8 +26,8 @@ public class JpegWriter {
 	i64 width;
 	i64 height;
 	bool isSubsampled;
-	MemoryRange<u8>? exifPayload;
-	MemoryRange<u8>? givenProfile;
+	const MemoryRange<u8>? exifPayload;
+	const MemoryRange<u8>? givenProfile;
 	/// The profile that the file got, or `null` for sRGB and for unknown colors.
 	MemoryRange<u8>? profileBytes = null;
 	/// How the rows are to be turned to show the image, as `Image.orientation` has it.
@@ -137,7 +137,7 @@ public class JpegWriter {
 
 	/// The EXIF for rows that are to be turned as `orientation` says, or as the caller's EXIF does if that is `null`.
 	private MemoryRange<u8>? exifFor(i64? orientation) {
-		MemoryRange<u8>? given = self.exifPayload;
+		const MemoryRange<u8>? given = self.exifPayload;
 		if (orientation == null || (orientation == 1 && given == null)) {
 			return given;
 		}
@@ -158,7 +158,7 @@ public class JpegWriter {
 		ByteWriter out = self.out;
 		JpegWriter.writeMarker(out, JPEG_SOI);
 		JpegWriter.writeApp0Jfif(out);
-		MemoryRange<u8>? exif = self.exifPayload;
+		const MemoryRange<u8>? exif = self.exifPayload;
 		if (exif != null) {
 			JpegWriter.writeApp1Exif(out, exif);
 		}
@@ -311,7 +311,7 @@ public class JpegWriter {
 			throw InvalidArgumentError(f"JPEG: {rows.width} x {rows.height} pixels don't fit into the {self.width} x {self.height - self.rowsTaken} that are left of the image");
 		}
 		bool gray = rows.format == PixelFormat.Gray8;
-		MemoryRange<u8>? given = self.givenProfile;
+		const MemoryRange<u8>? given = self.givenProfile;
 		Image img = given == null ? rows.forFile() : rows;
 		MemoryRange<u8>? icc = given == null ? JpegWriter.profileOf(img, gray) : given;
 		if (self.rowsTaken == 0) {

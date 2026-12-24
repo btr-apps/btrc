@@ -6,7 +6,7 @@ import Library.Image.{ColorSpace, Exif, Image, JpegDecoder, JpegFrame, JpegLossl
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
 	/// The EXIF data from `APP1` (`Exif\0\0`) without these 6 bytes, or `null` if there is none.
-	public MemoryRange<u8>? exifPayload = null;
+	public Optional<const MemoryRange<u8>> exifPayload = null;
 	/// The color profile from the `APP2` (`ICC_PROFILE\0`) segments, or `null` if there is none or a piece of it is missing.
 	public MemoryRange<u8>? iccProfile = null;
 }

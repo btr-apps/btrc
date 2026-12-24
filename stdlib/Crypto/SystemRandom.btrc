@@ -7,7 +7,7 @@ import Library.Crypto.RandomBackend;
 /// Cryptographically secure OS random source (`arc4random_buf` on Apple, `getrandom` on Linux/Android, `BCryptGenRandom` on Windows, `WebCrypto.getRandomValues` on Web).
 public class SystemRandom {
 	/// Fills `out` with cryptographically secure random bytes from the operating system.
-	public static void fill(const MemoryRange<u8> out) {
+	public static void fill(MemoryRange<u8> out) {
 		if (out.length == 0) {
 			return;
 		}

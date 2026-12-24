@@ -151,7 +151,7 @@ public class SpatialHash2D {
 	}
 
 	/// Writes the numbers of the boxes that share a point with this one, as many as `outIds` has room for, and returns how many.
-	@realtime public i64 queryInto(f32 minX, f32 minY, f32 maxX, f32 maxY, MemoryRange<i64> outIds) {
+	@realtime public i64 queryInto(f32 minX, f32 minY, f32 maxX, f32 maxY, const MemoryRange<i64> outIds) {
 		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY) {
 			return 0;
 		}

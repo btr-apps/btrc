@@ -16,7 +16,7 @@ class TLSReader extends ByteReader {
 	}
 
 	/// The content of a block whose length has `prefix` bytes, 1 to 3, and is at least `least`.
-	MemoryRange<u8> readBlock(i64 prefix, i64 least = 0) {
+	const MemoryRange<u8> readBlock(i64 prefix, i64 least = 0) {
 		i64 length = 0;
 		for (i64 i = 0; i < prefix; i += 1) {
 			length = (length << 8) | i64(self.readU8());

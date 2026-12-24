@@ -69,7 +69,7 @@ public class Ed25519 {
 	}
 
 	/// Signs `message` using either a 32-byte seed or a 64-byte `seed || publicKey` secret key.
-	public static MemoryRange<u8> sign(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message) {
+	public static MemoryRange<u8> sign(MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message) {
 		if (seedOrSecretKey.length != 32 && seedOrSecretKey.length != 64) {
 			throw InvalidKeyError("Ed25519 signing key must be 32-byte seed or 64-byte secret key");
 		}
@@ -140,7 +140,7 @@ public class Ed25519 {
 	/// Strictly verifies a 64-byte Ed25519 `signature` over `message` under 32-byte `publicKey`.
 	///
 	/// Rejects `S >= L`, and a key or `R` that is not on the curve, not canonically encoded (`y >= p` or `-0`) or of small order.
-	public static bool verify(const MemoryRange<u8> publicKey, const MemoryRange<u8> message, const MemoryRange<u8> signature) {
+	public static bool verify(const MemoryRange<u8> publicKey, const MemoryRange<u8> message, MemoryRange<u8> signature) {
 		if (publicKey.length != 32 || signature.length != 64) {
 			return false;
 		}

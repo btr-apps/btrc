@@ -40,7 +40,7 @@ public class TLSStream extends ByteStream implements ITransport {
 	/// proves that the server has its key.
 	@inline @realtime public X509Certificate? unverifiedPeerCertificate { get => self.engine.unverifiedPeerCertificate; }
 	/// OCSP response bytes stapled to the peer leaf certificate, if requested and provided.
-	@inline @realtime public MemoryRange<u8>? peerOCSPResponse { get => self.engine.peerOCSPResponse; }
+	@inline @realtime public const MemoryRange<u8>? peerOCSPResponse { get => self.engine.peerOCSPResponse; }
 	/// Whether this connection completed a HelloRetryRequest round trip.
 	@inline @realtime public bool usedHelloRetryRequest { get => self.engine.usedHelloRetryRequest; }
 	/// Number of TLS 1.3 `KeyUpdate` rotations completed on this connection.
@@ -95,7 +95,7 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// Like `read`, but waits until `deadlineNs` instead of within the read time-out.
-	public i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
 		return self.engine.readBefore(buffer, deadlineNs);
 	}
 

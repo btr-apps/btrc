@@ -223,7 +223,7 @@ public class GpuBuffer {
 		}
 	}
 
-	public void readInto(i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
+	public void readInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
 		if (self.isClosed) {
 			throw StateError("cannot read from closed GpuBuffer");
 		}

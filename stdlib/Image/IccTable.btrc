@@ -151,7 +151,7 @@ class IccTable {
 			if (start > tag.length) {
 				throw FormatError("the curves of its table are cut off");
 			}
-			MemoryRange<u8> rest = tag.sliceFrom(start);
+			const MemoryRange<u8> rest = tag.sliceFrom(start);
 			curves.push(ToneCurve.parse(rest).asTable());
 			start += (ToneCurve.sizeOf(rest) + 3) / 4 * 4;
 		}

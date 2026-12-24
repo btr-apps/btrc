@@ -18,7 +18,7 @@ public class HKDF {
 	}
 
 	/// HKDF-Expand: expands pseudorandom key `prk` with context `info` into `length` output bytes.
-	public static MemoryRange<u8> expand(HashAlgorithm algo, const MemoryRange<u8> prk, const MemoryRange<u8> info, i64 length) {
+	public static MemoryRange<u8> expand(HashAlgorithm algo, const MemoryRange<u8> prk, MemoryRange<u8> info, i64 length) {
 		i64 hashLen = hashDigestSize(algo);
 		if (prk.length < hashLen) {
 			throw InvalidKeyError("HKDF PRK must be at least HashLen bytes");

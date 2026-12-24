@@ -8,7 +8,7 @@ import Library.Crypto.SHA512;
 /// Streaming cryptographic digest interface.
 public interface IDigest {
 	/// Absorbs `data` into the running digest state.
-	void update(MemoryRange<u8> data);
+	void update(const MemoryRange<u8> data);
 
 	/// Absorbs the UTF-8 bytes of `text` into the running digest state.
 	void updateString(string text);
@@ -46,7 +46,7 @@ public IDigest createDigest(HashAlgorithm algo) {
 }
 
 /// Computes a one-shot digest of `data` using `algo`.
-public MemoryRange<u8> hashWith(HashAlgorithm algo, const MemoryRange<u8> data) {
+public MemoryRange<u8> hashWith(HashAlgorithm algo, MemoryRange<u8> data) {
 	IDigest d = createDigest(algo);
 	d.update(data);
 	return d.finish();

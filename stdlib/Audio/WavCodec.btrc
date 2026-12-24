@@ -100,7 +100,7 @@ public class WavCodec {
 		return i64(Math.round(Math.clamp(x * scale, -scale, scale - 1.0)));
 	}
 
-	private static void writeSample(const MemoryRange<u8> out, i64 at, f32 sample, SampleFormat format) {
+	private static void writeSample(MemoryRange<u8> out, i64 at, f32 sample, SampleFormat format) {
 		switch (format) {
 			case SampleFormat.U8:
 				out[at] = u8(WavCodec.quantize(sample, 128.0) + 128);

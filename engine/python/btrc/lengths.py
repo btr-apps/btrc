@@ -35,7 +35,7 @@ def measure(checker, core: Core, wanted: str, value: Core) -> None:
     known, type = core.resolve(wanted)
     for feature, order, parts in () if known or type is None or type in core.generics else value.others:
         made = Core(feature, [], value.word)
-        if checker.binds(made, feature.result, type, value.word):
+        if feature is not value.feature and checker.binds(made, feature.result, type, value.word):
             unknown = {own: each for own, each in made.types.items() if core.unbound(each)}
             made.types = {own: each for own, each in made.types.items() if own not in unknown}
             [found] = checker.fit(feature, order, parts, value.word, [], made.types)

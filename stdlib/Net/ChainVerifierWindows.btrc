@@ -58,7 +58,7 @@ public class WindowsChainVerifier implements ICertificateVerifier {
 
 	/// Has the system build a chain from the peer's certificates to a root that it trusts for `usages`. Returns what is wrong with the best
 	/// one it finds, or 0.
-	private static u32 errorsOf(CertStore store, Vector<MemoryRange<u8>> certChainDER, i64 nowUnixSeconds, Vector<string> usages) {
+	private static u32 errorsOf(CertStore store, Vector<const MemoryRange<u8>> certChainDER, i64 nowUnixSeconds, Vector<string> usages) {
 		for (i64 i = 1; i < certChainDER.length; i += 1) {
 			CertAddEncodedCertificateToStore(store, u32(X509_ASN_ENCODING()), certChainDER[i], u32(CERT_STORE_ADD_ALWAYS()))?.close();
 		}
@@ -83,7 +83,7 @@ public class WindowsChainVerifier implements ICertificateVerifier {
 		}
 	}
 
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		i64 now = nowUnixSeconds || Clock.unixSeconds();
 		X509Certificate leaf = checkedPeerLeaf(certChainDER, serverName, now, requireServerAuth, requireClientAuth);
 		Vector<string> usages = Vector<string>();

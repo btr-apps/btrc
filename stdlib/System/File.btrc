@@ -125,14 +125,14 @@ public class File {
 	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
 
 	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
-	public i64 read(const MemoryRange<u8> buffer) {
+	public i64 read(MemoryRange<u8> buffer) {
 		return self.inner.read(buffer);
 	}
 
 	/// Reads up to `buffer.length` bytes that start at `offset`, and leaves the position of `read` and `write` where it is. Returns 0
 	/// at the end of the file. This is the way to read a file that another program may shorten meanwhile: memory mapped from it
 	/// can't report that.
-	public i64 readAt(i64 offset, const MemoryRange<u8> buffer) {
+	public i64 readAt(i64 offset, MemoryRange<u8> buffer) {
 		if (offset < 0) {
 			throw InvalidArgumentError("File.readAt offset must not be negative");
 		}
@@ -381,7 +381,7 @@ public class File {
 	/// file gets `0o666` less the umask. `mode` sets the permission bits in both cases, and nobody else can read the new content
 	/// before that. A link at `path` is followed and stays a link. A file that this program may not write to is not replaced, and
 	/// neither is one in a folder where it may not create files.
-	public static void atomicWrite(string path, const MemoryRange<u8> data, u32? mode = null) {
+	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
 		MemoryRange<u8>? left = data;
 		bool done = platformReplaceFile(path, NEW_FILE_MODE, mode, true, () => {
 			MemoryRange<u8>? chunk = left;

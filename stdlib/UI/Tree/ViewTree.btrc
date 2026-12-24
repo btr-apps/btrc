@@ -534,7 +534,7 @@ public class ViewTree {
 		}
 	}
 
-	private void setNonNegProp(Handle<View> handle, MemoryRange<f64> arr, f64 val, string what, u64 dirtyBit) {
+	private void setNonNegProp(Handle<View> handle, const MemoryRange<f64> arr, f64 val, string what, u64 dirtyBit) {
 		ViewTree.requireNonNeg(val, what);
 		i64 s = self.requireSlot(handle);
 		if (arr[s] != val) {
@@ -543,7 +543,7 @@ public class ViewTree {
 		}
 	}
 
-	private void setNonNegPair(Handle<View> handle, MemoryRange<f64> arrW, MemoryRange<f64> arrH, f64 w, f64 h, string whatW, string whatH) {
+	private void setNonNegPair(Handle<View> handle, const MemoryRange<f64> arrW, const MemoryRange<f64> arrH, f64 w, f64 h, string whatW, string whatH) {
 		ViewTree.requireNonNeg(w, whatW);
 		ViewTree.requireNonNeg(h, whatH);
 		i64 s = self.requireSlot(handle);
@@ -552,7 +552,7 @@ public class ViewTree {
 		self.markDirtySlot(s, PROP_BIT_LAYOUT);
 	}
 
-	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u32 flagBit, u64 dirtyBit) {
+	private void setColorProp(Handle<View> handle, const MemoryRange<Color> arr, Color color, u32 flagBit, u64 dirtyBit) {
 		i64 s = self.requireSlot(handle);
 		arr[s] = color;
 		self.storage.flags[s] = self.storage.flags[s] | flagBit;

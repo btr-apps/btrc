@@ -414,7 +414,7 @@ public interface IBleTransport {
 	MemoryRange<u8> readCharacteristic(BleUuid uuid);
 
 	/// Writes `data` to the characteristic identified by `uuid`.
-	void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data);
+	void writeCharacteristic(BleUuid uuid, const MemoryRange<u8> data);
 
 	/// Releases transport resources when the owning `BleDevice` closes.
 	@noThrow void closeTransport();
@@ -470,7 +470,7 @@ public class BleDevice {
 	}
 
 	/// Writes `data` to the characteristic identified by `uuid`.
-	public void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data) {
+	public void writeCharacteristic(BleUuid uuid, const MemoryRange<u8> data) {
 		self.requireConnected();
 		self.transport.writeCharacteristic(uuid, data);
 	}

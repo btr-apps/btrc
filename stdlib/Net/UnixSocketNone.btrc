@@ -36,11 +36,11 @@ class PlatformUnixStream {
 		return false;
 	}
 
-	@send i64 readBlocking(const MemoryRange<u8> buffer) {
+	@send i64 readBlocking(MemoryRange<u8> buffer) {
 		throw StateError("AF_UNIX sockets are not supported on this target");
 	}
 
-	i64 read(const MemoryRange<u8> buffer, i32 timeoutMs) {
+	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
 		throw StateError("AF_UNIX sockets are not supported on this target");
 	}
 

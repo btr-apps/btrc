@@ -135,7 +135,7 @@ public class SHA256 implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least 32 bytes) and resets this hasher.
-	public void finishInto(const MemoryRange<u8> out) {
+	public void finishInto(MemoryRange<u8> out) {
 		if (out.length < 32) {
 			throw InvalidArgumentError("SHA256 output buffer must be at least 32 bytes");
 		}

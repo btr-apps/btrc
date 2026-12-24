@@ -253,7 +253,7 @@ public interface IUsbTransport {
 	MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength);
 
 	/// Writes `payload` to an OUT endpoint, returning bytes written.
-	i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload);
+	i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload);
 
 	/// Releases transport resources when the owning `UsbDevice` closes.
 	@noThrow void closeTransport();
@@ -368,7 +368,7 @@ public class UsbDevice {
 	}
 
 	/// Writes `payload` to an OUT endpoint (`endpointAddress & 0x80 == 0`), returning bytes written.
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		if ((endpointAddress & USB_ENDPOINT_DIR_IN) != 0) {
 			throw InvalidArgumentError("bulkTransferOut requires an OUT endpoint address (bit 7 clear)");

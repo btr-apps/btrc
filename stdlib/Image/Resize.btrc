@@ -50,8 +50,10 @@ struct ResizeWeights {
 		f64 radius = filterRadius(filter) * width;
 		i64 most = Math.min(i64(Math.ceil(radius * 2.0)) + 1, size);
 		self.most = most;
-		self.first = MemoryRange.allocate<i64>(newSize);
-		self.weights = MemoryRange.allocate<f32>(newSize * most);
+		MemoryRange<i64> firsts = MemoryRange.allocate<i64>(newSize);
+		MemoryRange<f32> weights = MemoryRange.allocate<f32>(newSize * most);
+		self.first = firsts;
+		self.weights = weights;
 		for (i64 at = 0; at < newSize; at += 1) {
 			f64 middle = (f64(at) + 0.5) * step;
 			i64 first = Math.clamp(i64(Math.floor(middle - radius)), 0, size - most);
@@ -60,13 +62,13 @@ struct ResizeWeights {
 				f64 from = f64(first + i);
 				// A box counts pixels by how much of them it covers.
 				f64 weight = filter == ResizeFilter.Box ? Math.max(Math.min(from + 1.0, middle + radius) - Math.max(from, middle - radius), 0.0) : filterWeight(filter, (from + 0.5 - middle) / width);
-				self.weights[at * most + i] = f32(weight);
+				weights[at * most + i] = f32(weight);
 				sum += weight;
 			}
 			for (i64 i = 0; i < most; i += 1) {
-				self.weights[at * most + i] /= f32(sum);
+				weights[at * most + i] /= f32(sum);
 			}
-			self.first[at] = first;
+			firsts[at] = first;
 		}
 	}
 }
@@ -120,7 +122,7 @@ class Resizer {
 		}
 	}
 
-	@send private void resizeRow(const MemoryRange<f32x4> row, const MemoryRange<f32x4> to) {
+	@send private void resizeRow(const MemoryRange<f32x4> row, MemoryRange<f32x4> to) {
 		i64 most = self.across.most;
 		for (i64 x = 0; x < to.length; x += 1) {
 			i64 first = self.across.first[x];
@@ -133,7 +135,7 @@ class Resizer {
 	}
 
 	/// Weighs colors by how opaque they are.
-	@send private static void multiply(const MemoryRange<f32x4> row) {
+	@send private static void multiply(MemoryRange<f32x4> row) {
 		for (i64 x = 0; x < row.length; x += 1) {
 			f32x4 pixel = row[x];
 			if (pixel.a != 1.0) {
@@ -142,7 +144,7 @@ class Resizer {
 		}
 	}
 
-	@send private static void divide(const MemoryRange<f32x4> row) {
+	@send private static void divide(MemoryRange<f32x4> row) {
 		for (i64 x = 0; x < row.length; x += 1) {
 			f32x4 pixel = row[x];
 			if (pixel.a != 1.0 && pixel.a > 0.0) {

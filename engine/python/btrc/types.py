@@ -125,7 +125,7 @@ class Checker(Flow):
             made = self.commit(fits[0])
             if (head := makes.get(fits[0].feature)) is not None:
                 made.others = [(f, o, given) for f, o in zip(overloads, orders) if (f, o) not in over
-                               or makes.get(f, head) != head]
+                               or f is made.feature or makes.get(f, head) != head]
                 if made.type and (first, orders[0]) not in over:  # only a context that expects this type gives it
                     made.pending, made.category, made.type = made.type, self.types.generic[head].category, None
             return self.narrow(made) if self.narrowed else made

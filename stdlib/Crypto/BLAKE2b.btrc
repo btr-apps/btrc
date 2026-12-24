@@ -168,7 +168,7 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least `digestSize` bytes) and resets for reuse with zero allocation.
-	public void finishInto(const MemoryRange<u8> out) {
+	public void finishInto(MemoryRange<u8> out) {
 		if (out.length < self.outLen) {
 			throw InvalidArgumentError(f"BLAKE2b output buffer must be at least {self.outLen} bytes");
 		}

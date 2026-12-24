@@ -52,7 +52,7 @@ class TLSRecordEngine {
 	private string negotiatedSNI = "";
 	private X509Certificate? verifiedPeerCert = null;
 	private X509Certificate? unverifiedPeerCert = null;
-	private MemoryRange<u8>? ocspResponse = null;
+	private Optional<const MemoryRange<u8>> ocspResponse = null;
 	private bool didHRR = false;
 	private i64 keyUpdateCount = 0;
 	private i64 consecKeyUpdateCount = 0;
@@ -149,7 +149,7 @@ class TLSRecordEngine {
 	@inline @realtime public X509Certificate? unverifiedPeerCertificate { get => self.unverifiedPeerCert; }
 
 	/// OCSP response bytes stapled to the peer leaf certificate, if requested and provided.
-	@inline @realtime public MemoryRange<u8>? peerOCSPResponse { get => self.ocspResponse; }
+	@inline @realtime public const MemoryRange<u8>? peerOCSPResponse { get => self.ocspResponse; }
 
 	/// Whether this connection completed a HelloRetryRequest round trip.
 	@inline @realtime public bool usedHelloRetryRequest { get => self.didHRR; }
@@ -168,7 +168,7 @@ class TLSRecordEngine {
 		if (self.closed || self.poisoned || self.exporterSecret.length == 0) {
 			throw StateError("TLS exporter unavailable on closed or unestablished stream");
 		}
-		MemoryRange<u8> ctx = context || MemoryRange.allocate<u8>(0);
+		const MemoryRange<u8> ctx = context || MemoryRange.allocate<u8>(0);
 		return TLSKeySchedule.exportKeyingMaterial(self.negotiatedHashAlgo, self.exporterSecret, label, ctx, length);
 	}
 
@@ -225,12 +225,12 @@ class TLSRecordEngine {
 
 	/// Sends `record`, which lies in the send buffer. `continues` says that it is part of a write already under way, which ends when its time is
 	/// up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
-	private void sendWire(const MemoryRange<u8> record, i64? deadlineNs, bool continues = false) {
+	private void sendWire(MemoryRange<u8> record, i64? deadlineNs, bool continues = false) {
 		self.startRecord(record);
 		self.finishRecord(deadlineNs, continues);
 	}
 
-	private void startRecord(const MemoryRange<u8> record) {
+	private void startRecord(MemoryRange<u8> record) {
 		self.tx = record;
 		self.txIsOut = false;
 	}
@@ -712,12 +712,12 @@ class TLSRecordEngine {
 	}
 
 	/// Reads decrypted application data into `buffer`, transparently handling post-handshake messages and `close_notify`.
-	public i64 read(const MemoryRange<u8> buffer) {
+	public i64 read(MemoryRange<u8> buffer) {
 		return self.readBefore(buffer, self.readDeadline());
 	}
 
 	/// Like `read`, but waits until `deadlineNs` instead of within the read time-out.
-	i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
+	i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (buffer.length == 0 || !self.awaitData(deadlineNs)) {
 			return 0;
 		}

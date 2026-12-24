@@ -108,7 +108,7 @@ public class UsbfsTransport implements IUsbTransport {
 		}
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		i32 fd = self.node.number();
 		return payload.isEmpty ? 0 : transferUsbfs(fd, endpointAddress, payload);
 	}

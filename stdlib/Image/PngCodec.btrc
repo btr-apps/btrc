@@ -26,7 +26,7 @@ public class PngCodec {
 		}
 	}
 
-	private static void filterRow(PngWireFilter filterType, const MemoryRange<u8> cur, const MemoryRange<u8> prev, bool hasPrev, i64 rowBytes, i64 bpp, const MemoryRange<u8> dst) {
+	private static void filterRow(PngWireFilter filterType, const MemoryRange<u8> cur, const MemoryRange<u8> prev, bool hasPrev, i64 rowBytes, i64 bpp, MemoryRange<u8> dst) {
 		switch (filterType) {
 			case PngWireFilter.None:
 				dst.copyRange(0, cur, 0, rowBytes);

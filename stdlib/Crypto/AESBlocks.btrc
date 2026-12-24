@@ -390,7 +390,7 @@ class AESBlocks {
 	}
 
 	/// XORs `text` with the blocks from `counter` on. After 2^32 - 1 the counter goes on at 0.
-	void xor(AESRoundKeys key, const MemoryRange<u8> text, u32 counter) {
+	void xor(AESRoundKeys key, MemoryRange<u8> text, u32 counter) {
 		i64 pos = 0;
 		u32 next = counter;
 		while (pos < text.length) {
@@ -403,7 +403,7 @@ class AESBlocks {
 	}
 
 	/// XORs `text` with the blocks from `lane` on, which have at least as many bytes.
-	private void xorBlocks(const MemoryRange<u8> text, i64 lane) {
+	private void xorBlocks(MemoryRange<u8> text, i64 lane) {
 		i64 pos = 0;
 		for (i64 b = lane; b < AES_LANES && pos <= text.length - 8; b += 1) {
 			for (i64 half = 0; half < AES_BIT_WORDS && pos <= text.length - 8; half += AES_LANES) {

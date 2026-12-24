@@ -327,7 +327,7 @@ public class CurveEditor implements IUiWidget {
 	}
 
 	/// Zero-alloc `@realtime` LUT bake filling `outLut` uniformly across `[0, 1]`.
-	@realtime public void bakeLut(MemoryRange<f64> outLut) {
+	@realtime public void bakeLut(const MemoryRange<f64> outLut) {
 		i64 len = outLut.length;
 		if (len <= 0) {
 			return;

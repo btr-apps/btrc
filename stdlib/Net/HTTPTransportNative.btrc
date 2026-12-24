@@ -21,7 +21,7 @@ class PlatformHTTPTransportSession {
 		tls.verifyCertificates = config.verifyCertificates;
 		tls.verificationTimeUnix = config.verificationTimeUnix;
 		tls.certificateVerifier = config.certificateVerifier;
-		Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDER;
+		Vector<const MemoryRange<u8>>? pinned = config.pinnedRootsDER;
 		if (pinned != null) {
 			tls.trustStore = TrustStore.fromDERCertificates(pinned);
 		}

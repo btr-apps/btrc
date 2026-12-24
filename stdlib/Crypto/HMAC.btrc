@@ -16,13 +16,13 @@ public class HMAC {
 	private bool begun = false;
 
 	/// Initializes a reusable HMAC context with `algo` and `key`.
-	public HMAC(HashAlgorithm algo, const MemoryRange<u8> key) {
+	public HMAC(HashAlgorithm algo, MemoryRange<u8> key) {
 		IDigest innerDigest = createDigest(algo);
 		IDigest outerDigest = createDigest(algo);
 		i64 blockLen = innerDigest.blockSize;
 		MemoryRange<u8> keyBlock = MemoryRange.allocate<u8>(blockLen);
 		if (key.length > blockLen) {
-			MemoryRange<u8> hashed = hashWith(algo, key);
+			const MemoryRange<u8> hashed = hashWith(algo, key);
 			keyBlock.copyFrom(hashed);
 			ConstantTime.wipe(hashed);
 		} else {
@@ -63,7 +63,7 @@ public class HMAC {
 	}
 
 	/// Absorbs `data` into the HMAC calculation.
-	public void update(const MemoryRange<u8> data) {
+	public void update(MemoryRange<u8> data) {
 		self.begin();
 		self.inner.update(data);
 	}
@@ -83,7 +83,7 @@ public class HMAC {
 	@inline @realtime @range(min = 1) public i64 tagSize { get => self.inner.digestSize; }
 
 	/// Computes `HMAC(algo, key, message)` in one shot.
-	public static MemoryRange<u8> compute(HashAlgorithm algo, const MemoryRange<u8> key, const MemoryRange<u8> message) {
+	public static MemoryRange<u8> compute(HashAlgorithm algo, const MemoryRange<u8> key, MemoryRange<u8> message) {
 		HMAC mac = HMAC(algo, key);
 		mac.update(message);
 		return mac.finish();
@@ -91,7 +91,7 @@ public class HMAC {
 
 	/// Verifies `expectedTag` against `HMAC(algo, key, message)` in constant time.
 	public static bool verify(HashAlgorithm algo, const MemoryRange<u8> key, const MemoryRange<u8> message, const MemoryRange<u8> expectedTag) {
-		MemoryRange<u8> actual = HMAC.compute(algo, key, message);
+		const MemoryRange<u8> actual = HMAC.compute(algo, key, message);
 		bool ok = ConstantTime.equals(actual, expectedTag);
 		ConstantTime.wipe(actual);
 		return ok;

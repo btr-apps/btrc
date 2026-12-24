@@ -51,7 +51,7 @@ class VkBufferEntry {
 	}
 
 	/// Copies `count` bytes from `offset` on to `dst`, at `dstOffset`.
-	void read(i64 offset, const MemoryRange<u8> dst, i64 dstOffset, i64 count) {
+	void read(i64 offset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {
 		requireByteRange(offset, count, self.alignedByteLength);
 		self.mapped.copyBytesRangeAt(self.place.offset + offset, dst, dstOffset, count);
 	}

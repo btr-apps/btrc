@@ -45,7 +45,7 @@ void copySoftwareTextureToTexture(SoftwareTextureData src, TextureRegion from, S
 }
 
 /// Attaches `tex` as color target `index`, and clears it if the pass asks for that.
-void attachSoftwareColor(SoftwareRasterizer rasterizer, const MemoryRange<u8> scratch, i32 index, SoftwareTextureData tex, i32 mip, i32 layer, GpuLoadOp loadOp, f32 r, f32 g, f32 b, f32 a) {
+void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch, i32 index, SoftwareTextureData tex, i32 mip, i32 layer, GpuLoadOp loadOp, f32 r, f32 g, f32 b, f32 a) {
 	i32 width = textureMipExtent(tex.width, mip);
 	i32 height = textureMipExtent(tex.height, mip);
 	if (index == 0) {
@@ -58,7 +58,7 @@ void attachSoftwareColor(SoftwareRasterizer rasterizer, const MemoryRange<u8> sc
 }
 
 /// Attaches `tex` as depth and stencil target, and clears what the pass asks for.
-void attachSoftwareDepth(SoftwareRasterizer rasterizer, const MemoryRange<u8> scratch, SoftwareTextureData tex, i32 mip, i32 layer, GpuLoadOp depthLoad, f32 depth, GpuLoadOp stencilLoad, u8 stencil) {
+void attachSoftwareDepth(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch, SoftwareTextureData tex, i32 mip, i32 layer, GpuLoadOp depthLoad, f32 depth, GpuLoadOp stencilLoad, u8 stencil) {
 	i32 width = textureMipExtent(tex.width, mip);
 	i32 height = textureMipExtent(tex.height, mip);
 	if (rasterizer.activeColorCount == 0) {

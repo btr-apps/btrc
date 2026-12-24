@@ -54,7 +54,7 @@ public class MappedFile {
 	}
 
 	/// Copies `byteCount` bytes from `srcOffset` into `dst` at `dstOffset`. Without `byteCount` it fills `dst` to its end.
-	public void copyInto(i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
+	public void copyInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
 		if (dstOffset < 0 || dstOffset > dst.length) {
 			throw IndexError(dstOffset, dst.length);
 		}

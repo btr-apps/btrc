@@ -4,7 +4,7 @@ import Library.Crypto.Errors;
 import Library.Crypto.RawRandomWindows;
 
 /// Fills `out` with OS cryptographic randomness via `BCryptGenRandom`.
-void fillPlatformRandom(const MemoryRange<u8> out) {
+void fillPlatformRandom(MemoryRange<u8> out) {
 	if (out.length > 0) {
 		try {
 			BCryptGenRandom(null, out, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));

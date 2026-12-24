@@ -131,11 +131,11 @@ public class ChannelHandshake {
 	}
 
 	/// The protocol's name and version, which every hash and signature starts with.
-	private static MemoryRange<u8> name() {
+	private static const MemoryRange<u8> name() {
 		return "BTRCSC02".toBytes();
 	}
 
-	private static MemoryRange<u8> join(Vector<MemoryRange<u8>> parts) {
+	private static MemoryRange<u8> join(Vector<const MemoryRange<u8>> parts) {
 		ByteWriter all = ByteWriter();
 		for part in parts {
 			all.writeBytes(part);
@@ -202,7 +202,7 @@ public class ChannelHandshake {
 
 	private MemoryRange<u8> receiveAsInitiator(const MemoryRange<u8> message) {
 		if (self.step == 1) {
-			MemoryRange<u8> own = self.exchange.publicKey;
+			const MemoryRange<u8> own = self.exchange.publicKey;
 			self.agree(own, message, message);
 			self.ownProof = self.prove(MemoryRange.allocate<u8>(0));
 			return ChannelHandshake.join([own, self.seal(self.ownProof)]);
@@ -219,7 +219,7 @@ public class ChannelHandshake {
 			self.commitment = ChannelHandshake.join([message.slice(CHANNEL_NAME_BYTES, CHANNEL_KEY_BYTES)]);
 			return self.exchange.publicKey;
 		}
-		MemoryRange<u8> remoteKey = message.slice(0, CHANNEL_KEY_BYTES);
+		const MemoryRange<u8> remoteKey = message.slice(0, CHANNEL_KEY_BYTES);
 		if (!ConstantTime.equals(ChannelHandshake.commit(remoteKey), self.commitment)) {
 			throw AuthenticationError("the peer sent another key than the one it committed to");
 		}
@@ -273,7 +273,7 @@ public class ChannelHandshake {
 	}
 
 	private MemoryRange<u8> prove(const MemoryRange<u8> earlierProof) {
-		MemoryRange<u8> key = self.identity.publicKey().bytes();
+		const MemoryRange<u8> key = self.identity.publicKey().bytes();
 		return ChannelHandshake.join([key, self.identity.sign(self.statement(self.isInitiator, key, earlierProof))]);
 	}
 

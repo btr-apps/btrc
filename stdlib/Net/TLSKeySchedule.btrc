@@ -144,7 +144,7 @@ X509Host? certificateHost(string serverName) {
 
 /// Checks everything in the peer's chain `certChainDER` that doesn't depend on whom to trust, for a verifier that leaves that to the
 /// operating system, and returns the peer's own certificate.
-X509Certificate checkedPeerLeaf(Vector<MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
+X509Certificate checkedPeerLeaf(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
 	if (certChainDER.isEmpty) {
 		throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 	}
@@ -171,7 +171,7 @@ X509Certificate parsePeerCertificate(const MemoryRange<u8> der) {
 /// Pluggable certificate chain verifier hook for `TLSConfig` and `HTTPClientConfig` (implemented by `TrustStore`, `AppleSecTrustVerifier`, or custom verifiers).
 public interface ICertificateVerifier {
 	/// Verifies `certChainDER` (`[0]` = leaf) for `serverName`, returning the verified leaf certificate or throwing `TLSCertificateError`.
-	X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false);
+	X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false);
 }
 
 /// Maps a TLS 1.3 `TLSSignatureScheme` to its corresponding `X509SignatureAlgorithm`.
@@ -223,7 +223,7 @@ public interface ITlsKeyExchange {
 	MemoryRange<u8> publicKey();
 
 	/// Computes the shared secret from `peerShare` and wipes local ephemeral copies immediately.
-	MemoryRange<u8> decapsulate(MemoryRange<u8> peerShare);
+	MemoryRange<u8> decapsulate(const MemoryRange<u8> peerShare);
 
 	/// Wipes ephemeral private key material deterministically.
 	@closes @noThrow void close();
@@ -416,7 +416,7 @@ public class TLSKeySchedule {
 		MemoryRange<u8> emptyHash = hashWith(algo, MemoryRange.allocate<u8>(0));
 		MemoryRange<u8> derived = TLSKeySchedule.deriveSecret(algo, exporterMasterSecret, label, emptyHash);
 		try {
-			MemoryRange<u8> ctxHash = hashWith(algo, context);
+			const MemoryRange<u8> ctxHash = hashWith(algo, context);
 			return TLSKeySchedule.hkdfExpandLabel(algo, derived, "exporter", ctxHash, length);
 		} finally {
 			ConstantTime.wipe(derived);
@@ -573,7 +573,7 @@ public class TLSRecordCipher {
 
 	/// Encrypts a record in place and returns it, the first part of `buffer`. That has `length` bytes of content behind the room for the
 	/// header, and behind them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
-	public MemoryRange<u8> seal(TLSContentType contentType, const MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
+	public MemoryRange<u8> seal(TLSContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
 		if (self.closed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
@@ -627,7 +627,7 @@ public class TLSRecordCipher {
 		if (self.seq >= TLS_MAX_RECORD_SEQ) {
 			throw TLSError("TLS receive sequence number overflow", TLSAlertDescription.InternalError);
 		}
-		MemoryRange<u8> header = record.sliceTo(TLS_RECORD_HEADER_BYTES);
+		const MemoryRange<u8> header = record.sliceTo(TLS_RECORD_HEADER_BYTES);
 		MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
 		self.prepareNonce();
 		ChaCha20Poly1305Scratch? csc = self.chachaScratch;

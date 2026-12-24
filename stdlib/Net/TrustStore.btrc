@@ -49,7 +49,7 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Creates a `TrustStore` from raw DER-encoded root CA certificates.
-	public static TrustStore fromDERCertificates(Vector<MemoryRange<u8>> ders) {
+	public static TrustStore fromDERCertificates(Vector<const MemoryRange<u8>> ders) {
 		TrustStore store = TrustStore();
 		for der in ders {
 			store.addRootDER(der);
@@ -58,7 +58,7 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Adds the certificates in `raw`, which came from `source`. Those that can't be read go to `skipped`, and if none can, it throws.
-	private void load(const MemoryRange<u8> raw, string source) {
+	private void load(MemoryRange<u8> raw, string source) {
 		Vector<PEMBlock> blocks = Vector<PEMBlock>();
 		try {
 			blocks = ASN1.decodePEM(raw);
@@ -275,13 +275,13 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Parses `certChainDER` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		if (certChainDER.isEmpty) {
 			throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 		}
 		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDER.length);
 		for (i64 i = 0; i < certChainDER.length; i += 1) {
-			MemoryRange<u8> der = certChainDER[i];
+			const MemoryRange<u8> der = certChainDER[i];
 			try {
 				chain.push(parsePeerCertificate(der));
 			} catch (TLSCertificateError e) {

@@ -577,7 +577,7 @@ public class MontgomeryContext {
 		self.mulInto(self.r2Arr, self.r2Arr, self.r3Arr);
 	}
 
-	private void doubleTimes(const MemoryRange<u64> x, i64 times) {
+	private void doubleTimes(MemoryRange<u64> x, i64 times) {
 		for (i64 i = 0; i < times; i += 1) {
 			self.addInto(x, x, x);
 		}
@@ -609,7 +609,7 @@ public class MontgomeryContext {
 	}
 
 	/// `out = x mod m` in Montgomery form, for any `x` of at most `2 n` limbs.
-	void reduceInto(const MemoryRange<u64> x, const MemoryRange<u64> out) {
+	void reduceInto(const MemoryRange<u64> x, MemoryRange<u64> out) {
 		if (x.length > self.n * 2) {
 			throw InvalidArgumentError("Montgomery input exceeds 2*n limbs");
 		}
@@ -624,13 +624,13 @@ public class MontgomeryContext {
 	}
 
 	/// `out = mx * R^(-1) mod m`: the plain number of a residue in Montgomery form.
-	void leaveInto(const MemoryRange<u64> mx, const MemoryRange<u64> out) {
+	void leaveInto(const MemoryRange<u64> mx, MemoryRange<u64> out) {
 		self.mulInto(mx, self.plainOne, out);
 	}
 
 	/// `out = base^exp mod m` in Montgomery form for a secret exponent of `bits` bits, whose number alone decides the work; `out` may be
 	/// `base`. Four bits at a time choose one of 16 powers.
-	void powInto(const MemoryRange<u64> base, const MemoryRange<u64> exp, i64 bits, const MemoryRange<u64> out) {
+	void powInto(const MemoryRange<u64> base, const MemoryRange<u64> exp, i64 bits, MemoryRange<u64> out) {
 		i64 n = self.n;
 		MemoryRange<u64> work = MemoryRange.allocate<u64>(n * (LIMB_CHOICES + 2));
 		MemoryRange<u64> power = work.slice(LIMB_CHOICES * n, n);
@@ -656,7 +656,7 @@ public class MontgomeryContext {
 	}
 
 	/// `out = base^exp mod m` in Montgomery form for a public exponent, whose bits decide the work; `out` may be `base`.
-	void powPublicInto(const MemoryRange<u64> base, BigInt exp, const MemoryRange<u64> out) {
+	void powPublicInto(const MemoryRange<u64> base, BigInt exp, MemoryRange<u64> out) {
 		MemoryRange<u64> acc = MemoryRange.allocate<u64>(self.n);
 		acc.copyFrom(self.r1Arr);
 		for (i64 i = exp.bitLength - 1; i >= 0; i -= 1) {
@@ -670,7 +670,7 @@ public class MontgomeryContext {
 	}
 
 	/// `out = a^(-1)` in Montgomery form for a prime modulus that is public, as `a^(m - 2)`; zero gives zero.
-	void invertInto(const MemoryRange<u64> a, const MemoryRange<u64> out) {
+	void invertInto(const MemoryRange<u64> a, MemoryRange<u64> out) {
 		self.powPublicInto(a, BigInt.fromLimbs(self.modulus) - BigInt.fromU64(2), out);
 	}
 
@@ -704,10 +704,10 @@ public class MontgomeryContext {
 	/// `out = a * b * R^(-1) mod m`; `out` may be `a` or `b`.
 	///
 	/// Each row adds a multiple of `b` and one of the modulus, the second chosen so that the lowest limb becomes zero and drops out.
-	public void mulInto(const MemoryRange<u64> a, const MemoryRange<u64> b, const MemoryRange<u64> out) {
+	public void mulInto(const MemoryRange<u64> a, const MemoryRange<u64> b, MemoryRange<u64> out) {
 		self.requireWidth(a.length, b.length, out.length);
 		i64 n = self.n;
-		MemoryRange<u64> m = self.modulus;
+		const MemoryRange<u64> m = self.modulus;
 		MemoryRange<u64> t = self.scratch;
 		t.fill(0);
 		for (i64 i = 0; i < n; i += 1) {
@@ -733,9 +733,9 @@ public class MontgomeryContext {
 	}
 
 	/// `out` = the number in `scratch` with `top`, 0 or 1, above it, less the modulus unless it is below that. It is below twice the modulus.
-	private void settle(u64 top, const MemoryRange<u64> out) {
+	private void settle(u64 top, MemoryRange<u64> out) {
 		i64 n = self.n;
-		MemoryRange<u64> m = self.modulus;
+		const MemoryRange<u64> m = self.modulus;
 		MemoryRange<u64> t = self.scratch;
 		u64 borrow = 0;
 		for (i64 i = 0; i < n; i += 1) {
@@ -750,7 +750,7 @@ public class MontgomeryContext {
 	}
 
 	/// `out = (a + b) mod m`; `out` may be `a` or `b`.
-	public void addInto(const MemoryRange<u64> a, const MemoryRange<u64> b, const MemoryRange<u64> out) {
+	public void addInto(const MemoryRange<u64> a, const MemoryRange<u64> b, MemoryRange<u64> out) {
 		self.requireWidth(a.length, b.length, out.length);
 		MemoryRange<u64> t = self.scratch;
 		u64 carry = 0;
@@ -763,10 +763,10 @@ public class MontgomeryContext {
 	}
 
 	/// `out = (a - b) mod m`; `out` may be `a` or `b`.
-	public void subInto(const MemoryRange<u64> a, const MemoryRange<u64> b, const MemoryRange<u64> out) {
+	public void subInto(const MemoryRange<u64> a, const MemoryRange<u64> b, MemoryRange<u64> out) {
 		self.requireWidth(a.length, b.length, out.length);
 		i64 n = self.n;
-		MemoryRange<u64> m = self.modulus;
+		const MemoryRange<u64> m = self.modulus;
 		u64 borrow = 0;
 		for (i64 i = 0; i < n; i += 1) {
 			var (limb, next) = Limbs.subtract(a[i], b[i], borrow);

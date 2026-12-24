@@ -128,8 +128,8 @@ public class DNS {
 
 	/// The data of each record of `type` that has `length` bytes of it, in an RFC 1035 response without an error, and to `expectedTxId` if that
 	/// is given. In a message that is cut off or malformed, only the records before that place count.
-	private static Vector<MemoryRange<u8>> recordsOf(const MemoryRange<u8> packet, u16? expectedTxId, u16 type, i64 length) {
-		Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	private static Vector<const MemoryRange<u8>> recordsOf(const MemoryRange<u8> packet, u16? expectedTxId, u16 type, i64 length) {
+		Vector<const MemoryRange<u8>> out = Vector<const MemoryRange<u8>>();
 		ByteReader reader = ByteReader(packet, "DNS: the message is cut off");
 		try {
 			DNSHeader header = reader.read<DNSHeader>();
@@ -144,7 +144,7 @@ public class DNS {
 			for (i64 i = 0; i < i64(header.anCount); i += 1) {
 				DNS.skipName(reader);
 				DNSRecordHead record = reader.read<DNSRecordHead>();
-				MemoryRange<u8> data = reader.readBytes(i64(record.rdLength));
+				const MemoryRange<u8> data = reader.readBytes(i64(record.rdLength));
 				if (record.rtype == type && record.rclass == DNS_CLASS_IN && data.length == length) {
 					out.push(data);
 				}

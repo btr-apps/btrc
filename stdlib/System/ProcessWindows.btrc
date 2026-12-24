@@ -405,7 +405,7 @@ class WinRun {
 
 	WinRun(ProcessRun run) {
 		self.run = run;
-		MemoryRange<u8>? data = run.stdinData;
+		const MemoryRange<u8>? data = run.stdinData;
 		if (data != null) {
 			self.input = WinInputWriter(data);
 		} else {

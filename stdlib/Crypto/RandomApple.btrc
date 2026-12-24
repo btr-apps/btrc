@@ -3,7 +3,7 @@
 import Library.Crypto.RawRandomApple;
 
 /// Fills `out` with OS cryptographic randomness via `arc4random_buf`.
-void fillPlatformRandom(const MemoryRange<u8> out) {
+void fillPlatformRandom(MemoryRange<u8> out) {
 	if (out.length > 0) {
 		arc4random_buf(out);
 	}

@@ -18,7 +18,7 @@ class PosixMapping implements MappedMemory {
 		self.length = length;
 	}
 
-	public void copyBytesAt(i64 offset, const MemoryRange<u8> dst) {
+	public void copyBytesAt(i64 offset, MemoryRange<u8> dst) {
 		self.memory.copyBytesAt(offset, dst);
 	}
 

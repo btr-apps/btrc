@@ -116,7 +116,7 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 		return TLSCertificateError(text, X509VerifyStatus.UntrustedRoot, TLSAlertDescription.InternalError);
 	}
 
-	private static void evaluateTrustInPool(Vector<MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth) {
+	private static void evaluateTrustInPool(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth) {
 		SecRef? certArr = NSMutableArray_arrayWithCapacity(u64(certChainDER.length));
 		if (certArr == null) {
 			throw AppleSecTrustVerifier.internalError("failed to allocate Apple certificate array");
@@ -159,7 +159,7 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 		throw TLSCertificateError(f"the system doesn't trust the certificate chain: {appleErrorText(error)} (code {code})", appleTrustStatus(code));
 	}
 
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		i64 now = nowUnixSeconds || Clock.unixSeconds();
 		X509Certificate leaf = checkedPeerLeaf(certChainDER, serverName, now, requireServerAuth, requireClientAuth);
 		PoolRef? pool = applePushAutoreleasePool();

@@ -136,12 +136,14 @@ const i64 TRANSFER_STEPS = 4096;
 /// The way from light to stored values of a power curve, for many pixels: a table by the square root of the light, which makes
 /// such a curve almost straight. Its values are less than 0.00002 off, a 200th of a step of 8 bits.
 struct TransferTable {
-	private const MemoryRange<f32> values = MemoryRange.allocate<f32>(TRANSFER_STEPS + 1);
+	private const MemoryRange<f32> values;
 
 	TransferTable(TransferFunction curve) {
-		for (i64 i = 0; i < self.values.length; i += 1) {
+		MemoryRange<f32> values = MemoryRange.allocate<f32>(TRANSFER_STEPS + 1);
+		self.values = values;
+		for (i64 i = 0; i < values.length; i += 1) {
 			f64 root = f64(i) / f64(TRANSFER_STEPS);
-			self.values[i] = f32(curve.fromLinear(root * root));
+			values[i] = f32(curve.fromLinear(root * root));
 		}
 	}
 
@@ -152,7 +154,7 @@ struct TransferTable {
 
 	/// Replaces the light in the red, green and blue of pixels with its stored values.
 	@send void apply(const MemoryRange<f32x4> pixels) {
-		MemoryRange<f32> values = self.values;
+		const MemoryRange<f32> values = self.values;
 		for (i64 i = 0; i < pixels.length; i += 1) {
 			f32x4 light = pixels[i];
 			pixels[i] = f32x4(TransferTable.lookUp(values, light.r), TransferTable.lookUp(values, light.g), TransferTable.lookUp(values, light.b), light.a);

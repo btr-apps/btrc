@@ -327,6 +327,16 @@ class Types(dict):
         return name if generic is None or generic.shape or generic.heap else self.language.flat(
             f"{head}<{','.join(map(self.read_only, arguments))}>")
 
+    def from_fields(self, constructor: dict) -> dict:
+        """A constructor that takes a value for each field, which is read-only where the field is `const`. Where a
+        private field is hidden, nothing can call it."""
+        name = split(constructor["result"])[0]
+        shape = (self.generic.get(name) or self[name]).shape
+        return {**constructor, "parameters": [
+            self.read_only(type) if field in shape.get("consts", ()) else type
+            for field, type in zip(shape["fields"], constructor["parameters"], strict=True)]} if len(
+                shape["fields"]) == len(constructor["parameters"]) else constructor
+
     def add_protocols(self, user: UserType) -> None:
         """Adds categories declared via `@overload(..., category = ...)` to a user type when it
         or a type it inherits from defines a non-private instance operator taking that type."""
@@ -335,7 +345,7 @@ class Types(dict):
             for op_name, category in self.language.operator_categories.items():
                 if any(fn["object"] and fn["access"] != "private" and not fn.get("derived")
                        and len(fn["generics"]) == len(owner.shape["generics"])
-                       and [owner.of(p) for p in fn["parameters"]] == [owner.name]
+                       and [qualifiers(owner.of(p))[1] for p in fn["parameters"]] == [qualifiers(owner.name)[1]]
                        for fn in owner.functions.get(op_name, [])):
                     extra.add(category)
         if extra:
@@ -386,6 +396,8 @@ class SymbolTable:
         self.types = Types(language, job["types"])
         for each in self.variables.values():
             each.type = self.types.read_only(each.type)
+        for name, found in self.functions.items():
+            self.functions[name] = [self.types.from_fields(each) if each.get("memberwise") else each for each in found]
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc = False
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all

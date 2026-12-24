@@ -101,7 +101,7 @@ public class SafetensorsFile {
 	}
 
 	/// The stored bytes of tensor `name`, of any type: a slice of the bytes this was decoded from, or a copy from a mapped file.
-	public MemoryRange<u8> tensorBytes(string name) {
+	public const MemoryRange<u8> tensorBytes(string name) {
 		SafetensorsEntry e = self.entry(name);
 		return self.source.read(self.dataOffset + e.dataStart, e.byteSize);
 	}

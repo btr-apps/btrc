@@ -48,7 +48,7 @@ class ColorConversion {
 	}
 
 	/// Converts the colors of `pixels` where they are. Alpha stays as it is.
-	@send void convert(const MemoryRange<f32x4> pixels) {
+	@send void convert(MemoryRange<f32x4> pixels) {
 		if (!self.isNeeded) {
 			return;
 		}
@@ -73,7 +73,7 @@ class ColorConversion {
 	}
 
 	/// Replaces the colors with their light, as red, green and blue of the image's space or as the profile's table gives it.
-	@send private void makeLight(const MemoryRange<f32x4> pixels) {
+	@send private void makeLight(MemoryRange<f32x4> pixels) {
 		ColorProfile? profile = self.profile;
 		ColorSpace from = self.from;
 		MemoryRange<f32> lights = self.lights;

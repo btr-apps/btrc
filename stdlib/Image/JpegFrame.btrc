@@ -125,7 +125,7 @@ class JpegBlocks {
 struct JpegProgress {
 	const JpegFrame frame;
 	/// For each coefficient of each component in zigzag order, how many of its low bits are missing.
-	const MemoryRange<u8> missing;
+	private MemoryRange<u8> missing;
 
 	JpegProgress(JpegFrame frame) {
 		self.frame = frame;

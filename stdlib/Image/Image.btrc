@@ -108,8 +108,9 @@ public class Image {
 	/// The color profile that this image was read with or `tagged` with, or `null`.
 	public const ColorProfile? profile;
 
-	/// The pixels, row after row.
-	public const MemoryRange<u8> bytes;
+	private MemoryRange<u8> pixels;
+	/// The pixels, row after row. Writing here changes the image.
+	@inline @realtime public MemoryRange<u8> bytes { get => self.pixels; }
 
 	/// How many pixels there are for each point of the display that the picture is for, such as 2 for one of twice the resolution.
 	public f64 backingScale { get; private set; } = 1.0;
@@ -123,7 +124,7 @@ public class Image {
 
 	/// An image of the pixels in `bytes`, which it doesn't copy: writing there changes the image. With a `profile`, the color space
 	/// is the profile's. Channels of 16 and 32 bits have to start at a multiple of their size in memory.
-	public Image(i64 width, i64 height, PixelFormat format, const MemoryRange<u8> bytes, ColorSpace? colorSpace = ColorSpace.SRGB, ColorProfile? profile = null) {
+	public Image(i64 width, i64 height, PixelFormat format, MemoryRange<u8> bytes, ColorSpace? colorSpace = ColorSpace.SRGB, ColorProfile? profile = null) {
 		if (!format.isValid) {
 			throw InvalidArgumentError(f"an image can't have {format.channels} channels of {format.bitDepth} bits");
 		}
@@ -139,7 +140,7 @@ public class Image {
 		self.width = width;
 		self.height = height;
 		self.format = format;
-		self.bytes = bytes;
+		self.pixels = bytes;
 		self.colorSpace = profile == null ? colorSpace : profile.colorSpace;
 		self.profile = profile;
 	}
@@ -315,7 +316,7 @@ public class Image {
 	}
 
 	/// Reads the row `y` into `pixels`, as `pixelAt` gives them. This is much faster than one pixel after the other.
-	@send public void readRow(i64 y, const MemoryRange<f32x4> pixels) {
+	@send public void readRow(i64 y, MemoryRange<f32x4> pixels) {
 		i64 at = self.placeOf(0, y);
 		if (pixels.length < self.width) {
 			throw IndexError(self.width - 1, pixels.length);

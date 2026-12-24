@@ -56,7 +56,7 @@ public struct HTTPClientConfig {
 	/// Optional custom `ICertificateVerifier` (accepts any `TrustStore`, `AppleSecTrustVerifier`, or user verifier).
 	public ICertificateVerifier? certificateVerifier = null;
 	/// Optional DER-encoded pinned root CA certificates (`null` uses `certificateVerifier` or cached OS system trust store).
-	public Vector<MemoryRange<u8>>? pinnedRootsDER = null;
+	public Vector<const MemoryRange<u8>>? pinnedRootsDER = null;
 	/// Optional override UTC Unix timestamp for TLS certificate verification.
 	public i64? verificationTimeUnix = null;
 	/// Whether to request OCSP stapling during TLS 1.3 handshakes.
@@ -99,7 +99,7 @@ public struct HTTPClientConfig {
 	public HTTPClientConfig() {}
 
 	/// Creates an `HTTPClientConfig` trusting only the DER-encoded root CA certificates in `rootsDER`.
-	public static HTTPClientConfig withPinnedRootsDER(Vector<MemoryRange<u8>> rootsDER) {
+	public static HTTPClientConfig withPinnedRootsDER(Vector<const MemoryRange<u8>> rootsDER) {
 		HTTPClientConfig cfg = HTTPClientConfig();
 		cfg.pinnedRootsDER = rootsDER;
 		return cfg;

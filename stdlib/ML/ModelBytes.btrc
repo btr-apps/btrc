@@ -25,7 +25,7 @@ struct ModelBytes {
 	const MappedFile? file;
 	const i64 byteLength;
 
-	static ModelBytes inMemory(const MemoryRange<u8> bytes) {
+	static ModelBytes inMemory(MemoryRange<u8> bytes) {
 		return ModelBytes(bytes, null, bytes.length);
 	}
 
@@ -34,21 +34,22 @@ struct ModelBytes {
 	}
 
 	/// `count` bytes from `offset`: a slice of the bytes in memory, or a copy of that part of the file.
-	MemoryRange<u8> read(i64 offset, i64 count) {
+	const MemoryRange<u8> read(i64 offset, i64 count) {
 		MappedFile? source = self.file;
 		return source == null ? self.memory.slice(offset, count) : source.readSlice(offset, count);
 	}
 
 	/// Fills `out` with the scalars stored as `dtype` from `offset` on. Each one fits an `f32` exactly.
-	private void loadScalars(DType dtype, i64 offset, const MemoryRange<f32> out) {
+	private void loadScalars(DType dtype, i64 offset, MemoryRange<f32> out) {
 		i64 width = dtypeBlockBytes(dtype);
 		MappedFile? source = self.file;
 		i64 piece = source == null ? out.length : Math.min(out.length, VALUES_PER_PIECE);
-		MemoryRange<u8> raw = source == null ? self.memory.slice(offset, out.length * width) : MemoryRange.allocate<u8>(piece * width);
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(source == null ? 0 : piece * width);
+		const MemoryRange<u8> raw = source == null ? self.memory.slice(offset, out.length * width) : copy;
 		for (i64 done = 0; done < out.length; done += piece) {
 			i64 count = Math.min(piece, out.length - done);
 			if (source != null) {
-				source.copyInto(offset + done * width, raw, 0, count * width);
+				source.copyInto(offset + done * width, copy, 0, count * width);
 			}
 			switch (dtype) {
 				case DType.F32:

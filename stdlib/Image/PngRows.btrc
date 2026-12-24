@@ -41,7 +41,7 @@ class PngRows {
 	i64 inputUsed { get => self.stream.inputUsed; }
 
 	/// For the compressed data that `parts` hold one after the other, in rows of at most `widest` bytes and their filters.
-	PngRows(Vector<MemoryRange<u8>> parts, i64 total, i64 widest, i64 step) {
+	PngRows(Vector<const MemoryRange<u8>> parts, i64 total, i64 widest, i64 step) {
 		self.stream = PngRows.open(parts);
 		self.total = total;
 		self.step = step;
@@ -49,7 +49,7 @@ class PngRows {
 		self.nothing = MemoryRange.allocate<u8>(widest);
 	}
 
-	private static Inflater open(Vector<MemoryRange<u8>> parts) {
+	private static Inflater open(Vector<const MemoryRange<u8>> parts) {
 		try {
 			return Inflater.zlib(parts);
 		} catch (CompressionError error) {
@@ -90,7 +90,7 @@ class PngRows {
 	}
 
 	/// Reads the next row, of `count` bytes, into `out` from `to` on. The row above it, if there is one, is there from `above` on.
-	void read(const MemoryRange<u8> out, i64 to, i64 count, i64? above) {
+	void read(MemoryRange<u8> out, i64 to, i64 count, i64? above) {
 		self.inflate(count + 1);
 		if (above == null) {
 			self.undo(out, to, count, self.nothing, 0);
@@ -118,7 +118,7 @@ class PngRows {
 
 	/// Undoes the filter of the current row from its second pixel on, as far as words reach, and returns where the rest begins. The
 	/// filter is the one that takes the pixel to the left, or if it `isAverage`, the average of that and the one above.
-	private i64 undoWords(const MemoryRange<u8> out, i64 to, i64 count, const MemoryRange<u8> above, i64 up, bool isAverage) {
+	private i64 undoWords(MemoryRange<u8> out, i64 to, i64 count, const MemoryRange<u8> above, i64 up, bool isAverage) {
 		MemoryRange<u8> stored = self.stored;
 		i64 step = self.step;
 		i64 at = step;
@@ -137,7 +137,7 @@ class PngRows {
 	}
 
 	/// Undoes the filter of the current row. `above` has the row above from `up` on.
-	private void undo(const MemoryRange<u8> out, i64 to, i64 count, const MemoryRange<u8> above, i64 up) {
+	private void undo(MemoryRange<u8> out, i64 to, i64 count, const MemoryRange<u8> above, i64 up) {
 		MemoryRange<u8> stored = self.stored;
 		i64 step = self.step;
 		if (step < 1 || count < step || count >= stored.length || to < 0 || to > out.length - count || up < 0 || up > above.length - count) {

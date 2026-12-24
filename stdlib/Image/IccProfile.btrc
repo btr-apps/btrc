@@ -127,7 +127,7 @@ public class IccProfile {
 	}
 
 	/// The bytes of the tag with a 32-bit big-endian FourCC `signature`, or `null` if the profile has none.
-	public MemoryRange<u8>? tagBytes(u32 signature) {
+	public const MemoryRange<u8>? tagBytes(u32 signature) {
 		IccTagRecord? tag = self.findTag(signature);
 		return tag == null ? null : self.fileBytes.slice(i64(tag.offset), i64(tag.size));
 	}

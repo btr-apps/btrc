@@ -51,7 +51,7 @@ class PngDecoder {
 	PngColor color = PngColor();
 	MemoryRange<u8> palette = MemoryRange.allocate<u8>(0);
 	MemoryRange<u8> transparency = MemoryRange.allocate<u8>(0);
-	MemoryRange<u8>? exifPayload = null;
+	Optional<const MemoryRange<u8>> exifPayload = null;
 	/// What is known about the rows, and what is wrong with the file.
 	DecodedRows known = DecodedRows(0);
 	/// Whether the file ends before its end chunk.
@@ -251,8 +251,8 @@ class PngDecoder {
 	/// The parts of the compressed image, from the data chunks at the reader's position. Reads on to the end of the file, or to
 	/// the place from which on nothing can be used. The parts after `confirmedBytes` bytes have no right checksum, or come after one
 	/// that has none.
-	private Vector<MemoryRange<u8>> takeImageData() {
-		Vector<MemoryRange<u8>> parts = [];
+	private Vector<const MemoryRange<u8>> takeImageData() {
+		Vector<const MemoryRange<u8>> parts = [];
 		// Whether all data chunks so far are right, whether other chunks follow them, and whether one of those isn't.
 		bool isRightSoFar = true;
 		bool hasEnded = false;
@@ -323,7 +323,7 @@ class PngDecoder {
 
 	/// Starts to read the rows of the compressed image, which has `total` bytes.
 	private PngRows openRows(i64 total) {
-		Vector<MemoryRange<u8>> parts = self.takeImageData();
+		Vector<const MemoryRange<u8>> parts = self.takeImageData();
 		i64 length = 0;
 		for part in parts {
 			length += part.length;
@@ -430,7 +430,7 @@ class PngDecoder {
 	} }
 
 	/// Reads the row `row` of a pass into the image. `two` has room for it and the one above it, or none if `isStoredAsShown`.
-	private void readRow(PngRows source, PngPass pass, i64 row, const MemoryRange<u8> two, Image image) {
+	private void readRow(PngRows source, PngPass pass, i64 row, MemoryRange<u8> two, Image image) {
 		i64 columns = pass.columnsOf(self.width);
 		i64 count = self.rowBytes(columns);
 		if (two.isEmpty) {

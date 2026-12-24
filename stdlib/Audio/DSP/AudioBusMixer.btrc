@@ -461,7 +461,7 @@ public class AudioBusMixer implements IStereoSource {
 	/// ducking envelopes, post-insert bus faders/mutes, and the underlying `SignalGraph` with zero heap allocations.
 	/// Voices reach the first `maxBlockFrames` frames; a longer block goes on without them. Writes silence while another thread plays
 	/// the mixer.
-	@dsp public void processBlock(const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 frames) {
+	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
 		i64 n = clampStereoFrames(outL, outR, frames);
 		i64? pin = self.plans.enterAlone();
 		if (pin == null) {

@@ -27,7 +27,7 @@ void writeAllPosixFd(i32 fd, string text) {
 	i64 offset = 0;
 	while (offset < bytes.length) {
 		try {
-			i64 wrote = write(fd, oneTransfer(bytes.sliceFrom(offset)));
+			i64 wrote = write(fd, bytes.slice(offset, oneTransfer(bytes.length - offset)));
 			if (wrote <= 0) {
 				throw PlatformError("write", kind = ErrorKind.Other, detail = "short write to stdio");
 			}
@@ -55,7 +55,7 @@ MemoryRange<u8> platformStdioRead(i64 maxBytes) {
 	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(maxBytes);
 	while (true) {
 		try {
-			return buffer.slice(0, read(POSIX_STDIN_FD, oneTransfer(buffer)));
+			return buffer.slice(0, read(POSIX_STDIN_FD, buffer.sliceTo(oneTransfer(buffer.length))));
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
 				throw e;

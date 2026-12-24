@@ -78,15 +78,15 @@ public class X509Certificate {
 	/// Subject Alternative Name `dNSName` entries.
 	public Vector<string> sanDNSNames = Vector<string>();
 	/// Subject Alternative Name `iPAddress` entries (4 bytes for IPv4, 16 bytes for IPv6).
-	public Vector<MemoryRange<u8>> sanIPAddresses = Vector<MemoryRange<u8>>();
+	public Vector<const MemoryRange<u8>> sanIPAddresses = Vector<const MemoryRange<u8>>();
 	/// Subject Alternative Name `directoryName` entries in canonical DN form.
 	public Vector<string> sanDirectoryNames = Vector<string>();
 	/// Tags of the other kinds of `GeneralName` that this certificate has, in `SubjectAltName` or, for a mail address, in its subject.
 	public Vector<u8> sanOtherTags = Vector<u8>();
 	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
-	public MemoryRange<u8>? subjectKeyId = null;
+	public Optional<const MemoryRange<u8>> subjectKeyId = null;
 	/// Optional `AuthorityKeyIdentifier.keyIdentifier` bytes (`2.5.29.35`).
-	public MemoryRange<u8>? authorityKeyId = null;
+	public Optional<const MemoryRange<u8>> authorityKeyId = null;
 	/// Optional `NameConstraints` extension (`2.5.29.30`).
 	public X509NameConstraints? nameConstraints = null;
 	/// First unrecognized critical extension OID encountered (non-empty causes chain verification to reject).

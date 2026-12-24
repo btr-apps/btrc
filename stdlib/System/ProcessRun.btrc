@@ -54,7 +54,7 @@ struct ProcessRun {
 	Map<string, string>? env;
 	bool inheritEnv;
 	string? cwd;
-	MemoryRange<u8>? stdinData;
+	const MemoryRange<u8>? stdinData;
 	bool shareStdin;
 	i32? timeoutMs;
 	/// `null` if nobody wants the output, which is then read and dropped.

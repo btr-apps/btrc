@@ -32,11 +32,12 @@ public class Tensor implements IFormattable {
 	private const Vector<i64> dimensions;
 	private const Vector<i64> steps;
 
-	/// The numbers. The last index of `at` is the one that goes from one to the next.
-	public const MemoryRange<f32> data;
+	private MemoryRange<f32> numbers;
+	/// The numbers. The last index of `at` is the one that goes from one to the next. Writing here changes the tensor.
+	@inline @realtime public MemoryRange<f32> data { get => self.numbers; }
 
 	/// A tensor with these numbers, which it doesn't copy. `strides` and `elementCount` have to be those of `checkedLayout`.
-	public Tensor(Vector<i64> shape, Vector<i64> strides, const MemoryRange<f32> data, i64 elementCount) {
+	public Tensor(Vector<i64> shape, Vector<i64> strides, MemoryRange<f32> data, i64 elementCount) {
 		var (n, expectedStrides) = Tensor.checkedLayout(shape);
 		if (elementCount != n) {
 			throw InvalidArgumentError("Tensor elementCount does not match shape product");
@@ -54,7 +55,7 @@ public class Tensor implements IFormattable {
 		}
 		self.dimensions = shape.clone();
 		self.steps = expectedStrides;
-		self.data = data;
+		self.numbers = data;
 	}
 
 	/// Convenience helper building a 1D shape `[n]`.
@@ -417,7 +418,7 @@ public class Tensor implements IFormattable {
 	}
 
 	/// Adds `factor` times the `count` elements of `rows` from `from` on to those of `out` from `to` on.
-	private static void addRow(const MemoryRange<f32> out, i64 to, const MemoryRange<f32> rows, i64 from, i64 count, f32 factor) {
+	private static void addRow(MemoryRange<f32> out, i64 to, const MemoryRange<f32> rows, i64 from, i64 count, f32 factor) {
 		if (count < 0 || to < 0 || to > out.length - count || from < 0 || from > rows.length - count) {
 			throw IndexError(from, rows.length);
 		}
@@ -428,7 +429,7 @@ public class Tensor implements IFormattable {
 
 	/// Does the same as `addRow` for four rows, whose starts are `stride` apart, and reads and writes `out` once for all of them.
 	/// The conditions name each row, so that the compiler can leave out the checks in the loop.
-	private static void addFourRows(const MemoryRange<f32> out, i64 to, const MemoryRange<f32> rows, i64 from, i64 stride, i64 count, f32x4 factors) {
+	private static void addFourRows(MemoryRange<f32> out, i64 to, const MemoryRange<f32> rows, i64 from, i64 stride, i64 count, f32x4 factors) {
 		i64 second = from + stride;
 		i64 third = second + stride;
 		i64 fourth = third + stride;

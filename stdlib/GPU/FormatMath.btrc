@@ -270,7 +270,7 @@ const u32 D24_DEPTH_MASK = 0xFFFFFF;
 const u32 D24_STENCIL_SHIFT = 24;
 
 /// Writes one texel of `format` to `out` at `at`: `depth` has the depth's bits as the format stores them.
-void writeDepthStencil(const MemoryRange<u8> out, i64 at, GpuFormat format, u32 depth, u8 stencil) {
+void writeDepthStencil(MemoryRange<u8> out, i64 at, GpuFormat format, u32 depth, u8 stencil) {
 	if (format == GpuFormat.D24PlusStencil8) {
 		Bytes.writeU32LE(out, at, (depth & D24_DEPTH_MASK) | (u32(stencil) << D24_STENCIL_SHIFT));
 		return;

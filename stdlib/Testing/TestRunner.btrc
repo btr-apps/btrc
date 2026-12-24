@@ -314,7 +314,7 @@ public class TestDir {
 	}
 
 	/// Writes raw bytes `data` to relative path `rel`, creating parent directories automatically.
-	public string writeBytes(string rel, MemoryRange<u8> data) {
+	public string writeBytes(string rel, const MemoryRange<u8> data) {
 		string full = self.pathToWrite(rel);
 		File.writeBytes(full, data);
 		return full;

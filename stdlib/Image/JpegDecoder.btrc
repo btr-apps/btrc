@@ -28,7 +28,7 @@ class JpegDecoder {
 	Map<i32, JpegHuffDecTable> dcTables = Map<i32, JpegHuffDecTable>();
 	Map<i32, JpegHuffDecTable> acTables = Map<i32, JpegHuffDecTable>();
 	JpegFrame? frame = null;
-	MemoryRange<u8>? exifPayload = null;
+	Optional<const MemoryRange<u8>> exifPayload = null;
 	Map<i64, MemoryRange<u8>> iccChunks = Map<i64, MemoryRange<u8>>();
 	i64 iccExpectedTotal = 0;
 	i64 iccTotalBytes = 0;
@@ -398,7 +398,7 @@ class JpegDecoder {
 		if (icc != null) {
 			return ColorProfile.fromIcc(icc);
 		}
-		MemoryRange<u8>? exif = self.exifPayload;
+		const MemoryRange<u8>? exif = self.exifPayload;
 		if (exif != null) {
 			try {
 				if (ExifReader.parse(exif).interoperabilityIndex == "R03") {

@@ -137,7 +137,7 @@ struct ToneCurve {
 	}
 
 	/// The table of this curve, or one of a formula from 0 to 1.
-	MemoryRange<u16> asTable() {
+	const MemoryRange<u16> asTable() {
 		return self.table.length > 1 ? self.table : self.sampled(false);
 	}
 
@@ -427,7 +427,7 @@ public class ColorProfile {
 	}
 
 	/// This profile as an ICC file for RGB or for gray images: the bytes it was read from, or a new version 4 profile.
-	public MemoryRange<u8> iccBytes(bool gray = false) {
+	public const MemoryRange<u8> iccBytes(bool gray = false) {
 		if (!self.fileBytes.isEmpty && (self.fileIsGray == gray || self.problem != null)) {
 			return self.fileBytes;
 		}

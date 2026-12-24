@@ -102,6 +102,10 @@ Optional<To> boxStructOptional<From : struct, To : interface>(@retains Optional<
 @coercion(subtype)
 To readOnlyValue<From : struct, To : struct>(From value);
 
+/// The same for a value that can be missing.
+@coercion(subtype)
+Optional<To> readOnlyOptional<From : struct, To : struct>(Optional<From> value);
+
 /// The `==` of a struct that doesn't define one, where each of its fields has one: two such structs are equal when every
 /// field of one equals that of the other. A key of a map is found by the same fields.
 @reducible("@equalFields(type, fields, ...)")

@@ -224,7 +224,7 @@ class PlatformUnixStream {
 	}
 
 	/// Reads up to `buffer.length` bytes, blocking until data arrives or EOF, retrying on `EINTR` (`@send`).
-	@send i64 readBlocking(const MemoryRange<u8> buffer) {
+	@send i64 readBlocking(MemoryRange<u8> buffer) {
 		if (buffer.length == 0) {
 			return 0;
 		}
@@ -244,7 +244,7 @@ class PlatformUnixStream {
 	}
 
 	/// Reads up to `buffer.length` bytes, enforcing `timeoutMs` via `poll()` across `EINTR` retries.
-	i64 read(const MemoryRange<u8> buffer, i32 timeoutMs) {
+	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
 		if (timeoutMs < 0) {
 			return self.readBlocking(buffer);
 		}

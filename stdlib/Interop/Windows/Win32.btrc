@@ -19,7 +19,7 @@ public WinHandle createFile(string path) {
 }
 
 /// Reads bytes from an open Win32 file handle, returning the byte count read.
-public u32 readFile(WinHandle handle, const MemoryRange<u8> buffer) {
+public u32 readFile(WinHandle handle, MemoryRange<u8> buffer) {
 	return ReadFile(handle, buffer, null);
 }
 
@@ -81,7 +81,7 @@ public void sleepMillis(u32 millis) {
 }
 
 /// Fills `out` with cryptographically strong random bytes via `BCryptGenRandom`.
-public void fillRandomBytes(const MemoryRange<u8> out) {
+public void fillRandomBytes(MemoryRange<u8> out) {
 	if (out.length > 0) {
 		BCryptGenRandom(null, out, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));
 	}

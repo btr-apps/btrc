@@ -37,7 +37,7 @@ public class VirtualBleTransport implements IBleTransport {
 		return ch.readValue();
 	}
 
-	public void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data) {
+	public void writeCharacteristic(BleUuid uuid, const MemoryRange<u8> data) {
 		self.requireOpen();
 		BleCharacteristic? ch = self.characteristics[uuid];
 		if (ch == null) {

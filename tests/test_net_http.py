@@ -207,11 +207,11 @@ class SlowEnd implements ITransport {
 		return null;
 	}
 
-	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
 	}
 
-	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.got += data.length;
 		self.isOut = data.length == 0;
 		return (data.length, self.isOut);

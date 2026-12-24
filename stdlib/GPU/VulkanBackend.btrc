@@ -105,7 +105,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		return null;
 	}
 
-	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.requireOpen();
 		VkBufferEntry buf = self.objects.buffer(bufferId);
 		if (byteCount == 0) {

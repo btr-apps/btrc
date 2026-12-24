@@ -79,19 +79,21 @@ class JpegHuffEncTable {
 
 /// Precomputed orthonormal 8x8 DCT basis matrix (`C[u * 8 + x]`).
 struct JpegDctKernel {
-	const MemoryRange<f64> basis = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+	const MemoryRange<f64> basis;
 
 	JpegDctKernel() {
+		MemoryRange<f64> basis = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		self.basis = basis;
 		for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
 			f64 alpha = u == 0 ? (1.0 / Math.sqrt(8.0)) : 0.5;
 			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-				self.basis[u * JPEG_BLOCK_DIM + x] = alpha * Math.cos(f64((2 * x + 1) * u) * Math.pi() / 16.0);
+				basis[u * JPEG_BLOCK_DIM + x] = alpha * Math.cos(f64((2 * x + 1) * u) * Math.pi() / 16.0);
 			}
 		}
 	}
 
 	/// Separable 2D forward DCT (`src[64]` level-shifted spatial -> `dst[64]` natural-order frequency).
-	void forward(const MemoryRange<f64> src, const MemoryRange<f64> tmp, const MemoryRange<f64> dst) {
+	void forward(const MemoryRange<f64> src, MemoryRange<f64> tmp, MemoryRange<f64> dst) {
 		for (i64 r = 0; r < JPEG_BLOCK_DIM; r += 1) {
 			i64 rOff = r * JPEG_BLOCK_DIM;
 			for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {

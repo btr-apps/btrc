@@ -32,7 +32,7 @@ public i64 cfDataLength(CFData value) {
 }
 
 /// Fills `out` with cryptographically strong random bytes via `arc4random_buf`.
-public void fillRandomBytes(const MemoryRange<u8> out) {
+public void fillRandomBytes(MemoryRange<u8> out) {
 	if (out.length > 0) {
 		arc4random_buf(out);
 	}

@@ -145,7 +145,7 @@ class SHA512Core {
 		}
 	}
 
-	void finishWordsInto(i64 wordCount, const MemoryRange<u8> out) {
+	void finishWordsInto(i64 wordCount, MemoryRange<u8> out) {
 		i64 outBytes = wordCount * 8;
 		if (out.length < outBytes) {
 			throw InvalidArgumentError(f"SHA output buffer must be at least {outBytes} bytes");
@@ -208,7 +208,7 @@ public class SHA512 implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least 64 bytes) and resets for reuse.
-	public void finishInto(const MemoryRange<u8> out) {
+	public void finishInto(MemoryRange<u8> out) {
 		self.core.finishWordsInto(8, out);
 	}
 
@@ -271,7 +271,7 @@ public class SHA384 implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least 48 bytes) and resets for reuse.
-	public void finishInto(const MemoryRange<u8> out) {
+	public void finishInto(MemoryRange<u8> out) {
 		self.core.finishWordsInto(6, out);
 	}
 

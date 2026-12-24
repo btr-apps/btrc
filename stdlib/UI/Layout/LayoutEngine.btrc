@@ -438,7 +438,7 @@ public class LayoutEngine {
 		self.frame.setMeasured(s, self.limitedWidth(st, s, mw), self.limitedHeight(st, s, mh));
 	}
 
-	@ui private void solveTracks(Vector<GridTrack> tracks, i64 count, f64 availExtent, f64 gap, MemoryRange<f64> autoSizes, MemoryRange<f64> outOff, MemoryRange<f64> outSz) {
+	@ui private void solveTracks(Vector<GridTrack> tracks, i64 count, f64 availExtent, f64 gap, const MemoryRange<f64> autoSizes, const MemoryRange<f64> outOff, const MemoryRange<f64> outSz) {
 		i64 n = Math.min(count, MAX_SOLVER_TRACKS);
 		if (n <= 0) {
 			return;

@@ -29,7 +29,7 @@ public class VirtualIndex {
 	MemoryRange<f64> heights;
 	MemoryRange<f64> fenwick;
 
-	private VirtualIndex(bool uniformMode, i64 count, f64 fixedH, f64 sumHeight, i64 maxBit, MemoryRange<f64> heights, MemoryRange<f64> fenwick) {
+	private VirtualIndex(bool uniformMode, i64 count, f64 fixedH, f64 sumHeight, i64 maxBit, const MemoryRange<f64> heights, const MemoryRange<f64> fenwick) {
 		self.isUniform = uniformMode;
 		self.itemCount = count;
 		self.fixedH = fixedH;
@@ -104,7 +104,7 @@ public class VirtualIndex {
 	}
 
 	/// Creates a variable-height O(log N) Fenwick index from caller-provided `itemHeights`.
-	public static VirtualIndex fromHeights(MemoryRange<f64> itemHeights) {
+	public static VirtualIndex fromHeights(const MemoryRange<f64> itemHeights) {
 		i64 n = itemHeights.length;
 		if (n > MAX_VARIABLE_ITEMS) {
 			throw InvalidArgumentError("VirtualIndex itemCount exceeds limit");

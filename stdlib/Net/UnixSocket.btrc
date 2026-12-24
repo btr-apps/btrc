@@ -93,7 +93,7 @@ public class UnixStream extends ByteStream {
 	}
 
 	/// Like `read`, but waits until `deadlineNs`, a time of `Clock.monotonicNanos()` (null for no limit).
-	public i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (deadlineNs == null || buffer.length == 0) {
 			return self.read(buffer);
 		}

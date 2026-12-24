@@ -593,7 +593,7 @@ public class Scene {
 	}
 
 	/// Writes the rows whose entities have all bits of `requiredMask`, as many as `outRows` has room for, and returns how many.
-	@realtime @range(min = 0) public i64 queryByMaskInto(u32 requiredMask, MemoryRange<i64> outRows) {
+	@realtime @range(min = 0) public i64 queryByMaskInto(u32 requiredMask, const MemoryRange<i64> outRows) {
 		Vector<u32> masks = self.masks;
 		i64 written = 0;
 		for (i64 row = 0; row < masks.length && written < outRows.length; row += 1) {
@@ -606,7 +606,7 @@ public class Scene {
 	}
 
 	/// Writes the rows whose entities are in a layer of `layerMask`, as many as `outRows` has room for, and returns how many.
-	@realtime @range(min = 0) public i64 queryByLayerMaskInto(u32 layerMask, MemoryRange<i64> outRows) {
+	@realtime @range(min = 0) public i64 queryByLayerMaskInto(u32 layerMask, const MemoryRange<i64> outRows) {
 		Vector<u32> layerMasks = self.layerMasks;
 		i64 written = 0;
 		for (i64 row = 0; row < layerMasks.length && written < outRows.length; row += 1) {

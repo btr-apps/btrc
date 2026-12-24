@@ -29,13 +29,13 @@ public interface ITransport extends IByteStream {
 	i64? writeDeadline();
 
 	/// Writes every byte in `data` before `deadlineNs`, so that a message sent in many writes keeps to one limit.
-	void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs);
+	void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs);
 
 	/// Like `writeAllBefore`, but ends as soon as there is something to read, so that an answer doesn't have to wait behind a peer that has
 	/// stopped reading. Returns how many bytes it has taken, and whether everything is sent, also what an earlier call has taken. Bytes that
 	/// are taken but not sent go out before anything written later; without more data, call it again with none. A transport that never waits
 	/// takes and sends all.
-	(i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs);
+	(i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs);
 }
 
 /// Portable in-process `ITransport` for deterministic TLS 1.3 and HTTP/1.1 framing tests without OS sockets.
@@ -107,7 +107,7 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	}
 
 	/// Reads what the inbound pipe has, at once.
-	public i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
 		return self.read(buffer);
 	}
 

@@ -71,7 +71,7 @@ public class VirtualUsbTransport implements IUsbTransport {
 		return q.popFront();
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		self.sentOutPayloads.push(copyBytes(payload));
 		return payload.length;

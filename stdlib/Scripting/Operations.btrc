@@ -546,7 +546,7 @@ class ScriptOperations {
 	}
 
 	/// A new list of the `count` values in the registers from `first` on.
-	Slot makeList(MemoryRange<Slot> registers, i64 first, i64 count) {
+	Slot makeList(const MemoryRange<Slot> registers, i64 first, i64 count) {
 		self.take(count + 1);
 		i64 items = self.ownItems();
 		Slot made = self.heap.makeList(count, items);
@@ -555,12 +555,12 @@ class ScriptOperations {
 	}
 
 	/// A new map of the `count` keys and values in the registers from `first` on.
-	Slot makeMap(MemoryRange<Slot> registers, i64 first, i64 count) {
+	Slot makeMap(const MemoryRange<Slot> registers, i64 first, i64 count) {
 		self.take(count + 1);
 		return self.fillMap(registers, first, count);
 	}
 
-	private Slot fillMap(MemoryRange<Slot> registers, i64 first, i64 count) {
+	private Slot fillMap(const MemoryRange<Slot> registers, i64 first, i64 count) {
 		Slot made = self.heap.makeMap(LAYOUT_EMPTY, 0);
 		self.pin(made);
 		for (i64 i = 0; i < count; i += 1) {
@@ -574,7 +574,7 @@ class ScriptOperations {
 
 	/// A new map with the `count` keys that the code names from the place `site` on, each of whose values is in the register
 	/// after the one for the key.
-	Slot makeRecord(ScriptProgram program, i64 site, MemoryRange<Slot> registers, i64 first, i64 count) {
+	Slot makeRecord(ScriptProgram program, i64 site, const MemoryRange<Slot> registers, i64 first, i64 count) {
 		self.take(count + 1);
 		if (program.sites[site].place > 0) {
 			self.usage.work(i64(program.sites[site].place));

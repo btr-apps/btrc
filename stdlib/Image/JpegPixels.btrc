@@ -207,7 +207,7 @@ class JpegPixels {
 	i64 nextRow = 0;
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
-	JpegPixels(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, const MemoryRange<u8> out) {
+	JpegPixels(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
 		self.out = out;
 		self.width = jpegReducedSize(frame.width, dim);
 		self.height = jpegReducedSize(frame.height, dim);

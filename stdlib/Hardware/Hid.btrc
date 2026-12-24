@@ -389,10 +389,10 @@ public interface IHidTransport {
 	MemoryRange<u8>? readReport();
 
 	/// Writes an output report to the device and returns the number of bytes written.
-	i64 writeReport(MemoryRange<u8> report);
+	i64 writeReport(const MemoryRange<u8> report);
 
 	/// Sends a feature report keyed by `reportId`.
-	void sendFeatureReport(u8 reportId, MemoryRange<u8> payload);
+	void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload);
 
 	/// Retrieves a copy of the feature report keyed by `reportId`, or `null` when the device has no payload for it. A device
 	/// that refuses the request is an error.
@@ -461,7 +461,7 @@ public class HidDevice {
 	}
 
 	/// Sends an output report to the device, returning the byte count written.
-	public i64 writeReport(MemoryRange<u8> report) {
+	public i64 writeReport(const MemoryRange<u8> report) {
 		self.requireOpen();
 		if (report.isEmpty) {
 			throw InvalidArgumentError("HID output report must not be empty");
@@ -472,7 +472,7 @@ public class HidDevice {
 	}
 
 	/// Stores a feature report keyed by `reportId`.
-	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		self.transport.sendFeatureReport(reportId, payload);
 	}

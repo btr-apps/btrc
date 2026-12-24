@@ -77,7 +77,7 @@ public struct IPv4Addr implements IFormattable, IHashable {
 	}
 
 	/// Writes the 4 bytes at `offset` in network order.
-	public void writeTo(const MemoryRange<u8> bytes, i64 offset = 0) {
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
 		Bytes.writeU32BE(bytes, offset, self.toU32());
 	}
 
@@ -164,7 +164,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 	}
 
 	/// Writes the 16 bytes at `offset` in network order.
-	public void writeTo(const MemoryRange<u8> bytes, i64 offset = 0) {
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
 		Bytes.writeU64BE(bytes, offset, self.hiBits);
 		Bytes.writeU64BE(bytes, offset + 8, self.loBits);
 	}

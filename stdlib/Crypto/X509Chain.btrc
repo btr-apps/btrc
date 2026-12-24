@@ -34,8 +34,8 @@ public struct X509VerifyResult {
 /// Pure-btrc RFC 5280 X.509 v3 certificate chain verifier with DFS backtracking, SKI/AKI matching, NameConstraints, and DoS budgets.
 public class X509Chain {
 	private static bool keyIdMatches(X509Certificate child, X509Certificate issuer) {
-		MemoryRange<u8>? aki = child.authorityKeyId;
-		MemoryRange<u8>? ski = issuer.subjectKeyId;
+		const MemoryRange<u8>? aki = child.authorityKeyId;
+		const MemoryRange<u8>? ski = issuer.subjectKeyId;
 		return aki != null && ski != null && ConstantTime.equals(aki, ski);
 	}
 

@@ -55,7 +55,7 @@ public class HidrawTransport implements IHidTransport {
 		}
 	}
 
-	public i64 writeReport(MemoryRange<u8> report) {
+	public i64 writeReport(const MemoryRange<u8> report) {
 		i32 fd = self.node.number();
 		if (report.isEmpty) {
 			throw InvalidArgumentError("HidrawTransport.writeReport: report must not be empty");
@@ -63,7 +63,7 @@ public class HidrawTransport implements IHidTransport {
 		return write(fd, report);
 	}
 
-	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
 		i32 fd = self.node.number();
 		if (payload.length >= HIDRAW_MAX_FEATURE_BYTES) {
 			throw InvalidArgumentError(f"feature report payload of {payload.length} bytes exceeds the hidraw limit");

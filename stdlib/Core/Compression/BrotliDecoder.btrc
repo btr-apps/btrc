@@ -107,7 +107,8 @@ struct BrotliContextMap {
 	BrotliContextMap(BrotliDecoder decoder, i64 length) {
 		self.count = decoder.readCount();
 		self.codes = Vector<PrefixCode>();
-		self.map = MemoryRange.allocate<u8>(length);
+		MemoryRange<u8> map = MemoryRange.allocate<u8>(length);
+		self.map = map;
 		if (self.count == 1) {
 			return;
 		}
@@ -125,24 +126,24 @@ struct BrotliContextMap {
 					throw CompressionError("a run of zeros exceeds the Brotli context map");
 				}
 			} else {
-				self.map[at] = u8(entry - longestRun);
+				map[at] = u8(entry - longestRun);
 				at += 1;
 			}
 		}
 		if (bits.readBitsLSB(1) != 0) {
-			self.undoMoveToFront();
+			BrotliContextMap.undoMoveToFront(map);
 		}
 	}
 
-	private void undoMoveToFront() {
+	private static void undoMoveToFront(MemoryRange<u8> map) {
 		MemoryRange<u8> recent = MemoryRange.allocate<u8>(256);
 		for (i64 rank = 0; rank < 256; rank += 1) {
 			recent[rank] = u8(rank);
 		}
-		for (i64 at = 0; at < self.map.length; at += 1) {
-			i64 rank = i64(self.map[at]);
+		for (i64 at = 0; at < map.length; at += 1) {
+			i64 rank = i64(map[at]);
 			u8 value = recent[rank];
-			self.map[at] = value;
+			map[at] = value;
 			recent.copyRange(1, recent, 0, rank);
 			recent[0] = value;
 		}

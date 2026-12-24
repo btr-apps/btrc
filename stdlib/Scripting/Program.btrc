@@ -214,7 +214,7 @@ class ScriptProgram {
 		self.functions[0] = none;
 	}
 
-	private MemoryRange<T> withRoom<T : plain>(MemoryRange<T> range, i64 needed) {
+	private MemoryRange<T> withRoom<T : plain>(const MemoryRange<T> range, i64 needed) {
 		if (needed <= range.length) {
 			return range;
 		}

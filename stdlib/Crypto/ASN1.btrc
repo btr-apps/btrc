@@ -125,7 +125,7 @@ public struct ASN1Element {
 	}
 
 	/// The bytes of an `INTEGER` that isn't negative, most significant first and without the zero that only keeps it from being negative.
-	public MemoryRange<u8> asUnsignedIntegerBytes() {
+	public const MemoryRange<u8> asUnsignedIntegerBytes() {
 		self.validateCanonicalInteger();
 		if ((self.content[0] & ASN1_SIGN_BIT) != 0) {
 			throw FormatError("DER INTEGER is negative where unsigned value was expected");
@@ -162,7 +162,7 @@ public struct ASN1Element {
 	}
 
 	/// Decodes a DER `BIT STRING` returning `(unusedBits, payloadBytes)` with canonical zero-pad verification.
-	public (u8, MemoryRange<u8>) asBitStringRaw() {
+	public (u8, const MemoryRange<u8>) asBitStringRaw() {
 		self.expectTag(ASN1_TAG_BIT_STRING);
 		if (self.content.length < 1) {
 			throw FormatError("DER BIT STRING missing unused-bits octet");
@@ -178,7 +178,7 @@ public struct ASN1Element {
 			}
 			return (0, self.content.slice(1, 0));
 		}
-		MemoryRange<u8> payload = self.content.slice(1, payloadLen);
+		const MemoryRange<u8> payload = self.content.slice(1, payloadLen);
 		if (unused > 0) {
 			u8 padMask = u8((1 << u32(unused)) - 1);
 			if ((payload[payloadLen - 1] & padMask) != 0) {
@@ -189,7 +189,7 @@ public struct ASN1Element {
 	}
 
 	/// Decodes a byte-aligned DER `BIT STRING` (requiring `unusedBits == 0`).
-	public MemoryRange<u8> asBitStringBytes() {
+	public const MemoryRange<u8> asBitStringBytes() {
 		var (unused, payload) = self.asBitStringRaw();
 		if (unused != 0) {
 			throw FormatError("expected byte-aligned DER BIT STRING (0 unused bits)");
@@ -198,7 +198,7 @@ public struct ASN1Element {
 	}
 
 	/// Decodes a DER `OCTET STRING` returning its byte slice.
-	public MemoryRange<u8> asOctetString() {
+	public const MemoryRange<u8> asOctetString() {
 		self.expectTag(ASN1_TAG_OCTET_STRING);
 		return self.content;
 	}
@@ -439,7 +439,7 @@ public class ASN1 {
 	}
 
 	/// Encodes a DER `SEQUENCE` wrapping concatenated `items`.
-	public static MemoryRange<u8> encodeSequence(Vector<MemoryRange<u8>> items) {
+	public static MemoryRange<u8> encodeSequence(Vector<const MemoryRange<u8>> items) {
 		ByteWriter body = ByteWriter();
 		for item in items {
 			body.writeBytes(item);
@@ -470,8 +470,8 @@ public class ASN1 {
 		if (scalarBytes <= 0 || rawRS.length != scalarBytes * 2) {
 			throw InvalidArgumentError("raw ECDSA signature length must equal 2 * scalarBytes");
 		}
-		MemoryRange<u8> rDER = ASN1.encodeUnsignedInteger(rawRS.slice(0, scalarBytes));
-		MemoryRange<u8> sDER = ASN1.encodeUnsignedInteger(rawRS.slice(scalarBytes, scalarBytes));
+		const MemoryRange<u8> rDER = ASN1.encodeUnsignedInteger(rawRS.slice(0, scalarBytes));
+		const MemoryRange<u8> sDER = ASN1.encodeUnsignedInteger(rawRS.slice(scalarBytes, scalarBytes));
 		return ASN1.encodeSequence([rDER, sDER]);
 	}
 
@@ -486,7 +486,7 @@ public class ASN1 {
 		if (parts.length != 2) {
 			throw FormatError("DER ECDSA signature must contain exactly 2 INTEGER components");
 		}
-		MemoryRange<u8> rBytes = parts[0].asUnsignedIntegerBytes();
+		const MemoryRange<u8> rBytes = parts[0].asUnsignedIntegerBytes();
 		MemoryRange<u8> sBytes = parts[1].asUnsignedIntegerBytes();
 		if (rBytes.length > scalarBytes || sBytes.length > scalarBytes) {
 			throw FormatError(f"DER ECDSA signature integer exceeds {scalarBytes} bytes");
@@ -524,7 +524,7 @@ public class ASN1 {
 
 	/// Decodes the RFC 7468 blocks of `pem`, or only those whose label is `expectedLabel`. What lies between them can be anything. The text
 	/// goes from `pem` straight into each block's own bytes, so whoever wipes both leaves no copy of a private key behind.
-	public static Vector<PEMBlock> decodePEM(const MemoryRange<u8> pem, string expectedLabel = "") {
+	public static Vector<PEMBlock> decodePEM(MemoryRange<u8> pem, string expectedLabel = "") {
 		Vector<PEMBlock> blocks = Vector<PEMBlock>();
 		try {
 			string? open = null;
@@ -560,7 +560,7 @@ public class ASN1 {
 	}
 
 	/// The label of the line of `pem` from `start` to `end` if that is `opening`, a label in ASCII and five dashes, else null.
-	private static string? pemLabel(const MemoryRange<u8> pem, i64 start, i64 end, string opening) {
+	private static string? pemLabel(MemoryRange<u8> pem, i64 start, i64 end, string opening) {
 		i64 from = start;
 		i64 to = end;
 		while (from < to && ASCII.isSpace(pem[from])) {
