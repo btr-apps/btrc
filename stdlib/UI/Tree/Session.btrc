@@ -3,17 +3,18 @@
 
 import Library.Core.Commands.Commands;
 import Library.Core.Reactive.Reactive;
+import Library.Geometry.Rect;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
-import Library.UI.Inspection;
 import Library.UI.Input.GestureRecognizer;
 import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.Virtual.ViewportMode;
 
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;

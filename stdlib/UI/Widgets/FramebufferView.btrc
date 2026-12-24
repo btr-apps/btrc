@@ -1,8 +1,8 @@
 //! FramebufferView: aspect-fit / integer-scale framebuffer viewport built on `Viewport(Fixed)`
 //! + `Canvas` + Z-layered caller-supplied overlay `Label`.
 
+import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
@@ -10,6 +10,7 @@ import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Virtual.ViewportMode;
 
 /// Scaling policy for presenting a fixed-resolution pixel framebuffer inside a resizable viewport.
 public enum FrameScaleMode : u8 { AspectFit = 0, IntegerScale = 1, Fill = 2 }

@@ -5,7 +5,6 @@
 //! pixels out in one bulk `NSData.getBytes:length:` copy — zero C shims and zero Screen Recording permission.
 
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;

@@ -191,7 +191,7 @@ void main() {
 import Library.Testing.Expect;
 import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
 import Library.UI.Inspection;
 import Library.UI.Layouts.OverlayLayout;
 import Library.UI.MaterialCatalog;
@@ -522,14 +522,15 @@ void main() {
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_rpc_unwrap_mcp_and_cross_target_web_c11(self):
-        lines = self._run("""import Library.Core.Commands.Commands;
+        lines = self._run("""import Library.Geometry.Rect;
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
 import Library.System.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UiDriver;
-import Library.UI.{ControlCatalog, Geometry, Inspection, PixelSurface, ThemeCatalog};
+import Library.UI.{ControlCatalog, Inspection, PixelSurface, ThemeCatalog};
 
 class Rpc2DriverTarget implements IUiDriverTarget {
 	public CommandDispatcher disp;
@@ -715,7 +716,7 @@ import Library.Testing.Goals;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UI.AutoQaHarness;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;

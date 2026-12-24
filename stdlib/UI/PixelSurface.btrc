@@ -1,5 +1,9 @@
 //! PixelSurface: `RgbaFrame`, the pixels of one frame, the `FrameBuffer` that frames are captured into, and `IFrameCapture`.
 
+/// How wide and high a window can be, in points and in pixels.
+public const f64 UI_MAX_SURFACE_DIM = 8192.0;
+/// The most pixels that a display can have for each point.
+public const f64 UI_MAX_BACKING_SCALE = 8.0;
 const i64 MAX_SURFACE_DIM = 16384;
 const i64 BYTES_PER_PIXEL = 4;
 /// Less than this of a color can't be seen, so it isn't drawn.
