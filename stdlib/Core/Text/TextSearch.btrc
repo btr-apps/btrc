@@ -8,6 +8,10 @@ import Library.Core.Memory;
 /// gives it more: four for each byte.
 const i64 COMPARED_FREELY = 256;
 
+/// How many places a search looks at one by one before it looks at eight at once, and how long the needle may be for that.
+/// Most texts are short, as a path or a line is, and what is looked for is often near.
+const i64 LOOKED_AT_DIRECTLY = 16;
+
 /// The search behind `string.indexOf` and `string.lastIndexOf`. It looks at eight places at once, and compares the needle
 /// at those that have its first and its last byte. In nearly all texts that ends after a byte or two, but in one that
 /// repeats itself it could compare the whole needle at every place. When it has compared too much, `firstByPeriod` goes
@@ -19,13 +23,69 @@ class TextSearch {
 		return (word - EACH_BYTE_LOW) & ~word & EACH_BYTE_HIGH;
 	}
 
+	/// The index of the lowest byte in a word that isn't zero. `Bits.ctz64` is a realtime function that calls another one, and
+	/// each call of such a function takes as long as looking at eight places.
+	@noThrow @inline private static i64 lowestByte(u64 word) {
+		return Bits.popcount64(~word & (word - 1)) / 8;
+	}
+
+	/// The index of the highest place among those that `placesFrom` gave.
+	@noThrow @inline private static i64 highestPlace(u64 places) {
+		u64 below = places | places >> 8;
+		below |= below >> 16;
+		below |= below >> 32;
+		return Bits.popcount64(below) - 1;
+	}
+
 	/// Which of the eight places from `at` on have the needle's first and last byte, as the highest bit of a byte for each.
 	@noThrow @inline private static u64 placesFrom(Address<u8> text, i64 at, i64 size, u64 starts, u64 ends) {
 		return TextSearch.zeroBytes((CodecOps.load<u64>(text, at) ^ starts) | (CodecOps.load<u64>(text, at + size - 1) ^ ends));
 	}
 
+	/// Whether a short `needle`, whose first byte is there, is at `at` in `text`.
+	@noThrow @inline private static bool isAt(Address<u8> text, i64 at, Address<u8> needle, i64 size) {
+		i64 index = 1;
+		while (index < size && Memory.read(text, at + index) == Memory.read(needle, index)) {
+			index += 1;
+		}
+		return index >= size;
+	}
+
 	/// The index of the first `needle` in `text` at or after `from`, or -1. The needle has at least one byte.
 	@noThrow static i64 first(Address<u8> text, i64 length, Address<u8> needle, i64 size, i64 from) {
+		i64 at = from;
+		if (size <= LOOKED_AT_DIRECTLY) {
+			u8 start = Memory.read(needle, 0);
+			i64 stop = Math.min(length - size, from + LOOKED_AT_DIRECTLY - 1);
+			while (at <= stop) {
+				if (Memory.read(text, at) == start && TextSearch.isAt(text, at, needle, size)) {
+					return at;
+				}
+				at += 1;
+			}
+		}
+		return at > length - size ? -1 : TextSearch.firstOfMany(text, length, needle, size, at);
+	}
+
+	/// The index of the last `needle` in `text`, or -1. The needle has at least one byte.
+	@noThrow static i64 last(Address<u8> text, i64 length, Address<u8> needle, i64 size) {
+		// The places from `end` on are searched.
+		i64 end = length - size + 1;
+		if (size <= LOOKED_AT_DIRECTLY) {
+			u8 start = Memory.read(needle, 0);
+			i64 stop = Math.max(0, end - LOOKED_AT_DIRECTLY);
+			while (end > stop) {
+				end -= 1;
+				if (Memory.read(text, end) == start && TextSearch.isAt(text, end, needle, size)) {
+					return end;
+				}
+			}
+		}
+		return end <= 0 ? -1 : TextSearch.lastOfMany(text, needle, size, end);
+	}
+
+	/// What `first` gives when there are many places to look at.
+	@noThrow private static i64 firstOfMany(Address<u8> text, i64 length, Address<u8> needle, i64 size, i64 from) {
 		i64 limit = length - size;
 		u8 start = Memory.read(needle, 0);
 		i64 at = from;
@@ -36,7 +96,7 @@ class TextSearch {
 			while (limit - at >= 7) {
 				u64 places = TextSearch.placesFrom(text, at, size, starts, ends);
 				while (places != 0) {
-					i64 place = at + Bits.ctz64(places) / 8;
+					i64 place = at + TextSearch.lowestByte(places);
 					i64 same = TextSearch.sameBytes(Memory.offset(text, place), needle, size);
 					if (same == size) {
 						return place;
@@ -60,12 +120,10 @@ class TextSearch {
 		return -1;
 	}
 
-	/// The index of the last `needle` in `text`, or -1. The needle has at least one byte.
-	@noThrow static i64 last(Address<u8> text, i64 length, Address<u8> needle, i64 size) {
-		i64 limit = length - size;
+	/// What `last` gives when there are many places to look at, all of them before `upTo`.
+	@noThrow private static i64 lastOfMany(Address<u8> text, Address<u8> needle, i64 size, i64 upTo) {
 		u8 start = Memory.read(needle, 0);
-		// The places from `end` on are searched.
-		i64 end = limit + 1;
+		i64 end = upTo;
 		if (end >= 8) {
 			u64 starts = u64(start) * EACH_BYTE_LOW;
 			u64 ends = u64(Memory.read(needle, size - 1)) * EACH_BYTE_LOW;
@@ -74,7 +132,7 @@ class TextSearch {
 				end -= 8;
 				u64 places = TextSearch.placesFrom(text, end, size, starts, ends);
 				while (places != 0) {
-					i64 byte = 7 - Bits.clz64(places) / 8;
+					i64 byte = TextSearch.highestPlace(places);
 					i64 same = TextSearch.sameBytes(Memory.offset(text, end + byte), needle, size);
 					if (same == size) {
 						return end + byte;
@@ -82,7 +140,7 @@ class TextSearch {
 					compared += same;
 					places ^= u64(0x80) << u64(byte * 8);
 				}
-				if (compared > COMPARED_FREELY + (limit - end) * 4) {
+				if (compared > COMPARED_FREELY + (upTo - end) * 4) {
 					i64 found = TextSearch.firstByPeriod(text, end + size - 1, needle, size, true);
 					return found < 0 ? -1 : end - 1 - found;
 				}
@@ -103,7 +161,7 @@ class TextSearch {
 		while (size - at >= 8) {
 			u64 differ = CodecOps.load<u64>(left, at) ^ CodecOps.load<u64>(right, at);
 			if (differ != 0) {
-				return at + Bits.ctz64(differ) / 8;
+				return at + TextSearch.lowestByte(differ);
 			}
 			at += 8;
 		}

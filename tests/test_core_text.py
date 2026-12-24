@@ -685,11 +685,15 @@ void main() {
 	for (i64 length = 0; length < 11; length += 1) {
 		for (i64 bits = 0; bits < (1 << length); bits += 1) {
 			string text = letters(bits, length);
+			// The first sixteen places are looked at one by one, so the same text is also searched behind and before others.
+			string before = "c".repeat(16 + bits % 9) + text;
+			string after = text + "c".repeat(16 + bits % 9);
 			for (i64 size = 1; size < 6; size += 1) {
 				for (i64 other = 0; other < (1 << size); other += 1) {
 					string needle = letters(other, size);
 					i64 from = (bits + other) % 4;
 					wrong += text.indexOf(needle, from) == slowFirst(text, needle, from) && text.lastIndexOf(needle) == slowLast(text, needle) ? 0 : 1;
+					wrong += before.indexOf(needle) == slowFirst(before, needle, 0) && after.lastIndexOf(needle) == slowLast(after, needle) ? 0 : 1;
 				}
 			}
 		}
@@ -698,7 +702,7 @@ void main() {
 	for (i64 round = 0; round < 6000; round += 1) {
 		string word = letters(random.below(64), 1 + random.below(6));
 		string text = random.repeated(word, 500 + random.below(700), random.below(4));
-		i64 size = 100 + random.below(350);
+		i64 size = random.below(2) == 0 ? 1 + random.below(40) : 100 + random.below(350);
 		string needle = random.repeated(word, size, random.below(3));
 		if (random.below(3) == 0) {
 			i64 start = random.below(text.length - size);
@@ -715,7 +719,7 @@ void main() {
 		found += first >= 0 ? 1 : 0;
 		wrong += first == slowFirst(text, needle, from) && last == slowLast(text, needle) ? 0 : 1;
 	}
-	Console.print(f"wrong {wrong}, found and not found {found > 1000 && found < 5000}");
+	Console.print(f"wrong {wrong}, found and not found {found > 1000 && found < 5500}");
 }
 """), ["wrong 0, found and not found true"])
 
