@@ -217,6 +217,32 @@ class Properties(Case):
         self.assertEqual(third.diagnostics, [])
         self.assertEqual(workspace.output(third), ["42"])
 
+    def test_a_property_without_code_is_inline_unless_the_program_replaces_one_of_that_name(self):
+        workspace, more = self.workspace("Hello"), "import Hello.Mod;\n\n"
+        workspace.write("Mod.btrc", "public class Counter {\n\t@realtime public i64 n { get; private set; } = 1;\n"
+                                    "\tpublic i64 last { get; set; } = 5;\n\tpublic void step() { self.n += 1; }\n}\n")
+        lines = ("Counter c = Counter();", "c.step();", "c.last += 1;", "Console.print(c.n * 10 + c.last);")
+        workspace.main(*lines, before=more)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["26"])
+        self.assertIn("static inline int64_t Hello__Mod__Counter__n__direct__(", workspace.c("Hello.Program"))
+
+        more += "class Fast extends Counter {\n\t@realtime public override i64 n { get => 7; }\n}\n\n"
+        workspace.main("Counter c = Fast();", *lines[1:], before=more)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["76"])
+        self.assertNotIn("static inline int64_t Hello__Mod__Counter__n__direct__(", workspace.c("Hello.Program"))
+        self.assertIn("static inline int64_t Hello__Mod__Counter__last__direct__(", workspace.c("Hello.Program"))
+
+    def test_the_range_of_a_property_is_that_of_what_it_gives(self):
+        size = ("class Size {\n\ti64 kept = 2;\n\t@range(min = 1) public i64 width {\n"
+                "\t\tget { return self.kept > 0 ? self.kept : 1; }\n\t\tset { self.kept = value; }\n\t}\n}\n\n"
+                "i64 below(@range(min = 1) i64 value) { return value - 1; }\n\n")
+        self.prints(["1", "0"], "Size size = Size();", "Console.print(below(size.width));", "size.width = -4;",
+                    "Console.print(below(size.width));", before=size)
+
     def test_property_misuses_report_real_names(self):
         track = (
             "class Track {\n"
