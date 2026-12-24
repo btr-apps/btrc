@@ -259,7 +259,6 @@ class PackageCache(unittest.TestCase):
                                            'Shapes = { path = "../One" }\nDoors = { path = "../Doors" }\n'})
         self.refuses("a program has one Shapes: App wants ../One, and Doors wants ../Two")
 
-    @unittest.expectedFailure
     def test_what_the_bindings_of_a_fetched_package_read(self):
         """The author of a program can name any file of the computer. A package from a repository names its own, and the
         headers that the SDK has."""
