@@ -26,22 +26,12 @@ public class X509Policies {
 
 	X509Policies() {}
 
-	private static Vector<Asn1Element> itemsOf(MemoryRange<u8> value, string what) {
-		Asn1Element sequence = Asn1.parseExact(value);
-		sequence.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> items = sequence.children();
-		if (items.isEmpty) {
-			throw FormatError(f"empty {what}");
-		}
-		return items;
-	}
-
 	/// Reads `certificatePolicies`. Returns whether it is understood in full, which a critical one has to be: a qualifier may say something
 	/// that this code doesn't know.
 	bool readPolicies(MemoryRange<u8> value) {
 		bool understood = true;
 		self.named = true;
-		for item in X509Policies.itemsOf(value, "certificatePolicies") {
+		for item in Asn1.parseItems(value, "certificatePolicies") {
 			item.expectTag(ASN1_TAG_SEQUENCE);
 			Vector<Asn1Element> parts = item.children();
 			if (parts.isEmpty || parts.length > 2) {
@@ -68,7 +58,7 @@ public class X509Policies {
 
 	/// Reads `policyMappings`.
 	void readMappings(MemoryRange<u8> value) {
-		for item in X509Policies.itemsOf(value, "policyMappings") {
+		for item in Asn1.parseItems(value, "policyMappings") {
 			item.expectTag(ASN1_TAG_SEQUENCE);
 			Vector<Asn1Element> pair = item.children();
 			if (pair.length != 2) {
@@ -86,7 +76,7 @@ public class X509Policies {
 	/// Reads `policyConstraints`.
 	void readConstraints(MemoryRange<u8> value) {
 		u8 last = 0;
-		for item in X509Policies.itemsOf(value, "policyConstraints") {
+		for item in Asn1.parseItems(value, "policyConstraints") {
 			i64 count = Math.min(Asn1Element(ASN1_TAG_INTEGER, item.raw, item.content).asNonNegativeI64(), X509_POLICY_NEVER);
 			if (item.tag == X509_POLICY_REQUIRE_EXPLICIT_TAG && last == 0) {
 				self.requireExplicitAfter = count;

@@ -223,7 +223,7 @@ public class X509Certificate {
 			self.keyUsageKeyCertSign = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
 		} else if (oid == oidExtExtendedKeyUsage()) {
 			self.hasExtendedKeyUsage = true;
-			for purpose in X509Certificate.itemsOf(value, "ExtendedKeyUsage") {
+			for purpose in Asn1.parseItems(value, "ExtendedKeyUsage") {
 				self.extendedKeyUsages.push(purpose.asOidString());
 			}
 		} else if (oid == oidExtSubjectAltName()) {
@@ -255,16 +255,6 @@ public class X509Certificate {
 		return true;
 	}
 
-	private static Vector<Asn1Element> itemsOf(MemoryRange<u8> value, string what) {
-		Asn1Element sequence = Asn1.parseExact(value);
-		sequence.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> items = sequence.children();
-		if (items.isEmpty) {
-			throw FormatError(f"empty {what} SEQUENCE");
-		}
-		return items;
-	}
-
 	private void readBasicConstraints(MemoryRange<u8> value) {
 		Asn1Element sequence = Asn1.parseExact(value);
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
@@ -286,7 +276,7 @@ public class X509Certificate {
 
 	private void readAlternativeNames(MemoryRange<u8> value) {
 		self.hasSanExtension = true;
-		for name in X509Certificate.itemsOf(value, "SubjectAltName") {
+		for name in Asn1.parseItems(value, "SubjectAltName") {
 			if (name.tag == X509_GN_DNS_TAG) {
 				self.sanDnsNames.push(name.asIa5Text());
 			} else if (name.tag == X509_GN_IP_TAG) {

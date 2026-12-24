@@ -1,8 +1,6 @@
 //! SocketPosix: POSIX TCP/UDP socket backend (`macos`, `ios`, `ipados`, `linux`, `android`) with real `SO_ERROR` and `inout` `socklen_t`.
 
 import Interop.Posix.Fd;
-import Library.Core.Bytes.CodecOps;
-import Library.Net.IpAddr;
 import Library.Net.RawNet;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
@@ -15,21 +13,14 @@ const u32 POSIX_SO_ERROR_BYTES = 4;
 /// address, or the IPv6 flow label, address and scope.
 SockAddrInet encodePosixSockAddr(SocketAddr addr) {
 	SockAddrInet raw = SockAddrInet();
-	MemoryRange<u8> port = MemoryRange.allocate<u8>(SOCKADDR_PORT_BYTES);
-	CodecOps.writeU16BE(port, 0, addr.port);
-	raw.setPort(port);
-	switch (addr.addr) {
-		case IPAddr.V4(ip):
-			raw.setFamily(u16(AF_INET()));
-			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV4_BYTES);
-			ip.writeTo(bytes);
-			raw.setIpv4(bytes);
-		case IPAddr.V6(ip):
-			raw.setFamily(u16(AF_INET6()));
-			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV6_BYTES);
-			ip.writeTo(bytes);
-			raw.setIpv6(bytes);
-			raw.setScopeId(addr.scopeId);
+	raw.setPort(addr.portBytes());
+	if (addr.ipv6 == null) {
+		raw.setFamily(u16(AF_INET()));
+		raw.setIpv4(addr.addressBytes());
+	} else {
+		raw.setFamily(u16(AF_INET6()));
+		raw.setIpv6(addr.addressBytes());
+		raw.setScopeId(addr.scopeId);
 	}
 	return raw;
 }
@@ -43,16 +34,14 @@ u32 posixSockAddrLength(SocketAddr addr) {
 SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
 	u16 family = raw.family();
 	if (family == u16(AF_INET()) && length >= u32(SockAddrIn.byteSize())) {
-		return SocketAddr.v4(IPv4Addr.fromBytes(raw.ipv4()), CodecOps.readU16BE(raw.port(), 0));
+		return SocketAddr.fromBytes(raw.ipv4(), raw.port());
 	}
 	if (family == u16(AF_INET6()) && length >= u32(SockAddrInet.byteSize())) {
-		return SocketAddr.v6(IPv6Addr.fromBytes(raw.ipv6()), CodecOps.readU16BE(raw.port(), 0), raw.scopeId());
+		return SocketAddr.fromBytes(raw.ipv6(), raw.port(), raw.scopeId());
 	}
 	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
 
-	/// The one entry of `waiting`, kept because asking for it the first time allocates.
-	private NetPollFd awaited;
 /// Package-private owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
 ///
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.

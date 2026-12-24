@@ -137,9 +137,10 @@ public class Dns {
 		return null;
 	}
 
-	/// Decodes IPv4 `A` records from an RFC 1035 DNS response packet, enforcing QR=1, TC=0, RCODE=0, and optional TXID match.
-	public static Vector<IPv4Addr> decodeARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
-		Vector<IPv4Addr> out = Vector<IPv4Addr>();
+	/// Where the data of each record of `type` with `length` bytes of data starts in an RFC 1035 response, which has to be whole, without an
+	/// error and to `expectedTxId` if that is given.
+	private static Vector<i64> recordsOf(MemoryRange<u8> packet, u16? expectedTxId, u16 type, i64 length) {
+		Vector<i64> out = Vector<i64>();
 		if (packet.length < DnsHeader.byteSize()) {
 			return out;
 		}
@@ -172,55 +173,22 @@ public class Dns {
 			if (rdlen > packet.length - pos) {
 				return out;
 			}
-			if (rr.rtype == DNS_TYPE_A && rr.rclass == DNS_CLASS_IN && rdlen == DNS_IPV4_RDATA_LEN) {
-				out.push(IPv4Addr.fromBytes(packet, pos));
+			if (rr.rtype == type && rr.rclass == DNS_CLASS_IN && rdlen == length) {
+				out.push(pos);
 			}
 			pos += rdlen;
 		}
 		return out;
 	}
 
+	/// Decodes IPv4 `A` records from an RFC 1035 DNS response packet, enforcing QR=1, TC=0, RCODE=0, and optional TXID match.
+	public static Vector<IPv4Addr> decodeARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
+		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_A, DNS_IPV4_RDATA_LEN).map((at) => IPv4Addr.fromBytes(packet, at));
+	}
+
 	/// Decodes IPv6 `AAAA` records from an RFC 1035 / RFC 3596 DNS response packet.
 	public static Vector<IPv6Addr> decodeAAAARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
-		Vector<IPv6Addr> out = Vector<IPv6Addr>();
-		if (packet.length < DnsHeader.byteSize()) {
-			return out;
-		}
-		DnsHeader hdr = DnsHeader.decode(packet, 0);
-		if ((hdr.flags & DNS_FLAG_QR) == 0 || (hdr.flags & DNS_FLAG_TC) != 0 || (hdr.flags & DNS_RCODE_MASK) != 0) {
-			return out;
-		}
-		if (expectedTxId != null && hdr.id != expectedTxId) {
-			return out;
-		}
-		i64 qdCount = i64(hdr.qdCount);
-		i64 anCount = i64(hdr.anCount);
-		i64 pos = DnsHeader.byteSize();
-		for (i64 q = 0; q < qdCount; q += 1) {
-			i64? nextPos = Dns.skipDnsName(packet, pos);
-			if (nextPos == null || nextPos > packet.length - DNS_QUESTION_TRAILER_BYTES) {
-				return out;
-			}
-			pos = nextPos + DNS_QUESTION_TRAILER_BYTES;
-		}
-		for (i64 a = 0; a < anCount; a += 1) {
-			i64? nextPos = Dns.skipDnsName(packet, pos);
-			if (nextPos == null || nextPos > packet.length - DnsRrFixed.byteSize()) {
-				return out;
-			}
-			pos = nextPos;
-			DnsRrFixed rr = DnsRrFixed.decode(packet, pos);
-			pos += DnsRrFixed.byteSize();
-			i64 rdlen = i64(rr.rdLength);
-			if (rdlen > packet.length - pos) {
-				return out;
-			}
-			if (rr.rtype == DNS_TYPE_AAAA && rr.rclass == DNS_CLASS_IN && rdlen == DNS_IPV6_RDATA_LEN) {
-				out.push(IPv6Addr.fromBytes(packet, pos));
-			}
-			pos += rdlen;
-		}
-		return out;
+		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_AAAA, DNS_IPV6_RDATA_LEN).map((at) => IPv6Addr.fromBytes(packet, at));
 	}
 
 	/// Resolves `host` to its IPv4 addresses, in the order of `resolveAddrs`.

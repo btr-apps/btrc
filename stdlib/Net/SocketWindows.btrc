@@ -1,8 +1,6 @@
 //! SocketWindows: native Windows Winsock2 TCP/UDP/IPv4/IPv6/`WSAPoll`/`SO_ERROR`/`getaddrinfo` backend (`target = "windows"`).
 
-import Library.Core.Bytes.CodecOps;
 import Library.Net.HostLookup;
-import Library.Net.IpAddr;
 import Library.Net.RawWinNet;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
@@ -21,28 +19,16 @@ const i64 WIN_DNS_MAX_RESULTS = 256;
 /// address, or the IPv6 flow label, address and scope.
 WinSockAddrInet encodeWinSockAddr(SocketAddr addr) {
 	WinSockAddrInet raw = WinSockAddrInet();
-	MemoryRange<u8> port = MemoryRange.allocate<u8>(SOCKADDR_PORT_BYTES);
-	CodecOps.writeU16BE(port, 0, addr.port);
-	raw.setPort(port);
-	switch (addr.addr) {
-		case IPAddr.V4(ip):
-			raw.setFamily(u16(AF_INET()));
-			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV4_BYTES);
-			ip.writeTo(bytes);
-			raw.setIpv4(bytes);
-		case IPAddr.V6(ip):
-			raw.setFamily(u16(AF_INET6()));
-			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV6_BYTES);
-			ip.writeTo(bytes);
-			raw.setIpv6(bytes);
-			raw.setScopeId(addr.scopeId);
+	raw.setPort(addr.portBytes());
+	if (addr.ipv6 == null) {
+		raw.setFamily(u16(AF_INET()));
+		raw.setIpv4(addr.addressBytes());
+	} else {
+		raw.setFamily(u16(AF_INET6()));
+		raw.setIpv6(addr.addressBytes());
+		raw.setScopeId(addr.scopeId);
 	}
 	return raw;
-}
-
-/// As much of `data` as one call takes, whose length has 32 bits.
-MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
-	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
 }
 
 /// How many bytes of the record from `encodeWinSockAddr` belong to `addr`.
@@ -54,13 +40,18 @@ i32 winSockAddrLength(SocketAddr addr) {
 SocketAddr decodeWinSockAddr(WinSockAddrInet raw, i32 length) {
 	u16 family = raw.family();
 	if (family == u16(AF_INET()) && length >= i32(WinSockAddrIn.byteSize())) {
-		return SocketAddr.v4(IPv4Addr.fromBytes(raw.ipv4()), CodecOps.readU16BE(raw.port(), 0));
+		return SocketAddr.fromBytes(raw.ipv4(), raw.port());
 	}
 	if (family == u16(AF_INET6()) && length >= i32(WinSockAddrInet.byteSize())) {
-		return SocketAddr.v6(IPv6Addr.fromBytes(raw.ipv6()), CodecOps.readU16BE(raw.port(), 0), raw.scopeId());
+		return SocketAddr.fromBytes(raw.ipv6(), raw.port(), raw.scopeId());
 	}
 	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
+/// As much of `data` as one call takes, whose length has 32 bits.
+MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
+	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
+}
+
 
 /// Maps a Win32 Winsock2 `WSA*` error code to a portable `SystemErrorKind`.
 @inline @realtime SystemErrorKind winWsaErrorKind(i32 code) {

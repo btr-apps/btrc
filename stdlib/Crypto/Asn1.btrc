@@ -535,6 +535,17 @@ public class Asn1 {
 		return elem;
 	}
 
+	/// The elements of the SEQUENCE that is all of `data`. There has to be one at least, or else the error says that `what` is empty.
+	static Vector<Asn1Element> parseItems(MemoryRange<u8> data, string what) {
+		Asn1Element sequence = Asn1.parseExact(data);
+		sequence.expectTag(ASN1_TAG_SEQUENCE);
+		Vector<Asn1Element> items = sequence.children();
+		if (items.isEmpty) {
+			throw FormatError(f"empty {what}");
+		}
+		return items;
+	}
+
 	static Vector<Asn1Element> parseSequenceChildrenAtDepth(MemoryRange<u8> content, i64 depth) {
 		if (depth > ASN1_MAX_DEPTH) {
 			throw FormatError("ASN.1 nesting depth exceeds maximum allowed depth");
