@@ -58,7 +58,7 @@ class CoreAudioRenderState {
 
 	@realtime @noThrow private void noteTime(AudioTimeStampRecView timeStamp) {
 		if (!timeStamp.isNull() && (timeStamp.flags() & kAudioTimeStampHostTimeValid()) != 0) {
-			self.progress.setTime(self.progress.frameCount, self.clock.monotonic(timeStamp.hostTime()) + self.hardwareNanoseconds);
+			self.progress.setTime(self.progress.frameCount, self.clock.nanoseconds(timeStamp.hostTime()) + self.hardwareNanoseconds);
 		}
 	}
 
@@ -153,6 +153,10 @@ public class CoreAudioStream extends DeviceStream {
 	override bool deviceIsLost() {
 		AudioUnitHandle? u = self.unit;
 		return u != null && coreAudioStreamLost(u, self.endpoint, self.isInput, self.curState == AudioStreamState.Running);
+	}
+
+	override i64 monotonicTime(i64 deviceTime) {
+		return AppleAudioClock.monotonic(deviceTime);
 	}
 
 	override void startDevice() {

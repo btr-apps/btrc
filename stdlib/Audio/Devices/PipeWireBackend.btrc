@@ -5,6 +5,7 @@
 
 import Library.Audio.Devices.AlsaBackend;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.RawPipeWire;
 import Library.Audio.Devices.StereoBlock;
 import Library.Audio.Devices.StreamProgress;
@@ -12,9 +13,9 @@ import Library.Audio.Devices.StreamProgress;
 const i64 FORMAT_POD_BYTES = 1024;
 const i32 STEREO = 2;
 
-/// Seconds the timing probe waits for each graph cycle, and how many it waits for; a suspended sink needs a few.
-const i32 PROBE_WAIT_SECONDS = 1;
-const i64 PROBE_CYCLES = 8;
+/// How often the timing probe asks for the graph's timing, and how long it waits for a sink that has to wake up.
+const i64 PROBE_STEP_MS = 5;
+const i64 PROBE_LONGEST_WAIT_MS = 3000;
 
 /// Largest slice given to the render callback while the graph's quantum isn't known yet.
 const i64 FALLBACK_SLICE_FRAMES = 1024;
@@ -149,56 +150,25 @@ struct PipeWireTiming {
 	}
 }
 
-/// Wakes the thread that waits for the first graph cycles of a timing probe.
-class PipeWireProbeSignal {
-	public PwThreadLoop? loop = null;
-
-	public PipeWireProbeSignal() {}
-
-	@realtime @noThrow public void raise() {
-		PwThreadLoop? waiting = self.loop;
-		if (waiting != null) {
-			pw_thread_loop_signal(waiting, false);
-		}
-	}
-}
-
-/// Waits, with `loop` locked, until `stream` has been through a graph cycle and reports its timing.
-PipeWireTiming awaitPipeWireTiming(PwThreadLoop loop, PwStream stream) {
-	PwTime record = PwTime();
-	PwTimeView time = record.asView();
-	for (i64 i = 0; i < PROBE_CYCLES; i += 1) {
-		pw_thread_loop_timed_wait(loop, PROBE_WAIT_SECONDS);
-		i32 status = pw_stream_get_time_n(stream, time, u64(PwTime.byteSize()));
-		if (status >= 0 && time.rateNum() > 0 && time.rateDenom() > 0 && time.size() > 0) {
-			return PipeWireTiming(f64(time.rateDenom()) / f64(time.rateNum()), i64(time.size()));
-		}
-	}
-	return PipeWireTiming(0.0, 0);
-}
-
-/// Plays silence for a few cycles to learn the graph's rate and quantum. Both are zero when no sink runs.
+/// Plays silence until the graph has run a cycle and reports its rate and quantum. Both are zero when no sink runs.
 PipeWireTiming probePipeWireTiming() {
-	PipeWireProbeSignal cycle = PipeWireProbeSignal();
-	// Without the realtime flag `process` runs on the loop thread, which holds the lock that signalling needs.
-	PipeWireLink link = PipeWireLink(PwProcessCallback(() => {
-		cycle.raise();
-	}));
+	PipeWireLink link = PipeWireLink(PwProcessCallback(() => {}));
 	try {
 		link.connect(PipeWireRequest(false, STEREO, 0.0, 0), 0);
-		PwThreadLoop? loop = link.loop;
 		PwStream? stream = link.stream;
-		if (loop == null || stream == null) {
+		if (stream == null) {
 			return PipeWireTiming(0.0, 0);
 		}
-		pw_thread_loop_lock(loop);
-		cycle.loop = loop;
-		try {
-			return awaitPipeWireTiming(loop, stream);
-		} finally {
-			cycle.loop = null;
-			pw_thread_loop_unlock(loop);
+		PwTime record = PwTime();
+		PwTimeView time = record.asView();
+		for (i64 waited = 0; waited < PROBE_LONGEST_WAIT_MS; waited += PROBE_STEP_MS) {
+			i32 status = pw_stream_get_time_n(stream, time, u64(PwTime.byteSize()));
+			if (status >= 0 && time.rateNum() > 0 && time.rateDenom() > 0 && time.size() > 0) {
+				return PipeWireTiming(f64(time.rateDenom()) / f64(time.rateNum()), i64(time.size()));
+			}
+			sleepLinuxAudio(PROBE_STEP_MS);
 		}
+		return PipeWireTiming(0.0, 0);
 	} finally {
 		link.dispose();
 	}

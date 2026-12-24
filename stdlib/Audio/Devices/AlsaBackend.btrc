@@ -1,7 +1,8 @@
 //! Linux ALSA (`alsa/asoundlib.h`) audio device backend.
 //!
 //! One worker thread owns the PCM from start to stop: it waits for the device, runs the callback and moves the
-//! samples. Rates, periods and channel counts are the ones the device settles on when it is opened.
+//! samples. ALSA doesn't say which of its calls lock, so only the app's callback and the conversion are realtime code.
+//! Rates, periods and channel counts are the ones the device settles on when it is opened.
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.LinuxAudioClock;
@@ -71,7 +72,7 @@ class AlsaPumpState {
 	}
 
 	/// Brings the PCM back after an overrun, underrun or suspend, or returns `false` when the device is gone.
-	@realtime @noThrow private bool recover(i32 error) {
+	private bool recover(i32 error) {
 		self.progress.miss();
 		if (snd_pcm_recover(self.pcm, error, 1) < 0) {
 			return false;
@@ -82,7 +83,7 @@ class AlsaPumpState {
 
 	/// Notes when the next block's first frame passes the device: `captured` frames were read just now, and what the
 	/// PCM still holds is behind them, or ahead of the frames to write.
-	@realtime @noThrow private void noteTime(i64 captured) {
+	private void noteTime(i64 captured) {
 		var (status, waiting) = snd_pcm_delay(self.pcm);
 		if (status < 0 || self.sampleRate <= 0.0) {
 			return;
@@ -94,7 +95,7 @@ class AlsaPumpState {
 		self.progress.setTime(self.progress.frameCount, self.isInput ? now - away : now + away);
 	}
 
-	@realtime @noThrow private bool capturePeriod() {
+	private bool capturePeriod() {
 		i64 got = snd_pcm_readi(self.pcm, self.block.packedBytes, u64(self.block.maxFrames));
 		if (got < 0) {
 			return self.recover(i32(got));
@@ -105,7 +106,7 @@ class AlsaPumpState {
 		return true;
 	}
 
-	@realtime @noThrow private bool renderPeriod() {
+	private bool renderPeriod() {
 		i64 frames = self.block.maxFrames;
 		i64 stride = self.block.stride;
 		self.noteTime(0);
@@ -128,7 +129,7 @@ class AlsaPumpState {
 		return true;
 	}
 
-	@realtime @noThrow private bool pumpPeriod() {
+	private bool pumpPeriod() {
 		i32 ready = snd_pcm_wait(self.pcm, ALSA_WAIT_TIMEOUT_MS);
 		if (ready < 0) {
 			return self.recover(ready);
@@ -139,16 +140,25 @@ class AlsaPumpState {
 		return self.isInput ? self.capturePeriod() : self.renderPeriod();
 	}
 
-	/// Drives the PCM until the stream stops or the device is gone.
-	@send @noThrow public void run() {
+	/// Drives the PCM until the stream stops, or returns `false` when the device is gone.
+	private bool drive() {
 		bool alive = snd_pcm_prepare(self.pcm) >= 0 && (!self.isInput || snd_pcm_start(self.pcm) >= 0);
 		while (alive && self.running.get(MemoryOrder.Acquire)) {
 			alive = self.pumpPeriod();
 		}
+		snd_pcm_drop(self.pcm);
+		return alive;
+	}
+
+	/// Body of the worker thread.
+	@send @noThrow public void run() {
+		bool alive = false;
+		try {
+			alive = self.drive();
+		} catch (IError pcmClosed) {}
 		if (!alive) {
 			self.progress.fail();
 		}
-		snd_pcm_drop(self.pcm);
 	}
 }
 

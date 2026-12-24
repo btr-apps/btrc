@@ -385,7 +385,15 @@ public class DeviceStream implements IAudioStream {
 	@inline @realtime @range(min = 0) public i64 callbackCount { get => self.progress.blockCount; }
 	@inline @realtime @range(min = 0) public i64 xrunCount { get => self.progress.missCount; }
 	@inline @realtime @range(min = 0) public i64 latencyFrames { get => self.progress.latencyFrames; }
-	public AudioStreamTime time { get => self.progress.time(); }
+	public AudioStreamTime time { get {
+		AudioStreamTime latest = self.progress.time();
+		return latest.nanoseconds == 0 ? latest : AudioStreamTime(latest.frame, self.monotonicTime(latest.nanoseconds));
+	} }
+
+	/// The time on the system's monotonic clock of a time that the audio thread noted on the device's clock.
+	i64 monotonicTime(i64 deviceTime) {
+		return deviceTime;
+	}
 
 	/// Whether the device went away.
 	bool deviceIsLost() {

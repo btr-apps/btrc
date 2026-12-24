@@ -145,7 +145,15 @@ class WasapiClient {
 	}
 
 	/// Moves every block that is due, or returns `false` when the device is gone.
-	@send @realtime @noThrow bool pump() {
+	@send @noThrow bool pump() {
+		try {
+			return self.moveBlocks();
+		} catch (IError clientReleased) {
+			return false;
+		}
+	}
+
+	private bool moveBlocks() {
 		if (self.output == null) {
 			return self.capture();
 		}
@@ -161,7 +169,7 @@ class WasapiClient {
 	}
 
 	/// Notes when the next frame written passes the speaker.
-	@realtime @noThrow private void noteOutputTime() {
+	private void noteOutputTime() {
 		var (status, ticks, now) = audioClockGetPosition(self.clock);
 		if (status < 0) {
 			return;
@@ -173,7 +181,7 @@ class WasapiClient {
 	}
 
 	/// Notes when the first frame of a packet passed the microphone.
-	@realtime @noThrow private void noteInputTime(u32 flags, u64 recorded) {
+	private void noteInputTime(u32 flags, u64 recorded) {
 		var (status, _, now) = audioClockGetPosition(self.clock);
 		if (status < 0 || (i64(flags) & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR()) != 0) {
 			return;
@@ -184,7 +192,7 @@ class WasapiClient {
 	}
 
 	/// Fills what is free of the device's buffer, in blocks no longer than the one the app was told.
-	@realtime @noThrow private void render(i64 queued) {
+	private void render(i64 queued) {
 		IAudioRenderClient? sink = self.output;
 		if (sink == null) {
 			return;
@@ -207,7 +215,7 @@ class WasapiClient {
 	}
 
 	/// Reads every packet the device has, or returns `false` when it is gone.
-	@realtime @noThrow private bool capture() {
+	private bool capture() {
 		IAudioCaptureClient? source = self.input;
 		if (source == null) {
 			return false;

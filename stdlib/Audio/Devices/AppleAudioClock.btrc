@@ -14,14 +14,16 @@ class AppleAudioClock {
 		self.denominator = Math.max(i64(timebase.denominator()), 1);
 	}
 
-	/// The monotonic time of `hostTime`, which stops while the machine sleeps where the monotonic clock goes on.
-	@realtime @noThrow public i64 monotonic(u64 hostTime) {
+	/// The length of `hostTime` in nanoseconds.
+	@dsp public i64 nanoseconds(u64 hostTime) {
 		i64 divisor = self.denominator;
-		if (divisor < 1) {
-			return 0;
-		}
-		i64 nanoseconds = i64(hostTime) * self.numerator / divisor;
+		return divisor < 1 ? 0 : i64(hostTime) * self.numerator / divisor;
+	}
+
+	/// The monotonic time of a host time in nanoseconds. Host time stops while the machine sleeps, and the monotonic
+	/// clock goes on.
+	public static i64 monotonic(i64 hostNanoseconds) {
 		i64 asleep = i64(clock_gettime_nsec_np(i32(CLOCK_MONOTONIC()))) - i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW())));
-		return nanoseconds + asleep;
+		return hostNanoseconds + asleep;
 	}
 }

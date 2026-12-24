@@ -86,9 +86,6 @@ conventions-file = "Devices/coreaudio.btrd"
 sdk-header = ["mach/mach_time.h", "time.h"]
 symbols = ["mach_timebase_info", "clock_gettime_nsec_np", "CLOCK_MONOTONIC", "CLOCK_UPTIME_RAW"]
 
-[native.bindings.overrides.clock_gettime_nsec_np]
-realtime = true
-
 [[native.bindings.records]]
 name = "MachTimebase"
 c-type = "struct mach_timebase_info"
@@ -132,6 +129,7 @@ parameters = { arg1 = "out" }
 [native.bindings.overrides.AudioUnitGetProperty]
 parameters = { arg4 = "inout_buffer:arg5" }
 
+# AUComponent.h declares it `CA_REALTIME_API`.
 [native.bindings.overrides.AudioUnitRender]
 status = "none"
 realtime = true
@@ -284,8 +282,13 @@ os = ["linux", "android"]
 conventions = "linux_audio"
 conventions-file = "Devices/linux_audio.btrd"
 sdk-header = ["time.h"]
-symbols = ["clock_gettime", "CLOCK_MONOTONIC"]
+symbols = ["clock_gettime", "nanosleep", "CLOCK_MONOTONIC"]
 
+[native.bindings.overrides.nanosleep]
+status = "none"
+parameters = { arg1 = "nullable" }
+
+# "The following functions are async-signal-safe": signal-safety(7) lists it, and POSIX asks it of every system.
 [native.bindings.overrides.clock_gettime]
 status = "none"
 realtime = true
@@ -336,14 +339,14 @@ snd_pcm_hw_params_get_period_size = { status = "negative", parameters = { arg1 =
 snd_pcm_hw_params_set_buffer_size_near = { status = "negative", parameters = { arg2 = "inout" } }
 snd_pcm_hw_params_get_channels_max = { status = "negative", parameters = { arg1 = "out" } }
 snd_pcm_hw_params = { status = "negative" }
-snd_pcm_prepare = { status = "none", realtime = true }
-snd_pcm_start = { status = "none", realtime = true }
-snd_pcm_drop = { status = "none", realtime = true }
-snd_pcm_wait = { status = "none", realtime = true }
-snd_pcm_delay = { status = "none", realtime = true, parameters = { arg1 = "out" } }
-snd_pcm_recover = { status = "none", realtime = true }
-snd_pcm_writei = { status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
-snd_pcm_readi = { status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
+snd_pcm_prepare = { status = "none" }
+snd_pcm_start = { status = "none" }
+snd_pcm_drop = { status = "none" }
+snd_pcm_wait = { status = "none" }
+snd_pcm_delay = { status = "none", parameters = { arg1 = "out" } }
+snd_pcm_recover = { status = "none" }
+snd_pcm_writei = { status = "none", parameters = { arg1 = "raw_buffer" } }
+snd_pcm_readi = { status = "none", parameters = { arg1 = "raw_buffer" } }
 
 [[native.bindings]]
 module = "Library.Audio.Devices.RawPipeWire"
@@ -357,7 +360,6 @@ sdk-header = [
 symbols = [
 	"pw_init", "pw_thread_loop_new", "pw_thread_loop_destroy", "pw_thread_loop_start",
 	"pw_thread_loop_stop", "pw_thread_loop_lock", "pw_thread_loop_unlock", "pw_thread_loop_get_loop",
-	"pw_thread_loop_signal", "pw_thread_loop_timed_wait",
 	"pw_properties_new_string", "pw_stream_new_simple", "pw_stream_destroy", "pw_stream_connect",
 	"pw_stream_set_active", "pw_stream_get_time_n", "pw_stream_get_state", "pw_stream_dequeue_buffer", "pw_stream_queue_buffer",
 	"spa_format_audio_raw_build", "PW_VERSION_STREAM_EVENTS", "PW_ID_ANY", "SPA_DIRECTION_OUTPUT",
@@ -372,12 +374,6 @@ parameters = { arg0 = "nullable_raw_buffer", arg1 = "nullable" }
 [native.bindings.overrides.pw_thread_loop_start]
 status = "negative"
 
-[native.bindings.overrides.pw_thread_loop_signal]
-realtime = true
-
-[native.bindings.overrides.pw_thread_loop_timed_wait]
-status = "none"
-
 [native.bindings.overrides.pw_stream_new_simple]
 parameters = { arg2 = "nullable", arg4 = "nullable_callback_ctx:PwProcessCallback" }
 
@@ -388,6 +384,7 @@ parameters = { arg4 = "nullable" }
 [native.bindings.overrides.pw_stream_set_active]
 status = "negative"
 
+# pipewire/stream.h says "RT safe" of this and of the next two functions marked realtime.
 [native.bindings.overrides.pw_stream_get_time_n]
 status = "none"
 realtime = true
@@ -777,7 +774,6 @@ handle = "IAudioClient"
 slot = 6
 c-result = "HRESULT"
 result = "i32"
-realtime = true
 params = [{ name = "pNumPaddingFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" }]
 
 [[native.bindings.com-calls]]
@@ -877,7 +873,6 @@ handle = "IAudioClock"
 slot = 4
 c-result = "HRESULT"
 result = "i32"
-realtime = true
 params = [
 	{ name = "pu64Position", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
 	{ name = "pu64QPCPosition", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
@@ -889,7 +884,6 @@ handle = "IAudioRenderClient"
 slot = 3
 c-result = "HRESULT"
 result = "i32"
-realtime = true
 params = [
 	{ name = "numFramesRequested", c-type = "UINT32", type = "u32" },
 	{ name = "ppData", role = "out_view", view = "ForeignWriteView", c-type = "BYTE **" },
@@ -901,7 +895,6 @@ handle = "IAudioRenderClient"
 slot = 4
 c-result = "HRESULT"
 result = "i32"
-realtime = true
 params = [
 	{ name = "numFramesWritten", c-type = "UINT32", type = "u32" },
 	{ name = "dwFlags", c-type = "DWORD", type = "u32" },
@@ -913,7 +906,6 @@ handle = "IAudioCaptureClient"
 slot = 5
 c-result = "HRESULT"
 result = "i32"
-realtime = true
 params = [{ name = "pNumFramesInNextPacket", role = "out_scalar", type = "u32", c-type = "UINT32 *" }]
 
 [[native.bindings.com-calls]]
@@ -922,7 +914,6 @@ handle = "IAudioCaptureClient"
 slot = 3
 c-result = "HRESULT"
 result = "i32"
-realtime = true
 params = [
 	{ name = "ppData", role = "out_view", view = "ForeignReadView", c-type = "BYTE **" },
 	{ name = "pNumFramesToRead", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
@@ -937,7 +928,6 @@ handle = "IAudioCaptureClient"
 slot = 4
 c-result = "HRESULT"
 result = "i32"
-realtime = true
 params = [{ name = "numFramesRead", c-type = "UINT32", type = "u32" }]
 
 # --- Android NDK AAudio (`android`) ---
@@ -965,6 +955,7 @@ symbols = [
 [native.bindings.overrides]
 AAudio_createStreamBuilder = { parameters = { arg0 = "out" } }
 AAudioStreamBuilder_openStream = { parameters = { arg1 = "out" } }
+# AAudio.h: "The following are OK to call from the data callback: AAudioStream_get*()".
 AAudioStream_getXRunCount = { status = "none", realtime = true }
 AAudioStream_getTimestamp = { status = "none", realtime = true, parameters = { arg2 = "out", arg3 = "out" } }
 AAudioStream_waitForStateChange = { parameters = { arg2 = "out" } }
