@@ -14,7 +14,7 @@ from collections.abc import Callable
 
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
-from .meta import resolve_derived
+from .derived import lacks, resolve_derived
 from .reader import LENGTH, Feature, covers, qualifiers
 
 
@@ -231,7 +231,8 @@ class Types(dict):
             if (category is not None and category not in argument.categories) or (
                     LENGTH in argument.categories and category != LENGTH):
                 category = category or "type"
-                return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
+                return (f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
+                        + self.lacks(each, category))
         given = dict(zip(generic.generics, arguments[:split_at]))
         if generic.variadic is not None:
             given[generic.variadic] = tuple(arguments[split_at:])
@@ -260,6 +261,9 @@ class Types(dict):
         if generic.derives:
             resolve_derived(self, made, value_parts)
         return made
+
+    def lacks(self, name: str, category: str | None) -> str:
+        return lacks(self, name, category, value_parts)
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain
@@ -365,6 +369,7 @@ class SymbolTable:
             self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
                 cats = ({category} - {None}) | set(cons.get(name, ()))
+                cats |= {language.operator_categories[op] for op, (key, *_) in language.keys.items() if key in cats}
                 counted = not cats or all(c in language.counted for c in cats)
                 concrete = [c for c in cats if c not in language.counted]
                 types = ([] if counted else [each for each in language.types.values()

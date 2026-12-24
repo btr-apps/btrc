@@ -389,7 +389,8 @@ class Inference(TypeCode):
             if bound is not None and bound.void and non_feat:
                 raise CheckError(word, "E0103", f"expected a value, found {self.language.spell(type)}")
             if bound is not None and category is not None and category not in bound.categories:
-                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
+                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}"
+                                 + self.types.lacks(type, category))
             core.types[expected] = type
             return
         exp_q, exp_base = qualifiers(expected)
