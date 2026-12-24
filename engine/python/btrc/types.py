@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import closures, effects, layout, lengths, lowering
+from . import arguments, closures, effects, layout, lengths, lowering
 from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -49,7 +49,8 @@ class Checker(Flow):
         self.current_fn: dict | None = None  # active function dict for @defaultValue parameter ownership
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
-        self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
+        # What a declaration has, so that rules.py can leave out what doesn't concern it.
+        self.has_exhaustive = self.has_handles = self.has_lambdas = self.has_statics = False
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
         self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
@@ -268,7 +269,7 @@ class Checker(Flow):
                         core.values[index] = lengths.count_of(core, parameter)
                         continue
                     if parameter.has("place"):
-                        core.values[index] = lengths.place_of(core, parameter, self.table.module)
+                        core.values[index] = arguments.place_of(self, core, parameter)
                         continue
                     if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
@@ -322,7 +323,7 @@ class Checker(Flow):
                     for name, each in zip(own, value):
                         self.bind(core, name, each.text, each)
                 elif parameter.takes == "Arguments":
-                    self.arguments(core, index, function, value, deferred)
+                    arguments.check(self, core, index, function, value, deferred)
                 elif parameter.takes != "value":
                     for each in value if isinstance(value, list) else [value]:
                         self.name(core, parameter, each, deferred)

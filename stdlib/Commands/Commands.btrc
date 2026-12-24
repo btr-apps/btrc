@@ -8,6 +8,7 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
+import Library.Core.Memory.WeakRef;
 import Library.Core.Reactive.StateList;
 
 const i64 UNDO_LIMIT = 512;
@@ -58,7 +59,7 @@ struct LoggedCommand {
 /// 	commands.register(Command("layer.add", "Add Layer", parameters = [CommandParameter("name")]), (args) => {
 /// 		string name = args.text("name");
 /// 		layers.push(name);
-/// 		commands.record(() => { layers.pop(); }, () => { layers.push(name); });
+/// 		args.commands.record(() => { layers.pop(); }, () => { layers.push(name); });
 /// 		return JSONValue.Int(layers.length);
 /// 	});
 /// 	commands.execute("layer.add", {"name": JSONValue.Text("Sky")});
@@ -67,7 +68,7 @@ struct LoggedCommand {
 /// }
 /// ```
 ///
-/// A function that changes something says how to take it back, with `record`. All that a command records, and all that the
+/// A function that changes something says how to take it back, with `args.commands.record`. All that a command records, and all that the
 /// commands record that it runs itself, is one step of undo. When it throws, that is taken back at once.
 ///
 /// While something is dragged, `preview` changes it again and again, `keepPreview` makes one step of it all, and
@@ -76,6 +77,8 @@ public class Commands implements IUndoLog {
 	private Map<string, RegisteredCommand> registered = Map<string, RegisteredCommand>();
 	private Vector<Command> inOrder = [];
 	private const CommandHistory history;
+	/// Leads the arguments of a command back here.
+	private const WeakRef<Commands> link = WeakRef<Commands>();
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;
 	/// What the open run has recorded: a command, a transaction or a preview. Null when none is open.
@@ -97,9 +100,11 @@ public class Commands implements IUndoLog {
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
 		self.history = CommandHistory(undoLimit);
 		self.journal = CommandJournal(journalLimit);
+		self.link.set(self);
 	}
 
-	/// Adds a command and the function that does it. A command of the same name is replaced.
+	/// Adds a command and the function that does it. A command of the same name is replaced. The function reaches these commands
+	/// with `args.commands`; if it captured them, they would keep each other for ever.
 	public void register(Command command, Function<JSONValue(CommandArguments)> handler) {
 		bool replaces = self.registered.has(command.name);
 		self.registered[command.name] = RegisteredCommand(command, handler);
@@ -143,7 +148,7 @@ public class Commands implements IUndoLog {
 			throw InvalidArgumentError(f"there is no command '{name}'");
 		}
 		Command command = found.command;
-		CommandArguments values = CommandArguments.check(command, arguments);
+		CommandArguments values = CommandArguments.check(command, arguments, self.link);
 		if (command.needsConfirmation && !confirmed) {
 			throw ConfirmationError(command);
 		}

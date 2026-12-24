@@ -577,16 +577,16 @@ irreducible nativeStaticMethod;
 
 @when(T, spare)
 @emit("", types = "typedef {underlying} {name};",
-	declarations = "{variants:\n}\n#define {name}__spare__ (({name})({spare}{underlying.suffix}))",
+	declarations = "{variants:\n}\n#define {name}__has__(v) (0{variants.has:})\n#define {name}__spare__ (({name})({spare}{underlying.suffix}))",
 	type = "{name}", spare = "{name}__spare__", hash = "btrc__hash_int__")
 irreducible sizedEnum;
-@emit("", types = "typedef {underlying} {name};", declarations = "{variants:\n}", type = "{name}", hash = "btrc__hash_int__")
+@emit("", types = "typedef {underlying} {name};", declarations = "{variants:\n}\n#define {name}__has__(v) (0{variants.has:})", type = "{name}", hash = "btrc__hash_int__")
 irreducible sizedEnum;
-@emit("#define {O}__{name} (({O})({value}{U.suffix}))")
+@emit("#define {O}__{name} (({O})({value}{U.suffix}))", has = " || (v) == {O}__{name}")
 irreducible plainVariant;
-@emit("#define {O}__{name} (({O})({literal}{U.suffix}))")
+@emit("#define {O}__{name} (({O})({literal}{U.suffix}))", has = " || (v) == {O}__{name}")
 irreducible valuedVariant;
-@emit("#define {O}__{name} (({O})-({U.math}){literal}U)")
+@emit("#define {O}__{name} (({O})-({U.math}){literal}U)", has = " || (v) == {O}__{name}")
 irreducible negativeVariant;
 @emit("{O} {name}({parameters:, }) {{\n\t{O} made__ = {{ 0 }};\n\tmade__.tag__ = {tag};\n\t{O}__v__{tag} *arm__ = &made__.u__.v__{tag};\n\t{parameters.payloadAssign:\n}\n\treturn made__;\n}}{parameters.defaults+:\n\n}",
 	payload = "typedef struct {O}__v__{tag} {{\n\t{parameters.payloadField:\n}\n}} {O}__v__{tag};",
@@ -743,6 +743,13 @@ irreducible numberAs;
 irreducible narrow;
 @emit("({To}){value}")
 irreducible enumToInt;
+// A number that doesn't fit in the enum's own type is none of its values, so it is compared after the way there and back.
+@emit("{T}__has__{From}__({value})",
+	helpers = "static inline bool {T}__has__{From}__({From} value__) {{\n\t{T} fits__ = ({T})value__;\n\treturn ({From})fits__ == value__ && (fits__ < 0) == (value__ < 0) && {T}__has__(fits__);\n}}")
+@include("stdbool.h")
+irreducible hasVariant;
+@emit("({T}){value}")
+irreducible asVariant;
 
 // C leaves a floating-point number that is out of an integer type's range undefined, so the range
 // is checked first.

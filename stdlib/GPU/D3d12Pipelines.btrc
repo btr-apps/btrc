@@ -297,10 +297,10 @@ struct D3d12Variant {
 	u32 stripCut;
 
 	/// Direct3D 12 has whole steps of depth bias only.
-	@noThrow D3d12Variant(f32 bias, f32 slopeScale, f32 clamp, u32 stripCut) {
-		self.bias = clampFiniteToI32(Math.round(f64(bias)), -D3D12_MAX_DEPTH_BIAS, D3D12_MAX_DEPTH_BIAS);
-		self.slopeScale = slopeScale;
-		self.clamp = clamp;
+	@noThrow D3d12Variant(DepthBias bias, u32 stripCut) {
+		self.bias = clampFiniteToI32(Math.round(f64(bias.amount)), -D3D12_MAX_DEPTH_BIAS, D3D12_MAX_DEPTH_BIAS);
+		self.slopeScale = bias.slopeScale;
+		self.clamp = bias.clamp;
 		self.stripCut = stripCut;
 	}
 }
@@ -314,7 +314,8 @@ class D3d12RenderPipelineEntry {
 	// The next variant to give up for a new one. The first is the pipeline's own.
 	i64 oldest = 1;
 	D3d12Layout layout;
-	RenderPipelineDesc desc;
+	DepthBias depthBias;
+	GpuTopology topology;
 	bool isStrip;
 	// The bytes from one vertex to the next, by vertex buffer slot, and a bit for each slot in use.
 	u32[MAX_VERTEX_BUFFER_SLOTS] strides = [0; MAX_VERTEX_BUFFER_SLOTS];
@@ -325,7 +326,8 @@ class D3d12RenderPipelineEntry {
 		self.variants = Vector<D3d12Variant>();
 		self.pipelines = Vector<ID3D12PipelineState>();
 		self.layout = layout;
-		self.desc = desc;
+		self.depthBias = desc.depthStencil.depthBias || DepthBias();
+		self.topology = desc.topology;
 		self.isStrip = isStrip;
 		for l in desc.vertexLayouts {
 			self.strides[l.bufferSlot] = u32(l.stride);
@@ -335,7 +337,7 @@ class D3d12RenderPipelineEntry {
 
 	/// The variant with the depth bias of the pipeline's description.
 	D3d12Variant own(u32 stripCut) {
-		return D3d12Variant(self.desc.depthBias, self.desc.depthBiasSlopeScale, self.desc.depthBiasClamp, stripCut);
+		return D3d12Variant(self.depthBias, stripCut);
 	}
 
 	/// The pipeline for `wanted`, which is compiled at its first use.
@@ -483,7 +485,7 @@ string d3d12FixedBase(string input) {
 D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQueue submits, D3d12LayoutCache layouts, RenderPipelineDesc desc, GpuPipelineFacts facts) {
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
-		throw InvalidArgumentError("a Direct3D 12 render pipeline needs a vertex shader");
+		throw missingVertexShader();
 	}
 	D3d12StageSource vertex = D3d12StageSource(vMod, "vertex shader");
 	D3d12StageSource? pixel = null;
@@ -543,27 +545,25 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 		psoDesc.setIndependentBlend(nColors > 1 ? 1 : 0);
 		MemoryRange<u8> rtvFmts = MemoryRange.allocate<u8>(32);
 		rtvFmts.fill(0);
-		for (i64 i = 0; i < nColors && i < 8; i += 1) {
+		for (i64 i = 0; i < nColors; i += 1) {
 			ColorTargetState ct = desc.colorTargets[i];
 			applyD3d12RtBlend(psoDesc, i32(i), ct);
 			Bytes.writeU32LE(rtvFmts, i * 4, dxgiFormat(ct.format));
 		}
 		psoDesc.setRtvFormats(rtvFmts);
 	}
-	GpuFormat? dFmt = desc.depthFormat;
-	if (dFmt != null) {
-		psoDesc.setDsvFormat(dxgiFormat(dFmt));
+	DepthStencilState? depth = desc.depthStencil;
+	if (depth != null) {
+		psoDesc.setDsvFormat(dxgiFormat(depth.format));
 		psoDesc.setDepthEnable(1);
-		psoDesc.setDepthWriteMask(desc.depthWrite ? 1 : 0);
-		psoDesc.setDepthFunc(d3d12CompareOp(desc.depthCompare));
-		StencilFaceState? stF = desc.stencilFront;
-		StencilFaceState? stB = desc.stencilBack;
-		if (stF != null || stB != null) {
-			StencilFaceState f = stF || StencilFaceState();
-			StencilFaceState b = stB || f;
+		psoDesc.setDepthWriteMask(depth.depthWrite ? 1 : 0);
+		psoDesc.setDepthFunc(d3d12CompareOp(depth.depthCompare));
+		if (depth.testsStencil) {
+			StencilFaceState f = depth.frontFace;
+			StencilFaceState b = depth.backFace;
 			psoDesc.setStencilEnable(1);
-			psoDesc.setStencilReadMask(u8(desc.stencilReadMask));
-			psoDesc.setStencilWriteMask(u8(desc.stencilWriteMask));
+			psoDesc.setStencilReadMask(depth.stencilReadMask);
+			psoDesc.setStencilWriteMask(depth.stencilWriteMask);
 			psoDesc.setFrontFail(d3d12StencilOp(f.failOp));
 			psoDesc.setFrontDepthFail(d3d12StencilOp(f.depthFailOp));
 			psoDesc.setFrontPass(d3d12StencilOp(f.passOp));

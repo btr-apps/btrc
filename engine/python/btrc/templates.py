@@ -26,7 +26,7 @@ from .symbol_table import CheckError, Word
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
-BUILT_IN = ("value", "n", "enclosing", "inFunction", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
+BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "line", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
@@ -132,7 +132,7 @@ class Emit:
             + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
             + ("enclosing",) * ("Variable" in feature.declares)
-            + ("enclosing", "inFunction", "result", "place") * (feature.kind == VALUE)
+            + ("enclosing", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))

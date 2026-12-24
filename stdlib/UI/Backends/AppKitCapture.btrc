@@ -4,6 +4,7 @@
 //! `NSGraphicsContext.graphicsContextWithBitmapImageRep:` + `CALayer.renderInContext:` and reads
 //! pixels out in one bulk `NSData.getBytes:length:` copy — zero C shims and zero Screen Recording permission.
 
+import Library.Image.Color;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
@@ -105,15 +106,16 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 	MemoryRange<u8> rawBuf = MemoryRange.allocate<u8>(needLen);
 	NSData_getBytes_length(rawData, rawBuf);
 
-	u32 canvasBg = themeColorRgba(theme, Ink.Canvas);
-	i64 bgR = i64(rgbaR(canvasBg));
-	i64 bgG = i64(rgbaG(canvasBg));
-	i64 bgB = i64(rgbaB(canvasBg));
+	Color canvasBg = themeColor(theme, Ink.Canvas);
+	i64 bgR = i64(canvasBg.r);
+	i64 bgG = i64(canvasBg.g);
+	i64 bgB = i64(canvasBg.b);
 	into.resize(imgW, imgH, scale);
-	MemoryRange<u8> dst = into.frame.memory;
+	MemoryRange<u8> dst = into.surface.bytes;
+	i64 dstStride = into.surface.strideBytes;
 	for (i64 y = 0; y < imgH; y += 1) {
 		i64 srcRow = y * bpr;
-		i64 dstRow = y * imgW * CAPTURE_BPP;
+		i64 dstRow = y * dstStride;
 		for (i64 x = 0; x < imgW; x += 1) {
 			i64 si = srcRow + x * CAPTURE_BPP;
 			i64 di = dstRow + x * CAPTURE_BPP;

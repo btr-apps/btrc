@@ -2,6 +2,7 @@
 //! nothing per command: every Vulkan record is built once and filled in again for each use.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -19,21 +20,6 @@ import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
 import Library.GPU.VulkanSets;
 import Library.GPU.VulkanSync;
-
-/// Commands recorded so far.
-struct VkCounts {
-	i64 draws;
-	i64 dispatches;
-	i64 copies;
-	i64 barriers;
-
-	@inline @noThrow VkCounts(i64 draws, i64 dispatches, i64 copies, i64 barriers) {
-		self.draws = draws;
-		self.dispatches = dispatches;
-		self.copies = copies;
-		self.barriers = barriers;
-	}
-}
 
 /// Records command buffers one at a time.
 ///
@@ -62,7 +48,7 @@ class VkEncoder {
 	i32 passWidth = 0;
 	i32 passHeight = 0;
 	i64 colorCount = 0;
-	VkCounts counts;
+	GpuCounts counts;
 	VkRenderingInfo rendering;
 	VkRenderingAttachmentInfoArray colors;
 	VkRenderingAttachmentInfo depth;
@@ -87,7 +73,7 @@ class VkEncoder {
 		self.copy = VkCopyEncoder(sync);
 		self.first = VkStageSet();
 		self.pixel = VkStageSet();
-		self.counts = VkCounts(0, 0, 0, 0);
+		self.counts = GpuCounts();
 		VkRenderingAttachmentInfoArray colorArray = VkRenderingAttachmentInfoArray(i64(MAX_COLOR_ATTACHMENTS));
 		for (i64 i = 0; i < i64(MAX_COLOR_ATTACHMENTS); i += 1) {
 			colorArray.at(i).setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
@@ -133,8 +119,8 @@ class VkEncoder {
 	}
 
 	/// Records all of `cmdBuf` into `slot` and returns what it recorded.
-	VkCounts encode(VkSubmitSlot slot, GpuCommandBuffer cmdBuf) {
-		self.counts = VkCounts(0, 0, 0, 0);
+	GpuCounts encode(VkSubmitSlot slot, GpuCommandBuffer cmdBuf) {
+		self.counts = GpuCounts();
 		self.pass = 0;
 		VkCommandBuffer cb = slot.commands;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
@@ -185,7 +171,7 @@ class VkEncoder {
 				case GpuCommand.SetStencilReference(frontRef, backRef):
 					self.setStencil(cb, frontRef, backRef);
 				case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-					self.setBias(cb, bias, slopeScale, clamp);
+					self.setBias(cb, DepthBias(bias, slopeScale, clamp));
 				case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
 					self.setVertexBuffer(cb, slotIndex, bufferId, offset);
 				case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
@@ -353,7 +339,7 @@ class VkEncoder {
 		self.setScissor(cb, 0, 0, self.passWidth, self.passHeight);
 		self.setBlend(cb, 0.0, 0.0, 0.0, 0.0);
 		self.setStencil(cb, 0, 0);
-		self.setBias(cb, 0.0, 0.0, 0.0);
+		self.setBias(cb, DepthBias());
 	}
 
 	private void setViewport(VkCommandBuffer cb, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {
@@ -389,8 +375,8 @@ class VkEncoder {
 		vkCmdSetStencilReference(cb, VK_STENCIL_FACE_BACK_BIT, backRef);
 	}
 
-	private void setBias(VkCommandBuffer cb, f32 bias, f32 slopeScale, f32 clamp) {
-		vkCmdSetDepthBias(cb, bias, clamp, slopeScale);
+	private void setBias(VkCommandBuffer cb, DepthBias bias) {
+		vkCmdSetDepthBias(cb, bias.amount, bias.clamp, bias.slopeScale);
 	}
 
 	private void setRenderPipeline(VkCommandBuffer cb, Handle<GpuRenderPipeline> pipelineId) {
@@ -398,7 +384,7 @@ class VkEncoder {
 		if (found != null) {
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, found.pipeline);
 			self.setLayout(found.layout);
-			self.setBias(cb, found.depthBias, found.depthBiasSlopeScale, found.depthBiasClamp);
+			self.setBias(cb, found.depthBias);
 		}
 	}
 

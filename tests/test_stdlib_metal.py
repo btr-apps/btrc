@@ -132,7 +132,9 @@ import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
 
 void main() {{
 	MetalGpuBackend metal = MetalGpuBackend.create();
@@ -158,7 +160,7 @@ void main() {{
 		}}
 		bool renderPipeRejected = false;
 		try {{
-			GpuRenderPipeline rp = dev.createRenderPipeline(GpuPipelineDesc("rp", GpuFormat.RGBA8Unorm));
+			GpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromLibrary("missingVert", GpuShaderStage.Vertex), ShaderModule.fromLibrary("missingFrag", GpuShaderStage.Pixel), label = "rp"));
 			rp.close();
 		}} catch (StateError e) {{
 			renderPipeRejected = true;
@@ -223,7 +225,7 @@ void main() {{
 				MemoryRange<u8> resPass2 = bufOut.readBytes(0, byteLen);
 				// Also test offset readback on last 4 floats
 				MemoryRange<u8> tail = bufCopy.readBytes((count - 4) * 4, 16);
-				bool fmaExact = missingFnRejected && singleCmdBuf && fenceVal == 1 && dev.executedDispatches == 2 && dev.executedCopies == 2;
+				bool fmaExact = missingFnRejected && singleCmdBuf && fenceVal == 1 && dev.executed.dispatches == 2 && dev.executed.copies == 2;
 				for (i64 i = 0; i < count; i += 1) {{
 					f32 pass1Exp = (f32(i) * 0.5) * 3.0 + (f32(i) * 2.0) + 1.5;
 					f32 pass2Exp = pass1Exp * 3.0 + (f32(i) * 2.0) + 1.5;
@@ -242,8 +244,8 @@ void main() {{
 				bufA.writeBytes(0, aBytes);
 
 				// Mid-batch abort safety: an open compute encoder followed by a failing command must call endEncoding
-				// cleanly in finally without crashing Metal or bumping executedDispatches / executedCommandBuffers!
-				i64 dispBeforeAbort = dev.executedDispatches;
+				// cleanly in finally without crashing Metal or bumping executed.dispatches / executedCommandBuffers!
+				i64 dispBeforeAbort = dev.executed.dispatches;
 				i64 cbBeforeAbort = metal.executedCommandBuffers;
 				bool midBatchAbortOk = false;
 				GpuBuffer gone = dev.createBuffer(16, BUFFER_USAGE_COPY_DST);
@@ -261,7 +263,7 @@ void main() {{
 				try {{
 					dev.queue.submit(abortEnc.finish());
 				}} catch (StateError e) {{
-					midBatchAbortOk = dev.executedDispatches == dispBeforeAbort && metal.executedCommandBuffers == cbBeforeAbort;
+					midBatchAbortOk = dev.executed.dispatches == dispBeforeAbort && metal.executedCommandBuffers == cbBeforeAbort;
 				}}
 
 				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
@@ -278,7 +280,7 @@ void main() {{
 						scaleExact = false;
 					}}
 				}}
-				Console.print(midBatchAbortOk && scaleExact && dev.executedDispatches == 3);
+				Console.print(midBatchAbortOk && scaleExact && dev.executed.dispatches == 3);
 						}} finally {{
 							bufCopy.close();
 						}}
@@ -307,7 +309,7 @@ void main() {{
 				dev.queue.submit(enc2.finish());
 				MemoryRange<u8> mip0 = tex.readMipBytes(0, 0);
 				MemoryRange<u8> rb = stage.readBytes(0, 16);
-				// Truthful Draw / DrawIndexed rejection (never silently bumps executedDraws!)
+				// Truthful Draw / DrawIndexed rejection (never silently bumps executed.draws!)
 				bool drawRejected = false;
 				GpuCommandEncoder drawEnc = dev.createCommandEncoder("bad-draw");
 				drawEnc.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
@@ -316,7 +318,7 @@ void main() {{
 				try {{
 					dev.queue.submit(drawEnc.finish());
 				}} catch (StateError e) {{
-					drawRejected = dev.executedDraws == 0;
+					drawRejected = dev.executed.draws == 0;
 				}}
 				bool drawIdxRejected = false;
 				GpuCommandEncoder drawIdxEnc = dev.createCommandEncoder("bad-draw-idx");
@@ -326,7 +328,7 @@ void main() {{
 				try {{
 					dev.queue.submit(drawIdxEnc.finish());
 				}} catch (StateError e) {{
-					drawIdxRejected = dev.executedDraws == 0;
+					drawIdxRejected = dev.executed.draws == 0;
 				}}
 				Console.print(drawRejected && drawIdxRejected && mip0[0] == 0 && mip0[1] == 255 && mip0[2] == 0 && mip0[3] == 255 && rb[0] == 0 && rb[1] == 255 && rb[2] == 0 && rb[3] == 255);
 			}} finally {{
@@ -393,18 +395,18 @@ void main() {{
 				dev.queue.submit(encU.finish());
 				MemoryRange<u8> gotU = uBufB.readBytes(9, 3);
 				// Unaligned CopyBufferToTexture into a buffer-backed R8Unorm texture (CPU fallback path):
-				// must still increment dev.executedCopies and write exact sub-rect pixel bytes!
+				// must still increment dev.executed.copies and write exact sub-rect pixel bytes!
 				GpuTexture r8Tex = dev.createTexture(4, 4, GpuFormat.R8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 1, 1, "r8-unaligned");
 				bool unalignedTexCopyOk = false;
 				try {{
-					i64 copiesBefore = dev.executedCopies;
+					i64 copiesBefore = dev.executed.copies;
 					GpuCommandEncoder encUnalignTex = dev.createCommandEncoder("unaligned-buf-to-tex");
 					encUnalignTex.copyBufferToTexture(uBufA.id, 5, 3, r8Tex.id, 0, 1, 2, 3, 1);
 					dev.queue.submit(encUnalignTex.finish());
 					MemoryRange<u8> r8Bytes = r8Tex.readMipBytes(0, 0);
 					i64 r8Pitch = r8Tex.mipRowPitch(0);
 					i64 rowOff = 2 * r8Pitch;
-					unalignedTexCopyOk = (dev.executedCopies - copiesBefore) == 1
+					unalignedTexCopyOk = (dev.executed.copies - copiesBefore) == 1
 						&& r8Bytes[rowOff + 1] == 0x11 && r8Bytes[rowOff + 2] == 0x22 && r8Bytes[rowOff + 3] == 0x33;
 				}} finally {{
 					r8Tex.close();
@@ -636,7 +638,7 @@ void main() {{
 									inBuf.writeBytes(0, init);
 
 									i64 cmdBufsBefore = metal.executedCommandBuffers;
-									i64 dispatchesBefore = metal.executedDispatches;
+									i64 dispatchesBefore = metal.executed.dispatches;
 									GpuCommandEncoder enc = dev.createCommandEncoder("two-compute-passes");
 									bool staleRefused = false;
 									for (i32 round = 0; round < 2; round += 1) {{
@@ -667,7 +669,7 @@ void main() {{
 									bool pass1Ok = Bytes.readU32LE(r1, 0) == 19 && Bytes.readU32LE(r1, 12) == 22;
 									bool pass2Isolated = staleRefused && Bytes.readU32LE(r2, 0) == 777 && Bytes.readU32LE(r2, 12) == 777;
 									bool singleCmdBuf = metal.executedCommandBuffers == cmdBufsBefore + 1
-										&& metal.executedDispatches == dispatchesBefore + 2;
+										&& metal.executed.dispatches == dispatchesBefore + 2;
 									Console.print(pass1Ok && pass2Isolated && singleCmdBuf);
 								}} finally {{
 									tex1.close();

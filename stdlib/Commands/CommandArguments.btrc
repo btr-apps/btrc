@@ -1,21 +1,38 @@
 //! CommandArguments: the values that a command was given, read by name.
 
 import Library.Commands.Command;
+import Library.Commands.Commands;
 import Library.Core.Data.JSON;
+import Library.Core.Memory.WeakRef;
 
 /// The values that a command was given. Each function reads one by its name, and throws an `InvalidArgumentError` with the
 /// name when there is none and no fallback, or when it's of another kind.
 public struct CommandArguments {
 	/// Every value by its name, with the fallbacks of the parameters that weren't given.
 	public const Map<string, JSONValue> values;
+	/// Weak, because a step of undo can keep the arguments, and the commands keep the step.
+	private const WeakRef<Commands>? owner;
 
-	public CommandArguments(Map<string, JSONValue>? values = null) {
+	public CommandArguments(Map<string, JSONValue>? values = null, WeakRef<Commands>? commands = null) {
 		self.values = values || Map<string, JSONValue>();
+		self.owner = commands;
 	}
+
+	/// The commands that the command belongs to. Its function records a step of undo or runs another command with these:
+	/// `args.commands.record(undo, redo)`. A function that captures the `Commands` it's registered in keeps them for ever, because
+	/// they keep the function.
+	public Commands commands { get {
+		WeakRef<Commands>? owner = self.owner;
+		Commands? commands = owner != null ? owner.value : null;
+		if (commands == null) {
+			throw StateError("these arguments aren't those of a command that runs");
+		}
+		return commands;
+	} }
 
 	/// The values for `command`: each is one of its parameters and of the right kind, and all that it needs are there. Null
 	/// counts as not given.
-	static CommandArguments check(Command command, Map<string, JSONValue>? given) {
+	static CommandArguments check(Command command, Map<string, JSONValue>? given, WeakRef<Commands>? commands = null) {
 		Map<string, JSONValue> values = Map<string, JSONValue>();
 		if (given != null) {
 			for name in given.keys() {
@@ -44,7 +61,7 @@ public struct CommandArguments {
 				throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}'");
 			}
 		}
-		return CommandArguments(values);
+		return CommandArguments(values, commands);
 	}
 
 	public bool has(string name) {

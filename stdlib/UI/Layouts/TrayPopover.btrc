@@ -11,19 +11,19 @@ import Library.UI.View.View;
 
 /// System-tray popover scaffold with translucent material backdrop, status header, body, and actions.
 public class TrayPopover implements IUiWidget {
-	Handle<View> rootH = Handle();
-	Handle<View> surfaceH = Handle();
-	Handle<View> titleH = Handle();
-	Handle<View> statusH = Handle();
-	Handle<View> contentH = Handle();
-	Handle<View> actionsH = Handle();
-	string prefix;
-	i64 actionCount = 0;
-	bool unmounted = false;
+	public Handle<View> rootHandle { get; private set; } = Handle();
+	public string tagPrefix { get; private set; }
+	public Handle<View> titleHandle { get; private set; } = Handle();
+	public Handle<View> statusHandle { get; private set; } = Handle();
+	public Handle<View> contentHandle { get; private set; } = Handle();
+	public Handle<View> actionsHandle { get; private set; } = Handle();
+	private Handle<View> surface = Handle();
+	private i64 actionCount = 0;
+	private bool isUnmounted = false;
 
 	/// Mounts a `Popover` + `Surface(MaterialKind.Popover)` + `Grid` under `parentHandle`.
 	public TrayPopover(ControlHost host, Handle<View> parentHandle, string tagPrefix, string title, string statusText = "", f64 widthPx = 300.0, f64 heightPx = 340.0, ThemeMode mode = ThemeMode.Dark) {
-		self.prefix = tagPrefix;
+		self.tagPrefix = tagPrefix;
 		Handle<View> pop = host.createChild(parentHandle, ControlKind.Popover, scopedTag(tagPrefix, "root"));
 		try {
 			Handle<View> surf = host.createChild(pop, ControlKind.Surface, scopedTag(tagPrefix, "surface"));
@@ -33,12 +33,12 @@ public class TrayPopover implements IUiWidget {
 			Handle<View> body = host.createChild(grid, ControlKind.Grid, scopedTag(tagPrefix, "content"));
 			Handle<View> footer = host.createChild(grid, ControlKind.Grid, scopedTag(tagPrefix, "actions"));
 
-			self.rootH = pop;
-			self.surfaceH = surf;
-			self.titleH = titleLbl;
-			self.statusH = statusLbl;
-			self.contentH = body;
-			self.actionsH = footer;
+			self.rootHandle = pop;
+			self.surface = surf;
+			self.titleHandle = titleLbl;
+			self.statusHandle = statusLbl;
+			self.contentHandle = body;
+			self.actionsHandle = footer;
 
 			host.tree.setPreferredSize(pop, Math.max(160.0, widthPx), Math.max(120.0, heightPx));
 			host.tree.setMaterial(surf, MaterialKind.Popover);
@@ -78,30 +78,23 @@ public class TrayPopover implements IUiWidget {
 		}
 	}
 
-	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
-	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public Handle<View> contentHandle { get => self.contentH; }
-	@inline @realtime public Handle<View> titleHandle { get => self.titleH; }
-	@inline @realtime public Handle<View> statusHandle { get => self.statusH; }
-	@inline @realtime public Handle<View> actionsHandle { get => self.actionsH; }
-
 	/// Updates theme-aware text and border tokens for `mode` (Light, Dark, or HighContrast).
 	public void setThemeMode(ControlHost host, ThemeMode mode) {
-		host.tree.setForeground(self.titleH, themeColorRgba(mode, Ink.TextPrimary));
-		host.tree.setForeground(self.statusH, themeColorRgba(mode, Ink.TextSecondary));
-		host.tree.setBorderColor(self.surfaceH, materialBorderRgba(mode, MaterialKind.Popover));
+		host.tree.setForeground(self.titleHandle, themeColor(mode, Ink.TextPrimary));
+		host.tree.setForeground(self.statusHandle, themeColor(mode, Ink.TextSecondary));
+		host.tree.setBorderColor(self.surface, materialBorder(mode, MaterialKind.Popover));
 	}
 
 	/// Updates the popover's status subtitle in place.
 	public void setStatusText(ControlHost host, string text) {
-		host.tree.setText(self.statusH, text);
+		host.tree.setText(self.statusHandle, text);
 	}
 
 	/// Appends a footer action `Button` wired to `onClick` and returns its handle.
 	public Handle<View> addAction(ControlHost host, string label, Function<void(Handle<View>)> onClick) {
 		i64 idx = self.actionCount;
 		self.actionCount += 1;
-		Handle<View> btn = host.createChild(self.actionsH, ControlKind.Button, scopedTag(self.prefix, f"action_{idx}"));
+		Handle<View> btn = host.createChild(self.actionsHandle, ControlKind.Button, scopedTag(self.tagPrefix, f"action_{idx}"));
 		try {
 			host.tree.setTitle(btn, label);
 			host.tree.setFlexGrow(btn, 1.0);
@@ -116,16 +109,16 @@ public class TrayPopover implements IUiWidget {
 
 	/// Shows or hides the popover in place.
 	public void setOpen(ControlHost host, bool open) {
-		host.tree.setVisible(self.rootH, open);
+		host.tree.setVisible(self.rootHandle, open);
 	}
 
 	public void unmount(ControlHost host) {
-		if (self.unmounted) {
+		if (self.isUnmounted) {
 			return;
 		}
-		self.unmounted = true;
-		if (host.tree.isValid(self.rootH)) {
-			host.destroySubtree(self.rootH);
+		self.isUnmounted = true;
+		if (host.tree.isValid(self.rootHandle)) {
+			host.destroySubtree(self.rootHandle);
 		}
 	}
 }

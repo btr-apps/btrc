@@ -198,7 +198,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					restX = movedX != 0.0 ? 0.0 : restX;
 					restY = movedY != 0.0 ? 0.0 : restY;
 				}
-			} else if (self.host.scrollHandlers.has(node)) {
+			} else if (self.host.handlers[node].scroll != null) {
 				self.host.dispatchScroll(node, restX, restY);
 				taken = true;
 				break;
@@ -248,7 +248,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		ViewTree tree = self.host.tree;
 		Handle<View> node = target;
 		while (tree.isValid(node)) {
-			if (self.host.dragHandlers.has(node)) {
+			if (self.host.handlers[node].drag != null) {
 				return node;
 			}
 			ControlKind kind = tree.kindOf(node);
@@ -461,7 +461,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		cap.captureFrame(into);
 	}
 
-	@range(min = 0) public i64 viewRebuildCount { get {
+	public i64 viewRebuildCount { get {
 		self.ensureOpen();
 		return self.host.viewRebuilds;
 	} }

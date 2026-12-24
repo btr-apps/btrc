@@ -7,6 +7,8 @@ import Library.Core.String;
 public struct SourceLocation implements IFormattable {
 	/// The module, as `Notes.StoreTest`.
 	public const string module;
+	/// The function, as `StoreTest.addsANote` or `main`. In a lambda it is the function that has the lambda.
+	public const string function;
 	/// The number of the line in the module's file, from 1.
 	public const i64 line;
 

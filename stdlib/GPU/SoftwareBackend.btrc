@@ -142,10 +142,6 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	SoftwareComputeRunner computeRunner;
 	SoftwareRasterizer rasterizer;
 	MemoryRange<u8> clearScratch;
-	i64 drawsCount = 0;
-	i64 dispatchesCount = 0;
-	i64 copiesCount = 0;
-	i64 barriersCount = 0;
 	i64 completedTicket = 0;
 	FinishTimes finishTimes;
 	bool closedFlag = false;
@@ -180,10 +176,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		return everyFormatSupport(format);
 	}
-	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
-	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
-	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
-	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
 	public void registerVertexShader(string entryName, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)> shader) {
 		self.requireOpen("register vertex shader");
@@ -309,13 +302,15 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen("create render pipeline");
-		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = !desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null;
-		@send Function<void(SoftwareFragmentInput)>? pfn = !desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null;
+		ShaderModule? vertex = desc.vertexShader;
+		ShaderModule? pixel = desc.pixelShader;
+		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = vertex != null ? self.vertexShaders[vertex.entryPoint] : null;
+		@send Function<void(SoftwareFragmentInput)>? pfn = pixel != null ? self.pixelShaders[pixel.entryPoint] : null;
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
-		if (vfn == null && !desc.vertexEntry.isEmpty) {
-			facts.missingShader = desc.vertexEntry;
-		} else if (pfn == null && !desc.pixelEntry.isEmpty) {
-			facts.missingShader = desc.pixelEntry;
+		if (vfn == null) {
+			facts.missingShader = vertex.entryPoint;
+		} else if (pfn == null) {
+			facts.missingShader = pixel.entryPoint;
 		}
 		Handle<GpuRenderPipeline> id = self.table.addRenderPipeline(facts);
 		self.renderPipelines[id] = SoftwareRenderPipelineData(desc, vfn, pfn);
@@ -408,7 +403,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		}
 		DepthStencilAttachmentDesc? d = pass.depthStencilAttachment;
 		if (d != null) {
-			attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(d.textureId), d.mipLevel, d.arrayLayer, d.depthLoadOp, d.clearDepth, d.stencilLoadOp, u8(d.clearStencil));
+			attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(d.textureId), d.mipLevel, d.arrayLayer, d.depthLoadOp, d.clearDepth, d.stencilLoadOp, d.clearStencil);
 		}
 	}
 
@@ -456,7 +451,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					case GpuCommand.EndComputePass:
 						self.beginPass();
 					case GpuCommand.SetRenderPipeline(id):
-						self.rasterizer.resetPipelineDynamicState();
+						self.rasterizer.depthBias = null;
 						renderPipe = self.renderPipelines[id];
 					case GpuCommand.SetComputePipeline(id):
 						computePipe = self.computePipelines[id];
@@ -483,25 +478,25 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					case GpuCommand.SetStencilReference(front, back):
 						self.rasterizer.setStencilReference(front, back);
 					case GpuCommand.SetDepthBias(bias, slope, clamp):
-						self.rasterizer.setDepthBias(bias, slope, clamp);
+						self.rasterizer.depthBias = DepthBias(bias, slope, clamp);
 					case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, null, 0, true, vertices, instances, firstVertex, 0, firstInstance);
-							self.drawsCount += 1;
+							self.executed += GpuCounts(draws = 1);
 						}
 					case GpuCommand.DrawIndexed(count, instances, firstIndex, baseVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, indexes, indexOffset, index32, count, instances, firstIndex, baseVertex, firstInstance);
-							self.drawsCount += 1;
+							self.executed += GpuCounts(draws = 1);
 						}
 					case GpuCommand.Dispatch(x, y, z):
 						if (computePipe != null) {
 							self.computeRunner.dispatch(computePipe, x, y, z);
-							self.dispatchesCount += 1;
+							self.executed += GpuCounts(dispatches = 1);
 						}
 					case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 						self.requireBuffer(dst).bytes.copyRange(dstOffset, self.requireBuffer(src).bytes, srcOffset, count);
-						self.copiesCount += 1;
+						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, w, h):
 						self.copyRegion(true, buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), w, h);
 					case GpuCommand.CopyBufferToTextureLayer(buffer, offset, pitch, texture, mip, layer, x, y, w, h):
@@ -512,14 +507,14 @@ public class SoftwareGpuBackend implements IGpuBackend {
 						self.copyRegion(false, buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), w, h);
 					case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, w, h):
 						copySoftwareTextureToTexture(self.requireTexture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.requireTexture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), w, h);
-						self.copiesCount += 1;
+						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.GenerateMipmaps(id):
 						generateSoftwareMipmaps(self.requireTexture(id));
-						self.copiesCount += 1;
+						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.TextureBarrier(_, _, _):
-						self.barriersCount += 1;
+						self.executed += GpuCounts(barriers = 1);
 					case GpuCommand.BufferBarrier(_, _, _):
-						self.barriersCount += 1;
+						self.executed += GpuCounts(barriers = 1);
 				}
 			}
 			if (fenceTicket > self.completedTicket) {
@@ -533,6 +528,6 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	private void copyRegion(bool bufToTex, Handle<GpuBuffer> buffer, i64 offset, i64 pitch, Handle<GpuTexture> texture, TextureRegion at, i32 width, i32 height) {
 		copySoftwareTexRegion(bufToTex, self.requireBuffer(buffer), offset, pitch, self.requireTexture(texture), at, width, height);
-		self.copiesCount += 1;
+		self.executed += GpuCounts(copies = 1);
 	}
 }
