@@ -460,5 +460,89 @@ class Threads(Programs):
                 self.assertIn("sharedMut", self.reports_code("E0136", *run, before=before))
 
 
+    # What a thread uses, until its task is joined
+
+    SUM = """
+    i64 sum(Vector<i64> v) { i64 all = 0; for each in v { all += each; } return all; }
+    class Box { public Vector<i64> items = [1]; public i64 n = 0; public Task<i64>? task = null; }
+    """
+
+    def test_code_can_change_what_a_thread_used_once_its_task_is_joined(self):
+        self.prints(["2", "3", "6", "10", "28", "28", "35", "35", "36"], "Vector<i64> v = [1, 2];", "Task<i64> t = spawn(() => sum(v));",
+                    "Console.print(v.length);", "Console.print(t.join());", "v.push(3);", "{ Task<i64> u = spawn(() => sum(v)); }",
+                    "Console.print(sum(v));", "v.push(4);", "Console.print(spawn(() => sum(v)).join());", "v.push(5);",
+                    "spawn(() => sum(v));", "v.push(6);", "v.push(7);", "Task<i64>? w = null;",
+                    "try { w = spawn(() => sum(v)); } finally { if (w != null) { Console.print(w.join()); } }",
+                    "Task<i64> x = spawn(() => sum(v));", "if (v.length > 2) { Console.print(x.join()); } else { x.join(); }",
+                    "v.push(7);", "parallel for each in v { i64 n = sum(v) + each; }",
+                    "for (i64 i = 0; i < 3; i += 1) { Task<i64> y = spawn(() => sum(v)); if (i == 1) { break; } Console.print(y.join()); }",
+                    "Task<i64> a = spawn(() => sum(v));", "Task<i64> b = spawn(() => sum(v));", "Vector<i64> own = [1];", "own.push(2);",
+                    "Console.print(a.join() * 0 + b.join());", "a = spawn(() => sum(v));", "try { a.join(); } catch (IError e) { v.push(0); }",
+                    "v.push(1);", "Console.print(sum(v));", before=self.SUM)
+
+    @unittest.expectedFailure  # all of them compile
+    def test_code_cant_change_what_a_thread_uses(self):
+        task = "Task<i64> t = spawn(() => sum(v)); "
+        for code, uses in (
+                (task + "v.push(1); t.join();", "'v' until 't' is joined or ends"), (task + "v[0] = 3;", "'v' until 't' is joined or ends"),
+                (task + "Vector<i64> w = v; w.push(1); t.join();", "'v' until 't'"), (task + "Task<i64> u = t; t.join(); v.push(1);", "'v' until 'u'"),
+                (task + "if (v.length > 1 && t.join() > 2) { } v.push(1);", "'v' until 't'"),
+                (task + "try { sum(v); t.join(); } catch (IError e) { v.push(3); }", "'v' until 't'"),
+                ("Function<void()> add = () => { v.push(1); }; " + task + "add(); t.join();", "'v' until 't'"),
+                ("Task<i64>? t = null; for (i64 i = 0; i < 3; i += 1) { t = spawn(() => sum(v)); if (i == 1) { break; } t.join(); } v.push(1);",
+                 "'v' until 't'"),
+                ("@send Function<i64()> work = () => sum(v); Task<i64> t = spawn(work); v.push(3);", "'v' until 't'"),
+                ("Vector<Task<i64>> all = [spawn(() => sum(v))]; for each in all { each.join(); } v.push(1);", "'v', and no variable has its task"),
+                (task + "Function<i64()> wait = () => t.join(); v.push(2); wait();", "'v', and no variable has its task"),
+                ("Box b = Box(); Task<i64> t = spawn(() => sum(b.items)); b.n = 2; t.join();", "'b' until 't'")):
+            with self.subTest(code):
+                self.assertIn(f"another thread uses {uses}", self.reports_code("E0136", "Vector<i64> v = [1];", code, before=self.SUM))
+
+    @unittest.expectedFailure  # all of them compile
+    def test_two_objects_that_code_is_given_can_be_the_same(self):
+        for change in ("w.push(2);", "b.items = w;", "b.items.push(1);"):
+            with self.subTest(change):
+                self.assertIn("another thread uses 'v', which this could change too, until 't' is joined or ends", self.reports_code(
+                    "E0136", "", before=self.SUM + f"void both(Vector<i64> v, Vector<i64> w, Box b) {{ Task<i64> t = spawn(() => sum(v)); "
+                                                   f"{change} t.join(); }}"))
+        self.prints(["3"], "Vector<i64> v = [1, 2];", "both(v, v);", before=self.SUM + """
+        void both(Vector<i64> v, Vector<i64> w) {
+            Vector<i64> own = []; Task<i64> t = spawn(() => sum(v)); own.push(w.length); own.push(t.join()); Console.print(own[1]); w.push(1);
+        }
+        """)
+
+    @unittest.expectedFailure  # all of them compile
+    def test_a_thread_doesnt_outlive_the_code_that_made_what_it_uses(self):
+        for before in ("Task<i64> give(Vector<i64> v) { return spawn(() => sum(v)); }",
+                       "void keep(Vector<i64> v, Box b) { b.task = spawn(() => sum(v)); }",
+                       "Vector<Task<i64>> list(Vector<i64> v) { Vector<Task<i64>> all = []; all.push(spawn(() => sum(v))); return all; }"):
+            with self.subTest(before):
+                self.assertIn("another thread still uses 'v' when this function has ended", self.reports_code(
+                    "E0136", "", before=self.SUM + before))
+        self.prints(["6", "6"], "Console.print(own().join());", "Console.print(fine([1, 2, 3]));", before=self.SUM + """
+        Task<i64> own() { Vector<i64> v = [1, 2, 3]; return spawn(() => sum(v)); }
+        i64 fine(Vector<i64> v) { Vector<Task<i64>> all = [spawn(() => 1)]; Task<i64> t = spawn(() => sum(v)); return t.join(); }
+        """)
+
+    def test_a_thread_can_give_a_text_that_it_makes_to_a_queue(self):
+        workspace = self.program((
+            "BlockingQueue<string> q = BlockingQueue<string>(4);", "i64 i = 3;", 'spawn(() => { q.push(f"{i}"); }).join();',
+            "spawn(() => { q.push(text(i)); }).join();", 'spawn(() => { string s = "a" + f"b{i}"; q.push(s); }).join();',
+            'while (q.length > 0) { Console.print(q.pop() || "none"); }'), """
+        import Library.System.Sync;
+        string text(i64 i) { return f"{i + 1}"; }
+        """, "Gallery", {})
+        workspace.write("package.btrd", "package Gallery;\n" + "".join(
+            f'@path("{ROOT / "stdlib" / each}")\ndependency Library.{each};\n' for each in ("Core", "System")))
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["3", "4", "ab3"])
+
+    @unittest.expectedFailure  # it says "'() => { ... }' has effect 'sharedMut'"
+    def test_a_closure_for_another_thread_says_which_variable_changes(self):
+        self.assertIn("another thread can't use 't': it changes here, so copy it into a variable of its own", self.reports_code(
+            "E0136", "for (i64 t = 0; t < 2; t += 1) { spawn(() => t).join(); }"))
+
+
 if __name__ == "__main__":
     unittest.main()
