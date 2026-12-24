@@ -27,7 +27,7 @@ SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
-            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", "place", *layout.LAYOUT_SLOTS)
+            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -123,7 +123,7 @@ class Emit:
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
             + ("env",) * (feature.callable in ("statements", "reference", "bound"))
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares) + ("result",) * (feature.kind == VALUE)
+            + ("enclosing",) * ("Variable" in feature.declares) + ("result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))

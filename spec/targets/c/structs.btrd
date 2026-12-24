@@ -274,3 +274,18 @@ irreducible alignOf;
 @emit("((int64_t)offsetof({S}, {field}))")
 @include("stddef.h", "stdint.h")
 irreducible offsetOf;
+
+// A change to a part of an element, where the element is stored.
+@emit("(*{address})")
+irreducible valueAt;
+@emit("", after = "{running} -= 1;",
+	hoisted = "{ret} call__{n};\n{running} += 1;\n{{\n\t{call.before:\n}\n\tcall__{n} = {call};\n\t{call.after:\n}\n}}",
+	hoistedVoid = "{running} += 1;\n{{\n\t{call.before:\n}\n\t{call};\n\t{call.after:\n}\n}}",
+	hoistRef = "call__{n}", hoistEmpty = "(void)0")
+irreducible callCounted;
+
+// An array with objects isn't made in its place, where the ones that it replaces still are.
+@when(T, referenceCounted) @emit("{T.store}(&{left}, {value})", place = "")
+irreducible assign;
+@emit("{left} = {value}", place = "{left}")
+irreducible assign;

@@ -606,7 +606,7 @@ T subtract<T : number>(T a, T b);
 
 /// Shifts the bits left. Only the low bits of the count are used, as on a GPU, so every count has
 /// a result: an `i32` shifts by `b & 31`.
-@irreducible("a << b", precedence = 11) @bounds(shiftLeft)
+@irreducible("a << b", precedence = 11) @bounds(leftShift)
 T shiftLeft<T : integer>(T a, T b);
 
 /// Shifts the bits right, and keeps the sign of a signed number. Only the low bits of the count

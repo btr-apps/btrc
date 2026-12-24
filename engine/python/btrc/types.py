@@ -145,11 +145,7 @@ class Checker(Flow):
         has_named = not real[0].called and any(isinstance(each, Core) and each.feature.named_argument for each in found)
         if precise or not (described or called) or alone or has_named:
             raise max(precise or real, key=lambda miss: miss.reached)
-        member = next((each for index, each in zip(first.order, given) if first.parameters[index].has("memberOf")), None)
-        if isinstance(member, Word):
-            owner = (found[0] if isinstance(found[0], Core) else self.table.variable(found[0])).type
-            if owner and not self.types[owner].functions:
-                raise CheckError(member, "E0101", f"'{self.language.spell(owner)}' has no member '{member.text}'")
+        self.no_member(first, given, found)
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
     def given(self, feature: Feature, children: list, expansion: Expansion, type_first: bool = False) -> tuple:

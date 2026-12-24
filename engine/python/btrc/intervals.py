@@ -7,7 +7,7 @@ and evaluate statically known branch conditions. inequalities.py keeps what is k
 
 from collections.abc import Callable
 
-from . import layout, releases
+from . import constant_rules, layout, releases
 from .flow_analysis import every, variable
 from .inequalities import Env, Sum, join, number, only, plus, times
 from .inference import Core
@@ -200,8 +200,8 @@ def may_mutate_props(node: Core, checker) -> bool:
 
 
 def apart(value, checker) -> bool:
-    """Whether a value is in an element of an array or a list, which nothing is known about here: it can only be known by
-    another name in a method of a structure, whose `self` can be that element."""
+    """Whether a value is in an element of an array or a list, which nothing is known about here: it can only be
+    known by another name in a method of a structure, whose `self` can be that element."""
     types, own = checker.types, checker.table.owner
     while isinstance(value, Core) and value.values and (own is None or types[own].heap):
         first = value.values[0]
@@ -386,7 +386,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
                and (rt := types.get(core.type)) is not None and not rt.heap and not rt.reference_counted
                and any(p.takes == "Function" and isinstance(v, dict) and v.get("memberwise")
                        and not v.get("effects") for p, v in zip(core.feature.parameters, core.values)))
-    if target is not None and not layout.static_node_ok(core, types, target, ok_ctor):
+    if target is not None and not constant_rules.static_node_ok(core, types, target, ok_ctor):
         raise CheckError(core.word, code, msg)
     for parameter, value in zip(core.feature.parameters, core.values):
         is_field = parameter.takes == "Field" and not has_type

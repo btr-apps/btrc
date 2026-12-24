@@ -49,7 +49,7 @@ void remainderAssign<T>(@lvalue T left, T value) {
 R indexGet<O : composite, K, R>(O object, K index, @overload Function<R> op);
 
 /// Assigns an element by index: `items[0] = value`.
-@assignTarget(indexGet, part = elementPlace, call = elementCall)
+@assignTarget(indexGet, part = elementPlace, around = elementCall)
 void indexSet<O : composite, K, V>(O object, K index, V value, @overload Function<void> op);
 
 /// An element where it is stored, to change a part of it: `bodies[0].x = 5`. The method `place` of the object's class

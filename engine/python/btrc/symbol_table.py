@@ -12,7 +12,7 @@ shorthand's body and a variable of the program never collide, whatever they are 
 
 from collections.abc import Callable
 
-from .constants import no_length, worked_out
+from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, split
 from .meta import resolve_derived
 from .reader import LENGTH, Feature, qualifiers

@@ -15,13 +15,13 @@ expressions give one type parameter different types, the parameter takes the typ
 converts to.
 """
 
-from .constants import given
 from .lexer import number
-from .loader import TYPE_NAME, Language, Type, a, split
-from .parser import MANY, PARAMETER
+from .loader import TYPE_NAME, Language, a, split
+from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
-from .symbol_table import CheckError, Expansion, SymbolTable, Types, Word
-from .type_names import written
+from .symbol_table import CheckError, SymbolTable, Types, Word
+from .type_names import TypeCode
+from .type_text import given
 
 
 class Core:
@@ -115,7 +115,7 @@ class Wider(Exception):
         self.name, self.type = name, type
 
 
-class Inference:
+class Inference(TypeCode):
     """The part of the type checker that infers types. types.py has the rest: overload resolution."""
     language: Language
     types: Types
@@ -488,50 +488,19 @@ class Inference:
         if isinstance(value, int):
             word.text = f"{value}.0" if type.mantissa is not None else str(value)
 
-    def written(self, node: list, expansion: Expansion) -> Word:
-        """The type that type code writes, as a word at its first token."""
-        return self.named(Word(written(self.language, node, self.leaf, expansion, self.length), node[2], expansion))
-
-    def length(self, child: list, expansion: Expansion) -> str:
-        """The number of a constant in type code, or the name of a type parameter that stands for a number."""
-        return expansion.arguments[child[1]].text if child[0] == PARAMETER else self.qualified_type(child[2], expansion)
-
-    def leaf(self, child: list, expansion: Expansion) -> str:
-        """A name in type code: a type, or a generic type. In a shorthand's body it can be the
-        type that the program wrote for one of the shorthand's parameters, one of the shorthand's
-        type parameters, or a @prelude type."""
-        if child[0] == PARAMETER:
-            return expansion.arguments[child[1]].text
-        qualified = self.qualified_type(child[2], expansion)
-        self.check_native(self.types.generic.get(qualified) or dict.get(self.types, qualified),
-                          Word(qualified, child[1], expansion), expansion)
-        if qualified not in self.types.generic:
-            self.named(Word(qualified, child[1], expansion))
-        return qualified
-
-    def check_native(self, found: Type | None, word: Word, expansion: Expansion) -> None:
-        """Refuses a type that is @native in code that a package without @native wrote."""
-        if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
-            raise CheckError(word, "E0123", f"only a package that says @native can name '"
-                                            f"{found.instance_of or found.name}'")
-
-    def qualified_type(self, name: str, expansion: Expansion) -> str:
-        """A type name as resolved here: a shorthand's type parameter, a @prelude type inside a
-        shorthand's body, or the module's own visible types."""
-        if name in expansion.types:
-            return expansion.types[name]
-        if expansion.feature is not None and name in self.language.prelude:
-            return self.language.prelude[name]
-        return self.table.type_names.get(name, self.language.aliases.get(name, name))
-
-    def named(self, word: Word) -> Word:
-        """Checks that a word is a type that a program can write, and gives the word back."""
-        if "@!" in word.text:
-            raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
-        found = self.types.get(word.text)
-        if found is None or (found.void and found.instance_of is not None):
-            raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
-        return word
+    def setup_variadic(self, core: Core) -> None:
+        """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""
+        feature = core.feature
+        pack = feature.variadic
+        pack_len = next((
+            len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
+            for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
+            and (p.kind == pack or p.of == pack
+                 or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
+        ), 0)
+        names = tuple(f"{pack}${i}" for i in range(pack_len))
+        core.packs = {pack: names}
+        core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
 
     def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
         """The error for the first @prelude type that a feature needs and that this package has no prelude for."""

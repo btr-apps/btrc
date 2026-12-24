@@ -4,8 +4,8 @@ Resolves fields, methods, properties, operators, named/default arguments, assign
 declaration bindings, and @assignTarget redirections on an object's type.
 """
 
-from . import layout, sizes
-from .constants import no_length
+from . import layout
+from .type_text import no_length
 from .inference import Core, Inference
 from .lexer import number
 from .loader import TYPE, a, split
@@ -122,6 +122,14 @@ class Members(Inference):
         if not field and not core.feature.callable:
             layout.check_mutating_call(self, core, member, word)
         return member
+
+    def no_member(self, feature: Feature, given: list, found: list) -> None:
+        """The error for a member of a type that has none, as in `4.name`."""
+        name = next((each for i, each in zip(feature.order, given) if feature.parameters[i].has("memberOf")), None)
+        if isinstance(name, Word):
+            owner = (found[0] if isinstance(found[0], Core) else self.table.variable(found[0])).type
+            if owner and not self.types[owner].functions:
+                raise CheckError(name, "E0101", f"'{self.language.spell(owner)}' has no member '{name.text}'")
 
     def arguments(self, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
         """Checks call arguments, reordering named arguments by parameter label and inserting
@@ -293,8 +301,8 @@ class Members(Inference):
                      else value.text)
             raise CheckError(value, "E0103", f"'{shown}' can't be {types[type].word}, which has no values")
         if type is not None and parameter.takes in ("Variable", "Field", "Function"):
-            sizes.check(self, value, type, constructor or parameter.takes == "Field" or parameter.takes == "Variable"
-                        and not self.in_body and feature.kind in self.language.structural)
+            layout.check_size(self, value, type, constructor or parameter.takes == "Field" or (
+                parameter.takes == "Variable" and not self.in_body and feature.kind in self.language.structural))
         if parameter.takes == "Function":
             if feature.annotation("variant") is not None and self.owner is not None:
                 fn = self.types[self.owner].functions[value.text][0]
@@ -384,20 +392,6 @@ class Members(Inference):
             if error.named:
                 raise
             return Word(child[4][0][2], child[4][0][1], expansion), error
-
-    def setup_variadic(self, core: Core) -> None:
-        """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""
-        feature = core.feature
-        pack = feature.variadic
-        pack_len = next((
-            len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
-            for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
-            and (p.kind == pack or p.of == pack
-                 or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
-        ), 0)
-        names = tuple(f"{pack}${i}" for i in range(pack_len))
-        core.packs = {pack: names}
-        core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
 
     def fit_bind_number(self, core: Core, index: int) -> None:
         """Fills an unwritten @binds Number parameter and binds its declared variable's type."""

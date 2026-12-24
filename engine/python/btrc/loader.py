@@ -11,14 +11,14 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from .constants import steps_spelled, worked_out
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
                        collect_variant_categories, part_literals, part_parameters, resolve)
 from .lexer import ALONE
 from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
                    type_components, validate_aliases)
-from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
-                     read, split)
+from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, read,
+                     split)
+from .type_text import Spelling, worked_out
 
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
@@ -80,7 +80,7 @@ class TargetFile:
         self.templates: dict[str, dict] = {"type": {}, "irreducible": {}, "native": {}, HELPER: {}}
 
 
-class Language:
+class Language(Spelling):
     def __init__(self, meta: Meta):
         self.meta = meta
         self.name = ""
@@ -162,62 +162,6 @@ class Language:
         arguments = [self.flat(each) for each in arguments]
         nested = head in self.flattens and split(arguments[0])[0] == head
         return arguments[0] if nested else f"{head}<{','.join(arguments)}>"
-
-    def spell(self, type: str, full: bool = False) -> str:
-        """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
-        for a generic class of the program. A name is written without its module, unless `full`."""
-        forbids, type = qualifiers(steps_spelled(type, self.features))
-        prefix = self.spell_forbids(forbids)
-        if type in self.alias_names:
-            return prefix + self.alias_names[type]
-        head, arguments = split(type)
-        feature = self.spelled.get(head, self.spelled.get(""))
-        if feature is None or not arguments:
-            return prefix + (head if full else head.rpartition(".")[2]).lstrip("$")
-        if feature.right:  # the first length that a program writes is the outer one: `f32[2][3]`
-            tail = ""
-            while split(type)[0] == head:
-                type, length = split(type)[1]
-                tail += "".join(part[1] if part[0] == LITERAL else self.spell(length) for part in feature.parts[1:])
-            return prefix + self.spell(type, full) + tail
-        (generic, names), made = split(feature.of), ""
-        if len(arguments) < len(names) - (1 if feature.variadic else 0):
-            return prefix + f"{head}<{', '.join(self.spell(a, full) for a in arguments)}>"
-        of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
-        of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
-        for part in feature.parts:
-            if part[0] == REPEAT:
-                first_param = next(each[1] for each in part[1] if each[0] != LITERAL)
-                count = len(of.get(feature.parameters[first_param].of, ()))
-                chunks = []
-                for idx in range(count):
-                    chunk = ""
-                    for inner in part[1]:
-                        piece = inner[1] if inner[0] == LITERAL else self.spell(
-                            of[feature.parameters[inner[1]].of][idx], full)
-                        gap = chunk and piece and (chunk[-1] == "," or (chunk[-1].isalnum() and piece[0].isalnum()))
-                        chunk += f" {piece}" if gap else piece
-                    chunks.append(chunk)
-                text = (f"{part[2]} " if part[2] else "").join(chunks)
-            else:
-                written = [part[1]] if part[0] == LITERAL else of[feature.parameters[part[1]].of]
-                texts = written if part[0] == LITERAL else [self.spell(each, full) for each in written]
-                text = f"{part[2]} ".join(texts) if part[0] == SEVERAL else texts[0]
-            gap = made and text and (made[-1] == "," or (made[-1].isalnum() and text[0].isalnum()))
-            made += f" {text}" if gap else text
-        return prefix + made
-
-    def spell_forbids(self, forbids: frozenset[str]) -> str:
-        """Greedily spells effect-forbid qualifiers using the language's declared @forbids labels."""
-        if not forbids:
-            return ""
-        rem, labels = set(forbids), []
-        for tags, label in self.forbid_labels:
-            if tags and tags <= rem:
-                labels.append(label)
-                rem -= tags
-        labels += [f"@{tag}" for tag in sorted(rem)]
-        return " ".join(labels) + " "
 
     def declare(self, declaration: Declaration, target: str | None) -> None:
         keyword, name, where = declaration.keyword, declaration.name, declaration.where

@@ -305,8 +305,8 @@ annotation synthesized;
 /// The node's value is a copy, so a change to a part of it, as in `items[0].x = 5`, needs the place where the value is
 /// stored: `part` names the @reducible feature that gives it, from the same operands. They are evaluated first, and so is
 /// what is assigned, because it can change `items`. Where a @mut method changes the value, as in `items[0].scale(2)`,
-/// `call` names the @reducible feature that the call goes in, with the first operand.
-@on(feature) @takes(1) @named(part, call)
+/// `around` names the @reducible feature that the call goes in, with the first operand.
+@on(feature) @takes(1) @named(part, around)
 annotation assignTarget;
 
 /// On an `@irreducible` feature whose result is `Function` or `Function<T>`: declares an operator name
@@ -666,9 +666,9 @@ annotation constraint;
 /// Declares a feature's role for static interval and bounds proofs: comparison (`lt`, `le`, `gt`,
 /// `ge`, `eq`, `ne`), integer arithmetic (`plus`, `minus`, `times`, `bitAnd`), or range wrapper
 /// (`min`, `range`). What a @constant number can be made of is `plus`, `minus`, `times`, `dividedBy` and
-/// `shiftLeft`, and an expression that is the `same` as its operand, which parentheses are.
+/// `leftShift`, and an expression that is the `same` as its operand, which parentheses are.
 @on(feature) @takes(1)
-@words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, shiftLeft, same, bitAnd, min, range)
+@words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, leftShift, same, bitAnd, min, range)
 annotation bounds;
 
 /// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,

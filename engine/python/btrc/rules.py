@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import effects, elements, layout, ownership
+from . import constant_rules, effects, elements, layout, ownership
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import analyze_captures, ends, every
 from .inference import Core
@@ -55,7 +55,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                     stored = checker.target.emit(declared, checker.types).template.slots  # it is defined as data
                     try:
                         constant(value, types=checker.types, allow_ctor=True,
-                                 req_cat=layout.static_init_cat(checker.language, checker.target),
+                                 req_cat=constant_rules.static_init_cat(checker.language, checker.target),
                                  target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
                     except CheckError as error:
@@ -379,7 +379,7 @@ def inherits(checker: Checker, core: Core) -> None:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
     layout.check_value_cycle(types, type, name)
     seen_vals, mem_kinds = {}, {p.kind for p in parameters if p.takes == "code"}
-    static_cat = layout.static_init_cat(language, checker.target)
+    static_cat = constant_rules.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)

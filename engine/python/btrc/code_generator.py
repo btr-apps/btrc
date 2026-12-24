@@ -22,8 +22,8 @@ from . import closure_emit, flow_analysis, layout, loop_reads, ownership
 from .effects import origin
 from .inference import Core
 from .lexer import unescape
-from .loader import HELPER, TYPE, VALUE, Type
-from .reader import LanguageError, Parameter
+from .loader import HELPER, TYPE, VALUE
+from .reader import Parameter
 from .releases import called as called_function, calls, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
@@ -169,8 +169,8 @@ class Writer(Control):
         return self.named(inner, name) if isinstance(inner, Core) else ""
 
     def emit(self, core: Core) -> tuple[str, int, str]:
-        """A node's code, its precedence, and its operator. `a[next()] += 1` reads the place that it assigns to: what that
-        place needs before the statement is there once."""
+        """A node's code, its precedence, and its operator. `a[next()] += 1` reads the place that it assigns to:
+        what that place needs before the statement is there once."""
         if core.values is None:  # a member that is checked by itself: its code is generated with it
             return "", 0, ""
         kept, before = self.kept.get(core), self.statements[-1][0] if self.statements else []
@@ -433,44 +433,6 @@ class Writer(Control):
         if value.feature.kind == VALUE and (precedence > slot.limit or clarified or glued):
             return f"({text})", 0, ""
         return text, precedence, operator
-
-    def type(self, name: str, named: str | None, value: str = "", number: str = "") -> str:
-        """A type in the target's code, or one of its named templates, filled: how the type is
-        written, or how its values are retained and released, where {value} is the value and {n}
-        tells one statement's temporaries apart."""
-        if name in self.target.types:
-            emit, needed, needs = self.target.types[name]
-            self.includes.update(needed)
-            self.needs.update(dict.fromkeys(needs))
-            return emit.named[named] if named else emit.text()
-        type = self.types[name]
-        if name.isdecimal():
-            return name
-        if type.base_type is not None:
-            return self.type(type.base_type, named, value, number)
-        emit = self.target.type_emit(type, self.types, self.current_word)
-        if type.instance_of is None:
-            symbol, template = self.symbol(type), emit.named.get(named or "type")
-            self.uses.add((type.module, type.word, 0, *type.arguments.values()))
-        else:
-            template, symbol = emit.named.get(named) if named else emit.template, self.target.identifier(name)
-            if template is None and emit.template.passthrough and emit.template.slots[0].name in type.arguments:
-                return self.type(type.arguments[emit.template.slots[0].name], named, value, number)  # like that type
-        if template is None:
-            raise LanguageError(f"{self.target.name}: '{emit.name}' has no `{named}`, which '{type.word}' needs")
-
-        extra_deps: list[str] = []
-
-        def fill(slot: Slot) -> str:
-            return self.type_fill(type, slot, value, number, symbol, extra_deps)
-
-        text = template.fill(fill)
-        self.includes.update(emit.includes)
-        filled_needs = [(section, needed.fill(fill)) for section, needed in (emit.needs if type.instance_of else [])]
-        meta = (symbol, tuple(sorted({*self.type_deps(type), *extra_deps}))) if type.instance_of else None
-        for section, body in filled_needs:
-            self.needs[section, body] = meta
-        return text
 
     def local(self, local: Local) -> str:
         return closure_emit.emit_local(self, local)

@@ -2,10 +2,8 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
-import functools
-
 from .inference import Core
-from .loader import ACCESS, HELPER, TYPE, VALUE, Language
+from .loader import ACCESS, TYPE, VALUE, Language
 from .parser import LEAF, MANY, NODE
 from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
@@ -148,6 +146,31 @@ def aggregate_layout(types, user: UserType, visiting: set[str] | None = None) ->
         first_k = next(iter(by_name))
         by_name[first_k]["field_align"] = max(by_name[first_k]["align"], total_align)
     return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": max(0, total_size - cur)}
+
+
+def size_of(types, name: str, inside: tuple[str, ...] = ()) -> int:
+    """How many bytes a value takes at least: without what is between fields, and none for a type parameter."""
+    type = types.get(name)
+    if type is None or type.heap or type.native or name in inside:
+        return 8
+    generic = types.generic.get(type.instance_of)
+    count = generic.layout[0] if generic is not None and generic.layout else 1
+    times, parts = str(type.arguments.get(count, count)), value_parts(type) or type.arguments.values()
+    return type.layout[0] if type.layout else (int(times) if times.isdecimal() else 0) * sum(
+        size_of(types, one, (*inside, name)) for each in parts
+        for one in (each if isinstance(each, tuple) else (each,)) if not one.isdecimal())
+
+
+def check_size(checker, word: Word, name: str, stored: bool) -> None:
+    """Refuses a value that is too large: a type can have so many bytes, and a variable on a thread's stack far
+    fewer. The numbers are in @layout of the type of an array. What an instance of a generic function has was
+    written by someone who doesn't know its types, so it isn't refused there."""
+    limits = next((each.layout[2:] for each in checker.language.generic.values()
+                   if each.layout and each.layout[2]), (float("inf"),) * 2)
+    size, limit = size_of(checker.types, name), limits[not stored]
+    if size > limit and not checker.table.own.get("types"):
+        raise CheckError(word, "E0103", f"'{word.text}' takes {size} bytes, and {limit} is the most " + (
+            "a type can have" if stored else "on the stack: put it in an object's field, or use a MemoryRange"))
 
 
 def synthesize_memberwise_ctor(loaded: Language, whole: list, declared: dict) -> tuple[list, str]:
@@ -445,58 +468,3 @@ def padded_field_text(writer, core: Core, text: str, name: str = "paddedField") 
         return _pad(writer, core, fm["pad_before"], "padDeclType")
     pad = _pad(writer, core, fm["pad_before"], "padType")
     return f"{pad} {text}" if pad else text
-
-
-def static_init_cat(language: Language, target=None) -> str | None:
-    """Category required by mutable static member variables (for example `staticInit`), if supported."""
-    mem = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
-    for f in language.features:
-        if f.body is None and f.kind in mem and "Variable" in f.declares:
-            vp = next((p for p in f.parameters if p.has("declares") and p.takes == "Variable"), None)
-            val = next((p for p in f.parameters if p.takes == "value"), None)
-            if vp is not None and not vp.has("immutable") and val is not None:
-                if target is not None and all(e.partial for e in target.emits.get(f.name, ())):
-                    return None
-                return f.generics.get(val.kind)
-    return None
-
-
-@functools.cache
-def _inits(target, count: int) -> list:
-    """The templates for one kind of type that have a form for data, of all those that a target has now."""
-    return [e for emits in target.emits.values() for e in emits
-            if not e.partial and len(e.when) == 1 and "init" in e.named]
-
-
-def _needs_init(target, t) -> bool:
-    return target is not None and t is not None and any(
-        e.takes(next(iter(e.when)), t) for e in _inits(target, len(target.emits)))
-
-
-def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
-    """Whether `core` emits as a target compile-time constant expression without runtime helper calls."""
-    if core.feature.assigns or core.feature.otherwise or core.feature.generated == "defaultArgument" or (
-            core.feature.annotation("extern")):
-        return False
-    ct = types.get(core.type) if types is not None and core.type else None
-    if ok_ctor:
-        if not _needs_init(target, ct):
-            return True
-        try:
-            return "braceInit" in target.type_emit(ct, types, core.word).named
-        except CheckError:
-            return False
-    try:
-        emit = target.emit(core, types)
-    except CheckError:
-        return False
-    init = emit.named.get("init")
-    if emit.partial or ((emit.needs or emit.around or _needs_init(target, ct)) and init is None):
-        return False
-    for _, line in (init or emit.template).lines:
-        for i, part in enumerate(line):
-            if hasattr(part, "name"):
-                nxt = line[i + 1] if i + 1 < len(line) else ""
-                if part.name == HELPER or (part.named and isinstance(nxt, str) and nxt.lstrip().startswith("(")):
-                    return False
-    return True

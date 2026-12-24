@@ -2,7 +2,7 @@
 value whose type has its length, which is proven to be in range or checked."""
 
 from . import intervals
-from .constants import given
+from .type_text import given
 from .inequalities import Env, number, only, plus
 from .inference import Core
 from .lexer import unescape
