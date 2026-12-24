@@ -383,8 +383,8 @@ class Stages(Run):
                        and not interface.get("constructor") else {f[0] for f in interface["fields"] if "." not in f[0]}
                        if interface.get("kind") == "TypeName" else set())
         shapes, seen = {}, set()
-        wanted = named([*type_names.values(), *types, *(each for found in functions.values() for one in found
-                                                        for each in [*one["parameters"], one["result"]])])
+        wanted = named([*type_names.values(), *types, *(each["type"] for each in variables.values()), *(
+            each for found in functions.values() for one in found for each in [*one["parameters"], one["result"]])])
         if "Prelude" in mentions:
             owner_index = table["owner"][path]
             allowed, own_prelude = set(table["implicit"][owner_index]), table["prelude"][owner_index]

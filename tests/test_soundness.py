@@ -853,6 +853,12 @@ class Soundness(Programs):
     def test_a_text_can_be_a_constant_of_a_module(self):
         self.prints(["a", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "a";')
 
+    def test_a_constant_of_a_struct_is_read_where_its_type_has_no_name(self):
+        self.prints(["true", "2"], "Console.print(one());", "Console.print(BASE.next().n);", before="""
+        struct Numbers { public i32 n = 0; public Numbers next() { return Numbers(self.n + 1); } }
+        const Numbers BASE = Numbers(1);
+        bool one() { return BASE.n == 1; }
+        """)
 
 if __name__ == "__main__":
     unittest.main()

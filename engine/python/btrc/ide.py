@@ -19,7 +19,7 @@ from .queries import Engine
 from .recovery import (
     collect_facts, extract_doc, fmt_sig, offset_of, parse_recovering, read_utf8, tok_span, write_frame,
 )
-from .scheduler import Pool
+from .scheduler import Job, Pool
 from .store import digest, key
 from .types import Checker
 
@@ -31,6 +31,7 @@ class OverlayProgram(Program):
         super().__init__(package, store, 1, inputs, 30 * 86400, None)
         self.overlays = overlays
         self.tokens_by_path: dict[str, Tokens | None] = {}
+        self.given: dict[tuple, dict | None] = {}  # what a declaration was checked with
         self.identify()
         self.setup()
         self.target_name = self.target.name
@@ -60,6 +61,18 @@ class OverlayProgram(Program):
     def healthy(self, path: str):
         [scope] = yield [("scope", path)]
         return not scope["unknown"]
+
+    def check(self, path: str, label: str, n: int, *types: str):
+        """The same, and keeps what a declaration is checked with, until its facts are collected from that."""
+        rule, answer, self.given[path, label, n, *types] = super().check(path, label, n, *types), None, None
+        while True:
+            try:
+                asked = rule.send(answer)
+            except StopIteration as done:
+                return done.value
+            if isinstance(asked, Job):
+                self.given[path, label, n, *types] = asked.input
+            answer = yield asked
 
 
 class IdeWorkspace:
@@ -170,62 +183,19 @@ class IdeWorkspace:
 
     def decl_facts(self, real: str, decl: dict) -> dict:
         """Type-checks one declaration with caching and returns its relative-token IDE facts."""
-        lbl, n = decl["label"], decl["n"]
-        module = self.query(("module", real))
-        if module is None:
-            return {"hovers": [], "defs": [], "locals": [], "table": None}
-        self.query(("check", real, lbl, n))
-        entry = self.prog.engine.graph.get(("check", real, lbl, n))
+        checked = real, decl["label"], decl["n"]
+        self.query(("check", *checked))
+        entry = self.prog.engine.graph.get(("check", *checked))
         ck = tuple(entry[3]) if entry and entry[3] else None
         if ck is not None and ck in self.facts_cache:
             return self.facts_cache[ck]
-        tree_s = self.prog.trees.get(real, {}).get((lbl, n))
-        info = self.query(("declaration", real, lbl, n))
-        if tree_s is None or info is None:
+        job = self.prog.given.pop(checked, None)
+        if job is None:
             return {"hovers": [], "defs": [], "locals": [], "table": None}
-        mentions, iface = info["mentions"], info["declares"]
-        named_arg = (True,) if mentions.get("Arguments") else ()
-        visible, table, all_vars = self.query(("types", real)), self.query(("table",)), self.query(("variables", real))
-        fns = {m: f for m in mentions["Function"] if (f := self.query(("names", real, m, *named_arg)))}
-        vrs = {w: all_vars[w] for w in mentions["TypeName"] if w in all_vars}
-        if "Exhaustive" in mentions and vrs:
-            vrs = {w: ({**vi, "const_value": cv} if (cv := self.query(("const value", table["names"][vi["module"]], w)))
-                       is not None else vi) for w, vi in vrs.items()}
-        if iface.get("static_fields") and vrs:
-            vrs = {w: (vi if self.query(("const init", table["names"][vi["module"]], w))
-                       else {**vi, "static_ok": False}) for w, vi in vrs.items()}
-        own_w = split(info["owner"] or "")[0] or (iface["name"] if iface.get("kind") == "TypeName" else "")
-        own_t = f"{module}.{own_w}" if own_w else ""
-        ment = {*mentions["TypeName"], split(info["owner"] or "")[0],
-                iface["name"] if iface.get("kind") == "TypeName" else None}
-        tnames = {w: symbol_table.full(visible, w) for w in sorted(filter(None, ment)) if w in visible}
-        shapes, seen = {}, set()
-        wanted = symbol_table.named([*tnames.values(), *(e for fl in fns.values() for o in fl
-                                                         for e in [*o["parameters"], o["result"]])])
-        if "Prelude" in mentions:
-            wanted |= set(mentions["Prelude"])
-        while wanted:
-            seen |= wanted
-            for each in sorted(e for e in wanted if e.rpartition(".")[0] in table["names"]):
-                sh = self.query(("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2],
-                                 bool(named_arg), each == own_t))
-                if sh:
-                    shapes[each] = sh
-            wanted = {e for sh in shapes.values() for e in symbol_table.members(sh)} - seen
-        own = {**iface, "module": module, "package": table["packages"][table["owner"][real]], "name": lbl, "n": n,
-               "inline": bool(iface.get("inline")), "accessor": iface.get("accessor", ""), "types": [],
-               "constructor": bool(iface.get("constructor")), "closes": bool(iface.get("closes")),
-               "result_range": iface.get("result_range")}
-        for k in ("labels", "defaults", "closes_params", "constraints", "param_ranges", "proven", "effects", "forbids"):
-            own.setdefault(k, [])
-        job = {**self.prog.base, "module": module, "tree": tree_s, "own": own,
-               "owner": info["owner"] and symbol_table.full(visible, info["owner"]),
-               "functions": fns, "types": shapes, "type_names": tnames, "variables": vrs,
-               "native": table["native"][table["owner"][real]]}
         st = symbol_table.SymbolTable(self.prog.language, job)
         checker = Checker(self.prog.language, st, self.prog.target)
         try:
-            checked = checker.declaration(json.loads(tree_s))
+            checked = checker.declaration(json.loads(job["tree"]))
             rules.check(checker, checked)
             ownership.check(checker, checked)
             bounds.check(checker, checked)
