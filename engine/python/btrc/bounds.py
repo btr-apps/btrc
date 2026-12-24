@@ -205,8 +205,6 @@ def check(checker, declaration: Core) -> None:
             sub, captures = cur.copy(), node.closure.get("captures", ())
             sub.drop(lambda each: each not in captures or each.boxed)
             walk_code(marked(node, "body"), sub, None)
-            if captures:
-                forget(cur, None)
             return
         if feat.condition is not None:
             c_idx = feat.order[feat.condition]

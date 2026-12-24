@@ -18,8 +18,8 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-# `end` runs when the last reference to the item goes, with the item's number. A `@realtime` method leaves the
-# destructor of a candidate for the cycle collector to its next collection. After a collection nothing is a candidate.
+# `end` runs when the last reference to the item goes, with the item's number. What a `@realtime` method lets go of ends
+# where the method returns to code that isn't.
 ITEM = """
 class Item {
 	public i64 id;
@@ -53,7 +53,6 @@ i64 idOf(Item? item) {
 }
 void main() {
 	run();
-	Runtime.collectCycles();
 	Console.print(f"errors in destructors: {Item.failed}");
 }
 """
@@ -183,11 +182,9 @@ void run() {
 	RingWindow<Item> window = RingWindow<Item>(2);
 	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(window)}({window.totalPushed})"); };
 	for (i64 id = 1; id <= 3; id += 1) {
-		Runtime.collectCycles();
 		window.push(Item(id, see));
 	}
 	Console.print("pushed");
-	Runtime.collectCycles();
 	window.clear();
 	Console.print(f"cleared {window.length}");
 }
@@ -277,7 +274,6 @@ void run() {
 	pool.releaseSlot(0);
 	var (again, next) = pool.acquireSlot(2);
 	pool.commit(again, next, Item(2, see));
-	Runtime.collectCycles();
 	pool.commit(again, next, Item(3, see));
 	Console.print("committed");
 	pool.releaseSlot(0);
@@ -305,7 +301,7 @@ void run() {
 """)
 
     def test_a_vector_that_is_replaced_or_dropped(self):
-        self.prints(["1: 9 ", "2: 9 ", "replaced", "3: 1"], "", """
+        self.prints(["1: 9 ", "2: 9 ", "replaced", "3: gone"], "", """
 class Owner { public Vector<Item> items = []; }
 void run() {
 	Owner owner = Owner();
@@ -315,9 +311,8 @@ void run() {
 	Console.print("replaced");
 	{
 		Vector<Item> lost = [];
-		lost.push(Item(3, (id) => { Console.print(f"{id}: {lost.length}"); }));
+		lost.push(Item(3, (id) => { Console.print(@weak(lost) == null ? f"{id}: gone" : f"{id}: there"); }));
 	}
-	Runtime.collectCycles();
 }
 """)
 
@@ -414,13 +409,11 @@ void run() {
 		Console.print(ids(window));
 	}));
 	for (i64 id = 2; id <= 4; id += 1) {
-		Runtime.collectCycles();
 		window.push(Item(id));
 	}
 	Console.print(ids(window));
 	window.clear();
 	for (i64 id = 2; id <= 4; id += 1) { window.push(Item(id, (id) => { window.push(Item(id * 10)); })); }
-	Runtime.collectCycles();
 	window.clear();
 	Console.print(ids(window));
 }
@@ -512,58 +505,36 @@ void run() {
 """)
 
 
-class TheCollector(Containers):
-    """The cycle collector runs the destructors of what it finds, so it starts only where an object or a function value is
-    made, and not at a release halfway through a method."""
+class GivenUp(Containers):
+    """The destructor of what a method gives up runs when the container is whole, and not halfway through the method."""
 
-    def test_the_collector_waits_until_a_vector_has_given_up_a_value(self):
-        # A release makes its object a candidate, and enough candidates make a collection due. So in one of these rounds
-        # it is due inside the call. The destructor of an object that was lost changes the same list, after the call.
+    def test_a_destructor_that_changes_the_vector_which_gave_the_value_up(self):
         for call, left in (("pop()", "1 "), ("removeAt(0)", "4 "), ("swapRemove(0)", "2 ")):
             with self.subTest(call=call):
-                self.prints([f"inside false, wrong 0, left {left}"], "", f"""
-class Round {{
-	public bool calling = false;
-	public bool inside = false;
-	public i64 ended = 0;
-	public string left = "";
-}}
-void lose(Item item) {{ item.other = item; }}
-Round play(i64 candidates) {{
+                self.prints([f"wrong 0, left {left}"], "", f"""
+class Round {{ public i64 ended = 0; public i64 seen = 0; public string left = ""; }}
+Round play() {{
 	Round round = Round();
 	Vector<Item> list = [];
-	Function<void(i64)> end = (id) => {{ round.ended += 1; }};
+	Function<void(i64)> end = (id) => {{
+		round.ended += 1;
+		if (round.ended > 1) {{ return; }}
+		// The first one that ends takes two more out, and each has its own number and finds a vector without a gap.
+		round.seen = list.length;
+		list.{call};
+		list.{call};
+		for item in list {{ if (item.id < 1 || item.id > 4) {{ round.seen = -1; }} }}
+	}};
 	for (i64 id = 1; id <= 4; id += 1) {{ list.push(Item(id, end)); }}
-	Vector<Item> others = [];
-	for (i64 index = 0; index < candidates; index += 1) {{ others.push(Item(0)); }}
-	// A collection that finds something sets the number of candidates that starts the next one back to its smallest.
-	lose(Item(0));
-	Runtime.collectCycles();
-	lose(Item(5, (id) => {{
-		round.inside = round.calling;
-		list.{call};
-		list.{call};
-	}}));
-	for (i64 index = 0; index < candidates; index += 1) {{ others.push(others[index]); }}
-	round.calling = true;
 	list.{call};
-	round.calling = false;
-	Runtime.collectCycles();
 	round.left = ids(list);
+	list.clear();
 	return round;
 }}
 void run() {{
-	bool inside = false;
-	i64 wrong = 0;
-	string left = "";
-	for (i64 candidates = 200; candidates < 270; candidates += 1) {{
-		Round round = play(candidates);
-		inside = inside || round.inside;
-		left = round.left;
-		// Three items end in the calls, and the last one ends with the list.
-		if (round.ended != 4) {{ wrong += 1; }}
-	}}
-	Console.print(f"inside {{inside}}, wrong {{wrong}}, left {{left}}");
+	Round round = play();
+	// Three items end in the calls, and the last one when the list is cleared.
+	Console.print(f"wrong {{round.ended == 4 && round.seen == 3 ? 0 : 1}}, left {{round.left}}");
 }}
 """)
 
