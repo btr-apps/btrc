@@ -91,6 +91,12 @@ def call_directly(node: Core, index: int, method: dict, type: UserType) -> None:
     node.values[index] = method
     node.generics = {**node.generics, **method.get("generics", {})}
     node.types.update(type.arguments)
+    place = layout.member_call_parts(node)[1]
+    parameter = node.feature.parameters[place]
+    if (kind := parameter.kind if parameter.takes == "value" else parameter.of) in node.types:
+        node.types[kind] = type.name
+    if isinstance(object := node.values[place], Core) and variable(object, True) is not None:
+        object.type = object.types[object.feature.result] = type.name
 
 
 def elide_box_struct(body, checker) -> None:
@@ -113,7 +119,6 @@ def elide_box_struct(body, checker) -> None:
                 and (bx := box_of(n.values[ri])) and (c := own_method(bx[1], bx[2], fn))
                 and not c.get("mutating")):
             n.values[ri] = bx[0]
-            n.types[n.feature.parameters[ri].kind] = bx[1].name
             call_directly(n, fi, c, bx[1])
         temporary = n.feature.generated == "temporary"
         loc = n.values[0] if temporary else next(iter(declared(n)), None) if (
@@ -153,11 +158,6 @@ def elide_box_struct(body, checker) -> None:
                 decl.types[p.of] = ct.name
         for cn, fi, cand, rd in rew:
             call_directly(cn, fi, cand, ct)
-            rp = cn.feature.parameters[layout.member_call_parts(cn)[1]]
-            if (rk := rp.kind if rp.takes == "value" else rp.of) in cn.types:
-                cn.types[rk] = ct.name
-            if rd is not None:
-                rd.type = rd.types[rd.feature.result] = ct.name
 
 
 def check(checker, declaration: Core) -> None:

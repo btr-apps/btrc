@@ -4,13 +4,17 @@ from contextlib import contextmanager
 
 from .flow_analysis import declared, every
 from .inference import Core
-from .intervals import assigned_locals, call_parts, expr_key, steady
+from .intervals import assigned_locals, call_parts, expr_key, steady, unwrap_expr
 from .symbol_table import Local
 
 
-def held(node: Core):
-    """The object of a call that reads only fixed fields of it."""
-    return parts[2] if (parts := call_parts(node)) is not None and parts[1].get("fixed") else None
+def held(node: Core, types):
+    """The object of a call that reads only fixed fields of it, if its type is the class of the function."""
+    _, function, value, _ = call_parts(node) or (0, {}, None, ())
+    if value is None or not function.get("fixed"):
+        return None
+    value = unwrap_expr(value)
+    return value if function in types[value.type].functions.get(function["name"].rpartition(".")[2], ()) else None
 
 
 @contextmanager
@@ -22,9 +26,9 @@ def copied(writer, loop: Core):
     before, types, nodes = writer.copies, writer.types, every(loop) if loop.feature.loops else []
     writer.copies = dict(before)
     moved = assigned_locals(nodes, types).union(*map(declared, nodes))
-    for value in {id(each): each for each in map(held, nodes) if each is not None and not types.starting}.values():
-        key = expr_key(value, writer)
-        base, kind = key[1] if isinstance(key, tuple) and key[0] == "fixed" else key, types[value.type]
+    for value in filter(None, (held(node, types) for node in nodes if not types.starting)):
+        key, kind = expr_key(value, writer), types[value.type]
+        base = key[1] if isinstance(key, tuple) and key[0] == "fixed" else key
         if isinstance(base, Local) and key not in writer.copies and base not in moved and types[base.type].heap and all(
                 steady(types, each) for each in (*(type for type, *_ in kind.fields.values()),
                                                  *map(kind.of, kind.shape.get("private_rc", ())))):
@@ -38,4 +42,4 @@ def copied(writer, loop: Core):
 
 def copy(writer, node: Core, value) -> str:
     """The number of the copy that a node reads instead of a value, if there is one."""
-    return writer.copies.get(expr_key(value, writer), "") if held(node) is value else ""
+    return writer.copies.get(expr_key(value, writer), "") if held(node, writer.types) is unwrap_expr(value) else ""
