@@ -1,0 +1,95 @@
+//! StateRing: the last items of something that goes on, such as the lines of a log.
+//! ```btrc
+//! import Library.Core.Reactive.StateRing;
+//!
+//! void main() {
+//! 	StateRing<string> lines = StateRing<string>(2);
+//! 	lines.add("one");
+//! 	lines.add("two");
+//! 	lines.add("three");
+//! 	Console.print(f"{lines.length}, {lines[0]}"); // => 2, two
+//! }
+//! ```
+
+import Library.Core.Collections.Handle;
+import Library.Core.Math;
+import Library.Core.Pools.RingWindow;
+import Library.Core.Reactive.Filtered;
+import Library.Core.Reactive.State;
+import Library.Core.Reactive.StateList;
+import Library.Core.Vector;
+
+/// The last items that were added, as many as it has room for. When it's full, the oldest one goes. Adding one takes the
+/// same time however many there are.
+public class StateRing<T> implements IItems<T> {
+	private RingWindow<T> items;
+	private RingWindow<Handle<T>> keys;
+	private HandleAllocator<T> allocator = HandleAllocator<T>();
+	/// The number of the item of each slot of the allocator. The first item that was ever added has 0.
+	private Vector<i64> numberOfSlot = [];
+	private State<i64> version = State(0);
+
+	/// Room for `capacity` items.
+	public StateRing(i64 capacity) {
+		self.items = RingWindow<T>(capacity);
+		self.keys = RingWindow<Handle<T>>(capacity);
+	}
+
+	private void follow() {
+		i64 _version = self.version.value;
+	}
+
+	/// How many items there are.
+	@range(min = 0) public i64 length { get {
+		self.follow();
+		return self.items.length;
+	} }
+
+	public bool isEmpty { get => self.length == 0; }
+
+	/// The item at a place. The oldest one is at 0.
+	public T operator [](i64 index) {
+		return self.get(index);
+	}
+
+	public T get(i64 index) {
+		self.follow();
+		return self.items.get(index);
+	}
+
+	public Handle<T> keyAt(i64 index) {
+		self.follow();
+		return self.keys.get(index);
+	}
+
+	/// An item here never changes.
+	public i64 revisionAt(i64 _index) {
+		return 0;
+	}
+
+	public i64 placeOf(Handle<T> key) {
+		self.follow();
+		i64 slot = self.allocator.slotOf(key);
+		return slot >= 0 && slot < self.numberOfSlot.length ? self.numberOfSlot[slot] - self.items.totalPushed + self.items.length : -1;
+	}
+
+	/// Adds an item at the end, and returns its key.
+	public Handle<T> add(T item) {
+		Handle<T>? oldest = self.keys.isFull ? self.keys.oldest() : null;
+		if (oldest != null) {
+			self.allocator.release(oldest);
+		}
+		Handle<T> key = self.allocator.allocate();
+		self.numberOfSlot.resize(Math.max(self.numberOfSlot.length, key.slot + 1), -1);
+		self.numberOfSlot[key.slot] = self.items.totalPushed;
+		self.items.push(item);
+		self.keys.push(key);
+		self.version.value = self.version.peek() + 1;
+		return key;
+	}
+
+	/// The items for which `isShown` is true. They're followed, and so are the states that `isShown` reads.
+	public Filtered<T> filtered(Function<bool(T)> isShown) {
+		return Filtered<T>(self, isShown);
+	}
+}
