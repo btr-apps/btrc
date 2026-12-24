@@ -96,9 +96,9 @@ type u16;
 type u32;
 @emit("uint64_t", math = "uint64_t", format = "PRIu64", bits = "64", suffix = "U", min = "0", max = "UINT64_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type u64;
-@emit("float", suffix = "f", digits = "6", exact = "9", parse = "strtof", hash = "btrc__hash_f64w__")
+@emit("float", suffix = "f", min = "-3.40282346638528859812e+38f", max = "3.40282346638528859812e+38f", digits = "6", exact = "9", parse = "strtof", hash = "btrc__hash_f64w__")
 type f32;
-@emit("double", suffix = "", digits = "15", exact = "17", parse = "strtod", hash = "btrc__hash_f64w__")
+@emit("double", suffix = "", min = "-1.79769313486231570815e+308", max = "1.79769313486231570815e+308", digits = "15", exact = "17", parse = "strtod", hash = "btrc__hash_f64w__")
 type f64;
 @emit("void", hash = "")
 type void;

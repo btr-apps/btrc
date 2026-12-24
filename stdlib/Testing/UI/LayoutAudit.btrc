@@ -79,7 +79,7 @@ public struct LayoutViolation {
 			"severity": JSONValue.Text(qaSeverityName(self.severity)),
 			"code": JSONValue.Text(self.code),
 			"message": JSONValue.Text(self.message),
-			"handle": JSONValue.Int(i64(self.handle.bits))
+			"handle": JSONValue.Int(i64(self.handle.bits)),
 		};
 		if (!self.tag.isEmpty) {
 			fields["tag"] = JSONValue.Text(self.tag);
@@ -130,7 +130,7 @@ public struct LayoutAuditReport {
 			"canvas_area": JSONValue.Number(self.canvasArea),
 			"chrome_ratio": JSONValue.Number(self.chromeRatio),
 			"content_ratio": JSONValue.Number(self.contentRatio),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
 

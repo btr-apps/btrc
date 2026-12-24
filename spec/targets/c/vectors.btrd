@@ -3,10 +3,10 @@
 
 // 16-bit float types stored as `uint16_t` with strict-aliasing-safe IEEE-754 RNE helpers.
 
-@emit("uint16_t", suffix = "f", digits = "3", exact = "5", parse = "strtof", hash = "btrc__hash_f16__") @include("stdint.h")
+@emit("uint16_t", suffix = "f", min = "0xFBFF", max = "0x7BFF", digits = "3", exact = "5", parse = "strtof", hash = "btrc__hash_f16__") @include("stdint.h")
 type f16;
 
-@emit("uint16_t", suffix = "f", digits = "2", exact = "4", parse = "strtof", hash = "btrc__hash_bf16__") @include("stdint.h")
+@emit("uint16_t", suffix = "f", min = "0xFF7F", max = "0x7F7F", digits = "2", exact = "4", parse = "strtof", hash = "btrc__hash_bf16__") @include("stdint.h")
 type bf16;
 
 @emit("btrc__f16_to_f32__",
