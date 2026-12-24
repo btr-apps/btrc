@@ -11,9 +11,9 @@ from pathlib import Path
 
 from . import jobs
 from .build import LANGUAGE
-from .lexer import END, NAME, NUMBER, STRING, SYMBOL, LexError, Tokens, lex, location
-from .loader import LITERAL, ONE, REPEAT, Language
-from .parser import LEAF, MANY, NODE, ParseError, Parser
+from .lexer import NAME, STRING, SYMBOL, LexError, Tokens, lex, location
+from .loader import LITERAL, ONE, Language
+from .parser import LEAF, MANY, ParseError, Parser
 
 class FormatError(RuntimeError):
     """Raised when source fails to lex or parse, so broken code is never rewritten."""

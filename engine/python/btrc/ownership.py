@@ -11,7 +11,7 @@ from .flow_analysis import declared, every, variable
 from .inference import Core
 from .loader import ACCESS, HELPER, VALUE
 from .reader import Parameter
-from .symbol_table import CheckError, Local, Types, UserType, Word
+from .symbol_table import CheckError, Local, UserType, Word
 from .templates import Slot
 
 

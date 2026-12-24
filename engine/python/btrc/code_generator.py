@@ -23,7 +23,7 @@ from .changes import holder
 from .effects import origin
 from .inference import Core
 from .lexer import unescape
-from .loader import HELPER, TYPE, VALUE, Type
+from .loader import HELPER, TYPE, VALUE
 from .reader import LanguageError, Parameter
 from .releases import called as called_function, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types

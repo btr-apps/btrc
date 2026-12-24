@@ -9,7 +9,7 @@ from .inference import Core, Inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import Feature, Parameter
-from .symbol_table import CheckError, Local, UserType, Word
+from .symbol_table import CheckError, UserType, Word
 
 
 class Members(Inference):

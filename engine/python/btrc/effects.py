@@ -12,7 +12,7 @@ from . import layout, releases
 from .flow_analysis import declared, every
 from .inference import Core
 from .loader import VALUE
-from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
+from .symbol_table import CheckError, TypeParameter, UserType, Word
 
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:

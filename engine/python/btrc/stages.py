@@ -31,7 +31,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import bind_lazy, effect_graph, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
+from . import bind_lazy, effect_graph, gen_btrd, interface as decls, jobs, loader, ownership, reader, releases
 from .build import ENGINE
 from .fields import imported, mark
 from .lexer import NAMED, lex, location

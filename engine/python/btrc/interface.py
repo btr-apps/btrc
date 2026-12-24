@@ -11,7 +11,7 @@ from . import fields
 from .lexer import number, unescape
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language, split
 from .parser import LEAF, MANY, MEMBER, NODE
-from .reader import LanguageError, qualifiers, qualify_type
+from .reader import qualifiers, qualify_type
 
 
 def children(language: Language, node: list) -> list[tuple]:

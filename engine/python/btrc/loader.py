@@ -8,7 +8,6 @@ annotation and every kind of parameter, so a language can use only what the comp
 """
 
 import re
-from collections.abc import Callable
 from pathlib import Path
 
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
@@ -16,8 +15,7 @@ from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TY
 from .lexer import ALONE
 from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
                    type_components, validate_aliases)
-from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
-                     read, split)
+from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, package, qualifiers, read, split
 
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
