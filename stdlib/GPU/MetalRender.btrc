@@ -1,6 +1,7 @@
 //! MetalRender: live Apple Metal render pipeline state, isolated VB/UBO slot layout,
 //! MRT / depth-only / MSAA resolve / stencil state, sampler state, and render command encoding.
 
+import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.MetalBlit;
@@ -294,9 +295,70 @@ void encodeMetalDrawIndexed(MtlObject enc, MetalRenderPipelineEntry pipe, MetalB
 	batch.recordPendingDraw();
 }
 
+/// The MTLRenderPassDescriptor that every pass fills again, and its attachments. An encoder copies it when it starts.
+class MetalPassTargets {
+	MtlObject pass;
+	Vector<MtlObject> colors;
+	MtlObject depth;
+	MtlObject stencil;
+	i64 usedColors = 0;
+	bool usedDepth = false;
+
+	MetalPassTargets() {
+		MtlObject? created = MTLRenderPassDescriptor_renderPassDescriptor();
+		MtlObject? array = created == null ? null : MTLRenderPassDescriptor_colorAttachments(created);
+		MtlObject? depthTarget = created == null ? null : MTLRenderPassDescriptor_depthAttachment(created);
+		MtlObject? stencilTarget = created == null ? null : MTLRenderPassDescriptor_stencilAttachment(created);
+		if (created == null || array == null || depthTarget == null || stencilTarget == null) {
+			throw StateError("MTLRenderPassDescriptor.renderPassDescriptor returned null");
+		}
+		Vector<MtlObject> targets = Vector<MtlObject>(i64(MAX_COLOR_ATTACHMENTS));
+		for (i64 i = 0; i < i64(MAX_COLOR_ATTACHMENTS); i += 1) {
+			MtlObject? target = MTLRenderPassColorAttachmentDescriptorArray_objectAtIndexedSubscript(array, u64(i));
+			if (target == null) {
+				throw StateError("MTLRenderPassDescriptor colorAttachment slot was null");
+			}
+			targets.push(target);
+		}
+		self.pass = created;
+		self.colors = targets;
+		self.depth = depthTarget;
+		self.stencil = stencilTarget;
+	}
+
+	MtlObject color(i64 index) {
+		self.usedColors = Math.max(self.usedColors, index + 1);
+		return self.colors[index];
+	}
+
+	private static void release(MtlObject target) {
+		MTLRenderPassAttachmentDescriptor_setTexture(target, null);
+		MTLRenderPassAttachmentDescriptor_setLevel(target, 0);
+		MTLRenderPassAttachmentDescriptor_setSlice(target, 0);
+		MTLRenderPassAttachmentDescriptor_setDepthPlane(target, 0);
+		MTLRenderPassAttachmentDescriptor_setResolveTexture(target, null);
+		MTLRenderPassAttachmentDescriptor_setResolveLevel(target, 0);
+		MTLRenderPassAttachmentDescriptor_setResolveSlice(target, 0);
+	}
+
+	/// Lets go of the textures of the last pass, also of one that failed before its encoder started.
+	void clear() {
+		for (i64 i = 0; i < self.usedColors; i += 1) {
+			MetalPassTargets.release(self.colors[i]);
+		}
+		self.usedColors = 0;
+		if (self.usedDepth) {
+			MetalPassTargets.release(self.depth);
+			MetalPassTargets.release(self.stencil);
+			self.usedDepth = false;
+		}
+	}
+}
+
 /// Preallocated per-pass Metal render encoder state tracked during command submission.
 class MetalRenderPassState {
 	MtlObject? enc = null;
+	MetalPassTargets targets;
 	Vector<MetalTextureEntry?> colorTexs;
 	i32 activeColorCount = 0;
 	MetalTextureEntry? depthTex = null;
@@ -309,6 +371,7 @@ class MetalRenderPassState {
 	bool index32 = true;
 
 	MetalRenderPassState() {
+		self.targets = MetalPassTargets();
 		self.colorTexs = Vector<MetalTextureEntry?>(i64(MAX_COLOR_ATTACHMENTS));
 		for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
 			self.colorTexs.push(null);
@@ -337,15 +400,8 @@ class MetalRenderPassState {
 
 	/// Begins a single-target (+ optional depth) Metal render pass with ZERO BTRC descriptor heap allocations.
 	void beginSingleTargetPass(MetalCommandBatch batch, MetalInvocationBridge bridge, Map<i64, MetalTextureEntry> textures, i64 colorTexId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 cr, f32 cg, f32 cb, f32 ca, i64 depthTexId, GpuLoadOp dLoadOp, GpuStoreOp dStoreOp, f32 cDepth) {
-		MtlObject? rpd = MTLRenderPassDescriptor_renderPassDescriptor();
-		if (rpd == null) {
-			throw StateError("MTLRenderPassDescriptor.renderPassDescriptor returned null");
-		}
-		MtlObject? caArr = MTLRenderPassDescriptor_colorAttachments(rpd);
-		if (caArr == null) {
-			throw StateError("MTLRenderPassDescriptor.colorAttachments returned null");
-		}
 		self.reset();
+		self.targets.clear();
 		MetalTextureEntry? cTex = textures[colorTexId];
 		if (cTex == null) {
 			throw StateError("BeginRenderPass references unknown or closed target texture");
@@ -353,10 +409,7 @@ class MetalRenderPassState {
 		if (isDepth(cTex.format)) {
 			throw InvalidArgumentError("BeginRenderPass color attachment must not use a depth format");
 		}
-		MtlObject? caDesc = MTLRenderPassColorAttachmentDescriptorArray_objectAtIndexedSubscript(caArr, 0);
-		if (caDesc == null) {
-			throw StateError("MTLRenderPassDescriptor colorAttachment slot was null");
-		}
+		MtlObject caDesc = self.targets.color(0);
 		MTLRenderPassAttachmentDescriptor_setTexture(caDesc, cTex.requireTexture("BeginRenderPass color target"));
 		MTLRenderPassAttachmentDescriptor_setLevel(caDesc, 0);
 		if (cTex.dimension == GpuTextureDimension.D3) {
@@ -386,10 +439,8 @@ class MetalRenderPassState {
 			if (dTex.width != pw || dTex.height != ph || dTex.sampleCount != samples) {
 				throw InvalidArgumentError("BeginRenderPass depth texture dimensions and sampleCount must match color targets");
 			}
-			MtlObject? da = MTLRenderPassDescriptor_depthAttachment(rpd);
-			if (da == null) {
-				throw StateError("MTLRenderPassDescriptor.depthAttachment returned null");
-			}
+			self.targets.usedDepth = true;
+			MtlObject da = self.targets.depth;
 			MtlObject mtlDepthTex = dTex.requireTexture("BeginRenderPass depth target");
 			MTLRenderPassAttachmentDescriptor_setTexture(da, mtlDepthTex);
 			MTLRenderPassAttachmentDescriptor_setLevel(da, 0);
@@ -400,10 +451,7 @@ class MetalRenderPassState {
 				MTLRenderPassDepthAttachmentDescriptor_setClearDepth(da, f64(cDepth));
 			}
 			if (hasStencil(dTex.format)) {
-				MtlObject? sa = MTLRenderPassDescriptor_stencilAttachment(rpd);
-				if (sa == null) {
-					throw StateError("MTLRenderPassDescriptor.stencilAttachment returned null");
-				}
+				MtlObject sa = self.targets.stencil;
 				MTLRenderPassAttachmentDescriptor_setTexture(sa, mtlDepthTex);
 				MTLRenderPassAttachmentDescriptor_setLevel(sa, 0);
 				MTLRenderPassAttachmentDescriptor_setSlice(sa, 0);
@@ -418,21 +466,15 @@ class MetalRenderPassState {
 		self.passH = ph;
 		self.passSamples = samples;
 		self.depthTex = dTex;
-		MtlObject rEnc = batch.beginRenderEncoder(rpd);
+		MtlObject rEnc = batch.beginRenderEncoder(self.targets.pass);
+		self.targets.clear();
 		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(rEnc, 0.0, 0.0, 0.0, 0.0);
 		self.enc = rEnc;
 	}
 
 	void beginPassDesc(MetalCommandBatch batch, MetalInvocationBridge bridge, Map<i64, MetalTextureEntry> textures, RenderPassDesc passDesc) {
-		MtlObject? rpd = MTLRenderPassDescriptor_renderPassDescriptor();
-		if (rpd == null) {
-			throw StateError("MTLRenderPassDescriptor.renderPassDescriptor returned null");
-		}
-		MtlObject? caArr = MTLRenderPassDescriptor_colorAttachments(rpd);
-		if (caArr == null) {
-			throw StateError("MTLRenderPassDescriptor.colorAttachments returned null");
-		}
 		self.reset();
+		self.targets.clear();
 		i32 pw = 0;
 		i32 ph = 0;
 		i32 samples = 0;
@@ -457,10 +499,7 @@ class MetalRenderPassState {
 			} else if (cw != pw || ch != ph || cTex.sampleCount != samples) {
 				throw InvalidArgumentError("BeginRenderPass attachment dimensions and sampleCount must match");
 			}
-			MtlObject? caDesc = MTLRenderPassColorAttachmentDescriptorArray_objectAtIndexedSubscript(caArr, u64(i));
-			if (caDesc == null) {
-				throw StateError("MTLRenderPassDescriptor colorAttachment slot was null");
-			}
+			MtlObject caDesc = self.targets.color(i);
 			MTLRenderPassAttachmentDescriptor_setTexture(caDesc, cTex.requireTexture("BeginRenderPass color target"));
 			MTLRenderPassAttachmentDescriptor_setLevel(caDesc, u64(ca.mipLevel));
 			if (cTex.dimension == GpuTextureDimension.D3) {
@@ -528,10 +567,8 @@ class MetalRenderPassState {
 			} else if (dw != pw || dh != ph || dTex.sampleCount != samples) {
 				throw InvalidArgumentError("BeginRenderPass depth texture dimensions and sampleCount must match color targets");
 			}
-			MtlObject? da = MTLRenderPassDescriptor_depthAttachment(rpd);
-			if (da == null) {
-				throw StateError("MTLRenderPassDescriptor.depthAttachment returned null");
-			}
+			self.targets.usedDepth = true;
+			MtlObject da = self.targets.depth;
 			MtlObject mtlDepthTex = dTex.requireTexture("BeginRenderPass depth target");
 			MTLRenderPassAttachmentDescriptor_setTexture(da, mtlDepthTex);
 			MTLRenderPassAttachmentDescriptor_setLevel(da, u64(ds.mipLevel));
@@ -542,10 +579,7 @@ class MetalRenderPassState {
 				MTLRenderPassDepthAttachmentDescriptor_setClearDepth(da, f64(ds.clearDepth));
 			}
 			if (hasStencil(dTex.format)) {
-				MtlObject? sa = MTLRenderPassDescriptor_stencilAttachment(rpd);
-				if (sa == null) {
-					throw StateError("MTLRenderPassDescriptor.stencilAttachment returned null");
-				}
+				MtlObject sa = self.targets.stencil;
 				MTLRenderPassAttachmentDescriptor_setTexture(sa, mtlDepthTex);
 				MTLRenderPassAttachmentDescriptor_setLevel(sa, u64(ds.mipLevel));
 				MTLRenderPassAttachmentDescriptor_setSlice(sa, u64(ds.arrayLayer));
@@ -560,7 +594,8 @@ class MetalRenderPassState {
 		self.passH = ph;
 		self.passSamples = samples;
 		self.depthTex = dTex;
-		MtlObject rEnc = batch.beginRenderEncoder(rpd);
+		MtlObject rEnc = batch.beginRenderEncoder(self.targets.pass);
+		self.targets.clear();
 		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(rEnc, 0.0, 0.0, 0.0, 0.0);
 		self.enc = rEnc;
 	}
@@ -621,7 +656,7 @@ class MetalRenderPassState {
 		MTLRenderCommandEncoder_setFragmentBuffer_offset_atIndex(rEnc, buf.buffer, u64(offset), u64(slot));
 	}
 
-	void setPushConstants(i32 slot, u32 stageMask, MemoryRange<u8> bytes) {
+	void setPushConstants(MetalCommandBatch batch, i32 slot, u32 stageMask, PushPayload payload) {
 		MtlObject? rEnc = self.enc;
 		if (rEnc == null) {
 			return;
@@ -629,11 +664,12 @@ class MetalRenderPassState {
 		if (slot < 0 || slot >= MTL_MAX_UNIFORM_SLOTS) {
 			throw InvalidArgumentError("render push-constant slot must be in 0..22");
 		}
+		MemoryRange<u8> bytes = batch.stagePush(payload);
 		if ((stageMask & SHADER_STAGE_VERTEX) != 0) {
-			MTLRenderCommandEncoder_setVertexBytes_length_atIndex(rEnc, bytes, u64(slot));
+			MTLRenderCommandEncoder_setVertexBytes_length_atIndex(rEnc, bytes, u64(payload.length), u64(slot));
 		}
 		if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
-			MTLRenderCommandEncoder_setFragmentBytes_length_atIndex(rEnc, bytes, u64(slot));
+			MTLRenderCommandEncoder_setFragmentBytes_length_atIndex(rEnc, bytes, u64(payload.length), u64(slot));
 		}
 	}
 

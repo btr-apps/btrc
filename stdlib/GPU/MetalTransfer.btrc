@@ -14,22 +14,22 @@ const u32 MTL_D24_MASK = 0xFFFFFF;
 const u32 MTL_STENCIL_SHIFT = 24;
 
 /// Reads `byteCount` bytes directly from shared `MTLBuffer` at `srcOffset` into `dst[dstOffset..]` (0 allocs, 0 GPU blits).
-void readMetalBufferBytes(MtlObject srcBuf, i64 bufByteLength, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+void readMetalBufferBytes(MetalBufferEntry source, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 	if (byteCount == 0) {
 		return;
 	}
-	if (srcOffset < 0 || byteCount < 0 || srcOffset > bufByteLength || byteCount > bufByteLength - srcOffset) {
-		throw IndexError(srcOffset, bufByteLength);
+	if (srcOffset < 0 || byteCount < 0 || srcOffset > source.byteLength || byteCount > source.byteLength - srcOffset) {
+		throw IndexError(srcOffset, source.byteLength);
 	}
-	MTLBuffer_contents(srcBuf).asWriteView().copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
+	source.memory.asWriteView().copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
 }
 
 /// Writes `byteCount` bytes of `src` directly into shared `MTLBuffer` at `dstOffset` (0 allocs, 0 temp buffers, 0 GPU blits).
-void writeMetalBufferBytes(MtlObject dstBuf, i64 bufByteLength, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
-	if (dstOffset < 0 || dstOffset > bufByteLength || byteCount > bufByteLength - dstOffset) {
-		throw IndexError(dstOffset, bufByteLength);
+void writeMetalBufferBytes(MetalBufferEntry target, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	if (dstOffset < 0 || dstOffset > target.byteLength || byteCount > target.byteLength - dstOffset) {
+		throw IndexError(dstOffset, target.byteLength);
 	}
-	MTLBuffer_contents(dstBuf).asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
+	target.memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 }
 
 /// Executes buffer-to-buffer copy on GPU blit (aligned distinct buffers) or synchronized direct CPU copy.
@@ -60,8 +60,8 @@ void execMetalCopyBufToBuf(MetalQueueTracker tracker, Map<i64, MetalBufferEntry>
 	tracker.waitIdle();
 	batch.flushSync("MTLCommandBuffer.syncForCpuCopy");
 	MemoryRange<u8> tmp = MemoryRange.allocate<u8>(count);
-	readMetalBufferBytes(src.buffer, src.byteLength, srcOff, tmp, 0, count);
-	writeMetalBufferBytes(dst.buffer, dst.byteLength, dstOff, tmp, 0, count);
+	readMetalBufferBytes(src, srcOff, tmp, 0, count);
+	writeMetalBufferBytes(dst, dstOff, tmp, 0, count);
 	batch.recordCompletedCopy();
 }
 
@@ -137,7 +137,7 @@ i64 execMetalCopyTexRegion(MetalInvocationBridge bridge, MtlObject dev, MtlObjec
 	if (bufToTex) {
 		MemoryRange<u8> staged = MemoryRange.allocate<u8>(stageBytes);
 		for (i32 row = 0; row < height; row += 1) {
-			readMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged, i64(row) * stagePitch, copyRowBytes);
+			readMetalBufferBytes(buf, bufOff + i64(row) * bufRowPitch, staged, i64(row) * stagePitch, copyRowBytes);
 		}
 		MTLBuffer_contents(stageBuf).writeBytesAt(0, staged);
 		bridge.encodeBlitBufferToTexture(batch.blitEncoder(), stageBuf, 0, mtlStagePitch, 0, width, height, mtlTex, slice, mipLevel, texX, texY, originZ, MTL_BLIT_OPTION_NONE);
@@ -148,7 +148,7 @@ i64 execMetalCopyTexRegion(MetalInvocationBridge bridge, MtlObject dev, MtlObjec
 	MemoryRange<u8> staged = MemoryRange.allocate<u8>(stageBytes);
 	MTLBuffer_contents(stageBuf).copyBytesAt(0, staged);
 	for (i32 row = 0; row < height; row += 1) {
-		writeMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged, i64(row) * stagePitch, copyRowBytes);
+		writeMetalBufferBytes(buf, bufOff + i64(row) * bufRowPitch, staged, i64(row) * stagePitch, copyRowBytes);
 	}
 	batch.recordCompletedCopy();
 	return 1;

@@ -65,6 +65,11 @@ class MetalInvocationBridge {
 	MtlObject u64Slot;
 	MtlObject sizeSlot;
 	MtlObject structSlot;
+	// Where the CPU sees each slot. It stays the same for as long as the slot exists.
+	RawVoidPtr ptrMemory;
+	RawVoidPtr u64Memory;
+	RawVoidPtr sizeMemory;
+	RawVoidPtr structMemory;
 	MemoryRange<u8> u64Scratch;
 	MemoryRange<u8> sizeScratch;
 	MemoryRange<u8> structScratch;
@@ -97,10 +102,18 @@ class MetalInvocationBridge {
 		self.selSetOpaque = sel_registerName("setOpaque:");
 		self.selSetColorspace = sel_registerName("setColorspace:");
 		self.selSetWantsEdr = sel_registerName("setWantsExtendedDynamicRangeContent:");
-		self.ptrSlot = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "object pointer slot");
-		self.u64Slot = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "scalar argument slot");
-		self.sizeSlot = MetalInvocationBridge.allocScratchBuffer(dev, MTL_SIZE_STRUCT_BYTES, "MTLSize/MTLOrigin argument slot");
-		self.structSlot = MetalInvocationBridge.allocScratchBuffer(dev, MTL_VIEWPORT_STRUCT_BYTES, "Metal struct argument slot");
+		MtlObject ptrBuffer = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "object pointer slot");
+		MtlObject u64Buffer = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "scalar argument slot");
+		MtlObject sizeBuffer = MetalInvocationBridge.allocScratchBuffer(dev, MTL_SIZE_STRUCT_BYTES, "MTLSize/MTLOrigin argument slot");
+		MtlObject structBuffer = MetalInvocationBridge.allocScratchBuffer(dev, MTL_VIEWPORT_STRUCT_BYTES, "Metal struct argument slot");
+		self.ptrSlot = ptrBuffer;
+		self.u64Slot = u64Buffer;
+		self.sizeSlot = sizeBuffer;
+		self.structSlot = structBuffer;
+		self.ptrMemory = MTLBuffer_contents(ptrBuffer);
+		self.u64Memory = MTLBuffer_contents(u64Buffer);
+		self.sizeMemory = MTLBuffer_contents(sizeBuffer);
+		self.structMemory = MTLBuffer_contents(structBuffer);
 		self.u64Scratch = MemoryRange.allocate<u8>(MTL_U64_BYTES);
 		self.sizeScratch = MemoryRange.allocate<u8>(MTL_SIZE_STRUCT_BYTES);
 		self.structScratch = MemoryRange.allocate<u8>(MTL_VIEWPORT_STRUCT_BYTES);
@@ -145,7 +158,7 @@ class MetalInvocationBridge {
 
 	/// Writes `bytes` (`<= 8` bytes) into `self.u64Slot` and returns its shared `RawVoidPtr`.
 	RawVoidPtr stageScalarBytes(MemoryRange<u8> bytes) {
-		RawVoidPtr dst = MTLBuffer_contents(self.u64Slot);
+		RawVoidPtr dst = self.u64Memory;
 		dst.writeBytesAt(0, bytes);
 		return dst;
 	}
@@ -155,7 +168,7 @@ class MetalInvocationBridge {
 		if (rawHandle == 0) {
 			return null;
 		}
-		RawVoidPtr src = MTLBuffer_contents(self.u64Slot);
+		RawVoidPtr src = self.u64Memory;
 		src.writeU64At(0, rawHandle);
 		NSInvocation_setArgument_atIndex(self.selfInv, src, OBJC_ARG_SELF);
 		try {
@@ -179,7 +192,7 @@ class MetalInvocationBridge {
 		NSInvocation_setTarget(inv, obj);
 		try {
 			NSInvocation_invoke(inv);
-			RawVoidPtr out = MTLBuffer_contents(self.u64Slot);
+			RawVoidPtr out = self.u64Memory;
 			NSInvocation_getReturnValue(inv, out);
 			out.copyBytesAt(0, self.u64Scratch);
 			return self.u64Scratch;
@@ -211,13 +224,13 @@ class MetalInvocationBridge {
 	}
 
 	private void setU64Arg(NSInvocation inv, i64 idx, u64 v) {
-		RawVoidPtr dst = MTLBuffer_contents(self.u64Slot);
+		RawVoidPtr dst = self.u64Memory;
 		dst.writeU64At(0, v);
 		NSInvocation_setArgument_atIndex(inv, dst, idx);
 	}
 
 	private void setSizeArg(NSInvocation inv, i64 idx, u64 x, u64 y, u64 z) {
-		RawVoidPtr dst = MTLBuffer_contents(self.sizeSlot);
+		RawVoidPtr dst = self.sizeMemory;
 		dst.writeU64At(0, x);
 		dst.writeU64At(MTL_SIZE_HEIGHT_OFFSET, y);
 		dst.writeU64At(MTL_SIZE_DEPTH_OFFSET, z);
@@ -225,7 +238,7 @@ class MetalInvocationBridge {
 	}
 
 	private void setObjArg(NSInvocation inv, i64 idx, MtlObject obj) {
-		RawVoidPtr slotPtr = MTLBuffer_contents(self.ptrSlot);
+		RawVoidPtr slotPtr = self.ptrMemory;
 		slotPtr.writeU64At(0, obj.rawAddress());
 		NSInvocation_setArgument_atIndex(inv, slotPtr, idx);
 	}
@@ -235,7 +248,7 @@ class MetalInvocationBridge {
 	}
 
 	private void invokeStructArg(NSInvocation inv, MtlObject target, i64 byteLen) {
-		RawVoidPtr dst = MTLBuffer_contents(self.structSlot);
+		RawVoidPtr dst = self.structMemory;
 		dst.asWriteView().writeBytesRangeAt(0, self.structScratch, 0, byteLen);
 		NSInvocation_setArgument_atIndex(inv, dst, OBJC_ARG_0);
 		NSInvocation_setTarget(inv, target);

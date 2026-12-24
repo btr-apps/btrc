@@ -441,12 +441,12 @@ public class CudaGpuBackend implements IGpuBackend {
 				case GpuCommand.SetBindGroup(groupIdx, resId):
 					self.setArgument(groupIdx, resId, 0, maxBindGroups);
 				case GpuCommand.SetPushConstants(slot, stageMask, payloadIdx):
-					MemoryRange<u8> payload = cmdBuf.pushPayloadAt(payloadIdx);
-					if (payload.isEmpty || payload.length > CUDA_VALUE_BYTES) {
+					PushPayload payload = cmdBuf.pushPayloadAt(payloadIdx);
+					if (payload.length > CUDA_VALUE_BYTES) {
 						throw InvalidArgumentError(f"push constants have {payload.length} bytes: CUDA takes 1 to {CUDA_VALUE_BYTES}");
 					}
 					self.setArgument(slot, CUDA_ARGUMENT_VALUE, 0, maxBindGroups);
-					self.argumentMemory[i64(slot)].writeBytesAt(0, payload);
+					self.argumentMemory[i64(slot)].writeBytesRangeAt(0, payload.bytes, payload.offset, payload.length);
 				case GpuCommand.Dispatch(gx, gy, gz):
 					if (kernel == null) {
 						throw StateError("CUDA dispatch needs a compute pass with a pipeline");

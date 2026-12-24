@@ -2,6 +2,7 @@
 //! pool, fence, descriptor sets and push constant memory until the GPU has finished with them.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.CommandEncoder;
 import Library.GPU.FrameClock;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
@@ -46,11 +47,11 @@ class VkPushArena {
 		self.used = 0;
 	}
 
-	/// Copies `bytes` into the arena. It allocates only when no earlier command buffer needed as much.
-	VkPushPlace place(VkOpenDevice gpu, MemoryRange<u8> bytes) {
+	/// Copies `payload` into the arena. It allocates only when no earlier command buffer needed as much.
+	VkPushPlace place(VkOpenDevice gpu, PushPayload payload) {
 		i64 alignment = Math.max(gpu.limits.uniformAlignment, gpu.limits.storageAlignment);
 		// A uniform block's size is a multiple of 16 bytes, and the bound range has to cover it.
-		i64 length = (bytes.length + 15) / 16 * 16;
+		i64 length = (payload.length + 15) / 16 * 16;
 		i64 at = (self.used + alignment - 1) / alignment * alignment;
 		if (self.chunk < self.chunks.length && at + length > VK_PUSH_CHUNK_BYTES) {
 			self.chunk += 1;
@@ -61,7 +62,7 @@ class VkPushArena {
 			at = 0;
 		}
 		VkBufferEntry buffer = self.chunks[self.chunk];
-		buffer.mapped.writeBytesAt(at, bytes);
+		buffer.mapped.writeBytesRangeAt(at, payload.bytes, payload.offset, payload.length);
 		self.used = at + length;
 		return VkPushPlace(buffer, at, length);
 	}

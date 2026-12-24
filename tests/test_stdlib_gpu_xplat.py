@@ -663,12 +663,10 @@ class GpuFrameAllocationTests(unittest.TestCase):
         lines = run_gpu_app("AllocationsApp", ALLOCATIONS_SRC, None if native else "web")
         cls.counts = {name: int(count) for name, count in map(str.split, lines)}
 
-    @unittest.expectedFailure  # each push constant is an object
     def test_a_software_frame_allocates_nothing(self):
         self.assertEqual(self.counts["software"], 0)
 
     @unittest.skipUnless(sys.platform == "darwin", "needs a Metal device")
-    @unittest.expectedFailure  # each push constant and each repeated question to Metal is an object
     def test_a_metal_frame_allocates_only_what_metal_returns(self):
         self.assertEqual(self.counts["metal"], 20 * len(METAL_FRAME_OBJECTS))
 

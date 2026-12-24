@@ -417,9 +417,9 @@ public class FrameStream {
 			throw InvalidArgumentError("FrameStream timestamp must be non-negative");
 		}
 		self.retireCompleted(completedFence);
+		i64 now = nowNs || Clock.monotonicNanos();
 		if (nowNs == null && self.clock != null) {
 			// A frame that the device still works on after a whole period is late, whenever it ends.
-			i64 now = Clock.monotonicNanos();
 			for s in self.slots {
 				if (s.state == FrameSlotState.Submitted && !s.callerTimes && f64(now - s.acquireNs) > self.periodNs) {
 					self.extendTiming(s, now, false);
@@ -433,12 +433,8 @@ public class FrameStream {
 			}
 			FrameSlot slot = self.slots[i64(idx)];
 			if (slot.state == FrameSlotState.Available) {
-				i64 ts = nowNs || Clock.monotonicNanos();
-				if (ts < 0) {
-					throw InvalidArgumentError("FrameStream timestamp must be non-negative");
-				}
 				self.nextFrameIndex += 1;
-				slot.markRecording(self.nextFrameIndex, ts, nowNs != null);
+				slot.markRecording(self.nextFrameIndex, now, nowNs != null);
 				self.inFlight += 1;
 				self.cursor = idx + 1;
 				if (self.cursor == self.numBuffers) {

@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_stdlib_gpu_xplat import (
+    FRAME_COUNT_SRC,
     LANGUAGE,
     build,
     cross_target_sdkroot,
@@ -368,6 +369,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
+import Library.System.Clock;
 
 const i32 W = 64;
 const i32 H = 48;
@@ -534,9 +536,10 @@ void runLive(GpuBackendKind kind, ShaderModule mix, ShaderModule vert, ShaderMod
 \t\tif (frames) {
 \t\t\trunFrames(gpu, spin);
 \t\t}
+\t\tConsole.print(f"allocations in 20 frames: {countDrawnFrames(gpu, mix, vert, frag, 4)}");
 \t} finally { gpu.close(); } } finally { cpu.close(); }
 }
-"""
+""" + FRAME_COUNT_SRC
 
 LIVE_VULKAN_SRC = """import Library.System.Env;
 import Library.System.File;
@@ -699,6 +702,7 @@ void main() {
 \t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel("mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
 \t\trunQueue(gpu, kernel("spin"));
 \t\trunWithoutArgument(gpu, kernel("mix"));
+\t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel("mix"), null, null, null, 0)}");
 \t} finally { gpu.close(); } } finally { cpu.close(); }
 }
 """
@@ -708,6 +712,7 @@ LIVE_RESULT = [
     "render within a rounding step: true",
     "submit returns early: true, kernel ran: true, later write: 77",
     "slow frame late: true, quick frame late: false, finish time known: true",
+    "allocations in 20 frames: 0",
 ]
 
 
@@ -750,6 +755,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
             "compute differs by 0",
             "submit returns early: true, kernel ran: true, later write: 77",
             "CUDA kernel argument 0 is missing: slot n is argument n",
+            "allocations in 20 frames: 0",
         ])
 
     def test_vulkan_gpu_agrees_with_the_software_device(self):
@@ -817,7 +823,7 @@ class GpuD3d12LiveTests(unittest.TestCase):
         device, *lines = proc.stdout.splitlines()
         print(device, file=sys.stderr)
         # Without the frame times: `Clock` returns 0 on Windows.
-        self.assertEqual(lines, LIVE_RESULT[:3])
+        self.assertEqual(lines, LIVE_RESULT[:3] + LIVE_RESULT[4:])
 
 
 if __name__ == "__main__":

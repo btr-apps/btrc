@@ -2,6 +2,7 @@
 //! and preallocated async in-flight submission ring tracking GPU fence completion and errors.
 
 import Library.Core.Time.Duration;
+import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
 import Library.GPU.Formats;
@@ -10,6 +11,7 @@ import Library.GPU.RawMetal;
 import Library.GPU.RawUptime;
 import Library.System.Clock;
 
+const i64 MTL_MAX_INLINE_BYTES = 4096;
 const i64 MTL_MAX_INFLIGHT_CMDBUFS = 16;
 const i64 MTL_BLIT_ALIGN_BYTES = 4;
 const i64 MTL_BLIT_ALIGN_MASK = 3;
@@ -33,6 +35,8 @@ void commitMetalCmdBufAndWait(MtlObject cmdBuf, string op) {
 /// Live Metal linear buffer resource tracked by `MetalGpuBackend`.
 class MetalBufferEntry {
 	MtlObject buffer;
+	// Where the CPU sees the buffer. It stays the same for as long as the buffer exists.
+	RawVoidPtr memory;
 	i64 byteLength;
 	GpuResourceState state;
 	// Number of the last committed command buffer that uses this one.
@@ -40,6 +44,7 @@ class MetalBufferEntry {
 
 	MetalBufferEntry(MtlObject buffer, i64 byteLength, GpuResourceState state = GpuResourceState.Undefined) {
 		self.buffer = buffer;
+		self.memory = MTLBuffer_contents(buffer);
 		self.byteLength = byteLength;
 		self.state = state;
 	}
@@ -335,9 +340,20 @@ class MetalCommandBatch {
 	u32 everBoundBufMask = 0;
 	u32 everBoundTexMask = 0;
 	u32 everBoundSampMask = 0;
+	MemoryRange<u8> pushScratch;
 
 	MetalCommandBatch(MtlObject queue) {
 		self.queue = queue;
+		self.pushScratch = MemoryRange.allocate<u8>(MTL_MAX_INLINE_BYTES);
+	}
+
+	/// Memory that starts with `payload`, for a call that copies its bytes before it returns.
+	MemoryRange<u8> stagePush(PushPayload payload) {
+		if (payload.length > MTL_MAX_INLINE_BYTES) {
+			throw InvalidArgumentError(f"Metal takes push constants of at most {MTL_MAX_INLINE_BYTES} bytes");
+		}
+		self.pushScratch.copyRange(0, payload.bytes, payload.offset, payload.length);
+		return self.pushScratch;
 	}
 
 	~MetalCommandBatch() {

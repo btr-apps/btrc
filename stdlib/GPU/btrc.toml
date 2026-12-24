@@ -94,7 +94,7 @@ symbols = [
 	"MTLDevice.name", "MTLDevice.hasUnifiedMemory", "MTLDevice.maxBufferLength", "MTLDevice.minimumLinearTextureAlignmentForPixelFormat:", "MTLDevice.newCommandQueue", "MTLDevice.newBufferWithLength:options:", "MTLDevice.newBufferWithBytes:length:options:",
 	"MTLDevice.newLibraryWithSource:options:error:", "MTLDevice.newLibraryWithURL:error:", "MTLDevice.newComputePipelineStateWithFunction:error:", "MTLDevice.newRenderPipelineStateWithDescriptor:error:", "MTLDevice.newDepthStencilStateWithDescriptor:",
 	"MTLDevice.newSamplerStateWithDescriptor:", "MTLDevice.newTextureWithDescriptor:", "MTLCompileOptions.setFastMathEnabled:", "MTLFunctionConstantValues.setConstantValue:type:atIndex:", "MTLLibrary.newFunctionWithName:", "MTLLibrary.newFunctionWithName:constantValues:error:",
-	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
+	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
 	"MTLCommandBuffer.presentDrawable:", "MTLCommandBuffer.commit", "MTLCommandBuffer.waitUntilCompleted", "MTLCommandBuffer.status", "MTLCommandBuffer.GPUEndTime", "MTLCommandBuffer.error", "MTLCommandEncoder.endEncoding",
 	"MTLComputeCommandEncoder.setComputePipelineState:", "MTLComputeCommandEncoder.setBuffer:offset:atIndex:", "MTLComputeCommandEncoder.setBytes:length:atIndex:", "MTLComputeCommandEncoder.setTexture:atIndex:", "MTLComputeCommandEncoder.setSamplerState:atIndex:",
 	"MTLBlitCommandEncoder.copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", "MTLBlitCommandEncoder.generateMipmapsForTexture:", "MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
@@ -118,6 +118,11 @@ symbols = [
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 ]
+[native.bindings.overrides]
+"MTLBuffer.contents" = { length = "MTLBuffer.length" }
+"MTLComputeCommandEncoder.setBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
+"MTLRenderCommandEncoder.setVertexBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
+"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 
 [[native.bindings]]
 module = "Library.GPU.RawVulkan"
@@ -162,7 +167,7 @@ vkCreateDevice = { parameters = { pDevice = "out" } }
 vkGetDeviceQueue = { parameters = { pQueue = "out" } }
 vkQueueSubmit = { parameters = { fence = "nullable" } }
 vkAllocateMemory = { parameters = { pMemory = "out" } }
-vkMapMemory = { parameters = { ppData = "out_view:ForeignWriteView" } }
+vkMapMemory = { length = "size", parameters = { ppData = "out_view:ForeignWriteView" } }
 vkCreateBuffer = { parameters = { pBuffer = "out" } }
 vkCreateImage = { parameters = { pImage = "out" } }
 vkCreateImageView = { parameters = { pView = "out" } }
@@ -180,7 +185,7 @@ vkGetQueryPoolResults = { status = "none", parameters = { pData = "buffer:dataSi
 vkCreateSemaphore = { parameters = { pSemaphore = "out" } }
 vkCmdBindDescriptorSets = { parameters = { pDynamicOffsets = "nullable_raw_buffer" } }
 vkCmdBindVertexBuffers = { parameters = { pOffsets = "raw_buffer" } }
-vkCmdPushConstants = { parameters = { pValues = "buffer:size" } }
+vkCmdPushConstants = { parameters = { pValues = "raw_buffer" } }
 vkCmdSetBlendConstants = { parameters = { blendConstants = "in_array" } }
 vkCmdPipelineBarrier = { parameters = { pMemoryBarriers = "nullable", pBufferMemoryBarriers = "nullable", pImageMemoryBarriers = "nullable" } }
 vkCreateSwapchainKHR = { parameters = { pSwapchain = "out" } }
@@ -815,7 +820,7 @@ cuDeviceGetName = { parameters = { name = "buffer:len" } }
 cuDeviceTotalMem_v2 = { parameters = { bytes = "out" } }
 cuCtxCreate_v2 = { parameters = { pctx = "out" } }
 cuMemAlloc_v2 = { parameters = { dptr = "out" } }
-cuMemAllocHost_v2 = { parameters = { pp = "out_handle:CudaHostSlot" } }
+cuMemAllocHost_v2 = { length = "bytesize", parameters = { pp = "out_handle:CudaHostSlot" } }
 cuModuleLoadData = { parameters = { module = "out", image = "raw_buffer" } }
 cuModuleGetFunction = { parameters = { hfunc = "out" } }
 cuLaunchKernel = { parameters = { hStream = "nullable", kernelParams = "nullable", extra = "nullable" } }

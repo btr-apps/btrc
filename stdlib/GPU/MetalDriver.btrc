@@ -30,7 +30,6 @@ const u64 MTL_TEXTURE_USAGE_RENDER_TARGET = 4;
 const i64 DEFAULT_METAL_MAX_BUFFER_LIMIT = 268435456;
 const i64 MTL_MAX_BUFFER_SLOTS = 31;
 const i64 MTL_MAX_TEXTURE_SLOTS = 31;
-const i64 MTL_MAX_INLINE_BYTES = 4096;
 const i32 UNIFORM_SLOT_NONE = -1;
 
 /// Core live Apple Silicon / macOS Metal `IGpuBackend` executing render pipelines, compute kernels,
@@ -292,7 +291,7 @@ public class MetalDriver implements IGpuBackend {
 					MTLComputeCommandEncoder_setTexture_atIndex(enc, tex.requireTexture("dispatchComputeResources"), u64(slot));
 				}
 				if (uniformBytes != null) {
-					MTLComputeCommandEncoder_setBytes_length_atIndex(enc, uniformBytes, u64(uniformSlot));
+					MTLComputeCommandEncoder_setBytes_length_atIndex(enc, uniformBytes, u64(uniformBytes.length), u64(uniformSlot));
 				}
 				u64 maxTg = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(entry.pso);
 				i32 effTgX = tgX > 0 ? tgX : Math.min(threadsX, entry.workgroupX);
@@ -361,7 +360,7 @@ public class MetalDriver implements IGpuBackend {
 		if (dstOffset < 0 || dstOffset > entry.byteLength || byteCount > entry.byteLength - dstOffset) {
 			throw IndexError(dstOffset, entry.byteLength);
 		}
-		writeMetalBufferBytes(entry.buffer, entry.byteLength, dstOffset, src, srcOffset, byteCount);
+		writeMetalBufferBytes(entry, dstOffset, src, srcOffset, byteCount);
 	}
 
 	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -385,7 +384,7 @@ public class MetalDriver implements IGpuBackend {
 			throw IndexError(srcOffset, entry.byteLength);
 		}
 		self.queueTracker.waitForCommit(entry.lastCommit);
-		readMetalBufferBytes(entry.buffer, entry.byteLength, srcOffset, dst, dstOffset, byteCount);
+		readMetalBufferBytes(entry, srcOffset, dst, dstOffset, byteCount);
 	}
 
 	@noThrow public void destroyBuffer(i64 bufferId) {

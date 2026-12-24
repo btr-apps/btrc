@@ -130,6 +130,7 @@ class VkEncoder {
 	VkBufferArray vertexBuffer;
 	MemoryRange<u64> vertexOffset;
 	VkDescriptorSetArray bindSet;
+	MemoryRange<u8> pushScratch;
 	VkWriteDescriptorSetArray writes;
 	Vector<VkDescriptorBufferInfo> bufferInfos;
 	Vector<VkDescriptorImageInfo> imageInfos;
@@ -165,6 +166,7 @@ class VkEncoder {
 		self.vertexBuffer = VkBufferArray(1);
 		self.vertexOffset = MemoryRange.allocate<u64>(1);
 		self.bindSet = VkDescriptorSetArray(1);
+		self.pushScratch = MemoryRange.allocate<u8>(i64(VK_PUSH_CONSTANT_RANGE_BYTES));
 		VkWriteDescriptorSetArray writeArray = VkWriteDescriptorSetArray(VK_BINDING_COUNT);
 		Vector<VkDescriptorBufferInfo> bufInfos = Vector<VkDescriptorBufferInfo>(VK_BINDING_COUNT);
 		Vector<VkDescriptorImageInfo> imgInfos = Vector<VkDescriptorImageInfo>(VK_BINDING_COUNT);
@@ -701,12 +703,13 @@ class VkEncoder {
 			if (payload < 0 || stage.types[slot] >= 0) {
 				continue;
 			}
-			MemoryRange<u8> bytes = cmdBuf.pushPayloadAt(payload);
+			PushPayload bytes = cmdBuf.pushPayloadAt(payload);
 			i64 at = slot * 4;
 			if (at + bytes.length > i64(VK_PUSH_CONSTANT_RANGE_BYTES) || (bytes.length & 3) != 0) {
 				throw InvalidArgumentError(f"Vulkan push constants must be a multiple of 4 bytes and end within {VK_PUSH_CONSTANT_RANGE_BYTES}");
 			}
-			vkCmdPushConstants(cb, layout.handle, VK_SHADER_STAGES_USED, u32(at), bytes);
+			self.pushScratch.copyRange(0, bytes.bytes, bytes.offset, bytes.length);
+			vkCmdPushConstants(cb, layout.handle, VK_SHADER_STAGES_USED, u32(at), u32(bytes.length), self.pushScratch);
 		}
 	}
 

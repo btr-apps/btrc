@@ -363,14 +363,14 @@ class D3d12Encoder {
 		}
 	}
 
-	private void setPushConstants(D3d12SubmitSlot slot, i64 at, u32 stageMask, MemoryRange<u8> bytes) {
-		i64 size = d3d12AlignUp(bytes.length, D3D12_CONSTANT_ALIGNMENT);
+	private void setPushConstants(D3d12SubmitSlot slot, i64 at, u32 stageMask, PushPayload payload) {
+		i64 size = d3d12AlignUp(payload.length, D3D12_CONSTANT_ALIGNMENT);
 		D3d12Place place = slot.arena.take(self.device, size, D3D12_CONSTANT_ALIGNMENT);
 		ForeignWriteView? memory = place.buffer.mapped;
 		if (memory == null) {
 			throw StateError("Direct3D 12 upload memory is not mapped");
 		}
-		memory.writeBytesAt(place.offset, bytes);
+		memory.writeBytesRangeAt(place.offset, payload.bytes, payload.offset, payload.length);
 		if ((stageMask & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
 			self.first.bindPayload(at, place, size);
 		}

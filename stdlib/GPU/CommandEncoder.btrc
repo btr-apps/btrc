@@ -11,6 +11,19 @@ const i64 BIND_BUFFER_OFFSET_MASK = 3;
 /// Internal pass-state machine state for `GpuCommandEncoder`.
 enum EncoderPassState : u8 { Outside = 0, Render = 1, Compute = 2, Finished = 3 }
 
+/// The push constants of one command: `length` bytes at `offset` in the memory that its command buffer has for all of them.
+struct PushPayload {
+	MemoryRange<u8> bytes;
+	i64 offset;
+	i64 length;
+
+	@inline @noThrow PushPayload(MemoryRange<u8> bytes, i64 offset, i64 length) {
+		self.bytes = bytes;
+		self.offset = offset;
+		self.length = length;
+	}
+}
+
 /// Recorded sequence of validated `GpuCommand` operations ready for queue submission.
 /// Reusable across frames via `GpuCommandEncoder.finishInto()` with zero steady-state allocations.
 public class GpuCommandBuffer implements IIterable<GpuCommand> {
@@ -95,11 +108,11 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		return self.passDescs[i64(index)];
 	}
 
-	MemoryRange<u8> pushPayloadAt(i32 index) {
+	PushPayload pushPayloadAt(i32 index) {
 		if (index < 0 || i64(index) >= self.pushOffs.length) {
 			throw IndexError(i64(index), self.pushOffs.length);
 		}
-		return self.pushSlab.slice(self.pushOffs[i64(index)], self.pushLens[i64(index)]);
+		return PushPayload(self.pushSlab, self.pushOffs[i64(index)], self.pushLens[i64(index)]);
 	}
 
 	void copyFrom(Vector<GpuCommand> srcOps, Vector<RenderPassDesc> srcDescs, MemoryRange<u8> srcSlab, i64 srcUsed, Vector<i64> srcOffs, Vector<i64> srcLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {

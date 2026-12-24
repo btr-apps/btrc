@@ -21,14 +21,14 @@ const i64 MTL_ENC_BUFFER_OFFSET_ALIGN_MASK = 3;
 class MetalBindSlots {
 	MemoryRange<i64> bufIds;
 	MemoryRange<i64> bufOffsets;
-	Vector<MemoryRange<u8>?> pushBytes;
+	Vector<PushPayload?> pushBytes;
 	MemoryRange<i64> texIds;
 	MemoryRange<i64> sampIds;
 
 	MetalBindSlots() {
 		MemoryRange<i64> bIds = MemoryRange.allocate<i64>(MTL_ENC_MAX_BUFFER_SLOTS);
 		MemoryRange<i64> bOffs = MemoryRange.allocate<i64>(MTL_ENC_MAX_BUFFER_SLOTS);
-		Vector<MemoryRange<u8>?> pushes = Vector<MemoryRange<u8>?>(MTL_ENC_MAX_BUFFER_SLOTS);
+		Vector<PushPayload?> pushes = Vector<PushPayload?>(MTL_ENC_MAX_BUFFER_SLOTS);
 		for (i64 i = 0; i < MTL_ENC_MAX_BUFFER_SLOTS; i += 1) {
 			pushes.push(null);
 		}
@@ -77,9 +77,9 @@ void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots
 	MTLComputeCommandEncoder_setComputePipelineState(enc, pipe.pso);
 	for (i64 slot = 0; slot < MTL_ENC_MAX_BUFFER_SLOTS; slot += 1) {
 		u32 bit = u32(1) << u32(slot);
-		MemoryRange<u8>? pushData = slots.pushBytes[slot];
+		PushPayload? pushData = slots.pushBytes[slot];
 		if (pushData != null) {
-			MTLComputeCommandEncoder_setBytes_length_atIndex(enc, pushData, u64(slot));
+			MTLComputeCommandEncoder_setBytes_length_atIndex(enc, batch.stagePush(pushData), u64(pushData.length), u64(slot));
 			batch.everBoundBufMask |= bit;
 		} else {
 			i64 bid = slots.bufIds[slot];
@@ -254,9 +254,9 @@ void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots
 					if (sl < 0 || sl >= maxBindGroups) {
 						throw IndexError(i64(sl), i64(maxBindGroups));
 					}
-					MemoryRange<u8> payload = cmdBuf.pushPayloadAt(dataIdx);
+					PushPayload payload = cmdBuf.pushPayloadAt(dataIdx);
 					if (rState.isActive) {
-						rState.setPushConstants(sl, sm, payload);
+						rState.setPushConstants(batch, sl, sm, payload);
 					} else if ((sm & SHADER_STAGE_COMPUTE) != 0) {
 						if (sl >= i32(MTL_ENC_MAX_BUFFER_SLOTS)) {
 							overflowBufSlot = true;
