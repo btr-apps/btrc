@@ -610,7 +610,7 @@ import Library.Core.Bytes.ASCII;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.Core.Time.Clock;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
 	// 1. TileKey bit-width validation, equality, hashing, and injective packedKey.
