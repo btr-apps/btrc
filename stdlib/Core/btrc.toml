@@ -1,4 +1,0 @@
-[[generate]]
-module = "Library.Core.Text.UnicodeTables"
-schema = ["tables/unicode.btrd"]
-template = "tables/unicode_emit.btrd"
