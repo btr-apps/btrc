@@ -206,6 +206,55 @@ class Bag<T : IKey> {
 }
 """)
 
+    def test_a_struct_has_a_table_whose_keys_get_their_hash_from_another_type(self):
+        # Which constructor a struct gets depends on whether a field is an object, and a Map is a type only for a key.
+        self.shows(["0 2 0 1", "0 1", "3 2", "0 false 1"], 'Map<string, i64> given = {"a": 1, "b": 2};',
+                   'Map<Name, i64> names = {Name("a"): 1};',
+                   'Console.print(f"{Values().all.length} {Values(given).all.length} {Named().all.length} '
+                   '{Named(names).all.length}");',
+                   'Console.print(f"{Outer().values.all.length} '
+                   '{Outer(Values(given), Named(names)).named.all[Name("a")] || -1}");',
+                   'Console.print(f"{Kept<string, i64>("c", 3, given).all.length} '
+                   '{Kept<Name, i64>(Name("b"), 2, names).all.length}");',
+                   'Holder holder = Holder();',
+                   'Console.print(f"{holder.outer.values.all.length} {holder.kept.all[Name("k")] == null} '
+                   '{holder.kept.all.length}");',
+                   before="""struct Name {
+	public const string text;
+	public const string? more = null;
+	public Name(string text) { self.text = text; }
+}
+struct Values {
+	public const Map<string, i64> all;
+	public Values(Map<string, i64>? all = null) { self.all = all || Map<string, i64>(); }
+}
+struct Named {
+	public const Map<Name, i64> all;
+	public Named(Map<Name, i64>? all = null) { self.all = all || Map<Name, i64>(); }
+}
+struct Outer {
+	public const Values values;
+	public const Named named;
+	public Outer(Values? values = null, Named? named = null) {
+		self.values = values || Values();
+		self.named = named || Named();
+	}
+}
+struct Kept<K : IKey, V> {
+	public const Map<K, V> all;
+	public Kept(K key, V value, Map<K, V>? all = null) { self.all = all || Map<K, V>(); self.all[key] = value; }
+}
+class Holder {
+	public Outer outer;
+	public Kept<Name, Values> kept;
+	public Holder(Outer? outer = null) {
+		self.outer = outer || Outer();
+		self.kept = Kept<Name, Values>(Name("k"), Values());
+	}
+}
+
+""")
+
     def test_private_fields_take_part_in_another_package_too(self):
         self.shows(["true false", "true false"], *SPOT_LINES, before=SPOT.replace("public struct", "struct") + "\n")
         workspace = self.workspace("Gallery")

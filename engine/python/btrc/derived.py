@@ -48,32 +48,35 @@ def lacks(types, name: str, category: str | None, parts_fn) -> str:
     return ""
 
 
-def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) -> None:
-    """Adds transitively satisfied `@derives` categories onto a `UserType` or generic `Type`."""
-    vis = set() if visiting is None else visiting
-    if found.name in vis:
+def resolve_derived(types, found, parts_fn) -> None:
+    """Adds the categories that a type gets from its operators and from the values in it. That can ask for those of any
+    other type first, which are worked out then. A type that is asked for its own while that goes on has none yet."""
+    if found.name in types.deriving:
         return
-    vis.add(found.name)
+    types.deriving.add(found.name)
+    if found.shape is not None:
+        types.add_protocols(found)
     derives, parts = derivation(types, found, parts_fn)
     operators = types.language.operator_categories
     custom_ops = {cat for op, cat in operators.items() if defined(types, found.name, op)}
 
-    def has_cat(p: str, c: str, seen: set[str]) -> bool:
-        if p in seen or (t := types.get(p)) is None:
+    def has_cat(p: str, c: str) -> bool:
+        if (t := types.get(p)) is None:
             return False
         if c not in t.categories and (t.shape is not None or t.instance_of is not None):
-            resolve_derived(types, t, parts_fn, seen)
+            resolve_derived(types, t, parts_fn)
         return c in t.categories
 
     blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
     for reqs, gr, mf, makes in derives:
         if (reqs not in blocked and not (makes and gr in granted) and len(parts) >= mf
-                and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts)):
+                and all(all(has_cat(p, r) for r in reqs) for p in parts)):
             found.categories |= {gr}
             granted.add(gr)
         elif makes:
             found.functions = {op: each for op, each in found.functions.items() if not each[0].get("derived")}
     for op, (key, *_) in types.language.keys.items():
         needed = key_parts(types, found, op, parts_fn) if operators[op] in found.categories else None
-        if needed is not None and all(has_cat(each, key, set(vis)) for each in needed):
+        if needed is not None and all(has_cat(each, key) for each in needed):
             found.categories |= {key}
+    types.deriving.discard(found.name)
