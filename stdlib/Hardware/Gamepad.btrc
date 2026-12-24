@@ -355,14 +355,14 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 			throw InvalidArgumentError("gamepad name must not be empty");
 		}
 		GamepadDevice device = GamepadDevice(name, vendorId, productId, backend);
-		Handle<GamepadDevice> id = Handle<GamepadDevice>(self.devices.insert(device));
+		Handle<GamepadDevice> id = self.devices.insert(device);
 		device.handle = id;
 		self.connected.push(id);
 		return id;
 	}
 
 	public bool disconnect(Handle<GamepadDevice> id) {
-		GamepadDevice? dev = self.devices.remove(id.bits);
+		GamepadDevice? dev = self.devices.remove(id);
 		if (dev == null) {
 			return false;
 		}
@@ -372,7 +372,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	}
 
 	public GamepadDevice? device(Handle<GamepadDevice> id) {
-		return self.devices[id.bits];
+		return self.devices[id];
 	}
 
 	public Vector<Handle<GamepadDevice>> connectedIds() {
@@ -380,9 +380,9 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	}
 
 	private GamepadDevice requireDevice(Handle<GamepadDevice> id) {
-		GamepadDevice? dev = self.devices[id.bits];
+		GamepadDevice? dev = self.devices[id];
 		if (dev == null) {
-			throw StateError("the gamepad is not connected");
+			throw StateError(f"gamepad {id} is not connected");
 		}
 		return dev;
 	}
@@ -441,7 +441,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	}
 
 	public GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone, DeadzoneMode mode) {
-		GamepadDevice? dev = self.devices[id.bits];
+		GamepadDevice? dev = self.devices[id];
 		if (dev == null) {
 			return null;
 		}
