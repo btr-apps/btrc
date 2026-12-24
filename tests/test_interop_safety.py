@@ -205,8 +205,8 @@ class LateCallbacks(Interop):
             # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles.
             self.prints(
                 ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
-                "class Pair {\n\tpublic Pair? other = null;\n\tpublic i32 own = 5;\n}\n\n"
-                "i32 take(Pair pair) {\n\tVector<Pair> two = [pair, pair];\n\treturn two[1].own;\n}\n\n"
+                "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
+                "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
                 "void main() {\n\tPair pair = Pair();\n\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
                 "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 2000; n += 1) {\n"
                 "\t\t\tif (n % 8 == 0) {\n\t\t\t\tPair lost = Pair();\n\t\t\t\tlost.other = lost;\n\t\t\t}\n"

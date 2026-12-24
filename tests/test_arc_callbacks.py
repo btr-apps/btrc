@@ -63,7 +63,7 @@ calls = [
 """
 LOOP = """
 import Ticks.Raw;
-class Ends { public static i64 count = 0; public static string last = ""; }
+class Ends { public static i64 count = 0; }
 class Loop { public Loop? next = null; public i64 n = 0; }
 class Loud extends Loop { ~Loud() { Ends.count += 1; } }
 void lose() {
@@ -223,36 +223,39 @@ class CallbackCycles(unittest.TestCase):
         """)
 
     def test_a_weak_reference_of_a_thread_is_empty_once_the_destructors_of_a_cycle_run(self):
-        # The destructor waits for a call on another thread, which asks for the object. One without a cycle is gone then.
-        self.prints(["gone gone", "gone gone"], """
+        # The destructor waits for a call on another thread, which asks for the object. Without a cycle it is gone then.
+        self.prints(["thread true, field true", "thread true, field true"], """
+        class Gone { public static bool forThread = false; public static bool forField = false; }
         class Item {
             public Item? me = null;
             @weak public Item? seen = null;
             public Function<void()>? ask = null;
-            public string own = "";
             ~Item() {
                 Function<void()>? ask = self.ask;
                 try { if (ask != null) { ask(); } } catch (IError e) {}
                 Item? same = self.seen;
-                Ends.last = f"{Ends.last} {same == null ? "gone" : "there"}";
+                Gone.forField = same == null;
             }
         }
-        Tick watch(bool cycle) {
+        Item prepare(bool cycle) {
             Item item = Item();
             item.seen = item;
             item.ask = () => tick_again();
             if (cycle) { item.me = item; }
-            Tick tick = Tick((i32 n) => { Ends.last = @weak(item) == null ? "gone" : "there"; });
-            tick_there(tick, 0);
-            ticks_end();
-            return tick;
+            return item;
         }
+        Tick watch(Item item) { return Tick((i32 n) => { Item? one = @weak(item); Gone.forThread = one == null; }); }
         void main() {
             for (i64 round = 0; round < 2; round += 1) {
-                Tick tick = watch(round == 1);
-                i64 some = Runtime.collectCycles();
-                Console.print(Ends.last);
-                tick.close();
+                Item? item = prepare(round == 1);
+                Tick tick = watch(item);
+                try {
+                    tick_there(tick, 0);
+                    ticks_end();
+                    item = null;
+                    i64 some = Runtime.collectCycles();
+                    Console.print(f"thread {Gone.forThread}, field {Gone.forField}");
+                } finally { tick.close(); }
             }
         }
         """)
