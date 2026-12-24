@@ -8,8 +8,11 @@ From the repository root:
 
 from __future__ import annotations
 
+import array
 import contextlib
+import glob
 import os
+import re
 import subprocess
 import sys
 import time
@@ -35,6 +38,15 @@ NODES = {
 MODULES = ("protocol-native", "metadata", "spa-node-factory", "client-node", "adapter", "link-factory", "access")
 
 
+def newest(test: unittest.TestCase, pattern: str) -> Path:
+    """The program of the latest version among those in the Nix store that match."""
+    found = [Path(path) for path in glob.glob(pattern)]
+    if not found:
+        native_sdks._missing(test, f"program in its Nix store ({pattern})")
+    # /nix/store/<hash>-pipewire-1.6.11/bin/pipewire
+    return max(found, key=lambda path: [int(number) for number in re.findall(r"\d+", path.parts[3].partition("-")[2])])
+
+
 def node(name: str) -> str:
     return f'{{ factory.name = support.null-audio-sink node.name = {name} node.description = "{name}" {NODES[name]} object.linger = true }}'
 
@@ -47,6 +59,9 @@ CONFIGURATION = "\n".join([
     f"context.modules = [ {' '.join(f'{{ name = libpipewire-module-{m} }}' for m in MODULES)} ]",
     f"context.objects = [ {{ factory = metadata args = {{ metadata.name = default }} }} "
     f"{' '.join(f'{{ factory = adapter args = {node(n)} }}' for n in NODES)} ]", ""])
+
+# The session manager leaves the real sound cards, Bluetooth and cameras alone.
+SESSION = "wireplumber.profiles = { main = { hardware.audio = disabled hardware.bluetooth = disabled hardware.video-capture = disabled } }\n"
 
 # Plays a level of its own on each channel, and counts the blocks in which every input channel has the level of the output
 # channel that it is wired to. `rounds` makes every 40th block late.
@@ -122,15 +137,16 @@ class PipeWireTests(Program):
     @contextlib.contextmanager
     def daemon(self) -> Iterator[None]:
         """Runs PipeWire and its session manager for this test alone. `$PIPEWIRE_PID` is the daemon's process."""
-        pipewire, wireplumber = (native_sdks._found(p) or native_sdks._missing(self, f"program in its Nix store ({p})")
-                                 for p in (PIPEWIRE, WIREPLUMBER))
+        pipewire, wireplumber = newest(self, PIPEWIRE), newest(self, WIREPLUMBER)
         with TemporaryDirectory() as raw, contextlib.ExitStack() as running:
             folder = Path(raw)
             (folder / "test.conf").write_text(CONFIGURATION)
+            (folder / "wireplumber/wireplumber.conf.d").mkdir(parents=True)
+            (folder / "wireplumber/wireplumber.conf.d/test.conf").write_text(SESSION)
             own = {"XDG_RUNTIME_DIR": raw, "PIPEWIRE_RUNTIME_DIR": raw, "XDG_STATE_HOME": raw, "XDG_CONFIG_HOME": raw,
-                   "PATH": f"{pipewire.parent}:{os.environ['PATH']}"}
+                   "XDG_DATA_DIRS": str(wireplumber.parents[1] / "share"), "PATH": f"{pipewire.parent}:{os.environ['PATH']}"}
             environment = {k: v for k, v in os.environ.items() if k != "DBUS_SESSION_BUS_ADDRESS"} | own
-            for command in ([pipewire, "-c", folder / "test.conf"], [wireplumber, "-p", "policy"]):
+            for command in ([pipewire, "-c", folder / "test.conf"], [wireplumber]):
                 process = subprocess.Popen(command, env=environment | {"HOME": raw}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 running.callback(process.wait)
                 running.callback(process.kill)
@@ -141,6 +157,9 @@ class PipeWireTests(Program):
 
     def test_a_card_that_plays_and_records_runs_in_one_callback(self):
         with self.daemon():
+            # Older session managers make what a sink plays the default input, which is no input of a device.
+            subprocess.run(["pw-metadata", "0", "default.configured.audio.source", '{ "name": "test-source" }', "Spa:String:JSON"],
+                           check=True, timeout=10, stdout=subprocess.DEVNULL)
             for channel in range(4):
                 subprocess.run(["pw-link", f"card-out:monitor_AUX{channel}", f"card-in:input_AUX{channel}"], check=True, timeout=10)
             lines = self.run_lines(LEVELS + """
@@ -245,6 +264,90 @@ void main() {
 """.replace("SOURCE", node("test-source").replace('"', '\\"')))
         self.assertEqual(lines, ["true the input has a clock of its own and is resampled to the output's", "true true", "true",
                                  "true test-sink", "true", "true 0"])
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "PipeWire and ALSA are Linux's")
+class AlsaTests(Program):
+    def test_input_and_output_of_one_device_go_through_the_callback_in_order(self):
+        with TemporaryDirectory() as raw:
+            folder = Path(raw)
+            recorded = array.array("f", (sign * n / 100000 for n in range(1, 60001) for sign in (1, -1)))
+            (folder / "in").write_bytes(recorded.tobytes())
+            # ALSA's file plugin over its null device: no sound card, and no microphone.
+            (folder / "asound.conf").write_text(
+                "pcm.nothing { type null }\npcm.files { type asym\n"
+                f'  playback.pcm {{ type file slave.pcm nothing file "{raw}/out" format raw }}\n'
+                f'  capture.pcm {{ type file slave.pcm nothing file "/dev/null" infile "{raw}/in" format raw }} }}\n')
+            with unittest.mock.patch.dict(os.environ, {"ALSA_CONFIG_PATH": f"{raw}/asound.conf"}):
+                lines = self.run_lines("""import Library.Audio.Devices.AlsaBackend;
+
+/// Plays what it records, the two channels exchanged.
+class Swap implements IAudioCallback {
+	public Atomic<i64> frames = Atomic<i64>(0);
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		for (i64 c = 0; c < outputs.length; c += 1) {
+			i64 from = inputs.length - 1 - c;
+			if (from >= 0 && from < inputs.length) {
+				outputs[c].tryCopyRange(0, inputs[from], 0, block.frames);
+			}
+		}
+		self.frames.add(block.frames);
+	}
+}
+
+/// ALSA with one device, which no sound card has.
+class FileBackend implements IAudioDeviceBackend {
+	AlsaBackend alsa = AlsaBackend();
+
+	@realtime public AudioBackendKind kind { get => AudioBackendKind.Alsa; }
+	public string name { get => self.alsa.name; }
+
+	public Vector<AudioDevice> devices() {
+		AudioDeviceChannels pair = AudioDeviceChannels(["1", "2"], [48000.0], 48000.0, 256, 64, 4096, true);
+		return [AudioDevice("files", "files", pair, pair)];
+	}
+
+	public i64 deviceVersion() {
+		return 1;
+	}
+
+	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
+		return self.alsa.runsTogether(output, input, sampleRate);
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		return self.alsa.open(request);
+	}
+}
+
+void main() {
+	Swap swap = Swap();
+	AudioStream stream = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256), swap);
+	try {
+		stream.start();
+		while (swap.frames.get() < 50000 && stream.state == AudioStreamState.Running) {
+			Clock.sleepMillis(1);
+		}
+		stream.stop();
+		Console.print(f"{stream.bufferFrames} {stream.outputLatency} {stream.conversions.length} {swap.frames.get() >= 50000}");
+	} finally {
+		stream.close();
+	}
+}
+""")
+            played = array.array("f")
+            whole = (folder / "out").read_bytes()
+            played.frombytes(whole[:len(whole) // 8 * 8])
+        block, latency, conversions, enough = lines[0].split()
+        self.assertEqual([block, conversions, enough], ["256", "0", "true"])
+        # The silence that keeps the output from running dry comes first, then every frame once. A stream fades in, so the
+        # first 10 ms are quieter.
+        start = 2 * int(latency)
+        self.assertEqual(set(played[:start]), {0.0})
+        self.assertEqual([-v for v in played[start + 960:start + 80000]], list(recorded[960:80000]))
 
 
 if __name__ == "__main__":
