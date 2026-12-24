@@ -485,6 +485,9 @@ public class HidDeviceInfo {
 }
 
 /// Pluggable low-level HID transport implemented by OS providers or `VirtualHidTransport`.
+///
+/// Input reports start with their report ID only when the device numbers its reports. Output reports always start
+/// with one, zero on a device that does not. Feature report payloads never include the ID.
 public interface IHidTransport {
 	/// Returns a copy of the device's raw HID report descriptor bytes.
 	MemoryRange<u8> readDescriptor();

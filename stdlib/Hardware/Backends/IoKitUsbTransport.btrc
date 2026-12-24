@@ -1,272 +1,292 @@
-//! macOS IOKit USB (`IOKit/IOKitLib.h`, `IOKit/IOCFPlugIn.h`, `IOKit/usb/IOUSBLib.h`) backend
-//! implementing `IUsbTransport` and `IUsbProvider` with `IOUSBInterfaceInterface` COM vtable bulk I/O.
+//! macOS IOKit USB (`IOKit/IOKitLib.h`, `IOKit/usb/IOUSBLib.h`) backend implementing `IUsbTransport` and
+//! `IUsbProvider` over the `IOUSBDeviceInterface182` and `IOUSBInterfaceInterface190` function tables.
 
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.RawIoKitUsb;
 import Library.Hardware.Usb;
 
-IoKitRef? readUsbRegProp(IoObject entry, string key) {
-	IoKitRef? cfKey = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8());
-	if (cfKey == null) {
-		return null;
-	}
-	return IORegistryEntryCreateCFProperty(entry, cfKey, null, 0);
+/// `kIOUSBTransactionTimeout` (`0xe0004051`) as the signed value `IOReturn` holds.
+const i32 USB_TRANSACTION_TIMEOUT = -536854447;
+const u8 IOKIT_DIRECTION_IN = 1;
+
+IoKitRef? readUsbProp(IoObject entry, string key) {
+	IoKitRef? name = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8());
+	return name != null ? IORegistryEntryCreateCFProperty(entry, name, null, 0) : null;
 }
 
 string readUsbStringProp(IoObject entry, string key) {
-	IoKitRef? prop = readUsbRegProp(entry, key);
+	IoKitRef? prop = readUsbProp(entry, key);
 	if (prop == null || CFGetTypeID(prop) != CFStringGetTypeID()) {
 		return "";
 	}
-	string? s = NSString_UTF8String(prop);
-	return s != null ? s : "";
+	string? text = NSString_UTF8String(prop);
+	return text != null ? text : "";
 }
 
-i64 readUsbIntProp(IoObject entry, string key, i64 fallback = 0) {
-	IoKitRef? prop = readUsbRegProp(entry, key);
+i64 readUsbIntProp(IoObject entry, string key) {
+	IoKitRef? prop = readUsbProp(entry, key);
 	if (prop == null || CFGetTypeID(prop) != CFNumberGetTypeID()) {
-		return fallback;
+		return 0;
 	}
 	return NSNumber_integerValue(prop);
 }
 
-UsbSpeed mapIoKitUsbSpeed(i64 rawSpeed) {
-	switch (rawSpeed) {
-		case 0:
-			return UsbSpeed.Low;
-		case 1:
-			return UsbSpeed.Full;
+Vector<IoObject> matchingUsbServices(string className) {
+	Vector<IoObject> found = Vector<IoObject>();
+	IoKitRef? matching = IOServiceMatching(className);
+	if (matching == null) {
+		return found;
+	}
+	IoObject? services = IOServiceGetMatchingServices(kIOMainPortDefault(), matching);
+	if (services == null) {
+		return found;
+	}
+	// The iterator ends with a null port, the only handle whose retain count is zero.
+	IoObject entry = IOIteratorNext(services);
+	while (IOObjectGetRetainCount(entry) != 0) {
+		found.push(entry);
+		entry = IOIteratorNext(services);
+	}
+	return found;
+}
+
+/// Maps the registry's `USBSpeed` (`tIOUSBHostConnectionSpeed`) to `UsbSpeed`.
+UsbSpeed usbSpeedFromRegistry(i64 connectionSpeed) {
+	switch (connectionSpeed) {
 		case 2:
-			return UsbSpeed.High;
+			return UsbSpeed.Low;
 		case 3:
-			return UsbSpeed.Super;
+			return UsbSpeed.High;
 		case 4:
+			return UsbSpeed.Super;
+		case 5:
+			return UsbSpeed.SuperPlus;
+		case 6:
 			return UsbSpeed.SuperPlus;
 		default:
 			return UsbSpeed.Full;
 	}
 }
 
-/// Active claimed macOS `IOUSBInterfaceInterface` handle paired with its endpoint->pipeRef lookup table.
-class IoKitClaimedInterface {
-	public IoPlugInHandle? plugIn;
-	public IoUsbInterface? intf;
-	public Map<u8, u8> endpointToPipe;
+IoKitRef requireUuid(IoKitRef? uuid) {
+	if (uuid == null) {
+		throw StateError("IOKit USB: CFUUIDGetConstantUUIDWithBytes returned null");
+	}
+	return uuid;
+}
 
-	public IoKitClaimedInterface(@closes IoPlugInHandle plugIn, IoUsbInterface intf, Map<u8, u8> endpointToPipe) {
-		self.plugIn = plugIn;
-		self.intf = intf;
-		self.endpointToPipe = endpointToPipe;
+/// Loads the IOKit plug-in of `service` for `clientType`.
+IoPlugInHandle loadUsbPlugIn(IoObject service, IoKitRef? clientType) {
+	// kIOCFPlugInInterfaceID
+	IoKitRef? plugInType = CFUUIDGetConstantUUIDWithBytes(null, 0xC2, 0x44, 0xE8, 0x58, 0x10, 0x9C, 0x11, 0xD4, 0x91, 0xD4, 0x00, 0x50, 0xE4, 0xC6, 0x42, 0x6F);
+	MemoryRange<i32> score = MemoryRange.allocate<i32>(1);
+	IoPlugInHandle? plugIn = IOCreatePlugInInterfaceForService(service, requireUuid(clientType), requireUuid(plugInType), score);
+	if (plugIn == null) {
+		throw StateError("IOKit USB: IOCreatePlugInInterfaceForService returned no plug-in");
+	}
+	return plugIn;
+}
+
+/// Returns the device function table of `service`; the caller releases it with `usbDevRelease`.
+IoUsbDevice queryUsbDevice(IoObject service) {
+	// kIOUSBDeviceUserClientTypeID, kIOUSBDeviceInterfaceID182
+	IoKitRef? clientType = CFUUIDGetConstantUUIDWithBytes(null, 0x9D, 0xC7, 0xB7, 0x80, 0x9E, 0xC0, 0x11, 0xD4, 0xA5, 0x4F, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
+	IoKitRef? interfaceId = CFUUIDGetConstantUUIDWithBytes(null, 0x15, 0x2F, 0xC4, 0x96, 0x48, 0x91, 0x11, 0xD5, 0x9D, 0x52, 0x00, 0x0A, 0x27, 0x80, 0x1E, 0x86);
+	IoPlugInHandle plugIn = loadUsbPlugIn(service, clientType);
+	try {
+		return ioPlugInQueryUsbDevice(plugIn, CFUUIDGetUUIDBytes(requireUuid(interfaceId)));
+	} finally {
+		plugIn.close();
+	}
+}
+
+/// Returns the interface function table of `service`; the caller releases it with `usbIntfRelease`.
+IoUsbInterface queryUsbInterface(IoObject service) {
+	// kIOUSBInterfaceUserClientTypeID, kIOUSBInterfaceInterfaceID190
+	IoKitRef? clientType = CFUUIDGetConstantUUIDWithBytes(null, 0x2D, 0x97, 0x86, 0xC6, 0x9E, 0xF3, 0x11, 0xD4, 0xAD, 0x51, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
+	IoKitRef? interfaceId = CFUUIDGetConstantUUIDWithBytes(null, 0x8F, 0xDB, 0x84, 0x55, 0x74, 0xA6, 0x11, 0xD6, 0x97, 0xB1, 0x00, 0x30, 0x65, 0xD3, 0x60, 0x8E);
+	IoPlugInHandle plugIn = loadUsbPlugIn(service, clientType);
+	try {
+		return ioPlugInQueryUsbInterface(plugIn, CFUUIDGetUUIDBytes(requireUuid(interfaceId)));
+	} finally {
+		plugIn.close();
+	}
+}
+
+@noThrow void releaseUsbDevice(IoUsbDevice device) {
+	try {
+		usbDevRelease(device);
+	} catch (IError ignored) {}
+}
+
+/// One endpoint of a claimed interface: its pipe index and whether reads on it can time out.
+class IoKitPipe {
+	public IoUsbInterface owner;
+	public u8 pipeRef;
+	public bool isBulk;
+
+	public IoKitPipe(IoUsbInterface owner, u8 pipeRef, bool isBulk) {
+		self.owner = owner;
+		self.pipeRef = pipeRef;
+		self.isBulk = isBulk;
+	}
+}
+
+/// Open `IOUSBInterfaceInterface190` with the pipes of its endpoints, keyed by endpoint address.
+class IoKitClaimedInterface {
+	IoUsbInterface? table;
+	public Map<u8, IoKitPipe> pipes;
+
+	public IoKitClaimedInterface(IoObject service) {
+		IoUsbInterface opened = queryUsbInterface(service);
+		Map<u8, IoKitPipe> byAddress = Map<u8, IoKitPipe>();
+		self.table = opened;
+		self.pipes = byAddress;
+		usbIntfOpen(opened);
+		u8 count = usbIntfGetNumEndpoints(opened);
+		for (u8 pipe = 1; pipe <= count; pipe += 1) {
+			var (direction, number, transferType, _maxPacket, _interval) = usbIntfGetPipeProps(opened, pipe);
+			u8 address = u8((number & 0x0F) | (direction == IOKIT_DIRECTION_IN ? 0x80 : 0x00));
+			byAddress[address] = IoKitPipe(opened, pipe, transferType == u8(UsbTransferType.Bulk));
+		}
+	}
+
+	~IoKitClaimedInterface() {
+		self.release();
 	}
 
 	@noThrow public void release() {
-		IoUsbInterface? iface = self.intf;
-		self.intf = null;
-		if (iface != null) {
-			try {
-				usbIntfClose(iface);
-			} catch (IError ignored) {}
-			try {
-				usbIntfRelease(iface);
-			} catch (IError ignored) {}
-		}
-		IoPlugInHandle? plug = self.plugIn;
-		self.plugIn = null;
-		if (plug != null) {
-			plug.close();
+		IoUsbInterface? opened = self.table;
+		self.table = null;
+		if (opened == null) {
+			return;
 		}
 		try {
-			self.endpointToPipe.clear();
+			usbIntfClose(opened);
+		} catch (IError notOpen) {}
+		try {
+			usbIntfRelease(opened);
 		} catch (IError ignored) {}
 	}
 }
 
-/// Live macOS IOKit USB transport implementing `IUsbTransport` via `IOCreatePlugInInterfaceForService` + `IOUSBInterfaceInterface`.
+/// Live macOS IOKit USB transport implementing `IUsbTransport`.
 public class IoKitUsbTransport implements IUsbTransport {
 	IoObject? service;
-	u64 entryId;
 	i64 locationId;
-	u8 activeConfig = 0;
 	Map<u8, IoKitClaimedInterface> claimed;
-	bool closed = false;
 
-	public IoKitUsbTransport(IoObject service, u64 entryId, i64 locationId) {
+	IoKitUsbTransport(IoObject service) {
 		self.service = service;
-		self.entryId = entryId;
-		self.locationId = locationId;
+		self.locationId = readUsbIntProp(service, "locationID");
 		self.claimed = Map<u8, IoKitClaimedInterface>();
 	}
 
-	private void requireOpen() {
-		if (self.closed) {
-			throw StateError("IoKitUsbTransport is closed");
-		}
+	~IoKitUsbTransport() {
+		self.closeTransport();
 	}
 
-	private IoObject? findInterfaceService(u8 interfaceNumber) {
-		IoKitRef? matching = IOServiceMatching("IOUSBHostInterface");
-		if (matching == null) {
-			return null;
+	private IoObject requireService() {
+		IoObject? svc = self.service;
+		if (svc == null) {
+			throw StateError("IoKitUsbTransport is closed");
 		}
-		IoObject? iter = IOServiceGetMatchingServices(kIOMainPortDefault(), matching);
-		if (iter == null) {
-			return null;
-		}
-		i64 guard = 0;
-		while (guard < 4096) {
-			IoObject entry = IOIteratorNext(iter);
-			if (IOObjectGetRetainCount(entry) == 0) {
-				break;
-			}
-			i64 loc = readUsbIntProp(entry, "locationID", -1);
-			i64 num = readUsbIntProp(entry, "bInterfaceNumber", -1);
-			if (loc == self.locationId && num == i64(interfaceNumber)) {
-				return entry;
-			}
-			guard += 1;
-		}
-		return null;
+		return svc;
 	}
 
 	public void setConfiguration(u8 configValue) {
-		self.requireOpen();
-		self.activeConfig = configValue;
+		IoUsbDevice device = queryUsbDevice(self.requireService());
+		try {
+			usbDevOpen(device);
+			try {
+				usbDevSetConfiguration(device, configValue);
+			} finally {
+				usbDevClose(device);
+			}
+		} finally {
+			releaseUsbDevice(device);
+		}
 	}
 
 	public void claimInterface(u8 interfaceNumber) {
-		self.requireOpen();
+		self.requireService();
 		if (self.claimed.has(interfaceNumber)) {
 			return;
 		}
-		IoObject? ifSvc = self.findInterfaceService(interfaceNumber);
-		if (ifSvc == null) {
-			throw HardwareNotFoundError(f"IoKitUsbTransport: USB interface {interfaceNumber} not found for entry {self.entryId}");
-		}
-		// kIOUSBInterfaceUserClientTypeID, kIOCFPlugInInterfaceID, kIOUSBInterfaceInterfaceID100
-		IoKitRef? userClientType = CFUUIDGetConstantUUIDWithBytes(null, 0x2D, 0x97, 0x86, 0xC6, 0x9E, 0xF3, 0x11, 0xD4, 0xAD, 0x51, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
-		IoKitRef? plugInType = CFUUIDGetConstantUUIDWithBytes(null, 0xC2, 0x44, 0xE8, 0x58, 0x10, 0x9C, 0x11, 0xD4, 0x91, 0xD4, 0x00, 0x50, 0xE4, 0xC6, 0x42, 0x6F);
-		IoKitRef? usbIntfType = CFUUIDGetConstantUUIDWithBytes(null, 0x73, 0xC9, 0x7A, 0xE8, 0x9E, 0xF3, 0x11, 0xD4, 0xB1, 0xD0, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
-		if (userClientType == null || plugInType == null || usbIntfType == null) {
-			throw StateError("IoKitUsbTransport.claimInterface: failed to resolve CoreFoundation USB UUIDs");
-		}
-		MemoryRange<i32> score = MemoryRange.allocate<i32>(1);
-		IoPlugInHandle? plugOpt = IOCreatePlugInInterfaceForService(ifSvc, userClientType, plugInType, score);
-		if (plugOpt == null) {
-			throw StateError(f"IoKitUsbTransport.claimInterface: IOCreatePlugInInterfaceForService failed for interface {interfaceNumber}");
-		}
-		IoPlugInHandle plug = plugOpt;
-		IoUsbInterface? usbIntf = null;
-		bool opened = false;
-		Map<u8, u8>? epMap = null;
-		try {
-			CfUuidBytes intfUuid = CFUUIDGetUUIDBytes(usbIntfType);
-			usbIntf = ioPlugInQueryUsbInterface(plug, intfUuid);
-			usbIntfOpen(usbIntf);
-			opened = true;
-			Map<u8, u8> map = Map<u8, u8>();
-			u8 numEps = usbIntfGetNumEndpoints(usbIntf);
-			for (u8 pipe = 1; pipe <= numEps; pipe += 1) {
-				try {
-					var (dir, num, xferType, maxPkt, interval) = usbIntfGetPipeProps(usbIntf, pipe);
-					u8 epAddr = u8((num & 0x0F) | (dir == 1 ? 0x80 : 0x00));
-					map[epAddr] = pipe;
-				} catch (IError ignored) {}
+		for entry in matchingUsbServices("IOUSBHostInterface") {
+			if (readUsbIntProp(entry, "locationID") == self.locationId && readUsbIntProp(entry, "bInterfaceNumber") == i64(interfaceNumber)) {
+				self.claimed[interfaceNumber] = IoKitClaimedInterface(entry);
+				return;
 			}
-			epMap = map;
-		} catch (IError e) {
-			if (usbIntf != null) {
-				if (opened) {
-					try {
-						usbIntfClose(usbIntf);
-					} catch (IError ignored) {}
-				}
-				try {
-					usbIntfRelease(usbIntf);
-				} catch (IError ignored) {}
-			}
-			plug.close();
-			throw e;
 		}
-		if (usbIntf == null || epMap == null) {
-			plug.close();
-			throw StateError("IoKitUsbTransport.claimInterface: failed to open IOUSBInterfaceInterface");
-		}
-		self.claimed[interfaceNumber] = IoKitClaimedInterface(plug, usbIntf, epMap);
+		throw HardwareNotFoundError(f"IoKitUsbTransport: the device has no USB interface {interfaceNumber}");
 	}
 
 	public void releaseInterface(u8 interfaceNumber) {
-		self.requireOpen();
+		self.requireService();
 		IoKitClaimedInterface? entry = self.claimed.remove(interfaceNumber);
 		if (entry != null) {
 			entry.release();
 		}
 	}
 
-	private (IoUsbInterface, u8)? resolveEndpointPipe(u8 endpointAddress) {
-		for _ifNum, entry in self.claimed {
-			IoUsbInterface? iface = entry.intf;
-			if (iface != null && entry.endpointToPipe.has(endpointAddress)) {
-				u8? pipe = entry.endpointToPipe[endpointAddress];
-				if (pipe != null) {
-					return (iface, pipe);
-				}
+	private IoKitPipe requirePipe(u8 endpointAddress) {
+		self.requireService();
+		for _number, entry in self.claimed {
+			IoKitPipe? pipe = entry.pipes[endpointAddress];
+			if (pipe != null) {
+				return pipe;
 			}
 		}
-		return null;
+		throw StateError(f"IoKitUsbTransport: endpoint {endpointAddress} is not on a claimed interface");
 	}
 
+	/// Reads one transfer. IOKit cannot time out an interrupt endpoint, so a read on one waits for the device.
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
-		self.requireOpen();
+		IoKitPipe pipe = self.requirePipe(endpointAddress);
 		if (maxLength <= 0) {
 			return null;
 		}
-		var resolved = self.resolveEndpointPipe(endpointAddress);
-		if (resolved == null) {
-			throw StateError(f"IoKitUsbTransport.bulkTransferIn: endpoint {endpointAddress} is not on any claimed interface");
-		}
-		var (iface, pipeRef) = resolved;
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxLength);
-		MemoryRange<u32> ioSize = MemoryRange.allocate<u32>(1);
-		ioSize[0] = u32(maxLength);
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(maxLength);
+		MemoryRange<u32> size = MemoryRange.allocate<u32>(1);
+		size[0] = u32(maxLength);
 		try {
-			usbIntfReadPipe(iface, pipeRef, buf, ioSize);
-			i64 got = Math.min(i64(ioSize[0]), maxLength);
-			if (got <= 0) {
-				return null;
+			if (pipe.isBulk) {
+				usbIntfReadPipeTimeout(pipe.owner, pipe.pipeRef, raw, size, USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
+			} else {
+				usbIntfReadPipe(pipe.owner, pipe.pipeRef, raw, size);
 			}
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(got);
-			out.copyRange(0, buf, 0, got);
-			return out;
-		} catch (PlatformError ignored) {
+		} catch (PlatformError e) {
+			if (e.code != USB_TRANSACTION_TIMEOUT) {
+				throw e;
+			}
+			usbIntfClearPipeStallBothEnds(pipe.owner, pipe.pipeRef);
 			return null;
 		}
+		i64 got = i64(size[0]);
+		return got > 0 ? raw.slice(0, got) : null;
 	}
 
 	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
-		self.requireOpen();
+		IoKitPipe pipe = self.requirePipe(endpointAddress);
 		if (payload.isEmpty) {
 			return 0;
 		}
-		var resolved = self.resolveEndpointPipe(endpointAddress);
-		if (resolved == null) {
-			throw StateError(f"IoKitUsbTransport.bulkTransferOut: endpoint {endpointAddress} is not on any claimed interface");
-		}
-		var (iface, pipeRef) = resolved;
-		usbIntfWritePipe(iface, pipeRef, payload, u32(payload.length));
+		usbIntfWritePipe(pipe.owner, pipe.pipeRef, payload, u32(payload.length));
 		return payload.length;
 	}
 
 	@noThrow public void closeTransport() {
-		if (!self.closed) {
-			self.closed = true;
-			self.service = null;
-			try {
-				for _ifNum, entry in self.claimed {
-					entry.release();
-				}
-				self.claimed.clear();
-			} catch (IError ignored) {}
+		if (self.service == null) {
+			return;
 		}
+		self.service = null;
+		try {
+			for _number, entry in self.claimed {
+				entry.release();
+			}
+			self.claimed.clear();
+		} catch (IError ignored) {}
 	}
 }
 
@@ -277,80 +297,66 @@ public class IoKitUsbProvider implements IUsbProvider {
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.IoKit; }
 	public string name { get => "IOKit USB"; }
 
-	private static UsbDeviceInfo describeUsbEntry(IoObject entry) {
-		i64 loc = readUsbIntProp(entry, "locationID", 0);
-		i64 addr = readUsbIntProp(entry, "USB Address", 0);
-		i64 vid = readUsbIntProp(entry, "idVendor", 0);
-		i64 pid = readUsbIntProp(entry, "idProduct", 0);
-		i64 bcdUsb = readUsbIntProp(entry, "bcdUSB", 0x0200);
-		i64 bcdDev = readUsbIntProp(entry, "bcdDevice", 0);
-		i64 cls = readUsbIntProp(entry, "bDeviceClass", 0);
-		i64 sub = readUsbIntProp(entry, "bDeviceSubClass", 0);
-		i64 proto = readUsbIntProp(entry, "bDeviceProtocol", 0);
-		i64 mp0 = readUsbIntProp(entry, "bMaxPacketSize0", 64);
-		i64 numCfg = readUsbIntProp(entry, "bNumConfigurations", 1);
-		i64 spd = readUsbIntProp(entry, "USBSpeed", 1);
-		string mfg = readUsbStringProp(entry, "USB Vendor Name");
-		string prod = readUsbStringProp(entry, "USB Product Name");
-		string serial = readUsbStringProp(entry, "USB Serial Number");
-		u8 busNum = u8((loc >> 24) & 0xFF);
-		return UsbDeviceInfo(busNum, u8(addr & 0xFF), u16(vid & 0xFFFF), u16(pid & 0xFFFF), u16(bcdUsb & 0xFFFF), u16(bcdDev & 0xFFFF), u8(cls & 0xFF), u8(sub & 0xFF), u8(proto & 0xFF), u8(mp0 & 0xFF), u8(numCfg & 0xFF), mapIoKitUsbSpeed(spd), mfg, prod, serial);
+	private static UsbDeviceInfo describe(IoObject entry) {
+		u8 bus = u8((readUsbIntProp(entry, "locationID") >> 24) & 0xFF);
+		u8 address = u8(readUsbIntProp(entry, "USB Address") & 0xFF);
+		u16 vendor = u16(readUsbIntProp(entry, "idVendor") & 0xFFFF);
+		u16 product = u16(readUsbIntProp(entry, "idProduct") & 0xFFFF);
+		u16 usbVersion = u16(readUsbIntProp(entry, "bcdUSB") & 0xFFFF);
+		u16 deviceVersion = u16(readUsbIntProp(entry, "bcdDevice") & 0xFFFF);
+		u8 deviceClass = u8(readUsbIntProp(entry, "bDeviceClass") & 0xFF);
+		u8 subClass = u8(readUsbIntProp(entry, "bDeviceSubClass") & 0xFF);
+		u8 protocol = u8(readUsbIntProp(entry, "bDeviceProtocol") & 0xFF);
+		u8 maxPacket = u8(readUsbIntProp(entry, "bMaxPacketSize0") & 0xFF);
+		u8 configurations = u8(readUsbIntProp(entry, "bNumConfigurations") & 0xFF);
+		UsbSpeed speed = usbSpeedFromRegistry(readUsbIntProp(entry, "USBSpeed"));
+		return UsbDeviceInfo(bus, address, vendor, product, usbVersion, deviceVersion, deviceClass, subClass, protocol, maxPacket, configurations, speed, readUsbStringProp(entry, "USB Vendor Name"), readUsbStringProp(entry, "USB Product Name"), readUsbStringProp(entry, "USB Serial Number"));
 	}
 
 	public Vector<UsbDeviceInfo> enumerateDevices() {
 		Vector<UsbDeviceInfo> out = Vector<UsbDeviceInfo>();
-		IoKitRef? matching = IOServiceMatching("IOUSBHostDevice");
-		if (matching == null) {
-			return out;
+		for entry in matchingUsbServices("IOUSBHostDevice") {
+			out.push(IoKitUsbProvider.describe(entry));
 		}
+		return out;
+	}
+
+	private static IoObject findDevice(UsbDeviceInfo info) {
+		for entry in matchingUsbServices("IOUSBHostDevice") {
+			UsbDeviceInfo found = IoKitUsbProvider.describe(entry);
+			if (found.busNumber == info.busNumber && found.deviceAddress == info.deviceAddress && found.vendorId == info.vendorId && found.productId == info.productId) {
+				return entry;
+			}
+		}
+		throw HardwareNotFoundError(f"IOKit USB: device {info.vendorId}:{info.productId} not found");
+	}
+
+	/// Reads the device's own configuration descriptors, which IOKit serves without opening the device.
+	private static Vector<UsbConfigurationInfo> readConfigurations(IoObject entry, u8 count) {
+		Vector<UsbConfigurationInfo> out = Vector<UsbConfigurationInfo>();
+		IoUsbDevice device = queryUsbDevice(entry);
 		try {
-			IoObject? iter = IOServiceGetMatchingServices(kIOMainPortDefault(), matching);
-			if (iter == null) {
-				return out;
-			}
-			i64 guard = 0;
-			while (guard < 4096) {
-				IoObject entry = IOIteratorNext(iter);
-				if (IOObjectGetRetainCount(entry) == 0) {
-					break;
+			for (u8 i = 0; i < count; i += 1) {
+				ForeignReadView descriptor = usbDevGetConfigDescPtr(device, i);
+				if (descriptor.isNull()) {
+					continue;
 				}
-				out.push(IoKitUsbProvider.describeUsbEntry(entry));
-				guard += 1;
+				MemoryRange<u8> raw = MemoryRange.allocate<u8>(i64(descriptor.readU16At(2)));
+				descriptor.copyBytesAt(0, raw);
+				out.push(UsbDescriptorParser.parseConfigurationTree(raw));
 			}
-		} catch (IError ignored) {
-			return out;
+		} finally {
+			releaseUsbDevice(device);
 		}
 		return out;
 	}
 
 	public IUsbTransport openTransport(UsbDeviceInfo info) {
-		IoKitRef? matching = IOServiceMatching("IOUSBHostDevice");
-		if (matching == null) {
-			throw StateError("IoKitUsbProvider.openTransport: IOServiceMatching returned null");
-		}
-		IoObject? iter = IOServiceGetMatchingServices(kIOMainPortDefault(), matching);
-		if (iter == null) {
-			throw HardwareNotFoundError("IoKitUsbProvider: no USB devices matched");
-		}
-		i64 guard = 0;
-		while (guard < 4096) {
-			IoObject entry = IOIteratorNext(iter);
-			if (IOObjectGetRetainCount(entry) == 0) {
-				break;
-			}
-			UsbDeviceInfo cand = IoKitUsbProvider.describeUsbEntry(entry);
-			if (cand.vendorId == info.vendorId && cand.productId == info.productId && cand.busNumber == info.busNumber && cand.deviceAddress == info.deviceAddress) {
-				u64 eid = IORegistryEntryGetRegistryEntryID(entry);
-				i64 loc = readUsbIntProp(entry, "locationID", 0);
-				return IoKitUsbTransport(entry, eid, loc);
-			}
-			guard += 1;
-		}
-		throw HardwareNotFoundError(f"IoKitUsbProvider: USB device {info.vendorId}:{info.productId} not found");
+		return IoKitUsbTransport(IoKitUsbProvider.findDevice(info));
 	}
 
 	public UsbDevice openDevice(UsbDeviceInfo info) {
-		Vector<UsbConfigurationInfo> cfgs = Vector<UsbConfigurationInfo>();
-		return UsbDevice.open(info, cfgs, self.openTransport(info));
+		IoObject entry = IoKitUsbProvider.findDevice(info);
+		return UsbDevice.open(info, IoKitUsbProvider.readConfigurations(entry, info.numConfigurations), IoKitUsbTransport(entry));
 	}
 }

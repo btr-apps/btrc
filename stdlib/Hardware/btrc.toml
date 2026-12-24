@@ -97,39 +97,25 @@ sdk-header = [
 	"CoreFoundation/CFString.h",
 	"CoreFoundation/CFNumber.h",
 	"CoreFoundation/CFData.h",
+	"CoreFoundation/CFRunLoop.h",
 	"Foundation/NSSet.h",
 	"Foundation/NSArray.h",
 	"Foundation/NSString.h",
 	"Foundation/NSValue.h",
+	"IOKit/IOKitLib.h",
 	"IOKit/hid/IOHIDDeviceTypes.h",
 	"IOKit/hid/IOHIDKeys.h",
 	"IOKit/hid/IOHIDManager.h",
 	"IOKit/hid/IOHIDDevice.h",
 ]
 symbols = [
-	"IOHIDManagerCreate",
-	"IOHIDManagerSetDeviceMatching",
-	"IOHIDManagerOpen",
-	"IOHIDManagerClose",
-	"IOHIDManagerCopyDevices",
-	"IOHIDDeviceOpen",
-	"IOHIDDeviceClose",
-	"IOHIDDeviceGetProperty",
-	"IOHIDDeviceSetReport",
-	"IOHIDDeviceGetReport",
-	"NSSet.allObjects",
-	"NSArray.count",
-	"NSArray.objectAtIndex:",
-	"NSString.UTF8String",
-	"NSNumber.integerValue",
-	"CFGetTypeID",
-	"CFStringGetTypeID",
-	"CFNumberGetTypeID",
-	"CFDataGetTypeID",
-	"CFDataGetLength",
-	"CFDataGetBytePtr",
-	"CFStringCreateWithCString",
-	"kCFStringEncodingUTF8",
+	"IOHIDManagerCreate", "IOHIDManagerSetDeviceMatching", "IOHIDManagerOpen", "IOHIDManagerClose",
+	"IOHIDManagerCopyDevices", "IOHIDManagerScheduleWithRunLoop", "IOHIDManagerUnscheduleFromRunLoop",
+	"IORegistryEntryIDMatching", "IOHIDDeviceGetProperty", "IOHIDDeviceSetReport", "IOHIDDeviceGetReport",
+	"NSSet.allObjects", "NSArray.count", "NSArray.objectAtIndex:", "NSString.UTF8String",
+	"NSNumber.integerValue", "CFGetTypeID", "CFStringGetTypeID", "CFNumberGetTypeID", "CFDataGetTypeID",
+	"CFDataGetLength", "CFDataGetBytePtr", "CFRunLoopGetCurrent", "CFRunLoopRunInMode",
+	"CFStringCreateWithCString", "kCFStringEncodingUTF8",
 ]
 
 [native.bindings.overrides.IOHIDManagerCreate]
@@ -146,6 +132,21 @@ result = "view:ForeignReadView"
 
 [native.bindings.overrides.IOHIDDeviceGetReport]
 parameters = { arg3 = "inout_buffer:arg4" }
+
+[[native.bindings.callbacks]]
+name = "IoHidInputCallback"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "context", c-type = "void *", role = "context" },
+	{ name = "result", c-type = "IOReturn", type = "i32" },
+	{ name = "sender", c-type = "void *", role = "view", view = "ForeignReadView" },
+	{ name = "type", c-type = "IOHIDReportType", type = "u32" },
+	{ name = "reportID", c-type = "uint32_t", type = "u32" },
+	{ name = "report", c-type = "uint8_t *", role = "view", view = "ForeignReadView" },
+	{ name = "reportLength", c-type = "CFIndex", type = "i64" },
+]
+calls = [{ name = "registerHidInputCallback", symbol = "IOHIDManagerRegisterInputReportCallback", fn = "callback", ctx = "context", fn-c-type = "IOHIDReportCallback" }]
 
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawIoKitUsb"
@@ -227,6 +228,62 @@ fields = [
 ]
 
 [[native.bindings.com-calls]]
+name = "ioPlugInQueryUsbDevice"
+handle = "IoPlugInHandle"
+slot = 1
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "iid", role = "value", type = "CfUuidBytes" },
+	{ name = "ppv", role = "out_handle", handle = "IoUsbDevice", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbDevRelease"
+handle = "IoUsbDevice"
+slot = 3
+c-result = "ULONG"
+result = "u32"
+
+[[native.bindings.com-calls]]
+name = "usbDevOpen"
+handle = "IoUsbDevice"
+slot = 8
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+
+[[native.bindings.com-calls]]
+name = "usbDevClose"
+handle = "IoUsbDevice"
+slot = 9
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+
+[[native.bindings.com-calls]]
+name = "usbDevGetConfigDescPtr"
+handle = "IoUsbDevice"
+slot = 21
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [
+	{ name = "configIndex", c-type = "UInt8", type = "u8" },
+	{ name = "desc", role = "out_view", view = "ForeignReadView", c-type = "const void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbDevSetConfiguration"
+handle = "IoUsbDevice"
+slot = 23
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [{ name = "configNum", c-type = "UInt8", type = "u8" }]
+
+[[native.bindings.com-calls]]
 name = "ioPlugInQueryUsbInterface"
 handle = "IoPlugInHandle"
 slot = 1
@@ -284,6 +341,30 @@ params = [
 	{ name = "transferType", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
 	{ name = "maxPacketSize", role = "out_scalar", type = "u16", c-type = "UInt16 *" },
 	{ name = "interval", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbIntfClearPipeStallBothEnds"
+handle = "IoUsbInterface"
+slot = 45
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [{ name = "pipeRef", c-type = "UInt8", type = "u8" }]
+
+[[native.bindings.com-calls]]
+name = "usbIntfReadPipeTimeout"
+handle = "IoUsbInterface"
+slot = 39
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [
+	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
+	{ name = "buf", role = "buffer", elem = "u8", c-type = "void *" },
+	{ name = "size", role = "buffer", elem = "u32", c-type = "UInt32 *" },
+	{ name = "noDataTimeout", c-type = "UInt32", type = "u32" },
+	{ name = "completionTimeout", c-type = "UInt32", type = "u32" },
 ]
 
 [[native.bindings.com-calls]]

@@ -6,7 +6,7 @@
 @extends(apple) @reader(c)
 convention iokit_hw;
 
-@syntax("__sized_by_or_null", "__alloc_size", "__alloc_align", "_MALLOC_TYPED")
+@syntax("__sized_by_or_null", "__alloc_size", "__alloc_align", "_MALLOC_TYPED", "CF_SWIFT_UNAVAILABLE_FROM_ASYNC")
 syntax ignored;
 
 @syntax("__unsafe_indexable")
@@ -21,8 +21,14 @@ typeMap io_hresult;
 @map(foreign = "ULONG", to = "u32")
 typeMap io_ulong;
 
+@map(foreign = "CFTimeInterval", to = "f64")
+typeMap io_cf_time_interval;
+
 @map(kind = "enum_scalar", foreign = "IOHIDReportType", to = "u32")
 rule io_hid_report_type;
+
+@map(kind = "enum_scalar", foreign = "CFRunLoopRunResult", to = "i32")
+rule io_cf_runloop_res;
 
 @map(pattern = "^io_connect_t$", name = "IoServiceConn", ownership = "unique", release = "IOServiceClose", closes = "true", rawType = "u32", cType = "io_connect_t")
 handle io_service_conn;
@@ -36,7 +42,10 @@ handle io_plugin_handle;
 @map(pattern = "^IOUSBInterfaceInterface(?:100)?\\s*\\*$", name = "IoUsbInterface", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", unify = "true")
 handle io_usb_intf;
 
-@map(pattern = "^(CFTypeRef|CFArrayRef|CFSetRef|CFDictionaryRef|CFMutableDictionaryRef|CFStringRef|CFNumberRef|CFDataRef|CFUUIDRef|IOHIDManagerRef|IOHIDDeviceRef)$",
+@map(pattern = "^IOUSBDeviceInterface(?:182)?\\s*\\*$", name = "IoUsbDevice", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", unify = "true")
+handle io_usb_dev;
+
+@map(pattern = "^(CFTypeRef|CFArrayRef|CFSetRef|CFDictionaryRef|CFMutableDictionaryRef|CFStringRef|CFNumberRef|CFDataRef|CFMutableDataRef|CFUUIDRef|CFRunLoopRef|CFRunLoopMode|IOHIDManagerRef|IOHIDDeviceRef)$",
 	name = "IoKitRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
 	outRetain = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle io_cf_ref;
@@ -54,5 +63,5 @@ handle io_objc_id;
 @map(kind = "buffer_pair", lenNames = "reportLength,len,length,size,count,nbyte,nbytes,n")
 rule io_buffer_pair;
 
-@map(kind = "infallible", symbols = "IOHIDManagerCreate,IOHIDManagerSetDeviceMatching,IOHIDManagerCopyDevices,IOHIDDeviceGetProperty,IOServiceMatching,IOIteratorNext,IOObjectGetRetainCount,IORegistryEntryCreateCFProperty,CFGetTypeID,CFStringGetTypeID,CFNumberGetTypeID,CFDataGetTypeID,CFDataGetLength,CFDataGetBytePtr,CFStringCreateWithCString,CFUUIDGetConstantUUIDWithBytes,CFUUIDGetUUIDBytes,IODestroyPlugInInterface")
+@map(kind = "infallible", symbols = "IOHIDManagerCreate,IOHIDManagerSetDeviceMatching,IOHIDManagerCopyDevices,IORegistryEntryIDMatching,IOHIDDeviceGetProperty,IOServiceMatching,IOIteratorNext,IOObjectGetRetainCount,IORegistryEntryCreateCFProperty,CFGetTypeID,CFStringGetTypeID,CFNumberGetTypeID,CFDataGetTypeID,CFDataGetLength,CFDataGetBytePtr,CFRunLoopGetCurrent,CFRunLoopRunInMode,CFStringCreateWithCString,CFUUIDGetConstantUUIDWithBytes,CFUUIDGetUUIDBytes,IODestroyPlugInInterface")
 rule io_infallible;

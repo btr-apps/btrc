@@ -5,6 +5,9 @@
 import Library.Hardware.Hid;
 import Library.Hardware.Usb;
 
+/// Longest a bulk transfer waits for the device before a read reports nothing pending and a write fails.
+const u32 USB_TRANSFER_TIMEOUT_MS = 1000;
+
 /// Thrown when the current OS or App Sandbox blocks a raw hardware I/O operation.
 public class HardwareUnsupportedError extends StateError {
 	public HardwareUnsupportedError(string text = "hardware operation not supported on this platform") {
