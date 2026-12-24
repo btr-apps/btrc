@@ -160,7 +160,8 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 		if (place >= MAX_SAFE_SAMPLE_F64) {
 			return I64_MAX;
 		}
-		return Math.max(0, i64(Math.round(place)));
+		i64 sample = i64(Math.round(place));
+		return sample >= 0 ? sample : 0;
 	}
 
 	/// Converts 0-based quarter-note beat position to nearest non-negative sample (`@dsp`).
