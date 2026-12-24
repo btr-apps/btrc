@@ -228,9 +228,10 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
     rel_core = os.path.relpath((ROOT / "stdlib" / "Core").resolve(), pkg)
+    rel_geometry = os.path.relpath((ROOT / "stdlib" / "Geometry").resolve(), pkg)
     rel_sys = os.path.relpath((ROOT / "stdlib" / "System").resolve(), pkg)
     rel_gpu = os.path.relpath(STDLIB_GPU.resolve(), pkg)
-    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.System": rel_sys, "Library.GPU": rel_gpu}))
+    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.Geometry": rel_geometry, "Library.System": rel_sys, "Library.GPU": rel_gpu}))
     (pkg / "Main.btrc").write_text(main_src)
     return pkg
 
@@ -501,8 +502,8 @@ void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline
 \tif (draw != null && depth != null) {
 \t\tenc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, depth.id);
 \t\tenc.setRenderPipeline(draw.id);
-\t\tenc.setViewport(0.0, 0.0, 64.0, 48.0);
-\t\tenc.setScissor(0, 0, 64, 48);
+\t\tenc.setViewport(Rect(0.0, 0.0, 64.0, 48.0));
+\t\tenc.setScissor(Rect(0.0, 0.0, 64.0, 48.0));
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, a.id, i64(t) * 48);
 \t\t\tenc.setPushConstants(0, SHADER_STAGE_PIXEL, tint);
@@ -565,6 +566,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
+import Library.Geometry.Rect;
 import Library.Core.Time.Clock;
 """ + FRAME_COUNT_SRC + """
 i64 onSoftware() {

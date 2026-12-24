@@ -17,10 +17,9 @@ from pathlib import Path
 from test_testing_tools import UI, WINDOW, Player, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
-import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.Testing.UI.UiDriver;
 import Library.UI.Inspection;
-import Library.UI.View.View;
 
 Handle<View> node(UiSession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(kind, tag);
@@ -106,7 +105,7 @@ void main() {
 				Rect at = Expect.notNull(session.inspectNode(slider)).frame;
 				Map<string, JSONValue> along = {"x0": JSONValue.Number(at.x + 20.0), "y0": JSONValue.Number(at.y + 15.0), "x1": JSONValue.Number(at.x + 120.0), "y1": JSONValue.Number(at.y + 15.0)};
 				ask(driver, "drag", along);
-				session.host.onSliderChanged(slider, (Handle<View> moved, f64 value, bool done) => { session.host.destroySubtree(moved); });
+				session.host.onSliderChanged(slider, (moved, _value, _phase) => { session.host.destroySubtree(moved); });
 				ask(driver, "drag", along);
 				Handle<View> play = button(session, root, "play");
 				session.host.onClick(play, (Handle<View> clicked) => { Console.print("play"); });
@@ -206,7 +205,7 @@ void during(string what, Function<void(UiSession, Handle<View>)> between) {
 		session.sync();
 		bool moved = session.dispatchEvent(UiSyntheticEvent.PointerMove(21.0, 20.0, 2000));
 		bool up = session.dispatchEvent(UiSyntheticEvent.PointerUp(20.0, 20.0, 3000));
-		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle == null}");
+		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle.isNone}");
 	});
 }
 
@@ -260,7 +259,7 @@ void main() {
 		Vector<string> chords = ["Space", "Return", "p", "Shift+P", "Ctrl+P"];
 		for chord in chords {
 			session.keymap.bind(chord, "play");
-			Vector<Handle<View>> places = [null, mute, name];
+			Vector<Handle<View>> places = [Handle(), mute, name];
 			for place in places {
 				session.host.setFocus(place);
 				Console.print(f"{chord} {session.dispatchEvent(UiSyntheticEvent.KeyPress(chord))}");
@@ -524,8 +523,8 @@ UiInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, 
 }
 
 void overlap(string what, Vector<UiInspectNode> inside) {
-	Vector<UiInspectNode> all = [shown(1, null, ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(2, 1, ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
-		shown(3, 1, ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(4, 1, ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
+	Vector<UiInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
+		shown(Handle(3), Handle(1), ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(Handle(4), Handle(1), ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
 	for each in inside {
 		all.push(each);
 	}
@@ -535,9 +534,9 @@ void overlap(string what, Vector<UiInspectNode> inside) {
 void main() {
 	Rect first = Rect(30.0, 30.0, 100.0, 30.0);
 	Rect second = Rect(60.0, 40.0, 100.0, 30.0);
-	overlap("in one popover", [shown(5, 3, ControlKind.Label, first), shown(6, 3, ControlKind.Label, second)]);
-	overlap("in one dialog", [shown(5, 4, ControlKind.Label, first), shown(6, 4, ControlKind.Label, second)]);
-	overlap("in two", [shown(5, 3, ControlKind.Label, first), shown(6, 4, ControlKind.Label, second)]);
+	overlap("in one popover", [shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(3), ControlKind.Label, second)]);
+	overlap("in one dialog", [shown(Handle(5), Handle(4), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]);
+	overlap("in two", [shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]);
 }
 """, UI), ["in one popover: sibling_overlap", "in one dialog: sibling_overlap", "in two: passes"])
 
@@ -674,7 +673,7 @@ class Drive(Player):
 import Library.Testing.UI.ImageDiff;
 
 void main() {
-	Image image = Image.allocateRGBA8(8, 8);
+	Image image = Image.allocate(8, 8);
 	try {
 		ImageDiff.assertVisualChange(image, image, 0.0);
 	} catch (InvalidArgumentError wrong) {

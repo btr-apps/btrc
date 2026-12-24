@@ -1,0 +1,183 @@
+//! ColorSpace: what the three values of a color mean, as light.
+
+import Library.Image.TransferFunction;
+
+/// The way from cones' responses to CIE XYZ and back that Bradford's adaptation uses.
+const f32x3x3 BRADFORD = f32x3x3(f32x3(0.8951, -0.7502, 0.0389), f32x3(0.2664, 1.7135, -0.0685), f32x3(-0.1614, 0.0367, 1.0296));
+const f32x3x3 BRADFORD_BACK = f32x3x3(f32x3(0.9869929055, 0.4323052697, -0.0085286646), f32x3(-0.1470542564, 0.5183602715, 0.0400428217), f32x3(0.1599626517, 0.0492912282, 0.9684866958));
+
+/// The chromaticities of sRGB's red, green, blue and white, each as `x, y` (IEC 61966-2-1).
+const f64[8] SRGB_CHROMATICITIES = [0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290];
+
+/// The red, green and blue that a color space mixes its colors from.
+public struct Gamut {
+	/// Linear light to CIE XYZ for daylight (D65). The columns are the XYZ of red, green and blue.
+	public f32x3x3 toXyz;
+	/// The way back.
+	public f32x3x3 fromXyz;
+
+	/// IEC 61966-2-1, which ITU-R BT.709 has too.
+	public static const Gamut SRGB = Gamut(f32x3x3(f32x3(0.4123907993, 0.2126390059, 0.0193308187), f32x3(0.3575843394, 0.7151686788, 0.1191947798), f32x3(0.1804807884, 0.0721923154, 0.9505321522)), f32x3x3(f32x3(3.2409699419, -0.9692436363, 0.0556300797), f32x3(-1.5373831776, 1.8759675015, -0.2039769589), f32x3(-0.4986107603, 0.0415550574, 1.0569715142)));
+	/// The red, green and blue of digital cinema (SMPTE RP 431-2) with daylight.
+	public static const Gamut DisplayP3 = Gamut(f32x3x3(f32x3(0.4865709486, 0.2289745641, 0.0), f32x3(0.2656676932, 0.6917385218, 0.0451133819), f32x3(0.1982172852, 0.0792869141, 1.0439443689)), f32x3x3(f32x3(2.4934969119, -0.8294889696, 0.0358458302), f32x3(-0.9313836179, 1.7626640603, -0.0761723893), f32x3(-0.4027107845, 0.0236246858, 0.956884524)));
+	/// ITU-R BT.2020, which BT.2100 has too.
+	public static const Gamut Rec2020 = Gamut(f32x3x3(f32x3(0.6369580483, 0.262700212, 0.0), f32x3(0.1446169036, 0.6779980715, 0.028072693), f32x3(0.1688809752, 0.0593017165, 1.0609850577)), f32x3x3(f32x3(1.716651188, -0.6666843518, 0.0176398574), f32x3(-0.3556707838, 1.6164812366, -0.0427706133), f32x3(-0.2533662814, 0.0157685458, 0.9421031212)));
+	/// Adobe RGB (1998).
+	public static const Gamut AdobeRGB = Gamut(f32x3x3(f32x3(0.5766690429, 0.2973449753, 0.0270313614), f32x3(0.1855582379, 0.6273635663, 0.0706888525), f32x3(0.1882286462, 0.0752914585, 0.9913375368)), f32x3x3(f32x3(2.0415879038, -0.9692436363, 0.0134442806), f32x3(-0.5650069743, 1.8759675015, -0.1183623922), f32x3(-0.3447313508, 0.0415550574, 1.0151749944)));
+	/// ROMM RGB (ISO 22028-2), whose white of 5000 K is adapted to daylight.
+	public static const Gamut ProPhotoRGB = Gamut(f32x3x3(f32x3(0.7555849466, 0.2683182806, 0.0039159729), f32x3(0.1127239959, 0.7151231912, -0.0129335507), f32x3(0.0821469845, 0.0165585281, 1.0980753286)), f32x3x3(f32x3(1.4032029378, -0.5262303212, -0.0112022653), f32x3(-0.2230228699, 1.4816174226, 0.0182464035), f32x3(-0.1016104785, 0.0170250891, 0.9112472275)));
+	/// CIE XYZ itself.
+	public static const Gamut XYZ = Gamut(f32x3x3(1.0), f32x3x3(1.0));
+}
+
+/// What an image's three values mean: how much of the red, green and blue of a `gamut`, on the curve `transfer`.
+///
+/// ```btrc
+/// import Library.Image.ColorSpace;
+///
+/// void main() {
+/// 	f32x3 orange = f32x3(1.0, 0.5, 0.0);
+/// 	f32x3 shown = ColorSpace.SRGB.convert(orange, ColorSpace.DisplayP3);
+/// 	Console.print(Math.round(shown.x * 255.0)); // => 239
+/// 	Console.print(ColorSpace.DisplayP3.name); // => Display P3
+/// }
+/// ```
+public struct ColorSpace implements IFormattable {
+	public Gamut gamut;
+	public TransferFunction transfer;
+	/// Whether the values are the lightness and the two color differences of Oklab, worked out from linear light of `gamut`,
+	/// which is sRGB's then.
+	public bool isOklab = false;
+
+	public static const ColorSpace SRGB = ColorSpace(Gamut.SRGB, TransferFunction.SRGB, false);
+	public static const ColorSpace LinearSRGB = ColorSpace(Gamut.SRGB, TransferFunction.Linear, false);
+	public static const ColorSpace DisplayP3 = ColorSpace(Gamut.DisplayP3, TransferFunction.SRGB, false);
+	public static const ColorSpace LinearDisplayP3 = ColorSpace(Gamut.DisplayP3, TransferFunction.Linear, false);
+	public static const ColorSpace Rec2020 = ColorSpace(Gamut.Rec2020, TransferFunction.Rec2020, false);
+	public static const ColorSpace Rec2020PQ = ColorSpace(Gamut.Rec2020, TransferFunction.PQ, false);
+	public static const ColorSpace Rec2020HLG = ColorSpace(Gamut.Rec2020, TransferFunction.HLG, false);
+	public static const ColorSpace AdobeRGB = ColorSpace(Gamut.AdobeRGB, TransferFunction.AdobeRGB, false);
+	public static const ColorSpace ProPhotoRGB = ColorSpace(Gamut.ProPhotoRGB, TransferFunction.ProPhoto, false);
+	/// CIE XYZ for daylight (D65).
+	public static const ColorSpace XYZ_D65 = ColorSpace(Gamut.XYZ, TransferFunction.Linear, false);
+	/// Björn Ottosson's Oklab (2020), in which the same distance looks about equally large everywhere.
+	public static const ColorSpace Oklab = ColorSpace(Gamut.SRGB, TransferFunction.Linear, true);
+
+	/// Whether the values are light, so that adding them mixes colors as light does.
+	@inline @noThrow @realtime public bool isLinear { get => !self.isOklab && self.transfer.isLinear; }
+
+	/// The linear light of a color, as red, green and blue of `gamut`.
+	@noThrow @realtime public f32x3 toLinear(f32x3 color) {
+		if (self.isOklab) {
+			return oklabToLinear(color);
+		}
+		if (self.transfer.isLinear) {
+			return color;
+		}
+		return f32x3(f32(self.transfer.toLinear(f64(color.x))), f32(self.transfer.toLinear(f64(color.y))), f32(self.transfer.toLinear(f64(color.z))));
+	}
+
+	/// The color of linear light, which is given as red, green and blue of `gamut`.
+	@noThrow @realtime public f32x3 fromLinear(f32x3 light) {
+		if (self.isOklab) {
+			return linearToOklab(light);
+		}
+		if (self.transfer.isLinear) {
+			return light;
+		}
+		return f32x3(f32(self.transfer.fromLinear(f64(light.x))), f32(self.transfer.fromLinear(f64(light.y))), f32(self.transfer.fromLinear(f64(light.z))));
+	}
+
+	/// The matrix from linear light of this space to linear light of `other`.
+	@noThrow @realtime public f32x3x3 matrixTo(ColorSpace other) {
+		return self.gamut == other.gamut ? f32x3x3(1.0) : other.gamut.fromXyz * self.gamut.toXyz;
+	}
+
+	/// The same color in `other`. It can have values below 0 or above 1 there, if `other` has no such color.
+	@noThrow @realtime public f32x3 convert(f32x3 color, ColorSpace other) {
+		return self == other ? color : other.fromLinear(self.matrixTo(other) * self.toLinear(color));
+	}
+
+	/// The matrix that takes XYZ seen under the white `from` to what looks the same under the white `to`, after Bradford.
+	public static f32x3x3 adaptation(f32x3 from, f32x3 to) {
+		f32x3 seen = BRADFORD * from;
+		f32x3 wanted = BRADFORD * to;
+		f32x3 gain = wanted / seen;
+		if (!(Math.isFinite(f64(gain.x)) && Math.isFinite(f64(gain.y)) && Math.isFinite(f64(gain.z)))) {
+			throw InvalidArgumentError("a white point needs three finite XYZ values, and light for each of the eye's cones");
+		}
+		return BRADFORD_BACK * (f32x3x3(f32x3(gain.x, 0.0, 0.0), f32x3(0.0, gain.y, 0.0), f32x3(0.0, 0.0, gain.z)) * BRADFORD);
+	}
+
+	/// The space that a file of 8-bit values stores colors of this one in. Linear light gets sRGB's curve, since 8 bits have too
+	/// few dark steps for it. XYZ and Oklab go into Display P3, which every reader shows.
+	@noThrow ColorSpace stored { get {
+		if (self.isOklab || self.gamut == Gamut.XYZ) {
+			return ColorSpace.DisplayP3;
+		}
+		return self.transfer.isLinear ? ColorSpace(self.gamut, TransferFunction.SRGB) : self;
+	} }
+
+	/// What the space is called, or `another color space` for one that isn't among the constants here.
+	public string name { get {
+		if (self == ColorSpace.SRGB) {
+			return "sRGB";
+		}
+		if (self == ColorSpace.LinearSRGB) {
+			return "Linear sRGB";
+		}
+		if (self == ColorSpace.DisplayP3) {
+			return "Display P3";
+		}
+		if (self == ColorSpace.LinearDisplayP3) {
+			return "Linear Display P3";
+		}
+		if (self == ColorSpace.Rec2020) {
+			return "Rec. 2020";
+		}
+		if (self == ColorSpace.Rec2020PQ) {
+			return "Rec. 2020 PQ";
+		}
+		if (self == ColorSpace.Rec2020HLG) {
+			return "Rec. 2020 HLG";
+		}
+		if (self == ColorSpace.AdobeRGB) {
+			return "Adobe RGB (1998)";
+		}
+		if (self == ColorSpace.ProPhotoRGB) {
+			return "ProPhoto RGB";
+		}
+		if (self == ColorSpace.XYZ_D65) {
+			return "CIE XYZ (D65)";
+		}
+		if (self == ColorSpace.Oklab) {
+			return "Oklab";
+		}
+		return "another color space";
+	} }
+
+	public string toString() {
+		return self.name;
+	}
+}
+
+/// Linear sRGB light to Oklab's lightness and color differences.
+@noThrow @realtime f32x3 linearToOklab(f32x3 rgb) {
+	f64 r = f64(rgb.x);
+	f64 g = f64(rgb.y);
+	f64 b = f64(rgb.z);
+	f64 l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+	f64 m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+	f64 s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+	return f32x3(f32(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s), f32(1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s), f32(0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s));
+}
+
+@noThrow @realtime f32x3 oklabToLinear(f32x3 lab) {
+	f64 light = f64(lab.x);
+	f64 a = f64(lab.y);
+	f64 b = f64(lab.z);
+	f64 l = Math.pow(light + 0.3963377774 * a + 0.2158037573 * b, 3.0);
+	f64 m = Math.pow(light - 0.1055613458 * a - 0.0638541728 * b, 3.0);
+	f64 s = Math.pow(light - 0.0894841775 * a - 1.2914855480 * b, 3.0);
+	return f32x3(f32(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), f32(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), f32(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s));
+}

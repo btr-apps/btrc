@@ -377,6 +377,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
+import Library.Geometry.Rect;
 import Library.Core.Time.Clock;
 
 const i32 W = 64;

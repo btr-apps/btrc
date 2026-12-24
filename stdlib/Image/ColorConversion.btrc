@@ -1,0 +1,93 @@
+//! ColorConversion: the way from the colors of an image to a color space, worked out once for all of its pixels.
+
+import Library.Image.{ColorProfile, ColorSpace, Image, TransferFunction};
+
+/// Converts pixels of an image. Any number of threads can use one.
+class ColorConversion {
+	bool isNeeded;
+	/// What the values are: those of `from`, unless there is a `profile`.
+	ColorSpace from;
+	ColorProfile? profile;
+	ColorSpace target;
+	f32x3x3 matrix;
+	/// The light of each of the 256 values of an image of 8 bits, or nothing.
+	MemoryRange<f32> lights;
+
+	/// The way from light to the values of an image of 8 bits, or `null`.
+	TransferTable? shades = null;
+
+	/// From the colors of `image` to those of `into`.
+	ColorConversion(Image image, Image into) {
+		ColorSpace? target = into.colorSpace;
+		if (target == null) {
+			throw InvalidArgumentError("convertInto needs an image with a color space to convert to");
+		}
+		ColorSpace? named = image.colorSpace;
+		ColorProfile? profile = named == null ? image.profile : null;
+		if (named == null && profile == null) {
+			throw InvalidArgumentError("the image's colors aren't known, so they can't be converted");
+		}
+		string? problem = profile == null ? null : profile.problem;
+		if (problem != null) {
+			throw FormatError(problem);
+		}
+		ColorSpace from = named || ColorSpace.LinearSRGB;
+		bool hasLights = profile == null && image.format.bitDepth == 8 && !from.isOklab && !from.isLinear;
+		self.isNeeded = named == null || from != target;
+		self.from = from;
+		self.profile = profile;
+		self.target = target;
+		self.matrix = profile == null ? from.matrixTo(target) : (target.gamut.fromXyz * profile.matrix);
+		self.lights = MemoryRange.allocate<f32>(hasLights ? 256 : 0);
+		if (into.format.bitDepth == 8 && !target.isOklab && target.transfer.isPower && !target.isLinear) {
+			self.shades = TransferTable(target.transfer);
+		}
+		for (i64 i = 0; i < self.lights.length; i += 1) {
+			self.lights[i] = f32(from.transfer.toLinear(f64(i) / 255.0));
+		}
+	}
+
+	/// Converts the colors of `pixels` where they are. Alpha stays as it is.
+	@send void convert(MemoryRange<f32x4> pixels) {
+		if (!self.isNeeded) {
+			return;
+		}
+		self.makeLight(pixels);
+		f32x3x3 matrix = self.matrix;
+		for (i64 i = 0; i < pixels.length; i += 1) {
+			f32x4 light = pixels[i];
+			f32x3 mixed = matrix * light.rgb;
+			pixels[i] = f32x4(mixed.x, mixed.y, mixed.z, light.a);
+		}
+		TransferTable? shades = self.shades;
+		if (shades != null) {
+			shades.apply(pixels);
+			return;
+		}
+		ColorSpace target = self.target;
+		for (i64 i = 0; i < pixels.length; i += 1) {
+			f32x4 light = pixels[i];
+			f32x3 color = target.fromLinear(light.rgb);
+			pixels[i] = f32x4(color.x, color.y, color.z, light.a);
+		}
+	}
+
+	/// Replaces the colors with their light, as red, green and blue of the image's space or as the profile's table gives it.
+	@send private void makeLight(MemoryRange<f32x4> pixels) {
+		ColorProfile? profile = self.profile;
+		ColorSpace from = self.from;
+		MemoryRange<f32> lights = self.lights;
+		if (lights.length == 256) {
+			for (i64 i = 0; i < pixels.length; i += 1) {
+				f32x4 color = pixels[i];
+				pixels[i] = f32x4(lights[i64(color.r * 255.0 + 0.5)], lights[i64(color.g * 255.0 + 0.5)], lights[i64(color.b * 255.0 + 0.5)], color.a);
+			}
+			return;
+		}
+		for (i64 i = 0; i < pixels.length; i += 1) {
+			f32x4 color = pixels[i];
+			f32x3 light = profile == null ? from.toLinear(color.rgb) : profile.toLinear(color.rgb);
+			pixels[i] = f32x4(light.x, light.y, light.z, color.a);
+		}
+	}
+}

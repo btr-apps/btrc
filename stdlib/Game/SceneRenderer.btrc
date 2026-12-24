@@ -28,6 +28,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.Game.Camera;
 import Library.Game.Scene;
+import Library.Geometry.Rect;
 import Library.Core.Time.Clock;
 
 /// Uniform slot that holds the `SceneCamera` for vertex and pixel shaders. Slot 0 is the entity's own resource.
@@ -679,8 +680,9 @@ public class SceneRenderer {
 		GpuCommandEncoder enc = self.encoder;
 		enc.reset();
 		enc.beginRenderPass(colorTarget.id, loadOp, GpuStoreOp.Store, clearR, clearG, clearB, clearA);
-		enc.setViewport(0.0, 0.0, f32(colorTarget.width), f32(colorTarget.height));
-		enc.setScissor(0, 0, colorTarget.width, colorTarget.height);
+		Rect whole = Rect(0.0, 0.0, f64(colorTarget.width), f64(colorTarget.height));
+		enc.setViewport(whole);
+		enc.setScissor(whole);
 		Handle<GpuRenderPipeline> boundPipe = Handle<GpuRenderPipeline>();
 		Handle<GpuBuffer> boundVb = Handle<GpuBuffer>();
 		Handle<GpuBuffer> boundIb = Handle<GpuBuffer>();

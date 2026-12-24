@@ -1,7 +1,7 @@
 //! Package-local AppKit OS services binding convention extending `apple` (zero `void *` mapping).
 //!
 //! Covers `NSPasteboard`, `NSMenu`/`NSMenuItem`, `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/
-//! `NSStatusItem` with `BtrcUiMenuTarget` action dispatch into `CommandDispatcher`.
+//! `NSStatusItem` with `BtrcUiMenuTarget` action dispatch into `Commands`.
 
 @extends(apple) @reader(c)
 convention appkit_svc;
