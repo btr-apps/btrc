@@ -25,7 +25,7 @@ public class Task<T> {
 	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry) {
 		Storage<T> box = Storage.withRoom<T>(1);
 		Address<ThreadSlot>? started = Thread.start(() => {
-			Memory.initialize(box.start, 0, entry());
+			Memory.put(box, box.start, 0, entry());
 			box.count = 1;
 		});
 		if (started == null) {

@@ -31,7 +31,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	@inline @realtime void setUnchecked(i64 index, T value) {
-		Memory.write(self.storage.start, index, value);
+		Memory.replace(self.storage, self.storage.start, index, value);
 	}
 
 	/// The value at an index.
@@ -47,7 +47,7 @@ public class Vector<T> implements IIterable<T> {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
-		Memory.write(self.storage.start, index, value);
+		Memory.replace(self.storage, self.storage.start, index, value);
 	}
 
 	/// Reads the value at an index: `items[0]`.
@@ -63,7 +63,7 @@ public class Vector<T> implements IIterable<T> {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
-		Memory.write(self.storage.start, index, value);
+		Memory.replace(self.storage, self.storage.start, index, value);
 	}
 
 	/// Returns the first element, or `null` when empty.
@@ -90,7 +90,7 @@ public class Vector<T> implements IIterable<T> {
 		if (self.storage.count == self.storage.capacity) {
 			self.grow();
 		}
-		Memory.initialize(self.storage.start, self.storage.count, value);
+		Memory.put(self.storage, self.storage.start, self.storage.count, value);
 		self.storage.count += 1;
 	}
 
@@ -121,7 +121,7 @@ public class Vector<T> implements IIterable<T> {
 		if (tail > 0) {
 			Memory.move(Memory.offset(self.storage.start, index + 1), Memory.offset(self.storage.start, index), tail);
 		}
-		Memory.initialize(self.storage.start, index, value);
+		Memory.put(self.storage, self.storage.start, index, value);
 		self.storage.count += 1;
 	}
 
@@ -189,7 +189,7 @@ public class Vector<T> implements IIterable<T> {
 		if (newLength > self.storage.count) {
 			self.reserve(newLength);
 			for (i64 i = self.storage.count; i < newLength; i += 1) {
-				Memory.initialize(self.storage.start, i, fill);
+				Memory.put(self.storage, self.storage.start, i, fill);
 			}
 			self.storage.count = newLength;
 		} else if (newLength < self.storage.count) {
@@ -205,7 +205,7 @@ public class Vector<T> implements IIterable<T> {
 		while (lo < hi && hi < self.storage.count) {
 			T low = Memory.take(self.storage.start, lo);
 			Memory.move(Memory.offset(self.storage.start, lo), Memory.offset(self.storage.start, hi), 1);
-			Memory.initialize(self.storage.start, hi, low);
+			Memory.put(self.storage, self.storage.start, hi, low);
 			lo += 1;
 			hi -= 1;
 		}
@@ -288,11 +288,11 @@ public class Vector<T> implements IIterable<T> {
 					i64 j = i - 1;
 					try {
 						while (j >= start && compare(key, Memory.read(self.storage.start, j)) < 0) {
-							Memory.write(self.storage.start, j + 1, Memory.read(self.storage.start, j));
+							Memory.replace(self.storage, self.storage.start, j + 1, Memory.read(self.storage.start, j));
 							j -= 1;
 						}
 					} finally {
-						Memory.write(self.storage.start, j + 1, key);
+						Memory.replace(self.storage, self.storage.start, j + 1, key);
 					}
 				}
 			}
@@ -301,7 +301,7 @@ public class Vector<T> implements IIterable<T> {
 			}
 			Storage<T> scratch = Storage.withRoom<T>(n);
 			for (i64 i = 0; i < n; i += 1) {
-				Memory.initialize(scratch.start, i, Memory.read(self.storage.start, i));
+				Memory.put(scratch, scratch.start, i, Memory.read(self.storage.start, i));
 			}
 			scratch.count = n;
 			i64 width = run;
@@ -319,26 +319,26 @@ public class Vector<T> implements IIterable<T> {
 						T a = Memory.read(self.storage.start, i);
 						T b = Memory.read(self.storage.start, j);
 						if (compare(b, a) < 0) {
-							Memory.write(scratch.start, k, b);
+							Memory.replace(scratch, scratch.start, k, b);
 							j += 1;
 						} else {
-							Memory.write(scratch.start, k, a);
+							Memory.replace(scratch, scratch.start, k, a);
 							i += 1;
 						}
 						k += 1;
 					}
 					while (i < mid) {
-						Memory.write(scratch.start, k, Memory.read(self.storage.start, i));
+						Memory.replace(scratch, scratch.start, k, Memory.read(self.storage.start, i));
 						i += 1;
 						k += 1;
 					}
 					while (j < right) {
-						Memory.write(scratch.start, k, Memory.read(self.storage.start, j));
+						Memory.replace(scratch, scratch.start, k, Memory.read(self.storage.start, j));
 						j += 1;
 						k += 1;
 					}
 					for (i64 m = left; m < right; m += 1) {
-						Memory.write(self.storage.start, m, Memory.read(scratch.start, m));
+						Memory.replace(self.storage, self.storage.start, m, Memory.read(scratch.start, m));
 					}
 				}
 				width *= 2;

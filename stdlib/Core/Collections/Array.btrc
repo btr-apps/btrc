@@ -52,7 +52,7 @@ public class Array<T> implements IIterable<T> {
 		}
 		Storage<T> buf = Storage.withRoom<T>(n);
 		for (i64 i = 0; i < n; i += 1) {
-			Memory.initialize(buf.start, i, items.get(i));
+			Memory.put(buf, buf.start, i, items.get(i));
 			buf.count += 1;
 		}
 		out.storage = buf;
@@ -70,7 +70,7 @@ public class Array<T> implements IIterable<T> {
 	}
 
 	@inline @realtime void setUnchecked(i64 index, T value) {
-		Memory.write(self.storage.start, index, value);
+		Memory.replace(self.storage, self.storage.start, index, value);
 	}
 
 	/// Reads the element at `index`.
@@ -86,7 +86,7 @@ public class Array<T> implements IIterable<T> {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
-		Memory.write(self.storage.start, index, value);
+		Memory.replace(self.storage, self.storage.start, index, value);
 	}
 
 	/// Reads the element at `index`: `arr[i]`.
@@ -102,13 +102,13 @@ public class Array<T> implements IIterable<T> {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
-		Memory.write(self.storage.start, index, value);
+		Memory.replace(self.storage, self.storage.start, index, value);
 	}
 
 	/// Overwrites every element with `value`.
 	public void fill(T value) {
 		for (i64 i = 0; i < self.storage.count; i += 1) {
-			Memory.write(self.storage.start, i, value);
+			Memory.replace(self.storage, self.storage.start, i, value);
 		}
 	}
 
@@ -129,11 +129,11 @@ public class Array<T> implements IIterable<T> {
 		bool same = @addressInt(self.storage.start) == @addressInt(source.storage.start);
 		if (same && dstOffset > srcOffset) {
 			for (i64 i = count - 1; i >= 0; i -= 1) {
-				Memory.write(self.storage.start, dstOffset + i, Memory.read(source.storage.start, srcOffset + i));
+				Memory.replace(self.storage, self.storage.start, dstOffset + i, Memory.read(source.storage.start, srcOffset + i));
 			}
 		} else {
 			for (i64 i = 0; i < count; i += 1) {
-				Memory.write(self.storage.start, dstOffset + i, Memory.read(source.storage.start, srcOffset + i));
+				Memory.replace(self.storage, self.storage.start, dstOffset + i, Memory.read(source.storage.start, srcOffset + i));
 			}
 		}
 	}
@@ -154,7 +154,7 @@ public class Array<T> implements IIterable<T> {
 			Memory.move(buf.start, from, n);
 		} else {
 			for (i64 i = 0; i < n; i += 1) {
-				Memory.initialize(buf.start, i, Memory.read(from, i));
+				Memory.put(buf, buf.start, i, Memory.read(from, i));
 			}
 		}
 		buf.count = n;

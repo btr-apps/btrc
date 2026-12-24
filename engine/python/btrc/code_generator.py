@@ -23,7 +23,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import calls, holder, is_weak_expr, owns
+from .releases import calls, is_weak_expr, owns
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -184,10 +184,12 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
-        if (held := holder(self.types, core)) is not None and id(held[1]) not in self.held:
+        if (held := ownership.holder(self.types, core)) is not None and id(held[1]) not in self.held:
             return ownership.hold(self, core, *held)
         if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
+        if "shared" in emit.named and ownership.place_owner(self, core.values[core.feature.assigns[0][0]]):
+            template = emit.named["shared"]
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
         if "hoisted" in emit.named and (core.feature.condition is not None or core.feature.loops):
@@ -269,6 +271,8 @@ class Writer(Control):
         if index is None:
             if (lv := layout.slot_value(self, core, slot)) is not None:
                 return lv, 0, ""
+            if slot.name in ("owner", "inside"):
+                return ownership.owner_slot(self, core, slot), 0, ""
             if slot.name in ("n", "enclosing", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.visit_slot(core) if slot.name == "visit"
@@ -402,12 +406,10 @@ class Writer(Control):
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
-            passed = (core.feature.name in self.target.supplies or core.feature.callable == "apply"
-                      or any(calls(each) for each in core.feature.parameters))
             boxed_recv = (type.heap and core.feature.annotation("lvalue") is not None
                           and any(isinstance(each, Local) and each.boxed for each in source.values))
             from_field = (not hoisted and not new and (boxed_recv or (
-                passed and source.feature.annotation("lvalue") is not None
+                ownership.passes(self, core) and source.feature.annotation("lvalue") is not None
                 and not any(isinstance(each, Local) and not each.boxed for each in source.values))))
             if stored:  # what takes nothing, like `null`, has no reference
                 if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):

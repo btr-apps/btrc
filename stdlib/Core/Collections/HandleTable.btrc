@@ -99,7 +99,7 @@ public class HandleTable<T> {
 			}
 			Memory.write(self.alive.start, slot, true);
 			self.liveCount += 1;
-			Memory.write(self.values.start, slot, value);
+			Memory.replace(self.values, self.values.start, slot, value);
 			return HandleTable.makeHandle<T>(gen, slot);
 		}
 		if (self.slotCount == self.values.capacity) {
@@ -108,7 +108,7 @@ public class HandleTable<T> {
 		i64 slot = self.slotCount;
 		self.slotCount += 1;
 		Memory.write(self.generations.start, slot, u32(1));
-		Memory.write(self.values.start, slot, value);
+		Memory.replace(self.values, self.values.start, slot, value);
 		Memory.write(self.alive.start, slot, true);
 		self.liveCount += 1;
 		return HandleTable.makeHandle<T>(u32(1), slot);
@@ -120,7 +120,7 @@ public class HandleTable<T> {
 			return false;
 		}
 		i64 slot = HandleTable.handleSlot<T>(handle);
-		Memory.write(self.values.start, slot, value);
+		Memory.replace(self.values, self.values.start, slot, value);
 		return true;
 	}
 
@@ -131,7 +131,7 @@ public class HandleTable<T> {
 		}
 		i64 slot = HandleTable.handleSlot<T>(handle);
 		T? old = Memory.take(self.values.start, slot);
-		Memory.initialize(self.values.start, slot, null);
+		Memory.put(self.values, self.values.start, slot, null);
 		Memory.write(self.alive.start, slot, false);
 		u32 nextGen = Memory.read(self.generations.start, slot) + 1;
 		if (nextGen == 0) {
@@ -161,7 +161,7 @@ public class HandleTable<T> {
 		// A destructor that inserts a value ends the one that was still in its slot.
 		for (i64 i = 0; i < self.slotCount; i += 1) {
 			if (!Memory.read(self.alive.start, i)) {
-				Memory.write(self.values.start, i, null);
+				Memory.replace(self.values, self.values.start, i, null);
 			}
 		}
 	}

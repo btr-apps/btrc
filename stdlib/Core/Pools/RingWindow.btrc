@@ -50,7 +50,7 @@ public class RingWindow<T> implements IIterable<T> {
 			self.count += 1;
 		}
 		self.pushed += 1;
-		Memory.write(self.slots.start, slot, value);
+		Memory.replace(self.slots, self.slots.start, slot, value);
 	}
 
 	/// The slot of the oldest element, which is `length` slots before the next one to write.
@@ -107,7 +107,7 @@ public class RingWindow<T> implements IIterable<T> {
 			// A destructor that pushed to this slot has ended the element that was still in it.
 			i64 age = slot - self.oldestSlot();
 			if ((age < 0 ? age + self.cap : age) >= self.count) {
-				Memory.write(self.slots.start, slot, null);
+				Memory.replace(self.slots, self.slots.start, slot, null);
 			}
 			slot = slot + 1 == self.cap ? 0 : slot + 1;
 		}

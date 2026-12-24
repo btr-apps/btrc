@@ -75,12 +75,12 @@ def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[st
     return None
 
 
-def holder(types: Types, core: Core) -> tuple[str, Core] | None:
-    """The object that an assignment writes to, if finding the value could end it."""
-    if core.feature.setter_for is not None:
-        return owner(types, core, 0) if may_end(core.values[1:]) else None
-    return next((owner(types, core, place, False) for place, value in core.feature.assigns
-                 if value is not None and may_end(core.values[value])), None)
+def simple(types: Types, core) -> bool:
+    """Whether an object can be found a second time without running code: a variable has it, or a field of one."""
+    if not isinstance(core, Core):
+        return not isinstance(core, Local) or not core.weak
+    return bool(core.feature.annotation("lvalue")) and not is_weak_expr(types, core) and all(
+        simple(types, each) for each in core.values)
 
 
 def called(core: Core) -> dict:

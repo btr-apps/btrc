@@ -119,9 +119,9 @@ class Emit:
             ("cleanup",) * bool(feature.scoped or feature.annotation("constructor"))
             + ("preconditions", "initStart") * bool(feature.annotation("constructor"))
             + ("unwind",) * bool(language.handler is not None and feature.kind != VALUE)
-            + ("visit",) * ("TypeName" in feature.declares) + ("n",) * self.mutating
+            + ("visit",) * ("TypeName" in feature.declares) + ("n", "inside") * self.mutating
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
-            + ("env",) * (feature.callable in ("statements", "reference", "bound"))
+            + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
             + ("enclosing",) * ("Variable" in feature.declares) + ("result",) * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
@@ -308,7 +308,7 @@ class Target:
             feature = Feature(name, function["result"], None, generics, parameters, [], None, written[0].where)
             feature.language = self.language
             self.emits[name] = self.templates(feature, written)
-            self.supplies[name] = signature, feature
+            self.supplies[name] = signature, feature, bool(function.get("forbids"))
         return self.supplies[name][1] if written else None
 
     def templates(self, owner: Feature | Type, written: list[Declaration], own: tuple = ()) -> list[Emit]:

@@ -278,6 +278,64 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     return True
 
 
+def holder(types: Types, core: Core) -> tuple[str, Core] | None:
+    """The object that a node writes to, if finding the value could end it, or if the node has to name it twice: to
+    write there, and to share what it stores with whoever has the object."""
+    place = layout._mut_recv_idx(core) if core.feature.setter_for or releases.called(core).get("mutating") else None
+    pairs = [(place, core.values[place + 1:])] if place is not None else [
+        (each, [core.values[value]]) for each, value in core.feature.assigns if value is not None]
+    for index, given in pairs:
+        found = releases.owner(types, core, index, place is not None)
+        if found and (releases.may_end(given) or (releases.counted(types, core.values[index].type)
+                                                  and found[1] is not core.values[index]
+                                                  and not releases.simple(types, found[1]))):
+            return found
+    return None
+
+
+def passes(writer, core: Core) -> bool:
+    """Whether a node gives its values to a function that can run code of the program. One that the target supplies can't
+    if it has a restriction, as @realtime is."""
+    supplied = writer.target.supplies.get(core.feature.name)
+    return (core.feature.callable == "apply" or any(map(releases.calls, core.feature.parameters)) if supplied is None
+            else not supplied[2])
+
+
+def place_owner(writer, place) -> str:
+    """The object that a place is in, in the target's code. Whoever can reach it can reach what is stored in the place.
+    Empty for a variable, which only its own thread can reach, and for a static field, which has no references."""
+    while isinstance(place, Core):
+        named = {each.takes: value for each, value in zip(place.feature.parameters, place.values)}
+        inner = named.get("value", next((each for each in place.values if isinstance(each, Local)), None))
+        if inner is None:
+            return ""
+        if "value" in named and writer.types[inner.type].heap:
+            return writer.emit(inner)[0] if isinstance(inner, Core) else writer.local(inner)
+        place = inner
+    return (beside(writer, "inside") if place.by_ref else
+            writer.raw_local(place) if place in writer.boxed_active else "")
+
+
+def beside(writer, name: str) -> str:
+    """One of the names that the target has for the object that a changed struct is in."""
+    emit = writer.target.emits[writer.target.language.mutating_feat.name][-1]
+    return emit.named[name].fill(lambda slot: writer.helper(slot.named))
+
+
+def owner_slot(writer, core: Core, slot: Slot) -> str:
+    """What an assignment, a method that changes a struct in place, or a call of one says of the object that the place
+    is in. Nothing for a struct without references."""
+    if core.feature.assigns:
+        return place_owner(writer, core.values[core.feature.assigns[0][0]])
+    declares = "Function" in core.feature.declares
+    place = next(value for each, value in zip(core.feature.parameters, core.values) if each.has("self")
+                 ) if declares else core.values[layout._mut_recv_idx(core)]
+    if not releases.counted(writer.types, place.type):
+        return ""
+    return slot.separator + (beside(writer, "insideParameter") if declares
+                             else place_owner(writer, place) or beside(writer, "nobody"))
+
+
 def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
     """A node inside a temporary for the object that it writes to: that is found before anything else runs, and lasts
     until the statement ends."""
@@ -334,7 +392,8 @@ def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
         val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]
     finally:
         writer.in_weak = saved_weak
-    return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text)
+    owner = place_owner(writer, left_core) or beside(writer, "nobody")
+    return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text, owner=owner)
 
 
 def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: str, visible: dict,
