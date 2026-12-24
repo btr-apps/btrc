@@ -324,7 +324,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
                 return
             if feat.effects and "Variable" in feat.declares and item is not node:  # a value that is made at its first use
-                nodes.append([f"{own['name']}.{marked(item, 'declares').text}", 0, summary(item, [], False)])
+                label, made = f"{own['name']}.{marked(item, 'declares').text}", summary(item, [], True)
+                itself = f"{WRITE}{checker.table.module}.{label}"  # what its value can't reach
+                nodes.append([label, 0, {**made, "direct": [*made["direct"], [itself, 0]]}])
+                inners.append([[itself], made.get("calls", ()), "", label])
                 return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and isinstance(v, dict))
