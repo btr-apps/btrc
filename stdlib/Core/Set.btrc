@@ -49,7 +49,7 @@ public class Set<T : IKey> extends KeyTable<T> implements IIterable<T> {
 	}
 
 	/// Snapshot of all elements in insertion order.
-	public Vector<T> toVector() {
+	@exclusive public Vector<T> toVector() {
 		return self.allKeys();
 	}
 

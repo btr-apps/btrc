@@ -123,12 +123,12 @@ public class Map<K : IKey, V> extends KeyTable<K> {
 	}
 
 	/// Snapshot of all keys in insertion order.
-	public Vector<K> keys() {
+	@exclusive public Vector<K> keys() {
 		return self.allKeys();
 	}
 
 	/// Snapshot of all values in insertion order.
-	public Vector<V> values() {
+	@exclusive public Vector<V> values() {
 		Vector<V> values = Vector<V>(self.length);
 		for (i64 index = 0; index < self.length; index += 1) {
 			values.push(self.valueAt(index));
