@@ -3,7 +3,6 @@
 
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
-import Library.System.WorkScheduler;
 
 const u8 JPEG_SOF1 = 0xC1;
 const u8 JPEG_SOF5 = 0xC5;
@@ -502,8 +501,8 @@ class JpegDecoder {
 	}
 
 	/// Decodes the image into at most `maxBytes` bytes, at the smallest of its full size, a half, a quarter and an eighth that is
-	/// at least `minWidth` x `minHeight` pixels. The threads of `workers` help if there are any.
-	Image decode(i64 minWidth, i64 minHeight, i64 maxBytes, WorkScheduler? workers, WorkPriority priority) {
+	/// at least `minWidth` x `minHeight` pixels.
+	Image decode(i64 minWidth, i64 minHeight, i64 maxBytes) {
 		DecodeLimit limit = DecodeLimit("JPEG", maxBytes);
 		JpegFrame frame = self.requireImage();
 		i64 dim = 1;
@@ -521,11 +520,11 @@ class JpegDecoder {
 		Image image = Image.allocateRGBA8(width, height, ColorSpace.SRGB, maxBytes);
 		JpegBands bands = JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes);
 		if (isOneScan) {
-			bands.decode(self.startScan(frame), workers, priority);
+			bands.decode(self.startScan(frame));
 		} else {
 			JpegBlocks blocks = JpegBlocks(frame, frame.mcuRows);
 			self.collect(frame, dim, blocks);
-			bands.draw(blocks, self.damagedRow, self.stopRow, workers, priority);
+			bands.draw(blocks, self.damagedRow, self.stopRow);
 		}
 		DecodedRows known = DecodedRows(height);
 		string? problem = bands.problem || self.damage;

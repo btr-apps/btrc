@@ -101,7 +101,7 @@ class JpegBlocks {
 
 	/// Makes the room that of the row before `row`, which `before` has the coefficients of, and of the rows from `row` on,
 	/// without coefficients. `before` can be this object.
-	void goOn(JpegFrame frame, i64 row, JpegBlocks? before) {
+	@send void goOn(JpegFrame frame, i64 row, JpegBlocks? before) {
 		if (before == null) {
 			self.clearFor(row);
 			return;

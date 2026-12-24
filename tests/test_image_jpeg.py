@@ -184,86 +184,60 @@ void main() {
 class JpegThreads(_ImageTestCase):
     # Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
     def test_several_threads_give_the_same_pixels_and_errors(self):
-        width, height = 160, 420
+        # With 67200 pixels all processors decode an image. A header that says 408 of its 420 rows makes it 65280, which one does.
+        width, height, fewer = 160, 420, 408
         light = [[round(128 + 60 * math.sin(x / 11) + 50 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
         names = []
-        self.path("icon.jpg", dct_jpeg([[row[:128] for row in light[:128]]], [(1, 1)]))
+
+        def store(name, file):
+            names.append(name)
+            self.path(f"{name}.jpg", file)
+            size = struct.pack(">HH", height, width)
+            self.assertEqual(file.count(size), 1)
+            self.path(f"{name}-fewer.jpg", file.replace(size, struct.pack(">HH", fewer, width)))
+
         for h, v in ((1, 1), (2, 1), (1, 2), (2, 2)):
             small = [[[round(128 + sign * 80 * math.sin((x + y) / 7)) for x in range(-(-width // h))] for y in range(-(-height // v))]
                      for sign in (1, -1)]
             columns = -(-width // (8 * h))
             for kind, options in {"plain": {}, "row": {"restart": columns}, "half": {"restart": 5}, "rows": {"restart": 3 * columns},
                                   "odd": {"restart": 7 * columns + 1}, "progressive": {"progressive": True, "restart": 5}}.items():
-                names.append(f"{h}{v}{kind}")
+                name = f"{h}{v}{kind}"
                 file = dct_jpeg([light, *small], [(h, v), (1, 1), (1, 1)], **options)
-                self.path(f"{names[-1]}.jpg", file)
+                store(name, file)
                 if kind in ("plain", "row"):
                     # Two thirds of the data, and one restart marker out of order.
-                    self.path(f"{names[-1]}cut.jpg", file[:len(file) * 2 // 3])
-                    self.path(f"{names[-1]}swapped.jpg", file.replace(b"\xff\xd3", b"\xff\xd5", 1))
-                    names += [f"{names[-1]}cut", f"{names[-1]}swapped"]
+                    store(f"{name}cut", file[:len(file) * 2 // 3])
+                    store(f"{name}swapped", file.replace(b"\xff\xd3", b"\xff\xd5", 1))
         lines = self.run_media("""
-import Library.System.WorkScheduler;
-
-string decode(MemoryRange<u8> file, i64 least, WorkScheduler? workers) {
-	try {
-		Image image = workers == null ? JpegCodec.decodeScaled(file, least, 1) : JpegCodec.decodeWith(workers, file, least, 1);
-		u64 sum = 0;
-		for (i64 at = 0; at < image.bytes.length; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
-		string? problem = image.problem;
-		return f"{image.width} x {image.height}, {sum}{problem == null ? "" : f", {problem}"}";
-	} catch (FormatError error) {
-		return error.message();
-	}
+/// The rows that don't touch those which the smaller image lacks, and what is wrong with them.
+string decode(string name, i64 least) {
+	Image image = JpegCodec.decodeScaled(File.readBytes(f"DIR/{name}.jpg"), least, 1);
+	i64 rows = image.width * 5 / 2;
+	u64 sum = 0;
+	for (i64 at = 0; at < rows * image.width * 4; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
+	string? problem = image.problem;
+	return f"{image.width}, {rows} rows, {sum}{problem == null ? "" : f", {problem.split(", so only")[0]}, {Math.min(image.completeRows, rows)}"}";
 }
 
-void compare(WorkScheduler four, WorkScheduler one) {
-	// An icon needs no other threads.
-	JpegCodec.decodeWith(four, File.readBytes("DIR/icon.jpg"));
-	Console.print(f"{four.completedCount + four.pendingCount} jobs");
-	JpegCodec.decodeWith(four, File.readBytes("DIR/11plain.jpg"));
-	Console.print(f"{four.completedCount + four.pendingCount > 0}");
+void main() {
 	i64 same = 0;
 	i64 errors = 0;
 	for name in [NAMES] {
-		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
 		Vector<i64> sizes = [1000, 60, 1];
 		for least in sizes {
-			string alone = decode(file, least, null);
+			string alone = decode(f"{name}-fewer", least);
 			errors += alone.contains("JPEG: ") ? 1 : 0;
 			for (i64 again = 0; again < 5; again += 1) {
-				string together = decode(file, least, again % 2 == 0 ? four : one);
+				string together = decode(name, least);
 				if (alone == together) { same += 1; } else { Console.print(f"{name} {least}: {together}, not {alone}"); }
 			}
 		}
 	}
-	// It doesn't wait for a thread that is busy with something else.
-	Atomic<bool> decoded = Atomic<bool>(false);
-	one.submit(WorkPriority.Critical, () => {
-		while (!decoded.get()) {}
-	});
-	Console.print(f"{decode(File.readBytes("DIR/22plain.jpg"), 1000, one)} while busy");
-	decoded.set(true);
 	Console.print(f"{same} the same, {errors} errors");
 }
-
-void main() {
-	WorkScheduler four = WorkScheduler(4);
-	try {
-		WorkScheduler one = WorkScheduler(1);
-		try {
-			compare(four, one);
-		} finally {
-			one.close();
-		}
-	} finally {
-		four.close();
-	}
-}
 """.replace("NAMES", ", ".join(f'"{name}"' for name in names)).replace("DIR", self._tmp.name))
-        self.assertEqual(lines[:2], ["0 jobs", "true"])
-        self.assertRegex(lines[2], r"^160 x 420, \d+ while busy$")
-        self.assertEqual(lines[3:], [f"{len(names) * 15} the same, 36 errors"])
+        self.assertEqual(lines, [f"{len(names) * 15} the same, 36 errors"])
 
 
 def smoothed(plane, x: int, y: int) -> float:

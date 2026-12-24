@@ -3,5 +3,3 @@
 package Library.Image;
 
 dependency Library.Core;
-
-dependency Library.System;
