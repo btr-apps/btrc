@@ -1,4 +1,4 @@
-//! Goals: runtime goal registry, milestone progress tracking, `f64` metric threshold evaluation, and JSON reporting backing `goals_schema.btrd`.
+//! Goals: a registry of an app's goals and milestones, the evaluation of measurements against them, and JSON reports.
 
 import Library.Core.Data.JSON;
 
@@ -116,7 +116,7 @@ public struct MilestoneSpec {
 	}
 }
 
-/// Immutable declarative goal specification emitted from `goals_schema.btrd` or constructed at runtime.
+/// Immutable goal: a metric, and the target that it has to reach.
 public class GoalSpec {
 	private string idVal;
 	private string titleVal;
@@ -363,6 +363,22 @@ public class GoalReport {
 }
 
 /// Runtime registry of milestones and goals supporting category/milestone queries, evaluation, and JSON export.
+/// An app's goals are a function that makes one:
+///
+/// ```btrc
+/// import Library.Testing.Goals;
+///
+/// GoalRegistry appGoals() {
+/// 	GoalRegistry goals = GoalRegistry();
+/// 	goals.addMilestone(MilestoneSpec("v1", "Release 1", 1));
+/// 	goals.addGoal(GoalSpec("frame_p99", "A frame at 120 Hz", category = "speed", metric = "frame_p99_ms", comparator = GoalComparator.LessOrEqual, target = 8.33, unit = "ms", verifyCmd = "btrc-build bench", milestone = "v1"));
+/// 	return goals;
+/// }
+///
+/// void main() {
+/// 	Console.print(appGoals().evaluate({"frame_p99_ms": 7.9}).allPassed); // => true
+/// }
+/// ```
 public class GoalRegistry {
 	private Vector<MilestoneSpec> msList;
 	private Map<string, MilestoneSpec> msById;
