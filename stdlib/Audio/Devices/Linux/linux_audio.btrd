@@ -62,6 +62,10 @@ handle la_alsa_card_info;
 @map(pattern = "^(?:const\\s+)?snd_pcm_info_t\\s*\\*$", name = "AlsaPcmInfo", ownership = "unique", release = "snd_pcm_info_free", closes = "false", rawType = "Address<u8>", cType = "snd_pcm_info_t *")
 handle la_alsa_pcm_info;
 
+// "The caller is requested to release the returned value via free()" (alsa-lib's pcm.c, `snd_pcm_get_chmap`).
+@map(pattern = "^(?:const\\s+)?snd_pcm_chmap_t\\s*\\*$", name = "AlsaChannelMap", ownership = "unique", release = "free", closes = "false", nullable = "true", rawType = "Address<u8>", cType = "snd_pcm_chmap_t *")
+handle la_alsa_channel_map;
+
 @map(pattern = "^pw_thread_loop\\s*\\*$", name = "PwThreadLoop", ownership = "unique", release = "pw_thread_loop_destroy", closes = "true", rawType = "Address<u8>", cType = "struct pw_thread_loop *")
 handle la_pw_thread_loop;
 
@@ -82,14 +86,14 @@ handle la_pw_proxy;
 @map(pattern = "^void\\s*\\*$", name = "PwProxy", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
 handle la_pw_bound;
 
-@map(pattern = "^pw_stream\\s*\\*$", name = "PwStream", ownership = "unique", release = "pw_stream_destroy", closes = "true", rawType = "Address<u8>", cType = "struct pw_stream *")
+// PW_STREAM_FLAG_RT_PROCESS: "call process from the realtime thread. You MUST use RT safe functions" (pipewire/stream.h), and
+// that header marks the four functions "RT safe" that `PipeWireCycle` calls there: dequeue_buffer, queue_buffer, get_time_n
+// and trigger_process. The control thread calls all others under the connection's lock.
+@map(pattern = "^pw_stream\\s*\\*$", name = "PwStream", ownership = "unique", release = "pw_stream_destroy", closes = "true", send = "true", rawType = "Address<u8>", cType = "struct pw_stream *")
 handle la_pw_stream;
 
 @map(pattern = "^pw_properties\\s*\\*$", name = "PwProps", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct pw_properties *")
 handle la_pw_props;
-
-@map(pattern = "^(?:const\\s+)?spa_dict\\s*\\*$", name = "SpaDict", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const struct spa_dict *")
-handle la_spa_dict;
 
 @map(pattern = "^(?:const\\s+)?spa_pod\\s*\\*$", name = "SpaPod", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct spa_pod *")
 handle la_spa_pod;
@@ -97,7 +101,7 @@ handle la_spa_pod;
 @map(pattern = "^char\\s*\\*{3}$", name = "PwArgv", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "char ***", recTag = "*")
 handle la_pw_argv;
 
-@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,pw_context_new,pw_context_connect,pw_context_get_data_loop,pw_core_get_registry,pw_registry_bind,pw_stream_new,spa_pod_builder_pop,spa_pod_builder_deref,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id,snd_pcm_info_get_name")
+@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,pw_context_new,pw_context_connect,pw_context_get_data_loop,pw_core_get_registry,pw_registry_bind,pw_stream_new,spa_pod_builder_pop,spa_pod_builder_deref,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id,snd_pcm_info_get_name,snd_pcm_info_get_subdevices_count,snd_pcm_get_chmap")
 rule la_infallible;
 
 @map(kind = "link_flags", prefix = "alsa/", flags = "-lasound")

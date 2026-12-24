@@ -13,6 +13,7 @@ import contextlib
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -22,8 +23,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from btrc.build import build
 from tests import native_sdks
-from tests.test_audio_devices import Program
+from tests.test_audio_devices import IMPORTS, Program
 
 PIPEWIRE = "/nix/store/*-pipewire-1*/bin/pipewire"
 WIREPLUMBER = "/nix/store/*-wireplumber-0*/bin/wireplumber"
@@ -267,6 +269,75 @@ void main() {
         self.assertEqual(lines, ["true the input has a clock of its own and is resampled to the output's", "true true", "true",
                                  "true test-sink", "true", "true 0"])
 
+    def test_exclusive_means_alone_and_a_stream_says_what_it_is(self):
+        with self.daemon():
+            lines = self.run_lines("import Library.Audio.Devices.AudioPurpose;\nimport Library.System.Process;\n" + LEVELS + """
+string refusal(AudioDeviceHost host, f64 rate) {
+	try {
+		host.open(AudioStreamConfig(AudioEndpoint("test-sink"), sampleRate = rate, exclusive = true), Levels()).close();
+		return "opened";
+	} catch (IError e) {
+		return "refused";
+	}
+}
+
+void main() {
+	AudioDeviceHost host = AudioDeviceHost.system();
+	AudioStream first = host.open(AudioStreamConfig(AudioEndpoint("test-sink"), name = "The radio", purpose = AudioPurpose.Voice), Levels());
+	try {
+		first.start();
+		string graph = Process.run("pw-dump", [], timeoutMs = 10000).stdout;
+		for property in ["\\"media.name\\": \\"The radio\\"", "\\"media.role\\": \\"Communication\\"", "\\"application.name\\""] {
+			Console.print(graph.contains(property) ? "told" : property);
+		}
+		Console.print(refusal(host, 48000.0));
+	} finally {
+		first.close();
+	}
+	Console.print(f"{refusal(host, 48000.0)} {refusal(host, 96000.0)}");
+}
+""")
+        # The daemon allows 44100 and 48000 Hz.
+        self.assertEqual(lines, ["told", "told", "told", "refused", "opened refused"])
+
+    def test_a_program_that_did_not_look_for_long_makes_a_new_picture_and_its_stream_plays_on(self):
+        with self.daemon(), TemporaryDirectory() as raw, unittest.mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
+            package = Path(raw) / "Devices"
+            shutil.copytree(Path(__file__).parents[1] / "stdlib/Audio/Devices", package)
+            (package / "Main.btrc").write_text(IMPORTS + """import Library.Audio.Devices.PipeWireBackend;
+import Library.Audio.Devices.PipeWireGraph;
+import Library.System.Process;
+""" + LEVELS + """
+void flood(PipeWireBackend backend, AudioDeviceHost host, AudioStream stream) {
+	stream.start();
+	PipeWireGraph before = backend.graph;
+	i64 version = backend.deviceVersion();
+	for (i64 i = 0; i < 100; i += 1) {
+		Process.run("pw-metadata", ["0", f"test.{i}", "1"], timeoutMs = 10000);
+	}
+	Console.print(f"{before.isOutdated} {backend.deviceVersion() > version} {backend.devices().length} {backend.graph === before} {backend.graph.isOutdated}");
+	i64 blocks = stream.blockCount;
+	Console.print(f"{waitFor(host, () => stream.blockCount > blocks + 20)} {stream.state == AudioStreamState.Running}");
+}
+
+void main() {
+	PipeWireBackend backend = PipeWireBackend();
+	// Room for what the daemon has at the start, but not for a hundred settings more.
+	backend.graph = PipeWireGraph.open(64);
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint("test-sink"), bufferFrames = 256), Levels());
+	try {
+		flood(backend, host, stream);
+	} finally {
+		stream.close();
+	}
+}
+""")
+            built = build(package, Path(raw) / "store", jobs=2)
+            self.assertEqual(built.diagnostics, [], built.diagnostics)
+            ran = subprocess.run([built.executable], capture_output=True, text=True, timeout=120)
+        self.assertEqual((ran.returncode, ran.stdout.splitlines()), (0, ["true true 4 false false", "true true"]), ran.stderr)
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "PipeWire and ALSA are Linux's")
 class AlsaTests(Program):
@@ -316,8 +387,8 @@ class FileBackend implements IAudioDeviceBackend {
 		return 1;
 	}
 
-	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
-		return self.alsa.runsTogether(output, input, sampleRate);
+	public bool runsTogether(DeviceRequest request) {
+		return self.alsa.runsTogether(request);
 	}
 
 	public DeviceStream open(DeviceRequest request) {
@@ -338,6 +409,13 @@ void main() {
 	} finally {
 		stream.close();
 	}
+	// ALSA counts in whole frames a second. Film's 47952.05 Hz is 47952 for it.
+	AudioStream film = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05), swap);
+	try {
+		Console.print(f"{film.sampleRate} {film.conversions.length}");
+	} finally {
+		film.close();
+	}
 }
 """)
             played = array.array("f")
@@ -345,6 +423,7 @@ void main() {
             played.frombytes(whole[:len(whole) // 8 * 8])
         block, latency, conversions, enough = lines[0].split()
         self.assertEqual([block, conversions, enough], ["256", "0", "true"])
+        self.assertEqual(lines[1], "47952.05 0")
         # The silence that keeps the output from running dry comes first, then every frame once. A stream fades in, so the
         # first 10 ms are quieter.
         start = 2 * int(latency)

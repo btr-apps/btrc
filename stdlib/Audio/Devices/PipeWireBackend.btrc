@@ -9,7 +9,7 @@ import Library.Audio.Devices.Linux.RawPipeWire;
 /// Native Linux backend.
 public class PipeWireBackend implements IAudioDeviceBackend {
 	PipeWireGraph graph;
-	/// Changes of the graphs of connections that ended.
+	/// Changes of the graphs that others took the place of.
 	i64 earlierChanges = 0;
 
 	/// Connects to the daemon of this user, or throws `PipeWireUnavailableError`.
@@ -21,13 +21,15 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.PipeWire; }
 	public string name { get => "PipeWire"; }
 
-	/// The graph, on a new connection if the daemon ended and runs again.
+	/// The graph as it is now: a new one if the daemon ended and runs again, or if this program didn't look for too long.
+	/// Streams that run keep the connection that they were opened on.
 	private PipeWireGraph connected() {
-		if (self.graph.connection.isBroken) {
+		if (self.graph.isOutdated) {
 			PipeWireGraph fresh = PipeWireGraph.open();
-			self.earlierChanges += self.graph.version;
+			self.earlierChanges += self.graph.objects.version;
 			self.graph = fresh;
 		}
+		self.graph.catchUp();
 		return self.graph;
 	}
 
@@ -42,15 +44,17 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 
 	public i64 deviceVersion() {
 		try {
-			return self.connected().version + self.earlierChanges;
+			return self.connected().objects.version + self.earlierChanges;
 		} catch (PipeWireUnavailableError noDaemon) {
 			// Differs from the number before the daemon ended, and from the one after it is back.
 			return -1;
 		}
 	}
 
-	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
-		return self.graph.isOneCard(output.id, input.id) && output.outputs.offers(sampleRate) && input.inputs.offers(sampleRate);
+	public bool runsTogether(DeviceRequest request) {
+		AudioDevice? output = request.output;
+		AudioDevice? input = request.input;
+		return output != null && input != null && self.graph.isOneCard(output.id, input.id) && output.outputs.offers(request.sampleRate) && input.inputs.offers(request.sampleRate);
 	}
 
 	public DeviceStream open(DeviceRequest request) {

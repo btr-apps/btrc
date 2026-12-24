@@ -61,6 +61,7 @@ symbols = [
 	"SND_PCM_STATE_PREPARED", "SND_PCM_STATE_RUNNING",
 	"snd_pcm_writei", "snd_pcm_readi", "snd_pcm_delay", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
 	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE",
+	"snd_pcm_info", "snd_pcm_info_get_subdevices_count", "snd_pcm_get_chmap", "snd_pcm_chmap_print",
 ]
 
 [native.bindings.overrides]
@@ -71,6 +72,8 @@ snd_ctl_card_info = { status = "negative" }
 snd_ctl_pcm_next_device = { status = "negative", parameters = { arg1 = "inout" } }
 snd_ctl_pcm_info = { status = "none" }
 snd_pcm_info_malloc = { status = "negative", parameters = { arg0 = "out" } }
+snd_pcm_info = { status = "negative" }
+snd_pcm_chmap_print = { status = "none", parameters = { arg2 = "buffer:arg1" } }
 snd_pcm_nonblock = { status = "negative" }
 snd_pcm_link = { status = "none" }
 snd_pcm_state = { status = "none" }
@@ -115,7 +118,7 @@ symbols = [
 	"pw_init", "pw_thread_loop_new", "pw_thread_loop_destroy", "pw_thread_loop_start",
 	"pw_thread_loop_stop", "pw_thread_loop_lock", "pw_thread_loop_unlock", "pw_thread_loop_get_loop",
 	"pw_context_new", "pw_context_destroy", "pw_context_connect", "pw_context_get_data_loop",
-	"pw_core_get_registry", "pw_registry_bind", "pw_proxy_sync", "pw_proxy_destroy", "spa_dict_lookup",
+	"pw_core_get_registry", "pw_registry_bind", "pw_proxy_sync", "pw_proxy_destroy",
 	"PW_VERSION_REGISTRY", "PW_VERSION_METADATA",
 	"pw_properties_new_string", "pw_stream_new", "pw_stream_destroy", "pw_stream_connect",
 	"pw_stream_set_active", "pw_stream_get_time_n", "pw_stream_dequeue_buffer", "pw_stream_queue_buffer",
@@ -197,10 +200,13 @@ c-type = "struct spa_pod *"
 handle-pattern = "^const\\s+spa_pod\\s*\\*\\*$"
 handle-c-type = "const struct spa_pod **"
 
+# PipeWire calls these on the thread that pw_thread_loop_start makes: "All events and callbacks are called with the thread lock
+# held. An exception to this is for the data processing callbacks", says its page on the threaded loop.
 [[native.bindings.callbacks]]
 name = "PwCoreError"
 c-result = "void"
 result = "void"
+thread = "worker"
 params = [
 	{ name = "data", c-type = "void *", role = "context" },
 	{ name = "id", c-type = "uint32_t", type = "u32" },
@@ -221,6 +227,7 @@ values = { version = "PW_VERSION_CORE_EVENTS" }
 name = "PwDone"
 c-result = "void"
 result = "void"
+thread = "worker"
 params = [
 	{ name = "data", c-type = "void *", role = "context" },
 	{ name = "seq", c-type = "int", type = "i32" },
@@ -237,13 +244,14 @@ values = { version = "PW_VERSION_PROXY_EVENTS" }
 name = "PwGlobalAdded"
 c-result = "void"
 result = "void"
+thread = "worker"
 params = [
 	{ name = "data", c-type = "void *", role = "context" },
 	{ name = "id", c-type = "uint32_t", type = "u32" },
 	{ name = "permissions", c-type = "uint32_t", type = "u32" },
 	{ name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },
 	{ name = "version", c-type = "uint32_t", type = "u32" },
-	{ name = "props", c-type = "const struct spa_dict *", role = "handle", handle = "SpaDict" },
+	{ name = "props", c-type = "const struct spa_dict *", role = "view", view = "SpaDictRecView" },
 ]
 
 [[native.bindings.callbacks.calls]]
@@ -258,6 +266,7 @@ values = { version = "PW_VERSION_REGISTRY_EVENTS" }
 name = "PwGlobalRemoved"
 c-result = "void"
 result = "void"
+thread = "worker"
 params = [
 	{ name = "data", c-type = "void *", role = "context" },
 	{ name = "id", c-type = "uint32_t", type = "u32" },
@@ -275,6 +284,7 @@ values = { version = "PW_VERSION_REGISTRY_EVENTS" }
 name = "PwPropertyChanged"
 c-result = "int"
 result = "i32"
+thread = "worker"
 params = [
 	{ name = "data", c-type = "void *", role = "context" },
 	{ name = "subject", c-type = "uint32_t", type = "u32" },
@@ -295,6 +305,7 @@ values = { version = "PW_VERSION_METADATA_EVENTS" }
 name = "PwStateChanged"
 c-result = "void"
 result = "void"
+thread = "worker"
 params = [
 	{ name = "data", c-type = "void *", role = "context" },
 	{ name = "old", c-type = "enum pw_stream_state", type = "i32" },
@@ -313,6 +324,7 @@ values = { version = "PW_VERSION_STREAM_EVENTS" }
 name = "PwDataLoopCall"
 c-result = "int"
 result = "i32"
+thread = "worker"
 params = [
 	{ name = "loop", c-type = "struct spa_loop *", role = "view", view = "ForeignReadView" },
 	{ name = "async", c-type = "bool", type = "bool" },
@@ -374,6 +386,26 @@ fields = []
 name = "SpaHook"
 c-type = "struct spa_hook"
 fields = []
+
+[[native.bindings.records]]
+name = "SpaDictItemRec"
+c-type = "struct spa_dict_item"
+alloc = false
+view = true
+fields = [
+	{ name = "key", btrc = "key", kind = "view", view = "ForeignReadView", read-only = true },
+	{ name = "value", btrc = "value", kind = "view", view = "ForeignReadView", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "SpaDictRec"
+c-type = "struct spa_dict"
+alloc = false
+view = true
+fields = [
+	{ name = "n_items", btrc = "count", type = "u32", read-only = true },
+	{ name = "items", btrc = "items", kind = "view", view = "SpaDictItemRecView", length = "n_items", read-only = true },
+]
 
 [[native.bindings.records]]
 name = "SpaChunkRec"
