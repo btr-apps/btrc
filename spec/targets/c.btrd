@@ -308,8 +308,8 @@ irreducible allocatesEffect;
 irreducible arenaAllocatesEffect;
 
 // The program's own `main` defines the thread-local error/realtime state, process args, and cycle collector.
-@emit("{helper.entryState}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
+@emit("{helper.entryState}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}",
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
 @include("stddef.h", "stdio.h")
 irreducible main;
 

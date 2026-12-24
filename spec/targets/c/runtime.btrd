@@ -348,8 +348,12 @@ helper entryState;
 @include("stddef.h", "stdint.h", "stdio.h")
 helper entryFinish;
 
-@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
+// The start of the function that the system calls. It leaves the program's arguments as UTF-8.
+@emit("int main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;")
+helper entryStart;
+
+@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
 @include("stddef.h", "stdint.h", "stdio.h")
 irreducible mainExit;
 

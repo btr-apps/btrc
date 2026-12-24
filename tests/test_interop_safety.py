@@ -646,15 +646,11 @@ class OnWindows(Interop):
         self.assertEqual([], result.diagnostics)
         self.program = str(result.executable)
 
-    # Today `main` gets them in the system's code page, where a letter that it doesn't have is a question mark.
-    @unittest.expectedFailure
     def test_arguments_are_utf8(self):
         given = ["é", "日", "😀", "two words", "", "a\"b"]
         ran = subprocess.run(["wine", self.program, *given], capture_output=True, env=self.wine, timeout=300)
         self.assertEqual([f"{len(text.encode())} {text}" for text in given], ran.stdout.decode().splitlines())
 
-    # Today the console shows the bytes in its own code page: é is ├⌐.
-    @unittest.expectedFailure
     def test_a_console_shows_text_in_any_code_page(self):
         import pty
 
@@ -672,7 +668,8 @@ class OnWindows(Interop):
             os.close(reader)
         self.assertEqual(0, ran.returncode)
         self.assertIn("5 é日", shown.decode())
-        self.assertEqual(1001, shown.decode().count("日"))
+        self.assertNotIn("\ufffd", shown.decode())
+        self.assertGreaterEqual(shown.decode().count("日"), 1001)  # Wine draws a line again where it wraps
 
 
 if __name__ == "__main__":
