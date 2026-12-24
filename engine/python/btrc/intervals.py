@@ -164,8 +164,14 @@ def join_env(a: Env, b: Env) -> Env:
 
 
 def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
-    """Whether `node` may mutate any object's property (such as a collection length)."""
-    if node.feature.callable == "apply" or releases.methods(checker.types, node):
+    """Whether `node` may mutate any object's property (such as a collection length), itself or in what it runs. That
+    can be the destructor of an object it has never seen: the cycle collector can start wherever something is made."""
+    feature, cell = node.feature, node.feature.language.cell
+    pairs = [*zip(feature.parameters, node.values)]
+    if (feature.callable == "apply" or feature.default_argument or {*feature.effects} - {feature.language.error_effect}
+            or releases.methods(checker.types, node) or releases.taken(node)
+            or any(p.has("declares") and isinstance(v, Local) and v.boxed for p, v in pairs)
+            or any(releases.is_weak_expr(checker.types, node.values[place]) for place, _ in feature.assigns)):
         return True
     if any(isinstance(place := node.values[p_i], Core) and (
             variable(place, True) is None and layout.root_value_local(checker.types, place) is None
@@ -192,6 +198,10 @@ def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
         has_rc_arg = any(isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args)
         if is_read or not has_rc_arg:
             return False
+    makes_none = "names" in fn or cell and {*cell.effects} <= {*fn.get("forbids", ())} or (
+        "tag" in fn or fn.get("memberwise")) and not (node.type and checker.types[node.type].heap)
+    if fn.get("effects") or not makes_none:
+        return True
     recv_type = recv.type if isinstance(recv, (Core, Local)) else None
     if (fn.get("object") and not fn.get("mutating") and _no_heap_reach(checker.types, recv_type)
             and all(_no_heap_reach(checker.types, a.type) for a in args if isinstance(a, Core))):

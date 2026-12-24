@@ -744,7 +744,9 @@ bool fallbackBool(Optional<bool> value, @whenFalse(value) bool fallback);
 ///
 /// The object that has the field is found first, then the value, and then the value is stored. So
 /// `one.next.id = make()` writes to the object that `one.next` was before `make` ran, even if `make`
-/// puts another one there. That holds for `+=` and the like, for a property and for an index too.
+/// puts another one there. That holds for `+=` and the like, for a property and for an index too, but
+/// not for what else they read: finding the value may come before or after the index and the old value
+/// are read. Where the value's code changes one of those, read it into a variable first.
 @irreducible("left = value", precedence = 1)
 void assign<T>(@lvalue T left, @retains T value);
 

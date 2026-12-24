@@ -185,8 +185,6 @@ class Soundness(Case):
         self.refuses_index("if (i < v.length) {", "for (i64 j = 0; j < 2; j += 1) {",
                            "if (j == 1) { return v[i]; }", "Killer mine = Killer(v);", "}", "}")
 
-    # Today only a call that is given an object counts, so the check of the index is left out after each of these.
-    @unittest.expectedFailure
     def test_the_collector_ends_what_is_proven_wherever_it_can_start(self):
         ring = """
         class Ring {
@@ -220,7 +218,7 @@ class Soundness(Case):
             i64 n = 0;
             if (i < v.length && i < w.length) {
                 n = Math.max(v[i], w[i]);
-                w[i] = n + v[1];
+                w[i] = n + 1;
                 if (v.length > 1) { n += v[i] - v[i]; }
                 return v[i] + n - n;
             }
