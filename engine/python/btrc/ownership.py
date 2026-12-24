@@ -184,7 +184,8 @@ def check(checker, declaration: Core) -> None:
             fparam = (next((p for p in inner.feature.parameters if p.has("declares") and p.takes == "Field"), None)
                       if inner is not None and inner.values is not None else None)
             if fparam is None:
-                raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
+                raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field, on a local variable, "
+                                                     f"or in a lambda on a variable from outside it")
             if checker.owner and not checker.types[checker.owner].heap:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
             check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)

@@ -329,8 +329,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     if (weak := ann("weak")) is not None:
         if weak.values and (len(weak.words()) != 1 or str(weak.values[0]) not in language.categories):
             raise LanguageError(f"{where}: @weak names a declared category")
-        if "Variable" not in declares and "code" not in takes:
-            raise LanguageError(f"{where}: @weak goes on a wrapper or a variable declaration")
+        if "Variable" not in declares and "code" not in takes and [p.takes for p in feature.parameters] != ["Variable"]:
+            raise LanguageError(f"{where}: @weak goes on a wrapper, a variable declaration or an expression of a variable")
         feature.weak, feature.weak_category = True, str(weak.values[0]) if weak.values else None
     if ann("closes") is not None:
         if "code" not in takes:

@@ -816,6 +816,8 @@ irreducible inferredLambdaParameter;
 irreducible invoke;
 @emit("")
 irreducible arrowLambda;
+@emit("")
+irreducible weakCapture;
 @when(T, referenceCounted)
 @emit("btrc__cell__{cell}____new__({value})",
 	layouts = "typedef struct btrc__cell__{cell}__ {{\n\t{helper.object} object__;\n\t{T} value;\n}} btrc__cell__{cell}__;",
@@ -845,6 +847,7 @@ irreducible captureCell;
 	weakEnvDrop = "{helper.release}(env__->{name});", weakEnvVisit = "",
 	weakPlainField = "{helper.weak} *{name};", weakPlainParam = "{helper.weak} *{name}",
 	weakPlainInit = "env__->{name} = {helper.weakRetain}({name});",
+	weakPlainMake = "env__->{name} = {helper.weakMake}({name});",
 	weakPlainDrop = "{helper.weakRelease}(env__->{name});", weakPlainVisit = "")
 @include("stddef.h")
 irreducible captureCell;
