@@ -830,6 +830,6 @@ irreducible arrayElement;
 irreducible arrayElementI;
 @emit("{FixedArray<T,N>.eq}({a}, {b})")
 irreducible arrayEqual;
-@emit("({helper.raise}({value}, btrc__report__{fn}__), ({I})0)",
+@emit("({helper.raise}({value}, btrc__report__{fn}__), ({T}){{ 0 }})",
 	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
-irreducible raisedIndex;
+irreducible raised;

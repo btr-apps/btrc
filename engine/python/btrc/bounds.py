@@ -10,8 +10,8 @@ from . import layout, lengths, ownership
 from .flow_analysis import ends, every, variable
 from .inference import Core
 from .intervals import (
-    Env, assigned_locals, call_parts, changes, const_int, drop_local, drop_matching, eval_cond, eval_iv, expr_key,
-    guards, is_pure_expr, join_env, may_mutate_props, not_eq, proves_lt, recv_local, refine,
+    Env, assigned_locals, call_parts, changes, checked_index, const_int, drop_local, drop_matching, eval_cond,
+    eval_iv, expr_key, guards, is_pure_expr, join_env, may_mutate_props, not_eq, proves_lt, recv_local, refine,
     type_iv, unwrap_expr,
 )
 from .releases import runs_code
@@ -198,7 +198,9 @@ def check(checker, declaration: Core) -> None:
                         if changes(sub_node, checker):
                             drop_matching(cur, lambda k: isinstance(k, tuple))
             return
-        for v in node.values:
+        for i, v in enumerate(node.values):
+            if feat is checker.language.temporary and i == len(node.values) - 1:
+                apply_assigns(node, cur, checker)  # its result reads the variable
             if isinstance(v, (Core, list)):
                 walk_expr(v, cur)
         if feat.otherwise and not node.checked:
@@ -216,7 +218,7 @@ def check(checker, declaration: Core) -> None:
                                           or a_iv[0] < lo or (hi is not None and a_iv[1] > hi)):
                     bound_s = f"[{lo}, {hi}]" if hi is not None else f">= {lo}"
                     raise CheckError(args[r_idx].word, "E0142", f"argument isn't proven {bound_s}")
-            orig_proven = fn.get("proven", ())
+            orig_proven, checked = fn.get("proven", ()), None
             if orig_proven and not fn.get("virtual"):
                 owner_name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}"
                 owner_t = checker.types.generic.get(owner_name) or checker.types.get(owner_name)
@@ -230,9 +232,13 @@ def check(checker, declaration: Core) -> None:
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
+                    if kind == "index" and rl is not None and args and owner_t and owner_t.shape.get("native"):
+                        checked = args[0], ("prop", rl, bound_n)
             if may_mutate_props(node, checker, orig_proven):
                 drop_matching(cur, lambda k: isinstance(k, tuple))
-        if feat.assigns:
+            if checked is not None:
+                checked_index(cur, *checked, checker)
+        if feat.assigns and feat is not checker.language.temporary:
             apply_assigns(node, cur, checker)
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:

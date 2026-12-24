@@ -231,14 +231,19 @@ def root_value_local(types, expr) -> Local | None:
     while isinstance(cur, Core) and cur.values is not None and cur.feature.annotation("lvalue") is not None:
         if len(cur.values) == 1 and isinstance(cur.values[0], Local):
             return cur.values[0]
-        ps = cur.feature.parameters
-        if cur.feature.otherwise or (any(p.has("memberOf") and p.takes == "Field" for p in ps)
-                                     and not any(p.takes == "Function" and not p.has("declares") for p in ps)):
-            cur = next((v for p, v in zip(ps, cur.values) if p.takes == "value" and isinstance(v, Core)), None)
-        else:
-            cur = None
-        if cur is None or not cur.type or (bt := types.get(cur.type)) is None or bt.heap:
-            return None
+        cur = projected(types, cur)
+    return None
+
+
+def projected(types, core: Core) -> Core | None:
+    """The value that this expression is a part of, as `pair` in `pair.left` and in `pair[0]`. None if it is
+    a part of an object, or of nothing."""
+    ps = core.feature.parameters
+    if core.feature.otherwise or (any(p.has("memberOf") and p.takes == "Field" for p in ps)
+                                  and not any(p.takes == "Function" and not p.has("declares") for p in ps)):
+        base = next((v for p, v in zip(ps, core.values) if p.takes == "value" and isinstance(v, Core)), None)
+        if base is not None and base.type and (found := types.get(base.type)) is not None and not found.heap:
+            return base
     return None
 
 

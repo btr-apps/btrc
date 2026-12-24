@@ -300,6 +300,11 @@ annotation synthesized;
 
 /// An irreducible feature that no program writes directly: assignment to a node of the named @lvalue
 /// feature uses this feature instead, passing that node's operands and the assigned value.
+///
+/// Where the feature has an operator (see @overload), a change to a part of the value uses it too.
+/// `items[0].x = 5`, and `items[0].scale(2)` where `scale` is a @mut method, evaluate `items`, the
+/// index and the arguments, read `items[0]` once, change the value that it gives, and assign that
+/// to `items[0]`. So where `scale` itself assigns to `items[0]` by another way, that is replaced.
 @on(feature) @takes(1)
 annotation assignTarget;
 
@@ -657,7 +662,9 @@ annotation constraint;
 annotation bounds;
 
 /// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,
-/// or `safeDiv`) to a checked function or operator, rewritten before effect verification.
+/// or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
+/// `index`, the checked function raises an error where the index isn't in range, so in a package that
+/// has @native functions the index is known to be in range after a call.
 ///
 /// On an irreducible expression that indexes a type with a length in it: `@proven(index, otherwise = name)`
 /// puts an index that isn't proven to be in range inside the reducible feature of that name, which takes

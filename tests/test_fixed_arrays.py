@@ -4,6 +4,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_fixed_arrays
 """
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_metal_l
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from btrc import jobs  # noqa: E402
 from btrc.build import build  # noqa: E402
 
 STRUCTS = """public struct Light { public f32x3 at; public f32 power = 1.0; }
@@ -374,8 +376,6 @@ void main() {
 }
 """, ["1 11 1 2 7 1"])
 
-    # Today: "'=' needs an expression that can be assigned to" and "'.' needs an expression that can be assigned to".
-    @unittest.expectedFailure
     def test_a_struct_in_a_vector_is_changed_in_place(self):
         self.prints(BODY + """
 i32 next(Vector<i32> calls) { calls.push(1); return calls.length > 1 ? 9 : 1; }
@@ -410,6 +410,115 @@ void main() {
 	try { bodies[-1].scale(2); } catch (Error e) { Console.print(e.message()); }
 }
 """, ["1 11 1 2 7 1", "3 6 2", "4 8 6", "index 2 out of range for length 2", "index -1 out of range for length 2"])
+
+    def test_a_struct_in_a_map_may_be_missing(self):
+        self.reports(BODY + """
+void field(Map<string, Body> bodies) { bodies["a"].x = 5; }
+void method(Map<string, Body> bodies) { bodies["a"].scale(2); }
+void main() {}
+""", ["Main.btrc:10:51: E0108: '=' needs an expression that can be assigned to",
+      "Main.btrc:11:52: E0121: this may have no value: call the method with `?.`"])
+
+    def test_what_the_change_needs_is_evaluated_before_the_element_is_read(self):
+        self.prints(BODY + """
+f32 grow(Vector<Body> bodies) { bodies[0].hits += 5; bodies.push(Body(2)); return 7; }
+
+void main() {
+	Vector<Body> bodies = [Body(1)];
+	bodies[0].x = grow(bodies);
+	Console.print(f"{bodies[0].x} {bodies[0].hits} {bodies.length}");
+	bodies[0].scale(grow(bodies));
+	Console.print(f"{bodies[0].x} {bodies[0].hits} {bodies.length}");
+	bodies[0].x += grow(bodies);
+	Console.print(f"{bodies[0].x} {bodies[0].hits} {bodies.length}");
+	bodies[0].at[i32(grow(bodies)) - 6] = 1;
+	Console.print(f"{bodies[0].at[1]} {bodies[0].hits} {bodies.length}");
+}
+""", ["7 5 2", "49 10 3", "56 15 4", "1 20 5"])
+
+    def test_the_index_is_checked_once(self):
+        """A write without a check doesn't throw, which is what @realtime needs, so the build is the proof that a
+        proven index has none, and an index that isn't proven is refused at the read, not at the write."""
+        self.prints(BODY + """
+@realtime void step(Vector<Body> bodies, f32 by) {
+	for (i64 i = 0; i < bodies.length; i += 1) { bodies[i].x += by; bodies[i].scale(by); bodies[i].at[1] = by; }
+}
+
+void main() {
+	Vector<Body> bodies = [Body(1), Body(2)];
+	step(bodies, 2);
+	Console.print(f"{bodies[0].x} {bodies[1].x} {bodies[1].at[1]}");
+}
+""", ["6 8 2"])
+        self.reports(BODY + """
+@realtime void at(Vector<Body> bodies, i64 i) { bodies[i].x = 1; }
+void main() {}
+""", ["Main.btrc:10:55: E0136: 'at' forbids 'throws', reached 'throws' via at > Vector.operator []",
+      "Main.btrc:10:55: E0136: 'at' forbids 'allocates', reached 'allocates' via at > Vector.operator []"])
+
+    def test_a_shorter_vector_is_checked_again(self):
+        self.prints("""void cut(Vector<i32> values) { values.pop(); }
+
+void main() {
+	Vector<i32> values = [1, 2];
+	i32 last = values[1];
+	cut(values);
+	try { values[1] = last; } catch (Error e) { Console.print(e.message()); }
+	Console.print(f"{values.length}");
+}
+""", ["index 1 out of range for length 1", "1"])
+
+    def test_counted_parts_of_an_element_are_released(self):
+        self.prints("""class Counter { public i64 live = 0; public Counter() {} }
+
+class Node {
+	public Counter counter;
+	public i32 id;
+	public Node(i32 id, Counter counter) { self.id = id; self.counter = counter; counter.live += 1; }
+	public ~Node() { self.counter.live -= 1; }
+}
+
+struct Slot { public Node node; public string name = "slot"; @mut public void set(Node node) { self.node = node; } }
+
+void fill(Counter counter) {
+	Vector<Slot> slots = [Slot(Node(1, counter)), Slot(Node(2, counter))];
+	slots[0].node = Node(4, counter);
+	slots[1].set(Node(5, counter));
+	slots[1].name = "s" + slots[0].name;
+	try { slots[2].set(Node(9, counter)); } catch (Error e) { Console.print(e.message()); }
+	Console.print(f"{slots[0].node.id} {slots[1].node.id} {slots[1].name} {counter.live}");
+}
+
+void main() {
+	var counter = Counter();
+	fill(counter);
+	Console.print(f"{counter.live}");
+}
+""", ["index 2 out of range for length 2", "4 5 sslot 2", "0"])
+
+    def test_a_language_file_that_names_no_shorthand(self):
+        spec = self.folder / "spec"
+        shutil.copytree(ROOT / "spec", spec)
+        changed = spec / "language/structs.btrd"
+        changed.write_text(changed.read_text().replace("otherwise = checkedIndex", "otherwise = raised"))
+        with self.assertRaisesRegex(jobs.reader.LanguageError, "^language/structs.btrd:[0-9]+: 'arrayElement': "
+                                                               "'raised' is no @reducible feature$"):
+            jobs.language({"language": str(spec), "identity": ""})
+
+    def test_what_is_no_change_of_an_element(self):
+        self.reports(BODY + """
+class Named { public string name = ""; public Named() {} public void rename(string to) { self.name = to; } }
+void reads(Map<string, Body> bodies) { f32 x = bodies["a"].twice(); }
+void misses(Map<string, Body> bodies) { bodies["a"].nope(); }
+void types(Vector<Body> bodies) { bodies[0].x = "s"; }
+void calls(Vector<Body> bodies) { bodies.get(0).x = 1; }
+void missing(Map<string, Named> all) { all["a"].rename("b"); }
+void main() {}
+""", ["Main.btrc:11:59: E0121: this may have no value: call the method with `?.`",
+      "Main.btrc:12:53: E0101: 'Body' has no member 'nope'",
+      "Main.btrc:13:47: E0106: no '=' takes (f32, string)",
+      "Main.btrc:14:35: E0108: '=' needs an expression that can be assigned to",
+      "Main.btrc:15:48: E0121: this may have no value: call the method with `?.`"])
 
 
 if __name__ == "__main__":

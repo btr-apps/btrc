@@ -48,7 +48,7 @@ void remainderAssign<T>(@lvalue T left, T value) {
 @irreducible("object[index]", precedence = 15) @lvalue
 R indexGet<O : composite, K, R>(O object, K index, @overload Function<R> op);
 
-/// Assigns an element by index: `items[0] = value` or `plays["kick"] = 3`.
+/// Assigns an element by index: `items[0] = value`. `items[0].x = 5` changes a part of one.
 @assignTarget(indexGet)
 void indexSet<O : composite, K, V>(O object, K index, V value, @overload Function<void> op);
 

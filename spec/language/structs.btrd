@@ -99,10 +99,9 @@ I checkedIndex<I : integer>(I index, Number length) {
 	i64(index) >= 0 && i64(index) < length ? index : @raised(IndexError(i64(index), length), Error.report)
 }
 
-/// Raises an error where an index is expected.
+/// Raises an error where a value is expected.
 @irreducible("@raised(value, reporter.fn)") @terminates @effect(throws)
-I raisedIndex<I : integer, E : object, H : object>(@retains E value, TypeName<H> reporter,
-	@memberOf(reporter) Function<void> fn);
+T raised<T, E : object, H : object>(@retains E value, TypeName<H> reporter, @memberOf(reporter) Function<void> fn);
 
 /// An index that is out of range, supplied by the prelude.
 @prelude(Library.Core.Error.IndexError)

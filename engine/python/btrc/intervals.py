@@ -195,7 +195,8 @@ def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
         if is_read or not has_rc_arg:
             return False
     recv_type = recv.type if isinstance(recv, (Core, Local)) else None
-    if (fn.get("object") and not fn.get("mutating") and _no_heap_reach(checker.types, recv_type)
+    local = recv if isinstance(recv, Local) else layout.root_value_local(checker.types, recv)
+    if (fn.get("object") and (not fn.get("mutating") or local is not None) and _no_heap_reach(checker.types, recv_type)
             and all(_no_heap_reach(checker.types, a.type) for a in args if isinstance(a, Core))):
         return False
     return bool(fn.get("object") or any(
@@ -378,6 +379,15 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
                 if cur is not None and c in (cur[0], cur[1]) and cur[0] < cur[1]:
                     out.iv[k] = (c + 1, cur[1]) if cur[0] == c else (cur[0], c - 1)
     return out
+
+
+def checked_index(env: Env, index: Core, bound, checker) -> None:
+    """What is known after a call that raises an error where `index` isn't less than `bound`, a property."""
+    low = max((eval_iv(index, env, checker) or (0, 0))[0], 0) + 1
+    env.iv[bound] = max(env.iv[bound][0], low) if bound in env.iv else low, env.iv.get(bound, (0, 2**63 - 1))[1]
+    if isinstance(key := expr_key(index), Local):
+        tighten(env, key, 0, env.iv[bound][1] - 1, checker)
+        env.lt |= {(key, bound), *({(env.alias[key], bound)} if key in env.alias else ())}
 
 
 def constant(core: Core, code: str = "E0118", message: str = "", types=None, allow_ctor: bool = False,

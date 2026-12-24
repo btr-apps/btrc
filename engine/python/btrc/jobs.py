@@ -10,8 +10,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta, ownership,
-               reader, rules, symbol_table, templates)
+from . import (bounds, code_generator, effects, elements, interface as declarations, layout, loader, lowering, meta,
+               ownership, reader, rules, symbol_table, templates)
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -83,6 +83,7 @@ def language(job: dict) -> loader.Language:
     bind_overloads(loaded)
     loaded.pattern_prelude = prelude_uses(loaded)
     loaded.pattern_heads = overload_heads(loaded)
+    loaded.changing = elements.patterns(loaded)
     loaded._packed, loaded._cache_target = packed, chosen
     if packed is not None and cache is not None and not cache.exists():
         _write_cache(cache, packed)
@@ -196,7 +197,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
     """For each feature: the @prelude types it requires. For each pattern: the @prelude types and
     operator member names any of its overloads or their shorthand bodies may use."""
     known = set(language.prelude.values())
-    required, possible, ops, refs = {}, {}, {}, {}
+    required, possible, ops, refs, maybe = {}, {}, {}, {}, {}
     for feature in language.features:
         specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of),
                  *(p.subtype for p in feature.parameters if p.subtype)]
@@ -206,8 +207,9 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
             body_prelude(language, each, direct, patterns)
-        patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name == feature.otherwise}
         setter = language.setters.get(feature.name)
+        maybe[feature.name] = {feature.otherwise} - {None}
+        patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name in maybe[feature.name]}
         direct_ops = ({language.setter_operators[setter.name][0]}
                       if setter is not None and setter.name in language.setter_operators else set())
         direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}
@@ -221,7 +223,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         for feature in language.features:
             for pattern in refs[feature.name]:
                 overloads = language.grammar.patterns[pattern]
-                must = (set() if pattern in language.pattern_operators or overloads[0].name == feature.otherwise
+                must = (set() if pattern in language.pattern_operators or overloads[0].name in maybe[feature.name]
                         else set.intersection(*(required[each.name] for each in overloads)))
                 may = set().union(*(possible[each.name] for each in overloads))
                 op_may = set().union(*(ops[each.name] for each in overloads))
