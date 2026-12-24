@@ -165,7 +165,7 @@ def join_env(a: Env, b: Env) -> Env:
 
 def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
     """Whether `node` may mutate any object's property (such as a collection length)."""
-    if node.feature.callable == "apply":
+    if node.feature.callable == "apply" or releases.methods(checker.types, node):
         return True
     if any(isinstance(place := node.values[p_i], Core) and (
             variable(place, True) is None and layout.root_value_local(checker.types, place) is None

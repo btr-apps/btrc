@@ -85,7 +85,6 @@ class Soundness(Case):
 
     # Methods that a feature runs
 
-    @unittest.expectedFailure  # the code goes on with a wrong hash, and the error is seen at the next call
     def test_a_hash_code_that_throws_stops_the_code_that_asked_for_it(self):
         self.prints(["class", "base", "own", "field", "optional", "tuple", "enum", "good", "plain", "text", "number"],
                     'Key bad = Key(-1);', 'Key? some = bad;', "Base base = Child();", "(i64, Key) pair = (1, bad);",
@@ -93,7 +92,8 @@ class Soundness(Case):
                     'hash("field", Holds(bad), true);', 'hash("optional", some, true);', 'hash("tuple", pair, true);',
                     'hash("enum", Pick.One(bad), true);', 'hash("good", Key(1), false);', 'hash("plain", Plain(), false);',
                     'hash("text", "a", false);', 'hash("number", one, false);', before=KEYS + """
-        struct Holds { public Key key; public Key other = Key(-2); }
+        class Never implements IHashable { public u64 hashCode() { Console.print("after the error"); return 0; } }
+        struct Holds { public Key key; public Never never = Never(); }
         enum Pick { None, One(Key key) }
         class Seen { public static i64 count = 0; }
         void hash<K>(string name, K key, bool fails) {
@@ -103,7 +103,6 @@ class Soundness(Case):
         }
         """)
 
-    @unittest.expectedFailure  # it compiles
     def test_a_restriction_covers_the_hash_codes_that_a_function_runs(self):
         for value, declared in (("Key(1)", "Key"), ("Child()", "Base"), ("Own()", "Own"), ("Holds()", "Holds")):
             for call in ("@hashWith<IHashable>(key)", "any(key)"):
@@ -115,7 +114,6 @@ class Soundness(Case):
         @realtime u64 hash({declared} key) {{ return {call}; }}
         """))
 
-    @unittest.expectedFailure  # it reads past the end of the list
     def test_a_hash_code_can_shorten_the_list_that_was_measured(self):
         self.assertIn("throws", self.reports_code("E0136", "Vector<i64> v = [11, 22, 33];", "third(v, Emptier(v));", before="""
         class Emptier implements IHashable {

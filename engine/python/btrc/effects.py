@@ -36,6 +36,8 @@ def throws(types, node: Core) -> bool:
         return False
     if node.feature.callable == "apply":
         return err not in types[applied(node).type].forbids
+    if releases.runs_methods(node.feature):
+        return any(err not in function.get("forbids", ()) for _, function in releases.methods(types, node))
     function = releases.called(node)
     if not function or "tag" in function and not node.feature.default_argument:
         return False
@@ -317,8 +319,11 @@ def summarize(checker, declaration: Core) -> dict:
                 for eff in cell_effs:
                     record(eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:
-                for eff in feat.effects:
+                for eff in () if releases.runs_methods(feat) else feat.effects:
                     record(eff, item.word, feat.label, is_caught)
+            for has, function in releases.methods(types, item):
+                calls.setdefault(target(function["module"], function.get("declared_in", function["name"]) + "#",
+                                        function["n"], has.arguments.values(), is_caught), origin(item.word))
             if weak_effs and feat.assigns and releases.is_weak_expr(types, item.values[feat.assigns[0][0]]):
                 for eff in weak_effs:
                     record(eff, item.word, feat.label, is_caught)

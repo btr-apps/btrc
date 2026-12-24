@@ -514,7 +514,7 @@ helper hashCombine;
 helper isClass;
 
 @emit("btrc__hash_obj__",
-	helpers = "static inline uint64_t btrc__hash_obj__(const void *obj__, const void *h_id__) {{\n\tif (obj__ == NULL) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tif (h_id__ != NULL && {helper.isType}(obj__, h_id__)) {{\n\t\tconst {helper.slot} *cls__ = ((const {helper.object} *)obj__)->class__;\n\t\treturn ((uint64_t (*)(void *))cls__[4 + {helper.first}(cls__, h_id__)].function)((void *)obj__);\n\t}}\n\treturn UINT64_C(0);\n}}")
+	helpers = "static inline uint64_t btrc__hash_obj__(const void *obj__, const void *h_id__) {{\n\tif (obj__ == NULL) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tif (h_id__ != NULL && {helper.error} == NULL && {helper.isType}(obj__, h_id__)) {{\n\t\tconst {helper.slot} *cls__ = ((const {helper.object} *)obj__)->class__;\n\t\treturn ((uint64_t (*)(void *))cls__[4 + {helper.first}(cls__, h_id__)].function)((void *)obj__);\n\t}}\n\treturn UINT64_C(0);\n}}")
 @include("stddef.h", "stdint.h")
 helper hashObj;
 

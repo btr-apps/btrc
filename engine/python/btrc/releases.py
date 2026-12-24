@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 
 from .flow_analysis import every, variable
 from .inference import Core
-from .loader import VALUE, Type
+from .loader import TYPE, VALUE, Type
 from .reader import Feature, Parameter
 from .symbol_table import Local, TypeParameter, Types, UserType, Word, value_parts
 
@@ -238,9 +238,33 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
                         yield made
 
 
+def runs_methods(feature: Feature) -> bool:
+    """Whether an expression has the error effect, because it runs methods that it doesn't name."""
+    return feature.kind == VALUE and feature.language.error_effect in feature.effects
+
+
+def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
+    """The methods that a node runs without naming them, each with the type that has it: those that the interface it
+    is given wants, of the value it is given and of the values in that. An object can be of a class that extends its own."""
+    if not runs_methods(node.feature):
+        return []
+    wanted = next(node.resolve(each.of)[1] for each in node.feature.parameters if each.takes == TYPE)
+    todo = [value.type for value in node.values if isinstance(value, Core)]
+    found = []
+    for name in todo:
+        own = [] if not types.subtype(name, wanted) else [
+            (each, one) for each in types.chain(name) for method in types[wanted].functions
+            for one in each.functions.get(method, ())]
+        if own or types[name].heap or types[name].abstract and types[name].reference_counted:
+            found += own or [(types[wanted], one) for each in types[wanted].functions.values() for one in each]
+        else:
+            todo += [each for each in inside(types[name]) if each not in todo]
+    return found
+
+
 def runs_functions(node: Core) -> bool:
     """Whether a node calls a function that the program or a package has code for."""
-    return node.feature.callable == "apply" or any(calls(parameter) and isinstance(value, dict) and "names" not in value
+    return node.feature.callable == "apply" or runs_methods(node.feature) or any(calls(parameter) and isinstance(value, dict) and "names" not in value
                                                    for parameter, value in zip(node.feature.parameters, node.values))
 
 

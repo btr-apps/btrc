@@ -205,9 +205,8 @@ def check(checker, declaration: Core) -> None:
         for v in node.values:
             if isinstance(v, (Core, list)):
                 walk_expr(v, cur)
-        if feat.callable == "apply":
-            drop_matching(cur, lambda k: isinstance(k, tuple))
-        elif (parts := call_parts(node)) is not None:
+        orig_proven = ()
+        if (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
             fn = devirtualize_inline(node, fn_idx, fn, recv, cur, checker)
             ml = recv if isinstance(recv, Local) else layout.root_value_local(checker.types, recv)
@@ -232,10 +231,10 @@ def check(checker, declaration: Core) -> None:
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
-            if may_mutate_props(node, checker, orig_proven):
-                drop_matching(cur, lambda k: isinstance(k, tuple))
         if feat.assigns:
             apply_assigns(node, cur, checker)
+        elif may_mutate_props(node, checker, orig_proven):
+            drop_matching(cur, lambda k: isinstance(k, tuple))
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:
         if isinstance(code, list):
