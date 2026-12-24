@@ -114,7 +114,7 @@ const GamepadButtonRow[15] GAMEPAD_BUTTONS = [
 	GamepadButtonRow(GamepadButton.DpadUp, GamepadCodes("dpad.up", evdev = 0x220, xInput = 0x0001, rawInput = 12, android = 19, web = 12)),
 	GamepadButtonRow(GamepadButton.DpadDown, GamepadCodes("dpad.down", evdev = 0x221, xInput = 0x0002, rawInput = 13, android = 20, web = 13)),
 	GamepadButtonRow(GamepadButton.DpadLeft, GamepadCodes("dpad.left", evdev = 0x222, xInput = 0x0004, rawInput = 14, android = 21, web = 14)),
-	GamepadButtonRow(GamepadButton.DpadRight, GamepadCodes("dpad.right", evdev = 0x223, xInput = 0x0008, rawInput = 15, android = 22, web = 15))
+	GamepadButtonRow(GamepadButton.DpadRight, GamepadCodes("dpad.right", evdev = 0x223, xInput = 0x0008, rawInput = 15, android = 22, web = 15)),
 ];
 
 /// The row of an axis has the axis's number.
@@ -124,7 +124,7 @@ const GamepadAxisRow[6] GAMEPAD_AXES = [
 	GamepadAxisRow(GamepadAxis.RightX, GamepadCodes("rightThumbstick.xAxis", evdev = 0x03, xInput = 2, rawInput = 0x33, android = 11, web = 2)),
 	GamepadAxisRow(GamepadAxis.RightY, GamepadCodes("rightThumbstick.yAxis", evdev = 0x04, xInput = 3, rawInput = 0x34, android = 14, web = 3)),
 	GamepadAxisRow(GamepadAxis.LeftTrigger, GamepadCodes("leftTrigger", evdev = 0x02, xInput = 4, rawInput = 0x32, android = 17, web = 6)),
-	GamepadAxisRow(GamepadAxis.RightTrigger, GamepadCodes("rightTrigger", evdev = 0x05, xInput = 5, rawInput = 0x35, android = 18, web = 7))
+	GamepadAxisRow(GamepadAxis.RightTrigger, GamepadCodes("rightTrigger", evdev = 0x05, xInput = 5, rawInput = 0x35, android = 18, web = 7)),
 ];
 
 /// What `backend` calls `button`.
@@ -171,7 +171,7 @@ const KnownController[5] KNOWN_CONTROLLERS = [
 	KnownController(KnownControllerKind.DualShock4, 0x054C, 0x09CC, "sony"),
 	KnownController(KnownControllerKind.XboxSeries, 0x045E, 0x0B12, "xbox"),
 	KnownController(KnownControllerKind.SwitchPro, 0x057E, 0x2009, "nintendo"),
-	KnownController(KnownControllerKind.GenericXInput, 0x045E, 0x028E, "xbox")
+	KnownController(KnownControllerKind.GenericXInput, 0x045E, 0x028E, "xbox"),
 ];
 
 /// The controller with these USB or Bluetooth numbers, or `null` for one that `KnownControllerKind` doesn't have.

@@ -402,14 +402,16 @@ void main() {
     def test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows(self):
         self.assertEqual(self.lines("""import Library.Testing.Measure;
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
 import Library.UI.Backends.AppKitBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
+import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Widgets.ListView;
 
 /// The most that one of `frames` scrolls by `step` allocates.
 i64 most(UiSession session, Handle<View> view, f64 step, i64 frames) {
@@ -438,10 +440,9 @@ void main() {
 				session.tree.setPreferredSize(root, 320.0, 200.0);
 				Vector<string> songs = Vector<string>();
 				for (i64 i = 0; i < 100000; i += 1) { songs.push(f"Song {100000 + i}"); }
-				ListView<string> list = ListView<string>(session.host, root, "list", 40.0, 2, (i64 _index, string song) => song);
-				list.setItems(session.host, songs, 320.0, 200.0);
+				StateList<string> list = StateList<string>(songs);
+				Handle<View> view = UI.items<string>(list, (song) => UI.label(song.value), ItemLayout.Rows(40.0)).mount(session.host, root);
 				session.sync();
-				Handle<View> view = list.rootHandle;
 				most(session, view, 40.0, 10);
 				i64 near = most(session, view, 40.0, 10);
 				most(session, view, 1.0, 1);

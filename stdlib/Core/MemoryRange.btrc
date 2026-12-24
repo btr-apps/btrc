@@ -181,6 +181,21 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		self.tryCopyRange(0, source, 0, n);
 	}
 
+	/// A copy in memory of its own.
+	@when(T : plain) public MemoryRange<T> clone() {
+		MemoryRange<T> copy = MemoryRange.allocate<T>(self.size);
+		copy.copyFrom(self);
+		return copy;
+	}
+
+	/// Fills the range with zeros, for keys and other secrets: the C compiler doesn't leave it out, even if nothing reads the
+	/// memory again. It allocates nothing, so a destructor can call it.
+	@when(T : bitwise) @realtime @send public void wipe() {
+		MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), self.size * @sizeOf<T>()).fill(0);
+		// An atomic operation on the object that has the memory. No compiler moves a write to that object past it.
+		self.fence();
+	}
+
 	/// Zero-copy byte view over bitwise-plain value elements, keeping the underlying storage pinned.
 	@when(T : bitwise) public MemoryRange<u8> asBytes() {
 		i64 elemBytes = @sizeOf<T>();
@@ -253,7 +268,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return @addressInt(self.rangeAddr);
 	}
 
-	@realtime void fence() {
+	@realtime @send void fence() {
 		self.owned?.fence();
 	}
 

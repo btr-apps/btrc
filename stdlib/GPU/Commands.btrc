@@ -23,68 +23,69 @@ struct PassClip {
 
 /// One recorded command of a command buffer.
 public enum GpuCommand {
-/// Starts drawing into the first mip level of a texture.
-BeginRenderPass(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 clearR, f32 clearG, f32 clearB, f32 clearA),
-/// Ends the render pass.
-EndRenderPass,
-/// Starts a compute pass.
-BeginComputePass,
-/// Ends the compute pass.
-EndComputePass,
-/// Draws with this pipeline from here on.
-SetRenderPipeline(Handle<GpuRenderPipeline> pipelineId),
-/// Dispatches with this pipeline from here on.
-SetComputePipeline(Handle<GpuComputePipeline> pipelineId),
-/// Reads the vertices of `slot` from `offset` in this buffer.
-SetVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset),
-/// Reads the indexes from `offset` in this buffer, of 32 or 16 bits.
-SetIndexBuffer(Handle<GpuBuffer> bufferId, i64 offset, bool index32),
-/// The rectangle of the target that the corners of clip space go to, and the depths.
-SetViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth),
-/// Leaves out what is outside of this rectangle. It can reach beyond the render pass.
-SetScissor(i32 x, i32 y, i32 width, i32 height),
-/// Draws vertices in their order.
-Draw(i32 vertexCount, i32 instanceCount, i32 firstVertex, i32 firstInstance),
-/// Draws the vertices that the index buffer names, each number plus `baseVertex`.
-DrawIndexed(i32 indexCount, i32 instanceCount, i32 firstIndex, i32 baseVertex, i32 firstInstance),
-/// Runs the compute pipeline for this many groups in each direction.
-Dispatch(i32 groupsX, i32 groupsY, i32 groupsZ),
-/// Copies bytes.
-CopyBufferToBuffer(Handle<GpuBuffer> srcBufferId, i64 srcOffset, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 byteCount),
-/// Copies rows of pixels into the first layer of a mip level.
-CopyBufferToTexture(Handle<GpuBuffer> srcBufferId, i64 srcOffset, i64 srcRowPitch, Handle<GpuTexture> dstTextureId, i32 mipLevel, i32 dstX, i32 dstY, i32 width, i32 height),
-/// Copies rows of pixels out of the first layer of a mip level.
-CopyTextureToBuffer(Handle<GpuTexture> srcTextureId, i32 mipLevel, i32 srcX, i32 srcY, i32 width, i32 height, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 dstRowPitch),
-/// Says that a texture is used for something else from here on.
-TextureBarrier(Handle<GpuTexture> textureId, GpuResourceState beforeState, GpuResourceState afterState),
-/// Says that a buffer is used for something else from here on.
-BufferBarrier(Handle<GpuBuffer> bufferId, GpuResourceState beforeState, GpuResourceState afterState),
-/// Gives the shaders of `stages` this texture at `slot`.
-BindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages),
-/// Gives the shaders of `stages` this sampler at `slot`.
-BindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages),
-/// Starts drawing into a texture with a depth texture.
-BeginRenderPassWithDepth(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 clearR, f32 clearG, f32 clearB, f32 clearA, Handle<GpuTexture> depthTargetId, GpuLoadOp depthLoadOp, GpuStoreOp depthStoreOp, f32 clearDepth),
-/// Starts the pass that the command buffer has at `passDescIndex` in its list of descriptions.
-BeginRenderPassDesc(i32 passDescIndex),
-/// Gives the shaders of `stages` this buffer at `slot`, from `offset` on.
-BindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset, u32 stages),
-/// Gives the shaders of `stages` the bytes that the command buffer has at `dataIndex`.
-SetPushConstants(i32 slot, u32 stages, i32 dataIndex),
-/// The color of `GpuBlendFactor.ConstantColor`.
-SetBlendColor(f32 r, f32 g, f32 b, f32 a),
-/// What the stencil test compares with, for triangles seen from the front and from the back.
-SetStencilReference(u32 frontRef, u32 backRef),
-/// Moves the depths of what is drawn, by a constant and by the slope of the triangle.
-SetDepthBias(f32 bias, f32 slopeScale, f32 clamp),
-/// Copies rows of pixels into one layer of a mip level.
-CopyBufferToTextureLayer(Handle<GpuBuffer> srcBufferId, i64 srcOffset, i64 srcRowPitch, Handle<GpuTexture> dstTextureId, i32 mipLevel, i32 arrayLayer, i32 dstX, i32 dstY, i32 width, i32 height),
-/// Copies rows of pixels out of one layer of a mip level.
-CopyTextureToBufferLayer(Handle<GpuTexture> srcTextureId, i32 mipLevel, i32 arrayLayer, i32 srcX, i32 srcY, i32 width, i32 height, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 dstRowPitch),
-/// Copies a rectangle from one texture to another.
-CopyTextureToTexture(Handle<GpuTexture> srcTextureId, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, Handle<GpuTexture> dstTextureId, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height),
-/// Makes the smaller mip levels of a texture from its first.
-GenerateMipmaps(Handle<GpuTexture> textureId) }
+	/// Starts drawing into the first mip level of a texture.
+	BeginRenderPass(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 clearR, f32 clearG, f32 clearB, f32 clearA),
+	/// Ends the render pass.
+	EndRenderPass,
+	/// Starts a compute pass.
+	BeginComputePass,
+	/// Ends the compute pass.
+	EndComputePass,
+	/// Draws with this pipeline from here on.
+	SetRenderPipeline(Handle<GpuRenderPipeline> pipelineId),
+	/// Dispatches with this pipeline from here on.
+	SetComputePipeline(Handle<GpuComputePipeline> pipelineId),
+	/// Reads the vertices of `slot` from `offset` in this buffer.
+	SetVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset),
+	/// Reads the indexes from `offset` in this buffer, of 32 or 16 bits.
+	SetIndexBuffer(Handle<GpuBuffer> bufferId, i64 offset, bool index32),
+	/// The rectangle of the target that the corners of clip space go to, and the depths.
+	SetViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth),
+	/// Leaves out what is outside of this rectangle. It can reach beyond the render pass.
+	SetScissor(i32 x, i32 y, i32 width, i32 height),
+	/// Draws vertices in their order.
+	Draw(i32 vertexCount, i32 instanceCount, i32 firstVertex, i32 firstInstance),
+	/// Draws the vertices that the index buffer names, each number plus `baseVertex`.
+	DrawIndexed(i32 indexCount, i32 instanceCount, i32 firstIndex, i32 baseVertex, i32 firstInstance),
+	/// Runs the compute pipeline for this many groups in each direction.
+	Dispatch(i32 groupsX, i32 groupsY, i32 groupsZ),
+	/// Copies bytes.
+	CopyBufferToBuffer(Handle<GpuBuffer> srcBufferId, i64 srcOffset, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 byteCount),
+	/// Copies rows of pixels into the first layer of a mip level.
+	CopyBufferToTexture(Handle<GpuBuffer> srcBufferId, i64 srcOffset, i64 srcRowPitch, Handle<GpuTexture> dstTextureId, i32 mipLevel, i32 dstX, i32 dstY, i32 width, i32 height),
+	/// Copies rows of pixels out of the first layer of a mip level.
+	CopyTextureToBuffer(Handle<GpuTexture> srcTextureId, i32 mipLevel, i32 srcX, i32 srcY, i32 width, i32 height, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 dstRowPitch),
+	/// Says that a texture is used for something else from here on.
+	TextureBarrier(Handle<GpuTexture> textureId, GpuResourceState beforeState, GpuResourceState afterState),
+	/// Says that a buffer is used for something else from here on.
+	BufferBarrier(Handle<GpuBuffer> bufferId, GpuResourceState beforeState, GpuResourceState afterState),
+	/// Gives the shaders of `stages` this texture at `slot`.
+	BindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages),
+	/// Gives the shaders of `stages` this sampler at `slot`.
+	BindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages),
+	/// Starts drawing into a texture with a depth texture.
+	BeginRenderPassWithDepth(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 clearR, f32 clearG, f32 clearB, f32 clearA, Handle<GpuTexture> depthTargetId, GpuLoadOp depthLoadOp, GpuStoreOp depthStoreOp, f32 clearDepth),
+	/// Starts the pass that the command buffer has at `passDescIndex` in its list of descriptions.
+	BeginRenderPassDesc(i32 passDescIndex),
+	/// Gives the shaders of `stages` this buffer at `slot`, from `offset` on.
+	BindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset, u32 stages),
+	/// Gives the shaders of `stages` the bytes that the command buffer has at `dataIndex`.
+	SetPushConstants(i32 slot, u32 stages, i32 dataIndex),
+	/// The color of `GpuBlendFactor.ConstantColor`.
+	SetBlendColor(f32 r, f32 g, f32 b, f32 a),
+	/// What the stencil test compares with, for triangles seen from the front and from the back.
+	SetStencilReference(u32 frontRef, u32 backRef),
+	/// Moves the depths of what is drawn, by a constant and by the slope of the triangle.
+	SetDepthBias(f32 bias, f32 slopeScale, f32 clamp),
+	/// Copies rows of pixels into one layer of a mip level.
+	CopyBufferToTextureLayer(Handle<GpuBuffer> srcBufferId, i64 srcOffset, i64 srcRowPitch, Handle<GpuTexture> dstTextureId, i32 mipLevel, i32 arrayLayer, i32 dstX, i32 dstY, i32 width, i32 height),
+	/// Copies rows of pixels out of one layer of a mip level.
+	CopyTextureToBufferLayer(Handle<GpuTexture> srcTextureId, i32 mipLevel, i32 arrayLayer, i32 srcX, i32 srcY, i32 width, i32 height, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 dstRowPitch),
+	/// Copies a rectangle from one texture to another.
+	CopyTextureToTexture(Handle<GpuTexture> srcTextureId, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, Handle<GpuTexture> dstTextureId, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height),
+	/// Makes the smaller mip levels of a texture from its first.
+	GenerateMipmaps(Handle<GpuTexture> textureId),
+}
 
 /// Where a command may stand.
 enum CommandPlace : u8 { OutsidePasses, RenderPass, ComputePass, EitherPass }

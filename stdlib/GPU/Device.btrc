@@ -561,10 +561,8 @@ public class GpuDevice {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
 	}
 
-	@inline @realtime public i64 executedDraws { get => self.gpuImpl.executedDraws; }
-	@inline @realtime public i64 executedDispatches { get => self.gpuImpl.executedDispatches; }
-	@inline @realtime public i64 executedCopies { get => self.gpuImpl.executedCopies; }
-	@inline @realtime public i64 executedBarriers { get => self.gpuImpl.executedBarriers; }
+	/// The commands that this device has run.
+	@inline @realtime public GpuCounts executed { get => self.gpuImpl.executed; }
 
 	/// What this device can do with textures of `format`.
 	public GpuFormatSupport formatSupport(GpuFormat format) {
