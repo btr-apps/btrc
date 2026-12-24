@@ -611,6 +611,39 @@ class Threads(Interop):
             "\t\ti32 got = fire(2);\n\t} finally {\n\t\ttick.close();\n\t}\n\tConsole.print(counter.count);\n}\n"))
 
 
+class CallbacksInRecords(Interop):
+    def test_a_callback_in_a_record_inside_a_record_is_called(self):
+        self.prints(["3"], """symbols = ["add"]
+[[native.bindings.callbacks]]
+name = "Added"
+sig-type = "added_fn"
+thread = "caller"
+[[native.bindings.records]]
+name = "Outer"
+c-type = "struct outer"
+[[native.bindings.records.fields]]
+name = "ops.added"
+kind = "callback"
+callback = "Added"
+fn-c-type = "added_fn"
+ctx-field = "ops.data"
+""", """#include <stdint.h>
+typedef void (*added_fn)(void *ctx, int32_t n);
+struct outer { struct { added_fn added; void *data; } ops; };
+static inline void add(struct outer *outer, int32_t n) { outer->ops.added(outer->ops.data, n); }
+""", """void main() {
+	Outer outer = Outer();
+	Added added = Added((i32 n) => { Console.print(n); });
+	try {
+		outer.added(added);
+		add(outer, 3);
+	} finally {
+		added.close();
+	}
+}
+""")
+
+
 class Tables(Interop):
     def test_a_table_that_btrc_does_not_read_is_an_error(self):
         for table in ("[[native.pkg-config]]", "[needs]", "[[native.sources]]", "[native.binding]", "[native.library]"):

@@ -243,6 +243,7 @@ class Groups:
                 self.reach(each, reached if matches else ())
             if function.get("exclusive") and node.feature.callable not in ("reference", "bound"):
                 reached = {self.give(node, function)}.union(
+                    reached if exclusive.has_shared(self.types, node, self.shares) else (),
                     *(self.shown.get(each, ()) for each in self.group(reached)))
         if node.type is not None and self.sent(node):
             if node.feature.callable in ("statements", "bound"):

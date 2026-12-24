@@ -373,7 +373,7 @@ const VertexFormatFacts[19] VERTEX_FORMATS = [
 	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 19, vulkan = 77, d3d12 = 35), // Ushort2Unorm
 	VertexFormatFacts(8, ShaderNumberKind.Float, metal = 21, vulkan = 91, d3d12 = 11), // Ushort4Unorm
 	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 12, vulkan = 38, d3d12 = 31), // Snorm8x4
-	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 41, vulkan = 64, d3d12 = 24) // Unorm10_10_10_2
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 41, vulkan = 64, d3d12 = 24), // Unorm10_10_10_2
 ];
 
 @inline VertexFormatFacts vertexFormatFacts(VertexFormat format) {

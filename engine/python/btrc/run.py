@@ -131,7 +131,7 @@ class Run:
     def rules(self) -> dict:
         return {"file": self.file, "files": self.files, "uses": self.uses_leaf, "compiler": self.compiler_leaf,
                 "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "bindings": self.bindings_rule,
-                "bind entry": self.bind_entry_rule, "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule,
+                "bind entry": self.bind_entry_rule, "link flags": self.link_flags_rule,
                 "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
                 "scope": self.scope, "healthy": self.healthy, **dict.fromkeys(LIBRARIES, self.libraries_rule)}
 
@@ -210,7 +210,7 @@ class Run:
                 Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bindings", "bind entry", "libraries")
+                    if node[0] in ("bind entry", "libraries")
                     for p in entry[0].get(field, ())})
             for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
@@ -282,19 +282,28 @@ class Run:
         base = Path(self.output) / kind / self.target_name
         return str(base if root == self.package else (base / f"dep-{digest(root.encode())[:12]}"))
 
+    def fetched(self, root: str) -> bool:
+        """Whether a package came from a repository."""
+        return root.startswith(os.path.join(self.store.root, "packages", ""))
+
     def owned_root(self, path: str, kind: str) -> str | None:
         parent = os.path.dirname(path)
         return next((root for root in self.roots if parent == self.scoped_dir(kind, root)), None)
 
     def file(self, path: str):
+        if self.owned_root(path, "bindings") is None:
+            return self.digests.get(path)
+        return (yield from self.bound(path)).get("digest")
+
+    def bound(self, path: str):
+        """What was made for the module of a binding, and nothing for another file."""
         if (owner := self.owned_root(path, "bindings")) is not None:
-            from . import bind_lazy
-            return (yield from bind_lazy.bind_file(self, owner, path))
-        return self.digests.get(path)
-        yield
+            [bindings] = yield [("bindings", owner)]
+            if path in bindings["entries"]:
+                return (yield [("bind entry", owner, *bindings["entries"][path])])[0]
+        return {}
 
     def bindings_rule(self, root: str):
-        """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
         from . import bind_gen
         return (yield from bind_gen.bindings(self, root))
 
@@ -302,18 +311,13 @@ class Run:
         from . import bind_gen
         return (yield from bind_gen.bind_entry(self, root, host, entry_json))
 
-    def bind_inc_rule(self, owner: str, path: str):
-        from . import bind_lazy
-        return (yield from bind_lazy.bind_inc(self, owner, path))
-
     def libraries_rule(self, *asked):
         from . import libraries
         return (yield from libraries.RULES[self.engine.current[0]](self, *asked))
 
     def link_flags_rule(self):
-        """Deduplicated linker flags across eager and reachable lazy bindings."""
-        from . import bind_lazy
-        return (yield from bind_lazy.link_flags(self))
+        from . import bind_gen
+        return (yield from bind_gen.link_flags(self))
 
     def files(self, root: str):
         return self.listing.get(root, [])
@@ -358,7 +362,7 @@ class Run:
                 modules[path], names[name], owner[path] = name, path, index
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
-            for gpath, gname in binfo["modules"]:
+            for gpath, (gname, *_) in binfo["entries"].items():
                 generated.append(gpath)
                 if gname in names and owner[names[gname]] == index and names[gname] not in generated:
                     comp_name = f"{gname}.Bindings"
@@ -457,7 +461,7 @@ class Run:
             return made if made and made.get("diagnostics") else None
         inc_dirs, inc_digs, headers = (), (), ()
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
-            [inc_dirs, inc_digs, headers] = (yield [("bind inc", owner, source[1])])[0]
+            inc_dirs, inc_digs, headers = (yield from self.bound(source[1])).get("local_inc") or ((), (), ())
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
         [tools] = yield ([("toolchain",)] if self.target.foreign else Peek([("toolchain",)]))
         if self.target.foreign and not tools.get("ok", True):
