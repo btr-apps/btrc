@@ -725,8 +725,6 @@ void main() {
 
 
 class Ranges(Text):
-    # Today the message has only the start: "index 1 out of range for length 4", though 1 is inside the text.
-    @unittest.expectedFailure
     def test_the_error_names_both_numbers(self):
         self.assertEqual(self.run_program("Ranges", """
 import Library.Core.Collections.Array;

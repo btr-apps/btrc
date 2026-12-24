@@ -80,7 +80,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Returns a sub-range starting at `offset` with `length` elements.
 	@send public MemoryRange<T> subrange(i64 offset, i64 length) {
 		if (offset < 0 || length < 0 || offset > self.count - length) {
-			throw IndexError(offset, self.count);
+			return throwOutsideRange<MemoryRange<T>>(offset, length, self.count);
 		}
 		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length, self.baseOffset < 0 ? -1 : self.baseOffset + offset);
 	}
