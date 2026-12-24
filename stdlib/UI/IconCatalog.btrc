@@ -1,0 +1,95 @@
+//! IconCatalog: the icons that an app can show, and what each system's set of icons calls them.
+
+/// Canonical cross-platform studio and system icons.
+public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24 }
+
+/// Total number of canonical icons.
+public const i64 ICON_KIND_COUNT = 25;
+
+struct IconNames {
+	string sfSymbol;
+	string fluentGlyph;
+	string freedesktop;
+	string material;
+	string vectorPath;
+}
+
+@noThrow IconNames iconNames(IconKind icon) {
+	switch (icon) {
+		case IconKind.None:
+			return IconNames("circle.dashed", "E739", "image-missing", "radio_button_unchecked", "M8 2a6 6 0 1 0 0 12");
+		case IconKind.Play:
+			return IconNames("play.fill", "E768", "media-playback-start", "play_arrow", "M4 3L13 8L4 13Z");
+		case IconKind.Pause:
+			return IconNames("pause.fill", "E769", "media-playback-pause", "pause", "M4 3H7V13H4ZM9 3H12V13H9Z");
+		case IconKind.Stop:
+			return IconNames("stop.fill", "E71A", "media-playback-stop", "stop", "M4 4H12V12H4Z");
+		case IconKind.Record:
+			return IconNames("record.circle.fill", "E7C8", "media-record", "fiber_manual_record", "M8 3a5 5 0 1 1 0 10a5 5 0 1 1 0-10Z");
+		case IconKind.Undo:
+			return IconNames("arrow.uturn.backward", "E7A7", "edit-undo", "undo", "M6 4L2 8L6 12M2 8H11a3 3 0 0 1 0 6");
+		case IconKind.Redo:
+			return IconNames("arrow.uturn.forward", "E7A6", "edit-redo", "redo", "M10 4L14 8L10 12M14 8H5a3 3 0 0 0 0 6");
+		case IconKind.Search:
+			return IconNames("magnifyingglass", "E721", "edit-find", "search", "M7 2a5 5 0 1 0 0 10M11 11L14 14");
+		case IconKind.Settings:
+			return IconNames("gearshape.fill", "E713", "preferences-system", "settings", "M8 5a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z");
+		case IconKind.Folder:
+			return IconNames("folder.fill", "E8B7", "folder", "folder", "M2 4H6L8 6H14V13H2Z");
+		case IconKind.File:
+			return IconNames("doc.fill", "E8A5", "text-x-generic", "description", "M4 2H10L13 5V14H4Z");
+		case IconKind.Save:
+			return IconNames("square.and.arrow.down", "E74E", "document-save", "save", "M3 2H11L13 4V14H3ZM5 2V6H10V2");
+		case IconKind.Export:
+			return IconNames("square.and.arrow.up", "EDE1", "document-export", "ios_share", "M8 2L4 6H7V11H9V6H12ZM3 12H13V14H3Z");
+		case IconKind.Add:
+			return IconNames("plus", "E710", "list-add", "add", "M8 3V13M3 8H13");
+		case IconKind.Remove:
+			return IconNames("minus", "E738", "list-remove", "remove", "M3 8H13");
+		case IconKind.Trash:
+			return IconNames("trash.fill", "E74D", "user-trash", "delete", "M3 4H13M5 4V13H11V4M6 2H10");
+		case IconKind.Close:
+			return IconNames("xmark", "E711", "window-close", "close", "M4 4L12 12M12 4L4 12");
+		case IconKind.Check:
+			return IconNames("checkmark", "E73E", "emblem-ok-symbolic", "check", "M3 8L6 11L13 4");
+		case IconKind.Warning:
+			return IconNames("exclamationmark.triangle.fill", "E7BA", "dialog-warning", "warning", "M8 2L14 13H2ZM8 6V9M8 11V12");
+		case IconKind.Error:
+			return IconNames("xmark.octagon.fill", "EA39", "dialog-error", "error", "M5 2H11L14 5V11L11 14H5L2 11V5Z");
+		case IconKind.Info:
+			return IconNames("info.circle.fill", "E946", "dialog-information", "info", "M8 2a6 6 0 1 0 0 12M8 7V11M8 5V5.5");
+		case IconKind.ChevronRight:
+			return IconNames("chevron.right", "E76C", "go-next", "chevron_right", "M6 3L11 8L6 13");
+		case IconKind.ChevronDown:
+			return IconNames("chevron.down", "E70D", "go-down", "expand_more", "M3 6L8 11L13 6");
+		case IconKind.Sidebar:
+			return IconNames("sidebar.left", "E89F", "view-left-pane", "dock_to_left", "M2 3H14V13H2ZM6 3V13");
+		case IconKind.Inspector:
+			return IconNames("sidebar.right", "E8A0", "view-right-pane", "dock_to_right", "M2 3H14V13H2ZM10 3V13");
+	}
+}
+
+/// The name of `icon` in Apple's SF Symbols.
+@noThrow public string iconSfSymbol(IconKind icon) {
+	return iconNames(icon).sfSymbol;
+}
+
+/// The code point of `icon` in Windows' Segoe Fluent Icons, in hexadecimal.
+@noThrow public string iconFluentGlyph(IconKind icon) {
+	return iconNames(icon).fluentGlyph;
+}
+
+/// The name of `icon` in a Linux icon theme.
+@noThrow public string iconFreedesktop(IconKind icon) {
+	return iconNames(icon).freedesktop;
+}
+
+/// The name of `icon` in Android's Material Symbols.
+@noThrow public string iconMaterial(IconKind icon) {
+	return iconNames(icon).material;
+}
+
+/// `icon` as an SVG path in a square of 16 by 16, for a system without a set of icons.
+@noThrow public string iconVectorPath(IconKind icon) {
+	return iconNames(icon).vectorPath;
+}

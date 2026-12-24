@@ -38,6 +38,8 @@ public class Glob {
 		Vector<GlobToken> tokens = Vector<GlobToken>();
 		i64 i = 0;
 		i64 n = pattern.length;
+		// A `[` that nothing closes is a character like any other, and then nothing closes a later one either.
+		bool canClose = true;
 		while (i < n) {
 			u8 c = pattern.byteAt(i);
 			if (c == '\\' && i + 1 < n) {
@@ -71,7 +73,7 @@ public class Glob {
 				i += 1;
 				continue;
 			}
-			if (c == '[') {
+			if (c == '[' && canClose) {
 				i64 j = i + 1;
 				bool neg = false;
 				if (j < n && (pattern.byteAt(j) == '!' || pattern.byteAt(j) == '^')) {
@@ -115,9 +117,7 @@ public class Glob {
 					i = j;
 					continue;
 				}
-				tokens.push(GlobToken.Literal('['));
-				i += 1;
-				continue;
+				canClose = false;
 			}
 			tokens.push(GlobToken.Literal(c));
 			i += 1;

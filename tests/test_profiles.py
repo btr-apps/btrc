@@ -56,6 +56,18 @@ class ProfilesAndLines(unittest.TestCase):
         obj = (ws.package / "build" / "objects" / "c-debug" / "Hello.Program.o").read_bytes()
         self.assertIn(b"Program.btrc", obj + compressed_sections(obj))
 
+    def test_a_release_build_leaves_out_what_nothing_uses(self):
+        ws = Workspace(self)
+        target = "macos" if sys.platform == "darwin" else "linux"
+        ws.write("Extra.btrc", "//! Has a function that nothing calls.\n\n"
+                 "public i32 nothingCallsThis(i32 x) {\n\treturn x * 7;\n}\n\npublic i32 one() {\n\treturn 1;\n}\n")
+        ws.main("Console.print(one());", before="import Hello.Extra;\n\n")
+        for profile, kept in (("", True), ("release", False)):
+            result = build(ws.package, ws.store, language=ws.language, target=target, profile=profile)
+            self.assertEqual(result.diagnostics, [])
+            self.assertEqual(ws.output(result), ["1"])
+            self.assertEqual(b"nothingCallsThis" in Path(result.executable).read_bytes(), kept, profile)
+
     def test_moving_function_in_debug_profile_reuses_check_cache(self):
         ws = Workspace(self)
         r1 = build(ws.package, ws.store, language=ws.language, profile="debug")

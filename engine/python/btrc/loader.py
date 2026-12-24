@@ -19,6 +19,7 @@ from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, reg
 from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
                      read, split)
 
+COMPILED = "compiled"  # in a helper: the declaration it is used in, as another target compiles it: see embedded.py
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
 
@@ -161,6 +162,10 @@ class Language:
         arguments = [self.flat(each) for each in arguments]
         nested = head in self.flattens and split(arguments[0])[0] == head
         return arguments[0] if nested else f"{head}<{','.join(arguments)}>"
+
+    def converts(self, feature: Feature) -> bool:
+        """Whether a feature's value is the one of its first parameter, as another type."""
+        return feature.cast or feature in self.narrowed or feature in self.implicit
 
     def spell(self, type: str, full: bool = False) -> str:
         """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`

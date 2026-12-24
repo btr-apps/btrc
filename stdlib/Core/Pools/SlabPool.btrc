@@ -23,11 +23,8 @@ public class SlabPool<T> {
 		}
 		self.cap = capacity;
 		self.slots = Storage.filled<T?>(capacity, null);
-		Storage<bool> occ = Storage<bool>(capacity);
-		occ.count = capacity;
-		self.occupied = occ;
-		Storage<i64> free = Storage<i64>(capacity);
-		free.count = capacity;
+		self.occupied = Storage.zeroed<bool>(capacity);
+		Storage<i64> free = Storage.zeroed<i64>(capacity);
 		for (i64 i = 0; i < capacity; i += 1) {
 			Memory.write(free.start, i, capacity - 1 - i);
 		}

@@ -23,7 +23,7 @@ syntax bare_ignored;
 @map(pattern = "^Class$", name = "ObjcClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
 handle appkit_objc_class;
 
-@map(pattern = "^(NSResponder|NSWindow|NSView|NSClipView|NSButton|NSTextField|NSSearchField|NSSlider|NSSwitch|NSPopUpButton|NSSegmentedControl|NSProgressIndicator|NSLevelIndicator|NSImageView|NSImage|NSImageRep|NSBitmapImageRep|NSVisualEffectView|NSControl|NSScrollView|NSAppearanceCustomization|CALayer|NSNumber)\\s*\\*$",
+@map(pattern = "^(NSResponder|NSWindow|NSView|NSClipView|NSButton|NSTextField|NSSearchField|NSSlider|NSSwitch|NSPopUpButton|NSSegmentedControl|NSProgressIndicator|NSLevelIndicator|NSImageView|NSImage|NSImageRep|NSBitmapImageRep|NSVisualEffectView|NSControl|NSScrollView|NSAppearanceCustomization|NSAccessibility|CALayer|NSNumber)\\s*\\*$",
 	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle appkit_unified_view;

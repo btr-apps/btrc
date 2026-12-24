@@ -126,8 +126,8 @@ class ScriptExprCompiler {
 			ScriptExprCompiler.compileLambdaBody(st, "<lambda>", ps, isBlock, tok.line, tok.column);
 			return;
 		}
-		i64 localSlot = ScriptCompileState.resolveLocal(st.current, tok.text);
-		i64 upSlot = localSlot < 0 ? ScriptCompileState.resolveUpvalue(st.current, tok.text) : -1;
+		i64 localSlot = st.resolveLocal(st.current, tok.text);
+		i64 upSlot = localSlot < 0 ? st.resolveUpvalue(st.current, tok.text) : -1;
 		i64 globalConst = (localSlot < 0 && upSlot < 0) ? st.addConst(ScriptValue.ofText(tok.text)) : -1;
 		if (allowAssign && isAssignToken(st.peek(0).kind)) {
 			ScriptToken opTok = st.advance();
