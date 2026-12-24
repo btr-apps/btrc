@@ -54,9 +54,8 @@ def type_iv(checker, ty_name: str | None) -> tuple[int, int] | None:
 
 
 def guards(feat) -> tuple[int | None, int | None]:
-    then_i = next((i for i, p in enumerate(feat.parameters) if p.guard is True), None)
-    else_i = next((i for i, p in enumerate(feat.parameters) if p.guard is False), None)
-    return then_i, else_i
+    """Which of its parameters a feature has where its condition is true, and which where it is false."""
+    return tuple(next((i for i, p in enumerate(feat.parameters) if p.guard is truth), None) for truth in (True, False))
 
 
 def converted(core: Core) -> Core | None:

@@ -86,8 +86,11 @@ def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, check
     return cand
 
 
-def apply_assigns(node: Core, cur: Env, checker) -> None:
-    """Updates `cur` for every variable declaration, reassignment, or field write on `node`."""
+def ran(node: Core, cur: Env, checker) -> None:
+    """Updates `cur` for what `node` itself has done: other code that it ran, and each variable declaration,
+    reassignment and field write."""
+    if (other := runs_other_code(checker.types, node)) or not node.feature.assigns:
+        forget(cur, None if other else assigned_fields(checker.types, node))
     for p_i, v_i in node.feature.assigns:
         place, rhs = node.values[p_i], node.values[v_i] if v_i is not None else None
         loc = place if isinstance(place, Local) else (
@@ -108,8 +111,16 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
                    among(assigned_fields(checker.types, node)) if loc is None else rooted(loc))
         if concrete is not None:
             cur.concrete[loc] = concrete
-    if assigned_fields(checker.types, node) is None:
+    if node.feature.assigns and assigned_fields(checker.types, node) is None:
         forget(cur, None)
+
+
+def fitting(checker, name: str | None, low: int, high: int | None, word, what: str) -> tuple[int, int]:
+    """A range that a type can have, up to the type's highest value where it has no end."""
+    limits = type_iv(checker, name)
+    if limits is None or not limits[0] <= low <= (top := limits[1] if high is None else high) <= limits[1]:
+        raise CheckError(word, "E0142", f"invalid {what}")
+    return low, top
 
 
 def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
@@ -124,16 +135,11 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
     for idx, lo, hi in own.get("param_ranges", ()):
         if idx < len(targets):
             ty, desc, loc = targets[idx]
-            t_iv = type_iv(checker, ty)
-            top = t_iv[1] if (t_iv is not None and hi is None) else hi
-            if t_iv is None or lo < t_iv[0] or top > t_iv[1] or lo > top:
-                raise CheckError(word, "E0142", f"invalid range for {desc}")
+            found = fitting(checker, ty, lo, hi, word, f"range for {desc}")
             if loc is not None:
-                env.iv[loc] = lo, top
+                env.iv[loc] = found
     if (rr := own.get("result_range")) is not None:
-        t_iv = type_iv(checker, checker.result)
-        if t_iv is None or rr[0] < t_iv[0] or rr[0] > t_iv[1]:
-            raise CheckError(word, "E0142", "invalid result range")
+        fitting(checker, checker.result, *rr, word, "result range")
     if own.get("proven") and checker.table.owner is not None:
         owner_t = checker.types[checker.table.owner]
         mname = own["name"].rpartition(".")[2]
@@ -230,12 +236,7 @@ def check(checker, declaration: Core) -> None:
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
-        if runs_other_code(checker.types, node):
-            forget(cur, None)
-        elif not feat.assigns:
-            forget(cur, assigned_fields(checker.types, node))
-        if feat.assigns:
-            apply_assigns(node, cur, checker)
+        ran(node, cur, checker)
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:
         if isinstance(code, list):
@@ -337,10 +338,7 @@ def check(checker, declaration: Core) -> None:
             rv = next((v for p, v in zip(feat.parameters, code.values) if p.has("result")), None)
             if isinstance(rv, Core) and ((riv := eval_iv(rv, cur, checker)) is None or riv[0] < ret_min):
                 raise CheckError(rv.word, "E0142", f"value isn't proven >= {ret_min}")
-        if runs_other_code(checker.types, code):
-            forget(cur, None)
-        if feat.assigns:
-            apply_assigns(code, cur, checker)
+        ran(code, cur, checker)
         return cur
 
     walk_code(body, env, res_rng[0] if res_rng is not None else None)
