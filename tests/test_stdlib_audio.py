@@ -371,7 +371,7 @@ void main() {
 	eq.kind = BiquadType.Peak;
 	DynamicsProcessor comp = DynamicsProcessor(-12.0, 4.0, 5.0, 80.0, 4.0, 0.0);
 	DelayProcessor delay = DelayProcessor(500.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0; delay[DELAY_PARAM_TIME_R_MS] = 3.0; delay[DELAY_PARAM_FEEDBACK] = 0.35; delay[DELAY_PARAM_MIX] = 0.4;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0; delay.parameters[DELAY_PARAM_TIME_R_MS] = 3.0; delay.parameters[DELAY_PARAM_FEEDBACK] = 0.35; delay.parameters[DELAY_PARAM_MIX] = 0.4;
 	WaveshaperProcessor shaper = WaveshaperProcessor(WaveshaperCurve.HardClip, 3.0);
 	shaper.curve = WaveshaperCurve.SoftTanh;
 	shaper[WAVESHAPER_PARAM_OVERSAMPLE_2X] = 1.0; // 2x oversample
@@ -436,7 +436,7 @@ void main() {
 	lim.processBlock(hugeL, hugeR, 4);
 	DelayProcessor dly96 = DelayProcessor(100.0);
 	dly96.prepare(96000.0, 128);
-	dly96[DELAY_PARAM_TIME_L_MS] = 1.0; dly96[DELAY_PARAM_TIME_R_MS] = 1.0; dly96[DELAY_PARAM_FEEDBACK] = 0.0; dly96[DELAY_PARAM_MIX] = 1.0; // 1.0 ms at 96 kHz = 96 samples!
+	dly96.parameters[DELAY_PARAM_TIME_L_MS] = 1.0; dly96.parameters[DELAY_PARAM_TIME_R_MS] = 1.0; dly96.parameters[DELAY_PARAM_FEEDBACK] = 0.0; dly96.parameters[DELAY_PARAM_MIX] = 1.0; // 1.0 ms at 96 kHz = 96 samples!
 	MemoryRange<f32> impL = MemoryRange.allocate<f32>(128); MemoryRange<f32> impR = MemoryRange.allocate<f32>(128);
 	impL[0] = 1.0; impR[0] = 1.0;
 	dly96.processBlock(impL, impR, 128);
@@ -468,7 +468,7 @@ void main() {
 
 	Vector<Handle<SignalNode>> topo = g.topologicalOrder();
 	u64 d1 = g.digest(); u64 d2 = g.digest();
-	gShape[WAVESHAPER_PARAM_DRIVE] = 6.0;
+	gShape.parameters[WAVESHAPER_PARAM_DRIVE] = 6.0;
 	u64 d3 = g.digest();
 	Console.print(topo.length == 6 && topo.indexOf(nOsc1) < topo.indexOf(nMix) && topo.indexOf(nMix) < topo.indexOf(nFx)
 		&& topo.indexOf(nFx) < topo.indexOf(nCustom) && topo.indexOf(nCustom) < topo.indexOf(nOut) && d1 == d2 && d1 != d3);
@@ -598,7 +598,7 @@ void main() {
 
 	// 3. Post-insert muting silences wet DelayProcessor tails; parent fader never shifts child DynamicsProcessor drive.
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0; delay[DELAY_PARAM_TIME_R_MS] = 2.0; delay[DELAY_PARAM_FEEDBACK] = 0.5; delay[DELAY_PARAM_MIX] = 1.0; // 96 samples at 48 kHz
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0; delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0; delay.parameters[DELAY_PARAM_FEEDBACK] = 0.5; delay.parameters[DELAY_PARAM_MIX] = 1.0; // 96 samples at 48 kHz
 	mixer.addBusProcessor(world, delay);
 	MemoryRange<f32> imp = MemoryRange.allocate<f32>(64);
 	imp[0] = 1.0;

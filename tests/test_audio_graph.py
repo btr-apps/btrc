@@ -243,9 +243,9 @@ AudioBusMixer ringing(DelayProcessor delay, PrepareProbe probe) {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
 	Handle<AudioBus> master = mixer.createBus("Master");
 	Handle<AudioBus> wet = mixer.createBus("Wet", master);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 3.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.7;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 3.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.7;
 	ReverbProcessor reverb = ReverbProcessor();
 	mixer.addBusProcessor(wet, delay);
 	mixer.addBusProcessor(wet, reverb);
@@ -346,9 +346,9 @@ f32 peakAfter(EffectChain chain, i64 blocks) {
 
 void main() {
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.9;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.9;
 	PrepareProbe probe = PrepareProbe();
 	EffectChain chain = EffectChain();
 	Handle<IAudioProcessor> delayStage = chain.add(delay);
@@ -383,12 +383,12 @@ void main() {
 void main() {
 	BiquadProcessor filter = BiquadProcessor(BiquadType.LowPass, 100.0);
 	filter.prepare(48000.0, 64);
-	filter[BIQUAD_PARAM_FREQ_HZ] = 200.0;
+	filter.parameters[BIQUAD_PARAM_FREQ_HZ] = 200.0;
 	filter.kind = BiquadType.HighPass;
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	BiquadFilter want = BiquadFilter();
-	want.configure(BiquadType.HighPass, 200.0, f64(filter[BIQUAD_PARAM_Q]), 0.0, 48000.0);
+	want.configure(BiquadType.HighPass, 200.0, f64(filter.parameters[BIQUAD_PARAM_Q]), 0.0, 48000.0);
 	bool same = true;
 	for (i64 block = 0; block < 4; block += 1) {
 		left.fill(0.5);
@@ -398,7 +398,7 @@ void main() {
 			same = same && Math.absFloat(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
 		}
 	}
-	Console.print(same && filter[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
+	Console.print(same && filter.parameters[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
 }
 """)
         self.assertEqual(lines, ["true"])
@@ -407,9 +407,9 @@ void main() {
         lines = _run("""
 DelayProcessor echo() {
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.5;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.5;
 	return delay;
 }
 
@@ -512,7 +512,7 @@ void main() {
 		mixer.addBusProcessor(bus, reverb);
 		mixer.addBusProcessor(moved, reverb);
 		graph.prepare(8 + edits % 60);
-		filter[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
+		filter.parameters[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
 		filter.kind = edits % 2 == 0 ? BiquadType.HighPass : BiquadType.LowPass;
 		mixer.setBusGainDb(voice, f32(-(edits % 12)));
 		mixer.setBusSolo(voice, edits % 3 == 0);

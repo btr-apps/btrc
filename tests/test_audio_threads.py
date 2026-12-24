@@ -92,7 +92,7 @@ class AudioThreadsTest(unittest.TestCase):
 		if (edits % 2 == 0) { added = BiquadProcessor(); }
 		Handle<IAudioProcessor> stage = chain.add(added);
 		AudioParameters? delay = chain[first].parameters;
-		if (delay != null) { delay[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20); }
+		if (delay != null) { delay.parameters[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20); }
 		AudioParameters? other = chain[stage].parameters;
 		if (other != null) { other[0] = f32(edits % 7); }
 		chain.prepare(edits % 3 == 0 ? 44100.0 : 48000.0, 32 + edits % 64);
@@ -159,9 +159,9 @@ class AudioThreadsTest(unittest.TestCase):
 """, """delay.processBlock(left, right, 64);
 			if (blocks.get() % 16 == 0) { delay.reset(); }""", """
 		delay.prepare(f64(8000 + edits % 9 * 20000), 64);
-		delay[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20);
+		delay.parameters[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20);
 """, """
-	Console.print(f"{fine.get()} {delay[DELAY_PARAM_TIME_L_MS] >= 1.0}");
+	Console.print(f"{fine.get()} {delay.parameters[DELAY_PARAM_TIME_L_MS] >= 1.0}");
 """)
         self.assertEqual(lines, ["true true"])
 
