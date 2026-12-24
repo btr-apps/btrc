@@ -221,6 +221,27 @@ class Collections(Case):
             "Console.print(i64(10));",
             before=before, corpus="Gallery")
 
+    def test_a_loop_over_anything_that_gives_pairs(self):
+        self.prints(["n0 0", "n2 4", "3", "3", "11", "12", "13", "one 1", "two 2", "1", "2", "c"],
+                    "Squares squares = Squares();",
+                    "for name, square in squares {", "\tif (square == 1) { continue; }",
+                    '\tConsole.print(f"{name} {square}");', "}", "Console.print(squares.made);",
+                    'Vector<(string, i64)> pairs = [("a", 1), ("b", 2), ("c", 3)];', "i64 total = 0;",
+                    'for key, value in pairs { total += value; if (key == "b") { break; } }', "Console.print(total);",
+                    "for key, value in pairs { value += 10; Console.print(value); }", "Function<void()> later = () => {};",
+                    "for key, value in pairs { later = () => { Console.print(key); }; }", "showBoxes();", "later();",
+                    before="class Squares implements IIterable<(string, i64)> {\n\tpublic i64 made = 0;\n"
+                           "\tpublic Squares() {}\n\tpublic i64 length { get => 3; }\n"
+                           "\tpublic (string, i64) get(i64 index) {\n"
+                           "\t\tself.made += 1;\n\t\treturn (f\"n{index}\", index * index);\n\t}\n"
+                           "}\nclass Box {\n\tpublic i64 size;\n\tpublic Box(i64 size) { self.size = size; }\n"
+                           "\tpublic ~Box() { Console.print(self.size); }\n}\n"
+                           "void showBoxes() {\n"
+                           '\tVector<(Box, string)> boxes = [(Box(1), "one"), (Box(2), "two")];\n'
+                           '\tfor box, name in boxes { Console.print(f"{name} {box.size}"); }\n}', corpus="Gallery")
+        self.reports("Program.btrc:3:14: error E0103: expected an object, found Vector<(i64, i64, i64)>",
+                     "Vector<(i64, i64, i64)> list = [];", "for a, b in list { }", before="", corpus="Gallery")
+
     def test_map_literal_and_map_loop_errors_are_reported(self):
         self.reports("Program.btrc:2:10: error E0104: can't infer which type this is",
                      "var m = {};", before="", corpus="Gallery")
