@@ -20,7 +20,7 @@ target dxil;
 // The macros that the templates below use, by what they are for.
 
 /// Types, constants and variables. An 8-bit integer is computed in 32 bits, since DXIL has no arithmetic in 8.
-@emit("", helpers = "(macro property ($flag) (flags flags $flag) (flags props 1))\n(type %t_void)\n(def %void ty types (rec 2))\n(def %t_i1 ty types (rec 7 1))\n(size %t_i1 1 4)\n(def %t_i8 ty types (rec 7 8))\n(def %t_s8 ty types (rec 7 32))\n(size %t_s8 1 4)\n(def %t_u8 ty types (rec 7 32))\n(size %t_u8 1 4)\n(def %t_i16 ty types (rec 7 16) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_i16 2 2)\n(def %t_i32 ty types (rec 7 32))\n(size %t_i32 4 4)\n(def %t_i64 ty types (rec 7 64) (property 0x100000) (flags features 0x8000) (flags minor 3))\n(size %t_i64 8 8)\n(def %t_f16 ty types (rec 10) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_f16 2 2)\n(def %t_f32 ty types (rec 3))\n(size %t_f32 4 4)\n(macro int ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 4 svbr:$n)))\n(macro flt ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 6 $n)))\n(macro nil ($t) (def %null:$t val constants (rec 1 $t) (rec 2)))\n(macro undef ($t) (def %undef:$t val constants (rec 1 $t) (rec 3)))\n(macro i ($n) (int %t_i32 $n))\n(macro b ($n) (int %t_i8 $n))\n(macro number ($n) (i $n))\n(macro slot ($t ($one (i 1))) (op 19 $t %t_i32 val:$one 64))\n(macro load ($p $t) (op 20 $p $t 0 0))\n(macro store ($p $v) (eff 44 $p $v 0 0))")
+@emit("", helpers = "(macro property ($flag) (flags flags $flag) (flags props 1))\n(type %t_void)\n(def %void ty types (rec 2))\n(def %t_i1 ty types (rec 7 1))\n(size %t_i1 1 4)\n(def %t_i8 ty types (rec 7 8))\n(def %t_s8 ty types (rec 7 32))\n(size %t_s8 1 4)\n(def %t_u8 ty types (rec 7 32))\n(size %t_u8 1 4)\n(def %t_i16 ty types (rec 7 16) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_i16 2 2)\n(def %t_i32 ty types (rec 7 32))\n(size %t_i32 4 4)\n(def %t_i64 ty types (rec 7 64) (property 0x100000) (flags features 0x8000) (flags minor 3))\n(size %t_i64 8 8)\n(def %t_f16 ty types (rec 10) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_f16 2 2)\n(def %t_f32 ty types (rec 3))\n(size %t_f32 4 4)\n(macro int ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 4 svbr:$n)))\n(macro flt ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 6 $n)))\n(macro nil ($t) (def %null:$t val constants (rec 1 $t) (rec 2)))\n(macro undef ($t) (def %undef:$t val constants (rec 1 $t) (rec 3)))\n(macro i ($n) (int %t_i32 $n))\n(macro b ($n) (int %t_i8 $n))\n(macro number ($n) (i $n))\n(macro slot ($t ($one (i 1))) (op 19 $t %t_i32 val:$one 64))\n(macro several ($t $n) (def %several:$n:$t ty types (rec 11 $n $t)))\n(macro slots ($t $n) (slot (several $t $n)))\n(macro cell ($p $t $n $i) (op 43 1 (several $t $n) $p (i 0) $i))\n(macro data ($name $t $n *v) (def $name.all val constants (rec 1 (several $t $n)) (rec 7 *v)) (def $name val globals (rec 7 (several $t $n) 3 after:$name.all 3 0 0 0 0 1)))\n(macro load ($p $t) (op 20 $p $t 0 0))\n(macro store ($p $v) (eff 44 $p $v 0 0))")
 helper dxilValues;
 
 /// Operators on values, whose parts are done one by one. Direct3D rounds an f32 toward zero when it makes an f16 of it,
@@ -56,7 +56,7 @@ helper dxilMetadata;
 
 /// Resources: `(srv slot)`, `(uav slot)` and `(cbv slot space bytes)` declare one and make its handle. Each list numbers
 /// its own from 0, for the metadata and for `PSV0`.
-@emit("", helpers = "(extern createHandle 2 %t_handle %t_i8 %t_i32 %t_i32 %t_i1)\n(macro pointer ($n $s) (def %s_$n ty types (rec 19 ascii:$s) (rec 20 0 %t_i32)) (def %p_$n ty types (rec 8 %s_$n 0)))\n(pointer srv struct.ByteAddressBuffer)\n(pointer uav struct.RWByteAddressBuffer)\n(pointer cbv constants)\n(macro resource ($kind $what $class $n $slot $space $psv *more) (flags resources 1) (put $kind.psv $psv $space $slot $slot) (put $kind.md (node %md.$kind.$n (mi $n) (mv %p_$what (undef %p_$what)) %empty (mi $space) (mi $slot) (mi 1) *more)) (dx createHandle 57 (b $class) (i $n) (i $slot) (int %t_i1 0)))\n(macro no () (mv %t_i1 (int %t_i1 0)))\n(macro srv ($slot) (property 16) (resource srv srv 0 (count srv.md) $slot 0 4 (mi 11) (mi 0) 0))\n(macro uav ($slot) (property 16) (resource uav uav 1 (count uav.md) $slot 0 7 (mi 11) (no) (no) (no) 0))\n(macro cbv ($slot $space $bytes) (resource cbv cbv 2 (count cbv.md) $slot $space 2 (mi $bytes) 0))")
+@emit("", helpers = "(extern createHandle 2 %t_handle %t_i8 %t_i32 %t_i32 %t_i1)\n(macro pointer ($n $s) (def %s_$n ty types (rec 19 ascii:$s) (rec 20 0 %t_i32)) (def %p_$n ty types (rec 8 %s_$n 0)))\n(pointer srv struct.ByteAddressBuffer)\n(pointer uav struct.RWByteAddressBuffer)\n(pointer cbv constants)\n(macro resource ($kind $what $class $n $slot $space $psv *more) (flags resources 1) (put $kind.psv $psv $space $slot $slot) (put $kind.$n 0) (put $kind.md (node %md.$kind.$n (mi $n) (mv %p_$what (undef %p_$what)) %empty (mi $space) (mi $slot) (mi 1) *more)) (dx createHandle 57 (b $class) (i $n) (i $slot) (int %t_i1 0)))\n(macro no () (mv %t_i1 (int %t_i1 0)))\n(macro srv ($slot) (property 16) (resource srv srv 0 (count srv.md) $slot 0 4 (mi 11) (mi 0) 0))\n(macro uav ($slot) (property 16) (resource uav uav 1 (count uav.md) $slot 0 7 (mi 11) (no) (no) (no) 0))\n(macro cbv ($slot $space $bytes) (resource cbv cbv 2 (count cbv.md) $slot $space 2 (mi $bytes) 0))")
 helper dxilResources;
 
 /// Textures: `(texture slot shape type)` and `(sampler slot)` declare one in the register of its slot. `fetched` reads a
@@ -80,8 +80,8 @@ helper dxilInputs;
 helper dxilModule;
 
 /// The container: its parts, their offsets and the digest over all that follows it. `reach` is 1 when a vertex shader
-/// writes a position.
-@emit("", helpers = "(macro chunk ($t *body) (mark $t) (bytes ascii:$t) (span $t.end $t.at) (mark $t.at) *body (mark $t.end))\n(macro container ($stage $entry $kind $model $reach *props) (mark file) (bytes ascii:DXBC) (digest framed) 1 (span file.end file) 5 (span SFI0 file) (span ISG1 file) (span OSG1 file) (span PSV0 file) (span DXIL file) (chunk SFI0 (flags features) 0) (chunk ISG1 (count ISG1.rows) 8 (each ISG1.rows) (each ISG1.names)) (chunk OSG1 (count OSG1.rows) 8 (each OSG1.rows) (each OSG1.names)) (chunk PSV0 36 $reach 0 0 0 0 0xFFFFFFFF $kind (bytes (count ISG1.rows) (count OSG1.rows) 0 (count ISG1.rows)) (bytes (count OSG1.rows) 0 0 0) (count cbv.psv sampler.psv srv.psv uav.psv) (given resources (16) ()) (each cbv.psv) (each sampler.psv) (each srv.psv) (each uav.psv) 4 0 (given signature (1 0 16) (0)) (each ISG1.psv) (each OSG1.psv) (each table)) (flags model $model) (flags model (flags minor)) (flags language 0x100) (flags language (flags minor)) (chunk DXIL (flags model) (span DXIL.end DXIL.at 4) (bytes ascii:DXIL) (flags language) 16 (span DXIL.end code) (mark code) 0xDEC04342 (module $stage $entry *props)) (mark file.end))")
+/// writes a position. A flag says that there are more than 8 buffers to write to, and another that a vertex shader has one.
+@emit("", helpers = "(macro chunk ($t *body) (mark $t) (bytes ascii:$t) (span $t.end $t.at) (mark $t.at) *body (mark $t.end))\n(macro writes.cs ())\n(macro writes.ps ())\n(macro writes.vs () (given uav.0 ((property 0x10000) (flags features 4)) ()))\n(macro container ($stage $entry $kind $model $reach *props) (given uav.8 ((property 0x8000) (flags features 8)) ()) (writes.$stage) (mark file) (bytes ascii:DXBC) (digest framed) 1 (span file.end file) 5 (span SFI0 file) (span ISG1 file) (span OSG1 file) (span PSV0 file) (span DXIL file) (chunk SFI0 (flags features) 0) (chunk ISG1 (count ISG1.rows) 8 (each ISG1.rows) (each ISG1.names)) (chunk OSG1 (count OSG1.rows) 8 (each OSG1.rows) (each OSG1.names)) (chunk PSV0 36 $reach 0 0 0 0 0xFFFFFFFF $kind (bytes (count ISG1.rows) (count OSG1.rows) 0 (count ISG1.rows)) (bytes (count OSG1.rows) 0 0 0) (count cbv.psv sampler.psv srv.psv uav.psv) (given resources (16) ()) (each cbv.psv) (each sampler.psv) (each srv.psv) (each uav.psv) 4 0 (given signature (1 0 16) (0)) (each ISG1.psv) (each OSG1.psv) (each table)) (flags model $model) (flags model (flags minor)) (flags language 0x100) (flags language (flags minor)) (chunk DXIL (flags model) (span DXIL.end DXIL.at 4) (bytes ascii:DXIL) (flags language) 16 (span DXIL.end code) (mark code) 0xDEC04342 (module $stage $entry *props)) (mark file.end))")
 helper dxilContainer;
 
 /// All of the above, which an entry point needs.
@@ -149,6 +149,11 @@ type Mat3;
 @emit("%t_{name}", stride = "{T.m4stride}", align = "{T.stride4}", eqOp = "{T.eqOp}",
 	layouts = "(type %t_{name} ({Vec4<T>} 0) ({Vec4<T>} {T.stride4}) ({Vec4<T>} {T.column2}) ({Vec4<T>} {T.column3}))")
 type Mat4;
+@when(T, struct, array) @emit("(expand {T.eq} %a %b)") helper equalItem<T>;
+@when(T, scalar, vector, matrix) @emit("(fold and (op 28 %a %b {T.eqOp}))") helper equalItem<T>;
+@emit("%t_{name}", stride = "{stride}", align = "{align}", eq = "%fn_eq_{name}", layouts = "(array %t_{name} {T} {N} {stride})",
+	helpers = "(fn %fn_eq_{name} ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (int %t_i1 1))\n\t(variable %n %t_i32 (i 0))\n\t(rep () (op 28 %n (i {N}) 36) ((st %n (plus %n (i 1))))\n\t\t((variable %a {T} (item %t_{name} %v_a %n))\n\t\t(variable %b {T} (item %t_{name} %v_b %n))\n\t\t(sel {T.equalItem} () ((st %r (int %t_i1 0)) (exit_loop))))))")
+type FixedArray;
 @emit("%t_{name}") type ReadBuffer;
 @emit("%t_{name}") type ReadWriteBuffer;
 @emit("%t_{name}") type WriteBuffer;
@@ -180,13 +185,16 @@ type Mat4;
 @emit("{member}") irreducible getterMember;
 @emit("{member}") irreducible setterMember;
 @emit("{member}") irreducible mutatingMember;
+// An array of constants is stored once, in the module, and an index reads one element there.
+@when(T, array) @emit("", declarations = "(lazy %v_{name} (table {type} {value.init}))") irreducible constant;
+@when(T, array) @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} (table {type} {value.init}))") irreducible staticConstant;
 @emit("", declarations = "(lazy %v_{name} {value})", declarationsCleanup = "(lazy %v_{name} (seq {before:\n} {value}))") irreducible constant;
 @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} {value})",
 	staticDeclsCleanup = "(lazy %v_{enclosing}_q{name} (seq {before:\n} {value}))") irreducible staticConstant;
 @partial irreducible staticField;
 @emit("%v_{type.symbol}_q{field}") irreducible readStatic;
 
-@when(T, struct)
+@when(T, struct, array)
 @emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})", eq = "(expand {T.eq} (part %v_a {fieldIndex}) (part %v_b {fieldIndex}))")
 irreducible field;
 @when(T, scalar, vector, matrix)
@@ -194,7 +202,7 @@ irreducible field;
 	eq = "(fold and (op 28 (part %v_a {fieldIndex}) (part %v_b {fieldIndex}) {T.eqOp}))")
 irreducible field;
 @emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})", eq = "") irreducible field;
-@when(T, struct)
+@when(T, struct, array)
 @emit("", place = "({type} {fieldOffset})", start = "", eq = "(expand {T.eq} (part %v_a {fieldIndex}) (part %v_b {fieldIndex}))")
 irreducible uninitializedField;
 @when(T, scalar, vector, matrix)
@@ -205,7 +213,7 @@ irreducible uninitializedField;
 
 @emit("(fn %fn_{name}_qstart ((%v_made ref)) (%r %t_void)\n\t{members.start:\n})\n(fn %fn_{name}_qeq ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (fold and (int %t_i1 1) {members.eq: })))",
 	layouts = "(type %t_{name} {members.place: })", declarations = "{members.staticDecls:\n}",
-	type = "%t_{name}", symbol = "{name}", stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
+	type = "%t_{name}", symbol = "{name}", stride = "{stride}", align = "{align}", braceInit = "(parts {args: })", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
 irreducible structDeclaration;
 
 @emit("(%v_{name} {type})") irreducible parameter;
@@ -452,6 +460,17 @@ irreducible conditional;
 
 @emit("(part {object} {fieldIndex})") irreducible member;
 @emit("(expand {T.eq} {a} {b})") irreducible structEqual;
+
+// Fixed arrays.
+
+@emit("(parts {items: })", init = "(parts {items.init: })") irreducible arrayLiteral;
+@emit("(fill {length} {value})", init = "(fill {length} {value.init})") irreducible arrayFill;
+@emit("(item {FixedArray<T,N>} {values} {index})") irreducible arrayElement;
+@when(I, i64, u64) @emit("(item {FixedArray<T,N>} {values} (op 3 {index} %t_i32 0))") irreducible arrayElementI;
+@when(I, i16) @emit("(item {FixedArray<T,N>} {values} (op 3 {index} %t_i32 2))") irreducible arrayElementI;
+@when(I, u16) @emit("(item {FixedArray<T,N>} {values} (op 3 {index} %t_i32 1))") irreducible arrayElementI;
+@emit("(item {FixedArray<T,N>} {values} {index})") irreducible arrayElementI;
+@emit("(expand {FixedArray<T,N>.eq} {a} {b})") irreducible arrayEqual;
 @emit("(expand %fn_{method} {object} {arguments: })") irreducible callMethod;
 @emit("(expand %fn_{method} %v_{variable} {arguments: })") irreducible callOn;
 @emit("(expand %fn_{field} {object})") irreducible readProperty;

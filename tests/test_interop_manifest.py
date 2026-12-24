@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from native_macos import live_macos
 from test_interop_safety import BINDING, BOX_RULES, ROOT, Interop
 
 from btrc import bind_gen, conventions, loader
@@ -176,6 +177,36 @@ class FieldTypes(Interop):
         for name in ("list", "more", "missing"):
             with self.subTest(name=name):
                 self.refuses(f"on record 'State.{name}'", 'symbols = []\n' + self.STATE % f'{{ name = "{name}" }}', self.HEADER)
+
+
+class RecordsOfObjectiveC(Interop):
+    """No C file can include the headers of Metal, so the binding's C declares their structures itself."""
+
+    @live_macos
+    def test_a_method_takes_and_gives_a_structure(self):
+        row = "MTLRenderPassColorAttachmentDescriptor"
+        flat = "MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:"
+        records = "".join(f'[[native.bindings.records]]\nname = "{name}"\nc-type = "{c_type}"\nby-value = true\nfields = [{fields}]\n'
+                          for name, c_type, fields in (
+            ("Color", "MTLClearColor", '{ name = "red" }, { name = "green" }, { name = "blue" }, { name = "alpha" }'),
+            ("Origin", "MTLOrigin", '{ name = "x" }, { name = "y" }, { name = "z" }'),
+            ("Size", "MTLSize", '{ name = "width" }, { name = "height" }, { name = "depth" }'),
+            ("Region", "MTLRegion", '{ name = "origin", type = "Origin" }, { name = "size", type = "Size" }')))
+        manifest = (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\nconventions = "apple"\n'
+            'sdk-header = ["objc/runtime.h", "Metal/MTLRenderPass.h", "Metal/MTLTexture.h"]\n'
+            f'symbols = ["MTLRenderPassDescriptor.renderPassDescriptor", "MTLRenderPassDescriptor.colorAttachments", "{flat}", '
+            f'"{row}Array.objectAtIndexedSubscript:", "{row}.clearColor", "{row}.setClearColor:", '
+            '"MTLTextureDescriptor.pixelFormat", "MTLPixelFormatRGBA8Unorm", '
+            '"MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:"]\n[native.bindings.overrides.'
+            '"MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:"]\nparameters = { pixelBytes = "raw_buffer" }\n')
+        self.prints(["0.25 0.5 0.75 1", "70"], manifest + records, "", (
+            "import App.Metal;\n\nvoid main() {\n\tMTLRenderPassDescriptor pass = MTLRenderPassDescriptor_renderPassDescriptor();\n"
+            f"\t{row} first = {row}Array_objectAtIndexedSubscript(MTLRenderPassDescriptor_colorAttachments(pass), 0);\n"
+            f"\t{row}_setClearColor(first, Color(0.25, 0.5, 0.75, 1.0));\n\tColor color = {row}_clearColor(first);\n"
+            '\tConsole.print(f"{color.red} {color.green} {color.blue} {color.alpha}");\n'
+            f"\tMTLTextureDescriptor flat = {flat.replace('.', '_').replace(':', '_')[:-1]}(MTLPixelFormatRGBA8Unorm(), 4, 4, false);\n"
+            "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
 
 
 class Statements(unittest.TestCase):
