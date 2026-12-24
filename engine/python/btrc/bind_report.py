@@ -109,7 +109,8 @@ def validate_override(sym: str, ov, surf: Surface) -> str | None:
                 return f"override field '{sym}.realtime' must be a boolean"
         elif k == "result":
             ok = isinstance(v, str) and (v in OV_VALUES["result"]
-                                         or (v.startswith("view:") and is_ascii_id(v[5:])))
+                                         or (v.startswith(("view:", "handle:", "nullable_handle:"))
+                                             and is_ascii_id(v.partition(":")[2])))
             if not ok:
                 return f"override field '{sym}.result' has unknown value '{v}'"
         elif k not in OV_VALUES and k not in ("availability", "blocking", "length"):

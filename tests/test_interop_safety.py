@@ -144,6 +144,51 @@ STRESS = (  # three threads make and drop callbacks, while three others call the
     "    for (int i = 0; i < 3; i++) pthread_join(callers[i], NULL);\n}\n")
 
 
+class ClassesOfResults(Interop):
+    """A function that returns `void *` has the handle class that the manifest names."""
+
+    HEADER = (
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n"
+        "struct proxy { uint32_t id; };\nstruct other { uint32_t id; };\n"
+        "static inline void *bind_object(uint32_t id) {\n"
+        "    struct proxy *proxy = id ? malloc(sizeof *proxy) : NULL;\n    if (proxy) proxy->id = id;\n    return proxy;\n}\n"
+        "static inline const void *look_up(uint32_t id) { (void)id; return NULL; }\n"
+        "static inline struct other *other(uint32_t id) { (void)id; return NULL; }\n"
+        "static inline struct proxy *same(uint32_t id) { return bind_object(id); }\n"
+        "static inline uint32_t id_of(struct proxy *proxy) { return proxy->id; }\n"
+        'static inline void destroy(struct proxy *proxy) {\n    printf("destroy %u\\n", (unsigned)proxy->id);\n'
+        "    fflush(stdout);\n    free(proxy);\n}\n")
+    RULES = BOX_RULES + (
+        '\n@map(pattern = "^proxy\\\\s*\\\\*$", recTag = "struct", name = "Proxy", ownership = "unique", '
+        'release = "destroy")\nhandle proxy_handle;\n'
+        '\n@map(pattern = "^other\\\\s*\\\\*$", recTag = "struct", name = "Other", ownership = "borrowed")\n'
+        "handle other_handle;\n")
+
+    @staticmethod
+    def entry(symbol: str, result: str) -> str:
+        return f'symbols = ["{symbol}", "id_of"]\n[native.bindings.overrides.{symbol}]\nresult = "{result}"\n'
+
+    def test_a_result_is_destroyed_as_its_class_says(self):
+        for symbol in ("bind_object", "same"):
+            self.prints(["7", "destroy 7", "no object"], self.entry(symbol, "handle:Proxy"), self.HEADER, (
+                f"void show(u32 id) {{\n\tProxy proxy = {symbol}(id);\n\tConsole.print(id_of(proxy));\n}}\n\n"
+                "void main() {\n\tshow(7);\n\ttry {\n\t\tshow(0);\n\t} catch (PlatformError error) {\n"
+                '\t\tConsole.print("no object");\n\t}\n}\n'), self.RULES)
+
+    def test_a_result_that_can_be_null(self):
+        self.prints(["true", "destroy 7"], self.entry("bind_object", "nullable_handle:Proxy"), self.HEADER, (
+            "void main() {\n\tProxy? none = bind_object(0);\n\tConsole.print(none == null);\n"
+            "\tProxy? proxy = bind_object(7);\n}\n"), self.RULES)
+
+    def test_a_class_that_does_not_fit_is_refused(self):
+        for symbol, result in (("bind_object", "handle:Nothing"), ("other", "handle:Proxy"), ("look_up", "handle:Proxy"),
+                               ("id_of", "handle:Proxy")):
+            with self.subTest(symbol=symbol, result=result):
+                found = self.package(self.entry(symbol, result).replace(', "id_of"', ""), self.HEADER, "void main() {}\n",
+                                     self.RULES)
+                self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
+
+
 class LateCallbacks(Interop):
     CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
 
@@ -274,6 +319,18 @@ class CallsWithCallbacks(Interop):
             'calls = [{ symbol = "say", fn = "seen", ctx = "name" }]\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
             "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
+
+    def test_a_context_whose_type_has_a_name(self):
+        """GLib names `void *` gpointer, and a convention can have a handle for that name."""
+        self.prints(
+            ["7"], '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+            'calls = [{ symbol = "say", fn = "seen", ctx = "data" }]\n',
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef void *pointer;\n"
+            "typedef void (*seen_fn)(pointer data, int32_t byte);\n"
+            "static inline void say(seen_fn seen, pointer data) { seen(data, 7); }\n",
+            "void main() {\n\tSeen seen = Seen((i32 byte) => {\n\t\tConsole.print(byte);\n\t});\n\ttry {\n\t\tsay(seen);\n"
+            "\t} finally {\n\t\tseen.close();\n\t}\n}\n",
+            BOX_RULES + '\n@map(pattern = "^pointer$", name = "Object", ownership = "borrowed")\nhandle object_handle;\n')
 
 
 LISTENED = (

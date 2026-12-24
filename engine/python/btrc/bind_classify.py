@@ -334,7 +334,7 @@ class Classifier:
             ret_null = bool(rref.nullable is True or (rref.nullable is not False and not rref.in_nonnull_region))
             bt = self._opt(self._mp("rangeType").format(elem=self._mp("rawByte")), ret_null)
             ret_role, raw_res, ret_type = "jni_bytes", self._mp("rawPtr"), bt
-        elif (h := self._match_handle(rref.raw, rref.c_tag)) is not None:
+        elif (h := bv.named_handle(self, ov_res, rref, sym_key) or self._match_handle(rref.raw, rref.c_tag)):
             if h.ownership == "rec_alloc" or (self.conv.reader == "c" and rref.pointers == 0
                                               and br.is_ptr_union_val(rref.base, rref.c_tag, self.unit)):
                 raise self._err(f"record/union handle result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
@@ -344,6 +344,8 @@ class Classifier:
             nonnull_decl = rref.nullable is False or (rref.in_nonnull_region and rref.nullable is not True)
             ret_null = not no_null_chk and bool(
                 rref.nullable is True or (h.raw_type == self._mp("rawPtr") and not nonnull_decl))
+            if "handle:" in ov_res:
+                ret_null, ret_tier = ov_res.startswith("nullable_") and not no_null_chk, "manifest"
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
         else:
             raise self._err(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")

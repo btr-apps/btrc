@@ -290,7 +290,8 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
         pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
-        if fn.kind in ("jvm_fn", "com_fn") and not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr"):
+        if (not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr")
+                and (fn.kind in ("jvm_fn", "com_fn") or (fn.ret_tier == "manifest" and not fn.status))):
             pl = [wp("nullResGuard").format(op=fn.name), *pl]
         return fn.ret_type, pl, pe
     if fn.ret_role == "view":

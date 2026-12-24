@@ -9,7 +9,8 @@ from __future__ import annotations
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
 from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
-from .conventions import ANON_TAG, BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
+from .conventions import (ANON_TAG, BindingError, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit,
+                          Surface)
 
 VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type",
                  "view", "array", "array-handle-pattern", "array-handle-c-type")
@@ -307,10 +308,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", handle=vn, elem_type=rp, orig_idx=idx)
     if po.startswith(("out_handle:", "nullable_out_handle:")):
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
-        is_vpp = (ref.pointers == 2 and not ref.is_const and not ref.mid_const and not ref.c_tag
-                  and ref.array_len is None and ref.fn_ptr is None and not ref.sal_count
-                  and cls.conv.type_maps.get(ref.base, {}).get("to") == raw_void)
-        bh = bhand.materialize_in_classifier(cls, hn) if is_vpp else None
+        bh = bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 and not ref.is_const else None
         if bh is None or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)
@@ -318,11 +316,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", is_null, handle=bh.name, elem_type=bh.raw_type, orig_idx=idx)
     if po.startswith(("callback_ctx:", "nullable_callback_ctx:")):
         is_null, cbn = po.startswith("nullable_"), po.split(":", 1)[1]
-        is_vp = (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None and not ref.c_tag
-                 and not ref.sal_count and cls.conv.type_maps.get(ref.base, {}).get("to") == raw_void)
         cb = next((c for c in cls.callbacks if c["name"] == cbn and brep.takes_context(c)), None)
         own = [q["c-type"] for q in (cb or {}).get("params", ()) if isinstance(q, dict) and q.get("role") == "context"]
-        if cb is None or not (is_vp or cls._c_abi(ref) in own):
+        if cb is None or not (_void_stars(cls, ref) == 1 or cls._c_abi(ref) in own):
             raise cls._err(f"callback_ctx override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         return BoundParam(pname, "callback_ctx", cls._opt(cbn, is_null), cls._mp("rawPtr"), cls._c_abi(ref), ref.raw,
                           "manifest", is_null, handle=cbn, orig_idx=idx)
@@ -372,6 +368,24 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
     elif takes_fn:
         c_type = cls._c_abi(p.type)
     return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), c_type, p.type.raw, "manifest", orig_idx=idx)
+
+
+def _void_stars(cls, ref: RawTypeRef) -> int:
+    """1 for a `void *` and 2 for a `void **`, but 0 for any other type. A typedef counts as the type it stands for."""
+    ref = br.resolve_alias(ref, cls.unit, cls.conv, lambda *_: False)
+    plain = not (ref.c_tag or ref.mid_const or ref.fn_ptr or ref.sal_count) and ref.array_len is None
+    return ref.pointers if plain and cls.conv.type_maps.get(ref.base, {}).get("to") == cls._mp("rawVoid") else 0
+
+
+def named_handle(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> HandleSpec | None:
+    """The class that the manifest names for a handle that C returns as a `void *`, or that its type has anyway."""
+    if not (name := ov_res.partition("handle:")[2]):
+        return None
+    h = (bhand.materialize_in_classifier(cls, name) if _void_stars(cls, rref) == 1 and not rref.is_const
+         else cls._match_handle(rref.raw, rref.c_tag))
+    if h is None or h.name != name or h.ownership == "rec_alloc" or h.raw_type != cls._mp("rawPtr"):
+        raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
+    return h
 
 
 def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
