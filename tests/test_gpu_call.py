@@ -213,7 +213,7 @@ void tell(GpuCall call, string target) {
         self.addCleanup(folder.cleanup)
         copy = Path(folder.name) / "spec"
         shutil.copytree(ROOT / "spec", copy)
-        path = copy / "targets" / "c" / "vectors.btrd"
+        path = copy / "targets" / "c" / "shaders.btrd"
         text = path.read_text()
         end = text.index("helper gpuShaders;")
         start = text.rindex("@emit(", 0, end)

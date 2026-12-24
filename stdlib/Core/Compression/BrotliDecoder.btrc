@@ -99,13 +99,14 @@ class BrotliBlocks {
 }
 
 /// The prefix codes of the literals or distances, and which one each block type and context uses.
-class BrotliContextMap {
-	MemoryRange<u8> map;
-	Vector<PrefixCode> codes = Vector<PrefixCode>();
-	i64 count;
+struct BrotliContextMap {
+	const MemoryRange<u8> map;
+	const Vector<PrefixCode> codes;
+	const i64 count;
 
 	BrotliContextMap(BrotliDecoder decoder, i64 length) {
 		self.count = decoder.readCount();
+		self.codes = Vector<PrefixCode>();
 		self.map = MemoryRange.allocate<u8>(length);
 		if (self.count == 1) {
 			return;

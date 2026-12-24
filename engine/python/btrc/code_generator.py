@@ -161,6 +161,8 @@ class Writer(Control):
                                        else filled.get((s.name, s.named, s.prefix, s.separator), "")
                                        if (s.name, s.named, s.prefix, s.separator) in filled else self.slot(core, s)[0])
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
+                if name == "init" and not text:  # the node's own text is data
+                    return self.emit(core)[0]
                 return layout.padded_field_text(self, core, text, name) if name in ("paddedField", "padDecl") else text
         if name == "init":
             return layout.emit_init(self, core)

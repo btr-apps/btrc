@@ -98,6 +98,7 @@ class Language(Spelling):
         self.alias_where: dict[str, str] = {}  # alias name -> source location for load-time validation
         self.prelude: dict[str, str] = {}  # each @prelude type name -> its qualified name in a prelude
         self.prelude_generic: dict[str, Type] = {}  # the generic @prelude types, by name
+        self.prelude_is: dict[str, set[str]] = {}  # the categories of each @prelude type, by its qualified name
         self.spelled: dict[str, Feature] = {}
         self.surfaces, self.conventions_raw, self.surface_cache, self.conventions_cache = {}, [], None, None
         self.features: list[Feature] = []
@@ -208,9 +209,10 @@ class Language(Spelling):
             value = prelude[0].values[0] if len(prelude) == 1 and len(prelude[0].values) == 1 else None
             if not isinstance(value, Bare) or "." not in value:
                 raise LanguageError(f"{where}: @prelude on a type names its full type, as Module.Type")
-            if len(declaration.annotations) > 1:
-                raise LanguageError(f"{where}: a @prelude type takes no other annotations")
+            if any(each.name not in ("prelude", "is") for each in declaration.annotations):
+                raise LanguageError(f"{where}: a @prelude type takes no other annotation than @is")
             self.prelude[name] = str(value)
+            self.prelude_is[str(value)] = {str(each) for given in declaration.all("is") for each in given.values}
             if declaration.generics:
                 made = Type(name, frozenset())
                 made.generics, made.variadic = declaration.generics, declaration.variadic
