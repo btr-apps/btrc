@@ -97,6 +97,34 @@ class ClassesOfResults(Interop):
                 self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
 
 
+class ConstElements(Interop):
+    """The C compiler agrees on the type of an array's elements, whatever is const about them."""
+
+    HEADER = (
+        "typedef struct { float x, y; } point_t;\nstruct pair { int first, second; };\ntypedef float four_t[4];\n"
+        "static inline float last(const float of[4]) { return of[3]; }\n"
+        "static inline void clear(float all[2]) { all[0] = all[1] = 0; }\n"
+        "static inline float far(const point_t points[2]) { return points[1].x; }\n"
+        "static inline int names(const char *const list[2], char *const own[2], const char *other[2]) {\n"
+        "    return !list + !own + !other;\n}\n"
+        "static inline int pairs(const struct pair all[2], struct pair *const each[2]) { return !all + !each; }\n"
+        "static inline int four(const four_t all, const int more) { return !all + more; }\n")
+
+    def test_the_compiler_agrees_on_each_type(self):
+        self.prints(["4.5 2.5 3 2 5"], (
+            'symbols = ["last", "clear", "far", "names", "pairs", "four"]\n'
+            '[[native.bindings.records]]\nname = "Point"\nc-type = "point_t"\nby-value = true\n'
+            'fields = [{ name = "x", type = "f32" }, { name = "y", type = "f32" }]\n'
+            '[native.bindings.overrides]\nlast = { parameters = { of = "in_array" } }\n'
+            'clear = { parameters = { all = "out_array" } }\n'
+            'names = { parameters = { list = "null", own = "null", other = "null" } }\n'
+            'pairs = { parameters = { all = "null", each = "null" } }\nfour = { parameters = { all = "null" } }\n'),
+            self.HEADER, (
+                "void main() {\n\tMemoryRange<Point> points = MemoryRange.allocate<Point>(2);\n"
+                "\tpoints[1] = Point(x = 2.5, y = 0.0);\n\tMemoryRange<f32> of = MemoryRange.allocate<f32>(4);\n"
+                '\tof[3] = 4.5;\n\tConsole.print(f"{last(of)} {far(points)} {names()} {pairs()} {four(4)}");\n}\n'))
+
+
 class LeftOut(Interop):
     """A pointer that the manifest gives as "null" is no parameter in btrc, and C gets a null pointer."""
 
