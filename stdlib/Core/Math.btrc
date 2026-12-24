@@ -232,53 +232,45 @@ public class Math {
 		return @fromF64Bits(bits);
 	}
 
+	// Each of these four gives a result with the sign of `x`, also where that is zero. From 2^52 on every number is whole,
+	// and the comparisons are false for NaN too. They call nothing, since inner loops use them: a realtime function that
+	// calls another one says so to the runtime at its start and end.
+
 	/// Truncates fractional part toward zero, preserving `-0.0`.
-	@realtime public static f64 trunc(f64 x) {
-		if (!Math.isFinite(x) || x == 0.0 || Math.absFloat(x) >= 4503599627370496.0) {
-			return x;
+	@inline @realtime public static f64 trunc(f64 x) {
+		if (x > -4503599627370496.0 && x < 4503599627370496.0) {
+			return @fromF64Bits(@f64Bits(f64(i64(x))) | (@f64Bits(x) & 0x8000000000000000));
 		}
-		i64 n = i64(x);
-		if (n == 0 && x < 0.0) {
-			return -0.0;
-		}
-		return f64(n);
+		return x;
 	}
 
 	/// Largest integral value `<= x`, preserving `-0.0`.
-	@realtime public static f64 floor(f64 x) {
-		if (!Math.isFinite(x) || x == 0.0 || Math.absFloat(x) >= 4503599627370496.0) {
-			return x;
+	@inline @realtime public static f64 floor(f64 x) {
+		if (x > -4503599627370496.0 && x < 4503599627370496.0) {
+			f64 whole = f64(i64(x));
+			return @fromF64Bits(@f64Bits(whole - (x < whole ? 1.0 : 0.0)) | (@f64Bits(x) & 0x8000000000000000));
 		}
-		f64 t = Math.trunc(x);
-		if (x < t) {
-			return t - 1.0;
-		}
-		return t;
+		return x;
 	}
 
 	/// Smallest integral value `>= x`, preserving `-0.0`.
-	@realtime public static f64 ceil(f64 x) {
-		if (!Math.isFinite(x) || x == 0.0 || Math.absFloat(x) >= 4503599627370496.0) {
-			return x;
+	@inline @realtime public static f64 ceil(f64 x) {
+		if (x > -4503599627370496.0 && x < 4503599627370496.0) {
+			f64 whole = f64(i64(x));
+			return @fromF64Bits(@f64Bits(whole + (x > whole ? 1.0 : 0.0)) | (@f64Bits(x) & 0x8000000000000000));
 		}
-		f64 t = Math.trunc(x);
-		if (x > t) {
-			return t + 1.0;
-		}
-		return t;
+		return x;
 	}
 
 	/// Rounds to nearest integer, ties away from zero, preserving `-0.0`.
-	@realtime public static f64 round(f64 x) {
-		if (!Math.isFinite(x) || x == 0.0 || Math.absFloat(x) >= 4503599627370496.0) {
-			return x;
+	@inline @realtime public static f64 round(f64 x) {
+		if (x > -4503599627370496.0 && x < 4503599627370496.0) {
+			f64 whole = f64(i64(x));
+			f64 rest = x - whole;
+			f64 step = (rest >= 0.5 ? 1.0 : 0.0) - (rest <= -0.5 ? 1.0 : 0.0);
+			return @fromF64Bits(@f64Bits(whole + step) | (@f64Bits(x) & 0x8000000000000000));
 		}
-		if (x > 0.0) {
-			f64 f = Math.floor(x);
-			return (x - f) >= 0.5 ? (f + 1.0) : f;
-		}
-		f64 c = Math.ceil(x);
-		return (c - x) >= 0.5 ? (c - 1.0) : c;
+		return x;
 	}
 
 	/// `x * 2^exp`, rounded once.
@@ -566,19 +558,16 @@ public class Math {
 	}
 
 	/// Computes the exact 128-bit unsigned product `(hi, lo)` of two `u64` values.
-	@realtime public static (u64, u64) mulU64Wide(u64 a, u64 b) {
+	@inline @realtime public static (u64, u64) mulU64Wide(u64 a, u64 b) {
 		u64 al = a & 0xFFFFFFFF;
 		u64 ah = a >> 32;
 		u64 bl = b & 0xFFFFFFFF;
 		u64 bh = b >> 32;
-		u64 p0 = al * bl;
-		u64 p1 = al * bh;
-		u64 p2 = ah * bl;
-		u64 p3 = ah * bh;
-		u64 mid = (p0 >> 32) + (p1 & 0xFFFFFFFF) + (p2 & 0xFFFFFFFF);
-		u64 lo = (p0 & 0xFFFFFFFF) | ((mid & 0xFFFFFFFF) << 32);
-		u64 hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
-		return (hi, lo);
+		// No sum overflows: a product of two halves is at most 2^64 - 2^33 + 1, and what is added is below 2^32 each time.
+		u64 low = al * bl;
+		u64 one = ah * bl + (low >> 32);
+		u64 two = al * bh + (one & 0xFFFFFFFF);
+		return (ah * bh + (one >> 32) + (two >> 32), (two << 32) | (low & 0xFFFFFFFF));
 	}
 
 	/// `x` less the nearest multiple of `PI/2`, and that multiple modulo 4. The difference is good to 64 bits even
