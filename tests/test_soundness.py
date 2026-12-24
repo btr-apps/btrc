@@ -269,7 +269,6 @@ class Soundness(Case):
         }
         """)
 
-    @unittest.expectedFailure  # each use of a literal makes a new object
     def test_a_string_literal_allocates_nothing(self):
         self.prints(["0", "0", "true", "short", "last"], """
         Named named = Named();

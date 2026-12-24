@@ -68,11 +68,9 @@ Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @b
 	}
 }
 
-/// A string literal: `"hello"`.
-@reducible("text")
-string stringLiteral(String text, @count(text) Number length) {
-	string.literal(@bytes(text), length)
-}
+/// A string literal: `"hello"`. It is one object in static storage, so using it allocates nothing.
+@irreducible("text")
+string stringLiteral(String text, @count(text) Number length);
 
 /// Prints text on a line of its own.
 @reducible("Console.print(value)")
@@ -155,10 +153,11 @@ FormatPart formatObject(@context StringBuilder builder, IFormattable value) {
 	builder.append(value.toString())
 }
 
-/// An interpolated string: `f"{count} clips, {total} plays"`.
+/// An interpolated string: `f"{count} clips, {total} plays"`. The builder starts with room for most texts, so it
+/// doesn't grow while they are written.
 @reducible("f\"parts ...\"")
-string formatString(FormatPart parts) {
-	var builder = StringBuilder();
+string formatString(FormatPart parts, @count(parts) Number count) {
+	var builder = StringBuilder(count * 32);
 	parts;
 	return builder.toString();
 }
