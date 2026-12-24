@@ -346,8 +346,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 return
             if feat.endless and item not in checker.bounded:
                 proof = next(each.label for each in checker.language.features if each.proven == "loop")
-                record((feat.endless,), item.word, feat.label, is_caught, f"nothing shows that this '{feat.label}' ends: "
-                       f"compare a number that each round moves with a limit, or say why it ends with '{proof}(\"why\")'")
+                record((feat.endless,), item.word, feat.label, is_caught, f"nothing shows that this '{feat.label}' ends"
+                       f": compare a number that each round moves with a limit, or say why it ends with '{proof}(\"why\")'")
             if any(each.boxed for each in declared(item)):
                 record(cell_effs, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and not {"Function", "TypeName"} & {*feat.declares} and (

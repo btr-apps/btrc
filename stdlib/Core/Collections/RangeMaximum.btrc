@@ -12,14 +12,15 @@ const i64 RANGE_MAX_LIMIT = i64(1) << 60;
 public class RangeMaximum {
 	Storage<i64> tree;
 	i64 base;
-	i64 count;
+	/// Number of tracked values.
+	@range(min = 0) public const i64 length;
 
 	/// Creates a segment tree of `length` elements, each initialized to `initial`.
 	@requires(length >= 0) public RangeMaximum(i64 length, i64 initial = I64_MIN) {
 		if (length > RANGE_MAX_LIMIT) {
 			throw IndexError(length, 0);
 		}
-		self.count = length;
+		self.length = length;
 		i64 width = i64(Math.nextPow2(u64(length)));
 		self.base = width;
 		Storage<i64> buf = Storage.filled<i64>(width * 2, I64_MIN);
@@ -49,12 +50,9 @@ public class RangeMaximum {
 		return rm;
 	}
 
-	/// Number of tracked values.
-	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
-
 	/// Reads the value at `index`, or `I64_MIN` if out of range (`@realtime`, never throws).
 	@inline @realtime public i64 get(i64 index) {
-		if (index < 0 || index >= self.count) {
+		if (index < 0 || index >= self.length) {
 			return I64_MIN;
 		}
 		return Memory.read(self.tree.start, self.base + index);
@@ -67,7 +65,7 @@ public class RangeMaximum {
 
 	/// Updates leaf `index` to `value` and refreshes ancestor maxima in O(log n) without allocating.
 	@realtime public void update(i64 index, i64 value) {
-		if (index < 0 || index >= self.count) {
+		if (index < 0 || index >= self.length) {
 			return;
 		}
 		i64 pos = self.base + index;
@@ -86,7 +84,7 @@ public class RangeMaximum {
 	@realtime public i64 query(i64 left, i64 right) {
 		i64 result = I64_MIN;
 		i64 l = Math.max(0, left);
-		i64 r = Math.min(right, self.count);
+		i64 r = Math.min(right, self.length);
 		if (l >= r) {
 			return result;
 		}

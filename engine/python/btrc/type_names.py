@@ -7,9 +7,9 @@ from .annotations import settled
 from .lexer import number, unescape
 from .loader import TYPE, TYPE_NAME, Language, Type, renamed, split
 from .parser import LEAF, MANY, NODE, PARAMETER
-from .reader import qualifiers, qualify_type
+from .reader import LENGTH, PLACE, qualifiers, qualify_type
 from .symbol_table import CheckError, Expansion, Word
-from .type_text import STEPS, worked_out
+from .type_text import STEPS, no_length, worked_out
 
 
 def children(language: Language, node: list) -> list[tuple]:
@@ -145,7 +145,8 @@ class TypeCode:
         return qualified
 
     def check_native(self, found: Type | None, word: Word, expansion: Expansion) -> None:
-        """Refuses a type that is @native in code that a package without @native wrote."""
+        """Refuses a type that is @native in code that a package without @native wrote, and notes that there is a place."""
+        self.has_places |= found is not None and PLACE in found.categories
         if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
             raise CheckError(word, "E0123", f"only a package with `native = true` can name '"
                                             f"{found.instance_of or found.name}'")
@@ -158,6 +159,13 @@ class TypeCode:
         if expansion.feature is not None and name in self.language.prelude:
             return self.language.prelude[name]
         return self.table.type_names.get(name, self.language.aliases.get(name, name))
+
+    def length_of(self, word: Word) -> Word:
+        """Checks that a word is a number that a length can be, and gives it back in decimal."""
+        text = str(number(word.text)) if word.text.isdecimal() else word.text
+        if (found := self.types.get(text)) is None or LENGTH not in found.categories:
+            raise CheckError(word, "E0102", no_length(text, self.language.spell(text)))
+        return Word(text, word.token, word.expansion)
 
     def named(self, word: Word) -> Word:
         """Checks that a word is a type that a program can write, and gives the word back."""

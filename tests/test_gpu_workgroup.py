@@ -30,8 +30,9 @@ public class Stored { public Stored() {} }
 
 void main() {
 	ReadWriteBuffer<u32> output = GpuArguments.buffer(Handle<Stored>());
-	Console.print(GpuArguments.workgroup(Gpu.call(tiles, output)));
-	Console.print(GpuArguments.workgroup(Gpu.call(row, output)));
+	u32x3 small = GpuArguments.workgroup(Gpu.call(tiles, output));
+	u32x3 usual = GpuArguments.workgroup(Gpu.call(row, output));
+	Console.print(f"{small.x} {small.y} {small.z}, {usual.x} {usual.y} {usual.z}");
 }
 """
 
@@ -80,7 +81,7 @@ class Workgroups(GpuCase):
     def test_a_call_has_the_size(self):
         """The host makes its pipeline from it, and counts the groups of a dispatch."""
         lines = self.printed(self.package("Host", {"Kernels.btrc": KERNELS, "Main.btrc": HOST}))
-        self.assertEqual(lines, ["(8, 4, 2)", "(64, 1, 1)"])
+        self.assertEqual(lines, ["8 4 2, 64 1 1"])
 
     def test_a_size_is_three_numbers_from_1(self):
         lines = "".join(f"@gpu(compute, workgroup = {size}) void wrong{n}(ReadWriteBuffer<u32> output) {{}}\n"

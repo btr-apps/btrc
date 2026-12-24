@@ -74,7 +74,8 @@ public class Resampler {
 	i64 newest = 0;
 	/// Input frames from the middle of `history` to the next output frame, in [0, 1) once `needed` is 0.
 	f64 position = 1.0;
-	f64 nominalStep;
+	/// Input frames for each output frame, as the two rates say.
+	public const f64 nominalRatio;
 	f64 step;
 
 	public Resampler(f64 inputRate, f64 outputRate, i64 channels = 1, ResamplerQuality quality = ResamplerQuality.Live) {
@@ -89,7 +90,7 @@ public class Resampler {
 		self.taps = taps;
 		self.phases = filter.phases;
 		self.channelCount = channels;
-		self.nominalStep = step;
+		self.nominalRatio = step;
 		self.step = step;
 		self.history = MemoryRange.allocate<f32>(channels * taps * 2);
 		self.weights = Resampler.windowedSinc(taps, filter.phases, filter.beta, 0.5 * Math.min(1.0, 1.0 / step));
@@ -123,12 +124,9 @@ public class Resampler {
 	/// Input frames that a sound is late.
 	@inline @dsp public i64 latencyFrames { get => self.taps / 2; }
 
-	/// Input frames for each output frame, as the two rates say.
-	@inline @dsp public f64 nominalRatio { get => self.nominalStep; }
-
 	/// Runs the input faster or slower than the two rates say: 1.0001 reads one frame more in ten thousand.
 	@dsp public void setSpeed(f64 speed) {
-		self.step = self.nominalStep * speed;
+		self.step = self.nominalRatio * speed;
 	}
 
 	/// Input frames to `push` before the next `pull`.
@@ -210,7 +208,7 @@ public class Resampler {
 		self.history.fill(0.0);
 		self.newest = 0;
 		self.position = 1.0;
-		self.step = self.nominalStep;
+		self.step = self.nominalRatio;
 	}
 
 	/// All of `samples` at another rate, with the filter's latency taken out: a sound keeps its place and its length.

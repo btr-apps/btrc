@@ -294,8 +294,8 @@ annotation assignTarget;
 /// a type is in the category `key` as well if it has the method `hash` of an interface, or if it gets the operator from the
 /// values in it by `@derives` and each of those is in the category.
 ///
-/// On a `@reducible` expression feature (with no values): marks a derived overload that yields to
-/// direct overloads when both fit.
+/// On a `@reducible` expression feature, or on any feature that is no expression, with no values: marks a derived
+/// overload that yields to direct overloads when both fit.
 ///
 /// On a `Function` parameter of an `@irreducible` or `@assignTarget` feature: an unwritten parameter
 /// filled by the program-declared operator resolved on the receiver.
@@ -468,7 +468,7 @@ annotation declares;
 /// in a type that the object's type extends is read from the object as that type.
 ///
 /// With a second name, as in `@memberOf(values, length)` on a field, the feature is what that name
-/// means for a type of the language, which has no fields of its own.
+/// means for a type that has no such member itself.
 @on(Field, Function) @takes(1, 2)
 annotation memberOf;
 
@@ -565,6 +565,18 @@ annotation context;
 @on(code, feature)
 annotation scope;
 
+/// On a declaration: the threads of a workgroup run its body together. On a statement: it is one for the whole workgroup,
+/// so it stands in such a body itself. One with `wait`, where each thread waits for the others, can stand in a loop there
+/// too, and then no thread leaves the loop or the body early. Without it, the statement declares memory that the threads
+/// share, and `most` is how many bytes one function can have of that.
+///
+/// A template named `waiting` is for a node with either statement in it, and `sharing` for one with such memory in it. On a
+/// target that runs the threads of a workgroup in turn, `kept` is for a declaration of a variable that a thread keeps while
+/// the others run. `declared` declares such a variable, or a shared one, where the function has `{kept}`, and `at` is where
+/// a thread finds it.
+@on(feature) @takes(0, 1) @words(wait) @named(most)
+annotation workgroup;
+
 /// The code in this parameter is the declaration's body. No other declaration sees it, so a change
 /// to it rebuilds no other declaration.
 @on(code, value)
@@ -655,6 +667,14 @@ annotation closes;
 @on(feature)
 annotation lazy;
 
+/// What a caller gives for a parameter, where that isn't the variable's own type: `@given(ReadBuffer)` is a `ReadBuffer<T>`.
+@on(Variable) @takes(1)
+annotation given;
+
+/// The arguments leave out the parameter whose type is in this category. A function has at most one.
+@on(Arguments) @takes(1)
+annotation without;
+
 /// Marks a feature around a parameter whose object the function has alone from the call on, or around a function whose
 /// caller has the result alone: nothing else that the program goes on using leads to the object. With `receiver`, the
 /// caller has the result alone only until it uses the object that it called the function on for anything else.
@@ -723,8 +743,10 @@ annotation immutable;
 /// private fields, or type arguments for a generic type) satisfy that category. With `minFields = N`,
 /// the type must also declare at least N instance fields. With `makes = name`, the type gets the member that this
 /// @reducible feature makes from the type and the names of its fields, and the category with it, if it neither declares
-/// the operator of that category nor has the category for another reason.
-@on(feature, type) @takes(1, any) @named(minFields, grant, makes)
+/// the operator of that category nor has the category for another reason. On a feature around the declaration of a type,
+/// or on one that declares a field, the type must gain it: `fields` says in an error what its fields can be, and
+/// `maxFields` how many there can be.
+@on(feature, type) @takes(1, any) @named(minFields, maxFields, grant, makes, fields)
 annotation derives;
 
 /// Marks a declaration wrapper that specifies an explicit power-of-two byte alignment (`@align(N)`)
@@ -792,15 +814,17 @@ annotation separator;
 /// A small program in the target. The build compiles and links it once per compiler, to check
 /// that running the compiler and the linker directly gives the same bytes as running them through
 /// the `cc` command. Optional `extension` sets the linked executable suffix (for example `"exe"`
-/// or `"wasm"`).
-@on(target) @takes(1) @named(extension)
+/// or `"wasm"`). What `processor` says comes before the program in a build with `--processor`, with
+/// the name of that one for `{processor}`, and a compiler for another one refuses it.
+@on(target) @takes(1) @named(extension, processor)
 annotation probe;
 
 /// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
 /// takes it. The binder needs them only where the target's own compiler isn't there: the one of this
 /// computer reads the headers then, with these macros in place of the ones for its own system. What
-/// a compiler defines for every target isn't here.
-@on(target) @takes(1, any)
+/// a compiler defines for every target isn't here. With `processor` they are for that one, and
+/// `--processor` chooses it. Without that option it's the first one that the target names.
+@on(target) @takes(1, any) @named(processor)
 annotation predefined;
 
 /// The target's binary operators. The lower the `precedence`, the tighter the operator binds; a
@@ -941,6 +965,8 @@ annotation escape;
 ///   code generation uses in place of the main template when building with profile `<name>`.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
 ///   (unconditional) template of the same feature or generic type.
+/// - In a template with a @when, `{next}` is what stands in the same place of the feature's next template that is for
+///   all that this one is for.
 @on(template) @takes(1) @named(any)
 annotation emit;
 

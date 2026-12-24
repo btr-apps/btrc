@@ -776,6 +776,14 @@ irreducible fromFloat64Bits;
 @emit("((int64_t)sizeof({T}))")
 @include("stdint.h")
 irreducible sizeOf;
+@emit("(({T}){T.min})")
+irreducible typeMin;
+@emit("(({T}){T.max})")
+irreducible typeMax;
+@emit("({result})&typeName__{T.identifier}",
+	helpers = "static const {result.symbol} typeName__{T.identifier} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)\"{T.spelled}\", sizeof(\"{T.spelled}\") - 1\n}};")
+@include("stddef.h", "stdint.h")
+irreducible typeNamed;
 
 // What `Library.Core` reads through another type is little-endian, so a C compiler for a big-endian processor stops here.
 @emit("(({U} *)(void *)({address}))",

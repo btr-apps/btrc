@@ -61,7 +61,7 @@ public struct TestResult {
 			"suite": JSONValue.Text(self.suiteName),
 			"name": JSONValue.Text(self.caseName),
 			"status": JSONValue.Text(testStatusName(self.status)),
-			"duration_ns": Measure.json(self.durationNanos)
+			"duration_ns": Measure.json(self.durationNanos),
 		};
 		if (!self.errorMessage.isEmpty) {
 			fields["error"] = JSONValue.Text(self.errorMessage);
@@ -120,7 +120,7 @@ public struct TestSummary {
 			"skipped": JSONValue.Int(self.skipped),
 			"all_passed": JSONValue.Bool(self.allPassed),
 			"total_duration_ns": Measure.json(self.totalDurationNanos),
-			"results": JSONValue.Array(self.items.map((result) => result.toJSONValue()))
+			"results": JSONValue.Array(self.items.map((result) => result.toJSONValue())),
 		});
 	}
 
