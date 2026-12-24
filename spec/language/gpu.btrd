@@ -7,8 +7,8 @@
 //! btrc (Math32). They are at most 2 units in the last place from the exact value, `atan2` 3 and `tan` 5.
 //!
 //! WGSL lets a device round a product and a sum once, regroup sums, and take it that no number is NaN or infinite. So
-//! there the results have other bits, and those of `exp` to `tanh` are at most 4 units away from the CPU's, `tan` 10
-//! and `pow` 128. Where no term of a sum is much larger than the sum, the difference is as small for a sum of products.
+//! it promises no bits and no bound. Through Vulkan on an RTX 4090, `exp` to `tanh` were at most 4 units away from the
+//! CPU's results, `tan` 10 and `pow` 128.
 //!
 //! `/` and `sqrt` are rounded once on the CPU, Metal and CUDA, and may be 2.5 units off on Vulkan and WGSL. So may
 //! what uses them: `normalize`, `length` and `smoothstep`.
