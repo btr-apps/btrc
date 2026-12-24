@@ -89,6 +89,20 @@ Member staticConstant<T>(Type<T> type, @declares @immutable Variable<T> name, T 
 @irreducible("static type name = value;")
 Member staticField<T : staticInit>(Type<T> type, @declares Variable<T> name, T value);
 
+/// A static field that is made when the program first uses it, for a type whose values are no data:
+///
+///     private static Map<string, string> byExtension = {"html": "text/html", "css": "text/css"};
+///
+/// Nothing runs at the start of the program, so no field waits for a module that is loaded later. Of two threads that come at
+/// once, one makes the value and the other waits for it. Where making it throws an error, the read does, and the next read
+/// tries again. Every thread can have the value from then on, so nothing can change
+/// it: it can be read, but not assigned, stored in an object or returned. A field that needs its own value ends the program.
+///
+/// The first use allocates and can wait, so `@realtime` code can't read such a field. A constant array and a search in it do
+/// the same with no memory and no wait: `const Kind[2] KINDS = [Kind("html", "text/html"), Kind("css", "text/css")];`.
+@irreducible("static type name = value;") @effect(allocates, blocks)
+Member madeField<T>(Type<T> type, @declares Variable<T> name, T value);
+
 /// Boxes a value struct implementing an interface into a heap interface object when dynamic
 /// dispatch is required. Non-escaping uses (such as `for ... in` and `f"{s}"`) are devirtualized
 /// away before effect checking.

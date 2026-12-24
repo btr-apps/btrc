@@ -61,12 +61,12 @@ public class Map<K : IKey, V> extends KeyTable<K> {
 	}
 
 	/// Whether `key` is currently present in the map.
-	public bool has(K key) {
+	@inline public bool has(K key) {
 		return self.indexOf(key) >= 0;
 	}
 
 	/// Retrieves the value for `key`, or `null` when absent.
-	public V? get(K key) {
+	@inline public V? get(K key) {
 		i64 index = self.indexOf(key);
 		if (index < 0) {
 			return null;
@@ -75,13 +75,13 @@ public class Map<K : IKey, V> extends KeyTable<K> {
 	}
 
 	/// Retrieves the value for `key`, or `fallback` when absent.
-	public V getOr(K key, V fallback) {
+	@inline public V getOr(K key, V fallback) {
 		i64 index = self.indexOf(key);
 		return index < 0 ? fallback : Memory.read(self.valueStorage.start, index);
 	}
 
 	/// Reads the value for `key`, or `null` when absent: `map[key]`.
-	public V? operator [](K key) {
+	@inline public V? operator [](K key) {
 		return self.get(key);
 	}
 
