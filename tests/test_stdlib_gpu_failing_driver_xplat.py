@@ -117,9 +117,6 @@ class VulkanFailureTests(unittest.TestCase):
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
 
-    # Today: InvalidArgumentError, "the device finished everything up to ticket 0, and not 1". The swapchain asks the driver
-    # itself, and `FrameRing.requireCompleted` compares that with what the queue last knew.
-    @unittest.expectedFailure
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertIn("unasked: ok\n", self.output)
 
@@ -224,9 +221,6 @@ class D3d12FailureTests(unittest.TestCase):
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
 
-    # Today: InvalidArgumentError, "the device finished everything up to ticket 0, and not 1". The swapchain asks the driver
-    # itself, and `FrameRing.requireCompleted` compares that with what the queue last knew.
-    @unittest.expectedFailure
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertEqual([output.splitlines()[0] for output in self.outputs], ["unasked: ok"] * 2)
 

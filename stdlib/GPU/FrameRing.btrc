@@ -50,12 +50,21 @@ class FrameRing {
 		}
 	}
 
-	/// Whether a frame is free, or else counts a dropped one. A backend asks before it gets an image from the display,
-	/// which can take a while.
-	bool hasFree(i64 completedFence) {
+	/// The last ticket whose frames are free: `finished`, which the backend just asked its device for. The caller's own
+	/// `completedFence` can be older. Throws if it's newer, because a frame that the device still draws would be free.
+	i64 lastDone(i64 completedFence, i64 finished) {
 		self.requireOpen();
-		self.requireCompleted(completedFence);
-		self.stream.retireCompleted(completedFence);
+		if (completedFence > finished) {
+			throw InvalidArgumentError(f"the device finished everything up to ticket {finished}, and not {completedFence}");
+		}
+		return finished;
+	}
+
+	/// Whether a frame is free after the ticket `done`, or else counts a dropped one. A backend asks before it gets an
+	/// image from the display, which can take a while.
+	bool hasFree(i64 done) {
+		self.requireOpen();
+		self.stream.retireCompleted(done);
 		if (self.stream.inFlightCount < i64(self.stream.bufferCount)) {
 			return true;
 		}
@@ -63,11 +72,10 @@ class FrameRing {
 		return false;
 	}
 
-	/// The next free frame, or null if the device still works on all of them.
-	SwapchainFrame? acquire(i64 completedFence, i64? nowNs) {
+	/// The next frame that is free after the ticket `done`, or null if the device still works on all of them.
+	SwapchainFrame? acquire(i64 done, i64? nowNs) {
 		self.requireOpen();
-		self.requireCompleted(completedFence);
-		FrameSlot? slot = self.stream.acquireNextFrame(completedFence, nowNs);
+		FrameSlot? slot = self.stream.acquireNextFrame(done, nowNs);
 		if (slot == null) {
 			return null;
 		}
@@ -77,13 +85,6 @@ class FrameRing {
 		frame.beginAcquire(slot.frameIndex, frame.textureId, self.width, self.height, slot.acquireNs);
 		self.resources.setAcquired(frame.textureId, true);
 		return frame;
-	}
-
-	/// Throws unless the device finished everything up to `completedFence`. A frame that it still draws would be free else.
-	private void requireCompleted(i64 completedFence) {
-		if (completedFence > self.resources.completedTicket) {
-			throw InvalidArgumentError(f"the device finished everything up to ticket {self.resources.completedTicket}, and not {completedFence}");
-		}
 	}
 
 	/// Throws if the swapchain is closed.

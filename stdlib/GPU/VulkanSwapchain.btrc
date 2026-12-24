@@ -442,7 +442,7 @@ class VulkanSwapchainState {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
 		self.submits.poll();
-		i64 done = Math.max(completedFence, self.submits.finishedTicket);
+		i64 done = self.ring.lastDone(completedFence, self.submits.finishedTicket);
 		if (!self.ring.hasFree(done)) {
 			return null;
 		}
