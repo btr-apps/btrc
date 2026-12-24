@@ -118,7 +118,7 @@ void main() {
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
 	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	try {
-		// 3. Overlapping downward self-copy (dstY > srcY) on 4x4 RGBA8 texture.
+		// 3. A copy within one mip level and layer is refused, and the frame with it. The rest of the frame then runs.
 		GpuTexture selfTex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST);
 		try {
 			GpuBuffer upBuf = dev.createBuffer(4 * 16, BUFFER_USAGE_COPY_SRC);
@@ -137,11 +137,19 @@ void main() {
 				GpuCommandEncoder enc = dev.createCommandEncoder();
 				enc.copyBufferToTexture(upBuf.id, 0, 16, selfTex.id, 0, 0, 0, 4, 4);
 				enc.copyTextureToTexture(selfTex.id, 0, 0, 0, 0, selfTex.id, 0, 0, 0, 1, 4, 2);
-				dev.queue.submit(enc.finish());
+				bool refused = false;
+				try {
+					dev.queue.submit(enc.finish());
+				} catch (InvalidArgumentError err) {
+					refused = true;
+				}
+				GpuCommandEncoder alone = dev.createCommandEncoder();
+				alone.copyBufferToTexture(upBuf.id, 0, 16, selfTex.id, 0, 0, 0, 4, 4);
+				dev.queue.submit(alone.finish());
 				MemoryRange<u8> out = selfTex.readMipBytes(0, 0);
 				i64 rp = selfTex.mipRowPitch(0);
-				if (out[0] != 40 || out[rp] != 40 || out[rp * 2] != 80 || out[rp * 3] != 160) {
-					throw StateError(f"downward self-copy corrupted: {out[0]},{out[rp]},{out[rp * 2]},{out[rp * 3]}");
+				if (!refused || out[0] != 40 || out[rp] != 80 || out[rp * 2] != 120 || out[rp * 3] != 160) {
+					throw StateError(f"copy within one layer: {refused}, {out[0]},{out[rp]},{out[rp * 2]},{out[rp * 3]}");
 				}
 				Console.print("SELF_COPY_OK");
 			} finally {

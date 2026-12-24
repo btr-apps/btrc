@@ -176,6 +176,8 @@ D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError", "mipmap
 D3D12_EXPECTED = [
     D3D12_MISSING.get(line.partition(":")[0], line) for line in EXPECTED if not line.startswith((f"first numbers: {eight('000cc000')}", "mipmaps: 0"))
 ]
+# Wine copies a texture's depth to a buffer, but leaves its stencil out. Direct3D 12 of Windows 11 copies both.
+WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPECTED]
 
 
 # Opens a device in the background and uses it there, while the program goes on.
@@ -252,7 +254,7 @@ class GpuRuleTests(unittest.TestCase):
             proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
         if "Direct3D 12 found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())
-        self.check(proc.stdout.splitlines(), D3D12_EXPECTED, proc.stderr)
+        self.check(proc.stdout.splitlines(), D3D12_EXPECTED if sys.platform == "win32" else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
