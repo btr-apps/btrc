@@ -96,6 +96,19 @@ i32 replaced(MemoryRange<i32> r, MemoryRange<i32> other) {
         total = re.search(r"Table__total__direct__\([^)]*\) \{.*?\n\}\n", c, re.S)[0]
         self.assertNotRegex(total[total.index("for ("):total.rindex("Counter__add")], r"retain|store__|failed__\d")
 
+    def test_a_loop_over_the_items_of_an_object(self):
+        """It calls the object through the interface that a `for` needs."""
+        workspace = self.prints(["28", "28"], "Console.print(items(range(8)));", "IIterable<i32> any = range(8);",
+                                "i32 sum = 0;", "for each in any { sum += each; }", "Console.print(sum);",
+                                before=FIELDS + """
+i32 items(MemoryRange<i32> r) {
+    i32 sum = 0;
+    for each in r { sum += each; }
+    return sum;
+}
+""", corpus="Gallery")
+        self.assertIn("(&fixed__", self.body(workspace, "items"))
+
     def test_a_loop_in_a_closure_and_one_that_is_left_early(self):
         self.prints(["28", "15", "caught", "cleaned", "6"], "MemoryRange<i32> r = range(8);",
                     "Function<i32(i64)> f = (n) => upTo(r, n);", "Console.print(f(8));", "Console.print(inside(r)(6));",
