@@ -7,7 +7,7 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 """
 
 from collections.abc import Iterable, Iterator
-from functools import cache
+from functools import cache, partial
 from itertools import product
 
 from . import exclusive, groups, layout, releases, sharing
@@ -124,7 +124,8 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
         for type in [types[each], *types.inherited(each)]:
             members = [(field, info[1], None) for field, info in type.fields.items()]
             members += [(function["name"], function["access"], function) for all in type.functions.values()
-                        for function in all if function["object"] and not function.get("constructor")]
+                        for function in all if function["object"] and not function.get("constructor") or any(
+                            type.name in releases.objects(types, one) for one in function["parameters"] if one in types)]
             for member, access, function in members:
                 if checker.table.hidden(checker.declared, member, access, type.shape["package"], type.name) or (
                         function and function.get("abstract") and not types[each].shape["abstract"]):
@@ -219,8 +220,11 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
 
     def risk_of(item: Core, given: Iterable[str]) -> str:
         """Why a closure could change what other threads use: the type of the first such thing that it takes."""
+        taken = [*releases.taken(item), *given]
         return next((f": the closure has a '{checker.language.spell(each)}', which another thread can change"
-                     for each in (*releases.taken(item), *given) if shares(checker, each)), "")
+                     for each in taken if shares(checker, each)), "") or (
+            ": another thread can get the same error" if any(types[each].reference_counted for each in taken) and any(
+                each.feature.handles for each in every(item)) else "")
 
     def summary(node, enforced: list[str], tokens: bool, risk: str | None = None) -> dict:
         """What some code does by itself, with each fact's first token, or 0 for all without `tokens`.
@@ -351,6 +355,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                                   function["n"], has.arguments.values(), is_caught))
             if weak_effs and feat.assigns and releases.is_weak_expr(types, item.values[feat.assigns[0][0]]):
                 record(weak_effs, item.word, feat.label, is_caught)
+            if sharing.uncovers(item, partial(shares, checker)):
+                record(box_effs, item.word, feat.label, is_caught, "what this cast finds can be changed by other threads, "
+                       f"so give the closure a '{checker.language.spell(groups.present(checker.language, item.type))}'")
             if (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
                 record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                        is_caught)

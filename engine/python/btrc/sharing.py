@@ -27,6 +27,13 @@ def waits(language, function: dict) -> bool:
         function["module"].startswith(task.rsplit(".", 2)[0] + ".") for task in language.tasks)
 
 
+def uncovers(node: Core, shares: Callable[[str], bool]) -> bool:
+    """Whether a node is a cast that gives what other threads can change, from a value that any thread can use."""
+    parameters = node.feature.parameters
+    return node.feature.owns_result and any(each.takes == "Type" for each in parameters) and shares(node.type) and not any(
+        shares(value.type) for parameter, value in zip(parameters, node.values) if parameter.takes == "value")
+
+
 def receiver(node) -> Core | None:
     """The value that a node reads a part of."""
     return next((value for parameter, value in zip(node.feature.parameters, node.values)
