@@ -1,0 +1,227 @@
+//! D3d12Copies: records buffer and texture copies, with the barriers and the row layout they need.
+
+import Library.GPU.D3d12Frames;
+import Library.GPU.D3d12Helpers;
+import Library.GPU.D3d12Resources;
+import Library.GPU.D3d12Sync;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineState;
+import Library.GPU.RawD3d12;
+
+/// Records copies into the command list being built, reusing one set of records.
+class D3d12CopyEncoder {
+	ID3D12Device device;
+	D3d12ResourceTable table;
+	D3d12SubmitQueue submits;
+	D3d12SyncRecorder sync;
+	D3d12TexCopyLocation texelsInBuffer;
+	D3d12TexCopyLocation srcTexture;
+	D3d12TexCopyLocation dstTexture;
+	D3d12Box box;
+
+	D3d12CopyEncoder(ID3D12Device device, D3d12ResourceTable table, D3d12SubmitQueue submits) {
+		self.device = device;
+		self.table = table;
+		self.submits = submits;
+		self.sync = submits.sync;
+		D3d12TexCopyLocation placed = D3d12TexCopyLocation();
+		placed.setType(D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT);
+		placed.setFpDepth(1);
+		self.texelsInBuffer = placed;
+		D3d12TexCopyLocation from = D3d12TexCopyLocation();
+		from.setType(D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX);
+		self.srcTexture = from;
+		D3d12TexCopyLocation to = D3d12TexCopyLocation();
+		to.setType(D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX);
+		self.dstTexture = to;
+		self.box = D3d12Box();
+	}
+
+	/// Lets go of the resources in the records, which a swapchain needs before it can resize.
+	void forget() {
+		self.texelsInBuffer.setPResource(null);
+		self.srcTexture.setPResource(null);
+		self.dstTexture.setPResource(null);
+	}
+
+	private D3d12Box boxAt(i32 x, i32 y, i32 z, i32 width, i32 height) {
+		self.box.setLeft(u32(x));
+		self.box.setTop(u32(y));
+		self.box.setFront(u32(z));
+		self.box.setRight(u32(x + width));
+		self.box.setBottom(u32(y + height));
+		self.box.setBack(u32(z + 1));
+		return self.box;
+	}
+
+	void bufferToBuffer(ID3D12GraphicsCommandList cl, i64 srcId, i64 srcOffset, i64 dstId, i64 dstOffset, i64 count) {
+		D3d12BufferEntry src = self.table.buffer(srcId, "copyBufferToBuffer");
+		D3d12BufferEntry dst = self.table.buffer(dstId, "copyBufferToBuffer");
+		requireByteRange(srcOffset, count, src.byteLength);
+		requireByteRange(dstOffset, count, dst.byteLength);
+		if (src === dst) {
+			if (srcOffset < dstOffset + count && dstOffset < srcOffset + count) {
+				throw InvalidArgumentError("Direct3D 12 copyBufferToBuffer source and destination overlap");
+			}
+			// One buffer can't be source and target of a copy, so the bytes go through another one.
+			D3d12BufferEntry between = self.temporary(count);
+			self.copyBytes(cl, src, srcOffset, between, 0, count);
+			self.sync.nextCommand();
+			self.copyBytes(cl, between, 0, dst, dstOffset, count);
+			return;
+		}
+		self.copyBytes(cl, src, srcOffset, dst, dstOffset, count);
+	}
+
+	/// Records a copy between two different buffers.
+	void copyBytes(ID3D12GraphicsCommandList cl, D3d12BufferEntry src, i64 srcOffset, D3d12BufferEntry dst, i64 dstOffset, i64 count) {
+		src.prepare(self.sync, cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		dst.prepare(self.sync, cl, D3D12_RESOURCE_STATE_COPY_DEST);
+		self.sync.flush(cl);
+		D3D12CmdList_copyBufferRegion(cl, dst.resource, u64(dstOffset), src.resource, u64(srcOffset), u64(count));
+	}
+
+	/// A buffer in GPU memory for the submission being recorded only.
+	private D3d12BufferEntry temporary(i64 byteLength) {
+		D3d12BufferEntry made = createD3d12Buffer(self.device, D3D12_HEAP_TYPE_DEFAULT, byteLength, 0);
+		self.submits.retire(self.submits.nextSerial, made.resource, null);
+		return made;
+	}
+
+	/// Copies rows of texels between `buf` and one subresource of `tex`, which are both ready for it.
+	///
+	/// Rows in a buffer start 256 bytes apart and the first one at a multiple of 512. Any other layout is
+	/// copied row by row: each row is a texture of its own that starts some texels in.
+	private void copyRows(ID3D12GraphicsCommandList cl, bool toTexture, D3d12BufferEntry buf, i64 offset, i64 rowPitch, D3d12TextureEntry tex, TextureRegion at, i32 width, i32 height) {
+		i64 texel = d3d12CopyTexelBytes(tex.format);
+		bool aligned = rowPitch % D3D12_ROW_PITCH_ALIGNMENT == 0 && offset % D3D12_PLACEMENT_ALIGNMENT == 0;
+		bool whole = isDepth(tex.format);
+		if (whole && (!aligned || at.x != 0 || at.y != 0 || width != textureMipExtent(tex.width, at.mipLevel) || height != textureMipExtent(tex.height, at.mipLevel))) {
+			throw InvalidArgumentError(f"Direct3D 12 copies only whole mip levels of a depth texture, with rows a multiple of {D3D12_ROW_PITCH_ALIGNMENT} bytes apart from an offset that is a multiple of {D3D12_PLACEMENT_ALIGNMENT}");
+		}
+		D3d12TexCopyLocation rows = self.texelsInBuffer;
+		D3d12TexCopyLocation image = toTexture ? self.dstTexture : self.srcTexture;
+		image.setPResource(tex.requireResource("texture copy"));
+		image.setSubresourceIndex(u32(tex.subresource(at.mipLevel, at.slice)));
+		rows.setPResource(buf.resource);
+		rows.setFpFormat(d3d12CopyFormat(tex.format));
+		i32 rowsAtOnce = aligned ? height : 1;
+		i32 z = tex.depthOf(at.slice);
+		for (i32 y = 0; y < height; y += rowsAtOnce) {
+			i64 start = offset + i64(y) * rowPitch;
+			i64 placed = start - start % D3D12_PLACEMENT_ALIGNMENT;
+			i32 skipped = i32((start - placed) / texel);
+			rows.setFpOffset(u64(placed));
+			rows.setFpWidth(u32(skipped + width));
+			rows.setFpHeight(u32(rowsAtOnce));
+			rows.setFpRowPitch(u32(aligned ? rowPitch : d3d12AlignUp(i64(skipped + width) * texel, D3D12_ROW_PITCH_ALIGNMENT)));
+			if (toTexture) {
+				D3D12CmdList_copyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), rows, whole ? null : self.boxAt(skipped, 0, 0, width, rowsAtOnce));
+			} else {
+				D3D12CmdList_copyTextureRegion(cl, rows, u32(skipped), 0, 0, image, whole ? null : self.boxAt(at.x, at.y + y, z, width, rowsAtOnce));
+			}
+		}
+	}
+
+	private void requireRows(D3d12BufferEntry buf, i64 offset, i64 rowPitch, D3d12TextureEntry tex, TextureRegion at, i32 width, i32 height) {
+		requireD3d12Region(tex, at, width, height);
+		if (tex.sampleCount > 1) {
+			throw InvalidArgumentError("Direct3D 12 can't copy a multisampled texture to or from a buffer: resolve it first");
+		}
+		i64 texel = d3d12CopyTexelBytes(tex.format);
+		if (rowPitch % texel != 0 || rowPitch < i64(width) * texel || offset % texel != 0) {
+			throw InvalidArgumentError(f"Direct3D 12 texture copy needs an offset and a row pitch that are multiples of the {texel}-byte texel, and rows that cover {width} texels");
+		}
+		requireByteRange(offset, rowPitch * i64(height - 1) + i64(width) * texel, buf.byteLength);
+	}
+
+	void bufferToTexture(ID3D12GraphicsCommandList cl, i64 bufId, i64 offset, i64 rowPitch, i64 texId, TextureRegion at, i32 width, i32 height) {
+		D3d12BufferEntry src = self.table.buffer(bufId, "copyBufferToTexture");
+		D3d12TextureEntry dst = self.table.texture(texId, "copyBufferToTexture");
+		self.requireRows(src, offset, rowPitch, dst, at, width, height);
+		src.prepare(self.sync, cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		dst.prepareSlice(self.sync, cl, at, D3D12_RESOURCE_STATE_COPY_DEST);
+		self.sync.flush(cl);
+		self.copyRows(cl, true, src, offset, rowPitch, dst, at, width, height);
+	}
+
+	void textureToBuffer(ID3D12GraphicsCommandList cl, i64 texId, TextureRegion at, i32 width, i32 height, i64 bufId, i64 offset, i64 rowPitch) {
+		self.texelsToBuffer(cl, self.table.texture(texId, "copyTextureToBuffer"), at, width, height, self.table.buffer(bufId, "copyTextureToBuffer"), offset, rowPitch);
+	}
+
+	void texelsToBuffer(ID3D12GraphicsCommandList cl, D3d12TextureEntry src, TextureRegion at, i32 width, i32 height, D3d12BufferEntry dst, i64 offset, i64 rowPitch) {
+		self.requireRows(dst, offset, rowPitch, src, at, width, height);
+		src.prepareSlice(self.sync, cl, at, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		dst.prepare(self.sync, cl, D3D12_RESOURCE_STATE_COPY_DEST);
+		self.sync.flush(cl);
+		self.copyRows(cl, false, dst, offset, rowPitch, src, at, width, height);
+	}
+
+	void textureToTexture(ID3D12GraphicsCommandList cl, i64 srcId, TextureRegion from, i64 dstId, TextureRegion to, i32 width, i32 height) {
+		D3d12TextureEntry src = self.table.texture(srcId, "copyTextureToTexture");
+		D3d12TextureEntry dst = self.table.texture(dstId, "copyTextureToTexture");
+		requireD3d12Region(src, from, width, height);
+		requireD3d12Region(dst, to, width, height);
+		bool sameKind = linearFormat(src.format) == linearFormat(dst.format);
+		if (src.sampleCount != dst.sampleCount || bytesPerPixel(src.format) != bytesPerPixel(dst.format) || (!sameKind && (isDepth(src.format) || isDepth(dst.format) || src.sampleCount > 1))) {
+			throw InvalidArgumentError("Direct3D 12 copyTextureToTexture needs textures with the same texel size and sample count, and the same format if they are depth textures or multisampled");
+		}
+		bool sameSubresource = src === dst && src.subresource(from.mipLevel, from.slice) == dst.subresource(to.mipLevel, to.slice);
+		if (sameKind && !sameSubresource) {
+			self.copyTexels(cl, src, from, dst, to, width, height);
+			return;
+		}
+		if (src.sampleCount > 1 || isDepth(src.format)) {
+			throw InvalidArgumentError("Direct3D 12 can't copy a depth or multisampled texture onto itself");
+		}
+		// Direct3D can neither copy within a subresource nor between kinds of format, so the texels go
+		// through a buffer.
+		i64 pitch = d3d12AlignUp(i64(width) * bytesPerPixel(src.format), D3D12_ROW_PITCH_ALIGNMENT);
+		D3d12BufferEntry between = self.temporary(pitch * i64(height));
+		src.prepareSlice(self.sync, cl, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		between.prepare(self.sync, cl, D3D12_RESOURCE_STATE_COPY_DEST);
+		self.sync.flush(cl);
+		self.copyRows(cl, false, between, 0, pitch, src, from, width, height);
+		self.sync.nextCommand();
+		between.prepare(self.sync, cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		dst.prepareSlice(self.sync, cl, to, D3D12_RESOURCE_STATE_COPY_DEST);
+		self.sync.flush(cl);
+		self.copyRows(cl, true, between, 0, pitch, dst, to, width, height);
+	}
+
+	private void copyTexels(ID3D12GraphicsCommandList cl, D3d12TextureEntry src, TextureRegion from, D3d12TextureEntry dst, TextureRegion to, i32 width, i32 height) {
+		bool whole = isDepth(src.format) || src.sampleCount > 1;
+		if (whole && (!coversMip(src, from, width, height) || !coversMip(dst, to, width, height))) {
+			throw InvalidArgumentError("Direct3D 12 copies only whole mip levels of depth and multisampled textures");
+		}
+		src.prepareSlice(self.sync, cl, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		dst.prepareSlice(self.sync, cl, to, D3D12_RESOURCE_STATE_COPY_DEST);
+		self.sync.flush(cl);
+		self.srcTexture.setPResource(src.requireResource("copyTextureToTexture"));
+		self.dstTexture.setPResource(dst.requireResource("copyTextureToTexture"));
+		D3d12Box? box = whole ? null : self.boxAt(from.x, from.y, src.depthOf(from.slice), width, height);
+		for (i64 plane = 0; plane < src.planes; plane += 1) {
+			self.srcTexture.setSubresourceIndex(u32(src.subresource(from.mipLevel, from.slice) + plane * src.planeStride));
+			self.dstTexture.setSubresourceIndex(u32(dst.subresource(to.mipLevel, to.slice) + plane * dst.planeStride));
+			D3D12CmdList_copyTextureRegion(cl, self.dstTexture, u32(to.x), u32(to.y), u32(dst.depthOf(to.slice)), self.srcTexture, box);
+		}
+	}
+
+	/// Direct3D 12 has no command that filters one mip level into the next: that takes a shader.
+	void generateMipmaps(i64 textureId) {
+		if (self.table.texture(textureId, "generateMipmaps").mipLevels > 1) {
+			throw StateError("the Direct3D 12 backend can't generate mipmaps: upload every mip level instead");
+		}
+	}
+}
+
+/// Checks that a copy region lies inside its mip level.
+void requireD3d12Region(D3d12TextureEntry tex, TextureRegion at, i32 width, i32 height) {
+	tex.requireSubresource(at.mipLevel, at.slice);
+	at.requireInside(tex.width, tex.height, width, height);
+}
+
+bool coversMip(D3d12TextureEntry tex, TextureRegion at, i32 width, i32 height) {
+	return at.x == 0 && at.y == 0 && width == textureMipExtent(tex.width, at.mipLevel) && height == textureMipExtent(tex.height, at.mipLevel);
+}

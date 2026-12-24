@@ -1,9 +1,9 @@
-//! D3d12Pipelines: Direct3D 12 root signature creation (36 DWORDs <= 64 DWORD limit),
-//! DXIL graphics/compute PSO compilation with full 8-target MRT blend states, sampler descriptor
-//! creation, and contiguous shader-visible descriptor-table flushing (`D3d12BindSlots`).
+//! D3d12Pipelines: root signatures that fit what the shaders declare, graphics and compute pipeline
+//! states, and sampler descriptions.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.D3d12Helpers;
+import Library.GPU.DxilReflect;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -12,124 +12,229 @@ import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
-// Shared 5-parameter root signature layout (32 + 1 + 1 + 1 + 1 = 36 DWORDs <= 64 DWORD hardware limit):
-//  0: 32-bit inline root constants (32 DWORDs = 128 bytes at b0, space1)
-//  1: UAV descriptor table (u0..u15, space0)
-//  2: CBV descriptor table (b0..b15, space0)
-//  3: SRV descriptor table (t0..t15, space0)
-//  4: Sampler descriptor table (s0..s15, space0)
-const u32 D3D12_ROOT_PARAM_PUSH = 0;
-const u32 D3D12_ROOT_PARAM_UAV_TABLE = 1;
-const u32 D3D12_ROOT_PARAM_CBV_TABLE = 2;
-const u32 D3D12_ROOT_PARAM_SRV_TABLE = 3;
-const u32 D3D12_ROOT_PARAM_SAMP_TABLE = 4;
-const i64 D3D12_PUSH_MAX_BYTES = 128;
+/// A compiled shader and the registers it uses.
+class D3d12StageSource {
+	MemoryRange<u8> code;
+	Vector<DxilBinding> bindings;
 
-/// Serializes and creates the shared 5-parameter D3D12 root signature (36 DWORDs).
-ID3D12RootSignature createD3d12SharedRootSignature(ID3D12Device dev) {
-	D3d12RootParameterArray params = D3d12RootParameterArray(5);
-	D3d12RootParameter p0 = params.at(0);
-	p0.setParameterType(D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS);
-	p0.setConstReg(0);
-	p0.setConstSpace(1);
-	p0.setConstCount(32);
-	p0.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
-
-	D3d12DescriptorRange uavRange = D3d12DescriptorRange();
-	uavRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_UAV);
-	uavRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
-	uavRange.setBaseShaderRegister(0);
-	uavRange.setRegisterSpace(0);
-	D3d12RootParameter pUav = params.at(1);
-	pUav.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
-	pUav.setTableRangeCount(1);
-	pUav.setTableRanges(uavRange);
-	pUav.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
-
-	D3d12DescriptorRange cbvRange = D3d12DescriptorRange();
-	cbvRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_CBV);
-	cbvRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
-	cbvRange.setBaseShaderRegister(0);
-	cbvRange.setRegisterSpace(0);
-	D3d12RootParameter pCbv = params.at(2);
-	pCbv.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
-	pCbv.setTableRangeCount(1);
-	pCbv.setTableRanges(cbvRange);
-	pCbv.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
-
-	D3d12DescriptorRange srvRange = D3d12DescriptorRange();
-	srvRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_SRV);
-	srvRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
-	srvRange.setBaseShaderRegister(0);
-	srvRange.setRegisterSpace(0);
-	D3d12RootParameter pSrv = params.at(3);
-	pSrv.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
-	pSrv.setTableRangeCount(1);
-	pSrv.setTableRanges(srvRange);
-	pSrv.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
-
-	D3d12DescriptorRange sampRange = D3d12DescriptorRange();
-	sampRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER);
-	sampRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
-	sampRange.setBaseShaderRegister(0);
-	sampRange.setRegisterSpace(0);
-	D3d12RootParameter pSamp = params.at(4);
-	pSamp.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
-	pSamp.setTableRangeCount(1);
-	pSamp.setTableRanges(sampRange);
-	pSamp.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
-
-	D3d12RootSignatureDesc rsDesc = D3d12RootSignatureDesc();
-	rsDesc.setNumParameters(5);
-	rsDesc.setPParameters(params);
-	rsDesc.setFlags(D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
-	var (blobOpt, errOpt) = D3D12SerializeRootSignature(rsDesc, D3D_ROOT_SIGNATURE_VERSION_1);
-	if (blobOpt == null) {
-		throw StateError("D3D12SerializeRootSignature returned null blob");
+	D3d12StageSource(ShaderModule shader, string what) {
+		MemoryRange<u8>? bytes = shader.binaryBytes;
+		if (shader.format != ShaderFormat.Dxil || bytes == null || bytes.isEmpty) {
+			throw InvalidArgumentError(f"a Direct3D 12 {what} needs a ShaderFormat.Dxil ShaderModule with a compiled container");
+		}
+		self.code = bytes;
+		self.bindings = reflectDxil(bytes, shader.entryPoint);
 	}
-	ForeignReadView ptr = D3D10Blob_getBufferPointer(blobOpt);
-	i64 sz = D3D10Blob_getBufferSize(blobOpt);
-	return D3D12Device_createRootSignature(dev, 0, ptr, sz, iidID3D12RootSignature());
 }
 
-/// Validates and extracts DXIL binary payload from `ShaderModule`.
-MemoryRange<u8> requireDxilBytes(ShaderModule shader, string what) {
-	if (shader.format != ShaderFormat.Dxil) {
-		throw InvalidArgumentError(f"D3D12 {what} requires a ShaderFormat.Dxil ShaderModule");
+/// What one shader stage binds, in the order of the descriptors in its tables.
+class D3d12StageLayout {
+	Vector<DxilBinding> views;
+	Vector<DxilBinding> samplers;
+	// Root parameters that hold the tables, or `-1` for a table that the stage doesn't need.
+	i32 viewTable = -1;
+	i32 samplerTable = -1;
+
+	D3d12StageLayout(D3d12StageSource? source) {
+		self.views = Vector<DxilBinding>();
+		self.samplers = Vector<DxilBinding>();
+		if (source != null) {
+			for b in source.bindings {
+				if (b.kind == ShaderBindingKind.Sampler) {
+					self.samplers.push(b);
+				} else {
+					self.views.push(b);
+				}
+			}
+		}
 	}
-	MemoryRange<u8>? bin = shader.binaryBytes;
-	if (bin == null || bin.isEmpty) {
-		throw InvalidArgumentError(f"D3D12 {what} DXIL bytecode must not be empty");
+
+	bool sameAs(D3d12StageLayout other) {
+		return sameDxilBindings(self.views, other.views) && sameDxilBindings(self.samplers, other.samplers);
 	}
-	return bin;
 }
 
-/// Creates a D3D12 sampler descriptor in `cpuSampPool` from `SamplerDesc`.
-D3d12SamplerEntry buildD3d12Sampler(ID3D12Device dev, D3d12DescriptorPool cpuSampPool, SamplerDesc desc) {
+bool sameDxilBindings(Vector<DxilBinding> a, Vector<DxilBinding> b) {
+	bool same = a.length == b.length;
+	for (i64 i = 0; same && i < a.length; i += 1) {
+		same = a[i].slot == b[i].slot && a[i].space == b[i].space && a[i].kind == b[i].kind && a[i].readOnly == b[i].readOnly;
+	}
+	return same;
+}
+
+/// A root signature with up to two descriptor tables for each stage.
+class D3d12Layout {
+	ID3D12RootSignature signature;
+	// Vertex or compute stage, and pixel stage.
+	D3d12StageLayout first;
+	D3d12StageLayout pixel;
+	bool compute;
+
+	D3d12Layout(ID3D12RootSignature signature, D3d12StageLayout first, D3d12StageLayout pixel, bool compute) {
+		self.signature = signature;
+		self.first = first;
+		self.pixel = pixel;
+		self.compute = compute;
+	}
+}
+
+/// Every distinct root signature that the device's pipelines use.
+class D3d12LayoutCache {
+	Vector<D3d12Layout> layouts;
+
+	D3d12LayoutCache() {
+		self.layouts = Vector<D3d12Layout>();
+	}
+
+	/// The layout for a vertex or compute stage and an optional pixel stage.
+	D3d12Layout layoutFor(ID3D12Device dev, D3d12StageSource source, D3d12StageSource? pixelSource, bool compute) {
+		D3d12StageLayout first = D3d12StageLayout(source);
+		D3d12StageLayout pixel = D3d12StageLayout(pixelSource);
+		for known in self.layouts {
+			if (known.compute == compute && known.first.sameAs(first) && known.pixel.sameAs(pixel)) {
+				return known;
+			}
+		}
+		D3d12Layout made = D3d12Layout(createD3d12RootSignature(dev, first, pixel, compute), first, pixel, compute);
+		self.layouts.push(made);
+		return made;
+	}
+}
+
+u32 d3d12RangeType(DxilBinding b) {
+	switch (b.kind) {
+		case ShaderBindingKind.UniformBuffer:
+			return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+		case ShaderBindingKind.StorageBuffer:
+			return b.readOnly ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		case ShaderBindingKind.SampledTexture:
+			return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		case ShaderBindingKind.StorageTexture:
+			return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		case ShaderBindingKind.Sampler:
+			return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+	}
+}
+
+/// Creates a root signature and notes in the stage layouts which root parameters hold their tables.
+ID3D12RootSignature createD3d12RootSignature(ID3D12Device dev, D3d12StageLayout first, D3d12StageLayout pixel, bool compute) {
+	D3d12RootParameterArray params = D3d12RootParameterArray(4);
+	u32 firstStage = compute ? D3D12_SHADER_VISIBILITY_ALL : D3D12_SHADER_VISIBILITY_VERTEX;
+	i32 count = 0;
+	if (!first.views.isEmpty) {
+		first.viewTable = count;
+		describeD3d12Table(params.at(i64(count)), first.views, firstStage);
+		count += 1;
+	}
+	if (!first.samplers.isEmpty) {
+		first.samplerTable = count;
+		describeD3d12Table(params.at(i64(count)), first.samplers, firstStage);
+		count += 1;
+	}
+	if (!pixel.views.isEmpty) {
+		pixel.viewTable = count;
+		describeD3d12Table(params.at(i64(count)), pixel.views, D3D12_SHADER_VISIBILITY_PIXEL);
+		count += 1;
+	}
+	if (!pixel.samplers.isEmpty) {
+		pixel.samplerTable = count;
+		describeD3d12Table(params.at(i64(count)), pixel.samplers, D3D12_SHADER_VISIBILITY_PIXEL);
+		count += 1;
+	}
+	D3d12RootSignatureDesc desc = D3d12RootSignatureDesc();
+	desc.setNumParameters(u32(count));
+	desc.setPParameters(params);
+	desc.setFlags(compute ? 0 : D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+	var (blob, _) = D3D12SerializeRootSignature(desc, D3D_ROOT_SIGNATURE_VERSION_1);
+	if (blob == null) {
+		throw StateError("D3D12SerializeRootSignature returned no root signature");
+	}
+	return D3D12Device_createRootSignature(dev, 0, D3D10Blob_getBufferPointer(blob), D3D10Blob_getBufferSize(blob), iidID3D12RootSignature());
+}
+
+/// Fills in a root parameter for a table with one descriptor for each of `bindings`.
+void describeD3d12Table(D3d12RootParameter param, Vector<DxilBinding> bindings, u32 visibility) {
+	D3d12DescriptorRangeArray ranges = D3d12DescriptorRangeArray(bindings.length);
+	for (i64 i = 0; i < bindings.length; i += 1) {
+		D3d12DescriptorRange r = ranges.at(i);
+		r.setRangeType(d3d12RangeType(bindings[i]));
+		r.setNumDescriptors(1);
+		r.setBaseShaderRegister(u32(bindings[i].slot));
+		r.setRegisterSpace(bindings[i].space);
+		r.setTableOffset(u32(i));
+	}
+	param.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
+	param.setTableRangeCount(u32(bindings.length));
+	param.setTableRanges(ranges);
+	param.setShaderVisibility(visibility);
+}
+
+/// Describes a sampler. A filter has 2 bits each for shrinking, enlarging and mip levels.
+D3d12SamplerDesc describeD3d12Sampler(SamplerDesc desc) {
 	D3d12SamplerDesc sd = D3d12SamplerDesc();
-	GpuCompareOp? cmp = desc.compareOp;
-	if (cmp != null) {
-		sd.setFilter(D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR);
-		sd.setComparisonFunc(d3d12CompareOp(cmp));
-	} else if (desc.maxAnisotropy > 1) {
-		sd.setFilter(D3D12_FILTER_ANISOTROPIC);
-		sd.setComparisonFunc(d3d12CompareOp(GpuCompareOp.Never));
-	} else if (desc.minFilter == GpuFilterMode.Nearest && desc.magFilter == GpuFilterMode.Nearest) {
-		sd.setFilter(D3D12_FILTER_MIN_MAG_MIP_POINT);
-		sd.setComparisonFunc(d3d12CompareOp(GpuCompareOp.Never));
-	} else {
-		sd.setFilter(D3D12_FILTER_MIN_MAG_MIP_LINEAR);
-		sd.setComparisonFunc(d3d12CompareOp(GpuCompareOp.Never));
+	u32 filter = (d3d12FilterMode(desc.minFilter) << 4) | (d3d12FilterMode(desc.magFilter) << 2) | d3d12FilterMode(desc.mipFilter);
+	if (desc.maxAnisotropy > 1) {
+		filter = D3D12_FILTER_ANISOTROPIC;
 	}
+	GpuCompareOp? compare = desc.compareOp;
+	sd.setFilter(compare != null ? filter | D3D12_FILTER_COMPARISON : filter);
+	sd.setComparisonFunc(d3d12CompareOp(compare || GpuCompareOp.Never));
 	sd.setAddressU(d3d12AddressMode(desc.addressU));
 	sd.setAddressV(d3d12AddressMode(desc.addressV));
 	sd.setAddressW(d3d12AddressMode(desc.addressW));
 	sd.setMaxAnisotropy(u32(desc.maxAnisotropy));
 	sd.setMinLOD(desc.lodMinClamp);
 	sd.setMaxLOD(desc.lodMaxClamp);
-	i32 idx = cpuSampPool.allocIndex();
-	D3D12Device_createSampler(dev, sd, cpuSampPool.cpuAt(idx));
-	return D3d12SamplerEntry(idx, desc);
+	MemoryRange<u8> border = MemoryRange.allocate<u8>(16);
+	f32 color = desc.borderColor == GpuBorderColor.OpaqueWhite ? 1.0 : 0.0;
+	CodecOps.writeF32LE(border, 0, color);
+	CodecOps.writeF32LE(border, 4, color);
+	CodecOps.writeF32LE(border, 8, color);
+	CodecOps.writeF32LE(border, 12, desc.borderColor == GpuBorderColor.TransparentBlack ? 0.0 : 1.0);
+	sd.setBorderColor(border);
+	return sd;
+}
+
+/// A graphics pipeline with the root signature that fits its shaders.
+class D3d12RenderPipelineEntry {
+	ID3D12PipelineState pipeline;
+	D3d12Layout layout;
+	RenderPipelineDesc desc;
+	// The bytes from one vertex to the next, by vertex buffer slot, and a bit for each slot in use.
+	MemoryRange<u32> strides;
+	u32 vertexSlots;
+
+	D3d12RenderPipelineEntry(ID3D12PipelineState pipeline, D3d12Layout layout, RenderPipelineDesc desc) {
+		MemoryRange<u32> bySlot = MemoryRange.allocate<u32>(i64(MAX_VERTEX_BUFFER_SLOTS));
+		bySlot.fill(0);
+		u32 inUse = 0;
+		for l in desc.vertexLayouts {
+			bySlot[i64(l.bufferSlot)] = u32(l.stride);
+			inUse |= u32(1) << u32(l.bufferSlot);
+		}
+		self.pipeline = pipeline;
+		self.layout = layout;
+		self.desc = desc;
+		self.strides = bySlot;
+		self.vertexSlots = inUse;
+	}
+}
+
+class D3d12ComputePipelineEntry {
+	ID3D12PipelineState pipeline;
+	D3d12Layout layout;
+
+	D3d12ComputePipelineEntry(ID3D12PipelineState pipeline, D3d12Layout layout) {
+		self.pipeline = pipeline;
+		self.layout = layout;
+	}
+}
+
+/// Direct3D compiles constants into the shader, so there is nothing to set when a pipeline is made.
+void requireNoSpecialization(Vector<ShaderSpecConstant> constants) {
+	if (!constants.isEmpty) {
+		throw InvalidArgumentError("Direct3D 12 shaders have no specialization constants: compile a variant of the shader or use a constant buffer");
+	}
 }
 
 void applyD3d12RtBlend(D3d12GraphicsPsoDesc pso, i32 idx, ColorTargetState ct) {
@@ -216,20 +321,25 @@ void applyD3d12RtBlend(D3d12GraphicsPsoDesc pso, i32 idx, ColorTargetState ct) {
 	}
 }
 
-/// Compiles a `RenderPipelineDesc` with DXIL shaders into a live `ID3D12PipelineState`.
-D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, ID3D12RootSignature rootSig, RenderPipelineDesc desc) {
+/// Makes a graphics pipeline for the attachments and state that `desc` names.
+D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12LayoutCache layouts, RenderPipelineDesc desc) {
+	requireNoSpecialization(desc.specializationConstants);
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
-		throw InvalidArgumentError("D3D12 createRenderPipeline requires a DXIL vertexShader");
+		throw InvalidArgumentError("a Direct3D 12 render pipeline needs a vertex shader");
 	}
-	MemoryRange<u8> vsBytes = requireDxilBytes(vMod, "vertex shader");
-	D3d12GraphicsPsoDesc psoDesc = D3d12GraphicsPsoDesc();
-	psoDesc.setPRootSignature(rootSig);
-	psoDesc.setVsCode(vsBytes);
+	D3d12StageSource vertex = D3d12StageSource(vMod, "vertex shader");
+	D3d12StageSource? pixel = null;
 	ShaderModule? pMod = desc.pixelShader;
+	D3d12GraphicsPsoDesc psoDesc = D3d12GraphicsPsoDesc();
+	psoDesc.setVsCode(vertex.code);
 	if (pMod != null) {
-		psoDesc.setPsCode(requireDxilBytes(pMod, "pixel shader"));
+		D3d12StageSource source = D3d12StageSource(pMod, "pixel shader");
+		psoDesc.setPsCode(source.code);
+		pixel = source;
 	}
+	D3d12Layout layout = layouts.layoutFor(dev, vertex, pixel, false);
+	psoDesc.setPRootSignature(layout.signature);
 	if (!desc.vertexAttributes.isEmpty) {
 		D3d12InputElementDescArray elems = D3d12InputElementDescArray(desc.vertexAttributes.length);
 		for (i64 i = 0; i < desc.vertexAttributes.length; i += 1) {
@@ -282,7 +392,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, ID3D12RootSi
 	if (dFmt != null) {
 		psoDesc.setDsvFormat(dxgiFormat(dFmt));
 		psoDesc.setDepthEnable(1);
-		psoDesc.setDepthWriteMask(desc.depthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO);
+		psoDesc.setDepthWriteMask(desc.depthWrite ? 1 : 0);
 		psoDesc.setDepthFunc(d3d12CompareOp(desc.depthCompare));
 		StencilFaceState? stF = desc.stencilFront;
 		StencilFaceState? stB = desc.stencilBack;
@@ -303,214 +413,16 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, ID3D12RootSi
 		}
 	}
 	ID3D12PipelineState pso = D3D12Device_createGraphicsPso(dev, psoDesc, iidID3D12PipelineState());
-	return D3d12RenderPipelineEntry(pso, desc);
+	return D3d12RenderPipelineEntry(pso, layout, desc);
 }
 
-/// Compiles a DXIL compute `ShaderModule` into a live `ID3D12PipelineState`.
-D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, ID3D12RootSignature rootSig, ShaderModule shader) {
-	MemoryRange<u8> csBytes = requireDxilBytes(shader, "compute shader");
-	ShaderReflection refl = shader.reflection;
+/// Makes a compute pipeline.
+D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, D3d12LayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> constants) {
+	requireNoSpecialization(constants);
+	D3d12StageSource source = D3d12StageSource(shader, "compute shader");
+	D3d12Layout layout = layouts.layoutFor(dev, source, null, true);
 	D3d12ComputePsoDesc desc = D3d12ComputePsoDesc();
-	desc.setPRootSignature(rootSig);
-	desc.setCsCode(csBytes);
-	ID3D12PipelineState pso = D3D12Device_createComputePso(dev, desc, iidID3D12PipelineState());
-	return D3d12ComputePipelineEntry(pso, refl.workgroupX, refl.workgroupY, refl.workgroupZ);
-}
-
-/// Preallocated per-pass D3D12 descriptor table staging and render-pass scratch buffers.
-class D3d12BindSlots {
-	MemoryRange<i64> bufIds;
-	MemoryRange<i64> bufOffsets;
-	MemoryRange<i64> texIds;
-	MemoryRange<i64> sampIds;
-	MemoryRange<u64> rtvHandles;
-	MemoryRange<u64> dsvHandle;
-	MemoryRange<f32> rgba4;
-	MemoryRange<i64> pendingResolveSrc;
-	MemoryRange<i64> pendingResolveDst;
-	MemoryRange<u32> pendingResolveSrcSub;
-	MemoryRange<u32> pendingResolveDstSub;
-	bool dirty = false;
-
-	D3d12BindSlots() {
-		self.bufIds = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
-		self.bufOffsets = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
-		self.texIds = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
-		self.sampIds = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
-		self.rtvHandles = MemoryRange.allocate<u64>(8);
-		self.dsvHandle = MemoryRange.allocate<u64>(1);
-		self.rgba4 = MemoryRange.allocate<f32>(4);
-		self.pendingResolveSrc = MemoryRange.allocate<i64>(8);
-		self.pendingResolveDst = MemoryRange.allocate<i64>(8);
-		self.pendingResolveSrcSub = MemoryRange.allocate<u32>(8);
-		self.pendingResolveDstSub = MemoryRange.allocate<u32>(8);
-		self.reset();
-	}
-
-	void reset() {
-		self.bufIds.fill(0);
-		self.bufOffsets.fill(0);
-		self.texIds.fill(0);
-		self.sampIds.fill(0);
-		self.dirty = false;
-	}
-
-	/// Stages contiguous 16-slot UAV, CBV, SRV, and Sampler tables in the shader-visible rings without slot clobbering.
-	void flush(ID3D12Device dev, ID3D12GraphicsCommandList cl, bool isCompute, D3d12DescriptorPool cpuViewPool, D3d12DescriptorPool cpuSampPool, D3d12DescriptorPool gpuViewRing, D3d12DescriptorPool gpuSampRing, i32 nullSrvIdx, i32 nullUavIdx, i32 nullCbvIdx, i32 nullSampIdx, Map<i64, D3d12BufferEntry> buffers, Map<i64, D3d12TextureEntry> textures, Map<i64, D3d12SamplerEntry> samplers) {
-		if (!self.dirty) {
-			return;
-		}
-		self.dirty = false;
-		bool anyUav = false;
-		bool anyCbv = false;
-		bool anySrv = false;
-		bool anySamp = false;
-		for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
-			i64 bid = self.bufIds[i64(s)];
-			if (bid > 0) {
-				D3d12BufferEntry? be = buffers[bid];
-				if (be == null) {
-					throw StateError("D3D12 bindBuffer references unknown or closed buffer");
-				}
-				if (be.uavIndex >= 0) {
-					anyUav = true;
-				}
-				if (be.cbvIndex >= 0) {
-					anyCbv = true;
-				}
-			}
-			if (self.texIds[i64(s)] > 0) {
-				anySrv = true;
-			}
-			if (self.sampIds[i64(s)] > 0) {
-				anySamp = true;
-			}
-		}
-		if (anyUav) {
-			i32 base = gpuViewRing.allocBlock(D3D12_MAX_BIND_SLOTS);
-			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
-				i64 bid = self.bufIds[i64(s)];
-				D3d12BufferEntry? be = bid > 0 ? buffers[bid] : null;
-				if (be != null && be.uavIndex >= 0) {
-					i64 off = self.bufOffsets[i64(s)];
-					if (off < 0 || off >= be.byteLength) {
-						throw IndexError(off, be.byteLength);
-					}
-					if ((off & 3) != 0) {
-						throw InvalidArgumentError("D3D12 UAV buffer byteOffset must be 4-byte aligned");
-					}
-					if (be.isDefaultHeap) {
-						emitD3d12Transition(cl, be.resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, be.nativeState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-						be.nativeState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-						be.state = GpuResourceState.ShaderWrite;
-					}
-					if (off == 0) {
-						D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(be.uavIndex), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-					} else {
-						D3d12UavDesc ud = D3d12UavDesc();
-						ud.setFormat(DXGI_FORMAT_R32_TYPELESS);
-						ud.setViewDimension(D3D12_UAV_DIMENSION_BUFFER);
-						ud.setBufFirstElem(u64(off / 4));
-						ud.setBufNumElems(u32((be.alignedLength - off) / 4));
-						ud.setBufFlags(D3D12_BUFFER_UAV_FLAG_RAW);
-						D3D12Device_createUav(dev, be.resource, null, ud, gpuViewRing.cpuAt(base + s));
-					}
-				} else {
-					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(nullUavIdx), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-				}
-			}
-			D3d12GpuHandle gh = gpuViewRing.gpuAt(base);
-			if (isCompute) {
-				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_UAV_TABLE, gh);
-			} else {
-				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_UAV_TABLE, gh);
-			}
-		}
-		if (anyCbv) {
-			i32 base = gpuViewRing.allocBlock(D3D12_MAX_BIND_SLOTS);
-			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
-				i64 bid = self.bufIds[i64(s)];
-				D3d12BufferEntry? be = bid > 0 ? buffers[bid] : null;
-				if (be != null && be.cbvIndex >= 0) {
-					i64 off = self.bufOffsets[i64(s)];
-					if (off < 0 || off >= be.byteLength) {
-						throw IndexError(off, be.byteLength);
-					}
-					if ((off & 255) != 0) {
-						throw InvalidArgumentError("D3D12 CBV buffer byteOffset must be 256-byte aligned");
-					}
-					if (be.isDefaultHeap) {
-						emitD3d12Transition(cl, be.resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, be.nativeState, D3D12_RESOURCE_STATE_GENERIC_READ);
-						be.nativeState = D3D12_RESOURCE_STATE_GENERIC_READ;
-						be.state = GpuResourceState.ShaderRead;
-					}
-					if (off == 0) {
-						D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(be.cbvIndex), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-					} else {
-						i64 rem = ((be.alignedLength - off) / 256) * 256;
-						if (rem <= 0) {
-							throw IndexError(off, be.alignedLength);
-						}
-						D3d12CbvDesc cd = D3d12CbvDesc();
-						cd.setBufferLocation(be.gpuAddress + u64(off));
-						cd.setSizeInBytes(u32(rem));
-						D3D12Device_createCbv(dev, cd, gpuViewRing.cpuAt(base + s));
-					}
-				} else {
-					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(nullCbvIdx), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-				}
-			}
-			D3d12GpuHandle gh = gpuViewRing.gpuAt(base);
-			if (isCompute) {
-				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_CBV_TABLE, gh);
-			} else {
-				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_CBV_TABLE, gh);
-			}
-		}
-		if (anySrv) {
-			i32 base = gpuViewRing.allocBlock(D3D12_MAX_BIND_SLOTS);
-			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
-				i64 tid = self.texIds[i64(s)];
-				if (tid > 0) {
-					D3d12TextureEntry? te = textures[tid];
-					if (te == null || te.srvIndex < 0) {
-						throw StateError("D3D12 bindTexture references unknown or non-SRV texture");
-					}
-					emitD3d12Transition(cl, te.requireResource("bindTexture"), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, te.nativeState, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-					te.nativeState = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
-					te.state = GpuResourceState.ShaderRead;
-					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(te.srvIndex), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-				} else {
-					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(nullSrvIdx), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-				}
-			}
-			D3d12GpuHandle gh = gpuViewRing.gpuAt(base);
-			if (isCompute) {
-				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_SRV_TABLE, gh);
-			} else {
-				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_SRV_TABLE, gh);
-			}
-		}
-		if (anySamp) {
-			i32 base = gpuSampRing.allocBlock(D3D12_MAX_BIND_SLOTS);
-			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
-				i64 sid = self.sampIds[i64(s)];
-				if (sid > 0) {
-					D3d12SamplerEntry? se = samplers[sid];
-					if (se == null) {
-						throw StateError("D3D12 bindSampler references unknown or closed sampler");
-					}
-					D3D12Device_copyDescriptorsSimple(dev, 1, gpuSampRing.cpuAt(base + s), cpuSampPool.cpuAt(se.heapIndex), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-				} else {
-					D3D12Device_copyDescriptorsSimple(dev, 1, gpuSampRing.cpuAt(base + s), cpuSampPool.cpuAt(nullSampIdx), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-				}
-			}
-			D3d12GpuHandle sh = gpuSampRing.gpuAt(base);
-			if (isCompute) {
-				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_SAMP_TABLE, sh);
-			} else {
-				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_SAMP_TABLE, sh);
-			}
-		}
-	}
+	desc.setPRootSignature(layout.signature);
+	desc.setCsCode(source.code);
+	return D3d12ComputePipelineEntry(D3D12Device_createComputePso(dev, desc, iidID3D12PipelineState()), layout);
 }

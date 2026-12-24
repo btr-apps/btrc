@@ -1,0 +1,182 @@
+//! DxilReflect: reads which registers a compiled Direct3D shader uses out of its container, so a root
+//! signature matches what the shader declares.
+//!
+//! Register `n` is slot `n`: `bn` and byte address buffers take the buffer bound there, `tn` and `un`
+//! textures the texture, and `sn` the sampler. The register space only tells same-numbered registers apart.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.ShaderModule;
+
+const u32 DXBC_MAGIC = 0x43425844;
+const u32 DXBC_PART_PSV0 = 0x30565350;
+// The code of shader models 4 and 5, which begins with its declarations.
+const u32 DXBC_PART_SHDR = 0x52444853;
+const u32 DXBC_PART_SHEX = 0x58454853;
+// Byte offsets in the container's header.
+const i64 DXBC_PART_COUNT_AT = 28;
+const i64 DXBC_PART_OFFSETS_AT = 32;
+const u32 SHADER_MODEL_5_1 = 0x51;
+const u32 OPCODE_CUSTOM_DATA = 53;
+const u32 OPCODE_DECLARE_RESOURCE = 88;
+const u32 OPCODE_DECLARE_CONSTANT_BUFFER = 89;
+const u32 OPCODE_DECLARE_SAMPLER = 90;
+const u32 OPCODE_DECLARE_UAV_TYPED = 156;
+const u32 OPCODE_DECLARE_UAV_RAW = 157;
+const u32 OPCODE_DECLARE_UAV_STRUCTURED = 158;
+const u32 OPCODE_DECLARE_RESOURCE_RAW = 161;
+const u32 OPCODE_DECLARE_RESOURCE_STRUCTURED = 162;
+// `Buffer<T>` in both forms, which isn't a texture.
+const u32 DECLARED_AS_BUFFER = 1;
+// Resource types in the pipeline state validation part.
+const u32 PSV_TYPE_SAMPLER = 1;
+const u32 PSV_TYPE_CONSTANT_BUFFER = 2;
+const u32 PSV_TYPE_RESOURCE = 3;
+const u32 PSV_TYPE_RESOURCE_RAW = 4;
+const u32 PSV_TYPE_UAV = 6;
+const u32 PSV_TYPE_UAV_RAW = 7;
+const u32 PSV_KIND_TYPED_BUFFER = 10;
+
+/// One register that a shader uses.
+struct DxilBinding {
+	i32 slot;
+	u32 space;
+	ShaderBindingKind kind;
+	bool readOnly;
+
+	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly) {
+		self.slot = slot;
+		self.space = space;
+		self.kind = kind;
+		self.readOnly = readOnly;
+	}
+}
+
+InvalidArgumentError dxilError(string entry, string problem) {
+	return InvalidArgumentError(f"Direct3D 12 shader '{entry}' {problem}");
+}
+
+u32 dxilWord(MemoryRange<u8> code, i64 at, string entry) {
+	if (at < 0 || at > code.length - 4) {
+		throw dxilError(entry, "has a damaged container");
+	}
+	return CodecOps.readU32LE(code, at);
+}
+
+/// The registers that the shader in container `code` uses.
+Vector<DxilBinding> reflectDxil(MemoryRange<u8> code, string entry) {
+	if (dxilWord(code, 0, entry) != DXBC_MAGIC) {
+		throw dxilError(entry, "is not a DXIL or DXBC container");
+	}
+	i64 parts = i64(dxilWord(code, DXBC_PART_COUNT_AT, entry));
+	for (i64 i = 0; i < parts; i += 1) {
+		i64 at = i64(dxilWord(code, DXBC_PART_OFFSETS_AT + i * 4, entry));
+		u32 part = dxilWord(code, at, entry);
+		// The size of the part comes between its name and its contents.
+		if (part == DXBC_PART_PSV0) {
+			return readPipelineState(code, at + 8, entry);
+		}
+		if (part == DXBC_PART_SHDR || part == DXBC_PART_SHEX) {
+			return readDeclarations(code, at + 8, entry);
+		}
+	}
+	throw dxilError(entry, "doesn't say which registers it uses: it has neither a PSV0 part nor shader model 5 code");
+}
+
+void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count) {
+	if (count != 1) {
+		throw dxilError(entry, "uses an array of resources, which this backend can't bind");
+	}
+	if (first > 15) {
+		throw dxilError(entry, f"uses register {first}: slots go from 0 to 15");
+	}
+	found.push(DxilBinding(i32(first), space, kind, readOnly));
+}
+
+/// Reads the pipeline state validation part, which DXIL has.
+Vector<DxilBinding> readPipelineState(MemoryRange<u8> code, i64 at, string entry) {
+	Vector<DxilBinding> found = Vector<DxilBinding>();
+	i64 next = at + 4 + i64(dxilWord(code, at, entry));
+	i64 count = i64(dxilWord(code, next, entry));
+	if (count == 0) {
+		return found;
+	}
+	i64 size = i64(dxilWord(code, next + 4, entry));
+	if (size < 16) {
+		throw dxilError(entry, "has a damaged container");
+	}
+	for (i64 i = 0; i < count; i += 1) {
+		i64 r = next + 8 + i * size;
+		u32 space = dxilWord(code, r + 4, entry);
+		u32 first = dxilWord(code, r + 8, entry);
+		u32 last = dxilWord(code, r + 12, entry);
+		u32 many = last >= first ? last - first + 1 : 0;
+		bool typedBuffer = size >= 20 && dxilWord(code, r + 16, entry) == PSV_KIND_TYPED_BUFFER;
+		u32 type = dxilWord(code, r, entry);
+		if (type == PSV_TYPE_SAMPLER) {
+			addDxilBinding(found, entry, ShaderBindingKind.Sampler, true, space, first, many);
+		} else if (type == PSV_TYPE_CONSTANT_BUFFER) {
+			addDxilBinding(found, entry, ShaderBindingKind.UniformBuffer, true, space, first, many);
+		} else if (type == PSV_TYPE_RESOURCE || type == PSV_TYPE_UAV) {
+			requireDxilTexture(entry, typedBuffer);
+			bool sampled = type == PSV_TYPE_RESOURCE;
+			addDxilBinding(found, entry, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, sampled, space, first, many);
+		} else if (type == PSV_TYPE_RESOURCE_RAW || type == PSV_TYPE_UAV_RAW) {
+			addDxilBinding(found, entry, ShaderBindingKind.StorageBuffer, type == PSV_TYPE_RESOURCE_RAW, space, first, many);
+		} else {
+			throw unboundDxilBuffer(entry);
+		}
+	}
+	return found;
+}
+
+/// Reads the declarations in shader model 4 and 5 code.
+///
+/// Each instruction begins with a word that has its opcode in the low 11 bits and its length in words in
+/// bits 24 to 30. A declaration has its register in word 2. In shader model 5.1 that is an identifier, the
+/// first and the last register follow it, and the last word is the register space.
+Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry) {
+	Vector<DxilBinding> found = Vector<DxilBinding>();
+	bool ranges = (dxilWord(code, at, entry) & 0xFF) == SHADER_MODEL_5_1;
+	i64 words = i64(dxilWord(code, at + 4, entry));
+	i64 length = 1;
+	for (i64 w = 2; w < words; w += length) {
+		i64 r = at + w * 4;
+		u32 token = dxilWord(code, r, entry);
+		u32 opcode = token & 0x7FF;
+		length = i64(opcode == OPCODE_CUSTOM_DATA ? dxilWord(code, r + 4, entry) : (token >> 24) & 0x7F);
+		if (length < 1) {
+			throw dxilError(entry, "has a damaged container");
+		}
+		if (opcode == OPCODE_DECLARE_UAV_STRUCTURED || opcode == OPCODE_DECLARE_RESOURCE_STRUCTURED) {
+			throw unboundDxilBuffer(entry);
+		}
+		bool readOnly = opcode != OPCODE_DECLARE_UAV_TYPED && opcode != OPCODE_DECLARE_UAV_RAW;
+		ShaderBindingKind kind = ShaderBindingKind.StorageBuffer;
+		if (opcode == OPCODE_DECLARE_RESOURCE || opcode == OPCODE_DECLARE_UAV_TYPED) {
+			requireDxilTexture(entry, ((token >> 11) & 0x1F) == DECLARED_AS_BUFFER);
+			kind = readOnly ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture;
+		} else if (opcode == OPCODE_DECLARE_CONSTANT_BUFFER) {
+			kind = ShaderBindingKind.UniformBuffer;
+		} else if (opcode == OPCODE_DECLARE_SAMPLER) {
+			kind = ShaderBindingKind.Sampler;
+		} else if (opcode != OPCODE_DECLARE_UAV_RAW && opcode != OPCODE_DECLARE_RESOURCE_RAW) {
+			continue;
+		}
+		u32 first = dxilWord(code, r + (ranges ? 12 : 8), entry);
+		u32 last = ranges ? dxilWord(code, r + 16, entry) : first;
+		u32 space = ranges ? dxilWord(code, r + (length - 1) * 4, entry) : 0;
+		addDxilBinding(found, entry, kind, readOnly, space, first, last >= first ? last - first + 1 : 0);
+	}
+	return found;
+}
+
+/// A view of a structured buffer needs the size of its elements, which the portable binding calls don't have.
+InvalidArgumentError unboundDxilBuffer(string entry) {
+	return dxilError(entry, "uses a structured or typed buffer: declare a ByteAddressBuffer or RWByteAddressBuffer instead");
+}
+
+void requireDxilTexture(string entry, bool typedBuffer) {
+	if (typedBuffer) {
+		throw unboundDxilBuffer(entry);
+	}
+}

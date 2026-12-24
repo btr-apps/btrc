@@ -784,7 +784,6 @@ def find_wine() -> Path | None:
 
 @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
 class GpuD3d12LiveTests(unittest.TestCase):
-    @unittest.expectedFailure  # Today no device opens below feature level 12.0, shaders read the wrong buffers, and submit waits for the GPU.
     def test_d3d12_gpu_agrees_with_the_software_device(self):
         """The scenes of the Vulkan test on Direct3D 12, without a window."""
         zig, wine = find_zig_bin(), find_wine()
