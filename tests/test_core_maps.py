@@ -416,8 +416,6 @@ class Key implements IHashable {
 class TheProgramInside(Containers):
     """Code of the program that a call of a container runs, and that uses the same container."""
 
-    # Today the search calls itself again after each change and never ends.
-    @unittest.expectedFailure
     def test_a_key_that_adds_another_at_every_comparison(self):
         # The search starts again after each change, and gives up with an error.
         self.prints(["gives up " * 8, "ends " * 8, "in order"], "Collections.WeightedCache", KEY + """
@@ -500,8 +498,6 @@ void run() {
 }
 """)
 
-    # Today the cache uses an index it read before the change: 'index 4 out of range for length 0'.
-    @unittest.expectedFailure
     def test_a_cache_that_is_used_from_inside_stays_within_its_weight(self):
         # `onEvict`, `==` and the destructor of a value put, remove and clear while `put` makes room.
         self.prints(["over 0, whole true, inside true"], "Collections.WeightedCache Math.Random", KEY + """
@@ -614,8 +610,6 @@ void run() {
 }
 """)
 
-    # Today 65 of the 165 destructors find an entry missing or wrong in the cache.
-    @unittest.expectedFailure
     def test_containers_of_a_cycle_that_ends(self):
         # The collector runs the destructors of a cycle one after another, and the keys or the values can end first.
         self.prints(["165 destructors, wrong 0"], "Collections.FlatIntMap Collections.WeightedCache", """
@@ -682,8 +676,6 @@ void run() {
 }
 """)
 
-    # Today a cache that a destructor cleared throws 'index 5 out of range for length 0'.
-    @unittest.expectedFailure
     def test_the_collector_starts_anywhere_in_a_call(self):
         # For each number of candidates it starts at another place in the call, where the destructor of an object that
         # was lost changes the container. Then every entry is there once, and every item has ended when it has.

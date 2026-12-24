@@ -28,11 +28,7 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 			return;
 		}
 		Storage<V> values = self.valueStorage;
-		if (values.count > 0) {
-			Memory.move(larger.start, values.start, values.count);
-			larger.count = values.count;
-			values.count = 0;
-		}
+		KeyTable.moveAll<K, V>(larger, values);
 		self.valueStorage = larger;
 	}
 

@@ -1,10 +1,12 @@
-//! WeightedCache: index-based LRU cache with a maximum weight budget and zero ARC cycles.
+//! WeightedCache: a cache with a limit on the weight of its entries, which lets go of the one that was used longest ago.
 
 import Library.Core.Collections.Deque;
 import Library.Core.Error;
 import Library.Core.IError;
-import Library.Core.Map;
-import Library.Core.Vector;
+import Library.Core.KeyTable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
 
 struct CacheEntry<K, V> {
 	K key;
@@ -16,32 +18,38 @@ struct CacheEntry<K, V> {
 	}
 }
 
-/// The weight of an entry, and the slots next to it in the order of use, which are -1 at the ends.
+/// The weight of an entry, the hash of its key, and the entries next to it in the order of use. For an entry that is
+/// free, `next` is another free one. -1 is the end of either list.
 struct CacheLink {
-	i64 weight;
+	i64 weight = 0;
+	u64 hash;
 	i64 prev = -1;
 	i64 next = -1;
 
-	CacheLink(i64 weight) {
-		self.weight = weight;
+	CacheLink(u64 hash) {
+		self.hash = hash;
 	}
 }
 
 /// Least-recently-used cache bounded by total weight.
 ///
-/// The entries and the doubly-linked list of their order of use are in two vectors with the same slots, and the links are
-/// slots. So the cache makes no reference cycles, and once it has had its full number of entries `put` allocates nothing.
-public class WeightedCache<K : IEquatable, V> {
-	i64 budget;
-	i64 usedWeight = 0;
-	i64 liveCount = 0;
-	i64 evictionCount = 0;
+/// An entry has a number for as long as it is in the cache. Its value and its link are at that number in two arrays, and
+/// the table has it beside the key. The links are numbers, so the cache makes no reference cycles, and once it has had
+/// its full number of entries `put` allocates nothing.
+///
+/// The `==` and `hashCode` of a key, `onEvict` and the destructors are the program's code, and can use the cache. Such
+/// code runs only where a key is searched, where room is made and where an entry ends. The cache is whole at each of
+/// them, and `put` looks again at everything after them.
+public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
+	Storage<i64> numbers;
+	Storage<V> values;
+	Storage<CacheLink> links;
 	i64 head = -1;
 	i64 tail = -1;
-	Map<K, i64> keyToSlot;
-	Vector<CacheEntry<K, V>?> entries;
-	Vector<CacheLink> links;
-	Vector<i64> freeSlots;
+	i64 free = -1;
+	i64 budget;
+	i64 usedWeight = 0;
+	i64 evictionCount = 0;
 	/// Entries that a `put` evicted and that nobody has heard of yet. Empty, with its room kept, between calls.
 	Deque<CacheEntry<K, V>> evicted;
 	Function<void(K, V)>? onEvictCallback = null;
@@ -49,14 +57,14 @@ public class WeightedCache<K : IEquatable, V> {
 	/// Creates a cache allowing entries whose combined weight does not exceed `maxWeight`,
 	/// with an optional `onEvict` callback invoked in O(1) whenever an entry is evicted for budget.
 	public WeightedCache(i64 maxWeight, Function<void(K, V)>? onEvict = null) {
+		super(0);
 		if (maxWeight < 0) {
 			throw InvalidArgumentError("maxWeight must be non-negative");
 		}
 		self.budget = maxWeight;
-		self.keyToSlot = Map<K, i64>();
-		self.entries = Vector<CacheEntry<K, V>?>();
-		self.links = Vector<CacheLink>();
-		self.freeSlots = Vector<i64>();
+		self.numbers = Storage.withRoom<i64>(0);
+		self.values = Storage.withRoom<V>(0);
+		self.links = Storage.withRoom<CacheLink>(0);
 		self.evicted = Deque<CacheEntry<K, V>>();
 		self.onEvictCallback = onEvict;
 	}
@@ -65,12 +73,6 @@ public class WeightedCache<K : IEquatable, V> {
 	@inline @realtime public Function<void(K, V)>? onEvict { get => self.onEvictCallback; set {
 		self.onEvictCallback = value;
 	} }
-
-	/// Number of live entries in the cache.
-	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
-
-	/// Whether the cache is empty.
-	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
 
 	/// Combined weight of all live entries.
 	@inline @realtime @range(min = 0) public i64 totalWeight { get => self.usedWeight; }
@@ -83,34 +85,29 @@ public class WeightedCache<K : IEquatable, V> {
 
 	/// Whether `key` is currently cached (does not change recency).
 	public bool has(K key) {
-		return self.keyToSlot.has(key);
+		var (slot, _) = self.find(key);
+		return self.numberAt(slot) >= 0;
 	}
 
 	/// Reads the value for `key` without modifying recency, or `null` if absent.
 	public V? peek(K key) {
-		i64? slot = self.keyToSlot[key];
-		if (slot == null) {
+		var (slot, _) = self.find(key);
+		i64 number = self.numberAt(slot);
+		if (number < 0) {
 			return null;
 		}
-		CacheEntry<K, V>? entry = self.entries[slot];
-		if (entry == null) {
-			return null;
-		}
-		return entry.value;
+		return Memory.read(self.values.start, number);
 	}
 
 	/// Reads the value for `key` and promotes it to most-recently-used, or `null` if absent.
 	public V? get(K key) {
-		i64? slot = self.keyToSlot[key];
-		if (slot == null) {
+		var (slot, _) = self.find(key);
+		i64 number = self.numberAt(slot);
+		if (number < 0) {
 			return null;
 		}
-		CacheEntry<K, V>? entry = self.entries[slot];
-		if (entry == null) {
-			return null;
-		}
-		self.moveToFront(slot);
-		return entry.value;
+		self.moveToFront(number);
+		return Memory.read(self.values.start, number);
 	}
 
 	/// Reads the value for `key` and promotes it to most-recently-used, or `null` if absent: `cache[key]`.
@@ -125,143 +122,223 @@ public class WeightedCache<K : IEquatable, V> {
 		if (weight < 0) {
 			throw InvalidArgumentError("entry weight must be non-negative");
 		}
-		i64? existing = self.keyToSlot[key];
-		if (existing != null) {
-			i64 slot = existing;
+		if (self.values.count != self.links.count || (self.head < 0) != self.isEmpty) {
+			self.startWithout();
+		}
+		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
+			var (slot, hash) = self.find(key);
+			i64 number = self.numberAt(slot);
 			if (weight > self.budget) {
-				self.removeSlot(slot);
+				if (number >= 0) {
+					self.takeEntry(slot, number);
+				}
 				return false;
 			}
-			CacheEntry<K, V>? entry = self.entries[slot];
-			if (entry == null) {
-				return false;
+			i64 added = weight;
+			if (number >= 0) {
+				self.moveToFront(number);
+				added -= Memory.read(self.links.start, number).weight;
 			}
-			self.setWeight(slot, 0);
-			self.moveToFront(slot);
-			self.evictUntilFits(weight, slot);
-			self.setWeight(slot, weight);
-			self.entries[slot] = CacheEntry<K, V>(entry.key, value);
+			if (added > self.budget - self.usedWeight) {
+				while (added > self.budget - self.usedWeight && self.tail >= 0 && self.tail != number) {
+					self.evictLast();
+				}
+				continue;
+			}
+			if (number >= 0) {
+				self.setWeight(number, weight);
+				Memory.write(self.values.start, number, value);
+				self.endEvicted();
+				return true;
+			}
+			if (self.keyStorage.count == self.keyStorage.capacity) {
+				self.makeRoom();
+				continue;
+			}
+			if (self.free < 0 && self.links.count == self.links.capacity) {
+				self.makeEntryRoom();
+				continue;
+			}
+			number = self.takeNumber(hash);
+			Memory.initialize(self.values.start, number, value);
+			Memory.initialize(self.numbers.start, self.insert(slot, hash, key), number);
+			self.numbers.count = self.keyStorage.count;
+			self.join(number, self.head);
+			self.join(-1, number);
+			self.setWeight(number, weight);
 			self.endEvicted();
 			return true;
 		}
-		if (weight > self.budget) {
-			return false;
-		}
-		self.evictUntilFits(weight, -1);
-		i64 slot = self.allocSlot(key, value);
-		self.keyToSlot[key] = slot;
-		self.linkFront(slot);
-		self.setWeight(slot, weight);
-		self.liveCount += 1;
 		self.endEvicted();
-		return true;
+		return self.giveUp() == 0;
 	}
 
 	/// Removes `key` if present and returns its previous value, or `null`.
 	public V? remove(K key) {
-		i64? slot = self.keyToSlot[key];
-		if (slot == null) {
+		var (slot, _) = self.find(key);
+		i64 number = self.numberAt(slot);
+		if (number < 0) {
 			return null;
 		}
-		CacheEntry<K, V>? removed = self.removeSlot(slot);
-		if (removed == null) {
-			return null;
-		}
-		return removed.value;
+		return self.takeEntry(slot, number).value;
 	}
 
-	/// Removes all entries and releases stored references.
-	public void clear() {
+	override void growValues(i64 capacity, i64 changes) {
+		Storage<i64> larger = Storage.withRoom<i64>(capacity);
+		if (self.changes != changes) {
+			return;
+		}
+		Storage<i64> numbers = self.numbers;
+		KeyTable.moveAll<K, i64>(larger, numbers);
+		self.numbers = larger;
+	}
+
+	@noThrow override void moveValues(i64 to, i64 from, i64 count) {
+		Memory.move(Memory.offset(self.numbers.start, to), Memory.offset(self.numbers.start, from), count);
+		self.numbers.count = to + count;
+	}
+
+	/// The table is empty already, and the links are before the first value ends.
+	@noThrow override void endValues() {
+		self.numbers.count = 0;
 		self.head = -1;
 		self.tail = -1;
+		self.free = -1;
 		self.usedWeight = 0;
-		self.liveCount = 0;
-		self.freeSlots.clear();
-		self.links.clear();
-		self.keyToSlot.clear();
-		// The entries hold every key too, so nothing ends before this.
-		self.entries.clear();
+		self.links.count = 0;
+		Storage<V> values = self.values;
+		values.shorten(0);
 	}
 
-	private i64 allocSlot(K key, V value) {
-		CacheEntry<K, V> entry = CacheEntry<K, V>(key, value);
-		i64? recycled = self.freeSlots.pop();
-		if (recycled != null) {
-			self.entries[recycled] = entry;
-			self.links[recycled] = CacheLink(0);
-			return recycled;
+	/// Makes the cache empty after the cycle collector ended the keys and not yet the values, or the other way around.
+	private void startWithout() {
+		Storage<K> keys = self.keyStorage;
+		self.keyStorage = Storage.withRoom<K>(0);
+		self.startAgain();
+		self.endValues();
+	}
+
+	/// The number of the entry in a slot that `find` returned, or -1 when there is none.
+	@inline private i64 numberAt(i64 slot) {
+		i64 number = slot < 0 ? -1 : Memory.read(self.numbers.start, self.indexAt(slot));
+		return number < self.values.count ? number : -1;
+	}
+
+	/// Room for more entries. Making it can run the program's code, so what is there is looked at after that.
+	private void makeEntryRoom() {
+		Storage<V> larger = Storage.withRoom<V>(Math.max(8, self.values.capacity * 2));
+		Storage<CacheLink> largerLinks = Storage.withRoom<CacheLink>(larger.capacity);
+		Storage<V> values = self.values;
+		Storage<CacheLink> links = self.links;
+		if (values.count < larger.capacity) {
+			KeyTable.moveAll<K, V>(larger, values);
+			KeyTable.moveAll<K, CacheLink>(largerLinks, links);
+			// Letting go of the old links runs no code, and letting go of the old values can.
+			self.links = largerLinks;
+			self.values = larger;
 		}
-		self.entries.push(entry);
-		self.links.push(CacheLink(0));
-		return self.entries.length - 1;
 	}
 
-	private void setWeight(i64 slot, i64 weight) {
-		CacheLink link = self.links[slot];
+	/// A number that is free, with a new link and an empty place for a value.
+	private i64 takeNumber(u64 hash) {
+		i64 number = self.free;
+		if (number < 0) {
+			number = self.links.count;
+			self.links.count += 1;
+			self.values.count += 1;
+		} else {
+			self.free = Memory.read(self.links.start, number).next;
+		}
+		Memory.initialize(self.links.start, number, CacheLink(hash));
+		return number;
+	}
+
+	/// Takes an entry out of the cache. Nothing ends before the cache is whole without it.
+	private CacheEntry<K, V> takeEntry(i64 slot, i64 number) {
+		V value = Memory.take(self.values.start, number);
+		Memory.clear(Memory.offset(self.values.start, number), 1);
+		self.setWeight(number, 0);
+		CacheLink link = Memory.read(self.links.start, number);
+		self.join(link.prev, link.next);
+		link.next = self.free;
+		Memory.initialize(self.links.start, number, link);
+		self.free = number;
+		K key = self.takeOut(slot);
+		return CacheEntry<K, V>(key, value);
+	}
+
+	/// Moves the entry that was used longest ago to `evicted`, so that it doesn't end before `put` is done.
+	private void evictLast() {
+		i64 slot = self.slotOf(self.tail);
+		if (slot < 0) {
+			self.startWithout();
+			return;
+		}
+		self.evictionCount += 1;
+		self.evicted.pushBack(self.takeEntry(slot, self.tail));
+	}
+
+	/// The slot of an entry, found without the key's `==`.
+	@noThrow private i64 slotOf(i64 number) {
+		if (number < 0) {
+			return -1;
+		}
+		if (self.mask == 0) {
+			for (i64 index = 0; index < self.keyStorage.count; index += 1) {
+				if (Memory.read(self.numbers.start, index) == number) {
+					return index;
+				}
+			}
+			return -1;
+		}
+		u64 hash = Memory.read(self.links.start, number).hash;
+		u64 slot = KeyTable.home<K>(hash, self.mask);
+		while (true) {
+			u64 entry = Memory.read(self.slots.start, i64(slot));
+			if (entry == 0) {
+				return -1;
+			}
+			if ((entry ^ hash) >> 32 == 0 && Memory.read(self.numbers.start, self.indexAt(i64(slot))) == number) {
+				return i64(slot);
+			}
+			slot = (slot + 1) & self.mask;
+		}
+		return -1;
+	}
+
+	@noThrow private void setWeight(i64 number, i64 weight) {
+		CacheLink link = Memory.read(self.links.start, number);
 		self.usedWeight += weight - link.weight;
 		link.weight = weight;
-		self.links[slot] = link;
+		Memory.initialize(self.links.start, number, link);
 	}
 
-	/// Makes `next` come after `prev` in the list. Either can be -1, the end of the list.
-	private void join(i64 prev, i64 next) {
+	/// Makes `next` come after `prev` in the order of use. Either can be -1, the end of the list.
+	@noThrow private void join(i64 prev, i64 next) {
 		if (prev >= 0) {
-			CacheLink link = self.links[prev];
+			CacheLink link = Memory.read(self.links.start, prev);
 			link.next = next;
-			self.links[prev] = link;
+			Memory.initialize(self.links.start, prev, link);
 		} else {
 			self.head = next;
 		}
 		if (next >= 0) {
-			CacheLink link = self.links[next];
+			CacheLink link = Memory.read(self.links.start, next);
 			link.prev = prev;
-			self.links[next] = link;
+			Memory.initialize(self.links.start, next, link);
 		} else {
 			self.tail = prev;
 		}
 	}
 
-	private void linkFront(i64 slot) {
-		self.join(slot, self.head);
-		self.join(-1, slot);
-	}
-
-	private void unlink(i64 slot) {
-		CacheLink link = self.links[slot];
-		self.join(link.prev, link.next);
-	}
-
-	private void moveToFront(i64 slot) {
-		if (self.head == slot) {
+	@noThrow private void moveToFront(i64 number) {
+		if (self.head == number) {
 			return;
 		}
-		self.unlink(slot);
-		self.linkFront(slot);
-	}
-
-	private CacheEntry<K, V>? removeSlot(i64 slot) {
-		CacheEntry<K, V>? e = self.entries[slot];
-		if (e == null) {
-			return null;
-		}
-		self.keyToSlot.remove(e.key);
-		self.unlink(slot);
-		self.setWeight(slot, 0);
-		self.liveCount -= 1;
-		self.entries[slot] = null;
-		self.freeSlots.push(slot);
-		return e;
-	}
-
-	/// Makes room for `needed`. What it evicts stays in `evicted`, so that nothing ends before the caller is done.
-	private void evictUntilFits(i64 needed, i64 protectSlot) {
-		while (needed > self.budget - self.usedWeight && self.tail >= 0 && self.tail != protectSlot) {
-			CacheEntry<K, V>? entry = self.removeSlot(self.tail);
-			self.evictionCount += 1;
-			if (entry != null) {
-				self.evicted.pushBack(entry);
-			}
-		}
+		CacheLink link = Memory.read(self.links.start, number);
+		self.join(link.prev, link.next);
+		self.join(number, self.head);
+		self.join(-1, number);
 	}
 
 	/// Tells `onEvict` of each evicted entry and lets the entry end. A call that uses the cache can evict more.

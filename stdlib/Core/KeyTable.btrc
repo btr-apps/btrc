@@ -14,6 +14,8 @@ const i64 KEY_TABLE_TAGS = 8;
 const i64 KEY_TABLE_MAX = i64(3) << 30;
 /// The half of a slot that holds the key's index plus 1. The other half holds the upper half of its hash.
 const u64 KEY_TABLE_INDEX = 0xFFFFFFFF;
+/// How often a search starts again when the program's code changes the table during it.
+const i64 KEY_TABLE_ATTEMPTS = 100;
 /// The lowest and the highest bit of each byte.
 const u64 EACH_BYTE_LOW = 0x0101010101010101;
 const u64 EACH_BYTE_HIGH = 0x8080808080808080;
@@ -33,6 +35,9 @@ const u64 EACH_BYTE_HIGH = 0x8080808080808080;
 ///
 /// The `==` and `hashCode` of a key and the destructors are the program's code, and can change the table while it uses
 /// them. `changes` counts whatever gives a key another index or slot, and `find` starts again when it finds it changed.
+/// After its last look at `changes` nothing runs the program's code, so what it returns is right until the caller lets
+/// something go or makes something. `insert` and `takeOut` do neither.
+///
 /// When the cycle collector ends a cycle with a table in it, the storage can end before a destructor that still uses the
 /// table. So an index from a tag or a slot counts only if it is below the number of keys.
 abstract class KeyTable<K : IEquatable> {
@@ -92,53 +97,68 @@ abstract class KeyTable<K : IEquatable> {
 
 	/// Finds a key, and returns its slot, or its index while there is no table, and the hash. For a key that isn't there it
 	/// returns the complement of the free slot where the key belongs. Two keys are the same if they are equal, or if
-	/// neither equals itself, as NaN.
+	/// neither equals itself, as NaN. Another key is read only when half of its hash, or its tag, is the same.
 	@inline (i64, u64) find(K key) {
-		u64 hash = KeyTable.mix<K>(@hashWith<IHashable>(key));
-		i64 changes = self.changes;
-		if (self.mask == 0) {
-			u64 differ = self.tags ^ KeyTable.tagOf<K>(hash) * EACH_BYTE_LOW;
-			u64 equal = (differ - EACH_BYTE_LOW) & ~differ & EACH_BYTE_HIGH;
-			while (equal != 0) {
-				u64 lowest = equal & (0 - equal);
-				i64 index = i64((((lowest - 1) & EACH_BYTE_LOW) * EACH_BYTE_LOW) >> 56) - 1;
-				bool isSame = false;
-				if (index < self.keyStorage.count) {
-					K other = Memory.read(self.keyStorage.start, index);
-					isSame = other == key || (!(key == key) && !(other == other));
+		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
+			u64 hash = KeyTable.mix<K>(@hashWith<IHashable>(key));
+			i64 changes = self.changes;
+			if (self.mask == 0) {
+				u64 differ = self.tags ^ KeyTable.tagOf<K>(hash) * EACH_BYTE_LOW;
+				u64 equal = (differ - EACH_BYTE_LOW) & ~differ & EACH_BYTE_HIGH;
+				while (equal != 0) {
+					u64 lowest = equal & (0 - equal);
+					i64 index = i64((((lowest - 1) & EACH_BYTE_LOW) * EACH_BYTE_LOW) >> 56) - 1;
+					bool isSame = false;
+					if (index < self.keyStorage.count) {
+						K other = Memory.read(self.keyStorage.start, index);
+						isSame = other == key || (!(key == key) && !(other == other));
+					}
+					if (self.changes != changes) {
+						break;
+					}
+					if (isSame) {
+						return (index, hash);
+					}
+					equal ^= lowest;
 				}
-				if (self.changes != changes) {
-					return self.find(key);
+				if (equal == 0) {
+					return (-1, hash);
 				}
-				if (isSame) {
-					return (index, hash);
-				}
-				equal ^= lowest;
+				continue;
 			}
-			return (-1, hash);
+			u64 slot = KeyTable.home<K>(hash, self.mask);
+			while (true) {
+				u64 entry = Memory.read(self.slots.start, i64(slot));
+				if (entry == 0) {
+					return (~i64(slot), hash);
+				}
+				i64 index = i64(entry & KEY_TABLE_INDEX) - 1;
+				if ((entry ^ hash) >> 32 == 0 && index < self.keyStorage.count) {
+					bool isSame = false;
+					{
+						K other = Memory.read(self.keyStorage.start, index);
+						isSame = other == key || (!(key == key) && !(other == other));
+					}
+					if (self.changes != changes) {
+						break;
+					}
+					if (isSame) {
+						return (i64(slot), hash);
+					}
+				}
+				slot = (slot + 1) & self.mask;
+			}
 		}
-		u64 slot = (hash >> 32) & self.mask;
-		while (true) {
-			u64 entry = Memory.read(self.slots.start, i64(slot));
-			if (entry == 0) {
-				break;
-			}
-			if ((entry ^ hash) >> 32 == 0 && i64(entry & KEY_TABLE_INDEX) <= self.keyStorage.count) {
-				bool isSame = false;
-				{
-					K other = Memory.read(self.keyStorage.start, i64(entry & KEY_TABLE_INDEX) - 1);
-					isSame = other == key || (!(key == key) && !(other == other));
-				}
-				if (self.changes != changes) {
-					return self.find(key);
-				}
-				if (isSame) {
-					return (i64(slot), hash);
-				}
-			}
-			slot = (slot + 1) & self.mask;
-		}
-		return (~i64(slot), hash);
+		return (self.giveUp(), 0);
+	}
+
+	i64 giveUp() {
+		throw StateError("the == or hashCode of a key changes the container each time it is called");
+	}
+
+	/// The slot that a mixed hash, or a slot with half of it, belongs in.
+	@noThrow @inline static u64 home(u64 hash, u64 mask) {
+		return (hash >> 32) & mask;
 	}
 
 	/// The index of a key that `find` found.
@@ -148,27 +168,31 @@ abstract class KeyTable<K : IEquatable> {
 
 	/// Adds `key` and returns its index, or returns the complement of its index when it was there already.
 	@inline i64 addKey(K key) {
-		while (true) {
+		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
 			var (slot, hash) = self.find(key);
 			if (slot >= 0) {
 				return ~self.indexAt(slot);
 			}
-			i64 index = self.keyStorage.count;
-			if (index == self.keyStorage.capacity) {
-				self.makeRoom();
-				continue;
+			if (self.keyStorage.count < self.keyStorage.capacity) {
+				return self.insert(slot, hash, key);
 			}
-			Memory.initialize(self.keyStorage.start, index, key);
-			self.keyStorage.count = index + 1;
-			self.changes += 1;
-			if (self.mask == 0) {
-				self.tags |= KeyTable.tagOf<K>(hash) << u64(index * 8);
-			} else {
-				Memory.initialize(self.slots.start, ~slot, KeyTable.slotFor<K>(hash, index));
-			}
-			return index;
+			self.makeRoom();
 		}
-		return -1;
+		return self.giveUp();
+	}
+
+	/// Adds a key that `find` didn't find, for which there is room, and returns its index.
+	@noThrow @inline i64 insert(i64 slot, u64 hash, K key) {
+		i64 index = self.keyStorage.count;
+		Memory.initialize(self.keyStorage.start, index, key);
+		self.keyStorage.count = index + 1;
+		self.changes += 1;
+		if (self.mask == 0) {
+			self.tags |= KeyTable.tagOf<K>(hash) << u64(index * 8);
+		} else {
+			Memory.initialize(self.slots.start, ~slot, KeyTable.slotFor<K>(hash, index));
+		}
+		return index;
 	}
 
 	@noThrow @inline private static u64 slotFor(u64 hash, i64 index) {
@@ -177,7 +201,7 @@ abstract class KeyTable<K : IEquatable> {
 
 	/// Puts an entry in the first free slot from its own on.
 	@noThrow private static void place(Address<u64> slots, u64 mask, u64 entry) {
-		u64 slot = (entry >> 32) & mask;
+		u64 slot = KeyTable.home<K>(entry, mask);
 		while (Memory.read(slots, i64(slot)) != 0) {
 			slot = (slot + 1) & mask;
 		}
@@ -186,7 +210,7 @@ abstract class KeyTable<K : IEquatable> {
 
 	/// Makes room for more keys: without the empty indices if at least half are empty, and with more storage otherwise.
 	/// When an error stops it, or the program's code changes the table meanwhile, the table is as good as before.
-	private void makeRoom() {
+	void makeRoom() {
 		if (self.keyStorage.count == 0) {
 			self.startAgain();
 		}
@@ -213,12 +237,17 @@ abstract class KeyTable<K : IEquatable> {
 			return;
 		}
 		Storage<K> keys = self.keyStorage;
-		if (keys.count > 0) {
-			Memory.move(larger.start, keys.start, keys.count);
-			larger.count = keys.count;
-			keys.count = 0;
-		}
+		KeyTable.moveAll<K, K>(larger, keys);
 		self.keyStorage = larger;
+	}
+
+	/// Moves all values to storage that has room for them. The caller keeps `from` in a variable until `to` is in place.
+	@noThrow static void moveAll<T>(Storage<T> to, Storage<T> from) {
+		if (from.count > 0) {
+			Memory.move(to.start, from.start, from.count);
+			to.count = from.count;
+			from.count = 0;
+		}
 	}
 
 	/// Forgets the table, of which the storage has no keys.
@@ -350,7 +379,7 @@ abstract class KeyTable<K : IEquatable> {
 			if (entry == 0) {
 				break;
 			}
-			if (((next - (entry >> 32)) & self.mask) >= ((next - free) & self.mask)) {
+			if (((next - KeyTable.home<K>(entry, self.mask)) & self.mask) >= ((next - free) & self.mask)) {
 				Memory.initialize(self.slots.start, i64(free), entry);
 				free = next;
 			}
