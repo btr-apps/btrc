@@ -801,8 +801,6 @@ void main() {
         "start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4", "fine"])
 
 
-    # Today the error has only the start: "index 2 out of range for length 4", though 2 is inside the range.
-    @unittest.expectedFailure
     def test_the_error_of_a_copied_text_names_its_length(self):
         self.assertEqual(self.run_program("CopiedText", """
 void main() {
