@@ -1,4 +1,4 @@
-"""Frames of `SceneRenderer.renderFrame` that fail: what they held is free again.
+"""What frames hold, and that it is free again: frames of `SceneRenderer.renderFrame` that fail, and frames shown in a window.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_game_frames
@@ -95,6 +95,60 @@ void main() { onStage(check); }
 """)
         self.assertEqual(lines[1:], ["in flight 0, shown 0, dropped 0", "frame 1"])
         self.assertIn(lines[0], ("refused 300, instance buffers 0", "refused 300, instance buffers 1"))
+
+
+class ShownFrames(unittest.TestCase):
+    def test_views_shown_through_a_swapchain_are_used_again(self):
+        """A window shows its frames with `submitAndPresent`. A view that isn't marked as submitted there waits for ever."""
+        lines = _run_game_prog(FRAMES + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	EntityId square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Camera3D cam = front();
+	IGpuSwapchain window = stage.dev.createSwapchain(SwapchainDesc(64, 64, 60));
+	try {
+		for (i64 i = 0; i < 300; i += 1) {
+			scene.setPosition(square, f32x3(f32(i) * f32(0.001), 0.0, 0.0));
+			SwapchainFrame? shown = window.acquireNextDrawable(stage.dev.queue.completedFence, i * 2 + 1);
+			if (shown == null) {
+				Console.print(f"no drawable for frame {i}");
+				return;
+			}
+			GpuCommandBuffer commands = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+			i64 ticket = stage.dev.queue.submitAndPresent(commands, window, shown, i * 2 + 2);
+			if (commands.submittedTicket != ticket || commands.submissionCount != 1) {
+				Console.print(f"frame {i}: ticket {commands.submittedTicket} and not {ticket}, submitted {commands.submissionCount} times");
+				return;
+			}
+		}
+		Console.print(f"instance buffers {stage.renderer.instanceBufferCount}");
+	} finally { window.close(); }
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, ["instance buffers 1"])
+
+    def test_commands_that_are_recorded_again_have_not_been_submitted(self):
+        lines = _run_game_prog(FRAMES + """
+void check(Stage stage) {
+	GpuCommandBuffer commands = GpuCommandBuffer.empty("twice");
+	GpuCommandEncoder encoder = stage.dev.createCommandEncoder("twice");
+	for (i64 i = 0; i < 2; i += 1) {
+		encoder.reset();
+		encoder.beginRenderPass(stage.target.id);
+		encoder.endRenderPass();
+		encoder.finishInto(commands);
+		Console.print(f"recorded: ticket {commands.submittedTicket}, submitted {commands.submissionCount} times");
+		i64 ticket = stage.dev.queue.submit(commands);
+		stage.dev.queue.submit(commands);
+		Console.print(f"submitted: {commands.submittedTicket == ticket + 1}, {commands.submissionCount} times");
+	}
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, ["recorded: ticket 0, submitted 0 times", "submitted: true, 2 times"] * 2)
 
 
 if __name__ == "__main__":
