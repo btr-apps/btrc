@@ -8,11 +8,11 @@ import Library.System.Error;
 const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
 
 /// A received UDP datagram paired with its sender's `SocketAddr`.
-public class UdpDatagram {
+public struct UdpDatagram {
 	public MemoryRange<u8> data;
 	public SocketAddr sender;
 
-	public UdpDatagram(MemoryRange<u8> data, SocketAddr sender) {
+	@inline @noThrow public UdpDatagram(MemoryRange<u8> data, SocketAddr sender) {
 		self.data = data;
 		self.sender = sender;
 	}

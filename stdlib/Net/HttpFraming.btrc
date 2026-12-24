@@ -7,6 +7,7 @@ import Library.Crypto.X509Key;
 import Library.Net.Http;
 import Library.Net.TlsKeySchedule;
 import Library.Net.Transport;
+import Library.Net.Url;
 
 /// Default maximum HTTP response header block size (`64 KiB`).
 public const i64 HTTP_DEFAULT_MAX_HEADER_BYTES = 65536;
@@ -36,15 +37,17 @@ const i32 HTTP_STATUS_SWITCHING = 101;
 const i32 HTTP_STATUS_NO_CONTENT = 204;
 const i32 HTTP_STATUS_NOT_MODIFIED = 304;
 const i64 HTTP_COMPACT_THRESHOLD = 32768;
+const u16 HTTP_DEFAULT_PORT = 80;
+const u16 HTTPS_DEFAULT_PORT = 443;
 
 /// Resource limits enforced by `HttpFraming` to prevent memory and CPU DoS.
-public class HttpLimits {
+public struct HttpLimits {
 	public i64 maxHeaderBytes;
 	public i64 maxBodyBytes;
 	public i64 maxTrailerBytes;
 	public i64 maxInterimResponses;
 
-	public HttpLimits(i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES, i64 maxBodyBytes = HTTP_DEFAULT_MAX_BODY_BYTES, i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES, i64 maxInterimResponses = HTTP_MAX_INTERIM_RESPONSES) {
+	@inline @noThrow public HttpLimits(i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES, i64 maxBodyBytes = HTTP_DEFAULT_MAX_BODY_BYTES, i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES, i64 maxInterimResponses = HTTP_MAX_INTERIM_RESPONSES) {
 		self.maxHeaderBytes = maxHeaderBytes > 0 ? maxHeaderBytes : HTTP_DEFAULT_MAX_HEADER_BYTES;
 		self.maxBodyBytes = maxBodyBytes >= 0 ? maxBodyBytes : HTTP_DEFAULT_MAX_BODY_BYTES;
 		self.maxTrailerBytes = maxTrailerBytes > 0 ? maxTrailerBytes : HTTP_DEFAULT_MAX_TRAILER_BYTES;
@@ -417,6 +420,65 @@ public class HttpFraming {
 			return HttpResponse(statusCode, reason, headers, eofBody, version);
 		}
 		throw FormatError("unreachable response reader");
+	}
+
+	/// Builds the RFC 9112 origin-form request target (`path` plus optional `?query`) from `url`.
+	public static string requestTargetFromUrl(Url url) {
+		string p = url.path.isEmpty ? "/" : url.path;
+		string? q = url.query;
+		if (q != null) {
+			return f"{p}?{q}";
+		}
+		return p;
+	}
+
+	/// Formats the RFC 9110 `Host` header value (omitting default ports 80/443 and bracketing IPv6 literals).
+	public static string hostHeaderValue(Url url, u16 port) {
+		bool isDefault = (url.scheme == "http" && port == HTTP_DEFAULT_PORT) || (url.scheme == "https" && port == HTTPS_DEFAULT_PORT);
+		string hostPart = url.host.contains(":") ? f"[{url.host}]" : url.host;
+		return isDefault ? hostPart : f"{hostPart}:{port}";
+	}
+
+	/// Copies caller headers while stripping hop-by-hop framing headers (`Host`, `Content-Length`, `Transfer-Encoding`) and optionally sensitive credentials.
+	public static HttpHeaders copyAndSanitizeHeaders(HttpHeaders? src, bool stripSensitive) {
+		HttpHeaders out = HttpHeaders();
+		if (src == null) {
+			return out;
+		}
+		for entry in src.entries() {
+			var (k, v) = entry;
+			string low = k.toLowerAscii();
+			if (low == "host" || low == "content-length" || low == "transfer-encoding") {
+				continue;
+			}
+			if (stripSensitive && (low == "authorization" || low == "proxy-authorization" || low == "cookie")) {
+				continue;
+			}
+			out.add(k, v);
+		}
+		return out;
+	}
+
+	/// Encodes a complete HTTP/1.1 wire request and returns `(wireBytes, addedAcceptEncoding)`.
+	public static (MemoryRange<u8>, bool) buildWireRequest(HttpMethod method, Url url, u16 port, MemoryRange<u8>? body, HttpHeaders? baseHeaders, HttpClientConfig config) {
+		HttpHeaders reqHeaders = HttpFraming.copyAndSanitizeHeaders(baseHeaders, false);
+		reqHeaders.set("Host", HttpFraming.hostHeaderValue(url, port));
+		if (!reqHeaders.has("Connection")) {
+			reqHeaders.set("Connection", "close");
+		}
+		if (!reqHeaders.has("User-Agent") && !config.userAgent.isEmpty) {
+			reqHeaders.set("User-Agent", config.userAgent);
+		}
+		if (!reqHeaders.has("Accept")) {
+			reqHeaders.set("Accept", "*/*");
+		}
+		bool addedAcceptEncoding = false;
+		if (config.autoDecompress && !reqHeaders.has("Accept-Encoding")) {
+			reqHeaders.set("Accept-Encoding", "gzip, deflate");
+			addedAcceptEncoding = true;
+		}
+		HttpRequest req = HttpRequest(method, HttpFraming.requestTargetFromUrl(url), reqHeaders, body, "HTTP/1.1");
+		return (HttpCodec.encodeRequest(req, false), addedAcceptEncoding);
 	}
 
 	/// Decompresses `resp.body` across all `Content-Encoding` headers (`gzip`, `deflate`, `br`) with strict depth (`<= 4`) and `maxOutputBytes` bomb caps.

@@ -1,5 +1,0 @@
-//! Thin fallback HTTP/HTTPS transport backend shim (`HttpTransportFallback`).
-
-@render("file",
-	body = "//! Generated fallback HTTP/HTTPS transport backend shim. Do not edit.\n\nimport Library.Net.HttpTransportFallback;\n\nclass PlatformHttpTransportSession extends FallbackHttpTransportSession {{\n\tPlatformHttpTransportSession() {{ super(); }}\n}}\n")
-render file;

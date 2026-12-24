@@ -110,7 +110,7 @@ public class TrustStore implements ICertificateVerifier {
 
 	private static TrustStore loadStrictEnvDir(string envName, string dirList) {
 		TrustStore store = TrustStore();
-		Vector<string> dirs = dirList.split(":");
+		Vector<string> dirs = dirList.split(PlatformInfo.current().listSep);
 		for rawDir in dirs {
 			string d = rawDir.trim();
 			if (d.isEmpty) {

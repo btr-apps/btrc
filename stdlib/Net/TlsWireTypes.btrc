@@ -66,7 +66,7 @@ class TlsCursor {
 }
 
 /// Decoded RFC 8446 `ServerHello` / `HelloRetryRequest`.
-class ParsedServerHello {
+struct ParsedServerHello {
 	MemoryRange<u8> random;
 	MemoryRange<u8> legacySessionIdEcho;
 	TlsCipherSuite cipherSuite;
@@ -87,7 +87,7 @@ class ParsedServerHello {
 }
 
 /// Decoded RFC 8446 `ClientHello`.
-class ParsedClientHello {
+struct ParsedClientHello {
 	MemoryRange<u8> legacySessionId;
 	Vector<u16> cipherSuites;
 	string serverName;
@@ -118,7 +118,7 @@ class ParsedClientHello {
 }
 
 /// Decoded RFC 8446 `EncryptedExtensions`.
-class ParsedEncryptedExtensions {
+struct ParsedEncryptedExtensions {
 	string alpnProtocol;
 	bool serverNameAcked;
 
@@ -129,7 +129,7 @@ class ParsedEncryptedExtensions {
 }
 
 /// Decoded RFC 8446 `Certificate` message including optional leaf OCSP stapled response.
-class ParsedCertificateMsg {
+struct ParsedCertificateMsg {
 	MemoryRange<u8> requestContext;
 	Vector<MemoryRange<u8>> certsDer;
 	MemoryRange<u8>? leafOcspResponse;
@@ -142,7 +142,7 @@ class ParsedCertificateMsg {
 }
 
 /// Decoded RFC 8446 `CertificateRequest` message.
-class ParsedCertificateRequest {
+struct ParsedCertificateRequest {
 	MemoryRange<u8> requestContext;
 	Vector<TlsSignatureScheme> sigSchemes;
 
@@ -153,7 +153,7 @@ class ParsedCertificateRequest {
 }
 
 /// Decoded RFC 8446 `NewSessionTicket` message.
-class ParsedNewSessionTicket {
+struct ParsedNewSessionTicket {
 	u32 lifetimeSeconds;
 	u32 ageAdd;
 	MemoryRange<u8> nonce;

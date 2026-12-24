@@ -127,12 +127,12 @@ void validateRequestToken(string s, string fieldName) {
 	}
 }
 
-class HttpHeader {
+struct HttpHeader {
 	public string name;
 	public string lowerName;
 	public string value;
 
-	public HttpHeader(string name, string lowerName, string value) {
+	@inline @noThrow public HttpHeader(string name, string lowerName, string value) {
 		self.name = name;
 		self.lowerName = lowerName;
 		self.value = value;

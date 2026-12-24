@@ -24,13 +24,13 @@ template = "tables/tls_wire_emit.btrd"
 module = "Library.Net.HttpTransportBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
 schema = ["tables/net_backend.btrd"]
-template = "tables/http_transport_posix.btrd"
+template = "tables/http_transport_native.btrd"
 
 [[generate]]
 module = "Library.Net.HttpTransportBackend"
-os = ["windows", "web"]
+os = ["web"]
 schema = ["tables/net_backend.btrd"]
-template = "tables/http_transport_fallback.btrd"
+template = "tables/http_transport_web.btrd"
 
 [[generate]]
 module = "Library.Net.UnixSocketHooks"
@@ -88,8 +88,16 @@ modules = [
 	"TlsRecord.btrc",
 	"Tls.btrc",
 	"TlsServer.btrc",
-	"HttpTransportPosix.btrc",
+	"HttpTransportNative.btrc",
 ]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android", "web"]
+modules = ["HttpClient.btrc"]
+
+[[platform.modules]]
+os = ["web"]
+modules = ["HttpTransportWeb.btrc"]
 
 [[platform.modules]]
 os = ["macos"]
@@ -105,7 +113,23 @@ modules = ["UnixOsLinux.btrc", "NetOsLinux.btrc"]
 
 [[platform.modules]]
 os = ["windows", "web"]
-modules = ["FallbackUnixSocket.btrc", "HttpTransportFallback.btrc"]
+modules = ["FallbackUnixSocket.btrc"]
+
+[[native.bindings]]
+module = "Library.Net.RawWebFetch"
+os = ["web"]
+conventions = "web"
+idl = ["tables/fetch.webidl"]
+symbols = [
+	"FetchApi.createHeaders",
+	"FetchApi.fetch",
+	"FetchHeaders.append",
+	"FetchHeaders.entriesFlat",
+	"FetchResponse.status",
+	"FetchResponse.statusText",
+	"FetchResponse.headers",
+	"FetchResponse.bytes",
+]
 
 [[native.bindings]]
 module = "Library.Net.RawNet"

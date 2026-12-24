@@ -9,13 +9,13 @@ const i64 X509_MAX_CHAIN_DEPTH = 16;
 const i64 X509_MAX_SIG_VERIFIES = 64;
 
 /// Structured result returned by `X509Chain.verify`.
-public class X509VerifyResult {
+public struct X509VerifyResult {
 	/// Verification status (`X509VerifyStatus.Valid` on success).
 	public X509VerifyStatus status;
 	/// Human-readable diagnostic message.
 	public string detail;
 
-	public X509VerifyResult(X509VerifyStatus status, string detail) {
+	@inline @noThrow public X509VerifyResult(X509VerifyStatus status, string detail) {
 		self.status = status;
 		self.detail = detail;
 	}

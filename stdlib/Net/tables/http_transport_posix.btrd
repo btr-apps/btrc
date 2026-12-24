@@ -1,5 +1,0 @@
-//! Thin POSIX HTTP/HTTPS transport backend shim (`HttpTransportPosix`).
-
-@render("file",
-	body = "//! Generated POSIX HTTP/HTTPS transport backend shim. Do not edit.\n\nimport Library.Net.HttpTransportPosix;\n\nclass PlatformHttpTransportSession extends PosixHttpTransportSession {{\n\tPlatformHttpTransportSession() {{ super(); }}\n}}\n")
-render file;

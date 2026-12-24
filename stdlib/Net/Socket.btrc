@@ -12,27 +12,30 @@ import Library.System.Error;
 const i64 SOCKADDR_DATA_BYTES = 14;
 const u32 SOCKADDR_IN_SIZE = 16;
 const i64 NANOS_PER_MS = 1000000;
+const u64 SOCKADDR_HASH_GAMMA = 0x9E3779B97F4A7C15;
+const u64 SOCKADDR_SPLITMIX_MUL1 = 0xBF58476D1CE4E5B9;
+const u64 SOCKADDR_SPLITMIX_MUL2 = 0x94D049BB133111EB;
 
 /// Direction to shut down on a connected socket.
 public enum ShutdownMode : i32 { Read = 0, Write = 1, Both = 2 }
 
-/// IP endpoint address pairing an IPv4 or IPv6 host address (`IPAddr`) with a 16-bit port number.
-public class SocketAddr implements IFormattable {
+/// IP endpoint value struct pairing an IPv4 or IPv6 host address (`IPAddr`) with a 16-bit port number.
+public struct SocketAddr implements IFormattable, IHashable {
 	public IPAddr addr;
 	public u16 port;
 
-	public SocketAddr(IPAddr addr, u16 port) {
+	@inline @noThrow public SocketAddr(IPAddr addr, u16 port) {
 		self.addr = addr;
 		self.port = port;
 	}
 
 	/// Creates an IPv4 socket endpoint.
-	public static SocketAddr v4(IPv4Addr ip, u16 port) {
+	@inline @realtime public static SocketAddr v4(IPv4Addr ip, u16 port) {
 		return SocketAddr(IPAddr.V4(ip), port);
 	}
 
 	/// Creates an IPv6 socket endpoint.
-	public static SocketAddr v6(IPv6Addr ip, u16 port) {
+	@inline @realtime public static SocketAddr v6(IPv6Addr ip, u16 port) {
 		return SocketAddr(IPAddr.V6(ip), port);
 	}
 
@@ -105,7 +108,7 @@ public class SocketAddr implements IFormattable {
 		}
 	}
 
-	public bool operator ==(SocketAddr other) {
+	@inline @realtime public bool operator ==(SocketAddr other) {
 		if (self.port != other.port) {
 			return false;
 		}
@@ -117,6 +120,21 @@ public class SocketAddr implements IFormattable {
 				IPv6Addr? b6 = other.ipv6;
 				return b6 != null && a6 == b6;
 		}
+	}
+
+	/// Zero-allocation hash code consistent with `operator ==`.
+	@inline @realtime public u64 hashCode() {
+		u64 addrHash = 0;
+		switch (self.addr) {
+			case IPAddr.V4(a4):
+				addrHash = a4.hashCode() ^ 0x1;
+			case IPAddr.V6(a6):
+				addrHash = a6.hashCode() ^ 0x2;
+		}
+		u64 h = addrHash ^ ((u64(self.port) + SOCKADDR_HASH_GAMMA) + (addrHash << 6) + (addrHash >> 2));
+		h = (h ^ (h >> 30)) * SOCKADDR_SPLITMIX_MUL1;
+		h = (h ^ (h >> 27)) * SOCKADDR_SPLITMIX_MUL2;
+		return h ^ (h >> 31);
 	}
 
 	/// Encodes an IPv4 `SocketAddr` into a POSIX `struct sockaddr` record.

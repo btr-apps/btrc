@@ -1,0 +1,49 @@
+//! HttpTransportWeb: WHATWG Fetch API (`RawWebFetch`) HTTP/HTTPS transport adapter for `target = "web"`.
+
+import Library.Net.Http;
+import Library.Net.HttpFraming;
+import Library.Net.HttpStatus;
+import Library.Net.RawWebFetch;
+import Library.Net.Url;
+
+/// Per-`HttpClient` browser transport session backed directly by the WHATWG Fetch API (`FetchApi.fetch`).
+public class WebHttpTransportSession {
+	public WebHttpTransportSession() {}
+
+	private static string requestUrlString(Url url, u16 port) {
+		StringBuilder sb = StringBuilder();
+		sb.append(url.scheme);
+		sb.append("://");
+		sb.append(HttpFraming.hostHeaderValue(url, port));
+		sb.append(HttpFraming.requestTargetFromUrl(url));
+		return sb.toString();
+	}
+
+	/// Executes one HTTP/HTTPS request through the browser Fetch API (`FetchApi_fetch`).
+	public HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool stripClientAuth = false) {
+		string urlStr = WebHttpTransportSession.requestUrlString(url, port);
+		FetchHeaders reqHeaders = FetchApi_createHeaders();
+		for entry in headers.entries() {
+			var (k, v) = entry;
+			FetchHeaders_append(reqHeaders, k, v);
+		}
+		FetchResponse rawResp = FetchApi_fetch(urlStr, httpMethodName(method), reqHeaders, body, config.followRedirects, config.readTimeoutMs);
+		u16 status = FetchResponse_status(rawResp);
+		if (status == 0) {
+			throw StateError(f"Web Fetch request failed for '{urlStr}' (status 0)");
+		}
+		FetchHeaders rawHeaders = FetchResponse_headers(rawResp);
+		MemoryRange<string> flat = FetchHeaders_entriesFlat(rawHeaders);
+		HttpHeaders respHeaders = HttpHeaders();
+		for (i64 i = 0; i + 1 < flat.length; i += 2) {
+			respHeaders.add(flat[i], flat[i + 1]);
+		}
+		MemoryRange<u8> respBody = method == HttpMethod.Head ? MemoryRange.allocate<u8>(0) : FetchResponse_bytes(rawResp);
+		if (respBody.length > config.maxBodyBytes) {
+			throw FormatError("HTTP response body exceeds maxBodyBytes");
+		}
+		string statusText = FetchResponse_statusText(rawResp);
+		string reason = statusText.isEmpty ? HttpStatus.reasonPhrase(i32(status)) : statusText;
+		return HttpResponse(i32(status), reason, respHeaders, respBody, "HTTP/1.1");
+	}
+}

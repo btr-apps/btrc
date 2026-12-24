@@ -74,18 +74,18 @@ const u32 UNICODE_SURROGATE_MAX = 0xDFFF;
 const u32 UNICODE_MAX_SCALAR = 0x10FFFF;
 
 /// A single decoded X.690 DER TLV element preserving both full raw TLV bytes and value slice.
-public class Asn1Element {
-	/// Raw ASN.1 identifier octet.
-	public u8 tag;
+public struct Asn1Element {
 	/// Complete encoded TLV bytes (`tag || length || content`).
 	public MemoryRange<u8> raw;
 	/// Decoded value bytes (excluding tag and length header).
 	public MemoryRange<u8> content;
 	/// Nesting depth of this element from the document root.
 	public i64 depth;
+	/// Raw ASN.1 identifier octet.
+	public u8 tag;
 
 	/// Creates an `Asn1Element` from its decoded `tag`, `raw` TLV slice, `content` slice, and optional `depth`.
-	public Asn1Element(u8 tag, MemoryRange<u8> raw, MemoryRange<u8> content, i64 depth = 0) {
+	@inline @noThrow public Asn1Element(u8 tag, MemoryRange<u8> raw, MemoryRange<u8> content, i64 depth = 0) {
 		self.tag = tag;
 		self.raw = raw;
 		self.content = content;
@@ -335,14 +335,14 @@ public class Asn1Element {
 }
 
 /// Decoded RFC 7468 PEM block carrying its header label and raw DER payload bytes.
-public class PemBlock {
+public struct PemBlock {
 	/// Label text from `-----BEGIN <label>-----`.
 	public string label;
 	/// Base64-decoded DER payload bytes.
 	public MemoryRange<u8> der;
 
 	/// Creates a `PemBlock`.
-	public PemBlock(string label, MemoryRange<u8> der) {
+	@inline @noThrow public PemBlock(string label, MemoryRange<u8> der) {
 		self.label = label;
 		self.der = der;
 	}
