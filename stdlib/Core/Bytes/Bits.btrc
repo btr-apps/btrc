@@ -1,6 +1,4 @@
-//! Bits: branchless Hacker's Delight bit manipulation utilities backed by `Bytes.BitsTables`.
-
-import Library.Core.Bytes.BitsTables;
+//! Bits: branchless Hacker's Delight bit manipulation utilities.
 
 /// Branchless bit-level operations (`clz`, `ctz`, `popcount`, rotations, swaps, power-of-two helpers).
 public class Bits {
@@ -20,14 +18,9 @@ public class Bits {
 		return i64((v * 0x01010101) >> 24);
 	}
 
-	/// Count of trailing zero bits in a 64-bit unsigned integer (`64` when `x == 0`), using de Bruijn table.
+	/// Count of trailing zero bits in a 64-bit unsigned integer (`64` when `x == 0`).
 	@inline @realtime public static i64 ctz64(u64 x) {
-		if (x == 0) {
-			return 64;
-		}
-		u64 lsb = x & (0 - x);
-		u8 idx = u8((lsb * DEBRUIJN64_MULTIPLIER) >> 58);
-		return deBruijnCtz64(idx);
+		return Bits.popcount64(~x & (x - 1));
 	}
 
 	/// Count of trailing zero bits in a 32-bit unsigned integer (`32` when `x == 0`).
@@ -107,16 +100,22 @@ public class Bits {
 		return (lo << 32) | hi;
 	}
 
-	/// Reverses all 8 bits of `x` using the generated nibble-reversal table.
+	/// Reverses all 8 bits of `x`.
 	@inline @realtime public static u8 bitReverse8(u8 x) {
-		return u8((reverseNibble(u8(x & 15)) << 4) | reverseNibble(u8(x >> 4)));
+		return u8(Bits.bitReverse32(u32(x)) >> 24);
 	}
 
 	/// Reverses all 16 bits of `x`.
 	@inline @realtime public static u16 bitReverse16(u16 x) {
-		u16 lo = u16(Bits.bitReverse8(u8(x & 0xFF)));
-		u16 hi = u16(Bits.bitReverse8(u8(x >> 8)));
-		return u16((lo << 8) | hi);
+		return u16(Bits.bitReverse32(u32(x)) >> 16);
+	}
+
+	/// Reverses all 32 bits of `x`: neighbours, then pairs, then halves of a byte, then the bytes.
+	@inline @realtime public static u32 bitReverse32(u32 x) {
+		u32 v = ((x >> 1) & 0x55555555) | ((x & 0x55555555) << 1);
+		v = ((v >> 2) & 0x33333333) | ((v & 0x33333333) << 2);
+		v = ((v >> 4) & 0x0F0F0F0F) | ((v & 0x0F0F0F0F) << 4);
+		return Bits.bswap32(v);
 	}
 
 	/// Reverses the low `bitCount` bits of `value` (`1..32`; returns `0` if `bitCount` is out of range).
@@ -124,7 +123,6 @@ public class Bits {
 		if (bitCount <= 0 || bitCount > 32) {
 			return 0;
 		}
-		u32 r = (u32(Bits.bitReverse8(u8(value & 0xFF))) << 24) | (u32(Bits.bitReverse8(u8((value >> 8) & 0xFF))) << 16) | (u32(Bits.bitReverse8(u8((value >> 16) & 0xFF))) << 8) | u32(Bits.bitReverse8(u8((value >> 24) & 0xFF)));
-		return r >> u32(32 - bitCount);
+		return Bits.bitReverse32(value) >> u32(32 - bitCount);
 	}
 }
