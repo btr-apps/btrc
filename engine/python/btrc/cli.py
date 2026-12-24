@@ -9,8 +9,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import docs, formatter, ide, jobs, live
-from .build import LANGUAGE, build, executable_on_path
+from . import docs, formatter, ide, jobs, live, manifest, packages
+from .build import LANGUAGE, Inputs, alone, build, executable_on_path
 from .reader import LanguageError
 from .run import BuildError
 from .store import digest
@@ -26,6 +26,9 @@ Commands:
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples
   lsp <pkg>         Run the stdio language server
+  add <pkg> <where> [version]     Depend on the package in a folder, or in a git repository: the version is a tag or
+                    a whole commit, and without one the newest tag like v1.2.3
+  update <pkg> [name [version]]   Take another version of one dependency, or the newest one of each
   watch <pkg>       Watch source files and rebuild on changes
   bundle <pkg>      Build and write distributable outputs + bundle.json into --out DIR
   debug <pkg>       Build with debug profile and launch LLDB with generated init script
@@ -185,6 +188,24 @@ def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
     return subprocess.run(cmd).returncode
 
 
+def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
+    """Changes what a package depends on, while no build of it runs."""
+    from .program import Program
+    root, lock = os.path.realpath(pkg), None
+    if not os.path.isfile(os.path.join(root, manifest.MANIFEST)):
+        raise BuildError("E0004", f"{pkg} has no {manifest.MANIFEST}")
+    try:
+        lock = alone(root)
+        run = Program(root, vals["--store"], 1, Inputs(root, os.path.realpath(vals["--language"])), 0, None)
+        run.identify()
+        run.language, run.stdlib, run.folders = jobs.language(run.base), manifest.stdlib_packages(), {}
+        print("\n".join((packages.add if cmd == "add" else packages.update)(run, *words)))
+    finally:
+        if lock is not None:
+            os.close(lock)
+    return 0
+
+
 def cmd_watch(pkg: str, vals: dict) -> int:
     """Builds again and again. That takes a few milliseconds while no file that the last build read has changed."""
     cycles, limit, said = 0, vals["--max-cycles"], None
@@ -254,6 +275,8 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
             return ide.serve(ws)
         finally:
             ws.shutdown()
+    if cmd == "add" and 2 <= len(rest) <= 3 or cmd == "update" and 1 <= len(rest) <= 3:
+        return cmd_dependencies(cmd, rest[0], rest[1:], vals)
     if cmd == "watch" and len(rest) == 1:
         return cmd_watch(rest[0], vals)
     if cmd == "bundle" and len(rest) == 1:
