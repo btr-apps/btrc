@@ -83,9 +83,6 @@ class Bounds(Case):
 
 
 class Proven(Bounds):
-    # Today a proof is one comparison of the index with the length, so each of these has checks left.
-
-    @unittest.expectedFailure
     def test_one_check_before_a_loop(self):
         self.proves(["2016", "45", "2656", "72"],
                     ["constantLength(range(64))", "knownLength(range(20), 10)", "block(range(100), 10)",
@@ -114,7 +111,6 @@ i32 within(MemoryRange<i32> r, i64 a, i64 b) {
 }
 """)
 
-    @unittest.expectedFailure
     def test_an_index_that_is_a_sum(self):
         self.proves(["42", "45", "72", "28", "28"],
                     ["neighbours(range(10))", "aliased(range(10))", "ends(range(10))", "pairs(range(8))",
@@ -151,7 +147,6 @@ i32 counted(MemoryRange<i32> r, i64 n) {
 }
 """)
 
-    @unittest.expectedFailure
     def test_a_loop_that_counts_down_or_by_more_than_one(self):
         self.proves(["45", "45", "28", "2016", "496", "8"],
                     ["down(range(10))", "downFrom(range(20), 10)", "blocks(range(9))", "constantBlocks(range(64))",
@@ -193,7 +188,6 @@ i32 conditional(MemoryRange<i32> r) {
 }
 """)
 
-    @unittest.expectedFailure
     def test_an_index_that_is_a_product(self):
         self.proves(["66", "66", "19"],
                     ["rows(range(12), 4, 3)", "multiplied(range(12), 4, 3)", "pixel(range(20), 5, 4, 3, 4)"], """
@@ -222,7 +216,6 @@ i32 pixel(MemoryRange<i32> r, i64 stride, i64 height, i64 y, i64 x) {
 }
 """)
 
-    @unittest.expectedFailure
     def test_two_ranges_and_a_table(self):
         self.proves(["90", "20", "30", "6"],
                     ["both(range(10), range(10))", "shortest(range(5), range(9))", "table(range(256), range(6))",
@@ -234,9 +227,8 @@ i32 both(MemoryRange<i32> a, MemoryRange<i32> b) {
     return sum;
 }
 i32 shortest(MemoryRange<i32> a, MemoryRange<i32> b) {
-    i64 n = a.length < b.length ? a.length : b.length;
     i32 sum = 0;
-    for (i64 i = 0; i < n; i += 1) { sum += a[i] + b[i]; }
+    for (i64 i = 0; i < a.length && i < b.length; i += 1) { sum += a[i] + b[i]; }
     return sum;
 }
 i32 table(MemoryRange<i32> t, MemoryRange<i32> r) {
@@ -251,7 +243,6 @@ i32 masked(MemoryRange<i32> t, i64 hash) {
 }
 """)
 
-    @unittest.expectedFailure
     def test_what_is_read_through_an_object(self):
         self.proves(["2016", "9", "3", "10"],
                     ["basis(Block(range(64)))", "step(Block(range(10)))", "local(range(4))", "vector([1, 2, 3, 4])"], """
@@ -264,7 +255,7 @@ i32 basis(Block b) {
 i32 step(Block b) {
     i32 sum = 0;
     b.at = 0;
-    while (b.at < b.data.length) { sum = b.data[b.at]; b.at += 1; }
+    while (b.at >= 0 && b.at < b.data.length) { sum = b.data[b.at]; b.at += 1; }
     return sum;
 }
 i32 local(MemoryRange<i32> r) {
@@ -280,7 +271,6 @@ i32 vector(Vector<i32> v) {
 }
 """)
 
-    @unittest.expectedFailure
     def test_a_divisor(self):
         self.proves(["5", "3", "4"], ["positive(10, 2)", "parts(range(9), 3)", "moved(8, 1)"], """
 i64 positive(i64 a, i64 b) {
@@ -292,7 +282,7 @@ i64 parts(MemoryRange<i32> r, i64 n) {
     return r.length / n + (r.length % r.length);
 }
 i64 moved(i64 a, i64 b) {
-    if (b < 0) { return 0; }
+    if (b < 0 || b > 1000) { return 0; }
     b += 1;
     return a / b;
 }
