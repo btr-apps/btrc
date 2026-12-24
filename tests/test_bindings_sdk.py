@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
-from test_binding_readers import read_c_headers  # noqa: E402
+from test_preprocessor import read_c_headers  # noqa: E402
 from tests.test_bindings import make_package  # noqa: E402
 
 
@@ -185,9 +185,9 @@ class BindingSdkAndCacheTests(unittest.TestCase):
 
             # 2d. `bkey` include-graph topology: moving identical `sub.h` from C11 dir to ObjC dir MUST fail E0144!
             pkg_mv = make_package(tmp, "MoveEdgeApp", {
-                "d1/a.h": '#include "sub.h"\n',
+                "d1/a.h": '#if __has_include("sub.h")\n#include "sub.h"\n#endif\n',
                 "d1/sub.h": "static inline int mv_fn(void) { return 1; }\n",
-                "d2/b.h": '#include "sub.h"\n@interface MvX : NSObject\n@end\n',
+                "d2/b.h": '#if __has_include("sub.h")\n#include "sub.h"\n#endif\n@interface MvX : NSObject\n@end\n',
                 "btrc.toml": (
                     '[[native.bindings]]\nmodule = "MoveEdgeApp.Api"\nconventions = "apple"\n'
                     'header = ["d1/a.h", "d2/b.h"]\nsymbols = ["mv_fn"]\n'

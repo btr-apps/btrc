@@ -1,57 +1,41 @@
-//! Parallel: multi-threaded iteration over collections backing `parallel for`.
+//! Parallel: iteration over collections on all processors, which `parallel for` stands for.
 
-import Library.Core.IError;
 import Library.Core.IIterable;
-import Library.Core.Math;
-import Library.Core.Task;
-import Library.Core.Thread;
+import Library.Core.Pool;
 import Library.Core.Vector;
 
-/// Multi-threaded collection operations.
-public class Parallel {
-	/// Runs `body` on every element of `items` across worker threads, re-throwing the first error if any occurs.
-	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
-		i64 total = items.length;
-		if (total <= 0) {
-			return;
-		}
-		i64 workers = Math.min(total, Thread.cpuCount());
-		if (workers <= 1) {
-			for item in items {
-				body(item);
-			}
-			return;
-		}
-		Vector<T> snap = Vector<T>(total);
+/// The items of a `parallel for` and what it does with each.
+class ParallelItems<T> implements ILoopItems {
+	private Vector<T> all;
+	private @send Function<void(T)> body;
+
+	ParallelItems(IIterable<T> items, @send Function<void(T)> body) {
+		Vector<T> all = Vector<T>(items.length);
 		for item in items {
-			snap.push(item);
+			all.push(item);
 		}
-		i64 chunk = (total + workers - 1) / workers;
-		Vector<VoidTask> tasks = Vector<VoidTask>(workers);
-		for (i64 w = 0; w < workers; w += 1) {
-			i64 start = w * chunk;
-			i64 end = Math.min(total, start + chunk);
-			if (start >= end) {
-				break;
-			}
-			tasks.push(VoidTask.start(() => {
-				for (i64 i = start; i < end; i += 1) {
-					body(snap[i]);
-				}
-			}));
+		self.all = all;
+		self.body = body;
+	}
+
+	@send @range(min = 0) i64 count { get => self.all.length; }
+
+	@send public void run(i64 first, i64 end) {
+		for (i64 i = first; i < end; i += 1) {
+			self.body(self.all[i]);
 		}
-		IError? firstError = null;
-		for task in tasks {
-			try {
-				task.join();
-			} catch (IError err) {
-				if (firstError == null) {
-					firstError = err;
-				}
-			}
-		}
-		if (firstError != null) {
-			throw firstError;
+	}
+}
+
+/// Loops on all processors.
+public class Parallel {
+	/// Runs `body` on every item of `items`, on the threads of the program's pool and on this one, and returns when all are
+	/// done. If items end with an error, the first of them ends the loop with it. The items before it are done then, and
+	/// some of those after it may be.
+	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
+		ParallelItems<T> all = ParallelItems<T>(items, body);
+		if (all.count > 0) {
+			Pool.ofProgram().run(all.count, all);
 		}
 	}
 }

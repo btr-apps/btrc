@@ -46,14 +46,6 @@ public (f64, f64?) queryMainDisplayMetrics() {
 	return (validScale, refreshHz);
 }
 
-class WeakAppKitBackendRef {
-	@weak AppKitBackend? target;
-
-	WeakAppKitBackendRef(AppKitBackend target) {
-		self.target = target;
-	}
-}
-
 /// Owned macOS `NSWindow` + `UiViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
 public class AppKitWindow {
 	private NSView? win;
@@ -640,13 +632,9 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			}
 			if (isInteractiveAppKitControl(kind)) {
 				u64 hCopy = handle;
-				WeakAppKitBackendRef weakSelf = WeakAppKitBackendRef(self);
 				UiActionTarget target = UiActionTarget((u64 _sender) => {
 					try {
-						AppKitBackend? b = weakSelf.target;
-						if (b != null) {
-							b.handleNativeAction(hCopy);
-						}
+						@weak(self)?.handleNativeAction(hCopy);
 					} catch (IError ignored) {}
 				});
 				NSView? targetObj = self.actionTargets.attach(handle, target);

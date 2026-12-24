@@ -16,7 +16,20 @@ syntax enum_kw;
 syntax qualifiers;
 @syntax("restrict", "__restrict", "__restrict__", "register")
 syntax ptr_drop_qual;
-@syntax("extern", "static", "inline", "__inline", "__inline__")
+// What the name of a type says without: `signed long int` is `long`. A `signed char` is another type than `char`.
+@syntax("\\bsigned (?!char\\b)|(?<=ed|ng|rt) int\\b")
+syntax implied;
+// `__attribute__((mode(word)))` gives a type another width. A rule of kind `mode` says which type that is, and
+// without one the type can't be bound.
+@syntax("mode", "__mode__")
+syntax attribute_mode;
+// These make another type of the one that is written: `float` with a `vector_size(16)` holds four of them. A type
+// that has one can't be bound.
+@syntax("vector_size", "__vector_size__", "ext_vector_type", "__ext_vector_type__", "neon_vector_type",
+	"__neon_vector_type__", "neon_polyvector_type", "__neon_polyvector_type__", "matrix_type", "__matrix_type__",
+	"arm_sve_vector_bits", "__arm_sve_vector_bits__", "address_space", "__address_space__")
+syntax attribute_type;
+@syntax("extern", "static", "inline", "__inline", "__inline__", "_Noreturn")
 syntax storage;
 @syntax("__attribute__", "__asm", "__asm__", "__declspec", "_Alignas", "alignas",
 	"__printflike", "__scanflike", "__sized_by", "__counted_by", "__ended_by")
@@ -25,28 +38,19 @@ syntax ignored;
 	"__unavailable", "__unused", "__warn_unused_result", "__result_use_check",
 	"__header_always_inline", "__null_terminated")
 syntax bare_ignored;
-@syntax("include")
-syntax pp_include;
-@syntax("define")
-syntax pp_define;
-@syntax("undef")
-syntax pp_undef;
-@syntax("if")
-syntax pp_if;
-@syntax("ifdef")
-syntax pp_ifdef;
-@syntax("ifndef")
-syntax pp_ifndef;
-@syntax("elif")
-syntax pp_elif;
-@syntax("else")
-syntax pp_else;
-@syntax("endif")
-syntax pp_endif;
-@syntax("defined")
-syntax pp_defined;
-@syntax("__OBJC__", "__cplusplus")
-syntax pp_false;
+// How a C file includes a header of the system, one of the package, and one that may not be there.
+@syntax("#include <{name}>")
+syntax include_system;
+@syntax("#include \"{name}\"")
+syntax include_own;
+@syntax("#if __has_include(<{name}>)\n#include <{name}>\n#endif\n")
+syntax include_if_there;
+// What the compiler of this computer or the one who packaged it may define too, and a compiler for another system doesn't.
+@syntax("TARGET_OS_UEFI", "__OPTIMIZE__", "__SSP_STRONG__", "_FORTIFY_SOURCE", "_LIBCPP_HARDENING_MODE")
+syntax only_here;
+// The macros that say which processor a compiler makes code for.
+@syntax("__x86_64__", "__aarch64__", "__wasm32__", "__i386__", "__arm__", "__riscv")
+syntax processors;
 @syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified", "_Nullable_result")
 syntax nullable;
 @syntax("_Nonnull", "__nonnull", "nonnull", "__nonnull__")
@@ -190,24 +194,20 @@ rule c_named_buffer_pair;
 @map(kind = "out_name", names = "out,result,outValue,outResult,outError,ret,outId,assertionID,existing")
 rule c_out_param_names;
 
-// Base SDK header search locations (relative to `$SDKROOT` or host `/usr/include`).
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/{name}")
-rule c_sdk_usr_include;
-@map(kind = "sdk_path", root = "sdk", pattern = "include/{name}")
-rule c_sdk_include;
-@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/{name}")
-rule c_abs_usr_include;
-// The headers of one processor (`<asm/...>`, and Debian's `<bits/...>`) have a folder of their own. The NDK has one
-// for each processor, and the one of 64-bit Arm phones is read.
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/x86_64-linux-gnu/{name}")
-rule c_sdk_debian_x86_64;
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/aarch64-linux-gnu/{name}")
-rule c_sdk_debian_aarch64;
-@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/aarch64-linux-android/{name}")
-rule c_sdk_ndk_aarch64;
-@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/x86_64-linux-gnu/{name}")
-rule c_abs_debian_x86_64;
-@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/aarch64-linux-gnu/{name}")
-rule c_abs_debian_aarch64;
-@map(kind = "sdk_depth", depth = "6")
-rule c_sdk_depth;
+// The folders with headers in `$SDKROOT`, for a target whose compiler isn't there. The headers of one processor
+// (`<asm/...>`, and Debian's `<bits/...>`) have a folder of their own. The NDK has one for each processor, and the one
+// of 64-bit Arm phones is read.
+@syntax("usr/include", "include", "usr/include/x86_64-linux-gnu", "usr/include/aarch64-linux-gnu",
+	"usr/include/aarch64-linux-android")
+syntax sdk_folders;
+// The systems that a header is for, if only their SDK has it. It says whose headers `$SDKROOT` has.
+@map(kind = "sdk_of", header = "android/api-level.h", systems = "android")
+rule c_sdk_of_android;
+@map(kind = "sdk_of", header = "TargetConditionals.h", systems = "macos,ios,ipados")
+rule c_sdk_of_apple;
+@map(kind = "sdk_of", header = "wasi/api.h", systems = "web")
+rule c_sdk_of_web;
+@map(kind = "sdk_of", header = "windows.h", systems = "windows")
+rule c_sdk_of_windows;
+@map(kind = "sdk_of", header = "features.h", systems = "linux")
+rule c_sdk_of_linux;

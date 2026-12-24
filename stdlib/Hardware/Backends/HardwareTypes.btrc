@@ -1,0 +1,121 @@
+//! Portable cross-platform Hardware I/O provider contracts (`IHidProvider`, `IUsbProvider`)
+//! unifying macOS IOKit, Linux hidraw/usbfs, Windows WinHID/WinUSB and Android usbfs. A system that gives an app no such
+//! devices has a provider whose every operation throws `HardwareUnsupportedError`.
+
+import Library.Hardware.Hid;
+import Library.Hardware.Usb;
+
+/// Longest a bulk transfer waits for the device before a read reports nothing pending and a write fails.
+const u32 USB_TRANSFER_TIMEOUT_MS = 1000;
+
+/// Thrown when the current OS or App Sandbox blocks a raw hardware I/O operation.
+public class HardwareUnsupportedError extends StateError {
+	public HardwareUnsupportedError(string text = "hardware operation not supported on this platform") {
+		super(text);
+	}
+}
+
+/// Thrown when a requested HID or USB hardware device is no longer attached or cannot be matched.
+public class HardwareNotFoundError extends StateError {
+	public HardwareNotFoundError(string text = "hardware device not found") {
+		super(text);
+	}
+}
+
+/// Native OS or virtual hardware backend family.
+public enum HardwareBackendKind : u8 { IoKit = 0, LinuxNative = 1, Win32Native = 2, AndroidNdk = 3, AppleMobile = 4, WebApi = 5, Virtual = 6 }
+
+/// Cross-platform OS HID device enumerator and `IHidTransport` factory.
+public interface IHidProvider {
+	@realtime HardwareBackendKind kind { get; }
+	string name { get; }
+
+	/// Enumerates currently attached HID devices visible to the current OS / sandbox.
+	Vector<HidDeviceInfo> enumerateDevices();
+
+	/// Opens a low-level `IHidTransport` for `info`.
+	IHidTransport openTransport(HidDeviceInfo info);
+
+	/// Opens an owned `@closes` `HidDevice` session for `info`.
+	HidDevice openDevice(HidDeviceInfo info);
+}
+
+/// Cross-platform OS USB device enumerator and `IUsbTransport` factory.
+public interface IUsbProvider {
+	@realtime HardwareBackendKind kind { get; }
+	string name { get; }
+
+	/// Enumerates currently attached USB devices visible to the current OS / sandbox.
+	Vector<UsbDeviceInfo> enumerateDevices();
+
+	/// Opens a low-level `IUsbTransport` for `info`.
+	IUsbTransport openTransport(UsbDeviceInfo info);
+
+	/// Opens an owned `@closes` `UsbDevice` session for `info`.
+	UsbDevice openDevice(UsbDeviceInfo info);
+}
+
+/// HID provider of a system that gives an app no HID devices: every operation throws `HardwareUnsupportedError`.
+public class UnsupportedHidProvider implements IHidProvider {
+	HardwareBackendKind system;
+	string reason;
+
+	public UnsupportedHidProvider(HardwareBackendKind system, string reason) {
+		self.system = system;
+		self.reason = reason;
+	}
+
+	@inline @realtime public HardwareBackendKind kind { get => self.system; }
+	public string name { get => "HID (not supported)"; }
+
+	/// Always throws `HardwareUnsupportedError`.
+	public Vector<HidDeviceInfo> enumerateDevices() {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public IHidTransport openTransport(HidDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public HidDevice openDevice(HidDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+}
+
+/// USB provider of a system that gives an app no USB devices: every operation throws `HardwareUnsupportedError`.
+public class UnsupportedUsbProvider implements IUsbProvider {
+	HardwareBackendKind system;
+	string reason;
+
+	public UnsupportedUsbProvider(HardwareBackendKind system, string reason) {
+		self.system = system;
+		self.reason = reason;
+	}
+
+	@inline @realtime public HardwareBackendKind kind { get => self.system; }
+	public string name { get => "USB (not supported)"; }
+
+	/// Always throws `HardwareUnsupportedError`.
+	public Vector<UsbDeviceInfo> enumerateDevices() {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public IUsbTransport openTransport(UsbDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public UsbDevice openDevice(UsbDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+}
+
+/// Copies `count` bytes of `source` from `offset` on, so that a transport can reuse its own buffer.
+MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset, i64 count) {
+	MemoryRange<u8> copy = MemoryRange.allocate<u8>(count);
+	copy.copyRange(0, source, offset, count);
+	return copy;
+}

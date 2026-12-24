@@ -52,6 +52,7 @@ type Mat4;
 @emit("", helpers = "{member.inlineHelpers}") irreducible inlineMember;
 @emit("", declarations = "const {name}: {type} = {value};") irreducible constant;
 @emit("", staticDecls = "const {enclosing}_q{name}: {type} = {value};") irreducible staticConstant;
+@when(T, gpuTexture) @emit("{enclosing}_qt_{name}: {type}", paramInit = "") irreducible parameter;
 @emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;") irreducible parameter;
 @emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;",
 	defaults = "fn {owner}_qdefault_q{index}() -> {type} {{\n\treturn {value};\n}}")
@@ -167,10 +168,13 @@ irreducible gpuPixel4;
 
 // WGSL-specific statements, conversions, and operators.
 
+@when(T, gpuTexture) @partial irreducible declare;
 @when(T, gpuBuffer) @emit("let {name} = {value};") irreducible declare;
 @emit("var {name}: {type} = {value};") irreducible declare;
+@when(T, gpuTexture) @partial irreducible declareInferred;
 @when(T, gpuBuffer) @emit("let {name} = {value};") irreducible declareInferred;
 @emit("var {name}: {T} = {value};") irreducible declareInferred;
+@when(T, gpuTexture) @partial irreducible declareConstant;
 @when(T, gpuBuffer) @emit("let {name} = {value};") irreducible declareConstant;
 @emit("let {name}: {type} = {value};") irreducible declareConstant;
 @emit("while ({condition}) {body}",
@@ -189,6 +193,7 @@ irreducible forStep;
 @emit("{T}({value})") irreducible numberAs;
 @emit("{To}({value})") irreducible narrow;
 @emit("{To}({value})") irreducible enumToInt;
+@when(V, gpuTexture) @partial irreducible temporaryValue;
 @when(V, gpuBuffer) @emit("{result}", before = "let {name} = {value};") irreducible temporaryValue;
 @emit("{result}", before = "let {name}: {V} = {value};") irreducible temporaryValue;
 
@@ -211,13 +216,15 @@ irreducible and;
 	hoisted = "var cond_q{n}: bool = true;\nif (!({a})) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond_q{n}")
 irreducible or;
-@when(T, gpuBuffer) @partial irreducible conditional;
+@when(T, gpuTexture) @emit("{enclosing}_qt_{name}") irreducible read;
+@emit("{name}") irreducible read;
+@when(T, gpuBuffer, gpuTexture) @partial irreducible conditional;
 @emit("",
 	hoisted = "var cond_q{n}: {ret};\nif ({condition}) {{\n\t{then.before:\n}\n\tcond_q{n} = {then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\tcond_q{n} = {otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond_q{n}", hoistEmpty = "")
 irreducible conditional;
-@when(T, gpuBuffer) @partial irreducible assign;
+@when(T, gpuBuffer, gpuTexture) @partial irreducible assign;
 @emit("{left} = {value}") irreducible assign;
 
 // WGSL negation parens, pointer buffer deref, and stage intrinsics.
@@ -260,3 +267,39 @@ irreducible indexSet;
 @emit("{helper.fpos}") irreducible gpuPixelPosition;
 @emit("workgroupBarrier()") irreducible workgroupBarrier;
 @emit("discard") irreducible discardPixel;
+
+@emit("bitcast<u32>({value})") irreducible float32Bits;
+@emit("bitcast<f32>({bits})") irreducible fromFloat32Bits;
+@emit("true") irreducible regroupsSums;
+@emit("abs({x})") irreducible absF32;
+@emit("floor({x})") irreducible floorF32;
+@emit("ceil({x})") irreducible ceilF32;
+@emit("trunc({x})") irreducible truncF32;
+@emit("round({x})") irreducible roundF32;
+@emit("countOneBits({x})") irreducible countOnesU32;
+@emit("countLeadingZeros({x})") irreducible countLeadingU32;
+@emit("countTrailingZeros({x})") irreducible countTrailingU32;
+@emit("reverseBits({x})") irreducible reverseU32;
+
+// WGSL has no variable that is a texture, only parameters, so a texture's name is its function's and its own.
+@emit("texture_2d<{T}>") type Texture2D;
+@emit("texture_2d_array<{T}>") type Texture2DArray;
+@emit("texture_3d<{T}>") type Texture3D;
+@emit("sampler") type Sampler;
+@emit("", wgslBind = "@group(0) @binding({n}) var {enclosing}_qt_{name}: {type};", wgslInit = "") irreducible gpuTexture2DParam;
+@emit("", wgslBind = "@group(0) @binding({n}) var {enclosing}_qt_{name}: {type};", wgslInit = "") irreducible gpuTexture2DArrayParam;
+@emit("", wgslBind = "@group(0) @binding({n}) var {enclosing}_qt_{name}: {type};", wgslInit = "") irreducible gpuTexture3DParam;
+@emit("", wgslBind = "@group(0) @binding({n}) var {enclosing}_qt_{name}: {type};", wgslInit = "") irreducible gpuSamplerParam;
+@emit("textureLoad({texture}, {at}, {level})") irreducible load2D;
+@emit("textureLoad({texture}, {at}, {layer}, {level})") irreducible load2DArray;
+@emit("textureLoad({texture}, {at}, {level})") irreducible load3D;
+@emit("textureSample({texture}, {sampler}, {at})") irreducible sample2D;
+@emit("textureSample({texture}, {sampler}, {at}, {layer})") irreducible sample2DArray;
+@emit("textureSample({texture}, {sampler}, {at})") irreducible sample3D;
+@emit("textureSampleLevel({texture}, {sampler}, {at}, {level})") irreducible sampleLevel2D;
+@emit("textureSampleLevel({texture}, {sampler}, {at}, {layer}, {level})") irreducible sampleLevel2DArray;
+@emit("textureSampleLevel({texture}, {sampler}, {at}, {level})") irreducible sampleLevel3D;
+@emit("textureDimensions({texture}, {level})") irreducible size2D;
+@emit("textureDimensions({texture}, {level})") irreducible size2DArray;
+@emit("textureDimensions({texture}, {level})") irreducible size3D;
+@emit("textureNumLayers({texture})") irreducible layers2DArray;

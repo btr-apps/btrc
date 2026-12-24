@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tomllib
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
-from . import bind_c, bind_cb, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_pp, bind_scan, conventions, jobs, reader,
+               templates)
 from .bind_classify import Classifier
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import finalize_report, validate_override
@@ -113,59 +116,13 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf
     return active, locks, names, sorted(set(absent_pm)), diags
 
 
-def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Convention, search_dirs: list[Path],
-                     quote_dirs: list[Path] = (), local_depth: int = 8,
-                     sdk_depth: int | None = None) -> tuple[list[Path], list[Path], list]:
-    """Collects transitive `#include` targets, missing/shadowed local candidates, and graph edges."""
-    s_inc, sd = conv.syntax_set("pp_include"), bind_scan.sdk_depth(conv) if sdk_depth is None else sdk_depth
-    visited: dict[tuple[Path, bool], int] = {}
-    idx_of: dict[Path, int] = {}
-    for i, (_, p) in enumerate(roots):
-        idx_of.setdefault(p.resolve(), i)
-    extras, missing, miss_seen, edges = [], [], set(), []
-    stack: list[tuple[Path, bool, int]] = [
-        (p.resolve(), is_sdk, sd if is_sdk else local_depth) for is_sdk, p in reversed(roots)
-    ]
-    while stack:
-        cur, cur_sdk, depth = stack.pop()
-        if visited.get((cur, cur_sdk), -1) >= depth:
-            continue
-        visited[(cur, cur_sdk)] = depth
-        if depth <= 0 or not cur.is_file():
-            continue
-        pidx = idx_of[cur]
-        found: list[tuple[Path, bool, int]] = []
-        for kw, rest in bind_scan._iter_c11_lines(cur.read_text(errors="replace"), conv):
-            if kw not in s_inc or not (im := bind_scan.INC_ARG.match(rest)):
-                continue
-            angled = rest.startswith("<")
-            target, missed, hit_sdk = bind_scan.resolve_header_traced(
-                im.group(1), angled, search_dirs, None if angled else cur.parent, conv,
-                sdk_fallback=True, quote_dirs=quote_dirs)
-            new_m = [c for c in missed if c not in miss_seen]
-            miss_seen.update(new_m)
-            missing.extend(new_m)
-            if target is not None:
-                if target not in idx_of:
-                    idx_of[target] = len(roots) + len(extras)
-                    extras.append(target)
-                child_sdk = hit_sdk or cur_sdk
-                edges.append([pidx, idx_of[target], im.group(1), child_sdk])
-                nxt_depth = min(depth - 1, sd - 1) if child_sdk and not cur_sdk else depth - 1
-                if visited.get((target, child_sdk), -1) < nxt_depth:
-                    found.append((target, child_sdk, nxt_depth))
-        stack.extend(reversed(found))
-    return extras, missing, edges
-
-
-def resolve_inputs(root: str, entry: dict, loaded, flags: list[str]) -> tuple[list[tuple[str, bool, str]], list[str],
-                                                            list[tuple[str, str]], list[str], list, bool, bool, list]:
-    """Resolves headers/jars/idls, recursive `#include`s, conventions, and absent candidate paths."""
-    root_p, files, convs, absent, diags = Path(root), [], [], [], []
+def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
+        list[tuple[str, bool, str]], list[tuple[str, str]], list[str], list, str]:
+    """Resolves headers/jars/idls, conventions, and absent candidate paths. The last result is the system whose SDK is
+    there, if that isn't `target`."""
+    root_p, files, convs, absent, diags, other = Path(root), [], [], [], [], ""
     mod = entry.get("module", "<unnamed>")
-    has_sdk, has_local_c = bool(entry.get("sdk-header")), bool(entry.get("header"))
     inc_dirs = [root_p / d for d in entry.get("include-dirs", [])]
-    quote_dirs = [root_p] if has_local_c else []
     if cf := entry.get("conventions-file", ""):
         p = (root_p / cf).resolve()
         if p.is_file():
@@ -181,25 +138,18 @@ def resolve_inputs(root: str, entry: dict, loaded, flags: list[str]) -> tuple[li
     except reader.LanguageError as err:
         diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: {err}"])
     if conv is not None:
-        conv = conv.compiled_with(flags)
         allowed = (("sdk-header", "header") if conv.reader == "c"
                    else (("jar", "sdk-jar") if conv.reader == "java" else ("idl",)))
         for k in ("sdk-header", "header", "jar", "sdk-jar", "idl"):
             if entry.get(k) and k not in allowed:
                 diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: '{k}' is not valid for '{conv.reader}' conventions"])
     if diags:
-        return files, [], convs, sorted(set(absent)), [[], []], has_sdk, has_local_c, diags
-    for key_name, is_sdk in (("sdk-header", True), ("header", False)):
-        for h in entry.get(key_name, []):
-            p, missed, _ = bind_scan.resolve_header_traced(
-                h, is_sdk, inc_dirs, None if is_sdk else root_p, conv, quote_dirs=quote_dirs)
-            absent.extend(str(c) for c in missed)
-            if p is None:
-                cands = bind_scan.header_candidates(h, is_sdk, inc_dirs, None if is_sdk else root_p, conv, quote_dirs)
-                absent.extend(str(c) for c in cands)
-                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate {key_name} '{h}'"])
-            else:
-                files.append((h, is_sdk, str(p)))
+        return files, convs, sorted(set(absent)), diags, other
+    if conv.reader == "c":  # the C compiler finds the headers
+        files = [(name, is_sdk, "") for key, is_sdk in (("sdk-header", True), ("header", False))
+                 for name in entry.get(key, [])]
+        other = bind_scan.system_of_headers(conv, target, active_os(conventions.load_surface(loaded)))
+        return files, convs, [], [], other if other != target else ""
     for key_name in ("jar", "idl"):
         for rel in entry.get(key_name, []):
             try:
@@ -235,27 +185,78 @@ def resolve_inputs(root: str, entry: dict, loaded, flags: list[str]) -> tuple[li
         else:
             absent.append(str(raw_p))
             diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate sdk-jar '{rel}'"])
-    extras, edges = [], []
-    if not diags and (has_sdk or has_local_c) and conv is not None and conv.reader == "c":
-        roots = [(is_sdk, Path(real)) for _, is_sdk, real in files]
-        found_ex, missing_ex, edges = collect_includes(roots, conv, inc_dirs, quote_dirs)
-        extras = [str(p) for p in found_ex]
-        absent.extend(str(p) for p in missing_ex)
-    seen_roots: dict[str, int] = {}
-    root_ids = [seen_roots.setdefault(real, len(seen_roots)) for _, _, real in files]
-    return files, extras, convs, sorted(set(absent)), [root_ids, edges], has_sdk, has_local_c, diags
+    return files, convs, sorted(set(absent)), diags, other
+
+
+def sdk_note(target: str, other: str) -> str:
+    """Says after an error of the headers which ones were there."""
+    sdk = os.environ.get("SDKROOT", "")
+    return ("" if not other else f" (SDKROOT needs the SDK of {target}, and {sdk} has the headers of {other})" if sdk
+            else f" (SDKROOT isn't set, and needs the SDK of {target})")
+
+
+def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type: str,
+           seen: tuple[dict, dict]) -> bind_c.CReader:
+    """Reads the headers of a job as the C compiler for its target does. Without that one, another compiler reads the
+    target's SDK. If only the SDK of another system is there, a header that needs one is read as that system's compiler
+    does: a program can be checked with it, not built."""
+    target, other = job["target"], job["other"]
+    wanted = {*job["symbols"], *(each["name"] for each in job["extras"].get("delegates", ()))}  # no C header has one
+    named = set(re.findall(r"\w+", json.dumps([job["extras"], job["overrides"]])))
+    needs, own = any(is_sdk for _, is_sdk, _ in job["files"]), [*job["quote_dirs"], *job["search_dirs"]]
+    for system in (*[target][:not (other and needs)], *filter(None, [other])):
+        loaded, sources = jobs.language({**job, "target": system}), []
+        flags = job["flags"] if system == target else templates.load(loaded, system).flags_for("")
+        compiler = conv.compiled_for(loaded.targets, system, flags, other * (system == other))
+        folders = [part for d in job["quote_dirs"] for part in ("-iquote", d)]
+        folders += [part for d in job["search_dirs"] for part in ("-isystem", d)]
+        if not (job["native"] if system == target else not os.environ.get("SDKROOT")):
+            flags = compiler.command[1:]
+            folders += bind_scan.sdk_flags(conv, job["cc"], system == (other or target))
+        try:
+            return bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
+                                     named, sources, type_ranges, bool_type)
+        except BindingError as err:
+            missing = isinstance(err, conventions.MissingHeader)
+            if system == other or not (other and missing):
+                said = str(err)
+                if missing and said.startswith(bind_pp.MANIFEST):  # it has the name of a file, and the line in it
+                    name, is_sdk, _ = job["files"][int(said.split(":")[1]) - 1]
+                    said = f"cannot locate {'sdk-' * is_sdk}header '{name}'"
+                raise BindingError(err.code, f"{job['module']}: {said}{sdk_note(target, other)}") from None
+        finally:
+            for source in sources:
+                note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
+
+
+def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: tuple[dict, dict]) -> None:
+    """Notes the files that were read, each with its digest, and the places where a header that one asks for isn't. In
+    the binding's `own` folders that's any header, and in others the ones that `__has_include` names."""
+    folders = [*((each, False) for each in own), *source.folders]
+    asked = {(None, name) for name in names}
+    for path in source.files:
+        text = path.read_bytes()
+        seen[0][path] = digest(text)
+        asks = bind_pp.NAMED if any(path.is_relative_to(each) for each in own) else bind_pp.ASKED
+        asked |= {(path.parent, name.decode(errors="replace")) for name in asks.findall(text)}
+    for near, name in asked:
+        head, _, rest = name.partition("/")
+        for folder, framework in [(near, False)] * (near is not None) + folders:
+            place = folder / f"{head}.framework" / "Headers" / rest if framework else folder / name
+            if place not in seen[1] and not place.exists():
+                seen[1][place] = None
 
 
 def run_bind_job(job: dict) -> bytes:
-    """Cached `"bind"` job: reads foreign declarations, classifies, checks lock, emits safe `.btrc`."""
-    loaded = jobs.language(job)
+    """Cached `"bind"` job: reads foreign declarations, classifies, checks lock, emits safe `.btrc`. It also names
+    the headers that it read, each with its digest, and the places where it looked for one."""
+    loaded, read, absent = jobs.language(job), {}, {}
     surf = conventions.load_surface(loaded)
     try:
         c_specs = [(rel, Path(real)) for rel, real in job.get("conv_files", ())]
         all_convs = conventions.load_conventions(loaded, c_specs)
         if (conv := all_convs.get(job["conventions"])) is None:
             raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
-        conv = conv.compiled_with(job["flags"])
         files = [(name, is_sdk, Path(real)) for name, is_sdk, real in job["files"]]
         type_ranges = {name: (t.lowest, t.highest) for name, t in loaded.types.items()
                        if t.lowest is not None and t.highest is not None and t.mantissa is None}
@@ -263,11 +264,8 @@ def run_bind_job(job: dict) -> bytes:
         signed_types = frozenset(name for name, (lo, _) in type_ranges.items() if lo < 0)
         byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
         if conv.reader == "c":
-            c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges,
-                                      [Path(d) for d in job.get("quote_dirs", ())], surf.part("module", "rawBool"))
-            for name, is_sdk, real in files:
-                c_reader.read_header(name, real, bind_scan.sdk_depth(conv) if is_sdk else 8, is_sdk)
-            unit = c_reader.unit
+            c_reader = read_c(job, conv, type_ranges, surf.part("module", "rawBool"), (read, absent))
+            conv, unit = c_reader.conv, c_reader.unit
         elif conv.reader == "java":
             unit = bind_foreign.read_java_files(conv, [real for _, _, real in files])
         else:
@@ -291,23 +289,25 @@ def run_bind_job(job: dict) -> bytes:
             signed_types, int_types, float_types, valid_views)
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         expected = job.get("lock_digest", "")
+        made = {"report": classified.report_json, "digest": classified.digest, "diagnostics": []}
         if expected and expected != classified.digest:
             msg = (f"{job['module']}: binding digest mismatch (lock has {expected[:12]}, "
                    f"generated {classified.digest[:12]}; review build/bindings/{job['module']}.report.json)")
-            return json.dumps({
-                "report": classified.report_json, "digest": classified.digest,
-                "diagnostics": [["btrc.lock", 0, 0, "E0145", msg]],
-            }, sort_keys=True).encode()
-        skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
-        source = bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges,
-                                       skip_syn, extra_blocks)
+            made["diagnostics"].append(["btrc.lock", 0, 0, "E0145", msg])
+        else:
+            skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
+            if conv.reader == "c":
+                extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
+                                                        extras_cfg.get("records", ()))
+            made["source"] = bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges,
+                                                   skip_syn, extra_blocks)
+            made["link_flags"] = classified.link_flags
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile) as err:
         code = err.code if isinstance(err, BindingError) else "E0144"
-        return json.dumps({"diagnostics": [["btrc.toml", 0, 0, code, str(err)]]}).encode()
-    return json.dumps({
-        "source": source, "report": classified.report_json, "digest": classified.digest,
-        "link_flags": classified.link_flags, "diagnostics": [],
-    }, sort_keys=True).encode()
+        note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
+        made = {"diagnostics": [["btrc.toml", 0, 0, code, str(err) + note]]}
+    return json.dumps({**made, "files": {str(path): each for path, each in read.items()},
+                       "absent": [str(path) for path in absent]}).encode()
 
 
 def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
@@ -319,50 +319,54 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
                 "deps": [], "absent": [], "link_flags": []}
     if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
-    files, extras, convs, absent, edges, has_sdk, has_local_c, res_diags = resolve_inputs(
-        root, entry, run.language, run.flags)
-    conv_paths = [real for _, real in convs]
+    if (entry.get("sdk-header") or entry.get("header")) and run.inputs.cc is None:
+        why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
+        return {"diagnostics": [["btrc.toml", 0, 0, "E0147", why]], "deps": [], "absent": [], "link_flags": []}
+    known = conventions.load_surface(run.language).part("host", "targets").split(",")
+    target = host if host in known else run.target_name
+    files, convs, absent, res_diags, other = resolve_inputs(root, entry, run.language, target)
+    paths = [real for _, real in convs] + ([] if res_diags else [real for _, _, real in files])
+    run.stamp(paths)
+    digests = yield [("file", p) for p in paths + absent]
     if res_diags:
-        if conv_paths:
-            run.stamp(conv_paths)
-        watch = conv_paths + absent
-        if watch:
-            yield [("file", p) for p in watch]
-        return {"diagnostics": res_diags, "deps": conv_paths, "absent": absent, "link_flags": []}
-    file_paths = [real for _, _, real in files]
-    dep_paths = file_paths + extras + conv_paths
-    run.stamp(dep_paths)
-    dep_digests = yield [("file", p) for p in dep_paths + absent]
-    nf, ne, nc = len(file_paths), len(extras), len(conv_paths)
-    f_digs, e_digs, c_digs = dep_digests[:nf], dep_digests[nf:nf + ne], dep_digests[nf + ne:nf + ne + nc]
+        return {"diagnostics": res_diags, "deps": paths, "absent": absent, "link_flags": []}
+    [tools] = (yield [("toolchain",)]) if run.compiles and run.target.extends else [{}]
+    native = tools.get("ok", not run.target.extends)
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
-    quote_dirs = [root] if has_local_c else []
+    quote_dirs = [root] if entry.get("header") else []
     extras_cfg = {k: entry[k] for k in ("records", "handle-arrays", "callbacks", "delegates",
                                         "com-sinks", "com-calls") if k in entry}
-    job = {**run.base, "module": mod_name, "conventions": entry.get("conventions", ""),
-           "files": files, "conv_files": convs, "search_dirs": custom_inc, "quote_dirs": quote_dirs,
-           "symbols": list(entry.get("symbols", ())), "overrides": dict(entry.get("overrides", {})),
-           "extras": extras_cfg, "lock_digest": lock_expected, "flags": run.flags}
-    logicals = [[name, is_sdk] for name, is_sdk, _ in files]
-    conv_labels = [rel for rel, _ in convs]
-    bkey = key("bind", run.identity, host, run.flags, mod_name, entry.get("conventions", ""), logicals, conv_labels,
-               entry.get("symbols", []), entry.get("overrides", {}), extras_cfg,
-               f_digs, e_digs, c_digs, edges, lock_expected)
-    res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
+    job = {**run.base, "target": target, "other": other, "module": mod_name,
+           "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
+           "search_dirs": custom_inc, "quote_dirs": quote_dirs, "symbols": list(entry.get("symbols", ())),
+           "overrides": dict(entry.get("overrides", {})), "extras": extras_cfg, "lock_digest": lock_expected,
+           "flags": run.flags, "cc": run.inputs.cc, "native": native}
+    bkey = key("bind", run.identity, run.compiler, native, host, run.flags, mod_name, entry_json,
+               [rel for rel, _ in convs], digests, lock_expected, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""), other)
+    found = None
+    while True:  # a result names the headers that it depends on, and counts only for the files that it read
+        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
+        run.stamp([*res["files"], *res["absent"]])
+        last, found = found, (yield [("file", p) for p in [*res["files"], *res["absent"]]])
+        if found in (last, [*res["files"].values(), *(None for _ in res["absent"])]):
+            break
+        bkey = key(bkey, found)
+    paths, absent = sorted({*paths, *res["files"]}), sorted({*absent, *res["absent"]})
     out_dir = Path(bind_dir(run, root))
     rep_path = str(out_dir / f"{mod_name}.report.json")
     if res.get("report"):
         run.write(rep_path, res["report"].encode("utf-8"))
-    if res.get("diagnostics"):
-        return {"diagnostics": res["diagnostics"], "deps": dep_paths, "absent": absent, "link_flags": []}
+    if res["diagnostics"]:
+        return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent, "link_flags": []}
     btrc_path = str(out_dir / f"{mod_name}.{run.language.name}")
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
-    inc_flags = (["-iquote", root] if has_local_c else []) + [f"-I{d}" for d in custom_inc]
-    local_inc = [inc_flags, [list(f_digs) + list(e_digs), edges]] if (has_sdk or has_local_c) else None
-    return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": dep_paths, "absent": absent,
-            "link_flags": res.get("link_flags", []), "local_inc": local_inc, "diagnostics": []}
+    # A library's own headers needn't be strict C11, as the system's needn't.
+    inc_flags = (["-iquote", root] if quote_dirs else []) + [part for d in custom_inc for part in ("-isystem", d)]
+    return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": paths, "absent": absent,
+            "link_flags": res["link_flags"], "diagnostics": [],
+            "local_inc": [inc_flags, found] if entry.get("sdk-header") or quote_dirs else None}
 
 
 def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None):

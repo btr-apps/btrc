@@ -1,6 +1,6 @@
 //! InputMap: genre-agnostic user-defined `u32` action, axis, chord, and per-action input-buffer
 //! layer over `Library.Hardware.Gamepad` plus keyboard and pointer state with `@realtime` ticking.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.InputMap;
 //! import Library.Hardware.Gamepad;
 //! import Library.Hardware.GamepadTables;

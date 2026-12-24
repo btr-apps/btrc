@@ -1,8 +1,8 @@
 //! Files on Windows, by the Win32 calls that take UTF-16 names.
 
-import Interop.Windows.WidePath;
-import Interop.Windows.WideString;
 import Library.Core.Bytes.Bytes;
+import Library.Interop.Windows.WidePath;
+import Library.Interop.Windows.WideString;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FolderBackend;

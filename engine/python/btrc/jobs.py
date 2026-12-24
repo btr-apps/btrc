@@ -10,8 +10,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta, ownership,
-               reader, rules, symbol_table, templates)
+from . import (bounds, changes, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
+               ownership, reader, rules, symbol_table, templates)
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -26,6 +26,10 @@ def _write_cache(cache: Path, data: bytes) -> None:
     tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
     tmp.write_bytes(data)
     os.replace(tmp, cache)
+
+
+NOTHING = {"definition": "", "includes": [], "uses": [], "needs": {},  # what a check has without code
+           "forward": {"sections": {}, "includes": [], "uses": [], "needs": {}}}
 
 
 def language(job: dict) -> loader.Language:
@@ -446,13 +450,13 @@ def check(job: dict) -> bytes:
         ownership.check(checker, checked)
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
+        changes.confirm(checker, checked)
         extra = {"effects": eff} if eff else {}
+        extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if const_static is not None:
             extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
-            forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
-            return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
-                           "diagnostics": [], **extra})
+            return encode({**NOTHING, "diagnostics": [], **extra})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
@@ -461,7 +465,7 @@ def check(job: dict) -> bytes:
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        extra |= {"entries": runs} if runs else {}
+        extra.update({key: found for key, found in (("entries", runs), ("fails", sorted(writer.fails))) if found})
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),

@@ -89,9 +89,8 @@ public class CommandPalette implements IUiWidget {
 		self.listView = lv;
 		host.tree.setGridPlacement(lv.rootHandle, 0, 1, 1, 1);
 
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onTextChanged(search, (u64 _h, string txt) => {
-			ControlHost? liveHost = weakHost.value;
+			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setQuery(liveHost, txt);
 			}

@@ -80,6 +80,15 @@ class LanguageFiles(Case):
                                 language=self.DIFFER, target='\n@emit("{a} != {b}")\nirreducible differ;\n')
         self.assertIn("\tif (one != two) {\n", workspace.c("Hello.Program"))
 
+    def test_a_language_says_how_a_list_of_symbols_starts(self):
+        workspace = self.language()
+        file = workspace.language / "language" / "btrc.btrd"
+        whole = file.read_text()
+        for value in ('"@"', '"("', '"list("'):
+            file.write_text(whole.replace('@list("@(")', f"@list({value})"))
+            self.assertEqual(workspace.build().diagnostics, [
+                "error E0003: language/btrc.btrd:9: @list takes a symbol and then `(`, as in `@list(\"@(\")`"])
+
     def test_a_shorthand_is_a_pattern_and_a_body(self):
         # The body's variable `held` and the program's are different variables.
         workspace = self.prints(["2", "1"], "i32 held = 1;", "i32 other = 2;", "exchange held, other;",
@@ -840,6 +849,22 @@ class LanguageFiles(Case):
         # Unknown --target reports cleanly.
         self.assertEqual(workspace.build(target="missing").diagnostics,
                          ["error E0003: btrc: unknown target 'missing'"])
+
+    def test_a_target_says_which_macros_its_c_compiler_defines(self):
+        for macros, expected in (
+                ('"WIDTH=2", "TWICE(x)=((x) * 2)"', []),
+                ('"WIDTH"', ["btrc.toml: error E0144: Hello.Raw: symbol 'LIMIT' not found in declared headers/sources"]),
+                ('"2=WIDTH"', [f"btrc.toml: error E0144: targets/c.btrd:{TARGET}: @predefined takes macros as `-D` does, not '2=WIDTH'"]),
+                ('"WIDTH=2", 4', [f"btrc.toml: error E0144: targets/c.btrd:{TARGET}: @predefined takes macros as `-D` does, not '4'"])):
+            workspace = self.language()
+            path = workspace.language / "targets" / "c.btrd"
+            path.write_text(path.read_text().replace("@flags(", f"@predefined({macros})\n@flags(", 1))
+            workspace.write("btrc.toml", '[[native.bindings]]\nmodule = "Hello.Raw"\nconventions = "c"\nheader = ["raw.h"]\n'
+                                         'symbols = ["LIMIT"]\n')
+            # The machine's own compiler doesn't have these macros, so it takes the second LIMIT, which no binding can have.
+            workspace.write("raw.h", "#if defined(TWICE) && WIDTH == 2\n#define LIMIT 40\n#else\n#define LIMIT 40.5\n#endif\n")
+            workspace.main("i64 limit = LIMIT();", before="import Hello.Raw;\n\n")
+            self.assertEqual(expected, [line for line in workspace.build().diagnostics if "E0112" not in line])
 
     def test_a_wrong_shorthand_is_refused(self):
         # A body evaluates each expression it is given exactly once. Only a shorthand that is an expression

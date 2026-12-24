@@ -9,10 +9,10 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable
 
 from . import layout, releases
-from .flow_analysis import every
+from .flow_analysis import declared, every
 from .inference import Core
 from .loader import VALUE
-from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
+from .symbol_table import CheckError, TypeParameter, UserType, Word
 
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
@@ -317,8 +317,7 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(handlers, is_caught)
                 walk(item.values[c_idx], is_caught)
                 return
-            if cell_effs and any(p.has("declares") and isinstance(v, Local) and v.boxed
-                                 for p, v in zip(params, item.values)):
+            if cell_effs and any(each.boxed for each in declared(item)):
                 for eff in cell_effs:
                     record(eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:
@@ -348,8 +347,11 @@ def summarize(checker, declaration: Core) -> dict:
                         or not isinstance(val, dict)):
                     continue
                 fn_forbids = val.get("forbids", ())
+                if any(p.takes == "Arguments" for p in params) and set(feat.effects) - set(val.get("effects", ())):
+                    raise CheckError(item.word, "E0136", f"'{feat.label}' takes a function with effect "
+                                                         f"'{feat.effects[0]}', which '{val['name']}' doesn't have")
                 for eff in val.get("effects", ()):
-                    if eff in fn_forbids:
+                    if eff in fn_forbids and eff not in feat.effects:  # only a feature with that effect names it
                         raise CheckError(item.word, "E0136",
                                          f"'{val['name']}' has effect '{eff}', so it can't be called directly")
                 open_ = "names" not in val and val.get("module") and "tag" not in val

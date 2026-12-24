@@ -21,6 +21,12 @@ const u64 I64_MIN_MAGNITUDE = 9223372036854775808;
 
 /// Text: an immutable sequence of UTF-8 bytes. They are in the same block of memory as the string, so making one takes
 /// one allocation. A literal is in static storage and takes none, and a slice shares the bytes of the string it is from.
+///
+/// A string is UTF-8 unless it was cut inside a character by `slice`, built byte by byte with `StringBuilder.appendByte`,
+/// or kept as the system has it by `fromSystemBytes`; each part of it that is no character then counts as one. Comparing,
+/// searching, joining and printing go by the bytes and pass them on as they are. `split("")`, `Regex`, `Unicode` and
+/// `UTF8` go by characters. `JSON.stringify`, `TOML.stringify` and the changes of case and form in `Unicode` write U+FFFD
+/// for such a part, and `JSON.parse` and `TOML.parse` refuse it.
 public class string implements IFormattable, IHashable {
 	string? whole;
 	Address<u8> start;
@@ -108,8 +114,30 @@ public class string implements IFormattable, IHashable {
 		return MemoryRange<u8>(storage, storage.start, self.bytes);
 	}
 
-	/// Builds an owned string by copying the first `length` UTF-8 bytes from `bytes` (defaulting to `bytes.length`).
+	/// Copies the first `length` bytes, or all of them, into a string. Throws `EncodingError` if they are no UTF-8:
+	/// `UTF8.decodeLossy` takes any bytes, and `fromSystemBytes` is for names from the system.
 	@ui public static string fromBytes(MemoryRange<u8> bytes, i64? length = null) {
+		string text = string.copyOf(bytes, length);
+		i64? broken = UTF8.firstBroken(text);
+		if (broken != null) {
+			throw EncodingError(broken);
+		}
+		return text;
+	}
+
+	/// Keeps `bytes` as they are, for a name that the system gives and wants back unchanged: of a file, a folder, a
+	/// symbol or an environment variable. For any other bytes use `fromBytes`, or `UTF8.decodeLossy` if they may be broken.
+	///
+	/// Such a name needn't be UTF-8, so it can hold parts that are no character. It can be compared, joined, sliced and
+	/// given back to the system, and printing sends the bytes as they are. JSON, TOML and UTF-16 get U+FFFD for each
+	/// broken part, so a name read back from them may be another one. To show the name, use
+	/// `UTF8.decodeLossy(name.toBytes())`.
+	@ui public static string fromSystemBytes(MemoryRange<u8> bytes, i64? length = null) {
+		return string.copyOf(bytes, length);
+	}
+
+	/// Copies bytes without a look at them, for `Core` itself where they come from a string or were checked before.
+	@ui static string copyOf(MemoryRange<u8> bytes, i64? length = null) {
 		i64 n = length || bytes.length;
 		if (n < 0 || n > bytes.length) {
 			throw IndexError(n, bytes.length);
@@ -122,8 +150,11 @@ public class string implements IFormattable, IHashable {
 		return text;
 	}
 
-	/// Builds a single-byte string from `byte`.
+	/// The ASCII character `byte` as a string. Throws `EncodingError` for a byte over 127, which is no character alone.
 	public static string fromByte(u8 byte) {
+		if (byte > 127) {
+			throw EncodingError(0);
+		}
 		string text = string.withRoom(1);
 		Memory.initialize(text.start, 0, byte);
 		return text;
