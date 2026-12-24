@@ -122,7 +122,7 @@ public struct RumbleCommand {
 }
 
 /// Which physical button a Linux driver means by the codes of the four face buttons.
-public enum EvdevFaceOrder : u8 {
+enum EvdevFaceOrder : u8 {
 	/// By position, as the kernel documents them: `BTN_NORTH` (0x133) is the top button and `BTN_WEST` (0x134) the left one.
 	Position = 0,
 	/// By the letters on an Xbox pad: the same two codes as `BTN_X`, the left button, and `BTN_Y`, the top one.
@@ -133,7 +133,7 @@ public enum EvdevFaceOrder : u8 {
 
 /// Order in which the Linux driver of a pad sends its face buttons. `xpad`, `hid-steam` and Microsoft's own pads follow the
 /// Xbox letters, and an 8BitDo pad does while it plays an Xbox pad, which `isXInputMode` says.
-@realtime public EvdevFaceOrder evdevFaceOrder(u16 vendorId, bool isXpadDriver = false, bool isXInputMode = true) {
+@realtime EvdevFaceOrder evdevFaceOrder(u16 vendorId, bool isXpadDriver = false, bool isXInputMode = true) {
 	if (isXpadDriver || vendorId == EVDEV_VENDOR_MICROSOFT || vendorId == EVDEV_VENDOR_VALVE) {
 		return EvdevFaceOrder.XboxLetters;
 	}
@@ -148,7 +148,7 @@ const u16 EVDEV_VENDOR_VALVE = 0x28DE;
 const u16 EVDEV_VENDOR_8BITDO = 0x2DC8;
 
 /// The button a Linux `EV_KEY` code is on a pad with `order`, or `null`.
-@noThrow public GamepadButton? evdevButton(i32 code, EvdevFaceOrder order) {
+@noThrow GamepadButton? evdevButton(i32 code, EvdevFaceOrder order) {
 	GamepadButton? button = gamepadButtonFromBackendKey(GamepadBackend.Evdev, GamepadBackendKey.Code(code));
 	// The table names the codes by the Xbox letters.
 	if (button == null || order == EvdevFaceOrder.XboxLetters) {
@@ -169,8 +169,8 @@ const u16 EVDEV_VENDOR_8BITDO = 0x2DC8;
 }
 
 /// `ABS_HAT0X` and `ABS_HAT0Y`, the d-pad of most Linux pads: negative is left and up.
-public const i32 EVDEV_HAT_X = 0x10;
-public const i32 EVDEV_HAT_Y = 0x11;
+const i32 EVDEV_HAT_X = 0x10;
+const i32 EVDEV_HAT_Y = 0x11;
 
 /// Snapshot of a standard gamepad's button bitmask and normalized analog axes. Buttons are named by position after an Xbox pad:
 /// A is the bottom face button, B the right, X the left and Y the top one. A stick is at `(1, 1)` when it points right and up.

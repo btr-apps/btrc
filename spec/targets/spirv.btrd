@@ -187,6 +187,7 @@ helper t_i64;
 @emit("{member}", deref = "{name}") irreducible mutatingMember;
 @emit("", declarations = "(const_glb %v_{name} {value})",
 	declarationsCleanup = "(const_glb %v_{name} (seq {before:\n} {value}))") irreducible constant;
+@emit("") irreducible typeAlias;
 @emit("", staticDecls = "(const_glb %v_{enclosing}_q{name} {value})",
 	staticDeclsCleanup = "(const_glb %v_{enclosing}_q{name} (seq {before:\n} {value}))") irreducible staticConstant;
 @partial irreducible staticField;

@@ -335,6 +335,7 @@ irreducible constant;
 
 @emit("", declarations = "#define {name} (({type}){value})")
 irreducible constant;
+@emit("") irreducible typeAlias;
 
 // Classes. An object is a struct on the heap that starts with what every object starts with, or
 // with the struct of the parent class, which starts with that. `types`, `layouts` and

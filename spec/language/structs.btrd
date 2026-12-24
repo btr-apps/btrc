@@ -96,8 +96,9 @@ Member staticField<T : staticInit>(Type<T> type, @declares Variable<T> name, T v
 ///
 /// Nothing runs at the start of the program, so no field waits for a module that is loaded later. Of two threads that come at
 /// once, one makes the value and the other waits for it. Where making it throws an error, the read does, and the next read
-/// tries again. Every thread can have the value from then on, so nothing can change
-/// it: it can be read, but not assigned, stored in an object or returned. A field that needs its own value ends the program.
+/// tries again. Every thread can have the value from then on, so nothing can change it: it can be read, but not assigned,
+/// stored in an object or returned. A field whose value needs the field itself, or another one that needs it, is an error.
+/// Where only a method that replaces another one shows that, the program ends with a message.
 ///
 /// The first use allocates and can wait, so `@realtime` code can't read such a field. A constant array and a search in it do
 /// the same with no memory and no wait: `const Kind[2] KINDS = [Kind("html", "text/html"), Kind("css", "text/css")];`.
@@ -233,6 +234,21 @@ MemoryRange<T> memoryRangeOfValue<T, N : Number>(FixedArray<T, N> array);
 /// The address of a fixed array's first element.
 @native @irreducible("@arrayStart(array)")
 Address<T> arrayStart<T, N : Number>(@lvalue FixedArray<T, N> array);
+
+/// Fills a variable or a field with zeros: a key or another secret, such as an array in an object. No C compiler leaves it
+/// out, also where nothing reads the memory again. It allocates nothing and raises nothing, so a destructor can use it:
+///
+///     ~Cipher() {
+///         @wipe(self.state);
+///     }
+///
+/// `MemoryRange.wipe()` does it for memory that has a range.
+@irreducible("@wipe(place)")
+void wipe<T : bitwise>(@lvalue T place);
+
+/// The same for `length` bytes at an address.
+@native @irreducible("@wipeBytes(start, length)")
+void wipeBytes(Address<u8> start, i64 length);
 
 /// What keeps an array for its ranges, supplied by the prelude.
 @prelude(Library.Core.MemoryRange.ArrayPin)
