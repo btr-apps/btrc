@@ -19,11 +19,7 @@ const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
 	memory.setCb(size);
 	GetProcessMemoryInfo(process, memory, size);
 
-	WinProcFileTime started = WinProcFileTime();
-	WinProcFileTime ended = WinProcFileTime();
-	WinProcFileTime kernel = WinProcFileTime();
-	WinProcFileTime user = WinProcFileTime();
-	GetProcessTimes(process, started, ended, kernel, user);
-	u64 units = filetimeUnits(kernel.low(), kernel.high()) + filetimeUnits(user.low(), user.high());
+	var (_, _, kernel, user) = GetProcessTimes(process);
+	u64 units = filetimeUnits(kernel.low, kernel.high) + filetimeUnits(user.low, user.high);
 	return (memory.workingSetSize(), memory.peakWorkingSetSize(), Math.satMul(i64(units), WIN32_NANOS_PER_100NS_UNIT));
 }

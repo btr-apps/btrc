@@ -2,11 +2,11 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
+import Interop.Posix.RawStat;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FileBackend;
 import Library.System.MappedFile;
-import Library.System.RawFileStat;
 import Library.System.RawPosix;
 import Library.System.RawPosixMmap;
 
@@ -39,9 +39,7 @@ MappedFile platformMapFile(string path) {
 	try {
 		FileDescriptor fd = FileDescriptor(open(path, i32(O_RDONLY() | O_CLOEXEC()), 0));
 		try {
-			FileStat stat = FileStat();
-			fstat(fd.raw(), stat);
-			FileInfo info = posixInfo(stat);
+			FileInfo info = posixInfo(fstat(fd.raw()));
 			if (info.isDirectory) {
 				throw SystemError(SystemErrorKind.IsDirectory, i32(EISDIR()), "MappedFile.openReadOnly", path, "cannot memory-map a directory");
 			}

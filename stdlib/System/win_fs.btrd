@@ -28,3 +28,6 @@ handle win_fs_security_id;
 @map(pattern = "^PACL$", name = "WinAccessList", ownership = "borrowed",
 	rawType = "Address<u8>", cType = "PACL", recTag = "*")
 handle win_fs_access_list;
+
+@map(kind = "enum_scalar", foreign = "GET_FILEEX_INFO_LEVELS", to = "i32")
+rule win_fs_info_level;

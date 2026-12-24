@@ -3,12 +3,12 @@
 import Interop.Posix.Fd;
 import Interop.Posix.Process;
 import Interop.Posix.Raw;
+import Interop.Posix.RawStat;
 import Library.System.Clock;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FileSync;
 import Library.System.Path;
-import Library.System.RawFileStat;
 import Library.System.RawFolder;
 import Library.System.RawPosix;
 
@@ -65,23 +65,20 @@ class PosixFolder {
 
 	/// What `name` is, without following it when it is a link, or `null` when there is no such name.
 	FileStat? stat(string name) {
-		FileStat info = FileStat();
 		try {
-			fstatat(self.fd.raw(), name, info, i32(AT_SYMLINK_NOFOLLOW()));
+			return fstatat(self.fd.raw(), name, i32(AT_SYMLINK_NOFOLLOW()));
 		} catch (PlatformError e) {
 			if (e.code == i32(ENOENT())) {
 				return null;
 			}
 			throw e;
 		}
-		return info;
 	}
 
 	/// The folder's identity, which its name doesn't change.
 	FileId id() {
-		FileStat info = FileStat();
-		fstat(self.fd.raw(), info);
-		return FileId(info.device(), info.file());
+		FileStat info = fstat(self.fd.raw());
+		return FileId(info.device, info.file);
 	}
 
 	/// The names in the folder, without `.` and `..`.
@@ -175,7 +172,7 @@ class PosixFolder {
 }
 
 @inline bool isKind(FileStat info, i64 kind) {
-	return (info.mode() & u32(S_IFMT())) == u32(kind);
+	return (info.mode & u32(S_IFMT())) == u32(kind);
 }
 
 /// Whether this program may not do what it asked for.
@@ -308,15 +305,14 @@ class PosixTempFile {
 /// Gives a new file the owner, group and permission bits of the file it replaces. Without the right to keep the group, the
 /// group gets what everyone else has, because the bits were meant for other people.
 void keepOwnerAndMode(i32 fd, FileStat old, u32? mode) {
-	u32 bits = old.mode() & PERMISSION_BITS;
-	FileStat own = FileStat();
-	fstat(fd, own);
-	if (own.uid() != old.uid() || own.gid() != old.gid()) {
+	u32 bits = old.mode & PERMISSION_BITS;
+	FileStat own = fstat(fd);
+	if (own.uid != old.uid || own.gid != old.gid) {
 		try {
-			fchown(fd, old.uid(), old.gid());
+			fchown(fd, old.uid, old.gid);
 		} catch (PlatformError noOwner) {
 			try {
-				fchown(fd, KEEP_OWNER, old.gid());
+				fchown(fd, KEEP_OWNER, old.gid);
 			} catch (PlatformError noGroup) {
 				bits = (bits & ~GROUP_BITS) | ((bits & OTHER_BITS) << 3);
 			}

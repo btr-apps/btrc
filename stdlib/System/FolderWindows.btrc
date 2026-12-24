@@ -28,9 +28,7 @@ class WinFolder {
 	WinFolder(@closes WinHandle handle, string path) {
 		self.handle = handle;
 		self.path = path;
-		WinByHandleFileInfo info = WinByHandleFileInfo();
-		GetFileInformationByHandle(handle, info);
-		self.id = winIdByHandle(info);
+		self.id = winIdByHandle(GetFileInformationByHandle(handle));
 	}
 
 	/// Opens the folder at `path`, or returns `null` if that is a file or a link.
@@ -64,9 +62,7 @@ void winRemoveEntry(string path, FileId? id = null) {
 	try {
 		WinHandle handle = winOpenEntry(path, u32(DELETE() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), winDefaultShareMode());
 		try {
-			WinByHandleFileInfo info = WinByHandleFileInfo();
-			GetFileInformationByHandle(handle, info);
-			if (id != null && winIdByHandle(info) != id) {
+			if (id != null && winIdByHandle(GetFileInformationByHandle(handle)) != id) {
 				throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", path, "something else took the folder's place while it was being removed");
 			}
 			winDelete(handle);
@@ -245,14 +241,12 @@ PlatformFileHandle? winCreateTempFile(string target, u32 mode, u32 attributes) {
 
 /// What a file is that this program may write to. The error is "access denied" for one that is protected against writing.
 WinByHandleFileInfo winAskWritable(string path) {
-	WinByHandleFileInfo info = WinByHandleFileInfo();
 	WinHandle handle = CreateFileW(widePath(path), u32(FILE_WRITE_DATA() | FILE_READ_ATTRIBUTES()), winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 	try {
-		GetFileInformationByHandle(handle, info);
+		return GetFileInformationByHandle(handle);
 	} finally {
 		handle.close();
 	}
-	return info;
 }
 
 /// Gives the file `to` the access list of the file `from`.
@@ -286,7 +280,7 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 		u32 bits = mode || (isNew ? newMode : PRIVATE_FILE_MODE);
 		u32 attributes = (bits & WRITE_BITS) == 0 ? u32(FILE_ATTRIBUTE_READONLY()) : 0;
 		if (old != null) {
-			attributes |= old.fileAttributes() & u32(FILE_ATTRIBUTE_HIDDEN() | FILE_ATTRIBUTE_SYSTEM() | FILE_ATTRIBUTE_ENCRYPTED() | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED());
+			attributes |= old.fileAttributes & u32(FILE_ATTRIBUTE_HIDDEN() | FILE_ATTRIBUTE_SYSTEM() | FILE_ATTRIBUTE_ENCRYPTED() | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED());
 		}
 		PlatformFileHandle? file = winCreateTempFile(target, isNew ? bits : PRIVATE_FILE_MODE, attributes == 0 ? u32(FILE_ATTRIBUTE_NORMAL()) : attributes);
 		if (file == null) {
@@ -299,7 +293,7 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 				if (mode == null || (mode & GROUP_AND_OTHER_BITS) != 0) {
 					winCopyRights(target, temp);
 				}
-				file.setCreated(old.createdLow(), old.createdHigh());
+				file.setCreated(old.createdLow, old.createdHigh);
 			}
 			MemoryRange<u8>? chunk = next();
 			while (chunk != null) {

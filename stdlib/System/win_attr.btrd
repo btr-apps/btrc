@@ -1,7 +1,0 @@
-//! Package-local Windows `GetFileAttributesExW` convention extending `windows`.
-
-@extends(windows) @reader(c)
-convention win_attr;
-
-@map(kind = "enum_scalar", foreign = "GET_FILEEX_INFO_LEVELS", to = "i32")
-rule win_attr_info_level;

@@ -23,10 +23,10 @@ symbols = [
 	"open", "close", "read", "write", "pread", "pwrite", "lseek", "fsync", "ftruncate",
 	"dup", "dup2", "pipe", "unlink", "rmdir", "symlink", "readlink", "getcwd", "chdir", "isatty",
 	"getpid", "getppid", "getuid", "geteuid", "getgid", "gethostname", "sysconf",
-	"stat", "lstat", "fstat", "mkdir", "chmod",
+	"mkdir", "chmod",
 	"opendir", "readdir",
 	"getenv", "setenv", "unsetenv",
-	"clock_gettime", "nanosleep",
+	"clock_gettime", "usleep",
 	"pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_unlock",
 	"pthread_cond_init", "pthread_cond_destroy", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_wait",
 	"posix_spawn", "posix_spawnp", "waitpid", "waitid", "kill",
@@ -60,8 +60,6 @@ status = "nullErrno"
 [native.bindings.overrides.readdir]
 status = "endErrno"
 
-[native.bindings.overrides.nanosleep.parameters]
-arg1 = "nullable"
 
 [native.bindings.overrides.pthread_mutex_init]
 status = "nonZero"
@@ -110,21 +108,11 @@ arg3 = "nullable"
 
 [native.bindings.overrides.waitpid.parameters]
 arg1 = "out"
+[native.bindings.overrides.clock_gettime.parameters]
+arg1 = "out"
 
 [native.bindings.overrides.poll.parameters]
 arg0 = "nullable"
-
-[[native.bindings.records]]
-name = "StatBuf"
-c-type = "struct stat"
-fields = [
-	{ name = "st_size", btrc = "size", type = "i64", read-only = true },
-	{ name = "st_mode", btrc = "mode", type = "u32", read-only = true },
-	{ name = "st_uid", btrc = "uid", type = "u32", read-only = true },
-	{ name = "st_gid", btrc = "gid", type = "u32", read-only = true },
-	{ name = "st_nlink", btrc = "links", type = "u64", read-only = true },
-	{ name = "st_mtime", btrc = "modifiedSec", type = "i64", read-only = true },
-]
 
 [[native.bindings.records]]
 name = "DirEntry"
@@ -138,6 +126,7 @@ fields = [
 [[native.bindings.records]]
 name = "Timespec"
 c-type = "struct timespec"
+by-value = true
 fields = [
 	{ name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },
 	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
@@ -189,6 +178,93 @@ os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/eventfd.h", "sys/epoll.h", "sys/random.h"]
 symbols = ["eventfd", "EFD_NONBLOCK", "EFD_CLOEXEC", "epoll_create1", "EPOLL_CLOEXEC", "getrandom"]
+
+# File metadata. Only the names of the fields differ between the systems.
+[[native.bindings]]
+module = "Interop.Posix.RawStat"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["sys/stat.h", "sys/param.h", "sys/mount.h"]
+symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+
+[native.bindings.overrides.stat.parameters]
+arg1 = "out"
+[native.bindings.overrides.lstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstatat.parameters]
+arg2 = "out"
+[native.bindings.overrides.statfs.parameters]
+arg1 = "out"
+
+[[native.bindings.records]]
+name = "FileStat"
+c-type = "struct stat"
+by-value = true
+fields = [
+	{ name = "st_size", btrc = "size", type = "i64" },
+	{ name = "st_mode", btrc = "mode", type = "u32" },
+	{ name = "st_uid", btrc = "uid", type = "u32" },
+	{ name = "st_gid", btrc = "gid", type = "u32" },
+	{ name = "st_nlink", btrc = "links", type = "u64" },
+	{ name = "st_dev", btrc = "device", type = "u64" },
+	{ name = "st_ino", btrc = "file", type = "u64" },
+	{ name = "st_mtimespec.tv_sec", btrc = "modifiedSec", type = "i64" },
+	{ name = "st_mtimespec.tv_nsec", btrc = "modifiedNsec", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "VolumeStat"
+c-type = "struct statfs"
+by-value = true
+fields = [
+	{ name = "f_bavail", btrc = "freeBlocks", type = "u64" },
+	{ name = "f_bsize", btrc = "blockSize", type = "u64" },
+]
+
+[[native.bindings]]
+module = "Interop.Posix.RawStat"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/stat.h", "sys/vfs.h"]
+symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+
+[native.bindings.overrides.stat.parameters]
+arg1 = "out"
+[native.bindings.overrides.lstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstat.parameters]
+arg1 = "out"
+[native.bindings.overrides.fstatat.parameters]
+arg2 = "out"
+[native.bindings.overrides.statfs.parameters]
+arg1 = "out"
+
+[[native.bindings.records]]
+name = "FileStat"
+c-type = "struct stat"
+by-value = true
+fields = [
+	{ name = "st_size", btrc = "size", type = "i64" },
+	{ name = "st_mode", btrc = "mode", type = "u32" },
+	{ name = "st_uid", btrc = "uid", type = "u32" },
+	{ name = "st_gid", btrc = "gid", type = "u32" },
+	{ name = "st_nlink", btrc = "links", type = "u64" },
+	{ name = "st_dev", btrc = "device", type = "u64" },
+	{ name = "st_ino", btrc = "file", type = "u64" },
+	{ name = "st_mtim.tv_sec", btrc = "modifiedSec", type = "i64" },
+	{ name = "st_mtim.tv_nsec", btrc = "modifiedNsec", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "VolumeStat"
+c-type = "struct statfs"
+by-value = true
+fields = [
+	{ name = "f_bavail", btrc = "freeBlocks", type = "u64" },
+	{ name = "f_frsize", btrc = "blockSize", type = "u64" },
+]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]

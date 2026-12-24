@@ -5,6 +5,9 @@ import Library.Core.Time.Duration;
 
 const i64 HOST_NAME_BUF_BYTES = 256;
 
+/// The most microseconds that every system's `usleep` takes.
+const i64 LONGEST_USLEEP = 999999;
+
 /// Process ID of the current process.
 public i32 processId() {
 	return getpid();
@@ -78,38 +81,29 @@ public void sendSignal(i32 targetPid, i32 signal) {
 
 /// Monotonic clock timestamp in nanoseconds.
 public i64 monotonicNanos() {
-	Timespec ts = Timespec();
-	clock_gettime(i32(CLOCK_MONOTONIC()), ts);
-	return ts.sec() * NANOS_PER_SECOND + ts.nsec();
+	Timespec now = clock_gettime(i32(CLOCK_MONOTONIC()));
+	return now.sec * NANOS_PER_SECOND + now.nsec;
 }
 
 /// Wall-clock timestamp in nanoseconds since the Unix epoch.
 public i64 wallNanos() {
-	Timespec ts = Timespec();
-	clock_gettime(i32(CLOCK_REALTIME()), ts);
-	return ts.sec() * NANOS_PER_SECOND + ts.nsec();
+	Timespec now = clock_gettime(i32(CLOCK_REALTIME()));
+	return now.sec * NANOS_PER_SECOND + now.nsec;
 }
 
-/// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
+/// Suspends the calling thread for at least `nanos` nanoseconds. A signal that interrupts it doesn't end the wait.
 public void sleepNanos(i64 nanos) {
-	if (nanos <= 0) {
-		return;
-	}
-	Timespec req = Timespec();
-	Timespec rem = Timespec();
-	req.setSec(nanos / NANOS_PER_SECOND);
-	req.setNsec(nanos % NANOS_PER_SECOND);
-	while (true) {
+	i64 deadline = Math.satAdd(monotonicNanos(), nanos);
+	i64 left = nanos;
+	while (left > 0) {
 		try {
-			nanosleep(req, rem);
-			return;
+			usleep(u32(Math.min((left - 1) / NANOS_PER_MICRO + 1, LONGEST_USLEEP)));
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
 				throw e;
 			}
-			req.setSec(rem.sec());
-			req.setNsec(rem.nsec());
 		}
+		left = deadline - monotonicNanos();
 	}
 }
 

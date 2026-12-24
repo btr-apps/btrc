@@ -46,6 +46,12 @@ arg4 = "nullable"
 [native.bindings.overrides.BCryptGenRandom.parameters]
 arg0 = "nullable"
 
+[native.bindings.overrides.GetSystemInfo.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.GetSystemPowerStatus.parameters]
+arg0 = "out"
+
 [native.bindings.overrides.QueryPerformanceCounter.parameters]
 arg0 = "out"
 
@@ -71,17 +77,19 @@ fields = [
 [[native.bindings.records]]
 name = "SystemPowerStatus"
 c-type = "SYSTEM_POWER_STATUS"
+by-value = true
 fields = [
-	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8", read-only = true },
-	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8", read-only = true },
-	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8", read-only = true },
+	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8" },
+	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8" },
+	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8" },
 ]
 
 [[native.bindings.records]]
 name = "SystemInfo"
 c-type = "SYSTEM_INFO"
+by-value = true
 fields = [
-	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32", read-only = true },
+	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32" },
 ]
 
 [[native.bindings.records]]

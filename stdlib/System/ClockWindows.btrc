@@ -58,17 +58,14 @@ i64 platformRealtimeNanos() {
 	return filetimeToUnixNanos(ft.low, ft.high);
 }
 
-/// Suspends the calling thread for at least `nanos` nanoseconds via Win32 `Sleep`.
+/// Suspends the calling thread for at least `nanos` nanoseconds. `Sleep` counts in ticks of the system, so it may return a little
+/// before its time as well as after it.
 void platformSleepNanos(i64 nanos) {
-	if (nanos <= 0) {
-		return;
-	}
-	i64 totalMs = (nanos - 1) / NANOS_PER_MILLI + 1;
-	i64 remaining = totalMs;
-	while (remaining > 0) {
-		i64 chunk = Math.min(remaining, WIN32_MAX_SLEEP_CHUNK_MS);
-		sleepMillis(u32(chunk));
-		remaining -= chunk;
+	i64 deadline = Math.satAdd(platformMonotonicNanos(), nanos);
+	i64 left = nanos;
+	while (left > 0) {
+		sleepMillis(u32(Math.min((left - 1) / NANOS_PER_MILLI + 1, WIN32_MAX_SLEEP_CHUNK_MS)));
+		left = deadline - platformMonotonicNanos();
 	}
 }
 

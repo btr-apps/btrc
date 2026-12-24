@@ -7,7 +7,6 @@ import Library.System.Error;
 import Library.System.File;
 import Library.System.FolderBackend;
 import Library.System.Path;
-import Library.System.RawWinAttr;
 import Library.System.RawWinFs;
 
 const u64 WIN_FILE_EPOCH_DIFF_100NS = 116444736000000000;
@@ -280,13 +279,11 @@ class PlatformFileHandle {
 		if (h == null) {
 			throw StateError("the file is closed");
 		}
-		WinByHandleFileInfo info = WinByHandleFileInfo();
 		try {
-			GetFileInformationByHandle(h, info);
+			return GetFileInformationByHandle(h);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		}
-		return info;
 	}
 
 	FileInfo fileInfo() {
@@ -328,11 +325,11 @@ bool platformFileExists(string path) {
 
 /// The metadata of an open file. The handle followed every link, so this isn't one.
 FileInfo winInfoByHandle(WinByHandleFileInfo info, string path) {
-	return winInfoFromAttrs(info.fileAttributes(), false, info.sizeLow(), info.sizeHigh(), info.writeLow(), info.writeHigh(), path);
+	return winInfoFromAttrs(info.fileAttributes, false, info.sizeLow, info.sizeHigh, info.writeLow, info.writeHigh, path);
 }
 
 FileId winIdByHandle(WinByHandleFileInfo info) {
-	return FileId(u64(info.volume()), (u64(info.indexHigh()) << 32) | u64(info.indexLow()));
+	return FileId(u64(info.volume), (u64(info.indexHigh) << 32) | u64(info.indexLow));
 }
 
 /// Opens a file or folder to ask about it. Without `followLink` that is the link itself.
@@ -342,18 +339,16 @@ WinHandle winOpenToAsk(string path, bool followLink) {
 }
 
 WinByHandleFileInfo winAskFollowing(string path) {
-	WinByHandleFileInfo info = WinByHandleFileInfo();
 	try {
 		WinHandle h = winOpenToAsk(path, true);
 		try {
-			GetFileInformationByHandle(h, info);
+			return GetFileInformationByHandle(h);
 		} finally {
 			h.close();
 		}
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
-	return info;
 }
 
 /// The attributes of an open file or folder, and whether it is a symbolic link or a junction. Other reparse points, such as
@@ -367,9 +362,7 @@ WinByHandleFileInfo winAskFollowing(string path) {
 			throw e;
 		}
 		// The file system, exFAT for example, has no reparse points.
-		WinByHandleFileInfo plain = WinByHandleFileInfo();
-		GetFileInformationByHandle(h, plain);
-		return (plain.fileAttributes(), false);
+		return (GetFileInformationByHandle(h).fileAttributes, false);
 	}
 	u32 attrs = info.attributes();
 	return (attrs, (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0 && (info.reparseTag() & WIN_TAG_NAMES_ANOTHER_FILE) != 0);
@@ -436,7 +429,7 @@ FileInfo platformFileInfo(string path) {
 	}
 	WinFileAttrData attr = WinFileAttrData();
 	try {
-		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr);
+		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr.asView());
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
@@ -459,7 +452,7 @@ FileInfo platformFileLinkInfo(string path) {
 	WinFileAttrData attr = WinFileAttrData();
 	bool isLink = false;
 	try {
-		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr);
+		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr.asView());
 		if ((attr.fileAttributes() & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
 			WinHandle h = winOpenToAsk(path, false);
 			try {
@@ -495,7 +488,7 @@ void platformFileRemove(string path) {
 
 u32 winAttributes(string path) {
 	WinFileAttrData attr = WinFileAttrData();
-	GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr);
+	GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr.asView());
 	return attr.fileAttributes();
 }
 

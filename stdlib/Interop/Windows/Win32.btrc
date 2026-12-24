@@ -55,9 +55,7 @@ public u32 currentThreadId() {
 
 /// Returns the logical processor count reported by `GetSystemInfo`.
 public u32 processorCount() {
-	SystemInfo si = SystemInfo();
-	GetSystemInfo(si);
-	return si.processorCount();
+	return GetSystemInfo().processorCount;
 }
 
 /// Waits on a Win32 kernel handle up to `timeoutMs` milliseconds (`WaitForSingleObject`).
@@ -175,7 +173,6 @@ public struct PowerSnapshot {
 
 /// Queries system AC and battery status via `GetSystemPowerStatus`.
 public PowerSnapshot powerStatus() {
-	SystemPowerStatus st = SystemPowerStatus();
-	GetSystemPowerStatus(st);
-	return PowerSnapshot(st.acLineStatus() == AC_LINE_ONLINE, st.batteryLifePercent());
+	SystemPowerStatus st = GetSystemPowerStatus();
+	return PowerSnapshot(st.acLineStatus == AC_LINE_ONLINE, st.batteryLifePercent);
 }

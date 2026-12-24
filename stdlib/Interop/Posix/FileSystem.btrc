@@ -2,6 +2,7 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
+import Interop.Posix.RawStat;
 
 /// Metadata snapshot of a POSIX filesystem entry.
 public class FileInfo {
@@ -31,8 +32,8 @@ public class FileInfo {
 	@inline public bool isSymlink { get => (self.mode & u32(S_IFMT())) == u32(S_IFLNK()); }
 }
 
-FileInfo infoFromStat(StatBuf buf) {
-	return FileInfo(buf.size(), buf.mode(), buf.uid(), buf.gid(), buf.links(), buf.modifiedSec());
+FileInfo infoFromStat(FileStat buf) {
+	return FileInfo(buf.size, buf.mode, buf.uid, buf.gid, buf.links, buf.modifiedSec);
 }
 
 /// Opens a file with raw POSIX flags and permission mode.
@@ -52,23 +53,17 @@ public FileDescriptor createFile(string path, u32 mode = 0o644) {
 
 /// Reads metadata for `path`, following symbolic links.
 public FileInfo statPath(string path) {
-	StatBuf buf = StatBuf();
-	stat(path, buf);
-	return infoFromStat(buf);
+	return infoFromStat(stat(path));
 }
 
 /// Reads metadata for `path` without following a trailing symbolic link.
 public FileInfo lstatPath(string path) {
-	StatBuf buf = StatBuf();
-	lstat(path, buf);
-	return infoFromStat(buf);
+	return infoFromStat(lstat(path));
 }
 
 /// Reads metadata for an open `FileDescriptor`.
 public FileInfo statFd(FileDescriptor file) {
-	StatBuf buf = StatBuf();
-	fstat(file.raw(), buf);
-	return infoFromStat(buf);
+	return infoFromStat(fstat(file.raw()));
 }
 
 /// Creates a directory at `path` with the given mode (default 0o755).

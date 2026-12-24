@@ -3,11 +3,11 @@
 import Interop.Posix.Fd;
 import Interop.Posix.FileSystem;
 import Interop.Posix.Raw;
+import Interop.Posix.RawStat;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FileSync;
 import Library.System.FolderBackend;
-import Library.System.RawFileStat;
 import Library.System.RawFolder;
 import Library.System.RawPosix;
 
@@ -16,9 +16,9 @@ const i32 POSIX_SEEK_CURRENT = 1;
 const i32 POSIX_SEEK_END = 2;
 
 @inline FileInfo posixInfo(FileStat info) {
-	u32 mode = info.mode();
+	u32 mode = info.mode;
 	u32 kind = mode & u32(S_IFMT());
-	return FileInfo(info.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, info.modifiedSec(), info.uid(), info.modifiedNsec());
+	return FileInfo(info.size, kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, info.modifiedSec, info.uid, info.modifiedNsec);
 }
 
 /// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
@@ -161,13 +161,11 @@ class PlatformFileHandle {
 	}
 
 	private FileStat stat() {
-		FileStat info = FileStat();
 		try {
-			fstat(self.fd.raw(), info);
+			return fstat(self.fd.raw());
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		}
-		return info;
 	}
 
 	FileInfo fileInfo() {
@@ -176,7 +174,7 @@ class PlatformFileHandle {
 
 	FileId fileId() {
 		FileStat info = self.stat();
-		return FileId(info.device(), info.file());
+		return FileId(info.device, info.file);
 	}
 
 	@closes @noThrow void close() {
@@ -185,13 +183,11 @@ class PlatformFileHandle {
 }
 
 FileStat posixStat(string path) {
-	FileStat info = FileStat();
 	try {
-		stat(path, info);
+		return stat(path);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
-	return info;
 }
 
 bool platformFileExists(string path) {
@@ -209,17 +205,15 @@ FileInfo platformFileInfo(string path) {
 
 FileId platformFileId(string path) {
 	FileStat info = posixStat(path);
-	return FileId(info.device(), info.file());
+	return FileId(info.device, info.file);
 }
 
 FileInfo platformFileLinkInfo(string path) {
-	FileStat info = FileStat();
 	try {
-		lstat(path, info);
+		return posixInfo(lstat(path));
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
-	return posixInfo(info);
 }
 
 void platformFileRemove(string path) {
@@ -229,7 +223,7 @@ void platformFileRemove(string path) {
 		// A folder is "is a directory" on Linux and "not permitted" on other systems.
 		FileStat info = FileStat();
 		try {
-			lstat(path, info);
+			info = lstat(path);
 		} catch (PlatformError ignored) {}
 		if (isKind(info, S_IFDIR())) {
 			throw SystemError.fromErrno("unlink", i32(EISDIR()), path);

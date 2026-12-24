@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,8 @@ from pathlib import Path
 
 from btrc import build
 
-TOOL = r"""import Library.System.Directory;
+TOOL = r"""import Library.System.Clock;
+import Library.System.Directory;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
@@ -28,6 +30,7 @@ import Library.System.Path;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
 import Library.System.Terminal;
+import ProcessTool.RawSignal;
 
 /// Fills this much memory and gives it back.
 void useMemory(i64 bytes) {
@@ -50,6 +53,21 @@ void run(string command, string a, string b) {
 		given.fill('x');
 		Console.print(Process.run("cat", stdinData = given).stdout.length);
 		Console.print(Process.runStatus("true", stdinData = given));
+	} else if (command == "sleep") {
+		OnSignal handler = OnSignal((i32 number) => {});
+		try {
+			SignalAction action = SignalAction();
+			action.setHandler(handler);
+			sigaction(i32(SIGUSR1()), action, null);
+			i64 nanos = i64(a.parseI64() || 0);
+			i64 start = Clock.monotonicNanos();
+			Console.print("asleep");
+			Stdio.writeStdout("");
+			Clock.sleepNanos(nanos);
+			Console.print(Clock.monotonicNanos() - start >= nanos);
+		} finally {
+			handler.close();
+		}
 	} else if (command == "memory") {
 		useMemory(200000000);
 		Console.print(ProcessMetrics.sample().rssBytes);
@@ -108,6 +126,28 @@ i32 main() {
 }
 """
 
+# A handler for one signal, which `Library.System` has no call for.
+TOOL_BINDINGS = """[[native.bindings]]
+module = "ProcessTool.RawSignal"
+conventions = "posix"
+sdk-header = ["signal.h"]
+symbols = ["sigaction", "SIGUSR1"]
+[native.bindings.overrides.sigaction]
+status = "errno"
+[native.bindings.overrides.sigaction.parameters]
+arg2 = "nullable"
+
+[[native.bindings.callbacks]]
+name = "OnSignal"
+contextless = true
+params = [{ name = "number", c-type = "int", type = "i32" }]
+
+[[native.bindings.records]]
+name = "SignalAction"
+c-type = "struct sigaction"
+fields = [{ name = "sa_handler", btrc = "setHandler", kind = "callback", callback = "OnSignal", fn-c-type = "void (*)(int)" }]
+"""
+
 
 class TestSystemProcess(unittest.TestCase):
     """Each test has its own `self.dir`. `run_tool` returns the program's output, or `error <kind> <code>`."""
@@ -120,6 +160,7 @@ class TestSystemProcess(unittest.TestCase):
         package.mkdir()
         (package / "package.btrd").write_text(
             "package ProcessTool;\ndependency Library.Core;\ndependency Library.System;\n")
+        (package / "btrc.toml").write_text(TOOL_BINDINGS)
         (package / "Main.btrc").write_text(TOOL)
         result = build.build(package, Path(cls.shared.name) / "store", jobs=4)
         if result.diagnostics:
@@ -192,6 +233,14 @@ class TestSystemProcess(unittest.TestCase):
         self.assertRegex(done.stdout, "^error of kind 11 10$")
 
     # Memory and streams
+
+    def test_a_signal_does_not_shorten_a_sleep(self):
+        child = self.start("sleep", 500_000_000)
+        self.assertEqual(child.stdout.readline(), "asleep\n")
+        for _ in range(5):
+            time.sleep(0.03)
+            child.send_signal(signal.SIGUSR1)
+        self.assertEqual(child.communicate(timeout=60), ("true\n", ""))
 
     def test_memory_that_was_given_back_no_longer_counts(self):
         self.assertLess(int(self.run_tool("memory", "")), 150_000_000)

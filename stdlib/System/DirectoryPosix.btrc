@@ -2,8 +2,8 @@
 
 import Interop.Posix.FileSystem;
 import Interop.Posix.Process;
+import Interop.Posix.RawStat;
 import Library.System.Error;
-import Library.System.RawFileStat;
 
 Vector<string> platformListDirectory(string path) {
 	try {
@@ -46,13 +46,12 @@ void platformSetCurrentDirectory(string path) {
 }
 
 i64 platformFreeBytes(string path) {
-	VolumeStat info = VolumeStat();
 	try {
-		statfs(path, info);
+		VolumeStat info = statfs(path);
+		return Math.satMul(i64(info.freeBlocks), i64(info.blockSize));
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
-	return Math.satMul(i64(info.freeBlocks()), i64(info.blockSize()));
 }
 
 i32 platformDirCurrentPid() {
