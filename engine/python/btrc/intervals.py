@@ -125,7 +125,7 @@ def expr_key(node, checker):
 def field(node: Core) -> tuple[Core | None, str]:
     """The object that a node reads a field of, and the field's name."""
     parameters = node.feature.parameters
-    name = next((v.text for p, v in zip(parameters, node.values) if p.takes == "Field" and p.has("memberOf")), "")
+    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
     return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
