@@ -630,7 +630,7 @@ annotation callable;
 annotation weak;
 
 /// Marks a `@memberOf` `Field` parameter as a dynamically sized element buffer whose reference-counted
-/// elements the cycle collector visits alongside strong fields.
+/// elements are to the object what its strong fields are.
 @on(Field)
 annotation trace;
 
@@ -638,6 +638,10 @@ annotation trace;
 /// marks a parameter as taking over the caller's resource obligation.
 @on(feature)
 annotation closes;
+
+/// Marks a feature around a parameter whose argument the function reads itself: a call makes a closure of it.
+@on(feature)
+annotation lazy;
 
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).
@@ -686,8 +690,9 @@ annotation components;
 @on(Number)
 annotation negative;
 
-/// The new variable is a constant: no code can assign to it.
-@on(Variable)
+/// The new variable is a constant: no code can assign to it. On a feature that wraps a member: the member is a field
+/// that only the constructors of its own type set.
+@on(Variable, feature)
 annotation immutable;
 
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed

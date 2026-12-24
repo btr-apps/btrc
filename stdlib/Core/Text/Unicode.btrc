@@ -9,7 +9,12 @@ import Library.Core.Vector;
 /// Unicode General Category values (`Cn` through `Co`).
 public enum UnicodeCategory : u8 { Cn = 0, Lu = 1, Ll = 2, Lt = 3, Lm = 4, Lo = 5, Mn = 6, Mc = 7, Me = 8, Nd = 9, Nl = 10, No = 11, Pc = 12, Pd = 13, Ps = 14, Pe = 15, Pi = 16, Pf = 17, Po = 18, Sm = 19, Sc = 20, Sk = 21, So = 22, Zs = 23, Zl = 24, Zp = 25, Cc = 26, Cf = 27, Cs = 28, Co = 29 }
 
-enum GraphemeBreakProp : u8 { Other = 0, CR = 1, LF = 2, Control = 3, Extend = 4, ZWJ = 5, RegionalIndicator = 6, L = 7, V = 8, T = 9, ExtPicto = 10, LV = 11, LVT = 12 }
+/// How a code point takes part in grapheme breaks. `Consonant` and `Linker` are those of an Indic conjunct, and
+/// `ExtendApart` extends a character but ends a conjunct.
+enum GraphemeBreakProp : u8 { Other = 0, CR = 1, LF = 2, Control = 3, Extend = 4, ZWJ = 5, RegionalIndicator = 6, L = 7, V = 8, T = 9, ExtPicto = 10, LV = 11, LVT = 12, Prepend = 13, SpacingMark = 14, Consonant = 15, Linker = 16, ExtendApart = 17 }
+
+const i32 CAPITAL_SIGMA = 0x3A3;
+const i32 FINAL_SIGMA = 0x3C2;
 
 const i32 HANGUL_SBASE = 0xAC00;
 const i32 HANGUL_LBASE = 0x1100;
@@ -64,38 +69,81 @@ public class Unicode {
 		return c >= u8(UnicodeCategory.Zs) && c <= u8(UnicodeCategory.Zp);
 	}
 
-	/// Lowercases a single Unicode code point.
+	/// The lower case of one code point, where that is one code point too. `toLower` knows the others.
 	@inline @realtime public static i32 toLowerChar(i32 cp) {
-		return cp + kindOf(cp).lower;
+		return cp + changeOf(cp).lower;
 	}
 
-	/// Uppercases a single Unicode code point.
+	/// The upper case of one code point, where that is one code point too: `ß` stays `ß`. `toUpper` knows the others.
 	@inline @realtime public static i32 toUpperChar(i32 cp) {
-		return cp + kindOf(cp).upper;
+		return cp + changeOf(cp).upper;
 	}
 
-	/// Returns a new string with every code point mapped to lowercase.
+	/// `text` in lower case. The length can change: `İ` becomes `i` and a dot above it. A sigma at the end of a word becomes
+	/// `ς`. The result doesn't depend on a language, so a Turkish `I` becomes `i` too. For names in ASCII, such as those of
+	/// headers and files, `string.toLowerAscii` is the one to use.
 	public static string toLower(string text) {
-		StringBuilder sb = StringBuilder(text.length);
-		i64 i = 0;
-		while (i < text.length) {
-			var (cp, step) = UTF8.decodeNextString(text, i);
-			sb.appendChar(cp < 0 ? 0xFFFD : Unicode.toLowerChar(cp));
-			i += step;
+		StringBuilder out = StringBuilder(text.length);
+		bool inWord = false; // a letter with a case came before, and since then only what has no part in it
+		i64 at = 0;
+		while (at < text.length) {
+			var (cp, size) = UTF8.decodeNextString(text, at);
+			at += size;
+			i32 each = cp < 0 ? 0xFFFD : cp;
+			CharacterKind kind = kindOf(each);
+			CaseChange change = changeOf(each);
+			if (each == CAPITAL_SIGMA && inWord && !Unicode.wordGoesOn(text, at)) {
+				out.appendChar(FINAL_SIGMA);
+			} else if (!change.long || !Unicode.appendLong(out, longLowerOf(each))) {
+				out.appendChar(each + change.lower);
+			}
+			inWord = kind.cased || (inWord && kind.caseIgnorable);
 		}
-		return sb.toString();
+		return out.toString();
 	}
 
-	/// Returns a new string with every code point mapped to uppercase.
+	/// `text` in upper case. The length can change: `straße` becomes `STRASSE`. The result doesn't depend on a language, so a
+	/// Turkish `i` becomes `I` too. For names in ASCII, `string.toUpperAscii` is the one to use.
 	public static string toUpper(string text) {
-		StringBuilder sb = StringBuilder(text.length);
-		i64 i = 0;
-		while (i < text.length) {
-			var (cp, step) = UTF8.decodeNextString(text, i);
-			sb.appendChar(cp < 0 ? 0xFFFD : Unicode.toUpperChar(cp));
-			i += step;
+		StringBuilder out = StringBuilder(text.length);
+		i64 at = 0;
+		while (at < text.length) {
+			var (cp, size) = UTF8.decodeNextString(text, at);
+			at += size;
+			i32 each = cp < 0 ? 0xFFFD : cp;
+			CaseChange change = changeOf(each);
+			if (!change.long || !Unicode.appendLong(out, longUpperOf(each))) {
+				out.appendChar(each + change.upper);
+			}
 		}
-		return sb.toString();
+		return out.toString();
+	}
+
+	/// Whether a letter with a case follows, after any that have no part in it.
+	private static bool wordGoesOn(string text, i64 from) {
+		i64 at = from;
+		while (at < text.length) {
+			var (cp, size) = UTF8.decodeNextString(text, at);
+			CharacterKind kind = kindOf(cp < 0 ? 0xFFFD : cp);
+			if (kind.cased || !kind.caseIgnorable) {
+				return kind.cased;
+			}
+			at += size;
+		}
+		return false;
+	}
+
+	/// Appends a case of two or three characters. False if there is none.
+	private static bool appendLong(StringBuilder out, LongCase long) {
+		if (long.first == 0) {
+			return false;
+		}
+		out.appendChar(long.first);
+		out.appendChar(long.second);
+		if (long.third != 0) {
+			out.appendChar(long.third);
+		}
+		return true;
 	}
 
 	/// Canonical Combining Class (`0..254`) of `cp`.
@@ -133,13 +181,15 @@ public class Unicode {
 			}
 			return;
 		}
-		Parts parts = partsOf(cp);
-		if (parts.base != 0) {
-			Unicode.decomposeInto(i32(parts.base), out);
-			out.push(i32(parts.mark));
+		if (!kindOf(cp).decomposes) {
+			out.push(cp);
 			return;
 		}
-		out.push(cp);
+		Parts parts = partsOf(cp);
+		Unicode.decomposeInto(parts.base, out);
+		if (parts.mark != 0) {
+			out.push(parts.mark);
+		}
 	}
 
 	private static void canonicalOrder(Vector<i32> cps) {
@@ -183,7 +233,7 @@ public class Unicode {
 		if (a >= HANGUL_SBASE && a < HANGUL_SBASE + HANGUL_SCOUNT && ((a - HANGUL_SBASE) % HANGUL_TCOUNT) == 0 && b > HANGUL_TBASE && b < HANGUL_TBASE + HANGUL_TCOUNT) {
 			return a + (b - HANGUL_TBASE);
 		}
-		return composedOf(a, b);
+		return kindOf(b).combines ? composedOf(a, b) : 0;
 	}
 
 	/// Canonical Decomposition followed by Canonical Composition (NFC).
@@ -220,80 +270,20 @@ public class Unicode {
 		return UTF8.fromCodePoints(out);
 	}
 
-	private static GraphemeBreakProp gcbOf(i32 cp) {
-		// Hangul LV / LVT syllables
-		if (cp >= HANGUL_SBASE && cp < HANGUL_SBASE + HANGUL_SCOUNT) {
-			return ((cp - HANGUL_SBASE) % HANGUL_TCOUNT) == 0 ? GraphemeBreakProp.LV : GraphemeBreakProp.LVT;
-		}
-		return kindOf(cp).graphemeBreak;
-	}
-
-	@inline @realtime private static bool isControlOrNewline(GraphemeBreakProp p) {
-		return p == GraphemeBreakProp.CR || p == GraphemeBreakProp.LF || p == GraphemeBreakProp.Control;
-	}
-
-	private static bool isHangulJoin(GraphemeBreakProp prev, GraphemeBreakProp cur) {
-		if (prev == GraphemeBreakProp.L) {
-			return cur == GraphemeBreakProp.L || cur == GraphemeBreakProp.V || cur == GraphemeBreakProp.LV || cur == GraphemeBreakProp.LVT;
-		} else if (prev == GraphemeBreakProp.LV || prev == GraphemeBreakProp.V) {
-			return cur == GraphemeBreakProp.V || cur == GraphemeBreakProp.T;
-		} else if (prev == GraphemeBreakProp.LVT || prev == GraphemeBreakProp.T) {
-			return cur == GraphemeBreakProp.T;
-		}
-		return false;
-	}
-
 	/// Returns UTF-8 byte offsets where each extended grapheme cluster starts (plus `text.length` at the end).
 	public static Vector<i64> graphemeBoundaries(string text) {
 		Vector<i64> bounds = Vector<i64>();
 		if (text.length == 0) {
 			return bounds;
 		}
-		bounds.push(0);
-		i64 pos = 0;
-		var (prevCp, prevStep) = UTF8.decodeNextString(text, 0);
-		pos += prevStep;
-		GraphemeBreakProp prevProp = Unicode.gcbOf(prevCp < 0 ? 0xFFFD : prevCp);
-		bool inExtPicto = prevProp == GraphemeBreakProp.ExtPicto;
-		i64 riCount = prevProp == GraphemeBreakProp.RegionalIndicator ? 1 : 0;
-		while (pos < text.length) {
-			var (cp, step) = UTF8.decodeNextString(text, pos);
-			i32 cur = cp < 0 ? 0xFFFD : cp;
-			GraphemeBreakProp prop = Unicode.gcbOf(cur);
-			bool shouldBreak = true;
-			// GB3: CR x LF
-			if (prevProp == GraphemeBreakProp.CR && prop == GraphemeBreakProp.LF) {
-				shouldBreak = false;
-			} else if (Unicode.isControlOrNewline(prevProp) || Unicode.isControlOrNewline(prop)) {
-				// GB4 & GB5: Control / CR / LF break before and after
-				shouldBreak = true;
-			} else if (Unicode.isHangulJoin(prevProp, prop)) {
-				// GB6-GB8: Hangul syllable sequences
-				shouldBreak = false;
-			} else if (prop == GraphemeBreakProp.Extend || prop == GraphemeBreakProp.ZWJ) {
-				// GB9: x (Extend | ZWJ)
-				shouldBreak = false;
-			} else if (prevProp == GraphemeBreakProp.ZWJ && prop == GraphemeBreakProp.ExtPicto && inExtPicto) {
-				// GB11: ExtPicto Extend* ZWJ x ExtPicto
-				shouldBreak = false;
-			} else if (prevProp == GraphemeBreakProp.RegionalIndicator && prop == GraphemeBreakProp.RegionalIndicator && (riCount & 1) == 1) {
-				// GB12/13: Regional Indicator pairs
-				shouldBreak = false;
+		Cluster cluster = Cluster();
+		i64 at = 0;
+		while (at < text.length) {
+			var (cp, size) = UTF8.decodeNextString(text, at);
+			if (cluster.endsBefore(kindOf(cp < 0 ? 0xFFFD : cp).graphemeBreak)) {
+				bounds.push(at);
 			}
-			if (shouldBreak) {
-				bounds.push(pos);
-				inExtPicto = prop == GraphemeBreakProp.ExtPicto;
-				riCount = prop == GraphemeBreakProp.RegionalIndicator ? 1 : 0;
-			} else {
-				if (prop == GraphemeBreakProp.ExtPicto) {
-					inExtPicto = true;
-				} else if (prop != GraphemeBreakProp.Extend && prop != GraphemeBreakProp.ZWJ) {
-					inExtPicto = false;
-				}
-				riCount = prop == GraphemeBreakProp.RegionalIndicator ? (riCount + 1) : 0;
-			}
-			prevProp = prop;
-			pos += step;
+			at += size;
 		}
 		bounds.push(text.length);
 		return bounds;
@@ -301,8 +291,17 @@ public class Unicode {
 
 	/// Counts extended grapheme clusters in `text`.
 	public static i64 graphemeCount(string text) {
-		Vector<i64> b = Unicode.graphemeBoundaries(text);
-		return b.length > 0 ? (b.length - 1) : 0;
+		Cluster cluster = Cluster();
+		i64 count = 0;
+		i64 at = 0;
+		while (at < text.length) {
+			var (cp, size) = UTF8.decodeNextString(text, at);
+			if (cluster.endsBefore(kindOf(cp < 0 ? 0xFFFD : cp).graphemeBreak)) {
+				count += 1;
+			}
+			at += size;
+		}
+		return count;
 	}
 
 	/// Splits `text` into extended grapheme cluster substrings.
@@ -313,5 +312,74 @@ public class Unicode {
 			out.push(text.slice(b[i], b[i + 1]));
 		}
 		return out;
+	}
+}
+
+/// How far a sequence of UAX #29 has come: none, started, or at the point where the next part joins it.
+enum Sequence : u8 { None = 0, Started = 1, Joins = 2 }
+
+/// The grapheme cluster that a text is in, as far as the rules of UAX #29 need it. At the start of a text there is none.
+struct Cluster {
+	GraphemeBreakProp last = GraphemeBreakProp.Control;
+	Sequence emoji = Sequence.None;
+	Sequence conjunct = Sequence.None;
+	bool halfFlag = false;
+
+	/// Takes the next code point, and says whether a new cluster starts with it.
+	@mut @realtime public bool endsBefore(GraphemeBreakProp next) {
+		bool ends = !self.joins(next);
+		bool extending = next == GraphemeBreakProp.Extend || next == GraphemeBreakProp.Linker || next == GraphemeBreakProp.ExtendApart;
+		bool joiner = next == GraphemeBreakProp.ZWJ;
+		if (next == GraphemeBreakProp.ExtPicto) {
+			self.emoji = Sequence.Started;
+		} else if (!(extending && self.emoji == Sequence.Started)) {
+			self.emoji = joiner && self.emoji == Sequence.Started ? Sequence.Joins : Sequence.None;
+		}
+		if (next == GraphemeBreakProp.Consonant) {
+			self.conjunct = Sequence.Started;
+		} else if (next == GraphemeBreakProp.Linker && self.conjunct != Sequence.None) {
+			self.conjunct = Sequence.Joins;
+		} else if (next != GraphemeBreakProp.Extend && !joiner) {
+			self.conjunct = Sequence.None;
+		}
+		self.halfFlag = next == GraphemeBreakProp.RegionalIndicator && (ends || !self.halfFlag);
+		self.last = next;
+		return ends;
+	}
+
+	/// Whether the next code point belongs to the cluster.
+	@realtime bool joins(GraphemeBreakProp next) {
+		if (self.last == GraphemeBreakProp.CR) {
+			return next == GraphemeBreakProp.LF; // GB3
+		}
+		if (Cluster.isControl(self.last) || Cluster.isControl(next)) {
+			return false; // GB4, GB5
+		}
+		if (next == GraphemeBreakProp.Extend || next == GraphemeBreakProp.Linker || next == GraphemeBreakProp.ExtendApart) {
+			return true; // GB9
+		}
+		if (next == GraphemeBreakProp.ZWJ || next == GraphemeBreakProp.SpacingMark || self.last == GraphemeBreakProp.Prepend) {
+			return true; // GB9, GB9a, GB9b
+		}
+		if (self.last == GraphemeBreakProp.L) {
+			return next == GraphemeBreakProp.L || next == GraphemeBreakProp.V || next == GraphemeBreakProp.LV || next == GraphemeBreakProp.LVT; // GB6
+		}
+		if (self.last == GraphemeBreakProp.LV || self.last == GraphemeBreakProp.V) {
+			return next == GraphemeBreakProp.V || next == GraphemeBreakProp.T; // GB7
+		}
+		if (self.last == GraphemeBreakProp.LVT || self.last == GraphemeBreakProp.T) {
+			return next == GraphemeBreakProp.T; // GB8
+		}
+		if (next == GraphemeBreakProp.Consonant) {
+			return self.conjunct == Sequence.Joins; // GB9c
+		}
+		if (next == GraphemeBreakProp.ExtPicto) {
+			return self.emoji == Sequence.Joins; // GB11
+		}
+		return self.halfFlag && next == GraphemeBreakProp.RegionalIndicator; // GB12, GB13
+	}
+
+	@inline @realtime static bool isControl(GraphemeBreakProp each) {
+		return each == GraphemeBreakProp.CR || each == GraphemeBreakProp.LF || each == GraphemeBreakProp.Control;
 	}
 }

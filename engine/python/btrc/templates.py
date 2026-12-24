@@ -72,6 +72,8 @@ class Template:
         self.precedence, self.operator = target.scan(tokens)
         target.identifiers.update(w for p, w in zip(["", *tokens], tokens)
                                   if isinstance(w, str) and (w[0].isalpha() or w[0] == "_") and p != ".")
+        target.identifiers.update(w + "{n}" for w, slot in zip(tokens, tokens[1:])
+                                  if isinstance(w, str) and isinstance(slot, Slot) and slot.name == "n")
 
     def fill(self, value: Callable[[Slot], str]) -> str:
         """The text with `value(slot)` in each slot."""

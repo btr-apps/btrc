@@ -143,7 +143,7 @@ void main() {
 	Expect.near(diff.changedFraction, 0.25, 1e-6);
 	Expect.equal(diff.maxChannelDelta, 100);
 	Expect.notEqual(diff.beforeSha256, diff.afterSha256);
-	var (mr, mg, mb, ma) = diff.diffImage.getPixelRGBA8(1, 1);
+	Color atMr = diff.diffImage.colorAt(1, 1); u8 mr = atMr.r; u8 mg = atMr.g; u8 mb = atMr.b; u8 ma = atMr.a;
 	Expect.isTrue(mr == 255 && mg == 0 && mb == 200 && ma == 255);
 	ImageDiffResult roiQuiet = ImageDiff.compareFrames(fA, fB, ImageRegion(4, 4, 4, 4));
 	Expect.equal(roiQuiet.changedPixels, 0);
@@ -157,8 +157,8 @@ void main() {
 	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
 	Expect.equal(z.width, 4);
 	Expect.equal(z.height, 4);
-	var (r00, _, _, _) = z.getPixelRGBA8(0, 0);
-	var (r22, _, _, _) = z.getPixelRGBA8(2, 2);
+	Color atR00 = z.colorAt(0, 0); u8 r00 = atR00.r;
+	Color atR22 = z.colorAt(2, 2); u8 r22 = atR22.r;
 	Expect.isTrue(r00 == 140 && r22 == 40);
 	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
 	Image decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
@@ -171,15 +171,15 @@ void main() {
 	bool headerDiffers = false; bool sheared = false;
 	for (i64 ly = 8; ly < 19; ly += 1) {
 		for (i64 lx = 0; lx < 36; lx += 1) {
-			var (r0, g0, b0, _) = sheet.getPixelRGBA8(8 + lx, ly);
-			var (r1, g1, b1, _) = sheet.getPixelRGBA8(8 + tileStepX + lx, ly);
+			Color atR0 = sheet.colorAt(8 + lx, ly); u8 r0 = atR0.r; u8 g0 = atR0.g; u8 b0 = atR0.b;
+			Color atR1 = sheet.colorAt(8 + tileStepX + lx, ly); u8 r1 = atR1.r; u8 g1 = atR1.g; u8 b1 = atR1.b;
 			if (r0 == 235 && g0 == 240 && b0 == 248) { ink0 += 1; if (lx >= 32) { sheared = true; } }
 			if (r0 == 34 && g0 == 38 && b0 == 46) { bg0 += 1; }
 			if (r0 != r1 || g0 != g1 || b0 != b1) { headerDiffers = true; }
 		}
 	}
 	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers && !sheared);
-	Expect.throws(() => { ImageDiff.compare(imgA, Image.allocateRGBA8(4, 4)); }, "mismatch");
+	Expect.throws(() => { ImageDiff.compare(imgA, Image.allocate(4, 4)); }, "mismatch");
 	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
 	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");
 	Console.print(true);
@@ -189,52 +189,53 @@ void main() {
 
     def test_layout_audit_parent_handle_z_layers_text_overflow_and_wcag(self):
         lines = self._run("""import Library.Core.Data.JSON;
+import Library.Core.Collections.Handle;
 import Library.Testing.Expect;
 import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;
 import Library.UI.Inspection;
-import Library.UI.Layouts.OverlayLayout;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+import Library.UI.View.View;
 
 void main() {
-	// 1. Live UiSession with hidden child (proving parentHandle fixes pre-order stack corruption!) + OverlayLayout Z-layering
+	// 1. Live UiSession with hidden child (proving parentHandle fixes pre-order stack corruption!) + layers
 	UiSession ses = UiSession.headless(640, 400, 120.0, ThemeMode.Dark);
 	try {
-		u64 win = ses.host.createNode(ControlKind.Window, "win");
+		Handle<View> win = ses.host.createNode(ControlKind.Window, "win");
 		ses.tree.setPaddingUniform(win, 8.0);
 		ses.tree.setGap(win, 8.0);
 
-		u64 bar = ses.host.createNode(ControlKind.Toolbar, "main_toolbar");
+		Handle<View> bar = ses.host.createNode(ControlKind.Toolbar, "main_toolbar");
 		ses.tree.setHorizontal(bar, true);
 		ses.tree.setPreferredSize(bar, 0.0, 44.0);
 		ses.tree.setPaddingUniform(bar, 6.0);
 		ses.tree.setGap(bar, 8.0);
-		u64 hiddenBtn = ses.host.createNode(ControlKind.Button, "hidden_btn");
+		Handle<View> hiddenBtn = ses.host.createNode(ControlKind.Button, "hidden_btn");
 		ses.tree.setTitle(hiddenBtn, "Hidden");
 		ses.tree.setVisible(hiddenBtn, false);
-		u64 playBtn = ses.host.createNode(ControlKind.Button, "play_btn");
+		Handle<View> playBtn = ses.host.createNode(ControlKind.Button, "play_btn");
 		ses.tree.setTitle(playBtn, "Play");
 		ses.tree.setPreferredSize(playBtn, 84.0, 30.0);
-		u64 searchBox = ses.host.createNode(ControlKind.TextField, "search_box");
+		Handle<View> searchBox = ses.host.createNode(ControlKind.TextField, "search_box");
 		ses.tree.setPreferredSize(searchBox, 180.0, 28.0); ses.tree.setPlaceholder(searchBox, "Search");
 		ses.host.appendChild(bar, hiddenBtn);
 		ses.host.appendChild(bar, playBtn);
 		ses.host.appendChild(bar, searchBox);
 		ses.host.appendChild(win, bar);
 
-		// Z-layered OverlayLayout: stage at z=0 with button + HUD at z=10 with label -> zero false overlap!
-		OverlayLayout ov = OverlayLayout(ses.host, win, "stage_ov", MaterialKind.Hud, LayoutAlign.End, 220.0, 36.0);
-		u64 stageBtn = ses.host.createNode(ControlKind.Button, "stage_btn");
+		// Layers: a stage with a button, and over it a panel with a label -> zero false overlap!
+		View layerStage = UI.column([]);
+		View hudPanel = UI.surface(UI.label("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
+		UI.layers([layerStage, hudPanel]).grow().mount(ses.host, win);
+		Handle<View> stageBtn = ses.host.createNode(ControlKind.Button, "stage_btn");
 		ses.tree.setTitle(stageBtn, "Stage");
 		ses.tree.setPreferredSize(stageBtn, 100.0, 32.0);
-		ses.host.appendChild(ov.stageHandle, stageBtn);
-		u64 hudLbl = ses.host.createNode(ControlKind.Label, "hud_lbl");
-		ses.tree.setText(hudLbl, "Live 120Hz");
-		ses.host.appendChild(ov.hudHandle, hudLbl);
+		ses.host.appendChild(layerStage.handle, stageBtn);
 
 		ses.sync();
 		LayoutAuditReport clean = LayoutAudit.audit(ses);
@@ -253,18 +254,18 @@ void main() {
 	u32 goodFg = themeColorRgba(ThemeMode.Dark, Ink.TextPrimary);
 	u32 badLowContrastFg = packRgba(42, 44, 50, 255);
 	Vector<UiInspectNode> defective = [
-		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 8, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(2, 1, "huge_bar", ControlKind.Toolbar, "toolbar", "", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 160.0), 0, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(3, 1, "btn_a", ControlKind.Button, "button", "Apply", "", 0.0, false, true, true, false, Rect(10.0, 10.0, 60.0, 30.0), 0, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(4, 1, "btn_b", ControlKind.Button, "button", "Cancel", "", 0.0, false, true, true, false, Rect(40.0, 20.0, 60.0, 30.0), 0, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(5, 1, "tiny_btn", ControlKind.Button, "button", "X", "", 0.0, false, true, true, false, Rect(120.0, 10.0, 14.0, 14.0), 0, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(6, 1, "zero_btn", ControlKind.Button, "button", "Zero", "", 0.0, false, true, true, false, Rect(150.0, 10.0, 0.0, 0.0), 0, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(7, 1, "zero_lbl", ControlKind.Label, "text", "", "Empty", 0.0, false, true, true, false, Rect(150.0, 40.0, 0.0, 0.0), 0, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(8, 1, "overflow_lbl", ControlKind.Label, "text", "", "Extremely long label exceeding narrow width", 0.0, false, true, true, false, Rect(10.0, 170.0, 40.0, 22.0), 0, 14.0, badLowContrastFg, darkBg, 0),
-		UiInspectNode(9, 1, "clip_lbl", ControlKind.Label, "text", "Title...", "clean", 0.0, false, true, true, false, Rect(180.0, 170.0, 60.0, 20.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(1), Handle(), "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 8, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(2), Handle(1), "huge_bar", ControlKind.Toolbar, "toolbar", "", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 160.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(3), Handle(1), "btn_a", ControlKind.Button, "button", "Apply", "", 0.0, false, true, true, false, Rect(10.0, 10.0, 60.0, 30.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(4), Handle(1), "btn_b", ControlKind.Button, "button", "Cancel", "", 0.0, false, true, true, false, Rect(40.0, 20.0, 60.0, 30.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(5), Handle(1), "tiny_btn", ControlKind.Button, "button", "X", "", 0.0, false, true, true, false, Rect(120.0, 10.0, 14.0, 14.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(6), Handle(1), "zero_btn", ControlKind.Button, "button", "Zero", "", 0.0, false, true, true, false, Rect(150.0, 10.0, 0.0, 0.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(7), Handle(1), "zero_lbl", ControlKind.Label, "text", "", "Empty", 0.0, false, true, true, false, Rect(150.0, 40.0, 0.0, 0.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(8), Handle(1), "overflow_lbl", ControlKind.Label, "text", "", "Extremely long label exceeding narrow width", 0.0, false, true, true, false, Rect(10.0, 170.0, 40.0, 22.0), 0, 14.0, badLowContrastFg, darkBg, 0),
+		UiInspectNode(Handle(9), Handle(1), "clip_lbl", ControlKind.Label, "text", "Title...", "clean", 0.0, false, true, true, false, Rect(180.0, 170.0, 60.0, 20.0), 0, 13.0, goodFg, darkBg, 0),
 		// Popover overlay child positioned beyond viewport must NOT trigger viewport_clip
-		UiInspectNode(10, 1, "pop", ControlKind.Popover, "dialog", "", "", 0.0, false, true, true, false, Rect(180.0, 180.0, 80.0, 40.0), 1, 13.0, goodFg, darkBg, 20),
-		UiInspectNode(11, 10, "pop_lbl", ControlKind.Label, "text", "", "Tip", 0.0, false, true, true, false, Rect(184.0, 184.0, 60.0, 24.0), 0, 13.0, goodFg, darkBg, 0)
+		UiInspectNode(Handle(10), Handle(1), "pop", ControlKind.Popover, "dialog", "", "", 0.0, false, true, true, false, Rect(180.0, 180.0, 80.0, 40.0), 1, 13.0, goodFg, darkBg, 20),
+		UiInspectNode(Handle(11), Handle(10), "pop_lbl", ControlKind.Label, "text", "", "Tip", 0.0, false, true, true, false, Rect(184.0, 184.0, 60.0, 24.0), 0, 13.0, goodFg, darkBg, 0)
 	];
 	LayoutAuditReport bad = LayoutAudit.auditNodes(defective, 200.0, 200.0, LAYOUT_MIN_HIT_TARGET_PX, LAYOUT_MAX_CHROME_RATIO, ThemeMode.Dark);
 	Expect.isFalse(bad.passed);
@@ -283,24 +284,24 @@ void main() {
 	u32 aaOnlyFg = packRgba(128, 128, 128, 255);
 	u32 blackBg = packRgba(0, 0, 0, 255);
 	Vector<UiInspectNode> hcNodes = [
-		UiInspectNode(1, null, "hc_lbl", ControlKind.Label, "text", "", "AA", 0.0, false, true, true, false, Rect(10.0, 10.0, 80.0, 24.0), 0, 13.0, aaOnlyFg, blackBg, 0)
+		UiInspectNode(Handle(1), Handle(), "hc_lbl", ControlKind.Label, "text", "", "AA", 0.0, false, true, true, false, Rect(10.0, 10.0, 80.0, 24.0), 0, 13.0, aaOnlyFg, blackBg, 0)
 	];
 	Expect.isTrue(LayoutAudit.auditNodes(hcNodes, 200.0, 200.0, 24.0, 0.65, ThemeMode.Dark).passed);
 	Expect.isFalse(LayoutAudit.auditNodes(hcNodes, 200.0, 200.0, 24.0, 0.65, ThemeMode.HighContrast).passed);
 
 	// Descendants of clipping ControlKind.Viewport are exempt from viewport_clip (overscan/scrolled cells), while an overflowing Viewport itself is still caught.
 	Vector<UiInspectNode> vpScrolled = [
-		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 1, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(2, 1, "list_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 2, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(3, 2, "overscan_top", ControlKind.Grid, "group", "", "", 0.0, false, true, true, false, Rect(0.0, -24.0, 200.0, 32.0), 1, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(4, 3, "overscan_lbl", ControlKind.Label, "text", "", "Row 0", 0.0, false, true, true, false, Rect(4.0, -20.0, 120.0, 24.0), 0, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(5, 2, "overscan_bot", ControlKind.Label, "text", "", "Row 9", 0.0, false, true, true, false, Rect(4.0, 190.0, 120.0, 24.0), 0, 13.0, goodFg, darkBg, 0)
+		UiInspectNode(Handle(1), Handle(), "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 1, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(2), Handle(1), "list_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 2, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(3), Handle(2), "overscan_top", ControlKind.Grid, "group", "", "", 0.0, false, true, true, false, Rect(0.0, -24.0, 200.0, 32.0), 1, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(4), Handle(3), "overscan_lbl", ControlKind.Label, "text", "", "Row 0", 0.0, false, true, true, false, Rect(4.0, -20.0, 120.0, 24.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(5), Handle(2), "overscan_bot", ControlKind.Label, "text", "", "Row 9", 0.0, false, true, true, false, Rect(4.0, 190.0, 120.0, 24.0), 0, 13.0, goodFg, darkBg, 0)
 	];
 	LayoutAuditReport vpClean = LayoutAudit.auditNodes(vpScrolled, 200.0, 200.0, 24.0, 0.65, ThemeMode.Dark);
 	Expect.isTrue(vpClean.passed && vpClean.violations.isEmpty);
 	Vector<UiInspectNode> vpBadSelf = [
-		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 1, 13.0, goodFg, darkBg, 0),
-		UiInspectNode(2, 1, "bad_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(180.0, 0.0, 60.0, 200.0), 0, 13.0, goodFg, darkBg, 0)
+		UiInspectNode(Handle(1), Handle(), "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 1, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(Handle(2), Handle(1), "bad_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(180.0, 0.0, 60.0, 200.0), 0, 13.0, goodFg, darkBg, 0)
 	];
 	LayoutAuditReport vpSelfRep = LayoutAudit.auditNodes(vpBadSelf, 200.0, 200.0, 24.0, 0.65, ThemeMode.Dark);
 	Expect.isTrue(!vpSelfRep.passed && vpSelfRep.violations.length == 1 && vpSelfRep.violations[0].code == "viewport_clip");
@@ -311,6 +312,7 @@ void main() {
 
     def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
         lines = self._run("""import Library.Core.Data.JSON;
+import Library.Core.Collections.Handle;
 import Library.Image.Image;
 import Library.Image.PngCodec;
 import Library.System.File;
@@ -327,31 +329,32 @@ import Library.Testing.UI.DevOverlays;
 import Library.Testing.UI.UiDriver;
 import Library.Testing.UI.UiMonkey;
 import Library.UI.ControlCatalog;
-import Library.UI.Layouts.OverlayLayout;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.UI;
+import Library.UI.View.View;
 
 UiSession buildSampleSession(f64 refreshHz) {
 	UiSession ses = UiSession.headless(640, 400, refreshHz, ThemeMode.Dark);
 	try {
-		u64 win = ses.host.createNode(ControlKind.Window, "win");
+		Handle<View> win = ses.host.createNode(ControlKind.Window, "win");
 		ses.tree.setPaddingUniform(win, 8.0);
 		ses.tree.setGap(win, 8.0);
-		u64 bar = ses.host.createNode(ControlKind.Toolbar, "bar");
+		Handle<View> bar = ses.host.createNode(ControlKind.Toolbar, "bar");
 		ses.tree.setHorizontal(bar, true);
 		ses.tree.setPreferredSize(bar, 0.0, 44.0);
 		ses.tree.setPaddingUniform(bar, 6.0);
 		ses.tree.setGap(bar, 8.0);
-		u64 btn = ses.host.createNode(ControlKind.Button, "go");
+		Handle<View> btn = ses.host.createNode(ControlKind.Button, "go");
 		ses.tree.setTitle(btn, "Start");
 		ses.tree.setPreferredSize(btn, 96.0, 30.0);
-		u64 tf = ses.host.createNode(ControlKind.TextField, "box");
+		Handle<View> tf = ses.host.createNode(ControlKind.TextField, "box");
 		ses.tree.setPreferredSize(tf, 160.0, 28.0); ses.tree.setPlaceholder(tf, "Search");
-		u64 stage = ses.host.createNode(ControlKind.Surface, "stage");
+		Handle<View> stage = ses.host.createNode(ControlKind.Surface, "stage");
 		ses.tree.setFlexGrow(stage, 1.0);
 		ses.tree.setBackground(stage, 0x203040FF);
 		ses.host.appendChild(bar, btn);
@@ -415,8 +418,9 @@ void main() {
 			TestDir td = TestDir.create("aqa_");
 			try {
 				ViewTree tree = ses.tree;
-				u64 btn = Expect.notNull(tree.findByTag("go"));
-				u64 stage = Expect.notNull(tree.findByTag("stage"));
+				Handle<View> btn = tree.findByTag("go");
+				Handle<View> stage = tree.findByTag("stage");
+				Expect.isTrue(!btn.isNone && !stage.isNone);
 
 				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); }, () => tree.titleOf(btn) == "Stop" ? "running" : "idle")
 					.addEdge("idle", "start", "running", () => { tree.setTitle(btn, "Stop"); })
@@ -452,8 +456,10 @@ void main() {
 				Expect.equal(dec.width, film.sheet.width);
 
 				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly
-				OverlayLayout hudLayer = OverlayLayout(ses.host, stage, "dev_ov", MaterialKind.Overlay, LayoutAlign.End, 360.0, 280.0);
-				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudLayer.hudHandle, "tel_hud", "Perf HUD", ThemeMode.Dark);
+				View hudPanel = UI.surface(UI.column([])).size(360, 280).align(LayoutAlign.End);
+				View layers = UI.layers([UI.column([]), hudPanel]).grow();
+				layers.mount(ses.host, stage);
+				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudPanel.handle, "tel_hud", "Perf HUD", ThemeMode.Dark);
 				Expect.equalText(tree.textOf(hud.meanLabelHandle), "Mean --");
 				UiTelemetry liveTel = UiTelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
@@ -468,7 +474,7 @@ void main() {
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
 
-				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
+				GoalsDrawer drawer = GoalsDrawer(ses.host, hudPanel.handle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);
 				drawer.applyReport(ses.host, gr, goals.milestones);
 				Expect.equal(drawer.goalRowCount, 3);
@@ -476,14 +482,14 @@ void main() {
 				drawer.applyReport(ses.host, gr, goals.milestones);
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
 				drawer.applyReport(ses.host, gr, [MilestoneSpec("m1", "Renamed Core", 1)]);
-				Expect.equalText(tree.textOf(Expect.notNull(tree.findByTag(scopedTag("goals_a", "ms_0")))), "Renamed Core");
+				Expect.equalText(tree.textOf(tree.findByTag(scopedTag("goals_a", "ms_0"))), "Renamed Core");
 				drawer.setThemeMode(ses.host, ThemeMode.HighContrast);
 				Expect.equal(drawer.themeMode, ThemeMode.HighContrast);
 				drawer.setOpen(ses.host, false);
 				Expect.isFalse(drawer.isOpen);
 				hud.unmount(ses.host);
 				drawer.unmount(ses.host);
-				hudLayer.unmount(ses.host);
+				layers.unmount(ses.host);
 				Console.print(true);
 
 				// Security: validateDriverOutputPath rejects "/tmp/.", ".", "/", "..", trailing sep, NUL, DEL, symlink
@@ -524,6 +530,7 @@ void main() {
 
     def test_driver_rpc_unwrap_mcp_and_cross_target_web_c11(self):
         lines = self._run("""import Library.Geometry.Rect;
+import Library.Core.Collections.Handle;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
@@ -532,11 +539,12 @@ import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UiDriver;
 import Library.UI.{ControlCatalog, Inspection, PixelSurface, ThemeCatalog};
+import Library.UI.View.View;
 
 class Rpc2DriverTarget implements IUiDriverTarget {
 	public CommandDispatcher disp;
 	public string? rawOverride = null;
-	public u64 lastTargetHandle = 0;
+	public Handle<View> lastTargetHandle = Handle();
 	public ThemeMode activeTheme = ThemeMode.Dark;
 	public f64 activeScale = 2.0;
 	public f64 lastSliderVal = 0.0;
@@ -549,14 +557,14 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 	}
 	public Vector<UiInspectNode> inspectTree() {
 		return [
-			UiInspectNode(1, null, "focused_btn", ControlKind.Button, "button", "OK", "", 0.0, false, true, true, true, Rect(0.0, 0.0, 80.0, 30.0), 0),
-			UiInspectNode(2, null, "editor_tf", ControlKind.TextField, "textfield", "", "", 0.0, false, true, true, false, Rect(0.0, 40.0, 160.0, 30.0), 0),
-			UiInspectNode(3, null, "main_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 80.0, 200.0, 120.0), 0),
-			UiInspectNode(4, null, "vol_sl", ControlKind.Slider, "slider", "", "", 0.5, false, true, true, false, Rect(0.0, 210.0, 120.0, 24.0), 0),
-			UiInspectNode(5, null, "mute_sw", ControlKind.Switch, "switch", "", "", 0.0, false, true, true, false, Rect(0.0, 240.0, 44.0, 24.0), 0)
+			UiInspectNode(Handle(1), Handle(), "focused_btn", ControlKind.Button, "button", "OK", "", 0.0, false, true, true, true, Rect(0.0, 0.0, 80.0, 30.0), 0),
+			UiInspectNode(Handle(2), Handle(), "editor_tf", ControlKind.TextField, "textfield", "", "", 0.0, false, true, true, false, Rect(0.0, 40.0, 160.0, 30.0), 0),
+			UiInspectNode(Handle(3), Handle(), "main_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 80.0, 200.0, 120.0), 0),
+			UiInspectNode(Handle(4), Handle(), "vol_sl", ControlKind.Slider, "slider", "", "", 0.5, false, true, true, false, Rect(0.0, 210.0, 120.0, 24.0), 0),
+			UiInspectNode(Handle(5), Handle(), "mute_sw", ControlKind.Switch, "switch", "", "", 0.0, false, true, true, false, Rect(0.0, 240.0, 44.0, 24.0), 0)
 		];
 	}
-	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
 	public bool dispatchEvent(UiSyntheticEvent evt) {
 		switch (evt) {
 			case UiSyntheticEvent.TextInput(t, _): self.lastTargetHandle = t; return true;
@@ -572,7 +580,7 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 	public string invokeMcpJson(string requestJson) { string? ov = self.rawOverride; return ov != null ? ov : self.disp.handleMcpJSON(requestJson); }
 	public void captureFrame(FrameBuffer into) { into.resize(1, 1); }
 	public i64 viewRebuildCount { get => 0; }
-	public u64? pressedNode { get => null; }
+	public Handle<View> pressedNode { get => Handle(); }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => self.activeScale; }
 	public ThemeMode themeMode { get => self.activeTheme; }
@@ -618,17 +626,17 @@ void main() {
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"))["error"])))["code"]))), MCP_ERR_INTERNAL);
 			// Focused Button must not steal default targets; new setTheme/setScale/setSlider/toggleSwitch RPCs + validation
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"textInput\\",\\"params\\":{\\"text\\":\\"hi\\"}}");
-			Expect.equal(target.lastTargetHandle, u64(2));
+			Expect.isTrue(target.lastTargetHandle == Handle(2));
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":9,\\"method\\":\\"scroll\\",\\"params\\":{\\"deltaY\\":12}}");
-			Expect.equal(target.lastTargetHandle, u64(3));
+			Expect.isTrue(target.lastTargetHandle == Handle(3));
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":10,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"high_contrast\\"}}");
 			Expect.equal(target.activeTheme, ThemeMode.HighContrast);
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":11,\\"method\\":\\"setScale\\",\\"params\\":{\\"scale\\":1.5}}");
 			Expect.near(target.activeScale, 1.5, 1e-6);
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":12,\\"method\\":\\"setSlider\\",\\"params\\":{\\"value\\":0.75}}");
-			Expect.isTrue(target.lastTargetHandle == u64(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
+			Expect.isTrue(target.lastTargetHandle == Handle(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
 			Map<string, JSONValue> togOk = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":13,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
-			Expect.isTrue(target.lastTargetHandle == u64(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
+			Expect.isTrue(target.lastTargetHandle == Handle(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
 			target.rejectToggle = true;
 			Map<string, JSONValue> togFail = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":16,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
 			Expect.isTrue(JSON.asBool(togFail["dispatched"] || JSONValue.Null) == false && !togFail.has("checked"));
@@ -649,20 +657,22 @@ void main() {
 
         # Cross-target ISO C11 -pedantic-errors verification of Library.Testing.UI on target=web
         cross_pkg = self._pkg("""import Library.Testing.Expect;
+import Library.Core.Collections.Handle;
 import Library.Testing.UI.AutoQaHarness;
 import Library.Testing.UI.UiDriver;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
+import Library.UI.View.View;
 
 void main() {
 	UiSession ses = UiSession.headless(160, 120, 120.0, ThemeMode.Light);
 	try {
-		u64 w = ses.host.createNode(ControlKind.Window, "w");
-		u64 b = ses.host.createNode(ControlKind.Button, "b");
+		Handle<View> w = ses.host.createNode(ControlKind.Window, "w");
+		Handle<View> b = ses.host.createNode(ControlKind.Button, "b");
 		ses.tree.setTitle(b, "OK");
 		ses.tree.setPreferredSize(b, 64.0, 28.0);
-		ses.host.appendChild(w, b); ses.host.onClick(b, (u64 clicked) => {});
+		ses.host.appendChild(w, b); ses.host.onClick(b, (Handle<View> clicked) => {});
 		ses.sync();
 		AutoQaReport r = AutoQaHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 20);
 		Expect.isTrue(r.passed && r.viewRebuildCount == 0);
@@ -712,11 +722,13 @@ void main() {
 
         # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
         app_pkg = self._pkg("""import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Testing.Goals;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UI.AutoQaHarness;
 import Library.UI.ControlCatalog;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -735,28 +747,28 @@ i32 main(Vector<string> args) {
 		AppState st = AppState();
 		ViewTree tree = ses.tree;
 		ControlHost host = ses.host;
-		u64 win = host.createNode(ControlKind.Window, "root_win");
+		Handle<View> win = host.createNode(ControlKind.Window, "root_win");
 		tree.setPaddingUniform(win, 10.0);
 		tree.setGap(win, 10.0);
-		u64 bar = host.createNode(ControlKind.Toolbar, "top_toolbar");
+		Handle<View> bar = host.createNode(ControlKind.Toolbar, "top_toolbar");
 		tree.setHorizontal(bar, true);
 		tree.setPreferredSize(bar, 0.0, 44.0);
 		tree.setPaddingUniform(bar, 6.0);
 		tree.setGap(bar, 8.0);
-		u64 btn = host.createNode(ControlKind.Button, "accent_btn");
+		Handle<View> btn = host.createNode(ControlKind.Button, "accent_btn");
 		tree.setTitle(btn, "Accent Off");
 		tree.setPreferredSize(btn, 120.0, 30.0);
-		u64 tf = host.createNode(ControlKind.TextField, "note_field");
+		Handle<View> tf = host.createNode(ControlKind.TextField, "note_field");
 		tree.setText(tf, "ready");
 		tree.setPreferredSize(tf, 140.0, 28.0); tree.setAriaLabel(tf, "Note");
-		u64 sl = host.createNode(ControlKind.Slider, "gain_slider");
+		Handle<View> sl = host.createNode(ControlKind.Slider, "gain_slider");
 		tree.setPreferredSize(sl, 90.0, 26.0); tree.setAriaLabel(sl, "Gain");
-		u64 sw = host.createNode(ControlKind.Switch, "mute_switch");
+		Handle<View> sw = host.createNode(ControlKind.Switch, "mute_switch");
 		tree.setPreferredSize(sw, 44.0, 26.0); tree.setAriaLabel(sw, "Mute");
-		u64 vp = host.createNode(ControlKind.Viewport, "main_viewport");
+		Handle<View> vp = host.createNode(ControlKind.Viewport, "main_viewport");
 		tree.setViewportMode(vp, ViewportMode.ScrollY);
 		tree.setFlexGrow(vp, 1.0);
-		u64 stage = host.createNode(ControlKind.Surface, "stage_panel");
+		Handle<View> stage = host.createNode(ControlKind.Surface, "stage_panel");
 		tree.setFlexGrow(stage, 1.0);
 		tree.setBackground(stage, 0x1E2430FF);
 		host.appendChild(bar, btn);
@@ -773,7 +785,7 @@ i32 main(Vector<string> args) {
 			tree.setTitle(btn, on ? "Accent On" : "Accent Off");
 			host.syncFrame(host.viewportWidth > 0.0 ? host.viewportWidth : 480.0, host.viewportHeight > 0.0 ? host.viewportHeight : 320.0);
 		};
-		host.onClick(btn, (u64 h) => {
+		host.onClick(btn, (Handle<View> h) => {
 			st.clicks += 1;
 			applyAccent(!st.accentOn);
 		});

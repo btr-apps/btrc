@@ -1,5 +1,5 @@
-//! SceneRenderer: retained render-slot cache, `@realtime` frustum visibility culling, instanced
-//! draw batching, and revision-cached `GpuCommandBuffer` generation over `Library.GPU`.
+//! SceneRenderer: draws the entities of a `Scene` that a camera sees, equal ones in one draw, and only what has changed
+//! is calculated again.
 //!
 //! A vertex shader finds the camera in the uniform slot `SCENE_CAMERA_SLOT`, laid out as `SceneCamera`, and its
 //! entity's world matrix in the per-instance vertex buffer `SCENE_INSTANCE_SLOT`. `SceneRenderer.instanceLayout()`
@@ -9,7 +9,6 @@
 //! import Library.GPU.Device;
 //! import Library.GPU.Formats;
 //! import Library.GPU.FrameStream;
-//! import Library.Game.Camera;
 //! import Library.Game.Scene;
 //! import Library.Game.SceneRenderer;
 //!
@@ -26,8 +25,8 @@ import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
-import Library.Game.Camera;
 import Library.Game.Scene;
+import Library.Geometry.{Bounds, Camera3D, Frustum, Rect};
 import Library.System.Clock;
 
 /// Uniform slot that holds the `SceneCamera` for vertex and pixel shaders. Slot 0 is the entity's own resource.
@@ -40,7 +39,6 @@ public const i64 SCENE_INSTANCE_BYTES = 64;
 /// The most command buffers that can wait to be submitted at once.
 public const i64 SCENE_MAX_WAITING_VIEWS = 256;
 
-const i64 INITIAL_SOA_CAPACITY = 16;
 const i64 MATRIX_COLUMN_BYTES = 16;
 /// World matrices go to the GPU in parts of this many.
 const i64 MATRICES_PER_PART = 256;
@@ -117,70 +115,42 @@ class ViewBlock {
 	}
 }
 
-/// Compact 64-byte retained per-entity render entry cached across frames until `Scene.renderRevision` changes.
-public struct RenderSlot {
-	u64 entRaw;
-	i64 rowIdx;
-	Renderable item;
-
-	RenderSlot(u64 entityRaw, i64 denseRow, Renderable renderable) {
-		self.entRaw = entityRaw;
-		self.rowIdx = denseRow;
-		self.item = renderable;
-	}
-
-	@inline @realtime public u64 entityRaw { get => self.entRaw; }
-	@inline @realtime public i64 denseRow { get => self.rowIdx; }
-	@inline @realtime public Renderable renderable { get => self.item; }
+/// An entity that is drawn when it is in view: its row in the scene, and what draws it.
+struct RenderSlot {
+	i64 row;
+	Renderable renderable;
 }
 
-/// Instanced GPU draw batch merging adjacent visible slots with identical pipeline and buffers. Its instances are
+/// What culling knows of a slot.
+struct SlotState {
+	/// The entity's box in the world, or null if it has none and is always in view.
+	Bounds3D? bounds = null;
+
+	/// The revision of the transform that `bounds` is from.
+	u64 transformRevision = 0;
+
+	/// Whether the entity and all its parents are visible.
+	bool isShown = true;
+
+	/// Whether the camera saw it when it last looked.
+	bool isInView = true;
+}
+
+/// One draw: slots in view that follow each other and have the same pipeline, buffers and counts. Its instances are
 /// `instanceCount` world matrices from `firstInstance` on.
-public struct DrawBatch {
-	Handle<GpuRenderPipeline> pipeId;
-	Handle<GpuBuffer> vbId;
-	Handle<GpuBuffer> ibId;
-	Handle<GpuBuffer> slotBufId;
-	i32 vertCount;
-	i32 idxCount;
-	i32 instCount;
-	i32 firstInst;
+struct DrawBatch {
+	Renderable look;
+	i32 instanceCount;
+	i32 firstInstance;
 
-	DrawBatch(Handle<GpuRenderPipeline> pipelineId, Handle<GpuBuffer> vertexBufferId, Handle<GpuBuffer> indexBufferId, Handle<GpuBuffer> slotBufferId, i32 vertexCount, i32 indexCount, i32 instanceCount, i32 firstInstance) {
-		self.pipeId = pipelineId;
-		self.vbId = vertexBufferId;
-		self.ibId = indexBufferId;
-		self.slotBufId = slotBufferId;
-		self.vertCount = vertexCount;
-		self.idxCount = indexCount;
-		self.instCount = instanceCount;
-		self.firstInst = firstInstance;
+	/// Whether `other` can be one more instance of this draw.
+	@inline bool canDraw(Renderable other) {
+		Renderable look = self.look;
+		return look.pipelineId == other.pipelineId && look.vertexBufferId == other.vertexBufferId && look.indexBufferId == other.indexBufferId && look.slotBufferId == other.slotBufferId && look.vertexCount == other.vertexCount && look.indexCount == other.indexCount;
 	}
-
-	@inline @realtime public Handle<GpuRenderPipeline> pipelineId { get => self.pipeId; }
-	@inline @realtime public Handle<GpuBuffer> vertexBufferId { get => self.vbId; }
-	@inline @realtime public Handle<GpuBuffer> indexBufferId { get => self.ibId; }
-	@inline @realtime public Handle<GpuBuffer> slotBufferId { get => self.slotBufId; }
-	@inline @realtime @range(min = 0) public i32 vertexCount { get {
-		i32 v = self.vertCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 indexCount { get {
-		i32 v = self.idxCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 1) public i32 instanceCount { get {
-		i32 v = self.instCount;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 0) public i32 firstInstance { get {
-		i32 v = self.firstInst;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public bool isIndexed { get => self.idxCount > 0; }
 }
 
-/// Retained scene renderer emitting batched `GpuCommandBuffer` draws with SoA culling and revision caching.
+/// Draws scenes. It reads a scene again only when that has changed, and gives back the last command buffer when nothing has.
 /// It records into the same few command and instance buffers again once the GPU has finished with them, so a frame
 /// allocates nothing after the first ones.
 ///
@@ -188,17 +158,14 @@ public struct DrawBatch {
 /// all of them and then submit all of them. One that won't be submitted goes to `discard`. At most
 /// `SCENE_MAX_WAITING_VIEWS` can wait: building one more is an error.
 public class SceneRenderer {
-	private Vector<RenderSlot> slots;
+	private Vector<RenderSlot> slots = Vector<RenderSlot>();
 
 	/// Memory for the next sort of `slots`.
 	private Vector<RenderSlot> sorted = Vector<RenderSlot>();
-	private MemoryRange<f32x3> slotBoundsMin;
-	private MemoryRange<f32x3> slotBoundsMax;
-	private MemoryRange<u8> slotBounded;
-	private MemoryRange<u8> slotHierarchyVis;
-	private MemoryRange<u8> slotFrustumVis;
-	private MemoryRange<u64> slotSeenXformRev;
-	Vector<DrawBatch> batches;
+
+	/// One for each of `slots`.
+	private Vector<SlotState> states = Vector<SlotState>();
+	private Vector<DrawBatch> batches = Vector<DrawBatch>();
 	private GpuCommandEncoder encoder = GpuCommandEncoder("SceneRenderer");
 	private Vector<ViewBlock> viewBlocks = Vector<ViewBlock>();
 	private Vector<InstanceBlock> instanceBlocks = Vector<InstanceBlock>();
@@ -228,16 +195,7 @@ public class SceneRenderer {
 	i64 cacheHits = 0;
 	i64 uploads = 0;
 
-	/// Creates an empty retained scene renderer.
 	public SceneRenderer() {
-		self.slots = Vector<RenderSlot>();
-		self.slotBoundsMin = MemoryRange.allocate<f32x3>(0);
-		self.slotBoundsMax = MemoryRange.allocate<f32x3>(0);
-		self.slotBounded = MemoryRange.allocate<u8>(0);
-		self.slotHierarchyVis = MemoryRange.allocate<u8>(0);
-		self.slotFrustumVis = MemoryRange.allocate<u8>(0);
-		self.slotSeenXformRev = MemoryRange.allocate<u64>(0);
-		self.batches = Vector<DrawBatch>();
 		MemoryRange<SceneCamera> camera = MemoryRange.allocate<SceneCamera>(1);
 		self.cameraBlock = camera;
 		self.cameraBytes = camera.asBytes();
@@ -257,43 +215,38 @@ public class SceneRenderer {
 		return columns;
 	}
 
+	/// How many entities have a `Renderable`.
 	@inline @realtime @range(min = 0) public i64 retainedSlotCount { get => self.slots.length; }
-	@inline @realtime @range(min = 0) public i64 visibleSlotCount { get {
-		i64 v = self.visibleCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 culledSlotCount { get {
-		i64 v = self.culledCount;
-		return v >= 0 ? v : 0;
-	} }
+
+	/// How many of them the last culling had in view, and how many it hadn't.
+	@inline @realtime public i64 visibleSlotCount { get => self.visibleCount; }
+	@inline @realtime public i64 culledSlotCount { get => self.culledCount; }
+
+	/// How many draws the last command buffer has.
 	@inline @realtime @range(min = 0) public i64 batchedDrawCount { get => self.batches.length; }
-	@inline @realtime @range(min = 0) public i64 slotRebuildCount { get {
-		i64 v = self.slotRebuilds;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 visibilityRebuildCount { get {
-		i64 v = self.visRebuilds;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 commandRebuildCount { get {
-		i64 v = self.cmdRebuilds;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 cacheHitCount { get {
-		i64 v = self.cacheHits;
-		return v >= 0 ? v : 0;
-	} }
+
+	/// How often the entities were read again.
+	@inline @realtime public i64 slotRebuildCount { get => self.slotRebuilds; }
+
+	/// How often their visibility was read again.
+	@inline @realtime public i64 visibilityRebuildCount { get => self.visRebuilds; }
+
+	/// How often a command buffer was recorded.
+	@inline @realtime public i64 commandRebuildCount { get => self.cmdRebuilds; }
+
+	/// How often the last one could be used again.
+	@inline @realtime public i64 cacheHitCount { get => self.cacheHits; }
+
 	/// How often the visible entities' world matrices were written to the GPU.
-	@inline @realtime @range(min = 0) public i64 instanceUploadCount { get {
-		i64 v = self.uploads;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime public i64 instanceUploadCount { get => self.uploads; }
+
 	/// Instance buffers that exist: one for each set of world matrices that a view still needs.
 	@inline @realtime @range(min = 0) public i64 instanceBufferCount { get => self.instanceBlocks.length; }
 
-	/// Invalidates cached command buffers, retained slots, draw batches, and visibility counts.
+	/// Forgets the scene, so that the next command buffer is built from the beginning.
 	public void invalidate() {
 		self.slots.clear();
+		self.states.clear();
 		self.batches.clear();
 		self.cached = null;
 		self.instancesStale = true;
@@ -366,143 +319,95 @@ public class SceneRenderer {
 		}
 	}
 
-	private void ensureSoaCapacity(i64 count) {
-		if (count <= self.slotBoundsMin.length) {
-			return;
-		}
-		i64 cap = Math.max(count, Math.max(INITIAL_SOA_CAPACITY, self.slotBoundsMin.length * 2));
-		// All of them exist before the first is put in place, so they always have the same length.
-		MemoryRange<f32x3> boundsMin = MemoryRange.allocate<f32x3>(cap);
-		MemoryRange<f32x3> boundsMax = MemoryRange.allocate<f32x3>(cap);
-		MemoryRange<u8> bounded = MemoryRange.allocate<u8>(cap);
-		MemoryRange<u8> hierarchyVis = MemoryRange.allocate<u8>(cap);
-		MemoryRange<u8> frustumVis = MemoryRange.allocate<u8>(cap);
-		MemoryRange<u64> seenXformRev = MemoryRange.allocate<u64>(cap);
-		self.slotBoundsMin = boundsMin;
-		self.slotBoundsMax = boundsMax;
-		self.slotBounded = bounded;
-		self.slotHierarchyVis = hierarchyVis;
-		self.slotFrustumVis = frustumVis;
-		self.slotSeenXformRev = seenXformRev;
-	}
-
-	/// Synchronizes retained slots with `scene`, doing zero work when revisions are unchanged.
+	/// Reads what has changed in `scene` since the last time. It does nothing if its revisions are the same.
 	public void syncSlots(Scene scene) {
-		Scene? prevScene = self.boundScene;
-		bool sceneChanged = prevScene !== scene;
-		bool slotsDirty = sceneChanged || self.lastRenderRev != scene.renderRevision;
+		Scene? previous = self.boundScene;
+		bool slotsDirty = previous !== scene || self.lastRenderRev != scene.renderRevision;
 		bool visDirty = slotsDirty || self.lastVisRev != scene.visibilityRevision;
 		bool xformDirty = slotsDirty || self.lastXformRev != scene.transformRevision;
-		if (!slotsDirty && !visDirty && !xformDirty) {
+		if (!visDirty && !xformDirty) {
 			return;
 		}
 		self.cached = null;
 		self.instancesStale = true;
 		self.batches.clear();
 		if (slotsDirty) {
-			self.slots.clear();
-			i64 total = scene.entityCount;
-			for (i64 row = 0; row < total; row += 1) {
-				Renderable? r = scene.renderableAt(row);
-				EntityId? eid = scene.entityAt(row);
-				if (r != null && eid != null) {
-					self.slots.push(RenderSlot(eid.raw, row, r));
-				}
-			}
-			self.sortSlots();
-			self.ensureSoaCapacity(self.slots.length);
-			for (i64 i = 0; i < self.slots.length; i += 1) {
-				self.slotBounded[i] = u8(0);
-				self.slotHierarchyVis[i] = u8(1);
-				self.slotFrustumVis[i] = u8(1);
-				self.slotSeenXformRev[i] = 0;
-			}
-			self.boundScene = scene;
-			self.lastRenderRev = scene.renderRevision;
-			self.slotRebuilds += 1;
+			self.readSlots(scene);
 		}
 		if (visDirty) {
 			for (i64 i = 0; i < self.slots.length; i += 1) {
-				self.slotHierarchyVis[i] = scene.isRowVisible(self.slots[i].rowIdx) ? u8(1) : u8(0);
+				self.states[i].isShown = scene.isRowVisible(self.slots[i].row);
 			}
 			self.lastVisRev = scene.visibilityRevision;
 			self.visRebuilds += 1;
 		}
 		if (xformDirty) {
 			for (i64 i = 0; i < self.slots.length; i += 1) {
-				u64 curRev = scene.refreshTransformAt(self.slots[i].rowIdx);
-				if (slotsDirty || self.slotSeenXformRev[i] != curRev) {
-					(f32x3, f32x3)? wb = scene.worldBoundsAt(self.slots[i].rowIdx);
-					if (wb != null) {
-						var (bMin, bMax) = wb;
-						self.slotBoundsMin[i] = bMin;
-						self.slotBoundsMax[i] = bMax;
-						self.slotBounded[i] = u8(1);
-					} else {
-						self.slotBounded[i] = u8(0);
-					}
-					self.slotSeenXformRev[i] = curRev;
+				i64 row = self.slots[i].row;
+				u64 revision = scene.refreshTransformAt(row);
+				if (slotsDirty || self.states[i].transformRevision != revision) {
+					self.states[i].bounds = scene.worldBoundsAt(row);
+					self.states[i].transformRevision = revision;
 				}
 			}
 			self.lastXformRev = scene.transformRevision;
 		}
 	}
 
-	/// Tests every retained slot against `camera.frustum`'s 6 planes in hot SoA storage with ZERO allocations (`@realtime`).
-	@realtime @range(min = 0) public i64 cullVisibleSlots(Camera3D camera) {
-		Frustum fr = camera.frustum;
-		MemoryRange<u8> hVis = self.slotHierarchyVis;
-		MemoryRange<u8> bnd = self.slotBounded;
-		MemoryRange<f32x3> bMin = self.slotBoundsMin;
-		MemoryRange<f32x3> bMax = self.slotBoundsMax;
-		MemoryRange<u8> fVis = self.slotFrustumVis;
-		i64 n = self.slots.length;
-		i64 vis = 0;
-		i64 culled = 0;
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < hVis.length && i < bnd.length && i < bMin.length && i < bMax.length && i < fVis.length) {
-				bool inView = hVis[i] != u8(0);
-				bool hasBnd = bnd[i] != u8(0);
-				if (inView && hasBnd) {
-					inView = Frustum.testAabbMinMax(fr, bMin[i], bMax[i]);
-				}
-				u8 nextVis = inView ? u8(1) : u8(0);
-				if (fVis[i] != nextVis) {
-					fVis[i] = nextVis;
-					self.instancesStale = true;
-				}
-				if (inView) {
-					vis += 1;
-				} else {
-					culled += 1;
-				}
+	/// Makes a slot for every entity of `scene` that something draws.
+	private void readSlots(Scene scene) {
+		// Until all of it is read, no scene is bound, so that after an error the next call starts again.
+		self.boundScene = null;
+		self.slots.clear();
+		self.states.clear();
+		for (i64 row = 0; row < scene.entityCount; row += 1) {
+			Renderable? look = scene.renderableAt(row);
+			if (look != null) {
+				self.slots.push(RenderSlot(row, look));
 			}
 		}
-		self.visibleCount = vis;
-		self.culledCount = culled;
-		return vis >= 0 ? vis : 0;
+		self.sortSlots();
+		self.states.resize(self.slots.length, SlotState());
+		self.boundScene = scene;
+		self.lastRenderRev = scene.renderRevision;
+		self.slotRebuilds += 1;
+	}
+
+	/// Finds out which slots `camera` sees, and returns how many.
+	@realtime public i64 cullVisibleSlots(Camera3D camera) {
+		Frustum frustum = camera.frustum;
+		Vector<SlotState> states = self.states;
+		i64 visible = 0;
+		for (i64 i = 0; i < states.length; i += 1) {
+			SlotState state = states[i];
+			Bounds3D? bounds = state.bounds;
+			bool isInView = state.isShown && (bounds == null || frustum.intersects(bounds));
+			if (state.isInView != isInView && i < states.length) {
+				states[i].isInView = isInView;
+				self.instancesStale = true;
+			}
+			visible += isInView ? 1 : 0;
+		}
+		self.visibleCount = visible;
+		self.culledCount = states.length - visible;
+		return visible;
 	}
 
 	private void rebuildBatches() {
 		self.batches.clear();
 		i32 instance = 0;
 		for (i64 i = 0; i < self.slots.length; i += 1) {
-			if (self.slotFrustumVis[i] == u8(0)) {
+			if (!self.states[i].isInView) {
 				continue;
 			}
-			Renderable r = self.slots[i].renderable;
-			i32 first = instance;
-			instance += 1;
-			if (!self.batches.isEmpty) {
-				DrawBatch prev = self.batches[self.batches.length - 1];
-				bool canMerge = prev.pipelineId == r.pipelineId && prev.vertexBufferId == r.vertexBufferId && prev.indexBufferId == r.indexBufferId && prev.slotBufferId == r.slotBufferId && prev.vertexCount == r.vertexCount && prev.indexCount == r.indexCount;
-				if (canMerge) {
-					prev.instCount += 1;
-					self.batches[self.batches.length - 1] = prev;
-					continue;
-				}
+			Renderable look = self.slots[i].renderable;
+			i64 last = self.batches.length - 1;
+			if (last >= 0 && self.batches[last].canDraw(look)) {
+				self.batches[last].instanceCount += 1;
+			} else {
+				self.batches.push(DrawBatch(look, 1, instance));
 			}
-			self.batches.push(DrawBatch(r.pipelineId, r.vertexBufferId, r.indexBufferId, r.slotBufferId, r.vertexCount, r.indexCount, 1, first));
+			instance += 1;
 		}
 	}
 
@@ -576,8 +481,8 @@ public class SceneRenderer {
 		}
 		i64 next = 0;
 		for (i64 i = 0; i < self.slots.length; i += 1) {
-			if (self.slotFrustumVis[i] != u8(0)) {
-				self.matrices[next] = scene.worldMatrixAt(self.slots[i].rowIdx) || f32x4x4(1.0);
+			if (self.states[i].isInView) {
+				self.matrices[next] = scene.worldMatrixAt(self.slots[i].row) || f32x4x4(1.0);
 				next += 1;
 			}
 		}
@@ -636,10 +541,9 @@ public class SceneRenderer {
 		}
 	}
 
-	/// Builds or reuses a cached batched `GpuCommandBuffer` for `(scene, camera, device, colorTarget)`.
-	/// Validates open device/target, exact device ownership, and finite clear color; skips rebuild
-	/// only when scene, camera, device, color target, and clear state are all unchanged. The world matrices go to
-	/// the GPU only when a transform or the set of visible entities changed.
+	/// The commands that draw what `camera` sees of `scene` to `colorTarget`: those of the last call if nothing has changed, and
+	/// new ones otherwise. The world matrices go to the GPU only when a transform or the set of visible entities changed.
+	/// A device or target that is closed, or a target of another device, is a `StateError`.
 	public GpuCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, GpuLoadOp loadOp = GpuLoadOp.Clear, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0) {
 		if (device.isClosed) {
 			throw StateError("cannot build command buffer on closed GpuDevice");
@@ -679,8 +583,9 @@ public class SceneRenderer {
 		GpuCommandEncoder enc = self.encoder;
 		enc.reset();
 		enc.beginRenderPass(colorTarget.id, loadOp, GpuStoreOp.Store, clearR, clearG, clearB, clearA);
-		enc.setViewport(0.0, 0.0, f32(colorTarget.width), f32(colorTarget.height));
-		enc.setScissor(0, 0, colorTarget.width, colorTarget.height);
+		Rect whole = Rect(0.0, 0.0, f64(colorTarget.width), f64(colorTarget.height));
+		enc.setViewport(whole);
+		enc.setScissor(whole);
 		Handle<GpuRenderPipeline> boundPipe = Handle<GpuRenderPipeline>();
 		Handle<GpuBuffer> boundVb = Handle<GpuBuffer>();
 		Handle<GpuBuffer> boundIb = Handle<GpuBuffer>();
@@ -691,26 +596,27 @@ public class SceneRenderer {
 			enc.setVertexBuffer(SCENE_INSTANCE_SLOT, block.buffer.id, 0);
 		}
 		for batch in self.batches {
-			if (batch.pipelineId != boundPipe) {
-				enc.setRenderPipeline(batch.pipelineId);
-				boundPipe = batch.pipelineId;
+			Renderable look = batch.look;
+			if (look.pipelineId != boundPipe) {
+				enc.setRenderPipeline(look.pipelineId);
+				boundPipe = look.pipelineId;
 			}
-			if (!batch.vertexBufferId.isNone && batch.vertexBufferId != boundVb) {
-				enc.setVertexBuffer(0, batch.vertexBufferId, 0);
-				boundVb = batch.vertexBufferId;
+			if (!look.vertexBufferId.isNone && look.vertexBufferId != boundVb) {
+				enc.setVertexBuffer(0, look.vertexBufferId, 0);
+				boundVb = look.vertexBufferId;
 			}
-			if (!batch.slotBufferId.isNone && batch.slotBufferId != boundSlot) {
-				enc.bindBuffer(0, batch.slotBufferId, 0);
-				boundSlot = batch.slotBufferId;
+			if (!look.slotBufferId.isNone && look.slotBufferId != boundSlot) {
+				enc.bindBuffer(0, look.slotBufferId, 0);
+				boundSlot = look.slotBufferId;
 			}
-			if (batch.isIndexed) {
-				if (batch.indexBufferId != boundIb) {
-					enc.setIndexBuffer(batch.indexBufferId, 0, true);
-					boundIb = batch.indexBufferId;
+			if (look.isIndexed) {
+				if (look.indexBufferId != boundIb) {
+					enc.setIndexBuffer(look.indexBufferId, 0, true);
+					boundIb = look.indexBufferId;
 				}
-				enc.drawIndexed(batch.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
+				enc.drawIndexed(look.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
 			} else {
-				enc.draw(batch.vertexCount, batch.instanceCount, 0, batch.firstInstance);
+				enc.draw(look.vertexCount, batch.instanceCount, 0, batch.firstInstance);
 			}
 		}
 		enc.endRenderPass();

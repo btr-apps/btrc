@@ -2,7 +2,7 @@
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
-import Library.Image.{ColorTables, Image, PixelTables, PngCodec};
+import Library.Image.{ColorSpace, Image, PixelFormat, PngCodec, Resize};
 import Library.Testing.Expect;
 import Library.UI.BitmapFont;
 import Library.UI.PixelSurface;
@@ -190,7 +190,7 @@ public class ImageDiff {
 
 	/// Converts a lightweight `Library.UI.PixelSurface.RgbaFrame` into a `Library.Image.Image.Image` (`RGBA8`, `SRGB`).
 	public static Image rgbaFrameToImageBuffer(RgbaFrame frame) {
-		return Image.fromRGBA8(frame.width, frame.height, frame.bytes, ColorSpace.SRGB);
+		return Image(frame.width, frame.height, PixelFormat.RGBA8, frame.bytes, ColorSpace.SRGB).toRGBA8();
 	}
 
 	/// Encodes a `Library.UI.PixelSurface.RgbaFrame` directly to a PNG byte stream via `PngCodec`.
@@ -226,7 +226,7 @@ public class ImageDiff {
 
 		i64 w = a.width;
 		i64 h = a.height;
-		Image diff = Image.allocateRGBA8(w, h, a.colorSpace);
+		Image diff = Image.allocate(w, h, PixelFormat.RGBA8, a.colorSpace);
 		i64 rx0 = activeRoi.x;
 		i64 ry0 = activeRoi.y;
 		i64 rx1 = rx0 + activeRoi.width;
@@ -319,7 +319,7 @@ public class ImageDiff {
 		Image src = ImageDiff.ensureRgba8(img);
 		i64 outW = w * 2;
 		i64 outH = h * 2;
-		Image out = Image.allocateRGBA8(outW, outH, src.colorSpace);
+		Image out = Image.allocate(outW, outH, PixelFormat.RGBA8, src.colorSpace);
 		i64 pairStride = DIFF_RGBA_CHANNELS * 2;
 		for (i64 sy = 0; sy < h; sy += 1) {
 			i64 srcRow = (y + sy) * src.width * DIFF_RGBA_CHANNELS;
@@ -401,7 +401,7 @@ public class ImageDiff {
 		}
 		i64 sheetW = pad + effCols * (cellW + pad);
 		i64 sheetH = pad + rows * (cellH + pad);
-		Image sheet = Image.allocateRGBA8(sheetW, sheetH, ColorSpace.SRGB);
+		Image sheet = Image.allocate(sheetW, sheetH, PixelFormat.RGBA8, ColorSpace.SRGB);
 		ImageDiff.fillRectRgba8(sheet, 0, 0, sheetW, sheetH, FILMSTRIP_BG_R, FILMSTRIP_BG_G, FILMSTRIP_BG_B, DIFF_OPAQUE_A);
 
 		for (i64 idx = 0; idx < frames.length; idx += 1) {
@@ -418,7 +418,7 @@ public class ImageDiff {
 				}
 			}
 			Image src = ImageDiff.ensureRgba8(frames[idx]);
-			Image thumb = (src.width == thumbW && src.height == thumbH) ? src : src.resizeBilinear(thumbW, thumbH);
+			Image thumb = (src.width == thumbW && src.height == thumbH) ? src : src.resized(thumbW, thumbH, ResizeFilter.Bilinear);
 			i64 dstX = cx + border;
 			i64 dstY = cy + labelH + border;
 			i64 rowBytes = thumbW * DIFF_RGBA_CHANNELS;

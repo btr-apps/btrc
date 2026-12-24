@@ -1,6 +1,7 @@
 //! Limbs: numbers of a fixed width as little-endian arrays of 64-bit limbs, for secrets.
 //!
-//! The work depends on the width alone. `BigInt` drops leading zero limbs and is for public numbers.
+//! The work depends on the width alone. `BigInt` drops leading zero limbs and is for public numbers. `LimbArray` is for a width that is
+//! known when a program is compiled.
 
 import Library.Crypto.ConstantTime;
 
@@ -12,7 +13,7 @@ const i64 LIMB_CHOICES = 16;
 /// Fixed-width arithmetic whose branches and memory accesses don't depend on the values.
 class Limbs {
 	/// Whether `bytes` fits `count` limbs; both lengths are public.
-	private static void requireRoom(i64 bytes, i64 count) {
+	static void requireRoom(i64 bytes, i64 count) {
 		if (bytes > count * LIMB_BYTES) {
 			throw InvalidArgumentError("number is wider than its limbs");
 		}

@@ -1,5 +1,6 @@
 //! Int128: pure-btrc 128-bit unsigned (`UInt128`) and signed (`Int128`) integer arithmetic.
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
@@ -7,8 +8,6 @@ import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Vector;
-
-const u64 GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15;
 
 /// Pure-btrc unsigned 128-bit integer represented as `(hi, lo)` 64-bit limbs.
 public struct UInt128 implements IFormattable, IHashable {
@@ -165,7 +164,7 @@ public struct UInt128 implements IFormattable, IHashable {
 
 	/// 64-bit hash mixing both limbs.
 	@inline @realtime public u64 hashCode() {
-		return (self.hi * GOLDEN_RATIO_64) ^ self.lo;
+		return Hash.combine(self.hi, self.lo);
 	}
 
 	/// Formats this value in base 10.
@@ -351,7 +350,7 @@ public struct Int128 implements IFormattable, IHashable {
 
 	/// 64-bit hash mixing both limbs.
 	@inline @realtime public u64 hashCode() {
-		return (self.hi * GOLDEN_RATIO_64) ^ self.lo;
+		return Hash.combine(self.hi, self.lo);
 	}
 
 	/// Formats this signed 128-bit integer in base 10.

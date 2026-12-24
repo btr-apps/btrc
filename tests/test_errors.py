@@ -44,6 +44,24 @@ u32 rest(u32 all, u32 by) { return all % by; }
         self.assertIn("remainderByZero", written)
         self.assertNotIn("ArithmeticError__ArithmeticError", written)
 
+    def test_a_program_s_own_failed_and_call_are_apart_from_those_of_a_call_that_throws(self):
+        """The target writes `failed__1` and `call__1` beside a call that can throw."""
+        self.prints(["49"], "Console.print(pick([4, 5], 1));", before="""
+i64 pick(Vector<i64> numbers, i64 at) {
+	i64 failed = 1;
+	i64 call = 2;
+	i64 old = 3;
+	i64 temporary = 4;
+	i64 found = numbers[at];
+	{
+		i64 failed = 10;
+		i64 call = 20;
+		found = found + numbers[at - 1] + failed + call;
+	}
+	return found + failed + call + old + temporary;
+}
+""", corpus="Gallery")
+
     def test_throw_try_catch_finally_and_multi_catch(self):
         helper = (
             "public class FileError implements IError {\n"

@@ -267,6 +267,20 @@ class Effects(Case):
                      "Console.print(i64(1));",
                      before="abstract class AB { @requires(true) public abstract void f(); }\n\n", corpus="Gallery")
 
+    # Containers whose size the program itself chooses: a size, what makes one, and the condition that it breaks.
+    WRONG_SIZES = (("Collections.RangeMaximum", "RangeMaximum(size)", "length >= 0"),
+                   ("Collections.Deque", "Deque<i64>(size)", "capacity >= 0"),
+                   ("Pools.RingWindow", "RingWindow<i64>(size)", "capacity > 0"))
+
+    def test_a_wrong_size_from_the_caller_ends_the_program(self):
+        for module, made, condition in self.WRONG_SIZES:
+            with self.subTest(module):
+                name = module.rpartition(".")[2]
+                _, proc = self.run_program("i64 size = i64(3) - 4;", f"var made = {made};", "Console.print(made.length);",
+                                           before=f"import Library.Core.{module};\n\n")
+                self.assertEqual((proc.returncode, proc.stdout), (1, ""))
+                self.assertIn(f"precondition failed in {name}.{name}: {condition} (", proc.stderr)
+
     def test_incremental_invalidation_and_parallel_determinism(self):
         helper = "public i64 calc(i64 x) {\n\treturn x + 1;\n}\n"
         main_before = (
