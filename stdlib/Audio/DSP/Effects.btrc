@@ -762,11 +762,11 @@ public class EffectChain {
 
 	/// Removes stage `handle`, invalidating its handle and compacting execution order.
 	public bool remove(u64 handle) {
+		Vector<ChainStage> nextStages = Vector<ChainStage>(self.activeStages.length);
 		ChainStage? removed = self.table.remove(handle);
 		if (removed == null) {
 			return false;
 		}
-		Vector<ChainStage> nextStages = Vector<ChainStage>(self.activeStages.length);
 		for st in self.activeStages {
 			if (st.handleVal != handle) {
 				nextStages.push(st);

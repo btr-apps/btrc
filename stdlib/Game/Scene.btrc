@@ -507,11 +507,12 @@ public class Scene {
 			parentXform = self.transforms[pRow];
 			parentRaw = parent.raw;
 		}
+		Transform transform = Transform(parentXform);
 		i64 row = self.entities.length;
 		u64 raw = self.handleToRow.insert(row);
 		EntityId eid = EntityId(raw);
 		self.entities.push(eid);
-		self.transforms.push(Transform(parentXform));
+		self.transforms.push(transform);
 		self.localBoundsMin.push(f32x3(0.0, 0.0, 0.0));
 		self.localBoundsMax.push(f32x3(0.0, 0.0, 0.0));
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));
