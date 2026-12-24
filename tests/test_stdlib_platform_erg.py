@@ -22,7 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from tests.test_stdlib_system_xplat import win32_sdk_env  # noqa: E402
+from tests import real_headers  # noqa: E402
+
+# The iOS bindings read Apple's headers, which only a Mac has.
+HERE = ("ios", "ipados") if sys.platform == "darwin" else ("linux",)
 
 
 class TestPlatformErgonomicsAndBlake2s(unittest.TestCase):
@@ -361,11 +364,9 @@ void main() {
                 "\tConsole.print(ApplicationDirectories.configDir(\"btrvpn\", TargetOs.Windows, env));\n"
                 "}\n"
             )
-            # The iOS bindings read Apple's headers, which only a Mac has.
-            own = ("ios", "ipados") if sys.platform == "darwin" else ("linux",)
-            for tgt in (*own, "windows", "web"):
+            for tgt in (*HERE, "windows", "web"):
                 with self.subTest(target=tgt):
-                    ctx = win32_sdk_env(td / "win_sdk") if tgt == "windows" else contextlib.nullcontext()
+                    ctx = real_headers.system("windows", self) if tgt == "windows" else contextlib.nullcontext()
                     with ctx:
                         r_sys = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
                         self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
@@ -559,9 +560,9 @@ void main() {{
                 "\t}\n"
                 "}\n"
             )
-            for tgt in ("ios", "ipados", "windows", "web"):
+            for tgt in (*HERE, "windows", "web"):
                 with self.subTest(mapped_target=tgt):
-                    ctx = win32_sdk_env(td / "win_sdk_mf") if tgt == "windows" else contextlib.nullcontext()
+                    ctx = real_headers.system("windows", self) if tgt == "windows" else contextlib.nullcontext()
                     with ctx:
                         r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
                         self.assertEqual(r.diagnostics, [], r.diagnostics)

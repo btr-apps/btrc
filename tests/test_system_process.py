@@ -8,6 +8,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -19,6 +20,7 @@ import unittest
 from pathlib import Path
 
 from btrc import build
+from tests import real_headers
 
 TOOL = r"""import Library.System.Clock;
 import Library.System.Directory;
@@ -32,11 +34,17 @@ import Library.System.ProcessMetrics;
 import Library.System.Terminal;
 import ProcessTool.RawSignal;
 
-/// Fills this much memory and gives it back.
-void useMemory(i64 bytes) {
-	MemoryRange<u8> big = MemoryRange.allocate<u8>(bytes);
-	for (i64 at = 0; at < bytes; at += 4096) {
-		big[at] = 1;
+/// Reads a byte of each page of the file through a mapping, which then goes away with its memory.
+i64 readMapped(string path) {
+	MappedFile mapped = MappedFile.openReadOnly(path);
+	try {
+		i64 sum = 0;
+		for (i64 at = 0; at < mapped.length; at += 4096) {
+			sum += mapped.readByteAt(at);
+		}
+		return sum + ProcessMetrics.sample().rssBytes;
+	} finally {
+		mapped.close();
 	}
 }
 
@@ -93,8 +101,9 @@ void run(string command, string a, string b) {
 			handler.close();
 		}
 	} else if (command == "memory") {
-		useMemory(200000000);
-		Console.print(ProcessMetrics.sample().rssBytes);
+		i64 mapped = readMapped(a);
+		ProcessSnapshot now = ProcessMetrics.sample();
+		Console.print(f"{mapped} {now.rssBytes} {now.peakRssBytes}");
 	} else if (command == "mixed") {
 		Console.print("one");
 		Stdio.writeStdout("two\n");
@@ -249,12 +258,12 @@ class TestSystemProcess(unittest.TestCase):
             time.sleep(0.01)
         self.fail("what the child started still runs")
 
-    def test_a_program_that_ignores_its_children_gets_an_error(self):
-        # The system then reaps the child itself, so nobody can say how it ended.
+    def test_a_program_that_ignores_its_children_gets_no_wrong_code(self):
+        # Linux then reaps the child itself, so nobody can say how it ended. macOS still tells.
         ignored = "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"
         done = subprocess.run([sys.executable, "-c", ignored, self.tool, "shell", "exit 3"], cwd=self.dir,
                               capture_output=True, text=True, timeout=60)
-        self.assertRegex(done.stdout, "^error of kind 11 10$")
+        self.assertIn(done.stdout, ("3 0 \n",) if sys.platform == "darwin" else ("error of kind 11 10\n",))
 
     # Memory and streams
 
@@ -271,7 +280,13 @@ class TestSystemProcess(unittest.TestCase):
         self.assertEqual(child.communicate(timeout=60), ("true\n", ""))
 
     def test_memory_that_was_given_back_no_longer_counts(self):
-        self.assertLess(int(self.run_tool("memory", "")), 150_000_000)
+        with open(self.dir / "zeros", "wb") as file:
+            for _ in range(200):
+                file.write(bytes(1_000_000))
+        mapped, now, peak = map(int, self.run_tool("memory", "zeros").split())
+        self.assertGreater(mapped, 200_000_000)
+        self.assertGreaterEqual(peak, mapped)
+        self.assertLess(now, 100_000_000)
 
     def test_console_and_stdio_keep_their_order(self):
         self.assertEqual(self.run_tool("mixed", ""), "one\ntwo\nthree")
@@ -291,7 +306,8 @@ class TestSystemProcess(unittest.TestCase):
 
     def test_a_folder_that_cannot_be_read_to_its_end_is_an_error(self):
         if not shutil.which("strace"):
-            self.fail("NOT TESTED: strace, which makes the system call fail, is not here")
+            real_headers.not_tested(f"{self.id()}: it needs strace, which makes the system call fail")
+            self.skipTest("no strace")
         (self.dir / "files").mkdir()
         for i in range(3000):
             (self.dir / "files" / f"a file with a long name, number {i}").touch()
@@ -302,10 +318,12 @@ class TestSystemProcess(unittest.TestCase):
 
     def test_a_file_that_is_too_large_to_map_says_so(self):
         with open(self.dir / "huge", "wb") as file:
-            try:
-                file.truncate(1 << 57)
-            except OSError:
-                self.fail("NOT TESTED: this file system has no files of that length")
+            for bits in (57, 52, 48):  # more than a program can address, and what the file system allows
+                with contextlib.suppress(OSError):
+                    file.truncate(1 << bits)
+                    break
+            else:
+                self.fail("no file is that long here")
         self.assertEqual(self.run_tool("map", "huge"), "error of kind 11 12")
 
     @unittest.skipIf(os.geteuid() == 0, "root may read every folder")

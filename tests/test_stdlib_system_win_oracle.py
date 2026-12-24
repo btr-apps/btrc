@@ -1,8 +1,6 @@
 """Real MinGW-w64 header verification and live host unit tests for Windows formatting/path logic.
 
-Verifies that ALL 7 Windows binding modules (`Interop.Windows.Raw`, `Library.System.RawWinFs`, `Library.System.RawWinMapping`,
-`RawWinProc`, `RawWinAttr`, `RawWinFind`, `RawWinPseudo`) bind with zero diagnostics and compile
-under strict ISO C11 (`clang --target=x86_64-pc-windows-gnu -std=c11 -pedantic-errors -fsyntax-only`)
+Verifies that the Windows binding modules bind with zero diagnostics and compile as strict C11 for x86_64 and Arm
 against REAL MinGW-w64 headers, AND executes live host unit tests for `WinProcessFormat` and
 `Path.isRootOnly`.
 
@@ -12,8 +10,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import json
-import os
 import shutil
 import subprocess
 import sys
@@ -25,45 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from tests.test_interop import _unwrapped_clang  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 STDLIB = ROOT / "stdlib"
 
 
-def _find_real_mingw_headers() -> Path | None:
-    """Dynamically locates real MinGW-w64 headers via `zig env` or Nix store scan (never hardcoded hashes)."""
-    zig = shutil.which("zig")
-    if zig:
-        try:
-            out = subprocess.check_output([zig, "env"], text=True, timeout=10)
-            info = json.loads(out)
-            lib_dir = info.get("lib_dir")
-            if lib_dir:
-                cand = Path(lib_dir) / "libc" / "include" / "any-windows-any"
-                if (cand / "windows.h").is_file():
-                    return cand
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-    nix_store = Path("/nix/store")
-    if nix_store.is_dir():
-        for pattern in (
-            "*-zig-*/lib/zig/libc/include/any-windows-any",
-            "*mingw*/include",
-        ):
-            for cand in sorted(nix_store.glob(pattern)):
-                if (cand / "windows.h").is_file() and (cand / "bcrypt.h").is_file() and (cand / "psapi.h").is_file():
-                    return cand
-    return None
-
-
 class TestLibrarySystemWindowsRealSdkAndFormat(unittest.TestCase):
     def test_real_mingw_w64_headers_bind_and_strict_c11_compile(self):
-        mingw = _find_real_mingw_headers()
-        if mingw is None:
-            self.skipTest("real MinGW-w64 headers not found in PATH or /nix/store")
-        unw = _unwrapped_clang()
-        self.assertIsNotNone(unw, "unwrapped clang required for real MinGW-w64 strict C11 verification")
-
         with tempfile.TemporaryDirectory(prefix="btrc-sys-mingw-") as raw:
             td = Path(raw)
             win_copy = td / "InteropWindowsCopy"
@@ -141,9 +105,7 @@ void main() {
 }
 """)
 
-            old_sdk = os.environ.get("SDKROOT")
-            try:
-                os.environ["SDKROOT"] = str(mingw)
+            with real_headers.system("windows", self) as windows:
                 r_win = build.build(win_copy, td / "store_win", target="windows", jobs=2, check_only=True)
                 self.assertEqual(r_win.diagnostics, [], r_win.diagnostics)
                 r_sys = build.build(sys_copy, td / "store_sys", target="windows", jobs=2, check_only=True)
@@ -152,14 +114,13 @@ void main() {
                 self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
                 self.assertTrue(r_app.outputs)
 
-                # Confirm all 7 Windows binding modules were emitted against real MinGW-w64 headers.
+                # Confirm all 6 Windows binding modules were emitted against real MinGW-w64 headers.
                 emitted_names = {Path(p).name for p in r_app.outputs}
                 for mod in (
                     "Interop.Windows.Raw.c",
                     "Library.System.RawWinFs.c",
                     "Library.System.RawWinMapping.c",
                     "Library.System.RawWinProc.c",
-                    "Library.System.RawWinAttr.c",
                     "Library.System.RawWinFind.c",
                     "Library.System.RawWinPseudo.c",
                 ):
@@ -188,29 +149,7 @@ void main() {
                 self.assertIn("GetCurrentDirectoryW", raw_fs_c)
                 self.assertIn("SystemStatusFlag", raw_fs_c)
 
-                # Compile EVERY emitted Windows C file under strict ISO C11 `-pedantic-errors` against REAL MinGW-w64 headers!
-                for c_file in r_app.outputs:
-                    if "Library.System" in c_file or "Interop.Windows" in c_file or "WinMinGWApp" in c_file:
-                        cp = subprocess.run(
-                            [
-                                unw,
-                                "--target=x86_64-pc-windows-gnu",
-                                "-std=c11",
-                                "-pedantic-errors",
-                                "-fsyntax-only",
-                                "-isystem",
-                                str(mingw),
-                                c_file,
-                            ],
-                            capture_output=True,
-                            text=True,
-                        )
-                        self.assertEqual(cp.returncode, 0, f"MinGW-w64 strict C11 failed for {c_file}:\n{cp.stderr}")
-            finally:
-                if old_sdk is None:
-                    os.environ.pop("SDKROOT", None)
-                else:
-                    os.environ["SDKROOT"] = old_sdk
+                windows.compile(r_app.outputs, td)
 
     def test_win_process_format_and_path_root_live_host(self):
         """Runs a live host test exercising `WinProcessFormat` (quoting, env merge/sort, UTF-16LE block) and `Path.isRootOnly`."""

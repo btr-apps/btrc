@@ -35,9 +35,15 @@ public void checkFiles(Checks check, string top) {
 			File.remove(at(name));
 		}
 	}
-	check.kind(SystemErrorKind.InvalidPath, "readLink of a file", () => { File.readLink(at("keep/file")); });
-	check.kind(SystemErrorKind.NotFound, "readLink of nothing", () => { File.readLink(at("keep/none")); });
-	check.kind(SystemErrorKind.NotFound, "list of no path", () => { Directory.list(""); });
+	check.kind(SystemErrorKind.InvalidPath, "readLink of a file", () => {
+		File.readLink(at("keep/file"));
+	});
+	check.kind(SystemErrorKind.NotFound, "readLink of nothing", () => {
+		File.readLink(at("keep/none"));
+	});
+	check.kind(SystemErrorKind.NotFound, "list of no path", () => {
+		Directory.list("");
+	});
 	Directory.createAll(at("tree/a/b/c"));
 	for name in ["tree/x", "tree/a/y", "tree/a/b/z", "tree/a/b/c/w", "tree/readonly"] {
 		File.writeText(at(name), "x");
@@ -48,18 +54,32 @@ public void checkFiles(Checks check, string top) {
 		File.symlink(at("keep/file"), at("tree/a/toFile"));
 		File.symlink("missing", at("tree/a/dangling"));
 	}
-	check.kind(SystemErrorKind.InvalidPath, "removeAll .", () => { Directory.removeAll(at("tree/.")); });
-	check.kind(SystemErrorKind.InvalidPath, "removeAll ..", () => { Directory.removeAll(at("tree/a/..")); });
-	check.kind(SystemErrorKind.InvalidPath, "removeAll nothing", () => { Directory.removeAll(""); });
-	check.kind(SystemErrorKind.InvalidPath, "removeAll root", () => { Directory.removeAll("/"); });
+	check.kind(SystemErrorKind.InvalidPath, "removeAll .", () => {
+		Directory.removeAll(at("tree/."));
+	});
+	check.kind(SystemErrorKind.InvalidPath, "removeAll ..", () => {
+		Directory.removeAll(at("tree/a/.."));
+	});
+	check.kind(SystemErrorKind.InvalidPath, "removeAll nothing", () => {
+		Directory.removeAll("");
+	});
+	check.kind(SystemErrorKind.InvalidPath, "removeAll root", () => {
+		Directory.removeAll("/");
+	});
 	if (windows) {
-		check.kind(SystemErrorKind.InvalidPath, "removeAll ...", () => { Directory.removeAll(at("tree/... .")); });
+		check.kind(SystemErrorKind.InvalidPath, "removeAll ...", () => {
+			Directory.removeAll(at("tree/... ."));
+		});
 	}
 	check.that(File.exists(at("tree/a/b/c/w")), "a refused removeAll leaves everything");
-	check.works("removeAll", () => { Directory.removeAll(at("tree/")); });
+	check.works("removeAll", () => {
+		Directory.removeAll(at("tree/"));
+	});
 	check.that(!File.exists(at("tree")), "the tree is gone");
 	check.that(File.readText(at("keep/file")) == "outside" && Directory.list(at("keep")).length == (links ? 3 : 2), "what was outside is still there");
-	check.kind(SystemErrorKind.NotFound, "removeAll missing", () => { Directory.removeAll(at("missing")); });
+	check.kind(SystemErrorKind.NotFound, "removeAll missing", () => {
+		Directory.removeAll(at("missing"));
+	});
 	check.works("removeAll of a file", () => {
 		File.writeText(at("single"), "x");
 		Directory.removeAll(at("single"));
@@ -84,10 +104,14 @@ public void checkFiles(Checks check, string top) {
 		File.symlink("a", at("linkToA"));
 		check.that(File.copy(at("a"), at("linkToA")) == 5 && File.readText(at("a")) == "hello" && File.linkInfo(at("linkToA")).isSymlink, "copy onto itself through a link");
 		check.that(File.id(at("a")) == File.id(at("linkToA")), "one identity");
-		check.works("atomicWrite through a link", () => { File.atomicWriteText(at("linkToA"), "changed"); });
+		check.works("atomicWrite through a link", () => {
+			File.atomicWriteText(at("linkToA"), "changed");
+		});
 		check.that(File.readText(at("a")) == "changed" && File.linkInfo(at("linkToA")).isSymlink, "the link stays and its file changed");
 		File.symlink(at("keep"), at("linkToFolder"));
-		check.works("remove a link to a folder", () => { File.remove(at("linkToFolder")); });
+		check.works("remove a link to a folder", () => {
+			File.remove(at("linkToFolder"));
+		});
 		check.that(File.readText(at("keep/file")) == "outside", "the folder stays");
 		File.symlink("linkToItself", at("linkToItself"));
 		try {
@@ -104,17 +128,33 @@ public void checkFiles(Checks check, string top) {
 	check.that(File.copy(at("a"), at("b")) == 5 && File.readText(at("b")) == "hello", "copy to a new file");
 	File.writeText(at("a"), "other text");
 	check.that(File.copy(at("a"), at("b")) == 10 && File.readText(at("b")) == "other text", "copy over a file");
-	check.kind(SystemErrorKind.NotFound, "copy a missing file", () => { File.copy(at("missing"), at("b")); });
-	check.kind(SystemErrorKind.IsDirectory, "copy onto a folder", () => { File.copy(at("a"), at("keep")); });
-	check.works("atomicWrite", () => { File.atomicWriteText(at("b"), "new"); });
+	check.kind(SystemErrorKind.NotFound, "copy a missing file", () => {
+		File.copy(at("missing"), at("b"));
+	});
+	check.kind(SystemErrorKind.IsDirectory, "copy onto a folder", () => {
+		File.copy(at("a"), at("keep"));
+	});
+	check.works("atomicWrite", () => {
+		File.atomicWriteText(at("b"), "new");
+	});
 	check.that(File.readText(at("b")) == "new", "the new content");
-	check.kind(SystemErrorKind.IsDirectory, "atomicWrite onto a folder", () => { File.atomicWriteText(at("keep"), "x"); });
-	check.kind(SystemErrorKind.NotFound, "atomicWrite in a missing folder", () => { File.atomicWriteText(at("missing/x"), "x"); });
+	check.kind(SystemErrorKind.IsDirectory, "atomicWrite onto a folder", () => {
+		File.atomicWriteText(at("keep"), "x");
+	});
+	check.kind(SystemErrorKind.NotFound, "atomicWrite in a missing folder", () => {
+		File.atomicWriteText(at("missing/x"), "x");
+	});
 	File.setPermissions(at("b"), 0o444);
-	check.kind(SystemErrorKind.PermissionDenied, "atomicWrite over a read-only file", () => { File.atomicWriteText(at("b"), "x"); });
-	check.kind(SystemErrorKind.PermissionDenied, "copy over a read-only file", () => { File.copy(at("a"), at("b")); });
+	check.kind(SystemErrorKind.PermissionDenied, "atomicWrite over a read-only file", () => {
+		File.atomicWriteText(at("b"), "x");
+	});
+	check.kind(SystemErrorKind.PermissionDenied, "copy over a read-only file", () => {
+		File.copy(at("a"), at("b"));
+	});
 	check.that(File.readText(at("b")) == "new" && (File.info(at("b")).mode & 0o222) == 0, "the read-only file stays");
-	check.works("copy of a read-only file", () => { File.copy(at("b"), at("c")); });
+	check.works("copy of a read-only file", () => {
+		File.copy(at("b"), at("c"));
+	});
 	check.that((File.info(at("c")).mode & 0o222) == 0, "the copy is read-only too");
 	string names = "";
 	for entry in Directory.list(top) {
@@ -124,5 +164,7 @@ public void checkFiles(Checks check, string top) {
 	check.that(Directory.freeBytes(top) > 0 && Directory.freeBytes(at("a")) > 0, "free space");
 	FileInfo info = File.info(at("a"));
 	check.that(info.modifiedNsec < 1000000000 && info.modifiedSec > 1700000000, "the time");
-	check.kind(SystemErrorKind.NotFound, "free space of a missing path", () => { Directory.freeBytes(at("missing")); });
+	check.kind(SystemErrorKind.NotFound, "free space of a missing path", () => {
+		Directory.freeBytes(at("missing"));
+	});
 }

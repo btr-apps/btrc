@@ -31,16 +31,30 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(shared == "shared", f"shared input: {shared}");
 	string inherited = Process.run(own, ["spawner"]).stdout.trim();
 	check.that(inherited == "[from the child]", f"a spawned child writes to our output: {inherited}");
-	check.refuses("both kinds of input", () => { Process.run(own, ["cat"], stdinData = given, shareStdin = true); });
+	check.refuses("both kinds of input", () => {
+		Process.run(own, ["cat"], stdinData = given, shareStdin = true);
+	});
 
 	i64 began = Clock.monotonicNanos();
-	check.kind(SystemErrorKind.TimedOut, "deadline", () => { Process.run(own, ["sleep", "60000"], timeoutMs = 500); });
-	check.kind(SystemErrorKind.TimedOut, "deadline while output comes", () => { Process.run(own, ["flood", "100000000"], timeoutMs = 500, maxOutputBytes = 1000000000000); });
-	check.kind(SystemErrorKind.TimedOut, "no time at all", () => { Process.run(own, ["code", "0"], timeoutMs = 0); });
+	check.kind(SystemErrorKind.TimedOut, "deadline", () => {
+		Process.run(own, ["sleep", "60000"], timeoutMs = 500);
+	});
+	check.kind(SystemErrorKind.TimedOut, "deadline while output comes", () => {
+		Process.run(own, ["flood", "100000000"], timeoutMs = 500, maxOutputBytes = 1000000000000);
+	});
+	check.kind(SystemErrorKind.TimedOut, "no time at all", () => {
+		Process.run(own, ["code", "0"], timeoutMs = 0);
+	});
 	check.that(Clock.monotonicNanos() - began < 30000000000, "deadlines are kept");
-	check.refuses("negative time", () => { Process.run(own, timeoutMs = -1); });
-	check.kind(SystemErrorKind.Other, "too much output", () => { Process.run(own, ["flood", "1001"], maxOutputBytes = 1000000); });
-	check.kind(SystemErrorKind.Other, "too many errors", () => { Process.run(own, ["flood", "1001", "x"], maxOutputBytes = 1000000); });
+	check.refuses("negative time", () => {
+		Process.run(own, timeoutMs = -1);
+	});
+	check.kind(SystemErrorKind.Other, "too much output", () => {
+		Process.run(own, ["flood", "1001"], maxOutputBytes = 1000000);
+	});
+	check.kind(SystemErrorKind.Other, "too many errors", () => {
+		Process.run(own, ["flood", "1001", "x"], maxOutputBytes = 1000000);
+	});
 	check.that(Process.run(own, ["flood", "1000"], maxOutputBytes = 1000000).stdout.length == 1000000, "just enough output");
 	check.that(Process.run(own, ["flood", "1000", "x"], maxOutputBytes = 1000000).stderr.length == 1000000, "just enough errors");
 
@@ -48,18 +62,32 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(Process.run(own, ["env", "BTRC_CHECK_ONE"]).stdout.trim() == "parent", "inherited variable");
 	string value = Process.run(own, ["env", windows ? "btrc_CHECK_one" : "BTRC_CHECK_ONE"], {"BTRC_CHECK_ONE": "a=b c"}).stdout.trim();
 	check.that(value == "a=b c", f"changed variable: {value}");
-	check.refuses("name with =", () => { Process.run(own, env = {"a=b": "c"}); });
-	check.refuses("no name", () => { Process.run(own, env = {"": "c"}); });
-	check.refuses("value with NUL", () => { Process.run(own, env = {"a": "b\0c"}); });
+	check.refuses("name with =", () => {
+		Process.run(own, env = {"a=b": "c"});
+	});
+	check.refuses("no name", () => {
+		Process.run(own, env = {"": "c"});
+	});
+	check.refuses("value with NUL", () => {
+		Process.run(own, env = {"a": "b\0c"});
+	});
 
 	string inner = Path.join(top, "a folder");
 	Directory.createAll(inner);
 	string named = Process.run(own, ["folder"], cwd = inner).stdout.trim();
 	check.that(named == "a folder", f"folder: {named}");
-	check.kind(SystemErrorKind.NotFound, "missing folder", () => { Process.run(own, ["folder"], cwd = Path.join(top, "none")); });
-	check.kind(SystemErrorKind.NotDirectory, "a file as folder", () => { Process.run(own, ["folder"], cwd = own); });
-	check.kind(SystemErrorKind.NotFound, "missing program", () => { Process.run("btrc no such program"); });
-	check.kind(SystemErrorKind.NotFound, "missing program to spawn", () => { Process.spawn("btrc no such program", []).close(); });
+	check.kind(SystemErrorKind.NotFound, "missing folder", () => {
+		Process.run(own, ["folder"], cwd = Path.join(top, "none"));
+	});
+	check.kind(SystemErrorKind.NotDirectory, "a file as folder", () => {
+		Process.run(own, ["folder"], cwd = own);
+	});
+	check.kind(SystemErrorKind.NotFound, "missing program", () => {
+		Process.run("btrc no such program");
+	});
+	check.kind(SystemErrorKind.NotFound, "missing program to spawn", () => {
+		Process.spawn("btrc no such program", []).close();
+	});
 	check.that(Process.findExecutable("btrc no such program") == null && Process.findExecutable("") == null, "find nothing");
 
 	string planted = Path.join(inner, windows ? "btrcplanted.exe" : "btrcplanted");
@@ -77,14 +105,18 @@ public void checkProcesses(Checks check, string own, string top) {
 		ProcessOutput many = Process.run(Path.join(inner, "say it.bat"), ["&echo oops", "a^b", "!x!", "(", "a\\"]);
 		check.that(many.stdout.trim() == "[\"&echo oops\"]" && many.exitCode == 5, f"batch file with signs: {many.exitCode} {many.stdout} {many.stderr}");
 		check.that(batch.stdout.trim() == "[\"x&y |z\"]" && batch.exitCode == 5, f"batch file: {batch.exitCode} {batch.stdout} {batch.stderr}");
-		check.refuses("percent for a batch file", () => { Process.run(Path.join(inner, "say it.bat"), ["%PATH%"]); });
+		check.refuses("percent for a batch file", () => {
+			Process.run(Path.join(inner, "say it.bat"), ["%PATH%"]);
+		});
 		File.writeText(Path.join(inner, "tool"), "not a program");
 		File.copy(own, Path.join(inner, "tool.exe"));
 		check.that(Process.findExecutable(Path.join(inner, "tool")) == Path.join(inner, "tool.exe"), "tool.exe before tool");
 		string leaves = Path.join(inner, "leaves.exe");
 		File.copy(own, leaves);
 		File.writeText(Path.join(inner, "leave.bat"), "@start /b \"\" \"%~dp0leaves.exe\" sleep 60000\r\n");
-		check.kind(SystemErrorKind.TimedOut, "deadline for what the child started", () => { Process.run(Path.join(inner, "leave"), timeoutMs = 3000); });
+		check.kind(SystemErrorKind.TimedOut, "deadline for what the child started", () => {
+			Process.run(Path.join(inner, "leave"), timeoutMs = 3000);
+		});
 		// Its file can't be removed while it runs. Ending takes it a moment.
 		bool isGone = false;
 		for (i32 i = 0; i < 100 && !isGone; i += 1) {
@@ -132,8 +164,12 @@ public void checkProcesses(Checks check, string own, string top) {
 	i64 before = openFiles();
 	for (i32 i = 0; i < 20; i += 1) {
 		Process.run(own, ["cat"], stdinData = "x".toBytes());
-		check.kind(SystemErrorKind.Other, "too much again", () => { Process.run(own, ["flood", "10"], maxOutputBytes = 1); });
-		check.kind(SystemErrorKind.NotFound, "missing again", () => { Process.run("btrc no such program", stdinData = "x".toBytes()); });
+		check.kind(SystemErrorKind.Other, "too much again", () => {
+			Process.run(own, ["flood", "10"], maxOutputBytes = 1);
+		});
+		check.kind(SystemErrorKind.NotFound, "missing again", () => {
+			Process.run("btrc no such program", stdinData = "x".toBytes());
+		});
 	}
 	check.that(openFiles() == before, f"files left open: {openFiles() - before}");
 

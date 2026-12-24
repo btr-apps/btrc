@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from tests.test_stdlib_system_xplat import win32_sdk_env  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 
 def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False, extra_env: dict[str, str] | None = None) -> list[str]:
@@ -934,8 +934,8 @@ void main() {
             )
             sys_copy = td / "SystemCopy"
             shutil.copytree(ROOT / "stdlib" / "System", sys_copy)
-            for tgt in ("windows", "web"):
-                with (win32_sdk_env(td / "win_sdk") if tgt == "windows" else contextlib.nullcontext()):
+            for tgt in ("web", "windows"):
+                with (real_headers.system("windows", self) if tgt == "windows" else contextlib.nullcontext()):
                     res = build(pkg, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"cross-target check failed on target={tgt}: {res.diagnostics}")
                     sys_res = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
