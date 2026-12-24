@@ -109,66 +109,66 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;
-import Library.Image.{Color, ColorTables, IccProfile, Image, ImageHeaders, PixelTables};
+import Library.Image.{Color, ColorSpace, IccProfile, Image, ImageHeaders, PixelFormat, TransferFunction};
 
 bool near(f64 a, f64 b, f64 tol) {
 	return Math.absFloat(a - b) < tol;
 }
 
 void main() {
-	// PixelTables metadata check
-	Console.print(pixelFormatBytesPerPixel(PixelFormat.RGBA8) == 4 && pixelFormatBytesPerPixel(PixelFormat.RGBA32F) == 16 && pixelFormatIsFloat(PixelFormat.RGBA16F) && !pixelFormatHasAlpha(PixelFormat.RGB8));
+	// PixelFormat metadata check
+	Console.print(PixelFormat.RGBA8.bytesPerPixel == 4 && PixelFormat.RGBA32F.bytesPerPixel == 16 && PixelFormat.RGBA16F.isFloat && !PixelFormat.RGB8.hasAlpha);
 
 	// Transfer function round-trips + NaN preservation
 	bool tfOk = true;
 	for (i64 i = 0; i <= 10; i += 1) {
 		f64 x = f64(i) * 0.1;
-		if (!near(Color.linearToSrgb(Color.srgbToLinear(x)), x, 1e-6)) { tfOk = false; }
-		if (!near(Color.linearToRec2020(Color.rec2020ToLinear(x)), x, 1e-6)) { tfOk = false; }
-		if (!near(Color.linearToPq(Color.pqToLinear(x)), x, 1e-6)) { tfOk = false; }
-		if (!near(Color.linearToHlg(Color.hlgToLinear(x)), x, 1e-6)) { tfOk = false; }
-		if (!near(Color.linearToAdobeRgb(Color.adobeRgbToLinear(x)), x, 1e-6)) { tfOk = false; }
-		if (!near(Color.linearToProPhoto(Color.proPhotoToLinear(x)), x, 1e-6)) { tfOk = false; }
+		if (!near(TransferFunction.SRGB.fromLinear(TransferFunction.SRGB.toLinear(x)), x, 1e-6)) { tfOk = false; }
+		if (!near(TransferFunction.Rec2020.fromLinear(TransferFunction.Rec2020.toLinear(x)), x, 1e-6)) { tfOk = false; }
+		if (!near(TransferFunction.PQ.fromLinear(TransferFunction.PQ.toLinear(x)), x, 1e-6)) { tfOk = false; }
+		if (!near(TransferFunction.HLG.fromLinear(TransferFunction.HLG.toLinear(x)), x, 1e-6)) { tfOk = false; }
+		if (!near(TransferFunction.AdobeRGB.fromLinear(TransferFunction.AdobeRGB.toLinear(x)), x, 1e-6)) { tfOk = false; }
+		if (!near(TransferFunction.ProPhoto.fromLinear(TransferFunction.ProPhoto.toLinear(x)), x, 1e-6)) { tfOk = false; }
 	}
 	f64 nan64 = Math.nan();
-	if (!Math.isNaN(Color.pqToLinear(nan64)) || !Math.isNaN(Color.linearToPq(nan64)) || !Math.isNaN(Color.hlgToLinear(nan64)) || !Math.isNaN(Color.linearToHlg(nan64))) { tfOk = false; }
-	if (!near(Color.linearToPq(0.01), 0.508078, 1e-4)) { tfOk = false; }
+	if (!Math.isNaN(TransferFunction.PQ.toLinear(nan64)) || !Math.isNaN(TransferFunction.PQ.fromLinear(nan64)) || !Math.isNaN(TransferFunction.HLG.toLinear(nan64)) || !Math.isNaN(TransferFunction.HLG.fromLinear(nan64))) { tfOk = false; }
+	if (!near(TransferFunction.PQ.fromLinear(0.01), 0.508078, 1e-4)) { tfOk = false; }
 	Console.print(tfOk);
 
 	// Gamut round-trips + native f32x3x3 value-type operators (*, ==)
 	f32x3 sample = f32x3(0.65, 0.35, 0.20);
-	f32x3 backP3 = Color.convertTriplet(Color.convertTriplet(sample, ColorSpace.SRGB, ColorSpace.DisplayP3), ColorSpace.DisplayP3, ColorSpace.SRGB);
-	f32x3 back2020 = Color.convertTriplet(Color.convertTriplet(sample, ColorSpace.SRGB, ColorSpace.Rec2020), ColorSpace.Rec2020, ColorSpace.SRGB);
-	f32x3 backPro = Color.convertTriplet(Color.convertTriplet(sample, ColorSpace.SRGB, ColorSpace.ProPhotoRGB), ColorSpace.ProPhotoRGB, ColorSpace.SRGB);
-	f32x3 backPq = Color.convertTriplet(Color.convertTriplet(sample, ColorSpace.SRGB, ColorSpace.Rec2020PQ), ColorSpace.Rec2020PQ, ColorSpace.SRGB);
-	f32x3x3 idM = Color.matrixIdentity();
-	f32x3x3 p3Mat = Color.matrixBetween(ColorSpace.LinearSRGB, ColorSpace.LinearDisplayP3);
-	f32x3x3 invP3 = Color.matrixBetween(ColorSpace.LinearDisplayP3, ColorSpace.LinearSRGB);
+	f32x3 backP3 = ColorSpace.DisplayP3.convert(ColorSpace.SRGB.convert(sample, ColorSpace.DisplayP3), ColorSpace.SRGB);
+	f32x3 back2020 = ColorSpace.Rec2020.convert(ColorSpace.SRGB.convert(sample, ColorSpace.Rec2020), ColorSpace.SRGB);
+	f32x3 backPro = ColorSpace.ProPhotoRGB.convert(ColorSpace.SRGB.convert(sample, ColorSpace.ProPhotoRGB), ColorSpace.SRGB);
+	f32x3 backPq = ColorSpace.Rec2020PQ.convert(ColorSpace.SRGB.convert(sample, ColorSpace.Rec2020PQ), ColorSpace.SRGB);
+	f32x3x3 idM = f32x3x3(1.0);
+	f32x3x3 p3Mat = ColorSpace.LinearSRGB.matrixTo(ColorSpace.LinearDisplayP3);
+	f32x3x3 invP3 = ColorSpace.LinearDisplayP3.matrixTo(ColorSpace.LinearSRGB);
 	f32x3 rtVec = (invP3 * p3Mat) * sample;
 	bool matOpsOk = (idM * idM) == idM && near(f64(rtVec.x), f64(sample.x), 1e-4) && near(f64(rtVec.y), f64(sample.y), 1e-4);
 	Console.print(matOpsOk && near(f64(backP3.x), f64(sample.x), 1e-4) && near(f64(backP3.y), f64(sample.y), 1e-4) && near(f64(backP3.z), f64(sample.z), 1e-4));
 	Console.print(near(f64(back2020.x), f64(sample.x), 1e-4) && near(f64(backPro.y), f64(sample.y), 1e-4) && near(f64(backPq.z), f64(sample.z), 1e-4));
 
 	// Bradford D50->D65 + degenerate/NaN rejection
-	f32x3 d65w = Color.matrixToXyzD65(ColorSpace.ProPhotoRGB) * f32x3(1.0, 1.0, 1.0);
-	f32x3x3 adaptId = Color.bradfordAdapt(d65w, d65w);
+	f32x3 d65w = ColorSpace.ProPhotoRGB.gamut.toXyz * f32x3(1.0, 1.0, 1.0);
+	f32x3x3 adaptId = ColorSpace.adaptation(d65w, d65w);
 	f32x3 adapted = adaptId * d65w;
 	bool badBradZero = false;
-	try { Color.bradfordAdapt(f32x3(0.0, 0.0, 0.0), f32x3(0.95, 1.0, 1.08)); } catch (InvalidArgumentError e) { badBradZero = true; }
+	try { ColorSpace.adaptation(f32x3(0.0, 0.0, 0.0), f32x3(0.95, 1.0, 1.08)); } catch (InvalidArgumentError e) { badBradZero = true; }
 	bool badBradNan = false;
-	try { Color.bradfordAdapt(f32x3(f32(Math.nan()), 1.0, 1.0), f32x3(0.95, 1.0, 1.08)); } catch (InvalidArgumentError e) { badBradNan = true; }
+	try { ColorSpace.adaptation(f32x3(f32(Math.nan()), 1.0, 1.0), f32x3(0.95, 1.0, 1.08)); } catch (InvalidArgumentError e) { badBradNan = true; }
 	Console.print(badBradZero && badBradNan && near(f64(adapted.x), f64(d65w.x), 1e-4) && near(f64(d65w.x), 0.95046, 5e-4) && near(f64(d65w.y), 1.0, 5e-4) && near(f64(d65w.z), 1.08883, 5e-4));
 
 	// Oklab perceptual round-trip (powered by Library.Core.Math.cbrt) + neutral gray achromaticity
-	f32x3 labGray = Color.rgbToOklab(f32x3(0.5, 0.5, 0.5));
-	f32x3 rgbCol = Color.oklabToRgb(Color.rgbToOklab(f32x3(0.7, 0.25, 0.1)));
+	f32x3 labGray = ColorSpace.Oklab.fromLinear(f32x3(0.5, 0.5, 0.5));
+	f32x3 rgbCol = ColorSpace.Oklab.toLinear(ColorSpace.Oklab.fromLinear(f32x3(0.7, 0.25, 0.1)));
 	Console.print(near(f64(labGray.y), 0.0, 1e-5) && near(f64(labGray.z), 0.0, 1e-5) && near(f64(rgbCol.x), 0.7, 1e-5) && near(f64(rgbCol.y), 0.25, 1e-5) && near(f64(rgbCol.z), 0.1, 1e-5));
 
-	// Image.convertColorSpace full pipeline round-trip
-	Image img = Image.allocateRGBA32F(2, 2, ColorSpace.SRGB);
-	img.setPixelF32(0, 0, f32x4(0.8, 0.4, 0.2, 0.75));
-	Image conv = Color.convertColorSpace(Color.convertColorSpace(img, ColorSpace.Oklab), ColorSpace.SRGB);
-	f32x4 p0 = conv.getPixelF32(0, 0);
+	// Image.toColorSpace full pipeline round-trip
+	Image img = Image.allocate(2, 2, PixelFormat.RGBA32F, ColorSpace.SRGB);
+	img.setPixelAt(0, 0, f32x4(0.8, 0.4, 0.2, 0.75));
+	Image conv = img.toColorSpace(ColorSpace.Oklab).toColorSpace(ColorSpace.SRGB);
+	f32x4 p0 = conv.pixelAt(0, 0);
 	Console.print(near(f64(p0.r), 0.8, 1e-4) && near(f64(p0.g), 0.4, 1e-4) && near(f64(p0.b), 0.2, 1e-4) && near(f64(p0.a), 0.75, 1e-6));
 
 	// Minimal ICC profile parse + encapsulated properties + tag-table overlap & bad 'acsp' rejection
@@ -208,7 +208,7 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;
-import Library.Image.{ColorTables, Image, PixelTables};
+import Library.Image.{Color, ColorSpace, Image, PixelFormat, Resize};
 
 void main() {
 	// Overflow-safe & maxBytes<=0 rejection + unvalidated ctor rejection + fromRGBA8 defensive copy
@@ -217,64 +217,65 @@ void main() {
 	bool caughtMaxZero = false;
 	try { Image.checkedByteSize(4, 4, 4, 0); } catch (InvalidArgumentError e) { caughtMaxZero = true; }
 	bool caughtBadCtor = false;
-	try { Image(4, 4, PixelFormat.RGBA8, ColorSpace.SRGB, MemoryRange.allocate<u8>(8), MemoryRange.allocate<f32>(0)); } catch (InvalidArgumentError e) { caughtBadCtor = true; }
-	bool caughtNonEmptyFloats = false;
-	try { Image(2, 2, PixelFormat.RGBA8, ColorSpace.SRGB, MemoryRange.allocate<u8>(16), MemoryRange.allocate<f32>(1)); } catch (InvalidArgumentError e) { caughtNonEmptyFloats = true; }
+	try { Image(4, 4, PixelFormat.RGBA8, MemoryRange.allocate<u8>(8)); } catch (InvalidArgumentError e) { caughtBadCtor = true; }
+	// Only an image of 32-bit floats has `floats`.
+	bool caughtNoFloats = false;
+	try { Image.allocate(2, 2).floats; } catch (StateError e) { caughtNoFloats = true; }
 	MemoryRange<u8> rawPx = MemoryRange.allocate<u8>(16);
 	rawPx[0] = 42; rawPx[3] = 255;
-	Image fromBuf = Image.fromRGBA8(2, 2, rawPx);
+	Image fromBuf = Image(2, 2, PixelFormat.RGBA8, rawPx).toRGBA8();
 	rawPx[0] = 99;
-	var (fr0, _, _, fa0) = fromBuf.getPixelRGBA8(0, 0);
-	Console.print(caughtOom && caughtMaxZero && caughtBadCtor && caughtNonEmptyFloats && fr0 == 42 && fa0 == 255 && fromBuf.byteLength == 16);
+	Color atFr0 = fromBuf.colorAt(0, 0); u8 fr0 = atFr0.r; u8 fa0 = atFr0.a;
+	Console.print(caughtOom && caughtMaxZero && caughtBadCtor && caughtNoFloats && fr0 == 42 && fa0 == 255 && fromBuf.bytes.length == 16);
 
 	// RGBA16F via Bytes RNE (subnormal check) & BGRA8 switch path
 	Image hf = Image.allocate(2, 2, PixelFormat.RGBA16F, ColorSpace.LinearSRGB);
-	hf.setPixelF32(1, 0, f32x4(1.5, 0.25, 0.0, 1.0));
-	f32x4 gotHf = hf.getPixelF32(1, 0);
+	hf.setPixelAt(1, 0, f32x4(1.5, 0.25, 0.0, 1.0));
+	f32x4 gotHf = hf.pixelAt(1, 0);
 	u16 subBits = Bits.f32ToF16Bits(f32(Math.pow(2.0, -24.0)));
 	Image bgra = Image.allocate(2, 1, PixelFormat.BGRA8, ColorSpace.SRGB);
-	bgra.setPixelRGBA8(1, 0, 11, 22, 33, 240);
-	var (br, bg, bb, ba) = bgra.getPixelRGBA8(1, 0);
+	bgra.setColorAt(1, 0, Color(11, 22, 33, 240));
+	Color atBr = bgra.colorAt(1, 0); u8 br = atBr.r; u8 bg = atBr.g; u8 bb = atBr.b; u8 ba = atBr.a;
 	Console.print(subBits == 1 && br == 11 && bg == 22 && bb == 33 && ba == 240 && Math.absFloat(f64(gotHf.r) - 1.5) < 1e-3 && Math.absFloat(f64(gotHf.g) - 0.25) < 1e-3);
 
 	// Geometry: lossless RGBA16 crop/rotate preserves exact 16-bit samples + RGBA8 checks
-	Image g = Image.allocateRGBA8(4, 2);
-	g.setPixelRGBA8(0, 0, 10, 20, 30, 255);
-	g.setPixelRGBA8(3, 1, 200, 150, 100, 255);
+	Image g = Image.allocate(4, 2);
+	g.setColorAt(0, 0, Color(10, 20, 30));
+	g.setColorAt(3, 1, Color(200, 150, 100));
 	Image rot = g.rotate90CW();
-	var (r1, g1, b1, _) = rot.getPixelRGBA8(1, 0);
-	var (r2, g2, b2, _) = rot.rotate270CW().getPixelRGBA8(3, 1);
+	Color atR1 = rot.colorAt(1, 0); u8 r1 = atR1.r; u8 g1 = atR1.g; u8 b1 = atR1.b;
+	Color atR2 = rot.rotate270CW().colorAt(3, 1); u8 r2 = atR2.r; u8 g2 = atR2.g; u8 b2 = atR2.b;
 	Image cropped = g.crop(2, 0, 2, 2);
-	var (cr, _, _, _) = cropped.getPixelRGBA8(1, 1);
+	Color atCr = cropped.colorAt(1, 1); u8 cr = atCr.r;
 	Image u16Img = Image.allocate(2, 2, PixelFormat.RGBA16, ColorSpace.SRGB);
 	Bytes.writeU16LE(u16Img.bytes, 0, 1);
 	Bytes.writeU16LE(u16Img.bytes, 2, 65534);
 	Image u16Rot = u16Img.rotate90CW();
 	u16 rotR = Bytes.readU16LE(u16Rot.bytes, 1 * 8);
 	u16 rotG = Bytes.readU16LE(u16Rot.bytes, 1 * 8 + 2);
-	Console.print(rot.width == 2 && rot.height == 4 && r1 == 10 && g1 == 20 && b1 == 30 && r2 == 200 && g2 == 150 && b2 == 100 && cr == 200 && rotR == 1 && rotG == 65534 && g.pixelCount == 8 && g.strideBytes == 16);
+	Console.print(rot.width == 2 && rot.height == 4 && r1 == 10 && g1 == 20 && b1 == 30 && r2 == 200 && g2 == 150 && b2 == 100 && cr == 200 && rotR == 1 && rotG == 65534 && g.width * g.height == 8 && g.strideBytes == 16);
 
 	// Bilinear & Lanczos-3 resampling preserve constant field accurately
-	Image solid = Image.allocateRGBA32F(8, 8);
+	Image solid = Image.allocate(8, 8, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
 	for (i64 y = 0; y < 8; y += 1) {
 		for (i64 x = 0; x < 8; x += 1) {
-			solid.setPixelF32(x, y, f32x4(0.4, 0.6, 0.8, 1.0));
+			solid.setPixelAt(x, y, f32x4(0.4, 0.6, 0.8, 1.0));
 		}
 	}
-	f32x4 pb = solid.resizeBilinear(5, 3).getPixelF32(2, 1);
-	f32x4 pl = solid.resizeLanczos3(6, 5).getPixelF32(3, 2);
+	f32x4 pb = solid.resized(5, 3, ResizeFilter.Bilinear).pixelAt(2, 1);
+	f32x4 pl = solid.resized(6, 5).pixelAt(3, 2);
 	Console.print(Math.absFloat(f64(pb.r) - 0.4) < 1e-5 && Math.absFloat(f64(pl.g) - 0.6) < 1e-4 && Math.absFloat(f64(pl.b) - 0.8) < 1e-4);
 
 	// Mipmaps: 8x4 -> [8x4, 4x2, 2x1, 1x1]
-	Image mipSrc = Image.allocateRGBA32F(8, 4);
+	Image mipSrc = Image.allocate(8, 4, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
 	for (i64 y = 0; y < 4; y += 1) {
 		for (i64 x = 0; x < 8; x += 1) {
 			f32 v = (x < 4) ? 0.2 : 0.8;
-			mipSrc.setPixelF32(x, y, f32x4(v, v, v, 1.0));
+			mipSrc.setPixelAt(x, y, f32x4(v, v, v, 1.0));
 		}
 	}
 	Vector<Image> mips = mipSrc.generateMipmaps();
-	f32x4 top = mips[3].getPixelF32(0, 0);
+	f32x4 top = mips[3].pixelAt(0, 0);
 	Console.print(mips.length == 4 && mips[3].width == 1 && mips[3].height == 1 && Math.absFloat(f64(top.r) - 0.5) < 1e-5);
 }
 """)
@@ -284,7 +285,7 @@ void main() {
         lines = self._run(["Library.Core", "Library.Image"], """
 import Library.Core.Bytes.{Bits, Bytes, ByteWriter, CRC32, Hex};
 import Library.Core.Compression.Zlib;
-import Library.Image.{ColorTables, Image, ImageHeaders, PixelTables, PngCodec};
+import Library.Image.{Color, ColorSpace, Image, ImageHeaders, PixelFormat, PngCodec};
 
 const u32 CHUNK_IHDR = 0x49484452;
 const u32 CHUNK_PLTE = 0x504C5445;
@@ -307,7 +308,7 @@ void main() {
 	Image rgba = Image.allocate(11, 9, PixelFormat.RGBA8, ColorSpace.SRGB);
 	for (i64 y = 0; y < 9; y += 1) {
 		for (i64 x = 0; x < 11; x += 1) {
-			rgba.setPixelRGBA8(x, y, u8((x * 23 + y * 17) & 0xFF), u8((x * 7 + y * 41 + 33) & 0xFF), u8(((x ^ y) * 29 + 11) & 0xFF), u8(200 + ((x + y) % 56)));
+			rgba.setColorAt(x, y, Color(u8((x * 23 + y * 17) & 0xFF), u8((x * 7 + y * 41 + 33) & 0xFF), u8(((x ^ y) * 29 + 11) & 0xFF), u8(200 + ((x + y) % 56))));
 		}
 	}
 	Vector<PngFilterMode> filters = [PngFilterMode.None, PngFilterMode.Sub, PngFilterMode.Up, PngFilterMode.Average, PngFilterMode.Paeth, PngFilterMode.Adaptive];
@@ -327,8 +328,8 @@ void main() {
 	Image gray = Image.allocate(7, 5, PixelFormat.Gray8, ColorSpace.SRGB);
 	for (i64 y = 0; y < 5; y += 1) {
 		for (i64 x = 0; x < 7; x += 1) {
-			rgb.setPixelRGBA8(x, y, u8(x * 30), u8(y * 50), u8((x + y) * 20), 255);
-			gray.setPixelRGBA8(x, y, u8((x * 19 + y * 37) & 0xFF), 0, 0, 255);
+			rgb.setColorAt(x, y, Color(u8(x * 30), u8(y * 50), u8((x + y) * 20)));
+			gray.setColorAt(x, y, Color(u8((x * 19 + y * 37) & 0xFF), 0, 0));
 		}
 	}
 	Image rgbDec = PngCodec.decode(PngCodec.encode(rgb, PngFilterMode.Paeth));
@@ -343,7 +344,7 @@ void main() {
 	try { PngCodec.decode(badCrc); } catch (FormatError e) { caughtCrc = true; }
 	Image truncated = PngCodec.decode(adaptivePng.slice(0, adaptivePng.length - 10));
 	bool toldTrunc = truncated.problem != null && truncated.completeRows == truncated.height;
-	MemoryRange<u8> bigPng = PngCodec.encode(Image.allocateRGBA8(64, 64), PngFilterMode.None);
+	MemoryRange<u8> bigPng = PngCodec.encode(Image.allocate(64, 64), PngFilterMode.None);
 	bool caughtBomb = false;
 	try { PngCodec.decode(bigPng, 1024); } catch (FormatError e) { caughtBomb = true; }
 	MemoryRange<u8> badAdler = MemoryRange.allocate<u8>(adaptivePng.length);
@@ -424,7 +425,7 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;
-import Library.Image.{ColorTables, Exif, ExifTables, Image, ImageHeaders, PixelTables, QoiCodec};
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, ImageHeaders, PixelFormat, QoiCodec};
 
 MemoryRange<u8> buildTestExif(bool bigEndian) {
 	ByteWriter b = ByteWriter(160);
@@ -481,11 +482,11 @@ void main() {
 	for (i64 y = 0; y < 12; y += 1) {
 		for (i64 x = 0; x < 16; x += 1) {
 			if (y < 2) {
-				img.setPixelRGBA8(x, y, 0, 0, 0, 255);
+				img.setColorAt(x, y, Color(0, 0, 0));
 			} else if (y < 5) {
-				img.setPixelRGBA8(x, y, u8(100 + x), u8(100 + x), u8(100 + x), 255);
+				img.setColorAt(x, y, Color(u8(100 + x), u8(100 + x), u8(100 + x)));
 			} else {
-				img.setPixelRGBA8(x, y, u8((x * 53) & 255), u8((y * 71) & 255), u8((x * y * 13) & 255), u8(120 + (x * 7)));
+				img.setColorAt(x, y, Color(u8((x * 53) & 255), u8((y * 71) & 255), u8((x * y * 13) & 255), u8(120 + (x * 7))));
 			}
 		}
 	}
@@ -496,7 +497,7 @@ void main() {
 	Image rgb = Image.allocate(8, 6, PixelFormat.RGB8, ColorSpace.LinearSRGB);
 	for (i64 y = 0; y < 6; y += 1) {
 		for (i64 x = 0; x < 8; x += 1) {
-			rgb.setPixelRGBA8(x, y, u8(x * 31), u8(y * 41), u8((x + y) * 19), 255);
+			rgb.setColorAt(x, y, Color(u8(x * 31), u8(y * 41), u8((x + y) * 19)));
 		}
 	}
 	Image rgbDec = QoiCodec.decode(QoiCodec.encode(rgb));
@@ -505,7 +506,7 @@ void main() {
 	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); trailing bytes are a problem; reject overrun, bad magic
 	ByteWriter runIdx = ByteWriter(); runIdx.writeBytes(QoiHeader(0x716F6966, 2, 1, 4, 0).encode());
 	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeU64BE(1);
-	var (qr1, qg1, qb1, qa1) = QoiCodec.decode(runIdx.toMemoryRange()).getPixelRGBA8(1, 0);
+	Color atQr1 = QoiCodec.decode(runIdx.toMemoryRange()).colorAt(1, 0); u8 qr1 = atQr1.r; u8 qg1 = atQr1.g; u8 qb1 = atQr1.b; u8 qa1 = atQr1.a;
 
 	ByteWriter trailing = ByteWriter(); trailing.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
 	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeU64BE(1);
@@ -554,14 +555,14 @@ void main() {
 
     def test_data_driven_raw_demosaic(self):
         lines = self._run(["Library.Core", "Library.Image"], """
-import Library.Image.{Color, ColorTables, Image, PixelTables, RawPipeline, RawTables};
+import Library.Image.{ColorSpace, Image, PixelFormat, RawPipeline, RawTables};
 
 void main() {
 	// CameraColorProfile & RawImage validation: overflow dims, NaN black/white levels, white<=black, negative WB gains
 	CameraColorProfile linProf = CameraColorProfile.linearSrgb(0.0, 65535.0);
 	MemoryRange<u16> tiny = MemoryRange.allocate<u16>(16);
 	bool rOom = false; try { RawImage(65536, 65536, CfaPattern.RGGB, tiny, linProf); } catch (OutOfMemory e) { rOom = true; }
-	bool rNan = false; try { CameraColorProfile(f32(Math.nan()), 65535.0, Color.matrixIdentity()); } catch (InvalidArgumentError e) { rNan = true; }
+	bool rNan = false; try { CameraColorProfile(f32(Math.nan()), 65535.0, f32x3x3(1.0)); } catch (InvalidArgumentError e) { rNan = true; }
 	bool rWb = false; try { RawImage(4, 4, CfaPattern.RGGB, tiny, linProf, f32x3(-1.0, 1.0, 1.0)); } catch (InvalidArgumentError e) { rWb = true; }
 	Console.print(rOom && rNan && rWb && cfaTileWidth(CfaPattern.RGGB) == 2 && cfaTileWidth(CfaPattern.XTrans6x6) == 6);
 
@@ -572,7 +573,7 @@ void main() {
 	samples.fill(32768);
 	RawImage rawGray = RawImage(w, h, CfaPattern.RGGB, samples, linProf);
 	Image demGray = rawGray.demosaic();
-	f32x4 mid = demGray.getPixelF32(6, 6);
+	f32x4 mid = demGray.pixelAt(6, 6);
 	Image demP3 = rawGray.demosaic(ColorSpace.LinearDisplayP3);
 	bool nonLinearRejected = false;
 	try { rawGray.demosaic(ColorSpace.SRGB); } catch (InvalidArgumentError e) { nonLinearRejected = true; }
@@ -585,9 +586,9 @@ void main() {
 			redRaw[y * w + x] = cfaChannelAt(CfaPattern.RGGB, x, y) == CfaChannel.Red ? u16(52428) : u16(0);
 		}
 	}
-	CameraColorProfile customProf = CameraColorProfile.fromCameraToLinearSrgb(0.0, 65535.0, Color.matrixIdentity());
-	f32x4 redPx = RawImage(w, h, CfaPattern.RGGB, redRaw, customProf).demosaic().getPixelF32(6, 6);
-	f32x4 xtPx = RawImage(w, h, CfaPattern.XTrans6x6, samples, linProf).demosaic().getPixelF32(6, 6);
+	CameraColorProfile customProf = CameraColorProfile.fromCameraToLinearSrgb(0.0, 65535.0, f32x3x3(1.0));
+	f32x4 redPx = RawImage(w, h, CfaPattern.RGGB, redRaw, customProf).demosaic().pixelAt(6, 6);
+	f32x4 xtPx = RawImage(w, h, CfaPattern.XTrans6x6, samples, linProf).demosaic().pixelAt(6, 6);
 	bool bayerCellsOk = cfaChannelAt(CfaPattern.RGGB, 0, 0) == CfaChannel.Red && cfaChannelAt(CfaPattern.RGGB, 1, 1) == CfaChannel.Blue
 		&& cfaChannelAt(CfaPattern.BGGR, 0, 0) == CfaChannel.Blue && cfaChannelAt(CfaPattern.BGGR, 1, 1) == CfaChannel.Red
 		&& cfaChannelAt(CfaPattern.GRBG, 1, 0) == CfaChannel.Red && cfaChannelAt(CfaPattern.GRBG, 0, 1) == CfaChannel.Blue
