@@ -2,6 +2,7 @@
 //! and zero-allocation workgroup compute execution oracle across all 7 OS targets.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
 import Library.GPU.RenderPassDesc;
@@ -35,18 +36,18 @@ public class SoftwareResourceTable {
 	Map<i64, SamplerDesc> samplers;
 	MemoryRange<i64> boundBufs;
 	MemoryRange<i64> boundBufOffs;
-	Vector<MemoryRange<u8>?> vertPushSlots;
-	Vector<MemoryRange<u8>?> pixPushSlots;
-	Vector<MemoryRange<u8>?> compPushSlots;
+	Vector<PushPayload?> vertPushSlots;
+	Vector<PushPayload?> pixPushSlots;
+	Vector<PushPayload?> compPushSlots;
 	MemoryRange<i64> boundTexs;
 	MemoryRange<i64> boundSamps;
 	Vector<ShaderSpecConstant> activeSpecs;
 	u32 activeStage = SHADER_STAGE_COMPUTE;
 
 	SoftwareResourceTable(Map<i64, SoftwareBufferData> buffers, Map<i64, SoftwareTextureData> textures, Map<i64, SamplerDesc> samplers) {
-		Vector<MemoryRange<u8>?> vp = Vector<MemoryRange<u8>?>(SW_MAX_BIND_SLOTS);
-		Vector<MemoryRange<u8>?> pp = Vector<MemoryRange<u8>?>(SW_MAX_BIND_SLOTS);
-		Vector<MemoryRange<u8>?> cp = Vector<MemoryRange<u8>?>(SW_MAX_BIND_SLOTS);
+		Vector<PushPayload?> vp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
+		Vector<PushPayload?> pp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
+		Vector<PushPayload?> cp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
 		for (i64 i = 0; i < SW_MAX_BIND_SLOTS; i += 1) {
 			vp.push(null);
 			pp.push(null);
@@ -109,17 +110,17 @@ public class SoftwareResourceTable {
 		}
 	}
 
-	@inline void bindPushConstants(i32 slot, u32 stageMask, MemoryRange<u8> bytes) {
+	@inline void bindPushConstants(i32 slot, u32 stageMask, PushPayload payload) {
 		if (slot >= 0 && slot < i32(SW_MAX_BIND_SLOTS)) {
 			i64 idx = i64(slot);
 			if ((stageMask & SHADER_STAGE_VERTEX) != 0) {
-				self.vertPushSlots[idx] = bytes;
+				self.vertPushSlots[idx] = payload;
 			}
 			if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
-				self.pixPushSlots[idx] = bytes;
+				self.pixPushSlots[idx] = payload;
 			}
 			if ((stageMask & SHADER_STAGE_COMPUTE) != 0) {
-				self.compPushSlots[idx] = bytes;
+				self.compPushSlots[idx] = payload;
 			}
 		}
 	}
@@ -144,7 +145,7 @@ public class SoftwareResourceTable {
 		self.activeSpecs = specs;
 	}
 
-	private MemoryRange<u8>? activePushSlot(i32 slot) {
+	private PushPayload? activePushSlot(i32 slot) {
 		i64 idx = i64(slot);
 		if (self.activeStage == SHADER_STAGE_VERTEX) {
 			return self.vertPushSlots[idx];
@@ -155,13 +156,17 @@ public class SoftwareResourceTable {
 		return self.compPushSlots[idx];
 	}
 
-	private (MemoryRange<u8>, i64) requireBufferMem(i32 slot, i64 byteOffset) {
+	/// The memory and the offset in it of `byteCount` bytes at `byteOffset` of what is bound at `slot`.
+	private (MemoryRange<u8>, i64) requireBufferMem(i32 slot, i64 byteOffset, i64 byteCount) {
 		if (slot < 0 || slot >= i32(SW_MAX_BIND_SLOTS)) {
 			throw IndexError(i64(slot), SW_MAX_BIND_SLOTS);
 		}
-		MemoryRange<u8>? pushMem = self.activePushSlot(slot);
-		if (pushMem != null) {
-			return (pushMem, byteOffset);
+		PushPayload? payload = self.activePushSlot(slot);
+		if (payload != null) {
+			if (byteOffset < 0 || byteOffset > payload.length - byteCount) {
+				throw IndexError(byteOffset, payload.length);
+			}
+			return (payload.bytes, payload.offset + byteOffset);
 		}
 		i64 id = self.boundBufs[i64(slot)];
 		SoftwareBufferData? b = self.buffers[id];
@@ -190,9 +195,9 @@ public class SoftwareResourceTable {
 		if (slot < 0 || slot >= i32(SW_MAX_BIND_SLOTS)) {
 			return 0;
 		}
-		MemoryRange<u8>? pushMem = self.activePushSlot(slot);
-		if (pushMem != null) {
-			return pushMem.length;
+		PushPayload? payload = self.activePushSlot(slot);
+		if (payload != null) {
+			return payload.length;
 		}
 		SoftwareBufferData? b = self.buffers[self.boundBufs[i64(slot)]];
 		if (b == null) {
@@ -243,42 +248,42 @@ public class SoftwareResourceTable {
 	}
 
 	public f32 readBufferF32(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		return CodecOps.readF32LE(mem, off);
 	}
 
 	public void writeBufferF32(i32 slot, i64 byteOffset, f32 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		CodecOps.writeF32LE(mem, off, value);
 	}
 
 	public u32 readBufferU32(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		return CodecOps.readU32LE(mem, off);
 	}
 
 	public void writeBufferU32(i32 slot, i64 byteOffset, u32 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		CodecOps.writeU32LE(mem, off, value);
 	}
 
 	public i32 readBufferI32(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		return CodecOps.readI32LE(mem, off);
 	}
 
 	public void writeBufferI32(i32 slot, i64 byteOffset, i32 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		CodecOps.writeI32LE(mem, off, value);
 	}
 
 	public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 16);
 		return f32x4(CodecOps.readF32LE(mem, off), CodecOps.readF32LE(mem, off + 4), CodecOps.readF32LE(mem, off + 8), CodecOps.readF32LE(mem, off + 12));
 	}
 
 	public void writeBufferF32x4(i32 slot, i64 byteOffset, f32x4 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset);
+		var (mem, off) = self.requireBufferMem(slot, byteOffset, 16);
 		CodecOps.writeF32LE(mem, off, value.x);
 		CodecOps.writeF32LE(mem, off + 4, value.y);
 		CodecOps.writeF32LE(mem, off + 8, value.z);
@@ -477,12 +482,9 @@ class SoftwareComputeRunner {
 	}
 
 	void dispatch(SoftwareComputePipelineData pipe, i32 groupsX, i32 groupsY, i32 groupsZ) {
-		if (i64(groupsX) * i64(pipe.workgroupX) > i64(I32_MAX) || i64(groupsY) * i64(pipe.workgroupY) > i64(I32_MAX) || i64(groupsZ) * i64(pipe.workgroupZ) > i64(I32_MAX)) {
-			throw InvalidArgumentError("compute dispatch global thread grid overflows i32");
-		}
 		Function<void(SoftwareComputeContext)>? fn = pipe.kernel;
 		if (fn == null) {
-			return;
+			throw StateError(f"no software shader is registered as '{pipe.entryPoint}'");
 		}
 		SoftwareComputeContext c = self.ctx;
 		c.resources.setActiveStage(SHADER_STAGE_COMPUTE);

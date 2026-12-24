@@ -294,7 +294,7 @@ void platformFileSymlink(string target, string linkPath) {
 
 string platformFileRealPath(string path) {
 	try {
-		return realpath(path, MemoryRange.allocate<i8>(PATH_MAX()));
+		return realpath(path, MemoryRange.allocate<u8>(PATH_MAX()));
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}

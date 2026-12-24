@@ -1,0 +1,185 @@
+//! CudaMemory: which submitted work the GPU has finished, and the memory that data passes through on its
+//! way to the GPU.
+
+import Library.GPU.RawCuda;
+
+const i32 CUDA_SUCCESS = 0;
+const i32 CUDA_ERROR_NOT_READY = 600;
+const i64 CUDA_MAX_MARKS = 64;
+const i64 CUDA_CHUNK_BYTES = 1048576;
+
+/// Events in the stream, called marks and numbered from 1. The GPU reaches them in order.
+class CudaTimeline {
+	CUstream stream;
+	Vector<CUevent> events;
+	MemoryRange<i64> tickets;
+	i64 placed = 0;
+	i64 reached = 0;
+	i64 completedTicket = 0;
+	i64 submittedTicket = 0;
+	// Whether the stream has work after the last mark.
+	bool unmarked = false;
+
+	CudaTimeline(CUstream stream) {
+		Vector<CUevent> made = Vector<CUevent>(CUDA_MAX_MARKS);
+		for (i64 i = 0; i < CUDA_MAX_MARKS; i += 1) {
+			CUevent? event = cuEventCreate(0);
+			if (event == null) {
+				throw StateError("CUDA made no event");
+			}
+			made.push(event);
+		}
+		self.stream = stream;
+		self.events = made;
+		self.tickets = MemoryRange.allocate<i64>(CUDA_MAX_MARKS);
+	}
+
+	/// The number of the mark that comes after work added now.
+	@inline @realtime i64 next { get => self.placed + 1; }
+
+	/// Marks the end of the work of `ticket`. Waits for the oldest mark if all of them are in use.
+	void mark(i64 ticket) {
+		if (self.placed - self.reached == CUDA_MAX_MARKS) {
+			self.waitFor(self.reached + 1);
+		}
+		i64 slot = self.placed % CUDA_MAX_MARKS;
+		cuEventRecord(self.events[slot], self.stream);
+		self.tickets[slot] = ticket;
+		self.placed += 1;
+		self.submittedTicket = ticket;
+		self.unmarked = false;
+	}
+
+	void poll() {
+		while (self.reached < self.placed) {
+			i64 slot = self.reached % CUDA_MAX_MARKS;
+			i32 status = cuEventQuery(self.events[slot]);
+			if (status == CUDA_ERROR_NOT_READY) {
+				return;
+			}
+			if (status != CUDA_SUCCESS) {
+				throw PlatformError("cuEventQuery", status);
+			}
+			self.completedTicket = self.tickets[slot];
+			self.reached += 1;
+		}
+	}
+
+	/// Waits until the GPU has reached mark `number`.
+	void waitFor(i64 number) {
+		if (number > self.placed && self.unmarked) {
+			self.mark(self.submittedTicket);
+		}
+		if (number > self.reached && number <= self.placed) {
+			cuEventSynchronize(self.events[(number - 1) % CUDA_MAX_MARKS]);
+			self.poll();
+		}
+	}
+
+	void waitForTicket(i64 ticket) {
+		if (ticket <= self.completedTicket) {
+			return;
+		}
+		i64 number = self.reached + 1;
+		while (number < self.placed && self.tickets[(number - 1) % CUDA_MAX_MARKS] < ticket) {
+			number += 1;
+		}
+		self.waitFor(number);
+	}
+
+	void waitForAll() {
+		self.waitFor(self.unmarked ? self.next : self.placed);
+	}
+}
+
+/// Memory of the CPU that the GPU copies from and to. Its address is the same for both.
+class CudaChunk {
+	CudaHostSlot memory;
+	ForeignWriteView view;
+	u64 address;
+	i64 length;
+	i64 used = 0;
+	// The mark after the last copy that reads from here.
+	i64 mark = 0;
+
+	CudaChunk(i64 length) {
+		CudaHostSlot made = cuMemAllocHost(length);
+		self.memory = made;
+		self.view = made.asWriteView();
+		self.address = made.rawAddress();
+		self.length = length;
+	}
+}
+
+/// Chunks that writes go through, so that they don't wait for the GPU. A chunk is used again once the GPU
+/// has read all of it.
+class CudaStaging {
+	CudaTimeline timeline;
+	Vector<CudaChunk> chunks;
+	i64 current = 0;
+
+	CudaStaging(CudaTimeline timeline) {
+		self.timeline = timeline;
+		self.chunks = [CudaChunk(CUDA_CHUNK_BYTES)];
+	}
+
+	/// A chunk with room for `byteLength` bytes after `used`.
+	CudaChunk take(i64 byteLength) {
+		CudaChunk now = self.chunks[self.current];
+		if (now.mark <= self.timeline.reached) {
+			now.used = 0;
+		}
+		if (byteLength <= now.length - now.used) {
+			return now;
+		}
+		self.timeline.poll();
+		for (i64 i = self.chunks.length - 1; i >= 0; i -= 1) {
+			CudaChunk chunk = self.chunks[i];
+			if (chunk.mark <= self.timeline.reached) {
+				chunk.used = 0;
+				if (byteLength <= chunk.length) {
+					self.current = i;
+					return chunk;
+				}
+			}
+		}
+		CudaChunk made = CudaChunk(Math.max(byteLength, CUDA_CHUNK_BYTES));
+		self.current = self.chunks.length;
+		self.chunks.push(made);
+		return made;
+	}
+
+	/// Lets go of idle chunks that one large write needed.
+	void trim() {
+		for (i64 i = self.chunks.length - 1; i > 0; i -= 1) {
+			CudaChunk chunk = self.chunks[i];
+			if (chunk.length > CUDA_CHUNK_BYTES && chunk.mark <= self.timeline.reached) {
+				cuMemFreeHost(chunk.memory);
+				self.chunks.removeAt(i);
+				self.current = 0;
+			}
+		}
+	}
+}
+
+/// GPU memory or a module that the GPU may still use until it reaches `mark`.
+class CudaRetired {
+	i64 mark;
+	u64 memory;
+	CUmodule? code;
+
+	CudaRetired(i64 mark, u64 memory, CUmodule? code) {
+		self.mark = mark;
+		self.memory = memory;
+		self.code = code;
+	}
+
+	void release() {
+		CUmodule? code = self.code;
+		if (code != null) {
+			cuModuleUnload(code);
+		} else {
+			cuMemFree(self.memory);
+		}
+	}
+}

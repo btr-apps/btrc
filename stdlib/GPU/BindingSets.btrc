@@ -1,0 +1,307 @@
+//! BindingSets: what the draws of a pass have bound, and which native descriptor set or table holds it already.
+//!
+//! Binding a resource only notes its ID. A draw whose pipeline reads a changed slot looks for a set with these
+//! resources, and the backend writes one only if there is none. So an equal frame writes no set.
+
+// Binding numbers: a buffer has the number of its slot, and textures and samplers come after all buffers.
+const i64 GPU_BIND_SLOTS = 16;
+const i64 GPU_BIND_TEXTURES = 16;
+const i64 GPU_BIND_SAMPLERS = 32;
+const i64 GPU_BINDING_COUNT = 48;
+// How many submissions a set waits for its resources to come back, before it's written for others. A frame can have
+// several submissions, and an equal frame has to find the sets of the one before.
+const i64 SETS_KEPT_FOR = 64;
+// Words of a key for each binding: the resource, and where in it.
+const i64 SET_KEY_WORDS = 2;
+// Marks a set in `nexts` that has no key.
+const i64 SET_WITHOUT_KEY = -2;
+
+/// The bit of a binding number.
+@inline @realtime @noThrow u64 bindingBit(i64 binding) {
+	return u64(1) << u64(binding);
+}
+
+/// Which set of one layout holds which resources. The sets themselves belong to the backend, which knows them by their
+/// numbers from 0.
+///
+/// The key of a set is what its descriptors name. The ID of a closed resource never comes back, so a set that names one
+/// is never found again. The set whose last use is the longest ago is written for another key, but only when the GPU has
+/// finished with it and `SETS_KEPT_FOR` submissions didn't use it. So there are as many sets as those submissions need,
+/// however long the program runs.
+class GpuSetTable {
+	i64 keyLength;
+	// `keyLength` words for each set.
+	Vector<i64> keys;
+	// The last submission that uses each set, or 0.
+	Vector<i64> serials;
+	// Chains of sets whose keys have the same hash: the first set for each hash, and the next one for each set.
+	Vector<i64> heads;
+	Vector<i64> nexts;
+	// All sets in the order of their last use: the ones before and after each set, or -1, and both ends.
+	Vector<i64> before;
+	Vector<i64> after;
+	i64 oldest = -1;
+	i64 newest = -1;
+
+	GpuSetTable(i64 bindings) {
+		self.keyLength = bindings * SET_KEY_WORDS;
+		self.keys = Vector<i64>();
+		self.serials = Vector<i64>();
+		self.heads = Vector<i64>();
+		self.nexts = Vector<i64>();
+		self.before = Vector<i64>();
+		self.after = Vector<i64>();
+	}
+
+	/// How many sets there are.
+	i64 length { get => self.serials.length; }
+
+	/// Where in `heads` the chain of the key begins that starts at `from` in `words`.
+	private i64 chainOf(Vector<i64> words, i64 from) {
+		u64 hash = 0;
+		for (i64 i = 0; i < self.keyLength; i += 1) {
+			hash = (hash ^ u64(words[from + i])) * 0x9E3779B97F4A7C15;
+			hash ^= hash >> 32;
+		}
+		return i64(hash & u64(self.heads.length - 1));
+	}
+
+	/// The set with `key`, or -1.
+	i64 find(Vector<i64> key) {
+		if (self.length == 0) {
+			return -1;
+		}
+		i64 at = self.heads[self.chainOf(key, 0)];
+		while (at >= 0 && !self.hasKey(at, key)) {
+			at = self.nexts[at];
+		}
+		return at;
+	}
+
+	private bool hasKey(i64 at, Vector<i64> key) {
+		i64 from = at * self.keyLength;
+		for (i64 i = 0; i < self.keyLength; i += 1) {
+			if (self.keys[from + i] != key[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Notes that submission `serial` uses a set.
+	@inline void use(i64 at, i64 serial) {
+		if (self.serials[at] != serial) {
+			self.serials[at] = serial;
+			self.renew(at);
+		}
+	}
+
+	/// Moves a set to the end of the order.
+	private void renew(i64 at) {
+		if (at == self.newest) {
+			return;
+		}
+		i64 earlier = self.before[at];
+		i64 later = self.after[at];
+		if (earlier >= 0) {
+			self.after[earlier] = later;
+		} else {
+			self.oldest = later;
+		}
+		self.before[later] = earlier;
+		self.after[self.newest] = at;
+		self.before[at] = self.newest;
+		self.after[at] = -1;
+		self.newest = at;
+	}
+
+	/// A set for submission `serial`, which the caller writes and then has to `keep`. The GPU has finished with
+	/// submission `finished`. Returns -1 if the caller has to add sets first.
+	i64 take(i64 finished, i64 serial) {
+		i64 at = self.oldest;
+		if (at < 0) {
+			return -1;
+		}
+		i64 last = self.serials[at];
+		if (last > 0 && (last > finished || last + SETS_KEPT_FOR > serial)) {
+			return -1;
+		}
+		if (self.nexts[at] != SET_WITHOUT_KEY) {
+			self.unlink(at);
+		}
+		return at;
+	}
+
+	/// Notes that the set was written for `key`. Until then no search finds it, so a write that fails leaves nothing.
+	void keep(i64 at, Vector<i64> key) {
+		for (i64 i = 0; i < self.keyLength; i += 1) {
+			self.keys[at * self.keyLength + i] = key[i];
+		}
+		self.link(at);
+	}
+
+	private void link(i64 at) {
+		i64 chain = self.chainOf(self.keys, at * self.keyLength);
+		self.nexts[at] = self.heads[chain];
+		self.heads[chain] = at;
+	}
+
+	private void unlink(i64 at) {
+		i64 chain = self.chainOf(self.keys, at * self.keyLength);
+		i64 next = self.nexts[at];
+		self.nexts[at] = SET_WITHOUT_KEY;
+		i64 from = self.heads[chain];
+		if (from == at) {
+			self.heads[chain] = next;
+			return;
+		}
+		while (self.nexts[from] != at) {
+			from = self.nexts[from];
+		}
+		self.nexts[from] = next;
+	}
+
+	/// Adds the numbers of `count` new sets, which are the next ones that `take` returns.
+	void add(i64 count) {
+		for (i64 i = 0; i < count; i += 1) {
+			i64 at = self.length;
+			self.serials.push(0);
+			self.nexts.push(SET_WITHOUT_KEY);
+			self.before.push(-1);
+			self.after.push(self.oldest);
+			if (self.oldest >= 0) {
+				self.before[self.oldest] = at;
+			} else {
+				self.newest = at;
+			}
+			self.oldest = at;
+		}
+		self.keys.resize(self.length * self.keyLength, 0);
+		if (self.heads.length < self.length) {
+			self.spread();
+		}
+	}
+
+	/// Gives the table at least one chain for each set, and puts the sets into them again.
+	private void spread() {
+		i64 chains = Math.max(self.heads.length, 1);
+		while (chains < self.length) {
+			chains *= 2;
+		}
+		self.heads.clear();
+		self.heads.resize(chains, -1);
+		for (i64 at = 0; at < self.length; at += 1) {
+			if (self.nexts[at] != SET_WITHOUT_KEY) {
+				self.link(at);
+			}
+		}
+	}
+
+	/// Forgets every set.
+	void clear() {
+		self.keys.clear();
+		self.serials.clear();
+		self.heads.clear();
+		self.nexts.clear();
+		self.before.clear();
+		self.after.clear();
+		self.oldest = -1;
+		self.newest = -1;
+	}
+}
+
+/// What one shader stage has bound to each binding number, and what changed since a draw took it over.
+class GpuStageBinds {
+	// The bits of the resource's ID, or a negative number for a place in push constant memory.
+	MemoryRange<i64> ids;
+	// Of buffers only.
+	MemoryRange<i64> offsets;
+	MemoryRange<i64> pushLengths;
+	// One bit for each binding number: another resource, or only another offset.
+	u64 changed = 0;
+	u64 moved = 0;
+
+	GpuStageBinds() {
+		self.ids = MemoryRange.allocate<i64>(GPU_BINDING_COUNT);
+		self.offsets = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
+		self.pushLengths = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
+		self.reset();
+	}
+
+	/// Starts a pass: nothing is bound.
+	void reset() {
+		self.ids.fill(0);
+		self.offsets.fill(0);
+		self.pushLengths.fill(0);
+		self.changed = 0;
+		self.moved = 0;
+	}
+
+	/// Binds a texture or a sampler, by its binding number.
+	@inline void bind(i64 binding, i64 id) {
+		if (self.ids[binding] != id) {
+			self.ids[binding] = id;
+			self.changed |= bindingBit(binding);
+		}
+	}
+
+	@inline void bindBuffer(i64 slot, i64 id, i64 offset) {
+		i64 before = self.offsets[slot];
+		if (self.ids[slot] != id) {
+			self.ids[slot] = id;
+			self.changed |= bindingBit(slot);
+		} else if (before == offset) {
+			return;
+		} else if (((before ^ offset) >> 32) != 0) {
+			// Vulkan's dynamic offsets have 32 bits. The part above them is written into the set.
+			self.changed |= bindingBit(slot);
+		} else {
+			self.moved |= bindingBit(slot);
+		}
+		self.offsets[slot] = offset;
+	}
+
+	/// Binds `length` bytes of push constant memory. They hide the slot's buffer. `memory` counts the blocks of that
+	/// memory on the device, from 0.
+	void bindPushed(i64 slot, i64 memory, i64 offset, i64 length) {
+		if (self.pushLengths[slot] != length) {
+			self.changed |= bindingBit(slot);
+			self.pushLengths[slot] = length;
+		}
+		self.bindBuffer(slot, -1 - memory, offset);
+	}
+
+	/// The block of push constant memory that is bound to `slot`, or -1 for a buffer.
+	@inline i64 pushMemory(i64 slot) {
+		return self.ids[slot] < 0 ? -1 - self.ids[slot] : -1;
+	}
+
+	/// Whether any of the bindings `reads` changed, or only moved.
+	@inline @realtime bool needBinding(u64 reads) {
+		return ((self.changed | self.moved) & reads) != 0;
+	}
+
+	/// Notes that a draw has taken over the bindings `reads`.
+	@inline void bound(u64 reads) {
+		self.changed &= ~reads;
+		self.moved &= ~reads;
+	}
+
+	/// Writes into `key` what a set with `bindings` names. The offsets of those in `dynamic` aren't part of it, up to
+	/// the 32 bits that a dynamic offset has.
+	void fillKey(Vector<i64> bindings, u64 dynamic, Vector<i64> key) {
+		key.clear();
+		for b in bindings {
+			i64 id = self.ids[b];
+			key.push(id);
+			if (b >= GPU_BIND_SLOTS) {
+				key.push(0);
+			} else if ((dynamic & bindingBit(b)) != 0) {
+				key.push(self.offsets[b] >> 32);
+			} else {
+				// A block of push constant memory is smaller than 4 GB, and a set also names their length.
+				key.push(id < 0 ? (self.pushLengths[b] << 32) | self.offsets[b] : self.offsets[b]);
+			}
+		}
+	}
+}

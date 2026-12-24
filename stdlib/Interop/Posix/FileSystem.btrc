@@ -95,10 +95,10 @@ public void symlinkPath(string target, string linkPath) {
 public string readLink(string path) {
 	i64 cap = 4096;
 	while (cap <= 65536) {
-		MemoryRange<i8> raw = MemoryRange.allocate<i8>(cap);
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(cap);
 		i64 n = readlink(path, raw);
 		if (n < cap) {
-			return string.fromSystemBytes(raw.asBytes(), n);
+			return string.fromSystemBytes(raw, n);
 		}
 		cap *= 2;
 	}
@@ -109,7 +109,7 @@ public string readLink(string path) {
 public string currentDirectory() {
 	i64 cap = 4096;
 	while (cap <= 65536) {
-		MemoryRange<i8> buf = MemoryRange.allocate<i8>(cap);
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(cap);
 		try {
 			return getcwd(buf);
 		} catch (PlatformError e) {

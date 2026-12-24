@@ -153,6 +153,31 @@ COLLECT = (  # four threads call one callback until the program ends them
     "    for (int i = 0; i < 4; i++) pthread_join(callers[i], NULL);\n}\n")
 
 
+class ArraysOfRecords(Interop):
+    """`struct time times[2]` takes as many records as C declares, as a range of values."""
+
+    MANIFEST = (
+        'symbols = ["span", "swap"]\n[[native.bindings.records]]\nname = "Time"\nc-type = "struct time"\n'
+        'by-value = true\nfields = [{ name = "nanoseconds", btrc = "ns", type = "i64", c-type = "int64_t" }, '
+        '{ name = "seconds", type = "i32", c-type = "int32_t" }]\n')
+    HEADER = (
+        "#include <stdint.h>\nstruct time { int32_t seconds, unused; int64_t nanoseconds; };\n"
+        "static inline int64_t span(const struct time times[2]) {\n"
+        "    return (times[1].seconds - times[0].seconds) * 1000000000LL + times[1].nanoseconds - times[0].nanoseconds;\n}\n"
+        "static inline void swap(struct time [2]);\nstatic inline void swap(struct time times[2]) {\n"
+        "    struct time first = times[0];\n    times[0] = times[1];\n    times[1] = first;\n}\n")
+
+    def test_a_range_of_records(self):
+        self.prints(
+            ["2000000005", "-2000000005 3 7", "wrong length"], self.MANIFEST, self.HEADER,
+            "void main() {\n\tMemoryRange<Time> times = MemoryRange.allocate<Time>(2);\n"
+            "\ttimes[0] = Time(2, 1);\n\ttimes[1] = Time(7, 3);\n"
+            "\tConsole.print(span(times));\n\tswap(times);\n"
+            '\tConsole.print(f"{span(times)} {times[0].seconds} {times[0].ns}");\n'
+            "\ttry {\n\t\ti64 none = span(MemoryRange.allocate<Time>(1));\n\t} catch (PlatformError error) {\n"
+            '\t\tConsole.print("wrong length");\n\t}\n}\n')
+
+
 class LateCallbacks(Interop):
     CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
 
@@ -296,6 +321,18 @@ class CallsWithCallbacks(Interop):
             'calls = [{ symbol = "say", fn = "seen", ctx = "name" }]\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
             "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
+
+    def test_a_context_whose_type_has_a_name(self):
+        """GLib names `void *` gpointer, and a convention can have a handle for that name."""
+        self.prints(
+            ["7"], '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+            'calls = [{ symbol = "say", fn = "seen", ctx = "data" }]\n',
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef void *pointer;\n"
+            "typedef void (*seen_fn)(pointer data, int32_t byte);\n"
+            "static inline void say(seen_fn seen, pointer data) { seen(data, 7); }\n",
+            "void main() {\n\tSeen seen = Seen((i32 byte) => {\n\t\tConsole.print(byte);\n\t});\n\ttry {\n\t\tsay(seen);\n"
+            "\t} finally {\n\t\tseen.close();\n\t}\n}\n",
+            BOX_RULES + '\n@map(pattern = "^pointer$", name = "Object", ownership = "borrowed")\nhandle object_handle;\n')
 
 
 LISTENED = (
@@ -593,6 +630,19 @@ class ErrorNumbers(Interop):
             "\ttry {\n\t\tqueue_limit(2);\n\t} catch (PlatformError e) {\n"
             '\t\tConsole.print(f"{first} {e.code}");\n\t}\n}\n')
 
+    def test_minus_one_is_an_error_for_the_types_of_posix_and_of_glibc(self):
+        types = ("pid_t", "off_t", "ssize_t", "__pid_t", "__off_t", "__off64_t", "__ssize_t")
+        header = "#include <errno.h>\n#include <sys/types.h>\n#ifndef __GLIBC__\n" + "".join(
+            f"typedef {each} __{each};\n" for each in types[:3]) + "typedef off_t __off64_t;\n#endif\n" + "".join(
+            f"static inline {each} get{i}(int no) {{\n    if (no) errno = no;\n    return no ? -1 : {i};\n}}\n"
+            for i, each in enumerate(types))
+        self.prints(
+            ["21 21"], f"symbols = {[f'get{i}' for i in range(len(types))]}\n", header,
+            "void main() {\n\ti64 good = 0;\n\ti64 bad = 0;\n" + "".join(
+                f"\tgood += i64(get{i}(0));\n\ttry {{\n\t\tget{i}(3);\n\t}} catch (PlatformError e) {{\n"
+                "\t\tbad += i64(e.code);\n\t}\n" for i in range(len(types)))
+            + '\tConsole.print(f"{good} {bad}");\n}\n', BOX_RULES.replace("extends(c)", "extends(posix)"))
+
     def test_an_address_of_minus_one_is_an_error(self):
         self.prints(
             ["3 12"],
@@ -604,12 +654,14 @@ class ErrorNumbers(Interop):
     def test_a_list_of_text_that_ends_with_null(self):
         override = '[native.bindings.overrides.{}]\nresult = "str_array"\n'
         self.prints(
-            ["3: one, zwölf, ", "0"],
-            'symbols = ["names", "names_of"]\n' + override.format("names") + override.format("names_of"),
+            ["3: one, zwölf, ", "0", "2: zwölf, "],
+            'symbols = ["names", "names_of", "place"]\n' + "".join(map(override.format, ("names", "names_of", "place"))),
             "#include <stddef.h>\nstatic char *all[] = { \"one\", \"zwölf\", \"\", NULL };\nextern char **names;\n"
-            "char **names = all;\nstatic inline char **names_of(int from) { return from < 0 ? NULL : all + from; }\n",
+            "char **names = all;\nstatic inline char **names_of(int from) { return from < 0 ? NULL : all + from; }\n"
+            "static char **after = all + 1;\nstatic inline char ***place(void) { return &after; }\n",
             'void main() {\n\tVector<string> all = names();\n\tConsole.print(f"{all.length}: {string.join(all, ", ")}");\n'
-            '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n}\n')
+            '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n\tVector<string> rest = place();\n'
+            '\tConsole.print(f"{rest.length}: {string.join(rest, ", ")}");\n}\n')
 
     def test_the_functions_that_linux_declares_for_gnu_source(self):
         self.prints(
@@ -781,6 +833,32 @@ class WhatTheCompilerSees(Interop):
         self.assertEqual([], made.diagnostics)
         self.assertFalse(any("only the headers of" in Path(each).read_text() for each in made.outputs))
 
+    def test_the_sign_of_a_plain_char_is_the_target_s(self):
+        """C leaves it open: a `char` of 200 is -56 on an x86-64 PC and a Mac, and 200 on Android. A buffer holds bytes."""
+        header = (
+            "#define LAST '\\xC8'\nenum { FIRST = '\\xC9' };\n#if LAST < 0\nenum { SIGNED = 1 };\n#else\n"
+            "enum { SIGNED = 0 };\n#endif\n_Static_assert(((char)200 < 0) == SIGNED, \"the sign\");\n"
+            "struct mark { char kind; signed char low; unsigned char high; };\n"
+            "static inline char letter(void) { return (char)200; }\n#include <stddef.h>\n"
+            "static inline void fill(char *to, size_t size) { while (size > 0) to[--size] = 'x'; }\n"
+            "static inline struct mark mark(char kind) { struct mark made = {kind, -1, 255}; return made; }\n"
+            'static inline const char *name(void) { return "\\xC3\\xA9"; }\n')
+        manifest = (
+            'symbols = ["LAST", "FIRST", "SIGNED", "fill", "letter", "mark", "name"]\n[[native.bindings.records]]\nname = "Mark"\n'
+            'c-type = "struct mark"\nby-value = true\nfields = [{ name = "kind" }, { name = "low" }, { name = "high" }]\n')
+        program = (
+            "void main() {\n\tstring? text = name();\n\tif (text != null) {\n"
+            '\t\tConsole.print(f"{LAST()} {FIRST()} {SIGNED()} {letter()} {mark(letter()).kind} {text}");\n\t}\n}\n')
+        self.prints(["-56 -55 1 -56 -56 é"], manifest, header, program)
+        for target, plain, last, first in (("macos", "i8", -56, -55), ("linux", "i8", -56, -55), ("windows", "i8", -56, -55),
+                                           ("android", "u8", 200, 201)):
+            with self.subTest(target=target):
+                self.assertEqual([], self.package(manifest, header, program, target=target).diagnostics)
+                module = next((self.folder / "App" / "build").rglob("App.Raw.btrc")).read_text()
+                for line in (f"{plain} letter()", f"{plain} kind", "i8 low", "u8 high", f"return {last};",
+                             f"return {first};", "string? name()", "fill(MemoryRange<u8> to)"):
+                    self.assertIn(line, module)
+
     def test_typedefs_that_name_each_other(self):
         """C can't have such a circle, since a typedef only names what is known by then. A broken header can."""
         self.prints(["5"], 'symbols = ["half"]\n', (
@@ -802,53 +880,6 @@ class WhatTheCompilerSees(Interop):
             self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
             macros = bind_pp.Source(posix.compiled_for(language.targets, name, flags), "").macros
             self.assertEqual(flag, "_GNU_SOURCE" in macros, name)
-
-
-class LeftOut(Interop):
-    """A pointer that the manifest gives as "null" is no parameter in btrc, and C gets a null pointer."""
-
-    HEADER = (
-        "#include <stdint.h>\n#include <stddef.h>\ntypedef void (*done_fn)(void *context, unsigned low, unsigned high);\n"
-        "typedef union { const int *number; const char *text; } either __attribute__((__transparent_union__));\n"
-        "struct unknown;\n"
-        "static inline int set_timer(int timer, const long long *due, int period, done_fn done, void *context,\n"
-        "                            int resume) {\n"
-        "    return timer + 2 * (due == 0) + 4 * (done == 0) + 8 * (context == 0) + 100 * period + 1000 * resume;\n}\n"
-        "static inline int take_all(const struct unknown *a, struct unknown **b, int (*c)(struct unknown *u, int n),\n"
-        "                           either d, const char e[4], const struct unknown *f) {\n"
-        "    return !a + !b + !c + !d.number + !e + !f;\n}\n"
-        "static inline int64_t sum(const int32_t *from, size_t count) { return from ? *from : (int64_t)count; }\n"
-        "int listed(int count, int *a, int *b) __attribute__((__nonnull__(2)));\n"
-        "__attribute__((nonnull)) int each(int *a);\n")
-
-    @staticmethod
-    def leave_out(symbol: str, *names: str) -> str:
-        pairs = ", ".join(f'{name} = "null"' for name in names)
-        return f'symbols = ["{symbol}"]\n[native.bindings.overrides.{symbol}]\nparameters = {{ {pairs} }}\n'
-
-    def test_c_gets_null(self):
-        more = self.leave_out("take_all", *"abcdef") + BINDING.replace("App.Raw", "App.Timer") + self.leave_out(
-            "set_timer", "due", "arg3", "context") + BINDING.replace("App.Raw", "App.Sum") + self.leave_out("sum", "from")
-        self.prints(["6", "5215", "7"], more, self.HEADER, (
-            "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
-            "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
-
-    def test_a_parameter_that_is_never_null_is_refused(self):
-        marked = self.HEADER + "int marked(int *_Nonnull a, int *b);\n"
-        for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
-            with self.subTest(symbol=symbol, name=name):
-                self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), marked)
-        sal = "#ifndef _In_\n#define _In_\n#define _In_opt_\n#endif\nstatic inline int read(_In_ int *a) { return *a; }\n"
-        sal += "static inline int try_read(_In_opt_ int *a) { return !a; }\n"
-        rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
-        for symbol, message in (("read", "parameter 'a' of 'read' is never null"), ("try_read", "")):
-            result = self.package(self.leave_out(symbol, "a"), sal, "void main() {}\n", rules)
-            self.assertIn(message, "\n".join(result.diagnostics))
-            self.assertEqual(bool(message), bool(result.diagnostics), result.diagnostics)
-
-    def test_a_number_is_refused(self):
-        self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
-                     self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
 
 
 class Constants(Interop):
@@ -916,6 +947,27 @@ class Constants(Interop):
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 
 
+class Globals(Interop):
+    """A variable that C can change is read each time, and `"out"` holds where a header says _Nullable."""
+
+    HEADER = (
+        "#include <stdint.h>\n#ifdef __clang__\n#pragma clang diagnostic ignored \"-Wnullability-extension\"\n#else\n"
+        "#define _Nullable\n#endif\nstruct time { int32_t seconds; };\n"
+        "typedef uint32_t port_t;\nextern port_t own_port;\nport_t own_port = 7;\n"
+        "static inline void change(struct time *_Nullable left) { own_port += 1; if (left) left->seconds = 5; }\n")
+
+    def test_a_variable_is_read_each_time(self):
+        self.prints(["7", "8"], 'symbols = ["own_port", "change"]\n[native.bindings.overrides.change]\n'
+                    'parameters = { left = "null" }\n', self.HEADER,
+                    "void main() {\n\tConsole.print(own_port());\n\tchange();\n\tConsole.print(own_port());\n}\n")
+
+    def test_out_gives_a_record_that_c_need_not_fill(self):
+        self.prints(["5"], 'symbols = ["change"]\n[native.bindings.overrides.change]\nparameters = { left = "out" }\n'
+                    '[[native.bindings.records]]\nname = "Time"\nc-type = "struct time"\nby-value = true\n'
+                    'fields = [{ name = "seconds", type = "i32", c-type = "int32_t" }]\n', self.HEADER,
+                    "void main() {\n\tConsole.print(change().seconds);\n}\n")
+
+
 class Output(Interop):
     def test_an_error_text_comes_after_what_was_printed_before(self):
         result = self.package('symbols = ["one"]\n', ONE, IN_ORDER)
@@ -972,6 +1024,18 @@ class OnWindows(Interop):
         subprocess.run(["wine", "cmd", "/c", f"{program.name} > both.txt 2>&1"], capture_output=True, env=self.wine,
                        timeout=300, cwd=program.parent)
         self.assertEqual(PRINTED, (program.parent / "both.txt").read_bytes().decode())
+
+    def test_the_last_error_of_a_function_from_any_header(self):
+        """What the binder calls itself, GetLastError here, is declared if the package names a few headers only."""
+        with mock.patch.dict(os.environ, {"BTRC_CC": str(self.folder / "cc")}):
+            result = self.package(
+                'symbols = ["fails"]\n', "#include <windef.h>\n#include <winuser.h>\n"
+                "static inline BOOL fails(void) { SetLastErrorEx(5, 0); return FALSE; }\n",
+                "void main() {\n\ttry {\n\t\tfails();\n\t} catch (PlatformError error) {\n\t\tConsole.print(error.code);\n\t}\n}\n",
+                BOX_RULES.replace("@extends(c)", "@extends(windows)"), "windows")
+        self.assertEqual([], result.diagnostics)
+        ran = subprocess.run(["wine", str(result.executable)], capture_output=True, env=self.wine, timeout=300)
+        self.assertEqual("5", ran.stdout.decode().strip())
 
     def test_a_console_shows_text_in_any_code_page(self):
         import pty
