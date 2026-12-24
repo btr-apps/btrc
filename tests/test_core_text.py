@@ -675,6 +675,22 @@ void main() {
         self.assertEqual(lines, ["true true"] * 4)
 
 
+class TextFromBytes(Text):
+    def test_a_photo_with_a_latin_1_caption_opens(self):
+        # One entry: the image description, 5 bytes of text at byte 26.
+        caption = b"caf\xe9\0"
+        photo = b"II*\0" + (8).to_bytes(4, "little") + b"\1\0" + struct.pack("<HHII", 0x010E, 2, len(caption), 26) + bytes(4) + caption
+        lines = self.run_program("Caption", f"""
+import Library.Core.Bytes.Bytes;
+import Library.Media.{{Exif, ExifTables}};
+
+void main() {{
+	Console.print(ExifReader.parse(Bytes.hexDecode("{photo.hex()}")).getString(ExifTag.ImageDescription) || "none");
+}}
+""", {"package.btrd": "package Caption;\ndependency Library.Core;\ndependency Library.Media;\n"})
+        self.assertEqual(lines, ["caf\ufffd"])
+
+
 class SystemText(Text):
     def test_a_name_keeps_the_bytes_that_the_system_gave(self):
         self.run_program("SystemNames", """

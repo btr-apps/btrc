@@ -345,7 +345,7 @@ public class IccProfile {
 	private static string fourCC(u32 v) {
 		ByteBuffer buf = ByteBuffer(4);
 		buf.writeU32BE(v);
-		return buf.toString();
+		return UTF8.decodeLossy(buf.toMemoryRange());
 	}
 
 	/// Decoded 128-byte ICC profile header.
