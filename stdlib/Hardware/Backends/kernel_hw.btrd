@@ -1,7 +1,7 @@
-//! Package-local Android NDK C11 USB/HID fd-bridge convention (`linux/usbdevice_fs.h`, `linux/hidraw.h`, `sys/ioctl.h`).
+//! Package-local convention for the Linux kernel's hidraw and usbfs interfaces on glibc, musl and the Android NDK.
 
 @extends(posix) @reader(c)
-convention android_hw;
+convention kernel_hw;
 
 @syntax("__INTRODUCED_IN", "__INTRODUCED_IN_NO_GUARD_FOR_NDK", "__DEPRECATED_IN", "__REMOVED_IN", "__BIONIC_AVAILABILITY", "__enable_if", "__RENAME")
 syntax ignored;
@@ -9,5 +9,5 @@ syntax ignored;
 @syntax("__overloadable", "__BIONIC_FORTIFY_INLINE", "__pass_object_size", "__pass_object_size0", "__BIONIC_COMPLICATED_NULLNESS")
 syntax bare_ignored;
 
-@map(kind = "infallible", symbols = "close")
-rule ahw_infallible;
+@map(kind = "infallible", symbols = "close,closedir")
+rule khw_infallible;

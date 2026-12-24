@@ -1,4 +1,0 @@
-//! Windows hardware backend dispatch shim (`WinHidProvider` + `WinUsbProvider`).
-
-@render("file", body = "//! Generated Windows hardware backend dispatch shim. Do not edit.\n\nimport Library.Hardware.Backends.HardwareTypes;\nimport Library.Hardware.Backends.WinHidTransport;\nimport Library.Hardware.Backends.WinUsbTransport;\n\n@inline @realtime HardwareBackendKind platformHardwareBackendKind() {{ return HardwareBackendKind.Win32Native; }}\nIHidProvider createPlatformHidProvider() {{ return WinHidProvider(); }}\nIUsbProvider createPlatformUsbProvider() {{ return WinUsbProvider(); }}\n")
-render file;

@@ -1,7 +1,0 @@
-//! Package-local Linux hidraw and usbfs (`linux/hidraw.h`, `linux/usbdevice_fs.h`, `sys/ioctl.h`) convention.
-
-@extends(posix) @reader(c)
-convention linux_hw;
-
-@map(kind = "infallible", symbols = "close,closedir")
-rule lhw_infallible;

@@ -25,69 +25,55 @@ module = "Library.Hardware.PacketHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/hw_packets.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Hardware.Backends.PlatformHardware"
 os = ["macos"]
-schema = ["tables/hw_backend_marker.btrd"]
-template = "tables/hw_backend_macos.btrd"
+file = "Backends/PlatformMac.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Hardware.Backends.PlatformHardware"
 os = ["ios", "ipados"]
-schema = ["tables/hw_backend_marker.btrd"]
-template = "tables/hw_backend_apple_mobile.btrd"
+file = "Backends/PlatformAppleMobile.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Hardware.Backends.PlatformHardware"
 os = ["linux"]
-schema = ["tables/hw_backend_marker.btrd"]
-template = "tables/hw_backend_linux.btrd"
+file = "Backends/PlatformLinux.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Hardware.Backends.PlatformHardware"
 os = ["windows"]
-schema = ["tables/hw_backend_marker.btrd"]
-template = "tables/hw_backend_windows.btrd"
+file = "Backends/PlatformWindows.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Hardware.Backends.PlatformHardware"
 os = ["android"]
-schema = ["tables/hw_backend_marker.btrd"]
-template = "tables/hw_backend_android.btrd"
+file = "Backends/PlatformAndroid.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Hardware.Backends.PlatformHardware"
 os = ["web"]
-schema = ["tables/hw_backend_marker.btrd"]
-template = "tables/hw_backend_web.btrd"
+file = "Backends/PlatformWeb.btrc"
 
 [[platform.modules]]
 os = ["macos"]
 modules = ["Backends/IoKitHidTransport.btrc", "Backends/IoKitUsbTransport.btrc"]
 
 [[platform.modules]]
-os = ["ios", "ipados"]
-modules = ["Backends/AppleMobileHardwareTransport.btrc"]
+os = ["linux", "android"]
+modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsTransport.btrc"]
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUsbBulkOps.btrc", "Backends/LinuxUsbTransport.btrc"]
+modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUsbProvider.btrc"]
 
 [[platform.modules]]
-os = ["linux", "android"]
-modules = ["Backends/KernelDevices.btrc"]
+os = ["android"]
+modules = ["Backends/AndroidUsbProvider.btrc"]
 
 [[platform.modules]]
 os = ["windows"]
 modules = ["Backends/WinHidTransport.btrc", "Backends/WinUsbTransport.btrc"]
-
-[[platform.modules]]
-os = ["android"]
-modules = ["Backends/AndroidUsbBulkOps.btrc", "Backends/AndroidUsbHidTransport.btrc"]
-
-[[platform.modules]]
-os = ["web"]
-modules = ["Backends/WebHidTransport.btrc", "Backends/WebUsbTransport.btrc"]
 
 # --- macOS IOKit HID & USB (`macos`) ---
 
@@ -397,44 +383,13 @@ params = [
 	{ name = "size", c-type = "UInt32", type = "u32" },
 ]
 
-# --- iOS / iPadOS ExternalAccessory & GameController (`ios`, `ipados`) ---
+# --- Linux hidraw & usbfs (`linux`, `android`) ---
 
 [[native.bindings]]
-module = "Library.Hardware.Backends.RawAppleMobileHw"
-os = ["ios", "ipados"]
-conventions = "apple_mobile_hw"
-conventions-file = "Backends/apple_mobile_hw.btrd"
-sdk-header = [
-	"CoreFoundation/CFBase.h",
-	"Foundation/NSArray.h",
-	"Foundation/NSString.h",
-	"ExternalAccessory/EAAccessoryManager.h",
-	"ExternalAccessory/EAAccessory.h",
-	"GameController/GCDevice.h",
-	"GameController/GCController.h",
-]
-symbols = [
-	"EAAccessoryManager.sharedAccessoryManager",
-	"EAAccessoryManager.connectedAccessories",
-	"EAAccessory.name",
-	"EAAccessory.manufacturer",
-	"EAAccessory.serialNumber",
-	"EAAccessory.connectionID",
-	"GCController.controllers",
-	"GCDevice.vendorName",
-	"GCDevice.productCategory",
-	"NSArray.count",
-	"NSArray.objectAtIndex:",
-	"NSString.UTF8String",
-]
-
-# --- Linux hidraw & usbfs (`linux`) ---
-
-[[native.bindings]]
-module = "Library.Hardware.Backends.RawLinuxHw"
-os = ["linux"]
-conventions = "linux_hw"
-conventions-file = "Backends/linux_hw.btrd"
+module = "Library.Hardware.Backends.RawKernelHw"
+os = ["linux", "android"]
+conventions = "kernel_hw"
+conventions-file = "Backends/kernel_hw.btrd"
 sdk-header = [
 	"errno.h",
 	"fcntl.h",
@@ -445,26 +400,9 @@ sdk-header = [
 	"linux/usbdevice_fs.h",
 ]
 symbols = [
-	"open",
-	"close",
-	"read",
-	"write",
-	"ioctl",
-	"opendir",
-	"readdir",
-	"closedir",
-	"O_RDONLY",
-	"O_RDWR",
-	"O_NONBLOCK",
-	"EAGAIN",
-	"EWOULDBLOCK",
-	"ETIMEDOUT",
-	"HIDIOCGRDESCSIZE",
-	"HIDIOCGRDESC",
-	"HIDIOCGRAWINFO",
-	"USBDEVFS_SETCONFIGURATION",
-	"USBDEVFS_CLAIMINTERFACE",
-	"USBDEVFS_RELEASEINTERFACE",
+	"open", "close", "read", "write", "lseek", "ioctl", "opendir", "readdir", "closedir",
+	"O_RDONLY", "O_RDWR", "O_NONBLOCK", "O_CLOEXEC", "SEEK_SET", "EAGAIN",
+	"USBDEVFS_SETCONFIGURATION", "USBDEVFS_CLAIMINTERFACE", "USBDEVFS_RELEASEINTERFACE", "USBDEVFS_GET_SPEED",
 ]
 
 [native.bindings.overrides.open]
@@ -477,44 +415,10 @@ status = "errno"
 parameters = { arg1 = "as:u32", arg2 = "raw_buffer" }
 
 [[native.bindings.records]]
-name = "LinuxDirent"
+name = "KernelDirent"
 c-type = "struct dirent"
 alloc = false
 fields = [{ name = "d_name", btrc = "name", kind = "cstr", read-only = true }]
-
-[[native.bindings.records]]
-name = "HidrawReportDesc"
-c-type = "struct hidraw_report_descriptor"
-alloc = false
-fields = []
-
-[[native.bindings.records]]
-name = "HidrawDevInfo"
-c-type = "struct hidraw_devinfo"
-alloc = false
-fields = []
-
-[[native.bindings]]
-module = "Library.Hardware.Backends.RawLinuxUsbBulk"
-os = ["linux"]
-conventions = "linux_hw"
-conventions-file = "Backends/linux_hw.btrd"
-sdk-header = ["sys/ioctl.h", "linux/usbdevice_fs.h"]
-symbols = ["ioctl", "USBDEVFS_BULK"]
-
-[native.bindings.overrides.ioctl]
-variadic = ["struct usbdevfs_bulktransfer *"]
-status = "errno"
-parameters = { arg1 = "as:u32" }
-
-[[native.bindings.records]]
-name = "UsbBulkTransfer"
-c-type = "struct usbdevfs_bulktransfer"
-fields = [
-	{ name = "ep", btrc = "ep", type = "u32", c-type = "unsigned int" },
-	{ name = "timeout", btrc = "timeout", type = "u32", c-type = "unsigned int" },
-	{ name = "data", btrc = "data", kind = "bytes_ptr", c-type = "void *", len-field = "len", len-c-type = "unsigned int" },
-]
 
 # --- Windows WinHID & WinUSB (`windows`) ---
 
@@ -679,117 +583,3 @@ fields = [
 name = "WinUsbPipeInfo"
 c-type = "WINUSB_PIPE_INFORMATION"
 fields = [{ name = "PipeId", btrc = "pipeId", type = "u8", read-only = true }]
-
-# --- Android NDK C11 usbfs & hidraw fd bridge (`android`) ---
-
-[[native.bindings]]
-module = "Library.Hardware.Backends.RawAndroidHw"
-os = ["android"]
-conventions = "android_hw"
-conventions-file = "Backends/android_hw.btrd"
-sdk-header = [
-	"errno.h",
-	"fcntl.h",
-	"unistd.h",
-	"sys/ioctl.h",
-	"linux/hidraw.h",
-	"linux/usbdevice_fs.h",
-]
-symbols = [
-	"open",
-	"close",
-	"read",
-	"write",
-	"ioctl",
-	"O_RDONLY",
-	"O_RDWR",
-	"O_NONBLOCK",
-	"EAGAIN",
-	"EWOULDBLOCK",
-	"ETIMEDOUT",
-	"HIDIOCGRDESCSIZE",
-	"HIDIOCGRDESC",
-	"HIDIOCGRAWINFO",
-	"USBDEVFS_SETCONFIGURATION",
-	"USBDEVFS_CLAIMINTERFACE",
-	"USBDEVFS_RELEASEINTERFACE",
-]
-
-[native.bindings.overrides.open]
-variadic = ["int"]
-status = "errno"
-
-[native.bindings.overrides.ioctl]
-variadic = ["void *"]
-status = "errno"
-parameters = { arg1 = "as:u32", arg2 = "raw_buffer" }
-
-[[native.bindings.records]]
-name = "HidrawReportDesc"
-c-type = "struct hidraw_report_descriptor"
-alloc = false
-fields = []
-
-[[native.bindings]]
-module = "Library.Hardware.Backends.RawAndroidUsbBulk"
-os = ["android"]
-conventions = "android_hw"
-conventions-file = "Backends/android_hw.btrd"
-sdk-header = ["sys/ioctl.h", "linux/usbdevice_fs.h"]
-symbols = ["ioctl", "USBDEVFS_BULK"]
-
-[native.bindings.overrides.ioctl]
-variadic = ["struct usbdevfs_bulktransfer *"]
-status = "errno"
-parameters = { arg1 = "as:u32" }
-
-[[native.bindings.records]]
-name = "UsbBulkTransfer"
-c-type = "struct usbdevfs_bulktransfer"
-fields = [
-	{ name = "ep", btrc = "ep", type = "u32", c-type = "unsigned int" },
-	{ name = "timeout", btrc = "timeout", type = "u32", c-type = "unsigned int" },
-	{ name = "data", btrc = "data", kind = "bytes_ptr", c-type = "void *", len-field = "len", len-c-type = "unsigned int" },
-]
-
-# --- Web W3C WebHID & WebUSB (`web`) ---
-
-[[native.bindings]]
-module = "Library.Hardware.Backends.RawWebHardware"
-os = ["web"]
-conventions = "web"
-idl = ["tables/web_hardware.webidl"]
-symbols = [
-	"WebHidHost.getDevices",
-	"WebUsbHost.getDevices",
-	"HIDDevice.vendorId",
-	"HIDDevice.productId",
-	"HIDDevice.productName",
-	"HIDDevice.opened",
-	"HIDDevice.open",
-	"HIDDevice.close",
-	"HIDDevice.sendReport",
-	"HIDDevice.sendFeatureReport",
-	"HIDDevice.receiveFeatureReport",
-	"HIDDevice.pollInputReport",
-	"USBInTransferResult.data",
-	"USBOutTransferResult.bytesWritten",
-	"USBDevice.vendorId",
-	"USBDevice.productId",
-	"USBDevice.usbVersionMajor",
-	"USBDevice.usbVersionMinor",
-	"USBDevice.deviceClass",
-	"USBDevice.deviceSubclass",
-	"USBDevice.deviceProtocol",
-	"USBDevice.manufacturerName",
-	"USBDevice.productName",
-	"USBDevice.serialNumber",
-	"USBDevice.opened",
-	"USBDevice.open",
-	"USBDevice.close",
-	"USBDevice.selectConfiguration",
-	"USBDevice.claimInterface",
-	"USBDevice.releaseInterface",
-	"USBDevice.transferIn",
-	"USBDevice.transferOut",
-]

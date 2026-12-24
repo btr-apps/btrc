@@ -154,7 +154,7 @@ public class IoKitHidTransport implements IHidTransport {
 		self.requireManager();
 		IoKitRef? prop = IOHIDDeviceGetProperty(self.device, newCfString("ReportDescriptor"));
 		if (prop == null || CFGetTypeID(prop) != CFDataGetTypeID()) {
-			return MemoryRange.allocate<u8>(0);
+			throw HardwareUnsupportedError("IOKit has no report descriptor for this HID device");
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(CFDataGetLength(prop));
 		if (!out.isEmpty) {
@@ -203,19 +203,9 @@ public class IoKitHidTransport implements IHidTransport {
 		}
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(capacity);
 		raw[0] = reportId;
-		i64 got = 0;
-		try {
-			got = IOHIDDeviceGetReport(self.device, HID_REPORT_FEATURE, i64(reportId), raw);
-		} catch (PlatformError unsupported) {
-			return null;
-		}
+		i64 got = IOHIDDeviceGetReport(self.device, HID_REPORT_FEATURE, i64(reportId), raw);
 		i64 header = reportId != 0 ? 1 : 0;
-		if (got <= header) {
-			return null;
-		}
-		MemoryRange<u8> payload = MemoryRange.allocate<u8>(got - header);
-		payload.copyRange(0, raw, header, payload.length);
-		return payload;
+		return got > header ? copyBytes(raw, header, got - header) : null;
 	}
 
 	/// Unschedules and closes the manager, which ends input delivery, before it closes the callback.

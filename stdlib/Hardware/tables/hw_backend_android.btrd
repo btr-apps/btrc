@@ -1,4 +1,0 @@
-//! Android hardware backend dispatch shim (`AndroidHidProvider` + `AndroidUsbProvider`).
-
-@render("file", body = "//! Generated Android hardware backend dispatch shim. Do not edit.\n\nimport Library.Hardware.Backends.AndroidUsbHidTransport;\nimport Library.Hardware.Backends.HardwareTypes;\n\n@inline @realtime HardwareBackendKind platformHardwareBackendKind() {{ return HardwareBackendKind.AndroidNdk; }}\nIHidProvider createPlatformHidProvider() {{ return AndroidHidProvider(); }}\nIUsbProvider createPlatformUsbProvider() {{ return AndroidUsbProvider(); }}\n")
-render file;

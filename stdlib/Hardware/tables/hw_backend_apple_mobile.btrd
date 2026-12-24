@@ -1,4 +1,0 @@
-//! iOS / iPadOS hardware backend dispatch shim (`AppleMobileHidProvider` + `AppleMobileUsbProvider`).
-
-@render("file", body = "//! Generated iOS/iPadOS hardware backend dispatch shim. Do not edit.\n\nimport Library.Hardware.Backends.AppleMobileHardwareTransport;\nimport Library.Hardware.Backends.HardwareTypes;\n\n@inline @realtime HardwareBackendKind platformHardwareBackendKind() {{ return HardwareBackendKind.AppleMobile; }}\nIHidProvider createPlatformHidProvider() {{ return AppleMobileHidProvider(); }}\nIUsbProvider createPlatformUsbProvider() {{ return AppleMobileUsbProvider(); }}\n")
-render file;

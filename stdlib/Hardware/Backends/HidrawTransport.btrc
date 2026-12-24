@@ -1,22 +1,37 @@
-//! Linux `hidraw` (`linux/hidraw.h`, `sys/ioctl.h`, `fcntl.h`, `unistd.h`) HID transport & provider.
+//! Linux HID over `hidraw`. Devices are listed and described from sysfs, which needs no permission on the device node.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Hex;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.KernelDevices;
-import Library.Hardware.Backends.RawLinuxHw;
+import Library.Hardware.Backends.RawKernelHw;
 import Library.Hardware.Hid;
 
-const i64 HIDRAW_NAME_BYTES = 256;
+/// `HID_MAX_BUFFER_SIZE`, the longest report hidraw carries.
+const i64 HIDRAW_MAX_REPORT_BYTES = 16384;
+
+/// Longest feature report with its ID, limited by the 14 bits a request number has for a length.
+const i64 HIDRAW_MAX_FEATURE_BYTES = 16383;
+
+const u32 HIDRAW_SET_FEATURE = 0x06;
+const u32 HIDRAW_GET_FEATURE = 0x07;
+
+/// Encodes `HIDIOCSFEATURE(length)` or `HIDIOCGFEATURE(length)`, which the header offers only as macros that take a length:
+/// `_IOC(_IOC_WRITE | _IOC_READ, 'H', number, length)`, with `_IOC` as x86-64, Arm and RISC-V define it.
+u32 hidrawFeatureRequest(u32 number, i64 length) {
+	return (u32(3) << 30) | (u32(length) << 16) | (u32('H') << 8) | number;
+}
 
 /// Live Linux `/dev/hidrawN` transport implementing `IHidTransport`.
 public class HidrawTransport implements IHidTransport {
 	i32 fd;
-	bool closed = false;
+	string node;
+	MemoryRange<u8> received;
 
+	/// Opens the hidraw node at `devicePath`, such as `/dev/hidraw0`.
 	public HidrawTransport(string devicePath) {
-		i32 flags = i32(O_RDWR() | O_NONBLOCK());
-		i32 opened = open(devicePath, flags, 0);
-		self.fd = opened;
+		self.fd = openKernelNode(devicePath, O_RDWR() | O_NONBLOCK());
+		self.received = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
+		self.node = devicePath.slice(devicePath.lastIndexOf("/") + 1, devicePath.length);
 	}
 
 	~HidrawTransport() {
@@ -24,38 +39,24 @@ public class HidrawTransport implements IHidTransport {
 	}
 
 	private i32 requireFd() {
-		if (self.closed || self.fd < 0) {
+		if (self.fd < 0) {
 			throw StateError("HidrawTransport is closed");
 		}
 		return self.fd;
 	}
 
 	public MemoryRange<u8> readDescriptor() {
-		i32 fd = self.requireFd();
-		MemoryRange<u8> size = MemoryRange.allocate<u8>(4);
-		ioctl(fd, u32(HIDIOCGRDESCSIZE()), size);
-		// `struct hidraw_report_descriptor` is the size followed by room for the longest descriptor.
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(HidrawReportDesc.byteSize());
-		raw.copyRange(0, size, 0, size.length);
-		ioctl(fd, u32(HIDIOCGRDESC()), raw);
-		MemoryRange<u8> descriptor = MemoryRange.allocate<u8>(i64(CodecOps.readU32LE(size, 0)));
-		descriptor.copyRange(0, raw, size.length, descriptor.length);
-		return descriptor;
+		self.requireFd();
+		return readKernelPath(f"/sys/class/hidraw/{self.node}/device/report_descriptor");
 	}
 
 	public MemoryRange<u8>? readReport() {
 		i32 fd = self.requireFd();
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
 		try {
-			i64 n = read(fd, buf);
-			if (n <= 0) {
-				return null;
-			}
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(n);
-			out.copyRange(0, buf, 0, n);
-			return out;
+			i64 got = read(fd, self.received);
+			return got > 0 ? copyBytes(self.received, 0, got) : null;
 		} catch (PlatformError e) {
-			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK()) {
+			if (i64(e.code) == EAGAIN()) {
 				return null;
 			}
 			throw e;
@@ -72,31 +73,53 @@ public class HidrawTransport implements IHidTransport {
 
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		i32 fd = self.requireFd();
-		MemoryRange<u8> framed = frameFeatureReport(reportId, payload);
-		ioctl(fd, hidrawSetFeatureRequest(framed.length), framed);
+		if (payload.length >= HIDRAW_MAX_FEATURE_BYTES) {
+			throw InvalidArgumentError(f"feature report payload of {payload.length} bytes exceeds the hidraw limit");
+		}
+		// hidraw expects the report ID first, for numbered and unnumbered reports alike.
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(payload.length + 1);
+		framed[0] = reportId;
+		framed.copyRange(1, payload, 0, payload.length);
+		ioctl(fd, hidrawFeatureRequest(HIDRAW_SET_FEATURE, framed.length), framed);
 	}
 
+	/// Reads the feature report `reportId`, or returns `null` when the device answers with no payload. A device that refuses
+	/// the request throws `PlatformError`.
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		i32 fd = self.requireFd();
-		MemoryRange<u8> framed = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(HIDRAW_MAX_FEATURE_BYTES);
 		framed[0] = reportId;
-		try {
-			return unframeFeatureReport(framed, i64(ioctl(fd, hidrawGetFeatureRequest(framed.length), framed)));
-		} catch (PlatformError unavailable) {
-			return null;
-		}
+		i64 got = i64(ioctl(fd, hidrawFeatureRequest(HIDRAW_GET_FEATURE, framed.length), framed));
+		return got > 1 ? copyBytes(framed, 1, got - 1) : null;
 	}
 
 	@noThrow public void closeTransport() {
-		if (!self.closed) {
-			self.closed = true;
-			i32 fd = self.fd;
-			self.fd = -1;
-			if (fd >= 0) {
-				close(fd);
-			}
+		i32 fd = self.fd;
+		self.fd = -1;
+		if (fd >= 0) {
+			close(fd);
 		}
 	}
+}
+
+/// The number that `digits` writes in hexadecimal, two digits a byte.
+i64 hexNumber(string digits) {
+	i64 value = 0;
+	MemoryRange<u8> bytes = Hex.decode(digits);
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		value = (value << 8) | i64(bytes[i]);
+	}
+	return value;
+}
+
+/// The value of `key` in a sysfs `uevent` file, or an empty string.
+string ueventValue(string uevent, string key) {
+	for line in uevent.split("\n") {
+		if (line.startsWith(key + "=")) {
+			return line.slice(key.length + 1, line.length);
+		}
+	}
+	return "";
 }
 
 /// Native Linux `/dev/hidraw*` enumerator and opener (`IHidProvider`).
@@ -106,65 +129,41 @@ public class HidrawProvider implements IHidProvider {
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.LinuxNative; }
 	public string name { get => "Linux hidraw"; }
 
-	private static HidDeviceInfo? probeHidrawPath(string devPath) {
-		i32 fd = -1;
+	/// What the device is, or `(0, 0)` when its descriptor cannot be read.
+	private static (u16, u16) topLevelUsage(string device) {
 		try {
-			fd = open(devPath, i32(O_RDONLY() | O_NONBLOCK()), 0);
-			MemoryRange<u8> rawInfo = MemoryRange.allocate<u8>(HidrawDevInfo.byteSize());
-			ioctl(fd, u32(HIDIOCGRAWINFO()), rawInfo);
-			u16 vid = CodecOps.readU16LE(rawInfo, 4);
-			u16 pid = CodecOps.readU16LE(rawInfo, 6);
-			string prod = devPath;
-			try {
-				MemoryRange<u8> nameBytes = MemoryRange.allocate<u8>(HIDRAW_NAME_BYTES);
-				ioctl(fd, hidrawNameRequest(HIDRAW_NAME_BYTES), nameBytes);
-				i64 nul = 0;
-				while (nul < HIDRAW_NAME_BYTES && nameBytes[nul] != 0) {
-					nul += 1;
-				}
-				if (nul > 0) {
-					prod = string.fromBytes(nameBytes, nul);
-				}
-			} catch (IError ignored) {}
-			return HidDeviceInfo(devPath, vid, pid, 0, 0, "", prod, "", 0);
-		} catch (IError ignored) {
-			return null;
-		} finally {
-			if (fd >= 0) {
-				close(fd);
-			}
+			return HidReportDescriptorParser.topLevelUsage(readKernelPath(f"{device}/report_descriptor"));
+		} catch (IError unreadable) {
+			return (0, 0);
 		}
 	}
 
+	/// Describes `node`, or returns `null` when its device was unplugged while being read.
+	private static HidDeviceInfo? describe(string node) {
+		string device = f"/sys/class/hidraw/{node}/device";
+		string uevent = readSysfsText(f"{device}/uevent");
+		// HID_ID is bus:vendor:product, such as 0003:0000046D:0000C52B.
+		Vector<string> id = ueventValue(uevent, "HID_ID").split(":");
+		if (id.length != 3) {
+			return null;
+		}
+		var (usagePage, usage) = HidrawProvider.topLevelUsage(device);
+		// A USB HID device sits below its interface, which sits below the device that carries the names.
+		string interfaceNumber = readSysfsText(f"{device}/../bInterfaceNumber");
+		string manufacturer = readSysfsText(f"{device}/../../manufacturer");
+		string product = readSysfsText(f"{device}/../../product");
+		return HidDeviceInfo(f"/dev/{node}", u16(hexNumber(id[1]) & 0xFFFF), u16(hexNumber(id[2]) & 0xFFFF), usagePage, usage, manufacturer, product.isEmpty ? ueventValue(uevent, "HID_NAME") : product, ueventValue(uevent, "HID_UNIQ"), i32(hexNumber(interfaceNumber)));
+	}
+
 	public Vector<HidDeviceInfo> enumerateDevices() {
-		Vector<HidDeviceInfo> out = Vector<HidDeviceInfo>();
-		DirectoryStream? dir = null;
-		try {
-			dir = opendir("/dev");
-			if (dir == null) {
-				return out;
-			}
-			while (true) {
-				LinuxDirent? ent = readdir(dir);
-				if (ent == null) {
-					break;
-				}
-				string nm = ent.name();
-				if (nm.startsWith("hidraw")) {
-					HidDeviceInfo? info = HidrawProvider.probeHidrawPath(f"/dev/{nm}");
-					if (info != null) {
-						out.push(info);
-					}
-				}
-			}
-		} catch (IError ignored) {
-			return out;
-		} finally {
-			if (dir != null) {
-				dir.close();
+		Vector<HidDeviceInfo> found = Vector<HidDeviceInfo>();
+		for node in sysfsEntries("/sys/class/hidraw") {
+			HidDeviceInfo? info = HidrawProvider.describe(node);
+			if (info != null) {
+				found.push(info);
 			}
 		}
-		return out;
+		return found;
 	}
 
 	public IHidTransport openTransport(HidDeviceInfo info) {

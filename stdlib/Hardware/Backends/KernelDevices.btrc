@@ -1,62 +1,70 @@
-//! Linux kernel device conventions shared by the Linux and Android hidraw and usbfs transports.
+//! Files and directories in which the Linux kernel describes devices, read whole. Shared by Linux and Android.
 
-import Library.Hardware.Hid;
-import Library.Hardware.Usb;
+import Library.Core.Bytes.Bytes;
+import Library.Hardware.Backends.RawKernelHw;
 
-/// Largest report hidraw accepts in one feature request.
-const i64 HIDRAW_MAX_REPORT_BYTES = 4096;
+const i64 KERNEL_FILE_CHUNK_BYTES = 4096;
 
-const u32 IOC_WRITE = 1;
-const u32 IOC_READ = 2;
-const u32 HIDRAW_IOC_TYPE = 0x48;
-
-/// Encodes `_IOC(direction, 'H', number, length)`, which `linux/hidraw.h` offers only as macros that take a length.
-u32 hidrawRequest(u32 direction, u32 number, i64 length) {
-	return (direction << 30) | (u32(length) << 16) | (HIDRAW_IOC_TYPE << 8) | number;
+/// Opens `path` with `access` (`O_RDONLY` or `O_RDWR`) in a descriptor that a child process does not inherit.
+i32 openKernelNode(string path, i64 access) {
+	return open(path, i32(access | O_CLOEXEC()), 0);
 }
 
-/// `HIDIOCGRAWNAME(length)`.
-u32 hidrawNameRequest(i64 length) {
-	return hidrawRequest(IOC_READ, 0x04, length);
-}
-
-/// `HIDIOCSFEATURE(length)`.
-u32 hidrawSetFeatureRequest(i64 length) {
-	return hidrawRequest(IOC_WRITE | IOC_READ, 0x06, length);
-}
-
-/// `HIDIOCGFEATURE(length)`.
-u32 hidrawGetFeatureRequest(i64 length) {
-	return hidrawRequest(IOC_WRITE | IOC_READ, 0x07, length);
-}
-
-/// Prefixes `payload` with its report ID, as hidraw expects for numbered and unnumbered reports alike.
-MemoryRange<u8> frameFeatureReport(u8 reportId, MemoryRange<u8> payload) {
-	if (payload.length >= HIDRAW_MAX_REPORT_BYTES) {
-		throw InvalidArgumentError(f"feature report payload of {payload.length} bytes exceeds the hidraw limit");
+/// Reads `fd` from where it stands to its end.
+MemoryRange<u8> readKernelFile(i32 fd) {
+	ByteBuffer content = ByteBuffer(KERNEL_FILE_CHUNK_BYTES);
+	MemoryRange<u8> chunk = MemoryRange.allocate<u8>(KERNEL_FILE_CHUNK_BYTES);
+	i64 got = read(fd, chunk);
+	while (got > 0) {
+		content.writeBytes(chunk.slice(0, got));
+		got = read(fd, chunk);
 	}
-	MemoryRange<u8> framed = MemoryRange.allocate<u8>(payload.length + 1);
-	framed[0] = reportId;
-	framed.copyRange(1, payload, 0, payload.length);
-	return framed;
+	return content.toMemoryRange();
 }
 
-/// Copies the payload out of a feature report of `length` bytes, or returns `null` when only the ID came back.
-MemoryRange<u8>? unframeFeatureReport(MemoryRange<u8> framed, i64 length) {
-	if (length <= 1) {
-		return null;
+/// Reads the whole file at `path`.
+MemoryRange<u8> readKernelPath(string path) {
+	i32 fd = openKernelNode(path, O_RDONLY());
+	try {
+		return readKernelFile(fd);
+	} finally {
+		close(fd);
 	}
-	MemoryRange<u8> payload = MemoryRange.allocate<u8>(length - 1);
-	payload.copyRange(0, framed, 1, payload.length);
-	return payload;
 }
 
-string threeDigits(u8 value) {
-	i64 v = i64(value);
-	return v < 10 ? f"00{v}" : v < 100 ? f"0{v}" : f"{v}";
+/// Reads the sysfs attribute at `path`, or returns an empty string when the device has no such attribute.
+string readSysfsText(string path) {
+	try {
+		return Bytes.toString(readKernelPath(path)).trim();
+	} catch (PlatformError absent) {
+		return "";
+	}
 }
 
-/// The usbfs node of a device, `/dev/bus/usb/BBB/DDD`.
-string usbfsNodePath(u8 busNumber, u8 deviceAddress) {
-	return f"/dev/bus/usb/{threeDigits(busNumber)}/{threeDigits(deviceAddress)}";
+/// Names of the entries in the sysfs directory `path`: none when the kernel has no such directory.
+Vector<string> sysfsEntries(string path) {
+	Vector<string> names = Vector<string>();
+	DirectoryStream? opened = null;
+	try {
+		opened = opendir(path);
+	} catch (PlatformError absent) {
+		return names;
+	}
+	if (opened == null) {
+		return names;
+	}
+	DirectoryStream directory = opened;
+	try {
+		KernelDirent? entry = readdir(directory);
+		while (entry != null) {
+			string name = entry.name();
+			if (!name.startsWith(".")) {
+				names.push(name);
+			}
+			entry = readdir(directory);
+		}
+	} finally {
+		directory.close();
+	}
+	return names;
 }

@@ -53,6 +53,8 @@ Vector<IoObject> matchingUsbServices(string className) {
 /// Maps the registry's `USBSpeed` (`tIOUSBHostConnectionSpeed`) to `UsbSpeed`.
 UsbSpeed usbSpeedFromRegistry(i64 connectionSpeed) {
 	switch (connectionSpeed) {
+		case 1:
+			return UsbSpeed.Full;
 		case 2:
 			return UsbSpeed.Low;
 		case 3:
@@ -64,7 +66,7 @@ UsbSpeed usbSpeedFromRegistry(i64 connectionSpeed) {
 		case 6:
 			return UsbSpeed.SuperPlus;
 		default:
-			return UsbSpeed.Full;
+			return UsbSpeed.Unknown;
 	}
 }
 

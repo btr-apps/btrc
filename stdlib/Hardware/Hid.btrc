@@ -256,6 +256,28 @@ public class HidReportDescriptorParser {
 		return items;
 	}
 
+	/// Usage page and usage of the first top-level collection, which say what the device is: `(1, 6)` is a keyboard.
+	/// Both are `0` for a descriptor without a collection.
+	public static (u16, u16) topLevelUsage(MemoryRange<u8> bytes) {
+		u32 page = 0;
+		u32 usage = 0;
+		for item in HidReportDescriptorParser.parseItems(bytes) {
+			if (item.isLongItem) {
+				continue;
+			}
+			if (item.itemType == HidItemType.Main && item.tag == u8(HidMainTag.Collection)) {
+				// A four byte usage carries its own page in the upper half.
+				return (u16(usage > 0xFFFF ? usage >> 16 : page & 0xFFFF), u16(usage & 0xFFFF));
+			}
+			if (item.itemType == HidItemType.Global && item.tag == u8(HidGlobalTag.UsagePage)) {
+				page = item.unsignedValue;
+			} else if (item.itemType == HidItemType.Local && item.tag == u8(HidLocalTag.Usage)) {
+				usage = item.unsignedValue;
+			}
+		}
+		return (0, 0);
+	}
+
 	private static HidGlobalState applyGlobalItem(HidReportItem item, HidGlobalState global, Vector<HidGlobalState> stack) {
 		HidGlobalTag? tag = hidGlobalTagFromRaw(item.tag);
 		if (tag == null) {
@@ -501,7 +523,8 @@ public interface IHidTransport {
 	/// Sends a feature report keyed by `reportId`.
 	void sendFeatureReport(u8 reportId, MemoryRange<u8> payload);
 
-	/// Retrieves a copy of the feature report keyed by `reportId`, or `null` if unavailable.
+	/// Retrieves a copy of the feature report keyed by `reportId`, or `null` when the device has no payload for it. A device
+	/// that refuses the request is an error.
 	MemoryRange<u8>? getFeatureReport(u8 reportId);
 
 	/// Releases transport resources when the owning `HidDevice` closes.

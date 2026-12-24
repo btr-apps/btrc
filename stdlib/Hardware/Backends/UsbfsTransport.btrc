@@ -1,0 +1,140 @@
+//! USB over the Linux kernel's `usbfs` (`linux/usbdevice_fs.h`), shared by Linux and Android.
+//!
+//! Linux opens a device's usbfs node; Android hands an app a descriptor of the same node through `UsbManager`.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.KernelDevices;
+import Library.Hardware.Backends.RawKernelHw;
+import Library.Hardware.PacketHeaders;
+import Library.Hardware.Usb;
+
+// `enum usb_device_speed` of linux/usb/ch9.h, which `USBDEVFS_GET_SPEED` returns.
+const i32 USB_SPEED_LOW = 1;
+const i32 USB_SPEED_FULL = 2;
+const i32 USB_SPEED_HIGH = 3;
+const i32 USB_SPEED_SUPER = 5;
+const i32 USB_SPEED_SUPER_PLUS = 6;
+
+/// Live usbfs transport implementing `IUsbTransport`.
+public class UsbfsTransport implements IUsbTransport {
+	i32 fd;
+	bool ownsFd;
+
+	UsbfsTransport(i32 fd, bool ownsFd) {
+		self.fd = fd;
+		self.ownsFd = ownsFd;
+	}
+
+	~UsbfsTransport() {
+		self.closeTransport();
+	}
+
+	/// Opens the usbfs node at `path`, such as `/dev/bus/usb/001/004`.
+	public static UsbfsTransport openNode(string path) {
+		return UsbfsTransport(openKernelNode(path, O_RDWR()), true);
+	}
+
+	/// Wraps an open usbfs descriptor, such as the one Android's `UsbDeviceConnection.getFileDescriptor()` returns. The
+	/// transport closes it only with `takeOwnership`; `UsbDeviceConnection` closes its own.
+	public static UsbfsTransport fromFileDescriptor(i32 fd, bool takeOwnership = false) {
+		if (fd < 0) {
+			throw InvalidArgumentError("UsbfsTransport.fromFileDescriptor: fd must be non-negative");
+		}
+		return UsbfsTransport(fd, takeOwnership);
+	}
+
+	private i32 requireFd() {
+		if (self.fd < 0) {
+			throw StateError("UsbfsTransport is closed");
+		}
+		return self.fd;
+	}
+
+	/// Reads the device descriptor and every configuration descriptor, which usbfs serves without asking the device.
+	public MemoryRange<u8> readDescriptors() {
+		i32 fd = self.requireFd();
+		lseek(fd, 0, i32(SEEK_SET()));
+		return readKernelFile(fd);
+	}
+
+	/// The device's configurations, from its own descriptors.
+	public Vector<UsbConfigurationInfo> readConfigurations() {
+		return UsbDescriptorParser.parseConfigurationList(self.readDescriptors(), UsbDeviceDescriptor.byteSize());
+	}
+
+	/// The speed the device runs at, or `UsbSpeed.Unknown` on a kernel before 5.2, which cannot say.
+	public UsbSpeed readSpeed() {
+		try {
+			switch (ioctl(self.requireFd(), u32(USBDEVFS_GET_SPEED()), MemoryRange.allocate<u8>(0))) {
+				case USB_SPEED_LOW:
+					return UsbSpeed.Low;
+				case USB_SPEED_FULL:
+					return UsbSpeed.Full;
+				case USB_SPEED_HIGH:
+					return UsbSpeed.High;
+				case USB_SPEED_SUPER:
+					return UsbSpeed.Super;
+				case USB_SPEED_SUPER_PLUS:
+					return UsbSpeed.SuperPlus;
+				default:
+					return UsbSpeed.Unknown;
+			}
+		} catch (PlatformError unavailable) {
+			return UsbSpeed.Unknown;
+		}
+	}
+
+	private void request(i64 number, u32 value) {
+		i32 fd = self.requireFd();
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+		CodecOps.writeU32LE(raw, 0, value);
+		ioctl(fd, u32(number), raw);
+	}
+
+	public void setConfiguration(u8 configValue) {
+		self.request(USBDEVFS_SETCONFIGURATION(), u32(configValue));
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		self.request(USBDEVFS_CLAIMINTERFACE(), u32(interfaceNumber));
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		self.request(USBDEVFS_RELEASEINTERFACE(), u32(interfaceNumber));
+	}
+
+	/// The number of `USBDEVFS_BULK` holds `sizeof(struct usbdevfs_bulktransfer)`, which the header reader does not evaluate yet.
+	private HardwareUnsupportedError transfersUnsupported() {
+		self.requireFd();
+		return HardwareUnsupportedError("usbfs transfers are not supported yet: btrc cannot read the request number of USBDEVFS_BULK from linux/usbdevice_fs.h");
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		throw self.transfersUnsupported();
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		throw self.transfersUnsupported();
+	}
+
+	@noThrow public void closeTransport() {
+		i32 fd = self.fd;
+		self.fd = -1;
+		if (self.ownsFd && fd >= 0) {
+			close(fd);
+		}
+	}
+}
+
+/// Opens a session over `transport`, which it closes when the device's descriptors cannot be read.
+UsbDevice openUsbfsDevice(UsbDeviceInfo info, UsbfsTransport transport) {
+	try {
+		return UsbDevice.open(info, transport.readConfigurations(), transport);
+	} catch (IError e) {
+		transport.closeTransport();
+		throw e;
+	}
+}

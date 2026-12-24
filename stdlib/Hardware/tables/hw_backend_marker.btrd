@@ -1,7 +1,0 @@
-//! Marker schema for OS-dispatched hardware backend generation.
-
-@schema(fields = "backend", required = "backend")
-schema hwBackend;
-
-@row("hwBackend", backend = "os")
-row active;
