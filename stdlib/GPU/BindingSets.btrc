@@ -226,13 +226,18 @@ class GpuStageBinds {
 	}
 
 	@inline void bindBuffer(i64 slot, i64 id, i64 offset) {
-		// Vulkan's dynamic offsets have 32 bits. The part above them is written into the set.
-		if (self.ids[slot] != id || ((self.offsets[slot] ^ offset) >> 32) != 0) {
+		i64 before = self.offsets[slot];
+		if (self.ids[slot] != id) {
+			self.ids[slot] = id;
 			self.changed |= bindingBit(slot);
-		} else if (self.offsets[slot] != offset) {
+		} else if (before == offset) {
+			return;
+		} else if (((before ^ offset) >> 32) != 0) {
+			// Vulkan's dynamic offsets have 32 bits. The part above them is written into the set.
+			self.changed |= bindingBit(slot);
+		} else {
 			self.moved |= bindingBit(slot);
 		}
-		self.ids[slot] = id;
 		self.offsets[slot] = offset;
 	}
 

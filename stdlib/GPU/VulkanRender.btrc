@@ -472,17 +472,13 @@ class VkEncoder {
 			return;
 		}
 		binds.bound(stage.reads);
-		u32 offsets = 0;
-		if (stage.dynamic != 0) {
-			for b in stage.bindings {
-				if (stage.isDynamic(b)) {
-					self.dynamicOffsets[i64(offsets)] = u32(binds.offsets[b] & 0xFFFFFFFF);
-					offsets += 1;
-				}
-			}
+		Vector<i64> movable = stage.movable;
+		i64 offsets = movable.length;
+		for (i64 i = 0; i < offsets; i += 1) {
+			self.dynamicOffsets[i] = u32(binds.offsets[movable[i]] & 0xFFFFFFFF);
 		}
 		self.bindSet.set(0, stage.sets.sets[bound.set]);
-		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, offsets, offsets == 0 ? null : self.dynamicOffsets);
+		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, u32(offsets), offsets == 0 ? null : self.dynamicOffsets);
 	}
 
 	/// The number of the set that names what `binds` has for `stage`. It writes one if there is none.
