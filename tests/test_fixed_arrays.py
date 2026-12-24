@@ -13,7 +13,8 @@ from pathlib import Path
 
 from test_bindings import make_package
 from test_build import ROOT
-from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_dxil_files, verify_metal_live, verify_spirv
+from ptx_text import verify_ptx_files
+from test_gpu import find_oracle, in_sandbox, verify_dxil_files, verify_metal_live, verify_spirv
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
@@ -447,7 +448,7 @@ void main() {
         self.assertEqual(done.returncode, 0, done.stderr)
         kernels = make_package(self.folder, "Kernels", {"Main.btrc": KERNEL}, use_core=False)
         made = {}
-        for target in ("metal", "wgsl", "cuda"):
+        for target in ("metal", "wgsl"):
             result = build(kernels, self.folder / "store", target=target)
             self.assertEqual(result.diagnostics, [], target)
             made[target] = result.outputs[0]
@@ -458,10 +459,11 @@ void main() {
         self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qZIGZAG = \w+\{ \{ 0, 1, 8, 16, 9, 2 \} \};\n")
         self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qTables_qTURN = ")
         verify_metal_live(made["metal"])
-        verify_cuda_syntax(made["cuda"])
         if (naga := find_oracle("/nix/store/*naga*/bin/naga")) and not in_sandbox():
             done = subprocess.run([naga, made["wgsl"]], capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
+        [made] = verify_ptx_files(build(kernels, self.folder / "store", target="ptx").outputs).values()
+        self.assertRegex(made["text"], r"\n\.global \.align 4 \.b32 %\w+\[6\] = \{0, 1, 8, 16, 9, 2\};\n")  # and here
         [made] = verify_dxil_files(build(kernels, self.folder / "store", target="dxil").outputs).values()
         if made["ir"]:  # a constant is stored once here too
             self.assertIn(" constant [6 x i32] [i32 0, i32 1, i32 8, i32 16, i32 9, i32 2]", made["ir"])

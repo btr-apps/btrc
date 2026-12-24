@@ -29,9 +29,9 @@ class JpegHuffDecTable {
 	/// For every value of the next bits, the entry of the symbol that they start with, or 0 if its code is longer.
 	MemoryRange<i32> lookup = MemoryRange.allocate<i32>(JPEG_LOOKUP_SIZE);
 	/// For each length, the first value of 16 bits that starts with a longer code.
-	MemoryRange<i64> ends = MemoryRange.allocate<i64>(JPEG_MAX_HUFF_BITS + 1);
+	i64[17] ends = [0; 17];
 	/// For each length, what a code is away from the place of its symbol.
-	MemoryRange<i64> offsets = MemoryRange.allocate<i64>(JPEG_MAX_HUFF_BITS + 1);
+	i64[17] offsets = [0; 17];
 	MemoryRange<u8> symbols;
 
 	/// The code with `counts[n]` codes of `n + 1` bits, whose symbols are in order in `symbols`. If `isAc`, a symbol is a run of

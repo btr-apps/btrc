@@ -337,45 +337,40 @@ def named_twice(types: Types, core: Core, owner: Core) -> bool:
                for place in releases.changed(core)) and not releases.simple(types, owner)
 
 
-def indexes(place: Core) -> list[tuple[Parameter, Core]]:
-    """The operands that a place is found with, after the object or the variable that it is in."""
-    given = operands(place)
-    return indexes(given[0][1]) + given[1:] if given else []
+def in_place(types: Types, core: Core, parameter: Parameter, value: Core) -> bool:
+    """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes its
+    address or reads a part of it, or the operand is a cell."""
+    return (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter) or releases.is_place(types, value)
+            or value is layout.projected(types, core))
 
 
-def found_with(types: Types, parameter: Parameter, value: Core) -> list[tuple[Parameter, Core]]:
-    """What finds a part of a value: the object that has the value, and the indexes. The value itself is no operand: a
-    copy of an array or a cell would be read, or written to, in place of the array or the cell."""
-    if releases.is_place(types, value) and releases.called(value):  # a native function finds the cell
-        return operands(value)
-    if value.feature.annotation("lvalue") is None or releases.called(value) or types[value.type].heap:
-        return [(parameter, value)]
-    given = operands(value)
-    return found_with(types, *given[0]) + given[1:] if given else []
+def values(types: Types, core: Core) -> list[tuple[Parameter, Core]]:
+    """The operands of a node that can go in a variable before the rest of it, in the order that they run in. Each is a
+    value that nobody writes through its place: a number, a structure or an array that is only read, or a reference,
+    which finds the same object from anywhere. An operand that is used in its place is none, and has instead what that
+    place is found with: the object that it is in, and the indexes."""
+    return [each for parameter, value in in_order(core) for each in (
+        values(types, value) if in_place(types, core, parameter, value) else [(parameter, value)])]
 
 
 def first(writer, core: Core) -> tuple[str, Core] | None:
-    """What a node has to find before the rest of it, with a name for the variable that it goes in: the object that it
-    writes to, and each operand that the code in another one can change. Those run in the order that they are written
-    in, while C chooses an order of its own, and a call that can throw is written before its statement."""
-    feature, changed, itself = core.feature, layout._mut_recv_idx(core), layout.is_mutating(core)
+    """What a node has to find before the rest of it, with a name for the variable that it goes in: each of its values
+    that the code in another one can change, and the object that a method changes a structure in. Those run in the order
+    that they are written in, while C chooses an order of its own, and a call that can throw is written before its
+    statement."""
+    feature, types, itself = core.feature, writer.types, layout.is_mutating(core)
 
-    def runs(code) -> bool:
-        return any(runs_other_code(writer.types, node) for node in every(code))
+    def runs(code) -> bool:  # a method that changes only its own structure is no other code, but it changes that
+        return any(runs_other_code(types, node) or layout.is_mutating(node) for node in every(code))
 
-    if changed is not None and (itself or feature.setter_for is not None):
-        places = [releases.owner(writer.types, core, changed)]
-    else:
-        places = [releases.owner(writer.types, core, place, False) for place, _ in feature.assigns]
-    kept = next((each for each in places if each and each[1] not in writer.held), None)
-    if kept is not None and (runs(core if itself else core.values[1:]) or sum(  # or two calls would each keep it
-            bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1
-            or named_twice(writer.types, core, kept[1])):
+    changed = [layout._mut_recv_idx(core)] if itself or feature.setter_for is not None else ()
+    owners = [releases.owner(types, core, place) for place in changed if place is not None] or [
+        releases.owner(types, core, place, False) for place, _ in feature.assigns]
+    kept = next((each for each in owners if each and each[1] not in writer.held), None)
+    if kept is not None and (itself and runs(core) or named_twice(types, core, kept[1]) or sum(
+            bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1):  # each would keep it
         return kept
-    written = [each for given in in_order(core) for each in (
-        indexes(given[1]) if given[0].has("lvalue") or itself and given[1] is core.values[changed] else
-        found_with(writer.types, *given) if feature.annotation("lvalue") and not releases.called(core)
-        or releases.is_place(writer.types, given[1]) else [given])]
+    written = values(types, core)
     if not itself:  # the variable whose object or value a method is called on is an operand too
         written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
                    for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"
@@ -383,14 +378,14 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
-    mutated = layout.mutated_locals(writer.types, [each for _, each in written], every, variable) if any(ran) else ()
-    reads = [any(ran) and changeable(writer.types, each, mutated) for _, each in written]
+    mutated = layout.mutated_locals(types, [each for _, each in written], every, variable) if any(ran) else ()
+    reads = [any(ran) and changeable(types, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
     while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):
         found.pop()  # it goes before the statement by itself
     for parameter, each in written:
-        if each in found and each not in writer.held and not (itself and each is core.values[changed]):
+        if each in found and each not in writer.held:
             if parameter.takes == "Variable":
                 core.values[feature.parameters.index(parameter)] = each
             return parameter.name, each

@@ -31,9 +31,9 @@ public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Processor = 2, M
 
 /// A connection from the node `source` to the node `target`, and how loud it is.
 public struct SignalEdge {
-	public Handle<SignalNode> source;
-	public Handle<SignalNode> target;
-	public f32 gain;
+	public const Handle<SignalNode> source;
+	public const Handle<SignalNode> target;
+	public const f32 gain;
 
 	@noThrow public SignalEdge(Handle<SignalNode> source, Handle<SignalNode> target, f32 gain = 1.0) {
 		self.source = source;
