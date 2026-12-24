@@ -3,8 +3,8 @@
 //! Windows uses the memory of a read or a write until it's finished. So the pipe, the memory and the `OVERLAPPED` are fields that live
 //! together, and closing takes back what is unfinished and waits until Windows has let go of them.
 
-import Interop.Windows.WideString;
-import Interop.Windows.Win32;
+import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
 import Library.System.Error;
 import Library.System.InputBuffer;
 import Library.System.ProcessRun;

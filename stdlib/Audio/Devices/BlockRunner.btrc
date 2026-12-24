@@ -1,0 +1,127 @@
+//! BlockRunner: calls the app's callback with what a device's audio thread brings.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.StreamProgress;
+import Library.Core.Atomic;
+
+/// How long a stream takes to fade in and out, so that starting, stopping and moving to another device don't click.
+const f64 FADE_SECONDS = 0.005;
+
+/// Cuts what the device asks for into blocks that are as long as announced, picks the chosen channels, and fades.
+class BlockRunner extends DeviceCallback {
+	IAudioCallback callback;
+	AudioBlock block;
+	/// The device's channel for each channel of the block.
+	MemoryRange<i64> inputMap;
+	MemoryRange<i64> outputMap;
+	i64 inputStride;
+	i64 outputStride;
+	f64 frameNanoseconds;
+	f32 gain = 0.0;
+	f32 gainStep;
+	Atomic<bool> audible = Atomic<bool>(true);
+	Atomic<bool> silent = Atomic<bool>(true);
+
+	/// `format` is what the samples in `input` and `output` have. `inputs` and `outputs` are the device's channels for those
+	/// of `block`.
+	BlockRunner(IAudioCallback callback, DeviceFormat format, AudioBlock block, Vector<i64> inputs, Vector<i64> outputs, StreamProgress progress) {
+		super(MemoryRange.allocate<f32>(format.maxFrames * format.inputChannels), MemoryRange.allocate<f32>(format.maxFrames * format.outputChannels), progress);
+		self.callback = callback;
+		self.block = block;
+		self.inputMap = channelMap(inputs);
+		self.outputMap = channelMap(outputs);
+		self.inputStride = format.inputChannels;
+		self.outputStride = format.outputChannels;
+		self.frameNanoseconds = 1000000000.0 / format.sampleRate;
+		self.gainStep = f32(1.0 / Math.max(FADE_SECONDS * format.sampleRate, 1.0));
+	}
+
+	@noThrow override void restart() {
+		self.gain = 0.0;
+		self.silent.set(true, MemoryOrder.Release);
+	}
+
+	/// Fades the output in or out from the next block on.
+	void setAudible(bool audible) {
+		self.audible.set(audible, MemoryOrder.Release);
+	}
+
+	/// Whether the output has faded out.
+	bool isSilent { get => self.silent.get(MemoryOrder.Acquire); }
+
+	@dsp public override void process(i64 frames, i64 now, i64 inputTime, i64 outputTime) {
+		AudioBlock block = self.block;
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		i64 longest = block.maxFrames;
+		i64 heard = self.outputStride > 0 ? outputTime : inputTime;
+		if (heard != 0) {
+			self.progress.clock.set(self.progress.frameCount, heard);
+		}
+		if (inputTime != 0) {
+			self.progress.inputLatency.note(now - inputTime, frames);
+		}
+		if (outputTime != 0) {
+			self.progress.outputLatency.note(outputTime - now, frames);
+		}
+		self.progress.blocks.note(frames);
+		self.output.tryFillRange(0.0, 0, frames * self.outputStride);
+		i64 done = 0;
+		while (done < frames && longest > 0) {
+			i64 count = frames - done < longest ? frames - done : longest;
+			i64 later = i64(f64(done) * self.frameNanoseconds);
+			block.begin(count, self.progress.frameCount, inputTime == 0 ? 0 : inputTime + later, outputTime == 0 ? 0 : outputTime + later);
+			self.unpack(done, count);
+			for (i64 c = 0; c < outputs.length; c += 1) {
+				outputs[c].tryFillRange(0.0, 0, count);
+			}
+			self.callback.process(block);
+			self.pack(done, count);
+			self.progress.finishBlock(count);
+			done += count;
+		}
+	}
+
+	@dsp private void unpack(i64 start, i64 count) {
+		MemoryRange<f32> packed = self.input;
+		MemoryRange<i64> map = self.inputMap;
+		Vector<MemoryRange<f32>> inputs = self.block.inputs;
+		for (i64 c = 0; c < inputs.length && c < map.length; c += 1) {
+			MemoryRange<f32> samples = inputs[c];
+			i64 from = start * self.inputStride + map[c];
+			for (i64 i = 0; i < count && i < samples.length; i += 1) {
+				i64 at = from + i * self.inputStride;
+				samples[i] = at >= 0 && at < packed.length ? packed[at] : 0.0;
+			}
+		}
+	}
+
+	@dsp private void pack(i64 start, i64 count) {
+		f32 target = self.audible.get(MemoryOrder.Acquire) ? 1.0 : 0.0;
+		f32 from = self.gain;
+		f32 step = target < from ? -self.gainStep : self.gainStep;
+		MemoryRange<f32> packed = self.output;
+		MemoryRange<i64> map = self.outputMap;
+		Vector<MemoryRange<f32>> outputs = self.block.outputs;
+		for (i64 c = 0; c < outputs.length && c < map.length; c += 1) {
+			MemoryRange<f32> samples = outputs[c];
+			i64 first = start * self.outputStride + map[c];
+			for (i64 i = 0; i < count && i < samples.length; i += 1) {
+				i64 at = first + i * self.outputStride;
+				if (at >= 0 && at < packed.length) {
+					packed[at] = samples[i] * (from == target ? target : Math.clamp(from + step * f32(i), 0.0, 1.0));
+				}
+			}
+		}
+		self.gain = from == target ? target : Math.clamp(from + step * f32(count), 0.0, 1.0);
+		self.silent.set(self.gain == 0.0, MemoryOrder.Release);
+	}
+}
+
+MemoryRange<i64> channelMap(Vector<i64> channels) {
+	MemoryRange<i64> map = MemoryRange.allocate<i64>(channels.length);
+	for (i64 i = 0; i < channels.length; i += 1) {
+		map[i] = channels[i];
+	}
+	return map;
+}

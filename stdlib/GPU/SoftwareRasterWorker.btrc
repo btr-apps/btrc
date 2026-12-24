@@ -1,0 +1,470 @@
+//! SoftwareRasterWorker: draws the shapes of a draw into its targets, row by row.
+//!
+//! In each row, a shape's pixels go through the same steps as on a GPU: which samples are covered, the stencil and the
+//! depth test, the pixel shader, the stores. The whole row takes one step before the next one begins. The tests are
+//! run before the shader too, so that a pixel of which nothing would be stored isn't shaded.
+//!
+//! - The pixel shader runs once for each pixel, also in a target with several samples. Each of the covered samples
+//!   that pass the tests gets its color.
+//! - `discard` comes before the tests: a discarded pixel changes neither the depth nor the stencil value.
+//! - A depth is linear on the screen, gets its bias, and is then kept inside 0 to 1, as on Vulkan and Metal. Direct3D
+//!   12 keeps it inside the viewport's depth range, which only differs where a bias moves it out of a smaller range.
+//! - The level of detail of `sampleTexture2D` comes from blocks of 2 x 2 pixels that begin at even columns and rows,
+//!   as on a GPU: the coordinates of the upper left pixel are compared with those on its right and below it. Pixels of
+//!   a block that the shape doesn't cover are computed for that alone, and store nothing.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
+import Library.GPU.SoftwareRasterOps;
+import Library.GPU.SoftwareRasterShapes;
+import Library.GPU.SoftwareRasterVertices;
+import Library.GPU.SoftwareTexOps;
+
+const i64 SW_MAX_SAMPLES = 8;
+
+/// Where the samples of a pixel are: the standard patterns of both APIs. Each sample has a byte, the first one the lowest,
+/// with 1/16 pixels to the right in its low half and 1/16 pixels down in the high one.
+const i64 SW_ONE_SAMPLE = 0x88;
+const i64 SW_TWO_SAMPLES = 0x44CC;
+const i64 SW_FOUR_SAMPLES = 0xEAA26E26;
+const i64 SW_EIGHT_SAMPLES = 0x1FFB71D3359DB759;
+
+/// Where a sample is, in 1/256 pixel from the upper left corner of its pixel.
+@realtime (i64, i64) samplePosition(i32 samples, i32 sample) {
+	i64 all = samples == 8 ? SW_EIGHT_SAMPLES : (samples == 4 ? SW_FOUR_SAMPLES : (samples == 2 ? SW_TWO_SAMPLES : SW_ONE_SAMPLE));
+	i64 at = all >> i64(sample * 8);
+	return ((at & 15) * 16, ((at >> 4) & 15) * 16);
+}
+
+/// A color target of a draw, and how colors are stored in it.
+class SoftwareColorSlot {
+	SoftwareTextureData? texture = null;
+	ColorTargetState state = ColorTargetState();
+	f32x4 constant = f32x4(0.0);
+	i64 first = 0;
+	i64 pitch = 0;
+	bool active = false;
+	bool integers = false;
+	bool isSigned = false;
+	bool blends = false;
+	bool masked = false;
+	bool unit = false;
+
+	void prepare(SoftwareTextureData? texture, i32 mip, i32 layer, ColorTargetState? state, f32x4 constant) {
+		self.texture = texture;
+		self.active = texture != null && state != null && (state || ColorTargetState()).writeMask != COLOR_WRITE_NONE;
+		if (texture == null || state == null) {
+			return;
+		}
+		self.state = state;
+		self.first = texture.sliceBaseOffset(mip, layer);
+		self.pitch = texture.mips[i64(mip)].rowPitch;
+		self.integers = texture.integers;
+		self.isSigned = isSignedInteger(texture.format);
+		self.blends = state.blendEnabled && !texture.integers;
+		self.masked = state.writeMask != COLOR_WRITE_ALL;
+		self.unit = holdsUnitColors(texture.format);
+		self.constant = self.unit ? clampColor(constant) : constant;
+	}
+
+	/// Stores a pixel in the samples of `cover`.
+	@send void store(i32 x, i32 y, u32 cover, f32x4 color, u32x4 bits) {
+		SoftwareTextureData? tex = self.texture;
+		if (tex == null) {
+			return;
+		}
+		i64 at = self.first + i64(y) * self.pitch + i64(x) * tex.texelBytes;
+		f32x4 source = self.blends && self.unit ? clampColor(color) : color;
+		u32 rest = cover;
+		while (rest != 0) {
+			if ((rest & 1) != 0) {
+				if (self.integers) {
+					writeIntegerPixel(tex.bytes, at, tex.format, self.masked ? applyIntegerWriteMask(self.state.writeMask, bits, readIntegerPixel(tex.bytes, at, tex.format)) : bits);
+				} else if (self.blends || self.masked) {
+					f32x4 old = tex.read(at);
+					f32x4 mixed = self.blends ? applyColorTargetBlend(self.state, source, old, self.constant) : source;
+					tex.write(at, applyColorWriteMask(self.state.writeMask, mixed, old));
+				} else {
+					tex.write(at, source);
+				}
+			}
+			rest >>= 1;
+			at += tex.sampleStrideBytes;
+		}
+	}
+}
+
+/// What a test of a sample's stencil value and depth finds. `Dropped` fails, and nothing is stored. `StencilOnly` fails
+/// too, but the stencil value may change.
+enum SoftwareDepthResult : u8 { Dropped = 0, StencilOnly = 1, Passed = 2 }
+
+/// The depth and stencil target of a draw, with its tests.
+class SoftwareDepthSlot {
+	SoftwareTextureData? texture = null;
+	i64 first = 0;
+	i64 pitch = 0;
+	bool active = false;
+	bool writes = false;
+	bool stencil = false;
+	GpuCompareOp compare = GpuCompareOp.Always;
+	StencilFaceState front = StencilFaceState();
+	StencilFaceState back = StencilFaceState();
+	u32 frontReference = 0;
+	u32 backReference = 0;
+	u32 readMask = 0;
+	u32 writeMask = 0;
+
+	void prepare(SoftwareTextureData? texture, i32 mip, i32 layer, RenderPipelineDesc desc, u32 frontReference, u32 backReference) {
+		self.texture = texture;
+		self.active = texture != null && desc.depthFormat != null;
+		if (texture == null) {
+			return;
+		}
+		self.first = texture.sliceBaseOffset(mip, layer);
+		self.pitch = texture.mips[i64(mip)].rowPitch;
+		self.writes = desc.depthWrite;
+		self.compare = desc.depthCompare;
+		self.stencil = hasStencil(texture.format) && (desc.stencilFront != null || desc.stencilBack != null);
+		self.front = desc.stencilFront || StencilFaceState();
+		self.back = desc.stencilBack || StencilFaceState();
+		self.frontReference = frontReference;
+		self.backReference = backReference;
+		self.readMask = desc.stencilReadMask & STENCIL_MASK_ALL;
+		self.writeMask = desc.stencilWriteMask & STENCIL_MASK_ALL;
+	}
+
+	/// Whether a test can keep a pixel from being stored.
+	@inline @realtime bool drops { get => self.active && (self.stencil || self.compare != GpuCompareOp.Always); }
+
+	@send private SoftwareDepthResult update(SoftwareTextureData tex, i64 at, GpuStencilOp op, u8 old, u32 reference, bool stores) {
+		if (op == GpuStencilOp.Keep || self.writeMask == 0) {
+			return SoftwareDepthResult.Dropped;
+		}
+		if (stores) {
+			u32 value = u32(evalStencilOp(op, old, u8(reference)));
+			writeStencilU8(tex.bytes, at, tex.format, u8((u32(old) & ~self.writeMask & STENCIL_MASK_ALL) | (value & self.writeMask)));
+		}
+		return SoftwareDepthResult.StencilOnly;
+	}
+
+	/// Tests the sample at a byte offset, whose depth is as `depthToStored` gives it. With `stores`, what the test
+	/// changes is written.
+	@send SoftwareDepthResult test(i64 at, f32 depth, bool isFront, bool stores) {
+		SoftwareTextureData? tex = self.texture;
+		if (tex == null || !self.active) {
+			return SoftwareDepthResult.Passed;
+		}
+		StencilFaceState face = isFront ? self.front : self.back;
+		u32 reference = isFront ? self.frontReference : self.backReference;
+		u8 old = 0;
+		if (self.stencil) {
+			old = readStencilU8(tex.bytes, at, tex.format);
+			if (!evalStencilCompare(face.compareOp, reference & self.readMask, u32(old) & self.readMask)) {
+				return self.update(tex, at, face.failOp, old, reference, stores);
+			}
+		}
+		if (!evalCompareOp(self.compare, depth, readStoredDepth(tex.bytes, at, tex.format))) {
+			return self.stencil ? self.update(tex, at, face.depthFailOp, old, reference, stores) : SoftwareDepthResult.Dropped;
+		}
+		if (stores) {
+			if (self.writes) {
+				writeStoredDepth(tex.bytes, at, tex.format, depth);
+			}
+			if (self.stencil) {
+				self.update(tex, at, face.passOp, old, reference, true);
+			}
+		}
+		return SoftwareDepthResult.Passed;
+	}
+}
+
+/// What the workers of a draw share. None of them changes any of it, only the memory of the targets, each one in its
+/// own rows.
+class SoftwareDraw {
+	SoftwareShapes shapes;
+	SoftwareVertexPool vertices;
+	Vector<SoftwareColorSlot> colors;
+	SoftwareDepthSlot depth;
+	Function<void(SoftwareFragmentInput)>? pixel = null;
+	i64 colorCount = 0;
+	i32 width = 1;
+	i32 samples = 1;
+	u32 flat = 0;
+	/// The color targets that hold whole numbers, as bits.
+	u32 integerTargets = 0;
+	MemoryRange<i64> sampleX;
+	MemoryRange<i64> sampleY;
+
+	SoftwareDraw() {
+		Vector<SoftwareColorSlot> colors = Vector<SoftwareColorSlot>(i64(MAX_COLOR_ATTACHMENTS));
+		for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
+			colors.push(SoftwareColorSlot());
+		}
+		self.shapes = SoftwareShapes(64);
+		self.vertices = SoftwareVertexPool();
+		self.colors = colors;
+		self.depth = SoftwareDepthSlot();
+		self.sampleX = MemoryRange.allocate<i64>(SW_MAX_SAMPLES);
+		self.sampleY = MemoryRange.allocate<i64>(SW_MAX_SAMPLES);
+	}
+
+	/// Sets the size of the targets, and how many samples each of their pixels has.
+	void setTarget(i32 width, i32 samples) {
+		self.width = width;
+		self.samples = samples;
+		for (i32 s = 0; s < samples; s += 1) {
+			var (x, y) = samplePosition(samples, s);
+			self.sampleX[i64(s)] = x;
+			self.sampleY[i64(s)] = y;
+		}
+	}
+}
+
+/// Draws some rows of a draw's targets. Several workers can do this at once, if no row belongs to two of them: each
+/// one has its own shader input and its own memory for a row.
+class SoftwareRasterWorker {
+	SoftwareDraw draw;
+	SoftwareFragmentInput input;
+	/// The pixels of a row that are still being drawn: their columns and covered samples, and what the shader gave.
+	i64 room = 0;
+	MemoryRange<i32> columns;
+	MemoryRange<u32> covers;
+	MemoryRange<f32x4> colors;
+	MemoryRange<u32x4> bits;
+	/// The levels of detail of each block of 2 x 2 pixels in a row, and which block they were found for.
+	MemoryRange<f32> blockLevels;
+	MemoryRange<i64> blockKeys;
+	bool usesLevels = false;
+	i64 shapeNumber = 0;
+
+	SoftwareRasterWorker(SoftwareDraw draw, SoftwareResourceTable resources) {
+		self.draw = draw;
+		self.input = SoftwareFragmentInput(resources);
+		self.columns = MemoryRange.allocate<i32>(0);
+		self.covers = MemoryRange.allocate<u32>(0);
+		self.colors = MemoryRange.allocate<f32x4>(0);
+		self.bits = MemoryRange.allocate<u32x4>(0);
+		self.blockLevels = MemoryRange.allocate<f32>(0);
+		self.blockKeys = MemoryRange.allocate<i64>(0);
+	}
+
+	/// Prepares for the next shapes. Only a wider target than any before needs more memory.
+	void begin() {
+		SoftwareDraw draw = self.draw;
+		i64 width = i64(draw.width);
+		if (width > self.room) {
+			self.room = width;
+			self.columns = MemoryRange.allocate<i32>(width);
+			self.covers = MemoryRange.allocate<u32>(width);
+			self.colors = MemoryRange.allocate<f32x4>(width * i64(MAX_COLOR_ATTACHMENTS));
+			self.bits = MemoryRange.allocate<u32x4>(width * i64(MAX_COLOR_ATTACHMENTS));
+			self.blockLevels = MemoryRange.allocate<f32>(0);
+		}
+		self.usesLevels = false;
+		self.input.beginDraw(draw.colorCount, draw.integerTargets, draw.vertices.floatMask, draw.vertices.bitMask, draw.flat);
+	}
+
+	/// Draws the parts of all shapes that are in the rows from `top` to `bottom`, without `bottom`.
+	void drawRows(i32 top, i32 bottom) {
+		SoftwareShapes shapes = self.draw.shapes;
+		for (i64 s = 0; s < shapes.count; s += 1) {
+			i32 from = Math.max(top, shapes.tops[s]);
+			i32 to = Math.min(bottom, shapes.bottoms[s]);
+			if (from >= to) {
+				continue;
+			}
+			SoftwareShape shape = shapes.all[s];
+			self.shapeNumber += 1;
+			self.input.beginShape(self.draw.vertices, shape);
+			for (i32 y = from; y < to; y += 1) {
+				self.drawRow(shape, y);
+			}
+		}
+	}
+
+	private void drawRow(SoftwareShape shape, i32 y) {
+		SoftwareDraw draw = self.draw;
+		i64 count = draw.samples == 1 ? self.coverPixels(shape, y) : self.coverSamples(shape, y);
+		Function<void(SoftwareFragmentInput)>? pixel = draw.pixel;
+		if (pixel != null) {
+			for (i64 i = 0; i < count; i += 1) {
+				self.shade(pixel, shape, y, i);
+			}
+		}
+		if (draw.depth.active) {
+			for (i64 i = 0; i < count; i += 1) {
+				self.covers[i] = self.testSamples(shape, self.columns[i], y, self.covers[i], true);
+			}
+		}
+		for (i64 t = 0; t < draw.colorCount; t += 1) {
+			SoftwareColorSlot slot = draw.colors[t];
+			if (!slot.active) {
+				continue;
+			}
+			i64 first = t * self.room;
+			for (i64 i = 0; i < count; i += 1) {
+				if (self.covers[i] != 0) {
+					slot.store(self.columns[i], y, self.covers[i], self.colors[first + i], self.bits[first + i]);
+				}
+			}
+		}
+	}
+
+	/// Lists the covered pixels of a row in a target with one sample, without those that the tests drop.
+	@send private i64 coverPixels(SoftwareShape shape, i32 y) {
+		var (left, right) = coveredSpan(shape, i64(y), SW_HALF_PIXEL, SW_HALF_PIXEL);
+		bool tests = self.draw.pixel != null && self.draw.depth.drops;
+		i64 count = 0;
+		for (i64 x = left; x < right; x += 1) {
+			if (!tests || self.testSamples(shape, i32(x), y, 1, false) != 0) {
+				self.columns[count] = i32(x);
+				self.covers[count] = 1;
+				count += 1;
+			}
+		}
+		return count;
+	}
+
+	/// The same for a target with several samples.
+	@send private i64 coverSamples(SoftwareShape shape, i32 y) {
+		SoftwareDraw draw = self.draw;
+		for (i64 x = i64(shape.left); x < i64(shape.right); x += 1) {
+			self.covers[x] = 0;
+		}
+		for (i64 s = 0; s < i64(draw.samples); s += 1) {
+			var (left, right) = coveredSpan(shape, i64(y), draw.sampleX[s], draw.sampleY[s]);
+			u32 bit = u32(1) << u32(s);
+			for (i64 x = left; x < right; x += 1) {
+				self.covers[x] |= bit;
+			}
+		}
+		bool tests = draw.pixel != null && draw.depth.drops;
+		i64 count = 0;
+		for (i64 x = i64(shape.left); x < i64(shape.right); x += 1) {
+			u32 cover = self.covers[x];
+			if (cover != 0 && (!tests || self.testSamples(shape, i32(x), y, cover, false) != 0)) {
+				self.columns[count] = i32(x);
+				self.covers[count] = cover;
+				count += 1;
+			}
+		}
+		return count;
+	}
+
+	/// The depth of a pixel's sample, or of its center, from 0 to 1.
+	@inline @send private f32 depthAt(SoftwareShape shape, f64 x, f64 y) {
+		return f32(Math.clamp(shape.depth.value(x, y), 0.0, 1.0));
+	}
+
+	/// Tests the samples in `cover`. With `stores`, it writes what changes, and returns those that pass. Without, it
+	/// returns those of which something could be stored.
+	@send private u32 testSamples(SoftwareShape shape, i32 x, i32 y, u32 cover, bool stores) {
+		SoftwareDraw draw = self.draw;
+		SoftwareDepthSlot depth = draw.depth;
+		SoftwareTextureData? tex = depth.texture;
+		if (tex == null || cover == 0) {
+			return cover;
+		}
+		i64 at = depth.first + i64(y) * depth.pitch + i64(x) * tex.texelBytes;
+		u32 kept = 0;
+		for (i64 s = 0; s < i64(draw.samples); s += 1) {
+			u32 bit = u32(1) << u32(s);
+			if ((cover & bit) != 0) {
+				f64 sampleX = f64(x) + f64(draw.sampleX[s] - SW_HALF_PIXEL) / 256.0;
+				f64 sampleY = f64(y) + f64(draw.sampleY[s] - SW_HALF_PIXEL) / 256.0;
+				SoftwareDepthResult found = depth.test(at, depthToStored(self.depthAt(shape, sampleX, sampleY), tex.format), shape.front, stores);
+				if (found == SoftwareDepthResult.Passed || (!stores && found == SoftwareDepthResult.StencilOnly)) {
+					kept |= bit;
+				}
+			}
+			at += tex.sampleStrideBytes;
+		}
+		return kept;
+	}
+
+	/// Sets the shader's input for a pixel. If the center of the pixel is so far outside of the shape that it has no
+	/// depth, the pixel is seen from its first covered sample.
+	@send private void place(SoftwareShape shape, i32 x, i32 y, u32 cover) {
+		f64 atX = f64(x);
+		f64 atY = f64(y);
+		f64 overW = shape.overW.value(atX, atY);
+		if (!(overW > 0.0) && cover > 1) {
+			i64 s = 0;
+			while ((cover & (u32(1) << u32(s))) == 0) {
+				s += 1;
+			}
+			atX += f64(self.draw.sampleX[s] - SW_HALF_PIXEL) / 256.0;
+			atY += f64(self.draw.sampleY[s] - SW_HALF_PIXEL) / 256.0;
+			overW = shape.overW.value(atX, atY);
+		}
+		SoftwareFragmentInput input = self.input;
+		input.second = f32(shape.secondOverW.value(atX, atY) / overW);
+		input.third = f32(shape.thirdOverW.value(atX, atY) / overW);
+		input.fragCoord = f32x4(f32(x) + 0.5, f32(y) + 0.5, self.depthAt(shape, atX, atY), f32(overW));
+	}
+
+	/// Runs the shader for the pixel at place `i` of the row's list, and keeps its colors.
+	private void shade(Function<void(SoftwareFragmentInput)> pixel, SoftwareShape shape, i32 y, i64 i) {
+		SoftwareFragmentInput input = self.input;
+		i32 x = self.columns[i];
+		if (self.usesLevels) {
+			self.loadLevels(pixel, shape, x >> 1, y >> 1);
+		}
+		self.place(shape, x, y, self.covers[i]);
+		input.beginPixel(0);
+		pixel(input);
+		if (input.levelCount > 0 && !self.usesLevels) {
+			// The first pixel of the draw that needs a level of detail: it's drawn again once that is known.
+			self.usesLevels = true;
+			self.shade(pixel, shape, y, i);
+			return;
+		}
+		if (input.discarded) {
+			self.covers[i] = 0;
+			return;
+		}
+		for (i64 t = 0; t < self.draw.colorCount; t += 1) {
+			self.colors[t * self.room + i] = input.colors[t];
+			self.bits[t * self.room + i] = input.bitsAt(t, self.draw.colors[t].isSigned);
+		}
+	}
+
+	/// Gives the shader the levels of detail of a block of 2 x 2 pixels, and finds them first if this is its first row.
+	private void loadLevels(Function<void(SoftwareFragmentInput)> pixel, SoftwareShape shape, i32 blockX, i32 blockY) {
+		if (self.blockLevels.length == 0) {
+			i64 blocks = self.room / 2 + 1;
+			self.blockLevels = MemoryRange.allocate<f32>(blocks * SW_MAX_LEVEL_SAMPLES);
+			self.blockKeys = MemoryRange.allocate<i64>(blocks);
+			self.blockKeys.fill(-1);
+		}
+		i64 first = i64(blockX) * SW_MAX_LEVEL_SAMPLES;
+		i64 key = self.shapeNumber * 65536 + i64(blockY);
+		SoftwareFragmentInput input = self.input;
+		if (self.blockKeys[i64(blockX)] == key) {
+			input.levels.copyRange(0, self.blockLevels, first, SW_MAX_LEVEL_SAMPLES);
+			return;
+		}
+		input.levels.fill(0.0);
+		// The coordinates of a sample can depend on samples before it, and so on their levels. Each round makes at
+		// least one more sample right, and most shaders need one.
+		i64 count = SW_MAX_LEVEL_SAMPLES;
+		for (i64 round = 0; round < count; round += 1) {
+			for (i32 p = 0; p < 4; p += 1) {
+				self.place(shape, blockX * 2 + (p & 1), blockY * 2 + (p >> 1), 1);
+				input.beginPixel(p);
+				pixel(input);
+				count = Math.min(count, input.levelCount);
+			}
+			if (!input.updateLevels(count)) {
+				break;
+			}
+		}
+		self.blockLevels.copyRange(first, input.levels, 0, SW_MAX_LEVEL_SAMPLES);
+		self.blockKeys[i64(blockX)] = key;
+	}
+}

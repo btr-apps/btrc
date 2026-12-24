@@ -267,7 +267,7 @@ public class JSONTape {
 		if (len == 0) {
 			return "";
 		}
-		return string.fromBytes(self.bytes.slice(off, len));
+		return string.copyOf(self.bytes.slice(off, len));
 	}
 
 	/// Looks up `key` inside `Object` node `objIdx` with zero allocations.
@@ -443,7 +443,7 @@ class JSONTapeParser {
 	}
 
 	private string keyAt(i64 node) {
-		return string.fromBytes(self.arenaBuf.slice(self.a[node], self.b[node]));
+		return string.copyOf(self.arenaBuf.slice(self.a[node], self.b[node]));
 	}
 
 	public JSONTape parseRoot() {

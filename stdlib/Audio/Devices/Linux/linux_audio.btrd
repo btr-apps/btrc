@@ -1,0 +1,111 @@
+//! Package-local Linux ALSA and PipeWire audio binding convention extending `posix`.
+//!
+//! Binds `alsa/asoundlib.h` (`-lasound`) and `pipewire/pipewire.h` (`-lpipewire-0.3`) declaratively
+//! with zero hand-written C shims and zero catch-all `void *` hacks.
+
+@extends(posix) @reader(c)
+convention linux_audio;
+
+// `alsa/pcm.h` includes the ALSA 0.9 prototypes only for programs that define these.
+@syntax("ALSA_PCM_OLD_HW_PARAMS_API", "ALSA_PCM_OLD_SW_PARAMS_API")
+syntax pp_false;
+
+// PipeWire marks its header-only helper functions `static inline` through these macros.
+@syntax("SPA_API_DICT", "SPA_API_POD_BUILDER", "PW_API_CORE_IMPL", "PW_API_REGISTRY_IMPL")
+syntax bare_ignored;
+
+@map(foreign = "snd_pcm_uframes_t", to = "u64")
+typeMap la_pcm_uframes;
+
+@map(foreign = "snd_pcm_sframes_t", to = "i64")
+typeMap la_pcm_sframes;
+
+@map(kind = "enum_scalar", foreign = "snd_pcm_stream_t", to = "i32")
+rule la_enum_stream;
+
+@map(kind = "enum_scalar", foreign = "snd_pcm_state_t", to = "i32")
+rule la_enum_state;
+
+@map(kind = "enum_scalar", foreign = "snd_pcm_access_t", to = "i32")
+rule la_enum_access;
+
+@map(kind = "enum_scalar", foreign = "snd_pcm_format_t", to = "i32")
+rule la_enum_format;
+
+@map(kind = "enum_scalar", foreign = "enum spa_direction", to = "i32")
+rule la_enum_spa_dir;
+
+@map(kind = "enum_scalar", foreign = "enum pw_stream_state", to = "i32")
+rule la_enum_pw_state;
+
+@map(kind = "enum_scalar", foreign = "enum pw_stream_flags", to = "u32")
+rule la_enum_pw_flags;
+
+@map(kind = "enum_scalar", foreign = "enum spa_audio_format", to = "u32")
+rule la_enum_spa_audio_fmt;
+
+// "All the functions that are often called during streaming are covered as thread-safe", but `snd_pcm_hw_params()`
+// is not (alsa-lib documentation, "PCM (digital audio) interface", section "Thread-safety"). `AlsaBackend` sets the
+// parameters before the worker starts and closes the PCM after joining it.
+@map(pattern = "^snd_pcm_t\\s*\\*$", name = "AlsaPcm", ownership = "unique", release = "snd_pcm_close", closes = "true", send = "true", rawType = "Address<u8>", cType = "snd_pcm_t *")
+handle la_alsa_pcm;
+
+@map(pattern = "^(?:const\\s+)?snd_pcm_hw_params_t\\s*\\*$", name = "AlsaHwParams", ownership = "unique", release = "snd_pcm_hw_params_free", closes = "false", rawType = "Address<u8>", cType = "snd_pcm_hw_params_t *")
+handle la_alsa_hw_params;
+
+@map(pattern = "^snd_ctl_t\\s*\\*$", name = "AlsaCtl", ownership = "unique", release = "snd_ctl_close", closes = "true", rawType = "Address<u8>", cType = "snd_ctl_t *")
+handle la_alsa_ctl;
+
+@map(pattern = "^(?:const\\s+)?snd_ctl_card_info_t\\s*\\*$", name = "AlsaCardInfo", ownership = "unique", release = "snd_ctl_card_info_free", closes = "false", rawType = "Address<u8>", cType = "snd_ctl_card_info_t *")
+handle la_alsa_card_info;
+
+@map(pattern = "^(?:const\\s+)?snd_pcm_info_t\\s*\\*$", name = "AlsaPcmInfo", ownership = "unique", release = "snd_pcm_info_free", closes = "false", rawType = "Address<u8>", cType = "snd_pcm_info_t *")
+handle la_alsa_pcm_info;
+
+// "The caller is requested to release the returned value via free()" (alsa-lib's pcm.c, `snd_pcm_get_chmap`).
+@map(pattern = "^(?:const\\s+)?snd_pcm_chmap_t\\s*\\*$", name = "AlsaChannelMap", ownership = "unique", release = "free", closes = "false", nullable = "true", rawType = "Address<u8>", cType = "snd_pcm_chmap_t *")
+handle la_alsa_channel_map;
+
+@map(pattern = "^pw_thread_loop\\s*\\*$", name = "PwThreadLoop", ownership = "unique", release = "pw_thread_loop_destroy", closes = "true", rawType = "Address<u8>", cType = "struct pw_thread_loop *")
+handle la_pw_thread_loop;
+
+@map(pattern = "^pw_loop\\s*\\*$", name = "PwLoop", ownership = "borrowed", rawType = "Address<u8>", cType = "struct pw_loop *")
+handle la_pw_loop;
+
+@map(pattern = "^pw_context\\s*\\*$", name = "PwContext", ownership = "unique", release = "pw_context_destroy", closes = "true", rawType = "Address<u8>", cType = "struct pw_context *")
+handle la_pw_context;
+
+@map(pattern = "^pw_data_loop\\s*\\*$", name = "PwDataLoop", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct pw_data_loop *")
+handle la_pw_data_loop;
+
+// An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`.
+@map(pattern = "^(?:pw_core|pw_registry|pw_proxy)\\s*\\*$", name = "PwProxy", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "struct", unify = "true")
+handle la_pw_proxy;
+
+// `pw_registry_bind` returns the proxy of any kind of object, and is the one function bound here that returns a `void *`.
+@map(pattern = "^void\\s*\\*$", name = "PwProxy", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle la_pw_bound;
+
+// PW_STREAM_FLAG_RT_PROCESS: "call process from the realtime thread. You MUST use RT safe functions" (pipewire/stream.h), and
+// that header marks the four functions "RT safe" that `PipeWireCycle` calls there: dequeue_buffer, queue_buffer, get_time_n
+// and trigger_process. The control thread calls all others under the connection's lock.
+@map(pattern = "^pw_stream\\s*\\*$", name = "PwStream", ownership = "unique", release = "pw_stream_destroy", closes = "true", send = "true", rawType = "Address<u8>", cType = "struct pw_stream *")
+handle la_pw_stream;
+
+@map(pattern = "^pw_properties\\s*\\*$", name = "PwProps", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct pw_properties *")
+handle la_pw_props;
+
+@map(pattern = "^(?:const\\s+)?spa_pod\\s*\\*$", name = "SpaPod", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct spa_pod *")
+handle la_spa_pod;
+
+@map(pattern = "^char\\s*\\*{3}$", name = "PwArgv", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "char ***", recTag = "*")
+handle la_pw_argv;
+
+@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,pw_context_new,pw_context_connect,pw_context_get_data_loop,pw_core_get_registry,pw_registry_bind,pw_stream_new,spa_pod_builder_pop,spa_pod_builder_deref,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id,snd_pcm_info_get_name,snd_pcm_info_get_subdevices_count,snd_pcm_get_chmap")
+rule la_infallible;
+
+@map(kind = "link_flags", prefix = "alsa/", flags = "-lasound")
+rule la_link_alsa;
+
+@map(kind = "link_flags", prefix = "pipewire/", flags = "-lpipewire-0.3")
+rule la_link_pipewire;

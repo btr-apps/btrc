@@ -1,0 +1,20 @@
+//! Package-local Windows MMCSS (`avrt.h`) binding convention mapping `AvrtTask` (`AvRevertMmThreadCharacteristics`).
+
+@extends(windows) @reader(c)
+convention wasapi_avrt;
+
+@map(foreign = "WINBOOL", to = "i32")
+typeMap wav_winbool;
+
+// Its destructor ends the task: only the thread that began the task can, so nothing hands the object to another one.
+@map(pattern = "^HANDLE$", name = "AvrtTask", ownership = "unique", release = "AvRevertMmThreadCharacteristics", closes = "false", rawType = "Address<u8>", cType = "HANDLE")
+handle wav_avrt_handle;
+
+@map(kind = "status", types = "WINBOOL", check = "winBool", consumes = "true")
+rule wav_winbool_status;
+
+@map(kind = "infallible", symbols = "AvRevertMmThreadCharacteristics")
+rule wav_infallible;
+
+@map(kind = "link_flags", prefix = "avrt.h", flags = "-lavrt")
+rule wav_link_avrt;

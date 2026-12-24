@@ -1,6 +1,6 @@
 //! Safe POSIX mutex and condition variable wrappers.
 
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Raw;
 
 /// Mutual-exclusion lock backed by an owned `pthread_mutex_t`.
 public class PosixMutex {

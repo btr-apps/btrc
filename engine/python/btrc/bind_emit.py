@@ -6,18 +6,15 @@ import re
 
 from . import bind_memory as bmem, bind_report as brep
 from .bind_const import check_c_sym, emit_const
+from .bind_report import check_lit as _check_lit
 from .bind_rec import valid_fnptr
 from .bind_rules import format_c_abi
 from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
-
-
-def _check_lit(val: str, what: str, forbid: str = "") -> str:
-    if any(ch in '"\\\n\r' + forbid or ord(ch) < 32 for ch in val):
-        raise BindingError("E0144", f"unsafe character in emitted {what}")
-    return val
+ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_valrec": "abiOutStructParam",
+              "in_records": "abiArrayParam", "inout_records": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
 
 
 def _check_c_abi(val: str, what: str = "abi") -> str:
@@ -75,11 +72,9 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     raw_i64, addr_t = surf.part("module", "rawI64"), surf.part("module", "addrType")
     for _, item, c_type, len_btrc, is_inout in ordered:
         if isinstance(item, BoundParam):
-            tpl = (surf.part("module", "abiPtrParam") if item.check == "const_ptr"
-                   else surf.part("module", "abiUnionParam") if item.check == "in_union"
-                   else surf.part("module", "abiOutStructParam") if item.check == "out_valrec"
-                   else surf.part("module", "abiInoutParam") if item.role in ("inout_scalar", "out_scalar") else ap)
-            raw_params.append(tpl.format(c_type=chk_abi(item.c_type), raw_type=item.raw_type, name=item.name))
+            plain = "abiInoutParam" if item.role in ("inout_scalar", "out_scalar") else "abiParam"
+            raw_params.append(surf.part("module", ABI_PARAMS.get(item.check, plain)).format(
+                c_type=chk_abi(item.c_type), raw_type=item.raw_type, name=item.name, count=item.count))
         else:
             len_t = (addr_t.format(elem=len_btrc) if is_inout
                      else ((len_btrc or raw_i64) if fn.kind == "objc_msg" else raw_i64))
@@ -290,7 +285,8 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
         pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
-        if fn.kind in ("jvm_fn", "com_fn") and not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr"):
+        if (not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr")
+                and (fn.kind in ("jvm_fn", "com_fn") or (fn.ret_tier == "manifest" and not fn.status))):
             pl = [wp("nullResGuard").format(op=fn.name), *pl]
         return fn.ret_type, pl, pe
     if fn.ret_role == "view":
@@ -298,7 +294,8 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     if fn.ret_role == "copy":
         return fn.ret_type, [wp("wrapCopy").format(length=fn.length, op=fn.name)], "res_out"
     if fn.ret_role == "str_array":
-        return fn.ret_type, [wp("wrapStrArray")], "res_out"
+        listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
+        return fn.ret_type, [wp("wrapStrArray").format(list=listed)], "res_out"
     if fn.ret_role == "text":
         k = (("wrapOptJniText" if fn.ret_nullable else "wrapJniText") if fn.kind == "jvm_fn"
              else ("wrapOptText" if fn.ret_nullable else "wrapText"))
@@ -367,21 +364,24 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers]
+    for macro in sorted(conv.syntax_set("processors") & conv.syntax_set("predefined")):
+        hdrs.insert(0, surf.part("module", "processor").format(macro=macro))
+    if conv.foreign:
+        hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))
     blocks, emitted_hlp, emitted_raw, preludes = [], set(), set(), set()
     raw_void = surf.part("module", "rawVoid")
-    rt_rules = [({s.strip() for s in r.get("symbols", "").split(",") if s.strip()}, r.get("role", ""))
-                for r in conv.rules_of("runtime_prelude")]
+    given = {name.strip(): rule for rule in conv.rules_of("runtime_prelude") for name in rule["symbols"].split(",")}
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
         if h.name in skip_handles:
             continue
         for sym in (h.retain, h.release):
+            rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
                 blocks.append(ln)
-                for syms, role in rt_rules:
-                    if sym in syms and role and role not in preludes:
-                        preludes.add(role)
-                        hdrs.append(surf.part("module", role))
+                if rule and rule["role"] not in preludes:
+                    preludes.add(rule["role"])
+                    hdrs.append(surf.part("module", rule["role"]))
     for fn in mod.functions:
         if fn.safe_name not in emitted_raw:
             emitted_raw.add(fn.safe_name)

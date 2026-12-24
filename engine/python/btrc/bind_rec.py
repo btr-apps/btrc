@@ -59,8 +59,7 @@ def norm_c_abi(val: str, what: str) -> str:
 def check_c_helper(sym: str, owner: str, unit: RawUnit) -> None:
     check_bind(not is_id(sym), f"{owner} has invalid C helper '{sym}'")
     hfn = unit.functions.get(sym)
-    check_bind(hfn is None or hfn.header_path is None or hfn.header_path in unit.objc_paths
-               or hfn.header_path not in unit.c_included_paths,
+    check_bind(hfn is None or hfn.header_path not in unit.c_included_paths,
                f"{owner} helper '{sym}' is not declared in any C11-included header")
 
 

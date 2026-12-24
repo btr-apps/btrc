@@ -1,6 +1,6 @@
 //! What differs between Linux and Apple systems in working on files.
 
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Raw;
 import Library.System.RawLinuxFcntl;
 
 /// The flag that opens a folder only to look names up in it. That takes no right to read the folder.

@@ -3,6 +3,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Bytes.Hex;
+import Library.Core.Text.UTF8;
 import Library.Hardware.BluetoothTables;
 import Library.Hardware.PacketHeaders;
 
@@ -450,9 +451,9 @@ public class BleAdvPacket {
 					case BleAdType.CompleteUuids16:
 						BleAdvPacket.parseUuids16(pkt, val, valLen);
 					case BleAdType.ShortLocalName:
-						pkt.localNameVal = string.fromBytes(val, valLen);
+						pkt.localNameVal = UTF8.decodeLossy(val.slice(0, valLen));
 					case BleAdType.CompleteLocalName:
-						pkt.localNameVal = string.fromBytes(val, valLen);
+						pkt.localNameVal = UTF8.decodeLossy(val.slice(0, valLen));
 					case BleAdType.TxPowerLevel:
 						if (valLen != 1) {
 							throw FormatError("BLE TX Power AD structure must be 1 byte");

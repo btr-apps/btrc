@@ -31,8 +31,7 @@ from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
     verify_cuda_syntax,
-    verify_dxil,
-    verify_dxil_live,
+    verify_dxil_files,
     verify_metal_live,
     verify_spirv,
 )
@@ -827,8 +826,8 @@ void main() {
                 with self.subTest(kernels=tgt):
                     res = build(gfx_pkg, td / "store_gfx", jobs=2, target=tgt)
                     self.assertEqual(res.diagnostics, [], res.diagnostics)
-                    k_out = next(p for p in res.outputs if Path(p).stem == "Library.GPU.Kernels")
-                    c_out = next(p for p in res.outputs if Path(p).stem == "Library.GPU.ComputeKernels")
+                    k_out = next(p for p in res.outputs if Path(p).stem.startswith("Library.GPU.Kernels"))
+                    c_out = next(p for p in res.outputs if Path(p).stem.startswith("Library.GPU.ComputeKernels"))
                     self.assertGreater(Path(k_out).stat().st_size, 0)
                     self.assertGreater(Path(c_out).stat().st_size, 0)
                     if tgt == "metal":
@@ -860,10 +859,9 @@ void main() {
                                 self.assertEqual(p.returncode, 0, p.stderr)
                     elif tgt == "dxil":
                         dxil_path = Path(k_out)
-                        for out_p in (k_out, c_out):
-                            raw_b = Path(out_p).read_bytes()
-                            info = verify_dxil(raw_b)
-                            verify_dxil_live(raw_b, info["bc"])
+                        self.assertEqual(set(verify_dxil_files(res.outputs)), {
+                            "fullscreenQuadVert", "premultiplyAlphaCompute", "mipDownsample2x2",
+                            "acesToneMapCompute", "boxBlurHorizontal"})
 
             cu_pkg = td / "CudaKernels"
             cu_pkg.mkdir()
@@ -916,7 +914,7 @@ void main() {{
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
 
 	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
-	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 4 && dh.totalSize > 32);
+	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
 	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
 }}
 """)
