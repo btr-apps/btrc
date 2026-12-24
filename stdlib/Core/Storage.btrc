@@ -14,7 +14,9 @@ interface IStoragePin {
 	@realtime @send i64 backingByteCapacity();
 }
 
-/// `capacity` slots, of which the first `count` hold values.
+/// `capacity` slots, of which the first `count` hold values. The slots are in the same block of memory as the object, so
+/// storage is one allocation. Storage with no room takes none: it is one constant object that all of them share, so
+/// whoever sets `count` or `capacity` checks first that there is room.
 ///
 /// The destructor of a value can use the container that lets the value go, and the cycle collector can run other
 /// destructors at any release. So every container makes itself whole first, without the value and with its counts
@@ -23,22 +25,14 @@ interface IStoragePin {
 /// itself and doesn't call `shorten`, because only what a destructor's own code ends doesn't grow the stack.
 class Storage<T> implements IStoragePin {
 	Address<T> start;
-	i64 capacity;
+	i64 capacity = 0;
 	i64 count = 0;
-	Atomic<i64> pinned;
+	AtomicCell<i64> pins = Memory.cellOf<i64>(0);
 	@trace(start, count);
 
-	Storage(i64 capacity) {
-		if (capacity < 0) {
-			throw IndexError(capacity, 0);
-		}
-		Address<T>? start = Memory.allocateZeroed<T>(capacity);
-		if (start == null) {
-			throw OutOfMemory(capacity);
-		}
+	/// Storage comes from `withRoom` only: `Memory.allocateObject` sets `start` and runs no constructor.
+	private Storage(Address<T> start) {
 		self.start = start;
-		self.capacity = capacity;
-		self.pinned = Atomic<i64>(0);
 	}
 
 	~Storage() {
@@ -46,19 +40,77 @@ class Storage<T> implements IStoragePin {
 		self.count = 0;
 		self.capacity = 0;
 		Memory.destroy(self.start, ending);
-		Memory.free(self.start);
 	}
 
+	/// Storage with room for `capacity` values, and none in it.
+	static Storage<T> withRoom(i64 capacity) {
+		if (capacity < 0) {
+			throw IndexError(capacity, 0);
+		}
+		Storage<T>? made = Memory.allocateObject<Storage<T>, T>(capacity);
+		if (made == null) {
+			throw OutOfMemory(capacity);
+		}
+		if (capacity > 0) {
+			made.capacity = capacity;
+		}
+		return made;
+	}
+
+	/// Storage with `count` values that are all zero.
+	static Storage<T> zeroed(i64 count) {
+		Storage<T> made = Storage.withRoom<T>(count);
+		if (count > 0) {
+			made.count = count;
+		}
+		return made;
+	}
+
+	/// Storage with `count` values that are all `value`.
+	static Storage<T> filled(i64 count, T value) {
+		Storage<T> made = Storage.withRoom<T>(count);
+		for (i64 index = 0; index < count; index += 1) {
+			Memory.initialize(made.start, index, value);
+		}
+		if (count > 0) {
+			made.count = count;
+		}
+		return made;
+	}
+
+	/// New storage with room for `capacity` values, which this one's values move to.
+	Storage<T> moved(i64 capacity) {
+		Storage<T> larger = Storage.withRoom<T>(capacity);
+		if (self.count > 0) {
+			Memory.move(larger.start, self.start, self.count);
+			larger.count = self.count;
+			self.count = 0;
+		}
+		return larger;
+	}
+
+	/// Whether this is the constant object that all storage with no room shares. It can't be pinned.
+	@inline @realtime bool isShared { get => @addressInt(self.start) == 0; }
+
+	/// Whether a range over the values is open.
+	@inline @realtime bool isPinned { get => Memory.atomicLoad(self.pins, i32(MemoryOrder.Acquire)) > 0; }
+
 	@realtime @send public void pin() {
-		self.pinned.add(1);
+		self.addPins(1);
 	}
 
 	@realtime @send public void unpin() {
-		self.pinned.add(-1);
+		self.addPins(-1);
 	}
 
 	@realtime @send public void fence() {
-		self.pinned.add(0, MemoryOrder.SequentiallyConsistent);
+		self.addPins(0);
+	}
+
+	@realtime @send private void addPins(i64 delta) {
+		if (!self.isShared) {
+			Memory.atomicFetchAdd(self.pins, delta, i32(MemoryOrder.SequentiallyConsistent));
+		}
 	}
 
 	@realtime @send public u64 backingStartAddress() {
@@ -78,20 +130,13 @@ class Storage<T> implements IStoragePin {
 	/// The caller holds this storage in a variable, because the container can let go of it here.
 	@noThrow void shorten(i64 length) {
 		i64 ending = self.count - length;
+		if (ending == 0) {
+			return;
+		}
 		i64 capacity = self.capacity;
 		self.count = length;
 		self.capacity = length;
 		Memory.destroy(Memory.offset(self.start, length), ending);
 		self.capacity = capacity;
-	}
-
-	/// Allocates a `Storage<T>` with `count` slots initialized to `value`.
-	static Storage<T> filled(i64 count, T value) {
-		Storage<T> s = Storage<T>(count);
-		for (i64 i = 0; i < count; i += 1) {
-			Memory.initialize(s.start, i, value);
-		}
-		s.count = count;
-		return s;
 	}
 }

@@ -125,9 +125,15 @@ helper release;
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h")
 helper gcImpl;
 
-@emit("btrc__alloc__",
-	helpers = "static inline void *btrc__alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\t{helper.object} *obj__ = NULL;\n\tif (align__ <= _Alignof(max_align_t)) {{\n\t\tobj__ = calloc(1, size__);\n\t}} else {{\n\t\tif (size__ > SIZE_MAX - (align__ - 1U)) {{\n\t\t\tabort();\n\t\t}}\n\t\tsize_t rounded__ = ((size__ + align__ - 1U) / align__) * align__;\n\t\tobj__ = aligned_alloc(align__, rounded__);\n\t\tif (obj__ != NULL) {{\n\t\t\tmemset(obj__, 0, rounded__);\n\t\t}}\n\t}}\n\tif (obj__ == NULL) {{\n\t\tabort();\n\t}}\n\t{helper.allocations} += 1;\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
+// The memory of a new object, or `NULL` when there is none.
+@emit("btrc__try_alloc__",
+	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\t{helper.object} *obj__ = NULL;\n\tif (align__ <= _Alignof(max_align_t)) {{\n\t\tobj__ = calloc(1, size__);\n\t}} else if (size__ <= SIZE_MAX - (align__ - 1U)) {{\n\t\tsize_t rounded__ = ((size__ + align__ - 1U) / align__) * align__;\n\t\tobj__ = aligned_alloc(align__, rounded__);\n\t\tif (obj__ != NULL) {{\n\t\t\tmemset(obj__, 0, rounded__);\n\t\t}}\n\t}}\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
 @include("stdatomic.h", "stddef.h", "stdint.h", "stdlib.h", "string.h")
+helper tryAlloc;
+
+@emit("btrc__alloc__",
+	helpers = "static inline void *btrc__alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tvoid *obj__ = {helper.tryAlloc}(size__, align__, cls__);\n\tif (obj__ == NULL) {{\n\t\tabort();\n\t}}\n\treturn obj__;\n}}")
+@include("stddef.h", "stdlib.h")
 helper alloc;
 
 @emit("btrc__plain__class__",
@@ -263,14 +269,15 @@ helper threadStart;
 helper threadJoin;
 
 // Runtime functions supplied by C under `@native`.
-@emit("btrc__allocate__({count}, sizeof({T}), _Alignof({T}))",
-	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__, size_t align__) {{\n\tif (slots__ < 0 || (uint64_t)slots__ > SIZE_MAX) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t total__ = count__ * size__;\n\t{helper.allocations} += 1;\n\tif (align__ <= _Alignof(max_align_t)) {{\n\t\treturn calloc(count__, size__);\n\t}}\n\tif (total__ == 0) {{\n\t\ttotal__ = align__;\n\t}}\n\tif (total__ > SIZE_MAX - (align__ - 1U)) {{\n\t\treturn NULL;\n\t}}\n\tsize_t rounded__ = ((total__ + align__ - 1U) / align__) * align__;\n\tvoid *p__ = aligned_alloc(align__, rounded__);\n\tif (p__ != NULL) {{\n\t\tmemset(p__, 0, rounded__);\n\t}}\n\treturn p__;\n}}")
-@include("stddef.h", "stdint.h", "stdlib.h", "string.h")
-native Library.Core.Memory.Memory.allocateZeroed;
 @emit("{helper.allocations}")
 native Library.Core.Memory.Memory.allocationCount;
-@emit("free({start})") @include("stdlib.h")
-native Library.Core.Memory.Memory.free;
+// An object with room behind its fields, which starts where the first slot is aligned.
+@emit("{O.symbol}__with_room__({count}, sizeof({T}), _Alignof({T}))",
+	helpers = "static const {O.symbol} {O.symbol}__no_room__ = {{ {{ .object__ = {{ .references__ = -1, .class__ = {O.id} }} }} }};\n\nstatic inline {O} {O.symbol}__with_room__(int64_t slots__, size_t slot__, size_t align__) {{\n\tif (slots__ == 0) {{\n\t\treturn ({O})&{O.symbol}__no_room__;\n\t}}\n\tsize_t room__ = (sizeof({O.symbol}) + align__ - 1U) / align__ * align__;\n\tif (slots__ < 0 || (uint64_t)slots__ > (SIZE_MAX - room__) / slot__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t most__ = align__ > _Alignof({O.symbol}) ? align__ : _Alignof({O.symbol});\n\t{O} made__ = {helper.tryAlloc}(room__ + (size_t)slots__ * slot__, most__, {O.id});\n\tif (made__ != NULL) {{\n\t\t{O.start}(made__);\n\t\t(*made__).start = ({T} *)(void *)((char *)made__ + room__);\n\t}}\n\treturn made__;\n}}")
+@include("stddef.h", "stdint.h")
+native Library.Core.Memory.Memory.allocateObject;
+@emit("{value}")
+native Library.Core.Memory.Memory.cellOf;
 @when(T, referenceCounted) @emit("{T.keep}({start}[{index}])")
 native Library.Core.Memory.Memory.read;
 @emit("{start}[{index}]")
@@ -299,17 +306,17 @@ native Library.Core.Memory.Memory.move;
 native Library.Core.Memory.Memory.writeLine;
 @emit("{helper.gcDecl}()")
 native Library.Core.Memory.Memory.collectCycles;
-@emit("atomic_load_explicit({cell}, {helper.moLoad}({order}))")
+@emit("atomic_load_explicit(&({cell}), {helper.moLoad}({order}))")
 @include("stdatomic.h")
 native Library.Core.Memory.Memory.atomicLoad;
-@emit("atomic_store_explicit({cell}, {value}, {helper.moStore}({order}))")
+@emit("atomic_store_explicit(&({cell}), {value}, {helper.moStore}({order}))")
 @include("stdatomic.h")
 native Library.Core.Memory.Memory.atomicStore;
-@emit("btrc__cas__{T}__({cell}, {expected}, {desired}, {order})",
+@emit("btrc__cas__{T}__(&({cell}), {expected}, {desired}, {order})",
 	helpers = "static inline bool btrc__cas__{T}__(_Atomic({T}) *cell__, {T} expected__, {T} desired__, int32_t ord__) {{\n\treturn atomic_compare_exchange_strong_explicit(cell__, &expected__, desired__, {helper.mo}(ord__), {helper.moFail}(ord__));\n}}")
 @include("stdatomic.h", "stdbool.h", "stdint.h")
 native Library.Core.Memory.Memory.atomicCompareExchange;
-@emit("atomic_fetch_add_explicit({cell}, {delta}, {helper.mo}({order}))")
+@emit("atomic_fetch_add_explicit(&({cell}), {delta}, {helper.mo}({order}))")
 @include("stdatomic.h")
 native Library.Core.Memory.Memory.atomicFetchAdd;
 @emit("btrc__thread_tramp__({entry})",

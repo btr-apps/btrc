@@ -277,7 +277,7 @@ ParentCall callParent<O : object, P : class>(@self O self, @super Function<P> co
 /// The objects that the fields refer to end after it, and so do those that a `Memory.destroy` in its own code ends:
 /// one after another, so a long chain of objects doesn't grow the stack. Any other release in it, or in a method that
 /// it calls, ends its object before the next line runs, because that line can rely on it: `self.task = null;` has
-/// waited for the task's thread when `Memory.free(self.buffer);` runs. So a chain does grow the stack if each
+/// waited for the task's thread when `self.buffer = null;` runs. So a chain does grow the stack if each
 /// object's destructor calls a method that lets go of the next object.
 @irreducible("~name() { body ... }") @forbids(throws)
 Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement body);
@@ -325,7 +325,7 @@ Member staticMethod<R>(Type<R> result, @declares Function<R> name, TypeParameter
 
 /// A function of the class itself that the target supplies.
 ///
-///     @native static Address<T> allocateZeroed<T>(i64 count);
+///     @native static T take<T>(Address<T> start, i64 index);
 @irreducible("@native static result name[[<typeParameters, ...>]](parameters, ...);") @native
 Member nativeStaticMethod<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters);

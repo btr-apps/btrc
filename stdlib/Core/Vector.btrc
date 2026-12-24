@@ -13,7 +13,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// An empty list with room for `capacity` values.
 	public Vector(i64 capacity = 0) {
-		self.storage = Storage<T>(capacity);
+		self.storage = Storage.withRoom<T>(capacity);
 	}
 
 	/// How many values the list has.
@@ -83,7 +83,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Adds a value at the end, and moves to larger storage when this one is full.
 	@ui public void push(T value) {
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		if (self.storage.count == self.storage.capacity) {
@@ -95,7 +95,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Removes and returns the last element, or `null` when empty.
 	public T? pop() {
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		if (self.storage.count == 0) {
@@ -107,7 +107,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Inserts `value` at `index`, shifting trailing elements right.
 	public void insert(i64 index, T value) {
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index > self.storage.count) {
@@ -126,7 +126,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Removes and returns the element at `index`, preserving order of remaining elements.
 	public T removeAt(i64 index) {
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index >= self.storage.count) {
@@ -143,7 +143,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// O(1) removal: replaces slot `index` with the last element and returns the removed value.
 	public T swapRemove(i64 index) {
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index >= self.storage.count) {
@@ -159,7 +159,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Destroys all elements while keeping allocated capacity.
 	public void clear() {
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		Storage<T> storage = self.storage;
@@ -171,16 +171,10 @@ public class Vector<T> implements IIterable<T> {
 		if (minCapacity <= self.storage.capacity) {
 			return;
 		}
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
-		Storage<T> larger = Storage<T>(minCapacity);
-		if (self.storage.count > 0) {
-			Memory.move(larger.start, self.storage.start, self.storage.count);
-		}
-		larger.count = self.storage.count;
-		self.storage.count = 0;
-		self.storage = larger;
+		self.storage = self.storage.moved(minCapacity);
 	}
 
 	/// Resizes to `newLength`, filling new slots with `fill` or destroying excess elements.
@@ -188,7 +182,7 @@ public class Vector<T> implements IIterable<T> {
 		if (newLength < 0) {
 			throw IndexError(newLength, self.storage.count);
 		}
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		if (newLength > self.storage.count) {
@@ -278,7 +272,7 @@ public class Vector<T> implements IIterable<T> {
 		if (n <= 1) {
 			return;
 		}
-		if (self.storage.pinned.get() > 0) {
+		if (self.storage.isPinned) {
 			throw RangeOpenError();
 		}
 		self.storage.pin();
@@ -303,7 +297,7 @@ public class Vector<T> implements IIterable<T> {
 			if (n <= run) {
 				return;
 			}
-			Storage<T> scratch = Storage<T>(n);
+			Storage<T> scratch = Storage.withRoom<T>(n);
 			for (i64 i = 0; i < n; i += 1) {
 				Memory.initialize(scratch.start, i, Memory.read(self.storage.start, i));
 			}
@@ -391,17 +385,13 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector.
 	@send public MemoryRange<T> memoryRange() {
+		if (self.storage.isShared) {
+			self.storage = Storage.withRoom<T>(1); // an open range keeps this list from growing, and no other
+		}
 		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
 	}
 
 	private void grow() {
-		if (self.storage.pinned.get() > 0) {
-			throw RangeOpenError();
-		}
-		Storage<T> larger = Storage<T>(Math.max(8, self.storage.capacity * 2));
-		Memory.move(larger.start, self.storage.start, self.storage.count);
-		larger.count = self.storage.count;
-		self.storage.count = 0;
-		self.storage = larger;
+		self.reserve(Math.max(8, self.storage.capacity * 2));
 	}
 }

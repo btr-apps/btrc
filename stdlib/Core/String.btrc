@@ -18,14 +18,15 @@ const u64 STRING_FNV1A64_BASIS = 14695981039346656037;
 const u64 STRING_FNV1A64_PRIME = 1099511628211;
 const u64 I64_MIN_MAGNITUDE = 9223372036854775808;
 
-/// Text: an immutable sequence of UTF-8 bytes. Literals borrow static storage; slices share backing storage O(1).
+/// Text: an immutable sequence of UTF-8 bytes. They are in the same block of memory as the string, so making one takes
+/// one allocation. A literal is in static storage and takes none, and a slice shares the bytes of the string it is from.
 public class string implements IFormattable, IHashable {
-	Storage<u8>? owned;
+	string? whole;
 	Address<u8> start;
 	i64 bytes;
 
-	string(Storage<u8>? owned, Address<u8> start, i64 bytes) {
-		self.owned = owned;
+	string(string? whole, Address<u8> start, i64 bytes) {
+		self.whole = whole;
 		self.start = start;
 		self.bytes = bytes;
 	}
@@ -35,9 +36,16 @@ public class string implements IFormattable, IHashable {
 		return string(null, start, length);
 	}
 
-	/// A string that owns its bytes in `storage`.
-	static string fromStorage(Storage<u8> storage, i64 length) {
-		return string(storage, storage.start, length);
+	/// A string with room for `length` bytes, which the caller writes before anyone else sees it. With none it is a constant.
+	static string withRoom(i64 length) {
+		string? made = Memory.allocateObject<string, u8>(length);
+		if (made == null) {
+			throw OutOfMemory(length);
+		}
+		if (length > 0) {
+			made.bytes = length;
+		}
+		return made;
 	}
 
 	/// How many UTF-8 bytes the string has.
@@ -86,21 +94,15 @@ public class string implements IFormattable, IHashable {
 	/// `NulError` if one of them is a NUL: bytes with a NUL inside go to C as a `MemoryRange<u8>`.
 	@ui public MemoryRange<u8> toNullTerminatedBytes() {
 		self.requireNoNul();
-		Storage<u8> storage = Storage<u8>(self.bytes + 1);
-		if (self.bytes > 0) {
-			Memory.move(storage.start, self.start, self.bytes);
-		}
-		storage.count = self.bytes + 1;
+		Storage<u8> storage = Storage.zeroed<u8>(self.bytes + 1);
+		self.copyInto(storage.start, 0);
 		return MemoryRange<u8>(storage, storage.start, self.bytes + 1, 0);
 	}
 
 	/// Copies this string's UTF-8 bytes into a fresh `MemoryRange<u8>` (not null-terminated).
 	@ui public MemoryRange<u8> toBytes() {
-		Storage<u8> storage = Storage<u8>(self.bytes);
-		if (self.bytes > 0) {
-			Memory.move(storage.start, self.start, self.bytes);
-		}
-		storage.count = self.bytes;
+		Storage<u8> storage = Storage.zeroed<u8>(self.bytes);
+		self.copyInto(storage.start, 0);
 		return MemoryRange<u8>(storage, storage.start, self.bytes, 0);
 	}
 
@@ -110,20 +112,19 @@ public class string implements IFormattable, IHashable {
 		if (n < 0 || n > bytes.length) {
 			throw IndexError(n, bytes.length);
 		}
-		Storage<u8> storage = Storage<u8>(n);
-		if (n > 0) {
-			Memory.move(storage.start, bytes.rangeAddr, n);
+		if (n == 0) {
+			return "";
 		}
-		storage.count = n;
-		return string.fromStorage(storage, n);
+		string text = string.withRoom(n);
+		Memory.move(text.start, bytes.rangeAddr, n);
+		return text;
 	}
 
 	/// Builds a single-byte string from `byte`.
 	public static string fromByte(u8 byte) {
-		Storage<u8> storage = Storage<u8>(1);
-		Memory.initialize(storage.start, 0, byte);
-		storage.count = 1;
-		return string.fromStorage(storage, 1);
+		string text = string.withRoom(1);
+		Memory.initialize(text.start, 0, byte);
+		return text;
 	}
 
 	/// Prints text on a line of its own.
@@ -158,12 +159,10 @@ public class string implements IFormattable, IHashable {
 		if (other.bytes == 0) {
 			return self;
 		}
-		i64 total = self.bytes + other.bytes;
-		Storage<u8> storage = Storage<u8>(total);
-		self.copyInto(storage.start, 0);
-		other.copyInto(storage.start, self.bytes);
-		storage.count = total;
-		return string.fromStorage(storage, total);
+		string both = string.withRoom(self.bytes + other.bytes);
+		self.copyInto(both.start, 0);
+		other.copyInto(both.start, self.bytes);
+		return both;
 	}
 
 	/// Zero-copy slice covering byte range `[start, end)`.
@@ -177,7 +176,7 @@ public class string implements IFormattable, IHashable {
 		if (start == end) {
 			return "";
 		}
-		return string(self.owned, Memory.offset(self.start, start), end - start);
+		return string(self.whole || self, Memory.offset(self.start, start), end - start);
 	}
 
 	/// Zero-copy slice starting at `start` of `count` bytes.
@@ -311,22 +310,20 @@ public class string implements IFormattable, IHashable {
 
 	/// Returns a copy with ASCII uppercase bytes (`A`..`Z`) lowered.
 	public string toLowerAscii() {
-		Storage<u8> storage = Storage<u8>(self.bytes);
+		string lower = string.withRoom(self.bytes);
 		for (i64 i = 0; i < self.bytes; i += 1) {
-			Memory.initialize(storage.start, i, Ascii.toLowerByte(Memory.read(self.start, i)));
+			Memory.initialize(lower.start, i, Ascii.toLowerByte(Memory.read(self.start, i)));
 		}
-		storage.count = self.bytes;
-		return string.fromStorage(storage, self.bytes);
+		return lower;
 	}
 
 	/// Returns a copy with ASCII lowercase bytes (`a`..`z`) uppercased.
 	public string toUpperAscii() {
-		Storage<u8> storage = Storage<u8>(self.bytes);
+		string upper = string.withRoom(self.bytes);
 		for (i64 i = 0; i < self.bytes; i += 1) {
-			Memory.initialize(storage.start, i, Ascii.toUpperByte(Memory.read(self.start, i)));
+			Memory.initialize(upper.start, i, Ascii.toUpperByte(Memory.read(self.start, i)));
 		}
-		storage.count = self.bytes;
-		return string.fromStorage(storage, self.bytes);
+		return upper;
 	}
 
 	/// Splits this string on every non-overlapping occurrence of `separator`, or into its characters if that is empty. A
@@ -394,13 +391,11 @@ public class string implements IFormattable, IHashable {
 		if (count > I64_MAX / self.bytes) {
 			throw OutOfMemory(count);
 		}
-		i64 total = self.bytes * count;
-		Storage<u8> storage = Storage<u8>(total);
+		string text = string.withRoom(self.bytes * count);
 		for (i64 i = 0; i < count; i += 1) {
-			self.copyInto(storage.start, i * self.bytes);
+			self.copyInto(text.start, i * self.bytes);
 		}
-		storage.count = total;
-		return string.fromStorage(storage, total);
+		return text;
 	}
 
 	/// Joins `parts` with `separator` between adjacent items.

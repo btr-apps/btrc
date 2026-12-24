@@ -303,8 +303,6 @@ class Soundness(Case):
         public class Kinds { @inline public static string of(i64 n) { return n == 0 ? "none" : "some text"; } }
         """)
 
-    # An empty Vector takes 5 allocations today, an empty Map 10, `text + "x"` 5 and an f-string 10.
-    @unittest.expectedFailure
     def test_a_container_or_text_takes_one_allocation_until_it_has_values(self):
         """The object of a container is one allocation, and the memory for its values another. A text is one."""
         counts = {
@@ -374,8 +372,60 @@ class Soundness(Case):
         list.push(1);
         """)
 
-    # A key whose `==` clears the map or adds to it breaks the map today: `has` answers for a slot that is gone.
-    @unittest.expectedFailure
+    def test_what_is_empty_shares_a_constant_that_nothing_writes_to(self):
+        self.prints(["0", "0", "0 1", "0", "0", "0", "0 0", "none", "none", "0 0"], """
+        string none = "";
+        string made = none + none;
+        Console.print(made.length + none.toLowerAscii().length + none.toUpperAscii().length + none.repeat(3).length);
+        Console.print("ab".slice(1, 1).length + none.trim().length + none.replace("a", "b").length + f"{none}{made}".length);
+        StringBuilder builder = StringBuilder();
+        Console.print(f"{builder.toString().length} {none.split(",").length}");
+        builder.append(none);
+        Console.print(builder.toString().length);
+        Vector<i64> list = [];
+        list.clear();
+        list.reserve(0);
+        list.sort();
+        list.reverse();
+        list.resize(0, 1);
+        list.extend(list.clone());
+        Console.print(list.length + list.slice(0, 0).length);
+        Map<string, i64> map = {};
+        map.clear();
+        Console.print(map.keys().length + map.values().length);
+        Console.print(f"{map.remove("a") || 0} {Vector<i64>(0).length}");
+        Console.print(list.pop() == null ? "none" : "some");
+        try { list.removeAt(0); } catch (IndexError error) { Console.print("none"); }
+        Console.print(f"{ByteBuffer().take().length} {MemoryRange.allocate<i64>(0).length}");
+        """, before="import Library.Core.Bytes.Bytes;")
+
+    def test_a_destructor_in_a_cycle_can_use_a_map_of_the_cycle(self):
+        # The collector runs the destructors of a cycle one after another, and the map's own values can end first.
+        self.prints(["0", "1", "2", "3"], "use();", before="""
+        class Node { public i64 id; public Node(i64 id) { self.id = id; } }
+        class Table { public Map<i64, Node> nodes = {}; public Vector<Cell> cells = []; }
+        class Cell {
+            Table table;
+            i64 id;
+            public Cell(Table table, i64 id) { self.table = table; self.id = id; table.nodes[id] = Node(id); }
+            ~Cell() {
+                try {
+                    Node? node = self.table.nodes.remove(self.id);
+                    Node? other = self.table.nodes[self.id + 1];
+                    bool wrong = (node != null && node.id != self.id) || (other != null && other.id != self.id + 1);
+                    self.table.nodes[self.id] = Node(self.id);
+                    Console.print(wrong ? "wrong" : f"{self.id}");
+                } catch (IError error) {
+                    Console.print("error");
+                }
+            }
+        }
+        void use() {
+            Table table = Table();
+            for (i64 id = 0; id < 4; id += 1) { table.cells.push(Cell(table, id)); }
+        }
+        """)
+
     def test_a_key_that_changes_the_map_while_it_is_compared(self):
         self.prints(["true", "100 false", "7", "0"], """
         Map<Key, i64> map = Map<Key, i64>();

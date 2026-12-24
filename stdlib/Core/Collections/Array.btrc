@@ -20,7 +20,7 @@ public class Array<T> implements IIterable<T> {
 			throw IndexError(length, 0);
 		}
 		if (length == 0) {
-			return Storage<T>(0);
+			return Storage.withRoom<T>(0);
 		}
 		if (initial == null) {
 			throw InvalidArgumentError("non-empty Array requires an initial value");
@@ -39,12 +39,7 @@ public class Array<T> implements IIterable<T> {
 			throw IndexError(length, 0);
 		}
 		Array<T> out = Array<T>(0);
-		if (length == 0) {
-			return out;
-		}
-		Storage<T> buf = Storage<T>(length);
-		buf.count = length;
-		out.storage = buf;
+		out.storage = Storage.zeroed<T>(length);
 		return out;
 	}
 
@@ -55,7 +50,7 @@ public class Array<T> implements IIterable<T> {
 		if (n == 0) {
 			return out;
 		}
-		Storage<T> buf = Storage<T>(n);
+		Storage<T> buf = Storage.withRoom<T>(n);
 		for (i64 i = 0; i < n; i += 1) {
 			Memory.initialize(buf.start, i, items.get(i));
 		}
@@ -147,7 +142,7 @@ public class Array<T> implements IIterable<T> {
 		if (n == 0) {
 			return out;
 		}
-		Storage<T> buf = Storage<T>(n);
+		Storage<T> buf = Storage.withRoom<T>(n);
 		for (i64 i = 0; i < n; i += 1) {
 			Memory.initialize(buf.start, i, Memory.read(self.storage.start, start + i));
 		}
