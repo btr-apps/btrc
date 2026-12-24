@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from btrc.build import build
+from manifests import here
 from test_gpu import verify_spirv
 from test_soundness import Programs
 
@@ -290,7 +291,7 @@ class Order(Programs):
     def test_every_c_compiler_gives_the_same_result(self):
         programs = [*OPERANDS, *ARGUMENTS, *STORES, *ADDRESSES, *RECEIVERS, *PLACES]
         workspace = self.shows(programs)
-        files, program = sorted((workspace.package / "build" / "c").rglob("*.c")), workspace.package / "compiled"
+        files, program = sorted((workspace.package / "build" / here()).rglob("*.c")), workspace.package / "compiled"
         expected = [each for _, *printed in programs for each in printed]
         for compiler in ("cc", "gcc", "clang"):
             if not shutil.which(compiler) or subprocess.run([compiler, "--version"], capture_output=True).returncode:

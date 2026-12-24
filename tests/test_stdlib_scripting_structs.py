@@ -554,14 +554,12 @@ void main() {
 		&& SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75) == SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75)
 		&& CurvePoint(10.0, 0.5) == CurvePoint(10.0, 0.5);
 	MidiTrack trk = MidiTrack();
-	trk.addEvent(MidiEvent.noteOn(0, 0, 60, 100));
-	trk.addEvent(MidiEvent.endOfTrack(120));
+	trk.events.push(MidiEvent.noteOn(0, 0, 60, 100));
+	trk.events.push(MidiEvent.endOfTrack(120));
 	MidiFile mf = MidiFile(0, 480);
-	mf.addTrack(trk);
+	mf.tracks.push(trk);
 	MidiFile decoded = MidiFile.decode(mf.encode());
-	MidiTrack? decTrk = decoded.trackAt(0);
-	MidiEvent? eot = decTrk != null ? decTrk.eventAt(1) : null;
-	bool midiEotNull = eot != null && eot.metaBytes == null;
+	bool midiEotNull = decoded.tracks[0].events[1].metaBytes == null;
 	Console.print(audioSizesOk && bpOk && verifyDspConstructors() && midiEotNull);
 
 	// 2. ReverbTank single-slab processBlock vs processSample bit-exact parity + reset() repeatability.

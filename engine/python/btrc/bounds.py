@@ -7,15 +7,15 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 """
 
 from . import layout, lengths, ownership
-from .changes import assigned_fields, call_parts, changes, ends_objects, owner, runs_other_code
+from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
 from .flow_analysis import ends, every, given, marked, steps, variable
 from .inequalities import Env, join, only
 from .inference import Core
 from .intervals import (
-    against, among, assigned_locals, eval_iv, expr_key, forget, form, getter_key, guards, not_eq, refine,
-    rooted, settled, type_iv, unwrap_expr,
+    against, among, assigned_locals, const_range, eval_iv, expr_key, forget, form, getter_key, guards, not_eq,
+    refine, rooted, settled, type_iv, unwrap_expr,
 )
-from .loader import VALUE
+from .loader import VALUE, split
 from .releases import called, runs_functions
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
@@ -101,6 +101,10 @@ def ran(node: Core, cur: Env, checker) -> None:
         if not view.settled and isinstance(key, tuple) and isinstance(key[1], tuple):
             key = None  # the object that had the field may be another by now
         value = form(rhs, view, checker) if (limits := type_iv(checker, place.type)) is not None else None
+        object, name = field(place) if loc is None else (None, "")
+        if object is not None and not checker.table.native and (
+                said := const_range(checker.types[object.type], name)) and isinstance(rhs, Core):
+            proven(checker, rhs, *said, view, "value")
         if key is not None and value is not None:
             cur.types[key] = limits
         if key is loc is not None and isinstance(rhs, Core) and rhs.type:
@@ -114,6 +118,13 @@ def ran(node: Core, cur: Env, checker) -> None:
             cur.concrete[loc] = concrete
     if node.feature.assigns and assigned_fields(checker.types, node) is None:
         forget(cur, None)
+
+
+def proven(checker, value, low: int, high: int | None, env: Env, what: str) -> None:
+    """Checks that a value is in a range."""
+    if (found := eval_iv(value, env, checker)) is None or found[0] < low or high is not None and found[1] > high:
+        raise CheckError(value.word, "E0142", f"{what} isn't proven " + (
+            f"[{low}, {high}]" if high is not None else f">= {low}"))
 
 
 def fitting(checker, name: str | None, low: int, high: int | None, word, what: str) -> tuple[int, int]:
@@ -149,7 +160,8 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
             if own_fn is not None and matching_fast_path(owner_t, own_fn, fast_n) is None:
                 raise CheckError(word, "E0142", f"fast path '{fast_n}' doesn't match signature of '{mname}'")
             if kind == "index" and not any(
-                    f.get("accessor") == "get" and not f["parameters"] for f in owner_t.functions.get(bound_n, ())):
+                    f.get("accessor") == "get" and not f["parameters"] for f in owner_t.functions.get(bound_n, ())
+                    ) and bound_n not in (owner_t.shape.get("consts") or ()):
                 raise CheckError(word, "E0142", f"unknown bound property '{bound_n}'")
     return env
 
@@ -157,9 +169,11 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
 def check(checker, declaration: Core) -> None:
     """Validates `@range`/`@proven`, proves bounds and divisors, and rewrites proven calls."""
     fn_node = within(declaration, lambda p: p.has("body"))
-    checker.types.starting = bool(checker.table.own.get("constructor"))  # which can assign fixed fields
+    own, native = checker.table.own, checker.table.native
+    # The type whose fixed fields this can assign.
+    checker.types.starting = split(checker.table.owner)[0] if own.get("constructor") else ""
     env = seed_env(checker, declaration, fn_node)
-    res_rng = checker.table.own.get("result_range")
+    res_rng, language = own.get("result_range"), checker.language
     break_envs: list[list[Env] | None] = []
     walked: dict[int, Core] = {}  # the expressions that were checked where they run, by id
     ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
@@ -207,7 +221,9 @@ def check(checker, declaration: Core) -> None:
                         cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
                         forget(cur, changes(checker.types, sub_node))
             return
-        walk_operands([each for each in node.values if isinstance(each, (Core, list))], cur)
+        operands = [each for each in node.values if isinstance(each, (Core, list))]
+        for each in [[one] for one in operands] if feat in (language.temporary, language.sequence) else [operands]:
+            walk_operands(each, cur)  # what these two are given first runs before the rest
         if feat.otherwise:
             lengths.check_index(checker, node, cur)
         if feat.callable in ("reference", "bound"):
@@ -222,10 +238,8 @@ def check(checker, declaration: Core) -> None:
                 cur.drop(rooted(ml))
             view = settled(cur, node.values, checker)
             for r_idx, lo, hi in fn.get("param_ranges", ()):
-                if r_idx < len(args) and ((a_iv := eval_iv(args[r_idx], view, checker)) is None
-                                          or a_iv[0] < lo or (hi is not None and a_iv[1] > hi)):
-                    bound_s = f"[{lo}, {hi}]" if hi is not None else f">= {lo}"
-                    raise CheckError(args[r_idx].word, "E0142", f"argument isn't proven {bound_s}")
+                if r_idx < len(args):
+                    proven(checker, args[r_idx], lo, hi, view, "argument")
             orig_proven = fn.get("proven", ())
             if orig_proven and not fn.get("virtual"):
                 owner_t = owner(checker.types, fn)
@@ -338,10 +352,8 @@ def check(checker, declaration: Core) -> None:
                 walk_expr(v, cur)
             elif p.takes == "code" and isinstance(v, (Core, list)):
                 cur = walk_code(v, cur, ret_min)
-        if ret_min is not None and returns(code) and not checker.table.native:
-            rv = marked(code, "result")
-            if isinstance(rv, Core) and ((riv := eval_iv(rv, cur, checker)) is None or riv[0] < ret_min):
-                raise CheckError(rv.word, "E0142", f"value isn't proven >= {ret_min}")
+        if ret_min is not None and returns(code) and not native and isinstance(rv := marked(code, "result"), Core):
+            proven(checker, rv, ret_min, None, cur, "value")
         ran(code, cur, checker)
         return cur
 
@@ -355,5 +367,10 @@ def check(checker, declaration: Core) -> None:
         elif p.takes == "code":  # the parent's constructor, which runs first
             walk_expr([each for each in every(v) if each.feature.kind != VALUE and call_parts(each) is not None], env)
     for each in every(declaration):  # where no more is known: a default argument, a field's value, a postcondition
+        for p, v in zip(each.feature.parameters, each.values):
+            if p.takes == "Field" and p.has("declares") and (said := (own.get("consts") or {}).get(v.text)):
+                fitting(checker, each.types[p.of], *said, v, f"range for '{v.text}'")
+                if isinstance(each.values[-1], Core) and not native:
+                    proven(checker, each.values[-1], *said, Env(), "value")
         if each.feature.kind == VALUE and id(each) not in walked:
             walk_expr(each, Env())

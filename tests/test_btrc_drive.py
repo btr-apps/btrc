@@ -195,15 +195,15 @@ import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;
 import Library.UI.Inspection;
-import Library.UI.Layouts.OverlayLayout;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
+import Library.UI.View.UI;
 import Library.UI.View.View;
 
 void main() {
-	// 1. Live UiSession with hidden child (proving parentHandle fixes pre-order stack corruption!) + OverlayLayout Z-layering
+	// 1. Live UiSession with hidden child (proving parentHandle fixes pre-order stack corruption!) + layers
 	UiSession ses = UiSession.headless(640, 400, 120.0, ThemeMode.Dark);
 	try {
 		Handle<View> win = ses.host.createNode(ControlKind.Window, "win");
@@ -228,15 +228,14 @@ void main() {
 		ses.host.appendChild(bar, searchBox);
 		ses.host.appendChild(win, bar);
 
-		// Z-layered OverlayLayout: stage at z=0 with button + HUD at z=10 with label -> zero false overlap!
-		OverlayLayout ov = OverlayLayout(ses.host, win, "stage_ov", MaterialKind.Hud, LayoutAlign.End, 220.0, 36.0);
+		// Layers: a stage with a button, and over it a panel with a label -> zero false overlap!
+		View layerStage = UI.column([]);
+		View hudPanel = UI.surface(UI.text("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
+		UI.layers([layerStage, hudPanel]).grow().mount(ses.host, win);
 		Handle<View> stageBtn = ses.host.createNode(ControlKind.Button, "stage_btn");
 		ses.tree.setTitle(stageBtn, "Stage");
 		ses.tree.setPreferredSize(stageBtn, 100.0, 32.0);
-		ses.host.appendChild(ov.stageHandle, stageBtn);
-		Handle<View> hudLbl = ses.host.createNode(ControlKind.Label, "hud_lbl");
-		ses.tree.setText(hudLbl, "Live 120Hz");
-		ses.host.appendChild(ov.hudHandle, hudLbl);
+		ses.host.appendChild(layerStage.handle, stageBtn);
 
 		ses.sync();
 		LayoutAuditReport clean = LayoutAudit.audit(ses);
@@ -330,13 +329,13 @@ import Library.Testing.UI.DevOverlays;
 import Library.Testing.UI.UiDriver;
 import Library.Testing.UI.UiMonkey;
 import Library.UI.ControlCatalog;
-import Library.UI.Layouts.OverlayLayout;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.UI;
 import Library.UI.View.View;
 
 UiSession buildSampleSession(f64 refreshHz) {
@@ -419,8 +418,9 @@ void main() {
 			TestDir td = TestDir.create("aqa_");
 			try {
 				ViewTree tree = ses.tree;
-				Handle<View> btn = Expect.notNull(tree.findByTag("go"));
-				Handle<View> stage = Expect.notNull(tree.findByTag("stage"));
+				Handle<View> btn = tree.findByTag("go");
+				Handle<View> stage = tree.findByTag("stage");
+				Expect.isTrue(!btn.isNone && !stage.isNone);
 
 				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); }, () => tree.titleOf(btn) == "Stop" ? "running" : "idle")
 					.addEdge("idle", "start", "running", () => { tree.setTitle(btn, "Stop"); })
@@ -456,8 +456,10 @@ void main() {
 				Expect.equal(dec.width, film.sheet.width);
 
 				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly
-				OverlayLayout hudLayer = OverlayLayout(ses.host, stage, "dev_ov", MaterialKind.Overlay, LayoutAlign.End, 360.0, 280.0);
-				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudLayer.hudHandle, "tel_hud", "Perf HUD", ThemeMode.Dark);
+				View hudPanel = UI.surface(UI.column([])).size(360, 280).align(LayoutAlign.End);
+				View layers = UI.layers([UI.column([]), hudPanel]).grow();
+				layers.mount(ses.host, stage);
+				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudPanel.handle, "tel_hud", "Perf HUD", ThemeMode.Dark);
 				Expect.equalText(tree.textOf(hud.meanLabelHandle), "Mean --");
 				UiTelemetry liveTel = UiTelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
@@ -472,7 +474,7 @@ void main() {
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
 
-				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
+				GoalsDrawer drawer = GoalsDrawer(ses.host, hudPanel.handle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);
 				drawer.applyReport(ses.host, gr, goals.milestones);
 				Expect.equal(drawer.goalRowCount, 3);
@@ -480,14 +482,14 @@ void main() {
 				drawer.applyReport(ses.host, gr, goals.milestones);
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
 				drawer.applyReport(ses.host, gr, [MilestoneSpec("m1", "Renamed Core", 1)]);
-				Expect.equalText(tree.textOf(Expect.notNull(tree.findByTag(scopedTag("goals_a", "ms_0")))), "Renamed Core");
+				Expect.equalText(tree.textOf(tree.findByTag(scopedTag("goals_a", "ms_0"))), "Renamed Core");
 				drawer.setThemeMode(ses.host, ThemeMode.HighContrast);
 				Expect.equal(drawer.themeMode, ThemeMode.HighContrast);
 				drawer.setOpen(ses.host, false);
 				Expect.isFalse(drawer.isOpen);
 				hud.unmount(ses.host);
 				drawer.unmount(ses.host);
-				hudLayer.unmount(ses.host);
+				layers.unmount(ses.host);
 				Console.print(true);
 
 				// Security: validateDriverOutputPath rejects "/tmp/.", ".", "/", "..", trailing sep, NUL, DEL, symlink
@@ -624,17 +626,17 @@ void main() {
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"))["error"])))["code"]))), MCP_ERR_INTERNAL);
 			// Focused Button must not steal default targets; new setTheme/setScale/setSlider/toggleSwitch RPCs + validation
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"textInput\\",\\"params\\":{\\"text\\":\\"hi\\"}}");
-			Expect.equal(target.lastTargetHandle, u64(2));
+			Expect.isTrue(target.lastTargetHandle == Handle(2));
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":9,\\"method\\":\\"scroll\\",\\"params\\":{\\"deltaY\\":12}}");
-			Expect.equal(target.lastTargetHandle, u64(3));
+			Expect.isTrue(target.lastTargetHandle == Handle(3));
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":10,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"high_contrast\\"}}");
 			Expect.equal(target.activeTheme, ThemeMode.HighContrast);
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":11,\\"method\\":\\"setScale\\",\\"params\\":{\\"scale\\":1.5}}");
 			Expect.near(target.activeScale, 1.5, 1e-6);
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":12,\\"method\\":\\"setSlider\\",\\"params\\":{\\"value\\":0.75}}");
-			Expect.isTrue(target.lastTargetHandle == u64(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
+			Expect.isTrue(target.lastTargetHandle == Handle(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
 			Map<string, JSONValue> togOk = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":13,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
-			Expect.isTrue(target.lastTargetHandle == u64(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
+			Expect.isTrue(target.lastTargetHandle == Handle(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
 			target.rejectToggle = true;
 			Map<string, JSONValue> togFail = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":16,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
 			Expect.isTrue(JSON.asBool(togFail["dispatched"] || JSONValue.Null) == false && !togFail.has("checked"));

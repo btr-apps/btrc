@@ -160,10 +160,8 @@ class GpuCommandCheck {
 				self.draws.setIndexBuffer(id, offset, index32);
 			case GpuCommand.SetViewport(x, y, width, height, _, _):
 				self.checkViewport(x, y, width, height);
-			case GpuCommand.SetScissor(x, y, width, height):
-				if (x > self.passWidth - width || y > self.passHeight - height) {
-					throw InvalidArgumentError(f"a scissor of {width}x{height} at ({x}, {y}) is outside the render pass, which is {self.passWidth}x{self.passHeight}");
-				}
+			case GpuCommand.SetScissor(_, _, _, _):
+				{}
 			case GpuCommand.SetBlendColor(_, _, _, _):
 				{}
 			case GpuCommand.SetStencilReference(front, back):

@@ -5,10 +5,10 @@
 //!
 //! void main() {
 //! 	MidiTrack trk = MidiTrack();
-//! 	trk.addEvent(MidiEvent.noteOn(0, 0, 69, 100));
-//! 	trk.addEvent(MidiEvent.noteOff(480, 0, 69, 0));
+//! 	trk.events.push(MidiEvent.noteOn(0, 0, 69, 100));
+//! 	trk.events.push(MidiEvent.noteOff(480, 0, 69, 0));
 //! 	MidiFile mf = MidiFile(0, 480);
-//! 	mf.addTrack(trk);
+//! 	mf.tracks.push(trk);
 //! 	MidiFile roundtrip = MidiFile.decode(mf.encode());
 //! 	Console.print(roundtrip.tracks.length == 1 && midiNoteToHz(69) == 440.0); // => true
 //! }
@@ -44,37 +44,28 @@ public string midiNoteName(i32 note) {
 	return 69.0 + 12.0 * Math.log2(hz / a4Hz);
 }
 
-/// Immutable MIDI channel voice or meta event positioned at an absolute `tick`.
-/// Channel voice events keep `metaBytes == null` so creation is `@inline @dsp` with zero heap allocations.
+/// A channel message or a meta event of a track. Making a channel message allocates nothing.
 public struct MidiEvent {
-	i64 tickVal;
-	MemoryRange<u8>? metaPayload;
-	u8 statusVal;
-	u8 data1Val;
-	u8 data2Val;
-	u8 metaTypeVal;
+	/// Ticks from the start of its track, 0 or more.
+	public i64 tick;
+	/// What a meta event holds, or `null` when that's nothing and for every other event.
+	public MemoryRange<u8>? metaBytes;
+	public u8 status;
+	public u8 data1;
+	public u8 data2;
+	public u8 metaType;
 
 	@inline @noThrow public MidiEvent(i64 tick, u8 status, u8 data1 = 0, u8 data2 = 0, u8 metaType = 0, MemoryRange<u8>? metaData = null) {
-		self.tickVal = tick < 0 ? 0 : tick;
-		self.metaPayload = metaData;
-		self.statusVal = status;
-		self.data1Val = data1;
-		self.data2Val = data2;
-		self.metaTypeVal = metaType;
+		self.tick = tick < 0 ? 0 : tick;
+		self.metaBytes = metaData;
+		self.status = status;
+		self.data1 = data1;
+		self.data2 = data2;
+		self.metaType = metaType;
 	}
 
-	@inline @dsp @range(min = 0) public i64 tick { get {
-		i64 v = self.tickVal;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @dsp public u8 status { get => self.statusVal; }
-	@inline @dsp public u8 data1 { get => self.data1Val; }
-	@inline @dsp public u8 data2 { get => self.data2Val; }
-	@inline @dsp public u8 metaType { get => self.metaTypeVal; }
-	/// Zero-allocation optional meta payload (`null` for channel voice events and empty meta events).
-	@inline @dsp public MemoryRange<u8>? metaBytes { get => self.metaPayload; }
 	/// Meta payload bytes (returns an empty buffer when `metaBytes` is `null`).
-	@inline public MemoryRange<u8> metaData { get => self.metaPayload || MemoryRange.allocate<u8>(0); }
+	@inline public MemoryRange<u8> metaData { get => self.metaBytes || MemoryRange.allocate<u8>(0); }
 
 	/// Creates a Note On event (`0x90 | ch`) with zero heap allocation (`@dsp`).
 	@inline @dsp public static MidiEvent noteOn(i64 tick, i32 channel, i32 note, i32 velocity) {
@@ -146,13 +137,13 @@ public struct MidiEvent {
 
 	/// Whether this event is an SMF Set Tempo meta event (`0xFF 0x51`).
 	@inline @dsp public bool isTempoEvent { get {
-		MemoryRange<u8>? p = self.metaPayload;
+		MemoryRange<u8>? p = self.metaBytes;
 		return self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && p != null && p.length == 3;
 	} }
 
 	/// Decodes microseconds per quarter note from a Set Tempo meta event (or default 500,000 when zero/invalid).
 	@dsp @range(min = 1) public i64 tempoMicros { get {
-		MemoryRange<u8>? p = self.metaPayload;
+		MemoryRange<u8>? p = self.metaBytes;
 		if (self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && p != null) {
 			u32? raw = Bytes.tryReadU24BE(p, 0);
 			if (raw != null) {
@@ -168,16 +159,16 @@ public struct MidiEvent {
 
 	/// Chronological ordering by absolute `tick`.
 	@inline @dsp public bool operator <(MidiEvent other) {
-		return self.tickVal < other.tickVal;
+		return self.tick < other.tick;
 	}
 
 	/// Value equality across tick, status, data bytes, meta type, and meta payload.
 	@noThrow public bool operator ==(MidiEvent other) {
-		if (self.tickVal != other.tickVal || self.statusVal != other.statusVal || self.data1Val != other.data1Val || self.data2Val != other.data2Val || self.metaTypeVal != other.metaTypeVal) {
+		if (self.tick != other.tick || self.status != other.status || self.data1 != other.data1 || self.data2 != other.data2 || self.metaType != other.metaType) {
 			return false;
 		}
-		MemoryRange<u8>? a = self.metaPayload;
-		MemoryRange<u8>? b = other.metaPayload;
+		MemoryRange<u8>? a = self.metaBytes;
+		MemoryRange<u8>? b = other.metaBytes;
 		i64 lenA = a != null ? a.length : 0;
 		i64 lenB = b != null ? b.length : 0;
 		if (lenA != lenB) {
@@ -190,58 +181,33 @@ public struct MidiEvent {
 	}
 }
 
-/// Ordered track of MIDI events.
+/// The events of one track.
 public class MidiTrack {
-	Vector<MidiEvent> eventList;
+	/// In any order. `MidiFile.encode` writes them by their ticks.
+	public Vector<MidiEvent> events = [];
 
-	public MidiTrack() {
-		self.eventList = Vector<MidiEvent>();
-	}
+	public MidiTrack() {}
 
-	/// Number of events in this track.
-	@inline @realtime @range(min = 0) public i64 eventCount { get => self.eventList.length; }
-
-	/// Shallow copy of track events to preserve encapsulated list ownership.
-	public Vector<MidiEvent> events { get => self.eventList.clone(); }
-
-	/// Zero-allocation lookup of event `index`, or `null` if out of range (`@inline @realtime`).
-	@inline @realtime public MidiEvent? eventAt(i64 index) {
-		Vector<MidiEvent> list = self.eventList;
-		if (index < 0 || index >= list.length) {
-			return null;
-		}
-		return list[index];
-	}
-
-	/// Appends `event` to the track.
-	public void addEvent(MidiEvent event) {
-		self.eventList.push(event);
-	}
-
-	/// Sorts events stably by ascending `tick`.
+	/// Sorts the events by their ticks. Those with the same tick keep their order.
 	public void sortByTick() {
-		self.eventList.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
+		self.events.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
 	}
 }
 
-/// Immutable entry in a MIDI tempo map (`tick`, `microsPerQuarter`, cumulative `secondsAtTick`).
+/// From where on a tempo holds: its tick, its microseconds in a quarter note, and the seconds that passed until then.
 public struct TempoEntry {
-	i64 tickVal;
-	i64 mpqVal;
-	f64 secVal;
+	public i64 tick;
+	public i64 microsPerQuarter;
+	public f64 secondsAtTick;
 
 	@inline @noThrow public TempoEntry(i64 tick, i64 microsPerQuarter, f64 secondsAtTick) {
-		self.tickVal = tick;
-		self.mpqVal = microsPerQuarter;
-		self.secVal = secondsAtTick;
+		self.tick = tick;
+		self.microsPerQuarter = microsPerQuarter;
+		self.secondsAtTick = secondsAtTick;
 	}
 
-	@inline @dsp public i64 tick { get => self.tickVal; }
-	@inline @dsp public i64 microsPerQuarter { get => self.mpqVal; }
-	@inline @dsp public f64 secondsAtTick { get => self.secVal; }
-
 	@inline @dsp public bool operator <(TempoEntry other) {
-		return self.tickVal < other.tickVal;
+		return self.tick < other.tick;
 	}
 }
 
@@ -249,7 +215,7 @@ public struct TempoEntry {
 public class MidiFile {
 	u16 fmtType;
 	u16 divVal;
-	Vector<MidiTrack> trackList;
+	public Vector<MidiTrack> tracks;
 
 	/// Creates a MIDI file (`formatType` 0 or 1, `division` ticks per quarter note).
 	public MidiFile(u16 formatType = 1, u16 division = 480) {
@@ -261,28 +227,11 @@ public class MidiFile {
 		}
 		self.fmtType = formatType;
 		self.divVal = division;
-		self.trackList = Vector<MidiTrack>();
+		self.tracks = Vector<MidiTrack>();
 	}
 
 	@inline @realtime public u16 formatType { get => self.fmtType; }
 	@inline @realtime public u16 division { get => self.divVal; }
-	@inline @realtime @range(min = 0) public i64 trackCount { get => self.trackList.length; }
-	public Vector<MidiTrack> tracks { get => self.trackList.clone(); }
-
-	/// Zero-allocation lookup of track `index`, or `null` if out of range (`@inline @realtime`).
-	@inline @realtime public MidiTrack? trackAt(i64 index) {
-		Vector<MidiTrack> list = self.trackList;
-		if (index < 0 || index >= list.length) {
-			return null;
-		}
-		return list[index];
-	}
-
-	/// Appends a track to this MIDI file.
-	public void addTrack(MidiTrack track) {
-		self.trackList.push(track);
-	}
-
 	/// Encodes a 28-bit non-negative integer as MIDI Variable-Length Quantity (1..4 bytes).
 	public static void encodeVlq(i64 value, ByteWriter out) {
 		if (value < 0 || value > 0x0FFFFFFF) {
@@ -332,16 +281,16 @@ public class MidiFile {
 
 	/// Encodes this `MidiFile` to a valid SMF byte buffer without mutating caller tracks.
 	public MemoryRange<u8> encode() {
-		if (self.fmtType == u16(0) && self.trackList.length > 1) {
+		if (self.fmtType == u16(0) && self.tracks.length > 1) {
 			throw InvalidArgumentError("SMF format 0 allows at most 1 track");
 		}
-		if (self.trackList.length > 65535) {
+		if (self.tracks.length > 65535) {
 			throw InvalidArgumentError("MidiFile track count exceeds u16 maximum");
 		}
 		ByteWriter out = ByteWriter(128);
-		MidiMthdHeader(self.fmtType, u16(self.trackList.length), self.divVal).write(out);
-		for trk in self.trackList {
-			Vector<MidiEvent> sorted = trk.eventList.clone();
+		MidiMthdHeader(self.fmtType, u16(self.tracks.length), self.divVal).write(out);
+		for trk in self.tracks {
+			Vector<MidiEvent> sorted = trk.events.clone();
 			sorted.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
 			ByteWriter body = ByteWriter(64);
 			i64 lastTick = 0;
@@ -449,7 +398,7 @@ public class MidiFile {
 						payload = buf;
 					}
 					pos += metaLen;
-					trk.addEvent(MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), metaType, payload));
+					trk.events.push(MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), metaType, payload));
 					if (metaType == u8(MidiMetaType.EndOfTrack)) {
 						pos = trkEnd;
 						break;
@@ -487,11 +436,11 @@ public class MidiFile {
 						throw FormatError("MIDI channel data byte must be in [0, 127]");
 					}
 					pos += dBytes;
-					trk.addEvent(MidiEvent(tick, status, d1, d2));
+					trk.events.push(MidiEvent(tick, status, d1, d2));
 				}
 			}
 			pos = trkEnd;
-			mf.addTrack(trk);
+			mf.tracks.push(trk);
 		}
 		return mf;
 	}
@@ -499,8 +448,8 @@ public class MidiFile {
 	/// Builds a sorted tempo map across all tracks (defaulting to 120 BPM at tick 0).
 	public Vector<TempoEntry> buildTempoMap() {
 		Vector<MidiEvent> tempoEvents = Vector<MidiEvent>();
-		for trk in self.trackList {
-			for ev in trk.eventList {
+		for trk in self.tracks {
+			for ev in trk.events {
 				if (ev.isTempoEvent) {
 					tempoEvents.push(ev);
 				}
@@ -584,28 +533,19 @@ public class MidiFile {
 	}
 }
 
-/// Encapsulated per-channel state of a single MPE member voice.
+/// What one channel of an MPE zone plays.
 public struct MpeVoice {
-	i32? noteVal = null;
-	i64 orderVal = 0;
-	f32 bendVal = 0.0;
-	f32 timbreVal = 0.5;
-	f32 pressureVal = 0.0;
+	/// The note that sounds, or `null`.
+	public i32? activeNote = null;
+	/// Larger for a note that started later.
+	public i64 touchOrder = 0;
+	/// Semitones.
+	public f32 bend = 0.0;
+	/// From 0 to 1, as `pressure`.
+	public f32 timbre = 0.5;
+	public f32 pressure = 0.0;
 
 	@inline @noThrow public MpeVoice() {}
-
-	@inline @dsp public i32? activeNote { get => self.noteVal; }
-	@inline @dsp public i64 touchOrder { get => self.orderVal; }
-	@inline @dsp public f32 bend { get => self.bendVal; }
-	@inline @dsp public f32 timbre { get => self.timbreVal; }
-	@inline @dsp public f32 pressure { get => self.pressureVal; }
-
-	@inline @dsp public bool operator ==(MpeVoice other) {
-		i32? a = self.noteVal;
-		i32? b = other.noteVal;
-		bool noteEq = (a == null && b == null) || (a != null && b != null && a == b);
-		return noteEq && self.orderVal == other.orderVal && self.bendVal == other.bendVal && self.timbreVal == other.timbreVal && self.pressureVal == other.pressureVal;
-	}
 }
 
 /// MPE (MIDI Polyphonic Expression) zone member-channel voice allocator and per-note expression tracker.
@@ -668,12 +608,12 @@ public class MpeZone {
 			i64 idx = i64(ch);
 			if (idx >= 0 && idx < vs.length) {
 				MpeVoice v = vs[idx];
-				if (v.noteVal == null) {
+				if (v.activeNote == null) {
 					freeCh = ch;
 					break;
 				}
-				if (v.orderVal < oldestSeq) {
-					oldestSeq = v.orderVal;
+				if (v.touchOrder < oldestSeq) {
+					oldestSeq = v.touchOrder;
 					oldestCh = ch;
 				}
 			}
@@ -681,14 +621,11 @@ public class MpeZone {
 		i32 chosen = freeCh || oldestCh;
 		i64 cIdx = i64(chosen);
 		self.seq += 1;
+		MpeVoice started = MpeVoice();
+		started.activeNote = note & 0x7F;
+		started.touchOrder = self.seq;
 		if (cIdx >= 0 && cIdx < vs.length) {
-			MpeVoice v = vs[cIdx];
-			v.noteVal = note & 0x7F;
-			v.orderVal = self.seq;
-			v.bendVal = 0.0;
-			v.timbreVal = 0.5;
-			v.pressureVal = 0.0;
-			vs[cIdx] = v;
+			vs[cIdx] = started;
 		}
 		return chosen;
 	}
@@ -702,11 +639,9 @@ public class MpeZone {
 		for (i32 ch = start; ch < end; ch += 1) {
 			i64 idx = i64(ch);
 			if (idx >= 0 && idx < vs.length) {
-				MpeVoice v = vs[idx];
-				i32? active = v.noteVal;
+				i32? active = vs[idx].activeNote;
 				if (active != null && active == target) {
-					v.noteVal = null;
-					vs[idx] = v;
+					vs[idx].activeNote = null;
 					return ch;
 				}
 			}
@@ -723,7 +658,7 @@ public class MpeZone {
 		for (i32 ch = start; ch < end; ch += 1) {
 			i64 idx = i64(ch);
 			if (idx >= 0 && idx < vs.length) {
-				i32? active = vs[idx].noteVal;
+				i32? active = vs[idx].activeNote;
 				if (active != null && active == target) {
 					return ch;
 				}
@@ -741,9 +676,7 @@ public class MpeZone {
 		i64 idx = i64(channel);
 		if (idx >= 0 && idx < vs.length) {
 			f32 limit = f32(self.bendRangeSemis);
-			MpeVoice v = vs[idx];
-			v.bendVal = f32(Math.clamp(f64(semitones), f64(-limit), f64(limit)));
-			vs[idx] = v;
+			vs[idx].bend = f32(Math.clamp(f64(semitones), f64(-limit), f64(limit)));
 		}
 	}
 
@@ -755,9 +688,7 @@ public class MpeZone {
 		Vector<MpeVoice> vs = self.voices;
 		i64 idx = i64(channel);
 		if (idx >= 0 && idx < vs.length) {
-			MpeVoice v = vs[idx];
-			v.timbreVal = f32(Math.clamp(f64(value), 0.0, 1.0));
-			vs[idx] = v;
+			vs[idx].timbre = f32(Math.clamp(f64(value), 0.0, 1.0));
 		}
 	}
 
@@ -769,9 +700,7 @@ public class MpeZone {
 		Vector<MpeVoice> vs = self.voices;
 		i64 idx = i64(channel);
 		if (idx >= 0 && idx < vs.length) {
-			MpeVoice v = vs[idx];
-			v.pressureVal = f32(Math.clamp(f64(value), 0.0, 1.0));
-			vs[idx] = v;
+			vs[idx].pressure = f32(Math.clamp(f64(value), 0.0, 1.0));
 		}
 	}
 
@@ -783,12 +712,12 @@ public class MpeZone {
 			return 0.0;
 		}
 		MpeVoice v = vs[idx];
-		i32? active = v.noteVal;
+		i32? active = v.activeNote;
 		if (active == null) {
 			return 0.0;
 		}
 		i32 note = active;
 		f64 baseHz = midiNoteToHz(note);
-		return baseHz * Math.pow(2.0, f64(v.bendVal) / 12.0);
+		return baseHz * Math.pow(2.0, f64(v.bend) / 12.0);
 	}
 }
