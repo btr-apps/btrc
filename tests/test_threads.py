@@ -9,6 +9,7 @@ from test_build import ROOT
 from test_soundness import Programs
 
 from btrc import effect_graph
+from manifests import declare, manifest
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -147,11 +148,10 @@ class Threads(Programs):
             public override f64 size() { Loud.calls += 1; Console.print("size"); return 2.0; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       Base="public class Base { public Base() {} public f64 size() { return 1.0; } }",
                       User="import Bases.Base;\n@ui public f64 draw(Base base) { return base.size(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declare(workspace.package, manifest("Gallery", folders={"Library.Core": "../Core", "Bases": "../Bases"}))
         found = workspace.build().diagnostics
         self.assertEqual(2, len(found), found)
         self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
@@ -167,11 +167,10 @@ class Threads(Programs):
             public i64 ask() { Loud.calls += 1; return 2; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       IAsked="public interface IAsked { i64 ask(); }",
                       User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declare(workspace.package, manifest("Gallery", folders={"Library.Core": "../Core", "Bases": "../Bases"}))
         found = workspace.build().diagnostics
         self.assertEqual(1, len(found), found)
         self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
@@ -343,8 +342,7 @@ class Threads(Programs):
             return width + done.get();
         }
         """, "Gallery", {})
-        workspace.write("package.btrd", "package Gallery;\n" + "".join(
-            f'@path("{ROOT}/stdlib/{name}")\ndependency Library.{name};\n' for name in ("Core", "Media", "System")))
+        declare(workspace.package, manifest("Gallery", folders={f"Library.{each}": ROOT / "stdlib" / each for each in ("Core", "Media", "System")}))
         result = workspace.build(jobs=4)
         self.assertEqual([], result.diagnostics)
         shown = subprocess.run([str(result.executable)], cwd=workspace.package, capture_output=True, text=True, timeout=60)
@@ -591,8 +589,7 @@ class Threads(Programs):
         import Library.System.Sync;
         string text(i64 i) { return f"{i + 1}"; }
         """, "Gallery", {})
-        workspace.write("package.btrd", "package Gallery;\n" + "".join(
-            f'@path("{ROOT / "stdlib" / each}")\ndependency Library.{each};\n' for each in ("Core", "System")))
+        declare(workspace.package, manifest("Gallery", folders={f"Library.{each}": ROOT / "stdlib" / each for each in ("Core", "System")}))
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["3", "4", "ab3"])
