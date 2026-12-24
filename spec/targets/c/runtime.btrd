@@ -579,8 +579,6 @@ helper threadStart;
 	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tcase 5: return btrc__tasks__;\n\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
 @include("stdint.h")
 native Library.Core.Memory.Memory.Memory.own;
-@emit("(uint8_t *)\"{inFunction}\"") @include("stdint.h")
-irreducible functionName;
 // An object with room behind its fields, which starts where the first slot is aligned.
 @emit("{O.symbol}__with_room__({count}, sizeof({T}), _Alignof({T}))",
 	helpers = "static const {O.symbol} {O.symbol}__no_room__ = {{ {{ .object__ = {{ .references__ = -1, .class__ = {O.id} }} }} }};\n\nstatic inline {O} {O.symbol}__with_room__(int64_t slots__, size_t slot__, size_t align__) {{\n\tif (slots__ == 0) {{\n\t\treturn ({O})&{O.symbol}__no_room__;\n\t}}\n\tsize_t room__ = (sizeof({O.symbol}) + align__ - 1U) / align__ * align__;\n\tif (slots__ < 0 || (uint64_t)slots__ > (SIZE_MAX - room__) / slot__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t most__ = align__ > _Alignof({O.symbol}) ? align__ : _Alignof({O.symbol});\n\t{O} made__ = {helper.tryAlloc}(room__ + (size_t)slots__ * slot__, most__, {O.id});\n\tif (made__ != NULL) {{\n\t\t{O.start}(made__);\n\t\t(void){helper.named}(made__, \"{O.symbol}\");\n\t\t(*made__).start = ({T} *)(void *)((char *)made__ + room__);\n\t}}\n\treturn made__;\n}}")
