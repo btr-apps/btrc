@@ -1,0 +1,380 @@
+//! TokenTable: the tokens of the scripting language, its keywords, and what each token means to the parser.
+
+import Library.Scripting.OpcodeTable;
+
+/// Lexical token kinds for the scripting language.
+enum ScriptTokenKind : i32 { Eof = 0, IntLit = 1, FloatLit = 2, StringLit = 3, Ident = 4, KwLet = 10, KwVar = 11, KwFn = 12, KwIf = 13, KwElse = 14, KwWhile = 15, KwFor = 16, KwIn = 17, KwReturn = 18, KwBreak = 19, KwContinue = 20, KwTry = 21, KwCatch = 22, KwThrow = 23, KwTrue = 24, KwFalse = 25, KwNull = 26, LParen = 30, RParen = 31, LBrace = 32, RBrace = 33, LBracket = 34, RBracket = 35, Comma = 36, Dot = 37, Colon = 38, Semicolon = 39, Question = 40, Arrow = 41, Assign = 50, PlusAssign = 51, MinusAssign = 52, StarAssign = 53, SlashAssign = 54, Or = 60, And = 61, EqEq = 62, BangEq = 63, Lt = 64, LtEq = 65, Gt = 66, GtEq = 67, Plus = 68, Minus = 69, Star = 70, Slash = 71, Percent = 72, Bang = 73 }
+
+/// What a statement is that starts with a token.
+enum ScriptStmtKind : u8 { VarDecl, FnDecl, If, While, For, Try, Return, Throw, Break, Continue, Block, Empty, Expr }
+
+/// What an expression is that starts with a token.
+enum ScriptPrefixKind : u8 { IntLit, FloatLit, StringLit, TrueLit, FalseLit, NullLit, Neg, Not, Ident, GroupOrLambda, FnExpr, ListLit, MapLit, Unexpected }
+
+/// What a token does after an expression.
+enum ScriptInfixKind : u8 { Call, Index, Prop, And, Or, Ternary, Binary, Unsupported }
+
+/// The keyword that `word` is, or `null`.
+@noThrow ScriptTokenKind? lookupKeyword(string word) {
+	if (word == "let") {
+		return ScriptTokenKind.KwLet;
+	}
+	if (word == "var") {
+		return ScriptTokenKind.KwVar;
+	}
+	if (word == "fn") {
+		return ScriptTokenKind.KwFn;
+	}
+	if (word == "if") {
+		return ScriptTokenKind.KwIf;
+	}
+	if (word == "else") {
+		return ScriptTokenKind.KwElse;
+	}
+	if (word == "while") {
+		return ScriptTokenKind.KwWhile;
+	}
+	if (word == "for") {
+		return ScriptTokenKind.KwFor;
+	}
+	if (word == "in") {
+		return ScriptTokenKind.KwIn;
+	}
+	if (word == "return") {
+		return ScriptTokenKind.KwReturn;
+	}
+	if (word == "break") {
+		return ScriptTokenKind.KwBreak;
+	}
+	if (word == "continue") {
+		return ScriptTokenKind.KwContinue;
+	}
+	if (word == "try") {
+		return ScriptTokenKind.KwTry;
+	}
+	if (word == "catch") {
+		return ScriptTokenKind.KwCatch;
+	}
+	if (word == "throw") {
+		return ScriptTokenKind.KwThrow;
+	}
+	if (word == "true") {
+		return ScriptTokenKind.KwTrue;
+	}
+	if (word == "false") {
+		return ScriptTokenKind.KwFalse;
+	}
+	if (word == "null") {
+		return ScriptTokenKind.KwNull;
+	}
+	return null;
+}
+
+/// How a token is written, for an error text.
+@noThrow string tokenLabel(ScriptTokenKind kind) {
+	switch (kind) {
+		case ScriptTokenKind.Eof:
+			return "EOF";
+		case ScriptTokenKind.IntLit:
+			return "INT";
+		case ScriptTokenKind.FloatLit:
+			return "FLOAT";
+		case ScriptTokenKind.StringLit:
+			return "STRING";
+		case ScriptTokenKind.Ident:
+			return "IDENT";
+		case ScriptTokenKind.KwLet:
+			return "let";
+		case ScriptTokenKind.KwVar:
+			return "var";
+		case ScriptTokenKind.KwFn:
+			return "fn";
+		case ScriptTokenKind.KwIf:
+			return "if";
+		case ScriptTokenKind.KwElse:
+			return "else";
+		case ScriptTokenKind.KwWhile:
+			return "while";
+		case ScriptTokenKind.KwFor:
+			return "for";
+		case ScriptTokenKind.KwIn:
+			return "in";
+		case ScriptTokenKind.KwReturn:
+			return "return";
+		case ScriptTokenKind.KwBreak:
+			return "break";
+		case ScriptTokenKind.KwContinue:
+			return "continue";
+		case ScriptTokenKind.KwTry:
+			return "try";
+		case ScriptTokenKind.KwCatch:
+			return "catch";
+		case ScriptTokenKind.KwThrow:
+			return "throw";
+		case ScriptTokenKind.KwTrue:
+			return "true";
+		case ScriptTokenKind.KwFalse:
+			return "false";
+		case ScriptTokenKind.KwNull:
+			return "null";
+		case ScriptTokenKind.LParen:
+			return "(";
+		case ScriptTokenKind.RParen:
+			return ")";
+		case ScriptTokenKind.LBrace:
+			return "{";
+		case ScriptTokenKind.RBrace:
+			return "}";
+		case ScriptTokenKind.LBracket:
+			return "[";
+		case ScriptTokenKind.RBracket:
+			return "]";
+		case ScriptTokenKind.Comma:
+			return ",";
+		case ScriptTokenKind.Dot:
+			return ".";
+		case ScriptTokenKind.Colon:
+			return ":";
+		case ScriptTokenKind.Semicolon:
+			return ";";
+		case ScriptTokenKind.Question:
+			return "?";
+		case ScriptTokenKind.Arrow:
+			return "=>";
+		case ScriptTokenKind.Assign:
+			return "=";
+		case ScriptTokenKind.PlusAssign:
+			return "+=";
+		case ScriptTokenKind.MinusAssign:
+			return "-=";
+		case ScriptTokenKind.StarAssign:
+			return "*=";
+		case ScriptTokenKind.SlashAssign:
+			return "/=";
+		case ScriptTokenKind.Or:
+			return "||";
+		case ScriptTokenKind.And:
+			return "&&";
+		case ScriptTokenKind.EqEq:
+			return "==";
+		case ScriptTokenKind.BangEq:
+			return "!=";
+		case ScriptTokenKind.Lt:
+			return "<";
+		case ScriptTokenKind.LtEq:
+			return "<=";
+		case ScriptTokenKind.Gt:
+			return ">";
+		case ScriptTokenKind.GtEq:
+			return ">=";
+		case ScriptTokenKind.Plus:
+			return "+";
+		case ScriptTokenKind.Minus:
+			return "-";
+		case ScriptTokenKind.Star:
+			return "*";
+		case ScriptTokenKind.Slash:
+			return "/";
+		case ScriptTokenKind.Percent:
+			return "%";
+		case ScriptTokenKind.Bang:
+			return "!";
+	}
+}
+
+/// How strongly `kind` binds to the expression before it: `0` if it can't follow one, `1` for the weakest.
+@realtime i64 infixPrecedence(ScriptTokenKind kind) {
+	switch (kind) {
+		case ScriptTokenKind.LParen:
+			return 10;
+		case ScriptTokenKind.LBracket:
+			return 10;
+		case ScriptTokenKind.Dot:
+			return 10;
+		case ScriptTokenKind.Question:
+			return 2;
+		case ScriptTokenKind.Assign:
+			return 1;
+		case ScriptTokenKind.PlusAssign:
+			return 1;
+		case ScriptTokenKind.MinusAssign:
+			return 1;
+		case ScriptTokenKind.StarAssign:
+			return 1;
+		case ScriptTokenKind.SlashAssign:
+			return 1;
+		case ScriptTokenKind.Or:
+			return 3;
+		case ScriptTokenKind.And:
+			return 4;
+		case ScriptTokenKind.EqEq:
+			return 5;
+		case ScriptTokenKind.BangEq:
+			return 5;
+		case ScriptTokenKind.Lt:
+			return 6;
+		case ScriptTokenKind.LtEq:
+			return 6;
+		case ScriptTokenKind.Gt:
+			return 6;
+		case ScriptTokenKind.GtEq:
+			return 6;
+		case ScriptTokenKind.Plus:
+			return 7;
+		case ScriptTokenKind.Minus:
+			return 7;
+		case ScriptTokenKind.Star:
+			return 8;
+		case ScriptTokenKind.Slash:
+			return 8;
+		case ScriptTokenKind.Percent:
+			return 8;
+		default:
+			return 0;
+	}
+}
+
+/// Whether `a kind b kind c` means `a kind (b kind c)`.
+@realtime bool isRightAssoc(ScriptTokenKind kind) {
+	return kind == ScriptTokenKind.Question || isAssignToken(kind);
+}
+
+/// Whether `kind` assigns: `=`, or an operator with `=`.
+@inline @realtime bool isAssignToken(ScriptTokenKind kind) {
+	return kind == ScriptTokenKind.Assign || tokenCompoundOpcode(kind) != null;
+}
+
+/// The opcode of the operator in `+=`, `-=`, `*=` and `/=`, or `null` for any other token.
+@inline @realtime ScriptOpcode? tokenCompoundOpcode(ScriptTokenKind kind) {
+	switch (kind) {
+		case ScriptTokenKind.PlusAssign:
+			return ScriptOpcode.Add;
+		case ScriptTokenKind.MinusAssign:
+			return ScriptOpcode.Sub;
+		case ScriptTokenKind.StarAssign:
+			return ScriptOpcode.Mul;
+		case ScriptTokenKind.SlashAssign:
+			return ScriptOpcode.Div;
+		default:
+			return null;
+	}
+}
+
+/// The opcode of an operator that takes a value on each side, or `null` for any other token. `&&` and `||` have none,
+/// since they may skip the value on their right.
+@inline @realtime ScriptOpcode? tokenBinaryOpcode(ScriptTokenKind kind) {
+	switch (kind) {
+		case ScriptTokenKind.EqEq:
+			return ScriptOpcode.Eq;
+		case ScriptTokenKind.BangEq:
+			return ScriptOpcode.Neq;
+		case ScriptTokenKind.Lt:
+			return ScriptOpcode.Lt;
+		case ScriptTokenKind.LtEq:
+			return ScriptOpcode.Le;
+		case ScriptTokenKind.Gt:
+			return ScriptOpcode.Gt;
+		case ScriptTokenKind.GtEq:
+			return ScriptOpcode.Ge;
+		case ScriptTokenKind.Plus:
+			return ScriptOpcode.Add;
+		case ScriptTokenKind.Minus:
+			return ScriptOpcode.Sub;
+		case ScriptTokenKind.Star:
+			return ScriptOpcode.Mul;
+		case ScriptTokenKind.Slash:
+			return ScriptOpcode.Div;
+		case ScriptTokenKind.Percent:
+			return ScriptOpcode.Mod;
+		default:
+			return null;
+	}
+}
+
+/// What a statement is that starts with `kind`.
+@inline @realtime ScriptStmtKind tokenStmtKind(ScriptTokenKind kind) {
+	switch (kind) {
+		case ScriptTokenKind.KwLet:
+			return ScriptStmtKind.VarDecl;
+		case ScriptTokenKind.KwVar:
+			return ScriptStmtKind.VarDecl;
+		case ScriptTokenKind.KwFn:
+			return ScriptStmtKind.FnDecl;
+		case ScriptTokenKind.KwIf:
+			return ScriptStmtKind.If;
+		case ScriptTokenKind.KwWhile:
+			return ScriptStmtKind.While;
+		case ScriptTokenKind.KwFor:
+			return ScriptStmtKind.For;
+		case ScriptTokenKind.KwReturn:
+			return ScriptStmtKind.Return;
+		case ScriptTokenKind.KwBreak:
+			return ScriptStmtKind.Break;
+		case ScriptTokenKind.KwContinue:
+			return ScriptStmtKind.Continue;
+		case ScriptTokenKind.KwTry:
+			return ScriptStmtKind.Try;
+		case ScriptTokenKind.KwThrow:
+			return ScriptStmtKind.Throw;
+		case ScriptTokenKind.LBrace:
+			return ScriptStmtKind.Block;
+		case ScriptTokenKind.Semicolon:
+			return ScriptStmtKind.Empty;
+		default:
+			return ScriptStmtKind.Expr;
+	}
+}
+
+/// What an expression is that starts with `kind`.
+@inline @realtime ScriptPrefixKind tokenPrefixKind(ScriptTokenKind kind) {
+	switch (kind) {
+		case ScriptTokenKind.IntLit:
+			return ScriptPrefixKind.IntLit;
+		case ScriptTokenKind.FloatLit:
+			return ScriptPrefixKind.FloatLit;
+		case ScriptTokenKind.StringLit:
+			return ScriptPrefixKind.StringLit;
+		case ScriptTokenKind.Ident:
+			return ScriptPrefixKind.Ident;
+		case ScriptTokenKind.KwFn:
+			return ScriptPrefixKind.FnExpr;
+		case ScriptTokenKind.KwTrue:
+			return ScriptPrefixKind.TrueLit;
+		case ScriptTokenKind.KwFalse:
+			return ScriptPrefixKind.FalseLit;
+		case ScriptTokenKind.KwNull:
+			return ScriptPrefixKind.NullLit;
+		case ScriptTokenKind.LParen:
+			return ScriptPrefixKind.GroupOrLambda;
+		case ScriptTokenKind.LBrace:
+			return ScriptPrefixKind.MapLit;
+		case ScriptTokenKind.LBracket:
+			return ScriptPrefixKind.ListLit;
+		case ScriptTokenKind.Minus:
+			return ScriptPrefixKind.Neg;
+		case ScriptTokenKind.Bang:
+			return ScriptPrefixKind.Not;
+		default:
+			return ScriptPrefixKind.Unexpected;
+	}
+}
+
+/// What `kind` does after an expression.
+@inline @realtime ScriptInfixKind tokenInfixKind(ScriptTokenKind kind) {
+	switch (kind) {
+		case ScriptTokenKind.LParen:
+			return ScriptInfixKind.Call;
+		case ScriptTokenKind.LBracket:
+			return ScriptInfixKind.Index;
+		case ScriptTokenKind.Dot:
+			return ScriptInfixKind.Prop;
+		case ScriptTokenKind.Question:
+			return ScriptInfixKind.Ternary;
+		case ScriptTokenKind.Or:
+			return ScriptInfixKind.Or;
+		case ScriptTokenKind.And:
+			return ScriptInfixKind.And;
+		default:
+			return tokenBinaryOpcode(kind) != null ? ScriptInfixKind.Binary : ScriptInfixKind.Unsupported;
+	}
+}

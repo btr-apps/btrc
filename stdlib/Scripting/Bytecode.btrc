@@ -72,7 +72,7 @@ public class ScriptChunk {
 	/// Current code length (next instruction IP).
 	@inline @realtime @range(min = 0) public i64 length { get => self.code.length; }
 
-	/// Produces a human-readable disassembly using generated `OpcodeTable` names.
+	/// Produces a human-readable disassembly using `OpcodeTable` names.
 	public string disassemble(string title) {
 		StringBuilder sb = StringBuilder();
 		sb.appendLine(f"== {title} ==");
