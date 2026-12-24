@@ -130,9 +130,15 @@ MtlObject = { types = [
 RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
 
 [native.bindings.overrides]
+"NSURL.fileURLWithPath:".blocking = "io"
+MTLCreateSystemDefaultDevice.blocking = "io"
+"MTLDevice.newLibraryWithSource:options:error:".blocking = "compute"
+"MTLDevice.newLibraryWithURL:error:".blocking = "io"
+"MTLCommandBuffer.waitUntilCompleted".blocking = "gpuWait"
+"CAMetalLayer.nextDrawable".blocking = "gpuWait"
 "MTLBuffer.contents" = { length = "MTLBuffer.length" }
-"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { parameters = { reflection = "out" } }
-"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { parameters = { reflection = "out" } }
+"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
+"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
 "MTLFunctionConstantValues.setConstantValue:type:atIndex:" = { parameters = { value = "raw_buffer" } }
 "NSInvocation.setArgument:atIndex:" = { parameters = { argumentLocation = "raw_buffer" } }
 "NSInvocation.getReturnValue:" = { parameters = { retLoc = "raw_buffer" } }
@@ -238,16 +244,20 @@ VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nu
 VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
+vkDeviceWaitIdle.blocking = "gpuWait"
+vkCreateGraphicsPipelines.blocking = "compute"
+vkCreateComputePipelines.blocking = "compute"
+vkDestroySwapchainKHR.blocking = "gpuWait"
 vkEnumerateInstanceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
-vkCreateInstance = { parameters = { pInstance = "out" } }
+vkCreateInstance = { blocking = "io", parameters = { pInstance = "out" } }
 vkGetPhysicalDeviceImageFormatProperties = { status = "none" }
 vkGetPhysicalDeviceSurfaceSupportKHR = { parameters = { pSupported = "out" } }
 vkGetPhysicalDeviceSurfaceFormatsKHR = { parameters = { pSurfaceFormatCount = "inout", pSurfaceFormats = "nullable" } }
 vkGetPhysicalDeviceSurfacePresentModesKHR = { parameters = { pPresentModeCount = "inout", pPresentModes = "nullable_raw_buffer" } }
-vkEnumeratePhysicalDevices = { parameters = { pPhysicalDeviceCount = "inout", pPhysicalDevices = "nullable" } }
+vkEnumeratePhysicalDevices = { blocking = "io", parameters = { pPhysicalDeviceCount = "inout", pPhysicalDevices = "nullable" } }
 vkGetPhysicalDeviceQueueFamilyProperties = { parameters = { pQueueFamilyPropertyCount = "inout", pQueueFamilyProperties = "nullable" } }
 vkEnumerateDeviceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
-vkCreateDevice = { parameters = { pDevice = "out" } }
+vkCreateDevice = { blocking = "io", parameters = { pDevice = "out" } }
 vkGetDeviceQueue = { parameters = { pQueue = "out" } }
 vkQueueSubmit = { parameters = { fence = "nullable" } }
 vkAllocateMemory = { parameters = { pMemory = "out" } }
@@ -263,7 +273,7 @@ vkCreateDescriptorPool = { parameters = { pDescriptorPool = "out" } }
 vkCreateCommandPool = { parameters = { pCommandPool = "out" } }
 vkCreateFence = { parameters = { pFence = "out" } }
 vkGetFenceStatus = { status = "none" }
-vkWaitForFences = { status = "none" }
+vkWaitForFences = { blocking = "gpuWait", status = "none" }
 vkCreateQueryPool = { parameters = { pQueryPool = "out" } }
 vkGetQueryPoolResults = { status = "none", parameters = { pData = "buffer:dataSize" } }
 vkCreateSemaphore = { parameters = { pSemaphore = "out" } }
@@ -273,8 +283,8 @@ vkCmdSetBlendConstants = { parameters = { blendConstants = "in_array" } }
 vkCmdPipelineBarrier = { parameters = { pMemoryBarriers = "nullable", pBufferMemoryBarriers = "nullable", pImageMemoryBarriers = "nullable" } }
 vkCreateSwapchainKHR = { parameters = { pSwapchain = "out" } }
 vkGetSwapchainImagesKHR = { parameters = { pSwapchainImageCount = "inout", pSwapchainImages = "nullable" } }
-vkAcquireNextImageKHR = { status = "none", parameters = { semaphore = "nullable", fence = "nullable", pImageIndex = "out" } }
-vkQueuePresentKHR = { status = "none" }
+vkAcquireNextImageKHR = { blocking = "gpuWait", status = "none", parameters = { semaphore = "nullable", fence = "nullable", pImageIndex = "out" } }
+vkQueuePresentKHR = { blocking = "gpuWait", status = "none" }
 
 [[native.bindings.records]]
 name = "VkApplicationInfo"
@@ -729,10 +739,10 @@ handle-arrays = [
 WinSecAttr = { types = ["LPSECURITY_ATTRIBUTES"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
-D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
+D3D12CreateDevice = { blocking = "io", parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12SerializeRootSignature = { parameters = { blob = "out", error_blob = "out" } }
-CreateDXGIFactory2 = { parameters = { factory = "out_handle:IDXGIFactory4" } }
-WaitForSingleObjectEx = { status = "none" }
+CreateDXGIFactory2 = { blocking = "io", parameters = { factory = "out_handle:IDXGIFactory4" } }
+WaitForSingleObjectEx = { blocking = "gpuWait", status = "none" }
 DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable" } }
 # In a method, arg0 is the object.
 ID3D12Device_CreateCommandQueue = { parameters = { arg3 = "out_handle:ID3D12CommandQueue" } }
@@ -994,14 +1004,18 @@ CUctxCreateParams = { ownership = "borrowed", nullable = true }
 CudaHostSlot = { types = ["void *"], ownership = "borrowed", nullable = true, memory = "readWrite" }
 
 [native.bindings.overrides]
+cuInit.blocking = "io"
+cuCtxDestroy.blocking = "gpuWait"
+cuStreamSynchronize.blocking = "gpuWait"
+cuEventSynchronize.blocking = "gpuWait"
 cuDeviceGet = { parameters = { device = "out" } }
 cuDeviceGetName = { parameters = { name = "buffer:len" } }
 cuDeviceGetAttribute = { parameters = { pi = "out" } }
 cuDeviceTotalMem = { parameters = { bytes = "out" } }
-cuCtxCreate = { parameters = { pctx = "out", ctxCreateParams = "nullable" } }
+cuCtxCreate = { blocking = "io", parameters = { pctx = "out", ctxCreateParams = "nullable" } }
 cuMemAlloc = { parameters = { dptr = "out" } }
 cuMemAllocHost = { length = "bytesize", parameters = { pp = "out_handle:CudaHostSlot" } }
-cuModuleLoadData = { parameters = { module = "out", image = "raw_buffer" } }
+cuModuleLoadData = { blocking = "compute", parameters = { module = "out", image = "raw_buffer" } }
 cuModuleGetFunction = { parameters = { hfunc = "out" } }
 cuFuncGetParamCount = { parameters = { paramCount = "out" } }
 cuFuncGetParamInfo = { parameters = { paramOffset = "out", paramSize = "out" } }

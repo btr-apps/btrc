@@ -221,9 +221,7 @@ public class SpatialHash2D {
 		MemoryRange<i64> found = MemoryRange.allocate<i64>(self.entryCount);
 		i64 count = self.queryInto(box.min.x, box.min.y, box.max.x, box.max.y, found);
 		Vector<i64> ids = Vector<i64>(count);
-		for (i64 i = 0; i < count; i += 1) {
-			ids.push(found[i]);
-		}
+		ids.extend(found.sliceTo(count));
 		return ids;
 	}
 }

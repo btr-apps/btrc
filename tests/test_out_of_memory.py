@@ -490,7 +490,8 @@ void main() {
 """)
 
     def test_a_tile_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid", """
+        # A tile gets finer in place without an allocation, so there is none that could fail.
+        self.prints(["failed 0, wrong 0"], "GPU System", "GPU.TilePyramid", """
 import Library.Core.Concurrency.JobQueue;
 class Count { public i64 count = 0; }
 class Tiles {
@@ -547,7 +548,7 @@ void main() {
 			}
 		}
 	}
-	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+	Console.print(f"failed {failures}, wrong {wrong.count}");
 }
 """)
 
