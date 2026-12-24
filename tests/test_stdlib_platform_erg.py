@@ -8,7 +8,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 import shutil
@@ -366,7 +365,7 @@ void main() {
             )
             for tgt in (*HERE, "windows", "web"):
                 with self.subTest(target=tgt):
-                    ctx = real_headers.system("windows", self) if tgt == "windows" else contextlib.nullcontext()
+                    ctx = real_headers.for_target(tgt, self)
                     with ctx:
                         r_sys = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
                         self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
@@ -562,7 +561,7 @@ void main() {{
             )
             for tgt in (*HERE, "windows", "web"):
                 with self.subTest(mapped_target=tgt):
-                    ctx = real_headers.system("windows", self) if tgt == "windows" else contextlib.nullcontext()
+                    ctx = real_headers.for_target(tgt, self)
                     with ctx:
                         r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
                         self.assertEqual(r.diagnostics, [], r.diagnostics)

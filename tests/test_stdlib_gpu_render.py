@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from tests import real_headers  # noqa: E402
 from native_macos import live_metal  # noqa: E402
 
 
@@ -914,10 +915,10 @@ void main() {{
             shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
             shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
             for tgt in targets:
-                with self.subTest(pkg="GPU", target=tgt):
+                with self.subTest(pkg="GPU", target=tgt), real_headers.for_target(tgt, self):
                     r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
-                with self.subTest(pkg="Game", target=tgt):
+                with self.subTest(pkg="Game", target=tgt), real_headers.for_target(tgt, self):
                     r_game = build(game_copy, td / f"store_game_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_game.diagnostics, [], r_game.diagnostics)
 

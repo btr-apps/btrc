@@ -6,7 +6,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 import struct
@@ -935,7 +934,7 @@ void main() {
             sys_copy = td / "SystemCopy"
             shutil.copytree(ROOT / "stdlib" / "System", sys_copy)
             for tgt in ("web", "windows"):
-                with (real_headers.system("windows", self) if tgt == "windows" else contextlib.nullcontext()):
+                with self.subTest(target=tgt), real_headers.for_target(tgt, self):
                     res = build(pkg, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"cross-target check failed on target={tgt}: {res.diagnostics}")
                     sys_res = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)

@@ -157,3 +157,8 @@ def system(target: str, test: unittest.TestCase):
                 del os.environ["SDKROOT"]
             else:
                 os.environ["SDKROOT"] = old
+
+
+def for_target(target: str, test: unittest.TestCase):
+    """What a loop over several targets needs for `target`: Windows' headers, and nothing for the others."""
+    return system(target, test) if target == "windows" else contextlib.nullcontext()
