@@ -1,0 +1,25 @@
+//! Memory and CPU time of this process on Windows.
+
+import Library.System.RawWinPseudo;
+
+const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
+
+@inline u64 filetimeUnits(u32 low, u32 high) {
+	return (u64(high) << 32) | u64(low);
+}
+
+/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds.
+(i64, i64, i64) platformProcessUsage() {
+	WinPseudoHandle? process = GetCurrentProcess();
+	if (process == null) {
+		throw PlatformError("GetCurrentProcess", -1);
+	}
+	WinProcessMemoryCounters memory = WinProcessMemoryCounters();
+	u32 size = u32(WinProcessMemoryCounters.byteSize());
+	memory.setCb(size);
+	GetProcessMemoryInfo(process, memory, size);
+
+	var (_, _, kernel, user) = GetProcessTimes(process);
+	u64 units = filetimeUnits(kernel.low, kernel.high) + filetimeUnits(user.low, user.high);
+	return (memory.workingSetSize(), memory.peakWorkingSetSize(), Math.satMul(i64(units), WIN32_NANOS_PER_100NS_UNIT));
+}

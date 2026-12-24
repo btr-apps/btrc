@@ -1,11 +1,11 @@
 //! Package-local POSIX memory-mapping binding convention extending `posix`.
 //!
-//! Maps raw C `void *` addresses used by `mmap`, `munmap`, `fmemopen`, and `snprintf`
-//! onto borrowed `MmapPtr` so read-only memory mapping binds declaratively with zero C shims.
+//! Maps raw C `void *` addresses returned by `mmap` onto a read-only memory handle (`MmapPtr`)
+//! exposing `@realtime` `copyBytesAt`, `readByteAt`, and `rawAddress` with zero `fmemopen` or `snprintf`.
 
 @extends(posix) @reader(c)
 convention posix_mmap;
 
 @map(pattern = "^(?:const\\s+)?void\\s*\\*$", name = "MmapPtr", ownership = "borrowed",
-	rawType = "Address<u8>", cType = "void *", recTag = "*")
+	memory = "readOnly", rawType = "Address<u8>", cType = "void *", recTag = "*")
 handle posix_mmap_ptr;

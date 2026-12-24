@@ -37,7 +37,7 @@ const i64 POWER_MAX_BATTERY_PERCENT = 100;
 }
 
 /// Reads Linux/Android sysfs battery telemetry when present; reports `isSupported = false` otherwise.
-(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
 	(BatteryStatus, u8?, bool, bool, bool)? bat0 = readLinuxBatterySupply("/sys/class/power_supply/BAT0");
 	if (bat0 != null) {
 		return bat0;

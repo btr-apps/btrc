@@ -1,0 +1,7 @@
+//! `posix` for Mach calls. Headers that Apple's interface generator wrote start a function with a word of their own for `extern`.
+
+@extends(posix) @reader(c)
+convention apple_mach;
+
+@syntax("mig_external")
+syntax bare_ignored;
