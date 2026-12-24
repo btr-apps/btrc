@@ -5,6 +5,7 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,16 @@ from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
 
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
+
+
+def declared(file: str, name: str) -> str:
+    """Where the language declares a feature, as an error says it: the file, the line of its first annotation and its
+    name."""
+    lines = (ROOT / "spec" / "language" / file).read_text().splitlines()
+    [line] = [at for at, text in enumerate(lines) if re.match(rf"\w.* {name}[<(]", text)]
+    while lines[line - 1].startswith("@"):
+        line -= 1
+    return f"language/{file}:{line + 1}: '{name}'"
 
 
 class Workspace:

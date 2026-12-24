@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from btrc import jobs
-from test_build import ROOT, Workspace
+from test_build import ROOT, Workspace, declared
 from test_language import Case
 
 ADDED = len((ROOT / "spec" / "language" / "btrc.btrd").read_text().splitlines()) + 2
@@ -100,7 +100,7 @@ class LanguageFilesMore(Case):
                  '\n@irreducible("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @assignTarget names an @lvalue @irreducible",
                  '\n@assignTarget(add)\nvoid bad<T>(T a, T b);\n'),
-                ("language/operators.btrd:52: 'indexSet': 'indexGet' already has an @assignTarget",
+                (f"{declared('operators.btrd', 'indexSet')}: 'indexGet' already has an @assignTarget",
                  '\n@assignTarget(indexGet)\nvoid bad<T>(T a, T b);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': an @assignTarget feature is an expression",
                  '\n@assignTarget(indexGet)\nStatement bad<T>(T a, T b);\n')):
@@ -429,7 +429,7 @@ class LanguageFilesMore(Case):
                 (f"language/btrc.btrd:{ADDED}: 'badHandWord': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
                  '\n@irreducible("badhw a b ... c ...") @handles("throws", guarded = a, handlers = b, cleanup = c)\n'
                  'Statement badHandWord(Block a, Block b, Block c);\n'),
-                ("language/errors.btrd:67: 'tryStatement': a language has one @handles feature",
+                (f"{declared('errors.btrd', 'tryStatement')}: a language has one @handles feature",
                  '\n@irreducible("duph a b ... [[end c]]") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
                  'Statement dupHand(Block a, Catch b, Block c);\n')):
             with self.subTest(expected):
@@ -662,7 +662,7 @@ class LanguageFilesMore(Case):
                  '\n@irreducible("badpf2 x")\nStatement badParamForbidsStr(@forbids("throws") i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'badTrace': @trace goes on a `@memberOf` `Field` parameter",
                  '\n@irreducible("badtr f")\nMember badTrace(@trace Field<i64> f);\n'),
-                ("language/ownership.btrd:9: 'weakDeclare': a language has one @weak variable declaration feature",
+                (f"{declared('ownership.btrd', 'weakDeclare')}: a language has one @weak variable declaration feature",
                  '\n@irreducible("dupw type name = value;") @weak(object)\nStatement dupWeak<T>(Type<T> type, @declares Variable<T> name, T value);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
