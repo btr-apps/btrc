@@ -235,6 +235,35 @@ class Order(Programs):
     def test_what_a_method_is_called_on_is_read_before_its_arguments(self):
         self.shows(RECEIVERS)
 
+    def test_what_is_found_first_ends_once(self):
+        """The result of a call that is put before its statement was taken for one that had ended, whose place in the
+        compiler's memory it had. So it was kept once more."""
+        self.prints(["2010 1"], "Atomic<i64> live = Atomic<i64>(0);", "Shelf b = Shelf(live);", "i64 all = 0;",
+                    "for (i64 i = 0; i < 30; i += 1) { all += once(b); }", 'Console.print(f"{all} {live.get()}");', before="""
+        class Entry {
+            public i64 n;
+            Atomic<i64> live;
+            public Entry(i64 n, Atomic<i64> live) { self.n = n; self.live = live; live.add(1); }
+            ~Entry() { self.live.add(-1); }
+            public bool operator <(Entry other) { return self.n < other.n; }
+        }
+        class Shelf {
+            Atomic<i64> live;
+            Entry entry;
+            public Shelf(Atomic<i64> live) { self.live = live; self.entry = Entry(1, live); }
+            public Entry key { get => Entry(self.entry.n, self.live); }
+            @noThrow public Entry quiet() { return self.entry; }
+            public i64 bump() { self.entry = Entry(self.entry.n + 1, self.live); return self.entry.n; }
+        }
+        i64 two(Entry a, i64 b) { return a.n + b; }
+        i64 of(Entry a, Entry b) { return a.n + b.n; }
+        i64 once(Shelf b) {
+            i64 x = 0;
+            x = (b.key > b.key ? i64(1) : i64(2)) + two(b.quiet(), b.bump()) + of(b.key, b.key);
+            return x;
+        }
+        """)
+
     def test_a_store_to_an_element_keeps_the_list_once(self):
         workspace = self.prints(["12"], "Box b = Box();", "add(b, 0);", "Console.print(b.items[0]);", before=BOX + """
         void add(Box b, i64 at) { b.items[at] += 2; }

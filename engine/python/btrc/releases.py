@@ -202,7 +202,7 @@ def unset(types: Types, place: Core) -> str | None:
     return name if declared and declared[2] else None
 
 
-def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list[tuple[str, str]]]:
+def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
     """What can lose its last reference at each node, by the node's id: a call, whose result does, or
     the name of a type, of which any object can. And the calls whose results the declaration returns,
     and what flows() finds in it.
@@ -227,7 +227,7 @@ def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list
             results += [call for _, value in node.feature.assigns if value is not None
                         for call in fresh(types, node.values[value])]
     results += [call for local in {each for _, names in returned for each in names} for call in got.get(local, ())]
-    found: dict[int, list] = {}
+    found: dict[Core, list] = {}
     fields: set[str | None] = {None}  # those that a constructor has set for the first time
     for index, node in enumerate(nodes):
         feature, ends = node.feature, let_go(checker, node)
@@ -251,7 +251,7 @@ def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list
                     parameter.has("retains") or parameter.has("result") or source(types, node) is not node):
                 ends += fresh(types, value)
         if ends:
-            found[id(node)] = ends
+            found[node] = ends
     return found, results, moved
 
 

@@ -20,7 +20,7 @@ class Tasks(ClosesFlow):
     def __init__(self, checker):
         super().__init__(checker, [], lambda checker, type: (self.has(type), type not in self.names), "")
         self.names = checker.language.tasks
-        self.open: dict[int, set[Local]] = {}  # the variables with such a task after each node, by the node's id
+        self.open: dict[Core, set[Local]] = {}  # the variables with such a task after each node
 
     def has(self, type: str | None) -> bool:
         """Whether a value of a type is a task, or can be one."""
@@ -34,7 +34,7 @@ class Tasks(ClosesFlow):
         return isinstance(receiver, Core | Local) and self.has(receiver.type) and bool(function.get("effects"))
 
     def saw(self, node: Core, env: dict[Local, int] | None) -> None:
-        open = self.open.setdefault(id(node), set())
+        open = self.open.setdefault(node, set())
         open.update(each for each, state in (env or {}).items() if state in UNCLOSED)
 
     def expr(self, node: Core, env: dict[Local, int], consume) -> int | None:
@@ -65,10 +65,10 @@ class Groups:
         self.shares, self.unsafe = lambda type: shares(type) or self.tasks.has(type), unsafe
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = set()
-        self.at_risk: dict[int, str] = {}  # the ids of the nodes with something at risk, each with a text that says so
-        self.busy: dict[int, str] = {}  # the same for those with something in use
+        self.at_risk: dict[Core, str] = {}  # the nodes with something at risk, each with a text that says so
+        self.busy: dict[Core, str] = {}  # the same for those with something in use
         self.used: dict[Local, set[Local]] = {}  # by what a closure for another thread that a variable has, or a thread
-        self.threads: dict[int, Local] = {}  # one for each node that starts one, by the node's id
+        self.threads: dict[Core, Local] = {}  # one for each node that starts one
         self.kept: dict[Local, Word] = {}  # those with a task that something else than a variable has, and where
 
     def check(self, code: Core | list) -> None:
@@ -87,7 +87,7 @@ class Groups:
 
     def named(self, locals: Iterable[Local]) -> str:
         """The first of some variables that the program itself declares, for a message."""
-        text = min(locals, key=lambda each: (each.token < 0, each.token)).text
+        text = min(locals, key=lambda each: (each.token < 0, each.token, each.text)).text
         return f"'{text}'" if text else "this"
 
     def group(self, locals: Iterable[Local]) -> set[Local]:
@@ -156,7 +156,7 @@ class Groups:
                 if to is not None:
                     self.used[to] = has
                 elif has and (shorthand is None or shorthand.kind != self.language.statement_kind):  # it's a part of it
-                    thread = self.threads.setdefault(id(node), Local(self.named(has).strip("'"), "", False))
+                    thread = self.threads.setdefault(node, Local(self.named(has).strip("'"), "", False))
                     self.used[thread] = self.used.get(thread, set()) | self.group(has)
                     if self.tasks.has(node.type):
                         self.own.add(thread)
@@ -168,7 +168,7 @@ class Groups:
                     for thread in has - self.kept.keys():
                         self.used.pop(thread, None)
                 elif kept and value is not receiver and not bound:
-                    threads = [each for each in self.group(has) if each in self.threads.values()]
+                    threads = [each for each in self.threads.values() if each in self.group(has)]
                     self.kept.update((each, node.word) for each in threads)
                     self.own.difference_update(threads if feature.exits else ())
         return reached
@@ -177,18 +177,19 @@ class Groups:
         """Puts what a node has in one group, and says what that means for the node."""
         group = self.group(reached)
         self.groups.update(dict.fromkeys(group, group))
-        places = node.values if node.feature.annotation("lvalue") else [node.values[each] for each in changed(node)]
+        places = [each for at, each in enumerate(node.values) if isinstance(each, Core) and (
+            node.feature.annotation("lvalue") or at in changed(node))]
         for found in (self.at_risk, self.busy):
-            found.update((id(node), found[id(each)]) for each in places if id(each) in found)
+            found.update((node, found[each]) for each in places if each in found)
         if not group <= self.own:
-            self.at_risk[id(node)] = (f": another thread can use {self.named(group - self.own)} too, so leave that to "
+            self.at_risk[node] = (f": another thread can use {self.named(group - self.own)} too, so leave that to "
                                       f"an Atomic, or to {self.send}code")
         for thread in self.threads.values():
             holders = {each for each in self.group([thread]) if self.tasks.has(each.type) and thread not in self.kept}
-            open = holders & self.tasks.open.get(id(node), holders)
+            open = holders & self.tasks.open.get(node, holders)
             used = self.group(self.used.get(thread, ()))
             both, given = used & group, used - self.own if group - self.own else ()  # they may be the same object
             if (both or given) and (open or not holders):
-                self.busy[id(node)] = f": another thread uses {self.named(both or given)}" + (
+                self.busy[node] = f": another thread uses {self.named(both or given)}" + (
                     "" if both else ", which this could change too,") + (
                     f" until {self.named(open)} is joined or ends" if open else ", and no variable has its task")

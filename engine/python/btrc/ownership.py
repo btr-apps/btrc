@@ -126,17 +126,17 @@ def elide_box_struct(body, checker) -> None:
     if not decls:
         return
     uses, escaped = {loc: [] for loc in decls}, set()
-    read_of = {id(n): (n, rl) for n in nodes if (rl := variable(n, True)) in decls}
+    read_of = {n: (n, rl) for n in nodes if (rl := variable(n, True)) in decls}
     for n in nodes:
         escaped.update(c for c in (n.closure or {}).get("captures", ()) if c in decls)
         fi, ri = layout.member_call_parts(n)
         for i, val in enumerate(n.values):
             is_list = isinstance(val, list)
             for v in (val if is_list else (val,)):
-                if isinstance(v, Local) and v in decls and n is not decls[v][0] and id(n) not in read_of:
+                if isinstance(v, Local) and v in decls and n is not decls[v][0] and n not in read_of:
                     loc, rd = v, None
-                elif isinstance(v, Core) and id(v) in read_of:
-                    rd, loc = read_of[id(v)]
+                elif isinstance(v, Core) and v in read_of:
+                    rd, loc = read_of[v]
                 else:
                     continue
                 if not is_list and i == ri and fi is not None and isinstance(n.values[fi], dict):
@@ -266,7 +266,7 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     """Whether what keeps this value takes over a reference that would end here, so that nothing is retained and
     released, and no code runs before the value is stored. That is the variable that a return ends, or the result of
     a call that a declaration, an assignment or a return keeps."""
-    feature, line, after = core.feature, writer.hoisted.get(id(source)), writer.statements[-1][1]
+    feature, line, after = core.feature, writer.hoisted.get(source), writer.statements[-1][1]
     if (returns := parameter.has("result") and writer.moved is not None) and variable(source) is writer.moved:
         return True
     if line not in after:
@@ -315,7 +315,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
         places = [releases.owner(writer.types, core, changed)]
     else:
         places = [releases.owner(writer.types, core, place, False) for place, _ in feature.assigns]
-    kept = next((each for each in places if each and id(each[1]) not in writer.held), None)
+    kept = next((each for each in places if each and each[1] not in writer.held), None)
     if kept is not None and (runs(core if itself else core.values[1:]) or every(core).count(kept[1]) > 1):
         return kept
     written = [each for given in in_order(core) for each in (indexes(given[1]) if given[0].has("lvalue") else [given])]
@@ -333,7 +333,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):
         found.pop()  # it goes before the statement by itself
     for parameter, each in written:
-        if each in found and id(each) not in writer.held and not (itself and each is core.values[changed]):
+        if each in found and each not in writer.held and not (itself and each is core.values[changed]):
             if parameter.takes == "Variable":
                 core.values[feature.parameters.index(parameter)] = each
             return parameter.name, each
@@ -352,11 +352,11 @@ def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
     feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
     kept.become(owner)
     local = Local(name, owner.type, False, True)
-    writer.held[id(owner)] = reading(writer, local, owner.word)
+    writer.held[owner] = reading(writer, local, owner.word)
     made = Core(feature, [local, kept, core], core.word)
     made.type, made.types = core.type, {feature.result: core.type, feature.parameters[0].of: owner.type}
     text = writer.emit_core(made)
-    del writer.held[id(owner)]
+    del writer.held[owner]
     return text
 
 
@@ -382,7 +382,7 @@ def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str
 
 def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[str, int, str]:
     """Wraps a raw `@weak` read expression with its target's atomic weak-load template."""
-    if id(core) != writer.skip_weak_id and not writer.raw_cell and releases.is_weak_expr(writer.types, core):
+    if core is not writer.skip_weak and not writer.raw_cell and releases.is_weak_expr(writer.types, core):
         return fill_weak(writer, "load", core.type, expr=result[0])
     return result
 
@@ -392,12 +392,12 @@ def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     place_idx, val_idx = core.feature.assigns[0]
     left_core = core.values[place_idx]
     val_param, val_core = core.feature.parameters[val_idx], core.values[val_idx]
-    saved_skip, saved_weak = writer.skip_weak_id, writer.in_weak
-    writer.skip_weak_id = id(left_core)
+    saved_skip, saved_weak = writer.skip_weak, writer.in_weak
+    writer.skip_weak = left_core
     try:
         raw_left = writer.emit(left_core)[0]
     finally:
-        writer.skip_weak_id = saved_skip
+        writer.skip_weak = saved_skip
     writer.in_weak = True
     try:
         val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]

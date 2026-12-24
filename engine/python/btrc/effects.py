@@ -213,12 +213,12 @@ def summarize(checker, declaration: Core) -> dict:
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
 
         def at(item: Core) -> str | None:
-            found = reach.at_risk.get(id(item), "")
+            found = reach.at_risk.get(item, "")
             return risk if not limited else found if risk or not found else None
 
         def danger(item: Core) -> str:
             """Why a node can't change what it has, if another thread could use that at the same time."""
-            return reach.busy.get(id(item)) or limited and at(item) or ""
+            return reach.busy.get(item) or limited and at(item) or ""
 
         def call(item: Core, key: tuple) -> None:
             calls.setdefault((*key[:3], key[3] + OWN * (at(item) == ""), *key[4:]), origin(item.word))
@@ -301,7 +301,7 @@ def summarize(checker, declaration: Core) -> dict:
             if (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
                 record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                        is_caught)
-            for key in [key for each in ends.get(id(item), ()) for key in dropped(each)]:
+            for key in [key for each in ends.get(item, ()) for key in dropped(each)]:
                 call(item, key)
             if releases.writes(types, item, new):
                 direct.setdefault(WRITE, origin(item.word))

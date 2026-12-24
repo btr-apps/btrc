@@ -165,8 +165,8 @@ class Control:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
         if self.types[core.type].reference_counted:
-            self.hoisted[id(core)] = self.type(core.type, "release", ref)
-            self.statements[-1][1].append(self.hoisted[id(core)])
+            self.hoisted[core] = self.type(core.type, "release", ref)
+            self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""
 
     def failed(self, token: int) -> str:

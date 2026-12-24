@@ -56,7 +56,7 @@ class Writer(Control):
         self.closure_count, self.env_map, self.boxed_active, self.raw_cell = 0, {}, set(), False
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave, self.fn_entered = [], {}, [], [], False
         self.in_inline, self.in_weak, self.own, self.placed = False, False, own or {}, True
-        self.skip_weak_id, self.current_word, self.struct_info, self.moved = 0, None, None, None
+        self.skip_weak, self.current_word, self.struct_info, self.moved = None, None, None, None
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -159,7 +159,7 @@ class Writer(Control):
             self.current_word = prev_word
 
     def emit_core(self, core: Core) -> tuple[str, int, str]:
-        core = self.held.get(id(core), core)
+        core = self.held.get(core, core)
         if (first := ownership.first(self, core)) is not None:
             return ownership.hold(self, core, *first)
         called = self.target.calls.get(core.feature.name)
@@ -239,7 +239,7 @@ class Writer(Control):
             self.scopes.append([])
         try:
             text = template.fill(lambda slot: self.slot(core, slot)[0])
-            if id(core) != self.skip_weak_id and not self.raw_cell and is_weak_expr(self.types, core):
+            if core is not self.skip_weak and not self.raw_cell and is_weak_expr(self.types, core):
                 return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
             if self.throws(core):
                 return self.hoist_call(core, text)
@@ -356,7 +356,7 @@ class Writer(Control):
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
             # Or a node that reads it, where ownership.first found it before the rest of the node.
-            value = self.held.get(id(value), value).values[0] if isinstance(value, Core) else value
+            value = self.held.get(value, value).values[0] if isinstance(value, Core) else value
             if (parameter.takes == "Variable" and parameter.has("declares")
                     and core.feature.kind in self.target.language.structural
                     and core.feature.kind != self.target.language.top):
@@ -401,7 +401,7 @@ class Writer(Control):
                 for p, v in zip(core.feature.parameters, core.values)))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
-            hoisted = id(source) in self.hoisted or id(value) in self.held
+            hoisted = source in self.hoisted or value in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
