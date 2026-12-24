@@ -415,5 +415,35 @@ class Soundness(Case):
         self.assertIn("sharedMut", str(workspace.build().diagnostics))
 
 
+    # Programs that crashed the compiler or gave C that doesn't compile
+
+    @unittest.expectedFailure  # E0900: 'Type' object has no attribute 'private_names'
+    def test_a_type_without_members_says_so(self):
+        for line, type, name in (('Console.print(i64.parse("5"));', "i64", "parse"), ("Console.print(i64.top);", "i64", "top"),
+                                 ("Console.print(f64.top());", "f64", "top"), ("bool.top = 1;", "bool", "top")):
+            with self.subTest(line):
+                self.assertIn(f"'{type}' has no member '{name}'", self.reports_code("E0101", line))
+        generic = """
+        class Has { public static bool ready() { return true; } }
+        class Asks<R> { public static bool ask() { return %s; } }
+        class Kept extends Asks<Has> {}
+        """
+        for asked, name in (("R.ready()", "ready"), ("R.count > 0", "count")):
+            with self.subTest(asked):
+                self.assertIn(f"'R' has no member '{name}'", self.reports_code("E0101", before=generic % asked))
+
+    @unittest.expectedFailure  # E0900: the C compiler rejected Gallery.Program
+    def test_a_closure_can_be_a_call_that_returns_nothing(self):
+        self.prints(["hello", "3", "42"], "Counter counter = Counter();", "run(() => hello());",
+                    "run(() => counter.add());", "each((n) => counter.add());", "each((n) => Console.print(n));",
+                    "Function<void()> add = () => counter.add();", "add();", "run(() => counter.value = 40);",
+                    "run(() => counter.value += 2);", "Console.print(counter.value);", before="""
+        class Counter { public i64 value = 0; public void add() { self.value += 1; } }
+        void hello() { Console.print("hello"); }
+        void run(Function<void()> work) { work(); }
+        void each(Function<void(i64)> work) { work(3); }
+        """)
+
+
 if __name__ == "__main__":
     unittest.main()
