@@ -219,7 +219,7 @@ def summarize(checker, declaration: Core) -> dict:
         reach = groups.Groups(checker, cache(lambda name: shares(checker, name) or types[name].native),
                               cache(lambda name: shares(checker, name, inside=False)), alone,
                               node is declaration and own["exclusive"] == "result" and not checker.table.native)
-        if limited or checker.has_lambdas or checker.has_exclusive:
+        if limited or checker.has_lambdas or checker.has_exclusive or checker.has_statics:
             reach.check(node)
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
 
@@ -290,6 +290,12 @@ def summarize(checker, declaration: Core) -> dict:
                     nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
                     call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
                 return
+            if feat.effects and "Variable" in feat.declares and item is not node:  # a value that is made at its first use
+                label, forbids = f"{own['name']}.{marked(item, 'declares').text}", list(feat.forbids)
+                nodes.append([label, 0, made := summary(item, forbids, True, "")])
+                if "calls" in made:
+                    inners.append([forbids, made["calls"], "", True])
+                return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and isinstance(v, dict))
                 idx_w = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and p.takes == "Number")
@@ -319,7 +325,10 @@ def summarize(checker, declaration: Core) -> dict:
                                   function["n"], has.arguments.values(), is_caught))
             if weak_effs and feat.assigns and releases.is_weak_expr(types, item.values[feat.assigns[0][0]]):
                 record(weak_effs, item.word, feat.label, is_caught)
-            if (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
+            if layout.made_field(types, item):
+                holder, name = layout.static_name(types, item)
+                call(item, target(holder.module, f"{holder.word}.{name}", 0, (), is_caught))
+            elif (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
                 record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                        is_caught)
             for key in [key for each in ends.get(item, ()) for key in dropped(each)]:

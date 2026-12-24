@@ -79,6 +79,7 @@ class Groups:
         self.shares, self.unsafe = lambda type: shares(type) or self.tasks.has(type), unsafe
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = {*alone}
+        self.fixed: dict[str, Local] = {}  # one for each static field that is made at its first use
         self.fresh: dict[Core, Local] = {}  # what each call gives with @exclusive
         self.lent: set[Local] = set()  # those of them that belong to a guard
         self.handed: dict[Core, set[Local]] = {}  # what each call takes with it, and all that leads there
@@ -173,7 +174,10 @@ class Groups:
                 operands = [(other, has) for other, has in operands if other is not each]
             reached = {each for each in made if self.shares(each.type)}.union(
                 matched, self.reach(values), *(has for _, has in operands))
-            if (field := layout.static_field(self.types, node)) and not field[2] and self.shares(node.type) or (
+            if layout.made_field(self.types, node) and self.shares(node.type):
+                name = layout.static_name(self.types, node)[1]
+                reached.add(self.fixed.setdefault(name, Local(name, "", False)))
+            elif (field := layout.static_field(self.types, node)) and not field[2] and self.shares(node.type) or (
                     node.feature.exits and reached and not any(self.tasks.has(each.type) for each in given)):
                 if self.results is not None and marked(node, "result") is not None:
                     self.results.append((node.word, reached))
@@ -282,7 +286,8 @@ class Groups:
             node.feature.annotation("lvalue") or at in changed(node))]
         for found in (self.at_risk, self.busy):
             found.update((node, found[each]) for each in places if each in found)
-        if not group <= self.own:
+        held = group.intersection(self.fixed.values())
+        if not group <= self.own | held:
             if lent := group & self.lent:
                 raise CheckError(node.word, exclusive.CODE,
                                  f"{self.named(lent)} belongs to a guard, so it can't be stored or returned, and "
@@ -291,6 +296,11 @@ class Groups:
                                       f"an Atomic, or to {self.send}code")
         if why := self.in_use(node, group):
             self.busy[node] = why
+        if held:
+            self.busy[node] = why = f": every thread can have {self.named(held)}, which stays as its first use made it"
+            if node.feature.exits or any(variable(node.values[at]) not in {None, *self.own}
+                                         for at, _ in node.feature.assigns):
+                raise CheckError(node.word, "E0136", f"this can't leave the function{why}")
 
     def in_use(self, node: Core, group: set[Local]) -> str:
         """Why something in a group is in use by a thread when a node runs, or could be."""

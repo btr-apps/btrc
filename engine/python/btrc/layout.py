@@ -2,6 +2,8 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
+import functools
+
 from . import releases
 from .inference import Core
 from .loader import ACCESS, TYPE, VALUE, Language
@@ -305,13 +307,38 @@ def projected(types, core: Core) -> Core | None:
     return None
 
 
-def static_field(types, node: Core) -> list | None:
-    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
+@functools.cache
+def static_init_cat(language: Language, target=None) -> str | None:
+    """Category required by mutable static member variables (for example `staticInit`), if supported."""
+    kinds = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
+    for each in language.features:
+        value = next((p for p in each.parameters if p.takes == "value"), None)
+        if value is not None and not each.effects and each.body is None and each.kind in kinds and "Variable" in each.declares and not any(
+                p.has("declares") and p.takes == "Variable" and p.has("immutable") for p in each.parameters):
+            missing = target is not None and all(emit.partial for emit in target.emits.get(each.name, ()))
+            return None if missing else each.generics.get(value.kind)
+    return None
+
+
+def static_name(types, node: Core) -> tuple:
+    """The type that a node reads a member of on its name, and the name of the member, if it does so."""
     parameters = node.feature.parameters
     name = next((value.text for each, value in zip(parameters, node.values)
-                 if each.takes == "Field" and isinstance(value, Word)), None)
-    owner = name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
+                 if each.takes == "Field" and isinstance(value, Word)), "")
+    return name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"),
+                         None), name
+
+
+def static_field(types, node: Core) -> list | None:
+    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
+    owner, name = static_name(types, node)
     return owner.static_fields.get(name) if isinstance(owner, UserType) else None
+
+
+def made_field(types, node: Core) -> bool:
+    """Whether a node reads a static field that is made at its first use, because its type is no data."""
+    named = static_field(types, node)
+    return named is not None and not named[2] and static_init_cat(types.language) not in types[named[0]].categories
 
 
 def check_assignable(checker, feature: Feature, target: Core, direct: bool = False) -> None:
@@ -326,7 +353,7 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        if named[2] or checker.types[named[0]].reference_counted:  # one that has references could end in another thread
+        if named[2] or checker.types[named[0]].reference_counted or made_field(checker.types, target):
             name = next(value for each, value in zip(ps, target.values) if each.takes == "Field")
             raise CheckError(target.word, "E0108", f"'{name.text}' is " + (
                 "a constant, so it can't be assigned" if named[2] else

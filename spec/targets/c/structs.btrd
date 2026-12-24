@@ -143,6 +143,19 @@ irreducible staticField;
 	staticDecls = "extern {type} {enclosing}__{name};")
 irreducible staticField;
 
+// Made in a function of its own the first time that anyone reads it.
+@when(T, referenceCounted)
+@emit("", statics = "{type} *{enclosing}__{name}__made__(void) {{\n\tstatic _Atomic int32_t state__ = 0;\n\tstatic _Thread_local bool mine__ = false;\n\tstatic {type} made__;\n\tif (atomic_load_explicit(&state__, memory_order_acquire) != 3 && {helper.firstUse}(&state__, &mine__)) {{\n\t\tmade__ = {T.into}({helper.program}, {T.keep}({value}));\n\t\t{helper.firstUseOver}(&state__, &mine__);\n\t}}\n\treturn &made__;\n}}",
+	staticsCleanup = "{type} *{enclosing}__{name}__made__(void) {{\n\tstatic _Atomic int32_t state__ = 0;\n\tstatic _Thread_local bool mine__ = false;\n\tstatic {type} made__;\n\tif (atomic_load_explicit(&state__, memory_order_acquire) != 3 && {helper.firstUse}(&state__, &mine__)) {{\n\t\t{before:\n}\n\t\tmade__ = {T.into}({helper.program}, {T.keep}({value}));\n\t\t{cleanup:\n}\n\t\t{helper.firstUseOver}(&state__, &mine__);\n\t}}\n\treturn &made__;\n}}",
+	staticDecls = "{type} *{enclosing}__{name}__made__(void);\n#define {enclosing}__{name} (*{enclosing}__{name}__made__())")
+@include("stdatomic.h", "stdbool.h", "stdint.h")
+irreducible madeField;
+@emit("", statics = "{type} *{enclosing}__{name}__made__(void) {{\n\tstatic _Atomic int32_t state__ = 0;\n\tstatic _Thread_local bool mine__ = false;\n\tstatic {type} made__;\n\tif (atomic_load_explicit(&state__, memory_order_acquire) != 3 && {helper.firstUse}(&state__, &mine__)) {{\n\t\tmade__ = {value};\n\t\t{helper.firstUseOver}(&state__, &mine__);\n\t}}\n\treturn &made__;\n}}",
+	staticsCleanup = "{type} *{enclosing}__{name}__made__(void) {{\n\tstatic _Atomic int32_t state__ = 0;\n\tstatic _Thread_local bool mine__ = false;\n\tstatic {type} made__;\n\tif (atomic_load_explicit(&state__, memory_order_acquire) != 3 && {helper.firstUse}(&state__, &mine__)) {{\n\t\t{before:\n}\n\t\tmade__ = {value};\n\t\t{cleanup:\n}\n\t\t{helper.firstUseOver}(&state__, &mine__);\n\t}}\n\treturn &made__;\n}}",
+	staticDecls = "{type} *{enclosing}__{name}__made__(void);\n#define {enclosing}__{name} (*{enclosing}__{name}__made__())")
+@include("stdatomic.h", "stdbool.h", "stdint.h")
+irreducible madeField;
+
 @when(T, struct, vector, matrix, array, class) @emit("{name}", init = "{name}__init")
 irreducible read;
 
