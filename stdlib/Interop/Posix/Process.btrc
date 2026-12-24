@@ -39,7 +39,7 @@ public string hostName() {
 	while (len < buf.length && buf[len] != 0) {
 		len += 1;
 	}
-	return string.fromBytes(buf, len);
+	return string.fromSystemBytes(buf, len);
 }
 
 /// Reads an environment variable, returning `null` if unset.

@@ -111,9 +111,7 @@ struct Slot {
 				return "list";
 			case SlotKind.Map:
 				return "map";
-			case SlotKind.Closure:
-				return "function";
-			case SlotKind.Native:
+			case SlotKind.Closure, SlotKind.Native:
 				return "function";
 			default:
 				return "null";

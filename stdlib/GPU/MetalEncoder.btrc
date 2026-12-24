@@ -347,14 +347,14 @@ class MetalEncoder {
 				MetalEncoder.sendSampler(enc, kind, self.objects.sampler(Handle<GpuSampler>(id)), u64(binding - GPU_BIND_SAMPLERS));
 			} else if (binding >= GPU_BIND_TEXTURES) {
 				MetalEncoder.sendTexture(enc, kind, self.objects.texture(Handle<GpuTexture>(id)).live(), u64(binding - GPU_BIND_TEXTURES));
-			} else if (binds.pushMemory(binding) >= 0) {
-				self.sendBytes(enc, kind, cmdBuf.pushPayloadAt(i32(binds.pushMemory(binding))), u64(binding));
+			} else if (binds.places[binding].pushMemory >= 0) {
+				self.sendBytes(enc, kind, cmdBuf.pushPayloadAt(i32(binds.places[binding].pushMemory)), u64(binding));
 			} else if ((changed & bindingBit(binding)) == 0) {
-				MetalEncoder.sendOffset(enc, kind, u64(binds.offsets[binding]), u64(binding));
+				MetalEncoder.sendOffset(enc, kind, u64(binds.places[binding].offset), u64(binding));
 			} else {
 				MetalBufferEntry buffer = self.objects.buffer(Handle<GpuBuffer>(id));
 				self.batch.use(buffer);
-				MetalEncoder.sendBuffer(enc, kind, buffer.buffer, u64(binds.offsets[binding]), u64(binding));
+				MetalEncoder.sendBuffer(enc, kind, buffer.buffer, u64(binds.places[binding].offset), u64(binding));
 			}
 		}
 	}

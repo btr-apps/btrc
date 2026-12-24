@@ -5,15 +5,11 @@ import Library.System.SignalTable;
 
 /// Placeholder `@closes` child process handle on WebAssembly where OS subprocesses are unavailable.
 class PlatformChildProcess {
-	private bool closedFlag = true;
+	const i32 pid = 0;
+	const bool isClosed = true;
+	const i32 terminationSignal = 0;
 
 	PlatformChildProcess() {}
-
-	@inline @realtime i32 pid { get => 0; }
-
-	@inline @realtime bool isClosed { get => self.closedFlag; }
-
-	@inline @realtime i32 terminationSignal { get => 0; }
 
 	i32 wait() {
 		throw PlatformError("ChildProcess.wait", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
@@ -27,9 +23,7 @@ class PlatformChildProcess {
 		throw PlatformError("ChildProcess.kill", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
 	}
 
-	@closes @noThrow void close() {
-		self.closedFlag = true;
-	}
+	@closes @noThrow void close() {}
 }
 
 PlatformError webNoProcessIdentity(string op) {
