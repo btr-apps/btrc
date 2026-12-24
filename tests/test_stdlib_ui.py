@@ -220,7 +220,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.Core.Reactive.Reactive;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.ThemeCatalog;
@@ -335,7 +335,8 @@ void main() {
         lines = self._run_ui_prog("""import Library.System.WorkScheduler;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.{PanZoom, Rect};
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
@@ -370,8 +371,8 @@ void main() {
 	bool millionOk = bound > 0 && bound <= 25 && pool.totalMountedCount <= 25 && Math.absFloat(rel999500.y) < 1.0 && rel999500.height == 32.0 && pinMovedOff;
 
 	// PanZoom2D camera anchor invariance + value-struct copy independence & plain POD storage.
-	Camera2D cam = Camera2D(10.0, 20.0, 1.0);
-	Camera2D camCopy = cam;
+	PanZoom cam = PanZoom(10.0, 20.0, 1.0);
+	PanZoom camCopy = cam;
 	camCopy.panBy(99.0, 99.0);
 	var (wbx, wby) = cam.viewportToWorld(200.0, 150.0);
 	cam.zoomAt(2.5, 200.0, 150.0);
@@ -605,7 +606,7 @@ void main() {
 import Library.Core.Data.JSON;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
 import Library.UI.IconCatalog;
 import Library.UI.Layouts.AlertDialog;
 import Library.UI.Layouts.ColumnGrid;
@@ -836,7 +837,8 @@ void main() {
         """Compiles, links, and runs live macOS AppKitBackend: NSSwitch, NSVisualEffectView+NSAppearance, NSScrollView, BtrcUiFlippedView, CATransaction setFrame: (zero Auto Layout)."""
         lines = self._run_ui_prog("""import Library.UI.Backends.AppKitBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;

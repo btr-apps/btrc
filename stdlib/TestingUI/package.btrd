@@ -3,6 +3,7 @@
 package Library.Testing.UI;
 
 dependency Library.Core;
+dependency Library.Geometry;
 dependency Library.System;
 dependency Library.Net;
 dependency Library.Image;

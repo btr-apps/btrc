@@ -9,7 +9,6 @@ import Library.Testing.QaTables;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 

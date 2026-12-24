@@ -13,7 +13,7 @@ from pathlib import Path
 
 from test_net_limits import KILL_AFTER, LimitsTestCase
 
-TABLE = Path(__file__).resolve().parents[1] / "stdlib" / "Crypto" / "tables" / "nist_points.btrd"
+TABLE = Path(__file__).resolve().parents[1] / "stdlib" / "Crypto" / "NistPoints.btrc"
 
 Point = tuple[int, int] | None
 
@@ -137,20 +137,18 @@ class TestArithmetic(LimitsTestCase):
         return edges + [pick.randrange(1, curve.n) for _ in range(12)]
 
     def test_the_table_of_base_points(self) -> None:
-        rows = re.findall(r'@row\("(p\d+)", at = (\d+), (.*)\) row', TABLE.read_text())
-        self.assertEqual(len(rows), 60)
         for curve in (P256, P384):
-            limbs, step, found = curve.bytes // 8, curve.bytes, 0
-            for name, at, text in rows:
-                if name == curve.name:
-                    side, choice = divmod(int(at), 16)
-                    self.assertTrue(side in (0, 1) and choice)
-                    point = curve.times(sum(2**(step * (side + 2 * j)) for j in range(4) if choice >> j & 1), curve.g)
-                    assert point is not None
-                    wanted = [(value << 64 * limbs) % curve.p >> 64 * i & 2**64 - 1 for value in point for i in range(limbs)]
-                    self.assertEqual([int(limb, 16) for limb in re.findall(r"= (0x\w+)", text)], wanted, (name, at))
-                    found += 1
-            self.assertEqual(found, 30)
+            limbs, step = curve.bytes // 8, curve.bytes
+            table = re.search(rf"const u64\[32\]\[{2 * limbs}\] {curve.name.upper()}_POINTS = \[(.*?)\n\];", TABLE.read_text(), re.S)
+            assert table is not None
+            rows = [[int(limb, 16) for limb in row.split(",")] for row in re.findall(r"\[(.*?)\]", table[1])]
+            self.assertEqual(len(rows), 32)
+            for at, row in enumerate(rows):
+                side, choice = divmod(at, 16)
+                point = curve.times(sum(2**(step * (side + 2 * j)) for j in range(4) if choice >> j & 1), curve.g) if choice else (0, 0)
+                assert point is not None
+                wanted = [(value << 64 * limbs) % curve.p >> 64 * i & 2**64 - 1 for value in point for i in range(limbs)]
+                self.assertEqual(row, wanted, (curve.name, at))
 
     def test_multiples_of_points(self) -> None:
         cases, wanted = [], []
