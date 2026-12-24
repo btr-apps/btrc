@@ -298,7 +298,7 @@ irreducible catchClause;
 	hoistVoid = "{before}{expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
 	hoistValue = "{before}{ret} call__{n} = {expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
 	failed = "{helper.failed}()", never = "0", known = "{expr}__fails__",
-	flag = "_Bool failed__{n} = 0;\n", flagged = "failed__{n}",
+	flag = "_Bool failed__{n} = 0; ", flagged = "failed__{n}",
 	hoistRef = "call__{n}",
 	hoistEmpty = "(void)0",
 	unwindReturn = "{cleanup:\n}\nreturn ({ret}){{ 0 }};",
@@ -574,7 +574,7 @@ helper entryFinish;
 helper entryStart;
 
 @emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\t(void)setvbuf(stdout, NULL, _IONBF, 0);\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
 @include("stddef.h", "stdint.h", "stdio.h")
 irreducible mainExit;
 
