@@ -332,9 +332,9 @@ annotation namedArgument;
 @on(feature)
 annotation inline;
 
-/// Who can use what the code in this feature declares. With @public, every package can. With
-/// @private, only the type it is a member of can. A declaration in neither is for its own
-/// package, which can be in at most one of them. One that a file is a list of declares a name.
+/// Who can use what the code in this feature declares, or what the declaration does that has this feature as a word.
+/// With @public, every package can. With @private, only the type it is a member of can. A declaration in neither is for
+/// its own package, and none is in both. One that a file is a list of declares a name.
 @on(feature)
 annotation public;
 

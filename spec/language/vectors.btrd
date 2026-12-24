@@ -344,7 +344,7 @@ Effect dspEffect();
 /// Optional `public` export marker on a `@gpu(...)` entry point.
 node GpuExport;
 
-@irreducible("public")
+@irreducible("public") @public
 GpuExport gpuPublic();
 
 /// A GPU shader entry-point parameter (host-shareable value or storage buffer only: no heap objects or `bool`).

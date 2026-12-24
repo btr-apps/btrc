@@ -79,7 +79,9 @@ public class CpuRun implements ILoopItems {
 
 	public CpuRun(ICpuTextures textures) {
 		CpuTextureReader reader = CpuTextureReader(textures);
-		self.textures = (Address<u32> ask) => { reader.answer(ask); };
+		self.textures = (Address<u32> ask) => {
+			reader.answer(ask);
+		};
 	}
 
 	/// Gives a slot its memory, until it gets another one. The caller keeps it for as long as the run takes.

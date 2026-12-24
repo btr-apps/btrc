@@ -128,7 +128,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
     takes = [each.takes for each in feature.parameters]
     access = [name for name in ACCESS if ann(name) is not None]
-    if len(access) > 1 or (access and not declares and "code" not in takes):
+    if len(access) > 1 or (access and takes and not declares and "code" not in takes):
         raise LanguageError(f"{where}: a feature has one of @{ACCESS[0]} and @{ACCESS[1]}, for what its code declares")
     if ann("inline") is not None and "code" not in takes:
         raise LanguageError(f"{where}: @inline goes on a feature that wraps a declaration")
