@@ -11,13 +11,12 @@ import Library.System.MappedFile;
 /// How large a GGUF header may be unless the caller says otherwise (`256` MiB). It holds the vocabulary.
 public const i64 GGUF_MAX_HEADER_BYTES = 268435456;
 
-/// The most keys, array items and tensors that a header may have together. Each of them takes an object of its own, unlike the
-/// numbers of an array. The largest vocabularies need about a million.
-const i64 GGUF_MAX_VALUES = 4194304;
+/// The most keys, tensors and arrays in arrays that a header may have together. Each of them takes an object of its own, unlike
+/// the numbers and texts of an array. The largest models have a few thousand.
+const i64 GGUF_MAX_VALUES = 262144;
 
-/// The least bytes that a text takes, which is its length, and an array, which has a type and a length. A key has an empty
-/// name, a type and one byte, and a tensor an empty name, no dimensions, a type and an offset.
-const i64 GGUF_LEAST_TEXT_BYTES = 8;
+/// The least bytes that an array takes, which has a type and a length. A key has an empty name, a type and one byte, and a
+/// tensor an empty name, no dimensions, a type and an offset.
 const i64 GGUF_LEAST_ARRAY_BYTES = 12;
 const i64 GGUF_LEAST_KEY_BYTES = 13;
 const i64 GGUF_LEAST_TENSOR_BYTES = 24;
@@ -40,8 +39,8 @@ const i64 GGUF_DEFAULT_ALIGNMENT = 32;
 /// Maximum accepted GGUF alignment (`65536` bytes).
 const i64 GGUF_MAX_ALIGNMENT = 65536;
 
-/// A value of a GGUF header. An array of numbers is `Numbers`, and one of texts or of arrays is `Array`.
-public enum GgufValue { UInt8(u8 v), Int8(i8 v), UInt16(u16 v), Int16(i16 v), UInt32(u32 v), Int32(i32 v), Float32(f32 v), Bool(bool v), String(string v), Array(Vector<GgufValue> items), Numbers(GgufNumbers items), UInt64(u64 v), Int64(i64 v), Float64(f64 v) }
+/// A value of a GGUF header. An array is `Numbers`, `Texts`, or `Array` if arrays are in it.
+public enum GgufValue { UInt8(u8 v), Int8(i8 v), UInt16(u16 v), Int16(i16 v), UInt32(u32 v), Int32(i32 v), Float32(f32 v), Bool(bool v), String(string v), Array(Vector<GgufValue> items), Numbers(GgufNumbers items), Texts(GgufTexts items), UInt64(u64 v), Int64(i64 v), Float64(f64 v) }
 
 /// The numbers of an array in a GGUF header, as the file has them.
 public class GgufNumbers {
@@ -97,6 +96,28 @@ public class GgufNumbers {
 			default:
 				throw InvalidArgumentError("this type isn't a number");
 		}
+	}
+}
+
+/// The texts of an array in a GGUF header, such as a vocabulary, as the file has them.
+public class GgufTexts {
+	/// Each text's length and then its bytes, and where the length is.
+	MemoryRange<u8> bytes;
+	MemoryRange<i64> starts;
+
+	GgufTexts(MemoryRange<u8> bytes, MemoryRange<i64> starts) {
+		self.bytes = bytes;
+		self.starts = starts;
+	}
+
+	/// How many texts there are.
+	@inline @realtime public i64 length { get => self.starts.length; }
+
+	/// One text. This makes it, so keep it if it's needed again.
+	public string operator [](i64 index) {
+		i64 start = self.starts[index];
+		i64 count = i64(CodecOps.readU64LE(self.bytes, start));
+		return string.fromBytes(self.bytes.slice(start + 8, count), count);
 	}
 }
 
@@ -248,7 +269,7 @@ class HeaderReader {
 	BinaryReader piece;
 	i64 pieceStart = 0;
 	i64 limit;
-	/// How many keys, array items and tensors it has so far.
+	/// How many keys, tensors and arrays in arrays it has so far.
 	i64 values = 0;
 
 	/// A header of at most `maxBytes` bytes.
@@ -277,6 +298,30 @@ class HeaderReader {
 		return self.piece;
 	}
 
+	/// Goes on after the next `count` bytes.
+	private void skip(i64 count) {
+		if (count <= self.piece.remaining) {
+			self.piece.skip(count);
+			return;
+		}
+		self.pieceStart = self.position + count;
+		self.piece = BinaryReader(MemoryRange.allocate<u8>(0));
+	}
+
+	/// The next `count` texts, each of them a length and that many bytes.
+	GgufTexts texts(u64 count) {
+		self.require(count, 8);
+		i64 start = self.position;
+		MemoryRange<i64> starts = MemoryRange.allocate<i64>(i64(count));
+		for (i64 i = 0; i < starts.length; i += 1) {
+			starts[i] = self.position - start;
+			u64 length = self.next(8).readU64LE();
+			self.require(length, 1);
+			self.skip(i64(length));
+		}
+		return GgufTexts(self.source.read(start, self.position - start), starts);
+	}
+
 	/// Refuses a list of `count` items, each of at least `itemBytes` bytes, that the rest of the header can't hold.
 	void require(u64 count, i64 itemBytes) {
 		if (count <= u64(self.remaining / itemBytes)) {
@@ -288,10 +333,10 @@ class HeaderReader {
 		throw FormatError("GGUF: the file ends inside its header");
 	}
 
-	/// The same for keys, array items and tensors, of which the header may have at most `GGUF_MAX_VALUES`.
+	/// The same for keys, tensors and arrays in arrays, of which the header may have at most `GGUF_MAX_VALUES`.
 	void requireValues(u64 count, i64 itemBytes) {
 		if (count > u64(GGUF_MAX_VALUES - self.values)) {
-			throw FormatError(f"GGUF: the header has more than {GGUF_MAX_VALUES} keys, array items and tensors");
+			throw FormatError(f"GGUF: the header has more than {GGUF_MAX_VALUES} keys, tensors and arrays in arrays");
 		}
 		self.values += i64(count);
 		self.require(count, itemBytes);
@@ -335,7 +380,10 @@ public class GgufCodec {
 			i64 length = i64(count) * itemWidth;
 			return GgufValue.Numbers(GgufNumbers(itemType, header.next(length).readBytes(length)));
 		}
-		header.requireValues(count, itemType == GgufValueType.String ? GGUF_LEAST_TEXT_BYTES : GGUF_LEAST_ARRAY_BYTES);
+		if (itemType == GgufValueType.String) {
+			return GgufValue.Texts(header.texts(count));
+		}
+		header.requireValues(count, GGUF_LEAST_ARRAY_BYTES);
 		Vector<GgufValue> items = Vector<GgufValue>(i64(count));
 		for (i64 i = 0; i < i64(count); i += 1) {
 			items.push(GgufCodec.readValue(header, itemType, depth + 1));
