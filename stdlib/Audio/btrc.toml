@@ -262,18 +262,17 @@ module = "Library.Audio.Devices.RawAlsa"
 os = ["linux"]
 conventions = "linux_audio"
 conventions-file = "Devices/linux_audio.btrd"
-sdk-header = ["alsa/asoundlib.h", "threads.h"]
+sdk-header = ["alsa/asoundlib.h"]
 symbols = [
 	"snd_card_next", "snd_ctl_open", "snd_ctl_close", "snd_ctl_card_info_malloc", "snd_ctl_card_info_free",
 	"snd_ctl_card_info", "snd_ctl_card_info_get_name", "snd_pcm_open", "snd_pcm_close", "snd_pcm_hw_params_malloc",
 	"snd_pcm_hw_params_free", "snd_pcm_hw_params_any", "snd_pcm_hw_params_set_access", "snd_pcm_hw_params_set_format",
 	"snd_pcm_hw_params_set_channels_near", "snd_pcm_hw_params_set_rate_near", "snd_pcm_hw_params_set_period_size_near",
-	"snd_pcm_hw_params_get_rate", "snd_pcm_hw_params_get_rate_min", "snd_pcm_hw_params_get_rate_max",
-	"snd_pcm_hw_params_get_period_size", "snd_pcm_hw_params_get_period_size_min", "snd_pcm_hw_params_get_period_size_max",
-	"snd_pcm_hw_params_get_channels", "snd_pcm_hw_params_get_channels_max",
+	"snd_pcm_hw_params_get_rate", "snd_pcm_hw_params_get_period_size",
+	"snd_pcm_hw_params_get_channels_max", "snd_pcm_hw_params_set_buffer_size_near",
 	"snd_pcm_hw_params", "snd_pcm_prepare", "snd_pcm_start", "snd_pcm_drop", "snd_pcm_wait", "snd_pcm_recover",
 	"snd_pcm_writei", "snd_pcm_readi", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
-	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE", "thrd_current", "thrd_join", "thrd_yield",
+	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE",
 ]
 
 [native.bindings.overrides]
@@ -290,35 +289,17 @@ snd_pcm_hw_params_set_channels_near = { status = "negative", parameters = { arg2
 snd_pcm_hw_params_set_rate_near = { status = "negative", parameters = { arg2 = "inout", arg3 = "nullable_raw_buffer" } }
 snd_pcm_hw_params_set_period_size_near = { status = "negative", parameters = { arg2 = "inout", arg3 = "nullable_raw_buffer" } }
 snd_pcm_hw_params_get_rate = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
-snd_pcm_hw_params_get_rate_min = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
-snd_pcm_hw_params_get_rate_max = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
 snd_pcm_hw_params_get_period_size = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
-snd_pcm_hw_params_get_period_size_min = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
-snd_pcm_hw_params_get_period_size_max = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
-snd_pcm_hw_params_get_channels = { status = "negative", parameters = { arg1 = "out" } }
+snd_pcm_hw_params_set_buffer_size_near = { status = "negative", parameters = { arg2 = "inout" } }
 snd_pcm_hw_params_get_channels_max = { status = "negative", parameters = { arg1 = "out" } }
 snd_pcm_hw_params = { status = "negative" }
-snd_pcm_prepare = { status = "negative" }
-snd_pcm_start = { status = "negative" }
-snd_pcm_drop = { status = "negative" }
+snd_pcm_prepare = { status = "none", realtime = true }
+snd_pcm_start = { status = "none", realtime = true }
+snd_pcm_drop = { status = "none", realtime = true }
 snd_pcm_wait = { status = "none", realtime = true }
 snd_pcm_recover = { status = "none", realtime = true }
-thrd_join = { status = "none", parameters = { arg1 = "nullable_raw_buffer" } }
 snd_pcm_writei = { status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
 snd_pcm_readi = { status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
-
-[[native.bindings.records]]
-name = "AlsaThreadId"
-c-type = "thrd_t"
-fields = []
-
-[[native.bindings.callbacks]]
-name = "AlsaWorkerCb"
-c-result = "int"
-result = "i32"
-closed-value = "0"
-params = [{ name = "arg", c-type = "void *", role = "context" }]
-calls = [{ name = "spawnAlsaThread", symbol = "thrd_create", fn = "__func", ctx = "__arg", fn-c-type = "thrd_start_t" }]
 
 [[native.bindings]]
 module = "Library.Audio.Devices.RawPipeWire"
@@ -332,6 +313,7 @@ sdk-header = [
 symbols = [
 	"pw_init", "pw_thread_loop_new", "pw_thread_loop_destroy", "pw_thread_loop_start",
 	"pw_thread_loop_stop", "pw_thread_loop_lock", "pw_thread_loop_unlock", "pw_thread_loop_get_loop",
+	"pw_thread_loop_signal", "pw_thread_loop_timed_wait",
 	"pw_properties_new_string", "pw_stream_new_simple", "pw_stream_destroy", "pw_stream_connect",
 	"pw_stream_set_active", "pw_stream_get_time_n", "pw_stream_dequeue_buffer", "pw_stream_queue_buffer",
 	"spa_format_audio_raw_build", "PW_VERSION_STREAM_EVENTS", "PW_ID_ANY", "SPA_DIRECTION_OUTPUT",
@@ -344,6 +326,12 @@ parameters = { arg0 = "nullable_raw_buffer", arg1 = "nullable" }
 
 [native.bindings.overrides.pw_thread_loop_start]
 status = "negative"
+
+[native.bindings.overrides.pw_thread_loop_signal]
+realtime = true
+
+[native.bindings.overrides.pw_thread_loop_timed_wait]
+status = "none"
 
 [native.bindings.overrides.pw_stream_new_simple]
 parameters = { arg2 = "nullable", arg4 = "nullable_callback_ctx:PwProcessCallback" }

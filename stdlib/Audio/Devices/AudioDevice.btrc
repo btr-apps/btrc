@@ -109,6 +109,9 @@ public class AudioStreamConfig {
 }
 
 /// Real-time audio render/capture callback contract (`@dsp`: zero heap allocations, locks, I/O, or throws).
+///
+/// Both methods run on the device's audio thread, so state shared with other threads goes through atomics or a
+/// wait-free ring.
 public interface IAudioRenderCallback {
 	/// Fills `outLeft[0..frames)` and `outRight[0..frames)` on the audio thread (`@dsp`).
 	@dsp void render(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames);

@@ -1,63 +1,310 @@
-//! Linux PipeWire (`pipewire/pipewire.h`) audio backend with real-time `pw_thread_loop`,
-//! `@realtime` dequeue/render/queue callbacks, SPA audio format pods, and ALSA fallback.
+//! Linux PipeWire (`pipewire/pipewire.h`) audio backend, with ALSA for machines that run no PipeWire daemon.
+//!
+//! A stream's `process` callback runs on PipeWire's realtime data thread. The graph's rate and quantum come from
+//! the running graph.
 
 import Library.Audio.Devices.AlsaBackend;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.RawPipeWire;
+import Library.Audio.Devices.StereoBlock;
 
-const i64 PW_POD_SCRATCH_BYTES = 1024;
+const i64 FORMAT_POD_BYTES = 1024;
+const i32 STEREO = 2;
 
-/// Preallocated real-time render state shared with PipeWire's `@realtime` `process` callback.
-class PipeWireRenderState {
-	public PwStream? stream = null;
-	public IAudioRenderCallback callback;
-	public AudioStreamDirection direction;
-	public i32 channels;
-	public MemoryRange<f32> renderL;
-	public MemoryRange<f32> renderR;
-	public MemoryRange<f32> interleaved;
-	public MemoryRange<u8> interleavedBytes;
-	public i64 maxFrames;
-	public Atomic<i64> callbackCounter;
-	public Atomic<i64> xrunCounter;
+/// Seconds the timing probe waits for each graph cycle, and how many it waits for; a suspended sink needs a few.
+const i32 PROBE_WAIT_SECONDS = 1;
+const i64 PROBE_CYCLES = 8;
 
-	public PipeWireRenderState(IAudioRenderCallback callback, AudioStreamDirection direction, i64 maxFrames, i32 channels) {
-		self.callback = callback;
-		self.direction = direction;
-		i32 ch = channels > 0 ? channels : 2;
-		self.channels = ch;
-		self.maxFrames = maxFrames;
-		self.renderL = MemoryRange.allocate<f32>(maxFrames);
-		self.renderR = MemoryRange.allocate<f32>(maxFrames);
-		MemoryRange<f32> inter = MemoryRange.allocate<f32>(maxFrames * i64(ch));
-		self.interleaved = inter;
-		self.interleavedBytes = inter.asBytes();
-		self.callbackCounter = Atomic<i64>(0);
-		self.xrunCounter = Atomic<i64>(0);
+/// Largest slice given to the render callback while the graph's quantum isn't known yet.
+const i64 FALLBACK_SLICE_FRAMES = 1024;
+
+/// Device ID of the graph's default sink and source.
+string pipeWireDeviceId() {
+	return "pipewire:default";
+}
+
+/// Thrown when no PipeWire daemon accepts the connection.
+public class PipeWireUnavailableError extends StateError {
+	public PipeWireUnavailableError(string text) {
+		super(text);
 	}
 }
 
-/// Live Linux PipeWire `pw_stream` + `pw_thread_loop` stream (`@closes`, `@realtime` process callback).
+/// What one stream asks of the graph; zero leaves the rate or the quantum to the graph.
+struct PipeWireRequest {
+	public bool isInput = false;
+	public i32 channels = 0;
+	public f64 sampleRate = 0.0;
+	public i64 quantumFrames = 0;
+
+	public PipeWireRequest(bool isInput, i32 channels, f64 sampleRate, i64 quantumFrames) {
+		self.isInput = isInput;
+		self.channels = channels;
+		self.sampleRate = sampleRate;
+		self.quantumFrames = quantumFrames;
+	}
+}
+
+/// One client connection: its loop thread, its stream and the callback the stream calls.
+class PipeWireLink {
+	public PwThreadLoop? loop = null;
+	public PwStream? stream = null;
+	PwStreamEvents? events = null;
+	public PwProcessCallback? process;
+
+	public PipeWireLink(@closes PwProcessCallback process) {
+		self.process = process;
+	}
+
+	~PipeWireLink() {
+		self.dispose();
+	}
+
+	private static string properties(PipeWireRequest request) {
+		string base = f"media.type=Audio media.category={request.isInput ? "Capture" : "Playback"} media.role=Production";
+		if (request.quantumFrames <= 0 || request.sampleRate <= 0.0) {
+			return base;
+		}
+		return f"{base} node.latency={request.quantumFrames}/{i64(Math.round(request.sampleRate))}";
+	}
+
+	/// Creates the stream and connects it. The caller disposes the link when this throws.
+	public void connect(PipeWireRequest request, u32 flags) {
+		PwThreadLoop? newLoop = pw_thread_loop_new("btrc-audio", null);
+		self.loop = newLoop;
+		PwProcessCallback? callback = self.process;
+		if (newLoop == null || callback == null) {
+			throw PipeWireUnavailableError("PipeWire: could not create a thread loop");
+		}
+		PwStreamEvents handlers = PwStreamEvents();
+		handlers.setVersion(u32(PW_VERSION_STREAM_EVENTS()));
+		handlers.setProcess(callback);
+		self.events = handlers;
+		PwLoop? inner = pw_thread_loop_get_loop(newLoop);
+		if (inner == null) {
+			throw PipeWireUnavailableError("PipeWire: the thread loop has no loop");
+		}
+		PwStream? newStream = pw_stream_new_simple(inner, "btrc-audio", pw_properties_new_string(PipeWireLink.properties(request)), handlers, callback);
+		self.stream = newStream;
+		if (newStream == null) {
+			throw PipeWireUnavailableError("PipeWire: could not create a stream");
+		}
+		SpaPodBuilder builder = SpaPodBuilder();
+		builder.setData(MemoryRange.allocate<u8>(FORMAT_POD_BYTES));
+		SpaAudioInfoRaw format = SpaAudioInfoRaw();
+		format.setFormat(u32(SPA_AUDIO_FORMAT_F32()));
+		format.setChannels(u32(request.channels));
+		format.setRate(u32(Math.round(request.sampleRate)));
+		SpaPod? pod = spa_format_audio_raw_build(builder, u32(SPA_PARAM_EnumFormat()), format);
+		if (pod == null) {
+			throw StateError("PipeWire: could not describe the stream format");
+		}
+		SpaPodArray parameters = SpaPodArray(1);
+		parameters.set(0, pod);
+		i32 direction = request.isInput ? i32(SPA_DIRECTION_INPUT()) : i32(SPA_DIRECTION_OUTPUT());
+		try {
+			pw_stream_connect(newStream, direction, u32(PW_ID_ANY()), flags | u32(PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS()), parameters, 1);
+		} catch (PlatformError e) {
+			throw PipeWireUnavailableError(f"PipeWire: no daemon accepted the connection ({e.code})");
+		}
+		pw_thread_loop_start(newLoop);
+	}
+
+	/// Joins the loop thread, destroys the stream, which waits for the data thread to leave `process`, then closes
+	/// the callback.
+	@noThrow public void dispose() {
+		PwThreadLoop? endingLoop = self.loop;
+		PwStream? endingStream = self.stream;
+		PwProcessCallback? endingProcess = self.process;
+		self.loop = null;
+		self.stream = null;
+		self.process = null;
+		if (endingLoop != null) {
+			try {
+				pw_thread_loop_stop(endingLoop);
+			} catch (IError ignored) {}
+		}
+		if (endingStream != null) {
+			endingStream.close();
+		}
+		self.events = null;
+		if (endingProcess != null) {
+			endingProcess.close();
+		}
+		if (endingLoop != null) {
+			endingLoop.close();
+		}
+	}
+}
+
+/// Rate and quantum of the running graph.
+struct PipeWireTiming {
+	public f64 sampleRate = 0.0;
+	public i64 quantumFrames = 0;
+
+	public PipeWireTiming(f64 sampleRate, i64 quantumFrames) {
+		self.sampleRate = sampleRate;
+		self.quantumFrames = quantumFrames;
+	}
+}
+
+/// Wakes the thread that waits for the first graph cycles of a timing probe.
+class PipeWireProbeSignal {
+	public PwThreadLoop? loop = null;
+
+	public PipeWireProbeSignal() {}
+
+	@realtime @noThrow public void raise() {
+		PwThreadLoop? waiting = self.loop;
+		if (waiting != null) {
+			pw_thread_loop_signal(waiting, false);
+		}
+	}
+}
+
+/// Waits, with `loop` locked, until `stream` has been through a graph cycle and reports its timing.
+PipeWireTiming awaitPipeWireTiming(PwThreadLoop loop, PwStream stream) {
+	PwTime time = PwTime();
+	for (i64 i = 0; i < PROBE_CYCLES; i += 1) {
+		pw_thread_loop_timed_wait(loop, PROBE_WAIT_SECONDS);
+		pw_stream_get_time_n(stream, time, PwTime.byteSize());
+		if (time.rateNum() > 0 && time.rateDenom() > 0 && time.size() > 0) {
+			return PipeWireTiming(f64(time.rateDenom()) / f64(time.rateNum()), i64(time.size()));
+		}
+	}
+	return PipeWireTiming(0.0, 0);
+}
+
+/// Plays silence for a few cycles to learn the graph's rate and quantum. Both are zero when no sink runs.
+PipeWireTiming probePipeWireTiming() {
+	PipeWireProbeSignal cycle = PipeWireProbeSignal();
+	// Without the realtime flag `process` runs on the loop thread, which holds the lock that signalling needs.
+	PipeWireLink link = PipeWireLink(PwProcessCallback(() => {
+		cycle.raise();
+	}));
+	try {
+		link.connect(PipeWireRequest(false, STEREO, 0.0, 0), 0);
+		PwThreadLoop? loop = link.loop;
+		PwStream? stream = link.stream;
+		if (loop == null || stream == null) {
+			return PipeWireTiming(0.0, 0);
+		}
+		pw_thread_loop_lock(loop);
+		cycle.loop = loop;
+		try {
+			return awaitPipeWireTiming(loop, stream);
+		} finally {
+			cycle.loop = null;
+			pw_thread_loop_unlock(loop);
+		}
+	} finally {
+		link.dispose();
+	}
+}
+
+/// State the data thread works on, allocated before the stream connects.
+class PipeWireRenderState {
+	public PwStream? stream = null;
+	IAudioRenderCallback callback;
+	StereoBlock block;
+	bool isInput;
+	public Atomic<bool> running;
+	public Atomic<i64> quantum;
+	public Atomic<i64> callbacks;
+	public Atomic<i64> xruns;
+
+	public PipeWireRenderState(IAudioRenderCallback callback, StereoBlock block, bool isInput, i64 quantumFrames) {
+		self.callback = callback;
+		self.block = block;
+		self.isInput = isInput;
+		self.running = Atomic<bool>(false);
+		self.quantum = Atomic<i64>(quantumFrames);
+		self.callbacks = Atomic<i64>(0);
+		self.xruns = Atomic<i64>(0);
+	}
+
+	/// Handles one graph cycle.
+	@realtime @noThrow public void process() {
+		PwStream? source = self.stream;
+		if (source == null) {
+			return;
+		}
+		PwBufferRecView buffer = pw_stream_dequeue_buffer(source);
+		if (buffer.isNull()) {
+			self.xruns.add(1, MemoryOrder.Relaxed);
+			return;
+		}
+		SpaBufferRecView content = buffer.buffer();
+		if (!content.isNull() && content.numDatas() > 0) {
+			SpaDataRecView data = content.datas().atOffset(0);
+			i64 frames = self.isInput ? self.captureFrom(data) : self.renderInto(data, i64(buffer.requested()));
+			if (frames > 0) {
+				self.quantum.set(frames, MemoryOrder.Relaxed);
+				self.callbacks.add(1, MemoryOrder.Release);
+			}
+			if (!self.isInput) {
+				buffer.setSize(u64(frames));
+			}
+		}
+		if (pw_stream_queue_buffer(source, buffer) < 0) {
+			self.xruns.add(1, MemoryOrder.Relaxed);
+		}
+	}
+
+	@realtime @noThrow private i64 captureFrom(SpaDataRecView data) {
+		ForeignWriteView samples = data.data();
+		SpaChunkRecView chunk = data.chunk();
+		i64 stride = self.block.stride;
+		if (samples.isNull() || chunk.isNull() || stride <= 0 || !self.running.get(MemoryOrder.Acquire)) {
+			return 0;
+		}
+		i64 capacity = i64(data.maxSize());
+		i64 start = Math.min(i64(chunk.offset()), capacity);
+		i64 frames = Math.min(i64(chunk.size()), capacity - start) / stride;
+		i64 done = 0;
+		while (done < frames) {
+			i64 slice = Math.min(self.block.maxFrames, frames - done);
+			samples.copyBytesRangeAt(start + done * stride, self.block.packedBytes, 0, slice * stride);
+			self.block.capturePacked(self.callback, slice);
+			done += slice;
+		}
+		return frames;
+	}
+
+	@realtime @noThrow private i64 renderInto(SpaDataRecView data, i64 requested) {
+		ForeignWriteView samples = data.data();
+		SpaChunkRecView chunk = data.chunk();
+		i64 stride = self.block.stride;
+		if (samples.isNull() || chunk.isNull() || stride <= 0) {
+			return 0;
+		}
+		i64 room = i64(data.maxSize()) / stride;
+		i64 frames = self.running.get(MemoryOrder.Acquire) ? Math.min(requested > 0 ? requested : self.block.maxFrames, room) : 0;
+		i64 done = 0;
+		while (done < frames) {
+			i64 slice = Math.min(self.block.maxFrames, frames - done);
+			self.block.renderPacked(self.callback, slice);
+			samples.writeBytesRangeAt(done * stride, self.block.packedBytes, 0, slice * stride);
+			done += slice;
+		}
+		chunk.setOffset(0);
+		chunk.setStride(i32(stride));
+		chunk.setSize(u32(frames * stride));
+		return frames;
+	}
+}
+
+/// Live PipeWire stream.
 public class PipeWireStream implements IAudioStream {
-	PwThreadLoop? loop;
-	PwStreamEvents? events;
-	PwProcessCallback? processCb;
+	PipeWireLink link;
 	PipeWireRenderState renderState;
-	f64 activeRate;
-	i64 activeFrames;
-	i32 inCh;
-	i32 outCh;
+	PipeWireRequest format;
 	AudioStreamState curState = AudioStreamState.Stopped;
 
-	PipeWireStream(@closes PwThreadLoop loop, PwStreamEvents events, @closes PwProcessCallback processCb, PipeWireRenderState state, f64 sampleRate, i64 quantumFrames, i32 inputChannels, i32 outputChannels) {
-		self.loop = loop;
-		self.events = events;
-		self.processCb = processCb;
+	PipeWireStream(PipeWireLink link, PipeWireRenderState state, PipeWireRequest format) {
+		self.link = link;
 		self.renderState = state;
-		self.activeRate = sampleRate;
-		self.activeFrames = quantumFrames;
-		self.inCh = inputChannels;
-		self.outCh = outputChannels;
+		self.format = format;
 	}
 
 	~PipeWireStream() {
@@ -65,97 +312,64 @@ public class PipeWireStream implements IAudioStream {
 	}
 
 	@inline @realtime public AudioStreamState state { get => self.curState; }
-	@inline @realtime public f64 sampleRate { get => self.activeRate; }
+	@inline @realtime public f64 sampleRate { get => self.format.sampleRate; }
+
+	/// Frames in the latest graph cycle, or the requested quantum before the first one.
 	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
-		i64 v = self.activeFrames;
+		i64 v = self.renderState.quantum.get(MemoryOrder.Relaxed);
 		return v >= 0 ? v : 0;
 	} }
 	@inline @realtime @range(min = 0) public i32 inputChannels { get {
-		i32 v = self.inCh;
+		i32 v = self.format.isInput ? self.format.channels : 0;
 		return v >= 0 ? v : 0;
 	} }
 	@inline @realtime @range(min = 0) public i32 outputChannels { get {
-		i32 v = self.outCh;
+		i32 v = self.format.isInput ? 0 : self.format.channels;
 		return v >= 0 ? v : 0;
 	} }
 	@inline @realtime @range(min = 0) public i64 callbackCount { get {
-		i64 v = self.renderState.callbackCounter.get(MemoryOrder.Acquire);
+		i64 v = self.renderState.callbacks.get(MemoryOrder.Acquire);
 		return v >= 0 ? v : 0;
 	} }
 	@inline @realtime @range(min = 0) public i64 xrunCount { get {
-		i64 v = self.renderState.xrunCounter.get(MemoryOrder.Acquire);
+		i64 v = self.renderState.xruns.get(MemoryOrder.Acquire);
 		return v >= 0 ? v : 0;
 	} }
 
-	public void start() {
-		if (self.curState == AudioStreamState.Closed) {
+	private void setActive(bool active) {
+		PwThreadLoop? loop = self.link.loop;
+		PwStream? stream = self.link.stream;
+		if (loop == null || stream == null) {
 			throw StateError("PipeWireStream is closed");
 		}
-		if (self.curState == AudioStreamState.Running) {
-			return;
-		}
-		PwThreadLoop? lp = self.loop;
-		PwStream? st = self.renderState.stream;
-		if (lp == null || st == null) {
-			throw StateError("PipeWireStream is not initialized");
-		}
-		pw_thread_loop_lock(lp);
+		pw_thread_loop_lock(loop);
 		try {
-			pw_stream_set_active(st, true);
+			pw_stream_set_active(stream, active);
 		} finally {
-			pw_thread_loop_unlock(lp);
+			pw_thread_loop_unlock(loop);
 		}
-		pw_thread_loop_start(lp);
-		self.curState = AudioStreamState.Running;
+	}
+
+	public void start() {
+		if (self.curState != AudioStreamState.Running) {
+			self.setActive(true);
+			self.renderState.running.set(true, MemoryOrder.Release);
+			self.curState = AudioStreamState.Running;
+		}
 	}
 
 	public void stop() {
-		if (self.curState == AudioStreamState.Closed) {
-			throw StateError("PipeWireStream is closed");
-		}
-		if (self.curState != AudioStreamState.Running) {
-			return;
-		}
-		PwThreadLoop? lp = self.loop;
-		PwStream? st = self.renderState.stream;
-		if (lp != null && st != null) {
-			pw_thread_loop_lock(lp);
-			try {
-				pw_stream_set_active(st, false);
-			} finally {
-				pw_thread_loop_unlock(lp);
-			}
-			pw_thread_loop_stop(lp);
-		}
+		self.renderState.running.set(false, MemoryOrder.Release);
+		self.setActive(false);
 		self.curState = AudioStreamState.Stopped;
 	}
 
 	@noThrow private void dispose() {
-		if (self.curState == AudioStreamState.Closed) {
-			return;
+		if (self.curState != AudioStreamState.Closed) {
+			self.curState = AudioStreamState.Closed;
+			self.link.dispose();
+			self.renderState.stream = null;
 		}
-		PwThreadLoop? lp = self.loop;
-		self.loop = null;
-		if (lp != null) {
-			try {
-				pw_thread_loop_stop(lp);
-			} catch (IError ignored) {}
-		}
-		PwStream? st = self.renderState.stream;
-		if (st != null) {
-			st.close();
-		}
-		PwProcessCallback? pcb = self.processCb;
-		self.processCb = null;
-		self.events = null;
-		if (pcb != null) {
-			pcb.close();
-		}
-		self.renderState.stream = null;
-		if (lp != null) {
-			lp.close();
-		}
-		self.curState = AudioStreamState.Closed;
 	}
 
 	@closes @noThrow public void close() {
@@ -163,293 +377,97 @@ public class PipeWireStream implements IAudioStream {
 	}
 }
 
-/// Native Linux PipeWire (`pipewire/pipewire.h`) audio backend with runtime graph rate/quantum queries.
+/// Native Linux PipeWire backend. Devices of an ALSA card are opened through `AlsaBackend`.
 public class PipeWireBackend implements IAudioDeviceBackend {
-	AlsaBackend alsaFallback;
+	AlsaBackend alsa;
 
 	public PipeWireBackend() {
 		pw_init(null, null);
-		self.alsaFallback = AlsaBackend();
+		self.alsa = AlsaBackend();
 	}
 
 	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.PipeWire; }
 	public string name { get => "PipeWire"; }
 
-	private static (bool, f64, i64) probePipeWireDaemon() {
-		PwThreadLoop? lp = null;
-		PwStream? st = null;
-		try {
-			lp = pw_thread_loop_new("btrc-pw-probe", null);
-			if (lp == null) {
-				return (false, 0.0, 0);
-			}
-			PwLoop? rawLoop = pw_thread_loop_get_loop(lp);
-			if (rawLoop == null) {
-				return (false, 0.0, 0);
-			}
-			PwProps? props = pw_properties_new_string("media.type=Audio media.category=Playback");
-			PwStreamEvents ev = PwStreamEvents();
-			ev.setVersion(u32(PW_VERSION_STREAM_EVENTS()));
-			st = pw_stream_new_simple(rawLoop, "btrc-probe", props, ev, null);
-			if (st == null) {
-				return (false, 0.0, 0);
-			}
-			pw_stream_connect(st, i32(SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), u32(PW_STREAM_FLAG_INACTIVE()), null, u32(0));
-			f64 rate = 0.0;
-			i64 quantum = 0;
-			try {
-				PwTime tm = PwTime();
-				pw_stream_get_time_n(st, tm, PwTime.byteSize());
-				u32 denom = tm.rateDenom();
-				u32 num = tm.rateNum();
-				if (num > 0 && denom > 0) {
-					rate = f64(denom) / f64(num);
-				}
-				quantum = i64(tm.size());
-			} catch (IError ignored) {}
-			return (true, rate, quantum);
-		} catch (IError ignored) {
-			return (false, 0.0, 0);
-		} finally {
-			if (st != null) {
-				st.close();
-			}
-			if (lp != null) {
-				lp.close();
-			}
-		}
-	}
-
+	/// Lists the graph's default device first, then the ALSA cards. Without a daemon ALSA's own default leads.
 	public Vector<AudioDeviceInfo> enumerateDevices() {
-		Vector<AudioDeviceInfo> out = Vector<AudioDeviceInfo>();
-		Vector<AudioDeviceInfo> alsaDevs = self.alsaFallback.enumerateDevices();
-		var (pwOnline, pwRate, pwQuantum) = PipeWireBackend.probePipeWireDaemon();
-		if (pwOnline) {
-			f64 rate = pwRate;
-			i64 quantum = pwQuantum;
-			for d in alsaDevs {
-				if (rate <= 0.0 && d.nominalSampleRate > 0.0) {
-					rate = d.nominalSampleRate;
-				}
-				if (quantum <= 0 && d.preferredBufferFrames > 0) {
-					quantum = d.preferredBufferFrames;
-				}
-			}
-			out.push(AudioDeviceInfo("pipewire:default", "PipeWire Default Sink", AudioBackendKind.PipeWire, true, true, 2, 2, rate, quantum));
+		Vector<AudioDeviceInfo> cards = self.alsa.enumerateDevices();
+		Vector<AudioDeviceInfo> devices = Vector<AudioDeviceInfo>();
+		try {
+			PipeWireTiming timing = probePipeWireTiming();
+			devices.push(AudioDeviceInfo(pipeWireDeviceId(), "PipeWire Default", AudioBackendKind.PipeWire, true, true, STEREO, STEREO, timing.sampleRate, timing.quantumFrames));
+		} catch (PipeWireUnavailableError noDaemon) {
+			return cards;
 		}
-		for d in alsaDevs {
-			out.push(AudioDeviceInfo(d.id, d.name, AudioBackendKind.PipeWire, out.isEmpty && d.isDefaultOutput, out.isEmpty && d.isDefaultInput, d.inputChannels, d.outputChannels, d.nominalSampleRate, d.preferredBufferFrames));
+		for d in cards {
+			devices.push(AudioDeviceInfo(d.id, d.name, d.backend, false, false, d.inputChannels, d.outputChannels, d.nominalSampleRate, d.preferredBufferFrames));
 		}
-		return out;
+		return devices;
 	}
 
 	public AudioDeviceInfo? defaultOutputDevice() {
-		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
-		AudioDeviceInfo? firstOut = null;
-		for d in devs {
-			if (d.isDefaultOutput && d.outputChannels > 0) {
+		for d in self.enumerateDevices() {
+			if (d.isDefaultOutput) {
 				return d;
 			}
-			if (firstOut == null && d.outputChannels > 0) {
-				firstOut = d;
-			}
 		}
-		return firstOut;
+		return null;
 	}
 
 	public AudioDeviceInfo? defaultInputDevice() {
-		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
-		AudioDeviceInfo? firstIn = null;
-		for d in devs {
-			if (d.isDefaultInput && d.inputChannels > 0) {
+		for d in self.enumerateDevices() {
+			if (d.isDefaultInput) {
 				return d;
 			}
-			if (firstIn == null && d.inputChannels > 0) {
-				firstIn = d;
-			}
 		}
-		return firstIn;
+		return null;
+	}
+
+	private static IAudioStream openGraphStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		bool isInput = config.direction == AudioStreamDirection.Input;
+		f64 rate = config.sampleRate;
+		i64 frames = config.bufferFrames;
+		if (rate <= 0.0 || frames <= 0) {
+			PipeWireTiming timing = probePipeWireTiming();
+			rate = rate > 0.0 ? rate : timing.sampleRate;
+			frames = frames > 0 ? frames : timing.quantumFrames;
+		}
+		if (rate <= 0.0) {
+			throw StateError("PipeWire: the graph has no running device to take a sample rate from; pass one");
+		}
+		i32 wanted = isInput ? config.inputChannels : config.outputChannels;
+		PipeWireRequest request = PipeWireRequest(isInput, wanted > 0 ? wanted : STEREO, rate, frames);
+		StereoBlock block = StereoBlock(frames > 0 ? frames : FALLBACK_SLICE_FRAMES, request.channels);
+		PipeWireRenderState state = PipeWireRenderState(callback, block, isInput, frames);
+		PipeWireLink link = PipeWireLink(PwProcessCallback(() => {
+			state.process();
+		}));
+		try {
+			link.connect(request, u32(PW_STREAM_FLAG_RT_PROCESS() | PW_STREAM_FLAG_INACTIVE()));
+		} catch (IError e) {
+			link.dispose();
+			throw e;
+		}
+		// The stream is inactive, so the data thread first reads this after `start` takes the loop's lock.
+		state.stream = link.stream;
+		return PipeWireStream(link, state, request);
 	}
 
 	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
 		if (config.direction == AudioStreamDirection.Duplex) {
-			throw InvalidArgumentError("PipeWireBackend.openStream: Duplex streams require separate Input and Output streams");
+			return openDuplexStream(self, config, callback);
 		}
-		AudioDeviceInfo? def = config.direction == AudioStreamDirection.Input ? self.defaultInputDevice() : self.defaultOutputDevice();
-		f64 rate = config.sampleRate > 0.0 ? config.sampleRate : (def != null ? def.nominalSampleRate : 0.0);
-		i64 frames = config.bufferFrames > 0 ? config.bufferFrames : (def != null ? def.preferredBufferFrames : 0);
-		if (rate <= 0.0 || frames <= 0) {
-			return self.alsaFallback.openStream(config, callback);
+		bool isAutomatic = config.deviceId.isEmpty;
+		if (!isAutomatic && config.deviceId != pipeWireDeviceId()) {
+			return self.alsa.openStream(config, callback);
 		}
-		PwThreadLoop? lpOpt = pw_thread_loop_new("btrc-audio", null);
-		if (lpOpt == null) {
-			return self.alsaFallback.openStream(config, callback);
-		}
-		PwThreadLoop lp = lpOpt;
-		i32 activeCh = config.direction == AudioStreamDirection.Input ? (config.inputChannels > 0 ? config.inputChannels : 2) : (config.outputChannels > 0 ? config.outputChannels : 2);
-		PwStream? stOpt = null;
-		PwProcessCallback? pcbOpt = null;
-		PwStreamEvents? evOpt = null;
-		PipeWireRenderState? stateOpt = null;
 		try {
-			PwLoop? rawLoop = pw_thread_loop_get_loop(lp);
-			if (rawLoop == null) {
-				throw StateError("PipeWireBackend.openStream: pw_thread_loop_get_loop returned null");
+			return PipeWireBackend.openGraphStream(config, callback);
+		} catch (PipeWireUnavailableError noDaemon) {
+			if (!isAutomatic) {
+				throw noDaemon;
 			}
-			string propsStr = config.direction == AudioStreamDirection.Input ? "media.type=Audio media.category=Capture media.role=Production" : "media.type=Audio media.category=Playback media.role=Production";
-			PwProps? props = pw_properties_new_string(propsStr);
-
-			PipeWireRenderState state = PipeWireRenderState(callback, config.direction, Math.max(frames * 4, 4096), activeCh);
-			stateOpt = state;
-			PwStreamEvents events = PwStreamEvents();
-			events.setVersion(u32(PW_VERSION_STREAM_EVENTS()));
-			PwProcessCallback processCb = PwProcessCallback(() => {
-				PwStream? st = state.stream;
-				if (st == null) {
-					return;
-				}
-				PwBufferRecView pwb = pw_stream_dequeue_buffer(st);
-				if (pwb.isNull()) {
-					return;
-				}
-				SpaBufferRecView sb = pwb.buffer();
-				if (!sb.isNull() && sb.numDatas() > 0) {
-					SpaDataRecView d0 = sb.datas().atOffset(0);
-					ForeignWriteView dst = d0.data();
-					SpaChunkRecView chunk = d0.chunk();
-					i64 ch = i64(state.channels);
-					i64 stride = ch * 4;
-					i64 maxBytes = i64(d0.maxSize());
-					if (!dst.isNull() && stride > 0 && maxBytes > 0) {
-						if (state.direction == AudioStreamDirection.Input) {
-							i64 chunkOff = !chunk.isNull() ? i64(chunk.offset()) : 0;
-							i64 chunkBytes = !chunk.isNull() ? i64(chunk.size()) : 0;
-							i64 availBytes = (chunkOff >= 0 && chunkOff <= maxBytes) ? Math.min(chunkBytes, maxBytes - chunkOff) : 0;
-							i64 n = availBytes / stride;
-							if (n > state.maxFrames) {
-								n = state.maxFrames;
-								state.xrunCounter.add(1, MemoryOrder.Relaxed);
-							}
-							if (n > 0) {
-								MemoryRange<f32> rl = state.renderL;
-								MemoryRange<f32> rr = state.renderR;
-								for (i64 i = 0; i < n; i += 1) {
-									i64 base = chunkOff + i * stride;
-									f32 l = dst.readF32At(base);
-									f32 r = ch >= 2 ? dst.readF32At(base + 4) : l;
-									if (i >= 0 && i < rl.length) {
-										rl[i] = l;
-									}
-									if (i >= 0 && i < rr.length) {
-										rr[i] = r;
-									}
-								}
-								state.callback.capture(rl, rr, n);
-							}
-						} else {
-							i64 maxFit = maxBytes / stride;
-							i64 req = i64(pwb.requested());
-							i64 n = req > 0 ? Math.min(req, maxFit) : Math.min(state.maxFrames, maxFit);
-							if (n > state.maxFrames) {
-								n = state.maxFrames;
-								state.xrunCounter.add(1, MemoryOrder.Relaxed);
-							}
-							i64 writtenFrames = 0;
-							i64 writtenBytes = 0;
-							if (n > 0) {
-								MemoryRange<f32> rl = state.renderL;
-								MemoryRange<f32> rr = state.renderR;
-								MemoryRange<f32> inter = state.interleaved;
-								rl.tryFillRange(0.0, 0, n);
-								rr.tryFillRange(0.0, 0, n);
-								state.callback.render(rl, rr, n);
-								i64 byteCount = n * stride;
-								if (n * ch <= inter.length && byteCount <= state.interleavedBytes.length) {
-									for (i64 i = 0; i < n; i += 1) {
-										i64 base = i * ch;
-										i64 b1 = base + 1;
-										if (i >= 0 && i < rl.length && base >= 0 && base < inter.length) {
-											inter[base] = rl[i];
-										}
-										if (ch >= 2 && i >= 0 && i < rr.length && b1 >= 0 && b1 < inter.length) {
-											inter[b1] = rr[i];
-										}
-										for (i64 c = 2; c < ch; c += 1) {
-											i64 off = base + c;
-											if (off >= 0 && off < inter.length) {
-												inter[off] = f32(0.0);
-											}
-										}
-									}
-									dst.writeBytesRangeAt(0, state.interleavedBytes, 0, byteCount);
-									writtenFrames = n;
-									writtenBytes = byteCount;
-								}
-							}
-							if (!chunk.isNull()) {
-								chunk.setOffset(u32(0));
-								chunk.setStride(i32(stride));
-								chunk.setSize(u32(writtenBytes));
-							}
-							pwb.setSize(u64(writtenFrames));
-						}
-					}
-				}
-				i32 qrc = pw_stream_queue_buffer(st, pwb);
-				if (qrc < 0) {
-					state.xrunCounter.add(1, MemoryOrder.Relaxed);
-				}
-				state.callbackCounter.add(1, MemoryOrder.Release);
-			});
-			pcbOpt = processCb;
-			if (pcbOpt != null) {
-				events.setProcess(pcbOpt);
-				evOpt = events;
-				stOpt = pw_stream_new_simple(rawLoop, "btrc-audio-stream", props, events, pcbOpt);
-			}
-			if (stOpt == null) {
-				throw StateError("PipeWireBackend.openStream: pw_stream_new_simple returned null");
-			}
-			MemoryRange<u8> podScratch = MemoryRange.allocate<u8>(PW_POD_SCRATCH_BYTES);
-			SpaPodBuilder podBuilder = SpaPodBuilder();
-			podBuilder.setData(podScratch);
-			SpaAudioInfoRaw audioInfo = SpaAudioInfoRaw();
-			audioInfo.setFormat(u32(SPA_AUDIO_FORMAT_F32()));
-			audioInfo.setChannels(u32(activeCh));
-			audioInfo.setRate(u32(Math.round(rate)));
-			SpaPod? fmtPod = spa_format_audio_raw_build(podBuilder, u32(SPA_PARAM_EnumFormat()), audioInfo);
-			i32 pwDir = config.direction == AudioStreamDirection.Input ? i32(SPA_DIRECTION_INPUT()) : i32(SPA_DIRECTION_OUTPUT());
-			u32 pwFlags = u32(PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS() | PW_STREAM_FLAG_INACTIVE());
-			if (fmtPod != null) {
-				SpaPodArray params = SpaPodArray(1);
-				params.set(0, fmtPod);
-				pw_stream_connect(stOpt, pwDir, u32(PW_ID_ANY()), pwFlags, params, u32(1));
-			} else {
-				pw_stream_connect(stOpt, pwDir, u32(PW_ID_ANY()), pwFlags, null, u32(0));
-			}
-		} catch (IError e) {
-			if (stOpt != null) {
-				stOpt.close();
-			}
-			if (pcbOpt != null) {
-				pcbOpt.close();
-			}
-			lp.close();
-			throw e;
 		}
-		if (stOpt == null || pcbOpt == null || evOpt == null || stateOpt == null) {
-			if (stOpt != null) {
-				stOpt.close();
-			}
-			if (pcbOpt != null) {
-				pcbOpt.close();
-			}
-			lp.close();
-			return self.alsaFallback.openStream(config, callback);
-		}
-		stateOpt.stream = stOpt;
-		i32 outCh = config.direction == AudioStreamDirection.Input ? 0 : activeCh;
-		i32 inCh = config.direction == AudioStreamDirection.Input ? activeCh : 0;
-		return PipeWireStream(lp, evOpt, pcbOpt, stateOpt, rate, frames, inCh, outCh);
+		return self.alsa.openStream(config, callback);
 	}
 }
