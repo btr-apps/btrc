@@ -1,7 +1,6 @@
 //! SocketDeadline: when a socket operation gives up, as a time of `Clock.monotonicNanos()`; null means never.
 
 import Library.System.Clock;
-import Library.System.Error;
 
 const i64 SOCKET_NANOS_PER_MS = 1000000;
 
@@ -26,8 +25,8 @@ class SocketDeadline {
 	}
 
 	/// The error of an `operation` whose time is up.
-	static SystemError timeOut(string operation, string target = "") {
-		return SystemError(SystemErrorKind.TimedOut, 0, operation, target, "timed out");
+	static PlatformError timeOut(string operation, string target = "") {
+		return PlatformError(operation, path = target, kind = ErrorKind.TimedOut, detail = "timed out");
 	}
 
 	/// How long `poll` may wait: the milliseconds that are left, rounded up; 0 once the time has passed and -1 for no deadline.

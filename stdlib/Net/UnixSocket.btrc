@@ -1,6 +1,6 @@
 //! UnixSocket: cross-platform `@closes` `UnixListener` and `UnixStream` facade with `@send`-safe line and length-prefixed framing.
 //!
-//! Only POSIX systems have it: elsewhere connecting and binding throw a `SystemError` of kind `Unsupported`. Windows has `AF_UNIX` stream
+//! Only POSIX systems have it: elsewhere connecting and binding throw a `PlatformError` of kind `Unsupported`. Windows has `AF_UNIX` stream
 //! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
 //! loopback interface instead.
 
