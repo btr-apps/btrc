@@ -24,7 +24,9 @@ import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue};
 import Library.Core.Error;
 import Library.Core.IError;
+import Library.Core.Memory.WeakRef;
 import Library.Core.Reactive.State;
+import Library.Core.String;
 import Library.Core.Vector;
 
 /// The work that waits, and the work that a newer one replaces before it has started.
@@ -96,9 +98,9 @@ public class Background<T> {
 	private State<bool> running = State(false);
 	private State<string> problem = State("");
 	private JobPriority priority;
-	private JobGroup group = JobGroup();
+	private JobGroup group;
 	private JobQueue<BackgroundWork<T>> jobs;
-	private MainQueue<BackgroundResult<T>>? results = null;
+	private MainQueue<BackgroundResult<T>> results;
 	private Handle<BackgroundWork<T>> job = Handle();
 	private Run? current = null;
 	private Function<void(T)>? done = null;
@@ -107,26 +109,29 @@ public class Background<T> {
 	public Background(T initial, JobPriority priority = JobPriority.Critical) {
 		self.result = State(initial);
 		self.priority = priority;
+		// Leads a result back here, and keeps nothing.
+		WeakRef<Background<T>> link = WeakRef<Background<T>>();
 		MainQueue<BackgroundResult<T>> results = MainQueue<BackgroundResult<T>>((result) => {
-			@weak(self)?.take(result);
+			link.value?.take(result);
 		});
 		MainSender<BackgroundResult<T>> sender = results.sender;
-		self.jobs = JobQueue<BackgroundWork<T>>(self.group, BACKGROUND_ROOM, (BackgroundWork<T> work, RunningJob job) => {
-			BackgroundResult<T> result = Background.resultOf<T>(work, job.generation);
+		JobGroup group = JobGroup();
+		self.group = group;
+		self.jobs = JobQueue<BackgroundWork<T>>(group, BACKGROUND_ROOM, (BackgroundWork<T> work, RunningJob job) => {
+			Kept<T>? made = null;
+			string error = "";
+			try {
+				made = Kept<T>(work.make());
+			} catch (IError failed) {
+				error = failed.message();
+				error = error == "" ? "the work failed" : error;
+			}
 			if (!job.isStale) {
-				sender.send(result);
+				sender.send(BackgroundResult<T>(job.generation, made, error));
 			}
 		});
 		self.results = results;
-	}
-
-	@send private static BackgroundResult<R> resultOf<R>(BackgroundWork<R> work, i64 generation) {
-		try {
-			return BackgroundResult<R>(generation, Kept<R>(work.make()), "");
-		} catch (IError error) {
-			string message = error.message();
-			return BackgroundResult<R>(generation, null, message == "" ? "the work failed" : message);
-		}
+		link.set(self);
 	}
 
 	/// What the last work gave that is done, or the value at the start.
@@ -191,7 +196,9 @@ public class Background<T> {
 		if (made != null) {
 			self.result.value = made.value;
 			try {
-				done?.call(made.value);
+				if (done != null) {
+					done(made.value);
+				}
 			} catch (IError failed) {
 				error = failed.message();
 			}

@@ -26,7 +26,17 @@ modules = [
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitBackend.btrc",
+	"Backends/AppKitWake.btrc",
 ]
+
+[[native.bindings]]
+module = "Library.UI.RawApplePool"
+os = ["macos"]
+sdk-header = ["objc/NSObject.h", "Foundation/NSAutoreleasePool.h"]
+symbols = ["NSAutoreleasePool.new", "NSAutoreleasePool.drain"]
+
+[native.bindings.resources]
+PoolRef = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
 
 [[native.bindings]]
 module = "Library.UI.RawAppKit"
@@ -61,7 +71,9 @@ symbols = [
 	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
 	"NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:", "NSURL.fileURLWithPath:", "NSURL.path",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
-	"NSDate.distantPast",
+	"NSDate.distantPast", "NSDate.dateWithTimeIntervalSinceNow:",
+	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+	"NSApplication.postEvent:atStart:",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
 	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication", "NSApplication.running", "NSApplication.activationPolicy",

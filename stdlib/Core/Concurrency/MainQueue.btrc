@@ -16,56 +16,9 @@
 //!
 //! The main thread takes the values when it has time for them. A window does that at the start of each frame.
 
-import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, Mutex};
+import Library.Core.Concurrency.{BlockingQueue, JobQueue, MainPosts, Pool};
 import Library.Core.IError;
-import Library.Core.Map;
-import Library.Core.Math;
-import Library.Core.Memory.Memory;
 import Library.Core.Memory.Runtime;
-
-/// How the main thread is woken while it sleeps in the system's event loop.
-class MainWake {
-	@send Function<void()>? wake = null;
-
-	MainWake() {}
-}
-
-/// What the queues of the program share.
-class MainPosts {
-	/// The number of a queue for each value that was sent, in the order in which they came.
-	static const BlockingQueue<i64> numbers = BlockingQueue<i64>();
-	static const Mutex<MainWake> wake = Mutex<MainWake>(MainWake());
-	/// How many values were sent since the main thread last looked. The first of them wakes it, and that is enough.
-	static const AtomicCell<i64> sent = @cell(i64(0));
-
-	/// Says that the queue `number` has one more value.
-	@send static void add(i64 number) {
-		MainPosts.numbers.push(number);
-		if (Memory.atomicFetchAdd(MainPosts.sent, 1, i32(MemoryOrder.AcquireRelease)) == 0) {
-			MutexGuard<MainWake> guard = MainPosts.wake.lock();
-			@send Function<void()>? wake = guard.value.wake;
-			if (wake != null) {
-				wake();
-			}
-		}
-	}
-
-	/// How many values wait. One that is sent after this wakes the main thread again.
-	static i64 look() {
-		i64 sent = Memory.atomicLoad(MainPosts.sent, i32(MemoryOrder.Relaxed));
-		// It has to be a change, also from 0 to 0: so a value whose sender found another number here is in the queue below.
-		while (!Memory.atomicCompareExchange(MainPosts.sent, sent, 0, i32(MemoryOrder.AcquireRelease))) {
-			sent = Memory.atomicLoad(MainPosts.sent, i32(MemoryOrder.Relaxed));
-		}
-		return MainPosts.numbers.length;
-	}
-}
-
-/// The end of a queue where the main thread is.
-interface IMainReceiver {
-	/// Gives the oldest value to the queue's function. Returns false if there is none.
-	bool takeOne();
-}
 
 class MainReceiver<T> implements IMainReceiver {
 	BlockingQueue<T> values;
@@ -88,37 +41,22 @@ class MainReceiver<T> implements IMainReceiver {
 
 /// What the main thread does with the values of all queues. Only the main thread uses this, but for `wakeWith`.
 public class MainThread {
-	private static Map<i64, IMainReceiver> receivers = Map<i64, IMainReceiver>();
-	private static i64 made = 0;
-
-	static i64 add(IMainReceiver receiver) {
-		MainThread.made += 1;
-		MainThread.receivers[MainThread.made] = receiver;
-		return MainThread.made;
-	}
-
-	static void remove(i64 number) {
-		MainThread.receivers.remove(number);
-	}
-
 	/// Gives the values that have come so far to the functions of their queues, in the order in which they came, and returns
 	/// how many there were. What comes meanwhile waits for the next call. An error stops only the function that it's in: the
 	/// first one is thrown at the end.
 	public static i64 takeAll() {
-		i64 waiting = MainPosts.look();
+		MainPosts posts = Pool.ofProgram().posts;
+		i64 waiting = posts.look();
 		i64 taken = 0;
 		IError? failed = null;
-		while (taken < waiting) {
-			i64? number = MainPosts.numbers.tryPop();
-			if (number == null) {
-				break;
-			}
-			taken += 1;
+		bool more = true;
+		while (more && taken < waiting) {
 			try {
-				MainThread.receivers[number]?.takeOne();
+				more = posts.takeOne();
 			} catch (IError error) {
 				failed = failed || error;
 			}
+			taken += more ? 1 : 0;
 		}
 		if (failed != null) {
 			throw failed;
@@ -129,20 +67,18 @@ public class MainThread {
 	/// Sleeps until a value comes, but not longer than `nanos`, and then does what `takeAll` does. A program without a window
 	/// waits for its jobs with this. On a system without threads it does one of the jobs that wait.
 	public static i64 waitForValues(i64 nanos) {
-		if (MainPosts.numbers.length == 0) {
-			if (Runtime.hasThreads()) {
-				MainPosts.numbers.waitForItem(nanos);
-			} else {
-				runNextJob();
-			}
+		if (Runtime.hasThreads()) {
+			Pool.ofProgram().posts.wait(nanos);
+		} else {
+			runNextJob();
 		}
 		return MainThread.takeAll();
 	}
 
 	/// Says how another thread wakes this one while it sleeps in the event loop of the system. `wake` is called once for all
 	/// values that come until the next `takeAll`. A backend whose window sleeps there gives its function here.
-	@send public static void wakeWith(@send Function<void()>? wake) {
-		MainPosts.wake.lock().value.wake = wake;
+	public static void wakeWith(@send Function<void()>? wake) {
+		Pool.ofProgram().posts.wakeWith(wake);
 	}
 }
 
@@ -160,7 +96,7 @@ public class MainSender<T> {
 	@send public bool send(@exclusive T value) {
 		bool sent = self.values.push(value);
 		if (sent) {
-			MainPosts.add(self.number);
+			Pool.ready().posts.post(self.number);
 		}
 		return sent;
 	}
@@ -179,7 +115,7 @@ public class MainQueue<T> {
 	public MainQueue(Function<void(T)> take) {
 		BlockingQueue<T> values = BlockingQueue<T>();
 		MainReceiver<T> receiver = MainReceiver<T>(values, take);
-		i64 number = MainThread.add(receiver);
+		i64 number = Pool.ofProgram().posts.add(receiver);
 		self.values = values;
 		self.receiver = receiver;
 		self.number = number;
@@ -200,7 +136,7 @@ public class MainQueue<T> {
 	@noThrow public void close() {
 		self.values.close();
 		try {
-			MainThread.remove(self.number);
+			Pool.ready().posts.remove(self.number);
 			while (self.values.length > 0) {
 				self.values.tryPop();
 			}
