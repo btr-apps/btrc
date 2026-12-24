@@ -1,0 +1,69 @@
+//! Point: a place, or the way from one place to another.
+
+/// A place `(x, y)`, or the way from one place to another. `y` grows downwards.
+/// ```btrc
+/// import Library.Geometry.Point;
+///
+/// void main() {
+/// 	Point corner = Point(30.0, 40.0);
+/// 	Point middle = corner * 0.5;
+/// 	Console.print(f"{middle} {corner.length}"); // => (15, 20) 50
+/// }
+/// ```
+public struct Point implements IFormattable {
+	public f64 x;
+	public f64 y;
+
+	@realtime public Point(f64 x = 0.0, f64 y = 0.0) {
+		self.x = x;
+		self.y = y;
+	}
+
+	@inline @realtime public Point operator +(Point other) {
+		return Point(self.x + other.x, self.y + other.y);
+	}
+
+	@inline @realtime public Point operator -(Point other) {
+		return Point(self.x - other.x, self.y - other.y);
+	}
+
+	@inline @realtime public Point operator *(f64 factor) {
+		return Point(self.x * factor, self.y * factor);
+	}
+
+	/// How far the point is from `(0, 0)`.
+	@inline @realtime public f64 length { get => Math.sqrt(self.x * self.x + self.y * self.y); }
+
+	/// How far it is from here to `other`.
+	@inline @realtime public f64 distanceTo(Point other) {
+		return (other - self).length;
+	}
+
+	/// The point that is `t` of the way from here to `other`: 0 is here, 1 is there.
+	@inline @realtime public Point toward(Point other, f64 t) {
+		return Point(self.x + (other.x - self.x) * t, self.y + (other.y - self.y) * t);
+	}
+
+	/// The nearest point that is on a pixel of a display with `backingScale` pixels for each unit.
+	@realtime public Point snapped(f64 backingScale) {
+		return Point(snapToBackingScale(self.x, backingScale), snapToBackingScale(self.y, backingScale));
+	}
+
+	/// Whether both coordinates are within `eps` of those of `other`.
+	@inline @realtime public bool equalsApprox(Point other, f64 eps = 0.001) {
+		return Math.absFloat(self.x - other.x) <= eps && Math.absFloat(self.y - other.y) <= eps;
+	}
+
+	public string toString() {
+		return f"({self.x}, {self.y})";
+	}
+}
+
+/// The coordinate nearest to `value` that is on a pixel of a display with `backingScale` pixels for each unit.
+@inline @realtime public f64 snapToBackingScale(f64 value, f64 backingScale) {
+	f64 pixels = value * backingScale;
+	if (backingScale <= 0.0 || !Math.isFinite(pixels)) {
+		return Math.isFinite(value) ? value : 0.0;
+	}
+	return Math.round(pixels) / backingScale;
+}
