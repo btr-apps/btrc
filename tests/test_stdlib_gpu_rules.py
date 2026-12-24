@@ -17,29 +17,35 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STRIDE_EXPECTED
 from gpu_rule_scenes import HLSL, MSL, RULES_SRC, SOFTWARE_MAIN
 from test_stdlib_gpu_faults import find_lavapipe
 from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
+
+PROGRAM = RULES_SRC + CALLS_SRC
 
 METAL_MAIN = f"""
 string mslSource() {{
 	return {json.dumps(MSL)};
 }}
 
-ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1) {{
-	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, x, y, z, bindings), mslSource());
+ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
+	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
+	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, x, y, z, bindings, null, 0, 0, 0, inputs, outputs), mslSource());
 }}
 
 void main() {{
 	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {{
 	GpuDevice other = createForBackend(GpuBackendKind.Metal, smallLimits()); try {{
-		runRules(dev, other, Kernels(
-			metal("pulled", GpuShaderStage.Vertex), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
+		Kernels k = Kernels(
+			metal("pulled", GpuShaderStage.Vertex, null, 1, 1, 1, pulledInputs()), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
 			metal("copyWords", GpuShaderStage.Compute, copyBindings()), metal("paint", GpuShaderStage.Compute, paintBindings()),
 			metal("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
-			metal("placed", GpuShaderStage.Vertex), metal("tinted", GpuShaderStage.Pixel)
-		));
+			metal("placed", GpuShaderStage.Vertex), metal("tinted", GpuShaderStage.Pixel), metal("mixed", GpuShaderStage.Pixel, mixedBindings())
+		);
+		runRules(dev, other, k);
+		runCalls(dev, other, k);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
 }}
 """
@@ -53,33 +59,48 @@ ShaderModule spirv(string name, GpuShaderStage stage, i32 x = 1, i32 y = 1, i32 
 void main() {
 	GpuDevice dev = createForBackend(GpuBackendKind.Vulkan); try {
 	GpuDevice other = createForBackend(GpuBackendKind.Vulkan, smallLimits()); try {
-		runRules(dev, other, Kernels(
+		Kernels k = Kernels(
 			spirv("pulled", GpuShaderStage.Vertex), spirv("numbered", GpuShaderStage.Vertex), spirv("shaded", GpuShaderStage.Pixel),
 			spirv("copyWords", GpuShaderStage.Compute), spirv("paint", GpuShaderStage.Compute),
 			spirv("copyWords", GpuShaderStage.Compute, WIDE_X, WIDE_Y, WIDE_Z),
-			spirv("placed", GpuShaderStage.Vertex), spirv("tinted", GpuShaderStage.Pixel)
-		));
+			spirv("placed", GpuShaderStage.Vertex), spirv("tinted", GpuShaderStage.Pixel), spirv("mixed", GpuShaderStage.Pixel)
+		);
+		runRules(dev, other, k);
+		runCalls(dev, other, k);
+		strideOfNothing(Canvas(dev), k);
 	} finally { other.close(); } } finally { dev.close(); }
 }
 """
 
 
 D3D12_MAIN = HLSL_KERNEL_SRC + f"""
-ShaderModule dxil(string name, GpuShaderStage stage, i32 x = 1, i32 y = 1, i32 z = 1) {{
+ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1) {{
 	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
 	string profile = stage == GpuShaderStage.Vertex ? "vs_5_0" : (stage == GpuShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
-	return ShaderModule.fromDxil(name, stage, compileHlsl(name, profile, sources[name] || ""), x, y, z);
+	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, x, y, z, bindings), compileHlsl(name, profile, sources[name] || ""));
+}}
+
+/// Compiled Direct3D shaders don't tell how long a block of push constants is. A draw that gives less than the shader
+/// reads, without a declaration that tells, gets zeros for the rest, and nothing of an earlier draw.
+void leftConstants(Canvas c, Kernels k) {{
+	GpuRenderPipeline pipe = mixedPipeline(c.dev, k.placed, dxil("mixed", GpuShaderStage.Pixel)); try {{
+		drawMixed(c, pipe, [0.2, 0.0, 0.0, 1.0]);
+	}} finally {{ pipe.close(); }}
 }}
 
 void main() {{
 	GpuDevice dev = createForBackend(GpuBackendKind.D3D12); try {{
 	GpuDevice other = createForBackend(GpuBackendKind.D3D12, smallLimits()); try {{
-		runRules(dev, other, Kernels(
+		Kernels k = Kernels(
 			dxil("pulled", GpuShaderStage.Vertex), dxil("numbered", GpuShaderStage.Vertex), dxil("shaded", GpuShaderStage.Pixel),
-			dxil("copyWords", GpuShaderStage.Compute), dxil("paint", GpuShaderStage.Compute),
-			dxil("copyWords", GpuShaderStage.Compute, WIDE_X, WIDE_Y, WIDE_Z),
-			dxil("placed", GpuShaderStage.Vertex), dxil("tinted", GpuShaderStage.Pixel)
-		));
+			dxil("copyWords", GpuShaderStage.Compute), dxil("paint", GpuShaderStage.Compute, paintBindings()),
+			dxil("copyWords", GpuShaderStage.Compute, null, WIDE_X, WIDE_Y, WIDE_Z),
+			dxil("placed", GpuShaderStage.Vertex), dxil("tinted", GpuShaderStage.Pixel), dxil("mixed", GpuShaderStage.Pixel, mixedBindings())
+		);
+		runRules(dev, other, k);
+		runCalls(dev, other, k);
+		strideOfNothing(Canvas(dev), k);
+		leftConstants(Canvas(dev), k);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
 }}
 """
@@ -168,14 +189,15 @@ EXPECTED = [
     "draw past the indexes: IndexError",
     "pipeline of another pass: StateError",
     f"step rate 3: {eight('33366699')}",
+    *CALLS_EXPECTED,
 ]
 
 # Direct3D 12 doesn't tell a shader from which vertex and instance a draw starts, so such a draw is an error there
 # until btrc compiles the shaders and passes the numbers itself. It has no mipmaps of its own either.
-D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError", "mipmaps": "mipmaps: StateError"}
+D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError", "mipmaps": "mipmaps: InvalidArgumentError"}
 D3D12_EXPECTED = [
     D3D12_MISSING.get(line.partition(":")[0], line) for line in EXPECTED if not line.startswith((f"first numbers: {eight('000cc000')}", "mipmaps: 0"))
-]
+] + [STRIDE_EXPECTED, f"push constants of 32 bytes: {eight('00900300')}"]
 # Wine copies a texture's depth to a buffer, but leaves its stencil out. Direct3D 12 of Windows 11 copies both.
 WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPECTED]
 
@@ -209,7 +231,7 @@ class GpuRuleTests(unittest.TestCase):
         return device
 
     def test_software_device_keeps_the_rules(self):
-        self.check(run_gpu_app("RulesSoftware", RULES_SRC + SOFTWARE_MAIN), EXPECTED)
+        self.check(run_gpu_app("RulesSoftware", PROGRAM + SOFTWARE_MAIN), [*EXPECTED, STRIDE_EXPECTED])
 
     # E0136 today: a new device takes its number from a counter, which is a static that changes. The counter can be an
     # `Atomic` when a static may have one, which is E0103 today.
@@ -219,7 +241,7 @@ class GpuRuleTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal_keeps_the_rules(self):
-        self.check(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + RULES_SRC + METAL_MAIN), EXPECTED)
+        self.check(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + PROGRAM + METAL_MAIN), EXPECTED)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_keeps_the_rules(self):
@@ -230,7 +252,7 @@ class GpuRuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             compile_hlsl(glslang, tmp)
-            app = make_gpu_app(tmp, "RulesVulkan", "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + RULES_SRC + VULKAN_MAIN)
+            app = make_gpu_app(tmp, "RulesVulkan", "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PROGRAM + VULKAN_MAIN)
             with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
@@ -240,7 +262,7 @@ class GpuRuleTests(unittest.TestCase):
                     proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env)
                     if "Vulkan found no GPU" in proc.stderr:
                         self.skipTest(proc.stderr.strip())
-                    device = self.check(proc.stdout.splitlines(), EXPECTED, proc.stderr)
+                    device = self.check(proc.stdout.splitlines(), [*EXPECTED, STRIDE_EXPECTED], proc.stderr)
                     self.assertEqual((proc.stderr, proc.returncode), ("", 0))
                     self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
 
@@ -250,7 +272,7 @@ class GpuRuleTests(unittest.TestCase):
             self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.RawHlsl;\n" + RULES_SRC + D3D12_MAIN
+            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_MAIN
             proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
         if "Direct3D 12 found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())

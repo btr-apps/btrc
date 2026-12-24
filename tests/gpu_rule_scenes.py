@@ -6,6 +6,7 @@ RULES_SRC = """import Library.Core.Bytes.CodecOps;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.Features;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -38,8 +39,10 @@ class Kernels {
 	ShaderModule placed;
 	/// The shade in the push constants of slot 0.
 	ShaderModule tinted;
+	/// The sum of two colors in the push constants of slot 0.
+	ShaderModule mixed;
 
-	Kernels(ShaderModule pulled, ShaderModule numbered, ShaderModule shaded, ShaderModule copy, ShaderModule paint, ShaderModule wide, ShaderModule placed, ShaderModule tinted) {
+	Kernels(ShaderModule pulled, ShaderModule numbered, ShaderModule shaded, ShaderModule copy, ShaderModule paint, ShaderModule wide, ShaderModule placed, ShaderModule tinted, ShaderModule mixed) {
 		self.pulled = pulled;
 		self.numbered = numbered;
 		self.shaded = shaded;
@@ -48,6 +51,7 @@ class Kernels {
 		self.wide = wide;
 		self.placed = placed;
 		self.tinted = tinted;
+		self.mixed = mixed;
 	}
 }
 
@@ -60,7 +64,19 @@ Vector<ShaderBindingInfo> copyBindings() {
 }
 
 Vector<ShaderBindingInfo> paintBindings() {
-	return [ShaderBindingInfo(0, ShaderBindingKind.StorageTexture), ShaderBindingInfo(1, ShaderBindingKind.SampledTexture, "", true)];
+	return [
+		ShaderBindingInfo(0, ShaderBindingKind.StorageTexture, "", false, 0, ShaderTextureShape(GpuTextureDimension.D2, ShaderNumberKind.Float, false, GpuFormat.RGBA8Unorm)),
+		ShaderBindingInfo(1, ShaderBindingKind.SampledTexture, "", true, 0, ShaderTextureShape(GpuTextureDimension.D2))
+	];
+}
+
+Vector<ShaderBindingInfo> mixedBindings() {
+	return [ShaderBindingInfo(0, ShaderBindingKind.UniformBuffer, "", true, 32)];
+}
+
+/// The attributes that `pulled` reads.
+Vector<ShaderVariable> pulledInputs() {
+	return [ShaderVariable(0), ShaderVariable(1), ShaderVariable(2)];
 }
 
 /// Prints the class of the error that `run` throws.
@@ -542,7 +558,7 @@ void ownLimits(GpuDevice dev, GpuDevice other) {
 }
 
 GpuLimits smallLimits() {
-	return GpuLimits(maxBufferBytes = 4096, maxColorAttachments = 8);
+	return GpuLimits(maxBufferBytes = 4096, maxColorAttachments = 8, maxColorAttachmentBytesPerSample = 16);
 }
 
 void wrongBuffers(GpuDevice dev, GpuDevice other, Kernels k) {
@@ -780,6 +796,9 @@ GpuDevice openSoftware(GpuLimits limits = GpuLimits()) {
 	sw.registerPixelShader("tinted", (SoftwareFragmentInput inp) => {
 		inp.emit(f32x4(inp.readBufferF32(0, 0), 0.0, 0.0, 1.0));
 	});
+	sw.registerPixelShader("mixed", (SoftwareFragmentInput inp) => {
+		inp.emit(f32x4(inp.readBufferF32(0, 0) + inp.readBufferF32(0, 16), 0.0, 0.0, 1.0));
+	});
 	sw.registerPixelShader("shaded", (SoftwareFragmentInput inp) => {
 		inp.emit(f32x4(inp.varying(0).x, 0.0, 0.0, 0.6));
 	});
@@ -794,16 +813,17 @@ GpuDevice openSoftware(GpuLimits limits = GpuLimits()) {
 	return GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, limits));
 }
 
-ShaderModule software(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1) {
-	return ShaderModule(ShaderFormat.Software, ShaderReflection(name, stage, x, y, z, bindings, null, 0, stage == GpuShaderStage.Compute ? 0 : 1));
+ShaderModule software(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {
+	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
+	return ShaderModule(ShaderFormat.Software, ShaderReflection(name, stage, x, y, z, bindings, null, 0, stage == GpuShaderStage.Compute ? 0 : 1, 0, inputs, outputs));
 }
 
 Kernels softwareKernels() {
 	return Kernels(
-		software("pulled", GpuShaderStage.Vertex), software("numbered", GpuShaderStage.Vertex), software("shaded", GpuShaderStage.Pixel),
+		software("pulled", GpuShaderStage.Vertex, null, 1, 1, 1, pulledInputs()), software("numbered", GpuShaderStage.Vertex), software("shaded", GpuShaderStage.Pixel),
 		software("copyWords", GpuShaderStage.Compute, copyBindings()), software("paint", GpuShaderStage.Compute, paintBindings()),
 		software("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
-		software("placed", GpuShaderStage.Vertex), software("tinted", GpuShaderStage.Pixel)
+		software("placed", GpuShaderStage.Vertex), software("tinted", GpuShaderStage.Pixel), software("mixed", GpuShaderStage.Pixel, mixedBindings())
 	);
 }
 """
@@ -813,6 +833,8 @@ void main() {
 	GpuDevice dev = openSoftware(); try {
 	GpuDevice other = openSoftware(smallLimits()); try {
 		runRules(dev, other, softwareKernels());
+		runCalls(dev, other, softwareKernels());
+		strideOfNothing(Canvas(dev), softwareKernels());
 	} finally { other.close(); } } finally { dev.close(); }
 }
 """
@@ -835,6 +857,7 @@ vertex float4 placed(uint id [[vertex_id]], constant float &column [[buffer(0)]]
     float x = id == 1 || id == 4 || id == 5 ? 1 : 0;
     return float4((x + column) / 4 - 1, id == 2 || id == 3 || id == 5 ? 1 : -1, 0.5, 1);
 }
+fragment float4 mixed(constant float4 *colors [[buffer(0)]]) { return colors[0] + colors[1]; }
 fragment float4 tinted(constant float &shade [[buffer(0)]]) { return float4(shade, 0, 0, 1); }
 kernel void copyWords(const device uint *src [[buffer(0)]], device uint *dst [[buffer(1)]], uint id [[thread_position_in_grid]]) { dst[id] = src[id]; }
 kernel void paint(texture2d<float, access::write> to [[texture(0)]], texture2d<float, access::read> from [[texture(1)]], uint id [[thread_position_in_grid]]) {
@@ -878,6 +901,13 @@ float4 main(uint id : SV_VertexID) : SV_Position {
 cbuffer Tint : register(b0) { float shade; };
 #endif
 float4 main() : SV_Target { return float4(shade, 0, 0, 1); }"""),
+    "mixed": ("ps_5_0", """
+#ifdef VULKAN
+[[vk::push_constant]] cbuffer Mix { float4 first; float4 second; };
+#else
+cbuffer Mix : register(b0) { float4 first; float4 second; };
+#endif
+float4 main() : SV_Target { return first + second; }"""),
     "copyWords": ("cs_5_0", """
 ByteAddressBuffer src : register(t0);
 RWByteAddressBuffer dst : register(u1);

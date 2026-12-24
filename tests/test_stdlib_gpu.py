@@ -397,7 +397,7 @@ void main() {
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
 					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && dev.limits.maxBindGroups == 16 && fTick == 3 && dev.queue.completedFence == 3
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
-						&& dev.queue.fence.waitFor(3, I64_MAX)
+						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
 						&& dev.executedDraws == 2 && dev.executedDispatches == 1

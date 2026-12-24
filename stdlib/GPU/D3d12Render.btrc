@@ -118,6 +118,11 @@ struct D3d12Resolve {
 	}
 }
 
+/// The size of a view of the last `bytes` of a buffer: a view of vertices or indexes counts them in 32 bits.
+@inline @realtime u32 d3d12ViewBytes(i64 bytes) {
+	return u32(Math.min(bytes, 0xFFFFFFFF));
+}
+
 /// Records command buffers one at a time. Barriers go right before the command that needs them, which
 /// Direct3D 12 also allows between the draws of a render pass.
 class D3d12Encoder {
@@ -154,6 +159,8 @@ class D3d12Encoder {
 	MemoryRange<u64> targetHandles;
 	MemoryRange<u64> depthHandle;
 	MemoryRange<f32> color;
+	// Zeros for the rest of a constant buffer that push constants fill only in part.
+	MemoryRange<u8> padding;
 	D3d12Viewport viewport;
 	D3d12Rect scissor;
 	D3d12VertexBufferView vertexView;
@@ -183,6 +190,9 @@ class D3d12Encoder {
 		self.targetHandles = MemoryRange.allocate<u64>(i64(MAX_COLOR_ATTACHMENTS));
 		self.depthHandle = MemoryRange.allocate<u64>(1);
 		self.color = MemoryRange.allocate<f32>(4);
+		MemoryRange<u8> padding = MemoryRange.allocate<u8>(D3D12_CONSTANT_ALIGNMENT);
+		padding.fill(0);
+		self.padding = padding;
 		self.viewport = D3d12Viewport();
 		self.scissor = D3d12Rect();
 		self.vertexView = D3d12VertexBufferView();
@@ -259,9 +269,7 @@ class D3d12Encoder {
 			case GpuCommand.SetBlendColor(r, g, b, a):
 				self.setBlend(cl, r, g, b, a);
 			case GpuCommand.SetStencilReference(frontRef, backRef):
-				if (frontRef != backRef) {
-					throw InvalidArgumentError("Direct3D 12 has one stencil reference for both faces");
-				}
+				// The device says that it has one for both faces, so these are equal.
 				D3D12CmdList_omSetStencilRef(cl, frontRef);
 			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
 				self.setVariant(D3d12Variant(bias, slopeScale, clamp, self.variant.stripCut));
@@ -312,7 +320,8 @@ class D3d12Encoder {
 				self.copy.textureToTexture(cl, self.entries.texture(srcId), TextureRegion(srcMip, srcLayer, srcX, srcY), self.entries.texture(dstId), TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
 			case GpuCommand.GenerateMipmaps(textureId):
 				self.countCopy();
-				self.copy.generateMipmaps(self.entries.texture(textureId));
+				// The device says that it has no command for this, so only a texture without a use gets here.
+				self.entries.texture(textureId);
 			case GpuCommand.BufferBarrier(_, _, _):
 				// What the commands do decides which barriers there are.
 				self.counts.barriers += 1;
@@ -340,6 +349,8 @@ class D3d12Encoder {
 			throw StateError("Direct3D 12 upload memory is not mapped");
 		}
 		memory.writeBytesRangeAt(place.offset, payload.bytes, payload.offset, payload.length);
+		// A shader that reads more than was pushed finds zeros, and not the constants of an earlier draw.
+		memory.writeBytesRangeAt(place.offset + payload.length, self.padding, 0, size - payload.length);
 		if ((stageMask & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
 			self.first.bindPayload(at, place, size);
 		}
@@ -515,7 +526,7 @@ class D3d12Encoder {
 			self.setVariant(changed);
 		}
 		self.indexView.setBufferLocation(buf.address + u64(offset));
-		self.indexView.setSizeInBytes(u32(buf.byteLength - offset));
+		self.indexView.setSizeInBytes(d3d12ViewBytes(buf.byteLength - offset));
 		self.indexView.setFormat(index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT);
 		D3D12CmdList_iaSetIndexBuffer(cl, self.indexView);
 	}
@@ -536,7 +547,7 @@ class D3d12Encoder {
 			if ((self.vertexDirty & bit) != 0) {
 				i64 offset = self.vertexOffsets[i64(slot)];
 				self.vertexView.setBufferLocation(buf.address + u64(offset));
-				self.vertexView.setSizeInBytes(u32(buf.byteLength - offset));
+				self.vertexView.setSizeInBytes(d3d12ViewBytes(buf.byteLength - offset));
 				self.vertexView.setStrideInBytes(bound.strides[i64(slot)]);
 				D3D12CmdList_iaSetVertexBuffers(cl, u32(slot), 1, self.vertexView);
 			}

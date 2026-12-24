@@ -145,7 +145,10 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.readback = CudaChunk(CUDA_CHUNK_BYTES);
 		self.devName = devName;
 		self.deviceLimits = limits;
-		self.table = GpuResourceTable();
+		GpuResourceTable table = GpuResourceTable();
+		table.features.graphics = false;
+		table.features.mipmaps = false;
+		self.table = table;
 		self.argumentMemory = memory;
 		self.arguments = arguments;
 		self.slots = slots;

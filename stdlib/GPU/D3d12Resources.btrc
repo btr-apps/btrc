@@ -317,9 +317,6 @@ void createD3d12SampledView(ID3D12Device dev, ID3D12Resource r, GpuTextureDesc d
 /// Creates a texture in GPU memory.
 D3d12TextureEntry createD3d12Texture(ID3D12Device dev, D3d12CpuHeaps heaps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
 	bool sampled = (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0;
-	if (sampled && desc.sampleCount > 1 && desc.dimension != GpuTextureDimension.D2) {
-		throw InvalidArgumentError("Direct3D 12 can't sample an array of multisampled textures");
-	}
 	D3d12HeapProperties hp = D3d12HeapProperties();
 	hp.setType(D3D12_HEAP_TYPE_DEFAULT);
 	D3d12ResourceDesc rd = D3d12ResourceDesc();

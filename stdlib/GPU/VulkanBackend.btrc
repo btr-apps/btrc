@@ -43,7 +43,13 @@ public class VulkanGpuBackend implements IGpuBackend {
 		VkObjects objects = VkObjects();
 		VkSubmitQueue queue = VkSubmitQueue(gpu);
 		self.gpu = gpu;
-		self.table = GpuResourceTable();
+		GpuResourceTable table = GpuResourceTable();
+		table.features.depthBiasClamp = gpu.limits.depthBiasClamp;
+		table.features.maxStepRate = gpu.limits.maxVertexDivisor;
+		table.features.independentBlend = gpu.limits.independentBlend;
+		table.features.vertexStorageWrites = gpu.limits.vertexStorageWrites;
+		table.features.pixelStorageWrites = gpu.limits.pixelStorageWrites;
+		self.table = table;
 		self.objects = objects;
 		self.submits = queue;
 		self.encoder = VkEncoder(gpu, objects, queue.sync);
@@ -243,7 +249,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 	public GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen();
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
-		VkRenderPipelineEntry entry = buildVkRenderPipeline(self.gpu, self.layouts, desc, facts);
+		VkRenderPipelineEntry entry = buildVkRenderPipeline(self.gpu, self.layouts, desc, facts, self.table.features);
 		GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
 		self.objects.renderPipelines.put(id.bits, entry);
 		return id;
@@ -268,7 +274,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.requireOpen();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
-		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu.device, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
+		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu.device, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts, self.limits, self.table.features);
 		GpuComputePipelineId id = self.table.addComputePipeline(facts);
 		self.objects.computePipelines.put(id.bits, entry);
 		return id;
