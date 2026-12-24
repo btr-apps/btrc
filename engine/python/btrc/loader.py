@@ -15,7 +15,7 @@ from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TY
 from .lexer import ALONE
 from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
                    type_components, validate_aliases)
-from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, package, qualifiers, read, split
+from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, qualifiers, read, split
 from .type_text import Spelling, worked_out
 
 COMPILED = "compiled"  # in a helper: the declaration it is used in, as another target compiles it: see embedded.py

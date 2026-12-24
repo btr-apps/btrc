@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests import native_macos, real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -43,19 +44,13 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WinSysApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WinSysApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.Interop.Windows;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
             (app / "Main.btrc").write_text("""import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
 import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.Path;
@@ -242,19 +237,13 @@ void main() {
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WebSysApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WebSysApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.Interop.Web;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WebSysApp", "Library.Core", "Library.System", "Library.Interop.Web"))
             (app / "Main.btrc").write_text("""import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
 import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.PlatformTable;
@@ -270,8 +259,8 @@ import Library.System.WorkScheduler;
 bool isUnsupported(Function<void()> action) {
 	try {
 		action();
-	} catch (SystemError e) {
-		return e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		return e.kind == ErrorKind.Unsupported;
 	}
 	return false;
 }
@@ -319,8 +308,8 @@ void main() {
 	bool envSetUnsupported = false;
 	try {
 		Env.set("BTRC_WEB_KEY", "ok");
-	} catch (SystemError e) {
-		envSetUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		envSetUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool envBadName = false;
 	try {
@@ -336,26 +325,26 @@ void main() {
 		File f = File.openRead("demo.txt");
 		f.close();
 		fileUnsupported = false;
-	} catch (SystemError e) {
-		fileUnsupported = fileUnsupported && e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		fileUnsupported = fileUnsupported && e.kind == ErrorKind.Unsupported;
 	}
 	bool dirUnsupported = false;
 	try {
 		Directory.list("/");
-	} catch (SystemError e) {
-		dirUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		dirUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool procUnsupported = false;
 	try {
 		Process.run("echo");
-	} catch (SystemError e) {
-		procUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		procUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool exeUnsupported = false;
 	try {
 		Process.executablePath();
-	} catch (SystemError e) {
-		exeUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		exeUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool shellWordsOk = ShellWords.quote("a b") == "'a b'";
 
@@ -363,8 +352,8 @@ void main() {
 	try {
 		MappedFile mf = MappedFile.openReadOnly("demo.bin");
 		mf.close();
-	} catch (SystemError e) {
-		mmapUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		mmapUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
@@ -435,10 +424,8 @@ void main() {
             td = Path(raw)
             app = td / "MmapLiveApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package MmapLiveApp;\ndependency Library.Core;\ndependency Library.System;\n"
-            )
-            (app / "Main.btrc").write_text("""import Library.System.{Directory, Error, File, MappedFile, Path};
+            (app / "btrc.toml").write_text(manifest("MmapLiveApp", "Library.Core", "Library.System"))
+            (app / "Main.btrc").write_text("""import Library.System.{Directory, File, MappedFile, Path};
 
 void main() {
 	string dir = Directory.makeTempDir("btrc_mmap_");
@@ -493,8 +480,8 @@ void main() {
 		try {
 			MappedFile bad = MappedFile.openReadOnly(dir);
 			bad.close();
-		} catch (SystemError e) {
-			dirErrOk = e.kind == SystemErrorKind.IsDirectory;
+		} catch (PlatformError e) {
+			dirErrOk = e.kind == ErrorKind.IsDirectory;
 		}
 
 		Console.print(f"{lenOk}:{byteOk}:{sliceOk}:{copyOk}:{oobOk}:{negCountOk}:{emptyOk}:{dirErrOk}");

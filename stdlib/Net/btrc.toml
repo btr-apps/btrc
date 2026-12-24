@@ -1,3 +1,8 @@
+# Safe networking, URL, MIME, HTTP/1.1, DNS, TCP, and UDP standard library.
+[package]
+name = "Library.Net"
+stdlib = ["Library.Core", "Library.Crypto", "Library.System", "Library.Interop.Posix", "Library.Interop.Windows"]
+
 # The files of each system and the bindings to its headers, for Library.Net.
 
 [[platform.modules]]

@@ -1,0 +1,4 @@
+# Library.Image: declarative image buffers, color science, EXIF/ICC/JPEG/PNG/TIFF/QOI codecs, CFA RAW demosaic, and GPU image kernels.
+[package]
+name = "Library.Image"
+stdlib = ["Library.Core"]

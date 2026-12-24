@@ -78,10 +78,7 @@ class Inputs:
         folders of the package and of the packages it depends on, with the package last."""
         self.suffixes, self.roots = tuple(suffixes), tuple(roots or self.roots)
         self.packages = [
-            (root, sorted(sources(root, root, self.suffixes)) + [
-                p for name in ("btrc.toml", "btrc.lock") if os.path.isfile(p := os.path.join(root, name))
-            ] if os.path.isdir(root) else [])
-            for root in self.roots
+            (root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else []) for root in self.roots
         ]
 
     def files(self, compiles: bool = True) -> list[str]:

@@ -113,9 +113,9 @@ class Run:
         return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "sdkroot": self.sdkroot_leaf,
                 "places": self.places_leaf,
                 "toolchain": self.toolchain, "bindings": self.bindings_rule, "bind entry": self.bind_entry_rule,
-                "bind inc": self.bind_inc_rule, "generated": self.generated_rule, "gen entry": self.gen_entry_rule,
-                "link flags": self.link_flags_rule, "table": self.table, "module": self.module,
-                "imports": self.imports, "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy}
+                "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule, "table": self.table,
+                "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok, "scope": self.scope,
+                "healthy": self.healthy}
 
     # Before and after the queries
 
@@ -209,7 +209,7 @@ class Run:
         os.replace(graph + ".new", graph)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bindings", "bind entry", "generated", "gen entry")
+                    if node[0] in ("bindings", "bind entry")
                     for p in entry[0].get(field, ())})
             for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
@@ -265,7 +265,7 @@ class Run:
     # Leaves
 
     def scoped_dir(self, kind: str, root: str) -> str:
-        """Writable target- and package-scoped build subdirectory (`bindings` or `generated`)."""
+        """Writable target- and package-scoped build subdirectory, such as `bindings`."""
         base = Path(self.output) / kind
         if not self.target.default:
             base = base / self.target_name
@@ -279,23 +279,8 @@ class Run:
         if (owner := self.owned_root(path, "bindings")) is not None:
             from . import bind_lazy
             return (yield from bind_lazy.bind_file(self, owner, path))
-        if (owner := self.owned_root(path, "generated")) is not None:
-            from . import gen_btrd
-            return (yield from gen_btrd.gen_file(self, owner, path))
         return self.digests.get(path)
         yield
-
-    def generated_rule(self, root: str):
-        """Generates safe `.btrc` table modules from `[[generate]]` entries in `btrc.toml`."""
-        from . import gen_btrd
-        toml_path = os.path.join(root, "btrc.toml")
-        if (yield [("file", toml_path)])[0] is None:
-            return {"modules": [], "digests": {}, "deps": [], "absent": [], "diagnostics": []}
-        return (yield from gen_btrd.generated(self, root, toml_path))
-
-    def gen_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str):
-        from . import gen_btrd
-        return (yield from gen_btrd.gen_entry(self, root, host, entry_json))
 
     def bindings_rule(self, root: str):
         """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
@@ -342,9 +327,8 @@ class Run:
 
     def table(self):
         n = len(self.roots)
-        answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots),
-                         *(("generated", r) for r in self.roots)]
-        packages, bound, gens = answers[:n], answers[n:2 * n], answers[2 * n:]
+        answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots)]
+        packages, bound = answers[:n], answers[n:]
         modules, names, owner, generated, companions = {}, {}, {}, [], {}
         # For each package, the packages it depends on. One that isn't the package its folder has is an error.
         uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
@@ -354,14 +338,14 @@ class Run:
         for index, package in enumerate(packages):
             if package["name"] is None:
                 continue
-            for path, name in (*package["modules"], *gens[index]["modules"]):
+            for path, name in package["modules"]:
                 if not (name := bound[index]["names"].get(path, name)):
                     continue  # a file for another system
                 if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
-        bind_diags = [each for info in (*gens, *bound) for each in info["diagnostics"]]
+        bind_diags = [each for info in bound for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, gname in binfo["modules"]:
                 generated.append(gpath)

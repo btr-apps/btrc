@@ -8,10 +8,29 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from test_build import HELLO, ROOT, Workspace
 from test_language import Case
 
+from btrc import effect_graph
+from manifests import manifest
+
+COUNTER = """
+interface ICounts { void add(); }
+class Counter implements ICounts {
+    i64 n = 0;
+    public void add() { self.n += 1; }
+    public i64 value { get => self.n; }
+}
+class Slot<T> {
+    private T held;
+    public Slot(T held) { self.held = held; }
+    @send public T get() { return self.held; }
+    @send public void set(T held) { self.held = held; }
+}
+class Holder { public Counter counter; public Holder(Counter counter) { self.counter = counter; } }
+"""
 # Its destructor empties the vector it was given, so a release can shorten a vector that was measured.
 KILLER = """
 class Killer {
@@ -53,9 +72,9 @@ class Programs(Case):
 
     def program(self, lines: tuple, before: str, corpus: str, modules: dict):
         workspace = super().program(lines, before, corpus, modules)
-        if "@hashWith" in before:  # only a @native package can use it
-            package = workspace.package / "package.btrd"
-            package.write_text("@native " + package.read_text())
+        if "@hashWith" in before:  # only a package with `native = true` can use it
+            package = workspace.package / "btrc.toml"
+            package.write_text(package.read_text().replace("[package]\n", "[package]\nnative = true\n"))
         return workspace
 
     def reports_code(self, code: str, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str) -> str:
@@ -767,6 +786,108 @@ class Soundness(Programs):
         self.prints(["6"], "Agent? b = Agent(1);", "if (b != null) { Function<void()> f = () => { b.id = 6; }; f(); b.ping(); }",
                     before=self.AGENT)
 
+    def test_an_override_keeps_the_restrictions_of_its_callers(self):
+        base = "public class Base { public Base() {} public i64 size() { return 1; } }"
+        use = """
+        import Gallery.Base;
+        import Gallery.Loud;
+        @realtime i64 tick(Base base) { return base.size(); }
+        @ui i64 draw(Base base) { return base.size(); }
+        """
+        loud = "import Gallery.Base;\npublic class Loud extends Base {{ public Loud() {{ super(); }} {} }}"
+        lines = ("Console.print(tick(Loud()) + draw(Loud()));",
+                 "Console.print(spawn(() => { Base mine = Loud(); return mine.size(); }).join());")
+        self.prints(["4", "2"], *lines, before=use, Base=base,
+                    Loud=loud.format("public override i64 size() { return 2; }"))
+        workspace = self.program(lines, use, "Gallery", {"Base": base, "Loud": loud.format(
+            'static i64 calls = 0; '
+            'public override i64 size() { Loud.calls += 1; Base made = Base(); Console.print("size"); return 2; }')})
+        found = workspace.build().diagnostics
+        self.assertEqual(4, len(found), found)  # one for each restriction that it breaks
+        for who, effect in (("'tick'", "allocates"), ("'tick'", "blocks"), ("'draw'", "blocks"),
+                            ("closure in 'main'", "sharedMut")):
+            self.assertTrue(any(f"{who} forbids '{effect}'" in each and "Base.size > Loud.size" in each
+                                for each in found), found)
+
+    def test_an_override_in_another_package_keeps_the_restrictions_of_its_callers(self):
+        workspace = self.program(("Task<f64> area = spawn(() => { Base mine = Loud(); return mine.size(); });",
+                                  "Console.print(area.join() + draw(Loud()));"), """
+        import Bases.Base;
+        import Bases.User;
+        class Loud extends Base {
+            static i64 calls = 0;
+            public Loud() { super(); }
+            public override f64 size() { Loud.calls += 1; Console.print("size"); return 2.0; }
+        }
+        """, "Gallery", {})
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
+                      Base="public class Base { public Base() {} public f64 size() { return 1.0; } }",
+                      User="import Bases.Base;\n@ui public f64 draw(Base base) { return base.size(); }")
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
+        found = workspace.build().diagnostics
+        self.assertEqual(2, len(found), found)
+        self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
+        self.assertTrue(any("closure in 'main' forbids 'sharedMut'" in each for each in found), found)
+
+    def test_an_implementation_in_another_package_keeps_the_restrictions_of_its_callers(self):
+        workspace = self.program(("Console.print(spawn(() => asked(Loud())).join());",), """
+        import Bases.IAsked;
+        import Bases.User;
+        class Loud implements IAsked {
+            static i64 calls = 0;
+            public Loud() {}
+            public i64 ask() { Loud.calls += 1; return 2; }
+        }
+        """, "Gallery", {})
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
+                      IAsked="public interface IAsked { i64 ask(); }",
+                      User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
+        found = workspace.build().diagnostics
+        self.assertEqual(1, len(found), found)
+        self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
+
+    def test_an_override_checks_nothing_again_but_the_restrictions(self):
+        base = "public class Base { public Base() {} public i64 size() { return 1; } }"
+        user = "import Gallery.Base;\n@ui public i64 draw(Base base) { return base.size(); }"
+        workspace = self.prints(["1"], "Base base = Base();", "Console.print(draw(base));",
+                                before="import Gallery.Base;\nimport Gallery.User;\nimport Gallery.Other;\n",
+                                Base=base, User=user, Other="public class Other { public Other() {} }")
+
+        def rebuilt(text: str, errors: int = 0) -> list[str]:
+            workspace.write("Other.btrc", text)
+            result = workspace.build()
+            self.assertEqual(errors, len(result.diagnostics), result.diagnostics)
+            return [each for each in result.ran() if each.startswith("check") and " Gallery.Other" not in each]
+
+        other = "import Gallery.Base;\npublic class Other extends Base {{ public Other() {{ super(); }} {} }}"
+        self.assertEqual([], rebuilt(other.format("")))
+        self.assertEqual([], rebuilt(other.format("public override i64 size() { return 2; }")))
+        self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
+        self.assertEqual([], rebuilt(other.format(
+            'public override i64 size() { Console.print("size"); return 3; }'), errors=1))
+        self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
+
+    def test_the_restrictions_are_searched_again_only_when_what_code_does_changes(self):
+        workspace = self.prints(["3"], "Console.print(draw(1));",
+                                before="i64 less(i64 n) { return n - 1; }\ni64 more(i64 n) { return n + 2; }\n"
+                                       "@ui i64 draw(i64 n) { return more(n); }\n")
+        for old, new, searches in (("n + 2", "n + 5", 0), ("return n + 5", "return less(n + 5)", 1),
+                                   ("n - 1", "n - 2", 0)):
+            workspace.edit("Program.btrc", old, new)
+            with mock.patch.object(effect_graph, "verify", wraps=effect_graph.verify) as search:
+                self.assertEqual([], workspace.build().diagnostics)
+            self.assertEqual(searches, search.call_count, new)
+
+    def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
+        workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
+                                before="import Gallery.Fixed;\n",
+                                Fixed="public class Fixed { @send public i64 size() { return 3; } }")
+        workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
+        self.assertIn("sharedMut", str(workspace.build().diagnostics))
+
     # Contracts
 
     def test_a_failed_contract_says_where_it_is(self):
@@ -903,7 +1024,7 @@ class AStore(unittest.TestCase):
 
     def test_two_checkouts_of_the_compiler_build_the_same_package(self):
         workspace = Workspace(self)
-        (workspace.package / "package.btrd").write_text("package Hello;\n\ndependency Library.Core;\n")
+        (workspace.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
         for name in ("one", "two", "one"):
             checkout = workspace.root / name
             if not checkout.exists():
@@ -920,10 +1041,9 @@ class AStore(unittest.TestCase):
     def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
         workspace = Workspace(self)
         for name, number in (("first", 1), ("second", 2)):
-            workspace.add(name, "package Library.Number;\n", Number=f"public i64 number() {{ return {number}; }}\n")
-        (workspace.package / "package.btrd").write_text(
-            'package Hello;\n\n@path("../Core")\ndependency Library.Core;\n\n@path("../link")\n'
-            "dependency Library.Number;\n")
+            workspace.add(name, manifest("Library.Number"), Number=f"public i64 number() {{ return {number}; }}\n")
+        (workspace.package / "btrc.toml").write_text(
+            manifest("Hello", folders={"Library.Core": "../Core", "Library.Number": "../link"}))
         workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
         for name, number in (("first", "1"), ("second", "2")):
             (workspace.root / "link").unlink(missing_ok=True)

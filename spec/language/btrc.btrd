@@ -100,7 +100,7 @@ type void;
 @is(optional) @referenceCounted(T) @void(T) @flattens
 type Optional<T>;
 
-/// The address of a T in memory. Only a package that says `@native` can name it: every other
+/// The address of a T in memory. Only a package with `native = true` can name it: every other
 /// package reaches memory through the classes of such a package.
 @is(address) @native
 type Address<T>;
@@ -141,7 +141,7 @@ Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParamete
 	Parameter parameters, @body Statement body);
 
 /// A function that the target supplies. It has no body: the target's file has its code, under
-/// the function's name. Only a package that says `@native` can declare one.
+/// the function's name. Only a package with `native = true` can declare one.
 ///
 ///     @native i64 clock();
 @irreducible("@native result name[[<typeParameters, ...>]](parameters, ...);") @native

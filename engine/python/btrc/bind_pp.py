@@ -16,7 +16,7 @@ DIRECTIVE = re.compile(r"^[ \t]*#(.*)\n", re.MULTILINE)
 PLACE = re.compile(r' (\d+) "((?:\\.|[^"\\])*)"((?: \d)*)')
 INCLUDE = re.compile(r'(?:include|include_next|import) *[<"]([^>"]+)[>"]')
 DEFINITION = re.compile(r"define (\w+)(?:\(([^)]*)\))? ?(.*)")
-VALUE = re.compile(r'^ *"(\w+)" (.*)$', re.MULTILINE)
+MARK = re.compile(r"^#.*", re.MULTILINE)  # gcc writes them around a value that a header of the system gives
 ASKED = re.compile(rb'__has_include(?:_next)?\s*\(\s*[<"]([^>"\n]+)[>"]')
 NAMED = re.compile(rb'(?:__has_)?(?:include|include_next|import)\s*\(?\s*[<"]([^>"\n]+)[>"]')
 FAILED = re.compile(r"\b(?:fatal )?error: ")
@@ -57,7 +57,7 @@ class Source:
 
     def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c", logical: str = ""):
         self.toks, self.marks, self.parts, self.macros = [], [], [], {}
-        ends = "".join(f'"{name}" {name}\n' for name in names)
+        ends = "".join(f'"{VALUES}:{name}" {name}\n' for name in names)
         whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n#line 1 "{VALUES}"\n{ends}'
         ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole, cwd="/",
                              capture_output=True, encoding="utf-8", errors="replace")
@@ -66,7 +66,8 @@ class Source:
             (line for line in errors if not line.startswith(VALUES)), "" if errors else ran.stderr)
         self.folders = [(Path(path), bool(framework)) for path, framework in FOLDER.findall(ran.stderr)]
         output, _, ends = ran.stdout.partition(f'# 1 "{VALUES}"')
-        self.values = {name: C_TOKEN.findall(body) for name, body in VALUE.findall(ends)}
+        each = MARK.sub("", ends).split(f'"{VALUES}:')[1:]
+        self.values = {name: C_TOKEN.findall(body) for name, _, body in (one.partition('"') for one in each)}
         known = conv.syntax_union("assume_nonnull_begin", "assume_nonnull_end")
         parts, outer, place, name = DIRECTIVE.split(output), [], (logical, None), logical
         counted = level = first = 0
