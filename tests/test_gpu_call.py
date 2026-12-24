@@ -52,8 +52,12 @@ public void clear(ReadWriteBuffer<f32x4> output) { output[Gpu.globalId().x] = f3
 
 HOST = """
 import Host.Kernels;
+import Library.Core.Collections.Handle;
 import Library.Core.Gpu.GpuArguments;
 import Library.Core.MemoryRange;
+
+public class Stored { public Stored() {} }
+public class Picture { public Picture() {} }
 
 i32 same(i32 x) { return x; }
 
@@ -80,10 +84,11 @@ void show(GpuCall call) {
 }
 
 void main() {
-	ReadWriteBuffer<f32x4> input = GpuArguments.buffer<f32x4>(0);
-	ReadWriteBuffer<f32x4> output = GpuArguments.buffer<f32x4>(1, 256);
-	Texture2D<f32> picture = GpuArguments.texture<Texture2D<f32>>(5);
-	Sampler smooth = GpuArguments.texture<Sampler>(6);
+	ReadWriteBuffer<f32x4> input = GpuArguments.buffer(Handle<Stored>());
+	Handle<Stored> stored = Handle<Stored>(1);
+	ReadWriteBuffer<f32x4> output = GpuArguments.buffer(stored, 256);
+	Texture2D<f32> picture = GpuArguments.texture(Handle<Picture>(5));
+	Sampler smooth = GpuArguments.sampler(Handle<Picture>(6));
 	WHAT
 }
 """
@@ -122,14 +127,15 @@ class GpuCalls(GpuCase):
                 self.assertEqual(list(struct.unpack("<128f", made[1])), wanted)
 
     def test_textures_and_samplers_are_named_too(self):
-        lines = self.printed(self.host("show(Gpu.call(shade, picture, smooth, 1.0));\n\tshow(Gpu.call(clear, output));"))
+        lines = self.printed(self.host("show(Gpu.call(shade, picture, smooth, 1.0));\n\t"
+                                       "show(Gpu.call(clear, GpuArguments.buffer(stored, 256)));"))
         self.assertEqual(lines, ["Host_qKernels_qshade 3 false", "texture 5", "sampler 6", "value 4 true", "0", "0", "128",
                                  "63", "Host_qKernels_qclear 1 true", "buffer 1 256 true true"])
 
     def test_a_wrong_argument_is_an_error_of_the_build(self):
         wrong = {
             "Gpu.call(clear, picture)": "E0103: expected ReadWriteBuffer<f32x4>, found Texture2D<f32>",
-            "Gpu.call(clear, GpuArguments.buffer<f32>(0))":
+            "Gpu.call(clear, GpuArguments.buffer<ReadWriteBuffer<f32>, Stored>(Handle<Stored>()))":
                 "E0103: expected ReadWriteBuffer<f32x4>, found ReadWriteBuffer<f32>",
             "Gpu.call(clear)": "E0103: 'clear' takes 1 argument, not 0",
             "Gpu.call(shade, picture, smooth, true)": "E0103: expected f32, found bool",

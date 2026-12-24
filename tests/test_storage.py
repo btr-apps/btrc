@@ -422,7 +422,7 @@ class Containers(Case):
     # Threads
 
     def test_tasks_can_read_an_empty_list_and_a_finished_text(self):
-        self.prints(["2", "0"], "Vector<i64> list = [];", "i64 before = Runtime.allocationCount();",
+        self.prints(["0", "0"], "Vector<i64> list = [];", "i64 before = Runtime.allocationCount();",
                     "MemoryRange<i64> one = list.memoryRange();", "MemoryRange<i64> two = list.memoryRange();",
                     "Console.print(Runtime.allocationCount() - before);", "Console.print(one.length + two.length);")
         workspace = self.workspace("Gallery")

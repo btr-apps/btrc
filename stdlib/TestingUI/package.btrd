@@ -3,9 +3,10 @@
 package Library.Testing.UI;
 
 dependency Library.Core;
+dependency Library.Geometry;
 dependency Library.System;
 dependency Library.Net;
-dependency Library.Media;
+dependency Library.Image;
 dependency Library.Crypto;
 dependency Library.UI;
 dependency Library.Testing;

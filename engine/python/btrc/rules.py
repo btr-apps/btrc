@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, effects, layout, ownership
+from . import captures, constant_rules, effects, elements, layout, ownership
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import ends, every, marked, within
 from .inference import Core
@@ -38,6 +38,8 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         taken = captures.Captures(checker, declaration)
         checker.mutated |= taken.changed
         checker.lasting = taken.lasting(declaration)
+    elements.change(checker, declaration)
+    elements.read_in_place(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
@@ -54,12 +56,17 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                 if isinstance(value, Core):
                     constant(value, types=checker.types, allow_ctor=True)
                     refs: list[str] = []
+                    stored = checker.target.emit(declared, checker.types).template.slots  # it is defined as data
+                    message = ("this constant is stored in the program, so its value is written out: numbers and other "
+                               "constants, or structs and arrays of them")
                     try:
-                        constant(value, types=checker.types, allow_ctor=True,
-                                 req_cat=layout.static_init_cat(checker.language, checker.target),
-                                 target=checker.target, refs=refs)
+                        constant(value, message=message, types=checker.types, allow_ctor=True,
+                                 req_cat=constant_rules.static_init_cat(checker.language, checker.target),
+                                 target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
                     except CheckError:
+                        if stored:
+                            raise
                         return False, []
         return None
     parameters = function.feature.parameters
@@ -356,7 +363,7 @@ def inherits(checker: Checker, core: Core) -> None:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
     layout.check_value_cycle(types, type, name)
     seen_vals, mem_kinds = {}, {p.kind for p in parameters if p.takes == "code"}
-    static_cat = layout.static_init_cat(language, checker.target)
+    static_cat = constant_rules.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
@@ -365,6 +372,7 @@ def inherits(checker: Checker, core: Core) -> None:
                     vt = types.get(v.type) if v.type else None
                     strict = static_cat is not None and (
                         (vp is not None and not vp.has("immutable"))
+                        or (checker.target is not None and "statics" in checker.target.emit(node, types).named)
                         or (vt is not None and static_cat in vt.categories))
                     constant(v, types=types, allow_ctor=True,
                              req_cat=static_cat if strict else node.feature.generics.get(p.kind),

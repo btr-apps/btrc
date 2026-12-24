@@ -1,0 +1,295 @@
+//! TiffUnpacker: undoes the compression of a TIFF's strips and tiles.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Compression.{CompressionError, Inflater};
+import Library.Image.{DecodedRows, TiffTables};
+
+const i64 LZW_CLEAR = 256;
+const i64 LZW_END = 257;
+const i64 LZW_ENTRIES = 4096;
+/// The most bytes of rows below the image that are unpacked at once.
+const i64 TIFF_UNUSED_BYTES = 65536;
+
+/// Undoes the compression and the predictor of the strips or tiles of one TIFF.
+class TiffUnpacker {
+	i64 compression;
+	i64 predictor;
+	i64 bits;
+	/// How many samples there are from one pixel to the next, and how many bytes from one row to the next.
+	i64 perPixel;
+	i64 rowBytes;
+	bool isBigEndian;
+	/// The part of the output that each LZW code stands for.
+	MemoryRange<i64> starts;
+	MemoryRange<i64> lengths;
+	/// A copy of the row whose bytes are being put into order.
+	MemoryRange<u8> row;
+	/// Room for a part of the rows that the image doesn't have, which only count for the checksum.
+	MemoryRange<u8> unused;
+	/// How many bytes of such rows may still be unpacked.
+	i64 spare;
+	/// What is known about the data of the last strip or tile, and where what is wrong with it is noted.
+	RowCheck check = RowCheck.Unchecked;
+	DecodedRows known;
+	/// Why the data of the last strip or tile can't be read on, or `null`, and whether its end was reached.
+	string? error = null;
+	bool isAtEnd = false;
+
+	/// Notes what is wrong in `known`. All strips or tiles together may have `spare` bytes that the image has no rows for.
+	TiffUnpacker(DecodedRows known, i64 spare, i64 compression, i64 predictor, i64 bits, bool isFloat, i64 perPixel, i64 rowBytes, bool isBigEndian) {
+		bool isDeflate = compression == TIFF_DEFLATE || compression == TIFF_OLD_DEFLATE;
+		if (compression != TIFF_NONE && compression != TIFF_PACK_BITS && compression != TIFF_LZW && !isDeflate) {
+			throw FormatError(f"TIFF: compression {compression} isn't supported");
+		}
+		// The other two have no predictor, whatever the file says.
+		i64 used = isDeflate || compression == TIFF_LZW ? predictor : TIFF_NO_PREDICTOR;
+		bool isKnown = used == TIFF_NO_PREDICTOR || (used == TIFF_DIFFERENCE && !isFloat && bits >= 8) || (used == TIFF_FLOAT_DIFFERENCE && isFloat);
+		if (!isKnown) {
+			throw FormatError(f"TIFF: predictor {predictor} isn't supported for these samples");
+		}
+		self.known = known;
+		self.spare = spare;
+		self.compression = compression;
+		self.predictor = used;
+		self.bits = bits;
+		self.perPixel = perPixel;
+		self.rowBytes = rowBytes;
+		self.isBigEndian = isBigEndian;
+		i64 entries = compression == TIFF_LZW ? LZW_ENTRIES : 0;
+		self.starts = MemoryRange.allocate<i64>(entries);
+		self.lengths = MemoryRange.allocate<i64>(entries);
+		self.row = MemoryRange.allocate<u8>(used == TIFF_FLOAT_DIFFERENCE ? rowBytes : 0);
+		self.unused = MemoryRange.allocate<u8>(isDeflate ? Math.min(rowBytes, TIFF_UNUSED_BYTES) : 0);
+	}
+
+	/// Whether samples of 16 and 32 bits have their high byte first in the unpacked rows.
+	bool isHighFirst { get => self.isBigEndian || self.predictor == TIFF_FLOAT_DIFFERENCE; }
+
+	/// Unpacks the rows of a strip or tile that the image has into `out`, and reads it to its end: a tile has `below` bytes more if
+	/// it goes on below the image. If the file `isCut`, `data` goes only to its end.
+	///
+	/// Returns how many rows there are before the place where the data ends or is damaged. `check` says what is known about them.
+	i64 unpack(MemoryRange<u8> data, MemoryRange<u8> out, i64 below, bool isCut) {
+		self.check = RowCheck.Unchecked;
+		i64 got = 0;
+		if (self.compression == TIFF_NONE) {
+			got = Math.min(data.length, out.length);
+			out.copyRange(0, data, 0, got);
+			if (got < out.length) {
+				self.known.noteDamage(isCut ? "TIFF: the file ends before the data of its pixels does" : "TIFF: a strip or tile has too few pixels");
+			}
+		} else {
+			got = Math.min(self.unpackToEnd(data, out, below, isCut), out.length);
+		}
+		i64 rows = got / self.rowBytes;
+		if (self.predictor == TIFF_NO_PREDICTOR) {
+			return rows;
+		}
+		for (i64 start = 0; start < rows * self.rowBytes; start += self.rowBytes) {
+			if (self.predictor == TIFF_FLOAT_DIFFERENCE) {
+				self.addBytes(out, start);
+				self.joinFloats(out, start);
+			} else if (self.bits == 8) {
+				self.addBytes(out, start);
+			} else {
+				self.addWords(out, start);
+			}
+		}
+		return rows;
+	}
+
+	/// Undoes the compression of a strip or tile and returns how many bytes it has. Those that don't fit into `out` are only counted.
+	private i64 unpackToEnd(MemoryRange<u8> data, MemoryRange<u8> out, i64 below, bool isCut) {
+		i64 due = Math.satAdd(out.length, below);
+		// Without a checksum at the end, one byte too many is enough to know.
+		i64 most = Math.min(due, out.length + self.spare) + 1;
+		self.error = null;
+		i64 count = 0;
+		if (self.compression == TIFF_LZW) {
+			count = self.unpackLzw(data, out, most);
+		} else if (self.compression == TIFF_PACK_BITS) {
+			count = self.unpackBits(data, out, most);
+		} else {
+			count = self.inflate(data, out);
+		}
+		self.spare = Math.max(self.spare - Math.max(count - out.length, 0), 0);
+		string? problem = self.error;
+		if (problem == null && count < due) {
+			problem = self.isAtEnd ? "TIFF: a strip or tile has too few pixels" : "TIFF: its strips and tiles unpack to far more than the image has";
+		} else if (problem == null && count > due) {
+			problem = "TIFF: a strip or tile has more bytes than pixels";
+		}
+		bool isRead = self.error == null && self.isAtEnd;
+		if (self.compression != TIFF_LZW && self.compression != TIFF_PACK_BITS) {
+			self.check = isRead ? RowCheck.Confirmed : RowCheck.Unconfirmed;
+		} else if (problem != null && !(isCut && isRead)) {
+			// Something before the place where this shows is damaged. Only if the data is cut off, all before that is as it was.
+			self.check = RowCheck.Unconfirmed;
+		}
+		if (problem == null) {
+			return count;
+		}
+		problem = isCut ? "TIFF: the file ends before the data of its pixels does" : problem;
+		if (count < out.length || self.check == RowCheck.Unconfirmed) {
+			self.known.noteDamage(problem);
+		} else {
+			self.known.noteAround(problem);
+		}
+		return count;
+	}
+
+	/// Undoes Deflate into `out`, and reads on to the end of the stream, where its checksum is. Returns how many bytes that gave.
+	private i64 inflate(MemoryRange<u8> data, MemoryRange<u8> out) {
+		self.isAtEnd = false;
+		Vector<MemoryRange<u8>> parts = [data];
+		Inflater? opened = null;
+		try {
+			Inflater stream = Inflater.zlib(parts);
+			opened = stream;
+			while (!stream.isFinished && stream.outputGiven <= out.length + self.spare) {
+				// A row at a time, so that those before an error are known.
+				i64 at = stream.outputGiven;
+				if (at < out.length) {
+					stream.read(out, at, Math.min(self.rowBytes, out.length - at));
+				} else {
+					stream.read(self.unused, 0, self.unused.length);
+				}
+			}
+			self.isAtEnd = stream.isFinished;
+		} catch (CompressionError error) {
+			self.error = f"TIFF: {error.message()}";
+		}
+		return opened == null ? 0 : opened.outputGiven;
+	}
+
+	/// Adds the byte of the pixel before to each byte of a row.
+	private void addBytes(MemoryRange<u8> out, i64 start) {
+		for (i64 at = start + self.perPixel; at < start + self.rowBytes; at += 1) {
+			out[at] = u8((i32(out[at]) + i32(out[at - self.perPixel])) & 0xFF);
+		}
+	}
+
+	private void addWords(MemoryRange<u8> out, i64 start) {
+		i64 back = self.perPixel * 2;
+		for (i64 at = start + back; at < start + self.rowBytes; at += 2) {
+			if (self.isBigEndian) {
+				CodecOps.writeU16BE(out, at, u16((i32(CodecOps.readU16BE(out, at)) + i32(CodecOps.readU16BE(out, at - back))) & 0xFFFF));
+			} else {
+				CodecOps.writeU16LE(out, at, u16((i32(CodecOps.readU16LE(out, at)) + i32(CodecOps.readU16LE(out, at - back))) & 0xFFFF));
+			}
+		}
+	}
+
+	/// Puts the floats of a row together, which has the high bytes of all of them first.
+	private void joinFloats(MemoryRange<u8> out, i64 start) {
+		self.row.copyRange(0, out, start, self.rowBytes);
+		i64 size = self.bits / 8;
+		i64 count = self.rowBytes / size;
+		for (i64 i = 0; i < count; i += 1) {
+			for (i64 k = 0; k < size; k += 1) {
+				out[start + i * size + k] = self.row[k * count + i];
+			}
+		}
+	}
+
+	/// Undoes TIFF's LZW compression into `out` and returns how many bytes that gave. When `out` is full it only counts them, up to
+	/// `most`.
+	private i64 unpackLzw(MemoryRange<u8> data, MemoryRange<u8> out, i64 most) {
+		if (data.length >= 2 && data[0] == 0 && (data[1] & 1) == 1) {
+			throw FormatError("TIFF: LZW data in the bit order from before TIFF 6.0 isn't supported");
+		}
+		self.isAtEnd = true;
+		// Each entry repeats a part of the output: that of the code before it and one byte more.
+		MemoryRange<i64> starts = self.starts;
+		MemoryRange<i64> lengths = self.lengths;
+		i64 next = LZW_END + 1;
+		i64 width = 9;
+		i64 lastStart = 0;
+		i64 lastLength = 0;
+		i64 done = 0;
+		u64 buffer = 0;
+		i64 held = 0;
+		i64 pos = 0;
+		while (done < most) {
+			while (held < width) {
+				if (pos >= data.length) {
+					return done;
+				}
+				buffer = ((buffer & 0xFFFFFFFFFFFF) << 8) | u64(data[pos]);
+				pos += 1;
+				held += 8;
+			}
+			held -= width;
+			i64 code = i64((buffer >> u64(held)) & ((u64(1) << u64(width)) - 1));
+			if (code == LZW_END) {
+				return done;
+			}
+			if (code == LZW_CLEAR) {
+				next = LZW_END + 1;
+				width = 9;
+				lastLength = 0;
+				continue;
+			}
+			if (lastLength > 0 && next < LZW_ENTRIES) {
+				starts[next] = lastStart;
+				lengths[next] = lastLength + 1;
+				next += 1;
+				if (next + 1 == (1 << width) && width < 12) {
+					width += 1;
+				}
+			}
+			lastStart = done;
+			if (code < LZW_CLEAR) {
+				if (done < out.length) {
+					out[done] = u8(code);
+				}
+				lastLength = 1;
+			} else {
+				if (code >= next) {
+					self.error = "TIFF: LZW data uses a code before defining it";
+					return done;
+				}
+				i64 from = starts[code];
+				lastLength = lengths[code];
+				// The entry can end in the byte that this loop writes first, so it goes byte by byte.
+				for (i64 i = 0; i < Math.min(lastLength, out.length - done); i += 1) {
+					out[done + i] = out[from + i];
+				}
+			}
+			done += lastLength;
+		}
+		self.isAtEnd = false;
+		return done;
+	}
+
+	/// Undoes PackBits' runs of equal bytes into `out` and returns how many bytes that gave. When `out` is full it only counts
+	/// them, up to `most`.
+	private i64 unpackBits(MemoryRange<u8> data, MemoryRange<u8> out, i64 most) {
+		self.isAtEnd = true;
+		i64 pos = 0;
+		i64 done = 0;
+		while (pos < data.length) {
+			if (done >= most) {
+				self.isAtEnd = false;
+				return done;
+			}
+			i64 count = i64(i8(data[pos]));
+			pos += 1;
+			i64 room = Math.max(out.length - done, 0);
+			if (count >= 0) {
+				i64 literal = Math.min(count + 1, data.length - pos);
+				out.copyRange(Math.min(done, out.length), data, pos, Math.min(literal, room));
+				pos += literal;
+				done += literal;
+			} else if (count > -128) {
+				if (pos >= data.length) {
+					break;
+				}
+				out.slice(Math.min(done, out.length), Math.min(1 - count, room)).fill(data[pos]);
+				pos += 1;
+				done += 1 - count;
+			}
+		}
+		return done;
+	}
+}

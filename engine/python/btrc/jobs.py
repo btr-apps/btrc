@@ -61,7 +61,7 @@ def language(job: dict) -> loader.Language:
             meta_raw, files_raw, pruned = marshal.loads(packed)
             cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw], pruned)
         except (OSError, EOFError, ValueError, TypeError, IndexError):
-            cached, packed, pruned = None, None, False
+            cache.unlink(missing_ok=True)  # it is written again
     if cached is not None:
         loaded, pruned = loader.load(directory, cached[0], cached[1]), bool(cached[2])
     else:
@@ -200,7 +200,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
     """For each feature: the @prelude types it requires. For each pattern: the @prelude types and
     operator member names any of its overloads or their shorthand bodies may use."""
     known = set(language.prelude.values())
-    required, possible, ops, refs = {}, {}, {}, {}
+    required, possible, ops, refs, maybe = {}, {}, {}, {}, {}
     for feature in language.features:
         specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of),
                  *(p.subtype for p in feature.parameters if p.subtype)]
@@ -211,6 +211,8 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
             body_prelude(language, each, direct, patterns)
         setter = language.setters.get(feature.name)
+        maybe[feature.name] = {feature.otherwise, *((setter.part, setter.part_call) if setter else ())} - {None}
+        patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name in maybe[feature.name]}
         direct_ops = ({language.setter_operators[setter.name][0]}
                       if setter is not None and setter.name in language.setter_operators else set())
         direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}
@@ -223,16 +225,14 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         for feature in language.features:
             for pattern in refs[feature.name]:
                 overloads = language.grammar.patterns[pattern]
-                must = (set() if pattern in language.pattern_operators
+                must = (set() if pattern in language.pattern_operators or overloads[0].name in maybe[feature.name]
                         else set.intersection(*(required[each.name] for each in overloads)))
                 may = set().union(*(possible[each.name] for each in overloads))
                 op_may = set().union(*(ops[each.name] for each in overloads))
-                if not (must <= required[feature.name] and may <= possible[feature.name]
-                        and op_may <= ops[feature.name]):
-                    required[feature.name] |= must
-                    possible[feature.name] |= may
-                    ops[feature.name] |= op_may
-                    changed = True
+                for names, more in ((required, must), (possible, may), (ops, op_may)):
+                    if not more <= names[feature.name]:
+                        names[feature.name] |= more
+                        changed = True
                 if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
                     named_feat.add(feature.name)
                     changed = True
@@ -452,7 +452,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         if const_static is not None:
             extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
-            return encode({**NOTHING, "diagnostics": [], **extra})
+            return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
@@ -467,9 +467,9 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
                  for each, start in (checker.in_closures(tree) if checker.relied else ())}
         if found := found - mutated - {None}:
             return check(job, mutated | found)
-        return encode({"diagnostics": [lowering.located(error)]})
+        return encode({"diagnostics": [lowering.located(error)], **checker.table.asked()})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
-                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra})
+                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra, **checker.table.asked()})
 
 
 def written(data: dict | list) -> str:

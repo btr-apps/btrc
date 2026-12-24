@@ -146,8 +146,8 @@ def propagate_partial(checker, core: Core, deferred: list, allow_eager: bool = F
         progressed, still = False, []
         for idx, (wanted, value) in enumerate(deferred):
             known, resolved = core.resolve(wanted)
-            others = [*still, *deferred[idx + 1:]]
-            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager, others):
+            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager,
+                                                 lambda: [*still, *deferred[idx + 1:]]):
                 progressed = True
                 if core.pending is not None:
                     ok, res = core.resolve(core.feature.result)
@@ -180,11 +180,11 @@ def resolve_eager(checker, value, forbids: frozenset[str] = frozenset()) -> bool
     return False
 
 
-def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool, others: list) -> bool:
+def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool, others) -> bool:
     """Resolves a deferred lambda when its parameter types are concrete or eagerly at top-level."""
     if eager and resolved in core.generics and resolve_eager(checker, value):
         target_type = value.type
-        for ow, ov in others:
+        for ow, ov in others():
             if (core.resolve(ow)[1] == resolved and isinstance(ov, inference.Core) and ov.category is not None
                     and ov.category not in checker.types[target_type].categories):
                 for gen in checker.types.generic.values():
@@ -251,7 +251,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
 def settle(checker, value: Core, type: str) -> tuple | None:
     """Gives an expression that has no type yet the one that is expected, or one that a @coercion feature makes it
     from, which it then returns with its types."""
-    if value.category is None or value.category in checker.types[type].categories:
+    if value.category is None or value.category in checker.types[type].categories or checker.other(value, type):
         checker.infer(value, type)
         return None
     if (found := checker.through(type, value.category, value.word)) is None:

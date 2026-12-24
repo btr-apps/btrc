@@ -278,8 +278,10 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
 
 
 def runs_methods(feature: Feature) -> bool:
-    """Whether an expression has the error effect, because it runs methods that it doesn't name."""
-    return feature.kind == VALUE and feature.language.error_effect in feature.effects
+    """Whether an expression has the error effect because it runs methods that it doesn't name: those of an interface that
+    it is given."""
+    return feature.kind == VALUE and feature.language.error_effect in feature.effects and any(
+        each.takes == TYPE for each in feature.parameters)
 
 
 def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:

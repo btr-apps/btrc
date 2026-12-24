@@ -1,0 +1,141 @@
+//! UI: the functions that an app describes a screen with. Each returns a `View`, and so does a prefab of the app.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.GridTrack;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.View.View;
+
+/// Builds views. What may change is given as a function, which runs again when a state that it read has changed.
+///
+/// A container without a `gap` leaves the room that the system leaves.
+public class UI {
+	private static f64 spacing(f64? gap) {
+		return gap || f64(spacingPx(SpacingToken.Sm));
+	}
+
+	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
+		f64 room = UI.spacing(gap);
+		return View(ControlKind.Grid, children).with((host, node) => {
+			host.tree.setHorizontal(node, horizontal);
+			host.tree.setGap(node, room);
+			host.tree.setAlign(node, align);
+		});
+	}
+
+	/// Places `children` beside each other, from the start of the line to its end.
+	public static View row(Vector<View> children, f64? gap = null, LayoutAlign align = LayoutAlign.Center) {
+		return UI.stack(children, true, gap, align);
+	}
+
+	/// Places `children` below each other.
+	public static View column(Vector<View> children, f64? gap = null, LayoutAlign align = LayoutAlign.Stretch) {
+		return UI.stack(children, false, gap, align);
+	}
+
+	/// Places `children` over each other, the last one on top. None of them changes the size of another.
+	public static View layers(Vector<View> children) {
+		for (i64 i = 0; i < children.length; i += 1) {
+			i64 level = i;
+			children[i].with((host, node) => {
+				host.tree.setGridPlacement(node, 0, 0);
+				host.tree.setZIndex(node, level);
+			});
+		}
+		return View(ControlKind.Grid, children).with((host, node) => {
+			host.tree.setGridTrackColumns(node, [GridTrack.fr()], 0.0);
+			host.tree.setGridTrackRows(node, [GridTrack.fr()], 0.0);
+			host.tree.setAlign(node, LayoutAlign.Stretch);
+		});
+	}
+
+	/// Places `children` in lines of `columns`, from the start of the first line to the end of the last.
+	public static View grid(Vector<GridTrack> columns, Vector<View> children, f64? gap = null) {
+		if (columns.isEmpty) {
+			throw InvalidArgumentError("a grid needs a column");
+		}
+		for (i64 i = 0; i < children.length; i += 1) {
+			UI.place(children[i], i % columns.length, i / columns.length, 1);
+		}
+		return UI.tracks(columns, children, (children.length + columns.length - 1) / columns.length, gap);
+	}
+
+	/// Places each of `children` on a line of its own, with its label before it. All labels share one column. A child
+	/// without a label, such as a button, takes the whole line.
+	public static View form(Vector<View> children) {
+		Vector<View> cells = [];
+		i64 lines = UI.addLines(children, cells, 0);
+		return UI.tracks([GridTrack.auto(), GridTrack.fr()], cells, lines, null);
+	}
+
+	/// A part of a form with a heading. Its labels are in the same column as those of the other parts.
+	public static View section(string title, Vector<View> children) {
+		View part = View(ControlKind.Grid, children).labeled(title);
+		part.isSection = true;
+		return part;
+	}
+
+	/// Adds the cells of `views` from line `first` on, and returns the line after them.
+	private static i64 addLines(Vector<View> views, Vector<View> cells, i64 first) {
+		i64 line = first;
+		for view in views {
+			if (view.isSection) {
+				cells.push(UI.place(UI.heading(view.caption), 0, line, 2));
+				line = UI.addLines(view.children, cells, line + 1);
+				continue;
+			}
+			if (view.caption.isEmpty) {
+				cells.push(UI.place(view, 0, line, 2));
+			} else {
+				cells.push(UI.place(UI.text(view.caption), 0, line, 1));
+				cells.push(UI.place(view, 1, line, 1));
+			}
+			line += 1;
+		}
+		return line;
+	}
+
+	private static View place(View view, i64 column, i64 line, i64 span) {
+		return view.with((host, node) => {
+			host.tree.setGridPlacement(node, column, line, span, 1);
+		});
+	}
+
+	private static View tracks(Vector<GridTrack> columns, Vector<View> children, i64 lines, f64? gap) {
+		f64 room = UI.spacing(gap);
+		// A line without a track of its own would take a share of the height, and not the height of its content.
+		Vector<GridTrack> rows = Vector<GridTrack>(lines);
+		for (i64 i = 0; i < lines; i += 1) {
+			rows.push(GridTrack.auto());
+		}
+		return View(ControlKind.Grid, children).with((host, node) => {
+			host.tree.setGridTrackColumns(node, columns, room);
+			host.tree.setGridTrackRows(node, rows, room);
+		});
+	}
+
+	/// Text that stays the same.
+	public static View text(string text) {
+		return View(ControlKind.Label).with((host, node) => {
+			host.tree.setText(node, text);
+		});
+	}
+
+	/// Text that changes: `UI.label(() => f"{tracks.value} tracks")`.
+	public static View label(Function<string()> text) {
+		return View(ControlKind.Label).bind<string>(text, (host, node, now) => {
+			host.tree.setText(node, now);
+		});
+	}
+
+	private static View heading(string text) {
+		return UI.text(text).with((host, node) => {
+			host.tree.setFontSize(node, f64(typeScaleSize(Font.Headline)));
+		});
+	}
+
+	/// Room that takes what its row or column has left.
+	public static View spacer() {
+		return View(ControlKind.Grid).grow();
+	}
+}

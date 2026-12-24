@@ -1,10 +1,10 @@
 //! Work on files by name in an open folder, so that a name or a link that changes meanwhile can't lead anywhere else.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 import Library.System.Clock;
 import Library.System.Error;
 import Library.System.File;
@@ -102,13 +102,13 @@ class PosixFolder {
 	}
 
 	string readLink(string name) {
-		MemoryRange<i8> target = MemoryRange.allocate<i8>(1024);
+		MemoryRange<u8> target = MemoryRange.allocate<u8>(1024);
 		i64 length = readlinkat(self.fd.raw(), name, target);
 		while (length == target.length) {
-			target = MemoryRange.allocate<i8>(target.length * 2);
+			target = MemoryRange.allocate<u8>(target.length * 2);
 			length = readlinkat(self.fd.raw(), name, target);
 		}
-		return string.fromBytes(target.asBytes(), length);
+		return string.fromBytes(target, length);
 	}
 
 	private void unlink(string name, i32 flags) {

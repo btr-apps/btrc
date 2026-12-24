@@ -1,0 +1,289 @@
+//! D3d12Helpers: Direct3D 12 and DXGI constants, interface IDs, and the mappings from portable names.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawD3d12;
+import Library.GPU.RenderPassDesc;
+
+// Values from `d3d12.h`, `dxgi1_5.h` and `dxgiformat.h`.
+const u32 D3D_FEATURE_LEVEL_11_0 = 0xB000;
+// As signed numbers: 0x887A0002 and 0x887A0004.
+const i32 DXGI_ERROR_NOT_FOUND = -2005270526;
+const i32 DXGI_ERROR_UNSUPPORTED = -2005270524;
+const u32 DXGI_ADAPTER_FLAG_SOFTWARE = 2;
+// The adapter of WARP. It lacks the flag when it stands in for a missing driver and is the system's default.
+const u32 WARP_VENDOR_ID = 0x1414;
+const u32 WARP_DEVICE_ID = 0x8C;
+const u32 D3D_ROOT_SIGNATURE_VERSION_1 = 1;
+const u32 D3D12_FEATURE_ARCHITECTURE = 1;
+const u32 D3D12_FEATURE_FORMAT_SUPPORT = 3;
+const u32 D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS = 4;
+const u32 D3D12_FORMAT_SUPPORT1_TEXTURE2D = 0x20;
+const u32 D3D12_FORMAT_SUPPORT1_SHADER_LOAD = 0x100;
+const u32 D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE = 0x200;
+const u32 D3D12_FORMAT_SUPPORT1_RENDER_TARGET = 0x4000;
+const u32 D3D12_FORMAT_SUPPORT1_BLENDABLE = 0x8000;
+const u32 D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL = 0x10000;
+const u32 D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE = 0x40000;
+const u32 D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW = 0x2000000;
+const u32 D3D12_COMMAND_LIST_TYPE_DIRECT = 0;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV = 0;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER = 1;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_RTV = 2;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_DSV = 3;
+const u32 D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE = 1;
+const u32 D3D12_HEAP_TYPE_DEFAULT = 1;
+const u32 D3D12_HEAP_TYPE_UPLOAD = 2;
+const u32 D3D12_HEAP_TYPE_READBACK = 3;
+const u32 D3D12_RESOURCE_DIMENSION_BUFFER = 1;
+const u32 D3D12_RESOURCE_DIMENSION_TEXTURE1D = 2;
+const u32 D3D12_RESOURCE_DIMENSION_TEXTURE2D = 3;
+const u32 D3D12_RESOURCE_DIMENSION_TEXTURE3D = 4;
+const u32 D3D12_TEXTURE_LAYOUT_UNKNOWN = 0;
+const u32 D3D12_TEXTURE_LAYOUT_ROW_MAJOR = 1;
+const u32 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET = 1;
+const u32 D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL = 2;
+const u32 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS = 4;
+// A resource in the common state can be used in any one way, and presented.
+const u32 D3D12_RESOURCE_STATE_COMMON = 0;
+const u32 D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER = 1;
+const u32 D3D12_RESOURCE_STATE_INDEX_BUFFER = 2;
+const u32 D3D12_RESOURCE_STATE_RENDER_TARGET = 4;
+const u32 D3D12_RESOURCE_STATE_UNORDERED_ACCESS = 8;
+const u32 D3D12_RESOURCE_STATE_DEPTH_WRITE = 16;
+const u32 D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE = 192;
+const u32 D3D12_RESOURCE_STATE_COPY_DEST = 1024;
+const u32 D3D12_RESOURCE_STATE_COPY_SOURCE = 2048;
+const u32 D3D12_RESOURCE_STATE_RESOLVE_DEST = 4096;
+const u32 D3D12_RESOURCE_STATE_RESOLVE_SOURCE = 8192;
+const u32 D3D12_RESOURCE_STATE_GENERIC_READ = 2755;
+const u32 D3D12_STATES_THAT_WRITE = 4 | 8 | 16 | 1024 | 4096;
+const u32 D3D12_RESOURCE_BARRIER_TYPE_TRANSITION = 0;
+const u32 D3D12_RESOURCE_BARRIER_TYPE_UAV = 2;
+const u32 D3D12_ALL_SUBRESOURCES = 0xFFFFFFFF;
+const u32 D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX = 0;
+const u32 D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT = 1;
+const u32 D3D12_CLEAR_FLAG_DEPTH = 1;
+const u32 D3D12_CLEAR_FLAG_STENCIL = 2;
+const u32 D3D12_FILL_MODE_SOLID = 3;
+const u32 D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT = 1;
+const u32 D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE = 0;
+const u32 D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS = 1;
+const u32 D3D12_ROOT_PARAMETER_TYPE_CBV = 2;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_SRV = 0;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_UAV = 1;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_CBV = 2;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER = 3;
+const u32 D3D12_SHADER_VISIBILITY_ALL = 0;
+const u32 D3D12_SHADER_VISIBILITY_VERTEX = 1;
+const u32 D3D12_SHADER_VISIBILITY_PIXEL = 5;
+const u32 D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING = 5768;
+const u32 D3D12_SRV_DIMENSION_BUFFER = 1;
+const u32 D3D12_SRV_DIMENSION_TEXTURE2DMS = 6;
+const u32 D3D12_BUFFER_SRV_FLAG_RAW = 1;
+const u32 D3D12_UAV_DIMENSION_BUFFER = 1;
+const u32 D3D12_BUFFER_UAV_FLAG_RAW = 1;
+const u32 D3D12_RTV_DIMENSION_TEXTURE1D = 2;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2D = 4;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2DARRAY = 5;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2DMS = 6;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY = 7;
+const u32 D3D12_RTV_DIMENSION_TEXTURE3D = 8;
+const u32 D3D12_DSV_DIMENSION_TEXTURE1D = 1;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2D = 3;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2DARRAY = 4;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2DMS = 5;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY = 6;
+const u32 D3D12_FILTER_ANISOTROPIC = 0x55;
+const u32 D3D12_FILTER_COMPARISON = 0x80;
+const u32 D3D12_QUERY_HEAP_TYPE_TIMESTAMP = 1;
+const u32 D3D12_QUERY_TYPE_TIMESTAMP = 2;
+const u32 DXGI_FORMAT_R32G8X24_TYPELESS = 19;
+const u32 DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS = 21;
+const u32 DXGI_FORMAT_R32_TYPELESS = 39;
+const u32 DXGI_FORMAT_R32_FLOAT = 41;
+const u32 DXGI_FORMAT_R32_UINT = 42;
+const u32 DXGI_FORMAT_R24G8_TYPELESS = 44;
+const u32 DXGI_FORMAT_R24_UNORM_X8_TYPELESS = 46;
+const u32 DXGI_FORMAT_R16_UINT = 57;
+const u32 DXGI_FORMAT_R8_TYPELESS = 60;
+const u32 WAIT_OBJECT_0 = 0;
+const u32 WAIT_TIMEOUT = 258;
+const u32 WAIT_INFINITE = 0xFFFFFFFF;
+
+// Rows of a texture in a buffer start at multiples of this, and the texture itself at multiples of the next.
+const i64 D3D12_ROW_PITCH_ALIGNMENT = 256;
+const i64 D3D12_PLACEMENT_ALIGNMENT = 512;
+// Constant buffer views start at and cover multiples of this.
+const i64 D3D12_CONSTANT_ALIGNMENT = 256;
+const i64 D3D12_MAX_CONSTANT_BYTES = 65536;
+const i64 D3D12_RAW_VIEW_ALIGNMENT = 16;
+
+/// Builds a `D3d12Guid` (`GUID`) from standard Microsoft 11-part UUID fields.
+D3d12Guid makeGuid(u32 d1, u16 d2, u16 d3, u8 b0, u8 b1, u8 b2, u8 b3, u8 b4, u8 b5, u8 b6, u8 b7) {
+	D3d12Guid g = D3d12Guid();
+	g.setData1(d1);
+	g.setData2(d2);
+	g.setData3(d3);
+	MemoryRange<u8> d4 = MemoryRange.allocate<u8>(8);
+	d4[0] = b0;
+	d4[1] = b1;
+	d4[2] = b2;
+	d4[3] = b3;
+	d4[4] = b4;
+	d4[5] = b5;
+	d4[6] = b6;
+	d4[7] = b7;
+	g.setData4(d4);
+	return g;
+}
+
+D3d12Guid iidID3D12Device() {
+	return makeGuid(0x189819f1, 0x1db6, 0x4b57, 0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7);
+}
+
+D3d12Guid iidID3D12CommandQueue() {
+	return makeGuid(0x0ec870a6, 0x5d7e, 0x4c22, 0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed);
+}
+
+D3d12Guid iidID3D12CommandAllocator() {
+	return makeGuid(0x6102dee4, 0xaf59, 0x4b09, 0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24);
+}
+
+D3d12Guid iidID3D12GraphicsCommandList() {
+	return makeGuid(0x5b160d0f, 0xac1b, 0x4185, 0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55);
+}
+
+D3d12Guid iidID3D12DescriptorHeap() {
+	return makeGuid(0x8efb471d, 0x616c, 0x4f49, 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51);
+}
+
+D3d12Guid iidID3D12RootSignature() {
+	return makeGuid(0xc54a6b66, 0x72df, 0x4ee8, 0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14);
+}
+
+D3d12Guid iidID3D12PipelineState() {
+	return makeGuid(0x765a30f3, 0xf624, 0x4c6f, 0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45);
+}
+
+D3d12Guid iidID3D12Resource() {
+	return makeGuid(0x696442be, 0xa72e, 0x4059, 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad);
+}
+
+D3d12Guid iidID3D12Fence() {
+	return makeGuid(0x0a753dcf, 0xc4d8, 0x4b91, 0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76);
+}
+
+D3d12Guid iidIDXGIFactory4() {
+	return makeGuid(0x1bc6ea02, 0xef36, 0x464f, 0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a);
+}
+
+D3d12Guid iidIDXGISwapChain3() {
+	return makeGuid(0x94d99bdb, 0xf1f8, 0x4ab0, 0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1);
+}
+
+D3d12Guid iidID3D12QueryHeap() {
+	return makeGuid(0x0d9658ae, 0xed45, 0x469e, 0xa6, 0x1d, 0x97, 0x0e, 0xc5, 0x83, 0xca, 0xb4);
+}
+
+D3d12Guid iidIDXGIAdapter1() {
+	return makeGuid(0x29038f61, 0x3839, 0x4626, 0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05);
+}
+
+D3d12Guid iidIDXGIFactory5() {
+	return makeGuid(0x7632e1f5, 0xee65, 0x4dca, 0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d);
+}
+
+/// Maps `GpuTopology` to `D3D12_PRIMITIVE_TOPOLOGY_TYPE` (`Point=1`, `Line=2`, `Triangle=3`).
+@inline @realtime u32 toD3d12TopologyType(GpuTopology topo) {
+	switch (topo) {
+		case GpuTopology.PointList:
+			return 1;
+		case GpuTopology.LineList:
+			return 2;
+		case GpuTopology.LineStrip:
+			return 2;
+		case GpuTopology.TriangleList:
+			return 3;
+		case GpuTopology.TriangleStrip:
+			return 3;
+	}
+}
+
+/// Maps `GpuTextureDimension` to `D3D12_RESOURCE_DIMENSION`.
+@inline @realtime u32 toD3d12ResourceDim(GpuTextureDimension dim) {
+	switch (dim) {
+		case GpuTextureDimension.D1:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE1D;
+		case GpuTextureDimension.D2:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		case GpuTextureDimension.D2Array:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		case GpuTextureDimension.D3:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+		case GpuTextureDimension.Cube:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	}
+}
+
+/// The most general `D3D12_RESOURCE_FLAGS` for a texture with these `GPU_TEXTURE_USAGE_*` bits.
+u32 toD3d12ResourceFlags(u32 usage, GpuFormat format, i32 sampleCount) {
+	u32 flags = 0;
+	if (isDepth(format)) {
+		flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+	} else if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+		flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+	}
+	if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+		if (isDepth(format) || isSrgbFormat(format) || sampleCount > 1) {
+			throw InvalidArgumentError("Direct3D 12 has no STORAGE textures with a depth format, an sRGB format or more than one sample");
+		}
+		flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	}
+	return flags;
+}
+
+/// The `DXGI_FORMAT` to create a texture with. A depth texture that shaders read needs a typeless one.
+@realtime u32 d3d12ResourceFormat(GpuFormat format, bool sampled) {
+	if (!sampled || !isDepth(format)) {
+		return dxgiFormat(format);
+	}
+	if (format == GpuFormat.D32Float) {
+		return DXGI_FORMAT_R32_TYPELESS;
+	}
+	return format == GpuFormat.D32FloatStencil8 ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS;
+}
+
+/// The `DXGI_FORMAT` through which shaders read a texture: the depth plane of a depth format.
+@realtime u32 d3d12SampledFormat(GpuFormat format) {
+	if (!isDepth(format)) {
+		return dxgiFormat(format);
+	}
+	if (format == GpuFormat.D32Float) {
+		return DXGI_FORMAT_R32_FLOAT;
+	}
+	return format == GpuFormat.D32FloatStencil8 ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+}
+
+/// The `DXGI_FORMAT` of a texture's texels in a buffer. A depth format has plane 0 for depth and plane 1 for stencil.
+@inline @realtime u32 d3d12CopyFormat(GpuFormat format, i64 plane) {
+	if (!isDepth(format)) {
+		return dxgiFormat(format);
+	}
+	return plane == 0 ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R8_TYPELESS;
+}
+
+/// The size of a texel in a buffer, for the same plane.
+@inline @realtime i64 d3d12CopyTexelBytes(GpuFormat format, i64 plane) {
+	if (!isDepth(format)) {
+		return bytesPerPixel(format);
+	}
+	return plane == 0 ? 4 : 1;
+}
+
+/// The next multiple of `alignment`, a power of two, from `value` on.
+@inline @realtime i64 d3d12AlignUp(i64 value, i64 alignment) {
+	return (value + alignment - 1) & ~(alignment - 1);
+}

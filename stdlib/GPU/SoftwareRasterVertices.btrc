@@ -1,0 +1,110 @@
+//! SoftwareRasterVertices: the vertices that a draw of the software device has run its shader for.
+//!
+//! A vertex is kept until its part of the draw is drawn, and an index that comes again takes it from here. The memory
+//! grows with the largest part so far, and stays for the next draw.
+
+import Library.GPU.SoftwareRaster;
+
+const i64 SW_FIRST_VERTICES = 64;
+/// Which vertex a slot was made for is looked up by the last bits of its number.
+const i64 SW_VERTEX_LOOKUP = 1024;
+
+/// The vertices of a draw, or of a part of it: their positions and varyings.
+class SoftwareVertexPool {
+	MemoryRange<f32x4> positions;
+	MemoryRange<f32x4> floats;
+	/// Has memory only once a shader gives whole numbers.
+	MemoryRange<u32x4> bits;
+	/// The number of the vertex in each slot, and the slot that a number was last put into, by its last bits.
+	MemoryRange<i64> numbers;
+	MemoryRange<i32> lookup;
+	i64 count = 0;
+	/// The first slot of the current instance. Vertices of other instances aren't used again.
+	i64 instanceFirst = 0;
+	/// The varyings that any vertex of the draw set.
+	u32 floatMask = 0;
+	u32 bitMask = 0;
+
+	SoftwareVertexPool() {
+		self.positions = MemoryRange.allocate<f32x4>(SW_FIRST_VERTICES);
+		self.floats = MemoryRange.allocate<f32x4>(SW_FIRST_VERTICES * SW_MAX_VARYINGS);
+		self.bits = MemoryRange.allocate<u32x4>(0);
+		self.numbers = MemoryRange.allocate<i64>(SW_FIRST_VERTICES);
+		self.lookup = MemoryRange.allocate<i32>(SW_VERTEX_LOOKUP);
+	}
+
+	void clear() {
+		self.count = 0;
+		self.instanceFirst = 0;
+	}
+
+	void beginDraw() {
+		self.clear();
+		self.floatMask = 0;
+		self.bitMask = 0;
+	}
+
+	/// The slot of a vertex of the current instance, or -1 if it isn't there anymore.
+	@inline i32 slotOf(i64 number) {
+		i64 slot = i64(self.lookup[number & (SW_VERTEX_LOOKUP - 1)]);
+		return slot >= self.instanceFirst && slot < self.count && self.numbers[slot] == number ? i32(slot) : -1;
+	}
+
+	private void grow() {
+		i64 room = self.positions.length * 2;
+		MemoryRange<f32x4> positions = MemoryRange.allocate<f32x4>(room);
+		MemoryRange<f32x4> floats = MemoryRange.allocate<f32x4>(room * SW_MAX_VARYINGS);
+		MemoryRange<i64> numbers = MemoryRange.allocate<i64>(room);
+		positions.copyRange(0, self.positions, 0, self.count);
+		floats.copyRange(0, self.floats, 0, self.count * SW_MAX_VARYINGS);
+		numbers.copyRange(0, self.numbers, 0, self.count);
+		self.positions = positions;
+		self.floats = floats;
+		self.numbers = numbers;
+	}
+
+	private void reserveBits() {
+		if (self.bits.length < self.floats.length) {
+			MemoryRange<u32x4> bits = MemoryRange.allocate<u32x4>(self.floats.length);
+			bits.copyRange(0, self.bits, 0, Math.min(self.bits.length, self.count * SW_MAX_VARYINGS));
+			self.bits = bits;
+		}
+	}
+
+	/// Keeps what the shader gave for a vertex, and returns its slot.
+	i32 add(i64 number, SoftwareVertexOutput out) {
+		if (self.count == self.positions.length) {
+			self.grow();
+		}
+		i64 slot = self.count;
+		i64 first = slot * SW_MAX_VARYINGS;
+		// What an earlier vertex of the draw set and this one didn't is 0 here, and the other way round.
+		u32 newFloats = out.floatMask & ~self.floatMask;
+		u32 newBits = out.bitMask & ~self.bitMask;
+		self.floatMask |= out.floatMask;
+		self.bitMask |= out.bitMask;
+		if (self.bitMask != 0) {
+			self.reserveBits();
+		}
+		for (i64 at = 0; at < SW_MAX_VARYINGS; at += 1) {
+			u32 bit = u32(1) << u32(at);
+			if ((self.floatMask & bit) != 0) {
+				self.floats[first + at] = (out.floatMask & bit) != 0 ? out.floats[at] : f32x4(0.0);
+			}
+			if ((self.bitMask & bit) != 0) {
+				self.bits[first + at] = (out.bitMask & bit) != 0 ? out.bits[at] : u32x4(0);
+			}
+			for (i64 before = 0; (newFloats & bit) != 0 && before < slot; before += 1) {
+				self.floats[before * SW_MAX_VARYINGS + at] = f32x4(0.0);
+			}
+			for (i64 before = 0; (newBits & bit) != 0 && before < slot; before += 1) {
+				self.bits[before * SW_MAX_VARYINGS + at] = u32x4(0);
+			}
+		}
+		self.positions[slot] = out.pos;
+		self.numbers[slot] = number;
+		self.lookup[number & (SW_VERTEX_LOOKUP - 1)] = i32(slot);
+		self.count = slot + 1;
+		return i32(slot);
+	}
+}

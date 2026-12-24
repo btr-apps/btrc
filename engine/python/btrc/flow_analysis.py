@@ -21,6 +21,7 @@ from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .reader import Parameter
 from .symbol_table import CheckError, Expansion, Local, Word
+from .type_names import constant
 
 
 class Flow(Members):
@@ -236,6 +237,8 @@ class Flow(Members):
             return [word for each in found for word in (each if isinstance(each, list) else [each])]
         if takes == TYPE or (takes == "TypeArguments" and child[0] != PARAMETER):
             return self.written(child, expansion)
+        if child[0] == NODE:
+            return Word(constant(self.language, child, self.length, expansion), child[2], expansion)
         return expansion.arguments[child[1]] if child[0] == PARAMETER else Word(child[2], child[1], expansion)
 
     def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:
@@ -249,9 +252,11 @@ class Flow(Members):
             found += made if isinstance(made, list) else [made]
         return found
 
-    def added(self, feature, values: list, word: Word) -> Core:
+    def added(self, feature, values: list, word: Word, **types: str) -> Core:
         """A node of a feature that no program writes, which the checker adds itself."""
-        made = self.fitted(Core(feature, values, word), None)
+        made = Core(feature, values, word)
+        made.types.update(types)
+        made = self.fitted(made, None)
         if isinstance(made, CheckError):
             raise made
         return self.commit(made)

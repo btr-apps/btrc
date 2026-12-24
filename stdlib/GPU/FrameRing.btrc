@@ -1,0 +1,198 @@
+//! FrameRing: the frames of a swapchain, the same for every backend.
+//!
+//! A program acquires a frame, draws it, and presents it or gives it back. The ring knows which frames the program
+//! has, tells the resource table when their textures can be used, and times them with a `FrameStream`.
+
+import Library.GPU.Formats;
+import Library.GPU.FrameClock;
+import Library.GPU.FrameStream;
+import Library.GPU.Handles;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+
+/// What every backend can do with a swapchain's texture, if the description doesn't ask for `framebufferOnly`.
+const u32 SWAPCHAIN_TEXTURE_USAGE = GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_RENDER_TARGET;
+
+/// The frames that a swapchain hands out, one for each of its buffers, each with a texture ID of its own.
+class FrameRing {
+	GpuResourceTable resources;
+	FrameStream stream;
+	Vector<SwapchainFrame> frames;
+	// The slot of each frame that the program has.
+	Vector<FrameSlot?> slots;
+	GpuFormat format;
+	GpuPresentMode presentMode;
+	GpuColorSpace colorSpace;
+	i32 width;
+	i32 height;
+	i64 presentedFrames = 0;
+	bool closed = false;
+
+	/// `usage` is what the backend can do with the textures.
+	FrameRing(GpuResourceTable resources, SwapchainDesc desc, f64 displayRateHz, IGpuClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE) {
+		self.resources = resources;
+		self.stream = FrameStream.forDisplay(displayRateHz, desc.bufferCount, FRAMES_TIMED, clock);
+		self.frames = Vector<SwapchainFrame>(i64(desc.bufferCount));
+		self.slots = Vector<FrameSlot?>(i64(desc.bufferCount));
+		self.format = desc.format;
+		self.presentMode = desc.presentMode;
+		self.colorSpace = desc.colorSpace;
+		self.width = desc.width;
+		self.height = desc.height;
+		GpuTextureDesc texture = GpuTextureDesc(desc.width, desc.height, desc.format, desc.framebufferOnly ? GPU_TEXTURE_USAGE_RENDER_TARGET : usage);
+		for (i32 i = 0; i < desc.bufferCount; i += 1) {
+			GpuTextureId id = resources.addTexture(texture);
+			resources.setAcquired(id, false);
+			self.frames.push(SwapchainFrame(i, id, desc.width, desc.height, desc.format));
+			self.slots.push(null);
+		}
+	}
+
+	/// The last ticket whose frames are free: `finished`, which the backend just asked its device for. The caller's own
+	/// `completedFence` can be older. Throws if it's newer, because a frame that the device still draws would be free.
+	i64 lastDone(i64 completedFence, i64 finished) {
+		self.requireOpen();
+		if (completedFence > finished) {
+			throw InvalidArgumentError(f"the device finished everything up to ticket {finished}, and not {completedFence}");
+		}
+		return finished;
+	}
+
+	/// Whether a frame is free after the ticket `done`, or else counts a dropped one. A backend asks before it gets an
+	/// image from the display, which can take a while.
+	bool hasFree(i64 done) {
+		self.requireOpen();
+		self.stream.retireCompleted(done);
+		if (self.stream.inFlightCount < i64(self.stream.bufferCount)) {
+			return true;
+		}
+		self.stream.recordDroppedFrame();
+		return false;
+	}
+
+	/// The next frame that is free after the ticket `done`, or null if the device still works on all of them.
+	SwapchainFrame? acquire(i64 done, i64? nowNs) {
+		self.requireOpen();
+		FrameSlot? slot = self.stream.acquireNextFrame(done, nowNs);
+		if (slot == null) {
+			return null;
+		}
+		i64 at = i64(slot.slotIndex);
+		self.slots[at] = slot;
+		SwapchainFrame frame = self.frames[at];
+		frame.beginAcquire(slot.frameIndex, frame.textureId, self.width, self.height, slot.acquireNs);
+		self.resources.setAcquired(frame.textureId, true);
+		return frame;
+	}
+
+	/// Throws if the swapchain is closed.
+	void requireOpen() {
+		if (self.closed) {
+			throw StateError("the swapchain is closed");
+		}
+	}
+
+	/// The slot of `frame`, which must be acquired and of this swapchain.
+	FrameSlot required(SwapchainFrame frame) {
+		self.requireOpen();
+		i64 at = i64(frame.slotIndex);
+		if (at >= self.frames.length || self.frames[at] !== frame) {
+			throw StateError("the SwapchainFrame belongs to another swapchain");
+		}
+		FrameSlot? slot = self.slots[at];
+		if (slot == null || !frame.isAcquired) {
+			throw StateError("the SwapchainFrame isn't acquired");
+		}
+		return slot;
+	}
+
+	/// Checks what `present` is called with, before the backend shows anything.
+	void requirePresent(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
+		self.required(frame);
+		if (submittedFence <= 0 || submittedFence > self.resources.submittedTicket) {
+			throw InvalidArgumentError(f"no submission got the ticket {submittedFence}: the last one got {self.resources.submittedTicket}");
+		}
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("present timestamp must be non-negative");
+		}
+	}
+
+	/// Notes that `frame` is on its way to the display. It's free again when the device reaches `submittedFence`.
+	void presented(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
+		self.stream.present(self.required(frame), submittedFence, nowNs);
+		self.presentedFrames += 1;
+		self.release(frame);
+	}
+
+	/// Notes that the device draws `frame`, but that the display refused it. It's free again when the device reaches
+	/// `submittedFence`.
+	void refused(SwapchainFrame frame, i64 submittedFence) {
+		self.stream.dropFrame(self.required(frame), submittedFence);
+		self.release(frame);
+	}
+
+	/// Whether the program has a frame.
+	bool isHeld { get {
+		for (i64 i = 0; i < self.frames.length; i += 1) {
+			if (self.frames[i].isAcquired) {
+				return true;
+			}
+		}
+		return false;
+	} }
+
+	/// Takes back a frame that won't be presented. One that isn't acquired stays as it is.
+	void cancel(SwapchainFrame frame) {
+		if (self.closed || !frame.isAcquired) {
+			return;
+		}
+		self.stream.cancelFrame(self.required(frame));
+		self.release(frame);
+	}
+
+	private void release(SwapchainFrame frame) {
+		self.slots[i64(frame.slotIndex)] = null;
+		frame.markPresented();
+		self.resources.setAcquired(frame.textureId, false);
+	}
+
+	/// Checks a new size. Returns whether it's another one.
+	bool requireResize(i32 width, i32 height, i32 largest) {
+		self.requireOpen();
+		if (width <= 0 || height <= 0 || width > largest || height > largest) {
+			throw InvalidArgumentError(f"a swapchain can't be {width}x{height}: the device allows 1 to {largest} on a side");
+		}
+		if (width == self.width && height == self.height) {
+			return false;
+		}
+		if (self.isHeld) {
+			throw StateError("a swapchain can't be resized while one of its frames is acquired");
+		}
+		return true;
+	}
+
+	/// Notes the new size of all frames.
+	void resized(i32 width, i32 height) {
+		self.width = width;
+		self.height = height;
+		for (i64 i = 0; i < self.frames.length; i += 1) {
+			self.resources.resizeTexture(self.frames[i].textureId, width, height);
+		}
+	}
+
+	@noThrow void close() {
+		if (self.closed) {
+			return;
+		}
+		self.closed = true;
+		try {
+			for (i64 i = 0; i < self.frames.length; i += 1) {
+				self.slots[i] = null;
+				self.frames[i].markPresented();
+				self.resources.removeTexture(self.frames[i].textureId);
+			}
+		} catch (IError ignored) {}
+	}
+}

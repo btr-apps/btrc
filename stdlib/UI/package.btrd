@@ -1,11 +1,12 @@
 //! Mount-once reactive retained cross-platform native UI foundation:
 //! catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
 //! `ThemeCatalog`, `IconCatalog`), `ElementPool` subtree recycling with focus/pointer/IME pinning,
-//! unified Z-layered `Grid`, `Viewport(Camera2D)` with native scroll bridge and physical-pixel
+//! unified Z-layered `Grid`, `Viewport(PanZoom)` with native scroll bridge and physical-pixel
 //! `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
 //! 20 thin composed layouts & widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
 
 package Library.UI;
 
 dependency Library.Core;
+dependency Library.Geometry;
 dependency Library.System;

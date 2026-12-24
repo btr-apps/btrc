@@ -231,6 +231,11 @@ def summarize(checker, declaration: Core) -> dict:
                     continue
                 direct.setdefault(eff, origin(word))
                 if (forbid := matching_forbid(enforced, eff)) is not None:
+                    check = word.expansion.feature and word.expansion.feature.name
+                    if any(each.otherwise == check for each in checker.language.features if each.otherwise):
+                        raise CheckError(word.expansion.word, "E0136", f"this index isn't proven to be in range, and its"
+                                         f" check has effect '{eff}', forbidden here ({forbid}): compare it with the "
+                                         "length")
                     raise CheckError(word, "E0136", f"'{label}' has effect '{eff}', forbidden here ({forbid})")
 
         def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool,
