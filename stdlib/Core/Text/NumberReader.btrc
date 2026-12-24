@@ -1,6 +1,6 @@
 //! NumberReader: the floating-point number nearest to a decimal text.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.Bits;
 import Library.Core.Math;
 import Library.Core.Math.PowersOfTen;
@@ -68,7 +68,7 @@ class NumberReader {
 			u8 byte = text.byteAtUnchecked(at);
 			if (byte == '.' && !sawPoint) {
 				sawPoint = true;
-			} else if (!Ascii.isDigit(byte)) {
+			} else if (!ASCII.isDigit(byte)) {
 				break;
 			} else {
 				sawDigit = true;
@@ -124,7 +124,7 @@ class NumberReader {
 		i64 exponent = 0;
 		while (at < end) {
 			u8 byte = text.byteAtUnchecked(at);
-			if (!Ascii.isDigit(byte)) {
+			if (!ASCII.isDigit(byte)) {
 				return null;
 			}
 			if (exponent < 100000000000000000) {

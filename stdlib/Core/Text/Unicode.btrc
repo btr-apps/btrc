@@ -81,7 +81,7 @@ public class Unicode {
 
 	/// `text` in lower case. The length can change: `İ` becomes `i` and a dot above it. A sigma at the end of a word becomes
 	/// `ς`. The result doesn't depend on a language, so a Turkish `I` becomes `i` too. For names in ASCII, such as those of
-	/// headers and files, `string.toLowerAscii` is the one to use.
+	/// headers and files, `string.toLowerASCII` is the one to use.
 	public static string toLower(string text) {
 		StringBuilder out = StringBuilder(text.length);
 		bool inWord = false; // a letter with a case came before, and since then only what has no part in it
@@ -103,7 +103,7 @@ public class Unicode {
 	}
 
 	/// `text` in upper case. The length can change: `straße` becomes `STRASSE`. The result doesn't depend on a language, so a
-	/// Turkish `i` becomes `I` too. For names in ASCII, `string.toUpperAscii` is the one to use.
+	/// Turkish `i` becomes `I` too. For names in ASCII, `string.toUpperASCII` is the one to use.
 	public static string toUpper(string text) {
 		StringBuilder out = StringBuilder(text.length);
 		i64 at = 0;

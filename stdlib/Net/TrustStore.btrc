@@ -263,11 +263,6 @@ public class TrustStore implements ICertificateVerifier {
 		self.load(pemText.toBytes(), "the PEM text");
 	}
 
-	/// Maps an `X509VerifyStatus` to the RFC 8446 TLS alert description to transmit on verification failure.
-	@inline @realtime public static TLSAlertDescription alertForVerifyStatus(X509VerifyStatus status) {
-		return tlsAlertForVerifyStatus(status);
-	}
-
 	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
 	/// a chain it proves nothing, so it is passed over.
 	private static bool isLegacyRoot(MemoryRange<u8> der) {
