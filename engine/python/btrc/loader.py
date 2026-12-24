@@ -347,12 +347,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         symbols.update(literal for literal in literals if not literal.isidentifier())
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
-    by_kind: dict[str, list[Feature]] = {}
-    for f in language.features:
-        by_kind.setdefault(f.kind, []).append(f)
-    language.effect_kinds = frozenset(k for k, fs in by_kind.items()
-                                      if k not in (VALUE, TYPE, language.top)
-                                      and all(f.effects or f.forbids for f in fs))
+    language.effect_kinds = frozenset({f.kind for f in language.features} - {VALUE, TYPE, language.top} - {
+        f.kind for f in language.features if not (f.effects or f.forbids)})
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:

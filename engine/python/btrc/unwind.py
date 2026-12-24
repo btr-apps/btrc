@@ -396,8 +396,12 @@ class Control:
             return ownership.fill_weak(self, "release", value=self.local(local))[0]
         return self.type(local.type, "release", self.local(local))
 
-    def queue_effect_hooks(self, core: Core) -> None:
-        """Queues `(val, emit)` effect wrappers (such as `@realtime`) lazily for body emission."""
+    def queue_hooks(self, core: Core) -> None:
+        """Keeps what the body of a function starts and ends with: a contract, and the `(val, emit)` of
+        effect wrappers (such as `@realtime`)."""
+        kept = self.preconditions if core.feature.contract == "precondition" else self.postconditions
+        if core.feature.contract and core not in kept:
+            kept.append(core)
         if core.values is None:
             return
         effect_kinds = self.target.language.effect_kinds

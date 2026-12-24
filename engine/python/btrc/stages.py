@@ -166,10 +166,10 @@ class Stages(Run):
         functions, types, variables = {}, {}, {}
         for each in (parsed or {}).get("declarations", []):
             interface, owner = each["declares"], split(each["owner"] or "")[0]
-            if interface["name"] is None:
+            if (name := interface["name"]) is None:
                 continue
             arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
-            existing = types[owner]["functions"].get(interface["name"], []) if owner in types else []
+            existing = types[owner]["functions"].get(name, []) if owner in types else []
             distinct_op = each["n"] and arity is not None and owner in types and all(
                 len(old["parameters"]) != arity for old in existing)
             distinct_acc = (each["n"] and acc and owner in types and existing
@@ -177,18 +177,17 @@ class Stages(Run):
             if each["n"] and not (distinct_op or distinct_acc):
                 continue
             if interface["kind"] == "Variable":
-                variables[interface["name"]] = {"access": each["access"], "type": interface["result"],
-                                                "length": interface.get("const_value")}
+                variables[name] = {"access": each["access"], "type": interface["result"],
+                                   "length": interface.get("const_value")}
                 continue
             if interface["kind"] == "TypeName":
-                owner_name = interface["name"]
                 var_fns = {
-                    vf["name"]: [{"name": f"{owner_name}.{vf['name']}", "n": 0, "access": each["access"],
-                                  "parameters": vf["parameters"], "result": owner_name, "object": False,
-                                  "generics": interface["generics"], "declared_in": owner_name, "tag": vf["tag"],
+                    vf["name"]: [{"name": f"{name}.{vf['name']}", "n": 0, "access": each["access"],
+                                  "parameters": vf["parameters"], "result": name, "object": False,
+                                  "generics": interface["generics"], "declared_in": name, "tag": vf["tag"],
                                   **{k: vf[k] for k in ("labels", "defaults") if vf.get(k)}}]
                     for vf in interface.get("variant_functions", ())}
-                types[owner_name] = {
+                types[name] = {
                     "access": each["access"], "functions": var_fns, "extends": interface.get("extends"),
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
@@ -208,9 +207,9 @@ class Stages(Run):
             if not owner or interface.get("constructor"):
                 if owner and each["access"] == "public":
                     signature["access"] = types.get(owner, {}).get("access", "")
-                functions.setdefault(interface["name"], []).append(signature)
+                functions.setdefault(name, []).append(signature)
             elif owner in types:
-                types[owner]["functions"].setdefault(interface["name"], []).append(signature)
+                types[owner]["functions"].setdefault(name, []).append(signature)
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):
@@ -346,12 +345,10 @@ class Stages(Run):
     def mark_private(self, table: dict, shapes: dict, pairs: list[tuple[str, str]]):
         """Populates `shape["private"]` for matching `(type, name)` pairs via per-name queries."""
         hits = yield [("has private", table["names"][e.rpartition(".")[0]], e.rpartition(".")[2], n) for e, n in pairs]
-        added = False
         for (each, name), hit in zip(pairs, hits):
             if hit:
                 shapes[each] = {**shapes[each], "private": sorted({*shapes[each].get("private", ()), name})}
-                added = True
-        return added
+        return any(hits)
 
     # Checking and code generation
 
@@ -373,10 +370,10 @@ class Stages(Run):
         # What is stored in the program before it runs: static fields, and a constant array. Another
         # constant array that it reads is stored too, so only the others are asked about.
         stored = "<" in (interface.get("result") or "") and interface["kind"] == "Variable"
-        asked = [word for word, info in variables.items() if interface.get("static_fields") or (
-            stored and "<" not in info["type"])]
-        oks = (yield [("const init", table["names"][variables[word]["module"]], word) for word in asked]) if asked else ()
-        variables.update((word, {**variables[word], "static_ok": False}) for word, ok in zip(asked, oks) if not ok)
+        asked = [("const init", table["names"][info["module"]], word) for word, info in variables.items()
+                 if interface.get("static_fields") or (stored and "<" not in info["type"])]
+        found = yield asked
+        variables |= {word: {**variables[word], "static_ok": False} for (*_, word), ok in zip(asked, found) if not ok}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible
@@ -393,7 +390,7 @@ class Stages(Run):
         shapes, seen = {}, set()
         used = [*type_names.values(), *types, *(each["type"] for each in variables.values())]
         wanted = named([*used, *(each for found in functions.values() for one in found
-                                         for each in [*one["parameters"], one["result"]])])
+                                 for each in [*one["parameters"], one["result"]])])
         if "Prelude" in mentions:
             owner_index = table["owner"][path]
             allowed, own_prelude = set(table["implicit"][owner_index]), table["prelude"][owner_index]

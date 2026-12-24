@@ -76,10 +76,7 @@ class Core:
         """What a parameter expects here: (True, a type), or (False, what is known of it) while a
         type parameter in it has no type yet. A feature's type parameter can be a type parameter
         of the function it calls, which has a type in its turn."""
-        if wanted in self.generics:
-            if wanted not in self.types:
-                return False, wanted
-            wanted = self.types[wanted]
+        for _ in range(2):
             if wanted in self.generics:
                 if wanted not in self.types:
                     return False, wanted
@@ -203,11 +200,9 @@ class Inference:
             return
         known, type = core.resolve(wanted)
         if value.closure and value.closure.get("no_box") and type:
-            add = qualifiers(type)[0] & self.language.box_effects
-            if add:
-                vf, vb = qualifiers(value.type)
-                if not (add <= vf):
-                    value.type = qualify_type(vf | add, vb)
+            add, (vf, vb) = qualifiers(type)[0] & self.language.box_effects, qualifiers(value.type)
+            if not add <= vf:
+                value.type = qualify_type(vf | add, vb)
         if not known and wanted not in core.feature.generics and self.types[value.type].void:
             # What has no value goes only where any expression does: where a feature's own type parameter is expected.
             raise CheckError(value.word, "E0103", f"expected a value, found {self.language.spell(value.type)}")
@@ -252,13 +247,18 @@ class Inference:
                 if isinstance(found, CheckError):
                     raise found
                 return [found]
-        for feature in self.language.implicit if value.others else ():
-            made = Core(feature, [None], value.word)
-            if self.binds(made, feature.result, type, value.word):
-                known, source = made.resolve(feature.parameters[0].kind)
-                if known and (steps := self.other(value, source)) is not None:
-                    return [*steps, (feature, made.types)]
+        for feature, types, known, source in self.makers(type, value.word) if value.others else ():
+            if known and (steps := self.other(value, source)) is not None:
+                return [*steps, (feature, types)]
         return None
+
+    def makers(self, type: str, word: Word):
+        """Each @coercion feature that makes a type, with the types of its type parameters, and what is known
+        of the type that it makes it from: see `Core.resolve`."""
+        for feature in self.language.implicit:
+            made = Core(feature, [None], word)
+            if self.binds(made, feature.result, type, word):
+                yield feature, made.types, *made.resolve(feature.parameters[0].kind)
 
     def converts(self, core: Core, wanted: str, type: str, value: Core, subtype_only: bool = False) -> bool:
         """Whether a @coercion feature makes the type that a function's parameter expects from
@@ -266,10 +266,7 @@ class Inference:
         takes an `i64`, and a `Box<T>` takes an object of a type that inherits from a `Box<i64>`.
         The type parameter then takes its type from the expression."""
         saved = dict(core.types)
-        sources = [] if subtype_only else [
-            made.resolve(feature.parameters[0].kind)[1] for feature in self.language.implicit
-            for made in [Core(feature, [None], value.word)]
-            if self.binds(made, feature.result, type, value.word)]
+        sources = [] if subtype_only else [source for *_, source in self.makers(type, value.word)]
         for source, found in [*((each, value.type) for each in sources),
                               *((wanted, each.name) for each in self.types.inherited(value.type))]:
             if self.binds(core, source, found, value.word):
@@ -290,11 +287,8 @@ class Inference:
     def own(self, core: Core, wanted: str, value: Core) -> bool:
         """Whether a parameter expects the type that a narrowed variable has itself, as a test of
         it does. The variable is then read as it is."""
-        if value.feature not in self.language.narrowed:
-            return False
-        try:
-            self.bind(core, wanted, value.values[0].type, value.word)
-        except CheckError:
+        if value.feature not in self.language.narrowed or not self.binds(
+                core, wanted, value.values[0].type, value.word):
             return False
         core.converted += ((value, None),)
         return True
@@ -337,16 +331,8 @@ class Inference:
         """For an expression that has no type yet, where a type outside its category is expected:
         the @coercion feature that makes that type from one in its category, with the types of
         the feature's type parameters, and that type. None if there is none."""
-        for feature in self.language.implicit:
-            made = Core(feature, [None], word)
-            try:
-                self.bind(made, feature.result, type, word)
-            except CheckError:
-                continue
-            known, source = made.resolve(feature.parameters[0].kind)
-            if known and category in self.types[source].categories:
-                return feature, made.types, source
-        return None
+        return next(((feature, types, source) for feature, types, known, source in self.makers(type, word)
+                     if known and category in self.types[source].categories), None)
 
     def convert(self, core: Core) -> None:
         """Puts each expression that the overload converts inside its @coercion features. One with

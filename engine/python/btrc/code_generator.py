@@ -95,10 +95,7 @@ class Writer(Control):
             if core.values is not None and self.target.partial:
                 raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support '{feature.label}'")
             return ""
-        if feature.contract and core not in (self.preconditions if feature.contract == "precondition"
-                                             else self.postconditions):
-            (self.preconditions if feature.contract == "precondition" else self.postconditions).append(core)
-        self.queue_effect_hooks(core)
+        self.queue_hooks(core)
         emit = self.target.emit(core, self.types)
         template, main = emit.named.get(name), emit.template
         if template is not None:
@@ -177,11 +174,7 @@ class Writer(Control):
             template = emit.named["calling"]
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
-        if core.feature.contract:
-            bucket = self.preconditions if core.feature.contract == "precondition" else self.postconditions
-            if core not in bucket:
-                bucket.append(core)
-        self.queue_effect_hooks(core)
+        self.queue_hooks(core)
         if core.feature.callable in ("statements", "reference", "bound"):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
@@ -433,8 +426,7 @@ class Writer(Control):
         if name in self.target.types:
             emit, needed, needs = self.target.types[name]
             self.includes.update(needed)
-            if needs:
-                self.needs.update(dict.fromkeys(needs))
+            self.needs.update(dict.fromkeys(needs))
             return emit.named[named] if named else emit.text()
         type = self.types[name]
         if name.isdecimal():

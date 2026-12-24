@@ -399,11 +399,8 @@ def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, i
         grant = a.named.get("grant")
         if len(a.words()) != len(a.values) or mf < 0 or (grant is not None and not isinstance(grant, Bare)):
             raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
-        if grant is not None:
-            out.append((tuple(str(v) for v in a.values), str(grant), mf))
-        else:
-            for v in a.values:
-                out.append(((str(v),), str(v), mf))
+        for needed in [a.values] if grant is not None else [(v,) for v in a.values]:
+            out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf))
     return tuple(out)
 
 

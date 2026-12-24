@@ -81,14 +81,8 @@ def by_itself(language: Language, node: list) -> list | None:
     for parameter, child in children(language, node):
         if parameter.has("body") or (parameter.has("declares") and parameter.kind == "Function"):
             return node
-    for parameter, child in children(language, node):
-        if parameter.takes in ("value", TYPE):
-            continue
-        for each in nodes(child):
-            found = each[0] == NODE and by_itself(language, each)
-            if found:
-                return found
-    return None
+    return next((found for parameter, child in children(language, node) if parameter.takes not in ("value", TYPE)
+                 for each in nodes(child) if each[0] == NODE and (found := by_itself(language, each))), None)
 
 
 def members(language: Language, node: list, owner: str | None, found: list) -> None:
@@ -370,6 +364,10 @@ def variant_interface(language: Language, parameters: list[tuple], found: dict) 
                                       (sub["parameters"], sub["labels"], sub["defaults"])])
 
 
+# What the name in a child of each kind is looked up as.
+LOOKED_UP = {"Function": ("Function",), "TypeName": ("TypeName", TYPE), "Variable": ("TypeName",)}
+
+
 def mentioned(language: Language) -> list[list[tuple]]:
     """For each pattern: the children that are the name of a function, a type or a module that the
     pattern uses without declaring it, each as its position, which of those it names, and for a
@@ -389,10 +387,8 @@ def mentioned(language: Language) -> list[list[tuple]]:
                 used = not parameter.has("declares") and not parameter.has("memberOf")
                 if parameter.kind == "Module" and name not in inside.values():
                     names.add((position, parameter.kind, places.get(inside.get(name), -1)))
-                elif used and parameter.kind in ("Function", "TypeName", "Variable"):
-                    names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind, -1))
-                    if parameter.kind == "TypeName":
-                        names.add((position, TYPE, -1))
+                elif used:
+                    names |= {(position, each, -1) for each in LOOKED_UP.get(parameter.kind, ())}
                 elif parameter.has("memberOf") and parameter.kind in ("Field", "Function"):
                     names.add((position, "Member", -1))
         found.append(sorted(names))

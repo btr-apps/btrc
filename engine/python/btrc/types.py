@@ -94,13 +94,12 @@ class Checker(Flow):
                     raise
                 error.called, error.reached = True, 1
                 tried.append(error)
+        over = list(zip(overloads, orders))
         if self.language.pattern_prelude[node[1]]:
             missing = [self.missing_prelude(f.sig_prelude, word) for f in overloads]
             if missing[0]:  # the first overload is what the pattern makes where nothing says otherwise
                 raise missing[0]
-            over = [(f, o) for f, o, m in zip(overloads, orders, missing) if m is None]
-        else:
-            over = list(zip(overloads, orders))
+            over = [each for each, m in zip(over, missing) if m is None]
         for group in self.filter_overloads(over, node[1], given):
             for feature, order in group:
                 tried += self.fit(feature, order, given, word, called)
@@ -130,7 +129,7 @@ class Checker(Flow):
             if (super_cat := self.supercategory([c.category for c in fits])) is not None:
                 holder = Core(fits[0].feature, list(fits[0].values), word)
                 holder.pending, holder.category = fits[0].pending, super_cat
-                holder.others = [(f, o, given) for f, o in over if f in makes]
+                holder.others = [(f, o, given) for f, o in over if f in makes or f in [core.feature for core in fits]]
                 return holder
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
