@@ -665,12 +665,14 @@ irreducible switchInteger;
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible casePayload;
 @when(O, discrete)
-@emit("case {O}__{variant}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-irreducible caseVariant;
-@emit("case {tag}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-irreducible caseVariant;
-@emit("case {value}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-irreducible caseValue;
+@emit("case {O}__{variant}:")
+irreducible labelVariant;
+@emit("case {tag}:")
+irreducible labelVariant;
+@emit("case {value}:")
+irreducible labelValue;
+@emit("{first}\n{rest:\n}\n{{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+irreducible caseLabels;
 @emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible caseDefault;
 @emit("default: {helper.abstract}();")

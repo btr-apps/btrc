@@ -69,6 +69,12 @@
 @probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_IOS\n#error not iOS\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target ios;
 
+// iOS documents this one, which never fails.
+@emit("btrc__random__",
+	helpers = "static inline void btrc__random__(uint64_t *number__) {{\n\tarc4random_buf(number__, sizeof(*number__));\n}}")
+@include("stdint.h", "stdlib.h")
+helper random;
+
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;

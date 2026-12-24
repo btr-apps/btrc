@@ -6,11 +6,11 @@ import Library.Crypto.X509;
 import Library.Crypto.X509Key;
 
 /// A certificate chain and the private key of its first certificate, checked to belong together.
-public class X509Identity {
+public struct X509Identity {
 	/// The chain as DER: the identity's own certificate first, then each issuer.
-	public Vector<MemoryRange<u8>> chainDer;
+	public const Vector<MemoryRange<u8>> chainDer;
 	/// The private key of `chainDer[0]`.
-	public X509PrivateKey privateKey;
+	public const X509PrivateKey privateKey;
 
 	/// Throws `InvalidKeyError` if `privateKey` isn't the key of the first certificate, and `FormatError` for a chain that is empty or
 	/// whose first certificate can't be read.

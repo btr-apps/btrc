@@ -1,6 +1,7 @@
 //! IHashable: custom hash code contract for O(1) lookup in `Map` and `Set`.
 
-/// Computes a 64-bit hash code consistent with `operator ==`.
+/// Computes a 64-bit hash code consistent with `operator ==`. `Map` and `Set` mix a number of their own into it, so it can
+/// be the same in every run, and may be stored or sent.
 public interface IHashable {
 	/// Hash value for this object; equal objects must return identical hashes.
 	u64 hashCode();

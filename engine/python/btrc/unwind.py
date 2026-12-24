@@ -119,7 +119,9 @@ class Control(TypeWriter):
             "virtual", "abstract", "overrides", "inline", "constructor", "names"))
         name = next((self.value(core, p, v, Slot(p.name, None, None, "", None))[0] for p, v in zip(
             core.feature.parameters, core.values) if known and v is function), "")
-        check = self.fill(h_emit.named["flagged" if flag else "known" if name else "failed"], n=num, expr=name)
+        failed = self.fill(h_emit.named["failed"])  # what it needs comes before this function, which can be inline
+        check = failed if not (flag or name) else self.fill(
+            h_emit.named["flagged" if flag else "known"], n=num, expr=name)
         fails, self.fails = self.fails, set()
         unwind = self.unwind(False)
         if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:

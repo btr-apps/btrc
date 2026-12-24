@@ -324,6 +324,7 @@ class Members(Inference):
             given = [self.table.type_names[name] for name, _ in self.table.own["generics"]]
             self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}" + (
                 f"<{','.join(given)}>" if given else "")
+            layout.check_packed(self, value)
             self.prepare_variants(core)
         elif parameter.takes == "Variable":
             made = core.values[index] = self.table.declare(value, type, not self.in_body)

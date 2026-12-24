@@ -15,8 +15,8 @@ import Library.UI.Widgets.ListView;
 
 /// Keyboard-first command palette that lists the app's commands.
 public class CommandPalette implements IUiWidget {
-	Handle<View> rootH;
-	Handle<View> searchH;
+	Handle<View> rootH = Handle();
+	Handle<View> searchH = Handle();
 	f64 palW;
 	f64 palH;
 	ListView<Command> listView;
@@ -34,57 +34,53 @@ public class CommandPalette implements IUiWidget {
 		self.commands = commands;
 		self.allCommands = Vector<Command>();
 		self.matches = Vector<Command>();
+		self.palW = Math.max(240.0, widthPx);
+		self.palH = Math.max(160.0, heightPx);
+		ListView<Command> list = ListView<Command>(host, Handle(), scopedTag(tagPrefix, "list"), 30.0, 2, (i64 _i, Command it) => it.label, (i64 _i, Command it) => it.description);
+		self.listView = list;
+		try {
+			Handle<View> pop = host.createChild(parentHandle, ControlKind.Popover, scopedTag(tagPrefix, "root"));
+			self.rootH = pop;
+			Handle<View> surf = host.createChild(pop, ControlKind.Surface, scopedTag(tagPrefix, "surface"));
+			Handle<View> grid = host.createChild(surf, ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+			Handle<View> search = host.createChild(grid, ControlKind.SearchField, scopedTag(tagPrefix, "search"));
+			self.searchH = search;
 
-		Handle<View> pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
-		Handle<View> surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
-		Handle<View> grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
-		Handle<View> search = host.createNode(ControlKind.SearchField, scopedTag(tagPrefix, "search"));
+			host.tree.setPreferredSize(pop, self.palW, self.palH);
+			host.tree.setVisible(pop, false);
 
-		f64 w = Math.max(240.0, widthPx);
-		f64 h = Math.max(160.0, heightPx);
-		self.rootH = pop;
-		self.searchH = search;
-		self.palW = w;
-		self.palH = h;
+			host.tree.setMaterial(surf, MaterialKind.Popover);
+			host.tree.setCornerRadius(surf, f64(radiusPx(Corner.Large)));
+			host.tree.setPaddingUniform(surf, f64(spacingPx(SpacingToken.Md)));
+			host.tree.setFlexGrow(surf, 1.0);
 
-		host.tree.setPreferredSize(pop, w, h);
-		host.tree.setVisible(pop, false);
+			host.tree.setFlexGrow(grid, 1.0);
+			Vector<GridTrack> cols = Vector<GridTrack>(1);
+			cols.push(GridTrack.fr(1.0));
+			Vector<GridTrack> rows = Vector<GridTrack>(2);
+			rows.push(GridTrack.fixed(32.0));
+			rows.push(GridTrack.fr(1.0));
+			host.tree.setGridTrackColumns(grid, cols, 0.0);
+			host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Sm)));
 
-		host.tree.setMaterial(surf, MaterialKind.Popover);
-		host.tree.setCornerRadius(surf, f64(radiusPx(Corner.Large)));
-		host.tree.setPaddingUniform(surf, f64(spacingPx(SpacingToken.Md)));
-		host.tree.setFlexGrow(surf, 1.0);
+			host.tree.setPlaceholder(search, "Type a command...");
+			host.tree.setGridPlacement(search, 0, 0, 1, 1);
 
-		host.tree.setFlexGrow(grid, 1.0);
-		Vector<GridTrack> cols = Vector<GridTrack>(1);
-		cols.push(GridTrack.fr(1.0));
-		Vector<GridTrack> rows = Vector<GridTrack>(2);
-		rows.push(GridTrack.fixed(32.0));
-		rows.push(GridTrack.fr(1.0));
-		host.tree.setGridTrackColumns(grid, cols, 0.0);
-		host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Sm)));
+			host.appendChild(grid, list.rootHandle);
+			host.tree.setGridPlacement(list.rootHandle, 0, 1, 1, 1);
 
-		host.tree.setPlaceholder(search, "Type a command...");
-		host.tree.setGridPlacement(search, 0, 0, 1, 1);
+			host.onTextChanged(search, (Handle<View> _h, string txt) => {
+				ControlHost? liveHost = @weak(host);
+				if (liveHost != null) {
+					self.setQuery(liveHost, txt);
+				}
+			});
 
-		host.appendChild(pop, surf);
-		host.appendChild(surf, grid);
-		host.appendChild(grid, search);
-
-		ListView<Command> lv = ListView<Command>(host, grid, scopedTag(tagPrefix, "list"), 30.0, 2, (i64 _i, Command it) => it.label, (i64 _i, Command it) => it.description);
-		self.listView = lv;
-		host.tree.setGridPlacement(lv.rootHandle, 0, 1, 1, 1);
-
-		host.onTextChanged(search, (Handle<View> _h, string txt) => {
-			ControlHost? liveHost = @weak(host);
-			if (liveHost != null) {
-				self.setQuery(liveHost, txt);
-			}
-		});
-
-		self.refreshCommands(host);
-		if (!parentHandle.isNone) {
-			host.appendChild(parentHandle, pop);
+			self.refreshCommands(host);
+		} catch (IError error) {
+			host.discard(self.rootH);
+			host.discard(list.rootHandle);
+			throw error;
 		}
 	}
 
