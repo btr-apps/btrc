@@ -83,7 +83,6 @@ public class Commands implements IUndoLog {
 	private i64 depth = 0;
 	/// Whether the command that opened the run can't be undone, so that it may run others like it.
 	private bool destroys = false;
-	private i64 runs = 0;
 
 	/// Keeps the last `undoLimit` steps, and the last `journalLimit` entries of the journal.
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
@@ -233,7 +232,7 @@ public class Commands implements IUndoLog {
 
 	/// Another number for each run. All calls of `preview` for one drag have the same, so a value needs to record its old state
 	/// only once for each number.
-	@inline @realtime public i64 runNumber { get => self.runs; }
+	@realtime public i64 runNumber { get; private set; } = 0;
 
 	/// Counts every change: a command that ran, an undo and a redo.
 	@realtime public i64 revision { get; private set; } = 0;
@@ -379,7 +378,7 @@ public class Commands implements IUndoLog {
 		self.open = entry;
 		self.destroys = destroys;
 		self.depth = 0;
-		self.runs += 1;
+		self.runNumber += 1;
 		self.running = true;
 		return entry;
 	}
