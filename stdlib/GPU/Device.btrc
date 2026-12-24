@@ -5,6 +5,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.FrameClock;
 import Library.GPU.NativeBackend;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -559,7 +560,7 @@ public class GpuComputePipeline {
 }
 
 /// GPU submission queue validating and executing `GpuCommandBuffer` batches and tracking async timeline fences.
-public class GpuQueue {
+public class GpuQueue implements IGpuClock {
 	IGpuBackend gpuImpl;
 	GpuLimits deviceLimits;
 	GpuFence queueFence;
@@ -585,6 +586,11 @@ public class GpuQueue {
 			self.queueFence.signal(done);
 		}
 		return self.queueFence.completedValue;
+	}
+
+	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
+	public i64 finishedNs(i64 ticket) {
+		return self.gpuImpl.finishedNs(ticket);
 	}
 
 	/// Blocks until timeline fence `ticket` has completed on the device.

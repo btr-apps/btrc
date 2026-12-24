@@ -455,6 +455,10 @@ public class WebGpuBackend implements IGpuBackend {
 		return self.completedTicket;
 	}
 
+	public i64 finishedNs(i64 ticket) {
+		return 0;
+	}
+
 	public void waitForFence(i64 ticket) {
 		if (self.closedFlag || ticket <= self.completedTicket) {
 			return;

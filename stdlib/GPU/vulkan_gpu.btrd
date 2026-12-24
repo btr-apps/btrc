@@ -50,6 +50,8 @@ handle vk_desc_set;
 handle vk_pipeline;
 @map(pattern = "^VkPipelineCache$", name = "VkPipelineCache", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "VkPipelineCache")
 handle vk_pipeline_cache;
+@map(pattern = "^VkQueryPool$", name = "VkQueryPool", ownership = "borrowed", rawType = "Address<u8>", cType = "VkQueryPool")
+handle vk_query_pool;
 @map(pattern = "^VkCommandPool$", name = "VkCommandPool", ownership = "borrowed", rawType = "Address<u8>", cType = "VkCommandPool")
 handle vk_cmd_pool;
 @map(pattern = "^VkFence$", name = "VkFence", ownership = "borrowed", rawType = "Address<u8>", cType = "VkFence")
@@ -84,6 +86,8 @@ rule vk_enum_image_type;
 rule vk_enum_image_tiling;
 @map(kind = "enum_scalar", foreign = "VkPresentModeKHR", to = "u32")
 rule vk_enum_present_mode;
+@map(kind = "enum_scalar", foreign = "VkPipelineStageFlagBits", to = "u32")
+rule vk_enum_pipeline_stage;
 
 // The window toolkit creates the surface and passes its value in as the `u64` native surface handle.
 @map(foreign = "VkSurfaceKHR", to = "u64")

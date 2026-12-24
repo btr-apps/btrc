@@ -171,6 +171,10 @@ public class MetalDriver implements IGpuBackend {
 		return self.closedFlag ? self.queueTracker.completedFence : self.queueTracker.pollCompleted();
 	}
 
+	public i64 finishedNs(i64 ticket) {
+		return self.queueTracker.finishTimes.finishedNs(ticket);
+	}
+
 	public void waitForFence(i64 ticket) {
 		if (!self.closedFlag) {
 			self.queueTracker.waitForTicket(ticket);

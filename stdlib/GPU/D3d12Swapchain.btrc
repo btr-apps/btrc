@@ -23,7 +23,6 @@ class D3d12SwapchainState {
 	IDXGISwapChain3? swapchain = null;
 	i32 w;
 	i32 h;
-	i64 hz;
 	i32 count;
 	GpuFormat fmt;
 	GpuPresentMode mode;
@@ -46,13 +45,12 @@ class D3d12SwapchainState {
 		self.hwndRaw = nativeSurfaceHandle;
 		self.w = desc.width;
 		self.h = desc.height;
-		self.hz = desc.refreshRateHz;
 		self.count = desc.bufferCount;
 		self.fmt = desc.format;
 		self.mode = desc.presentMode;
 		self.space = desc.colorSpace;
 		self.opaqueLayer = desc.opaque;
-		self.stream = FrameStream(desc.refreshRateHz, desc.bufferCount);
+		self.stream = FrameStream.forDisplay(desc.rateOrDisplay(null), desc.bufferCount);
 		Vector<SwapchainFrame> frames = Vector<SwapchainFrame>(i64(desc.bufferCount));
 		Vector<FrameSlot?> active = Vector<FrameSlot?>(i64(desc.bufferCount));
 		Vector<i64> texIds = Vector<i64>(i64(desc.bufferCount));
@@ -223,7 +221,7 @@ public class D3d12Swapchain implements IGpuSwapchain {
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.w); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.h); }
 	@inline @realtime public GpuFormat format { get => self.state.fmt; }
-	@inline @realtime @range(min = 1) public i64 refreshRateHz { get => clampMin1I64(self.state.hz); }
+	@inline @realtime public f64 refreshRateHz { get => self.state.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get {
 		i32 v = self.state.count;
 		return v >= 2 ? v : 2;

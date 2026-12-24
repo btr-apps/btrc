@@ -165,6 +165,46 @@ class MetalInvocationBridge {
 		}
 	}
 
+	private static MtlObject? objectProperty(MtlObject? owner, string name) {
+		return owner == null ? null : NSObject_valueForKey(owner, MetalInvocationBridge.makeNSString(name));
+	}
+
+	/// The 8 bytes that `obj` returns from the method `name`, or null if it has no such method.
+	private MemoryRange<u8>? numberProperty(MtlObject obj, string name, string objcTypes) {
+		MtlObject? cls = NSObject_valueForKey(obj, MetalInvocationBridge.makeNSString("class"));
+		if (cls == null || !class_respondsToSelector(cls, sel_registerName(name))) {
+			return null;
+		}
+		NSInvocation inv = MetalInvocationBridge.makeInvocation(objcTypes, name);
+		NSInvocation_setTarget(inv, obj);
+		try {
+			NSInvocation_invoke(inv);
+			RawVoidPtr out = MTLBuffer_contents(self.u64Slot);
+			NSInvocation_getReturnValue(inv, out);
+			out.copyBytesAt(0, self.u64Scratch);
+			return self.u64Scratch;
+		} finally {
+			NSInvocation_setTarget(inv, null);
+		}
+	}
+
+	/// The refresh rate of the display that the window around `caMetalLayer` is on, or null if the layer
+	/// isn't the layer of a view in a window. Call it on the main thread.
+	f64? displayRateHz(MtlObject caMetalLayer) {
+		MtlObject? window = MetalInvocationBridge.objectProperty(MetalInvocationBridge.objectProperty(caMetalLayer, "delegate"), "window");
+		MtlObject? screen = MetalInvocationBridge.objectProperty(window, "screen");
+		if (screen == null) {
+			return null;
+		}
+		// An NSScreen tells the exact period in seconds, and a UIScreen a whole number of frames.
+		MemoryRange<u8>? period = self.numberProperty(screen, "minimumRefreshInterval", "d@:");
+		if (period != null && CodecOps.readF64LE(period, 0) > 0.0) {
+			return 1.0 / CodecOps.readF64LE(period, 0);
+		}
+		MemoryRange<u8>? frames = self.numberProperty(screen, "maximumFramesPerSecond", "q@:");
+		return frames != null && CodecOps.readI64LE(frames, 0) > 0 ? f64(CodecOps.readI64LE(frames, 0)) : null;
+	}
+
 	/// Extracts the raw pointer address of an `MtlObject` (e.g. `CAMetalLayer *`) as `u64`.
 	@realtime @noThrow u64 objectRawHandle(MtlObject obj) {
 		return obj.rawAddress();

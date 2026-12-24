@@ -142,6 +142,9 @@ public interface IGpuBackend {
 	/// Non-blocking poll returning the highest timeline fence ticket completed by the device.
 	i64 pollCompletedFence();
 
+	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
+	i64 finishedNs(i64 ticket);
+
 	/// Blocks until timeline ticket `ticket` has completed on the device.
 	void waitForFence(i64 ticket);
 

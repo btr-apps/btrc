@@ -7,6 +7,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.FrameClock;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -16,6 +17,7 @@ import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwarePasses;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareTexOps;
+import Library.System.Clock;
 
 const u32 SW_SWAPCHAIN_TEX_USAGE = GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_RENDER_TARGET;
 const i64 SW_DEFAULT_ROW_PITCH_ALIGN = 256;
@@ -66,7 +68,7 @@ class SoftwareSwapchainState {
 		}
 		self.backend = backend;
 		self.swapchainRegistry = swapchainRegistry;
-		self.stream = FrameStream(desc.refreshRateHz, count);
+		self.stream = FrameStream.forDisplay(desc.rateOrDisplay(null), count, FRAMES_TIMED, backend.finishTimes);
 		self.curW = desc.width;
 		self.curH = desc.height;
 		self.fmt = desc.format;
@@ -209,7 +211,7 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.curW); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.curH); }
 	@inline @realtime public GpuFormat format { get => self.state.fmt; }
-	@inline @realtime @range(min = 1) public i64 refreshRateHz { get => clampMin1I64(self.state.stream.refreshRateHz); }
+	@inline @realtime public f64 refreshRateHz { get => self.state.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.stream.bufferCount); }
 	@inline @realtime public GpuPresentMode presentMode { get => self.state.mode; }
 	@inline @realtime public GpuColorSpace colorSpace { get => self.state.space; }
@@ -256,6 +258,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	i64 copiesCount = 0;
 	i64 barriersCount = 0;
 	i64 completedTicket = 0;
+	FinishTimes finishTimes;
 	bool closedFlag = false;
 
 	public SoftwareGpuBackend(GpuBackendKind backendKind = GpuBackendKind.Software) {
@@ -278,6 +281,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.computeRunner = SoftwareComputeRunner(res);
 		self.rasterizer = SoftwareRasterizer(res);
 		self.clearScratch = MemoryRange.allocate<u8>(SW_CLEAR_SCRATCH_BYTES);
+		self.finishTimes = FinishTimes();
 	}
 
 	@inline @realtime public GpuBackendKind kind { get => self.kindVal; }
@@ -539,6 +543,10 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		return SoftwareSwapchain(SoftwareSwapchainState(self, self.swapchainBySlotTex, desc));
 	}
 
+	public i64 finishedNs(i64 ticket) {
+		return self.finishTimes.finishedNs(ticket);
+	}
+
 	public i64 pollCompletedFence() {
 		return self.completedTicket;
 	}
@@ -783,6 +791,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 			}
 			if (fenceTicket > self.completedTicket) {
 				self.completedTicket = fenceTicket;
+				self.finishTimes.record(fenceTicket, Clock.monotonicNanos());
 			}
 		} finally {
 			self.resources.clearBindings();

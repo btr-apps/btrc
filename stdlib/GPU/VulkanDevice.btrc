@@ -21,6 +21,7 @@ class VkDeviceLimits {
 	i32 workgroupY;
 	i32 workgroupZ;
 	f32 maxAnisotropy;
+	f64 timestampPeriodNs;
 	bool depthBiasClamp;
 
 	VkDeviceLimits(VkPhysicalDeviceProperties2 props, VkPhysicalDeviceVulkan13Properties props13, bool anisotropy, bool depthBiasClamp) {
@@ -38,6 +39,7 @@ class VkDeviceLimits {
 		self.workgroupY = clampVkLimit(props.maxComputeWorkGroupSizeY());
 		self.workgroupZ = clampVkLimit(props.maxComputeWorkGroupSizeZ());
 		self.maxAnisotropy = anisotropy ? props.maxSamplerAnisotropy() : 1.0;
+		self.timestampPeriodNs = f64(props.timestampPeriod());
 		self.depthBiasClamp = depthBiasClamp;
 	}
 }
@@ -58,6 +60,8 @@ class VkOpenDevice {
 	VkDevice device;
 	VkQueue queue;
 	u32 queueFamily;
+	// How many bits of a timestamp count, or 0 if the queue has no timestamps.
+	i64 timestampBits;
 	VkPhysicalDeviceMemoryProperties memory;
 	VkDeviceLimits limits;
 	string name;
@@ -65,12 +69,13 @@ class VkOpenDevice {
 	bool unified;
 	bool canPresent;
 
-	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, VkPhysicalDeviceMemoryProperties memory, VkDeviceLimits limits, string name, string vendor, bool unified, bool canPresent) {
+	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkPhysicalDeviceMemoryProperties memory, VkDeviceLimits limits, string name, string vendor, bool unified, bool canPresent) {
 		self.instance = instance;
 		self.physical = physical;
 		self.device = device;
 		self.queue = queue;
 		self.queueFamily = queueFamily;
+		self.timestampBits = timestampBits;
 		self.memory = memory;
 		self.limits = limits;
 		self.name = name;
@@ -136,21 +141,21 @@ i32 vkDeviceRank(u32 deviceType) {
 	return deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 2 : 1;
 }
 
-/// The first queue family that does both graphics and compute, or `-1`.
-i32 findVkQueueFamily(VkPhysicalDevice physical) {
+/// The first queue family that does both graphics and compute, or `-1`, and how many bits its timestamps have.
+(i32, i64) findVkQueueFamily(VkPhysicalDevice physical) {
 	u32 count = vkGetPhysicalDeviceQueueFamilyProperties(physical, 0, null);
 	if (count == 0) {
-		return -1;
+		return (-1, 0);
 	}
 	VkQueueFamilyPropertiesArray families = VkQueueFamilyPropertiesArray(i64(count));
 	u32 got = vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families);
 	u32 both = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
 	for (i64 i = 0; i < i64(got); i += 1) {
 		if ((families.at(i).queueFlags() & both) == both) {
-			return i32(i);
+			return (i32(i), i64(families.at(i).timestampValidBits()));
 		}
 	}
-	return -1;
+	return (-1, 0);
 }
 
 /// A feature chain from `VkPhysicalDeviceFeatures2` through the Vulkan 1.1 to 1.3 feature records.
@@ -241,6 +246,7 @@ VkOpenDevice openVkDevice() {
 		VkPhysicalDeviceProperties2 chosenProps = VkPhysicalDeviceProperties2();
 		VkPhysicalDeviceVulkan13Properties chosenProps13 = VkPhysicalDeviceVulkan13Properties();
 		i32 chosenFamily = -1;
+		i64 chosenTimestampBits = 0;
 		i32 chosenRank = 0;
 		for (i64 i = 0; i < i64(got); i += 1) {
 			VkPhysicalDevice? cand = all.at(i);
@@ -254,7 +260,7 @@ VkOpenDevice openVkDevice() {
 			props.setPNext(props13);
 			vkGetPhysicalDeviceProperties2(cand, props);
 			i32 rank = vkDeviceRank(props.deviceType());
-			i32 family = findVkQueueFamily(cand);
+			var (family, timestampBits) = findVkQueueFamily(cand);
 			if (props.apiVersion() < VK_API_VERSION_1_3 || family < 0 || rank <= chosenRank) {
 				continue;
 			}
@@ -268,6 +274,7 @@ VkOpenDevice openVkDevice() {
 			chosenProps = props;
 			chosenProps13 = props13;
 			chosenFamily = family;
+			chosenTimestampBits = timestampBits;
 			chosenRank = rank;
 		}
 		if (chosen == null) {
@@ -304,7 +311,7 @@ VkOpenDevice openVkDevice() {
 		}
 		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps13, enabled.core.samplerAnisotropy() != 0, enabled.core.depthBiasClamp() != 0);
 		bool unified = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), memory, limits, chosenProps.deviceName(), vkVendorName(chosenProps.vendorID()), unified, canPresent);
+		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, chosenProps.deviceName(), vkVendorName(chosenProps.vendorID()), unified, canPresent);
 	} catch (IError err) {
 		if (dev != null) {
 			vkDestroyDevice(dev, null);

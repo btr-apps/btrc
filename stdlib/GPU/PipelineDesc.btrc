@@ -364,10 +364,12 @@ public struct SamplerDesc {
 	@inline @realtime public string label { get => self.nameLabel; }
 }
 
-/// Configuration descriptor for creating a display-paced `IGpuSwapchain`.
-/// Callers must pass the live display `refreshRateHz` queried at runtime (no hardcoded 60 Hz default).
+/// What an `IGpuSwapchain` should be like.
+///
+/// `refreshRateHz` is the rate of the display that the window is on, such as 59.94 or 120. Pass 0 to let the
+/// swapchain ask that display. A swapchain without a window, or on a system that can't ask, needs the rate.
 public struct SwapchainDesc {
-	i64 hz;
+	f64 hz;
 	string nameLabel;
 	i32 w;
 	i32 h;
@@ -378,7 +380,7 @@ public struct SwapchainDesc {
 	bool fbOnly;
 	bool opaqueLayer;
 
-	public SwapchainDesc(i32 width, i32 height, i64 refreshRateHz, GpuFormat format = GpuFormat.BGRA8Unorm, i32 bufferCount = 3, GpuPresentMode presentMode = GpuPresentMode.Fifo, GpuColorSpace colorSpace = GpuColorSpace.Srgb, bool framebufferOnly = false, bool opaque = true, string label = "") {
+	public SwapchainDesc(i32 width, i32 height, f64 refreshRateHz, GpuFormat format = GpuFormat.BGRA8Unorm, i32 bufferCount = 3, GpuPresentMode presentMode = GpuPresentMode.Fifo, GpuColorSpace colorSpace = GpuColorSpace.Srgb, bool framebufferOnly = false, bool opaque = true, string label = "") {
 		if (width <= 0 || height <= 0) {
 			throw InvalidArgumentError("SwapchainDesc dimensions must be positive");
 		}
@@ -388,8 +390,8 @@ public struct SwapchainDesc {
 		if (bufferCount < 2 || bufferCount > 3) {
 			throw InvalidArgumentError("SwapchainDesc bufferCount must be 2 or 3");
 		}
-		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
-			throw InvalidArgumentError("SwapchainDesc refreshRateHz must be in 1..NANOS_PER_SECOND");
+		if (refreshRateHz != 0.0) {
+			requireRefreshRate(refreshRateHz);
 		}
 		self.w = width;
 		self.h = height;
@@ -411,10 +413,18 @@ public struct SwapchainDesc {
 		i32 v = self.h;
 		return v >= 1 ? v : 1;
 	} }
-	@inline @realtime @range(min = 1) public i64 refreshRateHz { get {
-		i64 v = self.hz;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @realtime public f64 refreshRateHz { get => self.hz; }
+
+	/// The rate to time frames against: the one asked for, or else the one that the window's display told.
+	f64 rateOrDisplay(f64? display) {
+		if (self.hz > 0.0) {
+			return self.hz;
+		}
+		if (display == null) {
+			throw StateError("this swapchain can't ask a display for its refresh rate: give SwapchainDesc the rate of the window's display");
+		}
+		return display;
+	}
 	@inline @realtime public GpuFormat format { get => self.fmt; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get {
 		i32 v = self.count;
@@ -488,7 +498,8 @@ public interface IGpuSwapchain {
 	@realtime @range(min = 1) i32 width { get; }
 	@realtime @range(min = 1) i32 height { get; }
 	@realtime GpuFormat format { get; }
-	@realtime @range(min = 1) i64 refreshRateHz { get; }
+	/// The rate of the display that frames are timed against.
+	@realtime f64 refreshRateHz { get; }
 	@realtime @range(min = 2) i32 bufferCount { get; }
 	@realtime GpuPresentMode presentMode { get; }
 	@realtime GpuColorSpace colorSpace { get; }

@@ -332,6 +332,10 @@ public class VulkanGpuBackend implements IGpuBackend {
 		return self.submits.finishedTicket;
 	}
 
+	public i64 finishedNs(i64 ticket) {
+		return self.submits.finishTimes.finishedNs(ticket);
+	}
+
 	public void waitForFence(i64 ticket) {
 		self.ensureOpen();
 		self.submits.waitForTicket(ticket);

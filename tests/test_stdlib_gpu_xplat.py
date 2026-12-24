@@ -107,13 +107,21 @@ def find_ndk_sysroot() -> tuple[Path | None, Path | None]:
     return None, None
 
 
+def find_vulkan_include() -> Path | None:
+    """Finds Khronos' Vulkan headers on this computer, or else the copy in the Android NDK."""
+    for hit in ["/usr/include", *sorted(glob.glob("/nix/store/*-vulkan-headers-*/include"), reverse=True)]:
+        if (Path(hit) / "vulkan" / "vulkan_core.h").is_file():
+            return Path(hit)
+    return find_ndk_sysroot()[0]
+
+
 @contextlib.contextmanager
 def cross_target_sdkroot(target: str, tmp_dir: Path):
     """Sets up a temporary overlay `SDKROOT` with real NDK Vulkan, MinGW D3D12/DXGI, host POSIX, and CUDA headers."""
     if target in ("macos", "ios", "ipados", "web"):
         yield None
         return
-    ndk_inc, _ = find_ndk_sysroot()
+    vulkan_inc = find_ndk_sysroot()[0] if target == "android" else find_vulkan_include()
     mingw = find_mingw_include()
     sdk_root = (tmp_dir / f"sdk_{target}").resolve()
     inc = sdk_root / "usr" / "include"
@@ -126,8 +134,8 @@ def cross_target_sdkroot(target: str, tmp_dir: Path):
             if not dst.exists() and not dst.is_symlink():
                 dst.symlink_to(item)
     else:
-        host_sdk = os.environ.get("SDKROOT", "")
-        host_inc = Path(host_sdk) / "usr" / "include" if host_sdk else Path("/usr/include")
+        host_sdk = Path(os.environ.get("SDKROOT") or "/")
+        host_inc = next((p for p in (host_sdk / "usr" / "include", host_sdk / "include") if p.is_dir()), host_sdk)
         if host_inc.is_dir():
             for item in host_inc.iterdir():
                 if item.name in ("vulkan", "vk_video", "cuda.h", "nvrtc.h"):
@@ -135,10 +143,10 @@ def cross_target_sdkroot(target: str, tmp_dir: Path):
                 dst = inc / item.name
                 if not dst.exists() and not dst.is_symlink():
                     dst.symlink_to(item)
-    if ndk_inc is None:
+    if vulkan_inc is None:
         raise unittest.SkipTest("Vulkan headers (vulkan/vulkan_core.h) required for Vulkan targets")
     for sub in ("vulkan", "vk_video"):
-        src_sub = ndk_inc / sub
+        src_sub = vulkan_inc / sub
         dst_sub = inc / sub
         if src_sub.is_dir() and not dst_sub.exists() and not dst_sub.is_symlink():
             dst_sub.symlink_to(src_sub)
@@ -332,7 +340,7 @@ import Library.GPU.PipelineDesc;
 
 void main() {
 \t// A frame of 16.7 ms fits the period of a 59.94 Hz display, and one of 16.8 ms doesn't.
-\tFrameStream stream = FrameStream(59.94);
+\tFrameStream stream = FrameStream.forDisplay(59.94);
 \tfor (i64 i = 0; i < 2; i += 1) {
 \t\tFrameSlot? slot = stream.acquireNextFrame(i, 1000);
 \t\tif (slot != null) {
@@ -381,16 +389,12 @@ void main() {
 
 
 class GpuXplatTests(unittest.TestCase):
-    # Today a rate is a whole number, so the program doesn't compile.
-    @unittest.expectedFailure
     def test_frames_are_timed_by_the_exact_rate_of_the_display(self):
         self.assertEqual(run_gpu_app("FrameTimingApp", FRAME_TIMING_SRC), [
             "1 late, 16683350 ns, 59.94 Hz",
             "a display's refresh rate must be above 0 and at most 1000000000 Hz",
         ])
 
-    # Today a frame's time ends at the present call, so a frame that the GPU finishes late counts as on time.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
     def test_a_frame_that_the_gpu_finishes_late_is_late(self):
         self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late: true, longer than a period: true"])

@@ -57,7 +57,7 @@ class WebGpuSwapchainState {
 		self.canvasCtx = ctx;
 		self.backendTextures = backendTextures;
 		self.swapchainRegistry = swapchainRegistry;
-		self.stream = FrameStream(desc.refreshRateHz, count);
+		self.stream = FrameStream.forDisplay(desc.rateOrDisplay(null), count);
 		self.frames = initFrames;
 		self.slotFrameSlots = initFrameSlots;
 		self.slotEntries = initEntries;
@@ -252,7 +252,7 @@ public class WebGpuSwapchain implements IGpuSwapchain {
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.curW); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.curH); }
 	@inline @realtime public GpuFormat format { get => self.state.fmt; }
-	@inline @realtime @range(min = 1) public i64 refreshRateHz { get => clampMin1I64(self.state.stream.refreshRateHz); }
+	@inline @realtime public f64 refreshRateHz { get => self.state.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.stream.bufferCount); }
 	@inline @realtime public GpuPresentMode presentMode { get => self.state.mode; }
 	@inline @realtime public GpuColorSpace colorSpace { get => self.state.space; }

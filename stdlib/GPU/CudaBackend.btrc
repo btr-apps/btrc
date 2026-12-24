@@ -571,6 +571,10 @@ public class CudaGpuBackend implements IGpuBackend {
 		return self.lastCompletedTicket;
 	}
 
+	public i64 finishedNs(i64 ticket) {
+		return 0;
+	}
+
 	public void waitForFence(i64 ticket) {
 		self.ensureOpen();
 		if (ticket <= self.lastCompletedTicket) {

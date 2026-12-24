@@ -2,18 +2,21 @@
 //! pool, fence, descriptor sets and push constant memory until the GPU has finished with them.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.FrameClock;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
 import Library.GPU.VulkanSync;
+import Library.System.Clock;
 
 // Descriptor sets allocated together from one pool.
 const i64 VK_SETS_PER_POOL = 16;
 const i64 VK_PUSH_CHUNK_BYTES = 65536;
 // Swapchain images that one submission can wait for.
 const i64 VK_MAX_ACQUIRE_WAITS = 8;
+const i64 VK_TIMESTAMP_BYTES = 8;
 
 /// Where a push constant payload went: `offset` bytes into `buffer`.
 struct VkPushPlace {
@@ -148,11 +151,15 @@ class VkSubmitSlot {
 	// One ring per `VkStageLayout.index`.
 	Vector<VkSetRing> setRings;
 	VkPushArena pushes;
+	// Two timestamps: when the device began the command buffer and when it finished. Null if its queue has none.
+	VkQueryPool? times;
+	i64 submittedNs = 0;
 	// The submission in flight, or zero while the slot is free.
 	i64 serial = 0;
 	i64 ticket = 0;
 
-	VkSubmitSlot(VkCommandPool pool, VkCommandBuffer commands, VkCommandBufferArray commandArray, VkFence fence) {
+	VkSubmitSlot(VkCommandPool pool, VkCommandBuffer commands, VkCommandBufferArray commandArray, VkFence fence, VkQueryPool? times) {
+		self.times = times;
 		self.pool = pool;
 		self.commands = commands;
 		self.commandArray = commandArray;
@@ -189,7 +196,7 @@ class VkSubmitSlot {
 			if (commands == null || fence == null) {
 				throw StateError("Vulkan returned a null command buffer or fence");
 			}
-			return VkSubmitSlot(pool, commands, commandArray, fence);
+			return VkSubmitSlot(pool, commands, commandArray, fence, gpu.timestampBits > 0 ? createVkTimestampPool(dev) : null);
 		} catch (IError err) {
 			// Destroying the pool frees its command buffer.
 			vkDestroyCommandPool(dev, pool, null);
@@ -217,9 +224,25 @@ class VkSubmitSlot {
 			r.destroyAll(dev);
 		}
 		self.pushes.destroyAll(dev);
+		VkQueryPool? pair = self.times;
+		if (pair != null) {
+			vkDestroyQueryPool(dev, pair, null);
+		}
 		vkDestroyFence(dev, self.fence, null);
 		vkDestroyCommandPool(dev, self.pool, null);
 	}
+}
+
+VkQueryPool createVkTimestampPool(VkDevice dev) {
+	VkQueryPoolCreateInfo ci = VkQueryPoolCreateInfo();
+	ci.setSType(VK_STYPE_QUERY_POOL_CREATE_INFO);
+	ci.setQueryType(VK_QUERY_TYPE_TIMESTAMP);
+	ci.setQueryCount(2);
+	VkQueryPool? pool = vkCreateQueryPool(dev, ci, null);
+	if (pool == null) {
+		throw StateError("vkCreateQueryPool returned null");
+	}
+	return pool;
 }
 
 /// The device's queue. It numbers submissions with consecutive serials, maps them to the caller's
@@ -233,6 +256,9 @@ class VkSubmitQueue {
 	VkSubmitInfo submitInfo;
 	VkSemaphoreArray waits;
 	VkSemaphoreArray signals;
+	FinishTimes finishTimes;
+	DeviceClock clock;
+	MemoryRange<u8> timestamps;
 	i64 lastSerial = 0;
 	i64 finishedSerial = 0;
 	i64 finishedTicket = 0;
@@ -242,6 +268,9 @@ class VkSubmitQueue {
 		self.sync = VkSyncRecorder();
 		self.slots = Vector<VkSubmitSlot>();
 		self.retired = VkRetireQueue();
+		self.finishTimes = FinishTimes();
+		self.clock = DeviceClock();
+		self.timestamps = MemoryRange.allocate<u8>(2 * VK_TIMESTAMP_BYTES);
 		VkCommandBufferBeginInfo bi = VkCommandBufferBeginInfo();
 		bi.setSType(VK_STYPE_COMMAND_BUFFER_BEGIN_INFO);
 		bi.setFlags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
@@ -284,6 +313,11 @@ class VkSubmitQueue {
 		}
 		free.reset(self.gpu.device);
 		vkBeginCommandBuffer(free.commands, self.beginInfo);
+		VkQueryPool? times = free.times;
+		if (times != null) {
+			vkCmdResetQueryPool(free.commands, times, 0, 2);
+			vkCmdWriteTimestamp(free.commands, VK_STAGE_TOP_OF_PIPE_BIT, times, 0);
+		}
 		return free;
 	}
 
@@ -291,6 +325,10 @@ class VkSubmitQueue {
 	/// buffer uses for the first time, and signals `signal`.
 	void submit(VkSubmitSlot slot, i64 ticket, VkSemaphore? signal) {
 		self.sync.finish(slot.commands);
+		VkQueryPool? times = slot.times;
+		if (times != null) {
+			vkCmdWriteTimestamp(slot.commands, VK_STAGE_BOTTOM_OF_PIPE_BIT, times, 1);
+		}
 		vkEndCommandBuffer(slot.commands);
 		i64 waitCount = 0;
 		for t in self.sync.used {
@@ -310,6 +348,7 @@ class VkSubmitQueue {
 		self.submitInfo.setSignalSemaphoreCount(signal != null ? 1 : 0);
 		self.submitInfo.setPCommandBuffers(slot.commandArray);
 		vkResetFences(self.gpu.device, 1, slot.fenceArray);
+		slot.submittedNs = Clock.monotonicNanos();
 		vkQueueSubmit(self.gpu.queue, 1, self.submitInfo, slot.fence);
 		self.lastSerial += 1;
 		slot.serial = self.lastSerial;
@@ -328,6 +367,20 @@ class VkSubmitQueue {
 			self.finishedTicket = slot.ticket;
 		}
 		slot.serial = 0;
+		VkQueryPool? times = slot.times;
+		if (times == null) {
+			return;
+		}
+		i32 status = vkGetQueryPoolResults(self.gpu.device, times, 0, 2, self.timestamps, u64(VK_TIMESTAMP_BYTES), VK_QUERY_RESULT_64_BIT);
+		if (status != VK_SUCCESS) {
+			throw PlatformError("vkGetQueryPoolResults", status);
+		}
+		u64 mask = self.gpu.timestampBits >= 64 ? ~u64(0) : (u64(1) << u64(self.gpu.timestampBits)) - 1;
+		u64 started = CodecOps.readU64LE(self.timestamps, 0) & mask;
+		// The counter may have wrapped around while the commands ran.
+		u64 ran = (CodecOps.readU64LE(self.timestamps, VK_TIMESTAMP_BYTES) - started) & mask;
+		f64 startedNs = f64(started) * self.gpu.limits.timestampPeriodNs;
+		self.finishTimes.record(slot.ticket, self.clock.place(slot.submittedNs, startedNs, startedNs + f64(ran) * self.gpu.limits.timestampPeriodNs, Clock.monotonicNanos()));
 	}
 
 	/// Notes every finished submission, oldest first, and destroys what only they used.

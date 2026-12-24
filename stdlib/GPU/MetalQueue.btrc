@@ -1,10 +1,14 @@
 //! MetalQueue: Metal live resource records, batched `MTLCommandBuffer` / encoder lifecycle,
 //! and preallocated async in-flight submission ring tracking GPU fence completion and errors.
 
+import Library.Core.Time.Duration;
 import Library.GPU.FormatMath;
+import Library.GPU.FrameClock;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
+import Library.GPU.RawUptime;
+import Library.System.Clock;
 
 const i64 MTL_MAX_INFLIGHT_CMDBUFS = 16;
 const i64 MTL_BLIT_ALIGN_BYTES = 4;
@@ -102,6 +106,7 @@ class MetalQueueTracker {
 	Vector<MtlObject?> cmdBufs;
 	Vector<MtlObject?> heldDrawables;
 	MemoryRange<i64> tickets;
+	FinishTimes finishTimes;
 	i64 head = 0;
 	i64 count = 0;
 	i64 completedTicket = 0;
@@ -120,6 +125,7 @@ class MetalQueueTracker {
 		self.cmdBufs = cbs;
 		self.heldDrawables = drs;
 		self.tickets = tks;
+		self.finishTimes = FinishTimes();
 	}
 
 	@inline @realtime @range(min = 0) i64 inFlightCount { get => clampMin0I64(self.count); }
@@ -147,6 +153,12 @@ class MetalQueueTracker {
 		}
 		if (tk > self.completedTicket) {
 			self.completedTicket = tk;
+			f64 ended = cb != null ? MTLCommandBuffer_GPUEndTime(cb) : 0.0;
+			if (ended > 0.0) {
+				// Metal's times are on the clock that stops while the computer sleeps.
+				i64 ago = i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW()))) - i64(ended * f64(NANOS_PER_SECOND));
+				self.finishTimes.record(tk, Clock.monotonicNanos() - ago);
+			}
 		}
 		self.cmdBufs[slot] = null;
 		self.heldDrawables[slot] = null;
