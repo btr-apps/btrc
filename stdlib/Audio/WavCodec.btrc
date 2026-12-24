@@ -1,7 +1,7 @@
 //! WavCodec: RIFF WAV encoder and decoder for whole-number samples of 8, 16, 24 and 32 bits and
 //! floating-point samples of 32 and 64 bits, with the plain or the extensible header.
 //! ```btrc
-//! import Library.Audio.Formats;
+//! import Library.Audio.SampleFormat;
 //! import Library.Audio.WavCodec;
 //!
 //! void main() {
@@ -19,7 +19,7 @@
 
 import Library.Audio.ContainerHeaders;
 import Library.Audio.DSP.AudioMath;
-import Library.Audio.Formats;
+import Library.Audio.SampleFormat;
 import Library.Core.Bytes.Bytes;
 
 const u32 FOURCC_FMT = 0x666D7420;

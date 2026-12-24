@@ -47,7 +47,7 @@ def _make_consumer_pkg(tmp: Path, name: str, main_src: str) -> Path:
 XPLAT_MAIN = """\
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Hardware.Backends.HardwareHost;
 import Library.Hardware.Backends.HardwareTypes;
@@ -186,9 +186,9 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.Devices.AudioCallbacks;
 import Library.Audio.Devices.AudioDevice;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
-import Library.Audio.Devices.VirtualAudio;
+import Library.Audio.Devices.VirtualAudioBackend;
 import Library.Hardware.Backends.HardwareHost;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Hid;
@@ -261,9 +261,9 @@ void main() {
         """Static checks: an unclosed AudioStream -> E0141; allocating @dsp render -> E0136."""
         leak_src = """\
 import Library.Audio.Devices.AudioBlock;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
-import Library.Audio.Devices.VirtualAudio;
+import Library.Audio.Devices.VirtualAudioBackend;
 
 class QuietCb implements IAudioCallback {
 \t@dsp public void process(AudioBlock block) {}

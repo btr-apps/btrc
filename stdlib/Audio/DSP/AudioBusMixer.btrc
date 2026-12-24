@@ -1,4 +1,4 @@
-//! BusMixer: generalized hierarchical audio bus mixer parameterized by user-defined
+//! AudioBusMixer: generalized hierarchical audio bus mixer parameterized by user-defined
 //! generational bus handles (`HandleTable`), arbitrary parent submix routing, per-bus dB gain,
 //! mute/solo routing, sidechain ducking, pluggable `IAudioProcessor` inserts, and 2D/3D spatial
 //! mixing over `Library.Audio.DSP.SignalGraph`.
@@ -7,7 +7,7 @@
 //! blocks, and the buses that were there keep their delay and reverb tails. Everything marked `@dsp` may be called on the audio
 //! thread.
 //! ```btrc
-//! import Library.Audio.DSP.BusMixer;
+//! import Library.Audio.DSP.AudioBusMixer;
 //!
 //! void main() {
 //! 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
@@ -21,7 +21,7 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.MixerPlan;
 import Library.Audio.DSP.SignalGraph;
-import Library.Audio.DSP.StereoSource;
+import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;

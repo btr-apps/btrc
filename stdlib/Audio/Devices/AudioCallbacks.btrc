@@ -1,6 +1,6 @@
 //! AudioCallbacks: ready-made callbacks: a stereo source for any device, and rings for sound that another thread makes.
 
-import Library.Audio.DSP.StereoSource;
+import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Devices.AudioBlock;
 import Library.Core.Atomic;
 

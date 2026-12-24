@@ -20,7 +20,7 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.GraphPlan;
-import Library.Audio.DSP.StereoSource;
+import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;

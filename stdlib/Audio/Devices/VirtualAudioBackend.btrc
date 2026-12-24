@@ -1,4 +1,4 @@
-//! VirtualAudio: audio devices in memory, for tests. Time passes only when the test says so.
+//! VirtualAudioBackend: audio devices in memory, for tests. Time passes only when the test says so.
 //!
 //! Every device has its own clock, which may run a little fast or slow like a real one's, and can be plugged in, unplugged
 //! and made the default while streams play.

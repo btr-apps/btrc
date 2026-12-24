@@ -1,10 +1,10 @@
-//! BlockPool: preallocated fixed-size multi-channel audio block pool with O(1) lock-free acquire/release.
+//! AudioBlockPool: preallocated fixed-size multi-channel audio block pool with O(1) lock-free acquire/release.
 //!
 //! Preallocates one contiguous `MemoryRange<f32>` sample slab and pre-slices every `(block, channel)`
 //! `MemoryRange<f32>` at construction time. An ABA-tagged atomic free-list stack provides O(1)
 //! lock-free `tryAcquire` and `tryRelease` with double-release protection and zero allocations.
 //! ```btrc
-//! import Library.Audio.Realtime.BlockPool;
+//! import Library.Audio.Realtime.AudioBlockPool;
 //!
 //! void main() {
 //! 	AudioBlockPool pool = AudioBlockPool(4, 2, 64);

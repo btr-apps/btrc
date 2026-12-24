@@ -1,4 +1,4 @@
-//! LinuxPriority: asks the system to run a thread before all others, as sound without gaps needs.
+//! LinuxPriorities: asks the system to run a thread before all others, as sound without gaps needs.
 
 import Library.Audio.Devices.Linux.RawLinuxThreads;
 
