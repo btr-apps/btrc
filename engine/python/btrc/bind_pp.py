@@ -1,7 +1,5 @@
 """The text of a binding's headers, as the C compiler that builds the program preprocesses it."""
 
-from __future__ import annotations
-
 import os
 import re
 import subprocess
