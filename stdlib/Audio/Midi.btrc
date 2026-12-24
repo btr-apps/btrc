@@ -554,11 +554,11 @@ public struct MpeVoice {
 
 /// MPE (MIDI Polyphonic Expression) zone member-channel voice allocator and per-note expression tracker.
 public class MpeZone {
-	bool lowerZoneFlag;
-	i32 masterCh;
-	i32 firstMemberCh;
+	public const bool isLowerZone;
+	public const i32 masterChannel;
+	public const i32 firstMemberChannel;
 	i32 memberTotal;
-	i32 bendRangeSemis;
+	public const i32 pitchBendRangeSemitones;
 	Vector<MpeVoice> voices;
 	i64 seq = 0;
 
@@ -570,25 +570,21 @@ public class MpeZone {
 		if (pitchBendRangeSemitones < 1 || pitchBendRangeSemitones > 96) {
 			throw InvalidArgumentError("MpeZone pitchBendRangeSemitones must be in [1, 96]");
 		}
-		self.lowerZoneFlag = isLowerZone;
-		self.masterCh = isLowerZone ? 0 : 15;
-		self.firstMemberCh = isLowerZone ? 1 : (15 - memberCount);
+		self.isLowerZone = isLowerZone;
+		self.masterChannel = isLowerZone ? 0 : 15;
+		self.firstMemberChannel = isLowerZone ? 1 : (15 - memberCount);
 		self.memberTotal = memberCount;
-		self.bendRangeSemis = pitchBendRangeSemitones;
+		self.pitchBendRangeSemitones = pitchBendRangeSemitones;
 		self.voices = Vector<MpeVoice>(16);
 		for (i64 i = 0; i < 16; i += 1) {
 			self.voices.push(MpeVoice());
 		}
 	}
 
-	@inline @dsp public bool isLowerZone { get => self.lowerZoneFlag; }
-	@inline @dsp public i32 masterChannel { get => self.masterCh; }
-	@inline @dsp public i32 firstMemberChannel { get => self.firstMemberCh; }
 	@inline @dsp @range(min = 0) public i32 memberCount { get {
 		i32 v = self.memberTotal;
 		return v >= 0 ? v : 0;
 	} }
-	@inline @dsp public i32 pitchBendRangeSemitones { get => self.bendRangeSemis; }
 
 	/// Returns the read-only voice state for `channel` (`0..15`), or `null` if out of range (`@inline @dsp`).
 	@inline @dsp public MpeVoice? voiceAt(i32 channel) {
@@ -603,7 +599,7 @@ public class MpeZone {
 	/// Allocates a free member channel for `note` (or steals the oldest active voice if full, `@dsp`).
 	@dsp public i32 allocateChannel(i32 note) {
 		Vector<MpeVoice> vs = self.voices;
-		i32 start = self.firstMemberCh;
+		i32 start = self.firstMemberChannel;
 		i32 end = start + self.memberTotal;
 		i32? freeCh = null;
 		i32 oldestCh = start;
@@ -638,7 +634,7 @@ public class MpeZone {
 	@dsp public i32? releaseNote(i32 note) {
 		Vector<MpeVoice> vs = self.voices;
 		i32 target = note & 0x7F;
-		i32 start = self.firstMemberCh;
+		i32 start = self.firstMemberChannel;
 		i32 end = start + self.memberTotal;
 		for (i32 ch = start; ch < end; ch += 1) {
 			i64 idx = i64(ch);
@@ -657,7 +653,7 @@ public class MpeZone {
 	@dsp public i32? channelForNote(i32 note) {
 		Vector<MpeVoice> vs = self.voices;
 		i32 target = note & 0x7F;
-		i32 start = self.firstMemberCh;
+		i32 start = self.firstMemberChannel;
 		i32 end = start + self.memberTotal;
 		for (i32 ch = start; ch < end; ch += 1) {
 			i64 idx = i64(ch);
@@ -679,7 +675,7 @@ public class MpeZone {
 		Vector<MpeVoice> vs = self.voices;
 		i64 idx = i64(channel);
 		if (idx >= 0 && idx < vs.length) {
-			f32 limit = f32(self.bendRangeSemis);
+			f32 limit = f32(self.pitchBendRangeSemitones);
 			vs[idx].bend = f32(Math.clamp(f64(semitones), f64(-limit), f64(limit)));
 		}
 	}

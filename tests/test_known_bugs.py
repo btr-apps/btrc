@@ -38,5 +38,6 @@ class KnownBugs(Case):
 }
 """, corpus="Gallery")
 
+
 if __name__ == "__main__":
     unittest.main()

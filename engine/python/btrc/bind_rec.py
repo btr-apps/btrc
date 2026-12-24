@@ -255,7 +255,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
             pid = _pin_id(fname, used_pins, name)
             pins.append(cp("recPinField").format(cb_type=cb_t, field=pid))
             ctx_set = cp("recSetCbCtx").format(c_type=ct, ctx_field=ctx_f) if ctx_f else ""
-            methods.append(cp("recSetCb").format(btrc=btrc, cb_type=cb_t, field=pid, c_type=ct,
+            methods.append(cp("recSetCb").format(btrc=btrc, cb_type=cb_t, pin_id=pid, c_type=ct, field=fname,
                                                  fn_c=" ".join(fn_c.split()), ctx_set=ctx_set))
             rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "callback": cb_t,
                                "ctx_field": ctx_f, "fn_c_type": " ".join(fn_c.split())})

@@ -7,9 +7,9 @@ from .annotations import settled
 from .lexer import number, unescape
 from .loader import TYPE, TYPE_NAME, Language, Type, renamed, split
 from .parser import LEAF, MANY, NODE, PARAMETER
-from .reader import PLACE, qualifiers, qualify_type
+from .reader import LENGTH, PLACE, qualifiers, qualify_type
 from .symbol_table import CheckError, Expansion, Word
-from .type_text import STEPS, worked_out
+from .type_text import STEPS, no_length, worked_out
 
 
 def children(language: Language, node: list) -> list[tuple]:
@@ -138,8 +138,9 @@ class TypeCode:
         if child[0] == PARAMETER:
             return expansion.arguments[child[1]].text
         qualified = self.qualified_type(child[2], expansion)
-        self.check_native(self.types.generic.get(qualified) or dict.get(self.types, qualified),
-                          Word(qualified, child[1], expansion), expansion)
+        for each in TYPE_NAME.findall(qualified):  # an alias can stand for one with others in it
+            self.check_native(self.types.generic.get(each) or dict.get(self.types, each),
+                              Word(qualified, child[1], expansion), expansion)
         if qualified not in self.types.generic:
             self.named(Word(qualified, child[1], expansion))
         return qualified
@@ -159,6 +160,13 @@ class TypeCode:
         if expansion.feature is not None and name in self.language.prelude:
             return self.language.prelude[name]
         return self.table.type_names.get(name, self.language.aliases.get(name, name))
+
+    def length_of(self, word: Word) -> Word:
+        """Checks that a word is a number that a length can be, and gives it back in decimal."""
+        text = str(number(word.text)) if word.text.isdecimal() else word.text
+        if (found := self.types.get(text)) is None or LENGTH not in found.categories:
+            raise CheckError(word, "E0102", no_length(text, self.language.spell(text)))
+        return Word(text, word.token, word.expansion)
 
     def named(self, word: Word) -> Word:
         """Checks that a word is a type that a program can write, and gives the word back."""
