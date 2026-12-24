@@ -1,6 +1,6 @@
 //! MetalBlit: calls of Objective-C that no header tells the binder, and the settings of a `CAMetalLayer`.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Text.UTF8;
 import Library.GPU.Formats;
 import Library.GPU.MetalQueue;
@@ -132,7 +132,7 @@ class MetalInvocationBridge {
 	/// The whole number that `obj` returns from the method `name`, or null if it has no such method.
 	u64? numberOf(MtlObject obj, string name) {
 		MemoryRange<u8>? answer = self.numberProperty(obj, name, "Q@:");
-		return answer == null ? null : CodecOps.readU64LE(answer, 0);
+		return answer == null ? null : Bytes.readU64LE(answer, 0);
 	}
 
 	/// The refresh rate of the display that the window around `caMetalLayer` is on, or null if the layer
@@ -145,11 +145,11 @@ class MetalInvocationBridge {
 		}
 		// An NSScreen tells the exact period in seconds, and a UIScreen a whole number of frames.
 		MemoryRange<u8>? period = self.numberProperty(screen, "minimumRefreshInterval", "d@:");
-		if (period != null && CodecOps.readF64LE(period, 0) > 0.0) {
-			return 1.0 / CodecOps.readF64LE(period, 0);
+		if (period != null && Bytes.readF64LE(period, 0) > 0.0) {
+			return 1.0 / Bytes.readF64LE(period, 0);
 		}
 		MemoryRange<u8>? frames = self.numberProperty(screen, "maximumFramesPerSecond", "q@:");
-		return frames != null && CodecOps.readI64LE(frames, 0) > 0 ? f64(CodecOps.readI64LE(frames, 0)) : null;
+		return frames != null && Bytes.readI64LE(frames, 0) > 0 ? f64(Bytes.readI64LE(frames, 0)) : null;
 	}
 
 	/// Extracts the raw pointer address of an `MtlObject` (e.g. `CAMetalLayer *`) as `u64`.

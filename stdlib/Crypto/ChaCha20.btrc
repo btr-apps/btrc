@@ -1,6 +1,6 @@
 //! ChaCha20: RFC 8439 ChaCha20, HChaCha20, ChaCha20-Poly1305, and XChaCha20-Poly1305 AEAD.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.Poly1305;
@@ -56,7 +56,7 @@ class ChaCha20Blocks {
 	private static u32[CHACHA_KEY_WORDS] keyWords(MemoryRange<u8> key) {
 		u32[CHACHA_KEY_WORDS] words = [0; CHACHA_KEY_WORDS];
 		for (i64 i = 0; i < CHACHA_KEY_WORDS; i += 1) {
-			words[i] = CodecOps.readU32LE(key, i * 4);
+			words[i] = Bytes.readU32LE(key, i * 4);
 		}
 		return words;
 	}
@@ -69,7 +69,7 @@ class ChaCha20Blocks {
 		if (nonce.length != CHACHA_NONCE_BYTES) {
 			throw InvalidKeyError("ChaCha20 nonce must be 12 bytes");
 		}
-		self.startWords(ChaCha20Blocks.keyWords(key), CodecOps.readU32LE(nonce, 0), CodecOps.readU32LE(nonce, 4), CodecOps.readU32LE(nonce, 8));
+		self.startWords(ChaCha20Blocks.keyWords(key), Bytes.readU32LE(nonce, 0), Bytes.readU32LE(nonce, 4), Bytes.readU32LE(nonce, 8));
 	}
 
 	/// The same with a key and a nonce given as little-endian words.
@@ -85,7 +85,7 @@ class ChaCha20Blocks {
 		if (nonce24.length != XCHACHA_NONCE_BYTES) {
 			throw InvalidKeyError("XChaCha20Poly1305 nonce must be 24 bytes");
 		}
-		self.startWords(self.derivedKey(key, nonce24), 0, CodecOps.readU32LE(nonce24, 16), CodecOps.readU32LE(nonce24, 20));
+		self.startWords(self.derivedKey(key, nonce24), 0, Bytes.readU32LE(nonce24, 16), Bytes.readU32LE(nonce24, 20));
 	}
 
 	@inline private static (u32, u32, u32, u32) quarterRound(u32 a, u32 b, u32 c, u32 d) {
@@ -198,7 +198,7 @@ class ChaCha20Blocks {
 		for (i64 b = lane; b < CHACHA_LANES; b += 1) {
 			for (i64 w = 0; w < CHACHA_STATE_WORDS && pos <= end - 4; w += 1) {
 				u32 key = self.rows[w * CHACHA_LANES + b];
-				CodecOps.writeU32LE(data, pos, CodecOps.readU32LE(data, pos) ^ key);
+				Bytes.writeU32LE(data, pos, Bytes.readU32LE(data, pos) ^ key);
 				pos += 4;
 			}
 		}
@@ -216,8 +216,8 @@ class ChaCha20Blocks {
 
 	/// The first and the last four words that the rounds make of a key and the first 16 bytes of a nonce, without the state added: HChaCha20.
 	u32[CHACHA_KEY_WORDS] derivedKey(MemoryRange<u8> key, MemoryRange<u8> nonce) {
-		u32 word12 = CodecOps.readU32LE(nonce, 0);
-		self.load(ChaCha20Blocks.keyWords(key), word12, CodecOps.readU32LE(nonce, 4), CodecOps.readU32LE(nonce, 8), CodecOps.readU32LE(nonce, 12));
+		u32 word12 = Bytes.readU32LE(nonce, 0);
+		self.load(ChaCha20Blocks.keyWords(key), word12, Bytes.readU32LE(nonce, 4), Bytes.readU32LE(nonce, 8), Bytes.readU32LE(nonce, 12));
 		self.spread(word12, false);
 		self.mix();
 		u32[CHACHA_KEY_WORDS] made = [0; CHACHA_KEY_WORDS];
@@ -281,7 +281,7 @@ public class ChaCha20 {
 		MemoryRange<u8> subkey = MemoryRange.allocate<u8>(CHACHA_KEY_BYTES);
 		u32[CHACHA_KEY_WORDS] words = ChaCha20Blocks().derivedKey(key, nonce16);
 		for (i64 i = 0; i < CHACHA_KEY_WORDS; i += 1) {
-			CodecOps.writeU32LE(subkey, i * 4, words[i]);
+			Bytes.writeU32LE(subkey, i * 4, words[i]);
 		}
 		return subkey;
 	}
@@ -327,14 +327,14 @@ public class ChaCha20Poly1305Scratch {
 	void seal(MemoryRange<u8> buffer, i64 at, i64 length, MemoryRange<u8> aad) {
 		self.blocks.xorRange(buffer, at, length, 1);
 		var (low, high) = self.tag(buffer, at, length, aad);
-		CodecOps.writeU64LE(buffer, at + length, low);
-		CodecOps.writeU64LE(buffer, at + length + 8, high);
+		Bytes.writeU64LE(buffer, at + length, low);
+		Bytes.writeU64LE(buffer, at + length + 8, high);
 	}
 
 	/// Checks the tag that follows `length` encrypted bytes of `text` from `at` on, and forgets the cipher's state if it is wrong.
 	bool verifyTag(MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad) {
 		var (low, high) = self.tag(text, at, length, aad);
-		u64 difference = (low ^ CodecOps.readU64LE(text, at + length)) | (high ^ CodecOps.readU64LE(text, at + length + 8));
+		u64 difference = (low ^ Bytes.readU64LE(text, at + length)) | (high ^ Bytes.readU64LE(text, at + length + 8));
 		bool ok = ConstantTime.isZeroU64(difference) == 1;
 		if (!ok) {
 			self.wipe();

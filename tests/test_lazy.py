@@ -1,0 +1,167 @@
+"""Tests for `@lazy` parameters: an argument that the function reads whenever it calls the parameter."""
+
+from __future__ import annotations
+
+import unittest
+
+from test_language import Case
+
+PHOTO = "Photo photo = Photo();"
+LABEL = """
+class Label {
+    Function<string()> text;
+    public Label(@lazy Function<string()> text) { self.text = text; }
+    public void draw() { Console.print(self.text()); }
+    public void set(@lazy Function<string()> text) { self.text = text; }
+    public static Label of(@lazy Function<string()> text, i64 size = 3) { return Label(text); }
+}
+class Photo { public string name = "Lake"; public string? place = null; public Photo() {} }
+class Counter {
+    public i64 count = 0;
+    public Counter() {}
+    public i64 next() {
+        self.count += 1;
+        return self.count;
+    }
+}
+string title() { return "Photos"; }
+i64 number() { return 4; }
+i64 twice(@lazy Function<i64()> read) { return read() + read(); }
+f64 half(@lazy Function<f64()> read) { return read() / 2.0; }
+T first<T>(@lazy Function<T()> read) { return read(); }
+string maybe(@lazy Function<string()>? hint = null) { return hint == null ? "none" : hint(); }
+"""
+
+
+class LazyParameters(Case):
+    def test_an_argument_is_read_at_each_call(self):
+        self.prints(
+            ["Hill", "Hill!", "Hill", "3 2"],
+            "Photo photo = Photo();",
+            "Label name = Label(photo.name);",
+            'Label both = Label(f"{photo.name}!");',
+            "Label written = Label(() => photo.name);",
+            'photo.name = "Hill";',
+            "name.draw();",
+            "both.draw();",
+            "written.draw();",
+            "Counter counter = Counter();",
+            "i64 sum = twice(counter.next());",
+            'Console.print(f"{sum} {counter.count}");',
+            before=LABEL,
+        )
+
+    def test_a_function_and_a_missing_value_pass_as_they_are(self):
+        self.prints(
+            ["Photos", "none", "none", "Lake"],
+            "Label(title).draw();",
+            "Console.print(maybe());",
+            "Console.print(maybe(null));",
+            "Console.print(maybe(hint = Photo().name));",
+            before=LABEL,
+        )
+
+    def test_the_result_says_which_type_a_number_has(self):
+        self.prints(
+            ["1.5", "7", "Lake"],
+            'Console.print(f"{half(3)}");',
+            "i64 seven = first(7);",
+            'Console.print(f"{seven}");',
+            "Console.print(first(Photo().name));",
+            before=LABEL,
+        )
+
+    def test_named_arguments_optional_calls_and_interfaces(self):
+        self.prints(
+            ["Hill", "Hill", "Hill"],
+            "Photo photo = Photo();",
+            "Label label = Label.of(size = 4, text = photo.name);",
+            "Label? some = Label(title);",
+            "some?.set(photo.name);",
+            "IShown shown = Shown();",
+            'photo.name = "Hill";',
+            "label.draw();",
+            "some?.draw();",
+            "Console.print(shown.shown(photo.name));",
+            before=LABEL + """
+interface IShown { string shown(@lazy Function<string()> text); }
+class Shown implements IShown {
+    public Shown() {}
+    public string shown(@lazy Function<string()> text) { return text(); }
+}
+""",
+        )
+
+    def test_an_argument_sees_a_later_value_of_a_variable_and_what_a_test_found(self):
+        self.prints(
+            ["b", "Lake"],
+            'string word = "a";',
+            "Label later = Label(word);",
+            'word = "b";',
+            "later.draw();",
+            "Photo? photo = Photo();",
+            "if (photo != null) { Label(photo.name).draw(); }",
+            before=LABEL,
+        )
+
+    def test_weak_in_an_argument_lets_the_object_go(self):
+        self.prints(
+            ["Panel 2", "gone"],
+            "{",
+            "    Panel panel = Panel();",
+            "    panel.build();",
+            "    panel.draw();",
+            "}",
+            before=LABEL + """
+class Panel {
+    string title = "Panel";
+    Label? label = null;
+    public Panel() {}
+    public void build() { self.label = Label(@weak(self).title || "none"); }
+    public void draw() {
+        self.title = "Panel 2";
+        self.label?.draw();
+    }
+    ~Panel() { Console.print("gone"); }
+}
+""",
+        )
+
+    def error(self, line: str, argument: str, expected: str, before: str = LABEL) -> None:
+        """Checks the one error of a `main` with this line after a photo's, and that it is at the argument."""
+        result = self.program((PHOTO, line), before, "Hello", {}).build()
+        self.assertIsNone(result.executable)
+        self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
+        place, _, message = result.diagnostics[0].partition(": error ")
+        self.assertIn(expected, message)
+        self.assertEqual(int(place.rpartition(":")[2]), line.index(argument) + 2, place)
+
+    def test_an_error_is_at_the_argument(self):
+        for argument, expected in (
+            ("4", "expected string, found a number"),
+            ("number()", "expected string, found i64"),
+            ("photo.place", "expected string, found string?"),
+            ("null", "expected string, found an optional"),
+            ("number", "expected Function<string()>, found Function<i64()>"),
+            ('(i64 n) => "a"', "expected Function<string()>, found a closure"),
+        ):
+            with self.subTest(argument=argument):
+                self.error(f"Label({argument}).draw();", argument, expected)
+
+    def test_what_an_argument_does_counts_against_the_type(self):
+        self.error("i64 n = quiet(risky());", "risky", "forbids 'throws'", LABEL + """
+i64 risky() { throw StateError("no"); }
+i64 quiet(@lazy @noThrow Function<i64()> read) { return read(); }
+""")
+
+    def test_only_a_function_that_reads_a_value_can_be_lazy(self):
+        for type in ("i64", "Function<string(i64)>", "Function<void()>"):
+            with self.subTest(type=type):
+                result = self.program((), f"void take(@lazy {type} value) {{}}", "Hello", {}).build()
+                self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
+                self.assertIn("error E0122: '@lazy' is for a parameter that is a function without parameters and with "
+                              "a result", result.diagnostics[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

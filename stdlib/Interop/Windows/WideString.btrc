@@ -4,7 +4,7 @@
 //! that UTF-8 would use for its number (this is called WTF-8), and those bytes become the half again, so every name that Windows
 //! lists can be opened too.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 
 const u8 SURROGATE_FIRST_BYTE = 0xED;
@@ -52,7 +52,7 @@ public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 
 /// The text of `wide` up to its first NUL, or all of it.
 public string wideToUtf8(MemoryRange<u16> wide) {
-	ByteBuffer out = ByteBuffer(wide.length);
+	ByteWriter out = ByteWriter(wide.length);
 	i64 i = 0;
 	while (i < wide.length && wide[i] != 0) {
 		i32 char = i32(wide[i]);

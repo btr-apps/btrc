@@ -57,6 +57,49 @@ Closure<R, P...> blockLambda<R, P...>(LambdaParameter parameters, @body Block bo
 @irreducible("(parameters, ...) => body") @retains @scope @callable(expression)
 Closure<R, P...> arrowLambda<R, P...>(LambdaParameter parameters, @body R body);
 
+/// A parameter that is read again: the argument is written as a value, and the function reads it whenever it calls the
+/// parameter. A library marks a parameter with it, so that a program writes text that changes as it writes text that
+/// doesn't.
+///
+/// ```btrc
+/// class Label {
+/// 	Function<string()> text;
+/// 	public Label(@lazy Function<string()> text) { self.text = text; }
+/// 	public void draw() { Console.print(self.text()); }
+/// }
+///
+/// class Photo { public string name = "Lake"; public Photo() {} }
+///
+/// string title() { return "Photos"; }
+///
+/// void main() {
+/// 	Photo photo = Photo();
+/// 	Label name = Label(photo.name);       // the same as Label(() => photo.name)
+/// 	Label both = Label(f"{photo.name}!"); // the text is put together again each time that it is read
+/// 	Label head = Label(title);            // a function is passed as it is
+/// 	photo.name = "Hill";
+/// 	name.draw(); // => Hill
+/// 	both.draw(); // => Hill!
+/// 	head.draw(); // => Photos
+/// }
+/// ```
+///
+/// In the function, the parameter has the type that is written: here `text` is a `Function<string()>`, `text()` reads the
+/// argument, and `text` alone can be stored or passed on. That type is a function that takes nothing and returns a value,
+/// or an optional one. An argument that has this type already passes as it is: a function, a lambda, or `null` for an
+/// optional one. So does the value after `=` in the declaration, which is written as a function.
+///
+/// Any other argument is the body of a lambda without parameters, at the same place in the program. What holds for that
+/// lambda holds for the argument. It takes the variables that it names, and sees a later value of one that is assigned
+/// again. It keeps the objects that it names alive, so an object that keeps the label of its own name writes
+/// `Label(@weak(self).name || "")`, with the errors of `@weak` (E0140). It is checked against the type that the function
+/// returns and against the effects that its type forbids, and an error is at the argument. Nothing in it runs at the
+/// call: not a function that it calls, and not the parts of an f-string, which is put together at each read.
+///
+/// The declaration that a call names decides. A function that is called through a variable takes a function there.
+@irreducible("@lazy parameter") @lazy
+Parameter lazyParameter(Parameter parameter);
+
 /// Shared reference-counted heap cell for mutable captured locals and closure capture templates.
 @synthesized(cell) @effect(allocates)
 T captureCell<T>(@effect(sharedMut) T value);

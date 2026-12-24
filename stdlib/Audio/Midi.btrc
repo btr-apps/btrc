@@ -17,7 +17,7 @@
 import Library.Audio.ContainerHeaders;
 import Library.Audio.MidiTables;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.ByteWriter;
 
 const i64 DEFAULT_TEMPO_MICROS = 500000;
 const f64 MAX_SAFE_TICK_F64 = 9.0e18;
@@ -117,7 +117,7 @@ public struct MidiEvent {
 	public static MidiEvent setTempo(i64 tick, i64 microsPerQuarter) {
 		i64 mpq = Math.clamp(microsPerQuarter, 1, 0xFFFFFF);
 		MemoryRange<u8> d = MemoryRange.allocate<u8>(3);
-		CodecOps.writeU24BE(d, 0, u32(mpq));
+		Bytes.writeU24BE(d, 0, u32(mpq));
 		return MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.SetTempo), d);
 	}
 
@@ -154,7 +154,7 @@ public struct MidiEvent {
 	@dsp @range(min = 1) public i64 tempoMicros { get {
 		MemoryRange<u8>? p = self.metaPayload;
 		if (self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && p != null) {
-			u32? raw = CodecOps.tryReadU24BE(p, 0);
+			u32? raw = Bytes.tryReadU24BE(p, 0);
 			if (raw != null) {
 				i64 val = i64(raw);
 				if (val > 0) {
@@ -284,7 +284,7 @@ public class MidiFile {
 	}
 
 	/// Encodes a 28-bit non-negative integer as MIDI Variable-Length Quantity (1..4 bytes).
-	public static void encodeVlq(i64 value, ByteBuffer out) {
+	public static void encodeVlq(i64 value, ByteWriter out) {
 		if (value < 0 || value > 0x0FFFFFFF) {
 			throw InvalidArgumentError("MIDI VLQ value must be in [0, 0x0FFFFFFF]");
 		}
@@ -338,12 +338,12 @@ public class MidiFile {
 		if (self.trackList.length > 65535) {
 			throw InvalidArgumentError("MidiFile track count exceeds u16 maximum");
 		}
-		ByteBuffer out = ByteBuffer(128);
+		ByteWriter out = ByteWriter(128);
 		MidiMthdHeader(self.fmtType, u16(self.trackList.length), self.divVal).write(out);
 		for trk in self.trackList {
 			Vector<MidiEvent> sorted = trk.eventList.clone();
 			sorted.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
-			ByteBuffer body = ByteBuffer(64);
+			ByteWriter body = ByteWriter(64);
 			i64 lastTick = 0;
 			bool wroteEot = false;
 			for ev in sorted {

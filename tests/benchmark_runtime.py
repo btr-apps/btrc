@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import Library.Core.Collections.Array;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.FlatIntMap;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 
 class Node {
 	public i64 id;
@@ -115,16 +115,16 @@ i64 run(string name, i64 items, i64 rounds) {
 			sum += numbers[0];
 		} else if (name == "xor 64 bytes") {
 			for (i64 i = 0; i < items * 64; i += 8) {
-				CodecOps.writeU64LE(others, i, CodecOps.readU64LE(others, i) ^ CodecOps.readU64LE(bytes, i));
+				Bytes.writeU64LE(others, i, Bytes.readU64LE(others, i) ^ Bytes.readU64LE(bytes, i));
 			}
 			sum += i64(others[round % items]);
 		} else if (name == "add 16 u32 BE") {
 			u32 total = 0;
-			for (i64 i = 0; i < items * 64; i += 4) { total += CodecOps.readU32BE(bytes, i); }
+			for (i64 i = 0; i < items * 64; i += 4) { total += Bytes.readU32BE(bytes, i); }
 			sum += i64(total);
 		} else if (name == "add 21 u24 LE") {
 			u32 total = 0;
-			for (i64 i = 0; i + 3 <= items * 64; i += 3) { total += CodecOps.readU24LE(bytes, i); }
+			for (i64 i = 0; i + 3 <= items * 64; i += 3) { total += Bytes.readU24LE(bytes, i); }
 			sum += i64(total);
 		} else if (name == "copy 64 bytes") {
 			others.tryCopyRange(0, bytes, 0, items * 64);
