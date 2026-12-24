@@ -312,7 +312,7 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, Asn1, BigInt, ChaCha20, ConstantTime, ECDH, ECDSA, Errors, HKDF, HMAC, KeyPair, P384, RSA, SHA512, X509Key};
+import Library.Crypto.{AESGCM, Asn1, BigInt, ChaCha20, ConstantTime, ECDH, Errors, HKDF, HMAC, KeyPair, P384, RSA, SHA512, X509Key};
 import Library.Net.{TlsKeySchedule, TlsWireTable};
 import Library.System.File;
 
@@ -337,18 +337,18 @@ void main() {
 	Console.print(hkdfBoundsOk);
 
 	// 3. NIST P-384 ECDH + RFC 6979 ECDSA + DER P-384 sig round-trip + off-curve rejection
-	KeyPair a = ECDH.generateKeyPairP384();
-	KeyPair b = ECDH.generateKeyPairP384();
+	KeyPair a = P384.generateKeyPair();
+	KeyPair b = P384.generateKeyPair();
 	MemoryRange<u8> s1 = ECDH.sharedSecret(NamedCurve.P384, a.secretKey, b.publicKey);
 	MemoryRange<u8> s2 = ECDH.sharedSecret(NamedCurve.P384, b.secretKey, a.publicKey);
 	bool ecdh384Ok = s1.length == 48 && ConstantTime.equals(s1, s2) && namedCurveOid(NamedCurve.P384) == "1.3.132.0.34";
-	MemoryRange<u8> sig1 = ECDSA.signP384(a.secretKey, "p384-message".toBytes());
-	MemoryRange<u8> sig2 = ECDSA.signP384(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> sig1 = P384.sign(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> sig2 = P384.sign(a.secretKey, "p384-message".toBytes());
 	MemoryRange<u8> der384 = Asn1.encodeEcdsaP384Signature(sig1);
 	bool ecdsa384Ok = sig1.length == 96 && ConstantTime.equals(sig1, sig2)
 		&& ConstantTime.equals(Asn1.decodeEcdsaP384Signature(der384), sig1)
-		&& ECDSA.verifyP384(a.publicKey, "p384-message".toBytes(), sig1)
-		&& !ECDSA.verifyP384(a.publicKey, "tampered".toBytes(), sig1);
+		&& P384.verify(a.publicKey, "p384-message".toBytes(), sig1)
+		&& !P384.verify(a.publicKey, "tampered".toBytes(), sig1);
 	MemoryRange<u8> badPt = MemoryRange.allocate<u8>(97);
 	badPt[0] = 0x04;
 	badPt[96] = 1;

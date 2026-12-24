@@ -1,0 +1,58 @@
+//! P256: NIST P-256 (`secp256r1`) ECDH and RFC 6979 ECDSA. `P384` has the same operations.
+
+import Library.Crypto.KeyPair;
+import Library.Crypto.SHA256;
+import Library.Crypto.ShortWeierstrass;
+
+const i64 P256_HASH_BYTES = 32;
+
+/// NIST P-256 (`secp256r1`) ECDH key agreement and RFC 6979 deterministic ECDSA signatures.
+public class P256 {
+	/// Returns `true` when `publicKey` is a valid 65-byte SEC1 uncompressed NIST P-256 point on the curve.
+	public static bool isValidPublicKey(MemoryRange<u8> publicKey) {
+		return NistCurve.p256().isValidPublicKey(publicKey);
+	}
+
+	/// Derives the 65-byte SEC1 uncompressed P-256 public key for a 32-byte private key.
+	public static MemoryRange<u8> publicKey(MemoryRange<u8> privateKey) {
+		return NistCurve.p256().publicKey(privateKey);
+	}
+
+	/// Computes the 32-byte P-256 ECDH shared secret (affine X coordinate), validating the peer point.
+	public static MemoryRange<u8> sharedSecret(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
+		return NistCurve.p256().sharedSecret(privateKey, peerPublicKey);
+	}
+
+	/// Generates a fresh NIST P-256 `KeyPair` (`publicKey`: 65-byte SEC1, `secretKey`: 32 bytes) via rejection sampling.
+	public static KeyPair generateKeyPair() {
+		return NistCurve.p256().generateKeyPair();
+	}
+
+	/// Signs a precomputed 32-byte SHA-256 digest `hash` with 32-byte P-256 `privateKey`, returning 64-byte `r || s`.
+	public static MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash) {
+		return NistCurve.p256().signHash(privateKey, hash);
+	}
+
+	/// Signs `message` (hashed with SHA-256) under 32-byte P-256 `privateKey`, returning 64-byte `r || s`.
+	public static MemoryRange<u8> sign(MemoryRange<u8> privateKey, MemoryRange<u8> message) {
+		return P256.signHash(privateKey, SHA256.hash(message));
+	}
+
+	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over an arbitrary digest (FIPS 186-4 left-truncation to 256 bits).
+	public static bool verifyDigest(MemoryRange<u8> publicKey, MemoryRange<u8> digestBytes, MemoryRange<u8> signature) {
+		return NistCurve.p256().verifyDigest(publicKey, digestBytes, signature);
+	}
+
+	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over a 32-byte SHA-256 digest `hash`.
+	public static bool verifyHash(MemoryRange<u8> publicKey, MemoryRange<u8> hash, MemoryRange<u8> signature) {
+		if (hash.length != P256_HASH_BYTES) {
+			return false;
+		}
+		return P256.verifyDigest(publicKey, hash, signature);
+	}
+
+	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over `message` (hashed with SHA-256).
+	public static bool verify(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
+		return P256.verifyHash(publicKey, SHA256.hash(message), signature);
+	}
+}

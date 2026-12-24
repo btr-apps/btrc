@@ -297,11 +297,11 @@ void main() {{
         calls = "\n".join([f'\tConsole.print(refuses("{ECDH_I}", "{point}"));' for point in invalid]
                           + [f'\tConsole.print(refuses("{key}", "{ECDH_GR}"));' for key in ("00" * 32, order, "ff" * 32, ECDH_I[2:])])
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{{ECDH, Errors}};
+import Library.Crypto.{{Errors, P256}};
 
 bool refuses(string key, string point) {{
 	try {{
-		ECDH.sharedSecretP256(Hex.decode(key), Hex.decode(point));
+		P256.sharedSecret(Hex.decode(key), Hex.decode(point));
 	}} catch (InvalidKeyError e) {{
 		return true;
 	}}
@@ -309,10 +309,10 @@ bool refuses(string key, string point) {{
 }}
 
 void main() {{
-	Console.print(Hex.encode(ECDH.publicKeyP256(Hex.decode("{ECDH_I}"))));
-	Console.print(Hex.encode(ECDH.publicKeyP256(Hex.decode("{ECDH_R}"))));
-	Console.print(Hex.encode(ECDH.sharedSecretP256(Hex.decode("{ECDH_I}"), Hex.decode("{ECDH_GR}"))));
-	Console.print(Hex.encode(ECDH.sharedSecretP256(Hex.decode("{ECDH_R}"), Hex.decode("{ECDH_GI}"))));
+	Console.print(Hex.encode(P256.publicKey(Hex.decode("{ECDH_I}"))));
+	Console.print(Hex.encode(P256.publicKey(Hex.decode("{ECDH_R}"))));
+	Console.print(Hex.encode(P256.sharedSecret(Hex.decode("{ECDH_I}"), Hex.decode("{ECDH_GR}"))));
+	Console.print(Hex.encode(P256.sharedSecret(Hex.decode("{ECDH_R}"), Hex.decode("{ECDH_GI}"))));
 {calls}
 }}
 """)
@@ -781,7 +781,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{BigInt, ECDH, ECDSA, Ed25519, P384, RSA, X25519};
+import Library.Crypto.{BigInt, Ed25519, P256, P384, RSA, X25519};
 
 MemoryRange<u8> secret(i64 index) {
 	return Hex.decode(Runtime.arg(index));
@@ -808,13 +808,13 @@ MemoryRange<u8> run(string operation) {
 		return Ed25519.sign(secret(2), message);
 	}
 	if (operation == "p256-key") {
-		return ECDH.publicKeyP256(secret(2));
+		return P256.publicKey(secret(2));
 	}
 	if (operation == "p256-ecdh") {
-		return ECDH.sharedSecretP256(secret(2), secret(3));
+		return P256.sharedSecret(secret(2), secret(3));
 	}
 	if (operation == "p256-sign") {
-		return ECDSA.signP256Hash(secret(2), digest.slice(0, 32));
+		return P256.signHash(secret(2), digest.slice(0, 32));
 	}
 	if (operation == "p384-key") {
 		return P384.publicKey(secret(2));

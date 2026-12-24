@@ -1,4 +1,4 @@
-//! P384: NIST P-384 (`secp384r1`) ECDH and RFC 6979 ECDSA.
+//! P384: NIST P-384 (`secp384r1`) ECDH and RFC 6979 ECDSA. `P256` has the same operations.
 
 import Library.Crypto.KeyPair;
 import Library.Crypto.SHA512;
@@ -28,9 +28,9 @@ public class P384 {
 		return NistCurve.p384().generateKeyPair();
 	}
 
-	/// Signs a precomputed 48-byte SHA-384 digest `hash48` with 48-byte P-384 `privateKey`, returning 96-byte `r || s`.
-	public static MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash48) {
-		return NistCurve.p384().signHash(privateKey, hash48);
+	/// Signs a precomputed 48-byte SHA-384 digest `hash` with 48-byte P-384 `privateKey`, returning 96-byte `r || s`.
+	public static MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash) {
+		return NistCurve.p384().signHash(privateKey, hash);
 	}
 
 	/// Signs `message` (hashed with SHA-384) under 48-byte P-384 `privateKey`, returning 96-byte `r || s`.
@@ -43,12 +43,12 @@ public class P384 {
 		return NistCurve.p384().verifyDigest(publicKey, digestBytes, signature);
 	}
 
-	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over a 48-byte SHA-384 digest `hash48`.
-	public static bool verifyHash(MemoryRange<u8> publicKey, MemoryRange<u8> hash48, MemoryRange<u8> signature) {
-		if (hash48.length != P384_HASH_BYTES) {
+	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over a 48-byte SHA-384 digest `hash`.
+	public static bool verifyHash(MemoryRange<u8> publicKey, MemoryRange<u8> hash, MemoryRange<u8> signature) {
+		if (hash.length != P384_HASH_BYTES) {
 			return false;
 		}
-		return P384.verifyDigest(publicKey, hash48, signature);
+		return P384.verifyDigest(publicKey, hash, signature);
 	}
 
 	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over `message` (hashed with SHA-384).

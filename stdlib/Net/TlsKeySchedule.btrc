@@ -5,11 +5,11 @@ import Library.Crypto.AESGCM;
 import Library.Crypto.ChaCha20;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
-import Library.Crypto.ECDH;
 import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
 import Library.Crypto.HMAC;
 import Library.Crypto.KeyPair;
+import Library.Crypto.P256;
 import Library.Crypto.P384;
 import Library.Crypto.X25519;
 import Library.Crypto.X509;
@@ -250,7 +250,7 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 			case TlsNamedGroup.X25519:
 				return EcdheKeyExchange(group, X25519.generateKeyPair());
 			case TlsNamedGroup.Secp256r1:
-				return EcdheKeyExchange(group, ECDH.generateKeyPairP256());
+				return EcdheKeyExchange(group, P256.generateKeyPair());
 			case TlsNamedGroup.Secp384r1:
 				return EcdheKeyExchange(group, P384.generateKeyPair());
 		}
@@ -278,7 +278,7 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 				case TlsNamedGroup.X25519:
 					return X25519.scalarMult(sk, peerShare);
 				case TlsNamedGroup.Secp256r1:
-					return ECDH.sharedSecretP256(sk, peerShare);
+					return P256.sharedSecret(sk, peerShare);
 				case TlsNamedGroup.Secp384r1:
 					return P384.sharedSecret(sk, peerShare);
 			}

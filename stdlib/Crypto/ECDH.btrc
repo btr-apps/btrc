@@ -1,55 +1,19 @@
-//! ECDH: key agreement on NIST P-256, NIST P-384 and Curve25519.
+//! ECDH: key agreement on a curve that is chosen while the program runs.
 
 import Library.Crypto.Errors;
-import Library.Crypto.KeyPair;
+import Library.Crypto.P256;
 import Library.Crypto.P384;
-import Library.Crypto.ShortWeierstrass;
 import Library.Crypto.X25519;
 
-/// Elliptic-Curve Diffie-Hellman key agreement supporting NIST P-256 and X25519.
+/// Elliptic-curve Diffie-Hellman key agreement. A program that knows its curve calls `X25519`, `P256` or `P384` itself.
 public class ECDH {
-	/// Returns `true` when `publicKey` is a valid 65-byte SEC1 uncompressed NIST P-256 point on the curve.
-	public static bool isValidP256PublicKey(MemoryRange<u8> publicKey) {
-		return NistCurve.p256().isValidPublicKey(publicKey);
-	}
-
-	/// Derives the 65-byte SEC1 uncompressed P-256 public key for a 32-byte private key.
-	public static MemoryRange<u8> publicKeyP256(MemoryRange<u8> privateKey) {
-		return NistCurve.p256().publicKey(privateKey);
-	}
-
-	/// Computes the 32-byte P-256 ECDH shared secret (affine X coordinate), validating the peer point.
-	public static MemoryRange<u8> sharedSecretP256(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
-		return NistCurve.p256().sharedSecret(privateKey, peerPublicKey);
-	}
-
-	/// Generates a fresh NIST P-256 `KeyPair` (`publicKey`: 65-byte SEC1, `secretKey`: 32 bytes) using rejection sampling.
-	public static KeyPair generateKeyPairP256() {
-		return NistCurve.p256().generateKeyPair();
-	}
-
-	/// Derives the 97-byte SEC1 uncompressed P-384 public key for a 48-byte private key.
-	public static MemoryRange<u8> publicKeyP384(MemoryRange<u8> privateKey) {
-		return P384.publicKey(privateKey);
-	}
-
-	/// Computes the 48-byte P-384 ECDH shared secret (affine X coordinate), validating the peer point.
-	public static MemoryRange<u8> sharedSecretP384(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
-		return P384.sharedSecret(privateKey, peerPublicKey);
-	}
-
-	/// Generates a fresh NIST P-384 `KeyPair` (`publicKey`: 97-byte SEC1, `secretKey`: 48 bytes).
-	public static KeyPair generateKeyPairP384() {
-		return P384.generateKeyPair();
-	}
-
-	/// Computes an ECDH shared secret for `curve` (`NamedCurve.X25519`, `NamedCurve.P256`, or `NamedCurve.P384`).
+	/// Computes the shared secret of `privateKey` and `peerPublicKey` on `curve`, which must be one for key agreement.
 	public static MemoryRange<u8> sharedSecret(NamedCurve curve, MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
 		switch (curve) {
 			case NamedCurve.X25519:
 				return X25519.scalarMult(privateKey, peerPublicKey);
 			case NamedCurve.P256:
-				return ECDH.sharedSecretP256(privateKey, peerPublicKey);
+				return P256.sharedSecret(privateKey, peerPublicKey);
 			case NamedCurve.P384:
 				return P384.sharedSecret(privateKey, peerPublicKey);
 			case NamedCurve.Ed25519:
