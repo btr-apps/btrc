@@ -52,6 +52,9 @@ def fit(checker, core: Core, function: dict | None) -> Core:
                 if "names" in fn_ref or fn_ref.get("mutating"):
                     why = "is native" if "names" in fn_ref else "mutates its receiver"
                     raise CheckError(value, "E0139", f"'{fn_ref['name']}' {why} and can't be used as a function value")
+                if fn_ref.get("exclusive_params") or fn_ref.get("exclusive") == "self":
+                    raise CheckError(value, "E0148", f"'{fn_ref['name']}' uses '@exclusive', which a function value "
+                                                     f"can't promise: call it in a closure")
                 core.values[index] = fn_ref
                 core.generics = {**feat.generics, **fn_ref.get("generics", {})}
                 for each in [*fn_ref["parameters"], fn_ref["result"]]:

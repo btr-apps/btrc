@@ -48,6 +48,9 @@ class ClosesFlow:
         """Whether a method closes the object that it is called on."""
         return bool(function.get("closes"))
 
+    def did(self, node: Core, env: dict[Local, int]) -> None:
+        """What a node does to variables beside that. If it throws, it can have done it already."""
+
     def ensure_closed(self, env: dict[Local, int], locs, word: Word, tail: str) -> None:
         for loc in locs:
             if (st := env.get(loc)) in UNCLOSED:
@@ -199,7 +202,8 @@ class ClosesFlow:
         _, g_idx, h_idx, c_idx = node.feature.handles
         handlers, cleanup = node.values[h_idx], node.values[c_idx] or []
         outer = set(env)
-        frame = {"err": [], "ret": [], "brk": [], "cont": [], "fin": bool(cleanup), "loops": len(self.loops)}
+        frame = {"err": [], "ret": [], "brk": [], "cont": [], "fin": bool(cleanup), "loops": len(self.loops),
+                 "outer": outer}
         self.handlers.append(frame)
         norm = self.stmt(node.values[g_idx], dict(env), [])
         caught = []
@@ -248,6 +252,7 @@ class ClosesFlow:
             vals = [v for p, v in flow_analysis.operands(node) if p.takes == "value"]
             for v in vals:
                 self.expr(v, env, "store" if v is vals[-1] else False)
+            self.did(node, env)
             if self.may_throw(node):
                 self.emit_exit("err", env, node.word)
             return STORED
@@ -298,6 +303,7 @@ class ClosesFlow:
             elif loc in env:
                 self.check_alive(env, loc, node.word)
                 env[loc] = CLOSED
+        self.did(node, env)
         if self.may_throw(node):
             self.emit_exit("err", env, node.word)
         if self.info(node.type)[0] and (fn or feat.callable == "apply") and not feat.accessor:
