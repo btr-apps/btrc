@@ -714,8 +714,10 @@ public class ViewTree {
 
 	/// Replaces the selectable string options for a `Picker` or `SegmentedControl` node.
 	public void setOptions(u64 handle, Vector<string> options) {
+		// Making the copy can run a destructor that uses this tree, so the node is looked up after that.
+		Vector<string> own = options.clone();
 		i64 s = self.requireSlot(handle);
-		self.store.optionLists[s] = options.clone();
+		self.store.optionLists[s] = own;
 		bool resetSel = (!options.isEmpty && self.store.selectedIndices[s] >= options.length) || (options.isEmpty && self.store.selectedIndices[s] != 0);
 		if (resetSel) {
 			self.store.selectedIndices[s] = 0;
@@ -802,21 +804,24 @@ public class ViewTree {
 		}
 	}
 
-	private GridTrackConfig ensureGridConfig(i64 slot) {
-		GridTrackConfig? cfg = self.store.gridConfigs[slot];
-		if (cfg != null) {
-			return cfg;
+	/// The slot and the track configuration of a node. Making one can run a destructor that uses this tree, so what the
+	/// configuration gets is made before this call, and nothing after it.
+	private (i64, GridTrackConfig) gridConfigOf(u64 handle) {
+		GridTrackConfig? config = self.store.gridConfigs[self.requireSlot(handle)];
+		if (config == null) {
+			GridTrackConfig made = GridTrackConfig();
+			i64 slot = self.requireSlot(handle);
+			config = self.store.gridConfigs[slot] || made;
+			self.store.gridConfigs[slot] = config;
 		}
-		GridTrackConfig created = GridTrackConfig();
-		self.store.gridConfigs[slot] = created;
-		return created;
+		return (self.requireSlot(handle), config);
 	}
 
 	/// Configures explicit column tracks (`Fixed`, `Fr`, `Auto`, `Virtual`) on a `Grid` container.
 	public void setGridTrackColumns(u64 handle, Vector<GridTrack> tracks, f64 colGap = -1.0) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig cfg = self.ensureGridConfig(s);
-		cfg.colTracks = tracks.clone();
+		Vector<GridTrack> own = tracks.clone();
+		var (s, cfg) = self.gridConfigOf(handle);
+		cfg.colTracks = own;
 		if (colGap >= 0.0 && Math.isFinite(colGap)) {
 			cfg.colGap = colGap;
 		}
@@ -825,9 +830,9 @@ public class ViewTree {
 
 	/// Configures explicit row tracks (`Fixed`, `Fr`, `Auto`, `Virtual`) on a `Grid` container.
 	public void setGridTrackRows(u64 handle, Vector<GridTrack> tracks, f64 rowGap = -1.0) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig cfg = self.ensureGridConfig(s);
-		cfg.rowTracks = tracks.clone();
+		Vector<GridTrack> own = tracks.clone();
+		var (s, cfg) = self.gridConfigOf(handle);
+		cfg.rowTracks = own;
 		if (rowGap >= 0.0 && Math.isFinite(rowGap)) {
 			cfg.rowGap = rowGap;
 		}
@@ -836,9 +841,9 @@ public class ViewTree {
 
 	/// Configures responsive column breakpoints (e.g. 12-column responsive grids) on a `Grid` container.
 	public void setGridBreakpoints(u64 handle, Vector<GridBreakpoint> breakpoints) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig cfg = self.ensureGridConfig(s);
-		cfg.breakpoints = breakpoints.clone();
+		Vector<GridBreakpoint> own = breakpoints.clone();
+		var (s, cfg) = self.gridConfigOf(handle);
+		cfg.breakpoints = own;
 		self.markDirtySlot(s, PROP_BIT_LAYOUT);
 	}
 

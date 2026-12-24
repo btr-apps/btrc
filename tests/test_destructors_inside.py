@@ -494,8 +494,6 @@ void main() {
 }
 """)
 
-    # Today the options and tracks of a destroyed node go to the one that took its place, or nowhere when the tree grew.
-    @unittest.expectedFailure
     def test_a_node_that_gets_options_or_tracks(self):
         self.none_wrong("UI", "UI.ControlCatalog UI.Layout.GridTrack UI.Tree.ViewTree", """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, bool grows) {
