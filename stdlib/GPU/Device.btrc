@@ -102,7 +102,27 @@ public struct GpuLimits {
 
 	/// These limits, lowered to what `device` can do: the smaller sizes and counts, and the larger alignments.
 	GpuLimits within(GpuLimits device) {
-		return GpuLimits(maxBufferBytes = Math.min(self.maxBufferBytes, device.maxBufferBytes), maxTextureDimension2D = Math.min(self.maxTextureDimension2D, device.maxTextureDimension2D), maxTextureArrayLayers = Math.min(self.maxTextureArrayLayers, device.maxTextureArrayLayers), minUniformBufferOffsetAlignment = Math.max(self.minUniformBufferOffsetAlignment, device.minUniformBufferOffsetAlignment), minStorageBufferOffsetAlignment = Math.max(self.minStorageBufferOffsetAlignment, device.minStorageBufferOffsetAlignment), textureRowPitchAlignment = Math.max(self.textureRowPitchAlignment, device.textureRowPitchAlignment), maxBindGroups = Math.min(self.maxBindGroups, device.maxBindGroups), maxVertexBuffers = Math.min(self.maxVertexBuffers, device.maxVertexBuffers), maxComputeWorkgroupSizeX = Math.min(self.maxComputeWorkgroupSizeX, device.maxComputeWorkgroupSizeX), maxComputeWorkgroupSizeY = Math.min(self.maxComputeWorkgroupSizeY, device.maxComputeWorkgroupSizeY), maxComputeWorkgroupSizeZ = Math.min(self.maxComputeWorkgroupSizeZ, device.maxComputeWorkgroupSizeZ), maxComputeInvocationsPerWorkgroup = Math.min(self.maxComputeInvocationsPerWorkgroup, device.maxComputeInvocationsPerWorkgroup), maxComputeWorkgroupsPerDimension = Math.min(self.maxComputeWorkgroupsPerDimension, device.maxComputeWorkgroupsPerDimension), maxColorAttachments = Math.min(self.maxColorAttachments, device.maxColorAttachments), maxTextureDimension3D = Math.min(self.maxTextureDimension3D, device.maxTextureDimension3D), maxStorageBuffersPerStage = Math.min(self.maxStorageBuffersPerStage, device.maxStorageBuffersPerStage), maxStorageTexturesPerStage = Math.min(self.maxStorageTexturesPerStage, device.maxStorageTexturesPerStage), maxUniformBufferBindingBytes = Math.min(self.maxUniformBufferBindingBytes, device.maxUniformBufferBindingBytes), maxColorAttachmentBytesPerSample = Math.min(self.maxColorAttachmentBytesPerSample, device.maxColorAttachmentBytesPerSample), maxStorageBufferBindingBytes = Math.min(self.maxStorageBufferBindingBytes, device.maxStorageBufferBindingBytes));
+		i64 maxBufferBytes = Math.min(self.maxBufferBytes, device.maxBufferBytes);
+		i32 maxTextureDimension2D = Math.min(self.maxTextureDimension2D, device.maxTextureDimension2D);
+		i32 maxTextureArrayLayers = Math.min(self.maxTextureArrayLayers, device.maxTextureArrayLayers);
+		i64 minUniformBufferOffsetAlignment = Math.max(self.minUniformBufferOffsetAlignment, device.minUniformBufferOffsetAlignment);
+		i64 minStorageBufferOffsetAlignment = Math.max(self.minStorageBufferOffsetAlignment, device.minStorageBufferOffsetAlignment);
+		i64 textureRowPitchAlignment = Math.max(self.textureRowPitchAlignment, device.textureRowPitchAlignment);
+		i32 maxBindGroups = Math.min(self.maxBindGroups, device.maxBindGroups);
+		i32 maxVertexBuffers = Math.min(self.maxVertexBuffers, device.maxVertexBuffers);
+		i32 maxComputeWorkgroupSizeX = Math.min(self.maxComputeWorkgroupSizeX, device.maxComputeWorkgroupSizeX);
+		i32 maxComputeWorkgroupSizeY = Math.min(self.maxComputeWorkgroupSizeY, device.maxComputeWorkgroupSizeY);
+		i32 maxComputeWorkgroupSizeZ = Math.min(self.maxComputeWorkgroupSizeZ, device.maxComputeWorkgroupSizeZ);
+		i32 maxComputeInvocationsPerWorkgroup = Math.min(self.maxComputeInvocationsPerWorkgroup, device.maxComputeInvocationsPerWorkgroup);
+		i32 maxComputeWorkgroupsPerDimension = Math.min(self.maxComputeWorkgroupsPerDimension, device.maxComputeWorkgroupsPerDimension);
+		i32 maxColorAttachments = Math.min(self.maxColorAttachments, device.maxColorAttachments);
+		i32 maxTextureDimension3D = Math.min(self.maxTextureDimension3D, device.maxTextureDimension3D);
+		i32 maxStorageBuffersPerStage = Math.min(self.maxStorageBuffersPerStage, device.maxStorageBuffersPerStage);
+		i32 maxStorageTexturesPerStage = Math.min(self.maxStorageTexturesPerStage, device.maxStorageTexturesPerStage);
+		i64 maxUniformBufferBindingBytes = Math.min(self.maxUniformBufferBindingBytes, device.maxUniformBufferBindingBytes);
+		i64 maxColorAttachmentBytesPerSample = Math.min(self.maxColorAttachmentBytesPerSample, device.maxColorAttachmentBytesPerSample);
+		i64 maxStorageBufferBindingBytes = Math.min(self.maxStorageBufferBindingBytes, device.maxStorageBufferBindingBytes);
+		return GpuLimits(maxBufferBytes, maxTextureDimension2D, maxTextureArrayLayers, minUniformBufferOffsetAlignment, minStorageBufferOffsetAlignment, textureRowPitchAlignment, maxBindGroups, maxVertexBuffers, maxComputeWorkgroupSizeX, maxComputeWorkgroupSizeY, maxComputeWorkgroupSizeZ, maxComputeInvocationsPerWorkgroup, maxComputeWorkgroupsPerDimension, maxColorAttachments, maxTextureDimension3D, maxStorageBuffersPerStage, maxStorageTexturesPerStage, maxUniformBufferBindingBytes, maxColorAttachmentBytesPerSample, maxStorageBufferBindingBytes);
 	}
 }
 
