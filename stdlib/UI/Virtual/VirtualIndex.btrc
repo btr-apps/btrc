@@ -47,8 +47,8 @@ public class VirtualIndex {
 		return i64(p);
 	}
 
-	/// Creates an O(1) uniform-height index of `itemCount` items each `itemHeight` px tall.
-	public static VirtualIndex uniform(i64 itemCount, f64 itemHeight) {
+	/// The length of `itemCount` items of the same height.
+	private static f64 lengthOf(i64 itemCount, f64 itemHeight) {
 		if (itemCount < 0) {
 			throw InvalidArgumentError("VirtualIndex itemCount must be non-negative");
 		}
@@ -59,7 +59,19 @@ public class VirtualIndex {
 		if (!Math.isFinite(total)) {
 			throw InvalidArgumentError("VirtualIndex totalHeight overflow");
 		}
-		return VirtualIndex(true, itemCount, itemHeight, total, 0, MemoryRange.allocate<f64>(0), MemoryRange.allocate<f64>(0));
+		return total;
+	}
+
+	/// Creates an O(1) uniform-height index of `itemCount` items each `itemHeight` px tall.
+	public static VirtualIndex uniform(i64 itemCount, f64 itemHeight) {
+		return VirtualIndex(true, itemCount, itemHeight, VirtualIndex.lengthOf(itemCount, itemHeight), 0, MemoryRange.allocate<f64>(0), MemoryRange.allocate<f64>(0));
+	}
+
+	/// Gives an index whose items are all as high another number and height of items. This makes no object.
+	void setUniform(i64 itemCount, f64 itemHeight) {
+		self.sumHeight = VirtualIndex.lengthOf(itemCount, itemHeight);
+		self.count = itemCount;
+		self.fixedH = itemHeight;
 	}
 
 	/// Creates a variable-height O(log N) Fenwick index initialized with `defaultHeight` per item.

@@ -26,7 +26,7 @@ public struct PowerState {
 		return self.status == other.status && pctEq && self.isCharging == other.isCharging && self.lowPowerMode == other.lowPowerMode && self.isSupported == other.isSupported;
 	}
 
-	/// Queries live OS battery state (macOS IOKit + Low Power Mode, Linux/Android sysfs, honest fallback otherwise).
+	/// Queries live OS battery state (macOS IOKit + Low Power Mode, Linux/Android sysfs, Windows GetSystemPowerStatus, Web BatteryManager).
 	public static PowerState current() {
 		var (status, pct, charging, lowPower, supported) = platformPowerSnapshot();
 		return PowerState(status, pct, charging, lowPower, supported);

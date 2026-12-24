@@ -520,3 +520,18 @@ def merge_generics(base: dict, function: dict, types: dict) -> dict:
             if gc_set and gc_set <= {t for t in types.values() if cur in t.categories}:
                 out[gk] = gc
     return out
+
+
+def shadows_callee(checker, callee: Word) -> bool:
+    """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
+    cat = checker.language.closure_category
+    if not cat:
+        return False
+    loc = next((s[(callee.text, callee.expansion.number)]
+                for s in reversed(checker.table.scopes) if (callee.text, callee.expansion.number) in s), None)
+    if loc is None:
+        return False
+    lt = checker.types[loc.type]
+    return cat in lt.categories or (lt.instance_of in checker.language.flattens
+                                    and any(cat in checker.types[a].categories
+                                            for a in lt.arguments.values() if isinstance(a, str)))

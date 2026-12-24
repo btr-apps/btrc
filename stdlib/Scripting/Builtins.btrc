@@ -1,370 +1,408 @@
-//! Builtins: sandboxed standard built-in functions with permission and memory-budget checks.
+//! Builtins: sandboxed standard built-in functions, whose memory and work count against the script's limits.
 
 import Library.Scripting.Error;
+import Library.Scripting.Limits;
 import Library.Scripting.Permissions;
 import Library.Scripting.Value;
 
-const i64 BUILTIN_BYTES_PER_MEMORY_UNIT = 64;
 const i64 BUILTIN_TRAVERSE_BUDGET = 2048;
+
+/// How many bytes `find` compares between two counts of its work.
+const i64 BUILTIN_FIND_BYTES = 4096;
 const f64 I64_MIN_AS_F64 = -9223372036854775808.0;
 const f64 I64_UPPER_BOUND_F64 = 9223372036854775808.0;
 
-/// Safe built-in function library gated by `ScriptPermissions` and allocation accounting.
+/// The functions that every script can call unless the policy denies them.
+enum ScriptBuiltin : u8 { Len, Type, Str, Int, Float, Abs, Min, Max, Push, Pop, Keys, Values, Contains, Split, Join, Slice, Range, Print }
+
+/// The built-in functions of one VM, gated by its policy. Their memory and work count against the script's limits.
 class ScriptBuiltins {
-	/// Returns whether `name` is a built-in function supplied by `Library.Scripting`.
-	@noThrow static bool isBuiltin(string name) {
-		if (name == "len" || name == "type" || name == "str" || name == "int" || name == "float") {
-			return true;
-		}
-		if (name == "abs" || name == "min" || name == "max" || name == "push" || name == "pop") {
-			return true;
-		}
-		if (name == "keys" || name == "values" || name == "contains" || name == "split" || name == "join") {
-			return true;
-		}
-		return name == "slice" || name == "range" || name == "print";
+	ScriptPermissions perms;
+	ScriptUsage usage;
+	Map<string, ScriptBuiltin> named;
+
+	/// The lines that scripts printed, and their memory.
+	Vector<string> output = Vector<string>();
+	ScriptAllocation printed;
+
+	/// The memory of what the script adds to lists inside the host's own.
+	ScriptAllocation hostGrowth;
+
+	ScriptBuiltins(ScriptPermissions perms, ScriptUsage usage) {
+		self.perms = perms;
+		self.usage = usage;
+		self.printed = ScriptAllocation(usage);
+		self.hostGrowth = ScriptAllocation(usage);
+		self.named = {"len": ScriptBuiltin.Len, "type": ScriptBuiltin.Type, "str": ScriptBuiltin.Str, "int": ScriptBuiltin.Int, "float": ScriptBuiltin.Float, "abs": ScriptBuiltin.Abs, "min": ScriptBuiltin.Min, "max": ScriptBuiltin.Max, "push": ScriptBuiltin.Push, "pop": ScriptBuiltin.Pop, "keys": ScriptBuiltin.Keys, "values": ScriptBuiltin.Values, "contains": ScriptBuiltin.Contains, "split": ScriptBuiltin.Split, "join": ScriptBuiltin.Join, "slice": ScriptBuiltin.Slice, "range": ScriptBuiltin.Range, "print": ScriptBuiltin.Print};
 	}
 
-	private static void checkArity(string name, Vector<ScriptValue> args, i64 expected) {
-		if (args.length != expected) {
-			throw ScriptRuntimeError(f"builtin '{name}' expects {expected} arguments, got {args.length}");
+	/// Forgets the printed lines, and gives their memory back.
+	void clearOutput() {
+		self.output.clear();
+		self.printed = ScriptAllocation(self.usage);
+	}
+
+	/// Calls the built-in function `name`, or returns `null` if there is none. What the policy denies, and a limit that is
+	/// reached, are errors that the script can't catch.
+	ScriptValue? invoke(string name, Vector<ScriptValue> args) {
+		ScriptBuiltin? builtin = self.named[name];
+		if (builtin == null) {
+			return null;
 		}
-	}
-
-	private static void chargeBytes(i64 byteCount, Function<void(i64)> chargeMemory) {
-		i64 safeBytes = byteCount > 0 ? byteCount : 0;
-		i64 units = Math.satAdd(safeBytes, BUILTIN_BYTES_PER_MEMORY_UNIT - 1) / BUILTIN_BYTES_PER_MEMORY_UNIT;
-		chargeMemory(Math.max(1, units));
-	}
-
-	/// Invokes built-in `name`, enforcing `perms` (uncatchable `ScriptSandboxError`/`ScriptBudgetError`).
-	static ScriptValue invoke(string name, Vector<ScriptValue> args, ScriptPermissions perms, Vector<string> output, Function<void(i64)> chargeMemory) {
-		if (!perms.isBuiltinAllowed(name)) {
+		if (!self.perms.isBuiltinAllowed(name)) {
 			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy");
 		}
-		if (name == "len") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			switch (args[0].data) {
-				case ScriptData.Text(s):
-					return ScriptValue.ofInt(s.length);
-				case ScriptData.List(items):
-					return ScriptValue.ofInt(items.length);
-				case ScriptData.Map(entries):
-					return ScriptValue.ofInt(entries.length);
-				case ScriptData.Null:
-					break;
-				case ScriptData.Bool(_):
-					break;
-				case ScriptData.Int(_):
-					break;
-				case ScriptData.Float(_):
-					break;
-				case ScriptData.Func(_):
-					break;
-				case ScriptData.Native(_):
-					break;
-			}
-			throw ScriptRuntimeError(f"len() unsupported on {args[0].typeName}");
+		i64 expected = ScriptBuiltins.arity(builtin);
+		if (expected >= 0 && args.length != expected) {
+			throw ScriptRuntimeError(f"builtin '{name}' expects {expected} arguments, got {args.length}");
 		}
-		if (name == "type") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			return ScriptValue.ofText(args[0].typeName);
+		switch (builtin) {
+			case ScriptBuiltin.Len:
+				return ScriptBuiltins.lengthOf(args[0]);
+			case ScriptBuiltin.Type:
+				return ScriptValue.ofText(args[0].typeName);
+			case ScriptBuiltin.Str:
+				return self.textOf(args[0]);
+			case ScriptBuiltin.Int:
+				return self.intOf(args[0]);
+			case ScriptBuiltin.Float:
+				return self.floatOf(args[0]);
+			case ScriptBuiltin.Abs:
+				return ScriptBuiltins.absOf(args[0]);
+			case ScriptBuiltin.Min:
+				return ScriptBuiltins.lesser(args[0], args[1], true);
+			case ScriptBuiltin.Max:
+				return ScriptBuiltins.lesser(args[0], args[1], false);
+			case ScriptBuiltin.Push:
+				return self.push(args[0], args[1]);
+			case ScriptBuiltin.Pop:
+				self.requireMutation(name);
+				return args[0].asList().pop() || ScriptValue.ofNull();
+			case ScriptBuiltin.Keys:
+				return self.entriesOf(args[0], true);
+			case ScriptBuiltin.Values:
+				return self.entriesOf(args[0], false);
+			case ScriptBuiltin.Contains:
+				return ScriptValue.ofBool(self.contains(args[0], args[1]));
+			case ScriptBuiltin.Split:
+				return self.split(args[0], args[1].asText());
+			case ScriptBuiltin.Join:
+				return self.join(args[0].asList(), args[1].asText());
+			case ScriptBuiltin.Slice:
+				return self.slice(args);
+			case ScriptBuiltin.Range:
+				return self.range(args);
+			case ScriptBuiltin.Print:
+				self.printLine(args);
+				return ScriptValue.ofNull();
 		}
-		if (name == "str") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			return ScriptValue.ofText(args[0].toStringWithBudget(chargeMemory));
+	}
+
+	/// How many arguments a function takes, or -1 if that varies.
+	@noThrow private static i64 arity(ScriptBuiltin builtin) {
+		switch (builtin) {
+			case ScriptBuiltin.Min:
+				return 2;
+			case ScriptBuiltin.Max:
+				return 2;
+			case ScriptBuiltin.Push:
+				return 2;
+			case ScriptBuiltin.Contains:
+				return 2;
+			case ScriptBuiltin.Split:
+				return 2;
+			case ScriptBuiltin.Join:
+				return 2;
+			case ScriptBuiltin.Slice:
+				return -1;
+			case ScriptBuiltin.Range:
+				return -1;
+			case ScriptBuiltin.Print:
+				return -1;
+			default:
+				return 1;
 		}
-		if (name == "int") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			switch (args[0].data) {
-				case ScriptData.Int(i):
-					return ScriptValue.ofInt(i);
-				case ScriptData.Float(f):
-					if (!Math.isFinite(f) || f < I64_MIN_AS_F64 || f >= I64_UPPER_BOUND_F64) {
-						throw ScriptRuntimeError("float value is outside 64-bit integer range");
-					}
-					return ScriptValue.ofInt(i64(f));
-				case ScriptData.Bool(b):
-					return ScriptValue.ofInt(b ? 1 : 0);
-				case ScriptData.Text(s):
-					i64? parsed = s.trim().parseI64();
-					if (parsed == null) {
-						throw ScriptRuntimeError(f"cannot parse '{s}' as int");
-					}
-					return ScriptValue.ofInt(parsed);
-				case ScriptData.Null:
-					break;
-				case ScriptData.List(_):
-					break;
-				case ScriptData.Map(_):
-					break;
-				case ScriptData.Func(_):
-					break;
-				case ScriptData.Native(_):
-					break;
-			}
-			throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to int");
+	}
+
+	private void requireMutation(string name) {
+		if (!self.perms.allowMutation) {
+			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox");
 		}
-		if (name == "float") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			switch (args[0].data) {
-				case ScriptData.Int(i):
-					return ScriptValue.ofFloat(f64(i));
-				case ScriptData.Float(f):
-					return ScriptValue.ofFloat(f);
-				case ScriptData.Text(s):
-					f64? parsed = s.trim().parseF64();
-					if (parsed == null) {
-						throw ScriptRuntimeError(f"cannot parse '{s}' as float");
-					}
-					return ScriptValue.ofFloat(parsed);
-				case ScriptData.Null:
-					break;
-				case ScriptData.Bool(_):
-					break;
-				case ScriptData.List(_):
-					break;
-				case ScriptData.Map(_):
-					break;
-				case ScriptData.Func(_):
-					break;
-				case ScriptData.Native(_):
-					break;
-			}
-			throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to float");
-		}
-		if (name == "abs") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			switch (args[0].data) {
-				case ScriptData.Int(i):
-					if (i == I64_MIN) {
-						throw ScriptRuntimeError("integer overflow in abs()");
-					}
-					return ScriptValue.ofInt(Math.abs(i));
-				case ScriptData.Float(f):
-					return ScriptValue.ofFloat(Math.absFloat(f));
-				case ScriptData.Null:
-					break;
-				case ScriptData.Bool(_):
-					break;
-				case ScriptData.Text(_):
-					break;
-				case ScriptData.List(_):
-					break;
-				case ScriptData.Map(_):
-					break;
-				case ScriptData.Func(_):
-					break;
-				case ScriptData.Native(_):
-					break;
-			}
-			throw ScriptRuntimeError("abs() expects a number");
-		}
-		if (name == "min" || name == "max") {
-			ScriptBuiltins.checkArity(name, args, 2);
-			bool wantMin = name == "min";
-			if (args[0].isInt && args[1].isInt) {
-				i64 a = args[0].asInt();
-				i64 b = args[1].asInt();
-				return ScriptValue.ofInt(wantMin ? Math.min(a, b) : Math.max(a, b));
-			}
-			f64 a = args[0].asNumber();
-			f64 b = args[1].asNumber();
-			return ScriptValue.ofFloat(wantMin ? Math.min(a, b) : Math.max(a, b));
-		}
-		if (name == "push") {
-			ScriptBuiltins.checkArity(name, args, 2);
-			if (!perms.allowMutation) {
-				throw ScriptSandboxError("push() is disallowed in read-only sandbox");
-			}
-			chargeMemory(1);
-			Vector<ScriptValue> items = args[0].asList();
-			items.push(args[1]);
-			return ScriptValue.ofInt(items.length);
-		}
-		if (name == "pop") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			if (!perms.allowMutation) {
-				throw ScriptSandboxError("pop() is disallowed in read-only sandbox");
-			}
-			Vector<ScriptValue> items = args[0].asList();
-			ScriptValue? popped = items.pop();
-			return popped || ScriptValue.ofNull();
-		}
-		if (name == "keys") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			Map<string, ScriptValue> m = args[0].asMap();
-			chargeMemory(m.length + 1);
-			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
-			for k, v in m {
-				out.push(ScriptValue.ofText(k));
-			}
-			return ScriptValue.ofList(out);
-		}
-		if (name == "values") {
-			ScriptBuiltins.checkArity(name, args, 1);
-			Map<string, ScriptValue> m = args[0].asMap();
-			chargeMemory(m.length + 1);
-			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
-			for k, v in m {
-				out.push(v);
-			}
-			return ScriptValue.ofList(out);
-		}
-		if (name == "contains") {
-			ScriptBuiltins.checkArity(name, args, 2);
-			switch (args[0].data) {
-				case ScriptData.Text(s):
-					return ScriptValue.ofBool(s.contains(args[1].asText()));
-				case ScriptData.Map(m):
-					return ScriptValue.ofBool(m.has(args[1].asText()));
-				case ScriptData.List(items):
-					return ScriptValue.ofBool(items.contains(args[1]));
-				case ScriptData.Null:
-					break;
-				case ScriptData.Bool(_):
-					break;
-				case ScriptData.Int(_):
-					break;
-				case ScriptData.Float(_):
-					break;
-				case ScriptData.Func(_):
-					break;
-				case ScriptData.Native(_):
-					break;
-			}
-			throw ScriptRuntimeError(f"contains() unsupported on {args[0].typeName}");
-		}
-		if (name == "split") {
-			ScriptBuiltins.checkArity(name, args, 2);
-			string src = args[0].asText();
-			string sep = args[1].asText();
-			ScriptBuiltins.chargeBytes(src.length, chargeMemory);
-			if (sep.isEmpty) {
-				chargeMemory(src.length + 1);
-			}
-			Vector<string> parts = src.split(sep);
-			if (!sep.isEmpty) {
-				chargeMemory(parts.length + 1);
-			}
-			Vector<ScriptValue> out = Vector<ScriptValue>(parts.length);
-			for p in parts {
-				out.push(ScriptValue.ofText(p));
-			}
-			return ScriptValue.ofList(out);
-		}
-		if (name == "join") {
-			ScriptBuiltins.checkArity(name, args, 2);
-			Vector<ScriptValue> items = args[0].asList();
-			string sep = args[1].asText();
-			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, chargeMemory);
-			StringBuilder sb = StringBuilder();
-			for (i64 i = 0; i < items.length; i += 1) {
-				if (i > 0) {
-					budget.accountBytes(sep.length);
-					sb.append(sep);
+	}
+
+	/// Where `part` starts in `text` from `from` on, or -1. It counts each byte that it compares.
+	private i64 find(string text, string part, i64 from) {
+		ScriptUsage usage = self.usage;
+		i64 compared = 0;
+		for (i64 i = from; i <= text.length - part.length; i += 1) {
+			i64 same = 0;
+			while (same < part.length && text.byteAt(i + same) == part.byteAt(same)) {
+				same += 1;
+				compared += 1;
+				if (compared >= BUILTIN_FIND_BYTES) {
+					usage.workOnText(compared);
+					compared = 0;
 				}
-				sb.append(items[i].toStringBounded(0, budget));
 			}
-			if (budget.chargedUnits == 0) {
-				chargeMemory(1);
+			if (same == part.length) {
+				usage.workOnText(compared);
+				return i;
 			}
-			return ScriptValue.ofText(sb.toString());
+			compared += 1;
 		}
-		if (name == "slice") {
-			if (args.length != 2 && args.length != 3) {
-				throw ScriptRuntimeError("slice() expects 2 or 3 arguments");
-			}
-			i64 start = args[1].asInt();
-			switch (args[0].data) {
-				case ScriptData.Text(s):
-					i64 sStart = Math.clamp(start, 0, s.length);
-					i64 sEnd = args.length == 3 ? Math.clamp(args[2].asInt(), sStart, s.length) : s.length;
-					ScriptBuiltins.chargeBytes(sEnd - sStart, chargeMemory);
-					return ScriptValue.ofText(s.slice(sStart, sEnd));
-				case ScriptData.List(items):
-					i64 lStart = Math.clamp(start, 0, items.length);
-					i64 lEnd = args.length == 3 ? Math.clamp(args[2].asInt(), lStart, items.length) : items.length;
-					chargeMemory((lEnd - lStart) + 1);
-					return ScriptValue.ofList(items.slice(lStart, lEnd));
-				case ScriptData.Null:
-					break;
-				case ScriptData.Bool(_):
-					break;
-				case ScriptData.Int(_):
-					break;
-				case ScriptData.Float(_):
-					break;
-				case ScriptData.Map(_):
-					break;
-				case ScriptData.Func(_):
-					break;
-				case ScriptData.Native(_):
-					break;
-			}
-			throw ScriptRuntimeError(f"slice() unsupported on {args[0].typeName}");
+		usage.workOnText(compared);
+		return -1;
+	}
+
+	/// A list of the script's own, with room for `length` values in its memory.
+	private static ScriptValue listOf(Vector<ScriptValue> items, ScriptAllocation memory) {
+		memory.growTo(items.length);
+		return ScriptValue.allocated(ScriptData.List(items), memory);
+	}
+
+	private static ScriptValue lengthOf(ScriptValue value) {
+		switch (value.data) {
+			case ScriptData.Text(s):
+				return ScriptValue.ofInt(s.length);
+			case ScriptData.List(items):
+				return ScriptValue.ofInt(items.length);
+			case ScriptData.Map(entries):
+				return ScriptValue.ofInt(entries.length);
+			default:
+				throw ScriptRuntimeError(f"len() unsupported on {value.typeName}");
 		}
-		if (name == "range") {
-			i64 start = 0;
-			i64 stop = 0;
-			i64 step = 1;
-			switch (args.length) {
-				case 1:
-					stop = args[0].asInt();
-				case 2:
-					start = args[0].asInt();
-					stop = args[1].asInt();
-				case 3:
-					start = args[0].asInt();
-					stop = args[1].asInt();
-					step = args[2].asInt();
-				default:
-					throw ScriptRuntimeError("range() expects 1 to 3 arguments");
+	}
+
+	private ScriptValue textOf(ScriptValue value) {
+		if (value.isText) {
+			return value;
+		}
+		ScriptAllocation memory = ScriptAllocation(self.usage);
+		return ScriptValue.allocated(ScriptData.Text(value.toStringInto(memory)), memory);
+	}
+
+	private ScriptValue intOf(ScriptValue value) {
+		switch (value.data) {
+			case ScriptData.Int(i):
+				return ScriptValue.ofInt(i);
+			case ScriptData.Float(f):
+				if (!Math.isFinite(f) || f < I64_MIN_AS_F64 || f >= I64_UPPER_BOUND_F64) {
+					throw ScriptRuntimeError("float value is outside 64-bit integer range");
+				}
+				return ScriptValue.ofInt(i64(f));
+			case ScriptData.Bool(b):
+				return ScriptValue.ofInt(b ? 1 : 0);
+			case ScriptData.Text(s):
+				self.usage.workOnText(s.length);
+				i64? parsed = s.trim().parseI64();
+				if (parsed == null) {
+					throw ScriptRuntimeError(f"cannot parse '{s}' as int");
+				}
+				return ScriptValue.ofInt(parsed);
+			default:
+				throw ScriptRuntimeError(f"cannot convert {value.typeName} to int");
+		}
+	}
+
+	private ScriptValue floatOf(ScriptValue value) {
+		switch (value.data) {
+			case ScriptData.Int(i):
+				return ScriptValue.ofFloat(f64(i));
+			case ScriptData.Float(f):
+				return ScriptValue.ofFloat(f);
+			case ScriptData.Text(s):
+				self.usage.workOnText(s.length);
+				f64? parsed = s.trim().parseF64();
+				if (parsed == null) {
+					throw ScriptRuntimeError(f"cannot parse '{s}' as float");
+				}
+				return ScriptValue.ofFloat(parsed);
+			default:
+				throw ScriptRuntimeError(f"cannot convert {value.typeName} to float");
+		}
+	}
+
+	private static ScriptValue absOf(ScriptValue value) {
+		switch (value.data) {
+			case ScriptData.Int(i):
+				if (i == I64_MIN) {
+					throw ScriptRuntimeError("integer overflow in abs()");
+				}
+				return ScriptValue.ofInt(Math.abs(i));
+			case ScriptData.Float(f):
+				return ScriptValue.ofFloat(Math.absFloat(f));
+			default:
+				throw ScriptRuntimeError("abs() expects a number");
+		}
+	}
+
+	/// The lesser of two numbers, or the greater one.
+	private static ScriptValue lesser(ScriptValue a, ScriptValue b, bool wantsLesser) {
+		if (a.isInt && b.isInt) {
+			return ScriptValue.ofInt(wantsLesser ? Math.min(a.asInt(), b.asInt()) : Math.max(a.asInt(), b.asInt()));
+		}
+		return ScriptValue.ofFloat(wantsLesser ? Math.min(a.asNumber(), b.asNumber()) : Math.max(a.asNumber(), b.asNumber()));
+	}
+
+	private ScriptValue push(ScriptValue list, ScriptValue value) {
+		self.requireMutation("push");
+		Vector<ScriptValue> items = list.asList();
+		ScriptAllocation? memory = list.memory;
+		if (memory == null) {
+			self.hostGrowth.add(1);
+		} else {
+			memory.growTo(items.length + 1);
+		}
+		items.push(value);
+		return ScriptValue.ofInt(items.length);
+	}
+
+	/// The keys of a map, or its values.
+	private ScriptValue entriesOf(ScriptValue map, bool wantsKeys) {
+		Map<string, ScriptValue> entries = map.asMap();
+		ScriptAllocation memory = ScriptAllocation(self.usage);
+		memory.growTo(entries.length);
+		self.usage.work(entries.length);
+		Vector<ScriptValue> out = Vector<ScriptValue>(entries.length);
+		for key, value in entries {
+			if (!wantsKeys) {
+				out.push(value);
+				continue;
 			}
-			if (step == 0) {
-				throw ScriptRuntimeError("range() step cannot be 0");
-			}
-			Vector<ScriptValue> out = Vector<ScriptValue>();
-			if (step > 0) {
-				if (start < stop) {
-					i64 cur = start;
-					while (true) {
-						chargeMemory(1);
-						out.push(ScriptValue.ofInt(cur));
-						if (u64(stop) - u64(cur) <= u64(step)) {
-							break;
-						}
-						cur += step;
+			ScriptAllocation text = ScriptAllocation(self.usage);
+			text.addText(key.length);
+			out.push(ScriptValue.allocated(ScriptData.Text(key), text));
+		}
+		return ScriptBuiltins.listOf(out, memory);
+	}
+
+	private bool contains(ScriptValue container, ScriptValue wanted) {
+		switch (container.data) {
+			case ScriptData.Text(s):
+				return self.find(s, wanted.asText(), 0) >= 0;
+			case ScriptData.Map(entries):
+				self.usage.workOnText(wanted.asText().length);
+				return entries.has(wanted.asText());
+			case ScriptData.List(items):
+				for item in items {
+					self.usage.work(1);
+					if (item.equalsWithin(wanted, self.usage)) {
+						return true;
 					}
 				}
-			} else if (start > stop) {
+				return false;
+			default:
+				throw ScriptRuntimeError(f"contains() unsupported on {container.typeName}");
+		}
+	}
+
+	/// The parts of a text, which are slices that each keep the whole text in memory. An empty separator gives single bytes.
+	private ScriptValue split(ScriptValue text, string separator) {
+		string source = text.asText();
+		ScriptAllocation memory = ScriptAllocation(self.usage);
+		Vector<ScriptValue> out = Vector<ScriptValue>();
+		i64 start = 0;
+		bool more = !separator.isEmpty || !source.isEmpty;
+		while (more) {
+			i64 end = separator.isEmpty ? (start + 1) : self.find(source, separator, start);
+			more = separator.isEmpty ? end < source.length : end >= 0;
+			memory.growTo(out.length + 1);
+			self.usage.work(1);
+			out.push(ScriptValue.allocated(ScriptData.Text(source.slice(start, end < 0 ? source.length : end)), text.memory));
+			start = end + separator.length;
+		}
+		return ScriptBuiltins.listOf(out, memory);
+	}
+
+	private ScriptValue join(Vector<ScriptValue> items, string separator) {
+		ScriptAllocation memory = ScriptAllocation(self.usage);
+		return ScriptValue.allocated(ScriptData.Text(self.joined(items, separator, memory)), memory);
+	}
+
+	/// The text of all `items`, whose bytes count as `memory`.
+	private string joined(Vector<ScriptValue> items, string separator, ScriptAllocation memory) {
+		TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, memory);
+		StringBuilder text = StringBuilder();
+		for (i64 i = 0; i < items.length; i += 1) {
+			self.usage.work(1);
+			if (i > 0) {
+				budget.accountBytes(separator.length);
+				text.append(separator);
+			}
+			text.append(items[i].toStringBounded(0, budget));
+		}
+		return text.toString();
+	}
+
+	private ScriptValue slice(Vector<ScriptValue> args) {
+		if (args.length != 2 && args.length != 3) {
+			throw ScriptRuntimeError("slice() expects 2 or 3 arguments");
+		}
+		i64 length = 0;
+		switch (args[0].data) {
+			case ScriptData.Text(s):
+				length = s.length;
+			case ScriptData.List(items):
+				length = items.length;
+			default:
+				throw ScriptRuntimeError(f"slice() unsupported on {args[0].typeName}");
+		}
+		i64 start = Math.clamp(args[1].asInt(), 0, length);
+		i64 end = args.length == 3 ? Math.clamp(args[2].asInt(), start, length) : length;
+		if (args[0].isText) {
+			// The slice keeps the whole text in memory.
+			return ScriptValue.allocated(ScriptData.Text(args[0].asText().slice(start, end)), args[0].memory);
+		}
+		ScriptAllocation memory = ScriptAllocation(self.usage);
+		memory.growTo(end - start);
+		self.usage.work(end - start);
+		return ScriptBuiltins.listOf(args[0].asList().slice(start, end), memory);
+	}
+
+	private ScriptValue range(Vector<ScriptValue> args) {
+		if (args.length < 1 || args.length > 3) {
+			throw ScriptRuntimeError("range() expects 1 to 3 arguments");
+		}
+		i64 start = args.length == 1 ? 0 : args[0].asInt();
+		i64 stop = args.length == 1 ? args[0].asInt() : args[1].asInt();
+		i64 step = args.length == 3 ? args[2].asInt() : 1;
+		if (step == 0) {
+			throw ScriptRuntimeError("range() step cannot be 0");
+		}
+		ScriptAllocation memory = ScriptAllocation(self.usage);
+		Vector<ScriptValue> out = Vector<ScriptValue>();
+		if (step > 0) {
+			if (start < stop) {
 				i64 cur = start;
-				u64 negStep = 0 - u64(step);
 				while (true) {
-					chargeMemory(1);
+					memory.growTo(out.length + 1);
+					self.usage.work(1);
 					out.push(ScriptValue.ofInt(cur));
-					if (u64(cur) - u64(stop) <= negStep) {
+					if (u64(stop) - u64(cur) <= u64(step)) {
 						break;
 					}
 					cur += step;
 				}
 			}
-			return ScriptValue.ofList(out);
-		}
-		if (name == "print") {
-			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, chargeMemory);
-			StringBuilder sb = StringBuilder();
-			for (i64 i = 0; i < args.length; i += 1) {
-				if (i > 0) {
-					budget.accountBytes(1);
-					sb.append(" ");
+		} else if (start > stop) {
+			i64 cur = start;
+			u64 negStep = 0 - u64(step);
+			while (true) {
+				memory.growTo(out.length + 1);
+				self.usage.work(1);
+				out.push(ScriptValue.ofInt(cur));
+				if (u64(cur) - u64(stop) <= negStep) {
+					break;
 				}
-				sb.append(args[i].toStringBounded(0, budget));
+				cur += step;
 			}
-			chargeMemory(1);
-			output.push(sb.toString());
-			return ScriptValue.ofNull();
 		}
-		throw ScriptRuntimeError(f"unknown builtin '{name}'");
+		return ScriptBuiltins.listOf(out, memory);
+	}
+
+	private void printLine(Vector<ScriptValue> args) {
+		string line = self.joined(args, " ", self.printed);
+		self.printed.add(1);
+		self.output.push(line);
 	}
 }

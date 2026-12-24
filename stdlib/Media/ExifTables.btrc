@@ -1,0 +1,282 @@
+//! ExifTables: the tags of TIFF, EXIF and GPS that btrc knows, and the types of their values.
+
+/// Which of a file's directories an entry comes from. The same tag number has other meanings in `Gps` and `Interop`, and
+/// describes the small preview image in `Thumbnail`.
+public enum ExifDirectory : u8 { Main = 0, Thumbnail = 1, Exif = 2, Gps = 3, Interop = 4 }
+
+/// Standard TIFF/EXIF/GPS tag identifiers.
+public enum ExifTag : u16 { GPSLatitudeRef = 0x0001, GPSLatitude = 0x0002, GPSLongitudeRef = 0x0003, GPSLongitude = 0x0004, GPSAltitudeRef = 0x0005, GPSAltitude = 0x0006, ImageWidth = 0x0100, ImageLength = 0x0101, BitsPerSample = 0x0102, Compression = 0x0103, PhotometricInterpretation = 0x0106, ImageDescription = 0x010E, Make = 0x010F, Model = 0x0110, Orientation = 0x0112, SamplesPerPixel = 0x0115, XResolution = 0x011A, YResolution = 0x011B, ResolutionUnit = 0x0128, Software = 0x0131, DateTime = 0x0132, Artist = 0x013B, Copyright = 0x8298, ExifIFDPointer = 0x8769, GPSInfoIFDPointer = 0x8825, ExposureTime = 0x829A, FNumber = 0x829D, ExposureProgram = 0x8822, ISOSpeedRatings = 0x8827, ExifVersion = 0x9000, DateTimeOriginal = 0x9003, DateTimeDigitized = 0x9004, ShutterSpeedValue = 0x9201, ApertureValue = 0x9202, ExposureBiasValue = 0x9204, FocalLength = 0x920A, ColorSpace = 0xA001, PixelXDimension = 0xA002, PixelYDimension = 0xA003, FocalLengthIn35mmFilm = 0xA405, LensMake = 0xA433, LensModel = 0xA434 }
+
+/// Standard TIFF IFD field type codes.
+public enum ExifFieldType : u8 { Byte = 1, Ascii = 2, Short = 3, Long = 4, Rational = 5, SByte = 6, Undefined = 7, SShort = 8, SLong = 9, SRational = 10, Float = 11, Double = 12 }
+
+struct ExifTagFacts {
+	string name;
+	/// The type that the standard gives the tag's value. Of SHORT or LONG, this is LONG.
+	ExifFieldType type;
+	ExifDirectory directory;
+}
+
+@realtime ExifTagFacts exifTagFacts(ExifTag tag) {
+	switch (tag) {
+		case ExifTag.GPSLatitudeRef:
+			return ExifTagFacts("GPSLatitudeRef", ExifFieldType.Ascii, ExifDirectory.Gps);
+		case ExifTag.GPSLatitude:
+			return ExifTagFacts("GPSLatitude", ExifFieldType.Rational, ExifDirectory.Gps);
+		case ExifTag.GPSLongitudeRef:
+			return ExifTagFacts("GPSLongitudeRef", ExifFieldType.Ascii, ExifDirectory.Gps);
+		case ExifTag.GPSLongitude:
+			return ExifTagFacts("GPSLongitude", ExifFieldType.Rational, ExifDirectory.Gps);
+		case ExifTag.GPSAltitudeRef:
+			return ExifTagFacts("GPSAltitudeRef", ExifFieldType.Byte, ExifDirectory.Gps);
+		case ExifTag.GPSAltitude:
+			return ExifTagFacts("GPSAltitude", ExifFieldType.Rational, ExifDirectory.Gps);
+		case ExifTag.ImageWidth:
+			return ExifTagFacts("ImageWidth", ExifFieldType.Long, ExifDirectory.Main);
+		case ExifTag.ImageLength:
+			return ExifTagFacts("ImageLength", ExifFieldType.Long, ExifDirectory.Main);
+		case ExifTag.BitsPerSample:
+			return ExifTagFacts("BitsPerSample", ExifFieldType.Short, ExifDirectory.Main);
+		case ExifTag.Compression:
+			return ExifTagFacts("Compression", ExifFieldType.Short, ExifDirectory.Main);
+		case ExifTag.PhotometricInterpretation:
+			return ExifTagFacts("PhotometricInterpretation", ExifFieldType.Short, ExifDirectory.Main);
+		case ExifTag.ImageDescription:
+			return ExifTagFacts("ImageDescription", ExifFieldType.Ascii, ExifDirectory.Main);
+		case ExifTag.Make:
+			return ExifTagFacts("Make", ExifFieldType.Ascii, ExifDirectory.Main);
+		case ExifTag.Model:
+			return ExifTagFacts("Model", ExifFieldType.Ascii, ExifDirectory.Main);
+		case ExifTag.Orientation:
+			return ExifTagFacts("Orientation", ExifFieldType.Short, ExifDirectory.Main);
+		case ExifTag.SamplesPerPixel:
+			return ExifTagFacts("SamplesPerPixel", ExifFieldType.Short, ExifDirectory.Main);
+		case ExifTag.XResolution:
+			return ExifTagFacts("XResolution", ExifFieldType.Rational, ExifDirectory.Main);
+		case ExifTag.YResolution:
+			return ExifTagFacts("YResolution", ExifFieldType.Rational, ExifDirectory.Main);
+		case ExifTag.ResolutionUnit:
+			return ExifTagFacts("ResolutionUnit", ExifFieldType.Short, ExifDirectory.Main);
+		case ExifTag.Software:
+			return ExifTagFacts("Software", ExifFieldType.Ascii, ExifDirectory.Main);
+		case ExifTag.DateTime:
+			return ExifTagFacts("DateTime", ExifFieldType.Ascii, ExifDirectory.Main);
+		case ExifTag.Artist:
+			return ExifTagFacts("Artist", ExifFieldType.Ascii, ExifDirectory.Main);
+		case ExifTag.Copyright:
+			return ExifTagFacts("Copyright", ExifFieldType.Ascii, ExifDirectory.Main);
+		case ExifTag.ExifIFDPointer:
+			return ExifTagFacts("ExifIFDPointer", ExifFieldType.Long, ExifDirectory.Main);
+		case ExifTag.GPSInfoIFDPointer:
+			return ExifTagFacts("GPSInfoIFDPointer", ExifFieldType.Long, ExifDirectory.Main);
+		case ExifTag.ExposureTime:
+			return ExifTagFacts("ExposureTime", ExifFieldType.Rational, ExifDirectory.Exif);
+		case ExifTag.FNumber:
+			return ExifTagFacts("FNumber", ExifFieldType.Rational, ExifDirectory.Exif);
+		case ExifTag.ExposureProgram:
+			return ExifTagFacts("ExposureProgram", ExifFieldType.Short, ExifDirectory.Exif);
+		case ExifTag.ISOSpeedRatings:
+			return ExifTagFacts("ISOSpeedRatings", ExifFieldType.Short, ExifDirectory.Exif);
+		case ExifTag.ExifVersion:
+			return ExifTagFacts("ExifVersion", ExifFieldType.Undefined, ExifDirectory.Exif);
+		case ExifTag.DateTimeOriginal:
+			return ExifTagFacts("DateTimeOriginal", ExifFieldType.Ascii, ExifDirectory.Exif);
+		case ExifTag.DateTimeDigitized:
+			return ExifTagFacts("DateTimeDigitized", ExifFieldType.Ascii, ExifDirectory.Exif);
+		case ExifTag.ShutterSpeedValue:
+			return ExifTagFacts("ShutterSpeedValue", ExifFieldType.SRational, ExifDirectory.Exif);
+		case ExifTag.ApertureValue:
+			return ExifTagFacts("ApertureValue", ExifFieldType.Rational, ExifDirectory.Exif);
+		case ExifTag.ExposureBiasValue:
+			return ExifTagFacts("ExposureBiasValue", ExifFieldType.SRational, ExifDirectory.Exif);
+		case ExifTag.FocalLength:
+			return ExifTagFacts("FocalLength", ExifFieldType.Rational, ExifDirectory.Exif);
+		case ExifTag.ColorSpace:
+			return ExifTagFacts("ColorSpace", ExifFieldType.Short, ExifDirectory.Exif);
+		case ExifTag.PixelXDimension:
+			return ExifTagFacts("PixelXDimension", ExifFieldType.Long, ExifDirectory.Exif);
+		case ExifTag.PixelYDimension:
+			return ExifTagFacts("PixelYDimension", ExifFieldType.Long, ExifDirectory.Exif);
+		case ExifTag.FocalLengthIn35mmFilm:
+			return ExifTagFacts("FocalLengthIn35mmFilm", ExifFieldType.Short, ExifDirectory.Exif);
+		case ExifTag.LensMake:
+			return ExifTagFacts("LensMake", ExifFieldType.Ascii, ExifDirectory.Exif);
+		case ExifTag.LensModel:
+			return ExifTagFacts("LensModel", ExifFieldType.Ascii, ExifDirectory.Exif);
+	}
+}
+
+/// The standard's name for `tag`.
+@noThrow public string exifTagName(ExifTag tag) {
+	return exifTagFacts(tag).name;
+}
+
+/// The type that the standard gives the value of `tag`.
+@realtime public ExifFieldType exifTagDefaultType(ExifTag tag) {
+	return exifTagFacts(tag).type;
+}
+
+/// The directory that `tag` belongs to.
+@realtime public ExifDirectory exifTagDirectory(ExifTag tag) {
+	return exifTagFacts(tag).directory;
+}
+
+/// The tag with the number `tagCode`, or `null` for one that btrc doesn't know.
+@realtime public ExifTag? exifTagFromCode(u16 tagCode) {
+	switch (tagCode) {
+		case 0x0001:
+			return ExifTag.GPSLatitudeRef;
+		case 0x0002:
+			return ExifTag.GPSLatitude;
+		case 0x0003:
+			return ExifTag.GPSLongitudeRef;
+		case 0x0004:
+			return ExifTag.GPSLongitude;
+		case 0x0005:
+			return ExifTag.GPSAltitudeRef;
+		case 0x0006:
+			return ExifTag.GPSAltitude;
+		case 0x0100:
+			return ExifTag.ImageWidth;
+		case 0x0101:
+			return ExifTag.ImageLength;
+		case 0x0102:
+			return ExifTag.BitsPerSample;
+		case 0x0103:
+			return ExifTag.Compression;
+		case 0x0106:
+			return ExifTag.PhotometricInterpretation;
+		case 0x010E:
+			return ExifTag.ImageDescription;
+		case 0x010F:
+			return ExifTag.Make;
+		case 0x0110:
+			return ExifTag.Model;
+		case 0x0112:
+			return ExifTag.Orientation;
+		case 0x0115:
+			return ExifTag.SamplesPerPixel;
+		case 0x011A:
+			return ExifTag.XResolution;
+		case 0x011B:
+			return ExifTag.YResolution;
+		case 0x0128:
+			return ExifTag.ResolutionUnit;
+		case 0x0131:
+			return ExifTag.Software;
+		case 0x0132:
+			return ExifTag.DateTime;
+		case 0x013B:
+			return ExifTag.Artist;
+		case 0x8298:
+			return ExifTag.Copyright;
+		case 0x8769:
+			return ExifTag.ExifIFDPointer;
+		case 0x8825:
+			return ExifTag.GPSInfoIFDPointer;
+		case 0x829A:
+			return ExifTag.ExposureTime;
+		case 0x829D:
+			return ExifTag.FNumber;
+		case 0x8822:
+			return ExifTag.ExposureProgram;
+		case 0x8827:
+			return ExifTag.ISOSpeedRatings;
+		case 0x9000:
+			return ExifTag.ExifVersion;
+		case 0x9003:
+			return ExifTag.DateTimeOriginal;
+		case 0x9004:
+			return ExifTag.DateTimeDigitized;
+		case 0x9201:
+			return ExifTag.ShutterSpeedValue;
+		case 0x9202:
+			return ExifTag.ApertureValue;
+		case 0x9204:
+			return ExifTag.ExposureBiasValue;
+		case 0x920A:
+			return ExifTag.FocalLength;
+		case 0xA001:
+			return ExifTag.ColorSpace;
+		case 0xA002:
+			return ExifTag.PixelXDimension;
+		case 0xA003:
+			return ExifTag.PixelYDimension;
+		case 0xA405:
+			return ExifTag.FocalLengthIn35mmFilm;
+		case 0xA433:
+			return ExifTag.LensMake;
+		case 0xA434:
+			return ExifTag.LensModel;
+		default:
+			return null;
+	}
+}
+
+/// The standard's name for the tag with the number `tagCode`, or `"Unknown"` for one that btrc doesn't know.
+@noThrow public string exifTagNameFromCode(u16 tagCode) {
+	ExifTag? tag = exifTagFromCode(tagCode);
+	return tag != null ? exifTagName(tag) : "Unknown";
+}
+
+/// The type with the number `typeCode`, or `null` for one that btrc doesn't know.
+@inline @realtime public ExifFieldType? exifFieldTypeFromCode(u16 typeCode) {
+	switch (typeCode) {
+		case 1:
+			return ExifFieldType.Byte;
+		case 2:
+			return ExifFieldType.Ascii;
+		case 3:
+			return ExifFieldType.Short;
+		case 4:
+			return ExifFieldType.Long;
+		case 5:
+			return ExifFieldType.Rational;
+		case 6:
+			return ExifFieldType.SByte;
+		case 7:
+			return ExifFieldType.Undefined;
+		case 8:
+			return ExifFieldType.SShort;
+		case 9:
+			return ExifFieldType.SLong;
+		case 10:
+			return ExifFieldType.SRational;
+		case 11:
+			return ExifFieldType.Float;
+		case 12:
+			return ExifFieldType.Double;
+		default:
+			return null;
+	}
+}
+
+/// The size of one number of the type `fieldType` in bytes. A RATIONAL is two of 4 bytes.
+@inline @realtime @range(min = 1) public i64 exifTypeByteSize(ExifFieldType fieldType) {
+	switch (fieldType) {
+		case ExifFieldType.Byte:
+			return 1;
+		case ExifFieldType.Ascii:
+			return 1;
+		case ExifFieldType.Short:
+			return 2;
+		case ExifFieldType.Long:
+			return 4;
+		case ExifFieldType.Rational:
+			return 8;
+		case ExifFieldType.SByte:
+			return 1;
+		case ExifFieldType.Undefined:
+			return 1;
+		case ExifFieldType.SShort:
+			return 2;
+		case ExifFieldType.SLong:
+			return 4;
+		case ExifFieldType.SRational:
+			return 8;
+		case ExifFieldType.Float:
+			return 4;
+		case ExifFieldType.Double:
+			return 8;
+	}
+}

@@ -76,7 +76,7 @@ public class Array<T> implements IIterable<T> {
 	/// Reads the element at `index`.
 	@proven(index < length => getUnchecked) @inline @ui public T get(i64 index) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			return throwOutside<T>(index, self.storage.count);
 		}
 		return Memory.read(self.storage.start, index);
 	}
@@ -84,7 +84,8 @@ public class Array<T> implements IIterable<T> {
 	/// Replaces the element at `index`.
 	@proven(index < length => setUnchecked) @inline @ui public void set(i64 index, T value) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			throwOutside<T>(index, self.storage.count);
+			return;
 		}
 		Memory.replace(self.storage, self.storage.start, index, value);
 	}
@@ -92,7 +93,7 @@ public class Array<T> implements IIterable<T> {
 	/// Reads the element at `index`: `arr[i]`.
 	@proven(index < length => getUnchecked) @inline @ui public T operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			return throwOutside<T>(index, self.storage.count);
 		}
 		return Memory.read(self.storage.start, index);
 	}
@@ -100,7 +101,8 @@ public class Array<T> implements IIterable<T> {
 	/// Replaces the element at `index`: `arr[i] = value`.
 	@proven(index < length => setUnchecked) @inline @ui public void operator []=(i64 index, T value) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			throwOutside<T>(index, self.storage.count);
+			return;
 		}
 		Memory.replace(self.storage, self.storage.start, index, value);
 	}
@@ -114,8 +116,13 @@ public class Array<T> implements IIterable<T> {
 
 	/// Copies `count` elements from `source` starting at `srcOffset` into `dstOffset`.
 	public void copyRange(i64 dstOffset, Array<T> source, i64 srcOffset, i64 count) {
-		if (count < 0 || dstOffset < 0 || srcOffset < 0 || dstOffset > self.storage.count - count || srcOffset > source.storage.count - count) {
-			throw IndexError(dstOffset, self.storage.count);
+		if (count < 0 || srcOffset < 0 || srcOffset > source.storage.count - count) {
+			throwOutsideRange<T>(srcOffset, count, source.storage.count);
+			return;
+		}
+		if (dstOffset < 0 || dstOffset > self.storage.count - count) {
+			throwOutsideRange<T>(dstOffset, count, self.storage.count);
+			return;
 		}
 		if (count == 0) {
 			return;

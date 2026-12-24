@@ -175,6 +175,15 @@ public class SlotPool<T> {
 		Memory.replace(self.payloads, self.payloads.start, slot, null);
 	}
 
+	/// Releases `slot` if it still has the token `generation`, so what took it since then keeps it. Returns whether it did.
+	public bool releaseSlotIfCurrent(i64 slot, u32 generation) {
+		if (self.generationOf(slot) != generation || self.stateOf(slot) == SlotResidency.Empty) {
+			return false;
+		}
+		self.releaseSlot(slot);
+		return true;
+	}
+
 	/// Evicts every non-empty slot outside the pinned visibility window.
 	public i64 evictInvisible() {
 		i64 evicted = 0;

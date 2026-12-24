@@ -16,9 +16,6 @@ const i64 KEY_TABLE_MAX = i64(3) << 30;
 const u64 KEY_TABLE_INDEX = 0xFFFFFFFF;
 /// How often a search starts again when the program's code changes the table during it.
 const i64 KEY_TABLE_ATTEMPTS = 100;
-/// The lowest and the highest bit of each byte.
-const u64 EACH_BYTE_LOW = 0x0101010101010101;
-const u64 EACH_BYTE_HIGH = 0x8080808080808080;
 
 /// Keys in insertion order, and an open-addressing hash table with linear probing that finds the index of a key.
 ///

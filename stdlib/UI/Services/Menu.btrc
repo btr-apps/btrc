@@ -65,6 +65,8 @@ public class Menu {
 	private CommandDispatcher? dispatcher;
 	private Function<void(string)>? customHandler;
 	private MenuChildNode? submenus = null;
+	/// How many times the items were set.
+	private i64 changes = 0;
 	private bool closedFlag = false;
 
 	/// Creates a menu titled `title` populated with `items`, dispatching selected ids to `commands` or `onSelect`.
@@ -104,26 +106,35 @@ public class Menu {
 		}
 	}
 
-	/// Replaces all items in this menu in place, rebuilding native `NSMenuItem`s and submenus.
+	/// Replaces all items in this menu in place, with new native `NSMenuItem`s and submenus. When that fails, the menu keeps
+	/// the items it has.
 	public void setItems(Vector<MenuItemSpec> items) {
 		self.ensureOpen();
-		self.peer.clearItems();
-		MenuChildNode? oldSubs = self.submenus;
-		self.submenus = null;
-		if (oldSubs != null) {
-			oldSubs.closeAll();
-		}
+		self.changes += 1;
+		i64 change = self.changes;
+		var made = self.peer.newItems();
+		MenuChildNode? subs = null;
 		for spec in items {
 			if (spec.isSeparator) {
-				self.peer.appendSeparator();
+				made.addSeparator();
 			} else if (!spec.submenu.isEmpty) {
 				Menu sub = Menu(spec.label, spec.submenu, self.dispatcher, self.customHandler);
 				PlatformMenuPeer subPeer = sub.platformPeer;
-				self.submenus = MenuChildNode(sub, self.submenus);
-				self.peer.appendItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, subPeer);
+				subs = MenuChildNode(sub, subs);
+				made.addItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, subPeer);
 			} else {
-				self.peer.appendItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, null);
+				made.addItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, null);
 			}
+		}
+		// Making them can run a destructor that closes this menu or gives it other items. Those are newer than these.
+		if (self.closedFlag || self.changes != change) {
+			return;
+		}
+		MenuChildNode? oldSubs = self.submenus;
+		self.submenus = subs;
+		self.peer.show(made);
+		if (oldSubs != null) {
+			oldSubs.closeAll();
 		}
 	}
 

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_webidl, conventions, jobs as bjobs
+from test_binding_readers import read_c_headers
 
 
 class BindingCDeclAndPerfTests(unittest.TestCase):
@@ -793,13 +794,13 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                         bind_classify.Classifier(
                             f"M.{nm}", self.convs["apple"], self.surf, r.unit, self.res, {},
                             self.byt, self.ints, self.sigs, self.tr).classify_all(syms, [(f"{nm}.h", False)])
-            u_ak = bind_c.read_c_headers(self.convs["apple"], [("AppKit/AppKit.h", True)], [], self.tr)
+            u_ak = read_c_headers(self.convs["apple"], [("AppKit/AppKit.h", True)], [], self.tr)
             for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError", "NSExceptionName"):
                 self.assertFalse(fb in u_ak.types and u_ak.types[fb].kind == "unbindable", fb)
-            u_sec = bind_c.read_c_headers(self.convs["apple"], [("Security/Security.h", True)], [], self.tr)
+            u_sec = read_c_headers(self.convs["apple"], [("Security/Security.h", True)], [], self.tr)
             for fb in ("size_t", "Boolean", "SecCertificateRef", "CFErrorDomain"):
                 self.assertFalse(fb in u_sec.types and u_sec.types[fb].kind == "unbindable", fb)
-            u_cg = bind_c.read_c_headers(self.convs["apple"], [("CoreGraphics/CoreGraphics.h", True)], [], self.tr)
+            u_cg = read_c_headers(self.convs["apple"], [("CoreGraphics/CoreGraphics.h", True)], [], self.tr)
             for fb in ("CGPoint", "CGSize", "CGVector", "CGRect"):
                 self.assertFalse(fb in u_cg.types and u_cg.types[fb].kind == "unbindable", fb)
             self.assertNotIn("CG_AVAILABLE_STARTING", u_cg.functions)

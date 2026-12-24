@@ -286,6 +286,20 @@ void main() {
 }
 """)
 
+    def test_a_checksum_of_text_allocates_nothing(self):
+        self.prints(["0"], """
+import Library.Core.Bytes.CRC32;
+import Library.Core.Runtime;
+void main() {
+	string text = "some text of more than sixteen bytes";
+	CRC32 sum = CRC32();
+	i64 before = Runtime.allocationCount();
+	for (i64 index = 0; index < 100; index += 1) { sum.updateString(text); }
+	i64 count = Runtime.allocationCount() - before;
+	Console.print(sum.finish() == 0 ? -1 : count);
+}
+""")
+
     def test_checksums(self):
         # Every length from every start in a word, and then enough bytes that every entry of every table is used.
         def castagnoli(data: bytes) -> int:

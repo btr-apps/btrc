@@ -258,8 +258,8 @@ class Download {
     def test_what_builds(self):
         # A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a
         # while, one that is kept through a weak field, one that a call is given, whatever the call does with it, and one
-        # that takes two assignments to keep the view.
-        self.prints(["1", "2", "3", "4", "button ends", "4", "view ends", "button ends", "button ends"],
+        # that takes two assignments to keep the view: clearing `extra` ends that button, and then the view can end.
+        self.prints(["1", "2", "3", "4", "button ends", "4", "button ends", "view ends", "button ends"],
                     "{", "\tView view = View();", "\tview.more(Button());", "\tConsole.print(view.clicks);",
                     "\tview.extra = null;", "}", before="""class Watcher {
 	@weak public View? view = null;

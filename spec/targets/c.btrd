@@ -21,6 +21,7 @@
 @flags("-O0", profile = default)
 @flags("-O0", "-g", "-fdebug-prefix-map={directory}=.", profile = debug, lines)
 @flags("-O2", profile = release)
+@flags("-ffunction-sections", "-fdata-sections", profile = release)  // so the linker can drop what nothing uses
 @flags("-O0", "-g", "-fPIC", profile = live, lines)
 @flags("-lm", stage = link)
 @flags("-rdynamic", stage = link, profile = live)
