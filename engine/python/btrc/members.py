@@ -28,7 +28,9 @@ class Members(Inference):
             if parameter.subtype is not None and value.text != parameter.subtype and not self.types.subtype(
                     value.text, parameter.subtype):
                 raise self.mismatch(value, parameter.subtype, value.text)
-            self.bind(core, parameter.of, value.text, value)
+            kept = core.feature.annotation("immutable") or any(
+                each.of == parameter.of and each.has("immutable") for each in core.feature.parameters)
+            self.bind(core, parameter.of, self.types.read_only(value.text) if kept else value.text, value)
         elif parameter.takes == "TypeName":
             if not isinstance(value, Word):
                 raise CheckError(value.word, "E0101", "expected a type name", False)
@@ -286,8 +288,10 @@ class Members(Inference):
             if "Function" in feature.declares or any(each.has("body") for each in feature.parameters):
                 exp = next((core.values[i].expansion for i, p in enumerate(feature.parameters)
                             if p.has("declares") and isinstance(core.values[i], Word)), core.word.expansion)
-                self.object = self.table.declare(Word(parameter.name, core.word.token, exp),
-                                                 core.types[parameter.kind], True)
+                own, type = self.table.own, core.types[parameter.kind]
+                if not own.get("constructor") and not self.language.restrictions & {*own.get("effects", ())}:
+                    type = self.types.read_only(type)  # what a method says that it does, its code does
+                self.object = self.table.declare(Word(parameter.name, core.word.token, exp), type, True)
                 if not self.types[self.object.type].heap:
                     if feature.annotation("constructor") is not None or self.table.own.get("mutating"):
                         self.object.by_ref = True

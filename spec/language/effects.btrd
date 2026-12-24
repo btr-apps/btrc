@@ -110,6 +110,12 @@ ProducedEffect allocatesEffect();
 @irreducible("@arenaAllocates") @effect(arena)
 ProducedEffect arenaAllocatesEffect();
 
+/// A method that writes through what its object only points to, as `fill` of a MemoryRange does, or that gives away
+/// something to write with. A `const` value of the type refuses it: see `readOnlyType`. In any other method of the type
+/// `self` is `const` too, so one that writes has to say so.
+@irreducible("@writes") @effect(writes)
+ProducedEffect writesEffect();
+
 /// Attaches a producer effect annotation to a top-level declaration.
 @irreducible("effect declaration")
 Declaration producedDeclaration(ProducedEffect effect, Declaration declaration);

@@ -103,7 +103,8 @@ def written(language: Language, node: list, leaf: Callable = name, context=None,
         for each in lengths:
             made = f"{split(feature.of)[0]}<{made},{each}>"
         return made
-    forbids, found = [], {}  # what each effect of the type forbids, and the type that each parameter writes
+    # What the type and each of its effects forbid, and the type that each parameter writes.
+    forbids, found = [[*feature.forbids]] if feature.forbids else [], {}
     for index, child in zip(feature.order, node[4]):
         if feature.parameters[index].kind in language.effect_kinds:
             for each in [one for one in nodes(child) if one[0] == NODE]:

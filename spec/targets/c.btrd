@@ -398,8 +398,11 @@ irreducible signature;
 @emit("{member}")
 irreducible publicMember;
 
-@emit("{member}")
+@emit("{field}")
 irreducible constMember;
+
+@emit("{field}")
+irreducible fieldMember;
 
 // A private method is never replaced, so its name is its code.
 @emit("{member}", helpers = "{member.direct}")
@@ -728,6 +731,8 @@ irreducible upcast;
 irreducible upcastOptional;
 @emit("{value}")
 irreducible widenFunction;
+@emit("{value}")
+irreducible readOnlyValue;
 @emit("{value}")
 irreducible widenFunctionOptional;
 @emit("({To}){helper.cast}({value}, {To.id})")

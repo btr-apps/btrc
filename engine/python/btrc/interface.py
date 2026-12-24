@@ -272,7 +272,6 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
                 and not found.get("constructor") and not accessor)),
          f"'{feature.label}' is for an object function or parameter"),
-        (const and not consts and len(found["errors"]) == before, f"'{feature.label}' is for a field"),
         (lazy and len(found["errors"]) == before and (found.get("kind") != "Function" or not reads(
             language, found["parameters"][-1])),
          f"'{feature.label}' is for a parameter that is a function without parameters and with a result"),

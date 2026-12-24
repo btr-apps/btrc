@@ -100,6 +100,8 @@ irreducible blockingEffect;
 irreducible allocatesEffect;
 @emit("")
 irreducible arenaAllocatesEffect;
+@emit("")
+irreducible writesEffect;
 
 /// Whether this is the thread that `main` runs on. It ends what realtime code of any thread let go of.
 @emit("btrc__own_thread__",

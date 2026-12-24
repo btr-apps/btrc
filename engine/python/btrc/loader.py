@@ -124,6 +124,7 @@ class Language(Spelling):
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
+        self.restrictions: frozenset[str] = frozenset()  # what a type like `const T` refuses: see @forbids
         self.produced_kinds: frozenset[str] = frozenset()  # those of them whose features only declare @effect
         self.void_type = ""  # the name of the language's @void type, if any
         self.cell: Feature | None = None  # @synthesized(cell) mutable capture cell feature
@@ -310,6 +311,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
              if any(p.takes == "Annotation" and not p.has("declares") for p in f.parameters)}
     language.effect_kinds = frozenset({f.kind for f in language.features} - {VALUE, TYPE, language.top} - {
         f.kind for f in language.features if not (f.effects or f.forbids or f.kind in named)})
+    language.restrictions = frozenset(each for f in language.features if f.kind == TYPE for each in f.forbids)
     language.produced_kinds = language.effect_kinds - {f.kind for f in language.features if f.forbids}
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
@@ -375,7 +377,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         language.box_effects and language.box_effects <= qualifiers(p.kind)[0] for p in f.parameters))
     language.texts = frozenset(f.result for f in language.features if any(p.takes == "String" for p in f.parameters))
     language.forbid_labels = sorted(
-        [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],
+        [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and (f.kind in language.effect_kinds or f.kind == TYPE)],
         key=lambda item: (-len(item[0]), item[1]))
     in_type = {p.kind for f in language.features if f.kind == TYPE for p in f.parameters if p.takes == "code"}
     in_other = {p.kind for f in language.features if f.kind != TYPE for p in f.parameters if p.takes == "code"}

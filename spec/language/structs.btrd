@@ -94,6 +94,10 @@ To boxStruct<From : struct, To : interface>(@retains From value);
 @coercion(subtype) @effect(allocates) @retains
 Optional<To> boxStructOptional<From : struct, To : interface>(@retains Optional<From> value);
 
+/// A value where a read-only one is expected: a `MemoryRange<f32>` as a `const MemoryRange<f32>`.
+@coercion(subtype)
+To readOnlyValue<From : struct, To : struct>(From value);
+
 /// Structural field-wise equality on plain value structs (overridden by any explicit `operator ==`).
 @irreducible("a == b", precedence = 6)
 bool structEqual<T : plainStruct>(T a, T b);

@@ -56,6 +56,7 @@ class TypeWriter:
     def value_dep(self, name: str) -> str | None:
         """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
         found = self.types.get(name)
+        found = found and self.types.get(found.base_type) or found
         if found is None or found.heap or found.native or found.instance_of is None and found.shape is None:
             return None
         return self.symbol(found) if found.instance_of is None else self.target.identifier(found.name)

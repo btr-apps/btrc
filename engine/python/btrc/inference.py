@@ -384,7 +384,7 @@ class Inference(TypeCode):
             return
         exp_q, exp_base = qualifiers(expected)
         got_q, got_base = qualifiers(type)
-        if exp_q != got_q and not (top and exp_q <= got_q):
+        if exp_q != got_q and not (top and self.types.allows(got_q, exp_q)):
             raise self.mismatch(word, expected, type)
         (head, arguments), (found, types) = split(exp_base), split(got_base)
         if head != found or len(arguments) != len(types):

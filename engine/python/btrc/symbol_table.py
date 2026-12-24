@@ -11,11 +11,12 @@ shorthand's body and a variable of the program never collide, whatever they are 
 """
 
 from collections.abc import Callable
+from copy import copy
 
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .meta import resolve_derived
-from .reader import LENGTH, Feature, covers, qualifiers
+from .reader import LENGTH, Feature, covers, qualifiers, qualify_type
 
 
 class Expansion:
@@ -193,10 +194,17 @@ class Types(dict):
             inner = self.get(base)
             if inner is None:
                 return self.instance(base, written)
-            cat = self.language.closure_category
-            if cat and cat not in inner.categories:
+            cat, limits = self.language.closure_category, self.language.restrictions
+            if forbids & limits and not (forbids <= limits and self.writers(base)):
+                return (f"'{self.language.spell(name)}' is no type: {inner.described} has no method that "
+                        f"{' or '.join(sorted(forbids & limits))}")
+            if isinstance(inner, UserType) and forbids <= limits:
+                made = self[name] = copy(inner)
+                made.name = name
+            elif cat and cat not in inner.categories:
                 return f"'{self.language.spell(name)}' is no type: effect qualifiers only go on {a(cat)}"
-            made = self[name] = Type(name, inner.categories)
+            else:
+                made = self[name] = Type(name, inner.categories)
             made.category, made.instance_of, made.native = inner.category, inner.instance_of, inner.native
             made.arguments, made.void = inner.arguments, inner.void
             made.reference_counted, made.heap = inner.reference_counted, inner.heap
@@ -262,8 +270,9 @@ class Types(dict):
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain
-        already has ends it, as one that extends itself does."""
+        already has ends it, as one that extends itself does. A read-only type is the type itself here."""
         found: list[UserType] = []
+        name = name and qualifiers(name)[1]
         while isinstance(self.get(name), UserType) and self[name] not in found:
             found.append(self[name])
             name = found[-1].extends
@@ -286,14 +295,36 @@ class Types(dict):
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
-            return one.forbids != other.forbids and covers(one.forbids, other.forbids)
+            return one.forbids != other.forbids and self.allows(one.forbids, other.forbids)
         if one is not None and other is not None and one.instance_of is not None and (
                 one.instance_of == other.instance_of):
             if one.instance_of in self.generic and self.generic[one.instance_of].variadic is not None:
                 return False
             return all(given == expected or self.subtype(given, expected)
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
-        return other in self.inherited(found)
+        return other in self.inherited(found) and not (qualifiers(found)[0] and self.writers(wanted))
+
+    def allows(self, given: frozenset[str], wanted: frozenset[str]) -> bool:
+        """Whether a value whose type has some restrictions can go where a type with others is expected. A function
+        value promises its own, so it needs all that are wanted. A read-only one refuses something, and keeps to that."""
+        limits = self.language.restrictions
+        return covers(given, wanted - limits) and given & limits <= wanted
+
+    def writers(self, name: str) -> bool:
+        """Whether a type has methods with an effect that a read-only one refuses, as @writes on those that write."""
+        found = self.get(name) or self.generic.get(split(name)[0])
+        return isinstance(found, UserType) and not found.forbids and any(
+            not self.language.restrictions.isdisjoint(each.get("effects", ()))
+            for functions in found.functions.values() for each in functions)
+
+    def read_only(self, name: str) -> str:
+        """The read-only type of a type that has such methods, also inside an optional. Any other type is as it is."""
+        head, arguments = split(name)
+        if self.writers(name):
+            return qualify_type(self.language.restrictions, name)
+        generic = self.generic.get(head)
+        return name if generic is None or generic.shape or generic.heap else self.language.flat(
+            f"{head}<{','.join(map(self.read_only, arguments))}>")
 
     def add_protocols(self, user: UserType) -> None:
         """Adds categories declared via `@overload(..., category = ...)` to a user type when it
@@ -352,6 +383,8 @@ class SymbolTable:
                         static_ok=found.get("static_ok", True))
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
+        for each in self.variables.values():
+            each.type = self.types.read_only(each.type)
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc = False
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
@@ -415,7 +448,7 @@ class SymbolTable:
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
                 if hidden is not None or (extended and found[0].get("abstract")):
                     raise hidden or CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'")
-                return each, found[0]
+                return each, self.allowed(type, each, word, found if field else found[0])
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
         if not accessor and any(any(fn.get("accessor") for fn in each.functions.get(word.text, []))
@@ -433,6 +466,22 @@ class SymbolTable:
             raise CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'", not type.components)
         raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else
                          f"'{word.text}' is a field of '{type.word}', not a function")
+
+    def allowed(self, type: Type, declaring: UserType, word: Word, found: list | dict) -> str | dict:
+        """A field's type or a function, as code can use it on a value of a type. On a read-only one, a function that
+        writes is an error, and what the others and the fields give is read-only too. So is a `const` field."""
+        limits = self.types.language.restrictions
+        if isinstance(found, list):
+            kept = type.forbids or word.text in declaring.shape.get("consts", ()) or (
+                word.text in declaring.static_fields and found[2])
+            return self.types.read_only(found[0]) if kept and limits else found[0]
+        if not type.forbids & limits:
+            return found
+        for effect in limits.intersection(found.get("effects", ())):
+            raise CheckError(word, "E0108", f"'{word.text}' {effect}, and a '{type.word}' refuses that")
+        given = found["result"] and declaring.of(found["result"])
+        kept = given and self.types.read_only(given)
+        return found if kept == given else {**found, "result": kept}
 
     def component(self, core, type: Type, word: Word) -> str:
         """Resolves a `@components` swizzle field on a vector type, filling unwritten lane numbers."""

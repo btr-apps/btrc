@@ -15,6 +15,9 @@ node Declaration;
 /// What a class is made of: fields, a constructor, a destructor and methods.
 node Member;
 
+/// The type, the name and the initial value of a field.
+node FieldDeclaration;
+
 /// One interface that a class implements, or that an interface extends.
 node Implemented;
 
@@ -112,6 +115,19 @@ Type<T> typeName<T>(TypeName<T> name);
 /// An optional type: an `i64?` is an `i64`, or no value.
 @irreducible("type?", precedence = 1)
 Type<Optional<T>> optionalType<T>(Type<T> type);
+
+/// The same values, to be read only: `const MemoryRange<f32>` is a range that nothing is written through.
+///
+///     @realtime f32 peak(const MemoryRange<f32> block) { ... }
+///
+/// It is for a type whose methods say with `@writes` which of them write. Calling one of those is an error, and what the
+/// others and the fields give is read-only too, so `block.slice(0, 64)` is a `const MemoryRange<f32>`. A
+/// `MemoryRange<f32>` goes wherever a `const` one is expected, and never the other way round. A variable and a field that
+/// are declared `const` have this type.
+///
+/// It says that this code writes nothing there. Whoever has the range itself still can.
+@irreducible("const type", precedence = 2) @forbids(writes)
+Type<T> readOnlyType<T>(Type<T> type);
 
 /// A generic class with its type arguments: `Box<i64>`.
 @irreducible("name<arguments, ...>")
@@ -255,8 +271,8 @@ Member privateMember(Member member);
 /// so what a program has tested about it holds as long as the object does: an index that was compared with `length` isn't
 /// checked again after a call. That needs constructors that use `self` only to reach its fields, and a class that extends
 /// no other: else some code could see the field before it is set.
-@irreducible("const member") @immutable
-Member constMember(Member member);
+@irreducible("const field") @immutable
+Member constMember(FieldDeclaration field);
 
 /// Emits a member function, operator or property inline: `@inline public T get(i64 index) { ... }`.
 /// An `@inline` member can't be overridden by a subclass.
@@ -266,13 +282,17 @@ Member constMember(Member member);
 @irreducible("@inline member") @inline
 Member inlineMember(Member member);
 
+/// A field of a class or a struct.
+@irreducible("field")
+Member fieldMember(FieldDeclaration field);
+
 /// A field. `value` is its initial value in every new object.
 @irreducible("type name = value;")
-Member field<T>(Type<T> type, @declares Field<T> name, @retains T value);
+FieldDeclaration field<T>(Type<T> type, @declares Field<T> name, @retains T value);
 
 /// A field with no initial value. The constructor must set it.
 @irreducible("type name;")
-Member uninitializedField<T>(Type<T> type, @declares Field<T> name);
+FieldDeclaration uninitializedField<T>(Type<T> type, @declares Field<T> name);
 
 /// The constructor, named after its class. `Counter(5)` makes a new object and runs this on it.
 ///
