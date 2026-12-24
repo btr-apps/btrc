@@ -21,7 +21,8 @@ from .conventions import ENTRY_KEYS, BindingError
 from .scheduler import Job
 from .store import digest, key
 
-TABLES = ("generate", "native.bindings", "platform.modules")
+LISTS = ("generate", "native.bindings", "native.libraries", "platform.modules")  # the tables of a btrc.toml
+TABLES = ("package", "dependencies")  # those that it has once
 ONE_PER_ENTRY = {"module", "os", "conventions", "conventions-file", "on"}
 
 
@@ -106,11 +107,13 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf
         except ValueError as err:
             return [], {}, {}, [], [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
     tables = {".".join(filter(None, (name, part))): inner for name, value in data.items()
+              if name not in TABLES or not isinstance(value, dict)
               for part, inner in (value.items() if isinstance(value, dict) else [("", value)])}
-    if wrong := [name for name in sorted(tables) if name not in TABLES or not isinstance(tables[name], list)]:
+    if wrong := [name for name in sorted(tables) if name not in LISTS or not isinstance(tables[name], list)]:
         return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144",
                                  f"invalid btrc.toml: '{wrong[0]}' isn't one of its tables, "
-                                 + "which are " + ", ".join(f"[[{name}]]" for name in TABLES)]]
+                                 + "which are " + ", ".join([f"[{name}]" for name in TABLES]
+                                                            + [f"[[{name}]]" for name in LISTS])]]
     raw_bs, raw_pm = tables.get("native.bindings", []), tables.get("platform.modules", [])
     active, diags, names, own, absent_pm = [], [], {}, set(), []
     for e in raw_bs:

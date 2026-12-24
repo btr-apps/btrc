@@ -146,11 +146,16 @@ class LeftOut(Interop):
 
 class Tables(Interop):
     def test_a_table_that_btrc_does_not_read_is_an_error(self):
-        for table in ("[[native.pkg-config]]", "[dependencies]", "[[native.sources]]", "[native.binding]"):
+        for table, name in (("[[native.pkg-config]]", "native.pkg-config"), ("[needs]", "needs.zlib"),
+                            ("[[native.sources]]", "native.sources"), ("[native.binding]", "native.binding"),
+                            ("[[package]]", "package"), ("[[dependencies]]", "dependencies"),
+                            ("[native.libraries]", "native.libraries")):
             with self.subTest(table=table):
-                self.refuses(f"'{table.strip('[]')}' isn't one of its tables" if "." in table
-                             else "'dependencies.zlib' isn't one of its tables",
-                             f'symbols = []\n{table}\nzlib = "1"\n', "")
+                self.refuses(f"'{name}' isn't one of its tables", f'symbols = []\n{table}\nzlib = "1"\n', "")
+
+    def test_a_package_has_a_name_dependencies_and_libraries(self):
+        self.prints(["1"], 'symbols = ["one"]\n[[native.libraries]]\nname = "m"\n[package]\nname = "App"\n[dependencies]\n',
+                    "static inline int one(void) { return 1; }\n", "void main() {\n\tConsole.print(one());\n}\n")
 
 
 if __name__ == "__main__":
