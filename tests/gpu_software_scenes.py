@@ -14,6 +14,7 @@ import struct
 from fractions import Fraction
 
 PRELUDE = """import Library.Core.Bytes.Bytes;
+import Library.Core.Memory.Runtime;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;

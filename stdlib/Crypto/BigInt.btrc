@@ -2,6 +2,7 @@
 //!
 //! A `BigInt` drops leading zero limbs and `%` branches on every bit, so secrets stay in fixed-width limbs (`Limbs`) and `MontgomeryContext`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Limbs;

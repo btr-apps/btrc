@@ -105,11 +105,11 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
     bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, skip, _compile_pat)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
         skip.add(it["name"])
-        if pat := it.get("handle-pattern", ""):
-            _compile_pat(pat, it["name"])
-            extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
-                                  "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
-                                  "unify": t_b, "_synthetic": t_b})
+        pat = it.get("handle-pattern", "(?!)")  # without one it's no type's class, and an override can name it
+        _compile_pat(pat, it["name"])
+        extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
+                              "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
+                              "unify": t_b, "_synthetic": t_b, "_sink": t_b})
     handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
     rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
     if "infallible" in entry:
@@ -254,8 +254,7 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
         check_bind(is_objc and not OBJC_SEL_RE.match(sel), f"delegate '{name}.{mname}' requires valid ObjC 'selector'")
         c_res, res_t, raw_ps = m.get("c-result", ""), m.get("result", ""), m.get("params")
         if is_objc and raw_ps is None:
-            pfn = next((unit.protocols[pr][sel] for pr in protos if sel in unit.protocols.get(pr, {})), None)
-            pfn = pfn or unit.functions.get(f"{sup}.{sel}")
+            pfn = next(filter(None, (unit.message(f"-{each}.{sel}") for each in (*protos, sup))), None)
             if pfn is None:
                 raise BindingError("E0144", f"delegate '{name}' selector '{sel}' not found in headers")
             dc, db, raw_ps = _from_raw_func(pfn, conv, surf, unit, type_ranges, False, f"delegate '{name}.{mname}'")

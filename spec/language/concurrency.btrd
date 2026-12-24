@@ -12,15 +12,15 @@ type AtomicCell<T : scalar>;
 AtomicCell<T> cell<T : scalar>(T value);
 
 /// Background task producing a value of type `T`, supplied by the prelude.
-@prelude(Library.Core.Task.Task)
+@prelude(Library.Core.Concurrency.Task.Task)
 type Task<T>;
 
 /// Background task with no return value, supplied by the prelude.
-@prelude(Library.Core.Task.VoidTask)
+@prelude(Library.Core.Concurrency.Task.VoidTask)
 type VoidTask;
 
 /// Multi-threaded iteration helper, supplied by the prelude.
-@prelude(Library.Core.Parallel.Parallel)
+@prelude(Library.Core.Concurrency.Parallel.Parallel)
 type Parallel;
 
 /// Marks a closure or function that any thread can run, and several at once. It can't use what another thread can change:

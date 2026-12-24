@@ -2,27 +2,25 @@
 
 import Library.Core.Error;
 import Library.Core.IIterable;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 /// Fixed-capacity sliding window storing the most recent `capacity` pushed elements.
 ///
 /// Pushing when full overwrites the oldest element in O(1) without allocating.
 public class RingWindow<T> implements IIterable<T> {
 	Storage<T?> slots;
-	i64 cap;
+	/// Maximum number of elements retained in the window.
+	@range(min = 1) public const i64 capacity;
 	i64 writePos = 0;
 	i64 count = 0;
 	i64 pushed = 0;
 
 	/// Creates a sliding window holding at most `capacity` elements.
 	@requires(capacity > 0) public RingWindow(i64 capacity) {
-		self.cap = capacity;
+		self.capacity = capacity;
 		self.slots = Storage.filled<T?>(capacity, null);
 	}
-
-	/// Maximum number of elements retained in the window.
-	@inline @realtime @range(min = 1) public i64 capacity { get => self.cap; }
 
 	/// Current number of elements in the window (`<= capacity`).
 	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
@@ -31,7 +29,7 @@ public class RingWindow<T> implements IIterable<T> {
 	@inline @realtime public bool isEmpty { get => self.count == 0; }
 
 	/// Whether the window has reached its fixed `capacity`.
-	@inline @realtime public bool isFull { get => self.count == self.cap; }
+	@inline @realtime public bool isFull { get => self.count == self.capacity; }
 
 	/// Cumulative count of elements pushed since creation or `clear()`.
 	@inline @realtime @range(min = 0) public i64 totalPushed { get => self.pushed; }
@@ -40,10 +38,10 @@ public class RingWindow<T> implements IIterable<T> {
 	@realtime public void push(T value) {
 		i64 slot = self.writePos;
 		self.writePos += 1;
-		if (self.writePos == self.cap) {
+		if (self.writePos == self.capacity) {
 			self.writePos = 0;
 		}
-		if (self.count < self.cap) {
+		if (self.count < self.capacity) {
 			self.count += 1;
 		}
 		self.pushed += 1;
@@ -53,7 +51,7 @@ public class RingWindow<T> implements IIterable<T> {
 	/// The slot of the oldest element, which is `length` slots before the next one to write.
 	@inline @realtime private i64 oldestSlot() {
 		i64 slot = self.writePos - self.count;
-		return slot < 0 ? slot + self.cap : slot;
+		return slot < 0 ? slot + self.capacity : slot;
 	}
 
 	/// Reads the element at logical `index` (`0` = oldest, `length - 1` = newest).
@@ -62,8 +60,8 @@ public class RingWindow<T> implements IIterable<T> {
 			throw IndexError(index, self.count);
 		}
 		i64 phys = self.oldestSlot() + index;
-		if (phys >= self.cap) {
-			phys -= self.cap;
+		if (phys >= self.capacity) {
+			phys -= self.capacity;
 		}
 		T? val = Memory.read(self.slots.start, phys);
 		if (val == null) {
@@ -90,7 +88,7 @@ public class RingWindow<T> implements IIterable<T> {
 		if (self.count == 0) {
 			return null;
 		}
-		i64 pos = self.writePos == 0 ? (self.cap - 1) : (self.writePos - 1);
+		i64 pos = self.writePos == 0 ? (self.capacity - 1) : (self.writePos - 1);
 		return Memory.read(self.slots.start, pos);
 	}
 
@@ -100,7 +98,7 @@ public class RingWindow<T> implements IIterable<T> {
 			return -1;
 		}
 		i64 slot = self.writePos - (self.pushed - serial);
-		return slot < 0 ? slot + self.cap : slot;
+		return slot < 0 ? slot + self.capacity : slot;
 	}
 
 	/// The element that was pushed as number `serial`, counted from 0 as `totalPushed` counts, or null if a newer one has
@@ -129,10 +127,10 @@ public class RingWindow<T> implements IIterable<T> {
 		for (i64 i = 0; i < ending; i += 1) {
 			// A destructor that pushed to this slot has ended the element that was still in it.
 			i64 age = slot - self.oldestSlot();
-			if ((age < 0 ? age + self.cap : age) >= self.count) {
+			if ((age < 0 ? age + self.capacity : age) >= self.count) {
 				Memory.replace(self.slots, self.slots.start, slot, null);
 			}
-			slot = slot + 1 == self.cap ? 0 : slot + 1;
+			slot = slot + 1 == self.capacity ? 0 : slot + 1;
 		}
 	}
 }

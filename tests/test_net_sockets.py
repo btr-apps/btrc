@@ -22,7 +22,8 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 
 ROOT = Path(__file__).resolve().parents[1]
 
-PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
 import Library.Core.Time.Clock;
 import Library.System.Process;
 
@@ -168,7 +169,8 @@ Vector<SocketAddr> osResolveHost(string host) {
 }
 """
 
-NAMES = """import Library.Net.{Dns, IpAddr, Socket, Tcp};
+NAMES = """import Library.Core.Memory.Runtime;
+import Library.Net.{Dns, IpAddr, Socket, Tcp};
 import Library.Core.Time.Clock;
 import Library.System.{Process, Terminal};
 

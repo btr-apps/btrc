@@ -1,5 +1,6 @@
 //! BLAKE2s: RFC 7693 constant-time cryptographic digest supporting 1..32 byte output and optional keying.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.BLAKE2b;
 import Library.Crypto.Digest;

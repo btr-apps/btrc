@@ -20,7 +20,8 @@ from test_stdlib_crypto_scripting import _SharedStoreTestCase
 from manifests import here, manifest
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
-SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
+SECRET_OPERATIONS = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Hex;
 import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, NistCurve, RSA, SecretStream, X25519, X509Key};
 
 /// Around the blocks of the ciphers and hashes, and more than one batch of blocks.

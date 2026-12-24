@@ -779,6 +779,7 @@ class BindCallbackTests(unittest.TestCase):
         )
         main_src = (
             "import ConcApp.Raw;\n"
+            "import Library.Core.Concurrency.Atomic;\n"
             "class SlowCap {\n"
             "\tAtomic<i64> dtorDone;\n"
             "\tAtomic<i64> liveInDtor;\n"

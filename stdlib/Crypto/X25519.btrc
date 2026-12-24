@@ -1,5 +1,6 @@
 //! X25519: RFC 7748 Curve25519 Diffie-Hellman key agreement using the constant-time Montgomery ladder.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.Field25519;

@@ -3,7 +3,7 @@
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// How long a stream takes to fade in and out, so that starting, stopping and moving to another device don't click.
 const f64 FADE_SECONDS = 0.005;
