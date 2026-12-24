@@ -65,14 +65,21 @@ node Case;
 Case casePayload<O>(@matches TypeName<O> type, @memberOf(type) Function<O> variant,
 	@binds(variant) Binding bindings, Statement body, @variant Number tag);
 
+/// One of the values that a branch is for.
+node CaseLabel;
+
 /// Matches a plain enum variant or a data enum unit variant.
-@irreducible("case type.variant: body ...") @scope @terminates(body)
-Case caseVariant<O>(@matches TypeName<O> type, @memberOf(type) Field<O> variant, Statement body,
-	@variant Number tag);
+@irreducible("type.variant")
+CaseLabel labelVariant<O>(@matches TypeName<O> type, @memberOf(type) Field<O> variant, @variant Number tag);
 
 /// Matches an integer literal or constant value.
-@irreducible("case value: body ...") @scope @terminates(body)
-Case caseValue<T : integer>(@matches T value, Statement body);
+@irreducible("value")
+CaseLabel labelValue<T : integer>(@matches T value);
+
+/// A branch for one value, or for each of several: `case Color.Red, Color.Green: return 1;`. A branch doesn't go on into
+/// the next one, so one without code that has another after it is an error.
+@irreducible("case first[[, rest]] ...: body ...") @scope @terminates(body)
+Case caseLabels(@matches CaseLabel first, @matches CaseLabel rest, Statement body);
 
 /// Catch-all branch for any unhandled value.
 @irreducible("default: body ...") @scope @exhaustive(wildcard) @terminates(body)

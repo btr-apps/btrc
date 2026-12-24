@@ -13,6 +13,7 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.Math;
+import Library.Core.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
@@ -68,6 +69,12 @@ public class ByteReader {
 	/// Throws, and gives nothing. Outside `pass`, so that each read has only the comparison.
 	i64 refuse() {
 		throw FormatError(self.tooShort);
+	}
+
+	/// The next struct with a `@layout`: `ZipEnd end = reader.read<ZipEnd>()`.
+	public S read<S : record>() {
+		i64 start = self.pass(@layoutSize<S>());
+		return @loadLayout<S>(Memory.offset(self.data.address, start));
 	}
 
 	public u8 readU8() {

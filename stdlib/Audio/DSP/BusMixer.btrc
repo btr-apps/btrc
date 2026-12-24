@@ -170,19 +170,16 @@ public class AudioBusMixer implements IStereoSource {
 		if (!Math.isFinite(f64(defaultGainDb))) {
 			throw InvalidArgumentError("AudioBusMixer.createBus: defaultGainDb must be finite");
 		}
-		AudioBus bus = AudioBus(self.graph, name, defaultGainDb, self.blockCap);
-		bus.handle = self.busTable.insert(bus);
-		self.buses.push(bus);
-		// Looked at only now, because a destructor that ran while the bus was made can have removed the parent.
 		AudioBus? parent = parentBus == null ? null : self.busTable[parentBus];
 		if (parentBus != null && parent == null) {
-			self.drop(bus);
 			throw InvalidArgumentError("AudioBusMixer.createBus: invalid or stale parentBus handle");
 		}
 		if (parent != null && self.depthOf(parent) + 1 >= MAX_BUS_DEPTH) {
-			self.drop(bus);
 			throw StateError("AudioBusMixer hierarchy exceeded maximum depth");
 		}
+		AudioBus bus = AudioBus(self.graph, name, defaultGainDb, self.blockCap);
+		bus.handle = self.busTable.insert(bus);
+		self.buses.push(bus);
 		bus.parentHandle = parentBus;
 		self.graph.link(bus.faderNode, self.sumNodeOf(parentBus));
 		self.publish();
@@ -205,8 +202,8 @@ public class AudioBusMixer implements IStereoSource {
 		return true;
 	}
 
-	/// Takes `bus`, which has no children, out of everything. Like `route` it makes no object, so that no destructor can run
-	/// halfway and find a mixer that is neither the old one nor the new one.
+	/// Takes `bus`, which has no children, out of everything. Its nodes go last: a processor may end with one of them, and the
+	/// program's destructor of it finds a mixer without the bus.
 	private void drop(AudioBus bus) {
 		for (i64 i = self.buses.length - 1; i >= 0; i -= 1) {
 			if (self.buses[i] === bus) {
@@ -214,17 +211,17 @@ public class AudioBusMixer implements IStereoSource {
 			}
 		}
 		self.busTable.remove(bus.handle);
-		self.graph.removeNode(bus.sourceNode);
-		self.graph.removeNode(bus.gateNode);
-		self.graph.removeNode(bus.sumNode);
-		for node in bus.processorNodes {
-			self.graph.removeNode(node);
-		}
-		self.graph.removeNode(bus.faderNode);
 		for (i64 i = self.duckRules.length - 1; i >= 0; i -= 1) {
 			if (self.duckRules[i].trigger === bus.signal || self.duckRules[i].target === bus.signal) {
 				self.duckRules.removeAt(i);
 			}
+		}
+		self.graph.removeNode(bus.sourceNode);
+		self.graph.removeNode(bus.gateNode);
+		self.graph.removeNode(bus.sumNode);
+		self.graph.removeNode(bus.faderNode);
+		for node in bus.processorNodes {
+			self.graph.removeNode(node);
 		}
 	}
 
@@ -309,7 +306,7 @@ public class AudioBusMixer implements IStereoSource {
 	/// Inserts a pluggable `IAudioProcessor` on `busHandle`, after the ones it has.
 	public void addBusProcessor(Handle<AudioBus> busHandle, IAudioProcessor processor) {
 		Handle<SignalNode> node = self.graph.addProcessor(processor);
-		// Looked at only now, because a destructor that ran while the node was made can have removed the bus.
+		// Looked at only now, because the processor was asked for a state and can have removed the bus.
 		AudioBus? bus = self.busTable[busHandle];
 		if (bus == null) {
 			self.graph.removeNode(node);
@@ -341,12 +338,8 @@ public class AudioBusMixer implements IStereoSource {
 		if (!Math.isFinite(f64(attackMs)) || attackMs <= 0.0 || !Math.isFinite(f64(releaseMs)) || releaseMs <= 0.0) {
 			throw InvalidArgumentError("sidechain attackMs and releaseMs must be finite and positive");
 		}
-		SidechainDuckRule rule = SidechainDuckRule(trigger.signal, target.signal, thresholdLinear, dbToLinear(duckDb), attackMs, releaseMs);
-		// A destructor that ran while the rule was made can have removed a bus, and its rules with it.
-		if (self.hasBus(triggerBus) && self.hasBus(targetBus)) {
-			self.duckRules.push(rule);
-			self.publish();
-		}
+		self.duckRules.push(SidechainDuckRule(trigger.signal, target.signal, thresholdLinear, dbToLinear(duckDb), attackMs, releaseMs));
+		self.publish();
 	}
 
 	/// Sets dB gain for `busHandle` (`[-180, +60]`, ignores non-finite values or stale handles, `@dsp`).
