@@ -25,7 +25,7 @@ public const i64 SPSC_MAX_CAPACITY = 1073741824;
 
 /// Lock-free, wait-free single-producer single-consumer ring buffer for plain value elements.
 public class SpscRing<T : plain> {
-	MemoryRange<T> slots;
+	private MemoryRange<T> slots;
 	i64 cap;
 	i64 mask;
 	Atomic<i64> head;

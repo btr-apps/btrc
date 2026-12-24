@@ -18,7 +18,7 @@ class PrefixCode {
 	/// How many codes there are of each length.
 	MemoryRange<i64> counts = MemoryRange.allocate<i64>(PREFIX_CODE_MAX_LENGTH + 1);
 	/// The symbols in the order of their codes, the first `symbolCount` of these.
-	MemoryRange<u16> symbols;
+	private MemoryRange<u16> symbols;
 	i64 symbolCount = 0;
 	/// The next code of each length, and its place among the symbols.
 	private MemoryRange<i64> codes = MemoryRange.allocate<i64>(PREFIX_CODE_MAX_LENGTH + 1);

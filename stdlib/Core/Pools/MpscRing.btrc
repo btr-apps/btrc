@@ -28,7 +28,7 @@ public const i64 MPSC_MAX_CAPACITY = 1048576;
 
 /// Lock-free multi-producer single-consumer bounded ring buffer for plain value elements.
 public class MpscRing<T : plain> {
-	MemoryRange<T> slots;
+	private MemoryRange<T> slots;
 	Storage<AtomicCell<i64>> seqs;
 	i64 cap;
 	i64 mask;

@@ -289,8 +289,8 @@ public class ByteBuffer {
 
 /// Bounds-checked sequential binary reader over a `MemoryRange<u8>`.
 public class BinaryReader {
-	MemoryRange<u8> data;
-	string tooShort;
+	private MemoryRange<u8> data;
+	private string tooShort;
 	i64 pos = 0;
 
 	/// Creates a reader positioned at byte offset `0` of `data`. A read past the end throws `FormatError(tooShort)`.
