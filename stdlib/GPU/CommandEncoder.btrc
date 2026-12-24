@@ -281,6 +281,17 @@ public class GpuCommandEncoder {
 		}
 	}
 
+	/// The stages of `stages` that the pass has. A pass that has none of them is the wrong one.
+	private u32 requireStages(string opName, u32 stages) {
+		self.requireAnyPass(opName);
+		bool renders = self.state == EncoderPassState.Render;
+		u32 there = stages & (renders ? SHADER_STAGE_ALL_GRAPHICS : SHADER_STAGE_COMPUTE);
+		if (there == 0 || (stages & ~SHADER_STAGE_ALL) != 0) {
+			throw InvalidArgumentError(f"{opName} needs {renders ? "the vertex or the pixel stage in a render pass" : "the compute stage in a compute pass"}, and gets the stages {stages}");
+		}
+		return there;
+	}
+
 	/// Begins a render pass targeting `colorTargetId` and optional `depthTargetId`. Rejects nested passes.
 	public void beginRenderPass(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, Handle<GpuTexture> depthTargetId = Handle<GpuTexture>(), GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0) {
 		self.requireOutside("beginRenderPass");
@@ -353,6 +364,10 @@ public class GpuCommandEncoder {
 	/// Binds a uniform or storage buffer at `slot`, from byte `offset` on. The offset is a multiple of 4, and of the
 	/// device's `minUniformBufferOffsetAlignment` or `minStorageBufferOffsetAlignment`.
 	///
+	/// Only the shaders of `stages`, a mask of `SHADER_STAGE_` flags, get it. The vertex and the pixel shader can have
+	/// different buffers in one slot, and each keeps what it has when only the other one gets a new buffer. Without a
+	/// mask both get it.
+	///
 	/// To give each draw its own values, put them into one uniform buffer and bind it with another offset. For the first 4
 	/// uniform blocks of a stage that writes no descriptor, as long as the shader names the places in the block itself. If
 	/// it computes an array index, Direct3D 12 needs a descriptor for each new offset, so that the GPU knows where the
@@ -360,19 +375,20 @@ public class GpuCommandEncoder {
 	///
 	/// A dispatch sees what the one before wrote. The draws of one render pass have no such order: when two of them write
 	/// the same place of a storage buffer, either may be last.
-	public void bindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0) {
-		self.requireAnyPass("bindBuffer");
+	public void bindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0, u32 stages = SHADER_STAGE_ALL) {
+		u32 there = self.requireStages("bindBuffer", stages);
 		if (slot < 0 || bufferId.isNone || offset < 0 || (offset & BIND_BUFFER_OFFSET_MASK) != 0) {
 			throw InvalidArgumentError("bindBuffer requires slot >= 0, a buffer, and 4-byte-aligned offset >= 0");
 		}
-		self.ops.push(GpuCommand.BindBuffer(slot, bufferId, offset));
+		self.ops.push(GpuCommand.BindBuffer(slot, bufferId, offset, there));
 	}
 
-	/// Records inline push-constant bytes (`<= 4096` bytes) bound at `slot` for `stageMask` into the reusable slab.
-	public void setPushConstants(i32 slot, u32 stageMask, MemoryRange<u8> bytes) {
-		self.requireAnyPass("setPushConstants");
-		if (slot < 0 || stageMask == 0 || bytes.isEmpty || bytes.length > MAX_PUSH_CONSTANT_BYTES) {
-			throw InvalidArgumentError("setPushConstants requires slot >= 0, non-zero stageMask, and 1..4096 bytes");
+	/// Gives the shaders of `stages`, a mask of `SHADER_STAGE_` flags, up to 4,096 bytes at `slot`. The encoder copies
+	/// them.
+	public void setPushConstants(i32 slot, u32 stages, MemoryRange<u8> bytes) {
+		u32 there = self.requireStages("setPushConstants", stages);
+		if (slot < 0 || bytes.isEmpty || bytes.length > MAX_PUSH_CONSTANT_BYTES) {
+			throw InvalidArgumentError("setPushConstants requires slot >= 0 and 1..4096 bytes");
 		}
 		i64 need = self.pushUsed + bytes.length;
 		if (need > self.pushSlab.length) {
@@ -389,25 +405,25 @@ public class GpuCommandEncoder {
 		i32 idx = i32(self.pushOffs.length);
 		self.pushOffs.push(off);
 		self.pushLens.push(bytes.length);
-		self.ops.push(GpuCommand.SetPushConstants(slot, stageMask, idx));
+		self.ops.push(GpuCommand.SetPushConstants(slot, there, idx));
 	}
 
-	/// Explicitly binds a texture at `slot` inside an active render or compute pass.
-	public void bindTexture(i32 slot, Handle<GpuTexture> textureId) {
-		self.requireAnyPass("bindTexture");
+	/// Binds a texture at `slot` in a render or compute pass, for the shaders of `stages`, or for all without a mask.
+	public void bindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
+		u32 there = self.requireStages("bindTexture", stages);
 		if (slot < 0 || textureId.isNone) {
 			throw InvalidArgumentError("bindTexture requires slot >= 0 and a texture");
 		}
-		self.ops.push(GpuCommand.BindTexture(slot, textureId));
+		self.ops.push(GpuCommand.BindTexture(slot, textureId, there));
 	}
 
-	/// Explicitly binds a sampler at `slot` inside an active render or compute pass.
-	public void bindSampler(i32 slot, Handle<GpuSampler> samplerId) {
-		self.requireAnyPass("bindSampler");
+	/// Binds a sampler at `slot` in a render or compute pass, for the shaders of `stages`, or for all without a mask.
+	public void bindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
+		u32 there = self.requireStages("bindSampler", stages);
 		if (slot < 0 || samplerId.isNone) {
 			throw InvalidArgumentError("bindSampler requires slot >= 0 and a sampler");
 		}
-		self.ops.push(GpuCommand.BindSampler(slot, samplerId));
+		self.ops.push(GpuCommand.BindSampler(slot, samplerId, there));
 	}
 
 	/// Binds a vertex buffer at `slot` inside an active render pass.
@@ -668,10 +684,10 @@ public class GpuCommandEncoder {
 				self.textureBarrier(tid, b, a);
 			case GpuCommand.BufferBarrier(bid, b, a):
 				self.bufferBarrier(bid, b, a);
-			case GpuCommand.BindTexture(sl, tid):
-				self.bindTexture(sl, tid);
-			case GpuCommand.BindSampler(sl, sid):
-				self.bindSampler(sl, sid);
+			case GpuCommand.BindTexture(sl, tid, stages):
+				self.bindTexture(sl, tid, stages);
+			case GpuCommand.BindSampler(sl, sid, stages):
+				self.bindSampler(sl, sid, stages);
 			case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, cr, cg, cb, ca, depthId, dLoadOp, dStoreOp, cDepth):
 				self.beginRenderPass(targetId, loadOp, storeOp, cr, cg, cb, ca, depthId, dLoadOp, dStoreOp, cDepth);
 			case GpuCommand.BeginRenderPassDesc(idx):
@@ -681,17 +697,17 @@ public class GpuCommandEncoder {
 				}
 				self.ops.push(cmd);
 				self.state = EncoderPassState.Render;
-			case GpuCommand.BindBuffer(sl, bid, off):
-				self.bindBuffer(sl, bid, off);
+			case GpuCommand.BindBuffer(sl, bid, off, stages):
+				self.bindBuffer(sl, bid, off, stages);
 			case GpuCommand.SetPushConstants(sl, sm, idx):
-				self.requireAnyPass("setPushConstants");
-				if (sl < 0 || sm == 0) {
-					throw InvalidArgumentError("SetPushConstants requires slot >= 0 and non-zero stageMask");
+				u32 there = self.requireStages("setPushConstants", sm);
+				if (sl < 0) {
+					throw InvalidArgumentError("setPushConstants requires slot >= 0");
 				}
 				if (idx < 0 || i64(idx) >= self.pushOffs.length) {
 					throw IndexError(i64(idx), self.pushOffs.length);
 				}
-				self.ops.push(cmd);
+				self.ops.push(GpuCommand.SetPushConstants(sl, there, idx));
 			case GpuCommand.SetBlendColor(r, g, b, a):
 				self.setBlendColor(r, g, b, a);
 			case GpuCommand.SetStencilReference(fr, br):

@@ -1,6 +1,7 @@
 //! Linux target overlay extending `c`: ELF dynamic-export live flag, and Linux probe guard.
 
 @extends(c)
+@default(system = "Linux")
 @flags("-lpthread", "-ldl", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
 @predefined("_LP64", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608", "__ELF__", "__FLOAT128__",
