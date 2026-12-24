@@ -82,14 +82,12 @@ struct Live {
 i64 largestGap(Blocks blocks, Vector<Live> live, i32 kind, i64 except) {
 	i64 best = 0;
 	for (i64 b = 0; b < blocks.sizes.length; b += 1) {
-		if (blocks.kinds[b] != kind || b == except) {
-			continue;
-		}
+		i64 size = blocks.kinds[b] == kind && b != except ? blocks.sizes[b] : 0;
 		i64 from = 0;
-		while (from < blocks.sizes[b]) {
+		while (from < size) {
 			// The next resource at or after `from`.
-			i64 next = blocks.sizes[b];
-			i64 end = blocks.sizes[b];
+			i64 next = size;
+			i64 end = size;
 			for one in live {
 				if (i64(one.at.block) == b && one.at.offset >= from && one.at.offset < next) {
 					next = one.at.offset;
@@ -200,8 +198,7 @@ void main() {
 			wrongSums += right && total.blocks == blocks.opened - blocks.closed + total.aloneBlocks ? 0 : 1;
 		}
 	}
-	Console.print(f"{overlaps} overlap, {misaligned} misaligned, {sharedPages} share a page, {outside} outside, {wrongSums} wrong sums, {lost} lost, {freedTwice} freed twice, {blocks.mistakes} blocks mixed up");
-	Console.print(f"{allocations} allocations, {placed > 25000} {alone > 100} {refused > 0} {blocks.opened > 10}");
+	Console.print(f"{overlaps} overlap, {misaligned} misaligned, {sharedPages} share a page, {outside} outside, {wrongSums} wrong sums, {lost} lost, {freedTwice} freed twice, {blocks.mistakes} blocks mixed up, {allocations} allocations, {placed > 25000} {alone > 100} {refused > 0} {blocks.opened > 10}");
 	for one in live {
 		memory.free(one.at);
 	}
@@ -358,10 +355,7 @@ i64 wrongParts(TilePyramid pic, TileStore store, f64 x, f64 y, f64 w, f64 h, f64
 			f64 step = f64(part.width) / scale / (f64(part.u1 - part.u0) * f64(side));
 			f64 px = x + (f64(part.x) + f64(part.width) * along) / scale;
 			f64 py = y + (f64(part.y) + f64(part.height) * along) / scale;
-			i64 unit = 1;
-			while (f64(unit) * 1.5 < step) {
-				unit *= 2;
-			}
+			i64 unit = Math.max(i64(step + 0.5), 1);
 			i64 mx = i64(px) / unit * unit + unit / 2;
 			i64 my = i64(py) / unit * unit + unit / 2;
 			wrong += texels[ty * pitch + tx] == colourAt(mx, my) ? 0 : 1;
@@ -374,13 +368,6 @@ i64 wrongParts(TilePyramid pic, TileStore store, f64 x, f64 y, f64 w, f64 h, f64
 """
 
 UPLOAD_MODEL_SRC = SLOW_GPU_SRC + """
-/// Bytes of the ring that the GPU reads until it has finished `ticket`.
-struct Busy {
-	i64 from = 0;
-	i64 to = 0;
-	i64 ticket = 0;
-}
-
 void main() {
 	SlowGpu gpu = SlowGpu();
 	GpuDevice dev = gpu.open(); try {
@@ -390,7 +377,10 @@ void main() {
 		GpuCommandEncoder enc = dev.createCommandEncoder("uploads");
 		GpuCommandBuffer cmd = GpuCommandBuffer.empty("uploads");
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(24576);
-		Vector<Busy> busy = Vector<Busy>(100000);
+		// The GPU reads the bytes of the ring between `from` and `to` until it has finished `until`.
+		Vector<i64> from = Vector<i64>(100000);
+		Vector<i64> to = Vector<i64>(100000);
+		Vector<i64> until = Vector<i64>(100000);
 		i64 oldest = 0;
 		i64 handedOutEarly = 0;
 		i64 full = 0;
@@ -404,7 +394,7 @@ void main() {
 			}
 			// The GPU is up to six submissions behind.
 			gpu.follow(dev, random.nextRange(0, 7));
-			while (oldest < busy.length && busy[oldest].ticket <= gpu.done) {
+			while (oldest < until.length && until[oldest] <= gpu.done) {
 				oldest += 1;
 			}
 			enc.reset();
@@ -413,26 +403,24 @@ void main() {
 				gpu.submit(dev, enc, cmd);
 				continue;
 			}
-			i64 first = busy.length;
+			i64 first = until.length;
 			i64 count = random.nextRange(0, 6);
 			for (i64 i = 0; i < count; i += 1) {
 				i64 size = random.nextRange(1, 3000) * 4;
-				UploadSlice? to = ring.slice(size, i64(4) << random.nextRange(0, 8));
-				if (to == null) {
+				UploadSlice? slice = ring.slice(size, i64(4) << random.nextRange(0, 8));
+				if (slice == null) {
 					full += 1;
 					continue;
 				}
 				slices += 1;
-				for (i64 b = oldest; b < busy.length; b += 1) {
-					handedOutEarly += busy[b].ticket > gpu.done && to.offset < busy[b].to && busy[b].from < to.offset + size ? 1 : 0;
+				for (i64 b = oldest; b < until.length; b += 1) {
+					handedOutEarly += until[b] > gpu.done && slice.offset < to[b] && from[b] < slice.offset + size ? 1 : 0;
 				}
-				to.write(0, bytes, 0, size);
-				to.copyToBuffer(enc, dst);
-				Busy now = Busy();
-				now.from = to.offset;
-				now.to = to.offset + size;
-				now.ticket = I64_MAX;
-				busy.push(now);
+				slice.write(0, bytes, 0, size);
+				slice.copyToBuffer(enc, dst);
+				from.push(slice.offset);
+				to.push(slice.offset + size);
+				until.push(I64_MAX);
 			}
 			// One encoder in ten is dropped, so the GPU never reads its bytes. For another, presenting fails after the work was
 			// submitted, so the program has no ticket.
@@ -444,15 +432,12 @@ void main() {
 			} else {
 				ring.endFrame(ticket);
 			}
-			for (i64 b = first; b < busy.length; b += 1) {
-				Busy one = busy[b];
-				one.ticket = ticket;
-				busy[b] = one;
+			for (i64 b = first; b < until.length; b += 1) {
+				until[b] = ticket;
 			}
 		}
 		i64 allocations = Runtime.allocationCount() - gpu.submitAllocations - before;
-		Console.print(f"{handedOutEarly} handed out early, {allocations} allocations");
-		Console.print(f"{slices > 3000} {full > 100} {noFrame > 10} {cancelled > 200}");
+		Console.print(f"{handedOutEarly} handed out early, {allocations} allocations, {slices > 3000} {full > 100} {noFrame > 10} {cancelled > 200}");
 		// When the GPU has caught up, a whole frame fits.
 		gpu.follow(dev, 0);
 		ring.beginFrame();
@@ -559,17 +544,36 @@ void rows(GpuDevice dev) {
 	} finally { tex.close(); }
 }
 
-/// The corner of a large picture on a real queue, with every texel compared.
+/// Jumps from place to place in a large picture, the last time to its corner, with two slots more than the view needs. A
+/// tile that is sharp stays so while it is in view, and no tile is made twice.
 void picture(GpuDevice dev) {
 	WorkScheduler sched = WorkScheduler(2, 1); try {
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 40, 16384); try {
-	TilePyramid pic = TilePyramid(store, 99990, 99990, sched, paint); try {
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 26, 16384); try {
+	Atomic<i64> made = Atomic<i64>(0);
+	TilePyramid pic = TilePyramid(store, 99990, 99990, sched, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+		made.add(tile.level == 0 ? 1 : 0);
+		paint(tile, stage, into);
+	}); try {
 		i64 wrong = 0;
-		for (i64 f = 0; f < 3000 && !pic.isComplete; f += 1) {
-			frame(dev, pic, 99930.0, 99950.0, 100.0, 60.0, 1.0);
-			wrong += wrongParts(pic, store, 99930.0, 99950.0, 100.0, 60.0, 1.0, 99990.0);
+		i64 blurred = 0;
+		i64 needed = 0;
+		for (i64 place = 30; place >= 0; place -= 1) {
+			f64 x = 99930.0 - f64(place) * 1000.0;
+			Vector<bool> sharp = Vector<bool>();
+			sharp.resize(24, false);
+			for (i64 f = 0; f < 3000 && (f == 0 || !pic.isComplete); f += 1) {
+				frame(dev, pic, x, 99950.0, 86.0, 60.0, 1.0);
+				wrong += place == 0 ? wrongParts(pic, store, x, 99950.0, 86.0, 60.0, 1.0, 99990.0) : 0;
+				for (i64 i = 0; i < pic.drawCount; i += 1) {
+					TileDraw part = pic.drawAt(i);
+					bool now = part.mipLevel == 0 && Math.abs(part.width - (part.u1 - part.u0) * 16.0) < 0.01;
+					blurred += sharp[i] && !now ? 1 : 0;
+					sharp[i] = now;
+				}
+			}
+			needed += pic.drawCount;
 		}
-		Console.print(f"{wrong} wrong parts, complete {pic.isComplete}, {pic.drawCount} drawn");
+		Console.print(f"{wrong} wrong parts, complete {pic.isComplete}, {pic.drawCount} drawn, {blurred} blurred again, {made.get() - needed} made again");
 	} finally { pic.close(); } } finally { store.close(); } } finally { sched.close(); }
 }
 
@@ -602,7 +606,7 @@ ROW_LINES = [
     "outside: index 8448 out of range for length 8192",
     "ended: the frame of this UploadSlice has ended, and the GPU may be reading it",
     "0 wrong bytes",
-    "0 wrong parts, complete true, 20 drawn",
+    "0 wrong parts, complete true, 20 drawn, 0 blurred again, 0 made again",
 ]
 
 CACHE_SRC = SLOW_GPU_SRC + """
@@ -799,8 +803,9 @@ i64 costs(WorkScheduler sched, i64 side) {
 	i64 dx = left + 8 - 5162;
 	i64 dy = i64(tile.y) * 16 + 8 - 7032;
 	i64 far = (dx * dx + dy * dy) / 16;
-	// Those that are about to leave on the left are made in half resolution, and those on the right in a quarter.
-	bool inView = left + 16 > 5114 && left < 5210 && (stage == TileLodState.FullRes || (stage == TileLodState.MidRes && left < 5160));
+	// In seven frames the view starts at 5156. What has left it by then is made in half resolution only, and what is still
+	// to the right of it in a quarter.
+	bool inView = left + 16 > 5114 && left < 5210 && stage == (left < 5152 ? TileLodState.MidRes : TileLodState.FullRes);
 	return far + (inView ? 1000000 : (stage == TileLodState.LowRes && left >= 5210 ? 2000000 : 3000000));
 }
 
@@ -908,10 +913,8 @@ void walk(WorkScheduler sched) {
 			}
 			pic.endFrame(dev.queue.submit(enc.finish()));
 			gpu.follow(dev, random.nextRange(0, 5));
-			if (f % 5 == 0) {
+			if (f % 4 == 0) {
 				wrong += wrongParts(pic, store, x, y, 100.0, 60.0, scale, side);
-			}
-			if (f % 3 == 0) {
 				Clock.sleepMillis(1);
 			}
 		}
@@ -941,15 +944,13 @@ void main() {
 class GpuMemoryTests(unittest.TestCase):
     def test_the_gpu_never_reads_bytes_that_were_handed_out_again(self):
         self.assertEqual(run_gpu_app("UploadModel", UPLOAD_MODEL_SRC), [
-            "0 handed out early, 0 allocations", "true true true true", "0 in use, true",
+            "0 handed out early, 0 allocations, true true true true", "0 in use, true",
         ])
 
     def test_full_rings_dropped_encoders_and_rows(self):
         # Elsewhere the C of the web program runs, whose own device is the software one.
         native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
-        lines = run_gpu_app("RingCases", RING_CASES_SRC, None if native else "web")
-        self.assertEqual(lines[:len(RING_LINES)], RING_LINES)
-        self.assertEqual(lines[len(RING_LINES):], ROW_LINES * (2 if native else 1))
+        self.assertEqual(run_gpu_app("RingCases", RING_CASES_SRC, None if native else "web"), RING_LINES + ROW_LINES * (2 if native else 1))
 
     def test_a_cache_agrees_with_a_plain_list_and_survives_lost_frames(self):
         self.assertEqual(run_gpu_app("TileCache", CACHE_SRC), [
@@ -989,8 +990,7 @@ class GpuMemoryTests(unittest.TestCase):
 
     def test_a_long_random_sequence_agrees_with_a_plain_list(self):
         self.assertEqual(run_gpu_app("AllocatorModel", ALLOCATOR_MODEL_SRC), [
-            "0 overlap, 0 misaligned, 0 share a page, 0 outside, 0 wrong sums, 0 lost, 0 freed twice, 0 blocks mixed up",
-            "0 allocations, true true true true",
+            "0 overlap, 0 misaligned, 0 share a page, 0 outside, 0 wrong sums, 0 lost, 0 freed twice, 0 blocks mixed up, 0 allocations, true true true true",
             "0 resources, 0 bytes, 2 free pieces in 2 blocks",
             "0 bytes from the device, 0 open",
         ])

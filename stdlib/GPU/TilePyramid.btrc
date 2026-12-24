@@ -16,8 +16,136 @@ const i64 MAX_FAILED_TILES = 1024;
 // As many scores as a `WorkScheduler` has between two priorities.
 const i64 TILE_PRIORITY_BAND = 1000000;
 
+const u64 TILE_HASH_MIX_A = 0xBF58476D1CE4E5B9;
+const u64 TILE_HASH_MIX_B = 0x94D049BB133111EB;
+
 @inline @realtime @range(min = 0) i64 countOf(i64 value) {
 	return value >= 0 ? value : 0;
+}
+
+/// Progressive level-of-detail refinement stage for a resident tile slot.
+public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
+
+/// Numeric refinement rank for `state` (`0..3`).
+@inline @realtime @range(min = 0) public i32 tileLodRank(TileLodState state) {
+	return u8(state);
+}
+
+/// Next progressive refinement stage above `state`.
+@inline @realtime public TileLodState nextTileLod(TileLodState state) {
+	switch (state) {
+		case TileLodState.Empty:
+			return TileLodState.LowRes;
+		case TileLodState.LowRes:
+			return TileLodState.MidRes;
+		case TileLodState.MidRes:
+			return TileLodState.FullRes;
+		case TileLodState.FullRes:
+			return TileLodState.FullRes;
+	}
+}
+
+/// The mip level that a `TileStore` keeps the pixels of `lod` in: full, half or quarter size.
+@inline @realtime public i32 tileMipLevel(TileLodState lod) {
+	switch (lod) {
+		case TileLodState.Empty:
+			return 2;
+		case TileLodState.LowRes:
+			return 2;
+		case TileLodState.MidRes:
+			return 1;
+		case TileLodState.FullRes:
+			return 0;
+	}
+}
+
+/// Immutable, hashable, equatable 4D tile coordinate `(level, x, y, layer)` with collision-free packed key bounds.
+public struct TileKey implements IHashable {
+	i32 levelVal;
+	i32 xVal;
+	i32 yVal;
+	i32 layerVal;
+
+	public TileKey(i32 level, i32 x, i32 y, i32 layer = 0) {
+		if (level < 0 || level > 31 || x < 0 || x > 65535 || y < 0 || y > 65535 || layer < 0 || layer > 255) {
+			throw InvalidArgumentError("TileKey requires level in 0..31, x/y in 0..65535, layer in 0..255");
+		}
+		self.levelVal = level;
+		self.xVal = x;
+		self.yVal = y;
+		self.layerVal = layer;
+	}
+
+	@inline @realtime public i32 level { get => self.levelVal; }
+	@inline @realtime public i32 x { get => self.xVal; }
+	@inline @realtime public i32 y { get => self.yVal; }
+	@inline @realtime public i32 layer { get => self.layerVal; }
+
+	/// A number of 45 bits that no other tile has.
+	@inline @realtime public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }
+
+	/// 64-bit SplitMix-avalanched hash consistent with structural equality.
+	@inline @realtime public u64 hashCode() {
+		u64 h = (u64(self.layerVal) << 48) ^ (u64(self.levelVal) << 40) ^ (u64(self.yVal) << 20) ^ u64(self.xVal);
+		h = (h ^ (h >> 30)) * TILE_HASH_MIX_A;
+		h = (h ^ (h >> 27)) * TILE_HASH_MIX_B;
+		return h ^ (h >> 31);
+	}
+}
+
+/// A tile that is in a slot, in the finest stage that has arrived.
+public struct TileEntry {
+	i64 slotIdx;
+	i64 vpGen;
+	i64 bytesLen;
+	MemoryRange<u8> pixelBuf;
+	TileKey tileKey;
+	u32 slotGen;
+	TileLodState tileLod;
+
+	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, i64 byteSize, MemoryRange<u8> pixels) {
+		self.tileKey = key;
+		self.tileLod = lod;
+		self.slotIdx = slotIndex;
+		self.slotGen = slotGeneration;
+		self.vpGen = viewportGeneration;
+		self.bytesLen = byteSize;
+		self.pixelBuf = pixels;
+	}
+
+	@inline @realtime public TileKey key { get => self.tileKey; }
+	@inline @realtime public TileLodState lod { get => self.tileLod; }
+	@inline @realtime @range(min = 0) public i64 slotIndex { get {
+		i64 v = self.slotIdx;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime public u32 slotGeneration { get => self.slotGen; }
+	@inline @realtime public i64 viewportGeneration { get => self.vpGen; }
+	@inline @realtime @range(min = 0) public i64 byteSize { get {
+		i64 v = self.bytesLen;
+		return v >= 0 ? v : 0;
+	} }
+	/// The tile's pixels, or an empty range if a `TileStore` has them on the GPU.
+	@inline @realtime public MemoryRange<u8> pixels { get => self.pixelBuf; }
+	/// The mip level of layer `slotIndex` in the `TileStore` that holds the finest pixels of this tile.
+	@inline @realtime public i32 mipLevel { get => tileMipLevel(self.tileLod); }
+}
+
+/// A part of a picture to draw: a tile, or the piece of a coarser one that is shown until the tile is there.
+///
+/// Draw a rectangle of the screen from `x`, `y`, `width` pixels wide and `height` high, with the texels from `u0`, `v0`
+/// to `u1`, `v1` of layer `layer` in mip level `mipLevel` of `TileStore.texture`.
+public struct TileDraw {
+	public f32 x = 0.0;
+	public f32 y = 0.0;
+	public f32 width = 0.0;
+	public f32 height = 0.0;
+	public f32 u0 = 0.0;
+	public f32 v0 = 0.0;
+	public f32 u1 = 0.0;
+	public f32 v1 = 0.0;
+	public i32 layer = 0;
+	public i32 mipLevel = 0;
 }
 
 /// What became of pixels that were to go into a slot.
@@ -34,25 +162,15 @@ enum TileCommit : u8 { Done = 0, Refused = 1, Later = 2 }
 public class TilePyramidCache {
 	TileStore? store = null;
 	TileSlots slots;
-	TileRequests requests;
-	// One job for the scheduler, made once, so that a request needs no closure of its own.
-	@send Function<void()> job;
-	// Which request is for which tile and stage.
-	FlatIntMap asked;
+	TileQueue requests;
 	FlatIntMap failed;
-	WorkScheduler scheduler;
-	i64 lane;
-	// The lane's generation when the jobs in it were scheduled.
-	i64 jobsGeneration;
 	i64 mostBytes;
 	i64 frameUploadBudget;
 	i64 frameBytesUploaded = 0;
-	i64 staleDropped = 0;
 	i64 committedRefinements = 0;
 	i64 failures = 0;
 	string failure = "";
-	// Counts frames, and how many a tile takes to arrive on average.
-	i64 frameCount = 0;
+	// How many frames a tile takes to arrive on average.
 	f64 framesToArrive = 6.0;
 	bool closedFlag = false;
 
@@ -70,21 +188,11 @@ public class TilePyramidCache {
 			throw InvalidArgumentError("TilePyramidCache lane out of WorkScheduler laneCount");
 		}
 		TileSlots places = TileSlots(maxSlots);
-		TileRequests pool = TileRequests(maxRequests, places.noPixels);
-		FlatIntMap requested = FlatIntMap();
-		requested.reserve(maxRequests + 1);
 		FlatIntMap refused = FlatIntMap();
 		refused.reserve(MAX_FAILED_TILES + 1);
 		self.slots = places;
-		self.requests = pool;
-		self.job = () => {
-			pool.runBest();
-		};
-		self.asked = requested;
+		self.requests = TileQueue(places, maxRequests, scheduler, lane);
 		self.failed = refused;
-		self.scheduler = scheduler;
-		self.lane = lane;
-		self.jobsGeneration = scheduler.laneGeneration(lane);
 		self.mostBytes = maxMemoryBytes;
 		self.frameUploadBudget = frameUploadBudgetBytes;
 	}
@@ -116,7 +224,7 @@ public class TilePyramidCache {
 	@inline @realtime @range(min = 0) public i64 frameUploadedBytes { get => countOf(self.frameBytesUploaded); }
 
 	/// How many requests were dropped because no view wanted them any more.
-	@inline @realtime @range(min = 0) public i64 totalDroppedStale { get => countOf(self.staleDropped); }
+	@inline @realtime @range(min = 0) public i64 totalDroppedStale { get => countOf(self.requests.dropped); }
 
 	/// How many times a tile arrived or became finer.
 	@inline @realtime @range(min = 0) public i64 totalRefinements { get => countOf(self.committedRefinements); }
@@ -138,7 +246,7 @@ public class TilePyramidCache {
 	/// Resets the per-frame byte upload budget counter at the start of a new frame.
 	@inline @realtime public void beginFrame() {
 		self.frameBytesUploaded = 0;
-		self.frameCount += 1;
+		self.requests.frame += 1;
 	}
 
 	/// Starts a new view: drops all requests, and keeps the tiles whose `packedKey` is from `visibleMinKey` to below
@@ -151,7 +259,7 @@ public class TilePyramidCache {
 		self.slots.firstKept = visibleMinKey;
 		self.slots.endKept = visibleMaxKey;
 		self.frameBytesUploaded = 0;
-		self.dropStale();
+		self.requests.dropStale();
 		return self.slots.view;
 	}
 
@@ -212,7 +320,7 @@ public class TilePyramidCache {
 		}
 		i64 place = self.slots.claim(key.packedKey, stage, pixels.length, self.mostBytes, gpu == null ? 0 : gpu.frame);
 		if (place < 0) {
-			return TileCommit.Refused;
+			return TileCommit.Later;
 		}
 		if (gpu != null && enc != null) {
 			gpu.upload(enc, place % self.slots.perStage, tileMipLevel(stage), pixels);
@@ -249,164 +357,15 @@ public class TilePyramidCache {
 		if (targetLod == TileLodState.Empty) {
 			return false;
 		}
-		if (tileLodRank(self.lodOf(key)) >= tileLodRank(targetLod) || self.stillWanted(key, targetLod, priorityScore)) {
+		if (tileLodRank(self.lodOf(key)) >= tileLodRank(targetLod) || self.requests.stillWanted(key, targetLod, priorityScore)) {
 			return true;
 		}
-		return self.ask(key, targetLod, producer, priorityScore, false);
-	}
-
-	@inline private static i64 requestKey(TileKey key, TileLodState stage) {
-		return key.packedKey * 4 + i64(tileLodRank(stage));
+		return self.requests.ask(key, targetLod, producer, priorityScore, false);
 	}
 
 	/// Whether this tile couldn't be made before.
 	bool hasFailed(TileKey key) {
 		return self.failed.has(key.packedKey);
-	}
-
-	/// Makes tiles with `fill`, into memory for every request that is taken now.
-	void fillWith(@send Function<void(TileKey, TileLodState, MemoryRange<u8>)> fill, TileStore gpu) {
-		self.requests.fill = fill;
-		for request in self.requests.all {
-			for (i32 mip = i32(TILE_STAGES) - 1; mip >= 0; mip -= 1) {
-				request.memory.push(MemoryRange.allocate<u8>(gpu.tileBytes(mip)));
-			}
-		}
-	}
-
-	/// If a worker makes this tile already, notes that the current view wants it.
-	void keepStarted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked.getOr(TilePyramidCache.requestKey(key, stage), -1);
-		if (at >= 0 && !self.requests.all[at].isIn(TileRequestState.Queued)) {
-			self.stillWanted(key, stage, score);
-		}
-	}
-
-	/// If this tile was asked for already, notes that the current view wants it too, and returns true.
-	bool stillWanted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked.getOr(TilePyramidCache.requestKey(key, stage), -1);
-		if (at < 0) {
-			return false;
-		}
-		TileRequest request = self.requests.all[at];
-		request.view = self.slots.view;
-		request.score.set(score, MemoryOrder.Relaxed);
-		return true;
-	}
-
-	/// Asks for a tile that isn't asked for yet. If all requests are taken and `replace` is true, it takes the place of
-	/// the queued one with the highest score, if that is higher than `score`. Returns false if there is no place.
-	bool ask(TileKey key, TileLodState stage, @send Function<MemoryRange<u8>(TileKey, TileLodState)>? producer, i64 score, bool replace) {
-		i64 at = -1;
-		i64 worst = score;
-		for (i64 i = 0; i < self.requests.all.length; i += 1) {
-			TileRequest one = self.requests.all[i];
-			if (one.isIn(TileRequestState.Free)) {
-				at = i;
-				break;
-			}
-			if (replace && one.score.get(MemoryOrder.Relaxed) > worst && one.isIn(TileRequestState.Queued)) {
-				worst = one.score.get(MemoryOrder.Relaxed);
-				at = i;
-			}
-		}
-		if (at < 0) {
-			return false;
-		}
-		TileRequest request = self.requests.all[at];
-		if (!request.isIn(TileRequestState.Free) && !self.unqueue(at)) {
-			// A worker has just started it.
-			return false;
-		}
-		request.key = key;
-		request.stage = stage;
-		request.view = self.slots.view;
-		request.askedIn = self.frameCount;
-		request.producer = producer;
-		request.score.set(score, MemoryOrder.Relaxed);
-		self.asked[TilePyramidCache.requestKey(key, stage)] = at;
-		request.state.set(i32(TileRequestState.Queued), MemoryOrder.SequentiallyConsistent);
-		if (!self.scheduleJobs(score)) {
-			self.unqueue(at);
-			return false;
-		}
-		return true;
-	}
-
-	/// Schedules a job with this score, and more if there are fewer than queued requests. Jobs whose requests were dropped
-	/// stay in the scheduler, so there can be more, but at most two for each request. Returns false if it takes none.
-	private bool scheduleJobs(i64 score) {
-		i64 generation = self.scheduler.laneGeneration(self.lane);
-		if (generation != self.jobsGeneration) {
-			// Someone else advanced the lane, which dropped the jobs in it.
-			self.jobsGeneration = generation;
-			self.requests.jobs.set(0, MemoryOrder.SequentiallyConsistent);
-		}
-		i64 queued = 0;
-		for (i64 i = 0; i < self.requests.all.length; i += 1) {
-			queued += self.requests.all[i].isIn(TileRequestState.Queued) ? 1 : 0;
-		}
-		i64 have = self.requests.jobs.get(MemoryOrder.SequentiallyConsistent);
-		i64 wanted = Math.max(queued, Math.min(have + 1, self.requests.all.length * 2));
-		for (; have < wanted; have += 1) {
-			self.requests.jobs.add(1, MemoryOrder.SequentiallyConsistent);
-			if (!self.scheduler.schedule(score, self.lane, generation, self.job)) {
-				self.requests.jobs.sub(1, MemoryOrder.SequentiallyConsistent);
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/// Frees a request that no worker has started. Returns false if one has.
-	private bool unqueue(i64 at) {
-		if (!self.requests.all[at].state.trySet(i32(TileRequestState.Queued), i32(TileRequestState.Free), MemoryOrder.SequentiallyConsistent)) {
-			return false;
-		}
-		self.staleDropped += 1;
-		self.forget(self.requests.all[at]);
-		return true;
-	}
-
-	private void forget(TileRequest request) {
-		self.asked.remove(TilePyramidCache.requestKey(request.key, request.stage));
-		request.producer = null;
-		request.pixels = self.slots.noPixels;
-	}
-
-	/// Drops the requests that the current view doesn't want. What a worker makes already is dropped when it arrives.
-	void dropStale() {
-		for (i64 i = 0; i < self.requests.all.length; i += 1) {
-			if (self.requests.all[i].view != self.slots.view) {
-				self.unqueue(i);
-			}
-		}
-	}
-
-	/// Whether a worker has finished a tile that isn't in a slot yet.
-	bool hasArrivals() {
-		for (i64 i = 0; i < self.requests.all.length; i += 1) {
-			if (self.requests.all[i].state.get(MemoryOrder.Relaxed) >= i32(TileRequestState.Ready)) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/// The finished request with the lowest score that is above `after`, or that has the same score and comes later.
-	private i64 nextArrival(i64 after, i64 afterScore) {
-		i64 best = -1;
-		i64 bestScore = 0;
-		for (i64 i = 0; i < self.requests.all.length; i += 1) {
-			TileRequest one = self.requests.all[i];
-			i64 score = one.score.get(MemoryOrder.Relaxed);
-			bool later = after < 0 || score > afterScore || (score == afterScore && i > after);
-			if (later && (best < 0 || score < bestScore) && one.state.get(MemoryOrder.Acquire) >= i32(TileRequestState.Ready)) {
-				best = i;
-				bestScore = score;
-			}
-		}
-		return best;
 	}
 
 	/// Puts the tiles that workers have finished into slots, those with the lowest score first, and returns how many. What
@@ -418,11 +377,11 @@ public class TilePyramidCache {
 		i64 at = -1;
 		i64 score = 0;
 		while (true) {
-			at = self.nextArrival(at, score);
+			at = self.requests.nextArrival(at, score);
 			if (at < 0) {
 				break;
 			}
-			TileRequest request = self.requests.all[at];
+			TileRequest request = self.requests.pool.all[at];
 			score = request.score.get(MemoryOrder.Relaxed);
 			string? wrong = request.isIn(TileRequestState.Failed) ? request.failureText() : self.sizeError(request.stage, request.pixels.length);
 			if (wrong != null) {
@@ -433,7 +392,7 @@ public class TilePyramidCache {
 				}
 				self.failed[request.key.packedKey] = 1;
 			} else if (request.view != self.slots.view) {
-				self.staleDropped += 1;
+				self.requests.dropped += 1;
 			} else {
 				TileCommit result = self.commitRefinement(request.key, request.stage, request.pixels, enc);
 				if (result == TileCommit.Later) {
@@ -441,10 +400,10 @@ public class TilePyramidCache {
 				}
 				if (result == TileCommit.Done) {
 					committed += 1;
-					self.framesToArrive += (f64(self.frameCount - request.askedIn) - self.framesToArrive) / 8.0;
+					self.framesToArrive += (f64(self.requests.frame - request.askedIn) - self.framesToArrive) / 8.0;
 				}
 			}
-			self.forget(request);
+			self.requests.forget(request);
 			request.state.set(i32(TileRequestState.Free), MemoryOrder.Release);
 		}
 		return committed;
@@ -462,7 +421,7 @@ public class TilePyramidCache {
 
 	@noThrow private void closeInternal() {
 		self.closedFlag = true;
-		self.requests.closed.set(1, MemoryOrder.Release);
+		self.requests.pool.closed.set(1, MemoryOrder.Release);
 	}
 
 	/// Stops making tiles. A worker that has started one finishes it, and nothing waits for it.
@@ -558,7 +517,8 @@ public class TilePyramid {
 		self.draws = MemoryRange.allocate<TileDraw>(slots);
 		self.mostWishes = maxRequests;
 		self.wishes = places;
-		self.cache.fillWith(fill, store);
+		self.cache.requests.fillWith(fill, store);
+		self.cache.slots.keepsArrivals = true;
 	}
 
 	/// The number of levels.
@@ -634,7 +594,7 @@ public class TilePyramid {
 		now.right = x + screenWidth / pixelScale;
 		now.bottom = y + screenHeight / pixelScale;
 		bool moves = self.follow(now, pixelScale);
-		if (!moves && !self.wantsMore && !self.cache.hasArrivals()) {
+		if (!moves && !self.wantsMore && !self.cache.requests.hasArrivals()) {
 			return self.drawsUsed;
 		}
 		// Each tile in view keeps one slot, its own or that of the coarser tile that is shown for it. There is one slot more
@@ -648,13 +608,13 @@ public class TilePyramid {
 		self.keepLastLevel();
 		self.placeTiles(true);
 		self.lookAhead(slots - 2 - self.range.count);
-		self.cache.dropStale();
+		self.cache.requests.dropStale();
 		if (self.cache.pumpUploads(enc) > 0) {
 			self.placeTiles(false);
 		}
 		for (i64 i = 0; i < self.wishesUsed; i += 1) {
 			TileWish wish = self.wishes[i];
-			if (!self.cache.ask(wish.key, wish.stage, null, wish.score, true)) {
+			if (!self.cache.requests.ask(wish.key, wish.stage, null, wish.score, true)) {
 				self.wantsMore = true;
 				break;
 			}
@@ -779,9 +739,9 @@ public class TilePyramid {
 				self.wish(key, wanted, score);
 				// A worker may make a coarser stage of it already, from when it was still ahead or was about to leave.
 				if (stage == TileLodState.Empty) {
-					self.cache.keepStarted(key, TileLodState.LowRes, score);
+					self.cache.requests.keepStarted(key, TileLodState.LowRes, score);
 				}
-				self.cache.keepStarted(key, TileLodState.MidRes, score);
+				self.cache.requests.keepStarted(key, TileLodState.MidRes, score);
 			}
 		}
 		return coarseness > level + 2;
@@ -861,7 +821,7 @@ public class TilePyramid {
 
 	/// Notes that a tile is missing. Only the best ones are kept, as many as there are requests.
 	private void wish(TileKey key, TileLodState stage, i64 score) {
-		if (self.cache.stillWanted(key, stage, score) || self.cache.hasFailed(key)) {
+		if (self.cache.requests.stillWanted(key, stage, score) || self.cache.hasFailed(key)) {
 			return;
 		}
 		if (self.wishesUsed == self.mostWishes) {
