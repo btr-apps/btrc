@@ -85,4 +85,11 @@ public class GpuArguments {
 		}
 		return true;
 	}
+	/// The function compiled for a GPU target, such as "metal", "spirv", "dxil" or "wgsl", with what it uses and nothing
+	/// else. It is empty if the program has none for that target. These bytes are a constant of the program: only read them.
+	public static MemoryRange<u8> shader(GpuCall call, string target) {
+		u32 place = @gpuShader(call, target.start, target.length);
+		i64 size = @gpuShaderSize(call, place);
+		return MemoryRange<u8>(null, @gpuShaderStart(call, place), size > 1 ? size : 0);
+	}
 }

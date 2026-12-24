@@ -165,6 +165,12 @@ public void product(ReadBuffer<f32> a, ReadBuffer<f32> b, WriteBuffer<f32> outpu
 
 
 class GpuCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-store-")
+        cls.addClassCleanup(folder.cleanup)
+        cls.store = folder.name  # one for all tests of the class, so that Library.Core is compiled once
+
     def package(self, name: str, files: dict[str, str]) -> Path:
         folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-math-")
         self.addCleanup(folder.cleanup)
@@ -176,7 +182,7 @@ class GpuCase(unittest.TestCase):
         return package
 
     def built(self, package: Path, target: str = ""):
-        result = build(package, package.parent / "store", **({"target": target} if target else {}))
+        result = build(package, self.store, **({"target": target} if target else {}))
         self.assertEqual(result.diagnostics, [])
         return result
 
@@ -361,7 +367,7 @@ class GpuTextures(GpuCase):
     def test_wgsl_textures_are_valid_and_cuda_refuses_them(self):
         package = self.package("Shaders", {"Kernels.btrc": TEXTURES})
         self.validate("wgsl", self.built(package, "wgsl").outputs[0])
-        self.assertIn("E0143: target 'cuda' doesn't support", build(package, package.parent / "store", target="cuda").diagnostics[0])
+        self.assertIn("E0143: target 'cuda' doesn't support", build(package, self.store, target="cuda").diagnostics[0])
 
 
 if __name__ == "__main__":

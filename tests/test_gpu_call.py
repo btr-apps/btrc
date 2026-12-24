@@ -4,12 +4,16 @@ A program makes the call and prints what `GpuArguments` reads from it. The test 
 GPU with exactly those buffers and bytes, so the values are laid out as the shader reads them.
 """
 
+import shutil
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import gpu_devices
-from test_gpu import build
+from test_gpu import ROOT, build
 from test_gpu_math import GpuCase
 
 KERNELS = """
@@ -138,14 +142,97 @@ class GpuCalls(GpuCase):
         with (package / "Main.btrc").open("a") as file:
             for n, what in enumerate(wrong):
                 file.write(f"\nvoid wrong{n}(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {{ show({what}); }}\n")
-        found = build(package, package.parent / "store").diagnostics
+        found = build(package, self.store).diagnostics
         self.assertEqual([each.partition(" error ")[2] for each in found], list(wrong.values()))
 
     def test_a_shader_makes_no_call(self):
         package = self.package("Host", {"Kernels.btrc": KERNELS + "\n@gpu(compute)\npublic void both(ReadWriteBuffer<f32x4> output) { "
                                         "GpuCall call = Gpu.call(clear, output); }\n"})
-        self.assertEqual(build(package, package.parent / "store", target="metal").diagnostics,
+        self.assertEqual(build(package, self.store, target="metal").diagnostics,
                          ["Kernels.btrc:35:66: error E0136: 'Gpu.call' has effect 'gpuEntry', forbidden here (gpuEntry)"])
+
+    TELL = """
+void tell(GpuCall call, string target) {
+	MemoryRange<u8> shader = GpuArguments.shader(call, target);
+	Console.print(f"{target} {shader.length}");
+	for (i64 at = 0; at < shader.length; at += 1) { Console.print(shader[at]); }
+}
+"""
+
+    def shaders(self, call: str, system: str, language: Path | None = None) -> tuple[dict, Path]:
+        """The shaders that a program finds in one call, by their target, and the program's package."""
+        package = self.host("\n\t".join(f'tell({call}, "{target}");' for target in ("metal", "spirv", "cuda")))
+        with (package / "Main.btrc").open("a") as file:
+            file.write(self.TELL)
+        result = build(package, self.store, target=system, **({"language": language} if language else {}))
+        self.assertEqual(result.diagnostics, [])
+        lines = subprocess.run([result.executable], capture_output=True, text=True, timeout=60).stdout.splitlines()
+        found = {}
+        for at, line in enumerate(lines):
+            if line.startswith(("metal ", "spirv ", "cuda ")):
+                target, size = line.split()
+                found[target] = bytes(map(int, lines[at + 1:at + 1 + int(size)]))
+        return found, package
+
+    def spots(self, package: Path) -> str:
+        """The program's file of the module with the shaders."""
+        return next((package / "build").rglob("*Kernels.c")).read_text()
+
+    def test_the_program_has_the_shader_of_the_function_it_calls(self):
+        """And of no other function: `brighten` and `shade` aren't called, so nothing compiles them."""
+        mine = "metal" if sys.platform == "darwin" else "spirv"
+        for system in ("", "macos" if sys.platform == "darwin" else "linux"):
+            with self.subTest(system=system):
+                found, package = self.shaders("Gpu.call(clear, output)", system)
+                self.assertEqual([target for target, data in found.items() if data], [mine])
+                self.assertNotIn(b"brighten", found[mine])
+                self.assertEqual(self.spots(package).count(f"{mine}__[] = {{ 0 }};"), 2)
+                path = package / f"clear.{mine}"
+                path.write_bytes(found[mine])
+                self.validate(mine, str(path))
+                made = gpu_devices.run(mine, str(path), "Host_qKernels_qclear", [b"x" * 64], 4)
+                if made is None:
+                    self.skipTest(f"no device for {mine} here")
+                self.assertEqual(made[0], bytes(64))
+
+    def test_windows_and_the_web_have_the_shader_of_their_own_target(self):
+        for system, target, start in (("windows", "dxil", b"DXBC"), ("web", "wgsl", b"// Host.Kernels")):
+            package = self.host("show(Gpu.call(clear, output));")
+            self.assertEqual(build(package, self.store, target=system).diagnostics, [])
+            self.assertIn(f"{target}__[] = {{ {', '.join(map(str, start))}, ", self.spots(package))
+
+    def language(self, *lines: str) -> Path:
+        """The language, whose C target names these GPU targets for the shaders."""
+        folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-language-")
+        self.addCleanup(folder.cleanup)
+        copy = Path(folder.name) / "spec"
+        shutil.copytree(ROOT / "spec", copy)
+        path = copy / "targets" / "c" / "vectors.btrd"
+        text = path.read_text()
+        end = text.index("helper gpuShaders;")
+        start = text.rindex("@emit(", 0, end)
+        arrays = "".join(f"static const unsigned char {name}__[] = {{{{ {{compiled.{name}:, {more}}} }}}};\\n" for name, more in lines)
+        table = ", ".join(f'{{{{ \\"{name}\\", {name}__, sizeof {name}__ }}}}' for name, _ in lines)
+        path.write_text(text[:start] + f'@emit("{arrays}static const btrc__gpu_shader__ shaders__[] = {{{{ {table}, '
+                        "{{ NULL, NULL, 0U }} }};\")\n" + text[end:])
+        return copy
+
+    def test_a_program_can_have_the_shaders_of_two_targets(self):
+        """As on Linux, where a program can use CUDA beside Vulkan. CUDA has no pixel shader, so `shade` has none for it."""
+        both = self.language(("spirv", ""), ("cuda", "|0"))
+        found, _ = self.shaders("Gpu.call(clear, output)", "", both)
+        self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "cuda": True})
+        self.assertIn(b"Host_qKernels_qclear", found["cuda"])
+        found, _ = self.shaders("Gpu.call(shade, picture, smooth, 1.0)", "", both)
+        self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "cuda": False})
+
+    def test_what_the_other_target_cant_have_is_an_error_where_it_is(self):
+        package = self.host("show(Gpu.call(shade, picture, smooth, 1.0));")
+        only = self.language(("cuda", ""))
+        found = build(package, self.store, language=only).diagnostics
+        self.assertEqual([each.partition(" error ")[2] for each in found],
+                         ["E0143: target 'cuda' doesn't support '@gpu'"], found)
+        self.assertTrue(found[0].startswith("Kernels.btrc:26:1:"), found)
 
 
 if __name__ == "__main__":

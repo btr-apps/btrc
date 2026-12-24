@@ -299,14 +299,14 @@ class Stages(Run):
         [decl] = yield [("declaration", path, word, 0)]
         if decl is None or decl["declares"].get("kind") != "Variable":
             return False
-        [made] = yield [("check", path, word, 0)]
+        [made] = yield [(*self.on, "check", path, word, 0)]
         if not made or made["diagnostics"] or not made.get("static_ok"):
             return False
         if not (refs := made.get("const_refs")):
             return True
         vars_map, table = yield [("variables", path), ("table",)]
         asked = [(table["names"][vars_map[r]["module"]], r) for r in refs if r in vars_map]
-        oks = yield [("const init", other, r, (*seen, (path, word))) for other, r in asked]
+        oks = yield [(*self.on, "const init", other, r, (*seen, (path, word))) for other, r in asked]
         return all(oks)
 
     def private_members(self, path: str, word: str):
@@ -367,7 +367,8 @@ class Stages(Run):
             variables = {word: ({**info, "const_value": val} if val is not None else info)
                          for (word, info), val in zip(variables.items(), cvals)}
         if interface.get("static_fields") and variables:
-            soks = yield [("const init", table["names"][info["module"]], word) for word, info in variables.items()]
+            soks = yield [(*self.on, "const init", table["names"][info["module"]], word)
+                          for word, info in variables.items()]
             variables = {word: (info if ok else {**info, "static_ok": False})
                          for (word, info), ok in zip(variables.items(), soks)}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],

@@ -28,6 +28,10 @@ def _write_cache(cache: Path, data: bytes) -> None:
     os.replace(tmp, cache)
 
 
+NOTHING = {"definition": "", "includes": [], "uses": [], "needs": {},  # what a check has without code
+           "forward": {"sections": {}, "includes": [], "uses": [], "needs": {}}}
+
+
 def language(job: dict) -> loader.Language:
     """The language, with everything that is built from it once: its grammar, its shorthands'
     parsed bodies and its target. Loaded once per interpreter, using cached parsed btrd tables
@@ -450,9 +454,7 @@ def check(job: dict) -> bytes:
         if const_static is not None:
             extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
-            forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
-            return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
-                           "diagnostics": [], **extra})
+            return encode({**NOTHING, "diagnostics": [], **extra})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.

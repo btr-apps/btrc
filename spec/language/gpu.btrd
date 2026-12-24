@@ -1,7 +1,8 @@
 //! Shader math: the operations that host code and `@gpu` functions share, with one meaning on every target.
 //!
 //! `a * b + c` on `f32` rounds twice and has the CPU's bits on every target but WGSL, also for vectors, `dot`,
-//! `cross` and `matmul`. `Math.fma(a, b, c)` rounds once.
+//! `cross` and `matmul`. `Math.fma(a, b, c)` rounds once, except that Direct3D 12 may round it twice: it has no
+//! operation on `f32` that promises one rounding.
 //!
 //! The functions from `exp` to `tanh` have the same bits on every target but WGSL too, because they are written in
 //! btrc (Math32). They are at most 2 units in the last place from the exact value, `atan2` 3 and `tan` 5.
@@ -358,3 +359,10 @@ u64 gpuCallOffset(GpuCall call, u32 index);
 u32 gpuCallSize(GpuCall call, u32 index);
 @native @irreducible("@gpuByte(call, index, at)")
 u8 gpuCallByte(GpuCall call, u32 index, u32 at);
+// The place of the shader for the GPU target of that name, and of an empty one if there's none.
+@native @irreducible("@gpuShader(call, name, length)")
+u32 gpuCallShader(GpuCall call, Address<u8> name, i64 length);
+@native @irreducible("@gpuShaderStart(call, index)")
+Address<u8> gpuCallShaderStart(GpuCall call, u32 index);
+@native @irreducible("@gpuShaderSize(call, index)")
+i64 gpuCallShaderSize(GpuCall call, u32 index);

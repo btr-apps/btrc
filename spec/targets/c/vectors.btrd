@@ -757,22 +757,22 @@ irreducible gpuWriteBufferParam;
 @emit("{type} {name}", bytes = "(sizeof({type}) + 15U) / 16U * 16U", count = "1U",
 	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 8U;\n{helper.gpuPut}(&call__, {n}, &{name}, sizeof {name});")
 irreducible gpuValueParam;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuCompute;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 1U, 0U{parameters.count+: + });\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 1U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuVertex;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel2;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel3;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel4;
 
@@ -852,9 +852,9 @@ irreducible gpuSamplerParam;
 
 // The call of a `@gpu` function: spec/language/gpu.btrd. A kind is 1 to 3 for a buffer that is read, written or both, 4 to
 // 6 for a texture, 7 for a sampler and 8 for a value, whose slot has its place in `values` and its size.
-@emit("btrc__gpu_call__", types = "typedef struct {\n\tuint64_t id__;\n\tuint64_t offset__;\n} btrc__gpu_buffer__;\ntypedef struct {\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n} btrc__gpu_call__;", hash = "btrc__hash_gpu_call__", helpers = "static inline uint64_t btrc__hash_gpu_call__(btrc__gpu_call__ c__, const void *h_id__) {\n\t(void)h_id__;\n\treturn (uint64_t)(uintptr_t)c__.name__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stdint.h") type GpuCall;
+@emit("btrc__gpu_call__", types = "typedef struct {\n\tuint64_t id__;\n\tuint64_t offset__;\n} btrc__gpu_buffer__;\ntypedef struct {\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n} btrc__gpu_shader__;\ntypedef struct {\n\tconst btrc__gpu_shader__ *shaders__;\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n} btrc__gpu_call__;", hash = "btrc__hash_gpu_call__", helpers = "static inline uint64_t btrc__hash_gpu_call__(btrc__gpu_call__ c__, const void *h_id__) {\n\t(void)h_id__;\n\treturn (uint64_t)(uintptr_t)c__.name__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stddef.h", "stdint.h") type GpuCall;
 @emit("", types = "typedef struct {{\n\tuint64_t id__;\n}} btrc__gpu_texture__;") @include("stdint.h") helper gpuTexture;
-@emit("", types = "typedef struct {{\n\tuint64_t id__;\n\tuint64_t offset__;\n}} btrc__gpu_buffer__;\ntypedef struct {{\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n}} btrc__gpu_call__;") @include("stdint.h") helper gpuTypes;
+@emit("", types = "typedef struct {{\n\tuint64_t id__;\n\tuint64_t offset__;\n}} btrc__gpu_buffer__;\ntypedef struct {{\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n}} btrc__gpu_shader__;\ntypedef struct {{\n\tconst btrc__gpu_shader__ *shaders__;\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n}} btrc__gpu_call__;") @include("stddef.h", "stdint.h") helper gpuTypes;
 @emit("btrc__hash_gpu_buffer__",
 	helpers = "{helper.gpuTypes}static inline uint64_t btrc__hash_gpu_buffer__(btrc__gpu_buffer__ b__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn (b__.id__ ^ (b__.offset__ << 32)) * UINT64_C(0x9e3779b97f4a7c15);\n}}")
 @include("stdint.h")
@@ -863,6 +863,10 @@ helper gpuHash;
 	types = "{helper.gpuTexture}", helpers = "static inline uint64_t btrc__hash_gpu_texture__(btrc__gpu_texture__ t__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn t__.id__ * UINT64_C(0x9e3779b97f4a7c15);\n}}")
 @include("stdint.h")
 helper gpuTextureHash;
+// The compiled shaders of a `@gpu` function, by the name of their GPU target. A file for one system names the one
+// that its devices read. Here the C compiler picks it.
+@emit("#if defined(__APPLE__)\nstatic const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, |\n#error \"Metal can't run this function: a build with --target macos says why\"\n0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};\n#elif defined(__linux__)\nstatic const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, |\n#error \"Vulkan can't run this function: a build with --target linux says why\"\n0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ NULL, NULL, 0U }} }};\n#else\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ NULL, NULL, 0U }} }};\n#endif")
+helper gpuShaders;
 @emit("btrc__gpu_only__",
 	helpers = "static inline _Noreturn void *btrc__gpu_only__(void) {{\n\tfputs(\"btrc: host code called a function that reads a shader's buffer or texture\\n\", stderr);\n\tabort();\n}}")
 @include("stdio.h", "stdlib.h")
@@ -876,6 +880,11 @@ helper gpuStart;
 @include("stddef.h", "stdint.h", "string.h")
 helper gpuPut;
 
+@emit("btrc__gpu_find__",
+	helpers = "{helper.gpuTypes}static inline uint32_t btrc__gpu_find__(btrc__gpu_call__ call__, const uint8_t *name__, int64_t length__) {{\n\tuint32_t n__ = 0U;\n\twhile (call__.shaders__[n__].target__ != NULL && (strlen(call__.shaders__[n__].target__) != (size_t)length__ || memcmp(call__.shaders__[n__].target__, name__, (size_t)length__) != 0)) {{\n\t\tn__++;\n\t}}\n\treturn n__;\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+helper gpuFind;
+
 @emit("{function}({arguments:, })") irreducible gpuCall;
 @emit("{buffer}") irreducible readOnlyBuffer;
 @emit("{buffer}") irreducible writeOnlyBuffer;
@@ -884,6 +893,9 @@ helper gpuPut;
 @emit("(uint8_t *)(uintptr_t){call}.name__") irreducible gpuCallName;
 @emit("(int64_t){call}.length__") irreducible gpuCallNameLength;
 @emit("{call}.stage__") irreducible gpuCallStage;
+@emit("{helper.gpuFind}({call}, {name}, {length})") irreducible gpuCallShader;
+@emit("(uint8_t *)(uintptr_t){call}.shaders__[{index}].bytes__") irreducible gpuCallShaderStart;
+@emit("(int64_t){call}.shaders__[{index}].size__") irreducible gpuCallShaderSize;
 @emit("{call}.count__") irreducible gpuCallCount;
 @emit("(uint32_t){call}.kinds__[{index}]") irreducible gpuCallKind;
 @emit("{call}.slots__[{index}].id__") irreducible gpuCallId;
