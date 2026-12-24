@@ -294,14 +294,14 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return self.cmdDispatcher.handleMcpJSON(requestJson);
 	}
 
-	public RgbaFrame captureFrame() {
+	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
 		self.sync();
 		IFrameCapture? cap = self.frameCapture;
 		if (cap == null) {
 			throw StateError("UiSession has no attached IFrameCapture backend");
 		}
-		return cap.captureFrame();
+		cap.captureFrame(into);
 	}
 
 	@range(min = 0) public i64 viewRebuildCount { get {

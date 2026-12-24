@@ -29,8 +29,8 @@ const u32 CG_ALPHA_ONLY = 7;
 const u32 CG_BYTE_ORDER_MASK = 0x7000;
 const u32 CG_BYTE_ORDER_32_LITTLE = 0x2000;
 
-/// Captures live native macOS AppKit view `rootView` at logical `(logW, logH)` and `backingScale` into an `RgbaFrame`.
-RgbaFrame captureNativeViewToRgbaFrame(NSView rootView, f64 logW, f64 logH, f64 backingScale, ThemeMode theme, ObjcSel selRenderInContext) {
+/// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`.
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, ThemeMode theme, ObjcSel selRenderInContext, FrameBuffer into) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -115,8 +115,8 @@ RgbaFrame captureNativeViewToRgbaFrame(NSView rootView, f64 logW, f64 logH, f64 
 	i64 bgR = i64(rgbaR(canvasBg));
 	i64 bgG = i64(rgbaG(canvasBg));
 	i64 bgB = i64(rgbaB(canvasBg));
-	RgbaFrame out = RgbaFrame.allocate(imgW, imgH, scale);
-	MemoryRange<u8> dst = out.bytes;
+	into.resize(imgW, imgH, scale);
+	MemoryRange<u8> dst = into.frame.memory;
 	for (i64 y = 0; y < imgH; y += 1) {
 		i64 srcRow = y * bpr;
 		i64 dstRow = y * imgW * CAPTURE_BPP;
@@ -177,5 +177,4 @@ RgbaFrame captureNativeViewToRgbaFrame(NSView rootView, f64 logW, f64 logH, f64 
 			dst[di + 3] = u8(CHANNEL_MAX);
 		}
 	}
-	return out;
 }

@@ -267,9 +267,11 @@ public class AutoQaHarness {
 		Vector<ImageBuffer> frames = Vector<ImageBuffer>(steps.length);
 		Vector<string> labels = Vector<string>(steps.length);
 		Vector<string> hashes = Vector<string>(steps.length);
+		FrameBuffer buffer = FrameBuffer();
 		for step in steps {
 			step.invoke();
-			RgbaFrame raw = target.captureFrame();
+			target.captureFrame(buffer);
+			RgbaFrame raw = buffer.frame;
 			ImageBuffer frame = ImageDiff.rgbaFrameToImageBuffer(raw);
 			frames.push(frame);
 			labels.push(step.name);

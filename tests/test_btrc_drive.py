@@ -569,7 +569,7 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 		}
 	}
 	public string invokeMcpJson(string requestJson) { string? ov = self.rawOverride; return ov != null ? ov : self.disp.handleMcpJSON(requestJson); }
-	public RgbaFrame captureFrame() { return RgbaFrame.allocate(1, 1); }
+	public void captureFrame(FrameBuffer into) { into.resize(1, 1); }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => self.activeScale; }

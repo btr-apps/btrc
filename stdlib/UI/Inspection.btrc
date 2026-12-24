@@ -147,8 +147,8 @@ public interface IUiDriverTarget {
 	/// Executes an MCP JSON-RPC 2.0 request against the application's `CommandDispatcher`.
 	string invokeMcpJson(string requestJson);
 
-	/// Captures the current framebuffer as an `RGBA8` `RgbaFrame` for visual diffing and assertions.
-	RgbaFrame captureFrame();
+	/// Draws the current frame into `into`, which is made to fit it. The caller owns `into` and uses it again.
+	void captureFrame(FrameBuffer into);
 
 	/// Total count of full native view rebuilds (must stay `0` across live resizes).
 	i64 viewRebuildCount { get; }

@@ -1,14 +1,17 @@
-//! PixelSurface: lightweight `RGBA8` `RgbaFrame` and `IFrameCapture` contract with zero `Library.Media` dependency.
+//! PixelSurface: `RgbaFrame`, the pixels of one frame, the `FrameBuffer` that frames are captured into, and `IFrameCapture`.
 
 const i64 MAX_SURFACE_DIM = 16384;
 const i64 BYTES_PER_PIXEL = 4;
+/// A buffer that has to grow takes half as much again as the frame needs, so dragging a window wider seldom grows it.
+const i64 FRAME_BUFFER_ROOM = 2;
 
-/// Immutable-dimensions `RGBA8` pixel surface carried across backends and `Library.Testing.UI`.
+/// The `RGBA8` pixels of one frame. A frame refers to its memory: `clone` makes one that nothing else changes.
 public struct RgbaFrame {
-	private i64 frameW;
-	private i64 frameH;
-	private MemoryRange<u8> pixelBytes;
-	private f64 frameScale;
+	i64 frameW;
+	i64 frameH;
+	/// The memory that the frame is at the start of. It is longer than the frame in a `FrameBuffer` with room left.
+	MemoryRange<u8> memory;
+	f64 frameScale;
 
 	/// Wraps `bytes` as a `width x height` `RGBA8` frame, validating bounds and `backingScale`.
 	public RgbaFrame(i64 width, i64 height, MemoryRange<u8> bytes, f64 backingScale = 1.0) {
@@ -24,7 +27,7 @@ public struct RgbaFrame {
 		}
 		self.frameW = width;
 		self.frameH = height;
-		self.pixelBytes = bytes;
+		self.memory = bytes;
 		self.frameScale = backingScale;
 	}
 
@@ -49,8 +52,17 @@ public struct RgbaFrame {
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Contiguous `RGBA8` byte range (`width * height * 4` bytes).
-	@inline @realtime public MemoryRange<u8> bytes { get => self.pixelBytes; }
+	/// How many bytes the pixels take: `width * height * 4`.
+	@inline @realtime @range(min = 0) public i64 byteLength { get {
+		i64 v = self.frameW * self.frameH * BYTES_PER_PIXEL;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// The frame's pixels, row after row, and nothing else (`width * height * 4` bytes).
+	public MemoryRange<u8> bytes { get {
+		i64 length = self.byteLength;
+		return length == self.memory.length ? self.memory : self.memory.subrange(0, length);
+	} }
 
 	/// Display backing scale factor used when rendering this frame.
 	@inline @realtime public f64 backingScale { get => self.frameScale; }
@@ -70,7 +82,7 @@ public struct RgbaFrame {
 		i64 i1 = i0 + 1;
 		i64 i2 = i0 + 2;
 		i64 i3 = i0 + 3;
-		MemoryRange<u8> b = self.pixelBytes;
+		MemoryRange<u8> b = self.memory;
 		if (i0 >= 0 && i0 < b.length && i1 >= 0 && i1 < b.length && i2 >= 0 && i2 < b.length && i3 >= 0 && i3 < b.length) {
 			return (u32(b[i0]) << 24) | (u32(b[i1]) << 16) | (u32(b[i2]) << 8) | u32(b[i3]);
 		}
@@ -86,7 +98,7 @@ public struct RgbaFrame {
 		i64 i1 = i0 + 1;
 		i64 i2 = i0 + 2;
 		i64 i3 = i0 + 3;
-		MemoryRange<u8> b = self.pixelBytes;
+		MemoryRange<u8> b = self.memory;
 		if (i0 >= 0 && i0 < b.length && i1 >= 0 && i1 < b.length && i2 >= 0 && i2 < b.length && i3 >= 0 && i3 < b.length) {
 			b[i0] = u8((rgba >> 24) & 0xFF);
 			b[i1] = u8((rgba >> 16) & 0xFF);
@@ -101,8 +113,9 @@ public struct RgbaFrame {
 		u8 g = u8((rgba >> 16) & 0xFF);
 		u8 bl = u8((rgba >> 8) & 0xFF);
 		u8 a = u8(rgba & 0xFF);
-		MemoryRange<u8> buf = self.pixelBytes;
-		for (i64 off = 0; off < buf.length; off += BYTES_PER_PIXEL) {
+		MemoryRange<u8> buf = self.memory;
+		i64 length = Math.min(self.byteLength, buf.length);
+		for (i64 off = 0; off < length; off += BYTES_PER_PIXEL) {
 			i64 i1 = off + 1;
 			i64 i2 = off + 2;
 			i64 i3 = off + 3;
@@ -117,8 +130,8 @@ public struct RgbaFrame {
 
 	/// Returns an independent deep copy of this frame.
 	public RgbaFrame clone() {
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.pixelBytes.length);
-		copy.copyFrom(self.pixelBytes);
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.byteLength);
+		copy.copyFrom(self.bytes);
 		return RgbaFrame(self.frameW, self.frameH, copy, self.frameScale);
 	}
 
@@ -127,10 +140,11 @@ public struct RgbaFrame {
 		if (self.frameW != other.frameW || self.frameH != other.frameH) {
 			return -1;
 		}
-		MemoryRange<u8> a = self.pixelBytes;
-		MemoryRange<u8> b = other.pixelBytes;
+		MemoryRange<u8> a = self.memory;
+		MemoryRange<u8> b = other.memory;
+		i64 length = self.byteLength;
 		i64 diff = 0;
-		for (i64 i = 0; i < a.length; i += BYTES_PER_PIXEL) {
+		for (i64 i = 0; i < length; i += BYTES_PER_PIXEL) {
 			i64 i1 = i + 1;
 			i64 i2 = i + 2;
 			i64 i3 = i + 3;
@@ -152,8 +166,49 @@ public struct RgbaFrame {
 	}
 }
 
-/// Framebuffer capture contract implemented by GPU/software and native backends.
+/// Memory for one frame at a time. Whoever captures frames owns it and passes it to every capture.
+///
+/// ```btrc
+/// import Library.UI.PixelSurface;
+///
+/// void main() {
+/// 	FrameBuffer buffer = FrameBuffer();
+/// 	buffer.resize(640, 400);
+/// 	Console.print(buffer.frame.width); // => 640
+/// 	RgbaFrame kept = buffer.frame.clone(); // `buffer.frame` changes with the next capture
+/// }
+/// ```
+public class FrameBuffer {
+	private RgbaFrame current;
+
+	public FrameBuffer() {
+		self.current = RgbaFrame.allocate(1, 1);
+	}
+
+	/// The frame that was captured last. The next capture replaces its pixels: `clone` it to keep them.
+	@inline @realtime public RgbaFrame frame { get => self.current; }
+
+	/// Makes the buffer hold a `width x height` frame. Its memory stays the same while the frame fits in it, and
+	/// grows with room to spare otherwise. The pixels are undefined until something draws them.
+	public void resize(i64 width, i64 height, f64 backingScale = 1.0) {
+		if (width < 1 || height < 1 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM) {
+			throw InvalidArgumentError("FrameBuffer dimensions must be in 1..16384");
+		}
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
+			throw InvalidArgumentError("FrameBuffer backingScale must be finite and positive");
+		}
+		i64 needed = width * height * BYTES_PER_PIXEL;
+		if (needed > self.current.memory.length) {
+			self.current.memory = MemoryRange.allocate<u8>(needed + needed / FRAME_BUFFER_ROOM);
+		}
+		self.current.frameW = width;
+		self.current.frameH = height;
+		self.current.frameScale = backingScale;
+	}
+}
+
+/// What can draw the current frame of a user interface into memory.
 public interface IFrameCapture {
-	/// Captures the current rendered UI frame as an `RGBA8` `RgbaFrame`.
-	RgbaFrame captureFrame();
+	/// Draws the current frame into `into`, which is made to fit it. The caller owns `into` and uses it again.
+	void captureFrame(FrameBuffer into);
 }

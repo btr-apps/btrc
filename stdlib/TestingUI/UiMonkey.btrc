@@ -228,11 +228,12 @@ public class UiMonkey {
 			f64 h = minH + (maxH - minH) * t;
 			watchdog?.beat(i, QaPhase.Layout);
 			UiSyntheticEvent resize = UiSyntheticEvent.Resize(w, h); // made before anything is measured
-			i64? allocs = Measure.allocations();
 			i64? start = Measure.nanos();
+			i64? allocs = Measure.allocations(); // read last and first, so that reading the clock isn't counted
 			bool ok = target.dispatchEvent(resize);
+			i64? made = Measure.between(allocs, Measure.allocations());
 			i64 taken = Measure.between(start, Measure.nanos()) || 0;
-			telemetry.recordFrame(0, 0, taken, 0, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
+			telemetry.recordFrame(0, 0, taken, 0, 0, 0, made, taken);
 			if (!ok) {
 				violations.push(QaViolation(QaSeverity.Error, "resize_rejected", f"Resize({w}, {h}) returned false at step {i}"));
 			}
@@ -262,21 +263,24 @@ public class UiMonkey {
 		return ResizeSweepReport(passed, steps, rebuildsBefore, rebuildsAfter, stats, violations);
 	}
 
-	/// Renders `frames` continuous frames via `target.captureFrame()`, recording per-frame timings into `telemetry`.
+	/// Draws `frames` frames into one buffer, recording the time and the allocations of each into `telemetry`.
 	public static PlaybackReport benchmarkPlayback(IUiDriverTarget target, i64 frames, UiTelemetry telemetry, QaBudget? budget = null, IUiWatchdog? watchdog = null) {
 		if (frames <= 0) {
 			throw InvalidArgumentError("benchmarkPlayback frames must be positive");
 		}
 		Vector<QaViolation> violations = Vector<QaViolation>();
+		FrameBuffer buffer = FrameBuffer();
+		target.captureFrame(buffer); // makes the buffer as large as the frame, which is this function's work and not the app's
 		for (i64 i = 0; i < frames; i += 1) {
 			watchdog?.beat(i, QaPhase.Paint);
-			i64? allocs = Measure.allocations();
 			i64? start = Measure.nanos();
-			RgbaFrame fb = target.captureFrame();
+			i64? allocs = Measure.allocations();
+			target.captureFrame(buffer);
+			i64? made = Measure.between(allocs, Measure.allocations());
 			i64 taken = Measure.between(start, Measure.nanos()) || 0;
-			telemetry.recordFrame(0, 0, 0, taken, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
-			if (fb.width <= 0 || fb.height <= 0) {
-				violations.push(QaViolation(QaSeverity.Error, "empty_framebuffer", f"captureFrame returned empty dimensions at frame {i}"));
+			telemetry.recordFrame(0, 0, 0, taken, 0, 0, made, taken);
+			if (buffer.frame.width * buffer.frame.height <= 1) {
+				violations.push(QaViolation(QaSeverity.Error, "empty_framebuffer", f"captureFrame drew nothing at frame {i}"));
 			}
 		}
 		TelemetryStats stats = telemetry.summarize();
@@ -375,8 +379,8 @@ public class UiMonkey {
 				label = f"resize:{i64(rw)}x{i64(rh)}";
 			}
 			bool handled = false;
-			i64? allocs = Measure.allocations();
 			i64? start = Measure.nanos();
+			i64? allocs = Measure.allocations();
 			try {
 				for event in events {
 					if (target.dispatchEvent(event)) {
@@ -387,8 +391,9 @@ public class UiMonkey {
 				label = f"error:step_{step}";
 				violations.push(QaViolation(QaSeverity.Error, "monkey_exception", f"seeded monkey threw at step {step}: {err.message()}"));
 			}
+			i64? made = Measure.between(allocs, Measure.allocations());
 			i64 taken = Measure.between(start, Measure.nanos()) || 0;
-			telemetry.recordFrame(taken, 0, 0, 0, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
+			telemetry.recordFrame(taken, 0, 0, 0, 0, 0, made, taken);
 			if (handled) {
 				dispatched += 1;
 			}

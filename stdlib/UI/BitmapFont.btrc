@@ -222,6 +222,6 @@ public class BitmapFont {
 
 	/// Renders `text` into `frame` at physical pixel origin `(startX, startY)` with alpha blending and clip bounds.
 	@realtime public static void drawText5x7(RgbaFrame frame, i64 startX, i64 startY, string text, u32 rgba, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = -1, i64 clipY1 = -1) {
-		BitmapFont.drawText5x7Bytes(frame.bytes, frame.width, frame.height, startX, startY, text, rgba, scale, clipX0, clipY0, clipX1, clipY1);
+		BitmapFont.drawText5x7Bytes(frame.memory, frame.width, frame.height, startX, startY, text, rgba, scale, clipX0, clipY0, clipX1, clipY1);
 	}
 }
