@@ -1,0 +1,23 @@
+//! NodeHandlers: the functions that a node calls when somebody uses it.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Input.Drag;
+import Library.UI.View.View;
+
+/// The handlers of one node. `ControlHost` has one for each node with a handler, so a node without any costs nothing.
+class NodeHandlers {
+	Function<void(Handle<View>)>? click = null;
+	Function<void(Handle<View>)>? doubleClick = null;
+	Function<void(Handle<View>, string)>? text = null;
+	Function<void(Handle<View>, string, bool)>? textEnd = null;
+	Function<void(Handle<View>, Drag)>? drag = null;
+	Function<void(Handle<View>, f64, DragPhase)>? slider = null;
+	Function<void(Handle<View>, bool)>? toggle = null;
+	Function<void(Handle<View>, i64)>? select = null;
+	Function<void(Handle<View>, f64, f64)>? scroll = null;
+
+	/// The handler of a click, or of a double click.
+	Function<void(Handle<View>)>? forClick(bool isDouble) {
+		return isDouble ? self.doubleClick : self.click;
+	}
+}

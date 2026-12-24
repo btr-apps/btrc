@@ -73,7 +73,9 @@ public class InputMap {
 	u64 pointerDown = 0;
 	f32x2 ptrPos = f32x2(0.0, 0.0);
 	f32x2 ptrPrevPos = f32x2(0.0, 0.0);
-	f32x2 ptrDelta = f32x2(0.0, 0.0);
+
+	/// How far the pointer went between the last two calls of `tick`.
+	public f32x2 pointerDelta { get; private set; } = f32x2(0.0, 0.0);
 
 	/// A map without actions, with room for `initialCapacity`, at most 524,288.
 	public InputMap(i64 initialCapacity = 16) {
@@ -95,9 +97,6 @@ public class InputMap {
 		}
 		self.ptrPos = value;
 	} }
-
-	/// How far the pointer went between the last two calls of `tick`.
-	@inline @realtime public f32x2 pointerDelta { get => self.ptrDelta; }
 
 	@inline @realtime private i64 findSlot(u32 actionId) {
 		return self.actionSlots.getOr(i64(actionId), -1);
@@ -238,7 +237,7 @@ public class InputMap {
 	/// stick are filtered together, in place of the `deadzone` of each binding.
 	@realtime public void tick(f64 dtSec, GamepadState? gamepad = null, f32 stickDeadzone = 0.0, DeadzoneMode deadzoneMode = DeadzoneMode.Radial) {
 		f64 dt = (Math.isFinite(dtSec) && dtSec >= 0.0) ? dtSec : 0.0;
-		self.ptrDelta = self.ptrPos - self.ptrPrevPos;
+		self.pointerDelta = self.ptrPos - self.ptrPrevPos;
 		self.ptrPrevPos = self.ptrPos;
 		Vector<ActionState> actions = self.actions;
 		for (i64 i = 0; i < actions.length; i += 1) {

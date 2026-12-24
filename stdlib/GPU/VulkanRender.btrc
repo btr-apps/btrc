@@ -171,7 +171,7 @@ class VkEncoder {
 				case GpuCommand.SetStencilReference(frontRef, backRef):
 					self.setStencil(cb, frontRef, backRef);
 				case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-					self.setBias(cb, bias, slopeScale, clamp);
+					self.setBias(cb, DepthBias(bias, slopeScale, clamp));
 				case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
 					self.setVertexBuffer(cb, slotIndex, bufferId, offset);
 				case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
@@ -339,7 +339,7 @@ class VkEncoder {
 		self.setScissor(cb, 0, 0, self.passWidth, self.passHeight);
 		self.setBlend(cb, 0.0, 0.0, 0.0, 0.0);
 		self.setStencil(cb, 0, 0);
-		self.setBias(cb, 0.0, 0.0, 0.0);
+		self.setBias(cb, DepthBias());
 	}
 
 	private void setViewport(VkCommandBuffer cb, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {
@@ -375,8 +375,8 @@ class VkEncoder {
 		vkCmdSetStencilReference(cb, VK_STENCIL_FACE_BACK_BIT, backRef);
 	}
 
-	private void setBias(VkCommandBuffer cb, f32 bias, f32 slopeScale, f32 clamp) {
-		vkCmdSetDepthBias(cb, bias, clamp, slopeScale);
+	private void setBias(VkCommandBuffer cb, DepthBias bias) {
+		vkCmdSetDepthBias(cb, bias.amount, bias.clamp, bias.slopeScale);
 	}
 
 	private void setRenderPipeline(VkCommandBuffer cb, Handle<GpuRenderPipeline> pipelineId) {
@@ -384,7 +384,7 @@ class VkEncoder {
 		if (found != null) {
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, found.pipeline);
 			self.setLayout(found.layout);
-			self.setBias(cb, found.depthBias, found.depthBiasSlopeScale, found.depthBiasClamp);
+			self.setBias(cb, found.depthBias);
 		}
 	}
 

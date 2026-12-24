@@ -185,7 +185,7 @@ void main() {
 	string mouseHex = "05010902A1010901A100050919012903150025019503750181029501750581010501093009311581257F750895028106C0C0";
 	MemoryRange<u8> mouseDesc = Hex.decode(mouseHex);
 	HidParsedDescriptor mp = HidReportDescriptorParser.parse(mouseDesc);
-	Console.print(mp.fields.length == 3 && mp.maxCollectionDepth == 2 && mp.totalInputBits == u64(24));
+	Console.print(mp.fields.length == 3 && mp.maxCollectionDepth == 2 && mp.totalBitsForKind(HidReportKind.Input) == u64(24));
 	Console.print(mp.fields[0].usagePage == 0x09 && mp.fields[0].isVariable && !mp.fields[0].isConstant);
 	Console.print(mp.fields[1].isConstant && mp.fields[1].totalBits == u64(5));
 	Console.print(mp.fields[2].logicalMin == -127 && mp.fields[2].logicalMax == 127 && mp.fields[2].isRelative);
@@ -193,7 +193,7 @@ void main() {
 	// Gamepad descriptor with Report ID, Push/Pop, 16 buttons + 2 axes + Output rumble
 	string padHex = "05010905A1018501A405091901291015002501750195108102B409300931150026FF00750895028102750895029102C0";
 	HidParsedDescriptor gp = HidReportDescriptorParser.parse(Hex.decode(padHex));
-	Console.print(gp.fields.length == 3 && gp.totalInputBits == u64(32) && gp.totalOutputBits == u64(16));
+	Console.print(gp.fields.length == 3 && gp.totalBitsForKind(HidReportKind.Input) == u64(32) && gp.totalBitsForKind(HidReportKind.Output) == u64(16));
 
 	// Overflow-free u64 totalBits on max u32 field
 	HidReportField huge = HidReportField(HidReportKind.Input, 0, 1, 0, 0, 0, 1, 4000000000, 3, 0, 0);
@@ -343,7 +343,7 @@ void main() {
 	HidReportHeader tryHdr = HidReportHeader(1, 2, 16);
 	ByteWriter tryBuf = ByteWriter();
 	tryBuf.write(tryHdr);
-	HidReportHeader? tryDec = HidReportHeader.tryDecode(tryBuf.toMemoryRange(), 0);
+	HidReportHeader? tryDec = tryBuf.toMemoryRange().tryRead<HidReportHeader>(0);
 	Console.print(hidUuid == hidUuid2 && hidUuid.hashCode() == hidUuid2.hashCode() && hidUuid.shortId == 0x1812 && hidUuid.knownServiceName == "Human Interface Device" && midiUuid.shortId == 0 && midiUuid.knownServiceName == "MIDI over BLE" && tryDec != null && tryDec == tryHdr);
 
 	// BLE AD TLV decode, full PDU decode, and negative length rejection

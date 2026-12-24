@@ -227,8 +227,8 @@ def location(source: str, offset: int) -> tuple[int, int]:
 
 def unescape(text: str, quote: str = '"') -> str:
     """The value of a string or a character as written, without its quotes: `\\n` is a new line, `\\t`
-    a tab, `\\r` a carriage return, `\\0` the zero byte, `\\u{41}` the character with that number, which is `A`, and `"`,
-    `'`, `\\`, `{` and `}` themselves."""
+    a tab, `\\r` a carriage return, `\\0` the zero byte, `\\u{41}` the character with that number, which is `A`, and
+    `"`, `'`, `\\`, `{` and `}` themselves."""
     return ESCAPED.sub(escaped, text[1:-1] if text[:1] == quote else text)
 
 

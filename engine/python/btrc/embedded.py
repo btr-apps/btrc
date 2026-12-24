@@ -5,8 +5,9 @@ helper is used in, as the target `name` compiles it: a file with that declaratio
 each byte as a decimal number, with the separator between them. The code generator leaves a marker
 there, and the rules here fill it in when a module's file is put together:
 
-    embedded(path, ...)          the definitions of a module with the bytes in them, and what went wrong
+    embedded(path, ...)          the definitions of a module with the bytes in them
     reached()                    the declarations with such a marker that the program's entry can reach
+    compiled_errors(path)        what the other target can't do in those, or in all of a file's, which the IDE asks for
     on(target, query, ...)       another query, with the templates of that target
     compiled(path, label, n)     asked through `on`: the file's bytes, and its errors
 
@@ -76,7 +77,7 @@ class Embedded:
     def embedded(self, module: str, path: str, keys: list[tuple], made: list[dict]):
         spots = [(at, *spot) for at, each in enumerate(made) for spot in MARKER.findall(each["definition"])]
         if not spots:
-            return made, []
+            return made
         [reached] = yield [("reached",)]
         spots = [spot for spot in spots if [module, *keys[spot[0]]] in reached]
         answers = yield [("on", target, COMPILED, module, path, *keys[at]) for at, target, *_ in spots]
@@ -86,6 +87,21 @@ class Embedded:
             text = data.get((at, spot[1]))
             return spot[2].join(map(str, text.encode("latin-1"))) if text else "0" if text is None else spot[3] or "0"
 
-        return ([{**each, "definition": MARKER.sub(lambda spot, at=at: write(at, spot), each["definition"])}
-                 for at, each in enumerate(made)],
-                [error for (*_, empty), (_, errors) in zip(spots, answers) if not empty for error in errors])
+        return [{**each, "definition": MARKER.sub(lambda spot, at=at: write(at, spot), each["definition"])}
+                for at, each in enumerate(made)]
+
+    def compiled_errors(self, *path: str):
+        """A target whose marker has an `empty` can leave the declaration out, so its errors aren't any."""
+        if not self.probe:  # a shader has none in it
+            return []
+        [table] = yield [("table",)]
+        if path:
+            module, listed = yield [("module", *path), ("declarations", *path)]
+            reached = [(module, label, n) for label, n, _ in listed or ()]
+        else:
+            [reached] = yield [("reached",)]
+        keys = [(table["names"][module], label, n) for module, label, n in reached]
+        made = yield [("check", *key) for key in keys]
+        answers = yield [("on", target, COMPILED, module, *key) for (module, *_), key, each in zip(reached, keys, made)
+                         for target, _, empty in MARKER.findall((each or {}).get("definition", "")) if not empty]
+        return [error for _, errors in answers for error in errors]

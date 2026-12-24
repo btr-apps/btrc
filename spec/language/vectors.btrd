@@ -5,39 +5,39 @@
 // exact literal range/precision checks work automatically via @range and @precision.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
-@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuStored, gpuParam, gpuColor, IEquatable, IKey, IComparable)
 @range(-65504.0, 65504.0) @precision(11) @layout(2, 2)
 type f16;
 
 /// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
-@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey, IComparable)
 @range(-3.3895313892515355e38, 3.3895313892515355e38) @precision(8) @layout(2, 2)
 type bf16;
 
 // Generic SIMD lane vector and column-major matrix families.
 
 /// 2-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
 @components(2) @layout(2, 2)
 type Vec2<T : number>;
 
 /// 3-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
 @components(3) @layout(4, 4)
 type Vec3<T : number>;
 
 /// 4-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
 @components(4) @layout(4, 4)
 type Vec4<T : number>;
 
 /// 3x3 column-major matrix of a floating-point type `T`.
-@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit)
 @layout(12, 4)
 type Mat3<T : floating>;
 
 /// 4x4 column-major matrix of a floating-point type `T`.
-@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit)
 @layout(16, 4)
 type Mat4<T : floating>;
 
@@ -94,13 +94,26 @@ type Mat4<T : floating>;
 @is(gpuBuffer, readBuffer, gpuParam)
 type ReadBuffer<T : gpuElement>;
 
-/// Read-write GPU storage buffer of host-shareable elements `T`.
+/// Read-write GPU storage buffer of host-shareable elements `T`, or of atomic ones.
 @is(gpuBuffer, rwBuffer, gpuParam)
-type ReadWriteBuffer<T : gpuElement>;
+type ReadWriteBuffer<T : gpuStored>;
 
 /// Write-only GPU storage buffer of host-shareable elements `T`.
 @is(gpuBuffer, writeBuffer, gpuParam)
 type WriteBuffer<T : gpuElement>;
+
+/// An element of a `ReadWriteBuffer` or of `@shared` memory that threads change at the same time, with none of the
+/// changes lost: `bins[at].add(1)`. It has the functions of `Library.Core.Atomic`, and is used by nothing else: a copy
+/// would be another element. In host code its buffer is one of plain numbers.
+///
+/// Every target has `u32` and `i32`. `i64`, `u64` and `f32` are there with CUDA, and elsewhere they are an error of the
+/// build.
+@is(place, gpuStored) @layout(1, 1)
+type GpuAtomic<T : gpuAtomic>;
+
+/// The type of a `@shared` variable.
+@is(place)
+type SharedArray<T : gpuStored, N : Number>;
 
 // Vector and matrix constructors and scalar splats.
 
@@ -315,10 +328,10 @@ T readBufferGetI<T : gpuElement, I : integer>(ReadBuffer<T> buffer, I index) {
 }
 
 @irreducible("buffer[index]", precedence = 15) @lvalue
-T rwBufferGet<T : gpuElement>(ReadWriteBuffer<T> buffer, u32 index);
+T rwBufferGet<T : gpuStored>(ReadWriteBuffer<T> buffer, u32 index);
 
 @reducible("buffer[index]", precedence = 15) @overload
-T rwBufferGetI<T : gpuElement, I : integer>(ReadWriteBuffer<T> buffer, I index) {
+T rwBufferGetI<T : gpuStored, I : integer>(ReadWriteBuffer<T> buffer, I index) {
 	buffer[u32(index)]
 }
 
@@ -356,25 +369,59 @@ node GpuParameter;
 GpuParameter gpuReadBufferParam<E : gpuElement>(Type<ReadBuffer<E>> type, @declares Variable<ReadBuffer<E>> name);
 
 @irreducible("type name")
-GpuParameter gpuRwBufferParam<E : gpuElement>(Type<ReadWriteBuffer<E>> type, @declares Variable<ReadWriteBuffer<E>> name);
+GpuParameter gpuRwBufferParam<E : gpuStored>(Type<ReadWriteBuffer<E>> type, @declares Variable<ReadWriteBuffer<E>> name);
 
 @irreducible("type name")
 GpuParameter gpuWriteBufferParam<E : gpuElement>(Type<WriteBuffer<E>> type, @declares Variable<WriteBuffer<E>> name);
 
-@irreducible("type name")
+@irreducible("type name") @overload
 GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);
+
+/// The output of the vertex function, interpolated for this pixel: a struct with a `@position`. A call of the pixel function
+/// leaves it out.
+@irreducible("type name") @effect(gpuPixelOnly)
+GpuParameter gpuVertexOutputParam<T : gpuVertexOutput>(Type<T> type, @declares Variable<T> name);
+
+/// An element of a buffer that the call gives: the one at `Gpu.vertexIndex()`, or with `instance` the one at
+/// `Gpu.instanceIndex()`.
+///
+///     @gpu(vertex) public Vertex move(@vertexInput Point point, @vertexInput(instance) Sprite sprite) { ... }
+///     Gpu.call(move, points.argument(), sprites.argument())
+@irreducible("@vertexInput type name") @effect(gpuVertexOnly)
+GpuParameter gpuVertexInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
+
+@irreducible("@vertexInput(instance) type name") @contextual("instance") @effect(gpuVertexOnly)
+GpuParameter gpuInstanceInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
+
+/// The field of a vertex function's output that has the position of the vertex on the screen, before the division by its
+/// `w`. In the pixel function it's the position of the pixel, as `Gpu.pixelPosition()` gives it. The other fields are at
+/// most 15 numbers of 32 bits or vectors of them, which are interpolated between the three vertices of a triangle.
+///
+///     struct Vertex { @position f32x4 position; f32x2 uv; u32 layer; @flat f32x4 tint; }
+@irreducible("@position [[exported]] type name;")
+@derives(gpuVarying, grant = gpuVertexOutput, maxFields = 16, fields = "numbers of 32 bits and vectors of them")
+Member positionField(GpuExport exported, Type<Vec4<f32>> type, @declares Field<Vec4<f32>> name);
+
+/// A field that isn't interpolated: every pixel gets the one of its triangle's first vertex. An integer never is.
+@irreducible("@flat [[exported]] type name;")
+Member flatField<T : gpuVarying>(GpuExport exported, Type<T> type, @declares Field<T> name);
 
 /// GPU compute shader entry point (must return `void`; not callable from shader code).
 ///
 /// A GPU runs it in groups, whose size is `workgroup`, in columns, rows and layers: `@gpu(compute, workgroup = [8, 8, 1])`.
 /// A constant can stand there too. Without it, a group is a row of 64.
 @irreducible("@gpu(compute[[, workgroup = [x, y, z] ]]) [[exported]] result name(parameters, ...) { body ... }")
-@contextual("compute", "workgroup")
+@contextual("compute", "workgroup") @workgroup
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuVertexOnly, gpuPixelOnly, gpuEntry)
 Declaration gpuCompute(@constant Number<u16> x, @constant Number<u16> y, @constant Number<u16> z,
 	GpuExport exported, Type<void> result, @declares Function<void> name, GpuParameter parameters, @body Statement body);
 
-/// GPU vertex shader entry point (must return `f32x4`; not callable from shader code).
+/// GPU vertex shader entry point. It returns the position of the vertex, or a struct that has it in its `@position`.
+@irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
+Declaration gpuVertexStruct<T : gpuVertexOutput>(GpuExport exported, Type<T> result, @declares Function<T> name,
+	GpuParameter parameters, @body Statement body);
+
 @irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
 Declaration gpuVertex(GpuExport exported, Type<Vec4<f32>> result, @declares Function<Vec4<f32>> name,
@@ -425,9 +472,82 @@ u32 gpuInstanceIndex();
 @irreducible("Gpu.pixelPosition()") @contextual("Gpu", "pixelPosition") @effect(gpuPixelOnly)
 Vec4<f32> gpuPixelPosition();
 
-/// Workgroup execution and memory barrier inside a `@gpu(compute)` shader.
-@irreducible("workgroupBarrier()") @contextual("workgroupBarrier") @effect(gpuComputeOnly)
-void workgroupBarrier();
+/// Memory that the threads of one workgroup share: `@shared f32[64] tile;`. There is one for each workgroup, zero when
+/// the workgroup starts, so it stands in the body of the `@gpu(compute)` function itself. The variables of a function
+/// can take 16 KiB together. What one thread writes, another can read after the next `Gpu.waitForWorkgroup()`.
+/// An index that is out of range ends a run on the CPU with an error. On a GPU nothing checks it.
+@irreducible("@shared type name;") @workgroup(most = 16384) @effect(gpuComputeOnly)
+Statement sharedMemory<T : gpuStored, N : Number>(Type<FixedArray<T, N>> type,
+	@declares Variable<SharedArray<T, N>> name);
+
+@irreducible("memory[index]", precedence = 15) @lvalue
+T sharedElement<T : gpuStored, N : Number>(SharedArray<T, N> memory, u32 index);
+
+@reducible("memory[index]", precedence = 15) @overload
+T sharedElementI<T : gpuStored, N : Number, I : integer>(SharedArray<T, N> memory, I index) {
+	memory[u32(index)]
+}
+
+/// Each thread waits here until its whole workgroup has come. After it, each one sees what the others wrote before it, to
+/// `@shared` memory and to buffers. It says nothing about other workgroups.
+///
+/// Every thread has to come to it, as often as the others: it stands in the body of the `@gpu(compute)` function or in a
+/// loop there, not in an `if` or in another function, and nothing returns from such a function or leaves such a loop
+/// early. A loop that some threads go on with and others don't ends a run on the CPU with an error.
+@irreducible("Gpu.waitForWorkgroup();") @contextual("Gpu", "waitForWorkgroup") @workgroup(wait)
+@effect(gpuComputeOnly)
+Statement waitForWorkgroup();
+
+// What an atomic element can do. Each gives the value from just before, as in `Library.Core.Atomic`. They order nothing
+// else (their memory order is relaxed, which is all that WGSL has): another thread can see a later write to other memory
+// first. `Gpu.waitForWorkgroup()` is what orders memory within a workgroup, and between workgroups of one call nothing does.
+
+/// The value: `tally[at].get()`.
+@irreducible("place.name(none, ...)", precedence = 15) @arity(none, 0) @effect(gpuComputeOnly)
+T atomicGet<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, get) Field<T> name, T none);
+
+/// Writes a value.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+void atomicSet<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, set) Field<void> name, T value);
+
+/// Writes a value and gives the one from before.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+T atomicExchange<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, exchange) Field<T> name, T value);
+
+/// `trySet(expected, desired)` writes `desired` if the value is `expected`, and gives whether it was. It fails for no
+/// other reason.
+@irreducible("place.name(values, ...)", precedence = 15) @arity(values, 2) @effect(gpuComputeOnly)
+bool atomicTrySet<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, trySet) Field<bool> name, T values);
+
+/// Adds, and wraps around where the sum of whole numbers doesn't fit.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+T atomicAdd<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, add) Field<T> name, T value);
+
+/// Subtracts in the same way.
+@reducible("place.name(value)", precedence = 15)
+T atomicSub<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, sub) Field<T> name, T value) {
+	place.add(0 - value)
+}
+
+/// Keeps the lower of two numbers.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+T atomicMin<T : integer>(GpuAtomic<T> place, @memberOf(place, min) Field<T> name, T value);
+
+/// Keeps the higher of two numbers.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+T atomicMax<T : integer>(GpuAtomic<T> place, @memberOf(place, max) Field<T> name, T value);
+
+/// Keeps the bits that both numbers have.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+T atomicAnd<T : integer>(GpuAtomic<T> place, @memberOf(place, and) Field<T> name, T value);
+
+/// Keeps the bits that either number has.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+T atomicOr<T : integer>(GpuAtomic<T> place, @memberOf(place, or) Field<T> name, T value);
+
+/// Keeps the bits that only one of the numbers has.
+@irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
+T atomicXor<T : integer>(GpuAtomic<T> place, @memberOf(place, xor) Field<T> name, T value);
 
 /// Discards the current pixel inside a `@gpu(pixel)` shader.
 @irreducible("discardPixel()") @contextual("discardPixel") @effect(gpuPixelOnly)

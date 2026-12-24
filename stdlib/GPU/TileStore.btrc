@@ -597,7 +597,7 @@ class TileQueue {
 		}
 		for (i64 missing = self.pool.missingJobs(); missing > 0; missing -= 1) {
 			self.pool.addJob(1);
-			if (!self.jobs.add(self.pool, score < COMING_TILES ? JobPriority.Visible : JobPriority.Prefetch, score, self.lane, generation)) {
+			if (self.jobs.add(self.pool, score < COMING_TILES ? JobPriority.Visible : JobPriority.Prefetch, score, self.lane, generation).isNone) {
 				self.pool.addJob(-1);
 				return false;
 			}

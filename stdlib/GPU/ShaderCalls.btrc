@@ -35,8 +35,7 @@ class ReadyPipeline {
 /// An app makes the pipeline of a draw itself, since it says more than two functions do. `module` has the functions for
 /// it, and `bind` passes the arguments of each:
 ///
-///     desc.vertexShader = shaders.module(Gpu.call(corner, corners.argument(), place));
-///     ...
+///     GpuRenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(corner), shaders.module(shade)));
 ///     encoder.setRenderPipeline(pipeline.id);
 ///     shaders.bind(encoder, Gpu.call(corner, corners.argument(), place));
 ///     shaders.bind(encoder, Gpu.call(shade, picture.argument(), smooth.argument(), 0.5));
@@ -66,20 +65,20 @@ public class ShaderCalls {
 		}
 		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
 		u32x3 group = GpuArguments.workgroup(call);
-		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), slots(call));
+		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GpuArguments.flatFields(call));
 		switch (self.device.backend.kind) {
 			case GpuBackendKind.Metal:
-				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), null, name);
+				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), label = name);
 			case GpuBackendKind.WebGPU:
-				return ShaderModule(ShaderFormat.Wgsl, reflection, string.fromBytes(shader), null, name);
+				return ShaderModule(ShaderFormat.Wgsl, reflection, string.fromBytes(shader), label = name);
 			case GpuBackendKind.Cuda:
-				return ShaderModule(ShaderFormat.Cuda, reflection, string.fromBytes(shader), null, name);
+				return ShaderModule(ShaderFormat.Cuda, reflection, string.fromBytes(shader), label = name);
 			case GpuBackendKind.Vulkan:
 				return ShaderModule.fromEmbedded(ShaderFormat.Spirv, reflection, shader, name);
 			case GpuBackendKind.D3D12:
 				return ShaderModule.fromEmbedded(ShaderFormat.Dxil, reflection, shader, name);
 			case GpuBackendKind.Software:
-				return ShaderModule(ShaderFormat.Software, reflection, null, null, name, onCpu);
+				return ShaderModule(ShaderFormat.Software, reflection, label = name, cpu = onCpu);
 		}
 	}
 
