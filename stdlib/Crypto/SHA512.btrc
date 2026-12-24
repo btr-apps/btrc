@@ -1,6 +1,6 @@
 //! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
 
-import Library.Core.Bytes.{Bits, CodecOps, Hex};
+import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 
@@ -86,7 +86,7 @@ class SHA512Core {
 			throw InvalidArgumentError("SHA512 needs 80 words to work in");
 		}
 		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = CodecOps.readU64BE(src, offset + i * 8);
+			w[i] = Bytes.readU64BE(src, offset + i * 8);
 		}
 		for (i64 i = 16; i < SHA512_ROUNDS; i += 1) {
 			u64 early = w[i - 15];
@@ -176,11 +176,11 @@ class SHA512Core {
 			self.blockLen = 0;
 		}
 		self.block.fillRange(0, self.blockLen, 112 - self.blockLen);
-		CodecOps.writeU64BE(self.block, 112, bitsHi);
-		CodecOps.writeU64BE(self.block, 120, bitsLo);
+		Bytes.writeU64BE(self.block, 112, bitsHi);
+		Bytes.writeU64BE(self.block, 120, bitsLo);
 		self.compress(self.block, 0);
 		for (i64 i = 0; i < wordCount; i += 1) {
-			CodecOps.writeU64BE(out, i * 8, self.state[i]);
+			Bytes.writeU64BE(out, i * 8, self.state[i]);
 		}
 		self.reset();
 	}

@@ -98,7 +98,7 @@ void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
 	GpuBuffer indexes = c.dev.createBuffer(24, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST); try {
 		MemoryRange<u8> list = MemoryRange.allocate<u8>(24);
 		for (i64 i = 0; i < 6; i += 1) {
-			CodecOps.writeU32LE(list, i * 4, u32(i + 6));
+			Bytes.writeU32LE(list, i * 4, u32(i + 6));
 		}
 		indexes.writeBytes(0, list);
 		drawStarts(c, pipe, indexes);

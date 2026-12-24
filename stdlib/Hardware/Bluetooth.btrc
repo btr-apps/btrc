@@ -1,7 +1,8 @@
 //! Bluetooth Low Energy addresses, UUIDs, GATT characteristics, AD TLV parsing, `IBleTransport`, and `@closes` `BleDevice`.
 
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;
 import Library.Core.Text.UTF8;
 import Library.Hardware.BluetoothTables;
@@ -61,7 +62,7 @@ public struct BleAddress implements IFormattable {
 		if (raw.length != 6) {
 			throw InvalidArgumentError("BLE address must be exactly 6 bytes");
 		}
-		return BleAddress((u64(CodecOps.readU32BE(raw, 0)) << 16) | u64(CodecOps.readU16BE(raw, 4)), addressType);
+		return BleAddress((u64(Bytes.readU32BE(raw, 0)) << 16) | u64(Bytes.readU16BE(raw, 4)), addressType);
 	}
 
 	/// Parses a colon-delimited 6-byte BLE MAC string (`"AA:BB:CC:DD:EE:FF"`) with zero heap allocation.
@@ -343,7 +344,7 @@ public struct BleAdvPacket {
 		if (payloadLen < 6 || pdu.length - bodyStart < payloadLen) {
 			throw FormatError("truncated BLE advertising PDU");
 		}
-		u64 addrBits = (u64(CodecOps.readU16LE(pdu, bodyStart + 4)) << 32) | u64(CodecOps.readU32LE(pdu, bodyStart));
+		u64 addrBits = (u64(Bytes.readU16LE(pdu, bodyStart + 4)) << 32) | u64(Bytes.readU32LE(pdu, bodyStart));
 		BleAddressType addrType = (hdr.pduFlags & BLE_PDU_FLAG_TX_RANDOM) != 0 ? BleAddressType.Random : BleAddressType.Public;
 		BleAdvPacket pkt = BleAdvPacket(hdr, BleAddress(addrBits, addrType));
 		pkt.readEntries(copyBytes(pdu, bodyStart + 6, payloadLen - 6));
@@ -352,7 +353,7 @@ public struct BleAdvPacket {
 
 	/// Reads the entries in `bytes`, which stay in use as their data.
 	@mut private void readEntries(MemoryRange<u8> bytes) {
-		BinaryReader reader = BinaryReader(bytes, "truncated BLE AD TLV structure");
+		ByteReader reader = ByteReader(bytes, "truncated BLE AD TLV structure");
 		while (!reader.isEOF) {
 			i64 length = i64(reader.readU8());
 			if (length == 0) {
@@ -392,7 +393,7 @@ public struct BleAdvPacket {
 				if (data.length < 2) {
 					throw FormatError("BLE Manufacturer Specific Data requires at least 2 bytes");
 				}
-				self.manufacturerId = CodecOps.readU16LE(data, 0);
+				self.manufacturerId = Bytes.readU16LE(data, 0);
 				self.manufacturerData = data.sliceFrom(2);
 		}
 	}
@@ -402,13 +403,13 @@ public struct BleAdvPacket {
 			throw FormatError("BLE 16-bit Service UUID AD structure length must be even");
 		}
 		for (i64 i = 0; i < data.length; i += 2) {
-			self.serviceUuids.push(BleUuid.fromShort16(CodecOps.readU16LE(data, i)));
+			self.serviceUuids.push(BleUuid.fromShort16(Bytes.readU16LE(data, i)));
 		}
 	}
 
 	/// Encodes a sequence of `BleAdStructure` items into a raw BLE AD TLV payload.
 	public static MemoryRange<u8> encodeAdStructures(Vector<BleAdStructure> items) {
-		ByteBuffer buf = ByteBuffer();
+		ByteWriter buf = ByteWriter();
 		for s in items {
 			if (s.data.length > 254) {
 				throw InvalidArgumentError("BLE AD structure payload exceeds 254 bytes");

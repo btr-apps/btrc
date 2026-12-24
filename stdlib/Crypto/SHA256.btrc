@@ -1,6 +1,6 @@
 //! SHA256: FIPS 180-4 SHA-256 streaming and one-shot digest with zero-allocation `reset()`.
 
-import Library.Core.Bytes.{Bits, CodecOps, Hex};
+import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 
@@ -71,7 +71,7 @@ public class SHA256 implements IDigest {
 			throw InvalidArgumentError("SHA256 needs 64 words to work in");
 		}
 		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = CodecOps.readU32BE(src, offset + i * 4);
+			w[i] = Bytes.readU32BE(src, offset + i * 4);
 		}
 		for (i64 i = 16; i < SHA256_ROUNDS; i += 1) {
 			u32 early = w[i - 15];
@@ -162,10 +162,10 @@ public class SHA256 implements IDigest {
 			self.blockLen = 0;
 		}
 		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
-		CodecOps.writeU64BE(self.block, 56, totalBits);
+		Bytes.writeU64BE(self.block, 56, totalBits);
 		self.compress(self.block, 0);
 		for (i64 i = 0; i < 8; i += 1) {
-			CodecOps.writeU32BE(out, i * 4, self.state[i]);
+			Bytes.writeU32BE(out, i * 4, self.state[i]);
 		}
 		self.reset();
 	}

@@ -1,7 +1,7 @@
 //! VulkanFrames: submits command buffers from a ring of reusable slots. Each slot keeps its command
 //! pool, fence and push constant memory until the GPU has finished with them.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FrameClock;
 import Library.GPU.RawVulkan;
@@ -213,7 +213,7 @@ class VkSubmitQueue {
 		VkSemaphoreArray signalArray = VkSemaphoreArray(1);
 		MemoryRange<u8> stages = MemoryRange.allocate<u8>(VK_MAX_ACQUIRE_WAITS * 4);
 		for (i64 i = 0; i < VK_MAX_ACQUIRE_WAITS; i += 1) {
-			CodecOps.writeU32LE(stages, i * 4, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+			Bytes.writeU32LE(stages, i * 4, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		}
 		VkSubmitInfo si = VkSubmitInfo();
 		si.setSType(VK_STYPE_SUBMIT_INFO);
@@ -316,9 +316,9 @@ class VkSubmitQueue {
 			throw PlatformError("vkGetQueryPoolResults", status);
 		}
 		u64 mask = self.gpu.timestampBits >= 64 ? ~u64(0) : (u64(1) << u64(self.gpu.timestampBits)) - 1;
-		u64 started = CodecOps.readU64LE(self.timestamps, 0) & mask;
+		u64 started = Bytes.readU64LE(self.timestamps, 0) & mask;
 		// The counter may have wrapped around while the commands ran.
-		u64 ran = (CodecOps.readU64LE(self.timestamps, VK_TIMESTAMP_BYTES) - started) & mask;
+		u64 ran = (Bytes.readU64LE(self.timestamps, VK_TIMESTAMP_BYTES) - started) & mask;
 		f64 startedNs = f64(started) * self.gpu.limits.timestampPeriodNs;
 		self.finishTimes.record(slot.ticket, self.clock.place(slot.submittedNs, startedNs, startedNs + f64(ran) * self.gpu.limits.timestampPeriodNs, Clock.monotonicNanos()));
 	}
