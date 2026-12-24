@@ -216,24 +216,6 @@ class MetalInvocationBridge {
 		return (utf8 != null && !utf8.isEmpty) ? utf8 : fallback;
 	}
 
-	/// The system's GPU, or null if there is none. The function that gives it is C in a header for Objective-C, which
-	/// can't be bound, so a new layer tells it.
-	static MtlObject? acquireSystemDefaultDevice() {
-		MtlObject? cls = objc_lookUpClass("CAMetalLayer");
-		MtlObject? layer = cls == null ? null : NSObject_valueForKey(cls, MetalInvocationBridge.makeNSString("new"));
-		if (layer == null) {
-			return null;
-		}
-		NSInvocation release = MetalInvocationBridge.makeInvocation("v@:", "release");
-		NSInvocation_setTarget(release, layer);
-		try {
-			NSInvocation_invoke(release);
-		} finally {
-			NSInvocation_setTarget(release, null);
-		}
-		return CAMetalLayer_preferredDevice(layer);
-	}
-
 	@inline @realtime static bool threadgroupExceedsLimit(i32 x, i32 y, i32 z, u64 maxTg) {
 		if (x <= 0 || y <= 0 || z <= 0 || maxTg == 0) {
 			return true;

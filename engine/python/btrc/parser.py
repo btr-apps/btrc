@@ -27,7 +27,7 @@ Tokens are numbered from the start of the declaration the tree belongs to, so a 
 doesn't change when the code before it does.
 """
 
-from .lexer import ALONE, CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
+from .lexer import ALONE, BRACKETS, CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
 from .loader import LITERAL, ONE, REPEAT, TYPE, VALUE, Language, a, part_parameters
 from .reader import Feature, LanguageError
 
@@ -475,7 +475,7 @@ class Parser:
                 if self.word() != separator:
                     break
                 self.position, self.taken = self.position + 1, 0
-                if self.ends(literals):
+                if self.ends(literals) and BRACKETS.get(self.word(), 0) > 0:  # only a list in brackets ends with one
                     first = steps[0]
                     self.fail(f"'{first[1]}'" if first[0] == LITERAL else self.expected_of(first[1]))
         finally:
