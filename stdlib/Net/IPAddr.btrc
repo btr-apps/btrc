@@ -5,7 +5,6 @@ import Library.Core.Bytes.{ASCII, Bytes, Hex};
 
 const i64 MAX_PORT_DIGITS = 5;
 const i32 MAX_PORT = 65535;
-const i64 HEX_U64_MAX_CHARS = 16;
 const i64 IPV4_OCTETS = 4;
 const i64 IPV4_MAX_OCTET_DIGITS = 3;
 const i64 MAX_IPV4_OCTET = 255;
@@ -29,22 +28,6 @@ u16? tryParsePortStrict(string portStr) {
 		return null;
 	}
 	return u16(acc);
-}
-
-/// Formats `val` as minimal lowercase hexadecimal without leading zeros (`0` formats as `"0"`).
-string formatHexTrimmed(u64 val) {
-	if (val == 0) {
-		return "0";
-	}
-	MemoryRange<u8> buf = MemoryRange.allocate<u8>(HEX_U64_MAX_CHARS);
-	i64 pos = HEX_U64_MAX_CHARS;
-	u64 rem = val;
-	while (rem > 0) {
-		pos -= 1;
-		buf[pos] = Hex.encodeNibbleLower(u8(rem & 0x0F));
-		rem >>= 4;
-	}
-	return string.fromBytes(buf.slice(pos, HEX_U64_MAX_CHARS - pos));
 }
 
 /// Immutable 4-byte IPv4 value address (`a.b.c.d`).
@@ -302,7 +285,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 			if (i > 0 && !(bestStart >= 0 && i == bestStart + bestLen)) {
 				sb.append(":");
 			}
-			sb.append(formatHexTrimmed(u64(self.group(i))));
+			sb.append(Hex.encodeNumber(u64(self.group(i))));
 			i += 1;
 		}
 		return sb.toString();

@@ -1,6 +1,6 @@
 //! Hex: RFC 4648 base16 encoding and decoding with branchless constant-time nibble conversion.
 
-import Library.Core.Bytes.ASCII;
+import Library.Core.Bytes.{ASCII, Bits};
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -57,6 +57,16 @@ public class Hex {
 	/// Encodes `data` into an uppercase hexadecimal string.
 	public static string encodeUpper(MemoryRange<u8> data) {
 		return Hex.encode(data, true);
+	}
+
+	/// `value` as a hexadecimal number in lowercase, without zeros before it: 255 is `ff`, and 0 is `0`.
+	public static string encodeNumber(u64 value) {
+		i64 count = value == 0 ? 1 : 16 - Bits.clz64(value) / 4;
+		MemoryRange<u8> digits = MemoryRange.allocate<u8>(count);
+		for (i64 i = 0; i < digits.length; i += 1) {
+			digits[i] = Hex.encodeNibbleLower(u8((value >> u64((count - 1 - i) * 4)) & 0x0F));
+		}
+		return string.fromBytes(digits);
 	}
 
 	/// Decodes a hexadecimal string into raw bytes, throwing `FormatError` on odd length or invalid digits.

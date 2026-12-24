@@ -78,7 +78,6 @@ const u8 COFF_SYM_CLASS_EXTERNAL = 2;
 /// by more than this.
 const i64 MAX_SYMBOL_SHARING = 4;
 
-const i64 HEX_U64_MAX_CHARS = 16;
 
 /// Detected executable or shared-library container format.
 public enum BinaryFormat : i32 { Unknown = 0, Elf64 = 1, MachO64 = 2, PeCoff = 3 }
@@ -596,21 +595,6 @@ public struct SymbolResolver {
 	/// Number of indexed symbols.
 	@inline @realtime @range(min = 0) public i64 length { get => self.sorted.length; }
 
-	private static string formatHexU64(u64 val) {
-		if (val == 0) {
-			return "0";
-		}
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(HEX_U64_MAX_CHARS);
-		i64 pos = HEX_U64_MAX_CHARS;
-		u64 v = val;
-		while (v > 0) {
-			pos -= 1;
-			buf[pos] = Hex.encodeNibbleLower(u8(v & 0x0F));
-			v >>= 4;
-		}
-		return string.fromBytes(buf.slice(pos, HEX_U64_MAX_CHARS - pos));
-	}
-
 	/// Finds the matching `SymbolEntry` covering virtual instruction `address` in O(log N), or `null` if unmatched.
 	public SymbolEntry? findEntry(u64 address) {
 		i64 n = self.sorted.length;
@@ -665,6 +649,6 @@ public struct SymbolResolver {
 			return null;
 		}
 		u64 delta = address - sym.address;
-		return delta == 0 ? sym.name : f"{sym.name}+0x{SymbolResolver.formatHexU64(delta)}";
+		return delta == 0 ? sym.name : f"{sym.name}+0x{Hex.encodeNumber(delta)}";
 	}
 }
