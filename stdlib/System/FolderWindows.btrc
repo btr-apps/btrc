@@ -2,7 +2,6 @@
 
 import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.ByteWriter;
-import Library.Core.Errors.ErrorCodes;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
@@ -20,9 +19,9 @@ const u32 PRIVATE_FILE_MODE = 0o600;
 
 /// What a folder has in it. A link to a folder counts as a folder here, too.
 struct WinEntry {
-	string name;
-	bool isFolder;
-	bool isLink;
+	const string name;
+	const bool isFolder;
+	const bool isLink;
 
 	WinEntry(string name, bool isFolder, bool isLink) {
 		self.name = name;
@@ -33,8 +32,8 @@ struct WinEntry {
 
 /// An open folder. What is in it is listed, opened and removed through the folder itself and never by a path. So it doesn't matter
 /// whether a path leads there at all, or whether something else renames the folder or puts a link in its place meanwhile.
-class WinFolder {
-	private WinHandle handle;
+struct WinFolder {
+	private const WinHandle handle;
 
 	private WinFolder(@closes WinHandle handle) {
 		self.handle = handle;
@@ -93,7 +92,7 @@ class WinFolder {
 		try {
 			return WinFolder.of(self.openEntry(name, WinFolder.access()));
 		} catch (PlatformError e) {
-			if (winIsMissing(e)) {
+			if (e.kind == ErrorKind.NotFound) {
 				return null;
 			}
 			throw e;
@@ -146,7 +145,7 @@ class WinFolder {
 				entry.close();
 			}
 		} catch (PlatformError e) {
-			if (winIsMissing(e)) {
+			if (e.kind == ErrorKind.NotFound) {
 				return false;
 			}
 			throw e;
@@ -172,7 +171,7 @@ class WinFolder {
 		try {
 			winRemoveOpen(self.openEntry(name, winRemoveAccess()), id, name);
 		} catch (PlatformError e) {
-			if (!winIsMissing(e)) {
+			if (e.kind != ErrorKind.NotFound) {
 				throw e;
 			}
 		}
@@ -224,7 +223,7 @@ void winRemoveEntry(string path, FileId? id = null) {
 	try {
 		winRemoveOpen(winOpenEntry(path, winRemoveAccess(), winDefaultShareMode()), id, path);
 	} catch (PlatformError e) {
-		if (!winIsMissing(e)) {
+		if (e.kind != ErrorKind.NotFound) {
 			throw e;
 		}
 	}
@@ -275,10 +274,6 @@ bool winTakeName(WinHandle handle, string to) {
 /// Like `winTakeName`, for older systems. It fails while another program has the file `to` open.
 void winMove(string from, string to) {
 	MoveFileExW(widePath(from), widePath(to), u32(MOVEFILE_REPLACE_EXISTING() | MOVEFILE_WRITE_THROUGH()));
-}
-
-bool winIsMissing(PlatformError e) {
-	return errorFacts(ErrorPlatform.Windows, e.code).kind == ErrorKind.NotFound;
 }
 
 /// A folder that is being emptied, and what is left to remove in it.

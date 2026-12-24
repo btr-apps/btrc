@@ -390,7 +390,8 @@ class CReader:
 
 
 def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set[str], named: set[str],
-               seen: list[bind_pp.Source], type_ranges: dict, bool_type: str, statements: dict | None = None) -> CReader:
+               seen: list[bind_pp.Source], type_ranges: dict, bool_type: str,
+               statements: dict | None = None) -> CReader:
     """Reads the headers of a binding as its C file includes them. If one isn't C, or doesn't have what is `wanted`, all
     are read as Objective-C too. `named` are macros that a value may be. `seen` gets the sources that were read, and
     `statements` the tokens of each name's declaration."""
@@ -400,7 +401,8 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         seen.append(made)
         return made
 
-    left, others, text, words = list(files), [], source(files), conv.syntax_union(*OBJC)
+    left, others, text = list(files), [], source(files)
+    words = conv.syntax_union(*OBJC) if not any(path for *_, path in files) else frozenset()  # declarations are C
     while found := text.having(words) or words and text.error and set(range(1, len(left) + 1)):
         others += [each for line, each in enumerate(left, 1) if line in found]
         left = [each for line, each in enumerate(left, 1) if line not in found]

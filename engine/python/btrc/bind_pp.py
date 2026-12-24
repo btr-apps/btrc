@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .bind_report import check_lit
 from .bind_scan import C_TOKEN
-from .conventions import Convention
+from .conventions import BindingError, Convention
 
 MANIFEST = "btrc.toml"  # the name of the lines that include the headers
 
@@ -44,7 +44,10 @@ def words(conv: Convention) -> str:
 
 def rows(path: str) -> list[str]:
     """What `btrc-build bind` wrote: a library's declarations, one for each name."""
-    return [*map(str, tomllib.loads(Path(path).read_text()).values())]
+    try:
+        return [*map(str, tomllib.loads(Path(path).read_text()).values())]
+    except ValueError as err:
+        raise BindingError("E0144", f"{Path(path).name}: {err}") from None
 
 
 def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:

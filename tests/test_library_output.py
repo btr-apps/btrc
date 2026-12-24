@@ -156,7 +156,7 @@ class LibraryOutput(unittest.TestCase):
         made, uses = self.library("shared"), self.root / "Uses"
         uses.mkdir()
         shutil.copy(made / "Dsp.h", uses)
-        for name, text in (("package.btrd", "package Uses;\n\ndependency Library.Core;\n"), ("btrc.toml", OPENS),
+        for name, text in (("btrc.toml", OPENS + "\n" + manifest("Uses", "Library.Core")),
                            ("Program.btrc", PROGRAM), ("names.h", NAMES)):
             (uses / name).write_text(text)
         with contextlib.redirect_stdout(io.StringIO()):

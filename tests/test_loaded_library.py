@@ -15,6 +15,7 @@ from pathlib import Path
 
 from test_build import build
 from btrc import cli
+from manifests import manifest, tables
 
 HEADER = """typedef struct Shape Shape;
 typedef void (*ShapeFunction)(void);
@@ -154,8 +155,8 @@ class LoadedLibrary(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         self.package, self.include = self.root / "Shapes", self.root / "Shapes" / "include"
         self.include.mkdir(parents=True)
-        for name, text in (("package.btrd", "package Shapes;\n\ndependency Library.Core;\n"),
-                           ("btrc.toml", LOAD + BINDING + TABLE), ("shapes.btrd", HANDLES), ("Program.btrc", PROGRAM),
+        for name, text in (("btrc.toml", LOAD + BINDING + TABLE + "\n" + manifest("Shapes", "Library.Core")),
+                           ("shapes.btrd", HANDLES), ("Program.btrc", PROGRAM),
                            ("include/shapes.h", HEADER)):
             (self.package / name).write_text(text)
         self.bind()
@@ -166,9 +167,9 @@ class LoadedLibrary(unittest.TestCase):
     def build(self):
         return build(self.package, self.root / "store", jobs=1)
 
-    def says(self, manifest: str) -> list[str]:
+    def says(self, text: str) -> list[str]:
         """What the build says about a manifest."""
-        (self.package / "btrc.toml").write_text(manifest)
+        tables(self.package, text)
         return [str(each) for each in self.build().diagnostics]
 
     def library(self, folder: str, text: str = LIBRARY) -> Path:
@@ -220,7 +221,7 @@ void main() {
 
     def test_what_a_program_cannot_open(self):
         (self.package / "Program.btrc").write_text("void main() {\n}\n")
-        for manifest, message in (
+        for text, message in (
                 (LOAD + BINDING.replace('"SHAPE_KIND"', '"shape_total"'),
                  "'shape_total' is a variable, and a program can open only the functions of a library"),
                 (LOAD + BINDING + TABLE.replace('"Shape"', '"Circle"'),
@@ -230,10 +231,10 @@ void main() {
                 (LOAD + BINDING + TABLE.replace("shape_turn", "shape_away"),
                  "symbol 'shape_away' not found in declared headers/sources")):
             with self.subTest(message):
-                (self.package / "btrc.toml").write_text(manifest)
+                tables(self.package, text)
                 if "away" not in message:
                     self.bind()
-                self.assertIn(message, "\n".join(self.says(manifest)))
+                self.assertIn(message, "\n".join(self.says(text)))
 
     def test_what_is_wrong_with_a_library_is_an_error_with_its_line(self):
         wrong = [

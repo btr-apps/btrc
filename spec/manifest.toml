@@ -43,9 +43,6 @@ version = "{version}"
 
 # What a btrc.lock says. btrc-build writes the packages that came from a repository, with the commit that the version
 # stood for and the hash of the files.
-[lock.bindings]
-"*" = "{text}"
-
 [[lock.packages]]
 "name!" = "{package}"
 "git!" = "{repository}"

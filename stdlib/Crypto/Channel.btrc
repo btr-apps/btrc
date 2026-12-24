@@ -17,7 +17,7 @@
 //! succeeds once in a million times. That holds for one attempt. Someone in the middle sees the codes before the users do and can break
 //! off every attempt whose codes differ, so a program that tried again by itself would hand them as many attempts as they like.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{ByteWriter, Bytes};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
@@ -136,17 +136,11 @@ public class ChannelHandshake {
 	}
 
 	private static MemoryRange<u8> join(Vector<MemoryRange<u8>> parts) {
-		i64 length = 0;
+		ByteWriter all = ByteWriter();
 		for part in parts {
-			length += part.length;
+			all.writeBytes(part);
 		}
-		MemoryRange<u8> all = MemoryRange.allocate<u8>(length);
-		i64 at = 0;
-		for part in parts {
-			all.copyRange(at, part, 0, part.length);
-			at += part.length;
-		}
-		return all;
+		return all.toMemoryRange();
 	}
 
 	/// The initiator's first message.

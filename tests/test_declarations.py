@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from btrc import cli
+from manifests import manifest, tables
 
 HEADER = """#ifndef BAND_H
 #define BAND_H
@@ -83,19 +84,19 @@ class Declarations(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         self.package = self.root / "Band"
         self.package.mkdir()
-        (self.package / "package.btrd").write_text("@native\npackage Band;\n\ndependency Library.Core;\n")
+        (self.package / "btrc.toml").write_text(manifest("Band", "Library.Core", native=True))
         (self.package / "band.h").write_text(HEADER)
         self.file = self.package / "band.toml"
 
-    def bind(self, manifest: str = MANIFEST) -> tuple[int, str]:
-        (self.package / "btrc.toml").write_text(manifest)
+    def bind(self, text: str = MANIFEST) -> tuple[int, str]:
+        tables(self.package, text)
         said = io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             status = cli.main(["bind", str(self.package), "--store", str(self.root / "store")])
         return status, said.getvalue()
 
-    def rows(self, manifest: str = MANIFEST) -> dict[str, str]:
-        status, said = self.bind(manifest)
+    def rows(self, text: str = MANIFEST) -> dict[str, str]:
+        status, said = self.bind(text)
         self.assertEqual(status, 0, said)
         rows = tomllib.loads(self.file.read_text())
         self.assertEqual(said, f"{self.file}: {len(rows)} declarations\n")

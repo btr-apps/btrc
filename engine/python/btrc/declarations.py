@@ -10,7 +10,6 @@ from pathlib import Path
 from . import bind_eval, bind_gen, conventions, jobs, toolchain
 from .build import executable_on_path
 from .run import BuildError, describe
-from .store import digest
 
 
 def words(part) -> set[str]:
@@ -108,6 +107,13 @@ def joined(statement: tuple, names: list[str]) -> str:
     return text
 
 
+def from_file(name: str, read: dict[Path, str]) -> str:
+    """The hash of the header with this name, among the files that were read."""
+    ends = {path: "/" + re.sub(r"\.framework/(Versions/\w+/)?Headers/", "/", path.as_posix()) for path in read}
+    paths = sorted((path for path, text in ends.items() if text.endswith(f"/{name}")), key=lambda path: len(path.parts))
+    return f" (SHA-256 {read[paths[0]]})" if paths else ""
+
+
 def version(files: list[str]) -> str:
     """What pkg-config says about a library with one of these files, if it knows the library by that name."""
     names = [re.split(r"\.(?=[a-z])", file)[0].removeprefix(lib) for file in files for lib in ("", "lib")]
@@ -124,28 +130,38 @@ def bind(workspace) -> dict[str, tuple[str, dict[str, str]]]:
     manifest, libraries = workspace.query(("manifest", root)), workspace.query(("libraries", root))
     if wrong := manifest["diagnostics"] + libraries["diagnostics"]:
         raise BuildError("E0144", "\n".join(describe(*each) for each in wrong))
+    if run.inputs.cc is None:
+        raise BuildError("E0147", f"{run.no_compiler()}, and it reads the headers")
     surface = conventions.load_surface(run.language)
     system = bind_gen.active_os(surface, run.target_name)
-    loaded = jobs.language(base := {**run.base, "target": system})
-    for entry in manifest["data"].get("native", {}).get("bindings", ()):
-        if "declarations" not in entry or system not in entry.get("os", [system]):
+    loaded = jobs.language({**run.base, "target": system})
+    active, _, _, wrong = bind_gen.parse_manifest(root, manifest["data"], system, surface)
+    if wrong:
+        raise BuildError("E0144", describe(*wrong[0]))
+    here = [each for each in manifest["data"].get("native", {}).get("bindings", ()) if system in (
+        each.get("os") or [system])]
+    for entry, whole in zip(here, active):
+        if "declarations" not in whole:
             continue
-        whole, before = bind_gen.entry_on(entry, system), {}
-        found, convs, _, wrong = bind_gen.resolve_inputs(root, whole, loaded)
+        del whole["declarations"]
+        whole["include-dirs"] = [*whole.get("include-dirs", ()), *libraries["includes"].get(entry["module"], ())]
+        found, convs, _, wrong, other = bind_gen.resolve_inputs(root, whole, loaded, system)
         if wrong:
             raise BuildError("E0144", describe(*wrong[0]))
-        conv, unit = bind_gen.read_unit({
-            **base, "module": entry["module"], "conventions": whole["conventions"], "files": found, "conv_files": convs,
-            "search_dirs": [os.path.join(root, each) for each in whole.get("include-dirs", ())], "flags": run.flags,
-            "quote_dirs": [root] if whole.get("header") else []}, loaded, surface, statements=(tokens := {}))
+        read, before = {}, {}
+        job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)
+        try:
+            conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
+        except conventions.BindingError as error:
+            raise BuildError(error.code, str(error)) from None
         stated = {name: tuple(each) for name, each in tokens.items()}
         for part in (entry, entry.get("on", {}).get(system, {})):
             if "declarations" not in part:
                 continue
             rows = declared(conv, unit, stated, surface.part("module", "cConstant"), whole if before else entry,
                             words([entry.get("symbols", []), entry.get("on", {})]))
-            source = " and ".join(f"{name} (SHA-256 {digest(Path(real).read_bytes())})" for name, _, real in found
-                                  if name in (*part.get("sdk-header", ()), *part.get("header", ())))
+            source = " and ".join(name + from_file(name, read) for name in (*part.get("sdk-header", ()),
+                                                                            *part.get("header", ())))
             source += version(libraries["files"].get(entry["module"], []))
             files[os.path.join(root, part["declarations"][0])] = (
                 f"# `btrc-build bind` wrote this file from {source}. Don't edit it.\n",
