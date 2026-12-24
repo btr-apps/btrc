@@ -25,10 +25,6 @@ const i64 LOD_STAGE_SCORE_STRIDE = 100000;
 	return Math.max(1, i64(Math.ceil(px)));
 }
 
-@inline @realtime @range(min = 0) i64 notNegative(i64 count) {
-	return count >= 0 ? count : 0;
-}
-
 /// What was asked for, and when. A request is out of date if stale work was canceled since, or if the item was given
 /// a payload directly.
 struct LodRequest {
@@ -102,9 +98,9 @@ public class LodRefinery<T> {
 	Vector<LodTask<T>> tasks;
 	public i64 generation { get; private set; } = 0;
 	i64 directSeq = 0;
-	i64 scheduledTotal = 0;
-	i64 committedTotal = 0;
-	i64 staleDroppedTotal = 0;
+	public i64 scheduledCount { get; private set; } = 0;
+	public i64 committedCount { get; private set; } = 0;
+	public i64 staleDroppedCount { get; private set; } = 0;
 	public bool isClosed { get; private set; } = false;
 
 	/// Jobs in `lane` of `group` make the payloads. Without a group, or on a system without threads, `drainCompleted` does it.
@@ -139,10 +135,6 @@ public class LodRefinery<T> {
 	@inline @realtime public static i64 targetPhysicalPixels(f64 logicalExtent, f64 zoom, f64 backingScale) {
 		return lodTargetPhysicalPixels(logicalExtent, zoom, backingScale);
 	}
-
-	@inline @realtime @range(min = 0) public i64 scheduledCount { get => notNegative(self.scheduledTotal); }
-	@inline @realtime @range(min = 0) public i64 committedCount { get => notNegative(self.committedTotal); }
-	@inline @realtime @range(min = 0) public i64 staleDroppedCount { get => notNegative(self.staleDroppedTotal); }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -206,7 +198,7 @@ public class LodRefinery<T> {
 		} else if (!worker.add(score, request, producer)) {
 			return false;
 		}
-		self.scheduledTotal += 1;
+		self.scheduledCount += 1;
 		return true;
 	}
 
@@ -243,7 +235,7 @@ public class LodRefinery<T> {
 				if (self.place(pool, slot, loading, result.payload)) {
 					applied += 1;
 				} else {
-					self.staleDroppedTotal += 1;
+					self.staleDroppedCount += 1;
 				}
 			}
 		}
@@ -263,7 +255,7 @@ public class LodRefinery<T> {
 				if (placed) {
 					applied += 1;
 				} else {
-					self.staleDroppedTotal += 1;
+					self.staleDroppedCount += 1;
 				}
 			}
 		}
@@ -278,7 +270,7 @@ public class LodRefinery<T> {
 				return slot;
 			}
 		}
-		self.staleDroppedTotal += 1;
+		self.staleDroppedCount += 1;
 		return -1;
 	}
 
@@ -286,7 +278,7 @@ public class LodRefinery<T> {
 	private bool place(SlotPool<T> pool, i64 slot, u32 loading, T payload) {
 		bool isPlaced = pool.commit(slot, loading, payload);
 		if (isPlaced) {
-			self.committedTotal += 1;
+			self.committedCount += 1;
 		}
 		return isPlaced;
 	}

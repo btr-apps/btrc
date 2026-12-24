@@ -30,6 +30,7 @@ BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "r
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
+WRITTEN = ("spelled", "identifier")  # and what every type has besides its named templates
 OF_HELPER = ("n", "fields", "size", "offset", "count")  # and those of a helper that is written for a type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
 
@@ -131,7 +132,7 @@ class Emit:
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
             + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares)
+            + ("enclosing",) * ("Variable" in feature.declares) + ("kept",) * bool(feature.annotation("workgroup"))
             + ("enclosing", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
@@ -141,6 +142,8 @@ class Emit:
         self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
                       for name, text in emit.named.items()}
         self.around = [(index, self.named[name]) for index, name in enumerate(AROUND) if name in self.named]
+        # Whether each use has a number of its own, for the names in the lines that it puts before its statement.
+        self.numbered = self.mutating or any(slot.name == "n" for index, each in self.around for slot in each.slots)
         self.includes = includes(written)
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead, and one that a
@@ -337,8 +340,12 @@ class Target:
             exact = sum(1 for w in whens if all(str(v) in self.language.types for v in w.values[1:]))
             return (0, -exact, -len(whens) - mut)
 
-        made: list[Emit] = []
-        for each in sorted(written, key=rank):
+        made, ordered = [], sorted(written, key=rank)
+        for at, each in reversed([*enumerate(ordered, 1)]):
+            rest = next((later for later in ordered[at:] if later.all("emit") and each.narrows(later)), None)
+            if rest is not None and each.all("emit"):
+                each.only("emit").follow(rest.only("emit"))
+        for each in ordered:
             made.append(Emit(self, owner, each, list(made), own))
         if (made[-1].when or made[-1].mutating) and not self.partial:
             raise LanguageError(f"{written[-1].where}: every template of '{owner.name}' has a @when, and one must "
@@ -380,7 +387,8 @@ class Target:
                 continue
             if slot.named in ("before", "after") and isinstance(feature, Feature) and slot.name in feature.by_name:
                 continue
-            for type in types.get(slot.name, []) if slot.named and slot.named not in self.type_helpers else []:
+            own = slot.named in (None, "", *WRITTEN, *self.type_helpers)
+            for type in [] if own else types.get(slot.name, []):
                 if type.name in self.types and slot.named not in self.types[type.name][0].named:
                     raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")
         return made

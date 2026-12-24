@@ -3,16 +3,23 @@
 
 // 16-bit float types stored as `uint16_t` with strict-aliasing-safe IEEE-754 RNE helpers.
 
-@emit("uint16_t", suffix = "f", digits = "3", exact = "5", parse = "strtof", hash = "btrc__hash_f16__") @include("stdint.h")
+@emit("uint16_t", suffix = "f", min = "0xFBFF", max = "0x7BFF", digits = "3", exact = "5", parse = "strtof", hash = "btrc__hash_f16__") @include("stdint.h")
 type f16;
 
-@emit("uint16_t", suffix = "f", digits = "2", exact = "4", parse = "strtof", hash = "btrc__hash_bf16__") @include("stdint.h")
+@emit("uint16_t", suffix = "f", min = "0xFF7F", max = "0x7F7F", digits = "2", exact = "4", parse = "strtof", hash = "btrc__hash_bf16__") @include("stdint.h")
 type bf16;
 
 @emit("btrc__f16_to_f32__",
 	helpers = "static inline float btrc__f16_to_f32__(uint16_t h__) {{\n\tuint32_t sign__ = ((uint32_t)h__ & 0x8000U) << 16;\n\tuint32_t exp__ = ((uint32_t)h__ >> 10) & 0x1FU;\n\tuint32_t mant__ = (uint32_t)h__ & 0x03FFU;\n\tuint32_t out__ = 0;\n\tif (exp__ == 0U) {{\n\t\tif (mant__ == 0U) {{\n\t\t\tout__ = sign__;\n\t\t}} else {{\n\t\t\tint e__ = -14;\n\t\t\twhile ((mant__ & 0x0400U) == 0U) {{\n\t\t\t\tmant__ = mant__ << 1;\n\t\t\t\te__ = e__ - 1;\n\t\t\t}}\n\t\t\tout__ = sign__ | ((uint32_t)(e__ + 127) << 23) | ((mant__ & 0x03FFU) << 13);\n\t\t}}\n\t}} else if (exp__ == 31U) {{\n\t\tout__ = sign__ | (mant__ == 0U ? 0x7F800000U : (0x7FC00000U | (mant__ << 13)));\n\t}} else {{\n\t\tout__ = sign__ | ((exp__ + 112U) << 23) | (mant__ << 13);\n\t}}\n\tfloat f__ = 0.0f;\n\tmemcpy(&f__, &out__, sizeof f__);\n\treturn f__;\n}}")
 @include("stdint.h", "string.h")
 helper f16ToF32;
+
+// The color of a pixel function in 32-bit numbers.
+@when(T, f16) @emit("{helper.f16ToF32}") helper gpuWide<T>;
+@when(T, floating) @emit("(float)") helper gpuWide<T>;
+@emit("(int32_t)") @include("stdint.h") helper gpuWide<T>;
+@when(T, floating) @emit("float") helper gpuLane<T>;
+@emit("int32_t") @include("stdint.h") helper gpuLane<T>;
 
 @emit("btrc__f32_to_f16__",
 	helpers = "static inline uint16_t btrc__f32_to_f16__(float f__) {{\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, &f__, sizeof bits__);\n\tuint16_t sign__ = (uint16_t)((bits__ >> 16) & 0x8000U);\n\tint exp__ = (int)((bits__ >> 23) & 0xFFU) - 127;\n\tuint32_t mant__ = bits__ & 0x007FFFFFU;\n\tif (exp__ == 128) {{\n\t\treturn mant__ == 0U ? (uint16_t)(sign__ | 0x7C00U) : (uint16_t)(sign__ | 0x7E00U | (uint16_t)(mant__ >> 13));\n\t}}\n\tif (exp__ > 15) {{\n\t\treturn (uint16_t)(sign__ | 0x7C00U);\n\t}}\n\tif (exp__ < -25) {{\n\t\treturn sign__;\n\t}}\n\tif (exp__ < -14) {{\n\t\tuint32_t m__ = mant__ | 0x00800000U;\n\t\tint shift__ = -1 - exp__;\n\t\tuint32_t half__ = 1U << (shift__ - 1);\n\t\tuint32_t rem__ = m__ & ((1U << shift__) - 1U);\n\t\tuint32_t q__ = m__ >> shift__;\n\t\tif (rem__ > half__ || (rem__ == half__ && (q__ & 1U) != 0U)) {{\n\t\t\tq__ = q__ + 1U;\n\t\t}}\n\t\treturn (uint16_t)(sign__ | (uint16_t)q__);\n\t}}\n\tuint32_t rem__ = mant__ & 0x1FFFU;\n\tuint32_t q__ = mant__ >> 13;\n\tif (rem__ > 0x1000U || (rem__ == 0x1000U && (q__ & 1U) != 0U)) {{\n\t\tq__ = q__ + 1U;\n\t}}\n\tuint32_t he__ = (uint32_t)(exp__ + 15);\n\tif (q__ == 0x0400U) {{\n\t\tq__ = 0U;\n\t\the__ = he__ + 1U;\n\t}}\n\tif (he__ >= 31U) {{\n\t\treturn (uint16_t)(sign__ | 0x7C00U);\n\t}}\n\treturn (uint16_t)(sign__ | (uint16_t)(he__ << 10) | (uint16_t)q__);\n}}")

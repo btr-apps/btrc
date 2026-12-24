@@ -1,0 +1,32 @@
+//! What a type knows about itself, for code that is written for any type: `T.size` and `T.name`, and for a type of
+//! numbers `T.zero`, `T.min` and `T.max`. A type that is written out has them too: `i32.max`.
+
+/// How many bytes a value of a type takes: `f32.size` is 4. For a class it is the size of a reference.
+@reducible("type.name", precedence = 15)
+i64 typeSize<T>(TypeName<T> type, @memberOf(type, size) Field<i64> name) { @sizeOf<T>() }
+
+/// The lowest number of a type: `i8.min` is -128, and `f32.min` is the lowest that isn't infinite.
+@irreducible("type.name", precedence = 15)
+T typeMin<T : number>(TypeName<T> type, @memberOf(type, min) Field<T> name);
+
+/// The highest number of a type: `u8.max` is 255, and `f32.max` is the highest that isn't infinite.
+@irreducible("type.name", precedence = 15)
+T typeMax<T : number>(TypeName<T> type, @memberOf(type, max) Field<T> name);
+
+/// The zero of a type of numbers, and of a vector or a matrix of them.
+@reducible("type.name", precedence = 15)
+T typeZero<T : number>(TypeName<T> type, @memberOf(type, zero) Field<T> name) { type(0) }
+@reducible("type.name", precedence = 15)
+Vec2<T> vec2Zero<T : number>(TypeName<Vec2<T>> type, @memberOf(type, zero) Field<Vec2<T>> name) { type(0) }
+@reducible("type.name", precedence = 15)
+Vec3<T> vec3Zero<T : number>(TypeName<Vec3<T>> type, @memberOf(type, zero) Field<Vec3<T>> name) { type(0) }
+@reducible("type.name", precedence = 15)
+Vec4<T> vec4Zero<T : number>(TypeName<Vec4<T>> type, @memberOf(type, zero) Field<Vec4<T>> name) { type(0) }
+@reducible("type.name", precedence = 15)
+Mat3<T> mat3Zero<T : floating>(TypeName<Mat3<T>> type, @memberOf(type, zero) Field<Mat3<T>> name) { type(0) }
+@reducible("type.name", precedence = 15)
+Mat4<T> mat4Zero<T : floating>(TypeName<Mat4<T>> type, @memberOf(type, zero) Field<Mat4<T>> name) { type(0) }
+
+/// The name of a type, as a program writes it: `f32.name` is "f32". It takes nothing from the heap.
+@irreducible("type.name", precedence = 15)
+string typeNamed<T>(TypeName<T> type, @memberOf(type, name) Field<string> name);

@@ -65,7 +65,7 @@ public class ShaderCalls {
 		}
 		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
 		u32x3 group = GpuArguments.workgroup(call);
-		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call));
+		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GpuArguments.flatFields(call));
 		switch (self.device.backend.kind) {
 			case GpuBackendKind.Metal:
 				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), label = name);
