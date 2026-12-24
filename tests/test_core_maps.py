@@ -319,12 +319,12 @@ void run() {
 """)
 
     def test_a_map_that_the_collector_changes_while_it_grows_or_gives_up_a_value(self):
-        # As for a vector, below: one of these rounds starts the collector inside the call, where the destructor of an
-        # object that was lost adds entries to the same map and removes others.
-        for call, added in (("map[100] = Item(100, end)", 1), ("map.remove(3)", 0), ("map.clear()", 0),
-                            ("map[3] = Item(103, end)", 1)):
+        # In one of these rounds a collection is due inside the call, and the destructor of an object that was lost adds
+        # entries to the same map and removes others. It runs where the call makes an item, and otherwise after the call.
+        for call, added, inside in (("map[100] = Item(100, end)", 1, "true"), ("map.remove(3)", 0, "false"),
+                                    ("map.clear()", 0, "false"), ("map[3] = Item(103, end)", 1, "true")):
             with self.subTest(call=call):
-                self.prints(["inside true, wrong 0"], "", f"""
+                self.prints([f"inside {inside}, wrong 0"], "", f"""
 class Round {{
 	public bool calling = false;
 	public bool inside = false;
@@ -550,6 +550,46 @@ void run() {
 }
 """)
 
+    def test_entries_that_are_added_while_clear_ends_the_others(self):
+        # Each of the 30 values that end adds two entries, which the container keeps, and no value ends twice or never.
+        self.prints(["map 60, made 90, ended 30, wrong 0", "cache 60, made 90, ended 30, wrong 0", "all ended"],
+                    "Collections.WeightedCache", """
+class Counts {
+	public static i64 made = 0;
+	public static i64 ended = 0;
+}
+void play(string name, Function<void(i64, Item)> put, Function<Item?(i64)> get, Function<void()> clear, Function<i64()> length) {
+	Counts.made = 0;
+	Counts.ended = 0;
+	i64 wrong = 0;
+	for (i64 id = 0; id < 30; id += 1) {
+		Counts.made += 1;
+		put(id, Item(id, (ended) => {
+			Counts.ended += 1;
+			for (i64 next = ended + 100; next <= ended + 200; next += 100) {
+				Counts.made += 1;
+				put(next, Item(next, (last) => { Counts.ended += 1; }));
+			}
+		}));
+	}
+	clear();
+	for (i64 id = 0; id < 30; id += 1) {
+		if (get(id) != null || idOf(get(id + 100)) != id + 100 || idOf(get(id + 200)) != id + 200) { wrong += 1; }
+	}
+	Console.print(f"{name} {length()}, made {Counts.made}, ended {Counts.ended}, wrong {wrong}");
+}
+void run() {
+	Map<i64, Item> map = {};
+	play("map", (key, item) => { map[key] = item; }, (key) => map[key], () => { map.clear(); }, () => map.length);
+	map.clear();
+	bool isAll = Counts.ended == 90;
+	WeightedCache<i64, Item> cache = WeightedCache<i64, Item>(1000);
+	play("cache", (key, item) => { cache.put(key, item); }, (key) => cache[key], () => { cache.clear(); }, () => cache.length);
+	cache.clear();
+	Console.print(isAll && Counts.ended == 90 ? "all ended" : "not all ended");
+}
+""")
+
     def test_a_cache_matches_a_simple_model(self):
         self.prints(["wrong 0"], "Collections.WeightedCache Math.Random", """
 class Entry {
@@ -676,9 +716,9 @@ void run() {
 }
 """)
 
-    def test_the_collector_starts_anywhere_in_a_call(self):
-        # For each number of candidates it starts at another place in the call, where the destructor of an object that
-        # was lost changes the container. Then every entry is there once, and every item has ended when it has.
+    def test_a_collection_that_is_due_anywhere_in_a_call(self):
+        # For each number of candidates it is due at another place in the call. It runs where the call makes an object,
+        # and there the destructor of an object that was lost changes the container. Then every entry is there once.
         changes = {
             "clear": "map.clear();", "add": "for (i64 id = 200; id < 260; id += 1) { PUT; }",
             "remove": "for (i64 id = 0; id < 12; id += 2) { map.remove(KEY); }",

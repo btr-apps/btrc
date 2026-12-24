@@ -35,11 +35,9 @@ const u64 EACH_BYTE_HIGH = 0x8080808080808080;
 ///
 /// The `==` and `hashCode` of a key and the destructors are the program's code, and can change the table while it uses
 /// them. `changes` counts whatever gives a key another index or slot, and `find` starts again when it finds it changed.
-/// After its last look at `changes` nothing runs the program's code, so what it returns is right until the caller lets
-/// something go or makes something. `insert` and `takeOut` do neither.
-///
-/// When the cycle collector ends a cycle with a table in it, the storage can end before a destructor that still uses the
-/// table. So an index from a tag or a slot counts only if it is below the number of keys.
+/// After its last look at `changes` nothing runs the program's code, so what it returns is right until the caller calls
+/// a key's `==` or `hashCode`, lets a key or value go, or makes an object. `insert`, `takeOut` and `compact` do none of
+/// that.
 abstract class KeyTable<K : IEquatable> {
 	Storage<K> keyStorage;
 	Storage<u64> slots;
@@ -57,15 +55,14 @@ abstract class KeyTable<K : IEquatable> {
 	}
 
 	/// How many entries there are.
-	@inline @realtime @range(min = 0) public i64 length { get => Math.max(0, self.keyStorage.count - self.gaps); }
+	@inline @realtime @range(min = 0) public i64 length { get => self.keyStorage.count - self.gaps; }
 
 	/// Whether there are no entries.
 	@inline @realtime public bool isEmpty { get => self.keyStorage.count == 0; }
 
-	/// Moves the values to storage with room for `capacity`, as the keys are about to move, unless the table isn't as it
-	/// was at `changes` any more. Making storage can start the cycle collector, and so the program's code, and so can the
-	/// release of the old storage, which is in a variable until the new one is in place.
-	abstract void growValues(i64 capacity, i64 changes);
+	/// Moves the values to storage with room for `capacity`. The keys move after them, so when there is no memory for
+	/// either, there is room for as many values as keys.
+	abstract void growValues(i64 capacity);
 
 	/// Moves `count` values down to an index, after which the values end.
 	@noThrow abstract void moveValues(i64 to, i64 from, i64 count);
@@ -109,7 +106,7 @@ abstract class KeyTable<K : IEquatable> {
 					u64 lowest = equal & (0 - equal);
 					i64 index = i64((((lowest - 1) & EACH_BYTE_LOW) * EACH_BYTE_LOW) >> 56) - 1;
 					bool isSame = false;
-					if (index < self.keyStorage.count) {
+					{
 						K other = Memory.read(self.keyStorage.start, index);
 						isSame = other == key || (!(key == key) && !(other == other));
 					}
@@ -133,7 +130,7 @@ abstract class KeyTable<K : IEquatable> {
 					return (~i64(slot), hash);
 				}
 				i64 index = i64(entry & KEY_TABLE_INDEX) - 1;
-				if ((entry ^ hash) >> 32 == 0 && index < self.keyStorage.count) {
+				if ((entry ^ hash) >> 32 == 0) {
 					bool isSame = false;
 					{
 						K other = Memory.read(self.keyStorage.start, index);
@@ -211,9 +208,6 @@ abstract class KeyTable<K : IEquatable> {
 	/// Makes room for more keys: without the empty indices if at least half are empty, and with more storage otherwise.
 	/// When an error stops it, or the program's code changes the table meanwhile, the table is as good as before.
 	void makeRoom() {
-		if (self.keyStorage.count == 0) {
-			self.startAgain();
-		}
 		if (self.gaps > 0) {
 			self.compact();
 		}
@@ -230,32 +224,8 @@ abstract class KeyTable<K : IEquatable> {
 			}
 			capacity = count / 4 * 3;
 		}
-		i64 changes = self.changes;
-		Storage<K> larger = Storage.withRoom<K>(capacity);
-		self.growValues(capacity, changes);
-		if (self.changes != changes) {
-			return;
-		}
-		Storage<K> keys = self.keyStorage;
-		KeyTable.moveAll<K, K>(larger, keys);
-		self.keyStorage = larger;
-	}
-
-	/// Moves all values to storage that has room for them. The caller keeps `from` in a variable until `to` is in place.
-	@noThrow static void moveAll<T>(Storage<T> to, Storage<T> from) {
-		if (from.count > 0) {
-			Memory.move(to.start, from.start, from.count);
-			to.count = from.count;
-			from.count = 0;
-		}
-	}
-
-	/// Forgets the table, of which the storage has no keys.
-	@noThrow void startAgain() {
-		self.tags = 0;
-		self.gaps = 0;
-		self.mask = 0;
-		self.changes += 1;
+		self.growValues(capacity);
+		self.keyStorage = self.keyStorage.moved(capacity);
 	}
 
 	/// Makes a table with `count` slots, or returns false when the program's code changed something meanwhile.

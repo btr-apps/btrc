@@ -122,9 +122,6 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 		if (weight < 0) {
 			throw InvalidArgumentError("entry weight must be non-negative");
 		}
-		if (self.values.count != self.links.count || (self.head < 0) != self.isEmpty) {
-			self.startWithout();
-		}
 		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
 			var (slot, hash) = self.find(key);
 			i64 number = self.numberAt(slot);
@@ -140,7 +137,7 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 				added -= Memory.read(self.links.start, number).weight;
 			}
 			if (added > self.budget - self.usedWeight) {
-				while (added > self.budget - self.usedWeight && self.tail >= 0 && self.tail != number) {
+				while (added > self.budget - self.usedWeight) {
 					self.evictLast();
 				}
 				continue;
@@ -155,9 +152,11 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 				self.makeRoom();
 				continue;
 			}
-			if (self.free < 0 && self.links.count == self.links.capacity) {
-				self.makeEntryRoom();
-				continue;
+			// While `clear` ends the values, there is no room beside them.
+			if (self.free < 0 && self.values.count == self.values.capacity) {
+				i64 room = Math.max(8, self.values.capacity * 2);
+				self.values = self.values.moved(room);
+				self.links = self.links.moved(room);
 			}
 			number = self.takeNumber(hash);
 			Memory.initialize(self.values.start, number, value);
@@ -183,14 +182,8 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 		return self.takeEntry(slot, number).value;
 	}
 
-	override void growValues(i64 capacity, i64 changes) {
-		Storage<i64> larger = Storage.withRoom<i64>(capacity);
-		if (self.changes != changes) {
-			return;
-		}
-		Storage<i64> numbers = self.numbers;
-		KeyTable.moveAll<K, i64>(larger, numbers);
-		self.numbers = larger;
+	override void growValues(i64 capacity) {
+		self.numbers = self.numbers.moved(capacity);
 	}
 
 	@noThrow override void moveValues(i64 to, i64 from, i64 count) {
@@ -210,33 +203,9 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 		values.shorten(0);
 	}
 
-	/// Makes the cache empty after the cycle collector ended the keys and not yet the values, or the other way around.
-	private void startWithout() {
-		Storage<K> keys = self.keyStorage;
-		self.keyStorage = Storage.withRoom<K>(0);
-		self.startAgain();
-		self.endValues();
-	}
-
 	/// The number of the entry in a slot that `find` returned, or -1 when there is none.
 	@inline private i64 numberAt(i64 slot) {
-		i64 number = slot < 0 ? -1 : Memory.read(self.numbers.start, self.indexAt(slot));
-		return number < self.values.count ? number : -1;
-	}
-
-	/// Room for more entries. Making it can run the program's code, so what is there is looked at after that.
-	private void makeEntryRoom() {
-		Storage<V> larger = Storage.withRoom<V>(Math.max(8, self.values.capacity * 2));
-		Storage<CacheLink> largerLinks = Storage.withRoom<CacheLink>(larger.capacity);
-		Storage<V> values = self.values;
-		Storage<CacheLink> links = self.links;
-		if (values.count < larger.capacity) {
-			KeyTable.moveAll<K, V>(larger, values);
-			KeyTable.moveAll<K, CacheLink>(largerLinks, links);
-			// Letting go of the old links runs no code, and letting go of the old values can.
-			self.links = largerLinks;
-			self.values = larger;
-		}
+		return slot < 0 ? -1 : Memory.read(self.numbers.start, self.indexAt(slot));
 	}
 
 	/// A number that is free, with a new link and an empty place for a value.
@@ -269,35 +238,23 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 
 	/// Moves the entry that was used longest ago to `evicted`, so that it doesn't end before `put` is done.
 	private void evictLast() {
-		i64 slot = self.slotOf(self.tail);
-		if (slot < 0) {
-			self.startWithout();
-			return;
-		}
 		self.evictionCount += 1;
-		self.evicted.pushBack(self.takeEntry(slot, self.tail));
+		self.evicted.pushBack(self.takeEntry(self.slotOf(self.tail), self.tail));
 	}
 
 	/// The slot of an entry, found without the key's `==`.
 	@noThrow private i64 slotOf(i64 number) {
-		if (number < 0) {
-			return -1;
-		}
 		if (self.mask == 0) {
-			for (i64 index = 0; index < self.keyStorage.count; index += 1) {
-				if (Memory.read(self.numbers.start, index) == number) {
-					return index;
-				}
+			i64 index = 0;
+			while (Memory.read(self.numbers.start, index) != number) {
+				index += 1;
 			}
-			return -1;
+			return index;
 		}
 		u64 hash = Memory.read(self.links.start, number).hash;
 		u64 slot = KeyTable.home<K>(hash, self.mask);
 		while (true) {
 			u64 entry = Memory.read(self.slots.start, i64(slot));
-			if (entry == 0) {
-				return -1;
-			}
 			if ((entry ^ hash) >> 32 == 0 && Memory.read(self.numbers.start, self.indexAt(i64(slot))) == number) {
 				return i64(slot);
 			}

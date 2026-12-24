@@ -22,21 +22,13 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 		self.valueStorage = Storage.withRoom<V>(capacity);
 	}
 
-	override void growValues(i64 capacity, i64 changes) {
-		Storage<V> larger = Storage.withRoom<V>(capacity);
-		if (self.changes != changes) {
-			return;
-		}
-		Storage<V> values = self.valueStorage;
-		KeyTable.moveAll<K, V>(larger, values);
-		self.valueStorage = larger;
+	override void growValues(i64 capacity) {
+		self.valueStorage = self.valueStorage.moved(capacity);
 	}
 
 	@noThrow override void moveValues(i64 to, i64 from, i64 count) {
-		if (self.valueStorage.count > 0) {
-			Memory.move(Memory.offset(self.valueStorage.start, to), Memory.offset(self.valueStorage.start, from), count);
-			self.valueStorage.count = to + count;
-		}
+		Memory.move(Memory.offset(self.valueStorage.start, to), Memory.offset(self.valueStorage.start, from), count);
+		self.valueStorage.count = to + count;
 	}
 
 	@noThrow override void endValues() {
@@ -44,27 +36,14 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 		values.shorten(0);
 	}
 
-	/// Makes the map empty after the cycle collector ended the keys and not yet the values, or the other way around.
-	private void startWithout() {
-		Storage<K> keys = self.keyStorage;
-		Storage<V> values = self.valueStorage;
-		self.keyStorage = Storage.withRoom<K>(0);
-		self.valueStorage = Storage.withRoom<V>(0);
-		self.startAgain();
-	}
-
 	/// The index of the value for `key`, or -1 if there is none.
 	@inline private i64 indexOf(K key) {
 		var (slot, _) = self.find(key);
-		i64 index = slot < 0 ? -1 : self.indexAt(slot);
-		return index < self.valueStorage.count ? index : -1;
+		return slot < 0 ? -1 : self.indexAt(slot);
 	}
 
 	/// Adds a key and its value, or updates the value if the key is already present.
 	public void set(K key, V value) {
-		if (self.keyStorage.count != self.valueStorage.count) {
-			self.startWithout();
-		}
 		i64 index = self.addKey(key);
 		if (index < 0) {
 			Memory.write(self.valueStorage.start, ~index, value);
@@ -107,10 +86,10 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 	/// Removes `key` and returns its previous value, or `null` when it was absent.
 	public V? remove(K key) {
 		var (slot, _) = self.find(key);
-		i64 index = slot < 0 ? -1 : self.indexAt(slot);
-		if (index < 0 || index >= self.valueStorage.count) {
+		if (slot < 0) {
 			return null;
 		}
+		i64 index = self.indexAt(slot);
 		V value = Memory.take(self.valueStorage.start, index);
 		Memory.clear(Memory.offset(self.valueStorage.start, index), 1);
 		K removed = self.takeOut(slot);

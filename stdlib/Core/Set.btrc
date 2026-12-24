@@ -13,7 +13,7 @@ public class Set<T : IEquatable> extends KeyTable<T> implements IIterable<T> {
 		super(capacity);
 	}
 
-	override void growValues(i64 capacity, i64 changes) {}
+	override void growValues(i64 capacity) {}
 
 	@noThrow override void moveValues(i64 to, i64 from, i64 count) {}
 
