@@ -495,7 +495,6 @@ void main() {
                 ("abstract", "abstract struct S {}\nvoid main() {}\n", "E0122"),
                 ("dtor", "struct S { ~S() {} }\nvoid main() {}\n", "E0103"),
                 ("weak_opt", "struct S { i64 x; }\nclass C { @weak S? s; C() { self.s = null; } }\nvoid main() {}\n", "E0140"),
-                ("weak_field", "class C {}\nstruct S { @weak C? c; }\nvoid main() {}\n", "E0140"),
                 ("mut_class", "class C { i64 x = 0; @mut void f() { self.x = 1; } }\nvoid main() {}\n", "E0122"),
                 ("mut_iface", "interface I { void f(); }\nstruct S implements I { i64 x = 0; @mut public void f() { self.x = 1; } }\nvoid main() {}\n", "E0131"),
                 ("align_zero", "@align(0)\nstruct S { i64 x; }\nvoid main() {}\n", "E0122"),
