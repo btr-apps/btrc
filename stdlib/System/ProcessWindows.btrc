@@ -49,7 +49,7 @@ class PlatformChildProcess {
 	}
 
 	~PlatformChildProcess() {
-		self.closeInternal();
+		self.close();
 	}
 
 	@inline @realtime bool isClosed { get => self.waited && self.procHandle == null; }
@@ -101,7 +101,7 @@ class PlatformChildProcess {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (!self.waited) {
 			try {
 				self.wait();
@@ -112,10 +112,6 @@ class PlatformChildProcess {
 		WinOwnedHandle? h = self.procHandle;
 		self.procHandle = null;
 		h?.close();
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
 	}
 }
 
@@ -298,24 +294,20 @@ class WinChildAttributes {
 	}
 
 	~WinChildAttributes() {
-		self.closeInternal();
+		self.close();
 	}
 
 	@noThrow WinAttributeList list() {
 		return self.attributes;
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (self.isMade) {
 			self.isMade = false;
 			try {
 				DeleteProcThreadAttributeList(self.attributes);
 			} catch (IError ignored) {}
 		}
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
 	}
 }
 
@@ -399,7 +391,7 @@ class WinRun {
 	}
 
 	~WinRun() {
-		self.closeInternal();
+		self.close();
 	}
 
 	/// Starts the child with its three `ends`. Returns whether Windows let it into `job`.
@@ -502,7 +494,7 @@ class WinRun {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		WinProcHandle? process = self.process?.raw();
 		if (process != null && !self.isDone) {
 			try {
@@ -516,10 +508,6 @@ class WinRun {
 		self.otherInput?.close();
 		self.output.close();
 		self.errors.close();
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
 	}
 }
 

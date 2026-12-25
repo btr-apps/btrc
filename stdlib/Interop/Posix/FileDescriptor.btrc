@@ -24,14 +24,8 @@ public class FileDescriptor {
 		self.fd = fd;
 	}
 
-	@noThrow @send private void closeInternal() {
-		if (self.closed.trySet(false, true, MemoryOrder.AcquireRelease)) {
-			close(self.fd);
-		}
-	}
-
 	~FileDescriptor() {
-		self.closeInternal();
+		self.close();
 	}
 
 	/// Raw descriptor number; throws if already closed.
@@ -110,7 +104,9 @@ public class FileDescriptor {
 
 	/// Closes the underlying descriptor. Safe to call more than once.
 	@closes @noThrow @send public void close() {
-		self.closeInternal();
+		if (self.closed.trySet(false, true, MemoryOrder.AcquireRelease)) {
+			close(self.fd);
+		}
 	}
 }
 
