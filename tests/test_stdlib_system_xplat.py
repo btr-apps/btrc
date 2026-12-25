@@ -151,6 +151,7 @@ void main() {
                         "GetEnvironmentStringsW",
                         "FreeEnvironmentStringsW",
                         "GetComputerNameW",
+                        "GetCurrentDirectoryW",
                         "GetSystemInfo",
                         "GetModuleFileNameW",
                         "CreateProcessW",

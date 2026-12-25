@@ -85,6 +85,18 @@ void checkLeftBehind(Checks check, string own, string top) {
 
 /// What only Windows does with a child.
 void checkWindowsRuns(Checks check, string own, string top) {
+	// GetExitCodeProcess returns 259 for a running process. A child can also exit with that code.
+	ChildProcess quick = Process.spawn(own, ["code", "259"]);
+	try {
+		i32? code = quick.tryWait();
+		for (i32 i = 0; i < 400 && code == null; i += 1) {
+			Clock.sleepMillis(50);
+			code = quick.tryWait();
+		}
+		check.that(code == 259 && quick.wait() == 259, "tryWait reports exit code 259");
+	} finally {
+		quick.close();
+	}
 	string percent = Path.join(top, "a%OS%b");
 	Directory.create(percent);
 	File.writeText(Path.join(percent, "it.bat"), "@echo wrong\r\n");
