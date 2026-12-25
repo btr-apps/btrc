@@ -224,7 +224,8 @@ public class TestRunner {
 public class TestDir {
 	/// The absolute path of the directory.
 	public const string root;
-	private bool closed = false;
+	/// Whether this temporary directory has already been closed and cleaned up.
+	@realtime public bool isClosed { get; private set; } = false;
 
 	private TestDir(string root) {
 		self.root = root;
@@ -239,10 +240,10 @@ public class TestDir {
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closed) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closed = true;
+		self.isClosed = true;
 		try {
 			if (File.exists(self.root)) {
 				Directory.removeAll(self.root);
@@ -254,12 +255,9 @@ public class TestDir {
 		self.closeInternal();
 	}
 
-	/// Whether this temporary directory has already been closed and cleaned up.
-	@inline @realtime public bool isClosed { get => self.closed; }
-
 	/// Resolves a validated relative path strictly inside `root`, rejecting absolute paths, NULs, `.`, `..` escapes, and symlinks.
 	public string path(string rel) {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("TestDir is already closed");
 		}
 		if (!Path.isSafeRelative(rel)) {

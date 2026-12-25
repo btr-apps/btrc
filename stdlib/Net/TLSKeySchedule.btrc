@@ -229,14 +229,14 @@ public interface ITlsKeyExchange {
 
 /// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
 public class ECDHEKeyExchange implements ITlsKeyExchange {
-	private const TLSNamedGroup used;
+	public const TLSNamedGroup group;
 	/// Null for X25519.
 	private NistCurve? curve;
 	private KeyPair kp;
 	private bool closed = false;
 
 	private ECDHEKeyExchange(TLSNamedGroup group, NistCurve? curve) {
-		self.used = group;
+		self.group = group;
 		self.curve = curve;
 		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
 	}
@@ -264,9 +264,6 @@ public class ECDHEKeyExchange implements ITlsKeyExchange {
 		}
 	}
 
-	/// Negotiated TLS named group.
-	@inline @realtime public TLSNamedGroup group { get => self.used; }
-
 	/// Returns the public key share bytes to send in `key_share`.
 	public MemoryRange<u8> publicKey() {
 		return self.kp.publicKey;
@@ -277,7 +274,7 @@ public class ECDHEKeyExchange implements ITlsKeyExchange {
 		if (self.closed) {
 			throw TLSError("ephemeral ECDHE key exchange already closed", TLSAlertDescription.InternalError);
 		}
-		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.used)) {
+		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.group)) {
 			throw TLSError("peer key_share length does not match negotiated named group", TLSAlertDescription.IllegalParameter);
 		}
 		MemoryRange<u8> sk = self.kp.secretKey;

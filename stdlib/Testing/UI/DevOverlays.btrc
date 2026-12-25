@@ -50,27 +50,27 @@ Handle<View> columnUnder(ControlHost host, Handle<View> parent, string tag, Spac
 /// Live developer telemetry HUD composed from `Surface(MaterialKind.Hud)` + `Grid` + `Label`s.
 /// Uses neutral placeholders until live `TelemetryStats` arrive (zero hardcoded refresh defaults).
 public class TelemetryOverlay implements IUiWidget {
-	private const Handle<View> root = Handle();
+	public const Handle<View> rootHandle = Handle();
 	private const Handle<View> titleLabelHandle = Handle();
 	public const Handle<View> meanLabelHandle = Handle();
 	public const Handle<View> frameTimeLabelHandle = Handle();
 	public const Handle<View> hitchesLabelHandle = Handle();
 	public const Handle<View> allocsLabelHandle = Handle();
 	public const Handle<View> memoryLabelHandle = Handle();
-	private const string prefix;
-	private ThemeMode mode;
+	public const string tagPrefix;
+	@realtime public ThemeMode themeMode { get; private set; }
 	private Ink hitchTone = Ink.TextSecondary;
 	private Ink allocTone = Ink.TextSecondary;
-	private bool visibleFlag = true;
+	@realtime public bool isVisible { get; private set; } = true;
 	private bool unmounted = false;
 
 	/// Mounts a theme-aware, `tagPrefix`-scoped `TelemetryOverlay` under `parentHandle`.
 	public TelemetryOverlay(ControlHost host, Handle<View> parentHandle, string tagPrefix, string title = "Telemetry", ThemeMode themeMode = ThemeMode.Dark, i64 zIndex = 20) {
-		self.prefix = tagPrefix;
-		self.mode = themeMode;
+		self.tagPrefix = tagPrefix;
+		self.themeMode = themeMode;
 
 		Handle<View> root = host.createChild(parentHandle, ControlKind.Surface, scopedTag(tagPrefix, "root"));
-		self.root = root;
+		self.rootHandle = root;
 		try {
 			host.tree.setMaterial(root, MaterialKind.Hud);
 			host.tree.setCornerRadius(root, radiusPx(Corner.Medium));
@@ -94,23 +94,18 @@ public class TelemetryOverlay implements IUiWidget {
 		}
 	}
 
-	@inline @realtime public Handle<View> rootHandle { get => self.root; }
-	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public ThemeMode themeMode { get => self.mode; }
-	@inline @realtime public bool isVisible { get => self.visibleFlag; }
-
 	/// Shows or hides this HUD overlay without mutating sibling layout.
 	public void setVisible(ControlHost host, bool visible) {
-		self.visibleFlag = visible;
-		if (host.tree.isValid(self.root)) {
-			host.tree.setVisible(self.root, visible);
+		self.isVisible = visible;
+		if (host.tree.isValid(self.rootHandle)) {
+			host.tree.setVisible(self.rootHandle, visible);
 		}
 	}
 
 	/// Shows how long the work of a frame took, on average and for the slowest 1 in 100, how many frames were late, and
 	/// what the app allocated and holds. What wasn't measured is `--`.
 	public void update(ControlHost host, TelemetryStats stats, ProcessSnapshot? proc = null) {
-		if (!host.tree.isValid(self.root)) {
+		if (!host.tree.isValid(self.rootHandle)) {
 			return;
 		}
 		f64 budgetMs = f64(stats.frameBudgetNs) / NANOS_PER_MS_F64;
@@ -134,8 +129,8 @@ public class TelemetryOverlay implements IUiWidget {
 			host.tree.setText(self.memoryLabelHandle, "RSS --");
 		}
 		self.allocTone = stats.maxAllocDelta == 0 ? Ink.Success : Ink.Warning;
-		host.tree.setForeground(self.hitchesLabelHandle, themeColor(self.mode, self.hitchTone));
-		host.tree.setForeground(self.allocsLabelHandle, themeColor(self.mode, self.allocTone));
+		host.tree.setForeground(self.hitchesLabelHandle, themeColor(self.themeMode, self.hitchTone));
+		host.tree.setForeground(self.allocsLabelHandle, themeColor(self.themeMode, self.allocTone));
 	}
 
 	/// Summarizes `telemetry` (and optionally samples `ProcessMetrics`) and refreshes the overlay in place.
@@ -146,12 +141,12 @@ public class TelemetryOverlay implements IUiWidget {
 
 	/// Applies theme-aware HUD material tint, hairline border, and text contrast tokens for `themeMode`.
 	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
-		self.mode = themeMode;
-		if (!host.tree.isValid(self.root)) {
+		self.themeMode = themeMode;
+		if (!host.tree.isValid(self.rootHandle)) {
 			return;
 		}
-		host.tree.setBackground(self.root, materialTint(themeMode, MaterialKind.Hud));
-		host.tree.setBorderColor(self.root, materialBorder(themeMode, MaterialKind.Hud));
+		host.tree.setBackground(self.rootHandle, materialTint(themeMode, MaterialKind.Hud));
+		host.tree.setBorderColor(self.rootHandle, materialBorder(themeMode, MaterialKind.Hud));
 		Color pri = themeColor(themeMode, Ink.TextPrimary);
 		Color sec = themeColor(themeMode, Ink.TextSecondary);
 		host.tree.setForeground(self.titleLabelHandle, pri);
@@ -167,8 +162,8 @@ public class TelemetryOverlay implements IUiWidget {
 			return;
 		}
 		self.unmounted = true;
-		if (host.tree.isValid(self.root)) {
-			host.destroySubtree(self.root);
+		if (host.tree.isValid(self.rootHandle)) {
+			host.destroySubtree(self.rootHandle);
 		}
 	}
 }
@@ -182,16 +177,16 @@ struct GoalRow {
 
 /// Real `Library.UI` overlay drawer rendering `Library.Testing.Goals.GoalReport` directly (zero duplicate DTOs).
 public class GoalsDrawer implements IUiWidget {
-	private const Handle<View> root = Handle();
+	public const Handle<View> rootHandle = Handle();
 	private const Handle<View> titleLabelHandle = Handle();
 	public const Handle<View> summaryLabelHandle = Handle();
 	public const Handle<View> progressHandle = Handle();
 	private const Handle<View> rowsHandle = Handle();
-	private const string prefix;
-	private ThemeMode mode;
-	private bool openFlag = true;
+	public const string tagPrefix;
+	@realtime public ThemeMode themeMode { get; private set; }
+	@realtime public bool isOpen { get; private set; } = true;
 	private bool unmounted = false;
-	private GoalReport? lastRep = null;
+	@realtime public GoalReport? lastReport { get; private set; } = null;
 	private string mountedLayoutSig = "";
 	private const Vector<Handle<View>> mountedRowHandles;
 	private const Vector<Handle<View>> milestoneHeaderHandles;
@@ -200,15 +195,15 @@ public class GoalsDrawer implements IUiWidget {
 
 	/// Mounts a theme-aware, `tagPrefix`-scoped `GoalsDrawer` overlay panel under `parentHandle`.
 	public GoalsDrawer(ControlHost host, Handle<View> parentHandle, string tagPrefix, string title = "Goals", ThemeMode themeMode = ThemeMode.Dark, bool open = true, i64 zIndex = 20) {
-		self.prefix = tagPrefix;
-		self.mode = themeMode;
-		self.openFlag = open;
+		self.tagPrefix = tagPrefix;
+		self.themeMode = themeMode;
+		self.isOpen = open;
 		self.mountedRowHandles = Vector<Handle<View>>();
 		self.milestoneHeaderHandles = Vector<Handle<View>>();
 		self.goalRows = Map<string, GoalRow>();
 
 		Handle<View> root = host.createChild(parentHandle, ControlKind.Surface, scopedTag(tagPrefix, "root"));
-		self.root = root;
+		self.rootHandle = root;
 		try {
 			host.tree.setMaterial(root, MaterialKind.Popover);
 			host.tree.setCornerRadius(root, radiusPx(Corner.Medium));
@@ -233,11 +228,6 @@ public class GoalsDrawer implements IUiWidget {
 		}
 	}
 
-	@inline @realtime public Handle<View> rootHandle { get => self.root; }
-	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public ThemeMode themeMode { get => self.mode; }
-	@inline @realtime public bool isOpen { get => self.openFlag; }
-	@inline @realtime public GoalReport? lastReport { get => self.lastRep; }
 	@inline @realtime public i64 goalRowCount { get => self.goalRows.length; }
 
 	@inline @realtime private static Ink statusColorToken(GoalStatus st) {
@@ -263,9 +253,9 @@ public class GoalsDrawer implements IUiWidget {
 
 	/// Opens or collapses the drawer panel.
 	public void setOpen(ControlHost host, bool open) {
-		self.openFlag = open;
-		if (host.tree.isValid(self.root)) {
-			host.tree.setVisible(self.root, open);
+		self.isOpen = open;
+		if (host.tree.isValid(self.rootHandle)) {
+			host.tree.setVisible(self.rootHandle, open);
 		}
 	}
 
@@ -314,11 +304,11 @@ public class GoalsDrawer implements IUiWidget {
 	}
 
 	private void mountGoalRow(ControlHost host, GoalEvaluation ev, i64 rowIdx) {
-		Handle<View> row = columnUnder(host, self.rowsHandle, scopedTag(self.prefix, f"goal_{rowIdx}"), SpacingToken.Xs);
+		Handle<View> row = columnUnder(host, self.rowsHandle, scopedTag(self.tagPrefix, f"goal_{rowIdx}"), SpacingToken.Xs);
 		self.mountedRowHandles.push(row);
-		Handle<View> label = labelUnder(host, row, scopedTag(self.prefix, f"goal_{rowIdx}_lbl"), GoalsDrawer.formatGoalRowText(ev), Font.Caption);
-		host.tree.setForeground(label, themeColor(self.mode, GoalsDrawer.statusColorToken(ev.status)));
-		Handle<View> bar = host.createChild(row, ControlKind.ProgressIndicator, scopedTag(self.prefix, f"goal_{rowIdx}_bar"), (node) => {
+		Handle<View> label = labelUnder(host, row, scopedTag(self.tagPrefix, f"goal_{rowIdx}_lbl"), GoalsDrawer.formatGoalRowText(ev), Font.Caption);
+		host.tree.setForeground(label, themeColor(self.themeMode, GoalsDrawer.statusColorToken(ev.status)));
+		Handle<View> bar = host.createChild(row, ControlKind.ProgressIndicator, scopedTag(self.tagPrefix, f"goal_{rowIdx}_bar"), (node) => {
 			host.tree.setProgress(node, ev.passed ? 1.0 : 0.0);
 		});
 		self.goalRows[ev.spec.id] = GoalRow(label, bar, ev.status);
@@ -331,10 +321,10 @@ public class GoalsDrawer implements IUiWidget {
 			Set<string> placed = Set<string>();
 			i64 msIdx = 0;
 			for ms in milestones {
-				Handle<View> heading = labelUnder(host, self.rowsHandle, scopedTag(self.prefix, f"ms_{msIdx}"), ms.title, Font.Body);
+				Handle<View> heading = labelUnder(host, self.rowsHandle, scopedTag(self.tagPrefix, f"ms_{msIdx}"), ms.title, Font.Body);
 				self.mountedRowHandles.push(heading);
 				self.milestoneHeaderHandles.push(heading);
-				host.tree.setForeground(heading, themeColor(self.mode, Ink.TextPrimary));
+				host.tree.setForeground(heading, themeColor(self.themeMode, Ink.TextPrimary));
 				msIdx += 1;
 				for ev in evals {
 					if (ev.spec.milestone == ms.id) {
@@ -360,10 +350,10 @@ public class GoalsDrawer implements IUiWidget {
 
 	/// Applies a `Library.Testing.Goals.GoalReport` directly (with optional `milestones` grouping), updating in place when goal IDs match.
 	public void applyReport(ControlHost host, GoalReport report, Vector<MilestoneSpec>? milestones = null) {
-		if (!host.tree.isValid(self.root)) {
+		if (!host.tree.isValid(self.rootHandle)) {
 			return;
 		}
-		self.lastRep = report;
+		self.lastReport = report;
 		host.tree.setText(self.summaryLabelHandle, f"{report.passedGoals}/{report.totalGoals} passed ({formatTenths(report.progressPercent)}%)");
 		host.tree.setProgress(self.progressHandle, Math.clamp(report.progressPercent / 100.0, 0.0, 1.0));
 
@@ -377,7 +367,7 @@ public class GoalsDrawer implements IUiWidget {
 				}
 				if (host.tree.isValid(row.label)) {
 					host.tree.setText(row.label, GoalsDrawer.formatGoalRowText(ev));
-					host.tree.setForeground(row.label, themeColor(self.mode, GoalsDrawer.statusColorToken(ev.status)));
+					host.tree.setForeground(row.label, themeColor(self.themeMode, GoalsDrawer.statusColorToken(ev.status)));
 				}
 				if (host.tree.isValid(row.bar)) {
 					host.tree.setProgress(row.bar, ev.passed ? 1.0 : 0.0);
@@ -406,12 +396,12 @@ public class GoalsDrawer implements IUiWidget {
 
 	/// Applies theme-aware popover surface, border, and semantic status colors for `themeMode`.
 	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
-		self.mode = themeMode;
-		if (!host.tree.isValid(self.root)) {
+		self.themeMode = themeMode;
+		if (!host.tree.isValid(self.rootHandle)) {
 			return;
 		}
-		host.tree.setBackground(self.root, materialTint(themeMode, MaterialKind.Popover));
-		host.tree.setBorderColor(self.root, materialBorder(themeMode, MaterialKind.Popover));
+		host.tree.setBackground(self.rootHandle, materialTint(themeMode, MaterialKind.Popover));
+		host.tree.setBorderColor(self.rootHandle, materialBorder(themeMode, MaterialKind.Popover));
 		Color pri = themeColor(themeMode, Ink.TextPrimary);
 		Color sec = themeColor(themeMode, Ink.TextSecondary);
 		host.tree.setForeground(self.titleLabelHandle, pri);
@@ -437,8 +427,8 @@ public class GoalsDrawer implements IUiWidget {
 		self.mountedRowHandles.clear();
 		self.milestoneHeaderHandles.clear();
 		self.goalRows.clear();
-		if (host.tree.isValid(self.root)) {
-			host.destroySubtree(self.root);
+		if (host.tree.isValid(self.rootHandle)) {
+			host.destroySubtree(self.rootHandle);
 		}
 	}
 }

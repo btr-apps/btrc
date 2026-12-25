@@ -198,16 +198,7 @@ public class UsbDescriptorParser {
 							UsbEndpointDescriptor epDesc = UsbDescriptorParser.parseEndpointDescriptor(bytes, pos);
 							curIface.endpoints.push(UsbEndpointInfo.fromDescriptor(epDesc));
 						}
-					case UsbDescriptorType.Device:
-						{}
-					case UsbDescriptorType.Configuration:
-						{}
-					case UsbDescriptorType.String:
-						{}
-					case UsbDescriptorType.Hid:
-						{}
-					case UsbDescriptorType.HidReport:
-						{}
+					case UsbDescriptorType.Device, UsbDescriptorType.Configuration, UsbDescriptorType.String, UsbDescriptorType.Hid, UsbDescriptorType.HidReport:
 				}
 			}
 			pos += i64(hdr.length);
@@ -244,16 +235,18 @@ public class UsbDevice {
 	public const UsbDeviceInfo info;
 	Vector<UsbConfigurationInfo> configs;
 	IUsbTransport transport;
-	u8 activeConfiguration = 0;
+	/// Currently active USB configuration value (`0` when unconfigured).
+	@realtime public u8 configuration { get; private set; } = 0;
 	Set<u8> claimedInterfaces;
 	i64 outTransferCount = 0;
-	bool closed = false;
+	/// Whether this device handle has been closed.
+	@realtime public bool isClosed { get; private set; } = false;
 
 	UsbDevice(UsbDeviceInfo info, Vector<UsbConfigurationInfo> configurations, IUsbTransport transport) {
 		self.info = info;
 		self.configs = configurations.clone();
 		self.transport = transport;
-		self.activeConfiguration = configurations.isEmpty ? u8(0) : configurations[0].configurationValue;
+		self.configuration = configurations.isEmpty ? u8(0) : configurations[0].configurationValue;
 		self.claimedInterfaces = Set<u8>();
 	}
 
@@ -267,16 +260,10 @@ public class UsbDevice {
 	}
 
 	private void requireOpen() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("USB device is closed");
 		}
 	}
-
-	/// Whether this device handle has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
-
-	/// Currently active USB configuration value (`0` when unconfigured).
-	@inline @realtime public u8 configuration { get => self.activeConfiguration; }
 
 	/// Number of configurations advertised by this USB device.
 	@inline @realtime @range(min = 0) public i64 configurationCount { get => self.configs.length; }
@@ -302,13 +289,13 @@ public class UsbDevice {
 		self.requireOpen();
 		if (configValue == 0) {
 			self.transport.setConfiguration(0);
-			self.activeConfiguration = 0;
+			self.configuration = 0;
 			return;
 		}
 		for cfg in self.configs {
 			if (cfg.configurationValue == configValue) {
 				self.transport.setConfiguration(configValue);
-				self.activeConfiguration = configValue;
+				self.configuration = configValue;
 				return;
 			}
 		}
@@ -358,8 +345,8 @@ public class UsbDevice {
 	}
 
 	@noThrow private void dispose() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.transport.closeTransport();
 			try {
 				self.configs.clear();

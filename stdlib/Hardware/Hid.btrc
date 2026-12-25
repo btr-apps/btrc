@@ -408,7 +408,8 @@ public class HidDevice {
 	public const HidDeviceInfo info;
 	IHidTransport transport;
 	i64 writtenCount = 0;
-	bool closed = false;
+	/// Whether this device handle has been closed.
+	@realtime public bool isClosed { get; private set; } = false;
 
 	HidDevice(HidDeviceInfo info, IHidTransport transport) {
 		self.info = info;
@@ -428,13 +429,10 @@ public class HidDevice {
 	}
 
 	private void requireOpen() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("HID device is closed");
 		}
 	}
-
-	/// Whether this device handle has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
 
 	/// Total count of output reports written through this session.
 	@inline @realtime @range(min = 0) public i64 writtenReportCount { get {
@@ -495,8 +493,8 @@ public class HidDevice {
 	}
 
 	@noThrow private void dispose() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.transport.closeTransport();
 		}
 	}
