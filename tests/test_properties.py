@@ -288,6 +288,19 @@ T boxed<T>(IBoxed<T> one) { return one.item; }
         self.reports("Program.btrc:2:8: " + needs, "Console.print(true);", corpus="Hello",
                      before="interface IX { i64 x { get; set; } }\nstruct A implements IX { public i64 x = 1; }\n\n")
 
+    def test_a_public_field_keeps_the_restrictions_of_a_property_of_an_interface(self):
+        types = ("interface IPlayer { @dsp i64 rate { get; } @send string name { get; } @realtime i64 place { get; set; } }\n"
+                 "class Player implements IPlayer {\n"
+                 "\tpublic const i64 rate = 48;\n\tpublic const string name = \"p\";\n\tpublic i64 place = 3;\n"
+                 "\n\tpublic Player() {}\n}\n"
+                 "@realtime void move(IPlayer player) { player.place = player.place + 1; }\n"
+                 "@dsp i64 rate(IPlayer player) { return player.rate; }\n\n")
+        self.prints(["48", "4", "p"], "IPlayer player = Player();", "move(player);", "Console.print(rate(player));",
+                    "Console.print(player.place);", "Console.print(player.name);", before=types)
+        self.reports("Program.btrc:2:7: error E0137: 'x' must be '@send', as in 'IX'", "Console.print(true);",
+                     corpus="Hello", before="interface IX { @send i64 x { get; } }\n"
+                                            "class A implements IX { public i64 x = 1; }\n\n")
+
     def test_property_misuses_report_real_names(self):
         track = (
             "class Track {\n"
