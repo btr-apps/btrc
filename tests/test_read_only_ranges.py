@@ -71,7 +71,7 @@ class ReadOnlyRanges(Case):
     def test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked(self):
         self.prints(["2"], "bool? on = count([]) == 0;",
                     'Map<string, bool>? states = on != null ? {"on": !on} : null;',
-                    "Vector<IShape>? some = on != null ? [Square()] : null;",
+                    "Vector<Square>? some = on != null ? [Square()] : null;",
                     "Console.print((states == null ? 0 : states.length) + (some == null ? 0 : some.length));",
                     before=BEFORE, corpus="Gallery")
 

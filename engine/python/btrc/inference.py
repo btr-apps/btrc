@@ -390,9 +390,13 @@ class Inference(TypeCode):
 
     def steps(self, value: Core, conversion: list) -> Core:
         """An expression after the steps that convert it: see `conversion` and `other`."""
-        if isinstance(conversion[0], Core):
+        if not isinstance(conversion[0], Core):
+            return wrap_implicit(value, conversion)
+        saved, self.narrowed = self.narrowed, value.narrowed  # it runs where it is written
+        try:
             return wrap_implicit(self.commit(conversion[0]), conversion[1:])
-        return wrap_implicit(value, conversion)
+        finally:
+            self.narrowed = saved
 
     def bind(self, core: Core, wanted: str | None, type: str, word: Word, top: bool = True) -> None:
         """Checks a type against what a parameter expects. A type parameter in that with no type
