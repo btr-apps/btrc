@@ -10,8 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from btrc import jobs
+from btrc import descriptions, jobs
 from test_build import ROOT, Workspace, declared
+from test_docs import package_files
 from test_language import Case
 from manifests import manifest
 
@@ -40,6 +41,15 @@ class LanguageFilesMore(Case):
         result = self.language(language, target).build()
         self.assertIsNone(result.executable)
         self.assertEqual(result.diagnostics, [f"error E0003: {expected}"])
+
+    def checked(self, base: dict, declaration: dict, module: str = "M", package: str = "M") -> dict:
+        """Check a function of a small language with the same declaration information as a build."""
+        own = descriptions.build_own(module, package, declaration["label"], declaration["n"], (), declaration)
+        checked = json.loads(jobs.check({
+            **base, "module": module, "tree": declaration["tree"], "own": own, "owner": declaration["owner"],
+            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
+        self.assertEqual(checked["diagnostics"], [])
+        return checked
 
     def test_overload_and_setter_can_declare_a_new_class_operator_in_btrd(self):
         added = (
@@ -281,9 +291,6 @@ class LanguageFilesMore(Case):
     def test_a_second_target_generates_code_without_touching_python(self):
         # A tiny non-C language and target using a different separator `_`, different file sections,
         # and non-C syntax runs end-to-end through loader, parser, type checker, lowering and Writer.
-        import json
-        from btrc import jobs
-
         workspace = self.workspace("Hello")
         lang_dir = workspace.root / "tiny_lang"
         lang_dir.mkdir()
@@ -329,14 +336,7 @@ class LanguageFilesMore(Case):
         parsed = json.loads(jobs.parse({**base, "source": source}))
         self.assertEqual(parsed["diagnostics"], [])
         decl = parsed["declarations"][0]
-        own = {"module": "Demo.Math", "package": "Demo", "name": decl["label"], "n": 0,
-               "parameters": decl["declares"]["parameters"], "labels": decl["declares"]["labels"],
-               "defaults": [], "inline": False, "accessor": "", "result": decl["declares"]["result"],
-               "generics": [], "types": []}
-        checked = json.loads(jobs.check({
-            **base, "module": "Demo.Math", "tree": decl["tree"], "own": own, "owner": None,
-            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
-        self.assertEqual(checked["diagnostics"], [])
+        checked = self.checked(base, decl, "Demo.Math", "Demo")
         target = jobs.target_of(base)
         self.assertEqual(target.extension, "ir")
         sections = {section: [entry] for section, entry in checked["forward"]["sections"].items()}
@@ -350,10 +350,7 @@ class LanguageFilesMore(Case):
         (lang_dir / "ir" / "extra.btrd").write_text('@emit("({a} * {b})")\nirreducible mul;\n')
         (lang_dir / "ir.btrd").write_text((lang_dir / "ir.btrd").read_text().replace('@emit("{a} * {b}")\nirreducible mul;\n', ""))
         base2 = {"language": str(lang_dir), "identity": "tiny-ir-split"}
-        checked2 = json.loads(jobs.check({
-            **base2, "module": "Demo.Math", "tree": decl["tree"], "own": own, "owner": None,
-            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
-        self.assertEqual(checked2["diagnostics"], [])
+        checked2 = self.checked(base2, decl, "Demo.Math", "Demo")
         self.assertIn("((let a = x + 1; a + a) + y) * 3", checked2["definition"])
         (lang_dir / "ir" / "extra.btrd").write_text('@irreducible("oops")\nnum oops();\n')
         with self.assertRaises(Exception) as err:
@@ -439,8 +436,9 @@ class LanguageFilesMore(Case):
         custom = (
             '\n@irreducible("fails;") @effect(customFail)\nStatement doCustomFail();\n'
             '\n@irreducible("@pure") @forbids(customFail)\nEffect pureEffect();\n'
-            '\n@irreducible("check (cond) d") @contract(precondition)\nDeclaration checkDecl(bool cond, Declaration d);\n'
-            '\n@irreducible("after (cond) d") @contract(postcondition)\n'
+            '\n@irreducible("check (cond) d") @contextual("check") @contract(precondition)\n'
+            'Declaration checkDecl(bool cond, Declaration d);\n'
+            '\n@irreducible("after (cond) d") @contextual("after") @contract(postcondition)\n'
             'Declaration afterDecl<R>(bool cond, @result Variable<R> ans, Declaration d);\n'
             '\n@irreducible("repeatWhile (guard) body")\nStatement customLoop(bool guard, @loop Block body);\n'
             '\n@irreducible("must type;")\nStatement mustSub<T : object>(@subtype(Error) Type<T> type);\n'
@@ -504,15 +502,7 @@ class LanguageFilesMore(Case):
         mbase = {"language": str(mini_dir), "identity": "mini-post"}
         mp = json.loads(jobs.parse({**mbase, "source": "post (out > 0)\nfn id(i32 x) -> i32 { return x; }\n"}))
         self.assertEqual(mp["diagnostics"], [])
-        md = mp["declarations"][0]
-        mown = {"module": "M", "package": "M", "name": md["label"], "n": 0,
-                "parameters": md["declares"]["parameters"], "labels": md["declares"]["labels"],
-                "defaults": [], "inline": False, "accessor": "", "result": md["declares"]["result"],
-                "generics": [], "types": []}
-        mc = json.loads(jobs.check({
-            **mbase, "module": "M", "tree": md["tree"], "own": mown, "owner": None,
-            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
-        self.assertEqual(mc["diagnostics"], [])
+        mc = self.checked(mbase, mp["declarations"][0])
         self.assertIn("out_val = x;", mc["definition"])
         self.assertIn("if (!(out_val > 0)) abort();", mc["definition"])
 
@@ -600,15 +590,7 @@ class LanguageFilesMore(Case):
         src = "fn run(i32 k) -> i32 {\n\tFunc<i32(i32)> addK = fn(x) -> x + k;\n\treturn addK(5);\n}\n"
         mp = json.loads(jobs.parse({**mbase, "source": src}))
         self.assertEqual(mp["diagnostics"], [])
-        md = mp["declarations"][0]
-        mown = {"module": "M", "package": "M", "name": md["label"], "n": 0,
-                "parameters": md["declares"]["parameters"], "labels": md["declares"]["labels"],
-                "defaults": [], "inline": False, "accessor": "", "result": md["declares"]["result"],
-                "generics": [], "types": []}
-        mc = json.loads(jobs.check({
-            **mbase, "module": "M", "tree": md["tree"], "own": mown, "owner": None,
-            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
-        self.assertEqual(mc["diagnostics"], [])
+        mc = self.checked(mbase, mp["declarations"][0])
         self.assertIn("M_run_fn_0_new(k)", mc["definition"])
         self.assertIn("BoxFn_2_i32_0_i32_0_call(addK, 5)", mc["definition"])
         # Load-time cross-feature & target template validation for @callable / @synthesized(cell).
@@ -636,6 +618,19 @@ class LanguageFilesMore(Case):
                 with self.assertRaises(loader.LanguageError) as err:
                     jobs.target_of({"language": str(bad_dir), "identity": f"bad-{bad_dir.name}"})
                 self.assertIn(expected, str(err.exception))
+
+    def test_a_language_without_weak_captures_still_reports_a_cycle(self):
+        workspace = self.workspace("Gallery")
+        ownership = workspace.own_language() / "language" / "ownership.btrd"
+        ownership.write_text(ownership.read_text().replace(" @weak(object)\nOptional<T> weakCapture", "\nOptional<T> weakCapture"))
+        workspace.main("Button().listen();", before="""class Button {
+    public Function<void()>? click = null;
+    public void listen() { self.click = () => self.listen(); }
+}
+""")
+        [error] = workspace.build().diagnostics
+        self.assertIn("error E0140: this function keeps 'self' for good, because nothing clears 'click': "
+                      "clear it when the work is done", error)
 
     def test_ownership_concurrency_and_bounds_annotations_misuse_and_mini_language(self):
         for expected, added in (
@@ -722,15 +717,7 @@ class LanguageFilesMore(Case):
         src = "fn clamp(atLeast(1) i32 x) -> i32 { when (x < 0) { return 99; } else { return x; } }\n"
         mp = json.loads(jobs.parse({**mbase, "source": src}))
         self.assertEqual(mp["diagnostics"], [])
-        md = mp["declarations"][0]
-        mown = {"module": "M", "package": "M", "name": md["label"], "n": 0,
-                "parameters": md["declares"]["parameters"], "labels": md["declares"]["labels"],
-                "defaults": [], "inline": False, "accessor": "", "result": md["declares"]["result"],
-                "param_ranges": md["declares"].get("param_ranges", []), "generics": [], "types": []}
-        mc = json.loads(jobs.check({
-            **mbase, "module": "M", "tree": md["tree"], "own": mown, "owner": None,
-            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
-        self.assertEqual(mc["diagnostics"], [])
+        mc = self.checked(mbase, mp["declarations"][0])
         self.assertNotIn("return 99;", mc["definition"])
         self.assertIn("return x;", mc["definition"])
 
@@ -900,7 +887,7 @@ class LanguageFilesMore(Case):
             tmp, spec = Path(td), Path(td) / "spec"
             (spec / "language").mkdir(parents=True)
             (spec / "targets").mkdir()
-            (spec / "schema.btrd").write_text((ROOT / "spec" / "schema.btrd").read_text())
+            package_files(spec)
             (spec / "language" / "mini.btrd").write_text(
                 "@root(Decl) language mini; node Decl; node Stmt; node Mem; node Param;\n"
                 "@is(num, pod) @range(-2147483648, 2147483647) @layout(4, 4) type int;\n"

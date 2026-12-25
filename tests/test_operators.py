@@ -208,7 +208,7 @@ class Operators(Case):
                     "Vector<i64> before = shelf.list;",
                     "before[0] = 0;",
                     "shelf.list[shelf.replace()]++;",
-                    'Console.print(f"{before[0]} {shelf.list[0]}");', before=before)
+                    'Console.print(f"{before[0]} {shelf.list[0]}");', before=before, corpus="Gallery")
 
     def test_virtual_override_abstract_and_interface_operators(self):
         before = (

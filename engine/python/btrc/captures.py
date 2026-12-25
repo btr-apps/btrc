@@ -129,14 +129,23 @@ class Captures:
                     if start is root and before != fields and before == fields[:len(before)]:
                         found.append((kept.word, each.text, fields))
                         break
-        weak = next(each for each in self.checker.language.features if each.weak and each.kind == VALUE)
-        written, name = weak.annotation("irreducible").text(), weak.parameters[0].name
+        if not found:
+            return []
         for _, _, fields in found:
             assigned[fields[-1]] -= 1  # what is left are the assignments that can end it
-        return [(CheckError(word, "E0140", f"this function keeps '{text}' for good, because nothing clears "
-                            f"'{fields[-1].rpartition('.')[2]}': use '{written.replace(name, text)}' in a lambda, or "
-                            f"clear it when the work is done"), fields)
-                for word, text, fields in found if not any(assigned[each] for each in fields)]
+        weak = next((each for each in self.checker.language.features if each.weak and each.kind == VALUE), None)
+        errors = []
+        for word, text, fields in found:
+            if any(assigned[each] for each in fields):
+                continue
+            advice = "clear it when the work is done"
+            if weak is not None:
+                written = weak.annotation("irreducible").text().replace(weak.parameters[0].name, text)
+                advice = f"use '{written}' in a lambda, or {advice}"
+            field = fields[-1].rpartition(".")[2]
+            errors.append((CheckError(word, "E0140", f"this function keeps '{text}' for good, because nothing clears "
+                                      f"'{field}': {advice}"), fields))
+        return errors
 
 
 def report(run, path: str, own: dict, made: dict):

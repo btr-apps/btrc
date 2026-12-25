@@ -60,12 +60,13 @@ class AnnotationLists(Case):
                 ("@()", 3, "expected a name, found ')'"),
                 ("@(realtime,)", 12, "expected a name, found ')'"),
                 ("@(realtime noThrow)", 12, "expected ',' or ')', found 'noThrow'"),
-                ("@(quick)", 3, "there's no '@quick'"),
                 ("@(@realtime)", 3, "expected a name, found '@realtime'"),
                 ("@(range(min = 0)", 18, "expected ',' or ')', found 'void'")):
             with self.subTest(text):
                 self.reports(f"Program.btrc:1:{column}: error E0001: {message}", before=f"{text} void f() {{\n}}\n\n",
                              corpus="Gallery")
+        self.reports("Program.btrc:1:3: error E0101: unknown annotation '@quick'",
+                     before="@(quick) void f() {\n}\n\n", corpus="Gallery")
         with self.assertRaisesRegex(formatter.FormatError, r"1:11: expected '\)' to end the list that '@\(' starts"):
             formatter.format_source("@(realtime", self.loaded())
 
