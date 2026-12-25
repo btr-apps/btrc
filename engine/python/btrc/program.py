@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, tools
+from . import effect_graph, parts, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
@@ -68,6 +68,7 @@ class Program(Embedded, Stages):
                 "instance objects": self.instance_objects, "reachable": self.reachable,
                 "module effects": self.module_effects, "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
+                "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
                 "program": self.program, "build": self.build}
