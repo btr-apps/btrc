@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, tools
+from . import effect_graph, parts, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
@@ -70,6 +70,7 @@ class Program(Embedded, Stages):
                 "module effects": self.module_effects, "keeps": self.keeps, "kept": self.kept,
                 "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
+                "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
                 "program": self.program, "build": self.build}
@@ -390,7 +391,7 @@ class Program(Embedded, Stages):
         items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
                   for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
         return {"module": module, "asks": sorted({text for each in made if each for text in each.get("asks", ())}),
-                "has_forbids": any(info.get("forbids") or info.get("inner") for *_, info in items), "items": items}
+                "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
         """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
@@ -431,7 +432,7 @@ class Program(Embedded, Stages):
                         entries.append((table["names"][m_name], m_info["module"], m_info))
                         q_mods += callee_mods(m_info)
         by_p: dict[str, list] = {}
-        for p, *rest in effect_graph.verify(entries, self.language.error_effect, self.language.box_effects):
+        for p, *rest in effect_graph.verify(entries, self.language):
             by_p.setdefault(p, []).append(rest)
         return by_p
 

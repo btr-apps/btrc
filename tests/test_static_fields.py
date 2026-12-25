@@ -114,10 +114,8 @@ void main() {}
       "Main.btrc:2:37: E0136: 'count' forbids 'allocates', reached 'allocates' via count > Table.all",
       "Main.btrc:2:37: E0136: 'count' forbids 'blocks', reached 'blocks' via count > Table.all"])
 
-    def test_nothing_changes_what_every_thread_can_have(self):
-        why = "every thread can have 'all' from its first use on"
-        leave = f"{why}, so leave that to @send code"
-        self.reports("""class Node { public i32 a = 1; public i32 now() { return self.a; } }
+    def test_a_field_changes_if_no_other_thread_reaches_it(self):
+        text = """class Node { public i32 a = 1; public i32 now() { return self.a; } }
 class Table {
 	public static Vector<i32> all = [1, 2];
 	public static Vector<Node> nodes = [Node()];
@@ -125,21 +123,30 @@ class Table {
 }
 class Holder { public Vector<i32> all = []; }
 void a() { Table.all.push(3); }
-void b() { Vector<i32> mine = Table.all; mine[0] = 1; }
-void c() { Table.all = [3]; }
-void d() { Holder h = Holder(); h.all = Table.all; }
+void b() { Vector<i32> mine = Table.all; mine[0] = 7; }
+void d() { Holder h = Holder(); h.all = Table.all; h.all.push(4); }
 void e() { Vector<i32> kept = []; var f = () => { kept = Table.all; }; f(); kept.push(1); }
 void f() { var get = () => Table.all; get().push(3); }
 void g() { Node first = Table.nodes[0]; first.a = 3; }
+"""
+        self.prints(text + """void main() {
+	a(); b(); d(); e(); f(); g();
+	Console.print(f"{Table.given().length} {Table.all[0]} {Table.nodes[0].now()}");
+}
+""", ["6 7 3"])
+        self.reports(text + """void c() { Table.all = [3]; }
 void main() {}
-""", [f"Main.btrc:5:38: E0136: this can't leave the function: {why}",
-      f"Main.btrc:8:21: E0136: 'a' reaches a write to an object via a > Vector.push: {leave}",
-      f"Main.btrc:9:50: E0136: 'b' reaches a write to an object via b > Vector.operator []=: {leave}",
-      "Main.btrc:10:17: E0108: 'all' is one value for all threads, so it can't be assigned: a field of an object can",
-      f"Main.btrc:11:39: E0136: a write to an object isn't allowed here: {leave}",
-      f"Main.btrc:12:56: E0136: this can't leave the function: {why}",
-      f"Main.btrc:13:33: E0136: this can't leave the function: {why}",
-      f"Main.btrc:14:49: E0136: a write to an object isn't allowed here: {leave.replace('all', 'nodes')}"])
+""", ["Main.btrc:14:17: E0108: 'all' is one value for all threads, so it can't be assigned: a field of an object can"])
+        spawns = "import Library.Core.Concurrency.Task;\n"
+        self.reports(spawns + text + """i64 first() { return Table.nodes[0].now(); }
+void main() {
+	Task<i64> t = spawn(() => Table.given().length);
+	i64 n = t.join() + spawn(() => first()).join();
+}
+""", ["Main.btrc:17:28: E0136: closure in 'main' forbids 'sharedMut', reached 'Table.all', which 'Table.given' changes via "
+      "main > Table.given > Table.all",
+      "Main.btrc:18:33: E0136: closure in 'main' forbids 'sharedMut', reached 'Table.nodes', which 'g' changes via "
+      "main > first > Table.nodes"])
 
     def test_a_field_that_needs_itself_is_an_error(self):
         self.reports("""class Names { public static Vector<string> all = [Table.first()]; public static i64 count() { return Names.all.length; } }

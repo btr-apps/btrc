@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
-               loader, lowering, meta, ownership, reader, rules, symbol_table, synthesized, templates)
+               loader, lowering, meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
@@ -303,8 +303,8 @@ class Declarations:
             each["tree"] = written(each["tree"])
             each["hash"] = key(each["tree"])
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
-                "has_forbids": any(d["declares"].get("forbids") or {"Forbids", "Annotation"} & {*d["mentions"]}
-                                   for d in self.declarations)}
+                "has_forbids": any(d["declares"].get("forbids") or d["declares"].get("overrides") or
+                                   {"Forbids", "Annotation"} & {*d["mentions"]} for d in self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
         """Adds one declaration and returns it: its tree, the declaration of the type it is a member
@@ -407,6 +407,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
     try:
         checked = checker.declaration(tree)
+        if own.get("test"):
+            parts.confirm(checker)
         rules.check(checker, checked)
         if "exported" in own and (why := unfit(loaded, target, own, job["type_names"])):
             raise symbol_table.CheckError(checker.declared, "E0122", why)
