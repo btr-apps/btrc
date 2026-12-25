@@ -270,6 +270,11 @@ class ListContents extends HostContents {
 		return self.items.length;
 	}
 
+	/// Without a reference to this engine or a remembered slot, nothing in the list can mark an entry.
+	override i64 valuesToMark(ScriptHeap heap) {
+		return heap.references == 0 && self.seen.isEmpty ? 0 : self.items.length;
+	}
+
 	override Slot itemAt(ScriptHeap heap, i64 at) {
 		Slot slot = self.slotFor(heap, at, self.items[at]);
 		self.remember(at, slot);
@@ -374,6 +379,11 @@ class MapContents extends HostContents {
 
 	override i64 length(ScriptHeap heap) {
 		return self.entries.length;
+	}
+
+	/// As for a list, only a host reference or a remembered slot can lead back into the tables.
+	override i64 valuesToMark(ScriptHeap heap) {
+		return heap.references == 0 && self.seen.isEmpty ? 0 : self.entries.length;
 	}
 
 	override Slot itemAt(ScriptHeap heap, i64 at) {

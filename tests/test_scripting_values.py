@@ -29,12 +29,20 @@ class ScriptValues(_SharedStoreTestCase):
     def program(self, body: str) -> list[str]:
         return self._run(DEPS, SHARED + body)
 
-    def test_no_other_thread_gets_a_value_of_a_script(self):
-        for made, used in (("ScriptValue value = engine.eval(\"[1, 2]\");", "value.isList"),
-                           ("Vector<ScriptValue> value = engine.eval(\"[1, 2]\").asList();", "value.length"),
-                           ("Map<string, ScriptValue> value = engine.eval(\"let m = {a: 1}; m\").asMap();", "value.length")):
-            with self.subTest(made), self.assertRaisesRegex(AssertionError, "E0136"):
-                self.program(f"void main() {{\n\tScriptEngine engine = ScriptEngine();\n\t{made}\n\tspawn(() => {{ Console.print({used}); }}).join();\n}}\n")
+    def test_a_script_value_can_change_once_its_reader_has_joined(self):
+        for made, read, change, expected in (
+                ('ScriptValue value = engine.eval("[1, 2]");', "value.isList", "value.asList().clear();", "true"),
+                ('Vector<ScriptValue> value = engine.eval("[1, 2]").asList();', "value.length", "value.clear();", "2"),
+                ('Map<string, ScriptValue> value = engine.eval("let m = {a: 1}; m").asMap();', "value.length", "value.clear();", "1")):
+            with self.subTest(made):
+                start = f"""void main() {{
+	ScriptEngine engine = ScriptEngine();
+	{made}
+	var reader = spawn(() => {{ Console.print({read}); }});
+"""
+                self.assertEqual(self.program(start + f"\treader.join();\n\t{change}\n}}\n"), [expected])
+                with self.assertRaisesRegex(AssertionError, "E0136: .*another thread uses"):
+                    self.program(start + f"\t{change}\n\treader.join();\n}}\n")
 
     def test_the_host_lets_go_of_a_list_at_any_time(self):
         lines = self.program("""
@@ -155,10 +163,18 @@ void main() {
 """)
         self.assertEqual(lines, ["[b, a, a, a]", "changed1", "changed", "0 0", "b", "false"])
 
+    def test_a_script_that_returns_near_its_instruction_limit(self):
+        self.assertEqual(self.program("""
+void main() {
+	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(64, 8, 100));
+	Console.print(engine.eval("42").asInt());
+}
+"""), ["42"])
+
     def test_the_budget_ends_at_the_same_instruction_every_time(self):
         lines = self.program("""
 /// How far a script gets with `budget` instructions, and what the engine can do after it.
-string stopped(string source, i64 budget) {
+(string, i64) stopped(string source, i64 budget) {
 	ScriptPermissions permissions = ScriptPermissions.standard();
 	permissions.maxInstructions = budget;
 	ScriptEngine engine = ScriptEngine(permissions);
@@ -167,25 +183,28 @@ string stopped(string source, i64 budget) {
 	i64 used = engine.instructionsUsed;
 	i64 reached = global(engine, "n").asInt();
 	string again = attempt(engine, "n = 0; 5");
-	return f"{result} {used - budget} {reached} {again}";
+	return (f"{result} {used - budget} {reached} {again}", used);
 }
 
 void main() {
 	// The script gets to the end of the budget.
 	bool isSteady = true;
 	for (i64 budget = 400; budget < 500; budget += 1) {
-		string line = stopped("count()", budget);
+		var (line, _) = stopped("count()", budget);
 		isSteady = isSteady && line.startsWith(f"limit: instruction budget exceeded ({budget}) 1 ") && line.endsWith(" 5");
 	}
 	Console.print(isSteady);
-	// An error leaves the last block, and a run ends in it.
-	Console.print(stopped("fail()", 200));
-	Console.print(stopped("try { fail(); } catch (e) { n = 100; } n", 220));
+	// Give each path exactly the instructions it used, then stop it one instruction earlier.
+	for source in ["fail()", "try { fail(); } catch (e) { n = 100; } n"] {
+		var (_, cost) = stopped(source, 1000);
+		var (exact, _) = stopped(source, cost);
+		var (shorter, _) = stopped(source, cost - 1);
+		Console.print(exact);
+		Console.print(shorter.startsWith(f"limit: instruction budget exceeded ({cost - 1}) 1 ") && shorter.endsWith(" 5"));
+	}
 }
 """)
-        self.assertEqual(lines[0], "true")
-        self.assertTrue(lines[1].startswith("error: list index 9 out of range (length 1) "), lines[1])
-        self.assertTrue(lines[2].startswith("100 ") and lines[2].endswith(" 100 5"), lines[2])
+        self.assertEqual(lines, ["true", "error: list index 9 out of range (length 1) 0 10 5", "true", "100 0 100 5", "true"])
 
     def test_a_branch_with_another_number_of_operands_is_refused(self):
         lines = self._run(DEPS, """

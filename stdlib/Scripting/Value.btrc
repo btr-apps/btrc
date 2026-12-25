@@ -42,7 +42,7 @@ class TraverseBudget {
 /// it there. It goes back when the host has let go of it and the engine runs again, so nothing is ever copied and both see
 /// every change.
 ///
-/// A value belongs to the thread of its engine. The compiler refuses to give one to another thread.
+/// A task can read a value. Join the task before changing the value or running its engine again.
 public struct ScriptValue implements IFormattable, IHashable {
 	/// The value itself, or null for a list or map that `reference` refers to.
 	const ScriptData own;
