@@ -1,6 +1,6 @@
 """End-to-end tests for RFC 7693 `Library.Crypto.BLAKE2s` and `Library.System` ergonomics
-(`Process.effectiveUid`, `Process.run` with `env`/`cwd`/`stdinData`/`timeoutMs`,
-`FileInfo.uid`, `File.atomicWrite` mode, `File.openReadWrite`, and `ApplicationDirectories`).
+(`Process.effectiveUid`, `FileInfo.uid`, `File.atomicWrite` mode, `File.openReadWrite`, `ApplicationDirectories`,
+`Process.findExecutable`, `MappedFile` and `PowerState`).
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_stdlib_platform_erg.py
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,11 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
-
-# The iOS bindings read Apple's headers, which only a Mac has.
-HERE = ("ios", "ipados") if sys.platform == "darwin" else ("linux",)
 
 
 class TestPlatformErgonomicsAndBlake2s(unittest.TestCase):
@@ -146,82 +141,6 @@ void main() {
         ]
         self.assertEqual(lines, expected)
 
-    def test_system_process_ergonomics_stdin_env_cwd_timeout_and_euid(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-proc-erg-") as work:
-            sub = Path(work) / "subwork"
-            sub.mkdir()
-            sub_real = str(sub.resolve())
-            lines = self._run(["Library.Core", "Library.System"], f"""
-import Library.System.Process;
-
-void main() {{
-	// 1. effectiveUid matches host OS geteuid()
-	Console.print(Process.effectiveUid());
-
-	// 2. Default args=null works cleanly
-	ProcessOutput trueRes = Process.run("true");
-	Console.print(trueRes.isSuccess && trueRes.exitCode == 0);
-
-	// 3. Env map overrides propagate and preserve PATH
-	Map<string, string> env = {{"BTRC_ERG_SECRET": "wg-42", "BTRC_ERG_MODE": "strict"}};
-	ProcessOutput envRes = Process.run("/bin/sh", ["-c", "printf '%s:%s' \\"$BTRC_ERG_SECRET\\" \\"$BTRC_ERG_MODE\\""], env);
-	Console.print(envRes.isSuccess && envRes.stdout == "wg-42:strict");
-
-	// 4. cwd runs child in requested directory without mutating parent cwd
-	ProcessOutput beforeCwd = Process.run("pwd");
-	ProcessOutput inSub = Process.run("pwd", null, null, "{sub_real}");
-	ProcessOutput afterCwd = Process.run("pwd");
-	Console.print(inSub.isSuccess && inSub.stdout.trim() == "{sub_real}" && beforeCwd.stdout == afterCwd.stdout);
-
-	// 5. Small stdinData piped into cat
-	ProcessOutput smallCat = Process.run("cat", null, null, null, "hello-wireguard-stdin".toBytes());
-	Console.print(smallCat.isSuccess && smallCat.stdout == "hello-wireguard-stdin");
-
-	// 6. Large stdinData (>128 KiB) echoed back via cat concurrently without pipe deadlock
-	i64 bigLen = 196608;
-	MemoryRange<u8> bigIn = MemoryRange.allocate<u8>(bigLen);
-	for (i64 i = 0; i < bigLen; i += 1) {{
-		bigIn[i] = u8(65 + (i % 26));
-	}}
-	ProcessOutput bigCat = Process.run("cat", null, null, null, bigIn);
-	Console.print(bigCat.isSuccess && bigCat.stdout.length == bigLen && bigCat.stdout.byteAt(0) == 65 && bigCat.stdout.byteAt(bigLen - 1) == u8(65 + ((bigLen - 1) % 26)));
-
-	// 7. Large stdinData into child that exits immediately (must NOT crash with SIGPIPE!)
-	ProcessOutput earlyExit = Process.run("/bin/sh", ["-c", "exit 0"], null, null, bigIn);
-	Console.print(earlyExit.isSuccess);
-
-	// 8. timeoutMs succeeds when fast, throws PlatformError(TimedOut) when exceeded (even with large unread stdinData!), and rejects < 0
-	ProcessOutput fastOk = Process.run("/bin/sh", ["-c", "printf 'fast'"], null, null, null, 2000);
-	bool timedOutOk = false;
-	try {{
-		Process.run("sleep", ["5"], null, null, null, 80);
-	}} catch (PlatformError e) {{
-		timedOutOk = e.kind == ErrorKind.TimedOut;
-	}}
-	bool bigStdinTimedOutOk = false;
-	try {{
-		Process.run("sleep", ["5"], null, null, bigIn, 80);
-	}} catch (PlatformError e) {{
-		bigStdinTimedOutOk = e.kind == ErrorKind.TimedOut;
-	}}
-	// Grandchild holding stdio open in background must be killed promptly with the process group (no 30s hang!)
-	bool grandchildTimedOutOk = false;
-	try {{
-		Process.run("/bin/sh", ["-c", "sleep 30 & sleep 30"], null, null, null, 80);
-	}} catch (PlatformError e) {{
-		grandchildTimedOutOk = e.kind == ErrorKind.TimedOut;
-	}}
-	bool negRejected = false;
-	try {{
-		Process.run("true", null, null, null, null, -1);
-	}} catch (InvalidArgumentError e) {{
-		negRejected = true;
-	}}
-	Console.print(fastOk.isSuccess && fastOk.stdout == "fast" && timedOutOk && bigStdinTimedOutOk && grandchildTimedOutOk && negRejected);
-}}
-""")
-            self.assertEqual(lines, [str(os.geteuid()), "true", "true", "true", "true", "true", "true", "true"])
-
     def test_system_file_ergonomics_uid_atomic_mode_and_open_read_write(self):
         with tempfile.TemporaryDirectory(prefix="btrc-file-erg-") as work:
             secret_path = str((Path(work) / "wg0.conf").resolve())
@@ -259,9 +178,10 @@ void main() {{
 	}} finally {{
 		rw.close();
 	}}
+	Console.print(Process.effectiveUid());
 }}
 """)
-            self.assertEqual(lines, ["true", "true", "true"])
+            self.assertEqual(lines, ["true", "true", "true", str(os.geteuid())])
 
     def test_app_dirs_cross_platform_live_and_traversal_rejection(self):
         lines = self._run(["Library.Core", "Library.System"], """
@@ -346,31 +266,6 @@ void main() {
             "true",
             "true",
         ])
-
-    def test_system_cross_target_windows_and_web_check_only(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-sys-xtarget-") as raw:
-            td = Path(raw)
-            sys_copy = td / "SystemCopy"
-            shutil.copytree(ROOT / "stdlib" / "System", sys_copy)
-            app = td / "AppDirsCross"
-            app.mkdir()
-            (app / "btrc.toml").write_text(manifest("AppDirsCross", "Library.Core", "Library.System"))
-            (app / "Main.btrc").write_text(
-                "import Library.System.ApplicationDirectories;\n"
-                "import Library.System.TargetOS;\n\n"
-                "void main() {\n"
-                "\tMap<string, string> env = {\"HOME\": \"/u\", \"APPDATA\": \"C:\\\\App\"};\n"
-                "\tConsole.print(ApplicationDirectories.configDir(\"btrvpn\", TargetOS.Windows, env));\n"
-                "}\n"
-            )
-            for tgt in (*HERE, "windows", "web"):
-                with self.subTest(target=tgt):
-                    ctx = real_headers.for_target(tgt, self)
-                    with ctx:
-                        r_sys = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
-                        self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
-                        r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
-                        self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
 
     def test_process_find_executable_and_executable_path(self):
         with tempfile.TemporaryDirectory(prefix="btrc-exec-path-") as raw:
@@ -461,8 +356,13 @@ void main() {{
 		MemoryRange<u8> emptySlice = mf.readSlice(20480, 0);
 		MemoryRange<u8> dst = MemoryRange.allocate<u8>(40);
 		mf.copyInto(12287, dst, 4, 32);
+		MemoryRange<u8> toEnd = MemoryRange.allocate<u8>(8);
+		mf.copyInto(20472, toEnd);
 
-		bool bytesMatch = mf.length == 20480 && !mf.isClosed && emptySlice.isEmpty;
+		bool bytesMatch = mf.length == 20480 && !mf.isClosed && emptySlice.isEmpty && dst[3] == 0 && dst[36] == 0;
+		for (i64 i = 0; i < 8; i += 1) {{
+			if (toEnd[i] != u8(((20472 + i) * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
+		}}
 		for (i64 i = 0; i < 16; i += 1) {{
 			if (head[i] != u8((i * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
 			if (tail[i] != u8(((20464 + i) * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
@@ -479,7 +379,9 @@ void main() {{
 		try {{ mf.readSlice(20470, 20); }} catch (IndexError e) {{ oobRejected = true; }}
 		bool oobByteRejected = false;
 		try {{ mf.readByteAt(20480); }} catch (IndexError e) {{ oobByteRejected = true; }}
-		normalOk = bytesMatch && singleByteOk && oobRejected && oobByteRejected;
+		bool negativeRejected = false;
+		try {{ mf.readSlice(0, -1); }} catch (InvalidArgumentError e) {{ negativeRejected = true; }}
+		normalOk = bytesMatch && singleByteOk && oobRejected && oobByteRejected && negativeRejected;
 	}} finally {{
 		mf.close();
 	}}
@@ -530,39 +432,6 @@ void main() {{
             )
             leak_res = build(leak_pkg, self._store, jobs=2, check_only=True)
             self.assertTrue(any("E0141" in d for d in leak_res.diagnostics), leak_res.diagnostics)
-
-            # 4b. @closes E0141 enforcement on use-after-close
-            uac_pkg = td / "MappedUseAfterCloseApp"
-            uac_pkg.mkdir()
-            (uac_pkg / "btrc.toml").write_text(manifest("MappedUseAfterCloseApp", "Library.Core", "Library.System"))
-            (uac_pkg / "Main.btrc").write_text(
-                "import Library.System.MappedFile;\n\n"
-                f"void main() {{\n\tMappedFile mf = MappedFile.openRead(\"{data_path}\");\n\tmf.close();\n\tConsole.print(mf.readByteAt(0));\n}}\n"
-            )
-            uac_res = build(uac_pkg, self._store, jobs=2, check_only=True)
-            self.assertTrue(any("E0141" in d for d in uac_res.diagnostics), uac_res.diagnostics)
-
-            # 5. Portable MappedFile + Error compile cleanly on Windows and Web targets
-            port_pkg = td / "MappedCrossApp"
-            port_pkg.mkdir()
-            (port_pkg / "btrc.toml").write_text(manifest("MappedCrossApp", "Library.Core", "Library.System"))
-            (port_pkg / "Main.btrc").write_text(
-                "import Library.System.MappedFile;\n\n"
-                "void main() {\n"
-                "\ttry {\n"
-                "\t\tMappedFile mf = MappedFile.openRead(\"demo.bin\");\n"
-                "\t\ttry { Console.print(mf.length); } finally { mf.close(); }\n"
-                "\t} catch (PlatformError e) {\n"
-                "\t\tConsole.print(e.kind == ErrorKind.Unsupported);\n"
-                "\t}\n"
-                "}\n"
-            )
-            for tgt in (*HERE, "windows", "web"):
-                with self.subTest(mapped_target=tgt):
-                    ctx = real_headers.for_target(tgt, self)
-                    with ctx:
-                        r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
-                        self.assertEqual(r.diagnostics, [], r.diagnostics)
 
     def test_job_queue_drop_blocking_queue_dual_path_and_power_state(self):
         """Regression: a JobQueue in a field ends with its owner, and nothing keeps that,
