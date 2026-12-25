@@ -180,6 +180,11 @@ def check(checker, declaration: Core) -> None:
     ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
+    def lose(cur: Env, locals: set[Local], fields: set | None) -> None:
+        """Forgets what is known of the variables and the fields that some code has changed: of all fields for None."""
+        cur.drop(rooted(*locals))
+        forget(cur, fields)
+
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
             for each in node:
@@ -203,8 +208,7 @@ def check(checker, declaration: Core) -> None:
                     sub_env = refine(cur, cond, p.guard, checker) if p.guard is not None else cur
                     walk_expr(sub_node, sub_env)
                     if p.guard is not None:
-                        cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
-                        forget(cur, changes(checker.types, sub_node))
+                        lose(cur, assigned_locals(sub_node, checker.types), changes(checker.types, sub_node))
             return
         inside, first = [*zip(feat.parameters, node.values)], feat in (language.temporary, language.sequence)
         if not first:
@@ -213,8 +217,7 @@ def check(checker, declaration: Core) -> None:
             walk_expr(each, cur)
         if not first:  # an operand that ran before another one has the value from then, not what a variable has now
             code = [each for _, each in inside]
-            cur.drop(rooted(*assigned_locals(code, checker.types)))
-            forget(cur, changes(checker.types, code))
+            lose(cur, assigned_locals(code, checker.types), changes(checker.types, code))
         if feat.otherwise:
             lengths.check_index(checker, node, cur)
         if feat.callable in ("reference", "bound"):
@@ -250,7 +253,7 @@ def check(checker, declaration: Core) -> None:
         if isinstance(code, list):
             for item in code:
                 cur = walk_code(item, cur, ret_min)
-                if ends_objects(checker.types, item, ended, leaving=False):  # what the statement ends goes now
+                if ends_objects(checker.types, item, ended):  # what the statement ends goes now
                     forget(cur, None)
             code[:] = [each for item in code for each in instead.get(id(item), [item])]
             return cur
@@ -259,17 +262,15 @@ def check(checker, declaration: Core) -> None:
         feat = code.feature
         if feat.handles is not None:
             guarded, handlers, last = (code.values[i] for i in feat.handles[1:])
-            moved = rooted(*assigned_locals(code, checker.types))
+            moved = assigned_locals(code, checker.types)
             left = break_envs[-1] if break_envs and break_envs[-1] is not None else []
             start = len(left)
             walk_code(guarded, cur.copy(), ret_min)
-            cur.drop(moved)
-            forget(cur, None)
+            lose(cur, moved, None)
             for each in (*handlers, last):
                 walk_code(each, cur.copy(), ret_min)
             for env in left[start:]:  # the last part runs before the statement is left
-                env.drop(moved)
-                forget(env, None)
+                lose(env, moved, None)
             return cur
         if (lv := feat.annotation("exits")) is not None:
             if "loop" in lv.words():
@@ -279,12 +280,8 @@ def check(checker, declaration: Core) -> None:
             return cur
         if feat.scrutinee is not None:
             walk_expr(code.values[feat.scrutinee], cur)
-            outs, whole = [], False
-            break_envs.append(outs)
+            break_envs.append(outs := [])
             for arm in marked(code, "matches", "code"):
-                exhaustive = arm.feature.annotation("exhaustive")
-                whole |= arm.feature.generated == "unreachable" or (
-                    exhaustive is not None and "wildcard" in exhaustive.words())
                 if arm.feature.generated != "unreachable":
                     arm_stmts, arm_env = steps(arm), cur.copy()
                     forget(arm_env, changes(checker.types, [v for p, v in zip(arm.feature.parameters, arm.values)
@@ -292,8 +289,7 @@ def check(checker, declaration: Core) -> None:
                     arm_env = walk_code(arm_stmts, arm_env, ret_min)
                     outs += [] if ends(arm_stmts, "any") else [arm_env]
             break_envs.pop()
-            outs += [] if whole else [cur.copy()]
-            return join(outs) if outs else cur
+            return join(outs) if outs else cur  # one of the branches ran: rules.py has checked that they are all there
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             loop_env, assigned = cur.copy(), assigned_locals(code, checker.types)

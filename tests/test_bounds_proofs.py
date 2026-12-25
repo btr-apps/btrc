@@ -866,7 +866,20 @@ i32 structure(Holder h) {
         self.assertIsNotNone(workspace)
 
     def test_a_branch_that_does_not_leave_the_function(self):
-        self.keeps(["again(Block(range(1)))", "handled(Block(range(1)))"], """
+        self.keeps(["branch(Block(range(1)), Way.Stay)", "again(Block(range(1)))", "handled(Block(range(1)))"], """
+enum Way { Leave, Stay }
+i32 branch(Block b, Way way) {
+    b.items.push(1);
+    i32 sum = 0;
+    for (i64 round = 0; round < 3; round += 1) {
+        sum += b.items[0];
+        switch (way) {
+            case Way.Leave: return sum;
+            case Way.Stay: b.items.clear();
+        }
+    }
+    return sum;
+}
 i32 again(Block b) {
     b.items.push(1);
     i32 sum = 0;

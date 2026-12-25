@@ -7,7 +7,7 @@ from . import releases
 from .inference import Core
 from .loader import ACCESS, Language
 from .reader import Feature
-from .symbol_table import CheckError, Local, UserType, Word, value_parts
+from .symbol_table import CheckError, Local, UserType, Word
 
 LAYOUT_SLOTS = frozenset({"align", "stride", "fieldIndex", "fieldOffset", "fieldSize",
                           "fieldAlign", "paddedIndex", "tailPad", "tailPadDecl", "initStart", "args"})
@@ -62,17 +62,15 @@ def check_value_cycle(types, type, name: Word) -> None:
         return
     seen: set[str] = set()
 
-    def contains(target_name: str) -> bool:
-        if target_name == type.name:
+    def contains(name: str) -> bool:
+        if name == type.name:
             return True
-        if target_name in seen or (t := types.get(target_name)) is None or t.heap or t.native:
+        if name in seen or (found := types.get(name)) is None or found.heap or found.native:
             return False
-        seen.add(target_name)
-        if t.instance_of is not None:
-            return any(map(contains, releases.arguments(t)))
-        return any(contains(e) for e in value_parts(t))
+        seen.add(name)
+        return any(map(contains, releases.inside(found)))
 
-    if any(contains(e) for e in value_parts(type)):
+    if any(map(contains, releases.inside(type))):
         raise CheckError(name, "E0134", f"'{type.word}' contains itself by value")
 
 
@@ -300,17 +298,12 @@ def is_mut_receiver(core: Core, param) -> bool:
 def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_fn) -> dict:
     """Computes `align`, `layout_fields`, and visible `static_fields` for `stages.shape`."""
     skip = type_raw.get("variants") or ()
-    out = {}
-    out.update({key: type_raw[key] for key in ("align", "layout") if type_raw.get(key)})
-    if type_raw["reference_counted"] is not True:
-        lf = [[n, full_fn(visible, w, generic)] for n, w, *_ in type_raw["fields"] if n not in skip]
-        if lf:
-            out["layout_fields"] = lf
-    sf = {n: [full_fn(visible, w, generic), a, c]
-          for n, w, a, c in type_raw.get("static_fields", ()) if own or a != ACCESS[1]}
-    if sf:
-        out["static_fields"] = sf
-    return out
+    found = {"align": type_raw.get("align"), "layout": type_raw.get("layout"),
+             "layout_fields": [[n, full_fn(visible, w, generic)] for n, w, *_ in type_raw["fields"]
+                               if n not in skip and type_raw["reference_counted"] is not True],
+             "static_fields": {n: [full_fn(visible, w, generic), a, c]
+                               for n, w, a, c in type_raw.get("static_fields", ()) if own or a != ACCESS[1]}}
+    return {key: value for key, value in found.items() if value}
 
 
 def mutated_locals(types, node, every) -> set[Local]:
@@ -394,10 +387,8 @@ def slot_value(writer, core: Core, slot) -> str | None:
         return "" if writer.own.get("memberwise") or "initStart" not in e else e["initStart"].fill(
             lambda s: writer.slot(core, s)[0])
     if name in ("align", "stride", "tailPad", "tailPadDecl"):
-        tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
-        if not isinstance(owner := writer.types.get(core.types.get(tp.of)) if tp else None, UserType):
+        if (info := writer.struct_info) is None:
             return ""
-        info = aggregate_layout(writer.types, owner.layout_fields, owner.align)
         return (_pad(writer, core, info["tail_pad"], "padType" if name == "tailPad" else "padDeclType")
                 if name in ("tailPad", "tailPadDecl") else str(info["align" if name == "align" else "size"]))
     if (fm := _decl_field(writer, core)) is not None:

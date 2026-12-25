@@ -363,14 +363,10 @@ class Flow(Members):
             return (over,)
         fast, rest = [], []
         for item, h in zip(over, heads):
-            ok = True
-            for p, pf, cats in h:
-                g = given[p]
-                if isinstance(g, Core) and ((g.type and not g.type.startswith(pf)) or (
-                        g.type is None and g.category is not None and g.category not in cats)):
-                    ok = False
-                    break
-            (fast if ok else rest).append(item)
+            other = any(isinstance(g := given[p], Core) and (
+                not g.type.startswith(pf) if g.type else g.category is not None and g.category not in cats)
+                for p, pf, cats in h)
+            (rest if other else fast).append(item)
         return (fast, rest) if fast and rest else (over,)
 
 
@@ -430,25 +426,18 @@ def given(function: Core) -> list[Local]:
     return found
 
 
-def every(code, leaving: bool = True) -> list[Core]:
-    """Each node of some checked code, and every node inside it. Without `leaving`, only those that other code of the
-    function can run after: not statements that leave it, unless a node around them catches their error."""
+def every(code, closures: bool = True) -> list[Core]:
+    """Each node of some checked code, and every node inside it, with those of the `closures` in it or without."""
     found = []
     for each in code if isinstance(code, list) else [code]:
         if isinstance(each, list):
-            found += every(each, leaving) if leaving or not leaves(each) else []
-        elif isinstance(each, Core) and each.values is not None:
+            found += every(each, closures)
+        elif isinstance(each, Core) and each.values is not None and (
+                closures or each.feature.callable != "statements"):
             found.append(each)
             for value in each.values:
-                if isinstance(value, (Core, list)):
-                    found += every([value], leaving or each.feature.handles is not None)
+                found += every(value, closures) if isinstance(value, (Core, list)) else []
     return found
-
-
-def leaves(code: list) -> bool:
-    """Whether every way through a list of statements leaves the function."""
-    inside = [each for each in code if isinstance(each, Core)]
-    return ends(inside) and not escapes(inside) and not any(isinstance(each, list) for each in code)
 
 
 def reassigned(code: Core | list) -> set[Local]:
@@ -503,11 +492,9 @@ def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> b
         if (lv := item.feature.annotation("exits")) is not None:
             if continues if "loop" in lv.words() else breaks:
                 return True
-        exh = item.feature.annotation("exhaustive")
-        branch = exh is not None and "wildcard" not in exh.words()
         for param, val in zip(item.feature.parameters, item.values):
             if not param.has("loop") and isinstance(val, (Core, list)) and escapes(
-                    val, False if branch else breaks, continues):
+                    val, breaks and item.feature.scrutinee is None, continues):
                 return True
     return False
 

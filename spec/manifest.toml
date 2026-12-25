@@ -165,44 +165,6 @@ text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw
 [native.bindings.fields]
 "*" = "count:{text}|bytes:{text}|as:{text}|handle:{name}|any|own name|size|memory|text|null"
 
-[[native.bindings.records]]
-"name!" = "{name}"
-"c-type!" = "{c-name}"
-by-value = false
-view = false
-array = false
-closes = false
-alloc = false
-destroy = "{text}"
-release = "{text}"
-handle-pattern = "{text}"
-handle-c-type = "{text}"
-array-handle-pattern = "{text}"
-array-handle-c-type = "{text}"
-
-# The fields of a struct that the module has. `take` is for a handle that the struct owns. The length of a view, or how
-# many an array has, can be another field of the struct, and `ctx-field` is where a callback finds its own value.
-[[native.bindings.records.fields]]
-"name!" = "{field}"
-btrc = "{name}"
-kind = "scalar|cstr|wstr|bytes|callback|view|handle|cstr_ptr|wstr_ptr|bytes_ptr|str_array|record"
-type = "{text}"
-c-type = "{text}"
-read-only = false
-write-only = false
-take = false
-max-len = 0
-callback = "{name}"
-ctx-field = "{field}"
-fn-c-type = "{text}"
-handle = "{name}"
-view = "{name}"
-length = "{text}"
-len-field = "{field}"
-len-c-type = "{text}"
-count-field = "{field}"
-count-c-type = "{text}"
-
 [[native.bindings.handle-arrays]]
 "name!" = "{name}"
 "handle!" = "{name}"

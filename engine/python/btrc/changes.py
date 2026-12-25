@@ -50,7 +50,7 @@ again after an edit that these rules rest on.
 """
 
 from . import layout, releases
-from .flow_analysis import every, leaves, variable
+from .flow_analysis import ends, escapes, every, steps, variable
 from .inference import Core
 from .releases import field
 from .symbol_table import Local, Types, UserType, Word, value_parts
@@ -138,26 +138,39 @@ def holder(types: Types, core: Core) -> tuple[str, Core] | None:
                  if value is not None and replaces(types, core.values[value])), None)
 
 
-def ends_objects(types: Types, code, known: dict[int, tuple] | None = None, leaving: bool = True) -> bool:
-    """Whether what `code` ends when it has run can run code of the program's. A variable that `code` itself
-    declares lives on after it. `known` keeps the answer for each node inside, with the node, for the next call.
-    `leaving` is that of `every`."""
+def staying(code: Core | list) -> list[Core]:
+    """`every` node of some code that other code of the function can run after: without the statements that leave the
+    function. All of a closure is with them, and all of a statement that catches errors."""
+    found = []
+    for each in code if isinstance(code, list) else [code]:
+        if isinstance(each, list):
+            found += staying(each)
+        elif isinstance(each, Core) and each.values is not None:
+            if each.feature.handles is not None or each.feature.callable == "statements":
+                found += every(each)
+                continue
+            found.append(each)
+            own = steps(each)
+            left = own and ends(own) and not escapes(own)
+            found += staying([value for value in each.values if not (left and value is own)])
+    return found
+
+
+def ends_objects(types: Types, code, known: dict[int, tuple] | None = None) -> bool:
+    """Whether what `code` ends when it has run, and other code of the function runs after it, can run code of the
+    program's. A variable that `code` itself declares lives on after it. `known` keeps the answer for each node inside,
+    with the node, for the next call."""
     known = {} if known is None else known
-
-    def inside(value) -> bool:
-        if isinstance(value, list):
-            return (leaving or not leaves(value)) and any(map(inside, value))
-        if not isinstance(value, Core) or value.values is None:
-            return False
-        if id(value) not in known:
-            known[id(value)] = value, ends_one(types, value) or (
-                any(map(inside, value.values)) if leaving or value.feature.handles is None else
-                ends_objects(types, value.values))
-        return known[id(value)][1]
-
-    if isinstance(code, Core) and code.values is not None:
-        return ends_one(types, code, True) or any(map(inside, code.values))
-    return inside(code)
+    for each in staying(code):
+        if each is code:
+            if ends_one(types, each, True):
+                return True
+            continue
+        if id(each) not in known:
+            known[id(each)] = each, ends_one(types, each)
+        if known[id(each)][1]:
+            return True
+    return False
 
 
 def ends_one(types: Types, node: Core, declares: bool = False) -> bool:
@@ -258,10 +271,11 @@ def confirm(checker, declaration: Core) -> None:
 
 def changes(types: Types, code, leaving: bool = True) -> set[str] | None:
     """The names of the fields that running `code`, or releasing what it leaves behind, may change,
-    or None where that may be any field. `leaving` is that of `every`."""
+    or None where that may be any field. Without `leaving`, only what other code of the function can see."""
     names: set[str] = set()
-    for node in every(code, leaving):
-        if runs_other_code(types, node) or (made := assigned_fields(types, node)) is None:
+    for node in every(code) if leaving else staying(code):
+        if (runs_other_code(types, node) or (made := assigned_fields(types, node)) is None
+                or ends_one(types, node, node is code)):
             return None
         names |= made
-    return None if ends_objects(types, code, leaving=leaving) else names
+    return names
