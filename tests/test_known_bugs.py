@@ -18,11 +18,17 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # the interface gives back a writable row from a read-only range
-    def test_an_interface_keeps_the_elements_of_a_read_only_range_read_only(self):
-        before = """void write(const MemoryRange<MemoryRange<u8>> rows) {
-    IIterable<MemoryRange<u8>> items = rows;
-    items.get(0).fill(1);
+    @unittest.expectedFailure  # converting to the interface lets a caller write through the result
+    def test_an_interface_keeps_a_borrowed_result_read_only(self):
+        before = """interface ISource<T> { T first(); }
+struct Rows implements ISource<MemoryRange<u8>> {
+    public Vector<u8> bytes;
+    @writes public void clear() { self.bytes[0] = 0; }
+    public MemoryRange<u8> first() { return self.bytes.memoryRange(); }
+}
+void write(const Rows rows) {
+    ISource<MemoryRange<u8>> items = rows;
+    items.first().fill(1);
 }
 """
         result = self.program(('Console.print("1");',), before, "Gallery", {}).build()
