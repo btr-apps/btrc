@@ -26,6 +26,8 @@ import Library.Crypto.Legacy;
 /// The first four bytes of a stream, `fLaC`, as a big-endian number.
 const u32 FLAC_MAGIC = 0x664C6143;
 const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
+/// How many frames go into the MD5 sum at a time.
+const i64 FLAC_MD5_FRAMES = 1024;
 
 /// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
 enum FLACMetaBlockType : u8 { StreamInfo = 0 }
@@ -78,20 +80,24 @@ public struct FLACAudio {
 public class FLACCodec {
 	/// The MD5 sum of the samples in whole little-endian bytes, channel by channel within each frame.
 	private static MemoryRange<u8> computeAudioMD5(FLACAudio audio) {
-		i64 bpsBytes = (audio.bitsPerSample + 7) / 8;
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(audio.frameCount * audio.channels * bpsBytes);
-		i64 pos = 0;
-		Vector<MemoryRange<i32>> channels = audio.channelPCM;
+		i64 width = (audio.bitsPerSample + 7) / 8;
+		MD5 digest = MD5();
+		MemoryRange<u8> part = MemoryRange.allocate<u8>(FLAC_MD5_FRAMES * audio.channels * width);
+		i64 filled = 0;
 		for (i64 f = 0; f < audio.frameCount; f += 1) {
-			for chBuf in channels {
-				i64 v = i64(chBuf[f]);
-				for (i64 b = 0; b < bpsBytes; b += 1) {
-					raw[pos] = u8((v >> (8 * b)) & 0xFF);
-					pos += 1;
+			for samples in audio.channelPCM {
+				for (i64 b = 0; b < width; b += 1) {
+					part[filled] = u8((i64(samples[f]) >> (8 * b)) & 0xFF);
+					filled += 1;
 				}
 			}
+			if (filled == part.length) {
+				digest.update(part);
+				filled = 0;
+			}
 		}
-		return MD5.hash(raw);
+		digest.update(part.sliceTo(filled));
+		return digest.finish();
 	}
 
 	/// Writes the number of a frame as UTF-8 would write a character, which goes on to six bytes here.

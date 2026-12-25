@@ -538,11 +538,11 @@ void main() {
 		graph.prepare(8 + edits % 60);
 		filter.parameters[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
 		filter.kind = edits % 2 == 0 ? BiquadType.HighPass : BiquadType.LowPass;
-		mixer.setBusGainDb(voice, f32(-(edits % 12)));
-		mixer.setBusSolo(voice, edits % 3 == 0);
+		mixer.controls(voice).gainDb = f32(-(edits % 12));
+		mixer.controls(voice).isSolo = edits % 3 == 0;
 		mixer.addDuckingRule(voice, bus);
 		chain.setBypassed(stage, edits % 2 == 0);
-		seen += f64(meter.peakLeft + limiter.gainReductionDb + mixer.busDuckMultiplier(bus));
+		seen += f64(meter.peakLeft + limiter.gainReductionDb + mixer.controls(bus).duckMultiplier);
 		meter.resetClip();
 		mixer.removeBus(bus);
 		chain.remove(stage);
@@ -668,7 +668,7 @@ void show(string hex) {
 		i64 lastChannel = audio.channels - 1;
 		WAVAudio again = WAVCodec.decode(WAVCodec.encode(audio));
 		string ends = f"{audio.channelData[0][0]} {audio.channelData[lastChannel][last]} {again.channelData[lastChannel][last]}";
-		Console.print(f"{sampleFormatName(audio.format)} {audio.channels} {audio.frameCount} {ends}");
+		Console.print(f"{audio.format} {audio.channels} {audio.frameCount} {ends}");
 	} catch (IError e) {
 		Console.print(e.message());
 	}

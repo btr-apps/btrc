@@ -107,7 +107,6 @@ class InputBridge {
 	private f64 delay = 0.0;
 	/// How much faster the input's clock runs, as far as the bridge knows.
 	private f64 correction = 0.0;
-	private i64 nextInputTime = 0;
 
 	/// The longest blocks count in frames of their own device.
 	InputBridge(i64 channels, f64 inputRate, i64 longestInput, f64 outputRate, i64 longestOutput, StreamProgress progress) {
