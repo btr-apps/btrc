@@ -61,7 +61,7 @@ import Library.System.PowerTypes;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
 import Library.System.SignalTable;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
 
@@ -250,7 +250,7 @@ import Library.System.Power;
 import Library.System.PowerTypes;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
 

@@ -5,6 +5,7 @@ From the repository root:
     nix develop -c python3 -B -m unittest tests/test_const_fields.py
 """
 
+import re
 import unittest
 
 from test_language import Case
@@ -51,6 +52,70 @@ class Box<T> {
 		self.value = value;
 	}
 }
+
+"""
+# What a test for null tells about a field that can't change, whatever `touch` does.
+LINKS = """public class Row {
+	public const i64 x;
+	public const Row? next;
+	private Row? hidden;
+	public Row? open = null;
+	public Row(i64 x, Row? next) { self.x = x; self.next = next; self.hidden = next; }
+	public i64 inside() {
+		if (self.hidden != null) { i64 at = self.hidden.x; touch(self); return at + self.hidden.x; }
+		return 0;
+	}
+}
+public void touch(Row row) { row.open = null; }
+public class Wide extends Row { public Wide(Row? next) { super(9, next); } }
+"""
+READS = """struct Mark {
+	public const i64? at;
+	public const Row? row;
+	public Mark(i64? at, Row? row) { self.at = at; self.row = row; }
+}
+i64 deep(Row row) {
+	if (row.next != null && row.next.next != null) { touch(row); return row.next.x + row.next.next.x; }
+	return -1;
+}
+i64 early(Row row) { if (row.next == null) { return -2; } touch(row); return row.next.x; }
+i64 wide(Wide row) { return row.next != null ? row.next.x : -3; }
+i64 mark(Mark mark) {
+	i64 sum = 0;
+	if (mark.at != null) { i64 at = mark.at; sum += at; }
+	if (mark.row != null) { touch(mark.row); sum += mark.row.x; }
+	return sum;
+}
+i64 looped(Row first) {
+	Row row = first;
+	i64 sum = 0;
+	while (row.next != null) { sum += row.next.x; row = row.next; }
+	return sum;
+}
+i64 closed(Row row) {
+	if (row.next != null) { Function<i64()> read = () => row.next.x; return read(); }
+	return 0;
+}
+"""
+LINK_LINES = (
+    'Row last = Row(3, null);',
+    'Row row = Row(1, Row(2, last));',
+    'Console.print(f"{deep(row)} {deep(last)} {early(row)} {early(last)} {wide(Wide(row))} {wide(Wide(null))}");',
+    'Console.print(f"{mark(Mark(4, row))} {mark(Mark(null, null))} {looped(row)} {closed(row)} {row.inside()}");',
+)
+NO_VALUE = "error E0119: this may have no value: put it in a variable, and check that with `!= null` first"
+CHANGES = """class Row {
+	public i64 x = 1;
+	public const Row? next;
+	public Row? open = null;
+	private Row? hidden = null;
+	public Row(Row? next) { self.next = next; }
+	public Row? shown() { return self.hidden; }
+	public void hide() { self.hidden = null; }
+	public i64 inside() { if (self.hidden != null) { self.hide(); return 1; } return 0; }
+}
+struct Place { public const Row? row; public i64 n = 0; public Place(Row? row) { self.row = row; } }
+Row make() { return Row(null); }
 
 """
 # An index that isn't checked reads 40 more than its place, and one that is checked reads 0.
@@ -173,6 +238,37 @@ class ConstFields(Case):
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["348", "42", "0"])
+
+    def test_a_test_for_null_holds_until_the_variable_is_assigned(self):
+        shown = ["5 -1 2 -2 1 -3", "5 0 5 2 4"]
+        self.shows(shown, *LINK_LINES, before=re.sub("(?m)^public ", "", LINKS) + READS)
+        workspace = self.workspace("Gallery")
+        workspace.add("Shapes", '[package]\nname = "Shapes"\n\n'
+                                '[dependencies]\n"Library.Core" = { path = "../Core" }\n', Links=LINKS)
+        workspace.main(*LINK_LINES, before="import Shapes.Links;\n\n" + READS)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), shown)
+
+    def test_a_test_for_null_tells_nothing_about_another_value(self):
+        for code in ("if (row.open != null) { Console.print(row.open.x); }",
+                     "if (row.shown() != null) { Console.print(row.shown().x); }",
+                     "if (row.next == null) { Console.print(row.next.x); }",
+                     "if (row.next != null) { Console.print(row.next.next.x); }",
+                     "if (row.next != null) { Console.print(other.next.x); }",
+                     "if (row.next != null) { row = other; Console.print(row.next.x); }",
+                     "if (row.next != null) { while (row.x < 3) { Console.print(row.next.x); row = other; } }",
+                     "Function<void()> swap = () => { row = other; }; "
+                     "if (row.next != null) { swap(); Console.print(row.next.x); }",
+                     "if (make().next != null) { Console.print(make().next.x); }",
+                     "if (place.row != null) { place = Place(null); Console.print(place.row.x); }"):
+            with self.subTest(code):
+                self.refused(NO_VALUE, "Row row = make();", "Row other = make();",
+                             "Place place = Place(row);", code, more=CHANGES)
+        for right, wrong in (("self.next = next;", "self.next = next; if (self.next != null) { self.next = null; "
+                                                   "self.x = self.next.x; }"), ("return 1;", "return self.hidden.x;")):
+            with self.subTest(wrong):
+                self.refused(NO_VALUE, more=CHANGES.replace(right, wrong))
 
     def test_a_parameter_with_a_default_value_can_have_another(self):
         self.shows(["9 0"], 'Console.print(f"{other(9)} {other()}");',
