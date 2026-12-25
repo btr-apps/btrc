@@ -13,6 +13,7 @@ from .fields import fixed_fields
 from .flow_analysis import every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
+from .lexer import unescape
 from .loader import split
 from .reader import PLACE
 from .symbol_table import CheckError, Local, UserType, Word
@@ -34,6 +35,14 @@ def const_int(checker, core: Core) -> int | None:
         return None
     v.asked = True
     return v.const_value
+
+
+def branch_value(checker, core: Core) -> int | str | None:
+    """The number or the text in quotes that a branch is for."""
+    core = unwrap_expr(core)
+    if core.feature.parameters[0].takes == "String":
+        return f'"{unescape(core.values[0].text)}"'
+    return const_int(checker, core)
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:
