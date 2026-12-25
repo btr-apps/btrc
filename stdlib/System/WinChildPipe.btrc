@@ -67,9 +67,9 @@ WinOwnedHandle ownedWinHandle(WinProcHandle? handle) {
 
 /// This program's end of a pipe, with at most one read or write under way.
 class WinChildPipe {
-	private const WinOwnedHandle pipe;
+	@closes private const WinOwnedHandle pipe;
 	private const WinOwnedHandle other;
-	private const WinOwnedHandle finished;
+	@closes private const WinOwnedHandle finished;
 	private const OVERLAPPED request;
 
 	/// Makes the pipe, which must be a named one because Windows has no anonymous pipes that don't wait. `isInput` is for a pipe that
@@ -81,13 +81,25 @@ class WinChildPipe {
 		string name = f"\\\\.\\pipe\\btrc_child_{winRandomHexToken()}";
 		u32 openMode = u32((isInput ? PIPE_ACCESS_OUTBOUND() : PIPE_ACCESS_INBOUND()) | FILE_FLAG_OVERLAPPED() | FILE_FLAG_FIRST_PIPE_INSTANCE());
 		u32 pipeMode = u32(PIPE_TYPE_BYTE() | PIPE_WAIT() | PIPE_REJECT_REMOTE_CLIENTS());
-		self.pipe = WinOwnedHandle(CreateNamedPipeW(utf8ToWideNullTerminated(name), openMode, pipeMode, 1, u32(WIN_PIPE_BYTES), u32(WIN_PIPE_BYTES), 0, null));
-		self.other = openWinFile(name, isInput ? u32(GENERIC_READ()) : u32(GENERIC_WRITE()));
-		WinProcHandle event = CreateEventW(null, 1, 0, null);
-		self.finished = WinOwnedHandle(event);
 		OVERLAPPED request = OVERLAPPED();
+		WinProcHandle event = CreateEventW(null, 1, 0, null);
 		request.hEvent = event;
 		self.request = request;
+		WinOwnedHandle finished = WinOwnedHandle(event);
+		try {
+			WinOwnedHandle pipe = WinOwnedHandle(CreateNamedPipeW(utf8ToWideNullTerminated(name), openMode, pipeMode, 1, u32(WIN_PIPE_BYTES), u32(WIN_PIPE_BYTES), 0, null));
+			try {
+				self.other = openWinFile(name, isInput ? u32(GENERIC_READ()) : u32(GENERIC_WRITE()));
+			} catch (IError e) {
+				pipe.close();
+				throw e;
+			}
+			self.pipe = pipe;
+		} catch (IError e) {
+			finished.close();
+			throw e;
+		}
+		self.finished = finished;
 	}
 
 	~WinChildPipe() {
@@ -180,7 +192,7 @@ class WinChildPipe {
 
 /// A pipe on whose reads and writes nobody waits.
 class WinTransfer {
-	const WinChildPipe pipe;
+	@closes const WinChildPipe pipe;
 	/// The memory of the read or write that is under way.
 	private Optional<const MemoryRange<u8>> memory = null;
 
@@ -236,7 +248,7 @@ WinOwnedHandle openWinFile(string name, u32 access) {
 
 /// Reads one output stream of a child.
 class WinOutputReader {
-	private const WinTransfer transfer = WinTransfer(isInput = false);
+	@closes private const WinTransfer transfer = WinTransfer(isInput = false);
 	private InputBuffer kept = InputBuffer(WIN_PIPE_BYTES);
 	/// True once every copy of the child's end is closed, in other programs too.
 	bool isAtEnd = false;

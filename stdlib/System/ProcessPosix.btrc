@@ -211,7 +211,7 @@ i32 waitPosixPid(i32 pid) {
 
 /// Reads one output stream of a child.
 class PosixOutputReader {
-	private PipePair pipe = privatePipe();
+	@closes private PipePair pipe = privatePipe();
 	private InputBuffer kept = InputBuffer(PIPE_CHUNK);
 	bool isAtEnd = false;
 
@@ -266,7 +266,7 @@ class PosixOutputReader {
 
 /// Writes a child's input without ever waiting for it.
 class PosixInputWriter {
-	private const PipePair pipe;
+	@closes private const PipePair pipe;
 	private const MemoryRange<u8> data;
 	private const QuietPipeWriter writer;
 	private i64 sent = 0;
@@ -274,8 +274,13 @@ class PosixInputWriter {
 	PosixInputWriter(const MemoryRange<u8> data) {
 		self.data = data;
 		PipePair pipe = privatePipe();
+		try {
+			self.writer = QuietPipeWriter(pipe.writer.raw());
+		} catch (IError e) {
+			pipe.close();
+			throw e;
+		}
 		self.pipe = pipe;
-		self.writer = QuietPipeWriter(pipe.writer.raw());
 	}
 
 	~PosixInputWriter() {
@@ -329,21 +334,18 @@ class PosixInputWriter {
 /// is reaped, the system may give the number to another process.
 class PosixRun {
 	private ProcessRun run;
-	private PosixOutputReader output = PosixOutputReader();
-	private PosixOutputReader errors = PosixOutputReader();
-	private PosixInputWriter? input = null;
-	private ProcessMux mux = ProcessMux();
+	@closes private PosixOutputReader output = PosixOutputReader();
+	@closes private PosixOutputReader errors = PosixOutputReader();
+	@closes private const PosixInputWriter? input;
+	@closes private ProcessMux mux = ProcessMux();
 	/// 0 before the child has started and after it was reaped.
 	private i32 pid = 0;
 	/// Whether the child has ended. The system reports that only once.
 	private bool hasEnded = false;
 
-	PosixRun(ProcessRun run) {
+	PosixRun(ProcessRun run, @closes PosixInputWriter? input) {
 		self.run = run;
-		const MemoryRange<u8>? data = run.stdinData;
-		if (data != null) {
-			self.input = PosixInputWriter(data);
-		}
+		self.input = input;
 	}
 
 	~PosixRun() {
@@ -435,7 +437,8 @@ class PosixRun {
 ProcessOutput platformRunProcess(ProcessRun run) {
 	string path = posixProgramPath(run.program, run.cwd);
 	try {
-		PosixRun child = PosixRun(run);
+		const MemoryRange<u8>? data = run.stdinData;
+		PosixRun child = PosixRun(run, data == null ? null : PosixInputWriter(data));
 		try {
 			child.start(path);
 			return child.toEnd();
