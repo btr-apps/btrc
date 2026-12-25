@@ -27,7 +27,7 @@ const u32 WIN_CHILD_END_MILLIS = 1000;
 /// The most milliseconds that one wait takes. More would mean forever to Windows.
 const i64 WIN_LONGEST_WAIT = 0x7FFFFFFF;
 
-/// Calls `WaitForSingleObject` and translates `WAIT_FAILED` into `PlatformError`.
+/// Waits up to `timeoutMs` milliseconds for `h`, and returns what ended the wait.
 u32 winWaitSingleChecked(WinProcHandle h, u32 timeoutMs) {
 	u32 status = WaitForSingleObject(h, timeoutMs);
 	if (status == u32(WAIT_FAILED())) {
@@ -36,7 +36,7 @@ u32 winWaitSingleChecked(WinProcHandle h, u32 timeoutMs) {
 	return status;
 }
 
-/// Owned Windows child process handle (`@closes`) wrapping `PROCESS_INFORMATION.hProcess` directly (zero `OpenProcess` PID race).
+/// A child, by the handle that came with its start: its number could mean another process by now.
 class PlatformChildProcess {
 	private WinOwnedHandle? procHandle;
 	const i32 pid;
@@ -119,12 +119,11 @@ class PlatformChildProcess {
 	}
 }
 
-/// Returns the current Win32 process ID.
 i32 platformProcessPid() {
 	return i32(processId());
 }
 
-/// Returns the ID of the process that started this one, read from a snapshot of the process list. That process may have ended since.
+/// The number of the process that started this one, from a snapshot of all processes. That process may have ended since.
 i32 platformProcessParentPid() {
 	u32 ownId = processId();
 	WinOwnedHandle snapshot = WinOwnedHandle(CreateToolhelp32Snapshot(u32(TH32CS_SNAPPROCESS()), 0));
@@ -169,7 +168,7 @@ bool isWinFile(string path) {
 string? winProgramAt(string path, bool isExact) {
 	Vector<string> extensions = [".com", ".exe", ".bat", ".cmd"];
 	for extension in extensions {
-		if (path.length > extension.length && path.slice(path.length - extension.length, path.length).toLowerASCII() == extension && isWinFile(path)) {
+		if (path.length > extension.length && path.toLowerASCII().endsWith(extension) && isWinFile(path)) {
 			return path;
 		}
 	}
@@ -286,13 +285,13 @@ class WinChildAttributes {
 		}
 		self.isMade = true;
 		u32 inherit = u32(HANDLE_FLAG_INHERIT());
-		for (i64 i = 0; i < handles.length(); i += 1) {
+		for (i64 i = 0; i < handles.length; i += 1) {
 			WinProcHandle? handle = handles.at(i);
 			if (handle != null) {
 				SetHandleInformation(handle, inherit, inherit);
 			}
 		}
-		UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_HANDLE_LIST()), handles, handles.length() * slotBytes, null, null);
+		UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_HANDLE_LIST()), handles, handles.length * slotBytes, null, null);
 		if (job != null) {
 			self.jobs.set(0, job);
 			UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_JOB_LIST()), self.jobs, slotBytes, null, null);
