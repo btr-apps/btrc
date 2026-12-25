@@ -1,4 +1,27 @@
 # The requests that btrc sends to a tool which stays open: `ask` in tools.py is the other side.
 [package]
 name = "ToolRequests"
-stdlib = ["Library.Core", "Library.System"]
+stdlib = ["Library.Core"]
+
+[platform]
+modules = [
+	{ module = "ToolRequests.Pipes", os = ["macos", "linux"], file = "PipesPosix.btrc" },
+	{ module = "ToolRequests.Pipes", os = ["windows"], file = "PipesWindows.btrc" },
+]
+
+# A tool can be what reads the headers of C, so none is needed to build one. Library.System reads some.
+[[native.bindings]]
+module = "ToolRequests.Raw"
+os = ["macos", "linux"]
+conventions = "posix"
+declarations = ["posix.toml"]
+sdk-header = ["unistd.h"]
+symbols = ["read", "write"]
+
+[[native.bindings]]
+module = "ToolRequests.Raw"
+os = ["windows"]
+conventions = "posix"
+declarations = ["windows.toml"]
+sdk-header = ["io.h"]
+symbols = ["_read", "_write", "_setmode"]

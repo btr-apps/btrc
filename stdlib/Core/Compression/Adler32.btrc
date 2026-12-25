@@ -82,11 +82,4 @@ public struct Adler32 {
 		h.update(data);
 		return h.finish();
 	}
-
-	/// One-shot Adler-32 over UTF-8 `text`.
-	public static u32 computeString(string text) {
-		Adler32 h = Adler32();
-		h.updateString(text);
-		return h.finish();
-	}
 }

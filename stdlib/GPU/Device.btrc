@@ -403,7 +403,7 @@ StateError closed(string what, string label = "") {
 /// A program that shows a picture in a window makes these once, and closes them after the window:
 ///
 ///     GpuDevice device = openNativeDevice();
-///     GpuTexture picture = device.createTextureFromImage(PngCodec.decode(File.readBytes("picture.png")));
+///     GpuTexture picture = device.createTextureFromImage(Image.decode(File.readBytes("picture.png")));
 ///     GpuSampler smooth = device.createSampler();
 ///     ShaderCalls shaders = ShaderCalls(device);
 ///     IGpuSwapchain chain = device.createSwapchain(SwapchainDesc(width, height), window);

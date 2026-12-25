@@ -103,7 +103,7 @@ public class Tensor implements IFormattable {
 		}
 		var (n, _) = Tensor.checkedLayout(shape);
 		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
-		SplitMix64 rng = SplitMix64(seed);
+		Random rng = Random(seed);
 		i64 i = 0;
 		while (i < n) {
 			f64 u1 = rng.nextF64();

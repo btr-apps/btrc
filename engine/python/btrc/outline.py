@@ -67,11 +67,12 @@ def outline(language: str, path: str = "", text: str | None = None) -> dict:
 
 
 def entry(language: str) -> dict:
-    """The language's name, what a program has before and after its statements, by the pattern of `@entry`, and the
-    packages that samples in its documentation can use."""
+    """The language's name and words, what a program has before and after its statements, by the pattern of `@entry`,
+    and the packages that samples in its documentation can use."""
     loaded = jobs.language({"language": language, "identity": "outline"})
     core = {"Library.Core": os.path.join(ROOT, "stdlib", "Core")} if language == os.path.realpath(LANGUAGE) else {}
-    found = {"name": loaded.name, "before": "", "after": "", "uses": core}
+    found = {"name": loaded.name, "before": "", "after": "", "uses": core,
+             "keywords": sorted(loaded.keywords), "types": sorted(loaded.types)}
     feature = next((each for each in loaded.features if each.annotation("entry") is not None), None)
     form = feature and (feature.annotation("irreducible") or feature.annotation("reducible"))
     body = next((each for each in feature.parameters if each.has("body")), None) if form else None
