@@ -9,7 +9,7 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
-from . import groups, layout, read_only, releases, replaced, sharing
+from . import constant_rules, groups, layout, read_only, releases, replaced, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable, within
 from .inference import Core
 from .reader import PLACE
@@ -52,7 +52,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     list of all that has to be so. `runs` has the closures that code gets and calls, each as its place among the
     parameters and whether what it throws is caught, and `given` a closure that a call gives, as the call, the place
     there and what the closure is: effect_graph.run. `sets` are the fields that it assigns, or [""] for code that nobody
-    can see, and the checker's `reached` gets what each node calls: effect_graph.keeps."""
+    can see, and the checker's `reached` gets what each node calls: effect_graph.keeps. `needs`
+    is what the constants that it makes read of others: constant_rules.needs."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
@@ -461,7 +462,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         ("entry", entry), ("lends", lends), ("vouches", sharing.vouches(checker.language, own)),
         ("late", any(ends_later(checker.language, checker.language.by_name[each].forbids)
                      for each in own.get("promises", ()))),
-        ("statics", sorted(map(list, statics), key=str)),
+        ("statics", sorted(map(list, statics), key=str)), ("needs", constant_rules.needs(checker, declaration)),
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("when", when),
         ("fields", sorted(map(list, fields.found), key=str)), ("under", sorted(
             [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}

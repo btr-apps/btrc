@@ -3,15 +3,17 @@
     const value(path, name)  the whole number that a constant is, for a length and for a proof about an index
     alias(path, name)        the type that another name for one stands for
 
-And whether the target can write a value as data, for one that is stored so.
+And whether the target can write a value as data, for one that is stored so, and what the constants of a program need of
+each other: effect_graph.verify finds one that needs itself.
 """
 
 import functools
 
-from . import type_names
+from . import layout, type_names
+from .flow_analysis import every, marked, origin
 from .inference import Core
 from .loader import HELPER, TYPE_NAME
-from .symbol_table import CheckError, full, usable
+from .symbol_table import CheckError, Local, full, usable
 from .templates import Slot
 
 
@@ -63,6 +65,20 @@ class Constants:
                 if usable(table, path, other, type):
                     found[word] = [other, table["modules"][other], type.get("length", type.get("alias"))]
         return found
+
+
+def needs(checker, declaration: Core) -> list[list]:
+    """The constants that a declaration makes, each as its name, its token and the constants that its value reads."""
+    language, out = checker.language, []
+    for node in every(declaration):
+        if "Variable" in node.feature.declares and node.feature.kind in language.structural:
+            name, inside = marked(node, "declares"), [one for one in every(node) if one is not node]
+            reads = {(each.module, each.text) for one in inside for each in one.values if isinstance(each, Local)}
+            reads |= {(named.owner.module, f"{named.owner.word}.{named.name}") for one in inside
+                      if (named := layout.static_field(checker.types, one)) and named.constant}
+            owner = "" if node.feature.kind == language.top else f"{checker.table.own['name']}."
+            out.append([owner + name.text, origin(node.word), sorted(map(list, reads), key=str)])
+    return [each for each in out if each[2]]
 
 
 @functools.cache

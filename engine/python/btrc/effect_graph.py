@@ -200,9 +200,12 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     places: dict[tuple, tuple] = {}  # where a type replaces a method, or says which one it extends
     statics: list[tuple] = []  # each static field whose object some code can change, and the call that does it
     later: list[tuple] = []  # what is an error only if something is so of a type or a call
+    constants: dict[tuple, tuple] = {}  # where each one is, and those that its value reads
     for path, mod, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
             facts += info.get("fields", ())
+            constants.update(((mod, name), ((path, lbl, n, token), [*map(tuple, reads)]))
+                             for name, token, reads in info.get("needs", ()))
             statics += [((*row[:2], 0), lbl, row[2:]) for row in info.get("statics", ())]
             asked = [(what, row) for what, *row in info.get("when", ())]
             if len({*lbl.split(".")}) == 1:
@@ -355,6 +358,12 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
                     f"{who[0]} {what} via {' > '.join([*chain, *call])}")
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
+
+    needed = sharing.ways((key, each) for key, (_, reads) in constants.items() for each in reads)
+    for key, (place, reads) in constants.items():
+        if key in (way := sharing.reached(reads, needed)):
+            chain = [each[1] for each in way[:way.index(key) + 1] if key in sharing.reached([each], needed)]
+            found[place] = *place, "E0136", f"'{key[1]}' needs itself: {' > '.join(chain)}"
 
     def used(key: tuple) -> list[tuple]:
         """The methods that some code calls on its own object, by itself or on another thread. What another closure
