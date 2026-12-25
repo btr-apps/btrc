@@ -30,12 +30,12 @@ const i64 D3D12_ROOT_UNIFORMS = 14;
 
 /// A compiled shader and the registers it uses.
 struct D3D12StageSource {
-	MemoryRange<u8> code;
+	const MemoryRange<u8> code;
 	string entryPoint;
 	DXILShader shader;
 
 	D3D12StageSource(ShaderModule shader, string what) {
-		MemoryRange<u8>? bytes = shader.binaryBytes;
+		const MemoryRange<u8>? bytes = shader.binaryBytes;
 		if (shader.format != ShaderFormat.DXIL || bytes == null || bytes.isEmpty) {
 			throw InvalidArgumentError(f"a Direct3D 12 {what} needs a ShaderFormat.DXIL ShaderModule with a compiled container");
 		}

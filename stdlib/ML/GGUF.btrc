@@ -109,8 +109,8 @@ public struct GGUFNumbers {
 /// The texts of an array in a GGUF header, such as a vocabulary, as the file has them.
 public struct GGUFTexts {
 	/// Each text's length and then its bytes, and where the length is.
-	MemoryRange<u8> bytes { get; private set; }
-	MemoryRange<i64> starts { get; private set; }
+	const MemoryRange<u8> bytes;
+	const MemoryRange<i64> starts;
 
 	/// How many texts there are.
 	@inline @realtime public i64 length { get => self.starts.length; }
@@ -152,10 +152,10 @@ public class GGUFFile {
 	/// The version of the format, 2 or 3.
 	public const u32 version;
 
-	/// Each metadata key, and where the type of its value is in `metadataBytes`.
+	/// Each metadata key, and where the type of its value is in `metadataSource`.
 	NameList keys = NameList();
 	Vector<i64> valueStarts = Vector<i64>();
-	MemoryRange<u8> metadataBytes = MemoryRange.allocate<u8>(0);
+	ModelBytes metadataSource = ModelBytes.inMemory(MemoryRange.allocate<u8>(0));
 	TensorDirectory directory = TensorDirectory();
 
 	/// Byte offset where the aligned tensor payload section begins.
@@ -208,7 +208,7 @@ public class GGUFFile {
 	}
 
 	private GGUFValue valueAt(i64 index) {
-		HeaderReader reader = HeaderReader(ModelBytes.inMemory(self.metadataBytes), self.metadataBytes.length);
+		HeaderReader reader = HeaderReader(self.metadataSource, self.metadataSource.byteLength);
 		reader.skip(self.valueStarts[index]);
 		return reader.value(reader.type(), 0);
 	}
@@ -228,7 +228,7 @@ public class GGUFFile {
 	}
 
 	/// The stored bytes of tensor `name`, of any type: a slice of the bytes this was decoded from, or a copy from a mapped file.
-	public MemoryRange<u8> tensorBytes(string name) {
+	public const MemoryRange<u8> tensorBytes(string name) {
 		GGUFTensorInfo info = self.info(name);
 		return self.source.read(self.dataOffset + i64(info.offset), info.byteSize);
 	}
@@ -255,7 +255,7 @@ public class GGUFFile {
 		if (repeated != null) {
 			throw FormatError(f"GGUF: duplicate metadata key '{repeated}'");
 		}
-		self.metadataBytes = self.source.read(start, header.position - start);
+		self.metadataSource = ModelBytes.inMemory(self.source.read(start, header.position - start));
 		self.alignBytes = self.readAlignment();
 	}
 
@@ -577,7 +577,7 @@ class HeaderReader {
 /// proportion to its bytes.
 public class GGUFCodec {
 	/// Reads a GGUF file whose bytes are in memory. The tensors are slices of `bytes`.
-	public static GGUFFile decode(MemoryRange<u8> bytes, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
+	public static GGUFFile decode(const MemoryRange<u8> bytes, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
 		return GGUFCodec.decodeSource(ModelBytes.inMemory(bytes), maxHeaderBytes);
 	}
 

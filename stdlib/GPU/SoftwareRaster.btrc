@@ -660,7 +660,7 @@ class SoftwareRasterizer {
 		self.draw.shapes.addTriangle(self.draw.vertices.positions, first, second, third);
 	}
 
-	void executeDraw(SoftwareRenderPipelineData pipe, MemoryRange<u8>? indexes, bool index32, i32 count, i32 instanceCount, i32 firstElem, i32 baseVertex, i32 firstInstance) {
+	void executeDraw(SoftwareRenderPipelineData pipe, const MemoryRange<u8>? indexes, bool index32, i32 count, i32 instanceCount, i32 firstElem, i32 baseVertex, i32 firstInstance) {
 		if (pipe.vertexFn == null) {
 			throw missingSoftwareShader(pipe.vertexName);
 		}
