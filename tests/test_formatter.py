@@ -271,9 +271,9 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(ast_of(sup_fmt, self.loaded), ast_of(sup_src, self.loaded))
 
     def test_code_in_a_string_is_formatted_like_other_code(self):
-        source = 'void show() {\n\tprint(f"a  {b+c }  {f"{ d }  "}");\n}\n'
+        source = 'void show() {\n\tshow(f"a  {b+c }  {f"{ d }  "}");\n}\n'
         self.assertEqual(formatter.format_source(source, self.loaded),
-                         'void show() {\n\tprint(f"a  {b + c}  {f"{d}  "}");\n}\n')
+                         'void show() {\n\tshow(f"a  {b + c}  {f"{d}  "}");\n}\n')
 
     def test_long_and_deep_code(self):
         """A long sum isn't deep. Code that is too deep for the stack of a thread is an error."""
