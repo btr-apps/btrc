@@ -38,7 +38,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		}
 		GamepadDevice device = GamepadDevice(name, vendorId, productId, backend);
 		Handle<GamepadDevice> id = self.devices.insert(device);
-		device.handle = id;
+		device.apply(GamepadChange.Connected(id));
 		self.connected.push(id);
 		return id;
 	}
@@ -48,7 +48,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		if (dev == null) {
 			return false;
 		}
-		dev.connectedFlag = false;
+		dev.apply(GamepadChange.Disconnected);
 		self.connected.removeAt(self.connected.indexOf(id));
 		return true;
 	}
@@ -72,15 +72,19 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	/// Injects a canonical button state change on virtual device `id`.
 	public void injectButton(Handle<GamepadDevice> id, GamepadButton button, bool pressed, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
-		dev.liveState.setButton(button, pressed);
-		dev.liveState.timestampNanos = timestampNanos;
+		GamepadState state = dev.state;
+		state.setButton(button, pressed);
+		state.timestampNanos = timestampNanos;
+		dev.apply(GamepadChange.State(state));
 	}
 
 	/// Injects a canonical axis reading on virtual device `id`.
 	public void injectAxis(Handle<GamepadDevice> id, GamepadAxis axis, f32 value, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
-		dev.liveState[axis] = value;
-		dev.liveState.timestampNanos = timestampNanos;
+		GamepadState state = dev.state;
+		state[axis] = value;
+		state.timestampNanos = timestampNanos;
+		dev.apply(GamepadChange.State(state));
 	}
 
 	/// Translates a uniform backend-native button `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`.
@@ -93,8 +97,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		if (mapped == null) {
 			return false;
 		}
-		dev.liveState.setButton(mapped, pressed);
-		dev.liveState.timestampNanos = timestampNanos;
+		self.injectButton(id, mapped, pressed, timestampNanos);
 		return true;
 	}
 
@@ -104,22 +107,22 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		GamepadDevice dev = self.requireDevice(id);
 		i32 code = codeOf(key);
 		if (dev.backend == GamepadBackend.Evdev && (code == EVDEV_HAT_X || code == EVDEV_HAT_Y)) {
-			dev.liveState.setHat(code, value);
-			dev.liveState.timestampNanos = timestampNanos;
+			GamepadState state = dev.state;
+			state.setHat(code, value);
+			state.timestampNanos = timestampNanos;
+			dev.apply(GamepadChange.State(state));
 			return true;
 		}
 		GamepadAxis? mapped = gamepadAxisFromBackendKey(dev.backend, key);
 		if (mapped == null) {
 			return false;
 		}
-		dev.liveState[mapped] = value;
-		dev.liveState.timestampNanos = timestampNanos;
+		self.injectAxis(id, mapped, value, timestampNanos);
 		return true;
 	}
 
 	public void setRumble(Handle<GamepadDevice> id, RumbleCommand command) {
-		GamepadDevice dev = self.requireDevice(id);
-		dev.rumbleCmd = command;
+		self.requireDevice(id).apply(GamepadChange.Rumble(command));
 	}
 
 	public GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial) {
@@ -127,6 +130,6 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		if (dev == null) {
 			return null;
 		}
-		return stickDeadzone > f32(0.0) ? dev.liveState.withDeadzone(stickDeadzone, mode) : dev.liveState;
+		return stickDeadzone > f32(0.0) ? dev.state.withDeadzone(stickDeadzone, mode) : dev.state;
 	}
 }
