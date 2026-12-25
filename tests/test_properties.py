@@ -236,6 +236,13 @@ class Properties(Case):
         self.assertNotIn("static inline int64_t Hello__Mod__Counter__n__direct__(", workspace.c("Hello.Program"))
         self.assertIn("static inline int64_t Hello__Mod__Counter__last__direct__(", workspace.c("Hello.Program"))
 
+    def test_compound_assignment_reads_the_object_of_a_property_once(self):
+        before = ("class Inner {\n\tpublic i64 v { get; set; } = 0;\n\tpublic i64 plain = 0;\n}\n\n"
+                  "class Outer {\n\tInner inner = Inner();\n\tpublic i64 reads = 0;\n"
+                  "\tpublic Inner box { get { self.reads += 1; return self.inner; } }\n}\n\n")
+        self.prints(["5 2 5"], "Outer o = Outer();", "o.box.v += 1;", "o.box.v *= 5;", "o.box.plain++;", "o.box.plain += 1;",
+                    "Inner inner = o.box;", 'Console.print(f"{inner.v} {inner.plain} {o.reads}");', before=before)
+
     def test_the_range_of_a_property_is_that_of_what_it_gives(self):
         size = ("class Size {\n\ti64 kept = 2;\n\t@range(min = 1) public i64 width {\n"
                 "\t\tget { return self.kept > 0 ? self.kept : 1; }\n\t\tset { self.kept = value; }\n\t}\n}\n\n"
@@ -368,9 +375,8 @@ T boxed<T>(IBoxed<T> one) { return one.item; }
                 ("Program.btrc:7:14: error E0119: this may have no value: check it with `!= null` first",
                  "class A {\n\tpublic i64 plays { get; set; } = 0;\n}\n\n",
                  "i64? v = null;\n\tA().plays = v;", "Hello"),
-                ("Program.btrc:10:7: error E0108: '+=' reads this more than once, so it must be a variable or a field "
-                 "of one",
-                 "class Inner {\n\tpublic i64 v { get; set; } = 0;\n}\n"
+                ("Program.btrc:10:10: error E0108: 'v' has no setter, so it can't be assigned, in the body of '+='",
+                 "class Inner {\n\tpublic i64 v { get => 1; }\n}\n"
                  "class Outer {\n\tpublic Inner box { get => Inner(); }\n}\n\n",
                  "Outer o = Outer();\n\to.box.v += 1;", "Hello"),
                 ("Program.btrc:2:14: error E0109: 'bad' returns i64?, but it can reach its end without returning",
