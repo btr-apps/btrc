@@ -34,8 +34,10 @@ syntax attribute_mode;
 	"__neon_vector_type__", "neon_polyvector_type", "__neon_polyvector_type__", "matrix_type", "__matrix_type__",
 	"arm_sve_vector_bits", "__arm_sve_vector_bits__", "address_space", "__address_space__")
 syntax attribute_type;
-@syntax("extern", "static", "inline", "__inline", "__inline__", "__forceinline", "_Noreturn")
+@syntax("extern", "inline", "__inline", "__inline__", "__forceinline", "_Noreturn")
 syntax storage;
+@syntax("static")
+syntax file_local;
 // Only these words introduce a list of GNU attributes.
 @syntax("__attribute__", "__attribute")
 syntax attribute_list;

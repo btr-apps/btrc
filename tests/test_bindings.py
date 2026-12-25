@@ -421,7 +421,7 @@ class BindingGeneratorTests(unittest.TestCase):
         fn_init = s_a[s_a.index("public NSString NSString_initWithUTF8String"):]
         self.assertIn("hlp_objc_retain(target_raw);", fn_init[:fn_init.index("\n}\n")])
         # Forward `@protocol` must NOT hijack `NSString`; `getter=isCompiled` must emit `isCompiled` selector!
-        self.assertIn('@externObjcMsg("isCompiled", "BOOL") bool raw_NSString_compiled', s_a)
+        self.assertIn('@externObjcMsg("isCompiled", "BOOL") bool raw_NSString_isCompiled(', s_a)
         # Colliding ObjC selectors `dup` and `dup:` MUST emit distinct extern bridges & wrappers!
         self.assertIn("raw_NSString_dup(", s_a)
         self.assertIn("raw_NSString_dup_1(", s_a)

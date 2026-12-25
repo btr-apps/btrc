@@ -48,6 +48,7 @@ def facts(conv: Convention) -> dict[str, dict]:
     role = conv.syntax_set
     found = {word: {} for word in conv.syntax_union("attribute_list", "ignored", "bare_ignored", "objc_skip")}
     found |= {word: {"stored": True} for word in role("storage")}
+    found |= {word: {"stored": True, "local": True} for word in role("file_local")}
     found |= {word: {"named": True} for word in role("type_decl")}
     for direction, roles in (("inp", ("sal_in", "sal_in_reads")), ("out", ("sal_out", "sal_out_writes"))):
         for word in conv.syntax_union(*roles):
