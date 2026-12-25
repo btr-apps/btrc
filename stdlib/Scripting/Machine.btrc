@@ -741,6 +741,8 @@ class ScriptMachine {
 			self.raise(error.text);
 		}
 		self.operations.finish();
+		// What the instruction made is in a register now, so a collection keeps it.
+		self.usage.makeRoomForAdded();
 		if (self.changes.newEntries >= self.usage.entriesAt) {
 			self.usage.makeRoomForEntries();
 		}

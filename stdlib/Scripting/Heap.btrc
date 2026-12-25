@@ -660,7 +660,7 @@ class ScriptHeap {
 		if (slot.kind == SlotKind.Text) {
 			string text = from.heap.textOf(slot);
 			i64 items = textItems(text.length);
-			self.usage.take(items);
+			self.usage.add(items);
 			return self.makeText(text, items);
 		}
 		LinkContents? link = from.heap.linkOf(slot);
