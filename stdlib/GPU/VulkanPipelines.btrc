@@ -20,7 +20,7 @@ import Library.GPU.VulkanResources;
 
 /// One shader stage of a pipeline being built: its code, its entry point and its bindings.
 struct VkStageSource {
-	MemoryRange<u8> code;
+	const MemoryRange<u8> code;
 	string entryPoint;
 	SPIRVInterface declared;
 
@@ -29,7 +29,7 @@ struct VkStageSource {
 		if (shader.format != ShaderFormat.SPIRV) {
 			throw InvalidArgumentError(f"Vulkan {what} requires a ShaderFormat.SPIRV ShaderModule");
 		}
-		MemoryRange<u8>? bytes = shader.binaryBytes;
+		const MemoryRange<u8>? bytes = shader.binaryBytes;
 		if (bytes == null) {
 			throw InvalidArgumentError(f"Vulkan {what} has no SPIR-V bytes");
 		}

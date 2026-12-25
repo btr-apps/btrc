@@ -91,7 +91,7 @@ public class D3D12Backend implements IGPUBackend {
 	}
 
 	/// Writes mapped memory directly. A write to GPU memory runs before the next submission's commands.
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
 		D3D12Objects d3d = self.live();
 		D3D12BufferEntry buf = d3d.entries.buffer(bufferId);
 		if (src.isEmpty) {

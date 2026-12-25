@@ -239,8 +239,8 @@ class JobSlots<T> implements IJobSource {
 		self.dropAll();
 	}
 
-	/// Lets the pool's threads take jobs from here until this is closed.
-	@blocking(spawn, threadWait) @allocates @send void open() {
+	/// Lets the pool's threads take jobs from here until this is closed. It doesn't start them: `Pool.begin` does.
+	@allocates @send void open() {
 		self.place = Pool.ofProgram().open(self);
 	}
 
@@ -498,7 +498,7 @@ class JobSlots<T> implements IJobSource {
 		return slot;
 	}
 
-	/// Takes the job in a slot for the calling thread, unless it was taken back just now.
+	/// Takes the job in a slot for the calling thread, unless it was moved or taken just now.
 	@noThrow @realtime @send private bool tryTake(i64 slot) {
 		i64 now = self.cellOf(slot, STATE);
 		return (now & WAITS) != 0 && self.trySetCell(slot, STATE, now, now & ~WAITS);
@@ -561,8 +561,8 @@ class JobSlots<T> implements IJobSource {
 		self.group.count(DONE, 1);
 	}
 
-	/// Takes no more jobs and drops those that wait.
-	@noThrow @blocking(threadWait) @send void close() {
+	/// Takes no more jobs and drops those that wait. This never waits for another thread, so a queue can end anywhere.
+	@noThrow @send void close() {
 		if (Memory.atomicCompareExchange(self.state, QUEUE_OPEN, QUEUE_CLOSING, i32(MemoryOrder.AcquireRelease))) {
 			self.dropAll();
 			Pool.ready().leave(self.place);
@@ -581,11 +581,16 @@ class JobSlots<T> implements IJobSource {
 		}
 	}
 
-	@noThrow @blocking(threadWait) @send private void dropAll() {
-		i64 slot = self.takeFirst();
-		while (slot != NO_SLOT) {
-			self.drop(slot);
-			slot = self.takeFirst();
+	/// Takes back each job that waits, as `cancel` does.
+	@noThrow @send private void dropAll() {
+		i64 used = Math.min(self.ends.get(FRESH, MemoryOrder.Acquire), self.capacity);
+		for (i64 slot = 0; slot < used; slot += 1) {
+			while ((self.cellOf(slot, STATE) & WAITS) != 0) {
+				if (self.tryTake(slot)) {
+					self.countWaiting(-1);
+					self.drop(slot);
+				}
+			}
 		}
 	}
 
@@ -618,7 +623,8 @@ class JobSlots<T> implements IJobSource {
 /// The memory for all of them is taken at the start, and what was never used costs nothing: the system gives a page of
 /// memory only when it is written. Giving a job never waits for another thread, so code that draws a frame can do it.
 ///
-/// All queues of a program share its threads, one for each processor. An error in a job ends that job, and its group counts it.
+/// All queues of a program share its threads, one for each processor. The first queue starts them, so make it when the program
+/// starts and not in a handler, which has `Background` for its work. An error in a job ends that job, and its group counts it.
 /// The queue ends with its last user: it drops the jobs that wait, and one that runs goes on to its end.
 public class JobQueue<T> {
 	private JobGroup group;
@@ -628,6 +634,7 @@ public class JobQueue<T> {
 	public JobQueue(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
 		JobSlots<T> slots = JobSlots<T>(group, capacity, handler);
 		slots.open();
+		Pool.ready().begin();
 		self.group = group;
 		self.slots = slots;
 	}

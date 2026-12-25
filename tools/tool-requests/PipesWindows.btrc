@@ -14,7 +14,7 @@ i64 readInput(MemoryRange<u8> bytes) {
 }
 
 /// Writes a part of `bytes`, and returns how many.
-i64 writeOutput(MemoryRange<u8> bytes) {
+i64 writeOutput(const MemoryRange<u8> bytes) {
 	setmode(1, BINARY);
 	return i64(write(1, bytes.sliceTo(Math.min(bytes.length, AT_ONCE))));
 }

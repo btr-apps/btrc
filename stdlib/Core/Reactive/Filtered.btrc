@@ -12,7 +12,7 @@ public class Filtered<T> implements IItems<T> {
 	private IItems<T> items;
 	private Computed<Vector<i64>> places;
 
-	Filtered(IItems<T> items, Function<bool(T)> isShown) {
+	Filtered(IItems<T> items, @ui Function<bool(T)> isShown) {
 		self.items = items;
 		self.places = Computed(() => {
 			Vector<i64> places = [];

@@ -351,8 +351,8 @@ void main() {
 		}
 	}
 	GGUFTensorInfo? gfWInfo = gf32.findTensor("weight");
-	MemoryRange<u8> rawW32 = gf32.tensorBytes("weight");
-	MemoryRange<u8> rawW64 = gf64.tensorBytes("weight");
+	const MemoryRange<u8> rawW32 = gf32.tensorBytes("weight");
+	const MemoryRange<u8> rawW64 = gf64.tensorBytes("weight");
 	Tensor gfW = gf32.tensorF32("weight");
 	Console.print(gf32.length == 2 && gf32.version == 3 && gf32.alignment == 32 && gf64.alignment == 64 && gf64.metadataKvCount == 3 && gf64.dataOffset % 64 == 0 && gfWInfo != null && gfWInfo.shape.length == 2 && gfW == w && rawW32 == rawW64 && rawW32.length == 24 && metaArchOk && cAlign0 && cAlign48);
 

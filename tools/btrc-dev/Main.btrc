@@ -2,7 +2,7 @@
 
 import BtrcDev.{Bundle, LiveSession};
 import EngineClient.{EngineClient, ProgramRun};
-import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
+import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
 import Library.System.{Directory, File, Path, Process};
@@ -151,37 +151,37 @@ CommandParameter option(string name, string fallback, string description) {
 }
 
 i32 main(Vector<string> args) {
-	Commands commands = Commands();
+	CommandLine line = CommandLine("btrc-build");
 	i32 result = 0;
 	CommandParameter package = CommandParameter("package", description = "The folder of the package", positional = true);
 	CommandParameter interval = CommandParameter("interval", ParameterKind.Integer, description = "Milliseconds between two looks at the files", fallback = JSONValue.Int(150));
 	CommandParameter most = CommandParameter("maxCycles", ParameterKind.Integer, description = "How often to look, or 0 for no end", fallback = JSONValue.Int(0));
 	CommandParameter processor = option("processor", "", "A processor that the target names");
 	CommandParameter library = option("as", "", "Build a library of this kind");
-	commands.register(Command("live", description = "Runs a package's program, and puts edits of its functions into it while it runs", parameters = [
+	line.register(Command("live", description = "Runs a package's program, and puts edits of its functions into it while it runs", parameters = [
 		package, interval, most, option("log", "", "A file that gets a line of JSON for each start, patch and error"),
 	]), (given) => {
 		result = runLive(given);
 		return JSONValue.Null;
 	});
-	commands.register(Command("watch", description = "Builds a package again after each edit", parameters = [
+	line.register(Command("watch", description = "Builds a package again after each edit", parameters = [
 		package, interval, most, option("profile", "", "The target's profile"), processor, library, CommandParameter("run", ParameterKind.Flag, false, "Runs the program after each build"),
 	]), (given) => {
 		watch(given);
 		return JSONValue.Null;
 	});
-	commands.register(Command("debug", description = "Builds a package for the debugger, and starts LLDB with it", parameters = [
+	line.register(Command("debug", description = "Builds a package for the debugger, and starts LLDB with it", parameters = [
 		package, processor, library, CommandParameter("batch", ParameterKind.List, description = "A command that LLDB runs before it ends", fallback = JSONValue.Array([])), CommandParameter("dryRun", ParameterKind.Flag, false, "Prints the command for LLDB instead"),
 	]), (given) => {
 		result = debugProgram(given);
 		return JSONValue.Null;
 	});
-	commands.register(Command("bundle", description = "Builds a package, and copies the results into a folder with a list of them", parameters = [
+	line.register(Command("bundle", description = "Builds a package, and copies the results into a folder with a list of them", parameters = [
 		package, option("profile", "release", "The target's profile"), processor, library, option("out", "", "The folder, build/bundle by itself"),
 	]), (given) => {
 		result = bundle(given) ? 0 : 1;
 		return JSONValue.Null;
 	});
-	i32 code = CommandLine("btrc-build", commands).run(args.slice(1, args.length));
+	i32 code = line.run(args.slice(1, args.length));
 	return code == 0 ? result : code;
 }

@@ -2,7 +2,7 @@
 //! commands.
 
 import Library.Commands.{Commands, MCPServer};
-import Library.Core.Concurrency.MainQueue;
+import Library.Core.Concurrency.{JobQueue, MainQueue};
 import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
 import Library.System.Env;
@@ -19,6 +19,68 @@ public const i64 DRIVER_MAX_LINE_BYTES = 1048576;
 /// How long the main thread sleeps at most in `UIDriver.serveLoop` before it looks whether the driver was closed.
 const i64 SERVE_NANOS = 1000000000;
 
+/// How many answers can wait for a thread that hands them to their clients.
+const i64 ANSWER_ROOM = 65536;
+
+struct DriverAnswer {
+	const DriverAnswers answers;
+	const string text;
+}
+
+/// What the driver does with a message, on the main thread. It doesn't have the socket: so a handler that lets go of this never
+/// waits for the clients.
+class DriverDesk {
+	const DriverTools tools;
+	private const MCPServer server;
+	private const i64 maxLineBytes;
+	/// Hands the answers over one after the other, in their order. The answer can come in a handler, which can't take the lock
+	/// of the client's queue.
+	private const JobGroup turns;
+	private const JobQueue<DriverAnswer> ready;
+	/// How many messages it has taken.
+	i64 handled = 0;
+
+	DriverDesk(IUIDriverTarget target, DriverTools tools, i64 maxLineBytes) {
+		JobGroup turns = JobGroup(1);
+		self.tools = tools;
+		self.server = MCPServer([target.commands, tools.commands()], "btrc-driver");
+		self.maxLineBytes = maxLineBytes;
+		self.turns = turns;
+		self.ready = JobQueue<DriverAnswer>(turns, ANSWER_ROOM, (DriverAnswer answer, RunningJob _job) => {
+			answer.answers.add(answer.text);
+			answer.answers.settle();
+		});
+	}
+
+	bool answer(string message, @ui Function<void(string)> reply) {
+		if (message.length > self.maxLineBytes) {
+			reply(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes"));
+			return true;
+		}
+		return self.server.answer(message, reply);
+	}
+
+	void take(DriverMessage message) {
+		self.handled += 1;
+		DriverAnswers answers = message.answers;
+		JobQueue<DriverAnswer> ready = self.ready;
+		bool isAnswered = self.answer(message.line, (text) => {
+			ready.add(DriverAnswer(answers, text), JobPriority.Critical);
+		});
+		if (!isAnswered) {
+			answers.settle();
+		}
+	}
+
+	/// Waits until every answer that there is so far has been handed over, and takes no more.
+	@noThrow void close() {
+		try {
+			while (self.turns.waitingCount > 0 && runNextJob()) {}
+		} catch (IError ignored) {}
+		self.ready.close();
+	}
+}
+
 /// Lets other programs use an app through a socket, with JSON-RPC 2.0 as MCP has it, one message a line.
 ///
 /// Threads of its own read the messages and write the answers. The main thread does what a message asks for, when it takes the
@@ -27,11 +89,7 @@ public class UIDriver {
 	/// The path of the socket.
 	public const string socketPath;
 	private const DriverDoor door;
-	private const DriverTools tools;
-	private const MCPServer server;
-	private const i64 maxLineBytes;
-	/// How many messages it has taken.
-	private i64 handled = 0;
+	private const DriverDesk desk;
 	/// Whether this driver has been closed.
 	public bool isClosed { get; private set; } = false;
 
@@ -40,11 +98,10 @@ public class UIDriver {
 		self.socketPath = path;
 		self.door = DriverDoor(listener);
 		DriverTools tools = DriverTools(target, telemetry, watchdog, goals, path, UIDriver.isBackgroundMode());
-		self.tools = tools;
-		self.server = MCPServer([target.commands, tools.commands()], "btrc-driver");
-		self.maxLineBytes = maxLineBytes;
+		DriverDesk desk = DriverDesk(target, tools, maxLineBytes);
+		self.desk = desk;
 		self.door.open(maxLineBytes, (message) => {
-			@weak(self)?.take(message);
+			desk.take(message);
 		});
 	}
 
@@ -73,11 +130,12 @@ public class UIDriver {
 	}
 
 	/// Whether a `quit` request has been received.
-	@inline @realtime public bool quitRequested { get => self.tools.quitRequested; }
+	@inline @realtime public bool quitRequested { get => self.desk.tools.quitRequested; }
 
 	@noThrow private void closeInternal() {
 		if (!self.isClosed) {
 			self.isClosed = true;
+			self.desk.close();
 			self.door.close();
 		}
 	}
@@ -91,33 +149,17 @@ public class UIDriver {
 	/// Answers one message of an MCP client: gives the answer to `reply`, at once or when a command that works in the background
 	/// is done. Returns false for a message that wants no answer. The tools are the app's commands, `undo` and `redo`, and those
 	/// of the driver.
-	public bool answer(string message, Function<void(string)> reply) {
-		if (message.length > self.maxLineBytes) {
-			reply(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes"));
-			return true;
-		}
-		return self.server.answer(message, reply);
-	}
-
-	private void take(DriverMessage message) {
-		self.handled += 1;
-		DriverAnswers answers = message.answers;
-		bool isAnswered = self.answer(message.line, (text) => {
-			answers.add(text);
-			answers.settle();
-		});
-		if (!isAnswered) {
-			answers.settle();
-		}
+	public bool answer(string message, @ui Function<void(string)> reply) {
+		return self.desk.answer(message, reply);
 	}
 
 	/// Does what the messages ask for until a `quit` comes, or until `close` is called, and returns how many there were. The
 	/// thread sleeps while there are none.
 	public i64 serveLoop() {
-		i64 before = self.handled;
+		i64 before = self.desk.handled;
 		while (!self.isClosed && !self.quitRequested) {
 			MainThread.waitForValues(SERVE_NANOS);
 		}
-		return self.handled - before;
+		return self.desk.handled - before;
 	}
 }
