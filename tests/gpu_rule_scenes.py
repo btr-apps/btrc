@@ -526,7 +526,7 @@ void resolves(GpuDevice dev) {
 
 /// A frame whose commands are refused, and frames after it.
 void refusedFrame(GpuDevice dev) {
-	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
+	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N)); try {
 		i32 shown = 0;
 		for (i32 n = 0; n < 1000 && shown < 6; n += 1) {
 			SwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.poll());

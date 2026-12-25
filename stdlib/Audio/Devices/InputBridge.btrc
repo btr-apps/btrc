@@ -1,7 +1,7 @@
 //! InputBridge: brings the sound of an input to a stream that runs on another clock or at another rate.
 //!
 //! Two devices never run at exactly the same speed, even when both say 48000 Hz. The input's audio thread puts its frames
-//! in a `FrameRing`, and the output's takes them out through a `Resampler` whose speed follows the difference between the
+//! in a ring, and the output's takes them out through a `Resampler` whose speed follows the difference between the
 //! clocks.
 
 import Library.Audio.DSP.Resampler;
@@ -10,7 +10,7 @@ import Library.Audio.Devices.BlockRunner;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.FrameRing;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, SPSCRing};
 
 /// How long the bridge listens to both devices before it lets sound through.
 const f64 LISTEN_SECONDS = 0.05;
@@ -25,26 +25,47 @@ const f64 CORRECTION_SPEED = 0.5;
 /// How much faster the input is read while its delay is longer than it has to be.
 const f64 CATCH_UP = 0.002;
 
-/// What the input's audio thread hands to the output's: the frames, and what the bridge has to know about the device.
+/// What the input's audio thread and the output's both have: the ring between them, and what the bridge has to know about the
+/// device of the input.
 class RecordedInput {
-	const FrameRing ring;
-	/// When a frame, counted like those of the ring, passed the microphone.
-	const DeviceTime clock = DeviceTime();
-	/// Nanoseconds between the first frame of a block and the moment it's put in, at most.
-	const RecentMaximum age;
-	/// Frames in the last block.
-	const Atomic<i64> block = Atomic<i64>(0);
+	private const SPSCRing<f32> samples;
+	private const i64 channels;
+	private const DeviceTime time = DeviceTime();
+	private const RecentMaximum lateness;
+	private const Atomic<i64> block = Atomic<i64>(0);
 
 	RecordedInput(i64 channels, f64 sampleRate, i64 leastFrames) {
-		self.ring = FrameRing(channels, leastFrames);
-		self.age = RecentMaximum(i64(MEMORY_SECONDS * sampleRate));
+		self.samples = SPSCRing<f32>(leastFrames * channels);
+		self.channels = channels;
+		self.lateness = RecentMaximum(i64(MEMORY_SECONDS * sampleRate));
 	}
 
-	/// Forgets everything, while neither device runs.
-	@noThrow void clear() {
-		self.ring.clear();
-		self.clock.clear();
-		self.age.reset();
+	/// The two ends of the ring. Each can be taken once.
+	@exclusive @send FrameWriter takeWriter() {
+		return FrameWriter(self.samples.takeWriter(), self.channels);
+	}
+
+	@exclusive @send FrameReader takeReader() {
+		return FrameReader(self.samples.takeReader(), self.channels);
+	}
+
+	/// When a frame, counted like those of the ring, passed the microphone.
+	@inline @dsp @send DeviceTime clock { get => self.time; }
+
+	/// Nanoseconds between the first frame of a block and the moment it's put in, at most.
+	@inline @dsp @send RecentMaximum age { get => self.lateness; }
+
+	/// Frames in the last block.
+	@inline @dsp @send i64 blockFrames { get => self.block.get(MemoryOrder.Relaxed); }
+
+	@inline @dsp @send void noteBlock(i64 frames) {
+		self.block.set(frames, MemoryOrder.Relaxed);
+	}
+
+	/// Forgets what it knows about the device, while neither device runs.
+	@send @noThrow void restart() {
+		self.time.clear();
+		self.lateness.reset();
 		self.block.set(0, MemoryOrder.Relaxed);
 	}
 }
@@ -66,24 +87,28 @@ class RecordedInput {
 /// It calls `FrameReader.skipTo` in each block that it doesn't play from the ring, so the ring never stays
 /// full and the input's thread always goes on writing.
 class InputBridge {
-	i64 channels;
-	f64 inputRate;
-	f64 outputRate;
-	i64 longestInput;
-	const RecordedInput recorded;
-	FrameReader ring;
-	StreamProgress progress;
-	Resampler resampler;
-	AudioStreamTime lastInputTime = AudioStreamTime();
+	private const i64 channels;
+	private const f64 inputRate;
+	private const f64 outputRate;
+	private const i64 longestInput;
+	private const RecordedInput recorded;
+	private const FrameReader ring;
+	private const StreamProgress progress;
+	private const Resampler resampler;
+	private AudioStreamTime lastInputTime = AudioStreamTime();
 	/// Nanoseconds between the call for an output block and the end of that block at the speaker, at most.
-	RecentMaximum outputLead;
-	bool isPlaying = false;
+	private const RecentMaximum outputLead;
+	private bool isPlaying = false;
 	/// Frames of the output since the input began.
-	i64 listened = 0;
+	private i64 listened = 0;
 	/// Frames of the input between the microphone and the speaker.
-	f64 delay = 0.0;
+	private f64 delay = 0.0;
 	/// How much faster the input's clock runs, as far as the bridge knows.
-	f64 correction = 0.0;
+	private f64 correction = 0.0;
+	private i64 nextInputTime = 0;
+
+	/// Where the thread of the input puts its sound.
+	@inline RecordedInput source { get => self.recorded; }
 
 	/// The longest blocks count in frames of their own device.
 	InputBridge(i64 channels, f64 inputRate, i64 longestInput, f64 outputRate, i64 longestOutput, StreamProgress progress) {
@@ -95,7 +120,7 @@ class InputBridge {
 		self.longestInput = longestInput;
 		RecordedInput recorded = RecordedInput(channels, inputRate, i64(3.0 * longest + LATEST_SECONDS * inputRate) + 4 * resampler.latencyFrames);
 		self.recorded = recorded;
-		self.ring = FrameReader(recorded.ring);
+		self.ring = recorded.takeReader();
 		self.outputLead = RecentMaximum(i64(MEMORY_SECONDS * outputRate));
 		self.progress = progress;
 		self.resampler = resampler;
@@ -103,7 +128,8 @@ class InputBridge {
 
 	/// Forgets everything, while neither device runs.
 	@noThrow void restart() {
-		self.recorded.clear();
+		self.ring.skipTo(self.ring.end);
+		self.recorded.restart();
 		self.lastInputTime = AudioStreamTime();
 		self.outputLead.reset();
 		self.isPlaying = false;
@@ -156,7 +182,7 @@ class InputBridge {
 
 	/// A little more than the devices were ever late, for blocks of `frames` frames.
 	@dsp private f64 reserveFor(i64 frames) {
-		return Math.max(f64(self.recorded.block.get(MemoryOrder.Relaxed)), f64(frames) * self.inputRate / self.outputRate) / 4.0;
+		return Math.max(f64(self.recorded.blockFrames), f64(frames) * self.inputRate / self.outputRate) / 4.0;
 	}
 
 	/// The shortest delay that both devices allow, in frames of the input.
@@ -202,7 +228,7 @@ class InputBridge {
 			self.delay -= Math.min(surplus, CATCH_UP * length);
 		}
 		f64 late = heard - self.delay - self.position;
-		if (Math.absFloat(late) > f64(self.recorded.block.get(MemoryOrder.Relaxed)) + length + self.reserveFor(frames)) {
+		if (Math.absFloat(late) > f64(self.recorded.blockFrames) + length + self.reserveFor(frames)) {
 			// Frames were left out, or one of the devices stood still.
 			return false;
 		}
@@ -216,13 +242,13 @@ class InputBridge {
 /// What the audio thread of the input calls when the output is another device.
 class BridgeInput extends DeviceCallback {
 	private const RecordedInput recorded;
-	private FrameWriter ring;
+	private const FrameWriter ring;
 	private const f64 frameNanoseconds;
 
-	BridgeInput(InputBridge bridge, DeviceFormat format, StreamProgress progress) {
+	BridgeInput(RecordedInput recorded, DeviceFormat format, StreamProgress progress) {
 		super(MemoryRange.allocate<f32>(format.maxFrames * format.inputChannels), MemoryRange.allocate<f32>(0), progress);
-		self.recorded = bridge.recorded;
-		self.ring = FrameWriter(bridge.recorded.ring);
+		self.recorded = recorded;
+		self.ring = recorded.takeWriter();
 		self.frameNanoseconds = 1000000000.0 / format.sampleRate;
 	}
 
@@ -233,7 +259,7 @@ class BridgeInput extends DeviceCallback {
 		// A block that finds no room is left out, and the output's thread finds the gap.
 		if (self.ring.tryWrite(self.input, frames)) {
 			self.recorded.age.note(now - time, frames);
-			self.recorded.block.set(frames, MemoryOrder.Relaxed);
+			self.recorded.noteBlock(frames);
 			self.recorded.clock.set(first, time);
 		}
 		self.progress.inputBlocks.note(frames);
@@ -242,14 +268,16 @@ class BridgeInput extends DeviceCallback {
 
 /// What the audio thread of the output calls when the input is another device.
 class BridgeOutput extends DeviceCallback {
-	InputBridge bridge;
-	BlockRunner runner;
+	private const InputBridge bridge;
+	private const BlockRunner runner;
 
 	BridgeOutput(InputBridge bridge, BlockRunner runner) {
 		super(runner.input, runner.output, runner.progress);
 		self.bridge = bridge;
 		self.runner = runner;
 	}
+
+	override IAudioCallback? app { get => self.runner.app; }
 
 	@noThrow override void restart() {
 		self.bridge.restart();
@@ -264,10 +292,10 @@ class BridgeOutput extends DeviceCallback {
 
 /// What the audio thread of an input calls that runs at another rate than its stream, without an output.
 class ConvertedInput extends DeviceCallback {
-	Resampler resampler;
-	BlockRunner runner;
-	i64 room;
-	f64 lateNanoseconds;
+	private const Resampler resampler;
+	private const BlockRunner runner;
+	private const i64 room;
+	private const f64 lateNanoseconds;
 
 	ConvertedInput(BlockRunner runner, DeviceFormat device, f64 sampleRate, i64 room) {
 		super(MemoryRange.allocate<f32>(device.maxFrames * device.inputChannels), MemoryRange.allocate<f32>(0), runner.progress);
@@ -277,6 +305,11 @@ class ConvertedInput extends DeviceCallback {
 		self.room = room;
 		self.lateNanoseconds = f64(resampler.latencyFrames) * 1000000000.0 / device.sampleRate;
 	}
+
+	override IAudioCallback? app { get => self.runner.app; }
+
+	/// Frames of the device that the sound is late.
+	i64 latencyFrames { get => self.resampler.latencyFrames; }
 
 	@noThrow override void restart() {
 		self.resampler.reset();

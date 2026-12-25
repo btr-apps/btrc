@@ -4,16 +4,17 @@ import Library.Audio.Devices.Apple.RawAppleClock;
 import Library.Audio.Devices.Apple.RawAppleTime;
 import Library.Core.Concurrency.Atomic;
 
-/// Converts host times. It asks the system for the length of a host tick once, when it is made.
+/// Converts host times, for one thread. It asks the system for the length of a host tick once, when it is made.
 class AppleAudioClock {
-	i64 numerator;
-	i64 denominator;
-	/// Nanoseconds that the machine has slept, during which host time stands still and the monotonic clock goes on.
-	Atomic<i64> asleep = Atomic<i64>(0);
-	AppleTimespec reading;
-	AppleTimespecView now;
+	private const i64 numerator;
+	private const i64 denominator;
+	private const Atomic<i64> asleep;
+	private const AppleTimespec reading;
+	private const AppleTimespecView now;
 
-	public AppleAudioClock() {
+	/// `asleep` has what `timeAsleep` said last. Another thread keeps it up to date.
+	public AppleAudioClock(Atomic<i64> asleep) {
+		self.asleep = asleep;
 		MachTimebase timebase = MachTimebase();
 		mach_timebase_info(timebase);
 		AppleTimespec record = AppleTimespec();
@@ -37,8 +38,8 @@ class AppleAudioClock {
 		return read.seconds() * 1000000000 + read.nanoseconds() + self.asleep.get(MemoryOrder.Relaxed);
 	}
 
-	/// Asks again how long the machine has slept. For a control thread.
-	public void refresh() {
-		self.asleep.set(i64(clock_gettime_nsec_np(i32(CLOCK_MONOTONIC()))) - i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW()))), MemoryOrder.Relaxed);
+	/// Nanoseconds that the machine has slept, during which host time stands still and the monotonic clock goes on.
+	public static i64 timeAsleep() {
+		return i64(clock_gettime_nsec_np(i32(CLOCK_MONOTONIC()))) - i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW())));
 	}
 }

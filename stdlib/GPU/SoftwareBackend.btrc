@@ -39,7 +39,7 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 
 	SoftwareSwapchain(SoftwareGpuBackend backend, SwapchainDesc desc) {
 		self.backend = backend;
-		self.ring = FrameRing(backend.resources, desc, desc.rateOrDisplay(null), backend.finishTimes);
+		self.ring = FrameRing(backend.resources, desc, null, backend.finishTimes);
 		self.makeTextures(desc.width, desc.height);
 	}
 
@@ -57,7 +57,7 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.ring.width); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.ring.height); }
 	@inline @realtime public GpuFormat format { get => self.ring.format; }
-	@inline @realtime public f64 refreshRateHz { get => self.ring.stream.displayRateHz; }
+	@inline @realtime public f64? refreshRateHz { get => self.ring.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.ring.stream.bufferCount); }
 	@inline @realtime public GpuPresentMode presentMode { get => self.ring.presentMode; }
 	@inline @realtime public GpuColorSpace colorSpace { get => self.ring.colorSpace; }
