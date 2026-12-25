@@ -6,7 +6,6 @@
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.DeviceBackend;
-import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.PipeWireGraph;
 import Library.Audio.Devices.PipeWirePod;
 import Library.Audio.Devices.StreamProgress;
@@ -146,7 +145,7 @@ class PipeWireCycle {
 
 	/// Reads when this cycle began, and starts to wait anew when the graph has changed its rate.
 	@dsp private void readTime(PipeWireClock clock, PwStream stream) {
-		self.woke = audioNanoseconds();
+		self.woke = Clock.monotonicNanos();
 		clock.read(stream);
 		i64 rate = i64(clock.ticksPerSecond);
 		if (rate != self.graphRate) {
@@ -180,7 +179,7 @@ class PipeWireCycle {
 		f64 cycle = f64(frames) / self.sampleRate;
 		i64 ticks = i64(clock.time.ticks);
 		bool hasJumped = self.lastTicks > 0 && f64(ticks - self.lastTicks) > 1.5 * cycle * clock.ticksPerSecond;
-		if (self.gaps.startsGap(clock.time.now, i64(cycle * 1000000000.0), self.woke, audioNanoseconds(), hasJumped)) {
+		if (self.gaps.startsGap(clock.time.now, i64(cycle * 1000000000.0), self.woke, Clock.monotonicNanos(), hasJumped)) {
 			callback.miss();
 		}
 		self.lastTicks = ticks;

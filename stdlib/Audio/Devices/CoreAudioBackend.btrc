@@ -13,7 +13,8 @@ import Library.Audio.Devices.CoreAudioPlatform;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;
 import Library.Audio.Devices.Apple.RawAudioUnit;
-import Library.Core.Concurrency.{Atomic, AtomicSlot};
+import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.Time.Clock;
 
 const u32 OUTPUT_ELEMENT = 0;
 const u32 INPUT_ELEMENT = 1;
@@ -56,12 +57,12 @@ class CoreAudioRun {
 	const DeviceFormat format;
 	const i64 inputNanoseconds;
 	const i64 outputNanoseconds;
-	const AppleAudioClock clock;
+	const AppleAudioClock clock = AppleAudioClock();
 	/// The sample time that the next slice should have. Zero before the first one, and when the system itself reports late
 	/// blocks.
 	f64 expectedTime = 0.0;
 
-	CoreAudioRun(AudioUnitHandle unit, DeviceFormat format, i64 inputNanoseconds, i64 outputNanoseconds, Atomic<i64> asleep, DeviceCallback callback) {
+	CoreAudioRun(AudioUnitHandle unit, DeviceFormat format, i64 inputNanoseconds, i64 outputNanoseconds, DeviceCallback callback) {
 		AudioBufferList list = AudioBufferList();
 		list.mNumberBuffers = 1;
 		list.mBuffers.mNumberChannels = u32(format.inputChannels);
@@ -73,7 +74,6 @@ class CoreAudioRun {
 		self.format = format;
 		self.inputNanoseconds = inputNanoseconds;
 		self.outputNanoseconds = outputNanoseconds;
-		self.clock = AppleAudioClock(asleep);
 	}
 
 	/// Fetches the input of a slice, lets the callback run, and fills the unit's buffers with its output.
@@ -84,7 +84,7 @@ class CoreAudioRun {
 			callback.miss();
 			return;
 		}
-		i64 now = self.clock.current();
+		i64 now = Clock.monotonicNanos();
 		i64 time = self.noteTime(timeStamp, frames, callback);
 		if (self.format.inputChannels > 0) {
 			self.fetchInput(flags, timeStamp, frames, callback);
@@ -154,8 +154,6 @@ class CoreAudioStream extends DeviceStream {
 	/// Empty whenever the unit doesn't run. Apple doesn't say that `AudioOutputUnitStop` waits for a slice that has begun, so
 	/// `stop` does.
 	const AtomicSlot<CoreAudioRun> slot;
-	/// What `AppleAudioClock.timeAsleep` said last.
-	const Atomic<i64> asleep = Atomic<i64>(0);
 	CoreAudioEndpoint endpoint;
 	CoreAudioLateBlocks lateBlocks;
 	bool isInitialized = false;
@@ -176,7 +174,6 @@ class CoreAudioStream extends DeviceStream {
 	}
 
 	override bool deviceIsLost() {
-		self.asleep.set(AppleAudioClock.timeAsleep(), MemoryOrder.Relaxed);
 		AudioUnitHandle? unit = self.unit;
 		return unit == null || self.isRefused() || coreAudioStreamLost(unit, self.endpoint, self.isRunning);
 	}
@@ -196,8 +193,7 @@ class CoreAudioStream extends DeviceStream {
 			throw StateError("CoreAudio: the stream is closed");
 		}
 		StreamProgress progress = callback.progress;
-		self.asleep.set(AppleAudioClock.timeAsleep(), MemoryOrder.Relaxed);
-		self.slot.tryPut(CoreAudioRun(unit, self.format, self.endpoint.inputNanoseconds, self.endpoint.outputNanoseconds, self.asleep, callback));
+		self.slot.tryPut(CoreAudioRun(unit, self.format, self.endpoint.inputNanoseconds, self.endpoint.outputNanoseconds, callback));
 		self.isRunning = true;
 		if (!self.isInitialized) {
 			AudioUnitInitialize(unit);
