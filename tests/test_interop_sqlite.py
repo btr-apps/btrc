@@ -60,7 +60,8 @@ PRINT_ROW = (
     "\tRow row = Row((i32 count, Vector<string?> values, Vector<string?> names) => {\n\t\tstring line = f\"{count}:\";\n"
     "\t\tfor (i64 i = 0; i < names.length; i += 1) {\n\t\t\tline = f\"{line} {names[i] || \"-\"}\";\n\t\t}\n"
     "\t\tfor (i64 i = 0; i < values.length; i += 1) {\n\t\t\tline = f\"{line} {values[i] || \"null\"}\";\n\t\t}\n"
-    "\t\tConsole.print(line);\n\t\treturn 0;\n\t});\n")
+    "\t\tConsole.print(line);\n\t\treturn 0;\n\t});\n\ttry {\n")
+DONE = "\t} finally {\n\t\trow.close();\n\t}\n"
 
 
 class LikeSqlite(Interop):
@@ -70,11 +71,12 @@ class LikeSqlite(Interop):
         self.prints(["2: name note one null", "2: name note zwei é note", "2: name note", "close"],
                     FACTS, HEADER,
                     f'void main() {{\n\tDatabase? db = lib_open("notes");\n{PRINT_ROW}'
-                    '\tif (db != null) {\n\t\tlib_exec(row, db, "select");\n\t}\n}\n')
+                    f'\t\tif (db != null) {{\n\t\t\tlib_exec(row, db, "select");\n\t\t}}\n{DONE}}}\n')
 
     def test_a_callback_takes_a_text(self):
         self.prints(["7 seven", "8 none"], FACTS, HEADER,
-                    'void main() {\n\tlib_log(Log((i32 code, string? text) => Console.print(f"{code} {text || "none"}")));\n}\n')
+                    'void main() {\n\tLog log = Log((i32 code, string? text) => Console.print(f"{code} {text || "none"}"));\n'
+                    '\ttry {\n\t\tlib_log(log);\n\t} finally {\n\t\tlog.close();\n\t}\n}\n')
 
     def test_the_length_of_a_text_is_its_own(self):
         self.prints(["7", "0"], FACTS, HEADER,
@@ -82,11 +84,11 @@ class LikeSqlite(Interop):
 
     def test_an_error_has_the_text_of_the_library(self):
         self.prints(["lib_exec: no such table: notes (code 1)", "lib_exec: an error of the library (code 1)", "close",
-                     "lib_open: unable to open the file (code 14)"],
+                     "close", "lib_open: unable to open the file (code 14)"],  # C gave an object with that error too
                     FACTS, HEADER,
                     f'void run(Database db) {{\n{PRINT_ROW}'
-                    '\ttry {\n\t\tlib_exec(row, db, "bad");\n\t} catch (PlatformError error) {\n'
-                    '\t\tConsole.print(error.message());\n\t}\n}\n\n'
+                    '\t\tlib_exec(row, db, "bad");\n\t} catch (PlatformError error) {\n'
+                    f'\t\tConsole.print(error.message());\n{DONE}}}\n\n'
                     'void main() {\n\tDatabase? db = lib_open("notes");\n\tif (db != null) {\n\t\trun(db);\n'
                     '\t\tlib_forget(db);\n\t\trun(db);\n\t}\n\tdb = null;\n'
                     '\ttry {\n\t\tlib_open("locked");\n\t} catch (PlatformError error) {\n'
@@ -162,6 +164,14 @@ void run(sqlite3 db) {
 		}
 		return 0;
 	});
+	try {
+		fill(row, db);
+	} finally {
+		row.close();
+	}
+}
+
+void fill(SqliteRow row, sqlite3 db) {
 	sqlite3_exec(row, db, "CREATE TABLE notes (title TEXT, body BLOB)");
 	sqlite3_stmt? insert = sqlite3_prepare_v2(db, "INSERT INTO notes VALUES (?, ?)");
 	if (insert != null) {
@@ -172,6 +182,11 @@ void run(sqlite3 db) {
 		sqlite3_bind_blob(insert, 2, body);
 		body[1] = 1;
 		Console.print(sqlite3_step(insert) == SQLITE_DONE());
+		try {
+			sqlite3_bind_text(insert, 9, "too many");
+		} catch (PlatformError error) {
+			Console.print(error.message());
+		}
 	}
 	sqlite3_stmt? select = sqlite3_prepare_v2(db, "SELECT title, body, NULL FROM notes");
 	if (select != null) {
@@ -185,11 +200,6 @@ void run(sqlite3 db) {
 	sqlite3_exec(row, db, "SELECT title, NULL AS nothing, length(body) AS size FROM notes");
 	try {
 		sqlite3_prepare_v2(db, "SELECT * FROM missing");
-	} catch (PlatformError error) {
-		Console.print(error.message());
-	}
-	try {
-		sqlite3_bind_text(insert || sqlite3_prepare_v2(db, "SELECT 1") || select, 9, "too many");
 	} catch (PlatformError error) {
 		Console.print(error.message());
 	}
@@ -222,9 +232,8 @@ void main() {
         self.assertEqual([], result.diagnostics)
         ran = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60)
         self.assertEqual([
-            "true", "zwei é, null, 3 bytes: 0 255 7", "title = zwei é", "nothing = null", "size = 3",
-            "sqlite3_prepare_v2: no such table: missing (code 1)",
-            "sqlite3_bind_text: column index out of range (code 25)",
+            "true", "sqlite3_bind_text: column index out of range (code 25)", "zwei é, null, 3 bytes: 0 255 7",
+            "title = zwei é", "nothing = null", "size = 3", "sqlite3_prepare_v2: no such table: missing (code 1)",
             "sqlite3_open: unable to open database file (code 14)"], ran.stdout.splitlines())
         self.assertEqual((0, ""), (ran.returncode, ran.stderr))
 
