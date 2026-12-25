@@ -3,12 +3,12 @@ for what a function reaches in its file that makes it throw."""
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from functools import cache
 
 from . import sharing
-from .effects import OWN, SELF, STATIC, VALUE, WRITE, matching_forbid, plain
-from .reader import covers, ends_later
+from .effects import OWN, SELF, STATIC, VALUE, WRITE
+from .restrictions import advice, covers, ends_later, matching_forbid, plain
 
 
 def forward(path: str, made: dict):
@@ -56,6 +56,68 @@ def graph(modules: list[tuple[str, str, dict]]):
 
     rows += [(known(base)[0], end) for base, end in pairs]
     return nodes, rows, pairs, known
+
+
+def run(nodes: dict[tuple, dict], rows: list[tuple], known: Callable) -> None:
+    """Adds what each closure that a call gives does to the code that gives it, if the function runs the closure: calls
+    it, or gives it to another function that runs it. That is all that a call of it does, so it counts nothing by
+    itself. A closure of a type with a restriction, or that other code made, can do all that its type allows."""
+    inside: dict[tuple, list[tuple]] = {}  # what can run such a closure for its caller: the code of a method or a call
+    asks: dict[tuple, list[tuple]] = {}  # each closure that a call gives, for the function and the place there
+    found: dict[tuple, dict[int, bool]] = {}  # the places of what each runs, and whether all that they throw is caught
+
+    def ran(key: tuple) -> tuple:
+        """What a closure does where a function runs it, which counts for everything that runs the function."""
+        return key[0], key[1].replace("'", "$"), *key[2:]
+
+    for key, row in rows:
+        to, caught, _ = known(row)
+        if "given" in nodes.get(to, ()) or "#" in key[1] and not ends(key):
+            inside.setdefault(to, []).append((ran(key), caught))
+    todo = [(VALUE, 0, False)]
+    for key, info in [*nodes.items()]:
+        todo += [(ran(key), at, caught) for at, caught in info.get("runs", ())]
+        if "given" in info:
+            asks.setdefault((known(info["given"][0])[0], info["given"][1]), []).append(key)
+    for key, at, caught in todo:
+        if found.get(key, {}).get(at, True) <= caught and at in found.get(key, {}):
+            continue
+        found.setdefault(key, {})[at] = caught
+        todo += [(one, at, caught or each) for one, each in inside.get(key, ())]
+        for one in asks.get((key, at), ()):
+            what = nodes[one]["given"][2]
+            if isinstance(what, int):
+                todo.append((one, what, caught))
+            elif isinstance(what[1], list):
+                nodes[one] = {**nodes[one], "vcalls": [[*what, False]]}
+            else:
+                made = known(what)[0]
+                if (to := ran(made)) not in nodes:
+                    nodes[to] = nodes.get(made, {})
+                    rows += [(to, row) for row in nodes[to].get("calls", ())]
+                rows.append((one, [*to[:3], caught, 0, *to[3:]]))
+                if to != made:  # it can run what the function around it gets
+                    inside.setdefault(to, []).append((one, caught))
+                    todo += [(one, place, caught or each) for place, each in found.get(to, {}).items()]
+
+
+def users(modules: list[tuple[str, str, dict]], wanted: Iterable[tuple]) -> dict[tuple, tuple[tuple, tuple]]:
+    """A function without type parameters that calls each of some instances, or something that calls it, and what it
+    calls for that."""
+    callers: dict[tuple, dict[tuple, None]] = {}
+    _, rows, _, known = graph(modules)
+    for key, row in rows:
+        known(row)  # which adds what the release of an object runs
+        callers.setdefault(plainly(row, 1), {})[key] = None
+    found: dict[tuple, tuple[tuple, tuple]] = {}
+    for key in wanted:
+        todo = [key]
+        for each in todo:
+            for caller in callers.get(each, ()):
+                if len(caller) == 3 and caller[0]:
+                    found.setdefault(key, (caller, each))
+            todo += [one for one in callers.get(each, ()) if one not in todo]
+    return found
 
 
 def ends(key: tuple) -> bool:
@@ -129,6 +191,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     that calls it, and for code that calls any function value of the kind, all such values together (VALUE)."""
     err_eff, shared = language.error_effect, language.box_effects
     nodes, rows, pairs, known = graph(modules)
+    run(nodes, rows, known)
     roots: list[tuple] = []
     facts: list[list] = []
     found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
@@ -159,7 +222,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                     state = LATER if late else PLAIN
                     if forbid in shared:
                         state = GIVEN if risk else SENT if risk is None else PLAIN
-                    roots.append((what, forbid, state, (path, lbl, n), (opening, risk or ""), calls))
+                    roots.append((what, forbid, state, (path, lbl, n), (opening, risk or "", forbids), calls))
 
     below: dict[tuple, set[tuple]] = {}  # each type and method, with those that extend or replace it
     for base, end in pairs:
@@ -176,6 +239,8 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         """What is known in a function that some code calls. An object that is released is no other thread's any more,
         but its destructor can change what it was given. A function that says itself that any thread can call it is
         checked by itself."""
+        if "given" in nodes.get(to, ()) and (forbid in shared or forbid == STATIC):  # it counts where it was made
+            return None
         if to == VALUE and (state is not PLAIN or forbid in shared or not any(
                 covers(each, (forbid,)) for each in language.ends_later)):
             return None
@@ -198,9 +263,9 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         info = nodes.get(key, {})
         return [("a write to an object" if effect == WRITE else f"'{plain(effect)}'", []) for effect, _ in info.get(
             "direct", ()) if matching_forbid((forbid,), effect) or state is GIVEN and effect == WRITE] + [
-            ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
+            ("unguaranteed call", [name.rstrip("'")]) for name, forbids, caught, _, lent in info.get("vcalls", ())
             if not (covers(forbids, (forbid,)) or caught and forbid == err_eff or forbid == STATIC
-                    or forbid in shared and (state is OWNED or name.endswith("#")))]
+                    or (state is OWNED if forbid in shared else lent))]
 
     changes: dict[tuple, str] = {}  # each static field whose object the program changes, and what does so
 
@@ -275,6 +340,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(*last, forbid, forbid in shared)[0]
+            why = why or ("" if call else advice(language, who[2], forbid))
             itself = forbid[0] == WRITE and forbid not in shared
             text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
                     f"{who[0]} {what} via {' > '.join([*chain, *call])}")
@@ -284,8 +350,8 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         """The methods that some code calls on its own object, by itself or on another thread. What another closure
         calls is left out: the object keeps it for later, as it does with what a button calls."""
         info = nodes.get(key) or nodes.get(key[:3], {})
-        return [plainly(row, 1) for calls in (info.get("calls", ()), *(inner[1] for inner in info.get("inner", ())))
-                for row in calls if row[3] & SELF]
+        return [plainly(row, 1) for calls in (info.get("calls", ()), *(
+            inner[1] for inner in info.get("inner", ()) if shared & {*inner[0]})) for row in calls if row[3] & SELF]
 
     for maker, type in makers.items():
         kinds = sharing.reached([type], below)[1:]
