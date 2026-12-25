@@ -3,16 +3,12 @@
 //! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiMenuItemTarget`,
 //! `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/`NSStatusItem` with zero native C/ObjC shims.
 
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitControls, AppKitKeys};
 import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
 
 const i64 MODAL_RESPONSE_OK = 1;
 const f64 VARIABLE_STATUS_ITEM_LENGTH = -1.0;
-const u64 MOD_FLAG_SHIFT = 0x20000;
-const u64 MOD_FLAG_CTRL = 0x40000;
-const u64 MOD_FLAG_ALT = 0x80000;
-const u64 MOD_FLAG_CMD = 0x100000;
 const i64 MENU_ITEM_STATE_OFF = 0;
 const i64 MENU_ITEM_STATE_ON = 1;
 
@@ -55,18 +51,18 @@ void platformClipboardClear(string? boardName) {
 		}
 		u64 mask = 0;
 		if (parsed.primary || parsed.meta) {
-			mask = mask | MOD_FLAG_CMD;
+			mask = mask | APPKIT_COMMAND;
 		}
 		if (parsed.ctrl) {
-			mask = mask | MOD_FLAG_CTRL;
+			mask = mask | APPKIT_CONTROL;
 		}
 		if (parsed.alt) {
-			mask = mask | MOD_FLAG_ALT;
+			mask = mask | APPKIT_OPTION;
 		}
 		if (parsed.shift) {
-			mask = mask | MOD_FLAG_SHIFT;
+			mask = mask | APPKIT_SHIFT;
 		}
-		return (parsed.key, mask);
+		return (menuKey(parsed.key), mask);
 	} catch (IError ignored) {
 		return ("", 0);
 	}

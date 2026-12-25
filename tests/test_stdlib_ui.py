@@ -852,7 +852,7 @@ void main() {
 		host.syncFrame(400.0, 320.0);
 		Rect? vis = be.scrollVisibleRectOf(vp);
 		Rect? vcf = be.nativeFrameOf(vpChild);
-		bool scrollOk = vis != null && vcf != null && Math.abs(vis.x - 32.0) < 1.0 && Math.abs(vis.y - 64.0) < 1.0 && Math.abs(vcf.x - 42.0) < 1.0 && Math.abs(vcf.y - 84.0) < 1.0 && (be.viewportMagnificationOf(vp) || 0.0) > 0.0;
+		bool scrollOk = vis != null && vcf != null && Math.abs(vis.x - 32.0) < 1.0 && Math.abs(vis.y - 64.0) < 1.0 && Math.abs(vcf.x - 42.0) < 1.0 && Math.abs(vcf.y - 84.0) < 1.0;
 		// Direct CATransaction setFrame: writes with zero dangling transactions.
 		host.destroySubtree(box);
 		liveOk = be.backendKind == UIBackendKind.AppKit && coordsOk && swOn && swOff && darkApp && lightApp && flipped && scrollOk && be.directFrameWriteCount >= 5 && be.batchArrangeDepth == 0;

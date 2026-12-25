@@ -600,7 +600,7 @@ void main() {
 	try {
 		UISession session = UISession.withBackend(native, 640.0, 400.0, 120.0);
 		try {
-			native.attachHost(session.host);
+			native.attachSession(session);
 			Handle<View> root = window(session, 640.0, 400.0);
 			Handle<View> gain = UI.slider(session.commands.number("gain", "Gain", 0.5)).size(120.0, 24.0).mount(session.host, root);
 			Handle<View> loop = node(session, root, ControlKind.Switch, "loop", 60.0, 24.0);

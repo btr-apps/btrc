@@ -146,7 +146,7 @@ string opened() {
 void use(AppKitBackend backend) {
 	UISession session = UISession.withBackend(backend, 200.0, 160.0, 120.0, backend);
 	try {
-		backend.attachHost(session.host);
+		backend.attachSession(session);
 		string selected = "first";
 		Command open = session.commands.action("row.open", "Open", () => {});
 		Command trash = session.commands.action("row.trash", "Move to Trash", () => {}, isEnabled = () => selected == "second");

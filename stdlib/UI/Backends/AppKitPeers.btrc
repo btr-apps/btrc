@@ -7,6 +7,11 @@ import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+
+/// How long a document of a scroll view is at most. AppKit places what is in it with 32-bit numbers, which are exact to an
+/// eighth of a point up to here.
+const f64 LONGEST_DOCUMENT = 1000000.0;
 
 /// What a scroll view has besides itself.
 class ScrollPeer {
@@ -15,8 +20,11 @@ class ScrollPeer {
 	const NSView clip;
 	/// The nodes in it, which stay where they are in the window while it scrolls.
 	Vector<Handle<View>> children = [];
-	/// How large the content is. The document has a limit.
-	Size content = Size();
+	/// How the document, which has a limit, shows the content in both directions.
+	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+	/// Where AppKit had the document last. It rounds a place to the pixels.
+	CGPoint known = CGPoint(0.0, 0.0);
 
 	/// Gives `view` an empty document.
 	ScrollPeer(NSView view) {
@@ -65,8 +73,11 @@ struct NodePeer {
 			try {
 				NSControl_setTarget(self.view, null);
 				NSControl_setAction(self.view, null);
+				if (called.typing != null) {
+					NSTextField_setDelegate(self.view, null);
+				}
 			} finally {
-				called.target.close();
+				called.close();
 			}
 		}
 		if (self.kind != ControlKind.Window) {
@@ -80,9 +91,12 @@ struct NodePlace {
 	const Handle<View> parent;
 	/// In the window, or null until it is arranged.
 	const Rect? rect;
+	/// The frame of its view in the view around it. A row that scrolls with its list keeps it.
+	const Rect? frame;
 
-	@noThrow NodePlace(Handle<View> parent, Rect? rect) {
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null) {
 		self.parent = parent;
 		self.rect = rect;
+		self.frame = frame;
 	}
 }

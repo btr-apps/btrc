@@ -53,7 +53,7 @@ void main() {
 			be.attachWindow(win);
 			UISession session = UISession.withBackend(be, 320.0, 200.0, 120.0, be, ThemeMode.Dark, 2.0, 128, true);
 			try {
-				be.attachHost(session.host);
+				be.attachSession(session);
 				Handle<View> root = session.host.createNode(ControlKind.Window, "window");
 				Handle<View> label = session.host.createNode(ControlKind.Label, "label");
 				Handle<View> button = session.host.createNode(ControlKind.Button, "button");
@@ -65,17 +65,18 @@ void main() {
 					session.tree.setTitle(root, text);
 					session.tree.setText(label, text);
 					session.tree.setTitle(button, text);
-					session.tree.setText(field, text);
+					session.tree.setText(field, text + "!");
 					session.tree.setPlaceholder(field, text);
 					session.tree.setOptions(picker, [text]);
 					session.sync();
-					be.triggerNativeAction(field);
+					Console.print(f"it shows {shown(be.nativeTextOf(field) || "")}");
+					be.typeText(field, text);
 				}
 			} finally { session.close(); }
 		} finally { be.close(); }
 	} finally { win.close(); }
 }
-""", UI), ["the field has a<0>b", "the field has \ufffdb", "the field has 日本 🎧"])
+""", UI), ["it shows a<0>b!", "the field has a<0>b", "it shows \ufffdb!", "the field has \ufffdb", "it shows 日本 🎧!", "the field has 日本 🎧"])
 
     @live_session
     def test_the_clipboard_and_a_menu_hold_any_text(self):

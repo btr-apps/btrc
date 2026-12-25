@@ -27,6 +27,9 @@ modules = [
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitBackend.btrc",
 	"Backends/AppKitWake.btrc",
+	"Backends/AppKitWindow.btrc",
+	"Backends/AppKitKeys.btrc",
+	"Backends/AppKitInput.btrc",
 ]
 
 [[native.bindings]]
@@ -60,6 +63,7 @@ sdk-header = [
 	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
+	"AppKit/NSEvent.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
@@ -73,7 +77,14 @@ symbols = [
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
 	"NSDate.distantPast", "NSDate.dateWithTimeIntervalSinceNow:",
 	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
-	"NSApplication.postEvent:atStart:",
+	"NSApplication.postEvent:atStart:", "NSApplication.currentEvent", "NSApplication.mainMenu", "NSApplication.isFullKeyboardAccessEnabled",
+	"NSEvent.type", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
+	"NSEvent.charactersIgnoringModifiers", "NSEvent.magnification", "NSEvent.doubleClickInterval", "NSString.characterAtIndex:",
+	"NSText.delegate", "NSText.cut:", "NSText.copy:", "NSText.paste:", "NSText.selectAll:", "NSTextInputClient.hasMarkedText",
+	"NSStandardKeyBindingResponding.insertText:",
+	"NSWindow.windowNumber", "NSWindow.isKeyWindow", "NSWindow.fieldEditor:forObject:", "NSWindow.makeFirstResponder:",
+	"NSView.convertPoint:fromView:", "NSControl.tag", "NSControl.setTag:", "NSTextField.setDelegate:",
+	"NSMenu.performKeyEquivalent:",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
 	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication", "NSApplication.mainWindow", "NSApplication.isRunning", "NSApplication.activationPolicy",
@@ -112,8 +123,7 @@ symbols = [
 	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
 	"NSScrollView.setHasVerticalScroller:", "NSScrollView.setHasHorizontalScroller:", "NSScrollView.setAutohidesScrollers:",
-	"NSScrollView.setDrawsBackground:", "NSScrollView.setAllowsMagnification:", "NSScrollView.magnification",
-	"NSScrollView.setMagnification:", "NSScrollView.setMinMagnification:", "NSScrollView.setMaxMagnification:",
+	"NSScrollView.setDrawsBackground:",
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.maximumFramesPerSecond",
 	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
 	"CALayer.renderInContext:", "CATransaction.begin", "CATransaction.commit", "CATransaction.setDisableActions:",
@@ -141,6 +151,7 @@ NSView = { types = [
 	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField",
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
 	"NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
+	"NSText", "NSTextInputClient", "NSStandardKeyBindingResponding",
 ] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
@@ -163,6 +174,10 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
+"NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
+"NSText.delegate" = { result = "nullable_handle:NSView" }
+"NSWindow.fieldEditor:forObject:" = { parameters = { object = "nullable_handle:NSView" } }
+"NSStandardKeyBindingResponding.insertText:" = { parameters = { insertString = "handle:NSString" } }
 
 [[native.bindings.delegates]]
 name = "HostViewController"
@@ -239,6 +254,22 @@ protocols = ["NSMenuDelegate"]
 methods = [
 	{ name = "onNeedsUpdate", selector = "menuNeedsUpdate:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "menu", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# AppKit calls both on the main thread: for each change that a person makes in a field, and when they leave it.
+[[native.bindings.delegates]]
+name = "UIFieldEvents"
+objc-name = "BtrcUiFieldEvents"
+thread = "ui"
+super = "NSObject"
+protocols = ["NSTextFieldDelegate"]
+methods = [
+	{ name = "onChanged", selector = "controlTextDidChange:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onEnded", selector = "controlTextDidEndEditing:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
 ]
 
