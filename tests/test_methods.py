@@ -16,7 +16,8 @@ RULES = (
     "//! Lamps.\n\n@extends(c) @reader(c)\nconvention box;\n\n"
     '@map(pattern = "^Lamp\\\\s*\\\\*$", name = "Lamp", ownership = "unique", release = "lamp_free")\nhandle lamp;\n'
     '@map(pattern = "^Room\\\\s*\\\\*$", name = "Room", ownership = "unique", release = "room_free")\nhandle room;\n'
-    '@map(pattern = "^Plug\\\\s*\\\\*\\\\*$", name = "Plug", ownership = "borrowed")\nhandle plug;\n')
+    '@map(pattern = "^Plug\\\\s*\\\\*\\\\*$", name = "Plug", ownership = "borrowed")\nhandle plug;\n'
+    '@map(pattern = "^Window$", name = "Window", ownership = "borrowed")\nhandle window;\n')
 
 LAMP = """#include <stddef.h>
 #include <stdint.h>
@@ -73,7 +74,7 @@ MANIFEST = """symbols = ["lamp_new", "room_number", "left", "findLamp", "findRoo
 	"Lamp_owner", "Lamp_text", "Lamp_length"]
 
 [native.bindings.overrides]
-lamp_new = { result = "owned" }
+lamp_new = { result = "handle:Lamp" }
 findLamp = { of = "Lamp_find", status = "negative", parameters = { arg2 = "out_handle:Lamp" } }
 findRoom = { of = "Lamp_find", status = "negative", parameters = { arg2 = "out_handle:Room" } }
 Lamp_room = { status = "negative", parameters = { arg1 = "out_handle:Room" } }
