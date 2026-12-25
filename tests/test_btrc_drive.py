@@ -41,6 +41,14 @@ DEFAULT_UI_TEST_DEPS = (
 )
 
 
+def _socket_dir():
+    # Both the driver and its mock peers need room for a socket name within sun_path.
+    # The suite's TMPDIR can already be longer than that.
+    cache = Path.home() / ".cache" / "btrc"
+    cache.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="bd_", dir=cache)
+
+
 def _frame_mcp(payload: dict) -> bytes:
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     return f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
@@ -362,7 +370,8 @@ void main() {
 """)
 
     def test_driver_answers_mcp_and_cross_target_web_c11(self):
-        lines = self._run("""import Library.Geometry.Rect;
+        with _socket_dir() as folder:
+            lines = self._run("""import Library.Geometry.Rect;
 import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{MainQueue, Task};
@@ -472,7 +481,7 @@ bool testRoundTrip(string path) {
 
 void main() {
 	RPC2DriverTarget target = RPC2DriverTarget();
-	TestDir td = TestDir.create("rpc2_unwrap_");
+	TestDir td = TestDir.create("rpc_");
 	try {
 		string sockPath = td.path("u.sock");
 		UIDriver drv = UIDriver.bind(sockPath, target, null, null, null, 512);
@@ -517,7 +526,7 @@ void main() {
 		} finally { drv.close(); }
 	} finally { td.close(); }
 }
-""")
+""", env_extra={"TMPDIR": folder})
         self.assertEqual(lines, ["true"])
 
         # Only the host has the background flag in its environment.
@@ -691,11 +700,11 @@ i32 main(Vector<string> args) {
         self.assertEqual(app_res.diagnostics, [], f"sample app build failed: {app_res.diagnostics}")
 
         # 3. Launch sample UI app with BTRC_GUI_BACKGROUND=1 over AF_UNIX and exercise every CLI/CUJ/MCP surface
-        with tempfile.TemporaryDirectory(prefix="bdrv_") as td_raw:
+        with _socket_dir() as td_raw:
             td = Path(td_raw)
             sock, before_png, after_png, undone_png = td / "ui.sock", td / "before.png", td / "after.png", td / "undone.png"
             crop_png, strip_png, cuj_strip_png, cuj_json = td / "crop.png", td / "strip.png", td / "cuj_strip.png", td / "journey.json"
-            bg_env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
+            bg_env = {**os.environ, "BTRC_GUI_BACKGROUND": "1", "TMPDIR": td_raw}
             proc = subprocess.Popen([app_res.executable], env={**bg_env, "BTRC_DRIVER_SOCK": str(sock)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
             def drive(*cli_args: str, expect_rc: int = 0) -> subprocess.CompletedProcess[str]:

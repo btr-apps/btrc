@@ -105,7 +105,9 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
     def _builds(self, target: str, folder: Path, sdk: native_sdks.Sdk | real_headers.System | None,
                 strict: bool = False) -> None:
         """Builds a program with every audio and hardware backend of `target`, and with `strict` compiles their C."""
-        processor = sdk.processor if isinstance(sdk, real_headers.System) else ""
+        spec = templates.load(loader.load(LANGUAGE), target)
+        # Android specifies AArch64 directly. Only targets with a choice take a processor name.
+        processor = sdk.processor if spec.processors and isinstance(sdk, real_headers.System) else ""
         with mock.patch.dict(os.environ):
             os.environ.pop("SDKROOT", None)
             if sdk is not None:
@@ -124,7 +126,7 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
                 self.assertTrue(sources, f"no C for {group}")
                 units.extend(sources)
             # The headers must expose the same declarations they did when btrc read them.
-            flags = templates.load(loader.load(LANGUAGE), target).flags_for("")
+            flags = spec.flags_for("")
             if isinstance(sdk, real_headers.System):
                 sdk.compiler.extend([*flags, "-I", str(written)])
                 sdk.compile(list(map(str, units)), folder)
