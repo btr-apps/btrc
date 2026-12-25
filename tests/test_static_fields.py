@@ -175,7 +175,7 @@ void main() {
                          ("", {"the static field 'all' needs its own value to be made"}, 1))
 
     def test_a_class_with_type_parameters_has_no_static_field(self):
-        why = "is one value for the whole program, and 'Box' has type parameters: put it in a class without them"
+        why = "is one value for the whole program, and 'Box' has type parameters: put it in a type without them"
         self.reports("""class Box<T> { public static i64 count = 3; public i64 length() { return Box.count; } }
 class Unread<T> { public static const i64 SIZE = 3; }
 void main() {}
