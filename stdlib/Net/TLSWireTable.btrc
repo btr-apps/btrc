@@ -23,20 +23,6 @@ enum TLSExtensionType : u16 { ServerName = 0, MaxFragmentLength = 1, StatusReque
 /// The alerts (RFC 8446, 6).
 public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, BadRecordMAC = 20, RecordOverflow = 22, HandshakeFailure = 40, BadCertificate = 42, UnsupportedCertificate = 43, CertificateRevoked = 44, CertificateExpired = 45, CertificateUnknown = 46, IllegalParameter = 47, UnknownCA = 48, AccessDenied = 49, DecodeError = 50, DecryptError = 51, ProtocolVersion = 70, InsufficientSecurity = 71, InternalError = 80, InappropriateFallback = 86, UserCanceled = 90, MissingExtension = 109, UnsupportedExtension = 110, UnrecognizedName = 112, BadCertificateStatusResponse = 113, UnknownPSKIdentity = 115, CertificateRequired = 116, NoApplicationProtocol = 120 }
 
-/// The cipher suite with this number, or null.
-@realtime public TLSCipherSuite? tlsCipherSuiteFromWire(u16 code) {
-	switch (code) {
-		case 0x1301:
-			return TLSCipherSuite.Aes128GcmSha256;
-		case 0x1302:
-			return TLSCipherSuite.Aes256GcmSha384;
-		case 0x1303:
-			return TLSCipherSuite.ChaCha20Poly1305Sha256;
-		default:
-			return null;
-	}
-}
-
 /// How long the suite's key is.
 @inline @realtime @range(min = 1) i64 tlsCipherKeyBytes(TLSCipherSuite suite) {
 	switch (suite) {
@@ -83,20 +69,6 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 	}
 }
 
-/// The group with this number, or null.
-@realtime public TLSNamedGroup? tlsNamedGroupFromWire(u16 code) {
-	switch (code) {
-		case 0x0017:
-			return TLSNamedGroup.Secp256r1;
-		case 0x0018:
-			return TLSNamedGroup.Secp384r1;
-		case 0x001D:
-			return TLSNamedGroup.X25519;
-		default:
-			return null;
-	}
-}
-
 /// The group's name in RFC 8446.
 @noThrow public string tlsNamedGroupName(TLSNamedGroup group) {
 	switch (group) {
@@ -118,38 +90,6 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 			return 97;
 		case TLSNamedGroup.X25519:
 			return 32;
-	}
-}
-
-/// The signature scheme with this number, or null.
-@realtime public TLSSignatureScheme? tlsSignatureSchemeFromWire(u16 code) {
-	switch (code) {
-		case 0x0401:
-			return TLSSignatureScheme.RsaPkcs1Sha256;
-		case 0x0403:
-			return TLSSignatureScheme.EcdsaSecp256r1Sha256;
-		case 0x0501:
-			return TLSSignatureScheme.RsaPkcs1Sha384;
-		case 0x0503:
-			return TLSSignatureScheme.EcdsaSecp384r1Sha384;
-		case 0x0601:
-			return TLSSignatureScheme.RsaPkcs1Sha512;
-		case 0x0804:
-			return TLSSignatureScheme.RsaPssRsaeSha256;
-		case 0x0805:
-			return TLSSignatureScheme.RsaPssRsaeSha384;
-		case 0x0806:
-			return TLSSignatureScheme.RsaPssRsaeSha512;
-		case 0x0807:
-			return TLSSignatureScheme.Ed25519;
-		case 0x0809:
-			return TLSSignatureScheme.RsaPssPssSha256;
-		case 0x080A:
-			return TLSSignatureScheme.RsaPssPssSha384;
-		case 0x080B:
-			return TLSSignatureScheme.RsaPssPssSha512;
-		default:
-			return null;
 	}
 }
 
@@ -193,61 +133,9 @@ const u8 CR = u8(TLSExtensionMessage.CertificateRequest);
 const u8 NST = u8(TLSExtensionMessage.NewSessionTicket);
 const u8 ANY_MESSAGE = 0xFF;
 
-/// The extension with this number, or null.
-@realtime TLSExtensionType? tlsExtensionFromWire(u16 code) {
-	switch (code) {
-		case 0:
-			return TLSExtensionType.ServerName;
-		case 1:
-			return TLSExtensionType.MaxFragmentLength;
-		case 5:
-			return TLSExtensionType.StatusRequest;
-		case 10:
-			return TLSExtensionType.SupportedGroups;
-		case 13:
-			return TLSExtensionType.SignatureAlgorithms;
-		case 14:
-			return TLSExtensionType.UseSrtp;
-		case 15:
-			return TLSExtensionType.Heartbeat;
-		case 16:
-			return TLSExtensionType.ALPN;
-		case 18:
-			return TLSExtensionType.SignedCertificateTimestamp;
-		case 19:
-			return TLSExtensionType.ClientCertificateType;
-		case 20:
-			return TLSExtensionType.ServerCertificateType;
-		case 21:
-			return TLSExtensionType.Padding;
-		case 41:
-			return TLSExtensionType.PreSharedKey;
-		case 42:
-			return TLSExtensionType.EarlyData;
-		case 43:
-			return TLSExtensionType.SupportedVersions;
-		case 44:
-			return TLSExtensionType.Cookie;
-		case 45:
-			return TLSExtensionType.PSKKeyExchangeModes;
-		case 47:
-			return TLSExtensionType.CertificateAuthorities;
-		case 48:
-			return TLSExtensionType.OIDFilters;
-		case 49:
-			return TLSExtensionType.PostHandshakeAuth;
-		case 50:
-			return TLSExtensionType.SignatureAlgorithmsCert;
-		case 51:
-			return TLSExtensionType.KeyShare;
-		default:
-			return null;
-	}
-}
-
 /// The messages that extension `code` may be in, as a sum of `TLSExtensionMessage`: all of them for one that isn't known.
 @realtime u8 tlsExtensionMessages(u16 code) {
-	TLSExtensionType? known = tlsExtensionFromWire(code);
+	TLSExtensionType? known = TLSExtensionType.of(code);
 	if (known == null) {
 		return ANY_MESSAGE;
 	}
@@ -296,68 +184,6 @@ const u8 ANY_MESSAGE = 0xFF;
 			return CH | CR;
 		case TLSExtensionType.KeyShare:
 			return CH | SH | HRR;
-	}
-}
-
-/// The alert with this number, or null.
-@realtime public TLSAlertDescription? tlsAlertFromWire(u8 code) {
-	switch (code) {
-		case 0:
-			return TLSAlertDescription.CloseNotify;
-		case 10:
-			return TLSAlertDescription.UnexpectedMessage;
-		case 20:
-			return TLSAlertDescription.BadRecordMAC;
-		case 22:
-			return TLSAlertDescription.RecordOverflow;
-		case 40:
-			return TLSAlertDescription.HandshakeFailure;
-		case 42:
-			return TLSAlertDescription.BadCertificate;
-		case 43:
-			return TLSAlertDescription.UnsupportedCertificate;
-		case 44:
-			return TLSAlertDescription.CertificateRevoked;
-		case 45:
-			return TLSAlertDescription.CertificateExpired;
-		case 46:
-			return TLSAlertDescription.CertificateUnknown;
-		case 47:
-			return TLSAlertDescription.IllegalParameter;
-		case 48:
-			return TLSAlertDescription.UnknownCA;
-		case 49:
-			return TLSAlertDescription.AccessDenied;
-		case 50:
-			return TLSAlertDescription.DecodeError;
-		case 51:
-			return TLSAlertDescription.DecryptError;
-		case 70:
-			return TLSAlertDescription.ProtocolVersion;
-		case 71:
-			return TLSAlertDescription.InsufficientSecurity;
-		case 80:
-			return TLSAlertDescription.InternalError;
-		case 86:
-			return TLSAlertDescription.InappropriateFallback;
-		case 90:
-			return TLSAlertDescription.UserCanceled;
-		case 109:
-			return TLSAlertDescription.MissingExtension;
-		case 110:
-			return TLSAlertDescription.UnsupportedExtension;
-		case 112:
-			return TLSAlertDescription.UnrecognizedName;
-		case 113:
-			return TLSAlertDescription.BadCertificateStatusResponse;
-		case 115:
-			return TLSAlertDescription.UnknownPSKIdentity;
-		case 116:
-			return TLSAlertDescription.CertificateRequired;
-		case 120:
-			return TLSAlertDescription.NoApplicationProtocol;
-		default:
-			return null;
 	}
 }
 

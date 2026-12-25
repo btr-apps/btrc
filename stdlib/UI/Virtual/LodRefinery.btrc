@@ -134,11 +134,6 @@ public class LodRefinery<T> {
 		}
 	}
 
-	/// Computes target physical pixel dimension `ceil(logicalExtent * zoom * backingScale)` for tile requests.
-	@inline @realtime public static i64 targetPhysicalPixels(f64 logicalExtent, f64 zoom, f64 backingScale) {
-		return lodTargetPhysicalPixels(logicalExtent, zoom, backingScale);
-	}
-
 	private void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("LodRefinery is closed");

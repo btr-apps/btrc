@@ -15,7 +15,6 @@ import Library.UI.View.ImageFit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
-const i64 MAX_GRID_COLUMNS = 128;
 /// Maximum explicit grid column/row index or span accepted by `ViewTree.setGridPlacement` and `LayoutEngine`.
 public const i64 MAX_GRID_PLACEMENT_INDEX = 1000000;
 
@@ -474,9 +473,6 @@ public class ViewTree {
 	public bool isFocused(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_FOCUSED) != 0;
 	}
-	public bool isHorizontal(Handle<View> handle) {
-		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_HORIZONTAL) != 0;
-	}
 	public MaterialKind materialOf(Handle<View> handle) {
 		return self.storage.materials[self.requireSlot(handle)];
 	}
@@ -695,11 +691,6 @@ public class ViewTree {
 		}
 	}
 
-	/// How the picture of an image fills the node.
-	public ImageFit imageFitOf(Handle<View> handle) {
-		return self.storage.imageFits[self.requireSlot(handle)] || ImageFit.Fit;
-	}
-
 	/// Says how the picture of an image fills the node.
 	public void setImageFit(Handle<View> handle, ImageFit fit) {
 		i64 s = self.requireSlot(handle);
@@ -784,17 +775,6 @@ public class ViewTree {
 		i64 s = self.requireSlot(handle);
 		if (self.storage.alignments[s] != align) {
 			self.storage.alignments[s] = align;
-			self.markDirtySlot(s, PROP_BIT_LAYOUT);
-		}
-	}
-
-	public void setGridColumns(Handle<View> handle, i64 cols) {
-		if (cols < 1 || cols > MAX_GRID_COLUMNS) {
-			throw InvalidArgumentError("gridColumns must be in 1..128");
-		}
-		i64 s = self.requireSlot(handle);
-		if (self.storage.gridCols[s] != cols) {
-			self.storage.gridCols[s] = cols;
 			self.markDirtySlot(s, PROP_BIT_LAYOUT);
 		}
 	}
@@ -942,17 +922,6 @@ public class ViewTree {
 			self.storage.posX[s] = x;
 			self.storage.posY[s] = y;
 			self.storage.flags[s] = self.storage.flags[s] | NODE_FLAG_EXPLICIT_POS;
-			self.markDirtySlot(s, PROP_BIT_LAYOUT);
-		}
-	}
-
-	/// Clears any explicit parent-relative offset on `handle`, returning it to normal container layout flow.
-	public void clearLocalPosition(Handle<View> handle) {
-		i64 s = self.requireSlot(handle);
-		if ((self.storage.flags[s] & NODE_FLAG_EXPLICIT_POS) != 0) {
-			self.storage.flags[s] = self.storage.flags[s] & (~NODE_FLAG_EXPLICIT_POS);
-			self.storage.posX[s] = 0.0;
-			self.storage.posY[s] = 0.0;
 			self.markDirtySlot(s, PROP_BIT_LAYOUT);
 		}
 	}
