@@ -71,7 +71,7 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// Three numbers of an ICC profile, each in units of 1/65536.
-@layout(big) struct IccXYZ {
+@layout(big) public struct IccXYZ {
 	public i32 x = 0;
 	public i32 y = 0;
 	public i32 z = 0;
@@ -81,7 +81,8 @@ const u16 JPEG_START = 0xFFD8;
 		return IccXYZ(iccFixed(f64(value.x)), iccFixed(f64(value.y)), iccFixed(f64(value.z)));
 	}
 
-	f32x3 value { get => f32x3(f32(f64(self.x) / 65536.0), f32(f64(self.y) / 65536.0), f32(f64(self.z) / 65536.0)); }
+	/// The three as fractions.
+	public f32x3 value { get => f32x3(f32(f64(self.x) / 65536.0), f32(f64(self.y) / 65536.0), f32(f64(self.z) / 65536.0)); }
 }
 
 /// The header of an ICC profile (ICC.1:2022, 7.2), and the number of its tags, which comes next.
