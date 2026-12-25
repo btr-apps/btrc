@@ -31,7 +31,7 @@ class Classifier:
                  signed_types: frozenset[str] = frozenset(),
                  type_ranges: dict[str, tuple[int, int]] | None = None,
                  valid_views: dict[str, str] | None = None,
-                 callbacks: list[dict] = ()):
+                 callbacks: list[dict] = (), facts=None):
         self.module, self.conv, self.surf, self.unit = module, conv, surface, unit
         self.reserved, self.overrides, self.type_ranges = reserved | WRAPPER_LOCALS, overrides, type_ranges or {}
         self.byte_types = byte_types or frozenset({self._mp("rawByte")})
@@ -40,7 +40,7 @@ class Classifier:
         self.handles = {}
         self.valid_views = (dict(valid_views) if valid_views is not None
                             else {surface.part("cb", "readViewName"): "ro", surface.part("cb", "writeViewName"): "rw"})
-        self.callbacks, self.used_views = callbacks, set()
+        self.callbacks, self.used_views, self.facts = callbacks, set(), facts
         self._rx_handles = [(re.compile(h["pattern"]), h) for h in conv.handles]
         self._infallible = self._rule_words("infallible", "symbols", False)
         self._waits = bind_waits.waiting(conv, surface.part("host", "blockingKinds"))
@@ -176,6 +176,8 @@ class Classifier:
             raise self._err(f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
                             else f"variadic override on incompatible function '{sym_key}'")
         p_ov = {**ov.get("parameters", {}), **(given or {})}
+        if self.facts is not None:
+            p_ov |= self.facts.of_params(fn, p_ov, self)
         raw_params = [*fn.params, *parse_variadic_types(ov["variadic"], self.conv)] if fn.variadic else fn.params
         taken, params, skip, seen_ov, sal_pairs = set(self.reserved), [], set(), set(), {}
         bv.add_receiver(self, fn, sym_key, taken, params)
