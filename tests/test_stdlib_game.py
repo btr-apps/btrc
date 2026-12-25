@@ -521,7 +521,7 @@ void main() {
 	map.setTile(500, 500, 0, u32(0x00010000));
 
 	TileChunk? negCh = map.findChunk(-1, -1);
-	bool chunkOk = map.chunkCount == 3 && map.tileIdAt(-1, -1) == 11 && map.isSolidAt(-1, -1)
+	bool chunkOk = map.chunkCount == 3 && map.tileIdAt(-1, -1) == 11 && map.hasMaskAt(-1, -1, TILE_MASK_SOLID)
 		&& map.hasMaskAt(3, 3, CUSTOM_WATER) && map.hasAllMaskAt(3, 3, TILE_MASK_ANIMATED | CUSTOM_WATER)
 		&& negCh != null && negCh.tileIdAt(15, 15) == 11 && negCh.nonEmptyTileCount == 1;
 
@@ -562,7 +562,7 @@ void main() {
 		&& downHitY && Math.absFloat(f64(downDelta.y + 4.0)) < 1e-3
 		&& !isoHitY && Math.absFloat(f64(isoDelta.y + 10.0)) < 1e-3;
 
-	bool hugeOverlapOk = map.overlapsSolid(Bounds2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)))
+	bool hugeOverlapOk = map.overlapsMask(Bounds2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)), TILE_MASK_SOLID)
 		&& map.overlapsMask(Bounds2D(f32x2(48.0, 48.0), f32x2(64.0, 64.0)), CUSTOM_WATER);
 
 	Console.print(chunkOk && animOk && cullOk);
