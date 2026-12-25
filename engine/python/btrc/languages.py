@@ -121,14 +121,14 @@ def overload_heads(loaded: loader.Language) -> list[tuple]:
     return out
 
 
-def target_of(job: dict, lazy: bool = False, identifiers: list[str] | None = None) -> templates.Target:
+def target_of(job: dict, lazy: bool = False) -> templates.Target:
     """Returns the compiled target requested by `job`, caching each target once per language. A `lazy` one compiles
-    a template when a program first uses it, and needs the `identifiers` that all of them have: the store has those of
-    a target that was compiled as a whole."""
+    a template when a program first uses it, without the identifiers that all of them have. The store keeps those of
+    a target that was compiled as a whole, and then any later one can be lazy and have them."""
     loaded, name = language(job), job.get("target", "")
     if name not in loaded.compiled_targets:
         known = f"{job['raw']}-{loaded._cache_target}-names" if job.get("raw") and loaded._cache_target else ""
-        identifiers = identifiers if lazy or not known else saved(job["store"], "lang", known)
+        identifiers = saved(job["store"], "lang", known) if known else None
         compiled = (templates.load(loaded, name, True, set(identifiers or ())) if lazy or identifiers is not None
                     else templates.load(loaded, name))
         if known and not lazy and identifiers is None:

@@ -62,7 +62,7 @@ class Stages(Annotations, Constants, Run):
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in dict.fromkeys(entries))
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
-                f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r}, True, {sorted(self.target.identifiers)!r})")
+                f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r})")
 
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
