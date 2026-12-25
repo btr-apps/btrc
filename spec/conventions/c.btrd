@@ -12,6 +12,11 @@ syntax struct_kw;
 syntax union_kw;
 @syntax("enum")
 syntax enum_kw;
+// What reads a field of the structure that a pointer leads to, and the whole of what it leads to.
+@syntax("->")
+syntax field_of;
+@syntax("[0]")
+syntax pointed;
 @syntax("const", "volatile", "restrict", "__restrict", "__restrict__", "signed", "unsigned", "long", "short", "register")
 syntax qualifiers;
 @syntax("restrict", "__restrict", "__restrict__", "register")

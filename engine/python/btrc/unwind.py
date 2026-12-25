@@ -18,10 +18,11 @@ class Control(TypeWriter):
     """Error unwinding, expression hoisting, @handles frames, and @contract emission for `Writer`."""
 
     def declared_params(self, core: Core) -> list[Local]:
-        """Parameter `Local`s declared on a function/constructor node with a `@body`, or `self.fn_params`."""
+        """The parameters of a function or constructor node with a `@body`, and its object, or `self.fn_params`."""
         feat = core.feature
         if core.values and "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
-            return flow_analysis.given(core)
+            return [*flow_analysis.given(core), *(
+                v for p, v in zip(feat.parameters, core.values) if p.has("self") and isinstance(v, Local) and not v.by_ref)]
         return self.fn_params
 
     def fresh_name(self, base: str) -> str:

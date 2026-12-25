@@ -44,7 +44,8 @@ PLAYED = """
 	stop.set(true);
 	audio.join();
 """
-SOUND = """
+SOUND = """import Library.Core.Concurrency.Task;
+
 @dsp bool isSound(MemoryRange<f32> samples) {
 	bool fine = true;
 	for (i64 i = 0; i < samples.length; i += 1) {
