@@ -77,13 +77,10 @@ public struct SamplerDesc {
 	public const GpuBorderColor borderColor = GpuBorderColor.TransparentBlack;
 }
 
-/// What an `IGpuSwapchain` should be like.
+/// What an `IGpuSwapchain` should be like. The rate of its frames is that of the window's display.
 public struct SwapchainDesc {
 	public const i32 width;
 	public const i32 height;
-	/// The rate of the display that the window is on, such as 59.94 or 120. Pass 0 to let the swapchain ask that display.
-	/// A swapchain without a window, or on a system that can't ask, needs the rate.
-	public const f64 refreshRateHz;
 	public const GpuFormat format = GpuFormat.BGRA8Unorm;
 	/// 2 or 3.
 	public const i32 bufferCount = 3;
@@ -93,17 +90,6 @@ public struct SwapchainDesc {
 	public const bool framebufferOnly = false;
 	public const bool opaque = true;
 	public const string label = "";
-
-	/// The rate to time frames against: the one asked for, or else the one that the window's display told.
-	f64 rateOrDisplay(f64? display) {
-		if (self.refreshRateHz > 0.0) {
-			return self.refreshRateHz;
-		}
-		if (display == null) {
-			throw StateError("this swapchain can't ask a display for its refresh rate: give SwapchainDesc the rate of the window's display");
-		}
-		return display;
-	}
 }
 
 /// An acquired frame of a swapchain: the texture to draw into. It counts until the frame is presented or given back.
@@ -123,8 +109,9 @@ public interface IGpuSwapchain {
 	@realtime @range(min = 1) i32 width { get; }
 	@realtime @range(min = 1) i32 height { get; }
 	@realtime GpuFormat format { get; }
-	/// The rate of the display that frames are timed against.
-	@realtime f64 refreshRateHz { get; }
+	/// How often the window's display refreshes per second, such as 59.94 or 120. It is null without a window, and with
+	/// Vulkan, which can't tell. A program that knows better sets `frameStream.displayRateHz`.
+	@realtime f64? refreshRateHz { get; }
 	@realtime @range(min = 2) i32 bufferCount { get; }
 	@realtime GpuPresentMode presentMode { get; }
 	@realtime GpuColorSpace colorSpace { get; }

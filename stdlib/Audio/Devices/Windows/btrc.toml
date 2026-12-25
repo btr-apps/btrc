@@ -47,9 +47,9 @@ symbols = [
 ]
 
 [native.bindings.resources]
-# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"), and `CloseHandle` is
-# called after the worker that waits on the events was joined.
-WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = true, send = true }
+# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"). An event closes when neither
+# the app's thread nor the stream's has it any more.
+WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = false, send = true }
 # Keeps the multithreaded apartment there without a thread in it.
 ComMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage", closes = true }
 # "All the threads in the process that have been initialized as free-threaded reside in a single apartment.
@@ -180,6 +180,11 @@ fields = [
 	{ name = "SubFormat.Data3", btrc = "subFormat3", type = "u16", c-type = "uint16_t" },
 	{ name = "SubFormat.Data4", btrc = "subFormat4", kind = "bytes", max-len = 8 },
 ]
+
+# Only its size is of use. It comes after the whole format, which a function that takes a WAVEFORMATEX gets.
+[[native.bindings.records]]
+name = "WaveFormatEx"
+c-type = "WAVEFORMATEX"
 
 # Windows calls it on a thread that isn't one of the program's. Its documentation names none, only what holds on any: "The methods
 # of the interface must be nonblocking. The client should never wait on a synchronization object during an event callback."

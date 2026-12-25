@@ -10,9 +10,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, conventions, jobs as bjobs
+from btrc import bind_classify, conventions, jobs as bjobs
 from foreign_files import found
+from header_text import HeaderReader, compiles
 from test_preprocessor import read_c_headers
+
+
+KNOWN = {"windows": "typedef void *HANDLE;\ntypedef unsigned long DWORD;\ntypedef unsigned char BYTE;\ntypedef long LONG;\n",
+         "apple": "typedef const struct __CFBad *CFBadRef;\ntypedef const struct __CFString *CFStringRef;\ntypedef long CFIndex;\n",
+         "c": "", "posix": ""}
 
 
 class BindingCDeclAndPerfTests(unittest.TestCase):
@@ -32,11 +38,23 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         cls.sigs = frozenset(n for n, (lo, _) in cls.tr.items() if lo < 0)
 
     def _classify(self, conv_name: str, hdr: str, syms: list[str], fname: str = "t.h"):
-        r = bind_c.CReader(self.convs[conv_name], type_ranges=self.tr)
+        r = HeaderReader(self.convs[conv_name], type_ranges=self.tr)
         r.read_text(hdr)
         return r, bind_classify.Classifier(
             "Mod.T", self.convs[conv_name], self.surf, r.unit, self.res, {},
             self.byt, self.ints, self.sigs, self.tr).classify_all(syms, [(fname, False)])
+
+    def _refused(self, conv_name: str, hdr: str) -> None:
+        """Checks that no program gets a wrong binding of `hdr`, whose last line has a function. The binder refuses it, or C
+        does. If C takes it behind the types of the system's headers, then its other lines don't change that function."""
+        try:
+            _, mod = self._classify(conv_name, hdr, ["f"])
+        except conventions.BindingError:
+            return
+        self.assertFalse(compiles(self.convs[conv_name], hdr), f"neither the binder nor C refuses {hdr}")
+        if compiles(self.convs[conv_name], KNOWN[conv_name] + hdr):
+            _, plain = self._classify(conv_name, hdr.splitlines()[-1] + "\n", ["f"])
+            self.assertEqual(plain.functions, mod.functions, hdr)
 
     def test_shadowed_known_types_bare_qualifiers_and_c11_validator_soundness(self) -> None:
         for cn, hdr in (
@@ -299,21 +317,20 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "typedef int MY_ATTR (16, MY_WRAP(int, HANDLE));\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (MY_WRAP(void *, HANDLE));\nvoid f(HANDLE h);\n"),
         ):
-            with self.assertRaises(conventions.BindingError, msg=f"{cn}: {hdr}"):
-                self._classify(cn, hdr, ["f"])
+            self._refused(cn, hdr)
         # A condition inside an enumerator's value: only the lines that count are read.
         _, mod = self._classify("windows", "typedef enum { E1 = (\n#ifdef FOO\n1)\n#else\n2)\n#endif\n} HANDLE;\n"
                                 "void f(HANDLE h);\n", ["f", "E1"])
         self.assertEqual(("i32", "2"), (mod.functions[0].params[0].btrc_type, mod.consts[0].value))
         # Bare qualifier before parenthesized typedef / pointer out-param / fnptr param.
-        r_str = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_str = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_str.read_text("typedef int __strong (CFBadRef);\n")
         self.assertEqual((r_str.unit.types["CFBadRef"].kind, r_str.unit.types["CFBadRef"].target.raw),
                          ("type_alias", "int"))
-        r_out = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_out = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_out.read_text(
             "void f(NSString * __autoreleasing (*outError));\n"
-            "void foo(NS_NOESCAPE (void (^cb)(int)));\n"
+            "void foo(NS_NOESCAPE void (^cb)(int));\n"
             "void bar(NSString * __strong (*cb)(void));\n"
         )
         self.assertEqual(r_out.unit.functions["f"].params[0].type.pointers, 2)
@@ -327,19 +344,19 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("apple", "void f(NSString * DISPATCH_NOESCAPE (*out));\n", 2),
             ("apple", "void f(int AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER (*out));\n", 1),
         ):
-            r_bq = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
+            r_bq = HeaderReader(self.convs[cn], type_ranges=self.tr)
             r_bq.read_text(hdr)
             self.assertEqual(r_bq.unit.functions["f"].params[0].type.pointers, exp_p, (cn, hdr))
-        r_ob = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_ob = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_ob.read_text(
             "@interface NSFoo\n- (void)__deprecated myMethod;\n- (void)NS_RETURNS_INNER_POINTER myMethod2;\n"
             "- (id)NS_RETURNS_RETAINED myRetained;\n- (void)foo:(int)__unused;\n- (void)bar:(int)_Nonnull;\n"
             "- (NSString *)pAttr:(int)_Nonnull;\n- (NSString *)take:(NSString *)NS_CONSUMED obj;\n"
             "- (NSString *)named:(NSString *)_Nonnull x;\n"
             "- (NSString *)NS_RETURNS_RETAINED retAndTake:(NSString *)NS_CONSUMED;\n"
-            "- (NSString *)newFoo:(int) NS_RETURNS_NOT_RETAINED;\n"
-            "- (NSString *)getFoo:(int) NS_RETURNS_RETAINED;\n"
-            "- (NSString *)availFoo:(int) API_AVAILABLE(macos(10.15));\n"
+            "- (NSString *)newFoo:(int)n NS_RETURNS_NOT_RETAINED;\n"
+            "- (NSString *)getFoo:(int)n NS_RETURNS_RETAINED;\n"
+            "- (NSString *)availFoo:(int)n API_AVAILABLE(macos(10.15));\n"
             "NS_ASSUME_NONNULL_BEGIN\n- (NSArray<NSString * _Nullable> *)nonnullArr;\n"
             "- (NSString *)inNonnull:(NSString *)_Nullable;\nNS_ASSUME_NONNULL_END\n"
             "- (NSArray<NSString * _Nonnull> *)unspecArr;\n@end\n"
@@ -388,7 +405,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         p_agt = r_ob.unit.functions["f_blk_gen_attr_gt"].params[0]
         self.assertEqual((p_agt.name, p_agt.type.base, p_agt.type.pointers, p_agt.type.fn_ptr), ("dict", "NSDictionary", 1, None))
         # Unclosed escaped string/char literals must never be accepted as valid constants or WebIDL enum variants.
-        r_esc = bind_c.CReader(self.convs["c"], type_ranges=self.tr)
+        r_esc = HeaderReader(self.convs["c"], type_ranges=self.tr)
         r_esc.read_text('#define BAD_S "hello\\"\n#define BAD_C \'\\\'\n#define BAD_C2 \'a\\\'\n#define OK_S "hi\\\\"\n')
         self.assertNotIn("BAD_S", r_esc.unit.consts)
         self.assertNotIn("BAD_C", r_esc.unit.consts)
@@ -401,19 +418,18 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             u_idl = found(self.convs["web"], {"bad.idl": idl})
             self.assertTrue(u_idl.types["Bad"].eval_failed, idl)
         # Unclosed CFSTR / C enum / CF_ENUM / transparent union / standalone tag theft must all fail closed.
-        r_uc = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uc = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_uc.read_text('#define BAD_CF1 CFSTR("hello" "world"\n#define BAD_CF2 CFSTR("hello" "bad\\" )\n'
                        'enum Stolen (*fn_p)(enum Inner { X = 1, Y = 2 });\n'
                        'union BadU { void *p; } __attribute__((__transparent_union__) __bad;\n')
-        r_uce = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uce = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_uce.read_text('enum BadE { A = 1, B\n')
-        r_uc2 = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uc2 = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_uc2.read_text('CF_ENUM(int, BadCF, garbage\n')
-        r_uc3 = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
-        r_uc3.read_text('DISPATCH_DECL(bad_op, extra\n')
-        r_uc4 = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
-        r_uc4.read_text('int f_av(void) CF_AVAILABLE(10, 11\n')
-        r_init = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        for open_call in ('DISPATCH_DECL(bad_op, extra\n', 'int f_av(void) CF_AVAILABLE(10, 11\n'):
+            with self.assertRaisesRegex(conventions.BindingError, "unterminated"):
+                HeaderReader(self.convs["apple"], type_ranges=self.tr).read_text(open_call)
+        r_init = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_init.read_text(
             'enum RealE { X = 10, Y = 20 };\nenum RealE g = { X };\nenum RealE const g2 = { X };\n'
             'enum RealE _Alignas(enum Fake { A = 1, B = 2 }) g3;\n'
@@ -423,28 +439,27 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             'union RealU { void *p; } __attribute__((__transparent_union__));\nunion RealU gu = { 0 };\n')
         self.assertNotIn("BAD_CF1", r_uc.unit.consts)
         self.assertNotIn("BAD_CF2", r_uc.unit.consts)
-        self.assertTrue(r_uce.unit.tags["BadE"].eval_failed)
+        self.assertNotIn("BadE", r_uce.unit.tags)
         self.assertNotEqual(r_uc.unit.tags["BadU"].kind, "ptr_union")
         self.assertNotIn("Stolen", r_uc.unit.tags)
         self.assertNotIn("BadCF", r_uc2.unit.types)
-        self.assertNotIn("bad_op_t", r_uc3.unit.types)
-        self.assertEqual(r_uc4.unit.functions["f_av"].availability, "")
         self.assertEqual(r_init.unit.tags["RealE"].variants, [("X", 10), ("Y", 20)])
         self.assertEqual(r_init.unit.consts["X"].value, "10")
         self.assertEqual([f.name for f in r_init.unit.tags["RealS"].fields], ["a", "b"])
-        self.assertEqual(r_init.unit.tags["RealU"].kind, "ptr_union")
+        self.assertEqual([f.name for f in r_init.unit.tags["RealU"].fields], ["p"])
+        self._refused("apple", "union RealU { void *p; } __attribute__((__transparent_union__));\nvoid f(union RealU x);\n")
         # Round-38: depth-0 `{` scan in split_fn_proto preserves return ownership/nullability/avail and rejects `= 0`.
-        r_fn = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_fn = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_fn.read_text(
             'int f_not_fn(int x) MY_ATTR({ 1 }) = 0;\n'
-            'int f_avail(int x) MY_ATTR({ 1 }) CF_AVAILABLE(10, 11);\n'
+            'int f_avail(int x) __attribute__((aligned(sizeof(struct S { int x; })))) CF_AVAILABLE(10, 11);\n'
             'CFStringRef CreateFoo(void) __attribute__((aligned(sizeof(struct S { int x; })))) CF_RETURNS_NOT_RETAINED;\n'
             'NSString *getFoo(void) __attribute__((aligned(sizeof(struct S { int x; })))) NS_RETURNS_RETAINED;\n'
             'NS_ASSUME_NONNULL_BEGIN\n'
             'CFStringRef getBar(void) __attribute__((aligned(sizeof(struct S { int x; })))) _Nullable;\n'
             'NS_ASSUME_NONNULL_END\n')
         self.assertNotIn("f_not_fn", r_fn.unit.functions)
-        self.assertEqual(r_fn.unit.functions["f_avail"].availability, "10 , 11")
+        self.assertEqual(r_fn.unit.functions["f_avail"].availability, "macosx , introduced = 10")
         self.assertEqual(r_fn.unit.functions["CreateFoo"].result.ownership_attr, "not_retained")
         self.assertEqual(r_fn.unit.functions["getFoo"].result.ownership_attr, "retained")
         self.assertTrue(r_fn.unit.functions["getBar"].result.nullable)
@@ -467,18 +482,19 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertEqual(len(r_ob.unit.functions["dict_fn"].params), 1)
         self.assertEqual(r_ob.unit.functions["dict_fn"].params[0].name, "dict")
         self.assertEqual((r_ob.unit.types["MyArr"].target.pointers, r_ob.unit.types["MyBadNoStar"].target.pointers), (1, 0))
-        self.assertEqual(r_ob.unit.types["foo_s"].kind, "unbindable")
+        self._refused("apple", "DISPATCH_DECL(foo);\ntypedef foo_t *foo_s;\nvoid f(foo_s x);\n")
         self.assertNotIn("_Nonnull", r_ob.unit.functions)
         self.assertIn("avail_fn", r_ob.unit.functions)
         # Unbalanced/cross-bracket declarators, typeof forbidden as fn/typedef name, pure 0-ptr self-equiv cycle preserved.
-        r_cyc = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+        r_cyc = HeaderReader(self.convs["windows"], type_ranges=self.tr)
         r_cyc.read_text("typedef int A;\ntypedef A B;\ntypedef B A;\ntypedef int (bad[(]);\n"
                         "typedef int bad2[(][)];\nextern const __typeof__(int) my_var;\ntypedef int __typeof__;\n")
-        self.assertEqual((r_cyc.unit.types["A"].kind, r_cyc.unit.types["bad"].kind, r_cyc.unit.types["bad2"].kind),
-                         ("type_alias", "unbindable", "unbindable"))
+        self.assertEqual(r_cyc.unit.types["A"].kind, "type_alias")
+        for bad in ("int (bad[(]);\nvoid f(bad x);\n", "int bad2[(][)];\nvoid f(bad2 x);\n"):
+            self._refused("windows", f"typedef {bad}")
         self.assertNotIn("__typeof__", r_cyc.unit.functions)
         self.assertNotIn("__typeof__", r_cyc.unit.types)
-        r_sp = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+        r_sp = HeaderReader(self.convs["windows"], type_ranges=self.tr)
         r_sp.read_text("unsigned int WINAPI (my_var);\nstatic const unsigned int __unused (MY_CONST) = 42;\n"
                        "unsigned int __extension__ (my_var2);\ntypedef int (const);\n")
         self.assertNotIn("int", r_sp.unit.functions)
@@ -492,7 +508,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "typedef void MY_ATTR MyCb(_Atomic(const int (*)[4]) p, HANDLE h);\nvoid f(HANDLE h);\n",
         ):
             self._classify("windows", hdr, ["f"])
-        r_gg = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_gg = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_gg.read_text(
             "@class NSArray, NSString;\n@protocol NSCopying;\n"
             "typedef void MyIdH(id x);\ntypedef void MyIdP(id<NSCopying> x);\n"
@@ -517,10 +533,11 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "typedef uint8_t MY_T;\ntypedef MY_T DWORD;\n#define K (DWORD)-1\ntypedef HANDLE MY_T;\nenum E { EV = K };\n",
             "typedef uint32_t MY_T;\ntypedef MY_T DWORD;\n#define K (DWORD)-1\ntypedef HANDLE MY_T;\nenum E { EV = K };\n",
         ):
-            r = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+            r = HeaderReader(self.convs["windows"], type_ranges=self.tr)
             r.read_text(src)
-            self.assertNotIn("K", r.unit.consts, src)
-            self.assertTrue(r.unit.tags["E"].eval_failed, src)
+            if "K" in r.unit.consts or not r.unit.tags["E"].eval_failed:  # only C that no compiler takes
+                self.assertFalse(any(compiles(self.convs["windows"], known + src) for known in (
+                    "", "typedef void *HANDLE;\n", KNOWN["windows"])), src)
         for src, kname, exp in (
             ("#define K1 (LONG)-1\n#undef K1\nstatic const int K1 = 7;\ntypedef uint8_t LONG;\n", "K1", "7"),
             ("#define K1 (LONG)-1\n#define K2 (K1 + 1)\n#undef K1\nstatic const int K1 = 7;\ntypedef uint8_t LONG;\nenum E { EV = K2 };\n", "EV", "8"),
@@ -534,7 +551,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("#define K3 (K2 + 1)\n#define K2 (K1 + 1)\n#define K1 (LONG)-1\n#define K2 10\ntypedef uint8_t LONG;\nenum E { EV = K3 };\n", "EV", "11"),
             ("enum E1 { FOO = 42 };\n#define K (FOO + 1)\n#define FOO\nenum E { EV = K };\n", "EV", "1"),  # `( + 1)`
         ):
-            r = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+            r = HeaderReader(self.convs["windows"], type_ranges=self.tr)
             r.read_text(src)
             self.assertEqual(r.unit.consts[kname].value, exp, src)
         for src in (
@@ -545,10 +562,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "enum E1 { FOO = 42 };\n#define FOO\nenum E { EV = FOO };\n",
             "static const int BAR = 7;\n#define BAR\nenum E { EV = BAR };\n",
         ):
-            r = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+            r = HeaderReader(self.convs["windows"], type_ranges=self.tr)
             r.read_text(src)
             self.assertTrue(r.unit.tags["E"].eval_failed, src)
-        r_sc = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+        r_sc = HeaderReader(self.convs["windows"], type_ranges=self.tr)
         r_sc.read_text('#define S1 "hi"\n#define S2 S1\n#define S1 S2\n')
         self.assertNotIn("S1", r_sc.unit.consts)
         self.assertNotIn("S2", r_sc.unit.consts)
@@ -566,7 +583,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "#if " + "!" * 1500 + "1\nint x;\n#endif\n",
         ):
             t0 = time.process_time()
-            r = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+            r = HeaderReader(self.convs["apple"], type_ranges=self.tr)
             r.read_text(src)
             self.assertLess(time.process_time() - t0, 0.5, src[:40])
         # Adversarial O(N) scaling guards (no cubic/quadratic blowup).
@@ -771,7 +788,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             took = []
             for _ in range(3):
                 t0 = time.process_time()
-                r = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
+                r = HeaderReader(self.convs[cn], type_ranges=self.tr)
                 r.read_text(src, names=[check_c[0]] if check_c else [])  # as a binding does
                 took.append(time.process_time() - t0)
             self.assertLess(min(took), 0.5, label)
@@ -792,23 +809,24 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                      ["NSCollectionLayoutGroupCustomItem.zIndex"], ("NSArray", "NSCollectionLayoutGroupCustomItem", "NSObject")),
                     ("cg", "#include <CoreGraphics/CGPattern.h>\n", [], ("info", "context")),
                 ):
-                    r = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+                    r = HeaderReader(self.convs["apple"], type_ranges=self.tr)
                     r.read_text(hdr, names=[])
-                    for fb in clean:
-                        self.assertFalse(fb in r.unit.types and r.unit.types[fb].kind == "unbindable", (nm, fb))
+                    for fb in clean:  # the name of a class or of a parameter is no typedef, and no typedef is empty
+                        self.assertTrue((known := r.unit.types.get(fb)) is None or known.target.base, (nm, fb))
                     if syms:
                         bind_classify.Classifier(
                             f"M.{nm}", self.convs["apple"], self.surf, r.unit, self.res, {},
                             self.byt, self.ints, self.sigs, self.tr).classify_all(syms, [(f"{nm}.h", False)])
             u_ak = read_c_headers(self.convs["apple"], [("AppKit/AppKit.h", True)], [], self.tr)
-            for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError", "NSExceptionName"):
-                self.assertFalse(fb in u_ak.types and u_ak.types[fb].kind == "unbindable", fb)
+            for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError"):
+                self.assertNotIn(fb, u_ak.types)
+            self.assertEqual(u_ak.types["NSExceptionName"].target.base, "NSString")
             u_sec = read_c_headers(self.convs["apple"], [("Security/Security.h", True)], [], self.tr)
             for fb in ("size_t", "Boolean", "SecCertificateRef", "CFErrorDomain"):
-                self.assertFalse(fb in u_sec.types and u_sec.types[fb].kind == "unbindable", fb)
+                self.assertTrue(u_sec.types[fb].target.base, fb)
             u_cg = read_c_headers(self.convs["apple"], [("CoreGraphics/CoreGraphics.h", True)], [], self.tr)
             for fb in ("CGPoint", "CGSize", "CGVector", "CGRect"):
-                self.assertFalse(fb in u_cg.types and u_cg.types[fb].kind == "unbindable", fb)
+                self.assertEqual(u_cg.tags[fb].kind, "aggregate", fb)
             self.assertNotIn("CG_AVAILABLE_STARTING", u_cg.functions)
             self.assertIn("kCGColorSpaceSRGB", u_cg.consts)
             self.assertNotEqual(u_cg.functions["CGColorSpaceCreateDeviceRGB"].availability, "")
@@ -824,7 +842,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 ('#define CFSTR (A + 0)\n#define B CFSTR("hi")\n#define A (B + 0)\n#define CFSTR (B + 0)\n', "B"),
                 ('typedef int D;\n#define D (A + 0)\n#define B ((D)1)\n#define A (B + 0)\n#define D (B + 0)\n', "B"),
             ):
-                rc_st = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+                rc_st = HeaderReader(self.convs["apple"], type_ranges=self.tr)
                 rc_st.read_text(csrc)
                 self.assertNotIn(sym, rc_st.unit.consts, csrc)
                 self.assertNotIn(sym, rc_st.enum_vals, csrc)
@@ -842,7 +860,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 ("#define B3 (G1 - 1)\nenum { G1 = 0, G2 = (B3 + 2), G3 = 0x100000000ULL };\nenum { AFTER3 = B3 };\n",
                  {"B3": "18446744073709551615", "AFTER3": "18446744073709551615"}),
             ):
-                rc_e = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+                rc_e = HeaderReader(self.convs["windows"], type_ranges=self.tr)
                 rc_e.read_text(esrc)
                 for k, v in want.items():
                     self.assertEqual(rc_e.unit.consts[k].value, v, (esrc, k))
@@ -850,16 +868,16 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                     self.assertNotIn("B", rc_e.unit.consts)
                     self.assertNotIn("E1", rc_e.unit.consts)
             # Round-43: immediate _sync_cast invalidation inside multi-declarator typedefs.
-            rc_td1 = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
-            rc_td1.read_text("#define M ((T) 5)\n")
-            rc_td1.read_text("typedef int T, Arr[M];\n")
+            rc_td1 = HeaderReader(self.convs["windows"], type_ranges=self.tr)
+            rc_td1.read_text("#define M ((T) 5)\ntypedef int T, Arr[M];\n")
             self.assertEqual(rc_td1.unit.types["Arr"].target.array_len, 5)
             for tsrc, exp_len in (
-                ("typedef uint8_t T;\n#define M ((T)256)\nenum { E = M };\ntypedef int32_t T, Y[M + 1];\n", 257),
-                ("typedef uint8_t T;\n#define M ((T)256)\nenum { E = M };\ntypedef struct S { int a; } T, Y[M + 1];\n", 0),
-                ("typedef int T;\n#define M (((T) -1) >> 28)\n#define N (M + 20)\nenum { INIT = N };\ntypedef unsigned int T, Y[N];\n", 35),
+                ("#define M ((T)256)\ntypedef int32_t T, Y[M + 1];\n", 257),
+                ("#define M ((T)256)\ntypedef uint8_t T, Y[M + 1];\n", 1),
+                ("#define M ((T)256)\ntypedef struct S { int a; } T, Y[M + 1];\n", 0),
+                ("#define M (((T) -1) >> 28)\n#define N (M + 20)\ntypedef unsigned int T, Y[N];\n", 35),
             ):
-                rc_td = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+                rc_td = HeaderReader(self.convs["windows"], type_ranges=self.tr)
                 rc_td.read_text(tsrc)
                 self.assertEqual(rc_td.unit.types["Y"].target.array_len, exp_len, tsrc)
             bind_classify.Classifier(

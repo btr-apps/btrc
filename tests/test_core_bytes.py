@@ -319,7 +319,8 @@ void main() {
 		}
 	}
 	Console.print(f"{count} compared, {wrong} wrong");
-	Console.print(f"{CRC32.compute("123456789".toBytes()) == 0xCBF43926} {CRC32.compute("123456789".toBytes(), castagnoli = true) == 0xE3069283}");
+	MemoryRange<u8> digits = "123456789".toBytes();
+	Console.print(f"{CRC32.compute(digits) == 0xCBF43926} {CRC32.compute(digits, castagnoli = true) == 0xE3069283}");
 	Bytes.writeU32x4LE(data, 3, u32x4(1, 2, 3, 0x04050607));
 	u32x4 read = Bytes.readU32x4LE(data, 3);
 	Console.print(f"{data[3]} {data[15]} {data[18]} {read.w == 0x04050607}");
