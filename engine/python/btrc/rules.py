@@ -151,8 +151,7 @@ def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
                 return next((f for f in own_type.fields if f.startswith(prefix)), None)
         for parameter, target in zip(node.feature.parameters, node.values):
             if parameter.has("lvalue") and isinstance(target, Core) and any(matches(v) for v in target.values):
-                return next((value.text for each, value in zip(target.feature.parameters, target.values)
-                             if each.takes == "Field"), None)
+                return member(target, "Field")
     return None
 
 

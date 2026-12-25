@@ -6,9 +6,15 @@ import Library.Audio.Devices.Linux.RawPipeWire;
 /// order. Everything in it is a pair of 32-bit numbers or begins with one, as `struct spa_pod` is, so it's an array of them.
 ///
 /// ```btrc
-/// PipeWirePod format = PipeWirePod(64, type, id);
-/// format.addInt(key, 48000);
-/// spa_pod written = format.finish();
+/// import Library.Audio.Devices.Linux.RawPipeWire;
+/// import Library.Audio.Devices.PipeWirePod;
+///
+/// void main() {
+/// 	PipeWirePod format = PipeWirePod(5, SPA_TYPE_OBJECT_Format(), SPA_PARAM_EnumFormat());
+/// 	format.addInt(SPA_FORMAT_AUDIO_rate(), 48000);
+/// 	spa_pod written = format.finish();
+/// 	Console.print(i64(written.size)); // => 32
+/// }
 /// ```
 public class PipeWirePod {
 	/// Its memory, of which the first `count` pairs are written.
