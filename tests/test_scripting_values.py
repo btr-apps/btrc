@@ -179,11 +179,12 @@ void main() {
 	}
 	Console.print(isSteady);
 	// An error leaves the last block, and a run ends in it.
-	Console.print(stopped("fail()", 200).startsWith("error: index 9 out of range"));
+	Console.print(stopped("fail()", 200));
 	Console.print(stopped("try { fail(); } catch (e) { n = 100; } n", 220));
 }
 """)
-        self.assertEqual(lines[:2], ["true", "true"])
+        self.assertEqual(lines[0], "true")
+        self.assertTrue(lines[1].startswith("error: list index 9 out of range (length 1) "), lines[1])
         self.assertTrue(lines[2].startswith("100 ") and lines[2].endswith(" 100 5"), lines[2])
 
     def test_a_branch_with_another_number_of_operands_is_refused(self):
@@ -194,21 +195,25 @@ void main() {
 	// One way to instruction 4 leaves a value behind that the other one doesn't have.
 	CompiledFunction top = CompiledFunction("<script>");
 	Vector<ScriptInstruction> code = top.chunk.code;
-	code.push(ScriptInstruction(ScriptOpcode.LoadTrue, 0, 0, 1));
+	// A literal condition would let the translator remove one of those paths.
+	i64 flag = top.chunk.addConstant(ScriptValue.ofText("flag"));
+	code.push(ScriptInstruction(ScriptOpcode.GetGlobal, flag, 0, 1));
 	code.push(ScriptInstruction(ScriptOpcode.JumpIfFalse, 4, 0, 1));
 	code.push(ScriptInstruction(ScriptOpcode.LoadNull, 0, 0, 1));
 	code.push(ScriptInstruction(ScriptOpcode.Nop, 0, 0, 1));
 	code.push(ScriptInstruction(ScriptOpcode.LoadNull, 0, 0, 1));
 	code.push(ScriptInstruction(ScriptOpcode.Return, 0, 0, 1));
 	try {
-		ScriptEngine().run(CompiledScript([top]));
+		ScriptEngine engine = ScriptEngine();
+		engine.setGlobal("flag", ScriptValue.ofBool(true));
+		engine.run(CompiledScript([top]));
 		Console.print("ran");
 	} catch (ScriptRuntimeError e) {
 		Console.print(e.text);
 	}
 }
 """)
-        self.assertTrue(lines[0].startswith("invalid bytecode: "), lines)
+        self.assertEqual(lines, ["invalid bytecode: instruction 4 of '<script>' has 0 operands or 1"])
 
 
 if __name__ == "__main__":

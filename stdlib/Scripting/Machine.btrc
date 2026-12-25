@@ -34,6 +34,9 @@ class ScriptMachine {
 	bool isOpen = true;
 	bool hasEnded = false;
 
+	/// One item for each global first defined by a script. Names supplied by the host cost the script nothing.
+	private i64 globalItems = 0;
+
 	/// With no more references of the host than this, an engine that has ended collects.
 	private i64 collectAtReferences = -1;
 
@@ -109,6 +112,8 @@ class ScriptMachine {
 		self.isOpen = false;
 		self.heap.natives.forgetCallbacks(self.globals);
 		self.globals.clear();
+		self.usage.giveBack(self.globalItems);
+		self.globalItems = 0;
 		self.operations.output.clear();
 		ScriptCollector.collectTogether(self, true);
 	}
@@ -898,6 +903,7 @@ class ScriptMachine {
 		if (!self.globals.isDefined(number)) {
 			self.usage.workOnText(self.globals.nameOf(number).length);
 			self.usage.take(1);
+			self.globalItems += 1;
 		} else if (!self.permissions.allowMutation) {
 			throw ScriptSandboxError(f"redefining existing global '{self.globals.nameOf(number)}' is disallowed in read-only sandbox", self.usage.counts.line);
 		}
