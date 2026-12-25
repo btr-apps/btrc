@@ -166,7 +166,7 @@ class D3D12Encoder {
 				bindIn(stages, self.first, self.pixel, GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
 				self.touched = true;
 			case GPUCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
-				self.setPushConstants(slot, i64(slotIndex), stageMask, cmdBuf.pushPayloadAt(payloadIndex));
+				self.setPushConstants(slot, i64(slotIndex), stageMask, cmdBuf.pushConstantsAt(payloadIndex));
 				self.touched = true;
 			case GPUCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
 				self.setViewport(cl, x, y, width, height, minDepth, maxDepth);
@@ -245,17 +245,17 @@ class D3D12Encoder {
 		self.boundLayout = null;
 	}
 
-	private void setPushConstants(D3D12SubmitSlot slot, i64 at, u32 stageMask, PushPayload payload) {
-		i64 size = d3d12AlignUp(payload.length, D3D12_CONSTANT_ALIGNMENT);
+	private void setPushConstants(D3D12SubmitSlot slot, i64 at, u32 stageMask, MemoryRange<u8> bytes) {
+		i64 size = d3d12AlignUp(bytes.length, D3D12_CONSTANT_ALIGNMENT);
 		D3D12Place place = slot.pushes.take(self.submits.gpu.memory, size, D3D12_CONSTANT_ALIGNMENT);
 		ForeignWriteView? memory = place.buffer.mapped;
 		if (memory == null) {
 			throw StateError("Direct3D 12 upload memory is not mapped");
 		}
-		memory.writeBytesRangeAt(place.offset, payload.bytes, payload.offset, payload.length);
+		memory.writeBytesAt(place.offset, bytes);
 		i64 number = (slot.number << 32) | slot.pushes.chunk;
 		// A shader that reads more than was pushed finds zeros, and not the constants of an earlier draw.
-		memory.writeBytesRangeAt(place.offset + payload.length, self.padding, 0, size - payload.length);
+		memory.writeBytesAt(place.offset + bytes.length, self.padding.sliceTo(size - bytes.length));
 		if (hasFirstStage(stageMask)) {
 			self.first.bindPushed(at, number, place.offset, size);
 		}
@@ -570,35 +570,40 @@ class D3D12Encoder {
 	private D3D12_GPU_DESCRIPTOR_HANDLE findViews(D3D12SubmitSlot slot, GPUStageBinds binds, D3D12StageLayout stage) {
 		D3D12TableSet tables = stage.viewTables;
 		binds.fillKey(tables.bindings, 0, self.key);
-		i64 at = tables.find(self.views, self.key);
-		if (at < 0) {
-			at = tables.take(self.views, self.submits.finishedSerial, self.submits.nextSerial);
-			for (i64 i = 0; i < stage.views.length; i += 1) {
-				self.describe(slot, binds, stage.views[i], self.views.cpuAt(tables.starts[at] + i));
-			}
-			tables.table.keep(at, self.key);
-		}
+		i64 at = tables.find(self.views, self.key) || self.makeViews(slot, binds, stage);
 		tables.table.use(at, self.submits.nextSerial);
 		return self.views.gpuAt(tables.starts[at]);
+	}
+
+	private i64 makeViews(D3D12SubmitSlot slot, GPUStageBinds binds, D3D12StageLayout stage) {
+		D3D12TableSet tables = stage.viewTables;
+		i64 at = tables.take(self.views, self.submits.finishedSerial, self.submits.nextSerial);
+		for (i64 i = 0; i < stage.views.length; i += 1) {
+			self.describe(slot, binds, stage.views[i], self.views.cpuAt(tables.starts[at] + i));
+		}
+		tables.table.keep(at, self.key);
+		return at;
 	}
 
 	private D3D12_GPU_DESCRIPTOR_HANDLE findSamplers(GPUStageBinds binds, D3D12StageLayout stage) {
 		D3D12TableSet tables = stage.samplerTables;
 		binds.fillKey(tables.bindings, 0, self.key);
-		i64 at = tables.find(self.samplers, self.key);
-		if (at < 0) {
-			at = tables.take(self.samplers, self.submits.finishedSerial, self.submits.nextSerial);
-			for (i64 i = 0; i < tables.bindings.length; i += 1) {
-				i32? sampler = self.entries.samplers[Handle<GPUSampler>(binds.ids[tables.bindings[i]])];
-				if (sampler == null) {
-					throw StateError("the shader's sampler is closed");
-				}
-				ID3D12Device_CopyDescriptorsSimple(self.device, 1, self.samplers.cpuAt(tables.starts[at] + i), self.heaps.samplers.at(sampler), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-			}
-			tables.table.keep(at, self.key);
-		}
+		i64 at = tables.find(self.samplers, self.key) || self.makeSamplers(binds, tables);
 		tables.table.use(at, self.submits.nextSerial);
 		return self.samplers.gpuAt(tables.starts[at]);
+	}
+
+	private i64 makeSamplers(GPUStageBinds binds, D3D12TableSet tables) {
+		i64 at = tables.take(self.samplers, self.submits.finishedSerial, self.submits.nextSerial);
+		for (i64 i = 0; i < tables.bindings.length; i += 1) {
+			i32? sampler = self.entries.samplers[Handle<GPUSampler>(binds.ids[tables.bindings[i]])];
+			if (sampler == null) {
+				throw StateError("the shader's sampler is closed");
+			}
+			ID3D12Device_CopyDescriptorsSimple(self.device, 1, self.samplers.cpuAt(tables.starts[at] + i), self.heaps.samplers.at(sampler), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+		}
+		tables.table.keep(at, self.key);
+		return at;
 	}
 
 	/// The buffer at a slot, or the push constant memory that hides it.
@@ -610,9 +615,9 @@ class D3D12Encoder {
 	/// Writes the descriptor for one register.
 	private void describe(D3D12SubmitSlot slot, GPUStageBinds binds, DXILBinding b, D3D12_CPU_DESCRIPTOR_HANDLE to) {
 		i64 at = i64(b.slot);
-		if (bindingSpace(b.kind) == SPACE_TEXTURE) {
+		if (slotKindOf(b.kind) == SlotKind.Texture) {
 			D3D12TextureEntry tex = self.entries.texture(Handle<GPUTexture>(binds.ids[GPU_BIND_TEXTURES + at]));
-			ID3D12Device_CopyDescriptorsSimple(self.device, 1, to, self.heaps.views.at(b.kind == ShaderBindingKind.StorageTexture ? tex.storageView : tex.sampledView), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			ID3D12Device_CopyDescriptorsSimple(self.device, 1, to, self.heaps.views.at(tex.viewFor(b.kind)), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			return;
 		}
 		D3D12BufferEntry buf = self.bufferOf(slot, binds, at);

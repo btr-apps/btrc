@@ -88,7 +88,7 @@ Vector<GPUBindingNeed> cudaParameters(CUfunction entry, string name) {
 		if (size > CUDA_VALUE_BYTES) {
 			throw InvalidArgumentError(f"parameter {i} of the CUDA kernel '{name}' has {size} bytes, and a slot passes at most {CUDA_VALUE_BYTES}: put the data in a buffer");
 		}
-		needs.push(GPUBindingNeed(STAGE_FIRST, i32(i), ShaderBindingKind.Buffer, false, parameterBytes = size));
+		needs.push(GPUBindingNeed(BindingStage.First, i32(i), ShaderBindingKind.Buffer, false, parameterBytes = size));
 	}
 	return needs;
 }
@@ -240,18 +240,18 @@ public class CUDABackend implements IGPUBackend {
 	}
 
 	/// Comes after the work submitted so far and doesn't wait for it.
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
 		self.ensureOpen();
 		CUDABuffer buffer = self.bufferAt(bufferId);
-		if (byteCount == 0) {
+		if (src.isEmpty) {
 			return;
 		}
-		CUDAChunk chunk = self.staging.take(byteCount);
-		chunk.view.writeBytesRangeAt(chunk.used, src, srcOffset, byteCount);
+		CUDAChunk chunk = self.staging.take(src.length);
+		chunk.view.writeBytesAt(chunk.used, src);
 		chunk.mark = self.timeline.next;
 		self.use(buffer, true);
-		cuMemcpyAsync(buffer.address + u64(dstOffset), chunk.address + u64(chunk.used), byteCount, self.stream);
-		chunk.used += byteCount;
+		cuMemcpyAsync(buffer.address + u64(at), chunk.address + u64(chunk.used), src.length, self.stream);
+		chunk.used += src.length;
 	}
 
 	/// The CPU can't reach the memory of a CUDA device.
@@ -260,15 +260,15 @@ public class CUDABackend implements IGPUBackend {
 	}
 
 	/// Waits for the work that writes the buffer, not for the rest.
-	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
 		self.ensureOpen();
 		CUDABuffer buffer = self.bufferAt(bufferId);
 		self.timeline.waitFor(buffer.written);
-		for (i64 done = 0; done < byteCount; done += CUDA_CHUNK_BYTES) {
-			i64 count = Math.min(byteCount - done, CUDA_CHUNK_BYTES);
-			cuMemcpyAsync(self.readback.address, buffer.address + u64(srcOffset + done), count, self.reads);
+		for (i64 done = 0; done < dst.length; done += CUDA_CHUNK_BYTES) {
+			i64 count = Math.min(dst.length - done, CUDA_CHUNK_BYTES);
+			cuMemcpyAsync(self.readback.address, buffer.address + u64(at + done), count, self.reads);
 			cuStreamSynchronize(self.reads);
-			self.readback.view.copyBytesRangeAt(0, dst, dstOffset + done, count);
+			self.readback.view.copyBytesRangeAt(0, dst, done, count);
 		}
 	}
 
@@ -345,7 +345,7 @@ public class CUDABackend implements IGPUBackend {
 			Vector<GPUBindingNeed> parameters = cudaParameters(entry, shader.entryPoint);
 			CUDAKernel made = CUDAKernel(loaded, entry, parameters.length, shader.reflection);
 			GPUPipelineFacts facts = GPUPipelineFacts();
-			facts.addNeeds(shader.reflection, STAGE_FIRST);
+			facts.addNeeds(shader.reflection, BindingStage.First);
 			facts.compiled(parameters);
 			Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
 			self.kernels[id] = made;
@@ -415,10 +415,10 @@ public class CUDABackend implements IGPUBackend {
 				case GPUCommand.BindBuffer(slot, bufferId, offset, _):
 					self.bindBuffer(i64(slot), self.bufferAt(bufferId), offset);
 				case GPUCommand.SetPushConstants(slot, _, index):
-					PushPayload payload = cmdBuf.pushPayloadAt(index);
+					MemoryRange<u8> bytes = cmdBuf.pushConstantsAt(index);
 					self.bindBuffer(i64(slot), null, 0);
 					// A kernel with a parameter in this slot has checked the length. Without one nothing reads it.
-					self.argumentMemory[i64(slot)].writeBytesRangeAt(0, payload.bytes, payload.offset, Math.min(payload.length, CUDA_VALUE_BYTES));
+					self.argumentMemory[i64(slot)].writeBytesRangeAt(0, bytes, 0, Math.min(bytes.length, CUDA_VALUE_BYTES));
 				case GPUCommand.Dispatch(x, y, z):
 					if (kernel != null) {
 						self.dispatch(kernel, x, y, z);
@@ -459,8 +459,8 @@ public class CUDABackend implements IGPUBackend {
 	}
 
 	/// Not known: only swapchains ask, and CUDA has none.
-	public i64 finishedNs(i64 ticket) {
-		return 0;
+	public i64? finishedNs(i64 ticket) {
+		return null;
 	}
 
 	public void waitForFence(i64 ticket) {

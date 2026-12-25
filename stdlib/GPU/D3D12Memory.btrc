@@ -43,10 +43,9 @@ class D3D12Heaps implements IGPUBlockSource {
 	}
 
 	public bool openBlock(i32 block, i32 kind, i64 bytes) {
-		while (self.heaps.length <= i64(block)) {
-			self.heaps.push(null);
-			self.unused.push(0);
-		}
+		i64 count = Math.max(self.heaps.length, i64(block) + 1);
+		self.heaps.resize(count, null);
+		self.unused.resize(count, 0);
 		D3D12_HEAP_DESC desc = D3D12_HEAP_DESC();
 		desc.SizeInBytes = u64(bytes);
 		desc.Properties.Type = d3d12HeapOf(kind);

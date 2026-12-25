@@ -174,7 +174,8 @@ class UploadPool extends TransientMemory {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	/// Frees the memory, once the GPU is done with it and no thread has a range over a part any more.
+	@closes @noThrow void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.bytes = null;
@@ -182,12 +183,7 @@ class UploadPool extends TransientMemory {
 		}
 	}
 
-	/// Frees the memory, once the GPU is done with it and no thread has a range over a part any more.
-	@closes @noThrow void close() {
-		self.closeInternal();
-	}
-
 	~UploadPool() {
-		self.closeInternal();
+		self.close();
 	}
 }

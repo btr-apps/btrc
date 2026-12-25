@@ -31,16 +31,13 @@ class EffectQueries:
         module, insts = yield [("module", path), ("instances of", path)]
         if module is None or not (decls or insts):
             return {"module": module, "has_forbids": False, "items": []}
-        checks = [*(("check", path, label, n) for label, n, _ in decls),
-                  *(("check", path, *rest) for rest in insts)]
-        made = yield checks
-        items = [[label, n, [], eff] for (label, n, _), each in zip(decls, made[:len(decls)])
-                 if each and not each["diagnostics"] and (eff := each.get("effects"))]
-        items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
-                  for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
-        return {"module": module, "asks": sorted({text for each in made if each for text in each.get("asks", ())}),
-                "failed": [[*rest, each["diagnostics"][0]] for rest, each in zip(insts, made[len(decls):])
-                           if each and any(found[1] != "E0143" for found in each["diagnostics"])],
+        checked = [*([label, n] for label, n, _ in decls), *insts]
+        made = [*zip(checked, (yield [("check", path, *each) for each in checked]))]
+        items = [[label, n, types, each.get("effects", {})] for (label, n, *types), each in made if each and (
+            not each["diagnostics"]) and (types or each.get("effects"))]
+        return {"module": module, "asks": sorted({text for _, each in made if each for text in each.get("asks", ())}),
+                "failed": [[*place, each["diagnostics"][0]] for place, each in made if each and len(place) > 2 and any(
+                    found[1] != "E0143" for found in each["diagnostics"])],
                 "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
@@ -88,30 +85,14 @@ class EffectQueries:
     def effect_errors(self, *active: str):
         """The restrictions that the files' code breaks, by file, each with its place in the declaration.
         They are looked for again only if what a declaration does has changed, and not after every edit."""
-        mods = yield [("module effects", path) for path in active]
-        if not any(m and m["has_forbids"] for m in mods):
-            return {}
-        [table] = yield [("table",)]
-        entries = [(p, m["module"], m) for p, m in zip(active, mods) if m and m["module"]]
-        if not self.compiles:
-            seen_m = {m for _, m, _ in entries}
-
-            def callee_mods(info: dict) -> list[str]:
-                return [c[0] for *_, d in info["items"] for calls in (
-                    d.get("calls", ()), *(each.get("calls", ()) for *_, each in d.get("nodes", ())),
-                    *(each[1] for each in d.get("inner", ())), *d.get("under", ())) for c in calls
-                        if c[0] not in seen_m and c[0] in table["names"]]
-
-            q_mods = [m for _, _, info in entries for m in callee_mods(info)]
-            while q_mods:
-                batch = sorted(set(q_mods) - seen_m)
-                seen_m |= set(batch)
-                extra = yield [("module effects", table["names"][m]) for m in batch]
-                q_mods = []
-                for m_name, m_info in zip(batch, extra):
-                    if m_info and m_info["module"]:
-                        entries.append((table["names"][m_name], m_info["module"], m_info))
-                        q_mods += callee_mods(m_info)
+        [table], made, wanted = (yield [("table",)]), {}, [*active]
+        while wanted:  # a check looks at the packages that the language names only where something calls them
+            made.update(zip(wanted, (yield [("module effects", path) for path in wanted])))
+            if not any(each["has_forbids"] for each in made.values()):
+                return {}
+            names = {name for each in made.values() for name in effect_graph.called_modules(each)}
+            wanted = sorted({table["names"][name] for name in names & {*table["names"]}} - {*made})
+        entries = [(path, each["module"], each) for path, each in made.items() if each["module"]]
         by_p: dict[str, list] = {}
         for p, *rest in effect_graph.verify(entries, self.language):
             by_p.setdefault(p, []).append(rest)

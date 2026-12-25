@@ -4,7 +4,6 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 `@callable` and `@synthesized(cell)` templates.
 """
 
-from collections import Counter
 from functools import partial
 
 from . import flow_analysis, layout, releases, workgroups
@@ -148,17 +147,13 @@ def chosen(writer, core: Core, emit, name: str = ""):
     return emit.named.get(form) or emit.named.get(writer.profile_tpl, emit.template)
 
 
-def only_called(declaration: Core) -> frozenset[Local]:
+def only_called(checker, declaration: Core) -> frozenset[Local]:
     """The parameters of a function that it does nothing with but call them, itself and not in a lambda. What its caller
     gives for one ends with the call, so a lambda can stay in the caller's frame."""
-    nodes, read = flow_analysis.every(declaration), Counter()
-    for node in nodes:
-        read.update(each for each in node.values or () if isinstance(each, Local))
-        read.update((node.closure or {}).get("captures", ()))
-        if node.feature.callable == "apply":
-            read[flow_analysis.variable(releases.applied(node))] -= 1
-    declares = {each for node in nodes for each in flow_analysis.declared(node)}
-    return frozenset(each for each in declares if read[each] == 1)  # its declaration
+    nodes, given = flow_analysis.every(declaration), releases.receivers(checker, declaration)
+    taken = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
+    return frozenset(each for node in nodes for each in flow_analysis.declared(node)
+                     if each not in taken and given(each) == [])
 
 
 def lent(writer, function: str, number: int | str) -> str:

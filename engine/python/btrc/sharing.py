@@ -4,9 +4,10 @@ function's summary, and effect_graph.py asks `unsafe` about the types of a whole
 
 from collections.abc import Callable, Iterable, Iterator
 from functools import cache
+from typing import Any
 
 from . import exclusive, releases
-from .flow_analysis import declared, every, in_order, marked, variable
+from .flow_analysis import declared, every, in_order, marked, variable, within
 from .inference import Core
 from .loader import VALUE, split
 from .symbol_table import Local, TypeParameter, UserType
@@ -27,11 +28,22 @@ def one_at_a_time(language, function: dict) -> bool:
     return language.box_effects <= {*function.get("forbids", ())} and not vouches(language, function)
 
 
-def reached(start: Iterable[tuple], ways: dict[tuple, set[tuple]]) -> list[tuple]:
-    """Some types or methods, and after them all that `ways` leads to from there."""
-    todo = [*start]
+def ways(pairs: Iterable[tuple]) -> Callable[[Any], Iterable]:
+    """What some pairs lead to from the first thing of each."""
+    found: dict[Any, list] = {}
+    for one, other in pairs:
+        found.setdefault(one, []).append(other)
+    return lambda each: found.get(each, ())
+
+
+def reached(start: Iterable, ahead: Callable[[Any], Iterable]) -> list:
+    """Some things, and after them all that `ahead` leads to from there."""
+    found = dict.fromkeys(start)
+    todo = [*found]
     for each in todo:
-        todo += [other for other in sorted(ways.get(each, ()), key=str) if other not in todo]
+        more = dict.fromkeys(other for other in ahead(each) if other not in found)
+        found.update(more)
+        todo += more
     return todo
 
 
@@ -45,7 +57,7 @@ def waits(language, function: dict) -> bool:
 def alone(checker, declaration: Core) -> Local | None:
     """The object that a constructor makes, which no other thread has yet, or that a destructor ends, which none has any
     more. A destructor declares nothing."""
-    body = next((each for each in every(declaration) if any(one.has("body") for one in each.feature.parameters)), None)
+    body = within(declaration, lambda parameter: parameter.has("body"))
     return checker.object if checker.table.own.get("constructor") or body and not body.feature.declares else None
 
 
@@ -98,12 +110,10 @@ def receiver(node) -> Core | None:
                  if parameter.takes == "value" and isinstance(value, Core)), None) if isinstance(node, Core) else None
 
 
-def field_of(types, node: Core) -> tuple[UserType, str] | None:
+def field_of(types, node: Core) -> tuple[str, str] | None:
     """The type that declares the field of an object that a node is, and the name of the field."""
-    name, declared = releases.field_of(types, node)
-    if not declared or not types[(value := receiver(node)).type].heap:
-        return None
-    return next(each for each in reversed(types.chain(value.type)) if name in each.fields), name
+    name, _, owner = releases.field_of(types, node)
+    return (owner, name) if owner and types[receiver(node).type].heap else None
 
 
 class Fields:
@@ -127,7 +137,7 @@ class Fields:
         """The type that declares the field of an object that a node is, its name, and the types of what is in it."""
         if (found := field_of(self.types, node)) is None:
             return None
-        return self.release(found[0].name), found[1], (*[GIVEN] * self.open(node.type), *(
+        return self.release(found[0]), found[1], (*[GIVEN] * self.open(node.type), *(
             SENT if self.sent(each) else self.release(each) for each in releases.objects(self.types, node.type)
             if each not in self.checker.language.texts))
 
@@ -217,17 +227,13 @@ class Fields:
             place = value
 
 
-def unsafe(facts: Iterable[tuple], below: dict[tuple, set[tuple]], writes: Callable[[tuple], bool]) -> Callable:
+def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Callable[[tuple], bool]) -> Callable:
     """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program, or,
     with the name of one of its fields, whether anything gets the closure in that and can run it later. `below` has what
     extends or implements each type, and `writes` is whether a function can change what it's given."""
     fields: dict[tuple, dict[str, list[tuple]]] = {}  # a generic type's own, by its key without arguments, too
-    above: dict[tuple, set[tuple]] = {}
     for type, name, kind, objects in facts:
         fields.setdefault(type, {}).setdefault(name, []).append((kind, objects))
-    for base, all in below.items():
-        for derived in all:
-            above.setdefault(derived, set()).add(base)
 
     def keys(names: Iterable[str]) -> Iterator[tuple]:
         for head, arguments in map(split, names):
