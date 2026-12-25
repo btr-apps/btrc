@@ -87,8 +87,8 @@ class PlatformChildProcess {
 			return;
 		}
 		SignalFacts facts = signalFacts(sig);
-		if (facts.action != SignalAction.Terminate && facts.action != SignalAction.Core) {
-			throw PlatformError("ChildProcess.kill", kind = ErrorKind.Unsupported, detail = f"Windows can only end a process, not send it {facts.name}");
+		if (!facts.isEnd) {
+			throw PlatformError("ChildProcess.kill", kind = ErrorKind.Unsupported, detail = f"Windows can only end a process, not send it {sig}");
 		}
 		u32 exitCode = u32(WIN_SIGNAL_EXIT_BASE + facts.linux);
 		try {

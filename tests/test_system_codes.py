@@ -71,20 +71,18 @@ void main() {
         self.agrees("windows", "errno.h", numbers["posix"])
 
     def test_a_signal_has_the_number_that_the_headers_give_it(self):
-        signals = [name for name in re.findall(r"SIG[A-Z0-9]+(?= = )", (SYSTEM / "Signal.btrc").read_text())]
-        lines = _run_prog(f"""import Library.System.TargetOS;
-import Library.System.Process;
+        table = (SYSTEM / "Signal.btrc").read_text()
+        rows = re.findall(r"case Signal\.(\w+):\n\t\t\treturn SignalFacts\((\d+), (\d+)", table)
+        linux, apple = ({name: int(numbers[column]) for name, *numbers in rows} for column in (0, 1))
+        self.assertEqual(list(linux), re.findall(r"SIG[A-Z0-9]+(?= = )", table))
+        here = apple if HERE == "darwin" else linux
+        self.assertEqual(_run_prog(f"""import Library.System.Process;
 import Library.System.Signal;
 
 void main() {{
-	for sig in [{", ".join(f"Signal.{name}" for name in signals)}] {{
-		Console.print(f"{{Process.signalName(sig)}} {{Process.signalNumber(sig)}} {{Process.signalNumberForOS(TargetOS.Linux, sig)}} {{Process.signalNumberForOS(TargetOS.MacOS, sig)}}");
-	}}
+	for sig in [{", ".join(f"Signal.{name}" for name in here)}] {{ Console.print(f"{{sig}} {{Process.signalNumber(sig)}}"); }}
 }}
-""")
-        self.assertEqual([line.split()[0] for line in lines], signals)
-        here, linux, apple = ({line.split()[0]: int(line.split()[column]) for line in lines} for column in (1, 2, 3))
-        self.assertEqual(here, apple if HERE == "darwin" else linux)
+"""), [f"Signal.{name} {number}" for name, number in here.items()])
         self.agrees("here", "signal.h", here)
         self.agrees("linux", "signal.h", linux)
         self.agrees("android", "signal.h", linux)
