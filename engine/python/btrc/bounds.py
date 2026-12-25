@@ -8,7 +8,7 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 
 from . import layout, lengths, loop_ends, ownership
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
-from .flow_analysis import ends, every, given, in_order, marked, steps, variable
+from .flow_analysis import ends, every, given, marked, steps, variable
 from .inequalities import Env, join, only
 from .inference import Core
 from .intervals import (
@@ -180,10 +180,24 @@ def check(checker, declaration: Core) -> None:
     ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
+    def walk_operands(values: list, cur: Env) -> None:
+        """The target can run the operands in any order, so what one of them changes isn't known for the others."""
+        moved = [(place, change) for place, each in enumerate(values) if (change := (
+            assigned_locals([each], checker.types), changes(checker.types, [each]))) != (set(), set())]
+        for index, each in enumerate(values):
+            others = [change for place, change in moved if place != index]
+            own = cur.copy() if others else cur
+            for local, fields in others:
+                own.drop(rooted(*local))
+                forget(own, fields)
+            walk_expr(each, own)
+        for _, (local, fields) in moved:
+            cur.drop(rooted(*local))
+            forget(cur, fields)
+
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
-            for each in node:
-                walk_expr(each, cur)
+            return walk_operands(node, cur)
         if not isinstance(node, Core) or node.values is None or node.feature.table:
             return
         walked[id(node)] = node
@@ -206,15 +220,9 @@ def check(checker, declaration: Core) -> None:
                         cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
                         forget(cur, changes(checker.types, sub_node))
             return
-        inside, first = [*zip(feat.parameters, node.values)], feat in (language.temporary, language.sequence)
-        if not first:
-            inside = in_order(node) + [each for each in inside if each[0].takes not in ("value", "Arguments")]
-        for _, each in inside:
-            walk_expr(each, cur)
-        if not first:  # an operand that ran before another one has the value from then, not what a variable has now
-            code = [each for _, each in inside]
-            cur.drop(rooted(*assigned_locals(code, checker.types)))
-            forget(cur, changes(checker.types, code))
+        operands = [each for each in node.values if isinstance(each, (Core, list))]
+        for each in [[one] for one in operands] if feat in (language.temporary, language.sequence) else [operands]:
+            walk_operands(each, cur)  # what these two are given first runs before the rest
         if feat.otherwise:
             lengths.check_index(checker, node, cur)
         if feat.callable in ("reference", "bound"):
