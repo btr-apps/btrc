@@ -10,6 +10,9 @@ from test_build import run_program
 from test_language import Case
 
 
+UI_ADVICE = "let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once"
+
+
 class Effects(Case):
     """@noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures."""
 
@@ -88,7 +91,7 @@ class Effects(Case):
             "Program.btrc:3:3: error E0136: '@raise' has effect 'throws', forbidden here (throws)",
             "D d = D();",
             before='class D {\n\t~D() {\n\t\tthrow Error("dtor");\n\t}\n}\n\n', corpus="Gallery")
-        # @realtime: constructor (allocates), @arenaAllocates, Console.print (blocks), try/catch allocating Error.
+        # @realtime: constructor (allocates), @arenaAllocates, Console.print (allocates), try/catch allocating Error.
         self.reports(
             "Program.btrc:6:10: error E0136: 'Box.Box' has effect 'allocates', forbidden here (allocates)",
             "bad();",
@@ -100,7 +103,7 @@ class Effects(Case):
             before="@arenaAllocates\nvoid scratch() {}\n@realtime\nvoid bad() {\n\tscratch();\n}\n\n",
             corpus="Gallery")
         self.reports(
-            "Program.btrc:3:2: error E0136: 'Console.print' has effect 'blocks', forbidden here (blocks)",
+            "Program.btrc:3:2: error E0136: 'Console.print' has effect 'allocates', forbidden here (allocates)",
             "bad();",
             before="@realtime\nvoid bad() {\n\tConsole.print(i64(1));\n}\n\n", corpus="Gallery")
         # @dsp: direct throw, constructor (allocates).
@@ -126,11 +129,11 @@ class Effects(Case):
             corpus="Gallery")
         # @ui forbids @blocking(...), also through what it calls. Console.print allocates, and a thread writes its lines.
         self.reports(
-            "Program.btrc:5:2: error E0136: 'ioWork' has effect 'blocks:io', forbidden here (blocks)",
+            f"Program.btrc:5:2: error E0136: 'ioWork' has effect 'blocks:io', forbidden here (blocks): {UI_ADVICE}",
             "bad();",
             before="@blocking(io)\nvoid ioWork() {}\n@ui\nvoid bad() {\n\tioWork();\n}\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:6:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > passOn",
+            f"Program.btrc:6:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > passOn: {UI_ADVICE}",
             "bad();",
             before='@blocking(io)\nvoid ioWork() {}\nvoid passOn() { ioWork(); }\n@ui\nvoid bad() {\n\tpassOn();\n}\n\n', corpus="Gallery")
         self.prints(["hi", "3", "true"], "good();", before='@ui\nvoid good() {\n\tConsole.print("hi");\n\ti64 three = 3;\n\tConsole.print(three);\n\tConsole.print(true);\n}\n\n')
@@ -147,7 +150,7 @@ class Effects(Case):
         leaf = "@blocking(gpuWait)\npublic void waitGpu() {}\n"
         mid = "import Gallery.Leaf;\n\npublic void step() {\n\twaitGpu();\n}\n"
         self.reports(
-            "Program.btrc:5:2: error E0136: 'tick' forbids 'blocks', reached 'blocks:gpuWait' via tick > step",
+            f"Program.btrc:5:2: error E0136: 'tick' forbids 'blocks', reached 'blocks:gpuWait' via tick > step: {UI_ADVICE}",
             "tick();",
             before="import Gallery.Mid;\n\n@ui\nvoid tick() {\n\tstep();\n}\n\n",
             corpus="Gallery", Leaf=leaf, Mid=mid)
@@ -191,7 +194,7 @@ class Name implements IHashable {
 	public string text;
 	public Name(string text) { self.text = text; }
 	public u64 hashCode() { return self.text.hashCode(); }
-	public bool equals(Name other) { return self.text == other.text; }
+	public bool operator ==(Name other) { return self.text == other.text; }
 }
 
 """
@@ -211,20 +214,19 @@ class Name implements IHashable {
             "calm();",
             before=before + "void slowlyNot() {}\n" + '@noThrow void calm() { quietly(() => { throw StateError("no"); }); }\n\n', corpus="Gallery")
         reached = "reached 'blocks:threadWait' via"
-        advice = "let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once"
         for code, expected in (
-                ("@ui void f() { run(() => slowly()); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
-                ("void f() { click(slowly); }", f"closure in 'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                ("@ui void f() { run(() => slowly()); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {UI_ADVICE}"),
+                ("void f() { click(slowly); }", f"closure in 'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {UI_ADVICE}"),
                 ("void f(IRun one) { click(one.go); }\ninterface IRun { void go(); }\n"
                  "class Slow implements IRun { public Slow() {} public void go() { slowly(); } }",
-                 f"closure in 'f' forbids 'blocks', {reached} f > IRun.go > Slow.go > slowly > Clock.waitMillis: {advice}"),
-                ("@ui void f() { run(slowly); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                 f"closure in 'f' forbids 'blocks', {reached} f > IRun.go > Slow.go > slowly > Clock.waitMillis: {UI_ADVICE}"),
+                ("@ui void f() { run(slowly); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {UI_ADVICE}"),
                 ("@ui void f() { twice((n) => slowly()); }",
-                 f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                 f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {UI_ADVICE}"),
                 ("@ui void f() { run(() => { run(() => { run(slowly); }); }); }",
-                 f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                 f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {UI_ADVICE}"),
                 ("@ui void f() { with(run); }",
-                 f"'f' forbids 'blocks', {reached} f > with > slowly > Clock.waitMillis: {advice}"),
+                 f"'f' forbids 'blocks', {reached} f > with > slowly > Clock.waitMillis: {UI_ADVICE}"),
                 ("@ui void f() { with((give) => give()); }", "'f' forbids 'blocks', reached unguaranteed call via f > ("),
                 ("@ui void f(Later later) { run(later.last); }",
                  "'f' forbids 'blocks', reached unguaranteed call via f > last"),
@@ -239,7 +241,7 @@ class Name implements IHashable {
                 self.assertEqual([each.partition(" error E0136: ")[2] for each in workspace.build().diagnostics], [expected])
 
     def test_a_generic_function_that_nothing_uses_can_use_a_list_or_a_set(self):
-        self.prints(["1"], "Console.print(1);", before="""
+        self.prints(["1"], "Console.print(i64(1));", before="""
             class Chosen {
                 private Set<u64> keys = Set<u64>();
                 public Chosen() {}
@@ -285,9 +287,9 @@ class Name implements IHashable {
             before="interface IFast { @realtime i64 f(); }\n"
                    "class Slow implements IFast { public i64 f() { return 1; } }\n\n",
             corpus="Gallery")
-        # E0137: what forbids the same as @realtime isn't realtime code.
+        # These three restrictions still allow unbounded loops.
         self.reports(
-            "Program.btrc:2:7: error E0137: 'f' must be '@realtime', as in 'IFast'",
+            "Program.btrc:2:7: error E0137: 'f' must keep effect restriction 'unboundedLoop' from 'IFast'",
             "Console.print(i64(1));",
             before="interface IFast { @realtime i64 f(); }\n"
                    "class Slow implements IFast { @noThrow @alloc(none) @ui public i64 f() { return 1; } }\n\n",
@@ -504,7 +506,7 @@ class Name implements IHashable {
             "Console.print(bad());",
             before="@noThrow\ni64 bad(i64 x = i64(10) / i64(0)) { return x; }\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo",
+            f"Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo: {UI_ADVICE}",
             "Console.print(badUi());",
             before='i64 doIo() { ioWork(); return 1; } @blocking(io) void ioWork() {}\n@ui\ni64 badUi(i64 x = doIo()) { return x; }\n\n',
             corpus="Gallery")
