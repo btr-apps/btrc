@@ -686,6 +686,8 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
          'Vector<string> v = [f"{counter.n} a long text that is not a literal"]; Atomic<i64> at = Atomic<i64>(0); VoidTask t = spawn(() => { at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { i64 n = v[0].length; } }); at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { v[0] = f"{i} a text of its own that is long"; } t.join();'),
     ),
     "RIGHT": (
+        ("a function that makes a text and an object of its own", "string says(Counter given) { Counter own = Counter(); own.n += 1; return f\"{given.n} {own.n}\"; } i64 bump(Counter given) { Counter().n += 1; return given.n; }",
+         "Task<string> t = spawn(() => says(counter)); Task<i64> u = spawn(() => bump(counter)); i64 n = counter.n; t.join(); u.join();"),
         ("a destructor that only reads what was given", "class Part { private Atomic<i64> ended; private Counter seen; public Part(Atomic<i64> ended, Counter seen) { self.ended = ended; self.seen = seen; } ~Part() { self.ended.add(self.seen.n); } } class Whole { private Part e; public Whole(Part e) { self.e = e; } }",
          "Atomic<i64> ended = Atomic<i64>(0); VoidTask t = spawn(() => { Vector<Part> all = [Part(ended, counter)]; Whole o = Whole(all[0]); all.clear(); }); i64 n = counter.n; t.join();"),
         ("a destructor that writes when the task has ended", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
