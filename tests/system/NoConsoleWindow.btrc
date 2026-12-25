@@ -1,6 +1,6 @@
 //! The other systems have no console windows.
 
-import Library.System.Process;
+import Library.System.{Process, Signal};
 
 bool hasConsoleWindow() {
 	return false;
@@ -8,7 +8,8 @@ bool hasConsoleWindow() {
 
 void leaveConsole() {}
 
-/// Sends this program what Ctrl-C sends it.
-void interruptOneself() {
-	Process.run("kill", ["-INT", f"{Process.pid()}"]);
+/// Asks this program to end, and returns the signal. It isn't that of Ctrl-C, which a shell turns off for what it starts in the background.
+Signal askOneselfToEnd() {
+	Process.run("kill", ["-TERM", f"{Process.pid()}"]);
+	return Signal.SIGTERM;
 }

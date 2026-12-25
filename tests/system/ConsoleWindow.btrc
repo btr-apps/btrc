@@ -1,5 +1,6 @@
 //! The console window of this program, which only Windows has.
 
+import Library.System.Signal;
 import SystemChecks.RawConsole;
 
 bool hasConsoleWindow() {
@@ -10,11 +11,12 @@ void leaveConsole() {
 	FreeConsole();
 }
 
-/// Sends this program Ctrl-C, in a console of its own, so that no other program gets it.
-void interruptOneself() {
+/// Sends this program Ctrl-C, in a console of its own, so that no other program gets it, and returns the signal that stands for it.
+Signal askOneselfToEnd() {
 	try {
 		FreeConsole();
 	} catch (PlatformError none) {}
 	AllocConsole();
 	GenerateConsoleCtrlEvent(u32(CTRL_C_EVENT()), 0);
+	return Signal.SIGINT;
 }

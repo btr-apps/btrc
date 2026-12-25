@@ -20,13 +20,12 @@ string refusal(Vector<Signal>? signals) {
 	}
 }
 
-/// Sends itself Ctrl-C, first with a listener, then without one.
+/// Asks itself to end, first with a listener, then without one.
 public i32 signalChild(string own) {
 	SignalListener signals = SignalListener();
 	try {
-		interruptOneself();
-		Signal? first = signals.next(timeoutMs = LONG_MILLIS);
-		Console.print(first == Signal.SIGINT ? "interrupted" : "nothing came");
+		Signal sent = askOneselfToEnd();
+		Console.print(signals.next(timeoutMs = LONG_MILLIS) == sent ? "asked" : "nothing came");
 		i64 began = Clock.monotonicMillis();
 		Signal? second = signals.next(timeoutMs = 50);
 		Console.print(second == null && Clock.monotonicMillis() - began >= 50 ? "once" : "again, or too early");
@@ -34,7 +33,7 @@ public i32 signalChild(string own) {
 		// A program that this one starts gets its signals as ever.
 		ChildProcess below = Process.spawn(own, ["sleep", f"{LONG_MILLIS}"]);
 		try {
-			below.kill(Signal.SIGINT);
+			below.kill(Signal.SIGTERM);
 			Console.print(below.wait());
 		} finally {
 			below.close();
@@ -45,7 +44,7 @@ public i32 signalChild(string own) {
 	Console.print(refusal([Signal.SIGKILL]));
 	Console.print(refusal([Signal.SIGTERM]));
 	ConsoleOutput.flush();
-	interruptOneself();
+	askOneselfToEnd();
 	Clock.sleepMillis(i64(LONG_MILLIS));
 	Console.print("still there");
 	return 0;
@@ -54,6 +53,6 @@ public i32 signalChild(string own) {
 public void checkSignals(Checks check, string own) {
 	ProcessOutput child = Process.run(own, ["signals"], timeoutMs = LONG_MILLIS * 5);
 	string got = child.stdout.replace("\r", "").trim().replace("\n", ", ");
-	check.that(got == "interrupted, once, another is open, 130, not that signal, nothing", f"signals: {got} {child.stderr}");
-	check.that(!child.isSuccess, "without a listener, Ctrl-C ends the program");
+	check.that(got == "asked, once, another is open, 143, not that signal, nothing", f"signals: {got} {child.stderr}");
+	check.that(!child.isSuccess, "without a listener, the request ends the program");
 }

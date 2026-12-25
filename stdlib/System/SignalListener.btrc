@@ -19,7 +19,7 @@ import Library.System.SignalBackend;
 /// 	SignalListener signals = SignalListener([Signal.SIGTERM]);
 /// 	try {
 /// 		Process.run("kill", [f"{Process.pid()}"]);
-/// 		Console.print(signals.next()); // => Signal.SIGTERM
+/// 		Console.print(signals.next() == Signal.SIGTERM); // => true
 /// 		Console.print(signals.next(timeoutMs = 10) == null); // => true
 /// 	} finally {
 /// 		signals.close();
