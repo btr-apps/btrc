@@ -24,7 +24,10 @@ const i64 SLOT_FULL = 2;
 /// 		}
 /// 	});
 /// 	adding.join();
-/// 	Console.print(slot.tryTake()?.length); // => 3
+/// 	Vector<i64>? result = slot.tryTake();
+/// 	if (result != null) {
+/// 		Console.print(result.length); // => 3
+/// 	}
 /// }
 /// ```
 ///
