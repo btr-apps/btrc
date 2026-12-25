@@ -22,6 +22,10 @@ class Structs:
     def _leaf(self, ref: RawTypeRef) -> RawTypeRef:
         return resolve_alias(ref, self.unit, self.conv, lambda _raw, _tag="": False)
 
+    def _known(self, ref: RawTypeRef) -> dict[str, str]:
+        """What a convention or the manifest says of a type, or of the type that a pointer goes to."""
+        return self.conv.type_maps.get(format_c_abi(ref.base, ref.c_tag, ""), {})
+
     def struct(self, ref: RawTypeRef) -> dict | None:
         """The entry of a struct's type, or None for a type that is something else or has a field that no number is."""
         known = (self.unit.tags if ref.c_tag else self.unit.types).get(ref.base)
@@ -45,8 +49,7 @@ class Structs:
         ref = self._leaf(declared)
         if not name or ref.pointers or ref.array_len is not None or ref.fn_ptr is not None:
             return None
-        known = {} if ref.c_tag else self.conv.type_maps.get(ref.raw, {})
-        made = known.get("to") or enum_scalar(ref, self.conv, self.unit)
+        made = self._known(ref).get("to") or enum_scalar(ref, self.conv, self.unit)
         if not made and (inner := self.struct(ref)) is not None:
             made = inner["name"]
         c_type = made and in_c(self.conv, self.unit, declared, {}, partial(self.cls.surf.part, "module"))
@@ -55,7 +58,7 @@ class Structs:
     def of_function(self, fn, said: dict[str, str]) -> None:
         for name, declared in [("", fn.result), *((each.name, each.type) for each in fn.params)]:
             ref = self._leaf(declared)
-            known = ref.base in self.conv.type_maps or self.cls.has_handle(ref) or self.cls.has_handle(declared)
+            known = self._known(ref) or self.cls.has_handle(ref) or self.cls.has_handle(declared)
             if not known and ref.pointers < 2 and ref.array_len is None and ref.fn_ptr is None and said.get(
                     name, "") in LEFT_TO_C:
                 self.struct(ref)

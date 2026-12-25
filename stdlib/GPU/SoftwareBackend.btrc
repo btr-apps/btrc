@@ -129,9 +129,6 @@ SoftwareTextureData makeSoftwareTexture(GpuTextureDesc desc, i64 rowPitchAlignme
 
 /// Deterministic CPU software reference GPU backend implementing `IGpuBackend`.
 public class SoftwareGpuBackend implements IGpuBackend {
-	public const GpuBackendKind kind;
-	public const GpuLimits limits;
-	public const GpuResourceTable resources;
 	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
 	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
 	Map<Handle<GpuSampler>, SamplerDesc> samplers;
@@ -170,7 +167,10 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.finishTimes = FinishTimes();
 	}
 
+	@realtime public GpuBackendKind kind { get; private set; }
 	@realtime public bool isClosed { get; private set; } = false;
+	@realtime public GpuLimits limits { get; private set; }
+	@realtime public GpuResourceTable resources { get; private set; }
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		return everyFormatSupport(format);
 	}
