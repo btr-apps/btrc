@@ -38,7 +38,7 @@ symbols = [
 	"NSProcessInfo.processInfo",
 	"NSProcessInfo.processName",
 	"NSProcessInfo.hostName",
-	"NSProcessInfo.lowPowerModeEnabled",
+	"NSProcessInfo.isLowPowerModeEnabled",
 ]
 
 [native.bindings.overrides.dispatch_queue_create]

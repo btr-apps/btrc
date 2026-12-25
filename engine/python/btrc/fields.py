@@ -111,7 +111,7 @@ def harmless(run, path: str):
     there too, with a "<"."""
     language = run.language
     table, parsed = yield [("table",), ("parse", path)]
-    if parsed is None:
+    if parsed is None or parsed["diagnostics"]:
         return []
     declared = parsed.get("declarations", ())  # none where the module doesn't parse
     cases = [f"{made['name']}.{case}" for each in declared if (made := each["declares"]).get("underlying")

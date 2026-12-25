@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, effects, layout, lengths, lowering
+from . import arguments, closures, effects, layout, lengths, lowering, parts
 from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -249,6 +249,8 @@ class Checker(Flow):
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, retry, index = core.feature, [], [], 0
+        if function is not None and function.get("test") and core.word.expansion.feature is None:
+            raise CheckError(core.word, "E0115", f"'{function['name']}' is a test, so no code can call it")
         if feature.variadic is not None:
             self.setup_variadic(core)
         try:
@@ -275,6 +277,11 @@ class Checker(Flow):
                     if parameter.has("place"):
                         core.values[index] = arguments.place_of(self, core, parameter)
                         continue
+                    if parameter.has("typeName") or parameter.has("parts"):
+                        core.values[index] = parts.filled(self, core, parameter)
+                        continue
+                    if parameter.has("tests"):
+                        value = core.values[index] = parts.listed(self, core, parameter)
                     if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)

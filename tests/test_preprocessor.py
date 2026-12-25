@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from header_text import HeaderReader  # noqa: E402
 from test_interop_safety import Interop  # noqa: E402
 
 from btrc import bind_c, bind_pp, bind_scan, conventions, loader  # noqa: E402
@@ -50,7 +51,7 @@ def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type
         convention = dataclasses.replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
     known = bind_pp.Source(convention, bind_pp.includes(convention, files)).macros
     wanted = {name for name, (params, _, header, _) in known.items() if params is None and header}
-    return bind_c.read_files(convention, files, wanted, set(), [], type_ranges).unit
+    return bind_c.read_files(convention, files, wanted, set(), [], type_ranges, "bool").unit
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,
@@ -187,7 +188,7 @@ class ThisSystem(unittest.TestCase):
             (Path(folder).resolve() / "own.h").write_text(header)
             convention = in_folders(self.conventions["posix"], [Path(folder).resolve()])
             with self.assertRaises(conventions.BindingError) as caught:
-                bind_c.read_files(convention, [("own.h", True, "")], {"a"}, set(), [])
+                bind_c.read_files(convention, [("own.h", True, "")], {"a"}, set(), [], {}, "bool")
             return str(caught.exception)
 
     def test_a_condition_that_the_compiler_refuses(self):
@@ -309,7 +310,7 @@ class ValuesOfMacros(unittest.TestCase):
         ranges = {name: (each.lowest, each.highest) for name, each in language.types.items()
                   if type(each.lowest) is int and type(each.highest) is int}
         convention = conventions.load_conventions(language)["posix"]
-        return lambda: bind_c.CReader(convention, ranges)
+        return lambda: HeaderReader(convention, ranges)
 
     @staticmethod
     def header(random_: random.Random, number: int) -> str:
@@ -356,7 +357,7 @@ class ValuesOfMacros(unittest.TestCase):
         reader = self.readers()()
         reader.read_text("typedef int word_t __attribute__ ((__mode__ (__word__)));\ntypedef unsigned int __attribute__((mode(HI))) half_t;\n"
                          "typedef float quarter_t __attribute__((mode(HF)));\nint next(int mode);\n")
-        self.assertEqual({"word_t": "long", "half_t": "unsigned short", "quarter_t": "unbindable"},
+        self.assertEqual({"word_t": "long", "half_t": "unsigned short", "quarter_t": "HF float"},
                          {name: each.target.raw if each.target else each.kind for name, each in reader.unit.types.items()})
 
     def test_a_value_lasts_until_a_macro_that_it_uses_changes(self):
