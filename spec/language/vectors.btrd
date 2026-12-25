@@ -493,7 +493,8 @@ u32 gpuVertexIndex();
 @irreducible("Gpu.instanceIndex()") @contextual("Gpu", "instanceIndex") @effect(gpuVertexOnly)
 u32 gpuInstanceIndex();
 
-/// Fragment screen-space position inside a `@gpu(pixel)` shader.
+/// Where the pixel of a `@gpu(pixel)` shader is: the middle of it in pixels from the top left, its depth from 0 to 1, and one
+/// divided by the `w` that the vertices have there.
 @irreducible("Gpu.pixelPosition()") @contextual("Gpu", "pixelPosition") @effect(gpuPixelOnly)
 Vec4<f32> gpuPixelPosition();
 

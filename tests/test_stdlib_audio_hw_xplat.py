@@ -56,10 +56,7 @@ import Library.Hardware.Usb;
 
 class SilentCallback implements IAudioCallback {
 \t@dsp public void process(AudioBlock block) {
-\t\tVector<MemoryRange<f32>> outputs = block.outputs;
-\t\tfor (i64 c = 0; c < outputs.length; c += 1) {
-\t\t\toutputs[c].tryFillRange(0.0, 0, block.frames);
-\t\t}
+\t\tfor output in block.outputs { output.tryFillRange(0.0, 0, block.frames); }
 \t}
 }
 
