@@ -105,7 +105,7 @@ class AlsaDevices {
 
 	AlsaDevices() {}
 
-	/// Opens the devices of `request`. When it throws, `close` closes the ones that are open.
+	/// Opens the devices of `request`.
 	void open(DeviceRequest request) {
 		f64 rate = request.sampleRate;
 		i64 frames = request.bufferFrames > 0 ? request.bufferFrames : i64(rate) / ALSA_USUAL_BLOCKS_PER_SECOND;
@@ -144,18 +144,10 @@ class AlsaDevices {
 		self.bufferFrames = plays.bufferFrames;
 	}
 
-	/// Closes the PCMs. The thread that used them must have ended.
+	/// Lets go of the PCMs, which close once no thread uses them.
 	@noThrow void close() {
-		AlsaPcm? output = self.output;
-		AlsaPcm? input = self.input;
 		self.output = null;
 		self.input = null;
-		if (output != null) {
-			output.close();
-		}
-		if (input != null) {
-			input.close();
-		}
 	}
 }
 
@@ -176,18 +168,15 @@ class AlsaPump {
 	private const i64 bufferFrames;
 	private const DeviceCallback callback;
 	private const AlsaRun wish;
-	/// What a short write left over.
-	private const MemoryRange<u8> unsent;
 	private const LinuxAudioClock clock = LinuxAudioClock();
 
-	AlsaPump(AlsaPcm? output, AlsaPcm? input, DeviceFormat format, i64 bufferFrames, DeviceCallback callback, AlsaRun wish) {
+	@noThrow AlsaPump(AlsaPcm? output, AlsaPcm? input, DeviceFormat format, i64 bufferFrames, DeviceCallback callback, AlsaRun wish) {
 		self.output = output;
 		self.input = input;
 		self.format = format;
 		self.bufferFrames = bufferFrames;
 		self.callback = callback;
 		self.wish = wish;
-		self.unsent = MemoryRange.allocate<u8>(format.bufferFrames * format.outputChannels * 4);
 	}
 
 	/// Starts the PCMs, or starts them again. A duplex stream first queues silence, so that the output has something to
@@ -241,8 +230,7 @@ class AlsaPump {
 		i64 done = snd_pcm_writei(pcm, samples, u64(frames));
 		// A signal can cut a write short.
 		while (done >= 0 && done < frames && self.wish.isWanted.get(MemoryOrder.Acquire)) {
-			self.unsent.tryCopyRange(0, samples, done * stride, (frames - done) * stride);
-			i64 more = snd_pcm_writei(pcm, self.unsent, u64(frames - done));
+			i64 more = snd_pcm_writei(pcm, samples.subrange(done * stride, (frames - done) * stride), u64(frames - done));
 			if (more < 0) {
 				return more;
 			}
@@ -291,7 +279,7 @@ class AlsaPump {
 	}
 
 	/// Moves blocks until the stream is stopped, or returns `false` when the device is gone.
-	bool run() {
+	private bool runBlocks() {
 		bool alive = self.begin();
 		while (alive && self.wish.isWanted.get(MemoryOrder.Acquire)) {
 			alive = self.runBlock();
@@ -306,6 +294,15 @@ class AlsaPump {
 		}
 		return alive;
 	}
+
+	/// Does the same, and an error means that the device is gone as well.
+	@noThrow bool run() {
+		try {
+			return self.runBlocks();
+		} catch (IError closed) {
+			return false;
+		}
+	}
 }
 
 /// Body of a stream's thread. It takes the callback out of `slot` and puts it back at the end, also when the device is gone.
@@ -316,11 +313,7 @@ class AlsaPump {
 	if (callback == null) {
 		return;
 	}
-	bool alive = false;
-	try {
-		alive = AlsaPump(output, input, format, bufferFrames, callback, wish).run();
-	} catch (IError closed) {}
-	if (!alive) {
+	if (!AlsaPump(output, input, format, bufferFrames, callback, wish).run()) {
 		isGone.set(true, MemoryOrder.Release);
 	}
 	slot.tryPut(callback);
@@ -413,9 +406,8 @@ public class AlsaBackend implements IAudioDeviceBackend {
 
 	/// What one direction of the PCM `id` offers, or `null` when another stream has it now.
 	private static AudioDeviceChannels? probe(string id, bool isInput) {
-		AlsaPcm? pcm = null;
 		try {
-			pcm = snd_pcm_open(id, isInput ? i32(SND_PCM_STREAM_CAPTURE()) : i32(SND_PCM_STREAM_PLAYBACK()), i32(SND_PCM_NONBLOCK()));
+			AlsaPcm? pcm = snd_pcm_open(id, isInput ? i32(SND_PCM_STREAM_CAPTURE()) : i32(SND_PCM_STREAM_PLAYBACK()), i32(SND_PCM_NONBLOCK()));
 			AlsaHwParams? hw = snd_pcm_hw_params_malloc();
 			if (pcm == null || hw == null) {
 				return null;
@@ -437,10 +429,6 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			return AudioDeviceChannels(AudioDeviceChannels.numbered(i64(channels)), rates, f64(rate), usual, shortest, longest, id == alsaDefault(), AlsaBackend.positions(pcm, hw, i64(channels)));
 		} catch (IError unavailable) {
 			return null;
-		} finally {
-			if (pcm != null) {
-				pcm.close();
-			}
 		}
 	}
 
@@ -555,10 +543,8 @@ public class AlsaBackend implements IAudioDeviceBackend {
 		try {
 			devices.open(request);
 		} catch (AudioUnsupportedError e) {
-			devices.close();
 			throw e;
 		} catch (IError e) {
-			devices.close();
 			AudioDevice? device = request.output || request.input;
 			throw StateError(f"ALSA can't open the audio device '{device == null ? "" : device.name}': {e.message()}");
 		}

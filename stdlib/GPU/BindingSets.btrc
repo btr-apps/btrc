@@ -3,6 +3,7 @@
 //! Binding a resource only notes its handle. A draw whose pipeline reads a changed slot looks for a set with these
 //! resources, and the backend writes one only if there is none. So an equal frame writes no set.
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.GPU.Device;
 import Library.GPU.RenderPassDesc;
@@ -66,8 +67,7 @@ class GpuSetTable {
 	private i64 chainOf(Vector<u64> words, i64 from) {
 		u64 hash = 0;
 		for (i64 i = 0; i < self.keyLength; i += 1) {
-			hash = (hash ^ words[from + i]) * 0x9E3779B97F4A7C15;
-			hash ^= hash >> 32;
+			hash = Hash.combine(hash, words[from + i]);
 		}
 		return i64(hash & u64(self.heads.length - 1));
 	}

@@ -9,10 +9,6 @@ import Library.Core.Vector;
 /// Bucketed pool of power-of-two sized `MemoryRange<u8>` buffers with a retained-bytes cap.
 public class BufferPool {
 	i64 maxBytes;
-	i64 retained = 0;
-	i64 idleCount = 0;
-	i64 hits = 0;
-	i64 misses = 0;
 	/// The idle buffers of 64 bytes, of 128 bytes, and so on.
 	Vector<Vector<MemoryRange<u8>>> buckets;
 
@@ -29,16 +25,16 @@ public class BufferPool {
 	}
 
 	/// Total bytes currently retained idle in the pool.
-	@inline @realtime @range(min = 0) public i64 retainedBytes { get => self.retained; }
+	@realtime @range(min = 0) public i64 retainedBytes { get; private set; } = 0;
 
 	/// Total idle buffers currently pooled.
-	@inline @realtime @range(min = 0) public i64 length { get => self.idleCount; }
+	@realtime @range(min = 0) public i64 length { get; private set; } = 0;
 
 	/// Number of `acquire` calls satisfied by reusing a pooled buffer.
-	@inline @realtime @range(min = 0) public i64 reuseHits { get => self.hits; }
+	@realtime @range(min = 0) public i64 reuseHits { get; private set; } = 0;
 
 	/// Number of `acquire` calls that allocated a fresh buffer.
-	@inline @realtime @range(min = 0) public i64 allocations { get => self.misses; }
+	@realtime @range(min = 0) public i64 allocations { get; private set; } = 0;
 
 	private static (i64, i64) bucketFor(i64 minBytes) {
 		if (minBytes <= 64) {
@@ -68,17 +64,17 @@ public class BufferPool {
 		}
 		var (idx, size) = BufferPool.bucketFor(minBytes);
 		if (idx < 0) {
-			self.misses += 1;
+			self.allocations += 1;
 			return MemoryRange.allocate<u8>(size);
 		}
 		MemoryRange<u8>? recycled = self.buckets[idx].pop();
 		if (recycled != null) {
-			self.retained -= recycled.length;
-			self.idleCount -= 1;
-			self.hits += 1;
+			self.retainedBytes -= recycled.length;
+			self.length -= 1;
+			self.reuseHits += 1;
 			return recycled;
 		}
-		self.misses += 1;
+		self.allocations += 1;
 		return MemoryRange.allocate<u8>(size);
 	}
 
@@ -100,12 +96,12 @@ public class BufferPool {
 				throw StateError("BufferPool: double release of buffer");
 			}
 		}
-		if (buf.length > self.maxBytes - self.retained) {
+		if (buf.length > self.maxBytes - self.retainedBytes) {
 			return false;
 		}
 		bucket.push(buf);
-		self.retained += buf.length;
-		self.idleCount += 1;
+		self.retainedBytes += buf.length;
+		self.length += 1;
 		return true;
 	}
 
@@ -114,7 +110,7 @@ public class BufferPool {
 		for bucket in self.buckets {
 			bucket.clear();
 		}
-		self.retained = 0;
-		self.idleCount = 0;
+		self.retainedBytes = 0;
+		self.length = 0;
 	}
 }

@@ -94,11 +94,6 @@ public struct Quaternion implements IFormattable {
 		return Quaternion(-self.xyzw.x, -self.xyzw.y, -self.xyzw.z, self.xyzw.w);
 	}
 
-	/// The same rotation with the length 1, after an assignment to `xyzw`.
-	@inline @realtime public Quaternion normalized() {
-		return Quaternion.fromVec4(self.xyzw);
-	}
-
 	/// Rotates `v`. One that isn't finite gives 0.
 	@inline @realtime public f32x3 rotate(f32x3 v) {
 		if (!isFiniteVec3(v)) {
@@ -145,7 +140,7 @@ public struct Quaternion implements IFormattable {
 		f64 theta = Math.acos(Math.clamp(cosTheta, -1.0, 1.0));
 		f64 sinTheta = Math.sin(theta);
 		if (Math.absFloat(sinTheta) <= QUATERNION_EPSILON) {
-			return a.normalized();
+			return a;
 		}
 		f32 s0 = f32(Math.sin((1.0 - alpha) * theta) / sinTheta);
 		f32 s1 = f32(Math.sin(alpha * theta) / sinTheta);

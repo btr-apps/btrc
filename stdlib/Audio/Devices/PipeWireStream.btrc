@@ -480,13 +480,9 @@ class PipeWireLink {
 		pw_stream_connect(made, i32(self.isInput ? SPA_DIRECTION_INPUT() : SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), i32(all), formats, 1);
 	}
 
-	/// Removes the node, which waits for the data thread. Call it under the connection's lock.
-	@noThrow void dispose() {
-		PwStream? ending = self.stream;
+	/// Removes the node, which waits for the data thread. Call it under the connection's lock, when nothing else has `stream`.
+	@noThrow private void dispose() {
 		self.stream = null;
-		if (ending != null) {
-			ending.close();
-		}
 		self.process.close();
 		self.changed.close();
 	}
@@ -558,8 +554,8 @@ class PipeWireNodes {
 		return takeBack(self.slot);
 	}
 
-	/// Waits until some cycles were alike.
-	void settle() {
+	/// Waits until some cycles were alike, and says what the devices of `request` run with.
+	DeviceFormat settle(DeviceRequest request) {
 		for (i64 waited = 0; self.steadyCycles.get(MemoryOrder.Acquire) < PIPEWIRE_STEADY_CYCLES; waited += PIPEWIRE_STEP_MS) {
 			if (self.areGone) {
 				string reason = self.fate.takeReason();
@@ -570,6 +566,15 @@ class PipeWireNodes {
 			}
 			Clock.sleepMillis(PIPEWIRE_STEP_MS);
 		}
+		PipeWireCycle? cycle = self.takeCycle();
+		if (cycle == null) {
+			throw StateError("the stream has no cycle");
+		}
+		i64 inputLatency = request.input == null ? 0 : cycle.records.latency;
+		i64 outputLatency = request.output == null ? 0 : cycle.plays.latency;
+		// Other programs can make the cycle as long as PipeWire's buffers are.
+		i64 longest = Math.max(cycle.room, cycle.frames);
+		return DeviceFormat(request.sampleRate, f64(cycle.graphRate), cycle.inputChannels, cycle.outputChannels, cycle.frames, longest, inputLatency, outputLatency);
 	}
 
 	bool areGone { get => self.fate.hasEnded || self.connection.isBroken; }
@@ -596,12 +601,13 @@ class PipeWireNodes {
 		self.takeCycle();
 		try {
 			self.connection.lock();
+			self.output = null;
+			self.input = null;
 			// The input's node goes first, since its calls start the output's.
-			for (i64 i = self.links.length - 1; i >= 0; i -= 1) {
-				self.links[i].dispose();
+			while (self.links.length > 0) {
+				self.links.pop();
 			}
 			self.connection.unlock();
-			self.links.clear();
 		} catch (IError connectionIsGone) {}
 	}
 }
@@ -631,30 +637,21 @@ class PipeWireStream extends DeviceStream {
 			throw InvalidArgumentError("PipeWire: a stream needs an output or an input");
 		}
 		PipeWireNodes nodes = PipeWireNodes(graph.connection);
+		DeviceFormat format = DeviceFormat();
 		bool isUrgent = false;
 		try {
 			nodes.connect(core, request);
-			nodes.settle();
+			format = nodes.settle(request);
 			isUrgent = graph.connection.hasRealtimePriority();
 			nodes.setActive(false);
 		} catch (IError e) {
 			nodes.end();
 			throw StateError(f"PipeWire can't open the audio device '{first.name}': {e.message()}");
 		}
-		PipeWireCycle? cycle = nodes.takeCycle();
-		if (cycle == null) {
-			throw StateError("PipeWire: the stream has no cycle");
-		}
-		f64 graphRate = f64(cycle.graphRate);
-		if (request.exclusive && graphRate != request.sampleRate) {
+		if (request.exclusive && format.deviceRate != request.sampleRate) {
 			nodes.end();
-			throw InvalidArgumentError(f"PipeWire runs the audio device '{first.name}' at {graphRate} Hz, and {request.sampleRate} Hz was asked for");
+			throw InvalidArgumentError(f"PipeWire runs the audio device '{first.name}' at {format.deviceRate} Hz, and {request.sampleRate} Hz was asked for");
 		}
-		i64 inputLatency = request.input == null ? 0 : cycle.records.latency;
-		i64 outputLatency = request.output == null ? 0 : cycle.plays.latency;
-		// Other programs can make the cycle as long as PipeWire's buffers are.
-		i64 longest = Math.max(cycle.room, cycle.frames);
-		DeviceFormat format = DeviceFormat(request.sampleRate, graphRate, cycle.inputChannels, cycle.outputChannels, cycle.frames, longest, inputLatency, outputLatency);
 		return PipeWireStream(graph, nodes, format, isUrgent);
 	}
 

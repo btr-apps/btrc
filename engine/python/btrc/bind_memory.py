@@ -109,7 +109,7 @@ def emit_handle_class(surf: Surface, h: HandleSpec, hlp_fn, float_types: frozens
     extra = (surf.part("handle", "rawGetter").format(send=send, raw_type=h.raw_type, name=h.name)
              + surf.part("handle", "rawRtGetter").format(send=send, raw_type=h.raw_type,
                                                          zero=brep.zero_literal(surf, h.raw_type, float_types))
-             + (surf.part("handle", "rawAddrMethod") if is_ptr else "")
+             + (surf.part("handle", "rawAddrMethod").format(send=send) if is_ptr else "")
              + "".join(surf.part("handle", k) for k in HANDLE_METHODS.get(h.memory, ())))
     if h.ownership == "unique":
         extra += surf.part("handle", "consumeClosesMethod" if h.closes else "consumeMethod").format(

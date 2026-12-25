@@ -228,7 +228,7 @@ def extract_doc(source: str, line: int) -> str:
     while idx >= 0:
         stripped = lines[idx].strip()
         if stripped.startswith("///"):
-            acc.append(stripped[3:].lstrip())
+            acc.append(stripped[3:].removeprefix(" "))
             idx -= 1
         elif stripped.startswith("@") and not acc:
             idx -= 1

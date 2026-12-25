@@ -112,7 +112,7 @@ class AAudioDeviceStream extends DeviceStream {
 	AAudioLoss loss;
 	bool isRunning = false;
 
-	AAudioDeviceStream(@closes AAudioStreamHandle stream, @closes AAudioDataCallback blocks, @closes AAudioErrorCallback errors, DeviceFormat format, AtomicSlot<AAudioRun> slot, AAudioLoss loss) {
+	AAudioDeviceStream(AAudioStreamHandle stream, @closes AAudioDataCallback blocks, @closes AAudioErrorCallback errors, DeviceFormat format, AtomicSlot<AAudioRun> slot, AAudioLoss loss) {
 		super(format);
 		self.stream = stream;
 		self.blocks = blocks;
@@ -156,15 +156,10 @@ class AAudioDeviceStream extends DeviceStream {
 		return run.callback;
 	}
 
-	/// Closes the stream before its callbacks.
+	/// Closes the stream before its callbacks. After `stop` nothing else has it.
 	@noThrow private void dispose() {
-		AAudioStreamHandle? stream = self.stream;
-		if (stream == null) {
-			return;
-		}
 		self.stop();
 		self.stream = null;
-		stream.close();
 		AAudioDataCallback? blocks = self.blocks;
 		self.blocks = null;
 		if (blocks != null) {
@@ -187,12 +182,6 @@ struct AAudioKnownDevice {
 	string id;
 	string name;
 	i32 number;
-
-	AAudioKnownDevice(string id, string name, i32 number) {
-		self.id = id;
-		self.name = name;
-		self.number = number;
-	}
 }
 
 /// Native Android backend.
@@ -291,15 +280,11 @@ class AAudioBackend implements IAudioDeviceBackend {
 			if (probe == null) {
 				return AudioDeviceChannels.none();
 			}
-			try {
-				Vector<f64> rates = [f64(AAudioStream_getSampleRate(probe))];
-				i64 burst = i64(AAudioStream_getFramesPerBurst(probe));
-				i64 capacity = i64(AAudioStream_getBufferCapacityInFrames(probe));
-				i64 count = i64(AAudioStream_getChannelCount(probe));
-				return AudioDeviceChannels(AudioDeviceChannels.numbered(count), rates, rates[0], burst, burst, Math.max(burst, capacity / 4), isDefault, AAudioBackend.positions(count));
-			} finally {
-				probe.close();
-			}
+			Vector<f64> rates = [f64(AAudioStream_getSampleRate(probe))];
+			i64 burst = i64(AAudioStream_getFramesPerBurst(probe));
+			i64 capacity = i64(AAudioStream_getBufferCapacityInFrames(probe));
+			i64 count = i64(AAudioStream_getChannelCount(probe));
+			return AudioDeviceChannels(AudioDeviceChannels.numbered(count), rates, rates[0], burst, burst, Math.max(burst, capacity / 4), isDefault, AAudioBackend.positions(count));
 		} catch (IError unavailable) {
 			return AudioDeviceChannels.none();
 		}
@@ -387,13 +372,13 @@ class AAudioBackend implements IAudioDeviceBackend {
 				format = AAudioBackend.settle(stream, wanted, name, exclusive);
 			}
 		} catch (IError notOpened) {
-			stream?.close();
+			stream = null;
 			errors?.close();
 			blocks.close();
 			throw notOpened;
 		}
 		if (stream == null || errors == null) {
-			stream?.close();
+			stream = null;
 			errors?.close();
 			blocks.close();
 			throw StateError("AAudio returned no stream");

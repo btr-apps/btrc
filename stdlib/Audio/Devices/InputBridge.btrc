@@ -135,7 +135,7 @@ class InputBridge {
 		self.isPlaying = false;
 		self.listened = 0;
 		self.correction = 0.0;
-		self.nextInputTime = 0;
+		self.inputTime = 0;
 	}
 
 	/// Frames of the output that the bridge adds between the microphone and the callback when both devices are on time, for
@@ -147,7 +147,7 @@ class InputBridge {
 	}
 
 	/// When the first frame of the last `take` passed the microphone, or zero when it was silence.
-	@inline @dsp i64 inputTime { get => self.nextInputTime; }
+	@dsp i64 inputTime { get; private set; } = 0;
 
 	/// Fills `frames` packed frames, of which the first passes the speaker at `time`, and it's `now`.
 	@dsp void take(MemoryRange<f32> packed, i64 frames, i64 now, i64 time) {
@@ -166,11 +166,11 @@ class InputBridge {
 			self.isPlaying = self.begin(heard, frames);
 		}
 		if (!self.isPlaying) {
-			self.nextInputTime = 0;
+			self.inputTime = 0;
 			packed.tryFillRange(0.0, 0, frames * self.channels);
 			return;
 		}
-		self.nextInputTime = self.lastInputTime.nanoseconds + i64((self.position - f64(self.lastInputTime.frame)) * 1000000000.0 / self.inputRate);
+		self.inputTime = self.lastInputTime.nanoseconds + i64((self.position - f64(self.lastInputTime.frame)) * 1000000000.0 / self.inputRate);
 		for (i64 i = 0; i < frames; i += 1) {
 			self.ring.pass(self.resampler.needed, self.resampler);
 			self.resampler.pull(packed, i);

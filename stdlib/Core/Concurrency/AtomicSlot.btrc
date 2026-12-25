@@ -1,6 +1,6 @@
 //! AtomicSlot: a place for one object that two threads hand to each other, of which neither ever waits.
 
-import Library.Core.Concurrency.{Atomic, Slot};
+import Library.Core.Concurrency.Atomic;
 
 /// What the state of a slot says: that it's empty, that a thread is putting an object in or taking it out, or that it's full.
 const i64 SLOT_EMPTY = 0;
@@ -31,7 +31,7 @@ const i64 SLOT_FULL = 2;
 /// A thread that finds the slot empty does without the object: that is how one that may wait keeps a realtime thread out of it.
 /// `Slot` is for code that a mutex guards already, and `BlockingQueue` for threads that sleep until there is something.
 public class AtomicSlot<T> {
-	private const Slot<T> slot = Slot<T>();
+	private T? item = null;
 	private const Atomic<i64> state = Atomic<i64>(SLOT_EMPTY);
 
 	/// An empty slot.
@@ -42,7 +42,7 @@ public class AtomicSlot<T> {
 		if (!self.state.trySet(SLOT_EMPTY, SLOT_BUSY, MemoryOrder.AcquireRelease)) {
 			return false;
 		}
-		self.slot.put(item);
+		self.item = item;
 		self.state.set(SLOT_FULL, MemoryOrder.Release);
 		return true;
 	}
@@ -52,7 +52,8 @@ public class AtomicSlot<T> {
 		if (!self.state.trySet(SLOT_FULL, SLOT_BUSY, MemoryOrder.AcquireRelease)) {
 			return null;
 		}
-		T? item = self.slot.take();
+		T? item = self.item;
+		self.item = null;
 		self.state.set(SLOT_EMPTY, MemoryOrder.Release);
 		return item;
 	}

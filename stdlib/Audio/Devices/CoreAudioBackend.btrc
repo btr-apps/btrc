@@ -157,7 +157,7 @@ class CoreAudioStream extends DeviceStream {
 	bool wasRefused = false;
 	bool isRunning = false;
 
-	CoreAudioStream(@closes AudioUnitHandle unit, @closes AuRenderCallback callback, AtomicSlot<CoreAudioRun> slot, CoreAudioEndpoint endpoint) {
+	CoreAudioStream(AudioUnitHandle unit, @closes AuRenderCallback callback, AtomicSlot<CoreAudioRun> slot, CoreAudioEndpoint endpoint) {
 		super(endpoint.format);
 		self.unit = unit;
 		self.renderCallback = callback;
@@ -216,20 +216,25 @@ class CoreAudioStream extends DeviceStream {
 		return run.callback;
 	}
 
-	/// Stops the unit and waits for a running slice, then disposes the unit before the callback it calls.
-	@noThrow private void dispose() {
+	@noThrow private void uninitialize() {
 		AudioUnitHandle? unit = self.unit;
-		if (unit == null) {
-			return;
-		}
-		self.stop();
-		if (self.isInitialized) {
+		if (unit != null && self.isInitialized) {
+			self.isInitialized = false;
 			try {
 				AudioUnitUninitialize(unit);
 			} catch (IError gone) {}
 		}
+	}
+
+	/// Stops the unit and waits for a running slice, then disposes the unit before the callback it calls. After `stop` nothing
+	/// else has the unit.
+	@noThrow private void dispose() {
+		if (self.unit == null) {
+			return;
+		}
+		self.stop();
+		self.uninitialize();
 		self.unit = null;
-		unit.close();
 		AuRenderCallback? callback = self.renderCallback;
 		self.renderCallback = null;
 		if (callback != null) {
@@ -287,12 +292,7 @@ AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) 
 	if (unit == null) {
 		throw StateError("CoreAudio: AudioComponentInstanceNew returned null");
 	}
-	try {
-		configureUnit(unit, endpoint, callback);
-	} catch (IError e) {
-		unit.close();
-		throw e;
-	}
+	configureUnit(unit, endpoint, callback);
 	return unit;
 }
 

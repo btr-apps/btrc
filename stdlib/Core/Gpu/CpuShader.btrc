@@ -54,8 +54,8 @@ public interface ICpuTextures {
 public enum CpuTexel : u8 { Float = 0, Uint = 1, Int = 2 }
 
 /// Answers what a function asks about its textures.
-class CpuTextureReader {
-	private ICpuTextures textures;
+struct CpuTextureReader {
+	private const ICpuTextures textures;
 
 	CpuTextureReader(ICpuTextures textures) {
 		self.textures = textures;

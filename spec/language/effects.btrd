@@ -55,22 +55,49 @@ Effect allocArenaEffect();
 @irreducible("@ui") @forbids(blocks)
 Effect uiEffect();
 
+/// Runs the function with data-independent timing, for code that works on keys and other secrets. Many ARM processors need
+/// longer for some numbers than for others, and the time tells something about them. While the function runs, the processor's
+/// bit for it (`DIT`) is set, and afterwards it is as before, also when an error leaves the function. What the function calls
+/// has it too. The bit belongs to the thread: the system keeps it with the thread's registers, so neither a system call nor
+/// another thread changes it.
+///
+/// ```btrc
+/// @dataIndependentTiming bool equal(Vector<u8> tag, Vector<u8> expected) {
+/// 	u8 different = 0;
+/// 	for (i64 i = 0; i < expected.length; i += 1) { different |= tag[i] ^ expected[i]; }
+/// 	return different == 0;
+/// }
+///
+/// void main() { Console.print(equal([1, 2, 3], [1, 2, 4])); } // => false
+/// ```
+///
+/// It only concerns single instructions. A branch or an index that depends on a secret still shows in the time. On an x86
+/// processor, on Windows, and on an ARM processor without the bit it does nothing. An `@inline` function is code of its caller, so
+/// the caller has the annotation.
+@irreducible("@dataIndependentTiming")
+Effect dataIndependentTimingEffect();
+
 /// An annotation that the program declares: a rule, or an effect that the function has.
 @irreducible("@name")
 Effect namedEffect(Annotation name);
 
 /// Declares an effect of the program's own. A function with the annotation has the effect, and so has all that calls it.
 ///
-///     annotation @network;
-///     @network void send() { ... }
+/// ```btrc
+/// annotation @network;
+/// @network void send() {}
+/// ```
 @irreducible("annotation @name;") @contextual("annotation")
 Declaration effectAnnotation(@declares Annotation name);
 
 /// Declares a rule: a function, method or function type with the annotation reaches none of the effects in the list.
 /// The compiler checks it as it checks `@realtime`, and an override or an implementation keeps it.
 ///
-///     @effect(forbids = [@blocking, @network]) annotation @audioSafe;
-///     @audioSafe void mix() { ... }
+/// ```btrc
+/// annotation @network;
+/// @effect(forbids = [@blocking, @network]) annotation @audioSafe;
+/// @audioSafe void mix() {}
+/// ```
 @irreducible("@effect(forbids = [first[[, rest]] ...]) annotation @name;") @contextual("annotation", "forbids")
 Declaration ruleAnnotation(ForbiddenEffect first, ForbiddenEffect rest, @declares Annotation name);
 

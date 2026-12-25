@@ -202,9 +202,6 @@ public class AudioStream {
 	/// Set as long as `device` is.
 	StreamRoute? route = null;
 	Vector<string> notes = [];
-	/// Set by the first devices, and kept for all that follow.
-	f64 rate = 0.0;
-	i64 longestBlock = 0;
 	/// Blocks of the device that calls the callback, in frames of the stream, and those of an input beside it, in its own.
 	i64 givenBlock = 0;
 	i64 givenInputBlock = 0;
@@ -247,10 +244,10 @@ public class AudioStream {
 
 	/// The rate of the samples in the callback's blocks. It never changes: when the stream moves to a device that runs at
 	/// another rate, the sound is converted. To use that rate, open a new stream.
-	public f64 sampleRate { get => self.rate; }
+	public f64 sampleRate { get; private set; } = 0.0;
 
 	/// The longest block that the callback gets. It never changes either.
-	public i64 bufferFrames { get => self.longestBlock; }
+	public i64 bufferFrames { get; private set; } = 0;
 
 	/// The device that plays, or `null`.
 	public AudioDevice? output { get {
@@ -292,7 +289,7 @@ public class AudioStream {
 	/// What an audio thread measured, or `null` before its first block.
 	private i64? framesOf(RecentMaximum latency) {
 		i64? nanoseconds = latency.known;
-		return nanoseconds == null ? null : i64(Math.round(f64(nanoseconds) * self.rate / 1000000000.0));
+		return nanoseconds == null ? null : i64(Math.round(f64(nanoseconds) * self.sampleRate / 1000000000.0));
 	}
 
 	/// Whether the system runs the callback before all other threads. Without that, a busy machine makes gaps.
@@ -514,13 +511,13 @@ public class AudioStream {
 		AudioStreamConfig config = self.config;
 		AudioDevice? output = self.require(config.output, devices, false);
 		AudioDevice? input = self.require(config.input, devices, true);
-		if (self.rate == 0.0) {
+		if (self.sampleRate == 0.0) {
 			f64 own = output != null ? output.outputs.sampleRate : input != null ? input.inputs.sampleRate : 0.0;
 			f64 chosen = config.sampleRate == 0.0 ? own : config.sampleRate;
 			requireValidSampleRate(chosen, "the audio device");
-			self.rate = chosen;
+			self.sampleRate = chosen;
 		}
-		f64 rate = self.rate;
+		f64 rate = self.sampleRate;
 		DeviceRequest request = config.request(output, input, rate);
 		AudioDevice? fed = output != null && input != null && !self.backend.runsTogether(request) ? input : null;
 		if (fed != null) {
@@ -532,8 +529,8 @@ public class AudioStream {
 		f64 ratio = rate / format.sampleRate;
 		self.givenBlock = i64(Math.ceil(f64(format.bufferFrames) * ratio));
 		self.givenInputBlock = 0;
-		if (self.longestBlock == 0) {
-			self.longestBlock = self.givenBlock;
+		if (self.bufferFrames == 0) {
+			self.bufferFrames = self.givenBlock;
 		}
 		DeviceFormat? source = null;
 		if (fed != null) {
@@ -543,7 +540,7 @@ public class AudioStream {
 		}
 		ChosenChannels outputs = self.channelsOf(config.output, output, false);
 		ChosenChannels inputs = self.channelsOf(config.input, input, true);
-		AudioBlock block = AudioBlock(inputs.numbers.length, outputs.numbers.length, self.longestBlock, rate);
+		AudioBlock block = AudioBlock(inputs.numbers.length, outputs.numbers.length, self.bufferFrames, rate);
 		block.place(inputs.positions.clone(), outputs.positions.clone(), self.sideOf(output, outputs, false), self.sideOf(output, outputs, true));
 		// The device gets its samples as `format` says, and the callback's blocks are made of samples like these.
 		DeviceFormat samples = format;
@@ -607,7 +604,7 @@ public class AudioStream {
 	private void describe() {
 		DeviceStream? device = self.device;
 		DeviceStream? feeder = self.feeder;
-		f64 rate = self.rate;
+		f64 rate = self.sampleRate;
 		Vector<string> notes = [];
 		if (device != null && device.format.deviceRate != rate) {
 			f64 own = device.format.deviceRate;
@@ -621,8 +618,8 @@ public class AudioStream {
 		i64 given = self.givenBlock;
 		if (asked > 0 && asked != given) {
 			notes.push(f"asked for blocks of {asked} frames, the device gives {given}");
-		} else if (given > self.longestBlock) {
-			notes.push(f"the device takes {given} frames at a time, which the callback gets in blocks of {self.longestBlock} at most");
+		} else if (given > self.bufferFrames) {
+			notes.push(f"the device takes {given} frames at a time, which the callback gets in blocks of {self.bufferFrames} at most");
 		}
 		self.notes = notes;
 	}

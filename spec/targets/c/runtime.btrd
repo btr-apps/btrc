@@ -595,12 +595,12 @@ helper threadRun;
 helper threadStart;
 
 // Runtime functions supplied by C under `@native`.
-// The words that Core keeps: for the calling thread its count of allocations and its seat, and for the whole program the
-// number that its hash tables mix in, the pool with the state in which it is, and the tasks that go on without anything
-// that could join them.
+// The words that Core keeps: for the calling thread its count of allocations, its seat and the text of an error, and for
+// the whole program the number that its hash tables mix in, the pool with the state in which it is, and the tasks that go
+// on without anything that could join them.
 @emit("(({T} *)btrc__own__({place}))",
-	declarations = "extern _Alignas(8) unsigned char btrc__pool__[16];\nextern _Atomic int64_t btrc__tasks__[16];\nextern _Thread_local int64_t btrc__seat__;",
-	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tcase 5: return btrc__tasks__;\n\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
+	declarations = "extern _Alignas(8) unsigned char btrc__pool__[16];\nextern _Atomic int64_t btrc__tasks__[16];\nextern _Thread_local int64_t btrc__seat__;\nextern _Thread_local int64_t btrc__error_text__[129];",
+	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tcase 5: return btrc__tasks__;\n\tcase 6: return btrc__error_text__;\n\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
 @include("stdint.h")
 native Library.Core.Memory.Memory.Memory.own;
 // An object with room behind its fields, which starts where the first slot is aligned.
@@ -643,11 +643,6 @@ native Library.Core.Memory.Memory.Memory.move;
 	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
 @include("stdbool.h", "stdint.h", "stdio.h")
 native Library.Core.Memory.Memory.Memory.writeLine;
-// Only a library has somebody to give it to.
-@emit("btrc__give_text__({start}, {length})",
-	declarations = "#if defined(BTRC_EXPORT)\nbool btrc__give_text__(const uint8_t *start__, int64_t length__);\n#else\n#define btrc__give_text__(start__, length__) false\n#endif")
-@include("stdbool.h", "stdint.h")
-native Library.Core.Memory.Memory.Memory.giveErrorText;
 @emit("atomic_load_explicit(&({cell}), {helper.moLoad}({order}))")
 @include("stdatomic.h")
 native Library.Core.Memory.Memory.Memory.atomicLoad;
@@ -692,7 +687,7 @@ helper liveImpl;
 @emit("")
 helper targetEntryState;
 
-@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nstatic _Thread_local void *btrc__cb_top__ = NULL;\nstruct btrc__gpu_place__;\n_Thread_local struct btrc__gpu_place__ *btrc__gpu_here__ = NULL;\n_Atomic uint64_t btrc__cb_free__ = 0U;\n_Atomic uint64_t btrc__cb_made__ = 0U;\n_Atomic(void *) btrc__cb_parts__[26] = {{ NULL }};\nint btrc__argc__ = 0;\nchar **btrc__argv__ = NULL;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nvoid btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}(btrc__error__);\n\tbtrc__error__ = err__;\n\tbtrc__report__ = report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\nvoid **btrc__cb_top_slot__(void) {{\n\treturn &btrc__cb_top__;\n}}\n_Alignas(8) unsigned char btrc__pool__[16] = {{ 0 }};\n_Atomic int64_t btrc__tasks__[16] = {{ 0 }};\n_Thread_local int64_t btrc__seat__ = 0;\n{helper.memoryState}{helper.report}{helper.sharedWaits}{helper.targetEntryState}")
+@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nstatic _Thread_local void *btrc__cb_top__ = NULL;\nstruct btrc__gpu_place__;\n_Thread_local struct btrc__gpu_place__ *btrc__gpu_here__ = NULL;\n_Atomic uint64_t btrc__cb_free__ = 0U;\n_Atomic uint64_t btrc__cb_made__ = 0U;\n_Atomic(void *) btrc__cb_parts__[26] = {{ NULL }};\nint btrc__argc__ = 0;\nchar **btrc__argv__ = NULL;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nvoid btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}(btrc__error__);\n\tbtrc__error__ = err__;\n\tbtrc__report__ = report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\nvoid **btrc__cb_top_slot__(void) {{\n\treturn &btrc__cb_top__;\n}}\n_Alignas(8) unsigned char btrc__pool__[16] = {{ 0 }};\n_Atomic int64_t btrc__tasks__[16] = {{ 0 }};\n_Thread_local int64_t btrc__seat__ = 0;\n_Thread_local int64_t btrc__error_text__[129] = {{ 0 }};\n{helper.memoryState}{helper.report}{helper.sharedWaits}{helper.targetEntryState}")
 @include("stddef.h")
 helper entryState;
 
@@ -707,8 +702,8 @@ helper entryFinish;
 @include("stdint.h")
 helper status;
 
-@emit("{helper.entryState}\n\nstatic _Thread_local char btrc__text__[1024] = {{ 0 }};\nstatic _Thread_local bool btrc__asks__ = false;\n\nbool btrc__give_text__(const uint8_t *start__, int64_t length__) {{\n\tif (!btrc__asks__) {{\n\t\treturn false;\n\t}}\n\tsize_t bytes__ = (size_t)length__;\n\tif (bytes__ >= sizeof(btrc__text__)) {{\n\t\tbytes__ = sizeof(btrc__text__) - 1U;\n\t\twhile (bytes__ > 0U && (start__[bytes__] & 0xC0U) == 0x80U) {{\n\t\t\tbytes__ = bytes__ - 1U;\n\t\t}}\n\t}}\n\tmemcpy(btrc__text__, start__, bytes__);\n\tbtrc__text__[bytes__] = 0;\n\treturn true;\n}}\n\nint32_t {helper.status}(void) {{\n\tvoid *err__ = {helper.error};\n\t{helper.ownThread} = true;\n\tif (err__ != NULL) {{\n\t\t{helper.error} = NULL;\n\t\tbtrc__text__[0] = 0;\n\t\tbtrc__asks__ = true;\n\t\t(*btrc__report_slot__())(err__);\n\t\tbtrc__asks__ = false;\n\t\t{helper.release}({helper.error});\n\t\t{helper.error} = NULL;\n\t\t{helper.release}(err__);\n\t}}\n\t{helper.settle}();\n\treturn err__ != NULL;\n}}")
-@include("stdbool.h", "stddef.h", "stdint.h", "string.h")
+@emit("{helper.entryState}\n\nint32_t {helper.status}(void) {{\n\tvoid *err__ = {helper.error};\n\t{helper.ownThread} = true;\n\tif (err__ != NULL) {{\n\t\t{helper.error} = NULL;\n\t\tbtrc__error_text__[0] = (int64_t)(sizeof(btrc__error_text__) - sizeof(int64_t));\n\t\tbtrc__error_text__[1] = 0;\n\t\t(*btrc__report_slot__())(err__);\n\t\tbtrc__error_text__[0] = 0;\n\t\t{helper.release}({helper.error});\n\t\t{helper.error} = NULL;\n\t\t{helper.release}(err__);\n\t}}\n\t{helper.settle}();\n\treturn err__ != NULL;\n}}")
+@include("stdbool.h", "stddef.h", "stdint.h")
 helper libraryState;
 
 // The start of the function that the system calls. It leaves the program's arguments as UTF-8.

@@ -112,11 +112,6 @@ public class StringBuilder {
 		self.writer.appendBool(value);
 	}
 
-	/// Appends the result of `value.toString()`.
-	public void appendFormattable(IFormattable value) {
-		self.append(value.toString());
-	}
-
 	/// The built text as an immutable string. It is the memory that the text was written to, unless that has much room
 	/// to spare: then it is a copy.
 	public string toString() {
