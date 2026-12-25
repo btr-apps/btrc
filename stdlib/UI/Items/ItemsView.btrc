@@ -1,7 +1,7 @@
 //! ItemsView: shows the items that are seen, in slots that are used again and again.
 
 import Library.Core.Collections.{FlatIntMap, Handle};
-import Library.Core.Reactive.{Bindings, Selection, State, StateList};
+import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
@@ -17,6 +17,9 @@ const u8 SELECTED_ALPHA = 0x40;
 
 /// Up to how many items a selection from one item to another grows or shrinks one by one.
 const i64 FEW_ITEMS = 64;
+
+/// How often a view looks for its place in one frame while a filter runs.
+const i64 MOST_ROUNDS = 3;
 
 /// Heights that differ by less are the same.
 const f64 SAME_HEIGHT = 0.001;
@@ -90,7 +93,8 @@ class ItemsView<T> {
 	/// Shows the items that are seen now. It runs again after a scroll, for another size, and when the items, the layout or
 	/// the selection have changed.
 	void show(ControlHost host) {
-		IItems<T> items = self.items().soFar;
+		IItems<T> all = self.items();
+		IItems<T> items = all.soFar;
 		ItemLayout layout = self.layout();
 		bool followsEnd = self.followsEnd();
 		f64 wanted = self.scrolled.value;
@@ -100,14 +104,25 @@ class ItemsView<T> {
 			// It isn't laid out yet, or it's hidden. Then it stays where it was scrolled to.
 			return;
 		}
-		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items));
 		self.followPosition();
-		f64 from = Math.clamp(self.keptPlace(items, places, wanted, followsEnd), 0.0, places.end);
-		i64 revealed = self.revealed.isNone ? -1 : items.placeOf(self.revealed);
-		if (revealed >= 0) {
-			from = Math.clamp(places.revealing(revealed, from), 0.0, places.end);
-		} else {
-			// One that isn't there doesn't scroll the view later, when it comes.
+		Filtered<T>? filter = all as Filtered<T>?;
+		bool isRunning = filter != null && filter.isRunning;
+		var settled = self.settle(items, layout, size, wanted, followsEnd);
+		for (i64 round = 0; isRunning && round < MOST_ROUNDS; round += 1) {
+			// The rows of another place than before are looked at now, so that none is seen that the filter takes away. The list can
+			// get shorter by that, and then the view is at another place again.
+			var (there, scroll) = settled;
+			var (top, bottom) = there.seen(scroll);
+			i64 length = items.length;
+			filter?.look(top, bottom - top);
+			if (items.length == length) {
+				break;
+			}
+			settled = self.settle(items, layout, size, wanted, followsEnd);
+		}
+		var (places, from) = settled;
+		if (!isRunning && items.placeOf(self.revealed) < 0) {
+			// One that isn't there doesn't scroll the view later, when it comes. A filter that still runs may let it through.
 			self.revealed = Handle();
 		}
 		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
@@ -137,7 +152,10 @@ class ItemsView<T> {
 			return;
 		}
 		for slot in self.slots {
-			self.give(slot, items, first);
+			// A filter that still runs takes the rows that are read for those that are seen, so nothing else is read then.
+			if (slot.index >= 0 || !isRunning) {
+				self.give(slot, items, first);
+			}
 		}
 		// An item ends when no slot shows it any more, and what it does then can take this view away.
 		if (!host.tree.isValid(self.node)) {
@@ -153,6 +171,14 @@ class ItemsView<T> {
 		for (i64 i = self.slots.length; i < places.mostSeen; i += 1) {
 			host.tree.setVisible(self.slots[self.addSlot(host, items, first)].view.handle, false);
 		}
+	}
+
+	/// Where the items are, and how far the view is scrolled then.
+	private (ItemPlaces, f64) settle(IItems<T> items, ItemLayout layout, Size size, f64 wanted, bool followsEnd) {
+		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items));
+		f64 from = Math.clamp(self.keptPlace(items, places, wanted, followsEnd), 0.0, places.end);
+		i64 revealed = items.placeOf(self.revealed);
+		return (places, revealed < 0 ? from : Math.clamp(places.revealing(revealed, from), 0.0, places.end));
 	}
 
 	/// Follows the last request of the app to scroll to an item.
@@ -382,11 +408,12 @@ class ItemsView<T> {
 	}
 
 	/// Selects the item with this key, as a person does: alone, with all between the last selected one and it, or so that it's
-	/// selected too or no longer.
-	private void select(Selection selection, IItems<T> items, Handle<T> key, bool isRange, bool toggles) {
-		i64 place = items.placeOf(key);
-		i64 anchor = items.placeOf(self.anchor);
-		if (isRange && anchor >= 0 && place >= 0) {
+	/// selected too or no longer. Several can be out of view, so a filter that still runs has to end first.
+	private void select(Selection selection, Handle<T> key, bool isRange, bool toggles) {
+		IItems<T> items = self.items();
+		i64 place = isRange ? items.placeOf(key) : -1;
+		i64 anchor = place >= 0 ? items.placeOf(self.anchor) : -1;
+		if (anchor >= 0) {
 			self.selectTo(selection, items, anchor, place);
 		} else {
 			self.anchor = key;
@@ -425,16 +452,13 @@ class ItemsView<T> {
 	bool press(ControlHost host, KeyChord pressed) {
 		Selection? selection = self.selection;
 		ItemPlaces? places = self.places;
-		IItems<T> items = self.items();
+		IItems<T> items = self.items().soFar;
 		if (selection == null || places == null || items.length == 0) {
 			return false;
 		}
 		HeldKeys held = pressed.held(host.isApple);
-		i64 last = items.length - 1;
 		if (held == (host.isApple ? HeldKeys(meta = true) : HeldKeys(ctrl = true)) && pressed.key == "a") {
-			self.selectTo(selection, items, 0, last);
-			self.anchor = items.keyAt(0);
-			self.lead = items.keyAt(last);
+			self.selectAll(selection, self.items());
 			return true;
 		}
 		i64 now = self.leadIn(selection, items);
@@ -451,14 +475,32 @@ class ItemsView<T> {
 			}
 			return slot >= 0 && host.dispatchDoubleClick(self.slots[slot].view.handle);
 		}
-		i64 to = self.target(places, pressed.move, now, last);
+		i64 to = self.target(places, pressed.move, now, items.length - 1);
 		if (to < 0) {
 			return false;
 		}
-		Handle<T> reached = items.keyAt(Math.clamp(to, 0, last));
-		self.select(selection, items, reached, held.shift, false);
+		// The rows on the screen are right while a filter runs, so a step between two of them doesn't wait. To go to any other row
+		// it has to end first.
+		bool isStep = pressed.move == MoveKey.Up || pressed.move == MoveKey.Down || pressed.move == MoveKey.Left || pressed.move == MoveKey.Right;
+		if (!isStep || !self.slotOf.has(now) || !self.slotOf.has(to)) {
+			items = self.items();
+			if (items.length == 0) {
+				return true;
+			}
+			to = self.target(places, pressed.move, self.leadIn(selection, items), items.length - 1);
+		}
+		Handle<T> reached = items.keyAt(to);
+		self.select(selection, reached, held.shift, false);
 		self.reveal(reached);
 		return true;
+	}
+
+	private void selectAll(Selection selection, IItems<T> items) {
+		if (items.length > 0) {
+			self.selectTo(selection, items, 0, items.length - 1);
+			self.anchor = items.keyAt(0);
+			self.lead = items.keyAt(items.length - 1);
+		}
 	}
 
 	/// Scrolls until the item with this key is seen, also when nothing else changes.
@@ -486,20 +528,22 @@ class ItemsView<T> {
 
 	/// The place that a key goes to from the item at `now`, which is -1 for none, or -1 if the key goes nowhere in this layout.
 	private i64 target(ItemPlaces places, MoveKey key, i64 now, i64 last) {
-		bool isGrid = places.columns > 1;
+		i64 columns = places.columns;
+		bool isAcross = columns > 1 || places.isSideways;
 		switch (key) {
 			case MoveKey.Up:
-				return places.isSideways ? -1 : now < 0 ? last : now < places.columns ? now : now - places.columns;
+				return places.isSideways ? -1 : now < 0 ? last : now < columns ? now : now - columns;
 			case MoveKey.Down:
-				return places.isSideways ? -1 : now < 0 ? 0 : now + places.columns > last ? (now / places.columns == last / places.columns ? now : last) : now + places.columns;
+				// From the line before a shorter last one it goes to the last item, and in the last line it stays.
+				return places.isSideways ? -1 : now < 0 ? 0 : now / columns == last / columns ? now : Math.min(last, now + columns);
 			case MoveKey.Left:
-				return !isGrid && !places.isSideways ? -1 : now < 0 ? last : Math.max(0, now - 1);
+				return !isAcross ? -1 : now < 0 ? last : Math.max(0, now - 1);
 			case MoveKey.Right:
-				return !isGrid && !places.isSideways ? -1 : now + 1;
+				return !isAcross ? -1 : Math.min(last, now + 1);
 			case MoveKey.PageUp:
 				return Math.max(0, places.pageFrom(Math.max(0, now), false));
 			case MoveKey.PageDown:
-				return places.pageFrom(Math.max(0, now), true);
+				return Math.min(last, places.pageFrom(Math.max(0, now), true));
 			case MoveKey.Home:
 				return 0;
 			case MoveKey.End:
@@ -525,7 +569,7 @@ class ItemsView<T> {
 					ControlHost? live = @weak(host);
 					ItemsView<T>? view = @weak(self);
 					if (live != null && view != null) {
-						view.select(selection, view.items(), item.key, live.held.shift, live.held.isPrimary(live.isApple));
+						view.select(selection, item.key, live.held.shift, live.held.isPrimary(live.isApple));
 					}
 				});
 			}

@@ -271,6 +271,126 @@ void main() {
 }
 """
 
+FILTERING = HEAD + """
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Math.Random;
+import Library.Core.Reactive.Filtered;
+
+/// The rows that are seen, from the top on, and whether each fits the filter.
+string seen(UISession session, View list, string end) {
+	string first = "";
+	f64 top = 1000000.0;
+	bool isRight = true;
+	for node in session.inspectTree() {
+		if (node.parentHandle == list.handle && node.visible && node.frame.y > -20.0 && node.frame.y < 200.0) {
+			isRight = isRight && node.text.endsWith(end);
+			if (node.frame.y < top) {
+				top = node.frame.y;
+				first = node.text;
+			}
+		}
+	}
+	return f"{first} at {i64(top)}, all right {isRight}";
+}
+
+void main() {
+	for onThreads in [false, true] {
+		StateList<string> list = named(200000);
+		State<string> end = State("");
+		Filtered<string> some = onThreads ? list.filteredBy(() => {
+			string wanted = end.value;
+			return (song) => song.endsWith(wanted);
+		}) : list.filtered((song) => song.endsWith(end.value));
+		Selection selection = Selection();
+		ScrollPosition position = ScrollPosition();
+		UISession session = UISession.headless(200, 200, 120.0);
+		try {
+			View rows = UI.items<string>(some, (song) => UI.label(song.value), ItemLayout.Rows(20.0), selection, position = position);
+			UI.window("Songs", 200, 200).body(rows).mount(session.host);
+			i64 _all = some.length;
+			session.sync();
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100007.0 * 20.0));
+			session.sync();
+			selection.set(list.keyAt(100017));
+			Console.print(f"before: {seen(session, rows, "")}");
+			end.value = "7";
+			Set<string> looks = Set<string>();
+			i64 frames = 0;
+			while (frames == 0 || some.isRunning) {
+				session.sync();
+				looks.add(seen(session, rows, "7"));
+				frames += 1;
+				MainThread.waitForValues(10000000);
+			}
+			session.sync();
+			looks.add(seen(session, rows, "7"));
+			Console.print(f"several frames {frames > 1}, looks {looks.length}: {seen(session, rows, "7")}");
+			Console.print(f"selected {selected(list, selection)} of {some.length}, from {i64(session.tree.viewportScrollYOf(rows.handle))}");
+			// The view goes to a far place in the same frame in which the filter changes.
+			end.value = "3";
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 300000.0));
+			bool isRight = true;
+			do {
+				session.sync();
+				isRight = isRight && seen(session, rows, "3").endsWith("true");
+				MainThread.waitForValues(10000000);
+			} while (some.isRunning);
+			Console.print(f"far away: all right {isRight}");
+			// And it goes from place to place while one filter after the other runs.
+			Random random = Random(3);
+			for (i64 turn = 0; turn < 40; turn += 1) {
+				end.value = f"{turn % 10}";
+				for (i64 frame = 0; frame < 12 && (frame == 0 || some.isRunning); frame += 1) {
+					f64 distance = f64(random.nextRange(-60000, 60000)) * (frame % 3 == 0 ? 20.0 : 0.1);
+					session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, distance));
+					session.sync();
+					isRight = isRight && seen(session, rows, end.value).endsWith("true");
+					MainThread.waitForValues(10000000);
+				}
+				while (turn % 2 == 0 && some.isRunning) {
+					MainThread.waitForValues(10000000);
+					session.sync();
+				}
+				isRight = isRight && some.length == 20000;
+			}
+			Console.print(f"from place to place: all right {isRight}");
+			// The item that is asked for comes with the filter, which hasn't found it yet.
+			end.value = "5";
+			position.scrollTo(list.keyAt(195));
+			session.sync();
+			bool ranOn = some.isRunning;
+			while (some.isRunning) {
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+			session.sync();
+			Console.print(f"the request came before its row {ranOn}");
+			Console.print(f"asked for: {seen(session, rows, "5")}");
+			// Keys that go to rows which the new filter hasn't looked at wait for it, and a step on the screen doesn't.
+			session.host.setFocus(rows.handle);
+			for chord in ["End", "Home", "PageDown", "Primary+A"] {
+				end.value = end.value == "9" ? "8" : "9";
+				session.sync();
+				bool wasRunning = some.isRunning;
+				session.dispatchEvent(UISyntheticEvent.KeyPress(chord));
+				Console.print(f"{chord}: {selected(list, selection)}, had to end {wasRunning && !some.isRunning}");
+			}
+			selection.set(list.keyAt(9));
+			end.value = "9";
+			position.scrollTo(list.keyAt(9));
+			while (some.isRunning) {
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+			end.value = "";
+			session.sync();
+			session.dispatchEvent(UISyntheticEvent.KeyPress("Down"));
+			Console.print(f"Down: {selected(list, selection)}, had to end {!some.isRunning}");
+		} finally { session.close(); }
+	}
+}
+"""
+
 INDEX = """import Library.Core.Math.Random;
 import Library.UI.Virtual.VirtualIndex;
 
@@ -350,6 +470,16 @@ class Lists(test_stdlib_ui.UiProgram):
             self.assertRegex(lines[at + 2], r"^far: true, Message 49\d at ")
             self.assertEqual(lines[at + 3:at + 7], [
                 "others come and go: true", "up: true", "there and back: true, 0 allocations", "start: true, Message 5000 at 0"])
+
+    def test_a_filter_over_several_frames(self):
+        """The rows that are seen are right in the first frame and stay where they are while the filter runs."""
+        self.maxDiff = None
+        self.assertEqual(self._run_ui_prog(FILTERING), [
+            "before: Song 100007 at 0, all right true", "several frames true, looks 1: Song 100007 at 0, all right true",
+            "selected 1: 100017 of 20000, from 200000", "far away: all right true", "from place to place: all right true",
+            "the request came before its row true", "asked for: Song 145 at -10, all right true",
+            "End: 1: 199999, had to end true", "Home: 1: 8, had to end true", "PageDown: 1: 99, had to end true",
+            "Primary+A: 20000: 8 18 28 38 48 58 68 78, had to end true", "Down: 1: 10, had to end false"] * 2)
 
     def test_items_of_the_index_come_and_go(self):
         self.assertEqual(self._run_ui_prog(INDEX), ["0 wrong, 0 left, 0 high, 0"])
