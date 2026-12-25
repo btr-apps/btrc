@@ -13,7 +13,7 @@ from functools import partial
 from . import bind_handles as bhand
 from .bind_com import method_rules
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
-from .bind_report import check_bind, dispatch_params, takes_context
+from .bind_report import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
 from .bind_rules import checked, format_c_abi, function_named, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
@@ -98,7 +98,8 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                               "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
                               "unify": t_b, "_synthetic": t_b, "_sink": t_b})
     handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
-    rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
+    rules = [{"kind": "status", "types": each, **checked(check), "own": t_b}
+             for each, check in entry.get("errors", {}).items()]
     rules += method_rules(entry)
     if "infallible" in entry:
         rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
@@ -181,9 +182,11 @@ def _called(surf: Surface, conv: Convention, unit: RawUnit, reserved: frozenset[
                             valid_views, handle_meta, used_views, bool(said.get("realtime")), True, mat_h, type_ranges)
     check_bind(has_ctx and not any(p["role"] == "context" for p in params),
                f"{what} requires one parameter with role = 'context'")
-    types, more, wraps, args = dispatch_params(surf, [p for p in params if p["role"] != "context"])
-    fn_type = cp("fnType").format(effects=effects, ret=result, params=", ".join(types))
     closed = _norm_closed(said.get("closed-value", ""), result == raw_void, surf)
+    zeros = {surf.part("wrapper", "zeroInt"): zero_literal(surf, result, frozenset())}
+    types, more, wraps, args = dispatch_params(surf, [p for p in params if p["role"] != "context"],
+                                               zeros.get(closed, closed))
+    fn_type = cp("fnType").format(effects=effects, ret=result, params=", ".join(types))
     c_params = [cp(kind).format(name=each) for kind, each in first.items()] + [
         cp("cbCtx" if p["role"] == "context" else "cbParam").format(
             c_type=p["c_type"], raw_type=p.get("raw_type", p["type"]), name=p["name"]) for p in params]

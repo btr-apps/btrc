@@ -14,7 +14,8 @@
 /// }
 /// ```
 ///
-/// Containers for objects that threads hand over are made of slots, under a mutex: see `BlockingQueue`.
+/// Containers for objects that threads hand over are made of slots, under a mutex: see `BlockingQueue`. One thread at a time
+/// uses a slot; `AtomicSlot` is for two.
 public class Slot<T> {
 	private T? item = null;
 
@@ -22,12 +23,12 @@ public class Slot<T> {
 	public Slot() {}
 
 	/// Puts an object in the slot. One that is there already ends.
-	public void put(@exclusive T item) {
+	@dsp public void put(@exclusive T item) {
 		self.item = item;
 	}
 
 	/// The object in the slot, which is empty then, or `null` if it was.
-	@exclusive public T? take() {
+	@exclusive @dsp public T? take() {
 		T? item = self.item;
 		self.item = null;
 		return item;

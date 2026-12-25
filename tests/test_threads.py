@@ -257,7 +257,7 @@ class Threads(Programs):
                 private void finish() { self.other = null; i64 now = self.look(); }
                 ~Owner() { try { self.finish(); } catch (IError ignored) {} }
             }
-            class Late implements IError { Owner owner = Owner(); public string message() { return "late"; } }
+            class Late implements IError { Owner owner = Owner(); @send public string message() { return "late"; } }
             """)
         finally:
             signal.setitimer(signal.ITIMER_VIRTUAL, 0)

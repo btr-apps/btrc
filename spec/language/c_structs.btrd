@@ -7,7 +7,7 @@
 	implements = " implements IForeignStruct",
 	start = "\n\t@inline @realtime @noThrow public Address<u8> start {{ get => @externRangeStart(self.memory); }}\n",
 	view = "\n\t/// The same memory for a function that takes what C lends. This object has to live as long as C uses it.\n\t@realtime @noThrow public {name}View view {{ get => {name}View(@externRangeStart(self.memory), self.used); }}\n",
-	part = "/// Where a struct is inside of another one, or between others of its kind.\nclass StructPart {\n\tconst MemoryRange<u8> memory;\n\n\tStructPart(MemoryRange<u8> memory) {\n\t\tself.memory = memory;\n\t}\n}",
+	part = "/// Where a struct is inside of another one, or between others of its kind. Only the binding makes one.\npublic class StructPart {\n\tconst MemoryRange<u8> memory;\n\n\tStructPart(MemoryRange<u8> memory) {\n\t\tself.memory = memory;\n\t}\n}",
 	anyStruct = "IForeignStruct",
 	anyStructs = "/// Any struct of this library that another one can point to.\npublic interface IForeignStruct {\n\t@realtime Address<u8> start { get; }\n}",
 	filled = "[{value}; {length}]",

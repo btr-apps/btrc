@@ -145,6 +145,24 @@ class StructEquality(Case):
                    "\tConsole.print(noise == Noise(Loud(-1)));", "} catch (Error error) {",
                    "\tConsole.print(error.message());", "}")
 
+    def test_a_fixed_array_is_equal_when_each_element_is(self):
+        types = ("struct Song { public string name; public i64 plays; }\n"
+                 "struct Shelf { public Song[2] songs; public u8[4] tag; }\n"
+                 "@realtime bool sameTag(u8[4] a, u8[4] b) { return a == b; }\n"
+                 "@realtime bool sameShelf(Shelf a, Shelf b) { return a == b; }\n")
+        self.shows(["true false true", "true false false", "7", "true false"], 'string end = "b";',
+                   'Song[2] one = [Song("a", 1), Song(f"a{end}", 2)];',
+                   'Song[2] two = [Song("a", 1), Song(f"a{end}", 2)];',
+                   'Song[2] three = [Song("a", 1), Song("ac", 2)];',
+                   'Console.print(f"{one == two} {one == three} {one != three}");',
+                   "Shelf a = Shelf(one, [1, 2, 3, 4]);", "Shelf b = Shelf(two, [1, 2, 3, 4]);",
+                   "Shelf c = Shelf(two, [1, 2, 3, 5]);",
+                   'Console.print(f"{sameShelf(a, b)} {sameShelf(a, c)} {sameTag(a.tag, c.tag)}");',
+                   "Map<Shelf, i64> places = {a: 7};", "i64? found = places[b];",
+                   "if (found != null) { Console.print(found); }",
+                   "i32[3][2] grid = [[1, 2], [3, 4], [5, 6]];", "i32[3][2] other = grid;", "other[2][1] = 9;",
+                   'Console.print(f"{grid == grid} {grid == other}");', before=types)
+
     def test_a_struct_with_a_field_that_has_no_equality_has_none(self):
         for line, expected in (
                 ("Console.print(holder == holder);", "62:23: error E0106: no '==' takes (Holder, Holder)"),

@@ -219,6 +219,7 @@ annotation include;
 /// where the type of a type parameter is one of the types or in one of the categories named after
 /// it, as in `@when(T, floating)`, or with `referenceCounted`, where that type is reference
 /// counted. With more than one @when, where each of them holds. Of two that hold, the first in
-/// the file is used. One template of the feature has no @when, and is for the rest.
+/// the file is used. One template of the feature has no @when, and is for the rest. With the name of a `Number`
+/// parameter and a number, as in `@when(length, 4096)`, the template is for that number and higher ones.
 @on(template) @takes(2, any)
 annotation when;

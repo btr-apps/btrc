@@ -370,7 +370,7 @@ class Writer {
 			if (isFirst.trySet(1, 0)) {
 				started.push(1);
 				gate.pop();
-				into.fill(9);
+				into.fillRange(9, 0, into.length);
 				i64 wrong = 0;
 				for (i64 i = 0; i < into.length; i += 1) { wrong += into[i] == 9 ? 0 : 1; }
 				written.push(wrong);
@@ -623,7 +623,7 @@ void storeCases(JobGroup jobs) {
 		});
 		other.add(1, JobPriority.Critical, 0, 3);
 		started.pop();
-		@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> make = (TileKey key, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => { into.fill(u8(key.x)); };
+		@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> make = (TileKey key, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => { into.fillRange(u8(key.x), 0, into.length); };
 		i64 taken = 0;
 		for (i32 i = 0; i < 6; i += 1) {
 			taken += store.request(TileKey(2, i, 0), TileLodState.LowRes, make, 10 - i64(i)) ? 1 : 0;
@@ -867,7 +867,7 @@ void another(JobGroup jobs) {
 		if (isFirst.trySet(1, 0)) {
 			started.push(1);
 			gate.pop();
-			into.fill(1);
+			into.fillRange(1, 0, into.length);
 			ended.push(1);
 		}
 	}); try {

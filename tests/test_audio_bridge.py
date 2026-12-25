@@ -21,77 +21,66 @@ from tests.test_audio_graph import _thread_sanitizer
 # two threads, and without any order for the memory around it, so that ThreadSanitizer sees each access that the bridge
 # itself doesn't put in order.
 BY_HAND = """
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.AtomicSlot;
 
 const f64 RATE = 48000.0;
 const i64 STEP_VALUES = 6;
 
 class ByHandStream extends DeviceStream {
-	ByHandBackend backend;
-	bool isInput;
+	private const AtomicSlot<DeviceCallback> slot;
 
-	ByHandStream(ByHandBackend backend, bool isInput, DeviceFormat format) {
+	ByHandStream(AtomicSlot<DeviceCallback> slot, DeviceFormat format) {
 		super(format);
-		self.backend = backend;
-		self.isInput = isInput;
+		self.slot = slot;
 	}
 
-	public override void start(DeviceCallback callback) {
-		if (self.isInput) {
-			self.backend.records = callback;
-		} else {
-			self.backend.plays = callback;
-		}
+	public override void start(@exclusive DeviceCallback callback) {
+		self.slot.tryPut(callback);
 	}
 
-	public override void stop() {
-		if (self.isInput) {
-			self.backend.records = null;
-		} else {
-			self.backend.plays = null;
-		}
+	@exclusive @noThrow public override DeviceCallback? stop() {
+		return self.slot.tryTake();
 	}
 
 	@closes @noThrow public override void close() {}
 }
 
-/// One step of a thread: the block that it brings or takes. `values` has its frames, when it begins, when its first frame
-/// passes the microphone or the speaker, and that frame's number.
-@dsp void step(bool isInput, DeviceCallback callback, MemoryRange<i64> values, i64 at, MemoryRange<f32> played) {
-	i64 second = at + 1;
-	i64 fourth = at + 3;
-	if (at < 0 || at >= values.length || second < 0 || second >= values.length || fourth < 0 || fourth >= values.length) {
+/// The steps of one thread among those of both. Each brings or takes a block, and begins when all that are due before it have
+/// ended. Its numbers are its frames, when it begins, when its first frame passes the microphone or the speaker, that frame's
+/// number, whether it's the input's, and how many steps are due before it.
+void runSteps(bool isInput, AtomicSlot<DeviceCallback> slot, MemoryRange<i64> values, i64 count, MemoryRange<f32> played, Atomic<i64> ended) {
+	DeviceCallback? callback = slot.tryTake();
+	if (callback == null) {
 		return;
 	}
-	i64 frames = values[at];
-	i64 now = values[second];
-	i64 number = values[fourth];
-	i64 third = at + 2;
-	i64 time = third >= 0 && third < values.length ? values[third] : 0;
-	if (isInput) {
-		callback.input.fill(0.25);
-		callback.process(frames, now, time, 0);
-	} else {
-		callback.process(frames, now, 0, time);
-		played.tryCopyRange(number, callback.output, 0, frames);
-	}
-}
-
-/// The steps of one thread among those of both. Each begins when all that are due before it have ended.
-void runSteps(bool isInput, DeviceCallback callback, MemoryRange<i64> values, i64 count, MemoryRange<f32> played, Atomic<i64> ended) {
 	for (i64 i = 0; i < count; i += 1) {
 		i64 at = i * STEP_VALUES;
-		if ((values[at + 4] == 1) == isInput) {
-			while (ended.get(MemoryOrder.Relaxed) < values[at + 5]) {}
-			step(isInput, callback, values, at, played);
-			ended.add(1, MemoryOrder.Relaxed);
+		if ((values[at + 4] == 1) != isInput) {
+			continue;
 		}
+		while (ended.get(MemoryOrder.Relaxed) < values[at + 5]) {}
+		i64 frames = values[at];
+		i64 now = values[at + 1];
+		i64 time = values[at + 2];
+		if (isInput) {
+			callback.input.fill(0.25);
+			callback.process(frames, now, time, 0);
+		} else {
+			callback.process(frames, now, 0, time);
+			i64 number = values[at + 3];
+			for (i64 frame = 0; frame < frames; frame += 1) {
+				played[number + frame] = callback.output[frame];
+			}
+		}
+		ended.add(1, MemoryOrder.Relaxed);
 	}
+	slot.tryPut(callback);
 }
 
 class ByHandBackend implements IAudioDeviceBackend {
-	public DeviceCallback? plays = null;
-	public DeviceCallback? records = null;
+	/// The callbacks of the two devices, while they run.
+	const AtomicSlot<DeviceCallback> plays = AtomicSlot<DeviceCallback>();
+	const AtomicSlot<DeviceCallback> records = AtomicSlot<DeviceCallback>();
 	MemoryRange<i64> steps = MemoryRange.allocate<i64>(20000 * STEP_VALUES);
 	/// What the output played, from its first frame on.
 	MemoryRange<f32> played = MemoryRange.allocate<f32>(48000 * 10);
@@ -123,7 +112,9 @@ class ByHandBackend implements IAudioDeviceBackend {
 
 	public DeviceStream open(DeviceRequest request) {
 		bool isInput = request.input != null;
-		return ByHandStream(self, isInput, DeviceFormat(RATE, RATE, isInput ? 1 : 0, isInput ? 0 : 1, self.block, self.longestBlock, isInput ? self.block : 0, isInput ? 0 : self.block));
+		i64 block = self.block;
+		return isInput ? ByHandStream(self.records, DeviceFormat(RATE, RATE, 1, 0, block, self.longestBlock, block, 0))
+			: ByHandStream(self.plays, DeviceFormat(RATE, RATE, 0, 1, block, self.longestBlock, 0, block));
 	}
 
 	static i64 nanoseconds(i64 frame) {
@@ -134,9 +125,9 @@ class ByHandBackend implements IAudioDeviceBackend {
 	/// Lets both devices run until frame `end` in blocks of `block`. Each input block comes `late` frames after its last
 	/// frame was heard.
 	void run(i64 end, i64 block, i64 late = 0) {
-		DeviceCallback? plays = self.plays;
-		DeviceCallback? records = self.records;
-		if (plays == null || records == null) {
+		AtomicSlot<DeviceCallback> plays = self.plays;
+		AtomicSlot<DeviceCallback> records = self.records;
+		if (plays.isEmpty || records.isEmpty) {
 			throw StateError("the stream doesn't run");
 		}
 		MemoryRange<i64> steps = self.steps;
@@ -214,7 +205,7 @@ class BridgeTests(Program):
 void main() {
 	ByHandBackend backend = ByHandBackend(128, 128);
 	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
-	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through());
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through(Notes()));
 	try {
 		stream.start();
 		backend.run(48000, 128);
@@ -235,7 +226,7 @@ void main() {
 	for (i64 round = 0; round < 40; round += 1) {
 		ByHandBackend backend = ByHandBackend(128, 128);
 		AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
-		AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through());
+		AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through(Notes()));
 		try {
 			stream.start();
 			backend.run(1280, 128);
@@ -255,7 +246,7 @@ void main() {
 void main() {
 	ByHandBackend backend = ByHandBackend(64, 4096);
 	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
-	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through());
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through(Notes()));
 	try {
 		stream.start();
 		backend.run(48000, 64);

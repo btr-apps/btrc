@@ -16,15 +16,16 @@ from pathlib import Path
 from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, bind_views,
                conventions, jobs, reader, templates, tools)
 from .bind_classify import Classifier
-from .bind_com import type_fields
+from .bind_com import c_name, type_fields
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import dedup_link_flags, finalize_report
+from .bind_resources import name_errors
 from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 from .scheduler import Again, Job
 from .store import digest, key
 
-EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
-          "fields", "tables")
+EXTRAS = ("resources", "errors", "error-text", "infallible", "records", "handle-arrays", "callbacks", "delegates",
+          "com-sinks", "fields", "tables")
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
 
@@ -269,7 +270,8 @@ def run_bind_job(job: dict) -> bytes:
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         extras_cfg, more = job.get("extras", {}), []
         tables = extras_cfg.get("tables", ())
-        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"])])
+        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
+                                 *extras_cfg.get("error-text", ())])
         facts = bind_structs.Facts(extras_cfg.get("fields", {}))
         while True:  # the structs of the header, once the first classifier has said which types are known without them
             extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
@@ -294,6 +296,7 @@ def run_bind_job(job: dict) -> bytes:
         extra_blocks, cb_rep = bind_cb.emit_extras(
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
             signed_types, int_types, float_types, valid_views)
+        name_errors(surf, classified.functions, extras_cfg.get("error-text", []))
         extra_blocks += structs
         facts.check()
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
@@ -303,6 +306,8 @@ def run_bind_job(job: dict) -> bytes:
             extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
                                                     extras_cfg.get("records", ()))
         made = {"report": classified.report_json, "diagnostics": [], "link_flags": classified.link_flags,
+                "classes": {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
+                            for h in classified.handles.values()},
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
                                                 extra_blocks)}
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
@@ -311,6 +316,22 @@ def run_bind_job(job: dict) -> bytes:
         made = {"diagnostics": stated([f"{name}{err}{note}"], code)}
     return json.dumps({**made, "files": {str(path): each for path, each in read.items()},
                        "absent": [str(path) for path in absent]}).encode()
+
+
+def class_facts(clf: Classifier, h: conventions.HandleSpec, spec: dict) -> dict:
+    """What two bindings that share a class have to agree on, and what each C type is that the class holds."""
+    return {"raw type": h.raw_type, "ownership": h.ownership, "retain": h.retain, "release": h.release,
+            "memory": h.memory, "closes": h.closes, "send": h.send, **{
+                f"C type {each}": c_name(clf, conventions.RawTypeRef(each, each))
+                for each in spec.get("types", [h.name]) if each in clf.unit.types}}
+
+
+def disagreements(name: str, own: tuple[str, dict], other: tuple[str, dict | None]) -> list[str]:
+    """What is wrong with a class that a binding takes from another one, each with its module and what it says."""
+    if other[1] is None:
+        return [f"{other[0]} has no class '{name}', which {own[0]} takes from it"]
+    return [f"'{name}' has the {fact} '{said}' in {own[0]}, and '{other[1][fact]}' in {other[0]}"
+            for fact, said in own[1].items() if other[1].get(fact, said) != said]
 
 
 def job_of(run, root: str, entry: dict, target: str, inputs: tuple[list, list, str], native: bool) -> dict:
@@ -369,6 +390,12 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     rep_path = str(out_dir / f"{mod_name}.report.json")
     if res.get("report"):
         run.write(rep_path, res["report"].encode("utf-8"))
+    for module, other in entry["shares"].items() if not res["diagnostics"] else ():
+        [made] = yield [("bind entry", *other)]
+        for name in entry["resources"].keys() & res["classes"].keys() if "classes" in made else ():
+            if entry["resources"][name].get("module") == module:
+                res["diagnostics"] += stated(disagreements(name, (mod_name, res["classes"][name]),
+                                                           (module, made["classes"].get(name))))
     if res["diagnostics"]:
         return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent}
     btrc_path = str(out_dir / f"{mod_name}.{run.language.name}")
@@ -379,7 +406,31 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     inc_flags = (["-iquote", root] if quote_dirs else []) + [part for d in custom_inc for part in ("-isystem", d)]
     return {"digest": digest(src_bytes), "deps": paths, "absent": absent, "link_flags": res["link_flags"],
             "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None,
-            "diagnostics": []}
+            "classes": res["classes"], "diagnostics": []}
+
+
+def shared_classes(run, root: str, entries: dict, entry: dict):
+    """Gives each class that an entry takes from another binding what that one says of it. The results are the entries
+    of these bindings by the names of their modules, and what is wrong."""
+    [package] = yield [("package", root)]
+    found, wrong, resources = {}, [], entry.get("resources", {})
+    for name, spec in resources.items():
+        if not (module := spec.get("module")):
+            continue
+        at = max(((used, folder) for used, folder, _ in package["uses"] if f"{module}.".startswith(f"{used}.")),
+                 default=("", root))[1]
+        others = entries if at == root else (yield [("bindings", at)])[0]["entries"]
+        other = next((each for each in others.values() if each[0] == module), None)
+        said = json.loads(other[2]).get("resources", {}).get(name, {}) if other else {}
+        if other is None or len(spec) > 1 or "module" in said:
+            wrong.append(f"'{name}' of '{entry['module']}': " + (
+                f"no binding above and no package in 'uses' has the module '{module}'" if other is None else
+                f"it is a class of '{said['module']}', not of '{module}'" if "module" in said else
+                f"what holds for the class stands with '{module}', and here only 'module'"))
+            continue
+        found[module] = [at, *other]
+        entry["resources"] = {**entry["resources"], name: {**said, "module": module}}
+    return found, wrong
 
 
 def bindings(run, root: str):
@@ -392,7 +443,7 @@ def bindings(run, root: str):
     names, more = platform_files(root, found["data"], host, files)
     wrong += more + [f"invalid platform module name '{name}'" for name in names.values()
                      if name and run.unnamed(name.split(".")) is not None]
-    entries, folder = {}, bind_dir(run, root)
+    entries, shares, folder = {}, {}, bind_dir(run, root)
     for entry in active if not wrong else ():
         name = entry["module"]
         path = os.path.join(folder, f"{name}.{run.language.name}")
@@ -401,13 +452,15 @@ def bindings(run, root: str):
             continue
         entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(name, ())]
         entry["load"] = libraries["files"].get(name, [])
-        entries[path] = [name, host, json.dumps(entry, sort_keys=True)]
+        entry["shares"], more = yield from shared_classes(run, root, entries, entry)
+        entries[path], shares[path] = [name, host, json.dumps(entry, sort_keys=True)], [*entry["shares"]]
+        wrong += more
     diagnostics = found["diagnostics"] + stated(wrong)
     if root == run.package:
         made = yield [("bind entry", root, *each) for each in entries.values()]
         diagnostics += [each for one in made for each in one["diagnostics"]]
         entries = {path: entries[path] for path, one in zip(entries, made) if "digest" in one}
-    return {"entries": entries, "names": names, "diagnostics": diagnostics}
+    return {"entries": entries, "shares": shares, "names": names, "diagnostics": diagnostics}
 
 
 def link_flags(run):

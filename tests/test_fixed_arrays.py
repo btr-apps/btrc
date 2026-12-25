@@ -342,7 +342,7 @@ void main() {
         done = subprocess.run(["cc", "-std=c11", "-pedantic-errors", "-fsyntax-only", "-x", "c", "-"], input=source,
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
-        kernels = make_package(self.folder, "Kernels", {"Main.btrc": KERNEL}, use_core=False)
+        kernels = make_package(self.folder, "Kernels", {"Main.btrc": KERNEL})  # Core compares its arrays
         made = {}
         for target in ("metal", "wgsl"):
             result = build(kernels, self.folder / "store", target=target)
@@ -386,9 +386,10 @@ i32 b(i32[2] m, i64 at) { return m[at]; }
 void main() {}
 """}, use_core=False)
         self.assertEqual(build(package, self.folder / "store").diagnostics, [
-            "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it",
+            "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it: "
+            "Library.Core does",
             "Main.btrc:2:36: error E0133: this index isn't proven to be in range: compare it with the length (for a check, "
-            "'Error' is needed here, and no prelude of this package declares it)"])
+            "'Error' is needed here, and no prelude of this package declares it: Library.Core does)"])
 
     def test_one_value_for_each_element(self):
         self.prints("""class Counter { public i64 live = 0; public Counter() {} }
