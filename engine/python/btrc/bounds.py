@@ -250,7 +250,7 @@ def check(checker, declaration: Core) -> None:
         if isinstance(code, list):
             for item in code:
                 cur = walk_code(item, cur, ret_min)
-                if ends_objects(checker.types, item, ended):  # what the statement ends goes now
+                if ends_objects(checker.types, item, ended, leaving=False):  # what the statement ends goes now
                     forget(cur, None)
             code[:] = [each for item in code for each in instead.get(id(item), [item])]
             return cur
@@ -297,7 +297,7 @@ def check(checker, declaration: Core) -> None:
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             loop_env, assigned = cur.copy(), assigned_locals(code, checker.types)
-            forget(loop_env, changes(checker.types, code))
+            forget(loop_env, changes(checker.types, code, leaving=False))
             round_env = loop_env.copy()
             round_env.drop(rooted(*assigned))
             found = {loc: made for loc in {variable(each) for each in every(cond or [])} & assigned

@@ -430,17 +430,25 @@ def given(function: Core) -> list[Local]:
     return found
 
 
-def every(code) -> list[Core]:
-    """Each node of some checked code, and every node inside it."""
+def every(code, leaving: bool = True) -> list[Core]:
+    """Each node of some checked code, and every node inside it. Without `leaving`, only those that other code of the
+    function can run after: not statements that leave it, unless a node around them catches their error."""
     found = []
     for each in code if isinstance(code, list) else [code]:
         if isinstance(each, list):
-            found += every(each)
+            found += every(each, leaving) if leaving or not leaves(each) else []
         elif isinstance(each, Core) and each.values is not None:
             found.append(each)
             for value in each.values:
-                found += every(value) if isinstance(value, (Core, list)) else []
+                if isinstance(value, (Core, list)):
+                    found += every([value], leaving or each.feature.handles is not None)
     return found
+
+
+def leaves(code: list) -> bool:
+    """Whether every way through a list of statements leaves the function."""
+    inside = [each for each in code if isinstance(each, Core)]
+    return ends(inside) and not escapes(inside) and not any(isinstance(each, list) for each in code)
 
 
 def reassigned(code: Core | list) -> set[Local]:

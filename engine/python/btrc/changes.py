@@ -50,7 +50,7 @@ again after an edit that these rules rest on.
 """
 
 from . import layout, releases
-from .flow_analysis import every, variable
+from .flow_analysis import every, leaves, variable
 from .inference import Core
 from .releases import field
 from .symbol_table import Local, Types, UserType, Word, value_parts
@@ -138,22 +138,25 @@ def holder(types: Types, core: Core) -> tuple[str, Core] | None:
                  if value is not None and replaces(types, core.values[value])), None)
 
 
-def ends_objects(types: Types, code, known: dict[int, tuple] | None = None) -> bool:
+def ends_objects(types: Types, code, known: dict[int, tuple] | None = None, leaving: bool = True) -> bool:
     """Whether what `code` ends when it has run can run code of the program's. A variable that `code` itself
-    declares lives on after it. `known` keeps the answer for each node inside, with the node, for the next call."""
+    declares lives on after it. `known` keeps the answer for each node inside, with the node, for the next call.
+    `leaving` is that of `every`."""
     known = {} if known is None else known
 
     def inside(value) -> bool:
         if isinstance(value, list):
-            return any(map(inside, value))
+            return (leaving or not leaves(value)) and any(map(inside, value))
         if not isinstance(value, Core) or value.values is None:
             return False
         if id(value) not in known:
-            known[id(value)] = value, ends_one(types, value) or inside(value.values)
+            known[id(value)] = value, ends_one(types, value) or (
+                any(map(inside, value.values)) if leaving or value.feature.handles is None else
+                ends_objects(types, value.values))
         return known[id(value)][1]
 
     if isinstance(code, Core) and code.values is not None:
-        return ends_one(types, code, True) or inside(code.values)
+        return ends_one(types, code, True) or any(map(inside, code.values))
     return inside(code)
 
 
@@ -253,12 +256,12 @@ def confirm(checker, declaration: Core) -> None:
             raise RuntimeError(f"'{own['name']}' runs other code, and it was found to run none")
 
 
-def changes(types: Types, code) -> set[str] | None:
+def changes(types: Types, code, leaving: bool = True) -> set[str] | None:
     """The names of the fields that running `code`, or releasing what it leaves behind, may change,
-    or None where that may be any field."""
+    or None where that may be any field. `leaving` is that of `every`."""
     names: set[str] = set()
-    for node in every(code):
+    for node in every(code, leaving):
         if runs_other_code(types, node) or (made := assigned_fields(types, node)) is None:
             return None
         names |= made
-    return None if ends_objects(types, code) else names
+    return None if ends_objects(types, code, leaving=leaving) else names
