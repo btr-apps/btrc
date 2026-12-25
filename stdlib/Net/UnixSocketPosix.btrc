@@ -12,12 +12,10 @@ const i64 SUN_PATH_STORAGE_BYTES = 104;
 const i64 SOCKADDR_UN_HEADER_BYTES = 2;
 
 /// `path` as the system takes it, and how many bytes of the record belong to it.
-(UnixSockAddr, u32) encodeUnixPath(string path) {
-	UnixSockAddr address = UnixSockAddr();
-	address.setFamily(u16(AF_UNIX()));
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SUN_PATH_STORAGE_BYTES);
-	path.copyIntoRange(bytes, 0);
-	address.setPath(bytes);
+(sockaddr_un, u32) encodeUnixPath(string path) {
+	sockaddr_un address = sockaddr_un();
+	address.sun_family = u8(AF_UNIX());
+	path.copyIntoRange(address.sun_path, 0);
 	return (address, u32(SOCKADDR_UN_HEADER_BYTES + path.length + 1));
 }
 
@@ -38,8 +36,7 @@ FileDescriptor ownUnixSocket(i32 number, bool isAccepted = false) {
 
 /// Waits until one of `events`, an error or the end is there, and returns whether that came before `deadlineNs`.
 @send bool awaitUnixSocket(FileDescriptor fd, i64 events, i64? deadlineNs) {
-	NetPollFdArray waiting = NetPollFdArray(1);
-	return awaitSocket(waiting, waiting.at(0), fd, i16(events), deadlineNs) != 0;
+	return awaitSocket(MemoryRange.allocate<pollfd>(1), fd, i16(events), deadlineNs) != 0;
 }
 
 /// An `AF_UNIX` stream. One thread can write while another waits for something to read.
@@ -171,7 +168,7 @@ class PlatformUnixListener {
 	PlatformUnixStream? accept(i64? deadlineNs) {
 		while (deadlineNs == null || self.isReadable(deadlineNs)) {
 			try {
-				return PlatformUnixStream(ownUnixSocket(accept(self.fd.raw(), null, null), true));
+				return PlatformUnixStream(ownUnixSocket(accept(self.fd.raw()), true));
 			} catch (PlatformError e) {
 				if (e.kind != ErrorKind.Interrupted) {
 					throw e.at(self.path);

@@ -59,26 +59,27 @@ class WindowsChainVerifier implements ICertificateVerifier {
 	/// one it finds, or 0.
 	private static u32 errorsOf(CertStore store, Vector<MemoryRange<u8>> certChainDER, i64 nowUnixSeconds, Vector<string> usages) {
 		for (i64 i = 1; i < certChainDER.length; i += 1) {
-			CertAddEncodedCertificateToStore(store, u32(X509_ASN_ENCODING()), certChainDER[i], u32(CERT_STORE_ADD_ALWAYS()))?.close();
+			CertAddEncodedCertificateToStore(store, u32(X509_ASN_ENCODING()), certChainDER[i], u32(CERT_STORE_ADD_ALWAYS()));
 		}
 		i64 ticks = (nowUnixSeconds + WIN_EPOCH_SECONDS_BEFORE_UNIX) * WIN_FILETIME_TICKS_PER_SECOND;
-		WinFileTime now = WinFileTime();
-		now.setLow(u32(ticks & 0xFFFFFFFF));
-		now.setHigh(u32(ticks >> 32));
-		WinChainPara wanted = WinChainPara();
-		wanted.setSize(u32(WinChainPara.byteSize()));
-		wanted.setUsageMatch(u32(USAGE_MATCH_TYPE_AND()));
-		wanted.setUsages(usages);
-		WinCertContext leaf = CertCreateCertificateContext(u32(X509_ASN_ENCODING()), certChainDER[0]);
+		FILETIME now = FILETIME();
+		now.dwLowDateTime = u32(ticks & 0xFFFFFFFF);
+		now.dwHighDateTime = u32(ticks >> 32);
+		CERT_CHAIN_PARA wanted = CERT_CHAIN_PARA();
+		wanted.RequestedUsage.dwType = u32(USAGE_MATCH_TYPE_AND());
+		wanted.RequestedUsage.Usage.rgpszUsageIdentifier = usages;
+		CERT_CONTEXTView leaf = CertCreateCertificateContext(u32(X509_ASN_ENCODING()), certChainDER[0]);
 		try {
-			WinCertChain? chain = CertGetCertificateChain(null, leaf, now, store, wanted, u32(CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL()), null);
+			CERT_CHAIN_CONTEXTView? chain = CertGetCertificateChain(leaf, now, store, wanted, u32(CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL()));
 			try {
-				return chain == null ? u32(CERT_TRUST_IS_PARTIAL_CHAIN()) : chain.errors();
+				return chain == null ? u32(CERT_TRUST_IS_PARTIAL_CHAIN()) : chain.TrustStatus.dwErrorStatus;
 			} finally {
-				chain?.close();
+				if (chain != null) {
+					CertFreeCertificateChain(chain);
+				}
 			}
 		} finally {
-			leaf.close();
+			CertFreeCertificateContext(leaf);
 		}
 	}
 
