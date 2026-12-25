@@ -267,7 +267,7 @@ class ClassWriter:
         return True
 
     def text(self) -> str:
-        used, left = {"length", "start", "rawHandle", "rawHandleRt"}, []
+        used, left = {"length", "start", "byteSize", "rawHandle", "rawHandleRt"}, []
         for each in self.fields:
             btrc = safe_ident(each.name, self.cls.reserved)
             if not each.name or btrc in used or not self.field(each, btrc):
