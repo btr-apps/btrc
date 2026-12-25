@@ -63,7 +63,7 @@ class UiProgram(unittest.TestCase):
             if res.diagnostics:
                 raise AssertionError("\n".join(res.diagnostics))
             env = {**os.environ, **(env_extra or {})}
-            proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30, env=env)
+            proc = subprocess.run([res.executable], cwd=td.name, capture_output=True, text=True, timeout=30, env=env)
             if proc.returncode != 0:
                 raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
             return proc.stdout.splitlines()
@@ -663,7 +663,7 @@ import Library.UI.View.UI;
 import Library.UI.View.View;
 
 /// A card of the app: a title, a state in the color of its tone, and what was measured.
-View card(string name, string title, @lazy Function<string()> state, Ink tone, Vector<View> metrics) {
+View card(string name, string title, @lazy @ui Function<string()> state, Ink tone, Vector<View> metrics) {
 	View heading = UI.row([UI.label(title).font(Font.Headline).grow(), UI.label(state()).color(tone).id(f"{name}.state")]);
 	return UI.surface(UI.column([heading, UI.form(metrics).id(f"{name}.metrics")]), MaterialKind.Sidebar).id(name);
 }

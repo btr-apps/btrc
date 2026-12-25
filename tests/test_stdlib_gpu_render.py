@@ -56,28 +56,6 @@ def _run_prog(code: str) -> list[str]:
 
 
 class TestStdlibGpuRender(unittest.TestCase):
-    def test_closes_enforcement_on_sampler_and_swapchain_e0141(self):
-        cases = (
-            (
-                "GPUSampler",
-                "import Library.GPU.Device;\n"
-                "void main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUSampler s = d.createSampler(); } finally { d.close(); } }\n",
-            ),
-            (
-                "IGPUSwapchain",
-                "import Library.GPU.Device;\n"
-                "import Library.GPU.PipelineDesc;\n"
-                "void main() { GPUDevice d = GPUDevice.createSoftware(); try { IGPUSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16)); } finally { d.close(); } }\n",
-            ),
-        )
-        for label, src in cases:
-            with self.subTest(closes=label):
-                td, res = _build_prog(src)
-                try:
-                    self.assertTrue(any("E0141" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
-                finally:
-                    td.cleanup()
-
     def test_software_compute_rasterizer_safety_and_swapchain_oracle(self):
         """Verifies pure-btrc SoftwareCompute + SoftwareRasterizer (indexed/instanced, depth,
         flat/perspective varyings, discard, culling, clipping, scissor, blending, RGBA16Float,

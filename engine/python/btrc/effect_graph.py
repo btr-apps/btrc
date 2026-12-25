@@ -114,13 +114,20 @@ def run(nodes: dict[tuple, dict], rows: list[tuple], known: Callable) -> None:
 
 def users(modules: list[tuple[str, str, dict]], wanted: Iterable[tuple]) -> dict[tuple, tuple[tuple, tuple]]:
     """A function without type parameters that calls each of some instances, or something that calls it, and what it
-    calls for that."""
+    calls for that. Where only a method of another type is called, that is the one that makes an object of the type."""
     _, rows, _, known = graph(modules)
     for _, row in rows:
         known(row)  # which adds what the release of an object runs
-    calling = sharing.ways((plainly(row, 1), key) for key, row in rows)
-    return {key: next(((caller, each) for each in sharing.reached([key], calling) for caller in calling(each)
-                       if len(caller) == 3 and caller[0]), None) for key in wanted}
+
+    def type(key: tuple) -> str:
+        return re.split("[.#]", key[1])[0]
+
+    calls = [(to, key) for key, row in rows for to in [plainly(row, 1)] if "#" not in key[1] or type(key) == type(to)]
+    calling, makes = sharing.ways(calls), sharing.ways(
+        ((to[0], type(to), to[3:]), to) for to, _ in calls if {*to[1].split(".")} == {type(to)})
+    return {key: next((
+        (caller, each) for each in sharing.reached([key, *makes((key[0], type(key), key[3:]))], calling)
+        for caller in calling(each) if len(caller) == 3 and "#" not in caller[1]), None) for key in wanted}
 
 
 def ends(key: tuple) -> bool:

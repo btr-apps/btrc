@@ -196,10 +196,8 @@ class Header {
 			}
 		}
 		Set<string> givesBack = Set<string>();
-		Vector<JSONNode> owned = itemsOf(entry["records"]);
-		owned.extend(fieldsOf(entry["resources"]));
-		for each in owned {
-			for way in ["retain", "release", "destroy"] {
+		for each in fieldsOf(entry["resources"]) {
+			for way in ["retain", "release"] {
 				addWords(givesBack, each[way]);
 			}
 		}

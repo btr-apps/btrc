@@ -10,6 +10,7 @@ from . import exclusive, releases
 from .flow_analysis import declared, every, in_order, marked, variable, within
 from .inference import Core
 from .loader import VALUE, split
+from .read_only import writable
 from .symbol_table import Local, TypeParameter, UserType
 
 READ, CHANGED, OUT = "", "=", ">"  # code for any thread has the field, other code changes it, or hands its object out
@@ -108,6 +109,19 @@ def receiver(node) -> Core | None:
     """The value that a node reads a part of."""
     return next((value for parameter, value in zip(node.feature.parameters, node.values)
                  if parameter.takes == "value" and isinstance(value, Core)), None) if isinstance(node, Core) else None
+
+
+def filled(types, node: Core) -> list[Core | Local]:
+    """The ranges that a call can write to: the one that has the method, if that says so, and what each parameter gets
+    that isn't read-only, also one of a closure. What only makes a struct of its fields writes nothing."""
+    function, wanted = releases.called(node), ()
+    on = [each for each in node.values if isinstance(each, Core | Local)][:1] if (
+        types.language.restrictions & {*function.get("effects", ())}) else []
+    if node.feature.callable == "apply":
+        wanted = releases.arguments(types[releases.applied(node).type])[1:]
+    elif node.feature.callable not in ("reference", "bound") and not function.get("memberwise"):
+        wanted = function.get("parameters", ())
+    return on + [each for type, each in zip(wanted, releases.gets(node)) if writable(types, type)]
 
 
 def field_of(types, node: Core) -> tuple[str, str] | None:
@@ -214,6 +228,8 @@ class Fields:
         if feature.callable != "apply" and feature.kind == VALUE and not vouched and function.get("module") and not (
                 {"names", "tag"} & {*function} or vouches(self.checker.language, function)):
             self.add(self.callee(node, function), *has)
+        if not vouched:
+            self.add(CHANGED, *(has for each in filled(self.types, node) for has in self.source(each)))
         for each in node.values:
             self.note(each, sent, vouched)
 

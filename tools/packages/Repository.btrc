@@ -34,7 +34,7 @@ class Repository {
 	}
 
 	/// What git writes when it runs with `words`, and reads `given`.
-	MemoryRange<u8> run(Vector<string> words, MemoryRange<u8>? given = null) {
+	MemoryRange<u8> run(Vector<string> words, const MemoryRange<u8>? given = null) {
 		Vector<string> all = ["-C", self.folder];
 		all.extend(words);
 		ProcessOutput done = Process.run(self.git, all, self.variables, stdinData = given, timeoutMs = TEN_MINUTES, maxOutputBytes = ANY_LENGTH, inheritEnv = false);
@@ -115,7 +115,7 @@ Vector<MemoryRange<u8>> fetch(string git, string name, string address, string ve
 	}
 }
 
-i64 lineEnd(MemoryRange<u8> bytes) {
+i64 lineEnd(const MemoryRange<u8> bytes) {
 	i64 end = 0;
 	while (end < bytes.length && bytes[end] != '\n') {
 		end += 1;

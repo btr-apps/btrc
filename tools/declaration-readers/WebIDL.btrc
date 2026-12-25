@@ -12,7 +12,7 @@ public class WebIDL {
 	const string origin;
 	const Vector<string> tokens;
 
-	public WebIDL(Wanted wanted, Found found, string origin, MemoryRange<u8> data) {
+	public WebIDL(Wanted wanted, Found found, string origin, const MemoryRange<u8> data) {
 		self.wanted = wanted;
 		self.found = found;
 		self.origin = origin;

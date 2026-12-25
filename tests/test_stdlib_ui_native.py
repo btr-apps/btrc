@@ -276,7 +276,7 @@ void main() {
 			twenty.push(i);
 		}
 		State<StateList<i64>> numbers = State<StateList<i64>>(StateList<i64>(twenty));
-		Function<View(Item<i64>)> picture = (number) => UI.image(number.value % 2 == 0 ? green : null).describe(f"{number.value}");
+		@ui Function<View(Item<i64>)> picture = (number) => UI.image(number.value % 2 == 0 ? green : null).describe(f"{number.value}");
 		ViewTree shownTree = ses.tree;
 		Function<i64(Handle<View>, bool)> count = (items, isRight) => {
 			i64 found = 0;

@@ -9,13 +9,13 @@ VIEWS = """
 class Entry {
 	public i64 number;
 	public string text;
-	public Function<void()>? end = null;
+	public @ui Function<void()>? end = null;
 	public Entry(i64 number, string text) {
 		self.number = number;
 		self.text = text;
 	}
 	~Entry() {
-		Function<void()>? call = self.end;
+		@ui Function<void()>? call = self.end;
 		if (call != null) {
 			try { call(); } catch (IError error) {}
 		}
@@ -24,12 +24,12 @@ class Entry {
 /// What runs once while a cell reads the text of an item.
 class Inside {
 	public i64 item = -1;
-	public Function<void()> call = () => {};
+	public @ui Function<void()> call = () => {};
 	public Inside() {}
 	public string textOf(i64 item, string text) {
 		if (item == self.item) {
 			self.item = -1;
-			Function<void()> now = self.call;
+			@ui Function<void()> now = self.call;
 			now();
 		}
 		return text;
@@ -77,7 +77,7 @@ class Shown {
 		self.show();
 	}
 	/// Makes so many items, and returns the call that gives them to the view.
-	public Function<void()> prepare(i64 size) {
+	public @ui Function<void()> prepare(i64 size) {
 		if (self.kind == 4) {
 			Entry next = Entry(self.logged, f"log {self.logged}");
 			self.logged += 1;
@@ -98,7 +98,7 @@ class Shown {
 		return () => { self.source.value = list; };
 	}
 	public void set(i64 size) {
-		Function<void()> call = self.prepare(size);
+		@ui Function<void()> call = self.prepare(size);
 		call();
 		self.show();
 	}

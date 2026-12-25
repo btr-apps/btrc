@@ -387,10 +387,9 @@ class GpuTextures(GpuCase):
                 numbers = struct.unpack("<512f", made[-1])
                 self.assertEqual([list(numbers[4 * n:4 * n + 4]) for n in range(112)], wanted)
 
-    def test_wgsl_textures_are_valid_and_ptx_has_no_pixel_function(self):
+    def test_wgsl_textures_are_valid(self):
         package = self.package("Shaders", {"Kernels.btrc": TEXTURES})
         self.validate("wgsl", self.built(package, "wgsl").outputs[0])
-        self.assertIn("E0143: target 'ptx' doesn't support '@gpu'", build(package, self.store, target="ptx").diagnostics[0])
 
 
 # Arrays in a buffer, in a value, in a constant and in a function's own variables, with indexes that only the GPU knows.

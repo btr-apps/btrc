@@ -277,7 +277,7 @@ class Types(dict):
                 return False
             return all(given == expected or self.subtype(given, expected)
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
-        return other in self.inherited(found) and not (qualifiers(found)[0] and read_only.writers(self, wanted))
+        return other in self.inherited(found) and read_only.preserves(self, one, other)
 
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
@@ -541,9 +541,4 @@ def shadows_callee(checker, callee: Word) -> bool:
     """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
     cat = checker.language.closure_category
     loc = checker.table.local(callee) if cat else None
-    if loc is None:
-        return False
-    lt = checker.types[loc.type]
-    return cat in lt.categories or (lt.instance_of in checker.language.flattens
-                                    and any(cat in checker.types[a].categories
-                                            for a in lt.arguments.values() if isinstance(a, str)))
+    return loc is not None and cat in checker.types[checker.language.present(loc.type)].categories

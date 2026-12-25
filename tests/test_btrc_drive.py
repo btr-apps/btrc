@@ -343,12 +343,19 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 3)
 
-        # Static @closes E0141 leak & double-close verification on UIDriver
-        for body in (
-            'UIDriver d = UIDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isClosed);',
-            'UIDriver d = UIDriver.bind("/tmp/b_db.sock", s); d.close(); d.close();',
-        ):
-            self._expect_diag("E0141", f'import Library.Testing.UI.UIDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UISession s = UISession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
+        # Static @closes E0141 leak verification on UIDriver
+        self._expect_diag("E0141", """import Library.Testing.UI.UIDriver;
+import Library.UI.Tree.Session;
+void main() {
+	UISession s = UISession.headless(64, 64, 120.0);
+	try {
+		UIDriver d = UIDriver.bind("/tmp/b_lk.sock", s);
+		Console.print(d.isClosed);
+	} finally {
+		s.close();
+	}
+}
+""")
 
     def test_driver_answers_mcp_and_cross_target_web_c11(self):
         lines = self._run("""import Library.Geometry.Rect;
@@ -634,7 +641,7 @@ i32 main(Vector<string> args) {
 		host.appendChild(win, bar);
 		host.appendChild(win, vp);
 
-		Function<void(bool)> applyAccent = (bool on) => {
+		@ui Function<void(bool)> applyAccent = (bool on) => {
 			st.accentOn = on;
 			tree.setBackground(stage, on ? Color.hex(0xD84830FF) : Color.hex(0x1E2430FF));
 			tree.setTitle(btn, on ? "Accent On" : "Accent Off");

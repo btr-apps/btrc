@@ -83,6 +83,30 @@ Console.print(total.lock().value);
 
 
 class Mutexes(Programs):
+    def test_a_queue_can_keep_a_mutex_of_a_list(self):
+        self.prints(["7"], """
+            Shared shared = Shared();
+            shared.jobs.add(7);
+            while (shared.group.doneCount == 0) { runNextJob(); }
+            shared.jobs.close();
+            Console.print(shared.values.lock().value[0]);""", before="""
+import Library.Core.Concurrency.{JobQueue, Mutex};
+class Shared {
+    public Mutex<Vector<i64>> values;
+    public JobGroup group;
+    public JobQueue<i64> jobs;
+    public Shared() {
+        Mutex<Vector<i64>> values = Mutex<Vector<i64>>([]);
+        self.values = values;
+        JobGroup group = JobGroup();
+        self.group = group;
+        self.jobs = JobQueue<i64>(group, 1, (i64 n, RunningJob job) => {
+            values.lock().value.push(n);
+        });
+    }
+}
+""", corpus="Gallery")
+
     def test_a_guard_unlocks_at_the_end_of_its_block_however_that_ends(self):
         self.prints(["true", "false", "7", "true", "true", "8 9"], """
             Mutex<i64> n = Mutex<i64>(7);

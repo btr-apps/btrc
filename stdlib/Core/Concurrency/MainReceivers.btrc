@@ -1,0 +1,55 @@
+//! MainReceivers: the queues that the main thread takes values from. `MainQueue` uses them.
+
+import Library.Core.Map;
+import Library.Core.Math;
+
+/// The end of a queue where the main thread is.
+interface IMainReceiver {
+	/// Gives the oldest value to the queue's function. Returns false if there is none.
+	bool takeOne();
+}
+
+/// A queue, as long as it hasn't ended.
+struct ReceiverPlace {
+	@weak IMainReceiver? receiver;
+}
+
+/// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
+/// The program has one of these, in its pool. A static field would be made at its first use, and that can wait.
+///
+/// A queue that ends doesn't come here. It ends where the last object that needs it does, and then the compiler would have to
+/// expect that on every thread. So its place stays until `add` needs room.
+class MainReceivers {
+	private Map<i64, ReceiverPlace> all = Map<i64, ReceiverPlace>();
+	/// How many queues there were so far.
+	private i64 made = 0;
+	/// With how many places `add` looks for those of queues that have ended.
+	private i64 most = 64;
+
+	MainReceivers() {}
+
+	private IMainReceiver? living(i64 number) {
+		ReceiverPlace? place = self.all[number];
+		return place != null ? place.receiver : null;
+	}
+
+	/// Adds a queue, and returns its number.
+	i64 add(IMainReceiver receiver) {
+		if (self.all.length >= self.most) {
+			for number in self.all.keys() {
+				if (self.living(number) == null) {
+					self.all.remove(number);
+				}
+			}
+			self.most = Math.max(64, self.all.length * 2);
+		}
+		self.made += 1;
+		self.all[self.made] = ReceiverPlace(receiver);
+		return self.made;
+	}
+
+	/// Gives the oldest value of a queue to its function. False if there is none, or if the queue has ended.
+	bool takeOne(i64 number) {
+		return self.living(number)?.takeOne() == true;
+	}
+}

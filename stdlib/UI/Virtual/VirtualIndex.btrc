@@ -73,7 +73,7 @@ public class VirtualIndex {
 	}
 
 	/// An index of items that are as high as `itemHeights` says.
-	public static VirtualIndex fromHeights(MemoryRange<f64> itemHeights) {
+	public static VirtualIndex fromHeights(const MemoryRange<f64> itemHeights) {
 		i64 n = itemHeights.length;
 		if (n > MAX_VARIABLE_ITEMS) {
 			throw InvalidArgumentError("VirtualIndex itemCount exceeds limit");

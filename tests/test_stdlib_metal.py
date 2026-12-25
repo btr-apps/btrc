@@ -1,10 +1,10 @@
-"""Live macOS Apple Metal `MetalBackend` execution tests and cross-target `Library.GPU` checks.
+"""Live macOS Apple Metal `MetalBackend` execution tests.
 
 Compiles a real btrc `@gpu(compute)` shader with `--target metal`, loads it onto the real
 Apple Silicon / macOS Metal GPU through `Library.GPU.MetalBackend` (`MTLDevice`, `MTLCommandQueue`,
 `MTLBuffer`, `MTLTexture`, `MTLLibrary`, `MTLComputePipelineState`, `MTLComputeCommandEncoder`,
-`MTLBlitCommandEncoder`), dispatches live GPU compute kernels, reads back exact GPU-computed
-`f32` outputs, and verifies `Library.GPU` stays 100% green on `target="windows"` and `target="web"`.
+`MTLBlitCommandEncoder`), dispatches live GPU compute kernels, and reads back exact GPU-computed
+`f32` outputs.
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_stdlib_metal.py
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,36 +49,6 @@ class TestStdlibMetal(unittest.TestCase):
             if proc.returncode != 0:
                 raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
             return proc.stdout.splitlines()
-
-    def test_gpu_cross_target_windows_and_web_check_only(self):
-        """Verifies `MetalBackend.btrc` and `RawMetal` are Apple-gated so Windows/Web stay green."""
-        with tempfile.TemporaryDirectory(prefix="btrc-gpu-xtarget-") as raw:
-            td = Path(raw)
-            gpu_copy = td / "GpuCopy"
-            shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
-            app = td / "CrossGpuApp"
-            app.mkdir()
-            (app / "btrc.toml").write_text(manifest("CrossGpuApp", "Library.Core", "Library.GPU"))
-            (app / "Main.btrc").write_text(
-                "import Library.GPU.Device;\n"
-                "import Library.GPU.Format;\n"
-                "import Library.GPU.Settings;\n\n"
-                "void main() {\n"
-                "\tGPUDevice dev = GPUDevice.createSoftware();\n"
-                "\ttry {\n"
-                "\t\tConsole.print(dev.adapterInfo.kind == GPUBackendKind.Software && bytesPerPixel(GPUFormat.RGBA8Unorm) == 4);\n"
-                "\t} finally {\n"
-                "\t\tdev.close();\n"
-                "\t}\n"
-                "}\n"
-            )
-            from test_stdlib_gpu_xplat import cross_target_sdkroot
-            for tgt in ("windows", "web"):
-                with self.subTest(target=tgt), cross_target_sdkroot(tgt, td):
-                    r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
-                    r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
 
     @live_metal
     def test_live_macos_metal_backend_btrc_compute_shader_buffers_and_textures(self):

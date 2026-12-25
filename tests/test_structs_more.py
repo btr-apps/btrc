@@ -350,65 +350,20 @@ class StructsRound1(unittest.TestCase):
                 "static inline void rect_make_out(double x, double y, double w, double h, CGRect *out) {\n"
                 "\tout->origin.x = x; out->origin.y = y; out->size.width = w; out->size.height = h;\n}\n"
             )
-            # Out-of-order declaration (CgRect BEFORE CgPoint!) + `const T`, `const T *`, and `T *` out-param.
+            # A value that has others in it: `const T`, `const T *`, and a `T *` that C fills.
             toml = (
                 '[[native.bindings]]\nmodule = "ValPtr.Geo"\nconventions = "c"\nheader = ["geo.h"]\n'
                 'symbols = ["rect_area_val", "rect_area_ptr", "rect_make_out"]\n'
-                '[[native.bindings.records]]\nname = "CgRect"\nc-type = "CGRect"\nby-value = true\n'
-                'fields = [{ name = "origin", type = "CgPoint", c-type = "CGPoint" }, '
-                '{ name = "size.width", btrc = "width", type = "f64", c-type = "double" }, '
-                '{ name = "size.height", btrc = "height", type = "f64", c-type = "double" }]\n'
-                '[[native.bindings.records]]\nname = "CgPoint"\nc-type = "CGPoint"\nby-value = true\n'
-                'fields = [{ name = "x", type = "f64", c-type = "double" }, { name = "y", type = "f64", c-type = "double" }]\n'
             )
             main = (
                 "import ValPtr.Geo;\nvoid main() {\n"
-                "\tCgRect r = rect_make_out(2.0, 3.0, 4.0, 5.0);\n"
+                "\tCGRect r = rect_make_out(2.0, 3.0, 4.0, 5.0);\n"
                 "\tf64 a1 = rect_area_val(r);\n\tf64 a2 = rect_area_ptr(r);\n"
-                "\tConsole.print(f\"{r.origin.x},{r.origin.y},{r.width},{r.height}|{a1}|{a2}\");\n}\n"
+                "\tConsole.print(f\"{r.origin.x},{r.origin.y},{r.size.width},{r.size.height}|{a1}|{a2}\");\n}\n"
             )
             res, out = _build_and_run(tmp, "ValPtr", {"geo.h": geo_h, "btrc.toml": toml, "Main.btrc": main})
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out, "2,3,4,5|20|20")
-
-            # A12: reject non-C convention, handle name collision, and indirect mutual cycle `A -> B -> A` (`E0144`).
-            cyc_h = "typedef struct B B;\ntypedef struct A { int x; } A;\nstruct B { int y; };\n"
-            col_h = "typedef struct Foo { int x; } Foo;\nvoid use_foo(Foo *f);\n"
-            for tag, files in (
-                ("non_c_conv", {
-                    "btrc.toml": (
-                        '[[native.bindings]]\nmodule = "BadJ.J"\nconventions = "android"\n'
-                        'class = ["java.lang.Object"]\nsymbols = []\n'
-                        '[[native.bindings.records]]\nname = "P"\nc-type = "P"\nby-value = true\n'
-                        'fields = [{ name = "x", type = "i32" }]\n'
-                    ),
-                    "Main.btrc": "void main() {}\n",
-                }),
-                ("handle_collision", {
-                    "col.h": col_h,
-                    "btrc.toml": (
-                        '[[native.bindings]]\nmodule = "BadCol.C"\nconventions = "c"\nheader = ["col.h"]\n'
-                        'symbols = ["use_foo"]\n'
-                        '[[native.bindings.records]]\nname = "Foo"\nc-type = "Foo"\nby-value = true\n'
-                        'fields = [{ name = "x", type = "i32", c-type = "int" }]\n'
-                    ),
-                    "Main.btrc": "void main() {}\n",
-                }),
-                ("mutual_cycle", {
-                    "cyc.h": cyc_h,
-                    "btrc.toml": (
-                        '[[native.bindings]]\nmodule = "BadCyc.C"\nconventions = "c"\nheader = ["cyc.h"]\n'
-                        'symbols = []\n'
-                        '[[native.bindings.records]]\nname = "RecA"\nc-type = "A"\nby-value = true\n'
-                        'fields = [{ name = "b", type = "RecB", c-type = "B" }]\n'
-                        '[[native.bindings.records]]\nname = "RecB"\nc-type = "B"\nby-value = true\n'
-                        'fields = [{ name = "a", type = "RecA", c-type = "A" }]\n'
-                    ),
-                    "Main.btrc": "void main() {}\n",
-                }),
-            ):
-                with self.subTest(valrec_sound=tag):
-                    _check_error(tmp, f"BadVR_{tag}", files, "E0144")
 
     def test_round2_structural_eq_static_init_inline_ctor_generic_iface_and_hashing(self):
         with tempfile.TemporaryDirectory(prefix="btrc-r2-core-") as td:
