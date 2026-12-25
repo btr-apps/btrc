@@ -184,7 +184,7 @@ public class SoftwareVertexInput {
 
 /// What a vertex shader gives: the position, before the division by w, and up to 16 varyings.
 public class SoftwareVertexOutput {
-	public f32x4 position = f32x4(0.0, 0.0, 0.0, 1.0);
+	@inline @realtime @send public f32x4 position { get; set; } = f32x4(0.0, 0.0, 0.0, 1.0);
 	MemoryRange<f32x4> floats = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
 	MemoryRange<u32x4> bits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
 	/// The varyings that were set, as bits: as floats, and as whole numbers.
