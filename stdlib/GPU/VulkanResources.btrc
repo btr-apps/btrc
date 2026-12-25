@@ -83,11 +83,10 @@ const u32 VK_UPLOAD_USAGES = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE;
 /// GPU's memory, where the device has such, unless the GPU only copies from it: a card has little that the CPU can reach.
 VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLength, u32 usage) {
 	VkBufferCreateInfo bci = VkBufferCreateInfo();
-	bci.setSType(VK_STYPE_BUFFER_CREATE_INFO);
-	bci.setSize(u64(alignedByteLength));
-	bci.setUsage(toVkBufferUsage(usage));
-	bci.setSharingMode(VK_SHARING_MODE_EXCLUSIVE);
-	VkBuffer? buf = vkCreateBuffer(memory.device, bci, null);
+	bci.size = u64(alignedByteLength);
+	bci.usage = toVkBufferUsage(usage);
+	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	VkBuffer? buf = vkCreateBuffer(memory.device, bci);
 	if (buf == null) {
 		throw StateError("vkCreateBuffer returned null");
 	}
@@ -108,7 +107,7 @@ VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLen
 		}
 		return VkBufferEntry(buf, at, mapped, byteLength, alignedByteLength);
 	} catch (IError err) {
-		vkDestroyBuffer(memory.device, buf, null);
+		vkDestroyBuffer(memory.device, buf);
 		if (placed != null) {
 			memory.free(placed);
 		}
@@ -219,16 +218,11 @@ class VkTextureEntry {
 
 VkImageView createVkImageView(VkDevice dev, VkImage image, GpuTextureDimension dimension, GpuFormat format, u32 aspects, i32 baseMip, i32 mipCount, i32 baseLayer, i32 layerCount) {
 	VkImageViewCreateInfo iv = VkImageViewCreateInfo();
-	iv.setSType(VK_STYPE_IMAGE_VIEW_CREATE_INFO);
-	iv.setImage(image);
-	iv.setViewType(vulkanTextureDimension(dimension));
-	iv.setFormat(u32(vulkanFormat(format)));
-	iv.setAspectMask(aspects);
-	iv.setBaseMipLevel(u32(baseMip));
-	iv.setLevelCount(u32(mipCount));
-	iv.setBaseArrayLayer(u32(baseLayer));
-	iv.setLayerCount(u32(layerCount));
-	VkImageView? view = vkCreateImageView(dev, iv, null);
+	iv.image = image;
+	iv.viewType = vulkanTextureDimension(dimension);
+	iv.format = vulkanFormat(format);
+	iv.subresourceRange = VkImageSubresourceRange(aspectMask = aspects, baseMipLevel = u32(baseMip), levelCount = u32(mipCount), baseArrayLayer = u32(baseLayer), layerCount = u32(layerCount));
+	VkImageView? view = vkCreateImageView(dev, iv);
 	if (view == null) {
 		throw StateError("vkCreateImageView returned null");
 	}
@@ -238,9 +232,7 @@ VkImageView createVkImageView(VkDevice dev, VkImage image, GpuTextureDimension d
 /// What `physical` can do with images of `format`.
 GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
 	i32 vkFormat = vulkanFormat(format);
-	VkFormatProperties told = VkFormatProperties();
-	vkGetPhysicalDeviceFormatProperties(physical, vkFormat, told);
-	u32 features = told.optimalTilingFeatures();
+	u32 features = vkGetPhysicalDeviceFormatProperties(physical, vkFormat).optimalTilingFeatures;
 	bool deep = isDepth(format);
 	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? TEXTURE_USAGE_COPY_SRC : 0;
 	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? TEXTURE_USAGE_COPY_DST : 0;
@@ -249,10 +241,10 @@ GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
 	u32 samples = 0;
 	if ((features & (deep ? VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) != 0) {
 		usages |= TEXTURE_USAGE_RENDER_TARGET;
-		VkImageFormatProperties drawn = VkImageFormatProperties();
 		u32 attachment = deep ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, i32(toVkImageType(GpuTextureDimension.D2)), i32(VK_IMAGE_TILING_OPTIMAL), attachment, 0, drawn) == VK_SUCCESS) {
-			samples = drawn.sampleCounts() & EVERY_SAMPLE_COUNT;
+		var (rc, drawn) = vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, toVkImageType(GpuTextureDimension.D2), VK_IMAGE_TILING_OPTIMAL, attachment, 0);
+		if (rc == VK_SUCCESS) {
+			samples = drawn.sampleCounts & EVERY_SAMPLE_COUNT;
 		}
 	}
 	bool filters = (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
@@ -272,29 +264,25 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GpuTe
 	}
 	u32 usage = toVkImageUsage(desc.usage, desc.format, desc.sampleCount);
 	i32 format = vulkanFormat(desc.format);
-	VkImageFormatProperties can = VkImageFormatProperties();
-	i32 rc = vkGetPhysicalDeviceImageFormatProperties(physical, format, i32(toVkImageType(desc.dimension)), i32(VK_IMAGE_TILING_OPTIMAL), usage, flags, can);
+	var (rc, can) = vkGetPhysicalDeviceImageFormatProperties(physical, format, toVkImageType(desc.dimension), VK_IMAGE_TILING_OPTIMAL, usage, flags);
 	u32 depth = u32(is3d ? desc.depthOrArrayLayers : 1);
 	u32 layers = u32(is3d ? 1 : desc.depthOrArrayLayers);
-	if (rc != VK_SUCCESS || u32(desc.width) > can.maxWidth() || u32(desc.height) > can.maxHeight() || depth > can.maxDepth() || layers > can.maxArrayLayers() || u32(desc.mipLevels) > can.maxMipLevels() || (can.sampleCounts() & u32(desc.sampleCount)) == 0) {
+	if (rc != VK_SUCCESS || u32(desc.width) > can.maxExtent.width || u32(desc.height) > can.maxExtent.height || depth > can.maxExtent.depth || layers > can.maxArrayLayers || u32(desc.mipLevels) > can.maxMipLevels || (can.sampleCounts & u32(desc.sampleCount)) == 0) {
 		throw InvalidArgumentError(f"Vulkan device does not support a {desc.width}x{desc.height} texture of VkFormat {format} with {desc.sampleCount} samples and image usage {usage}");
 	}
 	VkImageCreateInfo ici = VkImageCreateInfo();
-	ici.setSType(VK_STYPE_IMAGE_CREATE_INFO);
-	ici.setFlags(flags);
-	ici.setImageType(toVkImageType(desc.dimension));
-	ici.setFormat(u32(format));
-	ici.setExtentWidth(u32(desc.width));
-	ici.setExtentHeight(u32(desc.height));
-	ici.setExtentDepth(depth);
-	ici.setMipLevels(u32(desc.mipLevels));
-	ici.setArrayLayers(layers);
-	ici.setSamples(u32(desc.sampleCount));
-	ici.setTiling(VK_IMAGE_TILING_OPTIMAL);
-	ici.setUsage(usage);
-	ici.setSharingMode(VK_SHARING_MODE_EXCLUSIVE);
-	ici.setInitialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
-	VkImage? img = vkCreateImage(dev, ici, null);
+	ici.flags = flags;
+	ici.imageType = toVkImageType(desc.dimension);
+	ici.format = format;
+	ici.extent = VkExtent3D(width = u32(desc.width), height = u32(desc.height), depth = depth);
+	ici.mipLevels = u32(desc.mipLevels);
+	ici.arrayLayers = layers;
+	ici.samples = desc.sampleCount;
+	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+	ici.usage = usage;
+	ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkImage? img = vkCreateImage(dev, ici);
 	if (img == null) {
 		throw StateError("vkCreateImage returned null");
 	}
@@ -307,13 +295,11 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GpuTe
 			sampled = createVkImageView(dev, img, desc.dimension, desc.format, toVkSingleAspect(desc.format), 0, desc.mipLevels, 0, i32(layers));
 		}
 		VkTextureEntry entry = VkTextureEntry(img, at, sampled, desc, mips);
-		VkFormatProperties features = VkFormatProperties();
-		vkGetPhysicalDeviceFormatProperties(physical, format, features);
 		u32 blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-		entry.filteredBlit = (features.optimalTilingFeatures() & blit) == blit;
+		entry.filteredBlit = (vkGetPhysicalDeviceFormatProperties(physical, format).optimalTilingFeatures & blit) == blit;
 		return entry;
 	} catch (IError err) {
-		vkDestroyImage(dev, img, null);
+		vkDestroyImage(dev, img);
 		if (placed != null) {
 			memory.free(placed);
 		}
@@ -440,19 +426,19 @@ class VkObjects {
 		for (i64 slot = 0; slot < self.renderPipelines.slotCount; slot += 1) {
 			VkRenderPipelineEntry? p = self.renderPipelines.valueAt(slot);
 			if (p != null) {
-				vkDestroyPipeline(dev, p.pipeline, null);
+				vkDestroyPipeline(dev, p.pipeline);
 			}
 		}
 		for (i64 slot = 0; slot < self.computePipelines.slotCount; slot += 1) {
 			VkComputePipelineEntry? p = self.computePipelines.valueAt(slot);
 			if (p != null) {
-				vkDestroyPipeline(dev, p.pipeline, null);
+				vkDestroyPipeline(dev, p.pipeline);
 			}
 		}
 		for (i64 slot = 0; slot < self.samplers.slotCount; slot += 1) {
 			VkSampler? s = self.samplers.valueAt(slot);
 			if (s != null) {
-				vkDestroySampler(dev, s, null);
+				vkDestroySampler(dev, s);
 			}
 		}
 		for (i64 slot = 0; slot < self.textures.slotCount; slot += 1) {
@@ -500,31 +486,31 @@ struct VkRetired {
 		VkDevice dev = memory.device;
 		VkPipeline? p = self.pipeline;
 		if (p != null) {
-			vkDestroyPipeline(dev, p, null);
+			vkDestroyPipeline(dev, p);
 		}
 		VkSampler? s = self.sampler;
 		if (s != null) {
-			vkDestroySampler(dev, s, null);
+			vkDestroySampler(dev, s);
 		}
 		VkImageView? sv = self.sampledView;
 		if (sv != null) {
-			vkDestroyImageView(dev, sv, null);
+			vkDestroyImageView(dev, sv);
 		}
 		Vector<VkImageView?>? vs = self.views;
 		if (vs != null) {
 			for v in vs {
 				if (v != null) {
-					vkDestroyImageView(dev, v, null);
+					vkDestroyImageView(dev, v);
 				}
 			}
 		}
 		VkImage? img = self.image;
 		if (img != null) {
-			vkDestroyImage(dev, img, null);
+			vkDestroyImage(dev, img);
 		}
 		VkBuffer? buf = self.buffer;
 		if (buf != null) {
-			vkDestroyBuffer(dev, buf, null);
+			vkDestroyBuffer(dev, buf);
 		}
 		// The place comes last: the next resource can get it at once.
 		VkPlace? at = self.place;

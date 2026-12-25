@@ -131,7 +131,7 @@ class Structs:
         """Makes the struct that a symbol of the manifest names, if it is one."""
         ref = self._leaf(RawTypeRef(symbol, symbol))
         known = self.unit.types.get(symbol)
-        check_bind(known is not None and known.kind == "alias" and not ref.c_tag and not ref.pointers
+        check_bind(known is not None and known.kind == "type_alias" and not ref.c_tag and not ref.pointers
                    and self.unit.types.get(ref.base) is not None and bool(self.unit.types[ref.base].fields),
                    f"'{symbol}' is another name of '{ref.base}', and that is the one to use")
         return not ref.pointers and (self.struct(ref) is not None or format_c_abi(

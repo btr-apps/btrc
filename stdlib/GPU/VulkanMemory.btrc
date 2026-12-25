@@ -4,7 +4,6 @@
 //! which stay mapped where the CPU can reach them, and memory for one resource alone. A large resource has its own, and
 //! so does one for which the driver asks it, such as many render targets.
 
-import Library.Core.Bytes.Bytes;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.OpenRanges;
 import Library.GPU.RawVulkan;
@@ -43,14 +42,10 @@ struct VkMemoryTypes {
 	VkMemoryTypes(VkPhysicalDeviceMemoryProperties told) {
 		self.flags = Vector<u32>();
 		self.heapBytes = Vector<i64>();
-		MemoryRange<u8> types = told.memoryTypes();
-		MemoryRange<u8> heaps = told.memoryHeaps();
-		for (i64 i = 0; i < i64(told.memoryTypeCount()); i += 1) {
-			i64 at = i * VkMemoryType.byteSize();
-			self.flags.push(Bytes.readU32LE(types, at));
-			// After the properties comes the number of the heap, and a heap begins with its size.
-			i64 heap = i64(Bytes.readU32LE(types, at + 4));
-			self.heapBytes.push(clampVkLimit64(Bytes.readU64LE(heaps, heap * VkMemoryHeap.byteSize())));
+		for (i64 i = 0; i < i64(told.memoryTypeCount); i += 1) {
+			VkMemoryType type = told.memoryTypes[i];
+			self.flags.push(type.propertyFlags);
+			self.heapBytes.push(clampVkLimit64(told.memoryHeaps[i64(type.heapIndex)].size));
 		}
 	}
 
@@ -74,9 +69,7 @@ class VkBlocks implements IGpuBlockSource {
 		self.device = device;
 		self.types = types;
 		self.blocks = Vector<VkMemoryBlock?>();
-		VkMemoryAllocateInfo info = VkMemoryAllocateInfo();
-		info.setSType(VK_STYPE_MEMORY_ALLOCATE_INFO);
-		self.info = info;
+		self.info = VkMemoryAllocateInfo();
 	}
 
 	/// Takes `bytes` of memory type `kind`, and maps them if the CPU can reach them. Returns null if that heap is full.
@@ -85,12 +78,12 @@ class VkBlocks implements IGpuBlockSource {
 		if (self.lost) {
 			throw StateError("the Vulkan device was lost, and makes no more resources");
 		}
-		self.info.setPNext(owner);
-		self.info.setAllocationSize(u64(bytes));
-		self.info.setMemoryTypeIndex(u32(kind));
+		self.info.pNext = owner;
+		self.info.allocationSize = u64(bytes);
+		self.info.memoryTypeIndex = u32(kind);
 		VkDeviceMemory? memory = null;
 		try {
-			memory = vkAllocateMemory(self.device, self.info, null);
+			memory = vkAllocateMemory(self.device, self.info);
 		} catch (PlatformError err) {
 			if (err.code != VK_ERROR_OUT_OF_DEVICE_MEMORY && err.code != VK_ERROR_OUT_OF_HOST_MEMORY && err.code != VK_ERROR_TOO_MANY_OBJECTS) {
 				throw err;
@@ -105,7 +98,7 @@ class VkBlocks implements IGpuBlockSource {
 		try {
 			return VkMemoryBlock(memory, vkMapMemory(self.device, memory, 0, u64(bytes), 0));
 		} catch (IError err) {
-			vkFreeMemory(self.device, memory, null);
+			vkFreeMemory(self.device, memory);
 			throw err;
 		}
 	}
@@ -125,7 +118,7 @@ class VkBlocks implements IGpuBlockSource {
 			self.blocks[i64(block)] = null;
 			if (old != null) {
 				// This also ends the mapping.
-				vkFreeMemory(self.device, old.memory, null);
+				vkFreeMemory(self.device, old.memory);
 			}
 		} catch (IError ignored) {}
 	}
@@ -146,12 +139,12 @@ class VkLeftMemory extends LeftMemory {
 	~VkLeftMemory() {
 		try {
 			for memory in self.blocks {
-				vkFreeMemory(self.device, memory, null);
+				vkFreeMemory(self.device, memory);
 			}
-			vkDestroyDevice(self.device, null);
+			vkDestroyDevice(self.device);
 			VkInstance? last = self.instance;
 			if (last != null) {
-				vkDestroyInstance(last, null);
+				vkDestroyInstance(last);
 			}
 		} catch (IError ignored) {}
 	}
@@ -167,16 +160,16 @@ class VkMemory {
 	// Set while the backend closes, if a range is open.
 	private VkLeftMemory? left = null;
 
-	VkMemory(VkDevice device, VkPhysicalDeviceMemoryProperties told, VkPhysicalDeviceProperties2 props) {
+	VkMemory(VkDevice device, VkPhysicalDeviceMemoryProperties told, VkPhysicalDeviceLimits limits) {
 		VkMemoryTypes types = VkMemoryTypes(told);
 		VkBlocks blocks = VkBlocks(device, types);
 		Vector<i64> sizes = Vector<i64>();
 		for bytes in types.heapBytes {
 			sizes.push(GpuMemoryAllocator.blockBytesFor(bytes));
 		}
-		u64 granularity = Math.max(props.bufferImageGranularity(), u64(1));
+		u64 granularity = Math.max(limits.bufferImageGranularity, u64(1));
 		bool coarse = granularity > VK_MOST_GRANULARITY;
-		i64 most = Math.min(i64(props.maxMemoryAllocationCount()) / 2, VK_MOST_BLOCKS);
+		i64 most = Math.min(i64(limits.maxMemoryAllocationCount) / 2, VK_MOST_BLOCKS);
 		self.device = device;
 		self.blocks = blocks;
 		self.imagesAlone = coarse;
@@ -186,9 +179,8 @@ class VkMemory {
 	/// Finds memory for a buffer and binds it. The memory has the `preferred` properties if such a heap has room, and
 	/// always those of `required`.
 	VkPlace placeBuffer(VkBuffer buffer, u32 preferred, u32 required) {
-		VkMemoryRequirements needs = VkMemoryRequirements();
-		vkGetBufferMemoryRequirements(self.device, buffer, needs);
-		VkPlace at = self.place(needs.memoryTypeBits(), i64(needs.size()), i64(needs.alignment()), preferred, required, GpuMemoryTiling.Linear, false, null);
+		VkMemoryRequirements needs = vkGetBufferMemoryRequirements(self.device, buffer);
+		VkPlace at = self.place(needs.memoryTypeBits, i64(needs.size), i64(needs.alignment), preferred, required, GpuMemoryTiling.Linear, false, null);
 		try {
 			vkBindBufferMemory(self.device, buffer, at.block.memory, u64(at.offset));
 		} catch (IError err) {
@@ -201,19 +193,16 @@ class VkMemory {
 	/// Finds memory for an image and binds it, in the GPU's own memory if that has room.
 	VkPlace placeImage(VkImage image) {
 		VkImageMemoryRequirementsInfo2 which = VkImageMemoryRequirementsInfo2();
-		which.setSType(VK_STYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2);
-		which.setImage(image);
+		which.image = image;
 		VkMemoryDedicatedRequirements wants = VkMemoryDedicatedRequirements();
-		wants.setSType(VK_STYPE_MEMORY_DEDICATED_REQUIREMENTS);
-		VkMemoryRequirements2 needs = VkMemoryRequirements2();
-		needs.setSType(VK_STYPE_MEMORY_REQUIREMENTS_2);
-		needs.setPNext(wants);
-		vkGetImageMemoryRequirements2(self.device, which, needs);
-		bool alone = self.imagesAlone || wants.prefersDedicatedAllocation() != 0 || wants.requiresDedicatedAllocation() != 0;
+		VkMemoryRequirements2 asked = VkMemoryRequirements2();
+		asked.pNext = wants;
+		vkGetImageMemoryRequirements2(self.device, which, asked);
+		VkMemoryRequirements needs = asked.memoryRequirements;
+		bool alone = self.imagesAlone || wants.prefersDedicatedAllocation != 0 || wants.requiresDedicatedAllocation != 0;
 		VkMemoryDedicatedAllocateInfo owner = VkMemoryDedicatedAllocateInfo();
-		owner.setSType(VK_STYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
-		owner.setImage(image);
-		VkPlace at = self.place(needs.memoryTypeBits(), i64(needs.size()), i64(needs.alignment()), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, GpuMemoryTiling.Optimal, alone, owner);
+		owner.image = image;
+		VkPlace at = self.place(needs.memoryTypeBits, i64(needs.size), i64(needs.alignment), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, GpuMemoryTiling.Optimal, alone, owner);
 		try {
 			vkBindImageMemory(self.device, image, at.block.memory, u64(at.offset));
 		} catch (IError err) {
@@ -267,7 +256,7 @@ class VkMemory {
 	/// Gives back the place of a resource that is destroyed.
 	void free(VkPlace at) {
 		if (at.placement.isAlone) {
-			vkFreeMemory(self.device, at.block.memory, null);
+			vkFreeMemory(self.device, at.block.memory);
 		}
 		self.allocator.free(at.placement);
 	}

@@ -10,53 +10,43 @@ import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
 import Library.GPU.VulkanSync;
 
-/// Records copies into the command buffer being built, reusing one set of Vulkan records.
+/// Records copies into the command buffer being built. Each kind of copy has one region that it uses again.
 class VkCopyEncoder {
 	VkSyncRecorder sync;
-	VkBufferCopy bufferCopy;
-	VkBufferImageCopy bufferImage;
-	VkImageCopy imageCopy;
-	VkImageBlit blit;
+	MemoryRange<VkBufferCopy> bufferCopy;
+	MemoryRange<VkBufferImageCopy> bufferImage;
+	MemoryRange<VkImageCopy> imageCopy;
+	MemoryRange<VkImageBlit> blit;
 
 	VkCopyEncoder(VkSyncRecorder sync) {
 		self.sync = sync;
-		self.bufferCopy = VkBufferCopy();
-		VkBufferImageCopy bi = VkBufferImageCopy();
-		bi.setLayerCount(1);
-		bi.setExtD(1);
-		self.bufferImage = bi;
-		VkImageCopy ic = VkImageCopy();
-		ic.setSrcLayerCount(1);
-		ic.setDstLayerCount(1);
-		ic.setExtD(1);
-		self.imageCopy = ic;
-		self.blit = VkImageBlit();
+		self.bufferCopy = MemoryRange.allocate<VkBufferCopy>(1);
+		self.bufferImage = MemoryRange.allocate<VkBufferImageCopy>(1);
+		self.imageCopy = MemoryRange.allocate<VkImageCopy>(1);
+		self.blit = MemoryRange.allocate<VkImageBlit>(1);
 	}
 
 	void bufferToBuffer(VkCommandBuffer cb, VkBufferEntry src, i64 srcOffset, VkBufferEntry dst, i64 dstOffset, i64 count) {
 		self.sync.useBuffer(src.sync, VkUse.copySource());
 		self.sync.useBuffer(dst.sync, VkUse.copyTarget());
 		self.sync.flush(cb);
-		self.bufferCopy.setSrcOffset(u64(srcOffset));
-		self.bufferCopy.setDstOffset(u64(dstOffset));
-		self.bufferCopy.setSize(u64(count));
-		vkCmdCopyBuffer(cb, src.buffer, dst.buffer, 1, self.bufferCopy);
+		self.bufferCopy[0] = VkBufferCopy(srcOffset = u64(srcOffset), dstOffset = u64(dstOffset), size = u64(count));
+		vkCmdCopyBuffer(cb, src.buffer, dst.buffer, self.bufferCopy);
+	}
+
+	/// One layer of `tex`, where `at` is.
+	private VkImageSubresourceLayers layerAt(VkTextureEntry tex, u32 aspects, TextureRegion at) {
+		return VkImageSubresourceLayers(aspectMask = aspects, mipLevel = u32(at.mipLevel), baseArrayLayer = u32(tex.layerOf(at.layer)), layerCount = 1);
+	}
+
+	private VkOffset3D offsetAt(VkTextureEntry tex, TextureRegion at) {
+		return VkOffset3D(x = at.x, y = at.y, z = tex.depthOf(at.layer));
 	}
 
 	/// Fills in the region of a copy between a buffer and one aspect of `tex`.
 	private void placeBufferImage(BufferRows rows, VkTextureEntry tex, u32 aspect, TextureRegion at) {
-		VkBufferImageCopy r = self.bufferImage;
-		r.setBufferOffset(u64(rows.offset));
-		r.setBufferRowLength(u32(rows.rowPitch / (aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : vkCopyTexelBytes(tex.format))));
-		r.setBufferImageHeight(u32(at.height));
-		r.setAspectMask(aspect);
-		r.setMipLevel(u32(at.mipLevel));
-		r.setBaseArrayLayer(u32(tex.layerOf(at.layer)));
-		r.setOffX(at.x);
-		r.setOffY(at.y);
-		r.setOffZ(tex.depthOf(at.layer));
-		r.setExtW(u32(at.width));
-		r.setExtH(u32(at.height));
+		i64 texelBytes = aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : vkCopyTexelBytes(tex.format);
+		self.bufferImage[0] = VkBufferImageCopy(bufferOffset = u64(rows.offset), bufferRowLength = u32(rows.rowPitch / texelBytes), bufferImageHeight = u32(at.height), imageSubresource = self.layerAt(tex, aspect, at), imageOffset = self.offsetAt(tex, at), imageExtent = VkExtent3D(width = u32(at.width), height = u32(at.height), depth = 1));
 	}
 
 	void bufferToTexture(VkCommandBuffer cb, VkBufferEntry src, BufferRows rows, VkTextureEntry dst, TextureRegion at) {
@@ -64,7 +54,7 @@ class VkCopyEncoder {
 		self.sync.useBuffer(src.sync, VkUse.copySource());
 		dst.useSlice(self.sync, cb, at.mipLevel, at.layer, VkUse.copyTarget());
 		self.sync.flush(cb);
-		vkCmdCopyBufferToImage(cb, src.buffer, dst.live(), i32(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, self.bufferImage);
+		vkCmdCopyBufferToImage(cb, src.buffer, dst.live(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, self.bufferImage);
 	}
 
 	void textureToBuffer(VkCommandBuffer cb, VkTextureEntry src, u32 aspect, TextureRegion at, VkBufferEntry dst, BufferRows rows) {
@@ -72,12 +62,12 @@ class VkCopyEncoder {
 		src.useSlice(self.sync, cb, at.mipLevel, at.layer, VkUse.copySource());
 		self.sync.useBuffer(dst.sync, VkUse.copyTarget());
 		self.sync.flush(cb);
-		vkCmdCopyImageToBuffer(cb, src.live(), i32(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), dst.buffer, 1, self.bufferImage);
+		vkCmdCopyImageToBuffer(cb, src.live(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer, self.bufferImage);
 	}
 
 	void textureToTexture(VkCommandBuffer cb, VkTextureEntry src, TextureRegion from, VkTextureEntry dst, TextureRegion to) {
-		u32 srcLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-		u32 dstLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		i32 srcLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		i32 dstLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		if (src === dst && from.mipLevel == to.mipLevel && src.layerOf(from.layer) == dst.layerOf(to.layer)) {
 			// One subresource has one layout, so it has to suit both sides of the copy.
 			srcLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -88,23 +78,15 @@ class VkCopyEncoder {
 			dst.useSlice(self.sync, cb, to.mipLevel, to.layer, VkUse.copyTarget());
 		}
 		self.sync.flush(cb);
-		VkImageCopy r = self.imageCopy;
 		// Combined depth and stencil copies carry both aspects, which the two formats share.
-		r.setSrcAspect(toVkAspectMask(src.format));
-		r.setSrcMip(u32(from.mipLevel));
-		r.setSrcBaseLayer(u32(src.layerOf(from.layer)));
-		r.setSrcOffX(from.x);
-		r.setSrcOffY(from.y);
-		r.setSrcOffZ(src.depthOf(from.layer));
-		r.setDstAspect(toVkAspectMask(dst.format));
-		r.setDstMip(u32(to.mipLevel));
-		r.setDstBaseLayer(u32(dst.layerOf(to.layer)));
-		r.setDstOffX(to.x);
-		r.setDstOffY(to.y);
-		r.setDstOffZ(dst.depthOf(to.layer));
-		r.setExtW(u32(from.width));
-		r.setExtH(u32(from.height));
-		vkCmdCopyImage(cb, src.live(), i32(srcLayout), dst.live(), i32(dstLayout), 1, r);
+		self.imageCopy[0] = VkImageCopy(srcSubresource = self.layerAt(src, toVkAspectMask(src.format), from), srcOffset = self.offsetAt(src, from), dstSubresource = self.layerAt(dst, toVkAspectMask(dst.format), to), dstOffset = self.offsetAt(dst, to), extent = VkExtent3D(width = u32(from.width), height = u32(from.height), depth = 1));
+		vkCmdCopyImage(cb, src.live(), srcLayout, dst.live(), dstLayout, self.imageCopy);
+	}
+
+	/// The far corner of mip level `mipLevel`.
+	private VkOffset3D cornerOf(VkTextureEntry tex, i32 mipLevel) {
+		i32 depth = tex.dimension == GpuTextureDimension.D3 ? textureMipExtent(tex.arrayLayers, mipLevel) : 1;
+		return VkOffset3D(x = textureMipExtent(tex.width, mipLevel), y = textureMipExtent(tex.height, mipLevel), z = depth);
 	}
 
 	/// Fills mip levels `1` and up, each by halving the level above it with linear filtering.
@@ -116,25 +98,19 @@ class VkCopyEncoder {
 			throw StateError("this Vulkan device can't filter the texture's format in a blit, which generateMipmaps needs");
 		}
 		VkImage image = tex.live();
-		VkImageBlit b = self.blit;
-		b.setSrcAspect(VK_IMAGE_ASPECT_COLOR_BIT);
-		b.setDstAspect(VK_IMAGE_ASPECT_COLOR_BIT);
-		b.setSrcLayerCount(u32(tex.barrierLayers()));
-		b.setDstLayerCount(u32(tex.barrierLayers()));
-		bool is3d = tex.dimension == GpuTextureDimension.D3;
+		VkImageBlit b = VkImageBlit();
+		b.srcSubresource = VkImageSubresourceLayers(aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, layerCount = u32(tex.barrierLayers()));
+		b.dstSubresource = b.srcSubresource;
 		for (i32 m = 1; m < tex.mipLevels; m += 1) {
 			tex.useMip(self.sync, cb, m - 1, VkUse.copySource());
 			tex.useMip(self.sync, cb, m, VkUse.copyTarget());
 			self.sync.flush(cb);
-			b.setSrcMip(u32(m - 1));
-			b.setSrcMaxX(textureMipExtent(tex.width, m - 1));
-			b.setSrcMaxY(textureMipExtent(tex.height, m - 1));
-			b.setSrcMaxZ(is3d ? textureMipExtent(tex.arrayLayers, m - 1) : 1);
-			b.setDstMip(u32(m));
-			b.setDstMaxX(textureMipExtent(tex.width, m));
-			b.setDstMaxY(textureMipExtent(tex.height, m));
-			b.setDstMaxZ(is3d ? textureMipExtent(tex.arrayLayers, m) : 1);
-			vkCmdBlitImage(cb, image, i32(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), image, i32(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, b, VK_FILTER_LINEAR);
+			b.srcSubresource.mipLevel = u32(m - 1);
+			b.srcOffsets[1] = self.cornerOf(tex, m - 1);
+			b.dstSubresource.mipLevel = u32(m);
+			b.dstOffsets[1] = self.cornerOf(tex, m);
+			self.blit[0] = b;
+			vkCmdBlitImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, self.blit, VK_FILTER_LINEAR);
 		}
 	}
 }

@@ -117,36 +117,33 @@ class VkSubmitSlot {
 	static VkSubmitSlot create(VkOpenDevice gpu, i64 number) {
 		VkDevice dev = gpu.device;
 		VkCommandPoolCreateInfo pci = VkCommandPoolCreateInfo();
-		pci.setSType(VK_STYPE_COMMAND_POOL_CREATE_INFO);
-		pci.setFlags(VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
-		pci.setQueueFamilyIndex(gpu.queueFamily);
-		VkCommandPool? pool = vkCreateCommandPool(dev, pci, null);
+		pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+		pci.queueFamilyIndex = gpu.queueFamily;
+		VkCommandPool? pool = vkCreateCommandPool(dev, pci);
 		if (pool == null) {
 			throw StateError("vkCreateCommandPool returned null");
 		}
 		VkFence? fence = null;
 		try {
 			VkCommandBufferAllocateInfo ai = VkCommandBufferAllocateInfo();
-			ai.setSType(VK_STYPE_COMMAND_BUFFER_ALLOCATE_INFO);
-			ai.setCommandPool(pool);
-			ai.setLevel(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
-			ai.setCommandBufferCount(1);
+			ai.commandPool = pool;
+			ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			ai.commandBufferCount = 1;
 			VkCommandBufferArray commandArray = VkCommandBufferArray(1);
 			vkAllocateCommandBuffers(dev, ai, commandArray);
 			VkCommandBuffer? commands = commandArray.at(0);
 			VkFenceCreateInfo fci = VkFenceCreateInfo();
-			fci.setSType(VK_STYPE_FENCE_CREATE_INFO);
-			fence = vkCreateFence(dev, fci, null);
+			fence = vkCreateFence(dev, fci);
 			if (commands == null || fence == null) {
 				throw StateError("Vulkan returned a null command buffer or fence");
 			}
 			return VkSubmitSlot(number, pool, commands, commandArray, fence, gpu.timestampBits > 0 ? createVkTimestampPool(dev) : null);
 		} catch (IError err) {
 			if (fence != null) {
-				vkDestroyFence(dev, fence, null);
+				vkDestroyFence(dev, fence);
 			}
 			// Destroying the pool frees its command buffer.
-			vkDestroyCommandPool(dev, pool, null);
+			vkDestroyCommandPool(dev, pool);
 			throw err;
 		}
 	}
@@ -161,19 +158,18 @@ class VkSubmitSlot {
 		self.pushes.destroyAll(memory);
 		VkQueryPool? pair = self.times;
 		if (pair != null) {
-			vkDestroyQueryPool(dev, pair, null);
+			vkDestroyQueryPool(dev, pair);
 		}
-		vkDestroyFence(dev, self.fence, null);
-		vkDestroyCommandPool(dev, self.pool, null);
+		vkDestroyFence(dev, self.fence);
+		vkDestroyCommandPool(dev, self.pool);
 	}
 }
 
 VkQueryPool createVkTimestampPool(VkDevice dev) {
 	VkQueryPoolCreateInfo ci = VkQueryPoolCreateInfo();
-	ci.setSType(VK_STYPE_QUERY_POOL_CREATE_INFO);
-	ci.setQueryType(VK_QUERY_TYPE_TIMESTAMP);
-	ci.setQueryCount(2);
-	VkQueryPool? pool = vkCreateQueryPool(dev, ci, null);
+	ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+	ci.queryCount = 2;
+	VkQueryPool? pool = vkCreateQueryPool(dev, ci);
 	if (pool == null) {
 		throw StateError("vkCreateQueryPool returned null");
 	}
@@ -207,21 +203,17 @@ class VkSubmitQueue {
 		self.clock = DeviceClock();
 		self.timestamps = MemoryRange.allocate<u8>(2 * VK_TIMESTAMP_BYTES);
 		VkCommandBufferBeginInfo bi = VkCommandBufferBeginInfo();
-		bi.setSType(VK_STYPE_COMMAND_BUFFER_BEGIN_INFO);
-		bi.setFlags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		self.beginInfo = bi;
 		VkSemaphoreArray waitArray = VkSemaphoreArray(VK_MAX_ACQUIRE_WAITS);
 		VkSemaphoreArray signalArray = VkSemaphoreArray(1);
-		MemoryRange<u8> stages = MemoryRange.allocate<u8>(VK_MAX_ACQUIRE_WAITS * 4);
-		for (i64 i = 0; i < VK_MAX_ACQUIRE_WAITS; i += 1) {
-			Bytes.writeU32LE(stages, i * 4, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-		}
+		MemoryRange<u32> stages = MemoryRange.allocate<u32>(VK_MAX_ACQUIRE_WAITS);
+		stages.fill(VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		VkSubmitInfo si = VkSubmitInfo();
-		si.setSType(VK_STYPE_SUBMIT_INFO);
-		si.setCommandBufferCount(1);
-		si.setPWaitSemaphores(waitArray);
-		si.setPWaitDstStageMask(stages);
-		si.setPSignalSemaphores(signalArray);
+		si.commandBufferCount = 1;
+		si.pWaitSemaphores = waitArray;
+		si.pWaitDstStageMask = stages;
+		si.pSignalSemaphores = signalArray;
 		self.waits = waitArray;
 		self.signals = signalArray;
 		self.submitInfo = si;
@@ -278,16 +270,16 @@ class VkSubmitQueue {
 				waitCount += 1;
 			}
 		}
-		self.submitInfo.setWaitSemaphoreCount(u32(waitCount));
+		self.submitInfo.waitSemaphoreCount = u32(waitCount);
 		if (signal != null) {
 			self.signals.set(0, signal);
 		}
-		self.submitInfo.setSignalSemaphoreCount(signal != null ? 1 : 0);
-		self.submitInfo.setPCommandBuffers(slot.commandArray);
-		vkResetFences(self.gpu.device, 1, slot.fenceArray);
+		self.submitInfo.signalSemaphoreCount = signal != null ? 1 : 0;
+		self.submitInfo.pCommandBuffers = slot.commandArray;
+		vkResetFences(self.gpu.device, slot.fenceArray);
 		slot.submittedNs = Clock.monotonicNanos();
 		try {
-			vkQueueSubmit(self.gpu.queue, 1, self.submitInfo, slot.fence);
+			vkQueueSubmit(self.gpu.queue, self.submitInfo, slot.fence);
 		} catch (PlatformError err) {
 			throw self.failed("vkQueueSubmit", err.code);
 		}
@@ -359,7 +351,7 @@ class VkSubmitQueue {
 			if (oldest == null) {
 				throw StateError("Vulkan lost track of a submission");
 			}
-			i32 status = vkWaitForFences(self.gpu.device, 1, oldest.fenceArray, 1, VK_WAIT_FOREVER);
+			i32 status = vkWaitForFences(self.gpu.device, oldest.fenceArray, 1, VK_WAIT_FOREVER);
 			if (status != VK_SUCCESS) {
 				throw self.failed("vkWaitForFences", status);
 			}
