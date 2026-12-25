@@ -20,6 +20,7 @@ import Library.Core.Concurrency.{BlockingQueue, JobQueue, MainPosts, Pool};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
+import Library.Core.Math;
 import Library.Core.Memory.Runtime;
 
 /// The end of a queue where the main thread is.
@@ -28,27 +29,45 @@ interface IMainReceiver {
 	bool takeOne();
 }
 
-/// The queues that haven't ended, by their numbers. They belong to the main thread: the compiler refuses these functions to
-/// every other thread.
+/// A queue, as long as it hasn't ended.
+struct ReceiverPlace {
+	@weak IMainReceiver? receiver;
+}
+
+/// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
+///
+/// A queue that ends doesn't come here. It ends where the last object that needs it does, and then the compiler would have to
+/// expect that on every thread. So its place stays until `add` needs room.
 class MainReceivers {
-	private static Map<i64, IMainReceiver> all = Map<i64, IMainReceiver>();
+	private static Map<i64, ReceiverPlace> all = Map<i64, ReceiverPlace>();
 	/// How many queues there were so far.
 	private static i64 made = 0;
+	/// With how many places `add` looks for those of queues that have ended.
+	private static i64 most = 64;
+
+	private static IMainReceiver? living(i64 number) {
+		ReceiverPlace? place = MainReceivers.all[number];
+		return place != null ? place.receiver : null;
+	}
 
 	/// Adds a queue, and returns its number.
 	static i64 add(IMainReceiver receiver) {
+		if (MainReceivers.all.length >= MainReceivers.most) {
+			for number in MainReceivers.all.keys() {
+				if (MainReceivers.living(number) == null) {
+					MainReceivers.all.remove(number);
+				}
+			}
+			MainReceivers.most = Math.max(64, MainReceivers.all.length * 2);
+		}
 		MainReceivers.made += 1;
-		MainReceivers.all[MainReceivers.made] = receiver;
+		MainReceivers.all[MainReceivers.made] = ReceiverPlace(receiver);
 		return MainReceivers.made;
 	}
 
 	/// Gives the oldest value of a queue to its function. False if there is none, or if the queue has ended.
 	static bool takeOne(i64 number) {
-		return MainReceivers.all[number]?.takeOne() == true;
-	}
-
-	static void remove(i64 number) {
-		MainReceivers.all.remove(number);
+		return MainReceivers.living(number)?.takeOne() == true;
 	}
 }
 
@@ -156,7 +175,6 @@ public class MainQueue<T> {
 	public const MainSender<T> sender;
 	private BlockingQueue<T> values;
 	private MainReceiver<T> receiver;
-	private i64 number;
 
 	public MainQueue(Function<void(T)> take) {
 		BlockingQueue<T> values = BlockingQueue<T>();
@@ -165,7 +183,6 @@ public class MainQueue<T> {
 		i64 number = MainReceivers.add(receiver);
 		self.values = values;
 		self.receiver = receiver;
-		self.number = number;
 		self.sender = MainSender<T>(values, number);
 	}
 
@@ -183,7 +200,6 @@ public class MainQueue<T> {
 	@noThrow public void close() {
 		self.values.close();
 		try {
-			MainReceivers.remove(self.number);
 			while (self.values.length > 0) {
 				self.values.tryPop();
 			}
