@@ -432,7 +432,8 @@ class GpuArrays(GpuCase):
         for i in range(64):
             weights, lights = [i + k / 4 for k in range(4)], [[i, i + 0.5, 0, 1], [i, i + 0.25, 0, 1]]
             turns, table = [[float(i + n + 16 * k) for n in range(16)] for k in range(2)], [i + n / 8 for n in range(6)]
-            scenes += struct.pack("<50f8x", *weights, *lights[0], *lights[1], *turns[0], *turns[1], *table)
+            # A Light has 16 bytes for the vector, 4 for its power and 12 to align the next vector.
+            scenes += struct.pack("<4f 3f4xf12x 3f4xf12x 32f 6f8x", *weights, *lights[0], *lights[1], *turns[0], *turns[1], *table)
             rows += [float(i)] * 4
             total = weights[i & 3] + lights[i & 1][1] + table[3 * (i & 1) + 1] + ((i & 3) + 1) * ((i & 1) + 1)
             total += sum(curve[n] * curve[(n + i) & 15] for n in range(16))

@@ -77,7 +77,7 @@ public void operations(ReadWriteBuffer<GPUAtomic<u32>> whole, ReadWriteBuffer<GP
 	}
 }
 
-struct Light {
+public struct Light {
 	public f32x3 place;
 	public f32 power;
 }

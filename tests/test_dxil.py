@@ -231,9 +231,10 @@ class Containers(unittest.TestCase):
         self.assertEqual(self.found["pulledVert"]["outputs"], [Element("SV_Position", 1, 3, 0, 15)])
 
     def test_the_output_of_a_pixel_shader_has_the_lanes_and_the_type_of_its_result(self):
-        found = {name: self.found[name]["outputs"][0][2:] for name in shaders.PICTURES}
-        self.assertEqual(found, {"positionFrag": (3, 0, 15), "tintedFrag": (3, 0, 15), "oneFrag": (3, 0, 1),
-                                 "twoFrag": (2, 0, 3), "threeFrag": (1, 0, 7), "halfFrag": (6, 0, 15), "shortFrag": (4, 0, 15)})
+        expected = {"positionFrag": (3, 15), "tintedFrag": (3, 15), "oneFrag": (3, 1), "twoFrag": (2, 3),
+                    "threeFrag": (1, 7), "halfFrag": (6, 15), "shortFrag": (4, 15)}
+        self.assertEqual({name: self.found[name]["outputs"] for name in shaders.PICTURES},
+                         {name: [Element("SV_Target", 64, kind, 0, lanes)] for name, (kind, lanes) in expected.items()})
 
     def test_numbers_of_16_and_64_bits_ask_for_their_feature_and_model(self):
         asked = {name: (self.found[name]["features"], self.found[name]["minor"])

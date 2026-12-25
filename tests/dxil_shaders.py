@@ -76,7 +76,7 @@ struct Span {
 
 HELPERS = """
 const f32 GAIN = 1.5;
-const f32x4 BIAS = f32x4(0.25, 0.5, 0.75, 1.0) * GAIN;
+const f32x4 BIAS = f32x4(0.25 * GAIN, 0.5 * GAIN, 0.75 * GAIN, GAIN);
 const f32 PART = GAIN * 0.25;
 const f32 CHOSEN = GAIN > 1.0 ? PART : 3.0;
 const f32 OTHER = GAIN < 1.0 ? 4.0 : PART * 2.0;

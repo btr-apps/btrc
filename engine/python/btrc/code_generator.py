@@ -103,6 +103,16 @@ class Writer(Control):
         inner.in_weak, inner.current_word = self.in_weak, self.current_word
         return inner
 
+    def finish_section(self, core: Core, text: str) -> str:
+        """A file section has no surrounding statement to carry an expression's extra lines."""
+        if any(self.statements[0]):
+            self.cannot_hoist(core)
+        return closure_emit.prepend_closures(self, text)
+
+    def cannot_hoist(self, core: Core) -> None:
+        raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
+                         f"'{core.feature.label}' with hoisted expressions")
+
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
         sections of a file, with the headers and the other declarations that those lines need;
@@ -110,7 +120,7 @@ class Writer(Control):
         entries of its virtual table that are instances of generic functions. Each of those is the
         functions whose call can reach the entry, the entry's function, and the lines that the
         entry's node has for the sections of the file: see @synthesized(virtualTable)."""
-        definition = closure_emit.prepend_closures(self, self.on_line(core, self.emit(core)[0]))
+        definition = self.finish_section(core, self.on_line(core, self.emit(core)[0]))
         self.emit_lines = self.placed = False
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
@@ -129,7 +139,7 @@ class Writer(Control):
         self.includes, self.uses, self.needs, sections = set(), set(), {}, {}
         for name in names:
             self.begin()
-            sections[name] = closure_emit.prepend_closures(self, self.named(core, name))
+            sections[name] = self.finish_section(core, self.named(core, name))
         return {"sections": {name: text for name, text in sections.items() if text},
                 "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
 
@@ -166,8 +176,7 @@ class Writer(Control):
                     once = self.once(core, template)
                     before, after = self.statement()
                     if (before or after) and clean_key not in emit.named:
-                        raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
-                                         f"'{feature.label}' with hoisted expressions")
+                        self.cannot_hoist(core)
                     lines = {"before": before, "cleanup": after}
                     return (emit.named[clean_key] if before or after else template).fill(
                         lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
