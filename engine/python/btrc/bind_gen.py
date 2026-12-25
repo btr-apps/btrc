@@ -301,12 +301,14 @@ def run_bind_job(job: dict) -> bytes:
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
         skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
-        if conv.reader == "c":
+        classes = {}
+        if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
+            classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
+                       for h in classified.handles.values()}
             extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
                                                     extras_cfg.get("records", ()))
         made = {"report": classified.report_json, "diagnostics": [], "link_flags": classified.link_flags,
-                "classes": {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
-                            for h in classified.handles.values()},
+                "classes": classes,
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
                                                 extra_blocks)}
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:

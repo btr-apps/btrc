@@ -188,8 +188,7 @@ annotation escape;
 ///   present, `weakMakeLocal`, `weakEnvField`, `weakEnvParam`, `weakEnvInit`, `weakEnvDrop`,
 ///   `weakPlainField`, `weakPlainParam`, `weakPlainInit`, `weakPlainDrop`, and `weakPlainMake`, which
 ///   makes the weak reference of a `@weak` expression from the object. Handler clauses that declare a
-///   variable may also define `boxed` and `boxedVal`, and binding features may define `payloadExpr` for
-///   boxing enum-payload variables.
+///   variable may also define `boxed` and `boxedVal`.
 /// - `@weak` variable declaration features define `load` (`{T}`, `{expr}`), `store` (`{expr}`,
 ///   `{value}`), and `release` (`{value}`). Field features define `weak`, `weakStart`,
 ///   `weakStartCleanup`, `weakLast`, and `weakVisit` for weak fields.
