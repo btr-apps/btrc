@@ -43,7 +43,8 @@ class _SharedStoreTestCase(unittest.TestCase):
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = run_program(res.executable, 60, check=True)
+        proc = run_program(res.executable, 60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc.stdout.splitlines()
 
 
