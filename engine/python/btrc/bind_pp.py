@@ -6,8 +6,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from .bind_report import check_lit
-from .bind_scan import C_TOKEN
+from .bind_shared import check_lit
+from .bind_eval import C_TOKEN
 from .conventions import BindingError, Convention
 
 MANIFEST = "btrc.toml"  # the name of the lines that include the headers
@@ -62,9 +62,9 @@ def rows(path: str) -> list[str]:
     try:
         found = [*map(str, tomllib.loads(Path(path).read_text()).values())]
     except ValueError as err:
-        raise BindingError("E0144", f"{Path(path).name}: {err}") from None
+        raise BindingError(f"{Path(path).name}: {err}") from None
     if any(FORBIDDEN_DECL.search(line) for line in found):
-        raise BindingError("E0144", f"{Path(path).name}: forbidden preprocessor directive in declarations")
+        raise BindingError(f"{Path(path).name}: forbidden preprocessor directive in declarations")
     return found
 
 

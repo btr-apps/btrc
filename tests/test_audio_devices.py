@@ -809,7 +809,7 @@ class GapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
             # The class belongs to the package, so the program is a copy of it with a `main`.
             pkg = Path(raw) / "Audio" / "Devices"
-            shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent)
+            shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent, ignore=shutil.ignore_patterns("build"))
             (pkg / "Main.btrc").write_text("import Library.Audio.Devices.StreamProgress;\n\nvoid main() {\n	GapFinder gaps = GapFinder();\n"
                                            "	i64 begin = 0;\n	i64 count = 0;\n" + "\n".join(calls) + "\n}\n")
             res = build(pkg, Path(raw) / "store", jobs=2)

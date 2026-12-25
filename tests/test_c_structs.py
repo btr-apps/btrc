@@ -300,7 +300,7 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
 
     def test_a_struct_that_c_lends_is_a_view(self):
         self.prints(
-            ["true", "first 2 8 true", "4", "28", "4 one", "6 none", "true"], LENT_MANIFEST, LENT,
+            ["true", "first 2 8 true", "outside -1", "outside 2", "4", "28", "4 one", "6 none", "true"], LENT_MANIFEST, LENT,
             "@realtime @noThrow @send void write(ld_bufferView buffer) {\n\tld_dataView? lent = buffer.datas;\n"
             "\tif (lent == null) {\n\t\treturn;\n\t}\n\tld_dataView data = lent;\n\ti64 count = data.length;\n"
             "\tfor (i64 i = 0; i < count; i += 1) {\n\t\tdata[i].data.writeF32At(4, 9.0);\n"
@@ -314,7 +314,9 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             'void main() {\n\tConsole.print(f"{ld_take(0) == null}");\n\tld_bufferView? buffer = ld_take(1);\n'
             "\tif (buffer != null) {\n\t\tld_dataView? data = buffer.datas;\n\t\tif (data != null) {\n"
             '\t\t\tConsole.print(f"{buffer.name || "none"} {buffer.n_datas} {data[1].data.length()} '
-            '{data[1].chunk == null}");\n\t\t}\n\t\twrite(buffer);\n\t\tConsole.print(f"{ld_give(buffer)}");\n\t}\n'
+            '{data[1].chunk == null}");\n\t\t\tfor index in [-1, data.length] {\n'
+            "\t\t\t\ttry { Console.print(data[index].maxsize); }\n"
+            '\t\t\t\tcatch (PlatformError e) { Console.print(f"outside {index}"); }\n\t\t\t}\n\t\t}\n\t\twrite(buffer);\n\t\tConsole.print(f"{ld_give(buffer)}");\n\t}\n'
             "\tLdRenderer renderer = LdRenderer(render);\n\ttry {\n"
             '\t\tConsole.print(f"{run(renderer)}");\n\t} finally {\n\t\trenderer.close();\n\t}\n'
             "\tvar (_, found) = ld_find(null);\n\tld_infoView? each = found;\n"

@@ -7,9 +7,10 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 
 import re
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
-from .bind_report import C_ABI_RE, STATUS, BindingError, MissingHeader, finalize_report  # noqa: F401
+from .bind_shared import C_ABI_RE, STATUS, BindingError, MissingHeader, check_bind, finalize_flags  # noqa: F401
 from .meta import extended, optional_only
 from .reader import Annotation, Declaration, LanguageError, read
 
@@ -43,8 +44,6 @@ class BoundParam:
     btrc_type: str
     raw_type: str
     c_type: str
-    raw_c: str
-    tier: str
     nullable: bool = False
     ownership: str = ""
     handle: str = ""
@@ -72,12 +71,11 @@ class BoundFunc:
     ret_nullable: bool
     ret_ownership: str
     ret_handle: str
-    ret_tier: str
+    ret_named: bool  # the manifest says what the result is
     status: dict[str, str]
     params: list[BoundParam] = field(default_factory=list)
     thread: str = ""
     blocking: str = ""
-    availability: str = ""
     header: str = ""
     safe_name: str = ""
     emitted_result: str = ""
@@ -116,8 +114,6 @@ class ClassifiedModule:
     tables: list[tuple[dict, list[BoundFunc]]] = field(default_factory=list)  # each with its methods
     link_flags: list[str] = field(default_factory=list)
     used_views: set[str] = field(default_factory=set)
-    report: dict = field(default_factory=dict)
-    report_json: str = ""
 
 
 @dataclass
@@ -258,9 +254,8 @@ class RawUnit:
             fn = self.functions.get(kind + key) or self.functions.get(key)
             if fn is None or kind and fn.is_static != (kind == "+"):
                 continue
-            if not kind and f"+{key}" in self.functions:
-                raise BindingError("E0144", f"'{owner}' itself and its objects both have '{selector}': "
-                                            f"bind '+{name}' or '-{name}'")
+            check_bind(not kind and f"+{key}" in self.functions,
+                       f"'{owner}' itself and its objects both have '{selector}': bind '+{name}' or '-{name}'")
             own = replace(fn.result, raw=f"{owner} *", base=owner) if fn.returns_own else fn.result
             return replace(fn, owner=owner, result=own)
         return None
@@ -268,7 +263,7 @@ class RawUnit:
 
 def _macros(row: Annotation) -> list[str]:
     if wrong := [value for value in row.values if type(value) is not str or not MACRO_RE.match(value)]:
-        raise BindingError("E0144", f"{row.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
+        raise BindingError(f"{row.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
     return row.texts()
 
 
@@ -331,11 +326,30 @@ class Convention:
         return [r for r in self.rules if r.get("kind") == kind]
 
 
-@dataclass
 class Surface:
-    """Loaded `@surface` safe-source generation templates from `spec/language/bindings.btrd`."""
+    """What the binder takes from the language: the `@surface` templates of `spec/language/bindings.btrd`, the types of
+    its numbers, and its names."""
 
-    templates: dict[str, tuple[str, dict[str, str]]] = field(default_factory=dict)
+    def __init__(self, templates: dict[str, tuple[str, dict[str, str]]], language) -> None:
+        self.templates, self.language, types = templates, language, language.types.items()
+        self.ranges = {name: (t.lowest, t.highest) for name, t in types
+                       if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        self.signed = frozenset(name for name, (low, _) in self.ranges.items() if low < 0)
+        self.bytes = frozenset(name for name, (low, high) in self.ranges.items() if low >= -128 and high <= 255)
+        self.floats = frozenset(name for name, t in types if t.mantissa is not None)
+        self.scalars = frozenset(name for name, t in types if name in self.ranges or (t.mantissa or 0) >= 24)
+        self.layouts = {name: t.layout[:2] for name, t in types if t.layout is not None}
+
+    @cached_property
+    def names(self) -> frozenset[str]:
+        """What nothing in a binding can be called. The language's files are all read when something first asks."""
+        own = self.language
+        return frozenset(own.keywords | {*own.types, *own.aliases, *own.prelude, *own.generic})
+
+    @cached_property
+    def views(self) -> dict[str, str]:
+        """The structs that show memory of C's: one can only read it."""
+        return {self.part("cb", "readViewName"): "ro", self.part("cb", "writeViewName"): "rw"}
 
     def main(self, role: str) -> str:
         return self.templates[role][0]
@@ -356,7 +370,7 @@ def load_surface(language) -> Surface:
         if len(anns := decl.all("surface")) != 1:
             raise LanguageError(f"{decl.where}: surface '{name}' must have one @surface annotation")
         out[name] = (anns[0].text(), {k: str(v) for k, v in anns[0].named.items()})
-    return Surface(out)
+    return Surface(out, language)
 
 
 def _group_declarations(declarations: list[Declaration],

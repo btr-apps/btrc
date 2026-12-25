@@ -154,7 +154,8 @@ class Header {
 				string name = self.nameOf(each.names);
 				string ahead = self.ahead(statement, each.names, known);
 				bool isInHeader = self.functions[name].exists && statement.indexOf("{") >= 0;
-				made[name] = isInHeader ? "" : f"{ahead}{statement.text(each.names)};";
+				string end = statement.tokens[0].startsWith("_Pragma") ? " _Pragma(\"pack(pop)\")" : "";
+				made[name] = isInHeader ? "" : f"{ahead}{statement.text(each.names)};{end}";
 			}
 		}
 		for name in rows.keys() {

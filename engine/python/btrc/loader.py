@@ -10,8 +10,7 @@ annotation and every kind of parameter, so a language can use only what the comp
 import re
 from pathlib import Path
 
-from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
-                       collect_variant_categories, part_literals, part_parameters, resolve)
+from .features import ACCESS, TYPE, VALUE, collect_variant_categories, part_literals, resolve
 from .lexer import ALONE
 from .meta import (Meta, declare_alias, declare_extra, files_of, read_type_meta, register_categories,
                    type_components, validate_aliases)

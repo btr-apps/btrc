@@ -104,7 +104,7 @@ class Tool(unittest.TestCase):
         cls.folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.folder.cleanup)
         copy = Path(cls.folder.name) / "unicode-tables"
-        shutil.copytree(ROOT / "tools" / "unicode-tables", copy)
+        shutil.copytree(ROOT / "tools" / "unicode-tables", copy, ignore=shutil.ignore_patterns("build"))
         result = build(copy, Path(cls.folder.name) / "store", jobs=2)
         assert not result.diagnostics, result.diagnostics
         cls.executable = result.executable

@@ -1,14 +1,4 @@
-"""`btrc-build` CLI: build, run, check, test, fmt, docs, docs-test, lsp, watch, bundle, debug, live.
-
-A build that changes nothing takes less time than the imports that the other commands need, so each command has its own.
-"""
-
-import os
-import sys
-
-from .build import ENGINE, LANGUAGE, Inputs, alone, build
-
-USAGE = """usage: btrc-build <command> <path...> [options]
+"""usage: btrc-build <command> <path...> [options]
 
 Commands:
   build <pkg>       Build a package's program, or with --as KIND a library for C. --target names another system, and
@@ -40,6 +30,12 @@ Options:
   --profile NAME    Build profile (default, debug, release, live)
   --trace           List every job and whether it ran or came from the cache
 """
+
+# A build that changes nothing takes less time than the imports of the other commands, so each command has its own.
+import os
+import sys
+
+from .build import ENGINE, LANGUAGE, Inputs, alone, build
 
 # Each option that takes a value, with the one that it has if nobody writes it.
 VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
@@ -174,7 +170,7 @@ def main(arguments: list[str] | None = None) -> int:
         if words and words[0] in TOOLS:
             return run_tool(words, options, arguments is None)
         if not args or "-h" in args or "--help" in args:
-            print(USAGE, end="")
+            print(__doc__, end="")
             return 0
         vals, pos, err = parse_args(args)
         if err is not None or not pos:

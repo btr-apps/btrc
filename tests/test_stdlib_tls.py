@@ -959,8 +959,8 @@ void main() {
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
             crypto_copy, net_copy = td / "CryptoCopy", td / "NetCopy"
-            shutil.copytree(ROOT / "stdlib" / "Crypto", crypto_copy)
-            shutil.copytree(ROOT / "stdlib" / "Net", net_copy)
+            shutil.copytree(ROOT / "stdlib" / "Crypto", crypto_copy, ignore=shutil.ignore_patterns("build"))
+            shutil.copytree(ROOT / "stdlib" / "Net", net_copy, ignore=shutil.ignore_patterns("build"))
             apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
             for tgt in (*apple, "web"):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):

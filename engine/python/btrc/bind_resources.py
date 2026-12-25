@@ -5,7 +5,7 @@ import re
 from . import bind_rules as br
 from .bind_handles import spec_ok
 from .bind_params import is_id
-from .bind_report import check_bind
+from .bind_shared import check_bind
 from .bind_values import tag_aliases
 from .conventions import BoundFunc, Convention, RawTypeRef, RawUnit, Surface
 

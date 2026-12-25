@@ -17,7 +17,7 @@ expressions that have none by themselves.
 """
 
 from . import arguments, closures, layout, lengths, lowering, parts, promises
-from .flow_analysis import Flow, returns, variable
+from .flow_analysis import Flow, outermost, returns, variable
 from .inference import Core, Wider
 from .lexer import unescape
 from .loader import VALUE, Language, split
@@ -346,6 +346,8 @@ class Checker(Flow):
                             raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
                         if parameter.has("matches") and self.matched is not None and feature.scrutinee is None:
                             self.bind(core, parameter.kind, self.matched, core.word)
+                        if feature.default_value and self.param_index in self.table.own.get("lazy", ()):
+                            core.values[index] = arguments.lazy(self, core, parameter.kind, value)
                         if not (parameter.has("result") and self.inferred_returns is not None):
                             self.expressions(core, index, deferred, retry)
             for wanted, val in retry:
@@ -380,10 +382,7 @@ class Checker(Flow):
             self.convert(core)
         self.propagate(core)
         if feature.error:  # the program's own code is what is wrong, whichever body it is in
-            word = core.word
-            while word.expansion.feature is not None:
-                word = word.expansion.word
-            raise CheckError(word, "E0121", feature.error[0 if variable(core.values[0]) else -1])
+            raise CheckError(outermost(core.word), "E0121", feature.error[0 if variable(core.values[0]) else -1])
         if feature.body is not None:
             if core.pending is not None and feature.steps is not None:
                 core.narrowed = self.narrowed
