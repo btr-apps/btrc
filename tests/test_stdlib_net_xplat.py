@@ -250,13 +250,19 @@ void main() {
                     # On Linux the host compiler would read glibc even in the musl test.
                     os.environ.update(native_sdks.emits_only(self, tmp, sdk))
             pkg = self._native_app(tmp)
-            res = build_pkg(pkg, tmp / "store", jobs=4, language=SPEC, target=target,
-                            processor=sdk.processor if sdk and spec.processors else "")
+            processor = sdk.processor if sdk and spec.processors else ""
+            res = build_pkg(pkg, tmp / "store", jobs=4, language=SPEC, target=target, processor=processor)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertLessEqual(set(bindings), {Path(out).stem for out in res.outputs})
+            # A linked build lists only the files that go beside the executable in outputs.
+            if res.executable:
+                folder = pkg / "build" / (f"{target}-{processor}" if processor else target)
+                sources = sorted(map(str, folder.rglob("*.c")))
+            else:
+                sources = list(res.outputs)
+            self.assertLessEqual(set(bindings), {Path(out).stem for out in sources})
             if sdk:
                 sdk.compiler.extend(flags)
-                sdk.compile(res.outputs, tmp)
+                sdk.compile(sources, tmp)
             else:
                 self.assertIsNotNone(res.executable)
 
