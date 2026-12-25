@@ -321,7 +321,7 @@ class Inference(TypeCode):
         pairs.extend((wanted, each.name) for each in self.types.inherited(value.type))
         for source, found in pairs:
             if self.binds(core, source, found, value.word) and (
-                    steps := self.conversion(value.type, core.resolve(wanted)[1], value.word)):
+                    steps := self.conversion(value.type, core.resolve(wanted)[1], value.word)) is not None:
                 core.converted += ((value, steps),)
                 return True
             core.types = dict(saved)
