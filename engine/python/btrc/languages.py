@@ -4,45 +4,31 @@ A language's files are read and checked once for each version of btrc. After tha
 parsed bodies of the shorthands and what each pattern can need, and a worker makes its language from those.
 """
 
-import os
-import threading
 from pathlib import Path
 
 from . import interface as declarations
 from . import loader, lowering, meta, reader, sharing, templates
 from .build import packed
 from .parser import LEAF, NODE, Grammar, below
-from .store import places, saved
+from .store import saved, write
 
 _languages: dict[tuple[str, str, str], loader.Language] = {}
-
-
-def _write_cache(cache: Path, tables: object) -> None:
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
-    tmp.write_bytes(packed(tables))
-    os.replace(tmp, cache)
 
 
 def language(job: dict) -> loader.Language:
     """The language, with everything that is built from it once: its grammar, its shorthands'
     parsed bodies and its target. Loaded once per interpreter, using cached parsed btrd tables
     for the requested target when the store has them."""
-    raw_id, req = job.get("raw", job["identity"]), job.get("target", "")
-    known = job["language"], raw_id, req
-    store_dir = Path(job["store"]) / "lang" if job.get("store") and raw_id else None
+    raw_id, chosen = job.get("raw", job["identity"]), job.get("target", "")
+    known = job["language"], raw_id, chosen
     if known in _languages:
         return _languages[known]
-    directory = Path(job["language"])
-    chosen, selected = req, None
-    cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
-    tables = saved(job["store"], "lang", cache.name) if cache is not None else None
-    if tables is None:
-        picked = meta.select_btrd_files(directory, req)
-        if picked is not None:
-            chosen, selected = picked
-            cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
-            tables = saved(job["store"], "lang", cache.name) if cache is not None else None
+    directory, selected = Path(job["language"]), None
+    names = lambda: [job["store"], "lang", f"{raw_id}-{chosen}"] if job.get("store") and raw_id and chosen else None
+    tables = saved(*names()) if names() else None
+    if tables is None and (picked := meta.select_btrd_files(directory, chosen)) is not None:
+        chosen, selected = picked
+        tables = saved(*names()) if names() else None
     if there := tables is not None:
         meta_raw, files_raw, prepared = tables
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw), True),
@@ -78,12 +64,10 @@ def language(job: dict) -> loader.Language:
             loaded.pattern_prelude, loaded.pattern_members, loaded.pattern_named, loaded.pattern_library), [
                 (each.tree, each.trees, each.steps, each.repeated, each.loops, each.literal_fields, each.prelude,
                  each.sig_prelude) for each in loaded.features])
-        if cache is not None:
-            _write_cache(cache, tables)
-    loaded._tables, loaded._cache_target = tables, chosen
-    _languages[known] = loaded
-    if chosen and chosen != req:
-        _languages[job["language"], raw_id, chosen] = loaded
+        if names():
+            write(Path(*names()), packed(tables))
+    loaded._cache_target = chosen
+    _languages[known] = _languages[(*known[:2], chosen)] = loaded
     return loaded
 
 
@@ -127,18 +111,9 @@ def target_of(job: dict, lazy: bool = False) -> templates.Target:
         compiled = (templates.load(loaded, name, True, set(identifiers or ())) if lazy or identifiers is not None
                     else templates.load(loaded, name))
         if known and not lazy and identifiers is None:
-            _write_cache(Path(job["store"], "lang", known), sorted(compiled.identifiers))
+            write(Path(job["store"], "lang", known), packed(sorted(compiled.identifiers)))
         loaded.compiled_targets[name] = loaded.compiled_targets.setdefault(compiled.name, compiled)
     return loaded.compiled_targets[name]
-
-
-def share(job: dict) -> None:
-    """Writes what the workers of a build start with into its store, if this process loaded it for another one."""
-    loaded, target = language(job), target_of(job)
-    name = f"{job['raw']}-{loaded._cache_target}"
-    for file, value in ((name, loaded._tables), (f"{name}-names", sorted(target.identifiers))):
-        if loaded._cache_target and not any(map(os.path.exists, places(job["store"], "lang", file))):
-            _write_cache(Path(job["store"], "lang", file), value)
 
 
 def bind_overloads(language: loader.Language) -> None:

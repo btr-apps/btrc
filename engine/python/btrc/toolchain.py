@@ -20,9 +20,10 @@ from contextlib import suppress
 from pathlib import Path
 
 from .build import packed, stamp_of
-from .store import Store, digest, saved
+from .store import Store, digest, saved, write
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
+ONE = ["-c", "-o", "0.o"]  # how `cc` compiles the only file
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
@@ -62,42 +63,43 @@ def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, 
             names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
                          if os.path.isdir(word) else content(word))
     if (now := {path: each for path, each in now.items() if each[0][1] < started}) != known:
-        store.write(memory, packed(now), replace=True)
+        write(memory, packed(now))
     return names, paths
 
 
 def probe(job: dict) -> bytes:
-    """The commands that compile C from standard input and link objects, checked against `cc`,
+    """The commands that compile C files and link objects, checked against `cc`,
     each None where only `cc` will do. `ok` is True iff `cc` both compiles and links the target
     probe program with the target's compile and link flags, and `why` is its error otherwise."""
     cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
     ext = job.get("ext") or ""
     sfx = f".{ext}" if ext else ""
-    found = {"compile": None, "several": False, "link": None, "ok": False, "why": ""}
+    found = {"compile": None, "link": None, "ok": False, "why": ""}
     said: list[str] = []
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
         second.mkdir()
-        wrapped, stand_in = first / "probe.o", first / "stand-in.o"
-        out_bin, prog1, prog2 = first / f"out{sfx}", first / f"program{sfx}", second / f"program{sfx}"
+        stand_in, out_bin = first / "stand-in.o", first / f"out{sfx}"
+        prog1, prog2 = first / f"program{sfx}", second / f"program{sfx}"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
-        through_cc = [cc, *flags, "-x", "c", "-", "-c", "-o", OUTPUT]
-        compiled = Background(lambda: run(fill(through_cc, wrapped), first, program, said))
-        compiler = Background(lambda: driver(fill(through_cc, first / "out.o"), first))
+        Path(first, "0.c").write_text(program)
+        through_cc = [cc, *flags, *ONE]
+        compiled = Background(lambda: run([*through_cc, "0.c"], first, said))
+        compiler = Background(lambda: driver([*through_cc, "0.c"], first))
         linkers = Background(lambda: candidates(
             driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first), first))
-        if compiled.result() is None:
+        if (wrapped := compiled.result()) is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
-        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first, said=said))
-        # Tries run in another directory, so a command that depends on where it runs is caught.
-        compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
-        compile = compile and [argument.replace(os.path.realpath(first), DIRECTORY) for argument in compile]
-        if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
-            found["compile"] = compile
+        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first, said))
+        # Tries run in another directory, so a command that depends on where it runs is caught. This one names no output:
+        # then it takes several files, and each object is named after its source.
+        if (command := compiler.result()) and command[-1:] == ["0.c"] and "-o" in command:
+            del command[-1], command[(at := command.index("-o")):at + 2]
+            command = [argument.replace(os.path.realpath(first), DIRECTORY) for argument in command]
             with suppress(OSError, RuntimeError):
-                both = compile_several([{"command": compile, "text": program}] * 2)
-                found["several"] = both == [wrapped.read_bytes()] * 2
+                tried = compile_c([{"command": command, "text": program, "module": "the probe"}] * 2)
+                found["compile"] = command if tried == [wrapped.read_bytes()] * 2 else None
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
@@ -135,33 +137,18 @@ def candidates(linker: list[str] | None, directory: Path) -> list[list[str]]:
     return [command for command in (unwrap(linker, directory), linker) if command is not None]
 
 
-def compile_c(job: dict) -> bytes:
-    """Compiles one C file, read from standard input, and returns the object file."""
+def compile_c(jobs: list[dict]) -> list[bytes]:
+    """The object files of some C files, from one start of the compiler, which takes as long as the C of four modules.
+    `cc` itself gets one file at a time."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        output = Path(directory) / "module.o"
-        command = fill(job["command"] or [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", OUTPUT], output)
-        process = start(command, source_of(job), cwd=directory)
+        files = [Path(directory, f"{number}.c") for number in range(len(jobs))]
+        for file, job in zip(files, jobs):
+            file.write_text(job["text"] if job["text"] is not None else Path(*job["digests"]).read_text())
+        command = fill(jobs[0]["command"] or [jobs[0]["cc"], *jobs[0]["flags"], *ONE], files[0])
+        process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
-            raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
-        return output.read_bytes()
-
-
-def compile_several(jobs: list[dict]) -> list[bytes]:
-    """The same for several files with one start of the compiler, which takes as long as the C of four modules."""
-    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        for number, job in enumerate(jobs):
-            Path(directory, f"{number}.c").write_text(source_of(job))
-        command = fill(jobs[0]["command"], Path(directory, "none"))
-        output = command.index("-o")  # without one, each object is named after its source
-        process = start([*command[:output], *command[output + 2:-1], *(f"{number}.c" for number in range(len(jobs)))],
-                        cwd=directory)
-        if process.returncode != 0:
-            raise RuntimeError(process.stderr)
-        return [Path(directory, f"{number}.o").read_bytes() for number in range(len(jobs))]
-
-
-def source_of(job: dict) -> str:
-    return job["text"] if job["text"] is not None else Path(*job["digests"]).read_text()
+            raise RuntimeError(f"the C compiler rejected {jobs[0]['module']}:\n{process.stderr}")
+        return [file.with_suffix(".o").read_bytes() for file in files]
 
 
 def compile_shared(job: dict) -> str | None:
@@ -254,12 +241,12 @@ def first_error(said: list[str]) -> str:
     return next((line for line in lines if "error" in line), "".join(lines[:1]))
 
 
-def run(command: list[str], directory: Path, stdin: str = "", said: list[str] | None = None) -> Path | None:
+def run(command: list[str], directory: Path, said: list[str] | None = None) -> Path | None:
     """Runs a probe command; the output file it names, or None if it failed, with its messages in `said`."""
-    process = start(command, stdin, directory)
+    process = start(command, cwd=directory)
     if said is not None:
         said.append(process.stderr)
-    output = Path(command[command.index("-o") + 1]) if "-o" in command else None
+    output = directory / command[command.index("-o") + 1] if "-o" in command else None
     return output if process.returncode == 0 and output is not None and output.exists() else None
 
 

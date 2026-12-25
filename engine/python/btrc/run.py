@@ -27,12 +27,12 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import languages, reader, toolchain, workers
+from . import reader, toolchain, workers
 from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
 from .queries import Engine, Peek, Untracked
 from .scheduler import STAGES, Again, Job, Pool
-from .store import Store, digest, key
+from .store import Store, digest, key, write
 
 LIBRARIES = (  # in libraries.py
     "manifest", "libraries", "linked", "c source", "exports", "header", "runtime", "runtime object")
@@ -73,7 +73,6 @@ class Run:
                     self.asked = toolchain.asked(self.inputs.cc)
             self.identify()
             in_a_worker = self.setup()
-            languages.share(self.base)
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
@@ -239,10 +238,10 @@ class Run:
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
         data = packed(record, (self.engine.graph, self.engine.stale()))
-        self.store.write(self.state, data, replace=True)
-        self.store.write(state_key(self.store.root, self.state), digest(data).encode(), replace=True)
+        write(self.state, data)
+        write(state_key(self.store.root, self.state), digest(data).encode())
         if not self.inputs.target:
-            self.store.write(os.path.join(self.output, "default-target"), self.target.name.encode(), replace=True)
+            write(os.path.join(self.output, "default-target"), self.target.name.encode())
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
                          | {*self.roots})
@@ -268,7 +267,7 @@ class Run:
         entry = self.outputs.get(path)
         stamp = entry and entry[:3]
         if entry is None or entry[3] != data_digest or stamp_of(path) != stamp:
-            stamp = self.store.write(path, data, replace=True)
+            stamp = write(path, data)
             if executable:
                 os.chmod(path, 0o755)
         self.outputs[path] = [*stamp, data_digest, self.engine.current]
@@ -467,11 +466,11 @@ class Run:
         if job["command"] is None:
             self.settle()
         reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
-        output = yield Job("compile", made["label"], toolchain.compile_c, job,
+        output = yield Job("compile", made["label"], lambda given: toolchain.compile_c([given])[0], job,
                            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
                                [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs),
                            process=True, reads=reads,
-                           several=toolchain.compile_several if job["command"] and tools["several"] else None)
+                           several=toolchain.compile_c if job["command"] else None)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
         out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)

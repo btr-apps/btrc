@@ -68,6 +68,27 @@ def changed(path: str, known: list | None) -> bool:
         return True
 
 
+def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | None:
+    """Writes a file under a temporary name and renames it. Returns the stamp of the file it wrote, which can
+    already be another build's when this returns."""
+    path = os.fspath(path)
+    if not replace:
+        with suppress(OSError):
+            return os.utime(path)  # it's there already, and now a sweep beside this build doesn't delete it
+    directory, name = os.path.split(path)
+    os.makedirs(directory, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(descriptor, view):]
+        stamp = stamp_of(descriptor)
+    finally:
+        os.close(descriptor)
+    os.replace(temporary, path)
+    return stamp
+
+
 def keep(place: str, files: dict[str, bytes]) -> None:
     """Writes a folder of files. It has its name only when it's complete."""
     os.makedirs(os.path.dirname(place), exist_ok=True)
@@ -87,11 +108,11 @@ class Store:
     def __init__(self, root: Path):
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
-        self.lookups, self.used, self.recent, self.damaged, self.directories = 0, set(), {}, set(), set()
+        self.lookups, self.used, self.recent, self.damaged = 0, set(), {}, set()
         self.swept = kept(root / "swept")[0]
         if self.swept is None:
             self.swept = time.time_ns()
-            self.write(root / "swept", packed(self.swept), replace=True)
+            write(root / "swept", packed(self.swept))
 
     def find(self, action: str) -> bytes | None:
         self.lookups += 1
@@ -129,13 +150,13 @@ class Store:
     def write_entry(self, action: str, data: bytes, again: bool) -> None:
         blob = digest(data)
         if len(data) > INLINE:
-            self.write(os.path.join(self.root, "blobs", blob[:2], blob), data, replace=again)
+            write(os.path.join(self.root, "blobs", blob[:2], blob), data, again)
         wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
-        self.write(os.path.join(self.root, "actions", action[:2], action), wire, replace=again)
+        write(os.path.join(self.root, "actions", action[:2], action), wire, again)
 
     def save_live(self, package: str, graph: str) -> None:
         """Records where a package's build graph is, so a sweep doesn't delete the actions it uses."""
-        self.write(self.root / "live" / key(package), packed({"package": package, "graph": graph}), replace=True)
+        write(self.root / "live" / key(package), packed({"package": package, "graph": graph}))
 
     def sweep(self, keep_seconds: float, using: set[str]) -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
@@ -171,27 +192,5 @@ class Store:
                         entry = file.read(65)
                     if entry[:1] == b"@":
                         live.add(entry[1:].decode("ascii", "replace"))  # its blob, and blobs come after actions
-        self.write(self.root / "swept", packed(now), replace=True)
+        write(self.root / "swept", packed(now))
         return deleted
-
-    def write(self, path: Path | str, data: bytes, replace: bool) -> list | None:
-        """Writes a file under a temporary name and renames it. Returns the stamp of the file it wrote, which can
-        already be another build's when this returns."""
-        path = os.fspath(path)
-        if not replace:
-            with suppress(OSError):
-                return os.utime(path)  # it's there already, and now a sweep beside this build doesn't delete it
-        directory, name = os.path.split(path)
-        if directory not in self.directories:
-            os.makedirs(directory, exist_ok=True)
-            self.directories.add(directory)
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(descriptor, view):]
-            stamp = stamp_of(descriptor)
-        finally:
-            os.close(descriptor)
-        os.replace(temporary, path)
-        return stamp
