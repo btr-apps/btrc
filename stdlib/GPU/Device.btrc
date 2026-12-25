@@ -134,7 +134,7 @@ public class GpuBuffer {
 
 	/// Copies `src`, or `byteCount` bytes of it from `srcOffset`, into this buffer at `dstOffset`. It doesn't wait
 	/// for the GPU, so the caller makes sure that no submission in flight uses those bytes.
-	public void writeBytes(i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
+	public void writeBytes(i64 dstOffset, MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
 		if (self.isClosed) {
 			throw closed("the buffer", self.label);
 		}

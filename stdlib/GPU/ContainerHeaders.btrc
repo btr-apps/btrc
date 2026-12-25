@@ -22,7 +22,7 @@ const u32 SHADER_BUNDLE_MAGIC = 0x53475442;
 	public u32 schema = 0;
 
 	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static SpirvHeader decode(const MemoryRange<u8> code, i64 at = 0) {
+	public static SpirvHeader decode(MemoryRange<u8> code, i64 at = 0) {
 		SpirvHeader header = code.read<SpirvHeader>(at);
 		if (header.magic != SPIRV_MAGIC) {
 			throw FormatError("SPIR-V: this is no module");
@@ -50,7 +50,7 @@ const u32 SHADER_BUNDLE_MAGIC = 0x53475442;
 	public u32 partCount = 0;
 
 	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static DxbcHeader decode(const MemoryRange<u8> code, i64 at = 0) {
+	public static DxbcHeader decode(MemoryRange<u8> code, i64 at = 0) {
 		DxbcHeader header = code.read<DxbcHeader>(at);
 		if (header.magic != DXBC_MAGIC) {
 			throw FormatError("DXBC: this is no container");
@@ -76,7 +76,7 @@ const u32 SHADER_BUNDLE_MAGIC = 0x53475442;
 	public u64 checksum = 0;
 
 	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static GpuShaderBundleHeader decode(const MemoryRange<u8> file, i64 at = 0) {
+	public static GpuShaderBundleHeader decode(MemoryRange<u8> file, i64 at = 0) {
 		GpuShaderBundleHeader header = file.read<GpuShaderBundleHeader>(at);
 		if (header.magic != SHADER_BUNDLE_MAGIC) {
 			throw FormatError("this is no shader bundle");

@@ -150,7 +150,7 @@ class InputBridge {
 	@dsp i64 inputTime { get; private set; } = 0;
 
 	/// Fills `frames` packed frames, of which the first passes the speaker at `time`, and it's `now`.
-	@dsp void take(const MemoryRange<f32> packed, i64 frames, i64 now, i64 time) {
+	@dsp void take(MemoryRange<f32> packed, i64 frames, i64 now, i64 time) {
 		self.outputLead.note(time - now + i64(f64(frames) * 1000000000.0 / self.outputRate), frames);
 		AudioStreamTime? latest = self.recorded.clock.tryGet();
 		if (latest != null) {

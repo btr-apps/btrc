@@ -85,7 +85,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.requireOpen();
 		self.objects.buffer(bufferId).write(dstOffset, src, srcOffset, byteCount);
 	}

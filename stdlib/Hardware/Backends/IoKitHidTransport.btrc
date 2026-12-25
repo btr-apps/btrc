@@ -173,7 +173,7 @@ class IoKitHidTransport implements IHidTransport {
 		return self.inputQueue.isEmpty ? null : self.inputQueue.popFront();
 	}
 
-	public i64 writeReport(const MemoryRange<u8> report) {
+	public i64 writeReport(MemoryRange<u8> report) {
 		self.requireManager();
 		if (report.isEmpty) {
 			throw InvalidArgumentError("IoKitHidTransport.writeReport: report must not be empty");
@@ -184,7 +184,7 @@ class IoKitHidTransport implements IHidTransport {
 		return report.length;
 	}
 
-	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		self.requireManager();
 		if (reportId == 0) {
 			IOHIDDeviceSetReport(self.device, HID_REPORT_FEATURE, 0, payload);

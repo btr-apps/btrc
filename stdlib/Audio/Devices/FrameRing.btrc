@@ -21,7 +21,7 @@ class FrameWriter {
 	@inline @dsp i64 next { get => self.written; }
 
 	/// Puts in the first `count` frames of `packed`, or returns `false` when they don't fit.
-	@dsp bool tryWrite(const MemoryRange<f32> packed, i64 count) {
+	@dsp bool tryWrite(MemoryRange<f32> packed, i64 count) {
 		i64 length = count * self.channels;
 		if (length > packed.length || length > self.samples.availableWrite) {
 			return false;

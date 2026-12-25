@@ -128,7 +128,7 @@ class WinHidTransport implements IHidTransport {
 	}
 
 	/// Pads `report` to `length`, which Windows wants to be the longest report of its kind.
-	private static MemoryRange<u8> padded(const MemoryRange<u8> report, i64 length, string kind) {
+	private static MemoryRange<u8> padded(MemoryRange<u8> report, i64 length, string kind) {
 		if (length == 0) {
 			throw HardwareUnsupportedError(f"the HID device has no {kind} reports");
 		}
@@ -140,7 +140,7 @@ class WinHidTransport implements IHidTransport {
 		return full;
 	}
 
-	public i64 writeReport(const MemoryRange<u8> report) {
+	public i64 writeReport(MemoryRange<u8> report) {
 		MemoryRange<u8> full = WinHidTransport.padded(report, self.outputBytes, "output");
 		self.writing.prepare();
 		var (ended, _count) = WriteFile(self.device, full, self.writing.state);
@@ -153,7 +153,7 @@ class WinHidTransport implements IHidTransport {
 		return report.length;
 	}
 
-	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		MemoryRange<u8> framed = MemoryRange.allocate<u8>(payload.length + 1);
 		framed[0] = reportId;
 		framed.copyRange(1, payload, 0, payload.length);

@@ -55,7 +55,7 @@ class VkBufferEntry {
 	}
 
 	/// Copies `count` bytes of `src`, from `srcOffset` on, to `offset`.
-	void write(i64 offset, const MemoryRange<u8> src, i64 srcOffset, i64 count) {
+	void write(i64 offset, MemoryRange<u8> src, i64 srcOffset, i64 count) {
 		requireByteRange(offset, count, self.alignedByteLength);
 		self.mapped.writeBytesRangeAt(self.place.offset + offset, src, srcOffset, count);
 	}

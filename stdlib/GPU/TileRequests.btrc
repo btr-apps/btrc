@@ -32,7 +32,7 @@ class TileRequest {
 	i64 rowPitch = 0;
 	IError? error = null;
 
-	TileRequest(const MemoryRange<u8> nowhere) {
+	TileRequest(MemoryRange<u8> nowhere) {
 		self.into = nowhere;
 	}
 

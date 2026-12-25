@@ -62,7 +62,7 @@ public abstract class DeviceCallback {
 	/// Counts what the backend's system reports as late or lost.
 	public StreamProgress progress;
 
-	DeviceCallback(const MemoryRange<f32> input, MemoryRange<f32> output, StreamProgress progress) {
+	DeviceCallback(MemoryRange<f32> input, MemoryRange<f32> output, StreamProgress progress) {
 		self.input = input;
 		self.output = output;
 		self.inputBytes = input.asBytes();

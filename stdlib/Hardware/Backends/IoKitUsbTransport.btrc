@@ -267,7 +267,7 @@ class IoKitUsbTransport implements IUsbTransport {
 		return got > 0 ? raw.slice(0, got) : null;
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
 		IoKitPipe pipe = self.requirePipe(endpointAddress);
 		if (payload.isEmpty) {
 			return 0;

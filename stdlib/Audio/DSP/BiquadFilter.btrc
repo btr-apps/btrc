@@ -162,7 +162,7 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 	}
 
 	/// Processes `frames` samples in-place (`@dsp`, zero allocations).
-	@mut @dsp public void processBlock(const MemoryRange<f32> samples, i64 frames) {
+	@mut @dsp public void processBlock(MemoryRange<f32> samples, i64 frames) {
 		f32 b0 = self.b0;
 		f32 b1 = self.b1;
 		f32 b2 = self.b2;
@@ -191,7 +191,7 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 	}
 
 	/// Processes `frames` 4-channel interleaved frames (`4 * frames` floats) in-place with `f32x4` SIMD (`@dsp`).
-	@mut @dsp public void processInterleaved4(const MemoryRange<f32> samples, i64 frames) {
+	@mut @dsp public void processInterleaved4(MemoryRange<f32> samples, i64 frames) {
 		if (frames <= 0) {
 			return;
 		}

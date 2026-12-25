@@ -114,7 +114,7 @@ public class FlacCodec {
 		}
 	}
 
-	private static bool isConstant(const MemoryRange<i32> samples) {
+	private static bool isConstant(MemoryRange<i32> samples) {
 		for (i64 i = 1; i < samples.length; i += 1) {
 			if (samples[i] != samples[0]) {
 				return false;
@@ -178,7 +178,7 @@ public class FlacCodec {
 
 	/// Reads a FLAC file and checks every checksum in it. A stream that doesn't give its length or its MD5 sum,
 	/// as an encoder writes it into a pipe, is read to the end of `bytes`.
-	public static FlacAudio decode(const MemoryRange<u8> bytes) {
+	public static FlacAudio decode(MemoryRange<u8> bytes) {
 		i64 magicLen = 4;
 		i64 metaHdrLen = 4;
 		if (bytes.length < magicLen + metaHdrLen + Bytes.sizeOf<FlacStreamInfoHeader>() + FLAC_MD5_SIZE) {

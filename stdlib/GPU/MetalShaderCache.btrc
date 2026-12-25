@@ -54,7 +54,7 @@ class MetalShaderCache {
 	}
 
 	/// Loads a precompiled `.metallib` binary archive via a private `0o700` temp directory and caches by FNV-1a content hash.
-	MtlObject loadBinaryLibrary(MtlObject dev, const MemoryRange<u8> binaryBytes) {
+	MtlObject loadBinaryLibrary(MtlObject dev, MemoryRange<u8> binaryBytes) {
 		if (binaryBytes.isEmpty) {
 			throw InvalidArgumentError("Metal binary library payload must not be empty");
 		}

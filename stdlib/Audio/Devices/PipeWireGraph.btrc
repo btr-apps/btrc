@@ -266,7 +266,7 @@ class PipeWireInbox {
 }
 
 /// Whether a text of the daemon's is `expected`.
-@send bool isText(ForeignReadView text, const MemoryRange<u8> expected) {
+@send bool isText(ForeignReadView text, MemoryRange<u8> expected) {
 	for (i64 i = 0; i < expected.length; i += 1) {
 		if (text.readByteAt(i) != expected[i]) {
 			return false;
@@ -281,7 +281,7 @@ class PipeWireProperty {
 	MemoryRange<u8> value;
 	PipeWireProperty? next;
 
-	@send PipeWireProperty(const MemoryRange<u8> key, const MemoryRange<u8> value, PipeWireProperty? next) {
+	@send PipeWireProperty(MemoryRange<u8> key, MemoryRange<u8> value, PipeWireProperty? next) {
 		self.key = key;
 		self.value = value;
 		self.next = next;
@@ -384,7 +384,7 @@ class PipeWireSetting implements IPipeWireNews {
 	MemoryRange<u8> key;
 	MemoryRange<u8> value;
 
-	@send PipeWireSetting(const MemoryRange<u8> key, const MemoryRange<u8> value) {
+	@send PipeWireSetting(MemoryRange<u8> key, MemoryRange<u8> value) {
 		self.key = key;
 		self.value = value;
 	}

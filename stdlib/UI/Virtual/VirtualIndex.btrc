@@ -26,7 +26,7 @@ public class VirtualIndex {
 	/// The sums of a Fenwick tree over the heights, from place 1 on.
 	private MemoryRange<f64> fenwick;
 
-	private VirtualIndex(i64 count, f64 sumHeight, const MemoryRange<f64> heights, const MemoryRange<f64> fenwick) {
+	private VirtualIndex(i64 count, f64 sumHeight, MemoryRange<f64> heights, MemoryRange<f64> fenwick) {
 		self.itemCount = count;
 		self.totalHeight = sumHeight;
 		self.maxBit = VirtualIndex.highestPow2Le(count);
@@ -71,7 +71,7 @@ public class VirtualIndex {
 	}
 
 	/// An index of items that are as high as `itemHeights` says.
-	public static VirtualIndex fromHeights(const MemoryRange<f64> itemHeights) {
+	public static VirtualIndex fromHeights(MemoryRange<f64> itemHeights) {
 		i64 n = itemHeights.length;
 		if (n > MAX_VARIABLE_ITEMS) {
 			throw InvalidArgumentError("VirtualIndex itemCount exceeds limit");

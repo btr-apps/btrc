@@ -73,7 +73,7 @@ class BlockRunner extends DeviceCallback {
 	private const StreamFade fade;
 
 	/// `format` is what the samples in `input` and `output` have. The maps have the device's channel for each one of `block`.
-	BlockRunner(IAudioCallback callback, AudioBlock block, DeviceFormat format, const MemoryRange<i64> inputMap, const MemoryRange<i64> outputMap, StreamProgress progress, StreamFade fade) {
+	BlockRunner(IAudioCallback callback, AudioBlock block, DeviceFormat format, MemoryRange<i64> inputMap, MemoryRange<i64> outputMap, StreamProgress progress, StreamFade fade) {
 		super(MemoryRange.allocate<f32>(format.maxFrames * format.inputChannels), MemoryRange.allocate<f32>(format.maxFrames * format.outputChannels), progress);
 		self.callback = callback;
 		self.block = block;

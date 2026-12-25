@@ -48,7 +48,7 @@ class MeterChannel {
 	}
 
 	/// Follows `frames` samples and returns whether one of them clips.
-	@dsp bool measure(const MemoryRange<f32> samples, i64 frames, f32 release, f64 rmsCoeff, i64 holdSamples) {
+	@dsp bool measure(MemoryRange<f32> samples, i64 frames, f32 release, f64 rmsCoeff, i64 holdSamples) {
 		bool clipped = false;
 		for (i64 i = 0; i < frames && i < samples.length; i += 1) {
 			f32 level = Math.abs(sanitizeSample(samples[i]));

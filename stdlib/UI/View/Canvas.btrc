@@ -90,7 +90,7 @@ public class Canvas {
 
 	/// Draws `peaks` over the width of `area`: a line up and down from its middle for each, where 1 is as high as `area`.
 	/// The canvas reads them when it is drawn, so they have to stay until the next painting.
-	public void wave(const MemoryRange<f32> peaks, Rect area, Ink ink) {
+	public void wave(MemoryRange<f32> peaks, Rect area, Ink ink) {
 		self.waves.push(peaks);
 		self.shapes.push(Shape(ShapeKind.Wave, ink, area.origin, Point(area.right, area.bottom), content = self.waves.length - 1));
 	}

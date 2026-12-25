@@ -344,7 +344,7 @@ class SoftwareShapes {
 	}
 
 	/// How far inside a plane a corner is, or a negative number.
-	@inline private f64 distance(const MemoryRange<f64> from, i64 corner, i32 plane) {
+	@inline private f64 distance(MemoryRange<f64> from, i64 corner, i32 plane) {
 		i64 at = corner * SW_CORNER_VALUES;
 		f64 w = from[at + 3];
 		if (plane == 0) {
@@ -450,7 +450,7 @@ class SoftwareShapes {
 	}
 
 	/// Adds the triangle of three vertices.
-	void addTriangle(const MemoryRange<f32x4> positions, i32 first, i32 second, i32 third) {
+	void addTriangle(MemoryRange<f32x4> positions, i32 first, i32 second, i32 third) {
 		if (!self.load(0, positions[i64(first)], 0.0, 0.0) || !self.load(1, positions[i64(second)], 1.0, 0.0) || !self.load(2, positions[i64(third)], 0.0, 1.0)) {
 			return;
 		}
@@ -535,7 +535,7 @@ class SoftwareShapes {
 	}
 
 	/// Adds the line from one vertex to another.
-	void addLine(const MemoryRange<f32x4> positions, i32 first, i32 second) {
+	void addLine(MemoryRange<f32x4> positions, i32 first, i32 second) {
 		if (!self.load(0, positions[i64(first)], 0.0, 0.0) || !self.load(1, positions[i64(second)], 1.0, 0.0)) {
 			return;
 		}
@@ -637,7 +637,7 @@ class SoftwareShapes {
 	}
 
 	/// Adds the point of a vertex.
-	void addPoint(const MemoryRange<f32x4> positions, i32 vertex) {
+	void addPoint(MemoryRange<f32x4> positions, i32 vertex) {
 		f32x4 p = positions[i64(vertex)];
 		if (!self.load(0, p, 0.0, 0.0) || p.x < -p.w || p.x > p.w || p.y < -p.w || p.y > p.w || self.outside(0) != 0) {
 			return;

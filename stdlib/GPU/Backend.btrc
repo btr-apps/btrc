@@ -103,7 +103,7 @@ public interface IGpuBackend {
 
 	/// Copies `src[srcOffset .. srcOffset + byteCount)` into the buffer at `dstOffset` without waiting: the
 	/// caller makes sure that the GPU isn't using those bytes.
-	void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
+	void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
 
 	/// The memory of a buffer with `BUFFER_USAGE_MAP_WRITE`, for the CPU to write into, or null if it can't reach it. Every
 	/// later submission sees what was written. The caller makes sure that none in flight reads those bytes.

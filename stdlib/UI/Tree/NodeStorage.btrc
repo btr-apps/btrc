@@ -237,7 +237,7 @@ class NodeStorage {
 	}
 
 	/// Copies the values of a range to the start of a longer one, and returns that.
-	private static MemoryRange<T> moved<T>(const MemoryRange<T> from, const MemoryRange<T> to) {
+	private static MemoryRange<T> moved<T>(MemoryRange<T> from, MemoryRange<T> to) {
 		to.copyRange(0, from, 0, from.length);
 		return to;
 	}

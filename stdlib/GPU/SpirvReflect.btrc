@@ -143,7 +143,7 @@ class SpirvInterface {
 	///
 	/// Its push constant block becomes a read-only storage buffer at `pushSlot`. All stages of a Vulkan pipeline
 	/// share the bytes of `vkCmdPushConstants`, while each stage has buffers of its own.
-	MemoryRange<u8> placeInSet(const MemoryRange<u8> code, u32 number) {
+	MemoryRange<u8> placeInSet(MemoryRange<u8> code, u32 number) {
 		// For each variable a binding, a descriptor set and `NonWritable`, which are 4, 4 and 3 words.
 		i64 added = self.pushSlot < 0 ? 0 : self.pushVariables.length * 44;
 		MemoryRange<u8> moved = MemoryRange.allocate<u8>(code.length + added);
@@ -172,7 +172,7 @@ class SpirvInterface {
 }
 
 /// Writes one `OpDecorate` at byte `at` and returns where the next instruction goes.
-i64 writeDecoration(const MemoryRange<u8> code, i64 at, u32 id, u32 what, u32? value) {
+i64 writeDecoration(MemoryRange<u8> code, i64 at, u32 id, u32 what, u32? value) {
 	u32 words = value == null ? 3 : 4;
 	Bytes.writeU32LE(code, at, (words << 16) | SPV_OP_DECORATE);
 	Bytes.writeU32LE(code, at + 4, id);
@@ -261,7 +261,7 @@ class SpirvIds {
 
 	/// Works out the size of the type or constant that the instruction at `at` declares. The ones that it is made of
 	/// come before it in the module.
-	void measure(const MemoryRange<u8> code, i64 at, u32 op, i64 words) {
+	void measure(MemoryRange<u8> code, i64 at, u32 op, i64 words) {
 		if (words < 3) {
 			return;
 		}
@@ -347,7 +347,7 @@ class SpirvIds {
 	}
 
 	/// What the shader takes a texture of image type `type` for.
-	ShaderTextureShape shape(const MemoryRange<u8> code, i64 type, string entryPoint) {
+	ShaderTextureShape shape(MemoryRange<u8> code, i64 type, string entryPoint) {
 		i64 at = self.image[type];
 		u32 dimension = Bytes.readU32LE(code, at + 12);
 		bool layered = Bytes.readU32LE(code, at + 20) != 0;
@@ -364,7 +364,7 @@ class SpirvIds {
 	}
 
 	/// Notes the functions and variables that an instruction in the body of `function` names.
-	void noteUses(const MemoryRange<u8> code, i64 at, u32 op, i64 words, i64 function) {
+	void noteUses(MemoryRange<u8> code, i64 at, u32 op, i64 words, i64 function) {
 		var (first, last) = spirvPointerWords(op, words);
 		for (i64 word = first; word < last; word += 1) {
 			self.users.push(function);
@@ -430,7 +430,7 @@ MemoryRange<T> zeroedRange<T : bitwise>(i64 count) {
 }
 
 /// The literal string at the start of `words`, which a zero ends.
-string readSpirvString(const MemoryRange<u8> words) {
+string readSpirvString(MemoryRange<u8> words) {
 	i64 length = 0;
 	while (length < words.length && words[length] != 0) {
 		length += 1;
@@ -468,7 +468,7 @@ void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
 ///
 /// A module can hold many entry points, and before SPIR-V 1.4 none of them lists its resources, so this
 /// follows the code of each function that the entry point reaches.
-SpirvInterface reflectSpirv(const MemoryRange<u8> code, string entryPoint) {
+SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 	i64 headerBytes = Bytes.sizeOf<SpirvHeader>();
 	SpirvHeader header = code.length < headerBytes ? SpirvHeader(magic = 0) : code.read<SpirvHeader>();
 	if (header.magic != SPIRV_MAGIC || (code.length & 3) != 0) {

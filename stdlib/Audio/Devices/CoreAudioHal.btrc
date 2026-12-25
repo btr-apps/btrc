@@ -45,6 +45,6 @@ f64 halSampleRate(u32 deviceId) {
 	return rates.length > 0 ? rates[0] : 0.0;
 }
 
-void writeHalProperty(u32 objectId, u32 selector, const MemoryRange<u8> value) {
+void writeHalProperty(u32 objectId, u32 selector, MemoryRange<u8> value) {
 	AudioObjectSetPropertyData(objectId, halAddress(selector, kAudioObjectPropertyScopeGlobal()), 0, null, value);
 }

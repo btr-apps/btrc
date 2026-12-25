@@ -342,7 +342,7 @@ public class GpuCommandEncoder {
 
 	/// Gives the shaders of `stages`, a mask of `SHADER_STAGE_` flags, up to 4,096 bytes at `slot`. The encoder copies
 	/// them.
-	public void setPushConstants(i32 slot, u32 stages, const MemoryRange<u8> bytes) {
+	public void setPushConstants(i32 slot, u32 stages, MemoryRange<u8> bytes) {
 		u32 there = self.requireStages("setPushConstants", stages);
 		if (slot < 0 || bytes.isEmpty || bytes.length > MAX_PUSH_CONSTANT_BYTES) {
 			throw InvalidArgumentError(f"setPushConstants got {bytes.length} bytes for slot {slot}: it takes 1 to {MAX_PUSH_CONSTANT_BYTES}, and slots from 0 on. Put more into a uniform buffer");

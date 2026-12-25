@@ -57,7 +57,7 @@ public class StereoOutput implements IAudioCallback {
 		}
 	}
 
-	@dsp private void mix(const MemoryRange<f32> mono, i64 frames) {
+	@dsp private void mix(MemoryRange<f32> mono, i64 frames) {
 		MemoryRange<f32> l = self.left;
 		MemoryRange<f32> r = self.right;
 		for (i64 done = 0; done < frames; done += MONO_FRAMES) {

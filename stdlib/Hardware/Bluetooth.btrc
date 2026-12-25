@@ -36,7 +36,7 @@ public struct BleAddress implements IFormattable {
 	}
 
 	/// Constructs a `BleAddress` from an exact 6-byte range with zero heap allocation (throws `InvalidArgumentError` if length != 6).
-	public static BleAddress fromBytes(const MemoryRange<u8> raw, BleAddressType addressType = BleAddressType.Public) {
+	public static BleAddress fromBytes(MemoryRange<u8> raw, BleAddressType addressType = BleAddressType.Public) {
 		if (raw.length != 6) {
 			throw InvalidArgumentError("BLE address must be exactly 6 bytes");
 		}
@@ -213,7 +213,7 @@ public class BleCharacteristic {
 	MemoryRange<u8> currentValue;
 	bool notifyingFlag = false;
 
-	public BleCharacteristic(BleUuid uuid, u8 properties, u16 valueHandle, const MemoryRange<u8>? initialValue = null) {
+	public BleCharacteristic(BleUuid uuid, u8 properties, u16 valueHandle, MemoryRange<u8>? initialValue = null) {
 		self.uuid = uuid;
 		self.properties = properties;
 		self.valueHandle = valueHandle;
@@ -250,7 +250,7 @@ public class BleCharacteristic {
 	}
 
 	/// Updates the characteristic value, enforcing the Write or WriteWithoutResponse property bit.
-	public void writeValue(const MemoryRange<u8> data) {
+	public void writeValue(MemoryRange<u8> data) {
 		if (!self.canWrite) {
 			throw StateError("BLE characteristic does not permit writes");
 		}
@@ -282,7 +282,7 @@ public struct BleAdvPacket {
 	public MemoryRange<u8>? manufacturerData = null;
 
 	/// Parses raw BLE Advertising Data TLV structures from `bytes[offset .. offset + length]` with subtraction-safe bounds checks.
-	public static BleAdvPacket parseAdPayload(const MemoryRange<u8> bytes, i64 offset = 0, i64? length = null) {
+	public static BleAdvPacket parseAdPayload(MemoryRange<u8> bytes, i64 offset = 0, i64? length = null) {
 		if (offset < 0 || offset > bytes.length) {
 			throw FormatError("BLE advertising payload offset out of range");
 		}
@@ -300,7 +300,7 @@ public struct BleAdvPacket {
 	}
 
 	/// Parses a full BLE advertising channel PDU (`BleAdvHeader` + 6-byte LE AdvA + AD TLV payload).
-	public static BleAdvPacket parsePdu(const MemoryRange<u8> pdu, i64 offset = 0) {
+	public static BleAdvPacket parsePdu(MemoryRange<u8> pdu, i64 offset = 0) {
 		BleAdvHeader hdr = pdu.read<BleAdvHeader>(offset);
 		i64 bodyStart = offset + Bytes.sizeOf<BleAdvHeader>();
 		i64 payloadLen = i64(hdr.payloadLength);
@@ -315,7 +315,7 @@ public struct BleAdvPacket {
 	}
 
 	/// Reads the entries in `bytes`, which stay in use as their data.
-	@mut private void readEntries(const MemoryRange<u8> bytes) {
+	@mut private void readEntries(MemoryRange<u8> bytes) {
 		ByteReader reader = ByteReader(bytes, "truncated BLE AD TLV structure");
 		while (!reader.isEOF) {
 			i64 length = i64(reader.readU8());
@@ -332,7 +332,7 @@ public struct BleAdvPacket {
 		}
 	}
 
-	@mut private void readEntry(BleAdType kind, const MemoryRange<u8> data) {
+	@mut private void readEntry(BleAdType kind, MemoryRange<u8> data) {
 		switch (kind) {
 			case BleAdType.Flags:
 				if (data.isEmpty) {
@@ -357,7 +357,7 @@ public struct BleAdvPacket {
 		}
 	}
 
-	@mut private void readUuids16(const MemoryRange<u8> data) {
+	@mut private void readUuids16(MemoryRange<u8> data) {
 		if ((data.length & 1) != 0) {
 			throw FormatError("BLE 16-bit Service UUID AD structure length must be even");
 		}
@@ -390,7 +390,7 @@ public interface IBleTransport {
 	MemoryRange<u8> readCharacteristic(BleUuid uuid);
 
 	/// Writes `data` to the characteristic identified by `uuid`.
-	void writeCharacteristic(BleUuid uuid, const MemoryRange<u8> data);
+	void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data);
 
 	/// Releases transport resources when the owning `BleDevice` closes.
 	@noThrow void closeTransport();
@@ -445,7 +445,7 @@ public class BleDevice {
 	}
 
 	/// Writes `data` to the characteristic identified by `uuid`.
-	public void writeCharacteristic(BleUuid uuid, const MemoryRange<u8> data) {
+	public void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data) {
 		self.requireConnected();
 		self.transport.writeCharacteristic(uuid, data);
 	}

@@ -34,7 +34,7 @@ struct FlacChecksums {
 		return crc & ((top << 1) - 1);
 	}
 
-	public u8 ofHeader(const MemoryRange<u8> data) {
+	public u8 ofHeader(MemoryRange<u8> data) {
 		u8 crc = 0;
 		for (i64 i = 0; i < data.length; i += 1) {
 			crc = self.headerTable[i64(crc ^ data[i])];
@@ -42,7 +42,7 @@ struct FlacChecksums {
 		return crc;
 	}
 
-	public u16 ofFrame(const MemoryRange<u8> data) {
+	public u16 ofFrame(MemoryRange<u8> data) {
 		u16 crc = 0;
 		for (i64 i = 0; i < data.length; i += 1) {
 			crc = (crc << 8) ^ self.frameTable[i64((crc >> 8) ^ u16(data[i]))];
@@ -63,7 +63,7 @@ struct FlacStreamInfo {
 	/// The MD5 sum of the samples, or zeros when the encoder didn't work it out.
 	const MemoryRange<u8> md5;
 
-	FlacStreamInfo(const MemoryRange<u8> block) {
+	FlacStreamInfo(MemoryRange<u8> block) {
 		i64 headerBytes = Bytes.sizeOf<FlacStreamInfoHeader>();
 		if (block.length != headerBytes + FLAC_MD5_SIZE) {
 			throw FormatError("FLAC STREAMINFO block must be 34 bytes");
@@ -93,7 +93,7 @@ class FlacFrameDecoder {
 	private Vector<MemoryRange<i64>> blocks;
 	private MemoryRange<i64> coefficients = MemoryRange.allocate<i64>(FLAC_MAX_PREDICTOR_ORDER);
 
-	public FlacFrameDecoder(const MemoryRange<u8> data, i64 offset, FlacStreamInfo info) {
+	public FlacFrameDecoder(MemoryRange<u8> data, i64 offset, FlacStreamInfo info) {
 		self.data = data;
 		self.bits = BitReader(data, offset, "FLAC file ends inside a frame");
 		self.info = info;
@@ -390,7 +390,7 @@ class FlacFrameDecoder {
 		}
 	}
 
-	private static void joinStereo(const MemoryRange<i64> first, const MemoryRange<i64> second, i64 count, i64 code) {
+	private static void joinStereo(MemoryRange<i64> first, MemoryRange<i64> second, i64 count, i64 code) {
 		for (i64 i = 0; i < count; i += 1) {
 			i64 a = first[i];
 			i64 b = second[i];
