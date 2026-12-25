@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
 
 PLACES = """
 /// What a change does, and how often one of the runs was wrong.
@@ -310,46 +311,25 @@ void main() {
 """)
 
 
-    def test_a_viewport_that_is_shown_again(self):
-        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.View.View
-                        UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
-/// The item and the text of each cell, in order.
-string shown(ControlHost host, Viewport view) {
-	StringBuilder text = StringBuilder();
-	for cell in view.visibleCells() { text.append(f"{cell.itemIndex}={host.tree.textOf(cell.slot.rootHandle)} "); }
-	return text.toString();
-}
-(Function<void()>, Function<void()>, Function<bool()>) run(bool isUniform, i64 what) {
+    def test_items_that_are_shown_again(self):
+        self.none_wrong("Geometry UI", VIEW_IMPORTS, VIEWS + """
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 kind, i64 what) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	Handle<View> root = host.createNode(ControlKind.Viewport, "root");
-	ElementPool pool = ElementPool();
-	pool.registerTemplate(1, ControlKind.Label, "row", (ControlHost _host, PoolSlot _slot) => {}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
-	VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
-	Viewport view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);
-	Function<void(i64)> show = (items) => {
-		view.syncVisible(host, root, items, (ControlHost host, PoolSlot slot, i64 item, Rect _at) => {
-			host.tree.setText(slot.rootHandle, f"{item}");
-		});
-	};
-	Function<void()> change = () => show(1000);
-	if (what == 1) { change = () => { view.scrollTo(0.0, 6400.0); show(1000); }; }
-	if (what == 2) { change = () => show(0); }
+	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
+	Function<void()> change = () => shown.set(50);
+	if (what == 1) { change = () => { shown.scrollTo(20); shown.show(); }; }
+	if (what == 2) { change = () => shown.prepare(0)(); }
 	Function<bool()> isRight = () => {
-		string now = shown(host, view);
-		bool isEmpty = what == 2 && now.isEmpty;
-		if (pool.activeSlotCount != view.visibleCells().length || host.tree.nodeCount != 1 + pool.totalSlotCount) { return false; }
-		for cell in view.visibleCells() {
-			if (cell.slot.boundItemKey != cell.itemIndex) { return false; }
-		}
-		show(1000);
-		return isEmpty || now == shown(host, view);
+		shown.show();
+		string wrong = what == 2 && kind != 4 ? shown.wrong() : shown.incomplete();
+		shown.set(40);
+		return wrong.isEmpty && shown.incomplete().isEmpty;
 	};
-	return (() => show(1000), change, isRight);
+	return (() => shown.set(40), change, isRight);
 }
 void main() {
-	for (i64 what = 0; what < 3; what += 1) {
-		inTurn(f"rows of one height, change {what}", () => run(true, what));
-		inTurn(f"rows of any height, change {what}", () => run(false, what));
+	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
+		for (i64 what = 0; what < 3; what += 1) { inTurn(f"view {kind} change {what}", () => run(kind, what)); }
 	}
 	tell();
 }

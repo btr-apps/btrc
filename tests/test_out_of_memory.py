@@ -770,80 +770,45 @@ void main() {
 }
 """)
 
-    def test_a_viewport_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "Geometry UI", """Core.Collections.Handle Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.View.View
-                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
+    def test_views_that_are_scrolled_and_have_no_room(self):
+        self.prints(["failed true, wrong 0"], "Geometry UI", VIEW_IMPORTS, VIEWS + """
 class Count { public i64 count = 0; }
-class Shown {
-	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	public ElementPool pool;
-	public Viewport view;
-	public Handle<View> root = Handle();
-	public string prefix = "old";
-	public Shown(bool isUniform) {
-		ElementPool pool = ElementPool();
-		pool.registerTemplate(1, ControlKind.Label, "row", (ControlHost _host, PoolSlot _slot) => {}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
-		VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
-		self.pool = pool;
-		self.view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);
-		self.root = self.host.createNode(ControlKind.Viewport, "root");
-	}
-	public void show(ICellBinder cells, bool scrolled) { self.view.showCells(self.host, self.root, 1000, cells, scrolled); }
-	/// Whether all cells of the window are there with their own text.
-	public bool isRight(i64 first) {
-		i64 next = first;
-		for cell in self.view.visibleCells() {
-			if (cell.itemIndex != next || cell.slot.boundItemKey != next || self.host.tree.textOf(cell.slot.rootHandle) != f"{self.prefix} {next}") { return false; }
-			next += 1;
-		}
-		return next == self.view.visibleEnd && self.pool.activeSlotCount == next - first;
-	}
-	/// Whether each slot is either free or an item's.
-	public bool isWhole { get => self.pool.freeSlotCount + self.pool.activeSlotCount == self.pool.totalSlotCount; }
-	/// Whether there are nodes that are no slot's.
-	public bool hasLostNodes { get => self.host.tree.nodeCount != 1 + self.pool.totalSlotCount; }
-}
-class Rows implements ICellBinder {
-	@weak Shown? shown;
-	public Rows(Shown shown) { self.shown = shown; }
-	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect at) {
-		Shown? shown = self.shown;
-		if (shown != null) { host.tree.setText(slot.rootHandle, f"{shown.prefix} {item}"); }
-	}
-}
-/// Shows the rows for the first time, or after a scroll, a change of what they show, or both.
-bool isFailing(bool isUniform, i64 what, i64 at, i64 again, Count wrong) {
-	Shown shown = Shown(isUniform);
-	Rows rows = Rows(shown);
-	if (what > 0) { shown.show(rows, false); }
-	if ((what & 1) != 0) { shown.view.scrollTo(0.0, 96.0); }
-	if (what > 1) {
-		shown.prefix = "new";
-		shown.view.markChanged();
-	}
+/// Shows the items for the first time, or after a scroll, a change of what they show, or both.
+bool isFailing(i64 kind, i64 what, i64 at, i64 again, Count wrong) {
+	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
+	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
+	// A log gets one more entry each time, so it needs some before it can be scrolled.
+	for (i64 i = 0; what > 0 && i < (kind == 4 ? 10 : 1); i += 1) { shown.set(60); }
+	Function<void()> items = what == 0 || what > 1 ? shown.prepare(55) : () => {};
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		shown.show(rows, true);
+		if ((what & 1) != 0) { shown.scrollTo(5); }
+		items();
+		shown.show();
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
-	i64 first = (what & 1) != 0 ? 2 : 0;
-	bool isRight = shown.isWhole && (hasFailed || shown.isRight(first)) && !shown.hasLostNodes;
-	shown.show(rows, true);
-	wrong.count += isRight && shown.isWhole && shown.isRight(first) ? 0 : 1;
+	if (hasFailed) { shown.showAgain(); }
+	string now = what == 0 && hasFailed ? shown.wrong() : shown.incomplete();
+	shown.set(55);
+	string then = shown.incomplete();
+	if (!now.isEmpty || !then.isEmpty) {
+		wrong.count += 1;
+		Console.print(f"view {kind}, change {what}, storage {at}: {now}, then {then}");
+	}
 	return hasFailed;
 }
 void main() {
 	Count wrong = Count();
 	i64 failures = 0;
 	for (i64 again = 0; again < 3; again += 1) {
-		for (i64 what = 0; what < 4; what += 1) {
-			i64 at = 1;
-			while (isFailing(true, what, at, again, wrong)) { at += 1; failures += 1; }
-			at = 1;
-			while (isFailing(false, what, at, again, wrong)) { at += 1; failures += 1; }
+		for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
+			for (i64 what = 0; what < 4; what += 1) {
+				i64 at = 1;
+				while (isFailing(kind, what, at, again, wrong)) { at += 1; failures += 1; }
+			}
 		}
 	}
 	Console.print(f"failed {failures > 50}, wrong {wrong.count}");

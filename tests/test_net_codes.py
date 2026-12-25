@@ -14,8 +14,7 @@ import unittest
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_net_xplat import STDLIB
 
-READERS = {"TLSCipherSuite": "tlsCipherSuiteFromWire", "TLSNamedGroup": "tlsNamedGroupFromWire",
-           "TLSSignatureScheme": "tlsSignatureSchemeFromWire", "TLSAlertDescription": "tlsAlertFromWire"}
+NUMBERED = ("TLSCipherSuite", "TLSNamedGroup", "TLSSignatureScheme", "TLSExtensionType", "TLSAlertDescription")
 
 
 def values(enum: str) -> dict[str, int]:
@@ -33,10 +32,10 @@ class TestNetCodes(LimitsTestCase):
     def test_every_number_of_tls_comes_back(self) -> None:
         body = ""
         expected = []
-        for enum, read in READERS.items():
+        for enum in NUMBERED:
             size = "u8" if enum == "TLSAlertDescription" else "u16"
             body += f"""	for (i64 i = 0; i <= {255 if size == "u8" else 65535}; i += 1) {{
-		{enum}? found = {read}({size}(i));
+		{enum}? found = {enum}.of({size}(i));
 		if (found != null) {{
 			Console.print(f"{enum} {{i}} {{{size}(found)}}");
 		}}
@@ -54,7 +53,7 @@ class TestNetCodes(LimitsTestCase):
     def test_every_alert_of_the_rfc_has_a_name(self) -> None:
         # RFC 8446, 6.2 and B.2.
         lines = self.run_program("MissingAlerts", "TLSWireTable", """	for code in [u8(113), u8(115)] {
-		Console.print(f"{tlsAlertName(code)} {tlsAlertFromWire(code) != null}");
+		Console.print(f"{tlsAlertName(code)} {TLSAlertDescription.of(code) != null}");
 	}
 """)
         self.assertEqual(lines, ["bad_certificate_status_response true", "unknown_psk_identity true"])
