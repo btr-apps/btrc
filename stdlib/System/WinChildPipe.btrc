@@ -68,7 +68,7 @@ class WinChildPipe {
 	private const WinOwnedHandle pipe;
 	private const WinOwnedHandle other;
 	private const WinOwnedHandle finished;
-	private const WinProcOverlapped request;
+	private const OVERLAPPED request;
 
 	/// Makes the pipe, which must be a named one because Windows has no anonymous pipes that don't wait. `isInput` is for a pipe that
 	/// the child reads.
@@ -84,8 +84,8 @@ class WinChildPipe {
 		self.other = openWinFile(name, isInput ? u32(GENERIC_READ()) : u32(GENERIC_WRITE()));
 		WinProcHandle event = CreateEventW(null, 1, 0, null);
 		self.finished = WinOwnedHandle(event);
-		WinProcOverlapped request = WinProcOverlapped();
-		request.setEventHandle(event);
+		OVERLAPPED request = OVERLAPPED();
+		request.hEvent = event;
 		self.request = request;
 	}
 
@@ -130,7 +130,7 @@ class WinChildPipe {
 	}
 
 	/// Whether the read or write that was started is done.
-	bool isDone { get => self.request.status() != u64(STATUS_PENDING()); }
+	bool isDone { get => self.request.Internal != u64(STATUS_PENDING()); }
 
 	/// Waits for the read or write that was started. Returns how many bytes it moved.
 	@send i64 finish() {

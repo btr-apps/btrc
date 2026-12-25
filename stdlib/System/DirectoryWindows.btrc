@@ -72,7 +72,7 @@ i64 platformFreeBytes(string path) {
 	string folder = platformFileInfo(path).isDirectory ? path : Path.parent(path);
 	try {
 		var (free, _, _) = GetDiskFreeSpaceExW(widePath(Path.hasTrailingSeparator(folder) ? folder : f"{folder}\\"));
-		return i64(free.quadPart);
+		return i64(free.QuadPart);
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
