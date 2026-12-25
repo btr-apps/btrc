@@ -88,9 +88,8 @@ public class DriverClient {
 		throw FormatError("what the app sent isn't an answer to the request");
 	}
 
-	/// Runs a tool of the app, which is one of the driver or a command of the app, and returns what it answers. Throws an
-	/// `InvalidArgumentError` when the app has no such tool or the tool doesn't take these arguments, and a `StateError` with the
-	/// app's reason when it failed.
+	/// Runs a tool of the app, which is one of the driver or a command of the app, and returns what it answers. Throws a
+	/// `StateError` with the app's reason when the app refused or failed.
 	public JSONValue call(string tool, Map<string, JSONValue>? arguments = null) {
 		i64 id = self.nextReqId;
 		self.nextReqId += 1;
@@ -98,12 +97,7 @@ public class DriverClient {
 		Map<string, JSONValue> answer = DriverClient.answerTo(JSONValue.Int(id), line);
 		Map<string, JSONValue>? refused = JSON.asObject(answer["error"]);
 		if (refused != null) {
-			i64 number = JSON.asInt(refused["code"]) || 0;
-			string reason = f"'{tool}' failed ({number}): {JSON.asString(refused["message"]) || "no reason given"}";
-			if (number == i64(RPCError.InvalidArguments)) {
-				throw InvalidArgumentError(reason);
-			}
-			throw StateError(reason);
+			throw StateError(f"'{tool}' failed ({JSON.asInt(refused["code"]) || 0}): {JSON.asString(refused["message"]) || "no reason given"}");
 		}
 		Map<string, JSONValue>? result = JSON.asObject(answer["result"]);
 		Vector<JSONValue>? content = result != null ? JSON.asArray(result["content"]) : null;
