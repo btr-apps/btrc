@@ -21,21 +21,22 @@ class LineWriter {
 
 	private void add(Vector<Node> nodes) {
 		for node in nodes {
-			if (node.kind == NodeKind.List) {
-				self.add(node.nodes);
-			} else if (node.kind == NodeKind.Atom) {
-				self.line(node.words[0], []);
-			} else if (node.kind == NodeKind.Definition) {
-				Vector<string> atoms = Node.atoms(node.nodes);
-				string pattern = atoms.removeAt(0);
-				atoms.insert(0, node.words[0]);
-				self.line(pattern, atoms);
-			} else if (node.kind == NodeKind.Instruction) {
-				Vector<string> operands = node.words.slice(3, node.words.length);
-				operands.insert(0, node.words[0]);
-				self.line(node.words[2], operands);
-			} else {
-				throw FormatError("a file of lines has no records, bytes, marks or digests");
+			switch (node.kind) {
+				case NodeKind.List:
+					self.add(node.nodes);
+				case NodeKind.Atom:
+					self.line(node.words[0], []);
+				case NodeKind.Definition:
+					Vector<string> atoms = Node.atoms(node.nodes);
+					string pattern = atoms.removeAt(0);
+					atoms.insert(0, node.words[0]);
+					self.line(pattern, atoms);
+				case NodeKind.Instruction:
+					Vector<string> operands = node.words.slice(3, node.words.length);
+					operands.insert(0, node.words[0]);
+					self.line(node.words[2], operands);
+				case NodeKind.Record, NodeKind.Block, NodeKind.Bits, NodeKind.Bytes, NodeKind.Mark, NodeKind.Span, NodeKind.Digest:
+					throw FormatError("a file of lines has no records, bytes, marks or digests");
 			}
 		}
 	}
