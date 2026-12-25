@@ -1,0 +1,39 @@
+//! shader-writer: writes the files of a module for a target whose `.btrd` names a format.
+//!
+//! A request has the format, the target's separator and the text that the templates made. The answer has each file: what comes after
+//! the module's name, which is an entry point's own name or nothing, and the bytes. A refusal has one word if the text is damaged, and
+//! two if an entry point does what the target can't: its name, and what it does.
+
+import ShaderWriter.BitstreamWriter;
+import ShaderWriter.Expansion;
+import ShaderWriter.Form;
+import ShaderWriter.FormReader;
+import ShaderWriter.LineWriter;
+import ShaderWriter.Module;
+import ShaderWriter.Nodes;
+import ShaderWriter.Settings;
+import ShaderWriter.WordWriter;
+import ToolRequests.Requests;
+
+Vector<MemoryRange<u8>> files(string format, string separator, string text) {
+	Vector<Form> forms = FormReader.read(text);
+	if (format == "words") {
+		return ["".toBytes(), WordWriter.file(forms)];
+	}
+	Module module = Module(forms);
+	Settings settings = Settings();
+	settings.read(module.settings);
+	Vector<MemoryRange<u8>> made = [];
+	for symbol, entry in module.entries {
+		i64 last = symbol.lastIndexOf(separator);
+		string name = last < 0 ? symbol : symbol.slice(last + separator.length, symbol.length);
+		Vector<Node> nodes = Expansion.nodes(module, name, entry);
+		made.push(f".{name}".toBytes());
+		made.push(format == "text" ? LineWriter.write(nodes) : BitstreamWriter.write(settings, nodes));
+	}
+	return made;
+}
+
+void main() {
+	answerRequests((Vector<MemoryRange<u8>> parts) => files(string.fromBytes(parts[0]), string.fromBytes(parts[1]), string.fromBytes(parts[2])));
+}

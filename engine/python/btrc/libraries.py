@@ -165,7 +165,8 @@ def runtime(run):
     state = [writer.helper("libraryState"), text.format(c_name=c_name(table))]
     made = [{"definition": "\n\n".join(state), "includes": writer.includes, "uses": [], "needs": grouped(writer.needs)},
             *({**each, "definition": each["sections"]["inlineWrapper"]} for each in given)]
-    return run.generate("runtime", (yield from run.assembled("runtime", made, [])), "runtime")
+    text = yield from run.assembled("runtime", made, [])
+    return (yield from run.generate("runtime", text, "runtime"))
 
 
 def runtime_object(run):

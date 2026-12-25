@@ -90,7 +90,8 @@ def validate_aliases(language, split) -> None:
         if language.surfaces:
             language.surface_cache = conventions.load_surface(language)
         if language.conventions_raw:
-            language.conventions_cache = conventions.resolve_conventions(language.conventions_raw)
+            language.conventions_cache = conventions.resolve_conventions(
+                language.surface_cache, language.conventions_raw)
     resolve_targets(language)
 
 

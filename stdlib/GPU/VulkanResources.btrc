@@ -2,7 +2,6 @@
 //! chosen and bound, and the queue that destroys them after the last submission that used them.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.Core.Memory.WeakRef;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -479,7 +478,7 @@ class VkObjects {
 /// Handles of one closed resource, destroyed once submission `serial` has finished and no range over it is open.
 struct VkRetired {
 	i64 serial;
-	WeakRef<OpenRanges>? ranges = null;
+	@weak OpenRanges? ranges = null;
 	VkBuffer? buffer = null;
 	VkImage? image = null;
 	VkPlace? place = null;
@@ -494,8 +493,7 @@ struct VkRetired {
 
 	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
 	bool isMapped() {
-		WeakRef<OpenRanges>? open = self.ranges;
-		return open != null && open.isAlive;
+		return self.ranges != null;
 	}
 
 	void destroy(VkMemory memory) {
@@ -533,8 +531,7 @@ struct VkRetired {
 		if (at == null) {
 			return;
 		}
-		WeakRef<OpenRanges>? ranges = self.ranges;
-		OpenRanges? open = ranges == null ? null : ranges.value;
+		OpenRanges? open = self.ranges;
 		if (open != null) {
 			// Only a backend that closes comes here with an open range.
 			memory.leaveTo(open, at);
@@ -547,10 +544,7 @@ struct VkRetired {
 		VkRetired r = VkRetired(serial);
 		r.buffer = entry.buffer;
 		r.place = entry.place;
-		OpenRanges? open = entry.ranges;
-		if (open != null) {
-			r.ranges = WeakRef<OpenRanges>(open);
-		}
+		r.ranges = entry.ranges;
 		return r;
 	}
 
