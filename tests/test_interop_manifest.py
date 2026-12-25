@@ -326,6 +326,25 @@ class MethodsOfObjectiveC(Interop):
             "\t\tConsole.print(NSMenuItem_target(item) == null);\n\t} finally {\n\t\tclicked.close();\n\t}\n"))
 
     @live_macos
+    def test_a_method_takes_a_block(self):
+        work = '[[native.bindings.callbacks]]\nname = "Work"\nmode = "objcBlock"\nthread = "caller"\nc-result = "void"\n'
+        rule = ('[native.bindings.overrides]\n"NSBlockOperation.blockOperationWithBlock:" = { parameters = '
+                '{ block = "callback_fn:Work" } }\n')
+        symbols = "NSBlockOperation.blockOperationWithBlock: NSBlockOperation.start"
+        self.runs(["ran", "true"], self.entry(symbols + " NSBlockOperation.isFinished", rule + work), (
+            '\tWork work = Work(() => Console.print("ran"));\n\ttry {\n'
+            "\t\tAny operation = NSBlockOperation_blockOperationWithBlock(work);\n\t\tNSBlockOperation_start(operation);\n"
+            "\t\tConsole.print(NSBlockOperation_isFinished(operation));\n\t} finally {\n\t\twork.close();\n\t}\n"))
+        for changed, message in (
+                (work + 'params = [{ name = "count", c-type = "int" }]\n', "takes (), not (int)"),
+                (work.replace("void", "int"), "gives void, not int"),
+                (work.replace('mode = "objcBlock"\n', "") + 'params = [{ name = "data", c-type = "void *", role = "context" }]\n',
+                 "takes a callback that the binding declares with mode = \"objcBlock\", not 'Work'")):
+            with self.subTest(message=message):
+                self.refuses(f"'block' of 'NSBlockOperation.blockOperationWithBlock:' {message}",
+                             self.entry(symbols, rule + changed), "")
+
+    @live_macos
     def test_a_header_says_who_owns_an_object(self):
         header = (
             "#include <CoreFoundation/CoreFoundation.h>\n"
