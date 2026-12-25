@@ -15,15 +15,6 @@ struct BoxRow {
 	f64 distance;
 	/// How far the row is below the middle of the box.
 	f64 below;
-
-	@realtime BoxRow(i64 start, i64 runStart, i64 runEnd, i64 end, f64 distance, f64 below) {
-		self.start = start;
-		self.runStart = runStart;
-		self.runEnd = runEnd;
-		self.end = end;
-		self.distance = distance;
-		self.below = below;
-	}
 }
 
 /// A box with round corners, in the units of the layout, and the part of the picture that it can touch, in pixels.
