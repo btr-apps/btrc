@@ -212,9 +212,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         vcalls: list[list] = []
         new = sharing.alone(checker, declaration) if node is declaration else None
         limited = risk != "" and set(box_effs) & set(enforced)
-        known = limited or checker.has_lambdas or checker.has_exclusive or checker.has_statics or own.get(
-            "constructor") or any(sharing.shares(checker, each.type) and not each.borrowed
-                                  for item in every(node) for each in declared(item))
+        known = limited or checker.has_exclusive or checker.has_statics or own.get("constructor") or any(
+            item.type and types[item.type].reference_counted for item in every(node))  # it can have made an object
         alone = [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]] if (
             node is declaration and own["exclusive_params"]) else ()
         reach = groups.Groups(checker, cache(lambda name: sharing.shares(checker, name) or types[name].native),
