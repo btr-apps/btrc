@@ -62,9 +62,9 @@ string pipeWireRole(AudioPurpose purpose) {
 /// The graph's clock as one node sees it. The data thread reads it in each cycle.
 class PipeWireClock {
 	const f64 sampleRate;
-	const PwTime record;
-	const PwTimeView time;
-	const u64 bytes = u64(PwTime.byteSize());
+	/// What PipeWire said last.
+	const pw_time time = pw_time();
+	const u64 bytes = u64(pw_time.byteSize());
 	/// Ticks of the graph's clock in a second.
 	f64 ticksPerSecond = 1.0;
 	/// How long the sound takes between the node and the microphone or speaker, in nanoseconds and in frames.
@@ -72,24 +72,37 @@ class PipeWireClock {
 	i64 latency = 0;
 
 	PipeWireClock(f64 sampleRate) {
-		PwTime record = PwTime();
 		self.sampleRate = sampleRate;
-		self.record = record;
-		self.time = record.asView();
 	}
 
 	@dsp void read(PwStream stream) {
-		if (pw_stream_get_time_n(stream, self.time, self.bytes) < 0) {
+		pw_time time = self.time;
+		if (pw_stream_get_time_n(stream, time, self.bytes) < 0) {
 			return;
 		}
-		f64 ticks = f64(self.time.rateDenom()) / Math.max(f64(self.time.rateNum()), 1.0);
+		f64 ticks = f64(time.rate.denom) / Math.max(f64(time.rate.num), 1.0);
 		if (ticks > 0.0) {
-			f64 seconds = f64(self.time.delay()) / ticks + f64(self.time.buffered()) / self.sampleRate;
+			f64 seconds = f64(time.delay) / ticks + f64(time.buffered) / self.sampleRate;
 			self.ticksPerSecond = ticks;
 			self.away = i64(seconds * 1000000000.0);
 			self.latency = i64(Math.max(seconds, 0.0) * self.sampleRate);
 		}
 	}
+}
+
+/// The first block of `buffer`, or `null` if it has none.
+@dsp spa_dataView? firstBlock(pw_bufferView buffer) {
+	spa_bufferView? inner = buffer.buffer;
+	spa_dataView? blocks = inner == null ? null : inner.datas;
+	return blocks == null || blocks.length == 0 || blocks.data.isNull() ? null : blocks;
+}
+
+/// Says in `chunk` that its block has `frames` frames of `stride` bytes now.
+@dsp void noteFilled(spa_chunkView chunk, i64 frames, i64 stride) {
+	spa_chunkView written = chunk;
+	written.offset = 0;
+	written.stride = i32(stride);
+	written.size = u32(frames * stride);
 }
 
 /// What the data thread runs in each cycle of the graph. It has the object alone while it does: the thread takes it out of a
@@ -113,7 +126,6 @@ class PipeWireCycle {
 	i64 graphRate = 0;
 	const PipeWireClock plays;
 	const PipeWireClock records;
-	const LinuxAudioClock clock = LinuxAudioClock();
 	const GapFinder gaps = GapFinder();
 	i64 lastTicks = 0;
 	/// When this cycle's call began.
@@ -134,7 +146,7 @@ class PipeWireCycle {
 
 	/// Reads when this cycle began, and starts to wait anew when the graph has changed its rate.
 	@dsp private void readTime(PipeWireClock clock, PwStream stream) {
-		self.woke = self.clock.nanoseconds();
+		self.woke = audioNanoseconds();
 		clock.read(stream);
 		i64 rate = i64(clock.ticksPerSecond);
 		if (rate != self.graphRate) {
@@ -166,9 +178,9 @@ class PipeWireCycle {
 	/// Notes a gap: this cycle ended after the next one began, or the graph's clock jumped over some.
 	@dsp private void noteGap(PipeWireClock clock, DeviceCallback callback, i64 frames) {
 		f64 cycle = f64(frames) / self.sampleRate;
-		i64 ticks = i64(clock.time.ticks());
+		i64 ticks = i64(clock.time.ticks);
 		bool hasJumped = self.lastTicks > 0 && f64(ticks - self.lastTicks) > 1.5 * cycle * clock.ticksPerSecond;
-		if (self.gaps.startsGap(clock.time.now(), i64(cycle * 1000000000.0), self.woke, self.clock.nanoseconds(), hasJumped)) {
+		if (self.gaps.startsGap(clock.time.now, i64(cycle * 1000000000.0), self.woke, audioNanoseconds(), hasJumped)) {
 			callback.miss();
 		}
 		self.lastTicks = ticks;
@@ -185,7 +197,7 @@ class PipeWireCycle {
 	@dsp private void move(DeviceCallback callback, ForeignWriteView source, i64 start, ForeignWriteView target, i64 frames) {
 		i64 inputStride = self.inputChannels * 4;
 		i64 outputStride = self.outputChannels * 4;
-		i64 begun = outputStride > 0 ? self.plays.time.now() : self.records.time.now();
+		i64 begun = outputStride > 0 ? self.plays.time.now : self.records.time.now;
 		i64 done = 0;
 		while (done < frames) {
 			i64 count = Math.min(frames - done, self.maxFrames);
@@ -223,23 +235,20 @@ class PipeWireCycle {
 		}
 		DeviceCallback? callback = self.callback;
 		self.readTime(self.plays, sink);
-		PwBufferRecView buffer = pw_stream_dequeue_buffer(sink);
-		if (!buffer.isNull()) {
+		pw_bufferView? buffer = pw_stream_dequeue_buffer(sink);
+		if (buffer != null) {
 			i64 stride = self.outputChannels * 4;
-			SpaDataRecView data = buffer.buffer().datas();
-			ForeignWriteView target = data.data();
-			SpaChunkRecView chunk = data.chunk();
-			i64 room = stride <= 0 || target.isNull() || chunk.isNull() ? 0 : self.noteRoom(i64(data.maxSize()), stride);
-			i64 frames = Math.min(i64(buffer.requested()), room);
-			if (frames > 0) {
+			spa_dataView? data = firstBlock(buffer);
+			spa_chunkView? chunk = data == null ? null : data.chunk;
+			i64 room = data == null || chunk == null || stride <= 0 ? 0 : self.noteRoom(i64(data.maxsize), stride);
+			i64 frames = Math.min(i64(buffer.requested), room);
+			if (data != null && chunk != null && frames > 0) {
 				if (callback == null) {
-					self.rest(target, frames);
+					self.rest(data.data, frames);
 				} else {
-					self.move(callback, target, 0, target, frames);
+					self.move(callback, data.data, 0, data.data, frames);
 				}
-				chunk.setOffset(0);
-				chunk.setStride(i32(stride));
-				chunk.setSize(u32(frames * stride));
+				noteFilled(chunk, frames, stride);
 				self.noteFrames(frames);
 				if (callback != null) {
 					self.noteGap(self.plays, callback, frames);
@@ -259,19 +268,19 @@ class PipeWireCycle {
 		}
 		DeviceCallback? callback = self.callback;
 		self.readTime(self.records, source);
-		PwBufferRecView buffer = pw_stream_dequeue_buffer(source);
-		if (!buffer.isNull()) {
+		pw_bufferView? buffer = pw_stream_dequeue_buffer(source);
+		if (buffer != null) {
 			i64 stride = self.inputChannels * 4;
-			SpaDataRecView data = buffer.buffer().datas();
-			ForeignWriteView samples = data.data();
-			SpaChunkRecView chunk = data.chunk();
-			if (stride > 0 && !samples.isNull() && !chunk.isNull()) {
-				self.noteRoom(i64(data.maxSize()), stride);
-				i64 start = Math.min(i64(chunk.offset()), i64(data.maxSize()));
-				i64 frames = Math.min(i64(chunk.size()), i64(data.maxSize()) - start) / stride;
+			spa_dataView? data = firstBlock(buffer);
+			spa_chunkView? chunk = data == null ? null : data.chunk;
+			if (data != null && chunk != null && stride > 0) {
+				i64 room = i64(data.maxsize);
+				self.noteRoom(room, stride);
+				i64 start = Math.min(i64(chunk.offset), room);
+				i64 frames = Math.min(i64(chunk.size), room - start) / stride;
 				if (frames > 0) {
 					if (callback != null) {
-						self.move(callback, samples, start, samples, frames);
+						self.move(callback, data.data, start, data.data, frames);
 						self.noteGap(self.records, callback, frames);
 					}
 					self.noteFrames(frames);
@@ -284,17 +293,36 @@ class PipeWireCycle {
 	}
 
 	/// The newest block that was recorded. Older ones were missed by a late cycle and go back.
-	@dsp private PwBufferRecView newest(PwStream source) {
-		PwBufferRecView latest = pw_stream_dequeue_buffer(source);
-		@proven("only the next cycle, on this thread, fills the queue again") while (!latest.isNull()) {
-			PwBufferRecView next = pw_stream_dequeue_buffer(source);
-			if (next.isNull()) {
+	@dsp private pw_bufferView? newest(PwStream source) {
+		pw_bufferView? latest = pw_stream_dequeue_buffer(source);
+		@proven("only the next cycle, on this thread, fills the queue again") while (latest != null) {
+			pw_bufferView? next = pw_stream_dequeue_buffer(source);
+			if (next == null) {
 				return latest;
 			}
 			pw_stream_queue_buffer(source, latest);
 			latest = next;
 		}
 		return latest;
+	}
+
+	/// Calls the callback with `frames` frames of `recorded`, and returns whether there were as many.
+	@dsp private bool moveRecorded(DeviceCallback? callback, pw_bufferView recorded, ForeignWriteView target, i64 frames) {
+		i64 stride = self.inputChannels * 4;
+		spa_dataView? data = firstBlock(recorded);
+		spa_chunkView? chunk = data == null ? null : data.chunk;
+		if (data == null || chunk == null || stride <= 0) {
+			return false;
+		}
+		i64 room = i64(data.maxsize);
+		i64 start = Math.min(i64(chunk.offset), room);
+		if (Math.min(i64(chunk.size), room - start) / stride < frames) {
+			return false;
+		}
+		if (callback != null) {
+			self.move(callback, data.data, start, target, frames);
+		}
+		return true;
 	}
 
 	/// Handles a cycle of a stream that records and plays on one device. The graph has recorded the input by now.
@@ -307,38 +335,25 @@ class PipeWireCycle {
 		DeviceCallback? callback = self.callback;
 		self.readTime(self.plays, sink);
 		self.records.read(source);
-		PwBufferRecView recorded = self.newest(source);
-		PwBufferRecView buffer = pw_stream_dequeue_buffer(sink);
-		if (!buffer.isNull()) {
+		pw_bufferView? recorded = self.newest(source);
+		pw_bufferView? buffer = pw_stream_dequeue_buffer(sink);
+		if (buffer != null) {
 			i64 stride = self.outputChannels * 4;
-			SpaDataRecView data = buffer.buffer().datas();
-			ForeignWriteView target = data.data();
-			SpaChunkRecView chunk = data.chunk();
-			i64 room = stride <= 0 || target.isNull() || chunk.isNull() ? 0 : self.noteRoom(i64(data.maxSize()), stride);
-			i64 frames = Math.min(i64(buffer.requested()), room);
-			i64 heard = 0;
-			if (!recorded.isNull()) {
-				SpaDataRecView input = recorded.buffer().datas();
-				SpaChunkRecView part = input.chunk();
-				i64 start = part.isNull() ? 0 : Math.min(i64(part.offset()), i64(input.maxSize()));
-				i64 inputStride = self.inputChannels * 4;
-				heard = inputStride <= 0 || part.isNull() || input.data().isNull() ? 0 : Math.min(i64(part.size()), i64(input.maxSize()) - start) / inputStride;
-				if (callback != null && frames > 0 && heard >= frames) {
-					self.move(callback, input.data(), start, target, frames);
+			spa_dataView? data = firstBlock(buffer);
+			spa_chunkView? chunk = data == null ? null : data.chunk;
+			i64 room = data == null || chunk == null || stride <= 0 ? 0 : self.noteRoom(i64(data.maxsize), stride);
+			i64 frames = Math.min(i64(buffer.requested), room);
+			if (data != null && chunk != null && frames > 0) {
+				bool isHeard = recorded != null && self.moveRecorded(callback, recorded, data.data, frames);
+				if (callback == null || !isHeard) {
+					self.rest(data.data, frames);
 				}
-			}
-			if (frames > 0) {
-				if (callback == null || heard < frames) {
-					self.rest(target, frames);
-				}
-				chunk.setOffset(0);
-				chunk.setStride(i32(stride));
-				chunk.setSize(u32(frames * stride));
-				if (heard >= frames) {
+				noteFilled(chunk, frames, stride);
+				if (isHeard) {
 					self.noteFrames(frames);
 				}
 				if (callback != null) {
-					if (heard < frames) {
+					if (!isHeard) {
 						callback.miss();
 					}
 					self.noteGap(self.plays, callback, frames);
@@ -348,7 +363,7 @@ class PipeWireCycle {
 		} else if (callback != null) {
 			callback.miss();
 		}
-		if (!recorded.isNull()) {
+		if (recorded != null) {
 			pw_stream_queue_buffer(source, recorded);
 		}
 	}
@@ -385,8 +400,8 @@ class PipeWireLink {
 	PwStream? stream = null;
 	PwProcess process;
 	PwStateChanged changed;
-	SpaHook processHook = SpaHook();
-	SpaHook changedHook = SpaHook();
+	spa_hook processHook = spa_hook();
+	spa_hook changedHook = spa_hook();
 
 	/// The graph's data thread takes what it runs out of `slot`. The input of a stream that also plays starts `sink` instead,
 	/// the output, now that the sound for it is there.
@@ -415,7 +430,7 @@ class PipeWireLink {
 	}
 
 	/// Describes packed 32-bit samples of these channels.
-	private static SpaPod describe(Vector<string> channels, f64 sampleRate) {
+	private static spa_pod describe(Vector<string> channels, f64 sampleRate) {
 		Vector<u32> places = Vector<u32>(channels.length);
 		for name in channels {
 			places.push(pipeWireChannel(name));

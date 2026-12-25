@@ -16,16 +16,7 @@ symbols = ["clock_gettime", "CLOCK_MONOTONIC"]
 [native.bindings.overrides.clock_gettime]
 status = "none"
 realtime = true
-parameters = { arg1 = "view:LinuxTimespecView" }
-
-[[native.bindings.records]]
-name = "LinuxTimespec"
-c-type = "struct timespec"
-view = true
-fields = [
-	{ name = "tv_sec", btrc = "seconds", type = "i64", read-only = true },
-	{ name = "tv_nsec", btrc = "nanoseconds", type = "i64", c-type = "long" },
-]
+parameters = { arg1 = "out" }
 
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawLinuxThreads"
@@ -41,12 +32,7 @@ realtime = true
 [native.bindings.overrides.syscall]
 variadic = ["long", "long", "struct sched_param *"]
 status = "none"
-parameters = { arg3 = "nullable" }
-
-[[native.bindings.records]]
-name = "LinuxPriority"
-c-type = "struct sched_param"
-fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int" }]
+parameters = { arg3 = "nullable_handle:sched_param" }
 
 [[native.libraries]]
 os = ["linux"]
@@ -158,7 +144,7 @@ symbols = [
 	"SPA_TYPE_Id", "SPA_TYPE_Int", "SPA_TYPE_Array", "SPA_TYPE_Object", "SPA_TYPE_OBJECT_Format", "SPA_PARAM_EnumFormat",
 	"SPA_FORMAT_mediaType", "SPA_FORMAT_mediaSubtype", "SPA_FORMAT_AUDIO_format", "SPA_FORMAT_AUDIO_rate",
 	"SPA_FORMAT_AUDIO_channels", "SPA_FORMAT_AUDIO_position", "SPA_MEDIA_TYPE_audio", "SPA_MEDIA_SUBTYPE_raw",
-	"SPA_AUDIO_FORMAT_F32", "SPA_AUDIO_CHANNEL_AUX0",
+	"SPA_AUDIO_FORMAT_F32", "SPA_AUDIO_CHANNEL_AUX0", "spa_hook",
 ]
 
 [native.bindings.resources]
@@ -224,24 +210,27 @@ status = "negative"
 [native.bindings.overrides.pw_stream_get_time_n]
 status = "none"
 realtime = true
-parameters = { arg1 = "view:PwTimeView", arg2 = "as:u64" }
+parameters = { arg1 = "handle:pw_time", arg2 = "as:u64" }
 
 [native.bindings.overrides.pw_stream_dequeue_buffer]
 realtime = true
-result = "view:PwBufferRecView"
 
 [native.bindings.overrides.pw_stream_queue_buffer]
 realtime = true
 status = "none"
-parameters = { arg1 = "view:PwBufferRecView" }
 
 [native.bindings.overrides.pw_stream_trigger_process]
 realtime = true
 status = "none"
 
+[native.bindings.fields]
+"spa_dict.items" = "count:n_items"
+"spa_buffer.datas" = "count:n_datas"
+"spa_data.data" = "bytes:maxsize"
+
 [[native.bindings.handle-arrays]]
 name = "SpaPodList"
-handle = "SpaPod"
+handle = "spa_pod"
 c-type = "struct spa_pod *"
 handle-pattern = "^const\\s+spa_pod\\s*\\*\\*$"
 handle-c-type = "const struct spa_pod **"
@@ -250,16 +239,8 @@ handle-c-type = "const struct spa_pod **"
 # held. An exception to this is for the data processing callbacks", says its page on the threaded loop.
 [[native.bindings.callbacks]]
 name = "PwCoreError"
-c-result = "void"
-result = "void"
+sig-type = "pw_core_events.error"
 thread = "worker"
-params = [
-	{ name = "data", c-type = "void *", role = "context" },
-	{ name = "id", c-type = "uint32_t", type = "u32" },
-	{ name = "seq", c-type = "int", type = "i32" },
-	{ name = "res", c-type = "int", type = "i32" },
-	{ name = "message", c-type = "const char *", role = "view", view = "ForeignReadView" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "listenForCoreError"
@@ -281,13 +262,8 @@ bound_props = "null"
 
 [[native.bindings.callbacks]]
 name = "PwDone"
-c-result = "void"
-result = "void"
+sig-type = "pw_proxy_events.done"
 thread = "worker"
-params = [
-	{ name = "data", c-type = "void *", role = "context" },
-	{ name = "seq", c-type = "int", type = "i32" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "listenForDone"
@@ -305,17 +281,8 @@ bound_props = "null"
 
 [[native.bindings.callbacks]]
 name = "PwGlobalAdded"
-c-result = "void"
-result = "void"
+sig-type = "pw_registry_events.global"
 thread = "worker"
-params = [
-	{ name = "data", c-type = "void *", role = "context" },
-	{ name = "id", c-type = "uint32_t", type = "u32" },
-	{ name = "permissions", c-type = "uint32_t", type = "u32" },
-	{ name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },
-	{ name = "version", c-type = "uint32_t", type = "u32" },
-	{ name = "props", c-type = "const struct spa_dict *", role = "view", view = "SpaDictRecView" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "listenForAdded"
@@ -330,13 +297,8 @@ global_remove = "null"
 
 [[native.bindings.callbacks]]
 name = "PwGlobalRemoved"
-c-result = "void"
-result = "void"
+sig-type = "pw_registry_events.global_remove"
 thread = "worker"
-params = [
-	{ name = "data", c-type = "void *", role = "context" },
-	{ name = "id", c-type = "uint32_t", type = "u32" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "listenForRemoved"
@@ -351,16 +313,8 @@ global = "null"
 
 [[native.bindings.callbacks]]
 name = "PwPropertyChanged"
-c-result = "int"
-result = "i32"
+sig-type = "pw_metadata_events.property"
 thread = "worker"
-params = [
-	{ name = "data", c-type = "void *", role = "context" },
-	{ name = "subject", c-type = "uint32_t", type = "u32" },
-	{ name = "key", c-type = "const char *", role = "view", view = "ForeignReadView" },
-	{ name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },
-	{ name = "value", c-type = "const char *", role = "view", view = "ForeignReadView" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "listenForProperty"
@@ -372,15 +326,8 @@ values = { version = "PW_VERSION_METADATA_EVENTS" }
 
 [[native.bindings.callbacks]]
 name = "PwStateChanged"
-c-result = "void"
-result = "void"
+sig-type = "pw_stream_events.state_changed"
 thread = "worker"
-params = [
-	{ name = "data", c-type = "void *", role = "context" },
-	{ name = "old", c-type = "enum pw_stream_state", type = "i32" },
-	{ name = "state", c-type = "enum pw_stream_state", type = "i32" },
-	{ name = "error", c-type = "const char *", role = "view", view = "ForeignReadView" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "listenForState"
@@ -403,17 +350,8 @@ trigger_done = "null"
 
 [[native.bindings.callbacks]]
 name = "PwDataLoopCall"
-c-result = "int"
-result = "i32"
+sig-type = "spa_invoke_func_t"
 realtime = true
-params = [
-	{ name = "loop", c-type = "struct spa_loop *", role = "view", view = "ForeignReadView" },
-	{ name = "async", c-type = "bool", type = "bool" },
-	{ name = "seq", c-type = "uint32_t", type = "u32" },
-	{ name = "data", c-type = "const void *", role = "view", view = "ForeignReadView" },
-	{ name = "size", c-type = "size_t", type = "u64" },
-	{ name = "user_data", c-type = "void *", role = "context" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "runOnDataLoop"
@@ -423,12 +361,8 @@ ctx = "user_data"
 
 [[native.bindings.callbacks]]
 name = "PwProcess"
-c-result = "void"
-result = "void"
+sig-type = "pw_stream_events.process"
 realtime = true
-params = [
-	{ name = "data", c-type = "void *", role = "context" },
-]
 
 [[native.bindings.callbacks.calls]]
 name = "listenForProcess"
@@ -448,95 +382,3 @@ remove_buffer = "null"
 drained = "null"
 command = "null"
 trigger_done = "null"
-
-[[native.bindings.records]]
-name = "PwTime"
-c-type = "struct pw_time"
-view = true
-fields = [
-	{ name = "rate.num", btrc = "rateNum", type = "u32", read-only = true },
-	{ name = "rate.denom", btrc = "rateDenom", type = "u32", read-only = true },
-	{ name = "now", btrc = "now", type = "i64", read-only = true },
-	{ name = "ticks", btrc = "ticks", type = "u64", read-only = true },
-	{ name = "delay", btrc = "delay", type = "i64", read-only = true },
-	{ name = "buffered", btrc = "buffered", type = "u64", read-only = true },
-	{ name = "size", btrc = "size", type = "u64", c-type = "uint64_t" },
-]
-
-# An array of them is a pod with its body: see PipeWirePod.
-[[native.bindings.records]]
-name = "SpaPod"
-c-type = "struct spa_pod"
-array = true
-fields = [
-	{ name = "size", btrc = "size", type = "u32" },
-	{ name = "type", btrc = "type", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "SpaHook"
-c-type = "struct spa_hook"
-fields = []
-
-[[native.bindings.records]]
-name = "SpaDictItemRec"
-c-type = "struct spa_dict_item"
-alloc = false
-view = true
-fields = [
-	{ name = "key", btrc = "key", kind = "view", view = "ForeignReadView", read-only = true },
-	{ name = "value", btrc = "value", kind = "view", view = "ForeignReadView", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "SpaDictRec"
-c-type = "struct spa_dict"
-alloc = false
-view = true
-fields = [
-	{ name = "n_items", btrc = "itemCount", type = "u32", read-only = true },
-	{ name = "items", btrc = "items", kind = "view", view = "SpaDictItemRecView", length = "n_items", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "SpaChunkRec"
-c-type = "struct spa_chunk"
-alloc = false
-view = true
-fields = [
-	{ name = "offset", btrc = "offset", type = "u32", c-type = "uint32_t" },
-	{ name = "size", btrc = "size", type = "u32", c-type = "uint32_t" },
-	{ name = "stride", btrc = "stride", type = "i32", c-type = "int32_t" },
-]
-
-[[native.bindings.records]]
-name = "SpaDataRec"
-c-type = "struct spa_data"
-alloc = false
-view = true
-fields = [
-	{ name = "maxsize", btrc = "maxSize", type = "u32", read-only = true },
-	{ name = "data", btrc = "data", kind = "view", view = "ForeignWriteView", length = "maxsize", read-only = true },
-	{ name = "chunk", btrc = "chunk", kind = "view", view = "SpaChunkRecView", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "SpaBufferRec"
-c-type = "struct spa_buffer"
-alloc = false
-view = true
-fields = [
-	{ name = "n_datas", btrc = "numDatas", type = "u32", read-only = true },
-	{ name = "datas", btrc = "datas", kind = "view", view = "SpaDataRecView", length = "n_datas", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "PwBufferRec"
-c-type = "struct pw_buffer"
-alloc = false
-view = true
-fields = [
-	{ name = "buffer", btrc = "buffer", kind = "view", view = "SpaBufferRecView", read-only = true },
-	{ name = "requested", btrc = "requested", type = "u64", read-only = true },
-	{ name = "size", btrc = "size", type = "u64", c-type = "uint64_t" },
-]

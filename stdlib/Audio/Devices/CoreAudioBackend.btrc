@@ -19,7 +19,9 @@ const u32 OUTPUT_ELEMENT = 0;
 const u32 INPUT_ELEMENT = 1;
 
 /// Handles one slice, or leaves it silent when the stream doesn't run.
-@dsp void runSlice(AtomicSlot<CoreAudioRun> slot, ForeignWriteView flags, AudioTimeStampRecView timeStamp, i64 frames, AudioBufferListRecView ioData) {
+@dsp void runSlice(
+	AtomicSlot<CoreAudioRun> slot, ForeignWriteView flags, AudioTimeStampView? timeStamp, i64 frames, AudioBufferListView? ioData,
+) {
 	CoreAudioRun? run = slot.tryTake();
 	if (run == null) {
 		silence(ioData);
@@ -30,15 +32,14 @@ const u32 INPUT_ELEMENT = 1;
 }
 
 /// Fills the unit's buffers with silence.
-@dsp @send void silence(AudioBufferListRecView list) {
-	if (list.isNull()) {
+@dsp @send void silence(AudioBufferListView? list) {
+	if (list == null) {
 		return;
 	}
-	AudioBufferRecView first = list.buffers();
-	for (i64 b = 0; b < i64(list.numBuffers()); b += 1) {
-		AudioBufferRecView buffer = first.atOffset(b);
-		ForeignWriteView data = buffer.data();
-		i64 samples = data.isNull() ? 0 : i64(buffer.dataByteSize()) / 4;
+	AudioBufferView buffers = list.mBuffers;
+	for (i64 b = 0; b < buffers.length; b += 1) {
+		ForeignWriteView data = buffers[b].mData;
+		i64 samples = data.isNull() ? 0 : i64(buffers[b].mDataByteSize) / 4;
 		for (i64 i = 0; i < samples; i += 1) {
 			data.writeF32At(i * 4, 0.0);
 		}
@@ -49,9 +50,9 @@ const u32 INPUT_ELEMENT = 1;
 class CoreAudioRun {
 	const AudioUnitHandle unit;
 	const DeviceCallback callback;
-	const AudioBufferListRec inputList;
+	const AudioBufferList inputList;
 	/// The same list for the audio thread, which may not ask an object of the control thread for it.
-	const AudioBufferListRecView input;
+	const AudioBufferListView input;
 	const DeviceFormat format;
 	const i64 inputNanoseconds;
 	const i64 outputNanoseconds;
@@ -61,14 +62,14 @@ class CoreAudioRun {
 	f64 expectedTime = 0.0;
 
 	CoreAudioRun(AudioUnitHandle unit, DeviceFormat format, i64 inputNanoseconds, i64 outputNanoseconds, Atomic<i64> asleep, DeviceCallback callback) {
-		AudioBufferListRec list = AudioBufferListRec();
-		list.setNumBuffers(1);
-		list.setBuf0Channels(u32(format.inputChannels));
-		list.setBuf0Data(callback.inputBytes);
+		AudioBufferList list = AudioBufferList();
+		list.mNumberBuffers = 1;
+		list.mBuffers.mNumberChannels = u32(format.inputChannels);
+		list.mBuffers.mData = callback.inputBytes;
 		self.unit = unit;
 		self.callback = callback;
 		self.inputList = list;
-		self.input = list.asView();
+		self.input = list.view;
 		self.format = format;
 		self.inputNanoseconds = inputNanoseconds;
 		self.outputNanoseconds = outputNanoseconds;
@@ -76,7 +77,7 @@ class CoreAudioRun {
 	}
 
 	/// Fetches the input of a slice, lets the callback run, and fills the unit's buffers with its output.
-	@dsp void render(ForeignWriteView flags, AudioTimeStampRecView timeStamp, i64 frames, AudioBufferListRecView ioData) {
+	@dsp void render(ForeignWriteView flags, AudioTimeStampView? timeStamp, i64 frames, AudioBufferListView? ioData) {
 		DeviceCallback callback = self.callback;
 		if (frames > self.format.maxFrames) {
 			silence(ioData);
@@ -93,46 +94,49 @@ class CoreAudioRun {
 	}
 
 	/// The time of the slice in nanoseconds, or zero. The sample time jumps over blocks that the device didn't get in time.
-	@dsp private i64 noteTime(AudioTimeStampRecView timeStamp, i64 frames, DeviceCallback callback) {
-		if (timeStamp.isNull()) {
+	@dsp private i64 noteTime(AudioTimeStampView? timeStamp, i64 frames, DeviceCallback callback) {
+		if (timeStamp == null) {
 			return 0;
 		}
-		u32 flags = timeStamp.flags();
+		u32 flags = timeStamp.mFlags;
 		if ((flags & kAudioTimeStampSampleTimeValid()) != 0) {
-			f64 now = timeStamp.sampleTime();
+			f64 now = timeStamp.mSampleTime;
 			if (self.expectedTime != 0.0 && now - self.expectedTime > 1.0) {
 				callback.miss();
 			}
 			self.expectedTime = CoreAudioLateBlocks.areReported() ? 0.0 : now + f64(frames);
 		}
-		return (flags & kAudioTimeStampHostTimeValid()) == 0 ? 0 : self.clock.nanoseconds(timeStamp.hostTime());
+		return (flags & kAudioTimeStampHostTimeValid()) == 0 ? 0 : self.clock.nanoseconds(timeStamp.mHostTime);
 	}
 
-	@dsp private void fetchInput(ForeignWriteView flags, AudioTimeStampRecView timeStamp, i64 frames, DeviceCallback callback) {
-		self.input.buffers().setDataByteSize(u32(frames * self.format.inputChannels * 4));
-		if (AudioUnitRender(self.unit, flags, timeStamp, INPUT_ELEMENT, u32(frames), self.input) != 0) {
+	@dsp private void fetchInput(
+		ForeignWriteView flags, AudioTimeStampView? timeStamp, i64 frames, DeviceCallback callback,
+	) {
+		AudioBufferView buffer = self.input.mBuffers;
+		buffer.mDataByteSize = u32(frames * self.format.inputChannels * 4);
+		if (timeStamp == null || AudioUnitRender(self.unit, flags, timeStamp, INPUT_ELEMENT, u32(frames), self.input) != 0) {
 			callback.input.fill(0.0);
 			callback.miss();
 		}
 	}
 
 	/// Spreads the packed samples over the unit's buffers, which hold one or more channels each. What is left is silent.
-	@dsp private void fill(AudioBufferListRecView list, MemoryRange<f32> packed, i64 frames) {
+	@dsp private void fill(AudioBufferListView? list, MemoryRange<f32> packed, i64 frames) {
 		i64 stride = self.format.outputChannels;
-		if (stride == 0 || list.isNull()) {
+		if (stride == 0 || list == null) {
 			return;
 		}
 		i64 channel = 0;
-		AudioBufferRecView first = list.buffers();
-		for (i64 b = 0; b < i64(list.numBuffers()); b += 1) {
-			AudioBufferRecView buffer = first.atOffset(b);
-			ForeignWriteView data = buffer.data();
-			i64 channels = i64(buffer.channels());
+		AudioBufferView buffers = list.mBuffers;
+		for (i64 b = 0; b < buffers.length; b += 1) {
+			AudioBufferView buffer = buffers[b];
+			ForeignWriteView data = buffer.mData;
+			i64 channels = i64(buffer.mNumberChannels);
 			if (data.isNull()) {
 				channel += channels;
 				continue;
 			}
-			i64 room = i64(buffer.dataByteSize()) / 4;
+			i64 room = i64(buffer.mDataByteSize) / 4;
 			for (i64 i = 0; i < room; i += 1) {
 				i64 frame = channels > 0 ? i / channels : 0;
 				i64 at = frame * stride + channel + (i - frame * channels);
@@ -256,6 +260,7 @@ void configureUnit(AudioUnitHandle unit, CoreAudioEndpoint endpoint, AuRenderCal
 	DeviceFormat format = endpoint.format;
 	bool records = format.inputChannels > 0;
 	bool plays = format.outputChannels > 0;
+	u32 formatBytes = u32(AudioStreamBasicDescription.byteSize());
 	AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO(), inputScope, INPUT_ELEMENT, bytesOfU32(records ? 1 : 0));
 	AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO(), outputScope, OUTPUT_ELEMENT, bytesOfU32(plays ? 1 : 0));
 	if (endpoint.deviceId != 0) {
@@ -264,28 +269,25 @@ void configureUnit(AudioUnitHandle unit, CoreAudioEndpoint endpoint, AuRenderCal
 	AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice(), globalScope, OUTPUT_ELEMENT, bytesOfU32(u32(format.maxFrames)));
 	// The unit hands input over on the output side of its input element, and takes output on the input side of the other.
 	if (records) {
-		AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat(), outputScope, INPUT_ELEMENT, bytesOfFloatFormat(format.sampleRate, format.inputChannels));
+		AudioStreamBasicDescription recorded = floatFormat(format.sampleRate, format.inputChannels);
+		setUnitFormat(unit, kAudioUnitProperty_StreamFormat(), outputScope, INPUT_ELEMENT, recorded, formatBytes);
 	}
 	if (plays) {
-		AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat(), inputScope, OUTPUT_ELEMENT, bytesOfFloatFormat(format.sampleRate, format.outputChannels));
+		AudioStreamBasicDescription played = floatFormat(format.sampleRate, format.outputChannels);
+		setUnitFormat(unit, kAudioUnitProperty_StreamFormat(), inputScope, OUTPUT_ELEMENT, played, formatBytes);
 	}
-	AuRenderCallbackStruct callbackStruct = AuRenderCallbackStruct();
-	callbackStruct.setInputProc(callback);
-	MemoryRange<u8> callbackBytes = bytesOfCallback(callbackStruct);
+	u32 size = u32(AURenderCallbackStruct.byteSize());
 	if (plays) {
-		AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback(), inputScope, OUTPUT_ELEMENT, callbackBytes);
+		setUnitCallback(callback, unit, kAudioUnitProperty_SetRenderCallback(), inputScope, OUTPUT_ELEMENT, size);
 	} else {
-		AudioUnitSetProperty(unit, kAudioOutputUnitProperty_SetInputCallback(), globalScope, OUTPUT_ELEMENT, callbackBytes);
+		setUnitCallback(callback, unit, kAudioOutputUnitProperty_SetInputCallback(), globalScope, OUTPUT_ELEMENT, size);
 	}
 }
 
 /// Creates and configures the unit for `endpoint`; `callback` must outlive it.
 AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) {
-	AudioComponentDesc desc = AudioComponentDesc();
-	desc.setComponentType(kAudioUnitType_Output());
-	desc.setComponentSubType(endpoint.unitSubType);
-	desc.setComponentManufacturer(kAudioUnitManufacturer_Apple());
-	AudioComp? component = AudioComponentFindNext(null, desc);
+	AudioComponentDescription wanted = AudioComponentDescription(kAudioUnitType_Output(), endpoint.unitSubType, kAudioUnitManufacturer_Apple());
+	AudioComp? component = AudioComponentFindNext(null, wanted);
 	if (component == null) {
 		throw StateError("CoreAudio: no output audio unit is installed");
 	}
@@ -324,7 +326,9 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 	public DeviceStream open(DeviceRequest request) {
 		CoreAudioEndpoint endpoint = self.system.open(request);
 		AtomicSlot<CoreAudioRun> slot = AtomicSlot<CoreAudioRun>();
-		AuRenderCallback callback = AuRenderCallback((ForeignWriteView flags, AudioTimeStampRecView timeStamp, u32 bus, u32 frames, AudioBufferListRecView ioData) => {
+		AuRenderCallback callback = AuRenderCallback((
+			ForeignWriteView flags, AudioTimeStampView? timeStamp, u32 bus, u32 frames, AudioBufferListView? ioData,
+		) => {
 			runSlice(slot, flags, timeStamp, i64(frames), ioData);
 			return i32(0);
 		});

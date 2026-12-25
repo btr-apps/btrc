@@ -4,17 +4,13 @@ import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.Apple.RawCoreAudioHAL;
 import Library.Core.Bytes.Bytes;
 
-AudioPropertyAddress halAddress(u32 selector, u32 scope) {
-	AudioPropertyAddress addr = AudioPropertyAddress();
-	addr.setSelector(selector);
-	addr.setScope(scope);
-	addr.setElement(kAudioObjectPropertyElementMain());
-	return addr;
+AudioObjectPropertyAddress halAddress(u32 selector, u32 scope) {
+	return AudioObjectPropertyAddress(selector, scope, kAudioObjectPropertyElementMain());
 }
 
 /// Returns the bytes of one HAL property, or an empty range when the object does not have it.
 MemoryRange<u8> readHALProperty(u32 objectId, u32 selector, u32 scope) {
-	AudioPropertyAddress addr = halAddress(selector, scope);
+	AudioObjectPropertyAddress addr = halAddress(selector, scope);
 	if (!AudioObjectHasProperty(objectId, addr)) {
 		return MemoryRange.allocate<u8>(0);
 	}

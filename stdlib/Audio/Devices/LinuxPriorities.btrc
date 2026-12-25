@@ -19,11 +19,11 @@ import Library.Audio.Devices.Linux.RawLinuxThreads;
 /// distributions give it to a group such as "audio" (`RLIMIT_RTPRIO`).
 @noThrow bool runBeforeOthers() {
 	try {
-		LinuxPriority priority = LinuxPriority();
+		sched_param priority = sched_param();
 		// The highest first. The kernel's own threads that serve interrupts run at 50, and a user's right may end below ours.
 		Vector<i32> levels = [45, 20, 5, 1];
 		for level in levels {
-			priority.setLevel(level);
+			priority.sched_priority = level;
 			if (syscall(SYS_sched_setscheduler(), 0, SCHED_FIFO(), priority) == 0) {
 				return true;
 			}

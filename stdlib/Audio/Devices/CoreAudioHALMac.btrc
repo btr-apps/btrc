@@ -21,8 +21,8 @@ i64 readHALChannelCount(u32 deviceId, u32 scope) {
 		return 0;
 	}
 	u32 bufferCount = Bytes.readU32LE(raw, 0);
-	i64 stride = AudioBufferRec.byteSize();
-	i64 offset = AudioBufferListRec.byteSize() - stride;
+	i64 stride = AudioBuffer.byteSize();
+	i64 offset = AudioBufferList.byteSize() - stride;
 	i64 total = 0;
 	for (u32 b = 0; b < bufferCount && offset + 4 <= raw.length; b += 1) {
 		total += i64(Bytes.readU32LE(raw, offset));
@@ -55,8 +55,8 @@ Vector<u32> halDeviceIds() {
 /// neither does.
 Vector<AudioChannelPosition> halPositions(u32 id, u32 scope, i64 count) {
 	MemoryRange<u8> raw = readHALProperty(id, kAudioDevicePropertyPreferredChannelLayout(), scope);
-	i64 stride = AudioChannelDescriptionRec.byteSize();
-	i64 first = AudioChannelLayoutRec.byteSize() - stride;
+	i64 stride = AudioChannelDescription.byteSize();
+	i64 first = AudioChannelLayout.byteSize() - stride;
 	if (raw.length < first) {
 		return [];
 	}
@@ -266,7 +266,7 @@ bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool 
 /// AudioDevice detects that an IO cycle has run past its deadline" (AudioHardware.h). It says nothing about other programs.
 class CoreAudioLateBlocks {
 	u32 deviceId;
-	AudioPropertyAddress address = halAddress(kAudioDeviceProcessorOverload(), kAudioObjectPropertyScopeGlobal());
+	AudioObjectPropertyAddress address = halAddress(kAudioDeviceProcessorOverload(), kAudioObjectPropertyScopeGlobal());
 	HALOverloadCallback? listener = null;
 
 	CoreAudioLateBlocks(u32 deviceId) {

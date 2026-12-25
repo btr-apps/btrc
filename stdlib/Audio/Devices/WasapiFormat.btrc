@@ -4,6 +4,7 @@
 //! takes, mostly whole numbers, so the samples are converted here.
 
 import Library.Audio.Devices.Windows.RawWasapi;
+import Library.Core.Bytes.Bytes;
 
 /// Kinds of samples, in the order in which a device is asked for them.
 enum WasapiSample : u8 { Float32 = 0, Int32 = 1, Int24In32 = 2, Int24 = 3, Int16 = 4 }
@@ -12,22 +13,17 @@ const f64 I32_SCALE = 2147483648.0;
 const f64 I32_LARGEST = 2147483647.0;
 
 /// The GUID written as `first-second-third-last`, with the dash inside its last 16 digits left out.
-WinGUID comGUID(u32 first, u16 second, u16 third, u64 last) {
-	MemoryRange<u8> tail = MemoryRange.allocate<u8>(8);
+GUID comGUID(u32 first, u16 second, u16 third, u64 last) {
+	GUID id = GUID(first, second, third);
 	for (i64 i = 0; i < 8; i += 1) {
-		tail[i] = u8((last >> u64(56 - i * 8)) & 0xFF);
+		id.Data4[i] = u8((last >> u64(56 - i * 8)) & 0xFF);
 	}
-	WinGUID id = WinGUID();
-	id.setData1(first);
-	id.setData2(second);
-	id.setData3(third);
-	id.setData4(tail);
 	return id;
 }
 
 /// One format, as Windows wants it.
 struct WasapiFormat {
-	const WaveFormatExtensible wave;
+	const WAVEFORMATEXTENSIBLE wave;
 	const WasapiSamples samples;
 
 	/// `speakers` says which speaker each channel belongs to; zero for the first ones there are.
@@ -36,22 +32,15 @@ struct WasapiFormat {
 		u32 rate = u32(Math.round(sampleRate));
 		u32 frameBytes = u32(channels * bytes);
 		u32 front = channels == 1 ? u32(SPEAKER_FRONT_CENTER()) : (u32(1) << u32(Math.min(channels, 18))) - 1;
+		WAVEFORMATEXTENSIBLE format = WAVEFORMATEXTENSIBLE();
+		i64 more = WAVEFORMATEXTENSIBLE.byteSize() - WAVEFORMATEX.byteSize();
+		format.Format = WAVEFORMATEX(
+			u16(WAVE_FORMAT_EXTENSIBLE()), u16(channels), rate, rate * frameBytes, u16(frameBytes), u16(bytes * 8), u16(more),
+		);
+		Bytes.writeU16LE(format.Samples, 0, u16(sample == WasapiSample.Int24In32 ? 24 : bytes * 8));
+		format.dwChannelMask = speakers != 0 ? speakers : front;
 		// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT and KSDATAFORMAT_SUBTYPE_PCM.
-		WinGUID kind = comGUID(sample == WasapiSample.Float32 ? 3 : 1, 0x0000, 0x0010, 0x800000AA00389B71);
-		WaveFormatExtensible format = WaveFormatExtensible();
-		format.setTag(u16(WAVE_FORMAT_EXTENSIBLE()));
-		format.setChannels(u16(channels));
-		format.setSampleRate(rate);
-		format.setBytesPerSecond(rate * frameBytes);
-		format.setFrameBytes(u16(frameBytes));
-		format.setBitsPerSample(u16(bytes * 8));
-		format.setExtraBytes(u16(WaveFormatExtensible.byteSize() - WaveFormatEx.byteSize()));
-		format.setValidBits(u16(sample == WasapiSample.Int24In32 ? 24 : bytes * 8));
-		format.setSpeakers(speakers != 0 ? speakers : front);
-		format.setSubFormat1(kind.data1());
-		format.setSubFormat2(kind.data2());
-		format.setSubFormat3(kind.data3());
-		format.setSubFormat4(kind.data4());
+		format.SubFormat = comGUID(sample == WasapiSample.Float32 ? 3 : 1, 0x0000, 0x0010, 0x800000AA00389B71);
 		self.wave = format;
 		self.samples = WasapiSamples(sample, channels);
 	}

@@ -146,6 +146,19 @@ bool waitFor(AudioDeviceHost host, Function<bool()> done) {
 """
 
 
+# The structs that the binding has from PipeWire, each with all of its fields.
+PIPEWIRE_STRUCTS = {
+    "pw_time": "now rate.num rate.denom ticks delay queued buffered queued_buffers avail_buffers size",
+    "pw_buffer": "buffer user_data size requested time",
+    "spa_buffer": "n_metas n_datas metas datas",
+    "spa_data": "type flags fd mapoffset maxsize data chunk",
+    "spa_chunk": "offset size stride flags",
+    "spa_dict": "flags n_items items",
+    "spa_dict_item": "key value",
+    "spa_pod": "size type",
+    "spa_hook": "link cb removed priv",
+}
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "PipeWire and ALSA are Linux's")
 class PipeWireTests(Program):
     @contextlib.contextmanager
@@ -413,7 +426,7 @@ void main() {
 		PipeWirePod pod = described(64, places);
 		string line = "";
 		for (i64 i = 0; i < pod.count; i += 1) {
-			line += f"{pod.pairs.at(i).size()} {pod.pairs.at(i).type()} ";
+			line += f"{pod.pairs.at(i).size} {pod.pairs.at(i).type} ";
 		}
 		Console.print(line);
 		places.push(u32(count + 3));
@@ -434,8 +447,8 @@ void main() {
         entry = next(each for each in tomllib.loads((package / "btrc.toml").read_text())["native"]["bindings"]
                      if each["module"].endswith("RawPipeWire"))
         declared = tomllib.loads((package / "pipewire.toml").read_text())
-        sizes = [each["c-type"] for each in entry["records"]]
-        fields = [(each["c-type"], field["name"]) for each in entry["records"] for field in each["fields"]] + [
+        sizes = [f"struct {name}" for name in PIPEWIRE_STRUCTS]
+        fields = [(f"struct {name}", field) for name, each in PIPEWIRE_STRUCTS.items() for field in each.split()] + [
             ("struct spa_interface", "cb.funcs"), ("struct spa_interface", "cb.data"),
             ("struct pw_core_methods", "get_registry"), ("struct pw_registry_methods", "bind")]
         numbers = [name for name in entry["symbols"] if name.isupper() or name.startswith("SPA_")]

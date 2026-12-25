@@ -64,10 +64,8 @@ class Halves extends DeviceCallback {
 }
 
 AudioUnitHandle unitWithoutDevice() {
-	AudioComponentDesc wanted = AudioComponentDesc();
-	wanted.setComponentType(kAudioUnitType_Output());
-	wanted.setComponentSubType(0x67656E72);
-	wanted.setComponentManufacturer(kAudioUnitManufacturer_Apple());
+	AudioComponentDescription wanted =
+		AudioComponentDescription(kAudioUnitType_Output(), 0x67656E72, kAudioUnitManufacturer_Apple());
 	AudioComp? component = AudioComponentFindNext(null, wanted);
 	AudioUnitHandle? unit = component == null ? null : AudioComponentInstanceNew(component);
 	if (unit == null) {
@@ -92,16 +90,13 @@ class AudioUnitTests(unittest.TestCase):
             bindings = pkg / "Apple"
             (bindings / "buffer_lists.h").write_text(BUFFER_LISTS)
             manifest = (bindings / "btrc.toml").read_text()
-            bound = 'symbols = [\n\t"CFDataCreate", '
-            self.assertEqual(manifest.count(bound), 1)
-            views = {"two_buffers": "AudioBufferListRecView", "one_buffer": "AudioBufferListRecView",
-                     "no_time": "AudioTimeStampRecView", "no_flags": "ForeignWriteView"}
+            bound, first = 'symbols = [\n\t"AudioComponentFindNext", ', "[native.bindings.overrides.AudioComponentInstanceNew]"
+            self.assertEqual((manifest.count(bound), manifest.count(first)), (1, 1))
+            names = ("two_buffers", "one_buffer", "no_time", "no_flags", "sample_of", "sample_of_both")
             tables(bindings, manifest.replace(
-                bound, 'header = ["buffer_lists.h"]\nsymbols = [\n\t'
-                + "".join(f'"{name}", ' for name in (*views, "sample_of", "sample_of_both")) + '"CFDataCreate", ').replace(
-                "[native.bindings.overrides.CFDataCreate]",
-                "".join(f'[native.bindings.overrides.{name}]\nresult = "view:{view}"\n\n' for name, view in views.items())
-                + "[native.bindings.overrides.CFDataCreate]"))
+                bound, 'header = ["buffer_lists.h"]\nsymbols = [\n\t' + "".join(f'"{name}", ' for name in names)
+                + '"AudioComponentFindNext", ').replace(
+                first, f'[native.bindings.overrides.no_flags]\nresult = "view:ForeignWriteView"\n\n{first}'))
             own = [line for line in code.splitlines() if line.startswith("import ")]
             rest = "\n".join(line for line in code.splitlines() if not line.startswith("import "))
             (pkg / "Main.btrc").write_text("\n".join([*own, IMPORTS]) + rest)
@@ -161,7 +156,7 @@ void main() {
 import Library.Core.Concurrency.Task;
 CoreAudioStream open(AtomicSlot<CoreAudioRun> slot, CoreAudioEndpoint endpoint) {
 	AuRenderCallback unused = AuRenderCallback(
-		(ForeignWriteView flags, AudioTimeStampRecView time, u32 bus, u32 frames, AudioBufferListRecView data) => i32(0));
+		(ForeignWriteView flags, AudioTimeStampView? time, u32 bus, u32 frames, AudioBufferListView? data) => i32(0));
 	AudioUnitHandle? unit = null;
 	try {
 		unit = unitWithoutDevice();
@@ -216,8 +211,8 @@ void main() {
 		Atomic<bool> ended = Atomic<bool>(false);
 		Atomic<i64> slices = Atomic<i64>(0);
 		ForeignWriteView flags = no_flags();
-		AudioTimeStampRecView time = no_time();
-		AudioBufferListRecView list = two_buffers();
+		AudioTimeStampView? time = no_time();
+		AudioBufferListView? list = two_buffers();
 		VoidTask system = spawn(() => {
 			while (!ended.get(MemoryOrder.Acquire)) {
 				runSlice(slot, flags, time, 4, list);

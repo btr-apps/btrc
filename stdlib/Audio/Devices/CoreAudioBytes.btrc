@@ -1,13 +1,10 @@
 //! CoreAudioBytes: the values that CoreAudio takes and gives as bytes.
 //!
-//! Everything Apple makes is little-endian. The sizes of the structs come from Apple's headers.
+//! Everything Apple makes is little-endian.
 
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Core.Bytes.Bytes;
-
-/// Bytes of an `AudioStreamBasicDescription`: a rate and eight 32-bit numbers.
-const i64 STREAM_DESCRIPTION_BYTES = 40;
 
 MemoryRange<u8> bytesOfU32(u32 value) {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
@@ -21,31 +18,17 @@ MemoryRange<u8> bytesOfF64(f64 value) {
 	return raw;
 }
 
-/// An `AudioStreamBasicDescription` for packed 32-bit float samples.
-MemoryRange<u8> bytesOfFloatFormat(f64 sampleRate, i64 channels) {
-	if (AudioStreamBasicDesc.byteSize() != STREAM_DESCRIPTION_BYTES) {
-		throw StateError("CoreAudio: AudioStreamBasicDescription has another size than this library knows");
-	}
+/// The format of packed 32-bit float samples.
+AudioStreamBasicDescription floatFormat(f64 sampleRate, i64 channels) {
 	u32 frameBytes = u32(channels) * 4;
-	MemoryRange<u8> raw = MemoryRange.allocate<u8>(STREAM_DESCRIPTION_BYTES);
-	Bytes.writeU64LE(raw, 0, Math.f64ToBits(sampleRate));
-	i64 offset = 8;
-	Vector<u32> numbers = [kAudioFormatLinearPCM(), kAudioFormatFlagIsFloat() | kAudioFormatFlagIsPacked(), frameBytes, 1, frameBytes, u32(channels), 32];
-	for number in numbers {
-		Bytes.writeU32LE(raw, offset, number);
-		offset += 4;
-	}
-	return raw;
-}
-
-/// The C struct that hands `callback` and its context to an audio unit.
-MemoryRange<u8> bytesOfCallback(AuRenderCallbackStruct callback) {
-	i64 size = AuRenderCallbackStruct.byteSize();
-	CFData? copy = CFDataCreate(null, callback.asView(), size);
-	if (copy == null) {
-		throw StateError("CoreAudio: CFDataCreate returned null");
-	}
-	MemoryRange<u8> raw = MemoryRange.allocate<u8>(size);
-	CFDataGetBytePtr(copy).copyBytesAt(0, raw);
-	return raw;
+	AudioStreamBasicDescription format = AudioStreamBasicDescription();
+	format.mSampleRate = sampleRate;
+	format.mFormatID = kAudioFormatLinearPCM();
+	format.mFormatFlags = kAudioFormatFlagIsFloat() | kAudioFormatFlagIsPacked();
+	format.mBytesPerPacket = frameBytes;
+	format.mFramesPerPacket = 1;
+	format.mBytesPerFrame = frameBytes;
+	format.mChannelsPerFrame = u32(channels);
+	format.mBitsPerChannel = 32;
+	return format;
 }

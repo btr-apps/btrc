@@ -70,14 +70,14 @@ IAudioSessionControl = { send = true }
 IMMDeviceEnumerator_UnregisterEndpointNotificationCallback.blocking = "threadWait"
 IAudioClient_Start.blocking = "io"
 IAudioClient_Stop.blocking = "io"
-CreateEventW = { status = "nullWin", parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" } }
+CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nullable_wide_text" } }
 SetEvent = { status = "none" }
 WaitForSingleObject = { status = "none" }
 CoInitializeEx = { status = "none", parameters = { arg0 = "nullable_raw_buffer" } }
 CoCreateInstance = { parameters = { arg1 = "nullable", arg4 = "out_handle:IMMDeviceEnumerator" } }
 # "The caller is responsible for freeing the memory, when it is no longer needed, by calling the CoTaskMemFree function."
 freeText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView" } }
-freeFormat = { of = "CoTaskMemFree", parameters = { arg0 = "view:WaveFormatExtensibleView" } }
+freeFormat = { of = "CoTaskMemFree", parameters = { arg0 = "handle:WAVEFORMATEXTENSIBLEView" } }
 CoIncrementMTAUsage = { parameters = { arg0 = "out" } }
 # In a method, arg0 is the object.
 IMMDeviceEnumerator_EnumAudioEndpoints = { blocking = "io", parameters = { arg3 = "out_handle:IMMDeviceCollection" } }
@@ -90,21 +90,17 @@ IMMDevice_GetId = { parameters = { arg1 = "out_view:ForeignWriteView" } }
 IMMDevice_OpenPropertyStore = { blocking = "io", parameters = { arg2 = "out_handle:IPropertyStore" } }
 audioClient2 = { of = "IAudioClient_QueryInterface", parameters = { arg2 = "out_handle:IAudioClient2" } }
 audioClient3 = { of = "IAudioClient_QueryInterface", parameters = { arg2 = "out_handle:IAudioClient3" } }
-IAudioClient_Initialize = { blocking = "io", parameters = { arg6 = "null" } }
-tryInitialize = { blocking = "io", of = "IAudioClient_Initialize", status = "none", parameters = { arg6 = "null" } }
+IAudioClient_Initialize = { blocking = "io", parameters = { arg5 = "handle:WAVEFORMATEXTENSIBLE", arg6 = "null" } }
 IAudioClient_GetBufferSize = { parameters = { arg1 = "out" } }
 IAudioClient_GetStreamLatency = { parameters = { arg1 = "out" } }
 IAudioClient_GetCurrentPadding = { status = "none", parameters = { arg1 = "out" } }
-IAudioClient_IsFormatSupported = { blocking = "io", status = "none", parameters = { arg3 = "null" } }
-IAudioClient_GetMixFormat = { parameters = { arg1 = "out_view:WaveFormatExtensibleView" } }
+IAudioClient_GetMixFormat = { parameters = { arg1 = "out_handle:WAVEFORMATEXTENSIBLEView" } }
 IAudioClient_GetDevicePeriod = { parameters = { arg1 = "out", arg2 = "out" } }
 audioRenderClient = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioRenderClient" } }
 audioCaptureClient = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioCaptureClient" } }
 audioClock = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioClock" } }
 audioSessionControl = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioSessionControl" } }
 IAudioClient2_SetClientProperties = { status = "none" }
-IAudioClient3_GetSharedModeEnginePeriod = { status = "none", parameters = { arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" } }
-IAudioClient3_InitializeSharedAudioStream = { blocking = "io", status = "none", parameters = { arg4 = "null" } }
 IAudioSessionControl_SetDisplayName = { parameters = { arg1 = "wide_text", arg2 = "null" } }
 IAudioClock_GetFrequency = { parameters = { arg1 = "out" } }
 IAudioClock_GetPosition = { status = "none", parameters = { arg1 = "out", arg2 = "out" } }
@@ -113,78 +109,31 @@ IAudioRenderClient_ReleaseBuffer = { status = "none" }
 IAudioCaptureClient_GetBuffer = { status = "none", parameters = { arg1 = "out_view:ForeignReadView", arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" } }
 IAudioCaptureClient_ReleaseBuffer = { status = "none" }
 
-[[native.bindings.records]]
-name = "SecurityAttributes"
-c-type = "SECURITY_ATTRIBUTES"
-alloc = false
 
-[[native.bindings.records]]
-name = "WinGUID"
-c-type = "GUID"
-handle-pattern = "^(?:const\\s+)?(?:GUID|IID|CLSID|REFCLSID|REFIID|LPGUID|LPCGUID)(?:\\s*\\*)?$"
-handle-c-type = "const GUID *"
-fields = [
-	{ name = "Data1", btrc = "data1", type = "u32", c-type = "uint32_t" },
-	{ name = "Data2", btrc = "data2", type = "u16", c-type = "uint16_t" },
-	{ name = "Data3", btrc = "data3", type = "u16", c-type = "uint16_t" },
-	{ name = "Data4", btrc = "data4", kind = "bytes", max-len = 8 },
-]
+[native.bindings.overrides.tryInitialize]
+blocking = "io"
+of = "IAudioClient_Initialize"
+status = "none"
+parameters = { arg5 = "handle:WAVEFORMATEXTENSIBLE", arg6 = "null" }
 
-[[native.bindings.records]]
-name = "PropertyKey"
-c-type = "PROPERTYKEY"
-fields = [
-	{ name = "fmtid.Data1", btrc = "data1", type = "u32", c-type = "uint32_t" },
-	{ name = "fmtid.Data2", btrc = "data2", type = "u16", c-type = "uint16_t" },
-	{ name = "fmtid.Data3", btrc = "data3", type = "u16", c-type = "uint16_t" },
-	{ name = "fmtid.Data4", btrc = "data4", kind = "bytes", max-len = 8 },
-	{ name = "pid", btrc = "pid", type = "u32", c-type = "DWORD" },
-]
+[native.bindings.overrides.IAudioClient_IsFormatSupported]
+blocking = "io"
+status = "none"
+parameters = { arg2 = "handle:WAVEFORMATEXTENSIBLE", arg3 = "null" }
 
-[[native.bindings.records]]
-name = "PropVariant"
-c-type = "PROPVARIANT"
-fields = [
-	{ name = "vt", btrc = "kind", type = "u16", read-only = true },
-	{ name = "pwszVal", btrc = "text", kind = "view", view = "ForeignWriteView", read-only = true },
-]
+[native.bindings.overrides.IAudioClient3_GetSharedModeEnginePeriod]
+status = "none"
+parameters = { arg1 = "handle:WAVEFORMATEXTENSIBLE", arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" }
 
-[[native.bindings.records]]
-name = "AudioClientProperties"
-c-type = "AudioClientProperties"
-fields = [
-	{ name = "cbSize", btrc = "size", type = "u32", c-type = "UINT32" },
-	{ name = "eCategory", btrc = "category", type = "u32", c-type = "AUDIO_STREAM_CATEGORY" },
-	{ name = "Options", btrc = "options", type = "u32", c-type = "AUDCLNT_STREAMOPTIONS" },
-]
+[native.bindings.overrides.IAudioClient3_InitializeSharedAudioStream]
+blocking = "io"
+status = "none"
+parameters = { arg3 = "handle:WAVEFORMATEXTENSIBLE", arg4 = "null" }
 
-# Functions take the address of its first part, a WAVEFORMATEX, which says that the rest follows.
-[[native.bindings.records]]
-name = "WaveFormatExtensible"
-c-type = "WAVEFORMATEXTENSIBLE"
-handle-pattern = "^(?:const\\s+)?WAVEFORMATEX\\s*\\*$"
-handle-c-type = "const WAVEFORMATEX *"
-view = true
-fields = [
-	{ name = "Format.wFormatTag", btrc = "tag", type = "u16", c-type = "WORD" },
-	{ name = "Format.nChannels", btrc = "channels", type = "u16", c-type = "WORD" },
-	{ name = "Format.nSamplesPerSec", btrc = "sampleRate", type = "u32", c-type = "DWORD" },
-	{ name = "Format.nAvgBytesPerSec", btrc = "bytesPerSecond", type = "u32", c-type = "DWORD" },
-	{ name = "Format.nBlockAlign", btrc = "frameBytes", type = "u16", c-type = "WORD" },
-	{ name = "Format.wBitsPerSample", btrc = "bitsPerSample", type = "u16", c-type = "WORD" },
-	{ name = "Format.cbSize", btrc = "extraBytes", type = "u16", c-type = "WORD" },
-	{ name = "Samples.wValidBitsPerSample", btrc = "validBits", type = "u16", c-type = "WORD" },
-	{ name = "dwChannelMask", btrc = "speakers", type = "u32", c-type = "DWORD" },
-	{ name = "SubFormat.Data1", btrc = "subFormat1", type = "u32", c-type = "uint32_t" },
-	{ name = "SubFormat.Data2", btrc = "subFormat2", type = "u16", c-type = "uint16_t" },
-	{ name = "SubFormat.Data3", btrc = "subFormat3", type = "u16", c-type = "uint16_t" },
-	{ name = "SubFormat.Data4", btrc = "subFormat4", kind = "bytes", max-len = 8 },
-]
-
-# Only its size is of use. It comes after the whole format, which a function that takes a WAVEFORMATEX gets.
-[[native.bindings.records]]
-name = "WaveFormatEx"
-c-type = "WAVEFORMATEX"
+[native.bindings.fields]
+# A union without a name of its own.
+"WAVEFORMATEXTENSIBLE.Samples" = "memory"
+"PROPVARIANT.pwszVal" = "text"
 
 # Windows calls it on a thread that isn't one of the program's. Its documentation names none, only what holds on any: "The methods
 # of the interface must be nonblocking. The client should never wait on a synchronization object during an event callback."
@@ -201,4 +150,3 @@ methods = [
 	{ name = "onDefaultDeviceChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "flow", c-type = "UINT32", type = "u32" }, { name = "role", c-type = "UINT32", type = "u32" }, { name = "pwstrDefaultDeviceId", c-type = "uintptr_t", type = "u64" }] },
 	{ name = "onPropertyValueChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }, { name = "keyPtr", c-type = "uintptr_t", type = "u64" }] },
 ]
-
