@@ -22,6 +22,12 @@ class Refused(Exception):
     """What a tool can't do, in its own words."""
 
 
+def store_of(store) -> str:
+    """The store that has the tools: the build's own, or the one in BTRC_TOOL_STORE. Tests that each have an empty store
+    share that one, so that they don't all build the same tools."""
+    return os.path.realpath(os.environ.get("BTRC_TOOL_STORE") or store)
+
+
 def tool_files() -> list[str]:
     """The files that the tools are built from. What a job makes of a tool's answer depends on them."""
     return [path for folder in sorted(each.path for each in os.scandir(FOLDER) if each.is_dir())
@@ -32,7 +38,7 @@ def tool(store, name: str) -> str:
     """The program of tools/<name>, for this computer. The store has a copy of tools/ in which it's built: btrc's own
     folder can be one where nobody writes, and a tool can use the packages beside it. The build finds out whether there
     is something to do, in a process of its own, because the build of another package can be what asks."""
-    store, wants = os.path.realpath(store), os.environ.get("BTRC_TOOL")
+    store, wants = store_of(store), os.environ.get("BTRC_TOOL")
     if wants:
         raise BuildError("E0900", f"tools/{wants} can't be built from a package that needs tools/{name}")
     files = {}
@@ -58,7 +64,7 @@ def ask(store, name: str, *parts: bytes) -> list[bytes]:
     """What a tool answers to one request. It starts at the first one and ends when its input does, with this process,
     so a build and the editor pay for one start. A job that asks is one that runs an outside program. The other side is
     in tools/tool-requests, which says what a message is made of."""
-    where = os.path.realpath(store), name
+    where = store_of(store), name
     with LOCKS.setdefault(where, threading.Lock()):
         if where not in OPEN:
             OPEN[where] = subprocess.Popen([tool(store, name)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
