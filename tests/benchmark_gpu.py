@@ -20,6 +20,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import defaultdict
 from pathlib import Path
 
@@ -269,6 +270,8 @@ def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
     folder = Path(made["folder"]) / "counting"
     folder.mkdir()
     names = list(COUNTERS)
+    sdk = tomllib.loads((ROOT / "stdlib" / "GPU" / "vulkan.toml").read_text())
+    parameters = re.compile(r"(\w+)\s*(?=[,)])")
 
     def vulkan(found: re.Match[str]) -> str:
         name = found["name"]
@@ -276,8 +279,15 @@ def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
         lines = f"\tbenchmark_count({len(names) - 1}, 1);\n"
         if name == "vkUpdateDescriptorSets":
             lines += "\tbenchmark_count(2, descriptorWriteCount == 0 ? 0 : 1);\n"
-        if name == "vkCmdPipelineBarrier":
+        elif name == "vkCmdPipelineBarrier":
             lines += "\tbenchmark_count(3, (int64_t)memoryBarrierCount + bufferMemoryBarrierCount + imageMemoryBarrierCount);\n"
+        else:
+            return found[0] + lines
+        # A binding names a count after the buffer. Match by ABI position, allowing a leading function pointer.
+        declared = parameters.findall(sdk[name])
+        actual = parameters.findall(found[0])[-len(declared):]
+        bound = dict(zip(declared, actual, strict=True))
+        lines = re.sub(r"\b\w+Count\b", lambda count: bound[count[0]], lines)
         return found[0] + lines
 
     (folder / "counting.h").write_text(COUNTING_H)
