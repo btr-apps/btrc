@@ -115,32 +115,32 @@ class ShortWeierstrass<N : Number> {
 class CurveMultiple<N : Number> {
 	/// 0 to 15 times `p`.
 	private CurvePoint<N>[LIMB_CHOICES] multiples = [CurvePoint<N>(); LIMB_CHOICES];
-	private CurvePoint<N> sum;
+	@realtime CurvePoint<N> point { get; private set; }
 
 	/// Null leaves out either product: `a`, or `b` and `p`.
 	CurveMultiple(ShortWeierstrass<N> curve, MemoryRange<u64>? a, MemoryRange<u64>? b, CurvePoint<N>? p) {
-		self.sum = curve.infinity;
+		self.point = curve.infinity;
 		if (p != null) {
 			self.multiples[0] = curve.infinity;
 			for (i64 i = 1; i < LIMB_CHOICES; i += 1) {
 				self.multiples[i] = curve.add(self.multiples[i - 1], p);
 			}
 		}
-		i64 bits = self.sum.x.limbs.length * LIMB_BITS;
+		i64 bits = self.point.x.limbs.length * LIMB_BITS;
 		i64 comb = bits >> 3;
 		for (i64 i = (p == null ? comb : bits) - 1; i >= 0; i -= 1) {
-			self.sum = curve.doubled(self.sum);
+			self.point = curve.doubled(self.point);
 			if (a != null && i < comb) {
 				for (i64 side = 0; side < 2; side += 1) {
 					u64 choice = 0;
 					for (i64 j = 0; j < 4; j += 1) {
 						choice |= Limbs.bit(a, i + comb * (side + 2 * j)) << u64(j);
 					}
-					self.sum = curve.add(self.sum, curve.pickBase(side, choice));
+					self.point = curve.add(self.point, curve.pickBase(side, choice));
 				}
 			}
 			if (b != null && p != null && (i & 3) == 0) {
-				self.sum = curve.add(self.sum, self.pick(Limbs.digit(b, i >> 2)));
+				self.point = curve.add(self.point, self.pick(Limbs.digit(b, i >> 2)));
 			}
 		}
 	}
@@ -161,10 +161,8 @@ class CurveMultiple<N : Number> {
 		return picked;
 	}
 
-	@realtime CurvePoint<N> point { get => self.sum; }
-
 	@realtime void wipe() {
-		@wipe(self.sum);
+		@wipe(self.point);
 		@wipe(self.multiples);
 	}
 }

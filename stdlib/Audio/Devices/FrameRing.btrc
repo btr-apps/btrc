@@ -10,15 +10,13 @@ import Library.Core.Concurrency.SPSCRing;
 class FrameWriter {
 	private const SPSCWriter<f32> samples;
 	private const i64 channels;
-	private i64 written = 0;
+	/// The number of the frame that goes in next.
+	@dsp i64 next { get; private set; } = 0;
 
 	FrameWriter(SPSCWriter<f32> samples, i64 channels) {
 		self.samples = samples;
 		self.channels = channels;
 	}
-
-	/// The number of the frame that goes in next.
-	@inline @dsp i64 next { get => self.written; }
 
 	/// Puts in the first `count` frames of `packed`, or returns `false` when they don't fit.
 	@dsp bool tryWrite(MemoryRange<f32> packed, i64 count) {
@@ -29,7 +27,7 @@ class FrameWriter {
 		for (i64 i = 0; i < length && i < packed.length; i += 1) {
 			self.samples.tryPush(packed[i]);
 		}
-		self.written += count;
+		self.next += count;
 		return true;
 	}
 }
@@ -38,7 +36,8 @@ class FrameWriter {
 class FrameReader {
 	private const SPSCReader<f32> samples;
 	private const i64 channels;
-	private i64 read = 0;
+	/// The number of the oldest frame that is still there.
+	@dsp i64 begin { get; private set; } = 0;
 	/// The frame that is on its way to the resampler.
 	private const MemoryRange<f32> frame;
 
@@ -51,11 +50,8 @@ class FrameReader {
 	/// Frames that fit in the ring.
 	@dsp i64 capacity { get => self.framesIn(self.samples.capacity); }
 
-	/// The number of the oldest frame that is still there.
-	@inline @dsp i64 begin { get => self.read; }
-
 	/// The number of the frame after the newest one.
-	@dsp i64 end { get => self.read + self.framesIn(self.samples.availableRead); }
+	@dsp i64 end { get => self.begin + self.framesIn(self.samples.availableRead); }
 
 	@dsp private i64 framesIn(i64 samples) {
 		i64 channels = self.channels;
@@ -66,12 +62,12 @@ class FrameReader {
 		for (i64 c = 0; c < self.frame.length; c += 1) {
 			self.frame[c] = self.samples.tryPop() || 0.0;
 		}
-		self.read += 1;
+		self.begin += 1;
 	}
 
 	/// Lets go of the frames before `frame`, as far as they are there.
 	@dsp void skipTo(i64 frame) {
-		i64 gone = Math.min(frame, self.end) - self.read;
+		i64 gone = Math.min(frame, self.end) - self.begin;
 		for (i64 i = 0; i < gone; i += 1) {
 			self.takeFrame();
 		}
@@ -80,7 +76,7 @@ class FrameReader {
 	/// Passes the next `count` frames to `resampler` and lets go of them. Where there are fewer, it gets silence for the
 	/// rest.
 	@dsp void pass(i64 count, Resampler resampler) {
-		i64 there = Math.min(count, self.end - self.read);
+		i64 there = Math.min(count, self.end - self.begin);
 		for (i64 i = 0; i < there; i += 1) {
 			self.takeFrame();
 			resampler.push(self.frame, 0);

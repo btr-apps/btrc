@@ -65,6 +65,7 @@ void main() { Console.print(isPressure(GamepadAxis.LeftX)); }
 
     def test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider(self):
         lines = _run_prog("""import Library.Core.Collections.Handle;
+import Library.Hardware.Bluetooth;
 import Library.Hardware.BluetoothTables;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
@@ -87,7 +88,20 @@ bool isName(GamepadBackendKey k, string expected) {
 
 void main() {
 	// 6-backend uniform GamepadBackendKey table parity (AppleGC uses Name, numeric backends use Code)
-	Console.print(gamepadButtonCount() == 15 && gamepadAxisCount() == 6 && gamepadBackendCount() == 6);
+	i64 buttonKeys = 0;
+	i64 axisKeys = 0;
+	for (u8 b = 0; GamepadBackend.of(b) != null; b += 1) {
+		GamepadBackend backend = GamepadBackend.of(b) || GamepadBackend.Evdev;
+		for (u8 i = 0; GamepadButton.of(i) != null; i += 1) {
+			GamepadButton button = GamepadButton.of(i) || GamepadButton.A;
+			buttonKeys += gamepadButtonFromBackendKey(backend, gamepadButtonKeyForBackend(backend, button)) == button ? 1 : 0;
+		}
+		for (u8 i = 0; GamepadAxis.of(i) != null; i += 1) {
+			GamepadAxis axis = GamepadAxis.of(i) || GamepadAxis.LeftX;
+			axisKeys += gamepadAxisFromBackendKey(backend, gamepadAxisKeyForBackend(backend, axis)) == axis ? 1 : 0;
+		}
+	}
+	Console.print(buttonKeys == 15 * 6 && axisKeys == 6 * 6);
 	Console.print(isCode(gamepadButtonKeyForBackend(GamepadBackend.Evdev, GamepadButton.A), 0x130));
 	Console.print(isName(gamepadButtonKeyForBackend(GamepadBackend.AppleGC, GamepadButton.Y), "buttonY"));
 	Console.print(isCode(gamepadButtonKeyForBackend(GamepadBackend.XInput, GamepadButton.Start), 0x0010));
@@ -106,9 +120,9 @@ void main() {
 	// Split declarative tables: UsbTables, HIDTables, BluetoothTables, GamepadTables
 	Console.print(USBClassCode.of(0x03) == USBClassCode.HID && USBClassCode.of(0x0E) == USBClassCode.Video);
 	Console.print(HIDUsagePage.of(0x01) == HIDUsagePage.GenericDesktop && HIDUsagePage.of(0x07) == HIDUsagePage.Keyboard);
-	Console.print(bleGATTServiceFromUUID16(0x1812) == GATTService.HIDService);
+	Console.print(BluetoothUUID.fromService(GATTService.HIDService).shortId == 0x1812 && BluetoothUUID.fromShort16(0x1812).knownServiceName == "Human Interface Device");
 	Console.print(gattUUID128(GATTService.MIDIOverBLE) == "03b80e5a-ede8-4b33-a751-6ce34ec4c700");
-	Console.print(identifyController(0x054C, 0x0CE6) == KnownControllerKind.DualSense && controllerLayoutFamily(KnownControllerKind.XboxSeries) == "xbox");
+	Console.print(identifyController(0x054C, 0x0CE6) == KnownControllerKind.DualSense && identifyController(0x045E, 0x0B12) == KnownControllerKind.XboxSeries);
 
 	// GamepadState bitmask, operator[] indexing, and NaN sanitization
 	GamepadState st = GamepadState();
@@ -390,7 +404,7 @@ void main() {
 	bleTr.registerCharacteristic(ch);
 	BLEDevice bdev = BLEDevice(mac1, "BtrPad", bleTr, -48);
 	try {
-		Console.print(notifyPropOk && bdev.isConnected && !bdev.isClosed && ch.canRead && ch.canWrite && !ch.canNotify);
+		Console.print(notifyPropOk && !bdev.isClosed && ch.canRead && ch.canWrite && !ch.canNotify);
 		bdev.writeCharacteristic(battUUID, Hex.decode("50"));
 		Console.print(Hex.encode(bdev.readCharacteristic(battUUID), true) == "50");
 	} finally {

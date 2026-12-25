@@ -417,9 +417,6 @@ public class BLEDevice {
 		}
 	}
 
-	/// Whether this peripheral session is currently connected and open.
-	@inline @realtime public bool isConnected { get => !self.isClosed; }
-
 	/// Whether this device handle has been closed.
 	@realtime public bool isClosed { get; private set; } = false;
 

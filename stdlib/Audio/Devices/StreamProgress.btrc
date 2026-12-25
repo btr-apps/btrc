@@ -157,24 +157,16 @@ public class StreamProgress {
 	private const Atomic<i64> blocksDone = Atomic<i64>(0);
 	private const Atomic<i64> frames = Atomic<i64>(0);
 	private const Atomic<i64> misses = Atomic<i64>(0);
-	private const DeviceTime time = DeviceTime();
-	private const RecentMaximum inputAge = RecentMaximum(LATENCY_WINDOW);
-	private const RecentMaximum outputLead = RecentMaximum(LATENCY_WINDOW);
-	private const UsualBlock usual = UsualBlock();
-	private const UsualBlock usualInput = UsualBlock();
-
-	public StreamProgress() {}
-
-	@inline @dsp @send DeviceTime clock { get => self.time; }
-
+	const DeviceTime clock = DeviceTime();
 	/// Nanoseconds from the microphone to the callback, and from the callback to the speaker. A callback that starts a
 	/// little late leaves less time, so the longest of the last blocks counts.
-	@inline @dsp @send RecentMaximum inputLatency { get => self.inputAge; }
-	@inline @dsp @send RecentMaximum outputLatency { get => self.outputLead; }
-
+	const RecentMaximum inputLatency = RecentMaximum(LATENCY_WINDOW);
+	const RecentMaximum outputLatency = RecentMaximum(LATENCY_WINDOW);
 	/// Blocks of the device that calls the callback, in frames of the stream, and those of an input beside it, in its own.
-	@inline @dsp @send UsualBlock blocks { get => self.usual; }
-	@inline @dsp @send UsualBlock inputBlocks { get => self.usualInput; }
+	const UsualBlock blocks = UsualBlock();
+	const UsualBlock inputBlocks = UsualBlock();
+
+	public StreamProgress() {}
 
 	/// Blocks the callback has handled.
 	@inline @dsp @send @range(min = 0) public i64 blockCount { get {

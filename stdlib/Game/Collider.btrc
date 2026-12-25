@@ -5,49 +5,6 @@ import Library.Geometry.Vectors;
 /// What a collider looks like.
 public enum ColliderShape : u8 { Bounds2D = 0, Circle = 1, Bounds3D = 2, Sphere = 3, Capsule3D = 4, TileGrid = 5 }
 
-/// How many shapes there are.
-@inline @realtime @range(min = 0) public i64 colliderShapeCount() {
-	return 6;
-}
-
-/// Whether `shape` is in 2 or in 3 dimensions.
-@inline @realtime @range(min = 2) public i32 colliderShapeDimensions(ColliderShape shape) {
-	switch (shape) {
-		case ColliderShape.Bounds2D, ColliderShape.Circle, ColliderShape.TileGrid:
-			return 2;
-		case ColliderShape.Bounds3D, ColliderShape.Sphere, ColliderShape.Capsule3D:
-			return 3;
-	}
-}
-
-/// Whether the line between any two points of `shape` stays inside of it.
-@inline @realtime public bool colliderShapeIsConvex(ColliderShape shape) {
-	switch (shape) {
-		case ColliderShape.TileGrid:
-			return false;
-		default:
-			return true;
-	}
-}
-
-/// What an editor calls `shape`.
-@noThrow public string colliderShapeName(ColliderShape shape) {
-	switch (shape) {
-		case ColliderShape.Bounds2D:
-			return "AABB 2D";
-		case ColliderShape.Circle:
-			return "Circle";
-		case ColliderShape.Bounds3D:
-			return "AABB 3D";
-		case ColliderShape.Sphere:
-			return "Sphere";
-		case ColliderShape.Capsule3D:
-			return "Capsule 3D";
-		case ColliderShape.TileGrid:
-			return "Tile Grid";
-	}
-}
-
 /// How an entity collides. The layers are the program's own, one for each bit.
 public struct ColliderComponent {
 	/// Half the size of a box.

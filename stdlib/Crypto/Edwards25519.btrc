@@ -96,7 +96,8 @@ const EdPoint ED25519_BASE = EdPoint(Field25519([0x62d608f25d51a, 0x412a4b4f6592
 class EdMultiple {
 	/// 0 to 15 times the point.
 	private EdPoint[LIMB_CHOICES] multiples = [EdPoint(); LIMB_CHOICES];
-	private EdPoint sum = EdPoint();
+	/// The point itself, for public scalars only.
+	@realtime EdPoint point { get; private set; } = EdPoint();
 
 	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
 	EdMultiple(MemoryRange<u8> scalar, EdPoint p) {
@@ -107,9 +108,9 @@ class EdMultiple {
 			self.multiples[i] = self.multiples[i - 1] + p;
 		}
 		for (i64 at = 63; at >= 0; at -= 1) {
-			self.sum = self.sum.doubled().doubled().doubled().doubled();
+			self.point = self.point.doubled().doubled().doubled().doubled();
 			u8 choice = (scalar[at >> 1] >> u8((at & 1) * 4)) & 15;
-			self.sum = self.sum + self.pick(u64(choice));
+			self.point = self.point + self.pick(u64(choice));
 		}
 	}
 
@@ -130,16 +131,13 @@ class EdMultiple {
 		return picked;
 	}
 
-	/// The point itself, for public scalars only.
-	@realtime EdPoint point { get => self.sum; }
-
 	/// The point's 32 bytes.
 	MemoryRange<u8> toBytes() {
-		return self.sum.toBytes();
+		return self.point.toBytes();
 	}
 
 	@realtime void wipe() {
-		@wipe(self.sum);
+		@wipe(self.point);
 		@wipe(self.multiples);
 	}
 }
