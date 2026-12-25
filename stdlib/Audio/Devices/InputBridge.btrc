@@ -30,16 +30,14 @@ const f64 CATCH_UP = 0.002;
 class RecordedInput {
 	private const SPSCRing<f32> samples;
 	private const i64 channels;
-	/// When a frame, counted like those of the ring, passed the microphone.
-	const DeviceTime clock = DeviceTime();
-	/// Nanoseconds between the first frame of a block and the moment it's put in, at most.
-	const RecentMaximum age;
+	private const DeviceTime time = DeviceTime();
+	private const RecentMaximum lateness;
 	private const Atomic<i64> block = Atomic<i64>(0);
 
 	RecordedInput(i64 channels, f64 sampleRate, i64 leastFrames) {
 		self.samples = SPSCRing<f32>(leastFrames * channels);
 		self.channels = channels;
-		self.age = RecentMaximum(i64(MEMORY_SECONDS * sampleRate));
+		self.lateness = RecentMaximum(i64(MEMORY_SECONDS * sampleRate));
 	}
 
 	/// The two ends of the ring. Each can be taken once.
@@ -51,6 +49,13 @@ class RecordedInput {
 		return FrameReader(self.samples.takeReader(), self.channels);
 	}
 
+	// A getter, since only one thread could use an object with a field that other code sees.
+	/// When a frame, counted like those of the ring, passed the microphone.
+	@inline @dsp @send DeviceTime clock { get => self.time; }
+
+	/// Nanoseconds between the first frame of a block and the moment it's put in, at most.
+	@inline @dsp @send RecentMaximum age { get => self.lateness; }
+
 	/// Frames in the last block.
 	@inline @dsp @send i64 blockFrames { get => self.block.get(MemoryOrder.Relaxed); }
 
@@ -60,8 +65,8 @@ class RecordedInput {
 
 	/// Forgets what it knows about the device, while neither device runs.
 	@send @noThrow void restart() {
-		self.clock.clear();
-		self.age.reset();
+		self.time.clear();
+		self.lateness.reset();
 		self.block.set(0, MemoryOrder.Relaxed);
 	}
 }
