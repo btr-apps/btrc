@@ -360,10 +360,8 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
 
 /// Closes a callback slot, draining concurrent in-flight callers (self-close safe) and dropping its closure;
-/// returns `true` to at most one caller to claim single release of any associated foreign object.
-///
-/// Only another thread that is in the callback makes this wait. The class of the callback says so where the manifest names
-/// such a thread (`surface cbEnd`).
+/// returns `true` to at most one caller to claim single release of any associated foreign object. It waits only for another
+/// thread that is in the callback, and the callback's class says so where the manifest names such a thread (`surface cbEnd`).
 @extern @irreducible("@externCbClose(slot)")
 bool externCbClose(Address<u8> slot);
 
