@@ -834,6 +834,12 @@ class WhatTheCompilerSees(Interop):
             'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
             'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
 
+    def _constant(self, module: str, name: str, value: int) -> None:
+        """The binding reads the constant from the header and checks its value when compiling."""
+        literal = f"{value}ULL" if value >= 0 else f"(-{-value - 1}LL - 1)"
+        self.assertIn(f'@externValueCheck("{name}", "{literal}");', module)
+        self.assertIn(f'return @externConst("{name}", i64);', module)
+
     def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
         """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
         folder, header = self.folder / "gnu", "#ifdef __aarch64__\n#define KIND 183\n#else\n#define KIND 62\n#endif\n"
@@ -850,8 +856,8 @@ class WhatTheCompilerSees(Interop):
                     [file] = [each for each in made.outputs if each.endswith("App.Raw.c")] or [None]
                     if file is None:
                         file = next((self.folder / "App" / "build" / f"{target}-{processor}").rglob("App.Raw.c"))
-                    self.assertIn(f"return {kind};", next((self.folder / "App" / "build" / "bindings" / (
-                        f"{target}-{processor}".strip("-"))).rglob("App.Raw.btrc")).read_text())
+                    bindings = self.folder / "App" / "build" / "bindings" / f"{target}-{processor}".rstrip("-")
+                    self._constant(next(bindings.rglob("App.Raw.btrc")).read_text(), "KIND", kind)
                     for instead, says in (("-Dother", "another processor"), ("-D__aarch64__", "__aarch64__"), ("-D__x86_64__", "__x86_64__")):
                         said = subprocess.run(["cc", "-U__x86_64__", "-U__aarch64__", instead, f"-I{self.folder}", "-fsyntax-only", str(file)],
                                               capture_output=True, text=True).stderr
@@ -928,9 +934,13 @@ class WhatTheCompilerSees(Interop):
                                            ("android", "u8", 200, 201)):
             with self.subTest(target=target):
                 self.assertEqual([], self.package(manifest, header, program, target=target).diagnostics)
-                module = next((self.folder / "App" / "build").rglob("App.Raw.btrc")).read_text()
-                for line in (f"{plain} letter()", f"{plain} kind", "i8 low", "u8 high", f"return {last};",
-                             f"return {first};", "string? name()", "fill(MemoryRange<u8> to)"):
+                bindings = self.folder / "App" / "build" / "bindings" / target
+                module = next(bindings.rglob("App.Raw.btrc")).read_text()
+                self._constant(module, "LAST", last)
+                self._constant(module, "FIRST", first)
+                self._constant(module, "SIGNED", int(last < 0))
+                for line in (f"{plain} letter()", f"{plain} kind", "i8 low", "u8 high",
+                             "string? name()", "fill(MemoryRange<u8> to)"):
                     self.assertIn(line, module)
 
     def test_typedefs_that_name_each_other(self):
@@ -946,7 +956,9 @@ class WhatTheCompilerSees(Interop):
                 with self.subTest(circle=circle, taken=taken):
                     header = f"{circle}int take({taken}from);\n".replace("onefrom", "one from")
                     said = "\n".join(self.package('symbols = ["take"]\n', header, "void main() {}\n").diagnostics)
-                    self.assertRegex(said, r"cannot classify parameter 'from' of 'take'|box\.h:\d+:\d+: error: ")
+                    reason = (f"fixed-size array 'from' of 'take' ({taken}) not bindable" if "[2]" in circle
+                              else "cannot classify parameter 'from' of 'take'")
+                    self.assertRegex(said, re.escape(reason) + r"|box\.h:\d+:\d+: error: ")
 
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
