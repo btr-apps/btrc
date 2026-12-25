@@ -6,7 +6,6 @@ from test_testing_tools import UI, Programs
 
 PAINTER = """import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
-import Library.Core.Math.Random;
 import Library.Image.{Color, Image};
 import Library.System.ProcessMetrics;
 import Library.UI.Backends.DrawnUIBackend;
@@ -32,17 +31,57 @@ class Painting(Programs):
     # sizes are eighths, which no picture's scale turns into whole pixels, and a group is 16 pictures. Nine are of 24 December
     # 2026, when images came to be mixed in 32 bits: 69 of all 7,251,448 bytes changed, each by 1.
     def test_random_shapes_keep_their_pixels(self):
+        self.maxDiff = None
         self.assertEqual(self.lines(PAINTER + """
-f64 eighths(Random random, i64 min, i64 max) {
+/// The reference pictures used PCG32. Keep their stream here so changes to the library’s generator leave the scenes alone.
+class SceneRandom {
+	u64 state = 0;
+	u64 increment;
+
+	public SceneRandom(u64 seed, u64 stream = 0xDA3E39CB94B95BDB) {
+		self.increment = (stream << 1) | 1;
+		self.nextU32();
+		self.state += seed;
+		self.nextU32();
+	}
+
+	public u32 nextU32() {
+		u64 old = self.state;
+		self.state = old * 6364136223846793005 + self.increment;
+		u32 bits = u32(((old >> 18) ^ old) >> 27);
+		u32 rotation = u32(old >> 59);
+		return (bits >> rotation) | (bits << ((0 - rotation) & 31));
+	}
+
+	u64 nextU64() {
+		u64 high = u64(self.nextU32());
+		u64 low = u64(self.nextU32());
+		return (high << 32) | low;
+	}
+
+	public bool nextBool() { return (self.nextU32() & 1) != 0; }
+
+	public f64 nextF64() { return f64(self.nextU64() >> 11) * (1.0 / 9007199254740992.0); }
+
+	public i64 nextRange(i64 min, i64 max) {
+		u64 span = u64(max) - u64(min);
+		u64 threshold = (0 - span) % span;
+		u64 value = self.nextU64();
+		while (value < threshold) { value = self.nextU64(); }
+		return i64(u64(min) + (value % span));
+	}
+}
+
+f64 eighths(SceneRandom random, i64 min, i64 max) {
 	return f64(random.nextRange(min * 8, max * 8 + 1)) / 8.0;
 }
 
-Color color(Random random) {
+Color color(SceneRandom random) {
 	Color rgb = Color.hex(random.nextU32());
 	return rgb.withAlpha(random.nextRange(0, 3) == 0 ? u8(random.nextU32() & 0xFF) : 255);
 }
 
-Image picture(Random random) {
+Image picture(SceneRandom random) {
 	Image made = Image.allocate(random.nextRange(1, 9), random.nextRange(1, 9));
 	for (i64 y = 0; y < made.height; y += 1) {
 		for (i64 x = 0; x < made.width; x += 1) {
@@ -52,7 +91,7 @@ Image picture(Random random) {
 	return made;
 }
 
-void shape(Random random, ControlHost host, Handle<View> parent) {
+void shape(SceneRandom random, ControlHost host, Handle<View> parent) {
 	Vector<ControlKind> kinds = [ControlKind.Surface, ControlKind.Grid, ControlKind.Grid, ControlKind.Button, ControlKind.Canvas,
 		ControlKind.Image, ControlKind.Switch, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.Label];
 	ControlKind kind = kinds[random.nextRange(0, kinds.length)];
@@ -81,7 +120,7 @@ void shape(Random random, ControlHost host, Handle<View> parent) {
 }
 
 void main() {
-	Random random = Random(7);
+	SceneRandom random = SceneRandom(7);
 	Vector<f64> scales = [1.0, 2.0, 1.5, 0.75, 1.37];
 	FrameBuffer into = FrameBuffer();
 	for (i64 group = 0; group < 25; group += 1) {
