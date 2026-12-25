@@ -63,7 +63,7 @@ public interface IAudioProcessor {
 }
 
 /// How many of `frames` both sides have.
-@inline @dsp i64 clampStereoFrames(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+@inline @dsp i64 clampStereoFrames(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
 	return Math.max(Math.min(frames, Math.min(left.length, right.length)), 0);
 }
 

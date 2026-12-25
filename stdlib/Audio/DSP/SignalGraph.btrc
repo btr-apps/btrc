@@ -188,7 +188,7 @@ public class SignalGraph implements ISignalRouting {
 
 	/// Adds a node that plays the samples of `left` and `right` once, and returns its generational node handle. The graph takes
 	/// the samples over, since its audio thread reads them while the app goes on.
-	public Handle<SignalNode> addBufferInput(@exclusive MemoryRange<f32> left, @exclusive MemoryRange<f32> right) {
+	public Handle<SignalNode> addBufferInput(@exclusive const MemoryRange<f32> left, @exclusive const MemoryRange<f32> right) {
 		SignalNode node = SignalNode(SignalNodeKind.BufferInput);
 		node.samples = StereoSamples(left, right);
 		return self.insertNode(node);
