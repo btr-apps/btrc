@@ -501,7 +501,7 @@ irreducible labelVariant;
 irreducible labelVariant;
 @when(T, referenceCounted)
 @emit("", number = "case {n}:",
-	differs = "(switch__->bytes != {value}->bytes || memcmp(switch__->start, {value}->start, (size_t)switch__->bytes) != 0)")
+	differs = "(switch__->bytes != {value}->bytes || (switch__->bytes > 0 && memcmp(switch__->start, {value}->start, (size_t)switch__->bytes) != 0))")
 irreducible labelValue;
 @emit("case {value}:")
 irreducible labelValue;

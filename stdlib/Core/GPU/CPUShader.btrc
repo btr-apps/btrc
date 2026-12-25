@@ -34,6 +34,8 @@ public struct CPUShader {
 	public u32 floats = 0;
 	public u32 integers = 0;
 	public u32 flat = 0;
+	/// Shader stage: 0 compute, 1 vertex, 2 pixel.
+	u32 stage = 0;
 }
 
 /// The textures and samplers that a function on the CPU has in its slots.
@@ -131,6 +133,8 @@ public enum CPUColor : u8 { Floats = 0, Integers = 1, Discarded = 2 }
 /// threads of a workgroup disagree about a loop in which they wait, or when a `GPUAtomic` isn't at a multiple of its size.
 public class CPURun implements ILoopItems {
 	private Storage<u64> facts = Storage.zeroed<u64>(FIRST_CPU_CONSTANT + CPU_CONSTANTS);
+	private Storage<IStoragePin?> keptPins = Storage.zeroed<IStoragePin?>(CPU_SLOTS + CPU_ADDRESSES);
+	private bool hasPixel = false;
 	private CPUShader? shader = null;
 	private bool hasConstants = false;
 	private @send Function<void(Address<u32>)> textures;
@@ -142,11 +146,12 @@ public class CPURun implements ILoopItems {
 		};
 	}
 
-	/// Gives a slot its memory, until it gets another one. The caller keeps it for as long as the run takes.
+	/// Gives a slot its memory, until it gets another one. Retains `bytes`'s backing storage while bound.
 	@send public void setMemory(i32 slot, MemoryRange<u8> bytes) {
 		if (slot < 0 || i64(slot) >= CPU_SLOTS) {
 			throw IndexError(i64(slot), CPU_SLOTS);
 		}
+		Memory.replace(self.keptPins, self.keptPins.start, i64(slot), bytes.storagePin());
 		i64 at = FIRST_CPU_SLOT + i64(slot) * 2;
 		Memory.initialize(self.facts.start, at, bytes.addressIdentity());
 		Memory.initialize(self.facts.start, at + 1, u64(bytes.length));
@@ -173,15 +178,22 @@ public class CPURun implements ILoopItems {
 
 	/// Runs `shader` in `groupsX` by `groupsY` by `groupsZ` groups, and returns when all are done.
 	@blocking(spawn, threadWait) public void dispatch(CPUShader shader, i32 groupsX, i32 groupsY, i32 groupsZ) {
+		if (shader.stage != 0) {
+			throw InvalidArgumentError("CPUShader passed to dispatch is not a compute shader");
+		}
 		if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0) {
 			return;
+		}
+		i64 xy = i64(groupsX) * i64(groupsY);
+		if (xy > I64_MAX / i64(groupsZ)) {
+			throw InvalidArgumentError("CPURun.dispatch group count overflow");
 		}
 		Memory.initialize(self.facts.start, 0, u64(groupsX));
 		Memory.initialize(self.facts.start, 1, u64(groupsY));
 		self.shader = shader;
 		LoopWork work = LoopWork();
 		work.items = self;
-		Pool.ofProgram().run(i64(groupsX) * i64(groupsY) * i64(groupsZ), work);
+		Pool.ofProgram().run(xy * i64(groupsZ), work);
 	}
 
 	/// Runs the groups from `first` up to `end`, without `end` itself, on this thread.
@@ -198,6 +210,19 @@ public class CPURun implements ILoopItems {
 
 	/// Runs a vertex function for the vertices from `first` up to `end`, without `end` itself, of one instance.
 	@send public void vertices(CPUShader shader, CPUVertices results, i64 first, i64 end, u32 instance) {
+		if (shader.stage != 1) {
+			throw InvalidArgumentError("CPUShader passed to vertices is not a vertex shader");
+		}
+		if (first < 0 || end < first) {
+			throw InvalidArgumentError("CPURun.vertices range invalid");
+		}
+		i64 count = end - first;
+		if (count == 0) {
+			return;
+		}
+		if (results.positions.length < count || count > I64_MAX / 16 || results.floats.length < count * 16 || results.integers.length < count * 16) {
+			throw InvalidArgumentError("CPUVertices output buffers are too small");
+		}
 		self.setAddress(0, results.positions.addressIdentity());
 		self.setAddress(1, results.floats.addressIdentity());
 		self.setAddress(2, results.integers.addressIdentity());
@@ -205,8 +230,19 @@ public class CPURun implements ILoopItems {
 		self.enter(shader, first, end);
 	}
 
-	/// Sets what `pixel` works with, until the next call of this. The caller keeps it for as long.
+	/// Sets what `pixel` works with, until the next call of this. Retains `memory`'s backing storage while bound.
 	public void setPixel(CPUPixel memory) {
+		if (memory.position.length < 2 || memory.floats.length < 16 || memory.integers.length < 16 || memory.toSecond.length < 16 || memory.toThird.length < 16 || memory.color.length < 8 || memory.integerColor.length < 8) {
+			throw InvalidArgumentError("CPUPixel buffers are too small");
+		}
+		Memory.replace(self.keptPins, self.keptPins.start, CPU_SLOTS + 0, memory.position.storagePin());
+		Memory.replace(self.keptPins, self.keptPins.start, CPU_SLOTS + 1, memory.floats.storagePin());
+		Memory.replace(self.keptPins, self.keptPins.start, CPU_SLOTS + 2, memory.integers.storagePin());
+		Memory.replace(self.keptPins, self.keptPins.start, CPU_SLOTS + 3, memory.toSecond.storagePin());
+		Memory.replace(self.keptPins, self.keptPins.start, CPU_SLOTS + 4, memory.toThird.storagePin());
+		Memory.replace(self.keptPins, self.keptPins.start, CPU_SLOTS + 5, memory.color.storagePin());
+		Memory.replace(self.keptPins, self.keptPins.start, CPU_SLOTS + 6, memory.integerColor.storagePin());
+		self.hasPixel = true;
 		self.setAddress(0, memory.position.addressIdentity());
 		self.setAddress(1, memory.floats.addressIdentity());
 		self.setAddress(2, memory.integers.addressIdentity());
@@ -218,12 +254,21 @@ public class CPURun implements ILoopItems {
 
 	/// Runs a pixel function for one pixel.
 	@send public CPUColor pixel(CPUShader shader) {
+		if (shader.stage != 2) {
+			throw InvalidArgumentError("CPUShader passed to pixel is not a pixel shader");
+		}
+		if (!self.hasPixel) {
+			throw StateError("CPURun.setPixel must be called before pixel");
+		}
 		i64 end = self.enter(shader, 0, 1);
 		return end == CPU_DISCARDED ? CPUColor.Discarded : (end == CPU_INTEGERS ? CPUColor.Integers : CPUColor.Floats);
 	}
 
 	/// Calls the code, and throws if it says that it was outside its memory.
 	@send private i64 enter(CPUShader shader, i64 first, i64 end) {
+		if (shader.code == 0) {
+			throw InvalidArgumentError("CPUShader has no compiled code");
+		}
 		i64 fault = @gpuRun(shader.code, self.facts.start, self.textures, first, end);
 		if (fault >= 0) {
 			self.report(fault >> 56, fault & ((1 << 56) - 1));
