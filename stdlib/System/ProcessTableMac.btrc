@@ -1,6 +1,6 @@
 //! The processes of macOS, from `libproc`.
 
-import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.System.ProcessFacts;
 import Library.System.RawLibproc;
 import Library.System.RawPosix;
@@ -54,7 +54,7 @@ Vector<i32> processNumbers() {
 /// What a process that holds the writing end of the pipe of `reader` shows for it.
 string pipeName(i32 reader) {
 	pipe_fdinfo info = pipe_fdinfo();
-	proc_pidfdinfo(processId(), reader, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize()));
+	proc_pidfdinfo(getpid(), reader, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize()));
 	return f"{info.pipeinfo.pipe_peerhandle}";
 }
 
@@ -83,7 +83,7 @@ bool endProcess(ProcessFacts seen) {
 	// macOS has no descriptor for a process. If it ended between the last call and this one, and the system had given out all other
 	// numbers since, this would hit another process.
 	try {
-		sendSignal(seen.pid, i32(SIGKILL()));
+		kill(seen.pid, i32(SIGKILL()));
 		return true;
 	} catch (PlatformError e) {
 		return e.code != i32(EPERM());

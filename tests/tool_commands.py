@@ -63,7 +63,7 @@ class LiveRun:
 
     def stop(self) -> None:
         """Ends the command and all that it has started."""
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # the second is macOS's for a group whose processes have all ended
             os.killpg(self.process.pid, signal.SIGKILL)
         self.process.wait()
 

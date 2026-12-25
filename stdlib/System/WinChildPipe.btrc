@@ -6,7 +6,7 @@
 
 import Library.Core.Bytes.Hex;
 import Library.Interop.Windows.WideString;
-import Library.Interop.Windows.Win32;
+import Library.Interop.Windows.Raw;
 import Library.System.InputBuffer;
 import Library.System.ProcessRun;
 import Library.System.RawWinProc;
@@ -18,7 +18,7 @@ const i64 WIN_LEAST_ROOM = 4096;
 /// 128 random bits as text, for a name that nobody can guess.
 string winRandomHexToken() {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(16);
-	fillRandomBytes(raw);
+	BCryptGenRandom(null, raw, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));
 	return Hex.encode(raw);
 }
 

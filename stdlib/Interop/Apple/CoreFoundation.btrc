@@ -1,4 +1,4 @@
-//! CoreFoundation, Grand Central Dispatch, and Darwin CSPRNG safe wrappers.
+//! The text of CoreFoundation.
 
 import Library.Core.Text.UTF8;
 import Library.Interop.Apple.RawCore;
@@ -10,58 +10,4 @@ public CFString createCFString(string text) {
 		throw PlatformError("CFStringCreateWithBytes", -1);
 	}
 	return created;
-}
-
-/// Returns the UTF-16 code-unit length of a `CFString`.
-public i64 cfStringLength(CFString value) {
-	return CFStringGetLength(value);
-}
-
-/// Creates an RC-managed `CFData` copying bytes from `bytes`.
-public CFData createCFData(const MemoryRange<u8> bytes) {
-	CFData? created = CFDataCreate(null, bytes);
-	if (created == null) {
-		throw PlatformError("CFDataCreate", -1);
-	}
-	return created;
-}
-
-/// Returns the byte length of a `CFData`.
-public i64 cfDataLength(CFData value) {
-	return CFDataGetLength(value);
-}
-
-/// Fills `out` with cryptographically strong random bytes via `arc4random_buf`.
-public void fillRandomBytes(MemoryRange<u8> out) {
-	if (out.length > 0) {
-		arc4random_buf(out);
-	}
-}
-
-/// Creates a serial Grand Central Dispatch queue with the given label.
-public DispatchQueue createDispatchQueue(string label) {
-	return dispatch_queue_create(label, null);
-}
-
-/// Safe wrapper around an RC-managed `dispatch_semaphore_t`.
-public struct Semaphore {
-	const DispatchSemaphore inner;
-
-	/// Creates a dispatch semaphore initialized to `initialCount` (must be >= 0).
-	public static Semaphore create(i64 initialCount) {
-		if (initialCount < 0) {
-			throw InvalidArgumentError("Semaphore initialCount must be non-negative");
-		}
-		return Semaphore(dispatch_semaphore_create(initialCount));
-	}
-
-	/// Increments the semaphore count, returning true if a waiter was woken.
-	public bool signal() {
-		return dispatch_semaphore_signal(self.inner) != 0;
-	}
-
-	/// Decrements the semaphore count, blocking indefinitely until available.
-	public void waitForever() {
-		dispatch_semaphore_wait(self.inner, DISPATCH_TIME_FOREVER());
-	}
 }

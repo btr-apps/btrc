@@ -190,7 +190,7 @@ public class Directory {
 		return platformCurrentDirectory();
 	}
 
-	/// Changes the current working directory to `path`.
+	/// Changes the current working directory to `path`. Windows takes none whose full path is longer than 258 characters.
 	public static void setCurrent(string path) {
 		platformSetCurrentDirectory(path);
 	}
@@ -209,6 +209,15 @@ public class Directory {
 
 	/// Creates a unique private (`0o700`) temporary directory inside `Directory.tempDir()` and returns its path.
 	public static string makeTempDir(string prefix = "btrc_") {
+		if (prefix == "." || prefix.contains("..")) {
+			throw PlatformError("makeTempDir", path = prefix, kind = ErrorKind.InvalidPath, detail = "temp directory prefix must not traverse directories");
+		}
+		for (i64 i = 0; i < prefix.length; i += 1) {
+			u8 ch = prefix.byteAt(i);
+			if (ch < 0x20 || ch == 0x7F || ch == '/' || ch == '\\' || ch == ':') {
+				throw PlatformError("makeTempDir", path = prefix, kind = ErrorKind.InvalidPath, detail = "temp directory prefix contains an invalid path character");
+			}
+		}
 		string base = Directory.tempDir();
 		i32 pid = Process.pid();
 		i64 stamp = Clock.monotonicNanos();

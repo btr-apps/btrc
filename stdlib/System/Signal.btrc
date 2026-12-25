@@ -3,93 +3,83 @@
 import Library.System.CurrentTarget;
 import Library.System.TargetOS;
 
-/// Canonical POSIX signals.
+/// The signals of POSIX.
 public enum Signal : i32 { SIGHUP = 0, SIGINT = 1, SIGQUIT = 2, SIGILL = 3, SIGTRAP = 4, SIGABRT = 5, SIGBUS = 6, SIGFPE = 7, SIGKILL = 8, SIGUSR1 = 9, SIGSEGV = 10, SIGUSR2 = 11, SIGPIPE = 12, SIGALRM = 13, SIGTERM = 14, SIGCHLD = 15, SIGCONT = 16, SIGSTOP = 17, SIGTSTP = 18, SIGTTIN = 19, SIGTTOU = 20, SIGURG = 21, SIGXCPU = 22, SIGXFSZ = 23, SIGVTALRM = 24, SIGPROF = 25, SIGWINCH = 26 }
 
-/// Default OS disposition of a POSIX signal.
-public enum SignalAction : u8 { Terminate = 0, Core = 1, Ignore = 2, Continue = 3, Stop = 4 }
-
 struct SignalFacts {
-	string name;
 	i32 linux;
 	i32 apple;
-	SignalAction action;
-	string description;
-	/// Whether a program can handle the signal itself.
-	bool catchable = true;
+	/// Whether a program that doesn't handle the signal ends.
+	bool isEnd = true;
 }
 
 SignalFacts signalFacts(Signal sig) {
 	switch (sig) {
 		case Signal.SIGHUP:
-			return SignalFacts("SIGHUP", 1, 1, SignalAction.Terminate, "hangup detected on controlling terminal");
+			return SignalFacts(1, 1);
 		case Signal.SIGINT:
-			return SignalFacts("SIGINT", 2, 2, SignalAction.Terminate, "interrupt from keyboard");
+			return SignalFacts(2, 2);
 		case Signal.SIGQUIT:
-			return SignalFacts("SIGQUIT", 3, 3, SignalAction.Core, "quit from keyboard");
+			return SignalFacts(3, 3);
 		case Signal.SIGILL:
-			return SignalFacts("SIGILL", 4, 4, SignalAction.Core, "illegal instruction");
+			return SignalFacts(4, 4);
 		case Signal.SIGTRAP:
-			return SignalFacts("SIGTRAP", 5, 5, SignalAction.Core, "trace or breakpoint trap");
+			return SignalFacts(5, 5);
 		case Signal.SIGABRT:
-			return SignalFacts("SIGABRT", 6, 6, SignalAction.Core, "abort signal");
+			return SignalFacts(6, 6);
 		case Signal.SIGBUS:
-			return SignalFacts("SIGBUS", 7, 10, SignalAction.Core, "bus error");
+			return SignalFacts(7, 10);
 		case Signal.SIGFPE:
-			return SignalFacts("SIGFPE", 8, 8, SignalAction.Core, "floating-point exception");
+			return SignalFacts(8, 8);
 		case Signal.SIGKILL:
-			return SignalFacts("SIGKILL", 9, 9, SignalAction.Terminate, "kill signal", catchable = false);
+			return SignalFacts(9, 9);
 		case Signal.SIGUSR1:
-			return SignalFacts("SIGUSR1", 10, 30, SignalAction.Terminate, "user-defined signal 1");
+			return SignalFacts(10, 30);
 		case Signal.SIGSEGV:
-			return SignalFacts("SIGSEGV", 11, 11, SignalAction.Core, "segmentation fault");
+			return SignalFacts(11, 11);
 		case Signal.SIGUSR2:
-			return SignalFacts("SIGUSR2", 12, 31, SignalAction.Terminate, "user-defined signal 2");
+			return SignalFacts(12, 31);
 		case Signal.SIGPIPE:
-			return SignalFacts("SIGPIPE", 13, 13, SignalAction.Terminate, "broken pipe");
+			return SignalFacts(13, 13);
 		case Signal.SIGALRM:
-			return SignalFacts("SIGALRM", 14, 14, SignalAction.Terminate, "alarm clock");
+			return SignalFacts(14, 14);
 		case Signal.SIGTERM:
-			return SignalFacts("SIGTERM", 15, 15, SignalAction.Terminate, "termination signal");
+			return SignalFacts(15, 15);
 		case Signal.SIGCHLD:
-			return SignalFacts("SIGCHLD", 17, 20, SignalAction.Ignore, "child stopped or terminated");
+			return SignalFacts(17, 20, isEnd = false);
 		case Signal.SIGCONT:
-			return SignalFacts("SIGCONT", 18, 19, SignalAction.Continue, "continue if stopped");
+			return SignalFacts(18, 19, isEnd = false);
 		case Signal.SIGSTOP:
-			return SignalFacts("SIGSTOP", 19, 17, SignalAction.Stop, "stop process", catchable = false);
+			return SignalFacts(19, 17, isEnd = false);
 		case Signal.SIGTSTP:
-			return SignalFacts("SIGTSTP", 20, 18, SignalAction.Stop, "stop typed at terminal");
+			return SignalFacts(20, 18, isEnd = false);
 		case Signal.SIGTTIN:
-			return SignalFacts("SIGTTIN", 21, 21, SignalAction.Stop, "terminal input for background process");
+			return SignalFacts(21, 21, isEnd = false);
 		case Signal.SIGTTOU:
-			return SignalFacts("SIGTTOU", 22, 22, SignalAction.Stop, "terminal output for background process");
+			return SignalFacts(22, 22, isEnd = false);
 		case Signal.SIGURG:
-			return SignalFacts("SIGURG", 23, 16, SignalAction.Ignore, "urgent condition on socket");
+			return SignalFacts(23, 16, isEnd = false);
 		case Signal.SIGXCPU:
-			return SignalFacts("SIGXCPU", 24, 24, SignalAction.Core, "CPU time limit exceeded");
+			return SignalFacts(24, 24);
 		case Signal.SIGXFSZ:
-			return SignalFacts("SIGXFSZ", 25, 25, SignalAction.Core, "file size limit exceeded");
+			return SignalFacts(25, 25);
 		case Signal.SIGVTALRM:
-			return SignalFacts("SIGVTALRM", 26, 26, SignalAction.Terminate, "virtual alarm clock");
+			return SignalFacts(26, 26);
 		case Signal.SIGPROF:
-			return SignalFacts("SIGPROF", 27, 27, SignalAction.Terminate, "profiling timer expired");
+			return SignalFacts(27, 27);
 		case Signal.SIGWINCH:
-			return SignalFacts("SIGWINCH", 28, 28, SignalAction.Ignore, "window resize signal");
-	}
-}
-
-/// The number of `sig` on `os`. A system without signals gets the number of Linux.
-@realtime i32 signalNumberForOS(TargetOS os, Signal sig) {
-	SignalFacts facts = signalFacts(sig);
-	switch (os) {
-		case TargetOS.MacOS, TargetOS.IOS, TargetOS.IPadOS:
-			return facts.apple;
-		case TargetOS.Linux, TargetOS.Android, TargetOS.Windows, TargetOS.Web:
-			return facts.linux;
+			return SignalFacts(28, 28, isEnd = false);
 	}
 }
 
 /// The number of `sig` on the system that this is built for, or 0 if that has no signals.
 @realtime i32 hostSignalNumber(Signal sig) {
-	return platformFacts(currentTargetOS()).isPosix ? signalNumberForOS(currentTargetOS(), sig) : 0;
+	switch (currentTargetOS()) {
+		case TargetOS.MacOS, TargetOS.IOS, TargetOS.IPadOS:
+			return signalFacts(sig).apple;
+		case TargetOS.Linux, TargetOS.Android:
+			return signalFacts(sig).linux;
+		case TargetOS.Windows, TargetOS.Web:
+			return 0;
+	}
 }

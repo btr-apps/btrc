@@ -29,6 +29,7 @@ from manifests import manifest, tables
 
 TOOL = r"""import Library.Core.Concurrency.Task;
 import Library.Core.Memory.Runtime;
+import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.{Duration, Stopwatch};
 import Library.Core.Time.Clock;
 import Library.System.Directory;
@@ -234,10 +235,24 @@ void run(string command, string a, string b) {
 		ProcessSnapshot now = ProcessMetrics.sample();
 		Console.print(f"{mapped} {now.rssBytes} {now.peakRSSBytes}");
 	} else if (command == "mixed") {
+		if (a == "thread") {
+			ConsoleOutput.useThread();
+			for (i64 i = 0; i < 30000; i += 1) { Console.print(i); }
+		}
 		Console.print("one");
 		Stdio.writeStdout("two\n");
 		Console.print("three");
 		Stdio.writeStderr("");
+	} else if (command == "shared") {
+		if (b == "thread") { ConsoleOutput.useThread(); }
+		Console.print("one");
+		ChildProcess child = Process.spawn("/bin/sh", ["-c", a]);
+		try {
+			child.wait();
+		} finally {
+			child.close();
+		}
+		Console.print("three");
 	} else if (command == "read") {
 		string text = Stdio.readStdin(i64(a.parseI64() || 0));
 		while (!text.isEmpty) {
@@ -714,6 +729,12 @@ class TestSystemProcess(unittest.TestCase):
 
     def test_console_and_stdio_keep_their_order(self):
         self.assertEqual(self.run_tool("mixed", ""), "one\ntwo\nthree")
+        # With a window a thread writes what `Console` prints.
+        self.assertEqual(self.run_tool("mixed", "thread").splitlines(), [*map(str, range(30000)), "one", "two", "three"])
+
+    def test_a_child_writes_after_what_was_printed_before_it(self):
+        self.assertEqual(self.run_tool("shared", "echo two"), "one\ntwo\nthree")
+        self.assertEqual(self.run_tool("shared", "echo two", "thread"), "one\ntwo\nthree")
 
     def test_a_character_that_arrives_in_parts_is_read_whole(self):
         child = self.start("read", "4096", stdin=subprocess.PIPE)

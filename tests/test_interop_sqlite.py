@@ -6,10 +6,10 @@ from __future__ import annotations
 import os
 import subprocess
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import manifests
+import native_sdks
 from native_macos import live_macos
 from test_interop_safety import ROOT, Interop
 
@@ -113,7 +113,6 @@ class LikeSqlite(Interop):
 class Sqlite(Interop):
     """The Mac's sqlite3. This is all that its author writes: which functions, and what the header doesn't say of them."""
 
-    SDK = Path("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")  # that of `nix develop` has no sqlite3.h
     MANIFEST = """
 [[native.libraries]]
 system = "sqlite3"
@@ -185,13 +184,13 @@ void fill(SqliteRow row, sqlite3 db) {
 		body[2] = 7;
 		sqlite3_bind_text(insert, 1, "zwei é");
 		sqlite3_bind_blob(insert, 2, body);
-		body[1] = 1;
-		Console.print(sqlite3_step(insert) == SQLITE_DONE());
 		try {
 			sqlite3_bind_text(insert, 9, "too many");
 		} catch (PlatformError error) {
 			Console.print(error.message());
 		}
+		body[1] = 1;
+		Console.print(sqlite3_step(insert) == SQLITE_DONE());
 	}
 	sqlite3_stmt? select = sqlite3_prepare_v2(db, "SELECT title, body, NULL FROM notes");
 	if (select != null) {
@@ -202,7 +201,7 @@ void fill(SqliteRow row, sqlite3 db) {
 			Console.print(f"{title}, {none}, {body.length} bytes: {body[0]} {body[1]} {body[2]}");
 		}
 	}
-	sqlite3_exec(row, db, "SELECT title, NULL AS nothing, length(body) AS size FROM notes");
+	sqlite3_exec(row, db, "SELECT title, NULL AS none, length(body) AS size FROM notes");
 	try {
 		sqlite3_prepare_v2(db, "SELECT * FROM missing");
 	} catch (PlatformError error) {
@@ -225,20 +224,20 @@ void main() {
 
     @live_macos
     def test_open_exec_prepare_bind_step_and_read(self):
-        if not (self.SDK / "usr" / "include" / "sqlite3.h").is_file():
-            self.skipTest(f"no sqlite3.h in {self.SDK}")
+        sdk = native_sdks.apple(self, "macosx")  # that of `nix develop` has no sqlite3.h
+        compiler = native_sdks._script(self.folder / "cc", sdk.compiler)
         package = self.folder / "Notes"
         package.mkdir()
         core = {"Library.Core": manifests.CORE}
         (package / "btrc.toml").write_text(manifests.manifest("Notes", folders=core) + self.MANIFEST)
         (package / "Program.btrc").write_text(self.PROGRAM)
-        with mock.patch.dict(os.environ, SDKROOT=str(self.SDK)):
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.root), BTRC_CC=compiler):
             result = build.build(package, self.folder / "store", language=ROOT / "spec")
         self.assertEqual([], result.diagnostics)
         ran = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60)
         self.assertEqual([
-            "true", "sqlite3_bind_text: column index out of range (code 25)", "zwei é, null, 3 bytes: 0 255 7",
-            "title = zwei é", "nothing = null", "size = 3", "sqlite3_prepare_v2: no such table: missing (code 1)",
+            "sqlite3_bind_text: column index out of range (code 25)", "true", "zwei é, null, 3 bytes: 0 255 7",
+            "title = zwei é", "none = null", "size = 3", "sqlite3_prepare_v2: no such table: missing (code 1)",
             "sqlite3_open: unable to open database file (code 14)"], ran.stdout.splitlines())
         self.assertEqual((0, ""), (ran.returncode, ran.stderr))
 

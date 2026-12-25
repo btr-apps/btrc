@@ -1,8 +1,8 @@
 //! Folders on Windows: their names, making and removing them, and the current one.
 
+import Library.Interop.Windows.Raw;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
-import Library.Interop.Windows.Win32;
 import Library.System.Directory;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
@@ -29,7 +29,7 @@ void platformCreateDirectory(string path, u32 mode) {
 
 void platformRemoveDirectory(string path) {
 	try {
-		removeDirectory(path);
+		RemoveDirectoryW(widePath(path));
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
