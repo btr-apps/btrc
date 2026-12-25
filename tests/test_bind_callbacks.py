@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, bind_emit, build, conventions, loader  # noqa: E402
+from btrc import bind_classify, bind_emit, build, conventions, loader  # noqa: E402
+from header_text import HeaderReader  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
 
@@ -486,7 +487,7 @@ class BindCallbackTests(unittest.TestCase):
         signed_t = frozenset(n for n, (lo, _) in tr.items() if lo < 0)
         byte_t = frozenset(n for n, (lo, hi) in tr.items() if lo >= -128 and hi <= 255)
         reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
-        rw = bind_c.CReader(convs["windows"], type_ranges=tr)
+        rw = HeaderReader(convs["windows"], type_ranges=tr)
         rw.read_text(
             "typedef const WCHAR *LPCWSTR;\n"
             "typedef UINT_PTR SOCKET;\n"
@@ -706,7 +707,7 @@ class BindCallbackTests(unittest.TestCase):
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
-        rp = bind_c.CReader(convs["posix"], type_ranges=tr)
+        rp = HeaderReader(convs["posix"], type_ranges=tr)
         rp.read_text(
             "typedef struct __file FILE;\n"
             "typedef FILE *my_file_t;\n"
@@ -869,7 +870,7 @@ class BindCallbackTests(unittest.TestCase):
               "retain": "objc_retain", "release": "objc_release", "outRetain": "true",
               "noAggregate": "true", "rawType": "Address<u8>", "cType": "id", "unify": "true"},
              *apple_c.handles], apple_c.rules)
-        r1 = bind_c.CReader(unified, type_ranges=tr)
+        r1 = HeaderReader(unified, type_ranges=tr)
         r1.read_text(objc_hdr, "ui.h")
         self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
         self.assertIn("NSView.applyLevel:", r1.unit.functions)
@@ -893,7 +894,7 @@ class BindCallbackTests(unittest.TestCase):
             "handle-c-type": "const struct sockaddr *"}]}
         self.assertEqual(manifest.errors("", {"native": {"bindings": [entry]}}, lang, LANGUAGE), [])
         aug, _ = bind_cb.prepare_convention(posix_c, entry, surf)
-        r2 = bind_c.CReader(aug, type_ranges=tr)
+        r2 = HeaderReader(aug, type_ranges=tr)
         r2.read_text(c_hdr, "un.h")
         clf2 = bind_classify.Classifier(
             "Un.Raw", aug, surf, r2.unit, reserved, {}, byte_t, int_t, signed_t, tr)

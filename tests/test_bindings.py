@@ -14,7 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
+from header_text import HeaderReader  # noqa: E402
+from btrc import bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
 
@@ -84,7 +85,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) - 5", {}, cw, cr, dq))
 
         # 2. C base family: text, named buffer, out-scalar tuple, `restrict`, `[]`, multi-decl struct, bad enum/2D array.
-        rc = bind_c.CReader(self.convs["c"], type_ranges=self.type_ranges)
+        rc = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         rc.read_text(
             "#define in(x) ((x) + 1)\n"
             "typedef struct _OVERLAPPED { int a; } OVERLAPPED, *LPOVERLAPPED;\n"
@@ -185,7 +186,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 self._classify_emit("c", rc.unit, [bad_sym], [("m.h", False)], ov)
 
         # 3. POSIX family: unnamed buffer pair, pipe out-array, ssize_t + out-param preserves count, global FILE* refused.
-        rp = bind_c.CReader(self.convs["posix"], type_ranges=self.type_ranges)
+        rp = HeaderReader(self.convs["posix"], type_ranges=self.type_ranges)
         rp.read_text(
             "pid_t getpid(void);\n"
             "int dup(int oldfd);\n"
@@ -221,7 +222,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 self._classify_emit("posix", rp.unit, [bad_p], [("stdio.h", True)], ov)
 
         # 4. Apple family: CFRetain owned, ObjC prefix-only ownership (`stringWithCopy:` borrowed!), `_Nullable` in nonnull.
-        ra = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
+        ra = HeaderReader(self.convs["apple"], type_ranges=self.type_ranges)
         ra.read_text(
             "CF_ASSUME_NONNULL_BEGIN\n"
             "typedef uint32_t MyLen32;\n"
@@ -445,7 +446,7 @@ class BindingGeneratorTests(unittest.TestCase):
                                     [("IOKit/IOKitLib.h", True)], bad_ov)
 
         # 5. Windows SAL & UTF-16 rejections: unmatched, shared, self-ref, pointer/float len, struct buf, LPCWSTR, etc.
-        rw = bind_c.CReader(self.convs["windows"], type_ranges=self.type_ranges)
+        rw = HeaderReader(self.convs["windows"], type_ranges=self.type_ranges)
         rw.read_text(
             "struct BigW { int x[16]; };\n"
             "HRESULT WINAPI FixedWrite(_Out_writes_(16) BYTE *buf);\n"
@@ -567,7 +568,7 @@ class BindingGeneratorTests(unittest.TestCase):
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("android", bad_j_unit, ["X.BIG"], [("x.jar", False)])
         # Verify status = "nullErrno" and `status = "errno"` preserve return values (respecting `consumes`).
-        ra_ne = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
+        ra_ne = HeaderReader(self.convs["apple"], type_ranges=self.type_ranges)
         ra_ne.read_text("CFStringRef open_with_out(const char *p, int *out);\nint open_fd(const char *p);\n")
         _, s_ne = self._classify_emit("apple", ra_ne.unit, ["open_with_out", "open_fd"], [("m.h", False)],
                                       {"open_with_out": {"status": "nullErrno"}, "open_fd": {"status": "errno"}})
@@ -949,7 +950,7 @@ class BindingGeneratorTests(unittest.TestCase):
 
     def test_glibc_enum_identity_macro_preserved(self):
         """Glibc `enum { FOO = 0x4000, #define FOO FOO };` must keep enumerator constants while `#define X 1; #define X X` clears prior macros."""
-        r = bind_c.CReader(self.convs["posix"], type_ranges=self.type_ranges)
+        r = HeaderReader(self.convs["posix"], type_ranges=self.type_ranges)
         r.read_text(
             "enum {\n"
             "    MSG_NOSIGNAL = 0x4000,\n"
@@ -971,7 +972,7 @@ class BindingGeneratorTests(unittest.TestCase):
 
     def test_by_value_record_classification_and_emit(self):
         from btrc import bind_cb
-        r = bind_c.CReader(self.convs["c"], type_ranges=self.type_ranges)
+        r = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         r.read_text("typedef struct { double x; double y; } Pt;\nstruct Sz { int w; int h; };\n"
                     "Pt move_pt(Pt a, struct Sz s);\n")
         cfg = {"records": [

@@ -20,9 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import manifests  # noqa: E402
+from header_text import HeaderReader  # noqa: E402
 from test_bindings_tags import Bindings  # noqa: E402
 
-from btrc import bind_c, bind_pp, build, conventions, loader, templates  # noqa: E402
+from btrc import bind_pp, build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -799,7 +800,7 @@ class WhatTheCompilerSees(Interop):
 
     def test_an_enum_that_has_a_type_and_no_name(self):
         """Apple declares the error codes of its Security library and the codes of CoreAudio this way."""
-        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
+        reader = HeaderReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
         reader.read_text("typedef int OSStatus;\nCF_ENUM(OSStatus)\n{\n    errSecSuccess = 0,\n    errSecExpired = -67818,\n};\n"
                          "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n"
                          "typedef unsigned int UInt32;\nCF_ENUM(UInt32) { kOutput = 'auou', kNext };\nenum : UInt32 { kPlain = 'dflt' };\n")

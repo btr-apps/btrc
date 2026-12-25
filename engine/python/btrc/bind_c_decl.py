@@ -4,6 +4,7 @@ A declaration has a base type and then names, and each name's type is what C wri
 `*`, `[` or `(`. The words of the language come from the `syntax` tables in spec/conventions.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
 from .bind_eval import C_TOKEN
@@ -280,7 +281,7 @@ class Grammar:
                 self.pos += 1
                 continue
             base = self.base(said)
-            names = self.names(base, said)
+            names = [*self.names(base, said)]
             self.take(";")
             if base.made is not None and base.made.kind != "choice_set" and not names:
                 names = [Named("", [], said, (0, 0))]  # `union { int a; };`, whose fields bind_rules.fields_of has
@@ -288,9 +289,8 @@ class Grammar:
         self.pos += 1
         return fields
 
-    def names(self, base: Base, said: dict) -> list[Named]:
-        """The names of a declaration, up to what ends it."""
-        found = []
+    def names(self, base: Base, said: dict) -> Iterator[Named]:
+        """The names of a declaration, up to what ends it. Each one can be known before the next is read."""
         while self.toks[self.pos] not in (";", "{", "}"):
             start, own = self.pos, dict(said)
             name, shape = self.declarator(own)
@@ -301,11 +301,12 @@ class Grammar:
             if self.toks[self.pos] == "=":
                 self.pos += 1
                 each.value = self.until(",", ";")
-            found.append(each)
+            if self.toks[self.pos] not in (",", ";", "{"):  # something else about this name
+                self.take(";")
+            yield each
             if self.toks[self.pos] != ",":
                 break
             self.pos += 1
-        return found
 
     def _is_type(self, name: str) -> bool:
         return name in self.kinds or name in self.conv.type_maps or name in self.unit.types or name in self.objc_types

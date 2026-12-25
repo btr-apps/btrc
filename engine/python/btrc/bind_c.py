@@ -26,16 +26,6 @@ class CReader(Grammar):
         self._casts = self.cast_words, self.cast_ranges, drop, conv.syntax_set("size_op"), conv.char_unsigned
         self._const_macros = {rule["macro"]: rule["type"] for rule in conv.rules_of("const_macro")}
 
-    def read_text(self, text: str, logical: str = "<memory>", names: list[str] | None = None) -> CReader:
-        """Reads a header with the values of the macros in `names`, or of all that take no parameters."""
-        is_c = self.conv.syntax_union(*OBJC).isdisjoint(bind_eval.C_TOKEN.findall(text))
-        source = partial(bind_pp.Source, self.conv, language="c" if is_c else "objective-c", logical=logical)
-        if names is None:
-            known, macros = source("").macros, source(text).macros
-            names = [name for name, macro in macros.items()
-                     if macro[0] is None and macro[2] and macro != known.get(name)]
-        return self.read(source(text, names), logical)
-
     def read(self, source: bind_pp.Source, logical: str = "") -> CReader:
         if source.error:
             raise (MissingHeader if MISSING.search(source.error) else BindingError)("E0144", source.error)
@@ -103,13 +93,8 @@ class CReader(Grammar):
     def _declaration(self, said: dict) -> None:
         if self.toks[self.pos] == ";":  # `_Static_assert(...);`
             return
-        base = self.base(said)
-        names = self.names(base, said)
-        if self.toks[self.pos] == "{" and names and names[-1].shape and names[-1].shape[0][0] == "(":
-            self.pos = self.close()
-        else:
-            self.take(";")
-        for each in names:
+        base, each = self.base(said), None
+        for each in self.names(base, said):
             if "named" in each.said:
                 self._name_type(base, each)
             elif each.shape and each.shape[0][0] == "(":
@@ -117,6 +102,10 @@ class CReader(Grammar):
                 self.know(functions, each.name, declared_again(functions.get(each.name), self.function(base, each)))
             elif all(part[0] == "*" for part in each.shape):
                 self._variable(base, each)
+        if self.toks[self.pos] == "{" and each is not None and each.shape and each.shape[0][0] == "(":
+            self.pos = self.close()
+        else:
+            self.take(";")
 
     def know(self, table: dict, name: str, what: object, tag: str = "") -> None:
         if table.get(name) != what:
