@@ -187,7 +187,7 @@ class StreamRoute {
 /// ```
 ///
 /// Changes that all have to arrive, such as notes, go through an `SPSCRing`: the app keeps its writer and the callback gets its
-/// reader. An `AudioRing` does that for sound, and a `BankSwitch` for something bigger that is replaced as a whole.
+/// reader. An `AudioRing` does that for sound, and a `PlanSwitch` for something bigger that is replaced as a whole.
 public class AudioStream {
 	IAudioDeviceBackend backend;
 	AudioStreamConfig config;

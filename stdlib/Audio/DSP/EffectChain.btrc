@@ -1,4 +1,4 @@
-//! EffectChain: audio processors one after the other, edited while they play.
+//! EffectChain: audio processors one after the other, which an audio thread runs while the app edits them.
 //! ```btrc
 //! import Library.Audio.DSP.EffectChain;
 //! import Library.Audio.DSP.Effects;
@@ -9,203 +9,135 @@
 //! 	gain.parameters[GAIN_PARAM_GAIN_DB] = 6.0206;
 //! 	chain.add(gain);
 //! 	chain.prepare(48000.0, 64);
+//! 	EffectChainPlayer player = chain.takePlayer();
 //! 	MemoryRange<f32> left = MemoryRange.allocate<f32>(4);
 //! 	MemoryRange<f32> right = MemoryRange.allocate<f32>(4);
 //! 	left[0] = 0.25;
 //! 	right[0] = 0.25;
-//! 	chain.processBlock(left, right, 4);
+//! 	player.processBlock(left, right, 4);
 //! 	Console.print(left[0] > 0.49 && left[0] < 0.51); // => true
 //! }
 //! ```
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.GraphPlan;
+import Library.Audio.DSP.SignalGraph;
 import Library.Audio.Realtime.PlanSwitch;
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
+import Library.Core.Concurrency.Atomic;
 
-/// A processor in a chain, for the audio thread. Nothing in it is replaced; the bypass switch is set by any thread.
-class PlanStage {
-	Handle<IAudioProcessor> handle;
-	Atomic<bool> bypassed;
-	/// `null` while the chain has no sample rate.
-	IAudioProcessorState? state;
-
-	PlanStage(Handle<IAudioProcessor> handle, Atomic<bool> bypassed, IAudioProcessorState? state) {
-		self.handle = handle;
-		self.bypassed = bypassed;
-		self.state = state;
-	}
-}
-
-/// The stages an audio thread runs, in order.
-class ChainPlan {
-	Vector<PlanStage> stages;
-	/// The longest block that every stage takes, or 0 while the chain has no sample rate and lets the sound through.
-	i64 blockFrames;
-	/// Room for a piece of a longer block.
-	MemoryRange<f32> pieceL;
-	MemoryRange<f32> pieceR;
-
-	ChainPlan(Vector<PlanStage> stages, i64 blockFrames) {
-		self.stages = stages;
-		self.blockFrames = blockFrames;
-		self.pieceL = MemoryRange.allocate<f32>(blockFrames);
-		self.pieceR = MemoryRange.allocate<f32>(blockFrames);
-	}
-
-	@dsp PlanStage? find(Handle<IAudioProcessor> handle) {
-		Vector<PlanStage> list = self.stages;
-		for (i64 i = 0; i < list.length; i += 1) {
-			PlanStage stage = list[i];
-			if (stage.handle == handle) {
-				return stage;
-			}
-		}
-		return null;
-	}
-
-	@dsp bool setBypassed(Handle<IAudioProcessor> handle, bool bypassed) {
-		PlanStage? stage = self.find(handle);
-		if (stage == null) {
-			return false;
-		}
-		stage.bypassed.set(bypassed);
-		return true;
-	}
-
-	@dsp bool isBypassed(Handle<IAudioProcessor> handle) {
-		PlanStage? stage = self.find(handle);
-		return stage != null && stage.bypassed.get();
-	}
-
-	@dsp void run(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames, bool startOver) {
-		if (startOver) {
-			Vector<PlanStage> list = self.stages;
-			for (i64 i = 0; i < list.length; i += 1) {
-				list[i].state?.reset();
-			}
-		}
-		if (frames <= self.blockFrames) {
-			self.runStages(left, right, frames);
-			return;
-		}
-		i64 done = 0;
-		while (done < frames) {
-			i64 n = Math.min(frames - done, self.blockFrames);
-			if (n <= 0) {
-				return;
-			}
-			self.pieceL.tryCopyRange(0, left, done, n);
-			self.pieceR.tryCopyRange(0, right, done, n);
-			self.runStages(self.pieceL, self.pieceR, n);
-			left.tryCopyRange(done, self.pieceL, 0, n);
-			right.tryCopyRange(done, self.pieceR, 0, n);
-			done += n;
-		}
-	}
-
-	@dsp private void runStages(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		Vector<PlanStage> list = self.stages;
-		for (i64 i = 0; i < list.length; i += 1) {
-			PlanStage stage = list[i];
-			if (!stage.bypassed.get()) {
-				stage.state?.processBlock(left, right, frames);
-			}
-		}
-	}
-}
-
-/// A processor in a chain. Control thread only; the audio thread has a `PlanStage` for it.
+/// A processor in a chain.
 class ChainStage {
-	Handle<IAudioProcessor> handle;
-	IAudioProcessor processor;
-	Atomic<bool> bypassed;
-	/// What plays the processor here, or `null` until the chain is prepared.
-	IAudioProcessorState? state = null;
-	/// The longest block `state` was made for.
-	i64 stateFrames = 0;
+	Handle<IAudioProcessor> handle = Handle<IAudioProcessor>();
+	const IAudioProcessor processor;
+	bool isBypassed = false;
+	/// The node that runs it, or `null` until the chain is prepared.
+	SignalNode? node = null;
 
-	ChainStage(Handle<IAudioProcessor> handle, IAudioProcessor processor) {
-		self.handle = handle;
+	ChainStage(IAudioProcessor processor) {
 		self.processor = processor;
-		self.bypassed = Atomic<bool>(false);
+	}
+}
+
+/// The graph of a chain at one sample rate: an input, the stages in a row, and the output.
+class ChainGraph {
+	const SignalGraph graph;
+	const SignalNode input;
+	const SignalNode output;
+
+	ChainGraph(f64 sampleRate, i64 maxBlockSize) {
+		SignalGraph graph = SignalGraph(sampleRate);
+		graph.prepare(maxBlockSize);
+		self.graph = graph;
+		self.input = graph.addLiveInput();
+		self.output = graph.addOutputNode();
+	}
+
+	/// Connects the nodes of `stages` in their order, in place of the connections before.
+	void connect(Vector<ChainStage> stages) {
+		SignalNode last = self.input;
+		for stage in stages {
+			SignalNode? node = stage.node;
+			if (node != null) {
+				self.graph.feedOnly(last, node);
+				last = node;
+			}
+		}
+		self.graph.feedOnly(last, self.output);
 	}
 }
 
 /// Ordered serial chain of pluggable `IAudioProcessor` stages backed by generational `HandleTable` handles.
 ///
-/// One control thread adds, removes and prepares stages while an audio thread runs the chain: an edit takes effect in between
-/// two blocks, and the stages that were there keep their state. Everything marked `@dsp` may be called on the audio thread.
-/// Sound passes through unchanged until `prepare` is called, because no stage can run without a sample rate.
+/// One control thread adds, removes and prepares stages while the chain's player runs them on an audio thread: an edit takes
+/// effect in between two blocks, and the stages that were there keep their state. Sound passes through unchanged until
+/// `prepare` is called, because no stage can run without a sample rate.
 public class EffectChain {
-	HandleTable<IAudioProcessor> table;
-	Vector<ChainStage> activeStages;
-	f64 preparedRate = 0.0;
-	i64 preparedBlock = 0;
-	PlanSwitch<ChainPlan> plans;
-	Atomic<bool> resetAsked;
+	const HandleTable<IAudioProcessor> table = HandleTable<IAudioProcessor>(8);
+	const Vector<ChainStage> stages = Vector<ChainStage>();
+	ChainGraph? graph = null;
+	const PlanSwitch<GraphPlan> plans = PlanSwitch<GraphPlan>();
+	const Atomic<bool> resetAsked = Atomic<bool>(false);
 
-	public EffectChain() {
-		self.table = HandleTable<IAudioProcessor>(8);
-		self.activeStages = Vector<ChainStage>();
-		self.plans = PlanSwitch<ChainPlan>();
-		self.resetAsked = Atomic<bool>(false);
-		self.publish();
-	}
+	public EffectChain() {}
 
 	/// Number of live stages in the chain.
-	@inline @range(min = 0) public i64 length { get => self.activeStages.length; }
+	@inline @range(min = 0) public i64 length { get => self.stages.length; }
 
-	/// Gives the audio thread the stages as they are now. Call it after each edit.
+	/// Gives the player the stages as they are now, if the chain is prepared.
 	private void publish() {
-		self.plans.noteEdit();
-		self.plans.rebuild(() => self.compile());
-	}
-
-	private ChainPlan compile() {
-		i64 frames = self.preparedBlock;
-		Vector<PlanStage> planned = Vector<PlanStage>(self.activeStages.length);
-		for stage in self.activeStages {
-			frames = Math.min(frames, stage.stateFrames);
-			planned.push(PlanStage(stage.handle, stage.bypassed, stage.state));
+		ChainGraph? graph = self.graph;
+		if (graph != null) {
+			graph.connect(self.stages);
+			self.plans.publish(graph.graph.compile());
 		}
-		return ChainPlan(planned, frames);
 	}
 
 	/// Appends `processor` to the end of the chain and returns its generational handle.
 	public Handle<IAudioProcessor> add(IAudioProcessor processor) {
-		ChainStage stage = ChainStage(self.table.insert(processor), processor);
-		if (self.preparedBlock > 0) {
-			try {
-				// Made again when the chain is prepared for another rate meanwhile.
-				stage.state = self.plans.whole(() => processor.newState(self.preparedRate, self.preparedBlock));
-			} catch (IError refused) {
-				self.table.remove(stage.handle);
-				throw refused;
-			}
-			stage.stateFrames = self.preparedBlock;
+		ChainStage stage = ChainStage(processor);
+		// Asked for its state before it's in the chain, so that a processor that can't run at this rate never gets there. It can
+		// prepare the chain for another rate meanwhile, and is asked again then.
+		ChainGraph? graph = null;
+		while (graph !== self.graph) {
+			graph = self.graph;
+			stage.node = graph == null ? null : graph.graph.addProcessorNode(processor);
 		}
-		self.activeStages.push(stage);
+		stage.handle = self.table.insert(processor);
+		self.stages.push(stage);
 		self.publish();
 		return stage.handle;
 	}
 
 	/// Removes stage `handle`, invalidating its handle and compacting execution order.
 	public bool remove(Handle<IAudioProcessor> handle) {
-		if (self.table.remove(handle) == null) {
+		i64 place = self.placeOf(handle);
+		if (place < 0) {
 			return false;
 		}
-		for (i64 i = 0; i < self.activeStages.length; i += 1) {
-			if (self.activeStages[i].handle == handle) {
-				// The processor can end here, and its destructor can edit the chain, so this looks at no other stage.
-				self.activeStages.removeAt(i);
-				break;
-			}
+		// Both end with this function, because the destructor of the processor can edit the chain.
+		ChainStage removed = self.stages[place];
+		IAudioProcessor? processor = self.table.remove(handle);
+		self.stages.removeAt(place);
+		SignalNode? node = removed.node;
+		ChainGraph? graph = self.graph;
+		if (graph != null && node != null) {
+			graph.graph.removeNode(node.handle);
 		}
 		self.publish();
 		return true;
+	}
+
+	/// The place of a live stage, or -1.
+	private i64 placeOf(Handle<IAudioProcessor> handle) {
+		for (i64 i = 0; i < self.stages.length; i += 1) {
+			if (self.stages[i].handle == handle) {
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	/// Whether `handle` refers to a live stage in this chain.
@@ -224,26 +156,25 @@ public class EffectChain {
 		return self.get(handle);
 	}
 
-	/// Sets bypass state for live stage `handle` without allocating (`@dsp`).
-	@dsp public bool setBypassed(Handle<IAudioProcessor> handle, bool bypassed) {
-		i64? pin = self.plans.enter();
-		if (pin == null) {
+	/// Lets the sound pass by live stage `handle`, or through it again, from the next block on. Returns false for a stale handle.
+	public bool setBypassed(Handle<IAudioProcessor> handle, bool bypassed) {
+		i64 place = self.placeOf(handle);
+		if (place < 0) {
 			return false;
 		}
-		bool found = self.plans.plan(pin)?.setBypassed(handle, bypassed) == true;
-		self.plans.leave(pin);
-		return found;
+		ChainStage stage = self.stages[place];
+		stage.isBypassed = bypassed;
+		SignalNode? node = stage.node;
+		if (node != null) {
+			node.bypassed.set(bypassed);
+		}
+		return true;
 	}
 
-	/// Whether live stage `handle` is currently bypassed (`@dsp`).
-	@dsp public bool isBypassed(Handle<IAudioProcessor> handle) {
-		i64? pin = self.plans.enter();
-		if (pin == null) {
-			return false;
-		}
-		bool bypassed = self.plans.plan(pin)?.isBypassed(handle) == true;
-		self.plans.leave(pin);
-		return bypassed;
+	/// Whether live stage `handle` is currently bypassed.
+	public bool isBypassed(Handle<IAudioProcessor> handle) {
+		i64 place = self.placeOf(handle);
+		return place >= 0 && self.stages[place].isBypassed;
 	}
 
 	/// Gets the chain ready for blocks of up to `maxBlockSize` at `sampleRate`; longer blocks reach the stages in pieces. The stages
@@ -253,41 +184,100 @@ public class EffectChain {
 		if (maxBlockSize <= 0) {
 			throw InvalidArgumentError("EffectChain.prepare: maxBlockSize must be positive");
 		}
-		if (sampleRate != self.preparedRate) {
-			// All of them first, so that a processor that can't run at this rate leaves the chain as it is.
-			Vector<IAudioProcessorState> states = self.plans.whole(() => {
-				Vector<IAudioProcessorState> made = Vector<IAudioProcessorState>(self.activeStages.length);
-				for stage in self.activeStages {
-					made.push(stage.processor.newState(sampleRate, maxBlockSize));
-				}
-				return made;
-			});
-			for (i64 i = 0; i < states.length; i += 1) {
-				self.activeStages[i].state = states[i];
-				self.activeStages[i].stateFrames = maxBlockSize;
+		ChainGraph? graph = self.graph;
+		if (graph != null && graph.graph.sampleRate == sampleRate) {
+			graph.graph.prepare(maxBlockSize);
+			self.publish();
+			return;
+		}
+		ChainGraph fresh = ChainGraph(sampleRate, maxBlockSize);
+		// All of them first, so that a processor that can't run at this rate leaves the chain as it is. From the start again when
+		// one of them edits the chain meanwhile.
+		Vector<ChainStage> asked = [];
+		Vector<SignalNode> nodes = [];
+		while (!sameStages(asked, self.stages)) {
+			asked = self.stages.clone();
+			nodes = [];
+			for stage in asked {
+				nodes.push(fresh.graph.addProcessorNode(stage.processor));
 			}
 		}
-		self.preparedRate = sampleRate;
-		self.preparedBlock = maxBlockSize;
+		for (i64 i = 0; i < asked.length; i += 1) {
+			nodes[i].bypassed.set(asked[i].isBypassed);
+			asked[i].node = nodes[i];
+		}
+		self.graph = fresh;
 		self.publish();
 	}
 
-	/// Clears the state of every stage before the next block (`@dsp`, zero allocations).
+	/// Clears the state of every stage before the next block.
+	public void reset() {
+		self.resetAsked.set(true);
+	}
+
+	/// Lets go of what the last edits removed, if the player has left it since. Each edit does that for the ones before it.
+	public void freeReplaced() {
+		self.plans.freeReplaced();
+	}
+
+	/// The end for the audio thread, which runs the stages. One at a time: throws `StateError` while an earlier player is still
+	/// there. The stages of a player that ended go on in the next one.
+	@exclusive public EffectChainPlayer takePlayer() {
+		EffectChainPlayer player = EffectChainPlayer(GraphReader(self.plans.takeReader()), self.resetAsked);
+		self.publish();
+		return player;
+	}
+}
+
+/// Whether two lists have the same stages in the same order.
+bool sameStages(Vector<ChainStage> one, Vector<ChainStage> other) {
+	bool same = one.length == other.length;
+	for (i64 i = 0; same && i < one.length; i += 1) {
+		same = one[i] === other[i];
+	}
+	return same;
+}
+
+/// The end of an `EffectChain` for the audio thread.
+public class EffectChainPlayer {
+	private const GraphReader plans;
+	private const Atomic<bool> resetAsked;
+
+	EffectChainPlayer(@exclusive GraphReader plans, Atomic<bool> resetAsked) {
+		self.plans = plans;
+		self.resetAsked = resetAsked;
+	}
+
+	/// Clears the state of every stage before the next block.
 	@dsp public void reset() {
 		self.resetAsked.set(true);
 	}
 
-	/// Processes `frames` stereo samples in-place through all non-bypassed stages (`@dsp`, zero allocations). One thread at a time
-	/// runs the chain: a second one that calls this meanwhile gets its samples back as they were.
+	/// Processes `frames` stereo samples in-place through all non-bypassed stages, without allocating.
 	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		i64 n = clampStereoFrames(left, right, frames);
-		if (n <= 0) {
+		i64 wanted = clampStereoFrames(left, right, frames);
+		GraphPlan? plan = self.plans.take();
+		if (plan == null) {
 			return;
 		}
-		i64? pin = self.plans.enterAlone();
-		if (pin != null) {
-			self.plans.plan(pin)?.run(left, right, n, self.resetAsked.trySet(true, false));
-			self.plans.leaveAlone(pin);
+		if (self.resetAsked.trySet(true, false)) {
+			plan.reset();
 		}
+		i64 done = 0;
+		while (done < wanted) {
+			i64 count = Math.min(wanted - done, plan.blockFrames);
+			NodePlayer? input = plan.take(plan.input);
+			if (input == null || count <= 0) {
+				break;
+			}
+			input.left.tryCopyRange(0, left, done, count);
+			input.right.tryCopyRange(0, right, done, count);
+			plan.put(plan.input, input);
+			plan.play(count);
+			left.tryCopyRange(done, plan.left, 0, count);
+			right.tryCopyRange(done, plan.right, 0, count);
+			done += count;
+		}
+		self.plans.put(plan);
 	}
 }
