@@ -2,6 +2,7 @@
 
 import Library.Core.Errors.HostErrors;
 import Library.Core.IError;
+import Library.Core.Memory.Memory;
 import Library.Core.String;
 
 /// The standard error base class carrying a message and an optional underlying cause.
@@ -18,9 +19,22 @@ public class Error implements IError {
 		return self.text;
 	}
 
-	/// Default handler called when an error escapes `main`.
+	/// What happens to an error that nothing catches. A program prints it. A library leaves its text for the C program that
+	/// called it, as much of it as fits, with a NUL after it.
 	public static void report(IError error) {
-		Console.printError(f"unhandled error: {error.message()}");
+		string text = error.message();
+		i64 room = Memory.read(Memory.own<i64>(OWN_ERROR), 0);
+		if (room == 0) {
+			Console.printError(f"unhandled error: {text}");
+			return;
+		}
+		i64 length = text.length < room ? text.length : room - 1;
+		while (length > 0 && length < text.length && (text.byteAt(length) & 0xC0) == 0x80) {
+			length -= 1; // not inside a character
+		}
+		Address<u8> place = Memory.offset(Memory.own<u8>(OWN_ERROR), 8);
+		Memory.move(place, text.start, length);
+		Memory.write(place, length, u8(0));
 	}
 }
 
@@ -97,12 +111,12 @@ public class ArithmeticError extends Error {
 
 /// Throws an `ArithmeticError` and gives nothing, like `throwOutside`: a checked division has only the comparison and the
 /// division in its callers.
-@send T divisionByZero<T>() {
+@send T divisionByZero<T : number>() {
 	throw ArithmeticError("division by zero");
 }
 
 /// The same for a checked remainder.
-@send T remainderByZero<T>() {
+@send T remainderByZero<T : number>() {
 	throw ArithmeticError("remainder by zero");
 }
 

@@ -191,21 +191,9 @@ f32x4 decodeVertexAttribute(const MemoryRange<u8> mem, i64 off, VertexFormat for
 		case VertexFormat.Unorm10_10_10_2:
 			u32 packed = Bytes.readU32LE(mem, off);
 			return f32x4(f32(packed & PACKED_10_MASK), f32((packed >> 10) & PACKED_10_MASK), f32((packed >> 20) & PACKED_10_MASK), f32(packed >> 30)) / f32x4(1023.0, 1023.0, 1023.0, 3.0);
-		case VertexFormat.Int:
+		case VertexFormat.Int, VertexFormat.Int2, VertexFormat.Int3, VertexFormat.Int4:
 			return integerToFloat(decodeIntegerAttribute(mem, off, format), true);
-		case VertexFormat.Int2:
-			return integerToFloat(decodeIntegerAttribute(mem, off, format), true);
-		case VertexFormat.Int3:
-			return integerToFloat(decodeIntegerAttribute(mem, off, format), true);
-		case VertexFormat.Int4:
-			return integerToFloat(decodeIntegerAttribute(mem, off, format), true);
-		case VertexFormat.Uint:
-			return integerToFloat(decodeIntegerAttribute(mem, off, format), false);
-		case VertexFormat.Uint2:
-			return integerToFloat(decodeIntegerAttribute(mem, off, format), false);
-		case VertexFormat.Uint3:
-			return integerToFloat(decodeIntegerAttribute(mem, off, format), false);
-		case VertexFormat.Uint4:
+		case VertexFormat.Uint, VertexFormat.Uint2, VertexFormat.Uint3, VertexFormat.Uint4:
 			return integerToFloat(decodeIntegerAttribute(mem, off, format), false);
 	}
 }

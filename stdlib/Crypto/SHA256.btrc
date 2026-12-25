@@ -28,6 +28,8 @@ public class SHA256 implements IDigest {
 	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
 	private u32[SHA256_ROUNDS] schedule = [0; SHA256_ROUNDS];
 	private u64 totalBytes = 0;
+	/// Whether the processor's own instructions work the blocks in. A test sets it to false for the other way.
+	bool usesInstructions = @hasInstructions(sha256);
 
 	/// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
 	public SHA256() {}
@@ -51,6 +53,10 @@ public class SHA256 implements IDigest {
 
 	/// Works the block in the first sixteen words of the schedule into the state.
 	private void compress() {
+		if (self.usesInstructions) {
+			self.compressOwn();
+			return;
+		}
 		for (i64 i = 16; i < SHA256_ROUNDS; i += 1) {
 			u32 early = self.schedule[i - 15];
 			u32 late = self.schedule[i - 2];
@@ -92,6 +98,62 @@ public class SHA256 implements IDigest {
 		self.state[7] += h;
 	}
 
+	/// The state after the block whose sixteen words are in `a, b, c, d`, with the processor's instructions.
+	@compiledFor(sha256) @inline private static (u32x4, u32x4) after(u32x4 abcd, u32x4 efgh, u32x4 a, u32x4 b, u32x4 c, u32x4 d) {
+		u32x4 first = abcd;
+		u32x4 second = efgh;
+		u32x4 w0 = a;
+		u32x4 w1 = b;
+		u32x4 w2 = c;
+		u32x4 w3 = d;
+		for (i64 at = 0; at < SHA256_ROUNDS; at += 4) {
+			u32x4 words = w0 + u32x4(SHA256_K[at], SHA256_K[at + 1], SHA256_K[at + 2], SHA256_K[at + 3]);
+			u32x4 next = @sha256RoundsABCD(first, second, words);
+			second = @sha256RoundsEFGH(first, second, words);
+			first = next;
+			u32x4 more = @sha256Schedule(w0, w1, w2, w3);
+			w0 = w1;
+			w1 = w2;
+			w2 = w3;
+			w3 = more;
+		}
+		return (abcd + first, efgh + second);
+	}
+
+	@inline private void keep(u32x4 abcd, u32x4 efgh) {
+		self.state = [abcd.x, abcd.y, abcd.z, abcd.w, efgh.x, efgh.y, efgh.z, efgh.w];
+	}
+
+	@instructions(sha256) private void compressOwn() {
+		u32x4 abcd = u32x4(self.state[0], self.state[1], self.state[2], self.state[3]);
+		u32x4 efgh = u32x4(self.state[4], self.state[5], self.state[6], self.state[7]);
+		u32x4 a = u32x4(self.schedule[0], self.schedule[1], self.schedule[2], self.schedule[3]);
+		u32x4 b = u32x4(self.schedule[4], self.schedule[5], self.schedule[6], self.schedule[7]);
+		u32x4 c = u32x4(self.schedule[8], self.schedule[9], self.schedule[10], self.schedule[11]);
+		u32x4 d = u32x4(self.schedule[12], self.schedule[13], self.schedule[14], self.schedule[15]);
+		var (first, second) = SHA256.after(abcd, efgh, a, b, c, d);
+		self.keep(first, second);
+	}
+
+	/// The four words of sixteen bytes, the first byte of each the highest.
+	@inline private static u32x4 turned(u32x4 read) {
+		return u32x4(Bits.bswap32(read.x), Bits.bswap32(read.y), Bits.bswap32(read.z), Bits.bswap32(read.w));
+	}
+
+	/// Works the whole blocks of `data` from `from` on into the state, and returns where the rest begins.
+	@instructions(sha256) private i64 updateOwn(MemoryRange<u8> data, i64 from) {
+		MemoryRange<u32x4> parts = data.sliceFrom(from).viewAs<u32x4>();
+		u32x4 abcd = u32x4(self.state[0], self.state[1], self.state[2], self.state[3]);
+		u32x4 efgh = u32x4(self.state[4], self.state[5], self.state[6], self.state[7]);
+		for (i64 at = 0; at < parts.length - 3; at += 4) {
+			var (first, second) = SHA256.after(abcd, efgh, SHA256.turned(parts[at]), SHA256.turned(parts[at + 1]), SHA256.turned(parts[at + 2]), SHA256.turned(parts[at + 3]));
+			abcd = first;
+			efgh = second;
+		}
+		self.keep(abcd, efgh);
+		return from + (parts.length >> 2) * 64;
+	}
+
 	/// Puts a byte in its place in the block. The first byte of a word clears what the last block left there.
 	@inline private void put(i64 at, u8 byte) {
 		i64 word = (at >> 2) & 15;
@@ -111,6 +173,9 @@ public class SHA256 implements IDigest {
 			if (at == 0) {
 				self.compress();
 			}
+		}
+		if (self.usesInstructions && pos <= data.length - 64) {
+			pos = self.updateOwn(data, pos);
 		}
 		while (pos <= data.length - 64) {
 			for (i64 i = 0; i < 16; i += 1) {

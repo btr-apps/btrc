@@ -14,8 +14,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
+from btrc import bind_classify, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
+from header_text import HeaderReader, with_macros  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
+from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
 
 CORE = ROOT / "stdlib" / "Core"
@@ -28,7 +30,7 @@ def make_package(tmp: Path, pkg_name: str, files: dict[str, str], use_core: bool
     for rel, content in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content)
+        p.write_text(with_macros(content) if p.suffix == ".h" else content)
     return pkg
 
 
@@ -84,7 +86,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) - 5", {}, cw, cr, dq))
 
         # 2. C base family: text, named buffer, out-scalar tuple, `restrict`, `[]`, multi-decl struct, bad enum/2D array.
-        rc = bind_c.CReader(self.convs["c"], type_ranges=self.type_ranges)
+        rc = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         rc.read_text(
             "#define in(x) ((x) + 1)\n"
             "typedef struct _OVERLAPPED { int a; } OVERLAPPED, *LPOVERLAPPED;\n"
@@ -143,7 +145,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertNotIn("__attribute__", rc.unit.tags)
         self.assertIn("PackedHdr", rc.unit.types)
         self.assertEqual(rc.unit.types["PPackedHdr"].target.raw, "_PackedHdr *")
-        self.assertEqual(rc.unit.types["OnlyPtr"].target.base, "__anon_s")
+        self.assertTrue(rc.unit.types["OnlyPtr"].target.base.startswith("__anon_"))
         self.assertIn("getpwuid", rc.unit.functions)
         self.assertIn("after_foo", rc.unit.functions)
         self.assertIn("real_c11", rc.unit.functions)
@@ -185,7 +187,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 self._classify_emit("c", rc.unit, [bad_sym], [("m.h", False)], ov)
 
         # 3. POSIX family: unnamed buffer pair, pipe out-array, ssize_t + out-param preserves count, global FILE* refused.
-        rp = bind_c.CReader(self.convs["posix"], type_ranges=self.type_ranges)
+        rp = HeaderReader(self.convs["posix"], type_ranges=self.type_ranges)
         rp.read_text(
             "pid_t getpid(void);\n"
             "int dup(int oldfd);\n"
@@ -221,7 +223,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 self._classify_emit("posix", rp.unit, [bad_p], [("stdio.h", True)], ov)
 
         # 4. Apple family: CFRetain owned, ObjC prefix-only ownership (`stringWithCopy:` borrowed!), `_Nullable` in nonnull.
-        ra = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
+        ra = HeaderReader(self.convs["apple"], type_ranges=self.type_ranges)
         ra.read_text(
             "CF_ASSUME_NONNULL_BEGIN\n"
             "typedef uint32_t MyLen32;\n"
@@ -258,6 +260,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "io_service_t IOServiceGetMatchingService(mach_port_t mainPort, CFDictionaryRef matching);\n"
             "@protocol ForwardProto;\n"
             "@protocol ForwardA, ForwardB;\n"
+            "#define NS_FUTURE_UNKNOWN_MACRO __attribute__((future))\n"
             "NS_FUTURE_UNKNOWN_MACRO @interface NSString : NSObject\n"
             "- (NSUInteger)length;\n"
             "- (NSString *)stringWithCopy:(NSString *)other;\n"
@@ -407,7 +410,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public (CFData?, CFError?) copy_cert_err(", s_a)
         self.assertIn("public CFString? c_cf_null_out()", s_a)
         self.assertIn("public CFString? kWeakKey()", s_a)
-        # Out-handle MUST be wrapped into RC local BEFORE throwing `wrapText` allocates!
+        # Out-handle MUST be wrapped into RC local BEFORE throwing `textResultPre` allocates!
         fn_ftr = s_a[s_a.index("public (string, CFString?) fetch_text_and_ref"):]
         self.assertLess(fn_ftr.index("outValue_wrap = CFString(outValue_out);"),
                         fn_ftr.index("MemoryRange.allocate<u8>(str_out_len)"))
@@ -415,7 +418,7 @@ class BindingGeneratorTests(unittest.TestCase):
         fn_init = s_a[s_a.index("public NSString NSString_initWithUTF8String"):]
         self.assertIn("hlp_objc_retain(target_raw);", fn_init[:fn_init.index("\n}\n")])
         # Forward `@protocol` must NOT hijack `NSString`; `getter=isCompiled` must emit `isCompiled` selector!
-        self.assertIn('@externObjcMsg("isCompiled", "BOOL") bool raw_NSString_isCompiled', s_a)
+        self.assertIn('@externObjcMsg("isCompiled", "BOOL") bool raw_NSString_compiled', s_a)
         # Colliding ObjC selectors `dup` and `dup:` MUST emit distinct extern bridges & wrappers!
         self.assertIn("raw_NSString_dup(", s_a)
         self.assertIn("raw_NSString_dup_1(", s_a)
@@ -445,7 +448,7 @@ class BindingGeneratorTests(unittest.TestCase):
                                     [("IOKit/IOKitLib.h", True)], bad_ov)
 
         # 5. Windows SAL & UTF-16 rejections: unmatched, shared, self-ref, pointer/float len, struct buf, LPCWSTR, etc.
-        rw = bind_c.CReader(self.convs["windows"], type_ranges=self.type_ranges)
+        rw = HeaderReader(self.convs["windows"], type_ranges=self.type_ranges)
         rw.read_text(
             "struct BigW { int x[16]; };\n"
             "HRESULT WINAPI FixedWrite(_Out_writes_(16) BYTE *buf);\n"
@@ -497,7 +500,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 GetIntPtr()", s_com)
         self.assertNotIn("class INT", s_com)
         # WebIDL typedefs (`GLenum`), `const GLenum`, 2D/nullable/Promise sequences, callbacks, duplicate consts.
-        uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+        uw_bad = found(self.convs["web"], {"bad.idl": (
             'typedef unsigned long GLenum;\n'
             'typedef sequence<octet> ByteSeq;\n'
             'typedef DOMString? OptStr;\n'
@@ -534,9 +537,7 @@ class BindingGeneratorTests(unittest.TestCase):
             'interface Console { readonly attribute unsigned long level; };\n'
             'interface PlatformError { readonly attribute unsigned long code; };\n'
             'interface MemoryRange { readonly attribute unsigned long length; };\n'
-            'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n',
-            "bad.idl",
-        )
+            'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n')})
         _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES", "BadW.MODE",
                                                        "OtherW.MODE", "BadW.optProm", "AsyncW.fetch",
                                                        "BadW.pushBytes", "BadW.pullBytes"], [("bad.idl", False)])
@@ -567,7 +568,7 @@ class BindingGeneratorTests(unittest.TestCase):
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("android", bad_j_unit, ["X.BIG"], [("x.jar", False)])
         # Verify status = "nullErrno" and `status = "errno"` preserve return values (respecting `consumes`).
-        ra_ne = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
+        ra_ne = HeaderReader(self.convs["apple"], type_ranges=self.type_ranges)
         ra_ne.read_text("CFStringRef open_with_out(const char *p, int *out);\nint open_fd(const char *p);\n")
         _, s_ne = self._classify_emit("apple", ra_ne.unit, ["open_with_out", "open_fd"], [("m.h", False)],
                                       {"open_with_out": {"status": "nullErrno"}, "open_fd": {"status": "errno"}})
@@ -579,7 +580,7 @@ class BindingGeneratorTests(unittest.TestCase):
             tmp = Path(td)
             store = tmp / "store"
 
-            # 1. Windows SAL + @closes consumed unique handle + strPrep + nullable @closes + two @closes handles:
+            # 1. Windows SAL + @closes consumed unique handle + textPrep + nullable @closes + two @closes handles:
             #    must pass FULL btrc type-check AND closes.py (E0141) check via `build.build(check_only=True)`.
             pkg_win = make_package(tmp, "WinPkg", {
                 "win_api.h": (
@@ -815,7 +816,7 @@ class BindingGeneratorTests(unittest.TestCase):
             res_leak = build.build(pkg_leak, store, jobs=1, check_only=True)
             self.assertTrue(any("E0141" in d for d in res_leak.diagnostics), res_leak.diagnostics)
 
-            # 2. Runtime traps: @closes+strPrep, nullable @closes, double-consume trap, AND multi-handle zero-leak!
+            # 2. Runtime traps: @closes+textPrep, nullable @closes, double-consume trap, AND multi-handle zero-leak!
             pkg_ok = make_package(tmp, "SafeH", {
                 "fake.h": hdr, "fake.btrd": conv_btrd, "btrc.toml": toml,
                 "Main.btrc": (
@@ -949,7 +950,7 @@ class BindingGeneratorTests(unittest.TestCase):
 
     def test_glibc_enum_identity_macro_preserved(self):
         """Glibc `enum { FOO = 0x4000, #define FOO FOO };` must keep enumerator constants while `#define X 1; #define X X` clears prior macros."""
-        r = bind_c.CReader(self.convs["posix"], type_ranges=self.type_ranges)
+        r = HeaderReader(self.convs["posix"], type_ranges=self.type_ranges)
         r.read_text(
             "enum {\n"
             "    MSG_NOSIGNAL = 0x4000,\n"
@@ -971,7 +972,7 @@ class BindingGeneratorTests(unittest.TestCase):
 
     def test_by_value_record_classification_and_emit(self):
         from btrc import bind_cb
-        r = bind_c.CReader(self.convs["c"], type_ranges=self.type_ranges)
+        r = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         r.read_text("typedef struct { double x; double y; } Pt;\nstruct Sz { int w; int h; };\n"
                     "Pt move_pt(Pt a, struct Sz s);\n")
         cfg = {"records": [

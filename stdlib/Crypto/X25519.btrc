@@ -86,7 +86,7 @@ public class X25519 {
 	}
 
 	/// Computes the X25519 shared secret and rejects all-zero low-order peer points with `InvalidKeyError`.
-	public static MemoryRange<u8> scalarMult(const MemoryRange<u8> privateKey, const MemoryRange<u8> peerPublicKey) {
+	@dataIndependentTiming public static MemoryRange<u8> scalarMult(const MemoryRange<u8> privateKey, const MemoryRange<u8> peerPublicKey) {
 		MemoryRange<u8> shared = X25519.scalarMultRaw(privateKey, peerPublicKey);
 		u8 acc = 0;
 		for b in shared {
@@ -100,7 +100,7 @@ public class X25519 {
 	}
 
 	/// Computes the 32-byte X25519 public key from a 32-byte private key (`scalar * 9`).
-	public static MemoryRange<u8> publicKey(const MemoryRange<u8> privateKey) {
+	@dataIndependentTiming public static MemoryRange<u8> publicKey(const MemoryRange<u8> privateKey) {
 		MemoryRange<u8> base = MemoryRange.allocate<u8>(32);
 		base[0] = 9;
 		return X25519.scalarMultRaw(privateKey, base);

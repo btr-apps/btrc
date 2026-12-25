@@ -82,12 +82,6 @@ struct PlanBus {
 	BusSignal bus;
 	Handle<AudioBus> handle;
 	i64 parent;
-
-	@inline @noThrow PlanBus(BusSignal bus, Handle<AudioBus> handle, i64 parent) {
-		self.bus = bus;
-		self.handle = handle;
-		self.parent = parent;
-	}
 }
 
 /// The buses, rules and graph an audio thread works from.

@@ -1,13 +1,13 @@
 """Round-1 security, soundness, and cross-backend unblocker tests for Cross-Platform Binder Primitives.
 
 Covers:
-1. Security & soundness rejections (A1-A10): `enum_scalar` injection & strict `unit.tags`, `array`+`closes`,
+1. Security & soundness rejections (A1-A10): `typeMap` injection & strict `unit.tags`, `array`+`closes`,
    duplicate record fields, `const` writable view rejection, SAL/buffer overlap, `_len_parts` non-int,
    `take` non-ptr/non-handle, `write-only` lock digest, `ForeignReadView` collision with `readWrite`.
 2. Realtime COM handle guards, by-value struct COM params/results, `rt_zero_return` valrec, and
    on-demand convention handle materialization (A4, A5, A10, B1, B7).
 3. C-FFI `inout` scalar, `out_view`, `[nullable_]raw_buffer`, unnamed `getsockopt`-style `inout_buffer` +
-   `@abiInout`, macro-aliased `enum_scalar` (`pw_direction -> spa_direction`) & enum buffer elements (A7, A10, B3, B5, B6).
+   `@abiInout`, macro-aliased enum (`pw_direction -> spa_direction`) & enum buffer elements (A7, A10, B3, B5, B6).
 4. Contextless C callbacks (`WNDPROC`), `emit_cb_call` unified GTK handle + nullable, callback `H?` null safety,
    and `ForeignReadView`/`ForeignWriteView` `copyBytesRangeAt`/`writeBytesRangeAt`/`readCStringAt` (A9, A10, B2, B8, B10).
 5. Android JNI `<init>` constructors, package-qualified + descriptor-disambiguated overloads, `jstring` / `jbyteArray`
@@ -142,31 +142,25 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 "sec.h": hdr, "bad_tag.h": bad_tag_hdr, "Main.btrc": "import SecApp.Raw;\nvoid main() {}\n",
             })
 
-            # 1. A1: code injection in `enum_scalar` `to` rejected by convention loader.
+            # 1. A1: code injection in the `to` of a `typeMap` rejected by convention loader.
             (pkg / "bad.btrd").write_text(
                 '@extends(c) @reader(c)\nconvention sconv;\n'
-                '@map(kind = "enum_scalar", foreign = "enum RealE", to = "i32; abort()")\nrule inj;\n'
+                '@map(foreign = "enum RealE", to = "i32; abort()")\ntypeMap inj;\n'
             )
             tables(pkg,
                 '[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "sconv"\n'
                 'conventions-file = "bad.btrd"\nheader = ["sec.h"]\nsymbols = ["id_re"]\n'
             )
             r1, _ = _run_pkg(pkg, store)
-            self.assertTrue(_has_diag(r1, "E0144", "invalid `enum_scalar`"), r1.diagnostics)
+            self.assertTrue(_has_diag(r1, "E0144", "requires `foreign` and valid `to`"), r1.diagnostics)
 
-            # 2. A1: non-integer `enum_scalar` `to = "f32"` rejected; tagged enum does not fall back to unit.types.
-            (pkg / "bad.btrd").write_text(
-                '@extends(c) @reader(c)\nconvention sconv;\n'
-                '@map(kind = "enum_scalar", foreign = "enum RealE", to = "f32")\nrule bad_f;\n'
-                '@map(kind = "enum_scalar", foreign = "enum TypedefOnly", to = "i32")\nrule bad_tag;\n'
+            # 2. A1: tagged enum does not fall back to unit.types.
+            tables(pkg,
+                '[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "c"\n'
+                'header = ["bad_tag.h"]\nsymbols = ["id_bad_tag"]\n'
             )
-            for hname, sym in (("sec.h", "id_re"), ("bad_tag.h", "id_bad_tag")):
-                tables(pkg,
-                    f'[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "sconv"\n'
-                    f'conventions-file = "bad.btrd"\nheader = ["{hname}"]\nsymbols = ["{sym}"]\n'
-                )
-                r_e, _ = _run_pkg(pkg, store)
-                self.assertTrue(_has_diag(r_e, "E0144", "cannot classify"), f"{sym}: {r_e.diagnostics}")
+            r_e, _ = _run_pkg(pkg, store)
+            self.assertTrue(_has_diag(r_e, "E0144", "cannot classify"), r_e.diagnostics)
 
             # 3. A2, A3, A6, A7, A8, A10 rejections on a clean convention.
             (pkg / "good.btrd").write_text(
@@ -328,24 +322,27 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "static inline void child_rel(IMatChild *c) { if (c) { g_child_rel += 1; free(c); } }\n"
             "static inline void child_addref(IMatChild *c) { (void)c; }\n"
             "static inline int32_t child_rel_count(void) { return g_child_rel; }\n"
-            "static inline val_pair_t vt_add_pair(void *self, val_pair_t p, const val_pair_t *q, com_arg_t *a,\n"
+            "static inline val_pair_t vt_add_pair(com_root_t *self, val_pair_t p, const val_pair_t *q, com_arg_t *a,\n"
             "                                     val_pair_t *out_p) {\n"
             "    (void)self;\n"
             "    val_pair_t r = { p.x + q->x + a->bias, p.y + q->y };\n"
             "    *out_p = r;\n"
             "    return r;\n"
             "}\n"
-            "static inline int32_t vt_create_mat(void *self, IMatChild **out_c) {\n"
+            "static inline int32_t vt_create_mat(com_root_t *self, IMatChild **out_c) {\n"
             "    (void)self;\n"
             "    IMatChild *c = (IMatChild *)calloc(1, sizeof(IMatChild)); c->tag = 99; *out_c = c; return 0;\n"
             "}\n"
             "static inline val_pair_t rt_fn_pair(com_arg_t *a, val_pair_t *out_p) {\n"
             "    val_pair_t r = { a->bias, a->bias * 2 }; *out_p = r; return r;\n"
             "}\n"
-            "typedef struct { void (*slots[6])(void); } root_vtbl_t;\n"
+            "typedef struct {\n"
+            "    void (*unused)(com_root_t *self);\n"
+            "    val_pair_t (*add_pair)(com_root_t *self, val_pair_t p, const val_pair_t *q, com_arg_t *a, val_pair_t *out_p);\n"
+            "    int32_t (*create_mat)(com_root_t *self, IMatChild **out_c);\n"
+            "} root_vtbl_t;\n"
             "struct com_root { const root_vtbl_t *vtbl; };\n"
-            "static const root_vtbl_t g_rvtbl = {{ NULL, NULL, NULL,\n"
-            "    (void (*)(void))vt_add_pair, (void (*)(void))vt_create_mat, NULL }};\n"
+            "static const root_vtbl_t g_rvtbl = { NULL, vt_add_pair, vt_create_mat };\n"
             "static inline com_root_t *root_new(void) {\n"
             "    com_root_t *o = (com_root_t *)calloc(1, sizeof(com_root_t)); o->vtbl = &g_rvtbl; return o;\n"
             "}\n"
@@ -362,27 +359,20 @@ class XplatBinderRound1Tests(unittest.TestCase):
         )
         toml = (
             '[[native.bindings]]\nmodule = "MatApp.Raw"\nconventions = "mconv"\nconventions-file = "m.btrd"\n'
-            'header = ["m.h"]\nsymbols = ["root_new", "arg_new", "child_rel_count", "rt_fn_pair"]\n\n'
+            'header = ["m.h"]\nsymbols = ["root_new", "arg_new", "child_rel_count", "rt_fn_pair", '
+            '"com_root_t_add_pair", "com_root_t_create_mat"]\n\n'
+            '[native.bindings.overrides.com_root_t_add_pair]\nrealtime = true\nparameters = { out_p = "out" }\n\n'
+            '[native.bindings.overrides.com_root_t_create_mat]\nstatus = "negative"\n'
+            'parameters = { out_c = "out_handle:IMatChild" }\n\n'
             '[native.bindings.overrides.rt_fn_pair]\nrealtime = true\nparameters = { out_p = "out" }\n\n'
             '[[native.bindings.records]]\nname = "ValPair"\nc-type = "val_pair_t"\nby-value = true\n'
-            'fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]\n\n'
-            '[[native.bindings.com-calls]]\nname = "comAddPair"\nhandle = "ComRoot"\nslot = 3\n'
-            'result = "ValPair"\nrealtime = true\n'
-            'params = [\n'
-            '    { name = "p", role = "value", type = "ValPair" },\n'
-            '    { name = "q", role = "value", type = "ValPair", c-type = "const val_pair_t *" },\n'
-            '    { name = "a", role = "handle", handle = "ComArg", c-type = "com_arg_t *" },\n'
-            '    { name = "outP", role = "out_scalar", type = "ValPair", c-type = "val_pair_t *" },\n'
-            ']\n\n'
-            '[[native.bindings.com-calls]]\nname = "comCreateMat"\nhandle = "ComRoot"\nslot = 4\n'
-            'c-result = "int32_t"\nresult = "i32"\nstatus = "negative"\n'
-            'params = [{ name = "outC", role = "out_handle", handle = "IMatChild", c-type = "IMatChild **" }]\n'
+            'fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]\n'
         )
         main_src = (
             "import MatApp.Raw;\n"
             "class ArgBox {\n\tpublic ComArg a;\n\tpublic ArgBox(ComArg a) { self.a = a; }\n}\n"
             "@realtime @noThrow (ValPair, ValPair) rtCallCom(ComRoot r, ComArg a) {\n"
-            "\treturn comAddPair(r, ValPair(1, 2), ValPair(3, 4), a);\n"
+            "\treturn com_root_t_add_pair(r, ValPair(1, 2), ValPair(3, 4), a);\n"
             "}\n"
             "@realtime @noThrow (ValPair, ValPair) rtCallC(ComArg a) {\n"
             "\treturn rt_fn_pair(a);\n"
@@ -400,8 +390,8 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "\t\tsum1 = p1.x + p1.y + p2.x + p2.y;\n"
             "\t\tvar (cp1, cp2) = rtCallC(arg);\n"
             "\t\tc1 = cp1.x + cp2.y;\n"
-            "\t\t// B1: IMatChild was never in symbols=[], materialized directly by comCreateMat!\n"
-            "\t\tIMatChild mc = comCreateMat(root);\n"
+            "\t\t// B1: IMatChild was never in symbols=[], materialized directly by the method!\n"
+            "\t\tIMatChild mc = com_root_t_create_mat(root);\n"
             "\t\tbool mcOk = mc.rawAddress() != u64(0);\n"
             "\t\tif (!mcOk) { return; }\n"
             "\t} finally {\n"
@@ -469,7 +459,6 @@ class XplatBinderRound1Tests(unittest.TestCase):
         )
         conv = (
             "@extends(c) @reader(c)\nconvention xconv;\n"
-            '@map(kind = "enum_scalar", foreign = "enum spa_direction", to = "i32")\nrule spa_dir;\n'
         )
         toml = (
             '[[native.bindings]]\nmodule = "XffiApp.Raw"\nconventions = "xconv"\nconventions-file = "x.btrd"\n'

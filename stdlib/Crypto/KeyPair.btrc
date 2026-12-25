@@ -6,7 +6,6 @@ import Library.Crypto.Errors;
 public class KeyPair {
 	private MemoryRange<u8> pubBytes;
 	private MemoryRange<u8> secBytes;
-	private bool wiped = false;
 
 	/// Creates a `KeyPair` owning defensive copies of `publicKey` and `secretKey`.
 	public KeyPair(const MemoryRange<u8> publicKey, const MemoryRange<u8> secretKey) {
@@ -26,19 +25,19 @@ public class KeyPair {
 
 	/// Defensive copy of the secret key bytes (throws `StateError` after `wipe()`).
 	public MemoryRange<u8> secretKey { get {
-		if (self.wiped) {
+		if (self.isWiped) {
 			throw StateError("KeyPair secret key has been wiped");
 		}
 		return self.secBytes.clone();
 	} }
 
 	/// Whether `wipe()` has already zeroed the secret key bytes.
-	@inline @realtime public bool isWiped { get => self.wiped; }
+	@realtime public bool isWiped { get; private set; } = false;
 
 	/// Zeroes the owned secret key bytes immediately without waiting for destruction.
 	@realtime public void wipe() {
-		if (!self.wiped) {
-			self.wiped = true;
+		if (!self.isWiped) {
+			self.isWiped = true;
 			self.secBytes.wipe();
 		}
 	}

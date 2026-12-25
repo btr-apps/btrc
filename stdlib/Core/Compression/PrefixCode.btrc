@@ -44,19 +44,20 @@ class PrefixCode {
 			narrow[symbol] = u8(length);
 		}
 		PrefixCode code = PrefixCode(lengths.length);
-		code.set(narrow, 0, lengths.length);
+		code.set(narrow);
 		return code;
 	}
 
-	/// Becomes the code whose symbol `n` has the length `lengths[start + n]`, for `count` symbols. It allocates nothing.
-	void set(const MemoryRange<u8> lengths, i64 start, i64 count) {
+	/// Becomes the code whose symbol `n` has the length `lengths[n]`. It allocates nothing.
+	void set(const MemoryRange<u8> lengths) {
+		i64 count = lengths.length;
 		MemoryRange<i64> counts = self.counts;
 		MemoryRange<i64> codes = self.codes;
 		MemoryRange<i64> places = self.places;
 		MemoryRange<u16> table = self.table;
 		counts.fill(0);
 		for (i64 symbol = 0; symbol < count; symbol += 1) {
-			i64 length = i64(lengths[start + symbol]);
+			i64 length = i64(lengths[symbol]);
 			if (length > PREFIX_CODE_MAX_LENGTH) {
 				throw CompressionError("invalid length of a prefix code");
 			}
@@ -78,7 +79,7 @@ class PrefixCode {
 		self.symbolCount = places[PREFIX_CODE_MAX_LENGTH] + counts[PREFIX_CODE_MAX_LENGTH];
 		table.fill(0);
 		for (i64 symbol = 0; symbol < count; symbol += 1) {
-			i64 length = i64(lengths[start + symbol]);
+			i64 length = i64(lengths[symbol]);
 			if (length == 0) {
 				continue;
 			}

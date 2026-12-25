@@ -19,12 +19,6 @@ struct PlanInput {
 	MemoryRange<f32> left;
 	MemoryRange<f32> right;
 	f32 gain;
-
-	@inline @noThrow PlanInput(MemoryRange<f32> left, MemoryRange<f32> right, f32 gain) {
-		self.left = left;
-		self.right = right;
-		self.gain = gain;
-	}
 }
 
 /// One node to run: the buffers its output goes to, and which of the plan's inputs it sums. This one, the output node, adds

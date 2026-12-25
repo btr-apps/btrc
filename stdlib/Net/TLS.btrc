@@ -154,16 +154,15 @@ public class TLSStream extends ByteStream implements ITransport {
 
 	/// Runs the client's side of the handshake over `tcp`, and remembers where that leads.
 	static TLSStream clientOverTCP(@closes TCPStream tcp, TLSConfig config, string serverName) {
-		TCPStream? holder = tcp;
+		SocketAddr? peer = null;
 		try {
-			SocketAddr? peer = TLSStream.addressOf(holder);
-			holder.setNoDelay(true);
-			TCPStream mine = holder;
-			holder = null;
-			return TLSStream.startClient(mine, peer, config, serverName);
-		} finally {
-			holder?.close();
+			peer = TLSStream.addressOf(tcp);
+			tcp.setNoDelay(true);
+		} catch (IError e) {
+			tcp.close();
+			throw e;
 		}
+		return TLSStream.startClient(tcp, peer, config, serverName);
 	}
 
 	/// Where `tcp` leads, or null if the peer has already gone.
@@ -182,37 +181,39 @@ public class TLSStream extends ByteStream implements ITransport {
 
 	/// Runs the client's side of the handshake over `transport`, which leads to `peer` if that is known.
 	private static TLSStream startClient(@closes ITransport transport, SocketAddr? peer, TLSConfig config, string serverName) {
-		TLSStream? holder = TLSStream(transport, peer, false);
-		TLSRecordEngine engine = holder.engine;
+		TLSStream stream = TLSStream(transport, peer, false);
+		TLSRecordEngine engine = stream.engine;
 		try {
-			engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
-			engine.startHandshake(config.handshakeTimeoutMs);
-			TLSClientHandshake.run(engine, config, serverName);
-			TLSStream established = holder;
-			holder = null;
-			return established;
+			try {
+				engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
+				engine.startHandshake(config.handshakeTimeoutMs);
+				TLSClientHandshake.run(engine, config, serverName);
+			} catch (IError e) {
+				throw engine.handshakeError("client", e);
+			}
 		} catch (IError e) {
-			throw engine.handshakeError("client", e);
-		} finally {
-			holder?.close();
+			stream.close();
+			throw e;
 		}
+		return stream;
 	}
 
 	/// Runs the server's side of the handshake over `transport`, which leads to `peer` if that is known.
 	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerConfig config) {
-		TLSStream? holder = TLSStream(transport, peer, true);
-		TLSRecordEngine engine = holder.engine;
+		TLSStream stream = TLSStream(transport, peer, true);
+		TLSRecordEngine engine = stream.engine;
 		try {
-			engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
-			engine.startHandshake(config.handshakeTimeoutMs);
-			TLSServerHandshake.run(engine, config);
-			TLSStream established = holder;
-			holder = null;
-			return established;
+			try {
+				engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
+				engine.startHandshake(config.handshakeTimeoutMs);
+				TLSServerHandshake.run(engine, config);
+			} catch (IError e) {
+				throw engine.handshakeError("server", e);
+			}
 		} catch (IError e) {
-			throw engine.handshakeError("server", e);
-		} finally {
-			holder?.close();
+			stream.close();
+			throw e;
 		}
+		return stream;
 	}
 }

@@ -12,6 +12,21 @@ import Library.GPU.RenderPassDesc;
 
 const i32 MAX_SAMPLER_ANISOTROPY = 16;
 
+/// Throws unless each limit is at least 1 and each alignment a power of two.
+void requireLimits(GpuLimits limits) {
+	i64[17] counts = [limits.maxBufferBytes, i64(limits.maxTextureDimension2D), i64(limits.maxTextureDimension3D), i64(limits.maxTextureArrayLayers), i64(limits.maxBindGroups), i64(limits.maxVertexBuffers), i64(limits.maxColorAttachments), i64(limits.maxComputeWorkgroupSizeX), i64(limits.maxComputeWorkgroupSizeY), i64(limits.maxComputeWorkgroupSizeZ), i64(limits.maxComputeInvocationsPerWorkgroup), i64(limits.maxComputeWorkgroupsPerDimension), i64(limits.maxStorageBuffersPerStage), i64(limits.maxStorageTexturesPerStage), limits.maxUniformBufferBindingBytes, limits.maxColorAttachmentBytesPerSample, limits.maxStorageBufferBindingBytes];
+	for count in counts {
+		if (count < 1) {
+			throw InvalidArgumentError(f"GpuLimits has a size or count of {count}, and each is at least 1: leave out those that you don't ask for");
+		}
+	}
+	for alignment in [limits.minUniformBufferOffsetAlignment, limits.minStorageBufferOffsetAlignment, limits.textureRowPitchAlignment] {
+		if (alignment < 1 || (alignment & (alignment - 1)) != 0) {
+			throw InvalidArgumentError(f"GpuLimits has the alignment {alignment}, and each is a power of two");
+		}
+	}
+}
+
 void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures features) {
 	if (desc.width <= 0 || desc.height <= 0 || desc.depthOrArrayLayers <= 0 || desc.mipLevels <= 0) {
 		throw InvalidArgumentError("the sides, layers and mip levels of a texture must be positive");
@@ -23,7 +38,7 @@ void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures featu
 		throw InvalidArgumentError("a texture needs a usage of TEXTURE_USAGE_ flags");
 	}
 	requireDimension(desc);
-	if (isSrgbFormat(desc.format) && (desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+	if (isSrgbFormat(desc.format) && (desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 		throw InvalidArgumentError("a shader can't store in an sRGB format: leave out TEXTURE_USAGE_STORAGE");
 	}
 	if (desc.sampleCount > 1) {
@@ -38,7 +53,7 @@ void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures featu
 	if (desc.depthOrArrayLayers > deepest) {
 		throw InvalidArgumentError(f"the texture has {desc.depthOrArrayLayers} layers, and the device allows {deepest}");
 	}
-	i32 mostLevels = GpuTexture.calculateMipLevels(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1);
+	i32 mostLevels = calculateTextureMipLevels(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1);
 	if (desc.mipLevels > mostLevels) {
 		throw InvalidArgumentError(f"the texture has {desc.mipLevels} mip levels, and its size allows {mostLevels}");
 	}
@@ -51,7 +66,7 @@ void requireDimension(GpuTextureDesc desc) {
 			if (desc.height != 1 || desc.depthOrArrayLayers != 1 || desc.mipLevels != 1) {
 				throw InvalidArgumentError("a D1 texture has a height of 1, one layer and one mip level");
 			}
-			if (isDepth(desc.format) || (desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+			if (isDepth(desc.format) || (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 				throw InvalidArgumentError("a D1 texture can't be drawn to, and has no depth format");
 			}
 		case GpuTextureDimension.D2:
@@ -79,13 +94,13 @@ void requireSamples(GpuTextureDesc desc, GpuFeatures features) {
 	if (desc.dimension != GpuTextureDimension.D2 && desc.dimension != GpuTextureDimension.D2Array) {
 		throw InvalidArgumentError("a texture with several samples has to be D2 or D2Array");
 	}
-	if ((desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) == 0) {
+	if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) == 0) {
 		throw InvalidArgumentError("a texture with several samples needs TEXTURE_USAGE_RENDER_TARGET: nothing else fills it");
 	}
-	if ((desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+	if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 		throw InvalidArgumentError("a shader can't store in a texture with several samples: leave out TEXTURE_USAGE_STORAGE");
 	}
-	if (desc.dimension != GpuTextureDimension.D2 && (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0 && !features.sampledMultisampledArrays) {
+	if (desc.dimension != GpuTextureDimension.D2 && (desc.usage & TEXTURE_USAGE_SAMPLED) != 0 && !features.sampledMultisampledArrays) {
 		throw InvalidArgumentError("this device can't sample a texture with several samples and layers");
 	}
 }
@@ -109,9 +124,6 @@ void requireSwapchainDesc(SwapchainDesc desc, GpuLimits limits) {
 	}
 	if (desc.bufferCount < 2 || desc.bufferCount > 3) {
 		throw InvalidArgumentError(f"a swapchain has 2 or 3 images, and not {desc.bufferCount}");
-	}
-	if (desc.refreshRateHz != 0.0) {
-		requireRefreshRate(desc.refreshRateHz);
 	}
 }
 

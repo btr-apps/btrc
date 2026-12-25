@@ -95,11 +95,6 @@ public class Base64 {
 		return string.fromBytes(out);
 	}
 
-	/// Encodes a UTF-8 string into Base64 text.
-	public static string encodeString(string text, bool urlSafe = false, bool pad = true) {
-		return Base64.encode(text.toBytes(), urlSafe, pad);
-	}
-
 	/// Encodes `data` with RFC 4648 URL-safe Base64 (`-`, `_`, optional `=` padding).
 	public static string encodeURL(const MemoryRange<u8> data, bool pad = false) {
 		return Base64.encode(data, true, pad);

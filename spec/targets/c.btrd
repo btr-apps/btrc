@@ -27,14 +27,15 @@
 @flags("-ffunction-sections", "-fdata-sections", profile = release)  // so the linker can drop what nothing uses
 @flags("-O0", "-g", "-fPIC", "-fdebug-prefix-map={directory}=.", profile = live, lines)
 @flags("-lm", stage = link)
-@flags("-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", profile = static)
-@flags("-O2", "-fPIC", profile = shared)
+@flags("-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", "-DBTRC_EXPORT=", profile = static)
+@flags("-O2", "-fPIC", "-fvisibility=hidden", "-DBTRC_EXPORT=__attribute__((visibility(\"default\")))", profile = shared)
 @flags("-shared", stage = link, profile = shared)
 @flags("qcs", stage = archive, profile = static)
 @flags("lib{name}.a", stage = name, profile = static)
 @flags("lib{name}.so", stage = name, profile = shared)
 @flags("-l{name}", stage = system)
 @flags("-O2", "-fPIC", stage = source)
+@flags("-fvisibility=hidden", stage = source, profile = shared)
 @flags("{path}", stage = beside)
 @flags("-rdynamic", stage = link, profile = live)
 @flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
@@ -233,6 +234,10 @@ helper abstract;
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
+	inlinePrototype = "void {enclosing}({parameters:, |void});",
+	inlineWrapper = "BTRC_EXPORT void {enclosing}({parameters:, |void}) {{\n\t{name}({parameters.name:, });\n}}",
+	failingPrototype = "int32_t {enclosing}({parameters:, |void});  /* 0, or 1 for an error */",
+	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters:, |void}) {{\n\t{name}({parameters.name:, });\n\treturn {helper.status}();\n}}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
 	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -243,6 +248,10 @@ irreducible function;
 	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
+	inlinePrototype = "{result} {enclosing}({parameters:, |void});",
+	inlineWrapper = "BTRC_EXPORT {result} {enclosing}({parameters:, |void}) {{\n\treturn {name}({parameters.name:, });\n}}",
+	failingPrototype = "int32_t {enclosing}({parameters.leading}{result} *result);  /* 0, or 1 for an error */",
+	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters.leading}{result} *result) {{\n\t{result} made__ = {name}({parameters.name:, });\n\tint32_t status__ = {helper.status}();\n\tif (status__ == 0) {{\n\t\t*result = made__;\n\t}}\n\treturn status__;\n}}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
 	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -253,9 +262,15 @@ irreducible function;
 irreducible nativeFunction;
 @emit("{declaration}")
 irreducible public;
+@emit("{declaration}")
+irreducible exportedDeclaration;
 @emit("{declaration.defaults}", declarations = "{declaration.inlineDeclarations}",
 	helpers = "{declaration.inlineHelpers}")
 irreducible inlineDeclaration;
+@emit("{declaration}")
+irreducible testFunction;
+@emit("{declaration}")
+irreducible limitedTestFunction;
 @emit("{declaration}")
 irreducible effectDeclaration;
 @emit("{member}")
@@ -297,7 +312,7 @@ irreducible main;
 	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
 irreducible parameter;
 
-@emit("{type} {name}", name = "{name}", type = "{type}",
+@emit("{type} {name}", name = "{name}", type = "{type}", leading = "{type} {name}, ",
 	payloadField = "{type} p__{n};",
 	payloadAssign = "arm__->p__{n} = {name};",
 	payloadRetain = "",
@@ -405,9 +420,13 @@ irreducible constMember;
 @emit("{field}")
 irreducible fieldMember;
 
-// A private method is never replaced, so its name is its code.
+// A private method is never replaced, so its name is its code. No class replaces a test either.
 @emit("{member}", helpers = "{member.direct}")
 irreducible privateMember;
+@emit("{member}", helpers = "{member.direct}")
+irreducible testMethod;
+@emit("{member}", helpers = "{member.direct}")
+irreducible limitedTestMethod;
 
 @emit("{member.defaults}", declarations = "{member.inlineDeclarations}",
 	helpers = "{member.inlineHelpers}", direct = "{member.inlineHelpers}")
@@ -424,7 +443,7 @@ irreducible field;
 	weak = "{helper.weak} *{name};",
 	weakStart = "made->{name} = {helper.weakMake}({value});",
 	weakStartCleanup = "{before:\n}\nmade->{name} = {helper.weakMake}({value});\n{cleanup:\n}",
-	weakLast = "{helper.weakRelease}(object->{name});",
+	weakKeep = "object->{name} = {helper.weakRetain}(object->{name});", weakLast = "{helper.weakRelease}(object->{name});",
 	weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);")
 irreducible field;
 @when(T, referenceCounted)
@@ -434,6 +453,7 @@ irreducible uninitializedField;
 @emit("{type} {name};", keep = "", last = "", visit = "",
 	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
 	weak = "{helper.weak} *{name};", weakStart = "",
+	weakKeep = "object->{name} = {helper.weakRetain}(object->{name});",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);")
 irreducible uninitializedField;
 
@@ -878,15 +898,15 @@ irreducible captureCell;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static void {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
-	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
-	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}")
+	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\n{line}static {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn {helper.here}(&env__->base__);\n}}",
+	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\n{line}static {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible blockLambda;
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static {R} {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
-	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
-	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
-	heapExpr = "(({Closure<R,P>}){helper.here}({env}__new__({captureArgs:, })))")
+	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\n{line}static {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn {helper.here}(&env__->base__);\n}}",
+	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\n{line}static {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn {helper.here}(&env__->base__);\n}}",
+	heapExpr = "{env}__new__({captureArgs:, })")
 @include("stddef.h")
 irreducible blockLambda;
 @when(R, void)
@@ -908,13 +928,13 @@ irreducible staticMethodValue;
 @include("stddef.h")
 irreducible staticMethodValue;
 @when(O, referenceCounted) @when(R, void)
-@emit("(({Closure<R,P>}){helper.here}({env}__new__({object})))",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{method}(env__->receiver__{P.argName+:, });{after+:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+@emit("{env}__new__({object})",
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{method}(env__->receiver__{P.argName+:, });{after+:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @when(O, referenceCounted)
-@emit("(({Closure<R,P>}){helper.here}({env}__new__({object})))",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}(env__->receiver__{P.argName+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+@emit("{env}__new__({object})",
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}(env__->receiver__{P.argName+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @emit("{field}({object})", entry = "{field}__direct__({object})",
@@ -924,19 +944,18 @@ irreducible readProperty;
 	failing = "{field}__try__(&failed__{n}, {object}, {value})")
 irreducible writeProperty;
 
-// Writes a number that snprintf made. A locale can put another sign than a point into it, of several bytes even.
-@emit("btrc__put_number__",
-	helpers = "static inline void btrc__put_number__(char *text__) {{\n\tchar *end__ = text__;\n\tfor (const char *at__ = text__; *at__ != '\\0'; at__ = at__ + 1) {{\n\t\tif ((*at__ >= '0' && *at__ <= '9') || (*at__ >= 'a' && *at__ <= 'z') || *at__ == '+' || *at__ == '-') {{\n\t\t\t*end__ = *at__;\n\t\t\tend__ = end__ + 1;\n\t\t}} else if (end__ == text__ || end__[-1] != '.') {{\n\t\t\t*end__ = '.';\n\t\t\tend__ = end__ + 1;\n\t\t}}\n\t}}\n\t*end__ = '\\0';\n\tputs(text__);\n}}")
-@include("stdio.h")
-helper putNumber;
-@emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
+@emit("btrc__print__{T}__({value})",
+	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint length = snprintf(text, sizeof text, \"%\" {T.format}, value);\n\t{helper.line}((const uint8_t *)text, length, false);\n}}")
+@include("inttypes.h", "stdbool.h", "stdint.h", "stdio.h")
 irreducible print;
 @when(T, floating)
 @emit("btrc__print__{T}__({value})",
-	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tif (value != value) {{\n\t\tputs(\"nan\");\n\t}} else {{\n\t\t{helper.putNumber}(text);\n\t}}\n}}")
-@include("stdio.h", "stdlib.h")
+	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tif (value != value) {{\n\t\t{helper.line}((const uint8_t *)\"nan\", 3, false);\n\t}} else {{\n\t\t{helper.putNumber}(text);\n\t}}\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h", "stdlib.h")
 irreducible print;
-@emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
+@emit("btrc__print_bool__({value})",
+	helpers = "static inline void btrc__print_bool__(bool value) {{\n\t{helper.line}((const uint8_t *)(value ? \"true\" : \"false\"), value ? 4 : 5, false);\n}}")
+@include("stdbool.h", "stdint.h")
 irreducible printBool;
 
 @emit("({T})(({T.math})0 - ({T.math}){a})")

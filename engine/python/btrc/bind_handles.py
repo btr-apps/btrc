@@ -6,7 +6,7 @@ from . import bind_rec as brec, bind_report as brep, bind_rules as br
 from .bind_report import check_bind
 from .conventions import ClassifiedModule, Convention, HandleSpec, RawUnit, Surface
 
-BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "unbindable", "callable_sig"})
+BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "callable_sig"})
 
 
 def _harr_c_type(ha: dict, handles: list[dict]) -> str:
@@ -131,7 +131,7 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
                 signature(spec, hname, cand, c_tag, c_tok))
 
     for spec in conv.handles:
-        if spec.get("name") != hname or spec.get("_synthetic") and not spec.get("_sink"):
+        if spec.get("name") != hname or "_synthetic" in spec and not {"_sink", "recTag"} & set(spec):
             continue
         rx = re.compile(spec["pattern"])
         for cand, c_tag in [*((cand, "") for tname in sorted(unit.types) for cand in (f"{tname} *", tname)),

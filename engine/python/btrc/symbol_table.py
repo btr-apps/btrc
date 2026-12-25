@@ -11,12 +11,12 @@ shorthand's body and a variable of the program never collide, whatever they are 
 """
 
 from collections.abc import Callable
-from copy import copy
 
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
+from .parser import MANY, PARAMETER
 from .derived import lacks, resolve_derived
-from .reader import LENGTH, Feature, covers, qualifiers, qualify_type
+from .reader import LENGTH, Feature, covers, ends_later, qualifiers
 
 
 class Expansion:
@@ -55,24 +55,25 @@ class Local:
     caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
     whether no code can assign to it, and `module` the module of a variable that a module declares.
     `asked` is whether a proof has read `const_value`, and `source` the variable whose object a lambda takes in this one
-    without keeping it alive."""
+    without keeping it alive. `settable` is whether something outside the program can give a constant its value."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
-                 "weak", "by_ref", "static_ok", "asked", "source")
+                 "weak", "by_ref", "asked", "source", "settable")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
-                 const_value: int | None = None, token: int = -1, static_ok: bool = True, source: Local | None = None):
+                 const_value: int | None = None, token: int = -1, source: Local | None = None,
+                 settable: bool = False):
         self.text = text
         self.type = type
         self.borrowed = borrowed
         self.emitted = ""
         self.immutable = constant
         self.module = module
+        self.settable = settable
         self.const_value = const_value
         self.boxed = False
         self.token = token
         self.weak, self.source = source is not None, source
         self.by_ref = False
-        self.static_ok = static_ok
         self.asked = False
 
 
@@ -193,17 +194,10 @@ class Types(dict):
             inner = self.get(base)
             if inner is None:
                 return self.instance(base, written)
-            cat, limits = self.language.closure_category, self.language.restrictions
-            if forbids & limits and not (forbids <= limits and self.writers(base)):
-                return (f"'{self.language.spell(name)}' is no type: {inner.described} has no method that "
-                        f"{' or '.join(sorted(forbids & limits))}")
-            if isinstance(inner, UserType) and forbids <= limits:
-                made = self[name] = copy(inner)
-                made.name = name
-            elif cat and cat not in inner.categories:
+            cat = self.language.closure_category
+            if cat and cat not in inner.categories:
                 return f"'{self.language.spell(name)}' is no type: effect qualifiers only go on {a(cat)}"
-            else:
-                made = self[name] = Type(name, inner.categories)
+            made = self[name] = Type(name, inner.categories)
             made.category, made.instance_of, made.native = inner.category, inner.instance_of, inner.native
             made.arguments, made.void = inner.arguments, inner.void
             made.reference_counted, made.heap = inner.reference_counted, inner.heap
@@ -273,9 +267,8 @@ class Types(dict):
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain
-        already has ends it, as one that extends itself does. A read-only type is the type itself here."""
+        already has ends it, as one that extends itself does."""
         found: list[UserType] = []
-        name = name and qualifiers(name)[1]
         while isinstance(self.get(name), UserType) and self[name] not in found:
             found.append(self[name])
             name = found[-1].extends
@@ -298,60 +291,16 @@ class Types(dict):
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
-            return one.forbids != other.forbids and self.allows(one.forbids, other.forbids)
+            return one.forbids != other.forbids and covers(one.forbids, other.forbids) and (
+                other.forbids <= self.language.box_effects or ends_later(self.language, other.forbids)
+                or not ends_later(self.language, one.forbids))
         if one is not None and other is not None and one.instance_of is not None and (
                 one.instance_of == other.instance_of):
             if one.instance_of in self.generic and self.generic[one.instance_of].variadic is not None:
                 return False
             return all(given == expected or self.subtype(given, expected)
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
-        return other in self.inherited(found) and not (qualifiers(found)[0] and self.writers(wanted))
-
-    def allows(self, given: frozenset[str], wanted: frozenset[str]) -> bool:
-        """Whether a value whose type has some restrictions can go where a type with others is expected. A function
-        value promises its own, so it needs all that are wanted. A read-only one refuses something, and keeps to that."""
-        limits = self.language.restrictions
-        return covers(given, wanted - limits) and given & limits <= wanted
-
-    def writers(self, name: str) -> bool:
-        """Whether a type has methods with an effect that a read-only one refuses, as @writes on those that write."""
-        found = self.get(name) or self.generic.get(split(name)[0])
-        return isinstance(found, UserType) and not found.forbids and any(
-            not self.language.restrictions.isdisjoint(each.get("effects", ()))
-            for functions in found.functions.values() for each in functions)
-
-    def read_only(self, name: str) -> str:
-        """The read-only type of a type that has such methods, also inside an optional. Any other type is as it is."""
-        head, arguments = split(name)
-        if self.writers(name):
-            return qualify_type(self.language.restrictions, name)
-        generic = self.generic.get(head)
-        return name if generic is None or generic.shape or generic.heap else self.language.flat(
-            f"{head}<{','.join(map(self.read_only, arguments))}>")
-
-    def from_fields(self, constructor: dict) -> dict:
-        """A constructor that takes a value for each field, which is read-only where the field is `const`. Where a
-        private field is hidden, nothing can call it."""
-        name = split(constructor["result"])[0]
-        shape = (self.generic.get(name) or self[name]).shape
-        return {**constructor, "parameters": [
-            self.read_only(type) if field in shape.get("consts", ()) else type
-            for field, type in zip(shape["fields"], constructor["parameters"], strict=True)]} if len(
-                shape["fields"]) == len(constructor["parameters"]) else constructor
-
-    def add_protocols(self, user: UserType) -> None:
-        """Adds categories declared via `@overload(..., category = ...)` to a user type when it
-        or a type it inherits from defines a non-private instance operator taking that type."""
-        extra = set()
-        for owner in [user, *self.inherited(user.name)]:
-            for op_name, category in self.language.operator_categories.items():
-                if any(fn["object"] and fn["access"] != "private" and not fn.get("derived")
-                       and len(fn["generics"]) == len(owner.shape["generics"])
-                       and [qualifiers(owner.of(p))[1] for p in fn["parameters"]] == [qualifiers(owner.name)[1]]
-                       for fn in owner.functions.get(op_name, [])):
-                    extra.add(category)
-        if extra:
-            user.categories |= extra
+        return other in self.inherited(found)
 
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
@@ -390,16 +339,13 @@ class SymbolTable:
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each annotation of a program that is named here: its qualified name, and what its rule forbids if it is one.
         self.annotations: dict[str, list] = job.get("annotations", {})
+        self.tests: list[list] = job.get("tests", [])  # those of the package, if the declaration lists them
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
             name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
-                        static_ok=found.get("static_ok", True))
+                        settable=found["settable"])
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
-        for each in self.variables.values():
-            each.type = self.types.read_only(each.type)
-        for name, found in self.functions.items():
-            self.functions[name] = [self.types.from_fields(each) if each.get("memberwise") else each for each in found]
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc = False
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
@@ -447,6 +393,15 @@ class SymbolTable:
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
 
+    def promised(self, type: Type, function: dict, word: str, accessor: str) -> dict:
+        """A method with what the nearest override of a type says about it, which can be more than the first declaration
+        does and never less, and with the name of that override: a call for this type runs it, or what replaces it."""
+        used = self.types.used(type.name, word, len(function["parameters"]), accessor)
+        if used is None or not used[1].get("overrides"):
+            return function
+        return {**function, **{key: used[1].get(key, ()) for key in ("forbids", "promises", "effects")},
+                "nearest": (used[1]["module"], used[1]["name"], used[1]["n"], *used[0].arguments.values())}
+
     def member(self, type: Type, word: Word, field: bool, extended: bool, arity: int | None = None,
                accessor: str = "") -> tuple:
         """What a name refers to in a type, with the type that declares it: a field or a function
@@ -467,7 +422,7 @@ class SymbolTable:
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
                 if hidden is not None or (extended and found[0].get("abstract")):
                     raise hidden or CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'")
-                return each, self.allowed(type, each, word, found if field else found[0])
+                return each, found[0] if field or extended else self.promised(type, found[0], word.text, accessor)
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
         if not accessor and any(any(fn.get("accessor") for fn in each.functions.get(word.text, []))
@@ -485,23 +440,6 @@ class SymbolTable:
             raise CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'", not type.components)
         raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else
                          f"'{word.text}' is a field of '{type.word}', not a function")
-
-    def allowed(self, type: Type, declaring: UserType, word: Word, found: list | dict) -> str | dict:
-        """A field's type or a function, as code can use it on a value of a type. On a read-only one, a function that
-        writes is an error, and what the others and the fields give is read-only too, except what the caller has alone,
-        such as a copy. So is a `const` field."""
-        limits = self.types.language.restrictions
-        if isinstance(found, list):
-            kept = type.forbids or word.text in declaring.shape.get("consts", ()) or (
-                word.text in declaring.static_fields and found[2])
-            return self.types.read_only(found[0]) if kept and limits else found[0]
-        if not type.forbids & limits:
-            return found
-        for effect in limits.intersection(found.get("effects", ())):
-            raise CheckError(word, "E0108", f"'{word.text}' {effect}, and a '{type.word}' refuses that")
-        given = found.get("exclusive") != "result" and found["result"] and declaring.of(found["result"])
-        kept = given and self.types.read_only(given)
-        return found if kept == given else {**found, "result": kept}
 
     def component(self, core, type: Type, word: Word) -> str:
         """Resolves a `@components` swizzle field on a vector type, filling unwritten lane numbers."""
@@ -548,6 +486,13 @@ class SymbolTable:
                          else f"unknown name '{word.text}'", False)
 
 
+def resolved(child: list, expansion: Expansion) -> tuple:
+    """The nodes that repeat somewhere, and what they stand in. In a shorthand's body a parameter of its own can stand
+    there, and then they are the ones that it has."""
+    [each, *more] = child[1] if child[0] == MANY and child[1] else [child]
+    return expansion.arguments[each[1]] if not more and each[0] == PARAMETER else (child, expansion)
+
+
 def full(visible: dict, written: str, generic: dict | None = None) -> str:
     """A type as a module writes it, with every name in it qualified, and each of `generic` in its
     other spelling."""
@@ -570,7 +515,7 @@ def qualified(module: str, visible: dict, signature: dict, named: bool = False) 
            "generics": {generic[name]: category for name, category in signature["generics"]}}
     if "constraints" in signature:
         out["constraints"] = [[generic.get(n, f"${n}"), cat] for n, cat in signature["constraints"]]
-    if not named:
+    if not named and "tag" not in signature:  # an enum's case names its values in a text
         out.pop("labels", None)
     return out
 

@@ -1,5 +1,4 @@
-//! Backend: polymorphic `IGpuBackend` contract separating logical `GpuDevice` handles
-//! from concrete execution backends (software reference, Metal, Vulkan, Direct3D 12, CUDA).
+//! Backend: what runs the work of a `GpuDevice`: the software device, Metal, Vulkan, Direct3D 12 or CUDA.
 
 import Library.Core.Collections.Handle;
 import Library.GPU.CommandEncoder;
@@ -12,22 +11,15 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 
-/// An opened backend with the name of its device, for `GpuDevice.fromBackend`.
-public struct OpenedBackend {
-	public IGpuBackend backend;
-	public string name;
-	public string vendor;
-	public bool unifiedMemory;
-	/// Whether the device computes on the CPU, as WARP and lavapipe do.
-	public bool isSoftware;
-
-	@inline @noThrow OpenedBackend(IGpuBackend backend, string name, string vendor, bool unifiedMemory, bool isSoftware = false) {
-		self.backend = backend;
-		self.name = name;
-		self.vendor = vendor;
-		self.unifiedMemory = unifiedMemory;
-		self.isSoftware = isSoftware;
-	}
+/// The GPU that a backend opened.
+public struct GpuAdapterInfo {
+	public const string name;
+	public const string vendor;
+	public const GpuBackendKind kind;
+	/// Whether it computes on the CPU, as the software device, WARP and lavapipe do.
+	public const bool isSoftware;
+	/// Whether it shares its memory with the CPU.
+	public const bool unifiedMemory;
 }
 
 /// How many commands of each kind a device has run.
@@ -84,11 +76,10 @@ u64 windowAddress(GpuWindow? window, GpuWindowKind kind) {
 	return window.address;
 }
 
-/// Polymorphic backend interface executed behind `GpuDevice`, `GpuBuffer`, `GpuTexture`,
-/// `GpuSampler`, `GpuRenderPipeline`, `GpuComputePipeline`, `IGpuSwapchain`, and `GpuQueue`.
+/// What does the work of a `GpuDevice`. The device checks what it's given first, so a backend gets only what is allowed.
 public interface IGpuBackend {
-	/// Target backend family implemented by this instance.
-	@realtime GpuBackendKind kind { get; }
+	/// The GPU that it opened.
+	GpuAdapterInfo adapterInfo { get; }
 
 	/// Whether this backend has been closed.
 	@realtime bool isClosed { get; }
@@ -155,11 +146,8 @@ public interface IGpuBackend {
 	/// Releases a render pipeline.
 	@noThrow void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId);
 
-	/// Makes a compute pipeline of a shader that the device already has, by its entry name.
-	Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label);
-
-	/// Compiles a compute pipeline from a `ShaderModule` with optional specialization overrides.
-	Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null);
+	/// Compiles a compute pipeline, with values for the constants that its shader leaves open.
+	Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null);
 
 	/// Releases a compute pipeline.
 	@noThrow void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId);
@@ -189,13 +177,18 @@ public interface IGpuBackend {
 	@noThrow void closeBackend();
 }
 
-/// The name of a vendor by its PCI number, or by the number that Khronos gave a driver without one.
+/// A vendor of GPUs, by its PCI number or by the number that Khronos gave a driver without one.
+struct GpuVendor {
+	u32 id;
+	string name;
+}
+
+const GpuVendor[10] GPU_VENDORS = [GpuVendor(0x10DE, "NVIDIA"), GpuVendor(0x1002, "AMD"), GpuVendor(0x8086, "Intel"), GpuVendor(0x5143, "Qualcomm"), GpuVendor(0x13B5, "ARM"), GpuVendor(0x1010, "Imagination"), GpuVendor(0x144D, "Samsung"), GpuVendor(0x106B, "Apple"), GpuVendor(0x1414, "Microsoft"), GpuVendor(0x10005, "Mesa")];
+
 string gpuVendorName(u32 vendorId) {
-	Vector<u32> ids = [0x10DE, 0x1002, 0x8086, 0x5143, 0x13B5, 0x1010, 0x144D, 0x106B, 0x1414, 0x10005];
-	Vector<string> names = ["NVIDIA", "AMD", "Intel", "Qualcomm", "ARM", "Imagination", "Samsung", "Apple", "Microsoft", "Mesa"];
-	for (i64 i = 0; i < names.length; i += 1) {
-		if (ids[i] == vendorId) {
-			return names[i];
+	for vendor in GPU_VENDORS {
+		if (vendor.id == vendorId) {
+			return vendor.name;
 		}
 	}
 	return f"vendor {vendorId}";

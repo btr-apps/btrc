@@ -3,6 +3,7 @@
 //! Windows uses the memory of a read or a write until it's finished. So the pipe, the memory and the `OVERLAPPED` are fields that live
 //! together, and closing takes back what is unfinished and waits until Windows has let go of them.
 
+import Library.Core.Bytes.Hex;
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
 import Library.System.InputBuffer;
@@ -15,16 +16,9 @@ const i64 WIN_LEAST_ROOM = 4096;
 
 /// Generates a 128-bit cryptographic random lowercase hex token via `BCryptGenRandom`.
 string winRandomHexToken() {
-	string hexDigits = "0123456789abcdef";
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(16);
 	fillRandomBytes(raw);
-	StringBuilder sb = StringBuilder(32);
-	for (i64 i = 0; i < raw.length; i += 1) {
-		u8 b = raw[i];
-		sb.appendByte(hexDigits.byteAt(i64(b >> 4)));
-		sb.appendByte(hexDigits.byteAt(i64(b & 0x0F)));
-	}
-	return sb.toString();
+	return Hex.encode(raw);
 }
 
 /// Deterministically closed Win32 kernel handle wrapper (`@closes`) consuming `WinProcHandle` via `CloseHandle`.

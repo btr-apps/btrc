@@ -1,0 +1,132 @@
+//! btrc-docs: the commands `docs`, `docs-test` and `test` of `btrc-build`.
+
+import BtrcDocs.{DocFile, DocSample, Pages, SampleRunner};
+import EngineClient.{EngineClient, ProgramRun};
+import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.Directory;
+
+const i64 TEST_MILLISECONDS = 60000;
+
+/// Runs the samples in the doc comments of `paths`, and returns whether each does what it says. `asJSON` prints what came of each
+/// one; without it only those that fail are named.
+bool runSamples(EngineClient engine, Vector<string> paths, Map<string, string> uses, bool asJSON, bool isNeeded = false) {
+	JSONNode language = engine.ask("language");
+	string folder = Directory.makeTempDir("btrc-docs-");
+	Vector<JSONValue> all = [];
+	i64 failed = 0;
+	i64 done = 0;
+	try {
+		SampleRunner runner = SampleRunner(engine, language, folder);
+		runner.prepare(uses, paths[0]);
+		for file in DocFile.readAll(engine, paths, language["name"].text) {
+			for sample in file.samples {
+				SampleResult result = runner.run(sample);
+				all.push(result.toJSON());
+				done += sample.mode == SampleMode.Ignore ? 0 : 1;
+				if (!result.message.isEmpty) {
+					failed += 1;
+					Console.printError(f"{sample.file}:{sample.line}: doc sample failed: {result.message}");
+				}
+			}
+		}
+	} finally {
+		Directory.removeAll(folder);
+	}
+	if (asJSON) {
+		Console.print(JSON.stringify(JSONValue.Array(all), sortKeys = true));
+	}
+	if (isNeeded && done == 0) {
+		throw StateError(f"{paths[0]} has nothing to test: no program and no doc samples");
+	}
+	return failed == 0;
+}
+
+/// Runs a package's program, and then the samples in its doc comments. It is a debug build, and with `BTRC_REPORT` one that leaves
+/// objects that keep each other fails.
+bool testPackage(CommandArguments args) {
+	string package = args.text("package");
+	EngineClient engine = EngineClient(package);
+	try {
+		JSONNode built = engine.ask("build", {"package": JSONValue.Text(package), "profile": JSONValue.Text(args.text("profile"))});
+		for each in built["diagnostics"].items {
+			Console.printError(each.text);
+		}
+		if (built["diagnostics"].items.length > 0) {
+			return false;
+		}
+		JSONNode known = engine.ask("dependencies");
+		string name = known["name"].text;
+		Map<string, string> uses = {};
+		addAnswered(uses, known["uses"]);
+		bool hasProgram = !built["executable"].isNull;
+		if (!hasProgram) {
+			uses[name] = package;
+		} else {
+			i32 code = runProgram(built["executable"].text, args.texts("arguments"), TEST_MILLISECONDS, {"BTRC_REPORT": "fail"});
+			if (code != 0) {
+				Console.printError(f"btrc-build: {name} failed: exit code {code}");
+				return false;
+			}
+		}
+		addNamed(uses, args.texts("dep"));
+		return runSamples(engine, [package], uses, asJSON = false, isNeeded = !hasProgram);
+	} finally {
+		engine.close();
+	}
+}
+
+/// Adds the packages of an answer of the engine, which has the folder of each by its name.
+void addAnswered(Map<string, string> uses, JSONNode answer) {
+	for each in answer.fields {
+		uses[each.key] = each.value.text;
+	}
+}
+
+/// Adds the packages that `--dep Name=folder` names.
+void addNamed(Map<string, string> uses, Vector<string> named) {
+	for each in named {
+		i64 equals = each.indexOf("=");
+		if (equals < 1) {
+			throw InvalidArgumentError(f"--dep needs Name=folder, not '{each}'");
+		}
+		uses[each.slice(0, equals)] = each.slice(equals + 1, each.length);
+	}
+}
+
+i32 main(Vector<string> args) {
+	Commands commands = Commands();
+	bool failed = false;
+	CommandParameter paths = CommandParameter("paths", ParameterKind.List, description = "Source files, or folders of them", positional = true);
+	CommandParameter dep = CommandParameter("dep", ParameterKind.List, description = "A package that the samples use: Name=folder", fallback = JSONValue.Array([]));
+	commands.register(Command("docs", description = "Writes a page of Markdown for each source file, and an index", parameters = [paths, CommandParameter("out", description = "The folder for the pages", fallback = JSONValue.Text("docs"))]), (given) => {
+		EngineClient engine = EngineClient();
+		try {
+			string language = engine.ask("language")["name"].text;
+			writePages(DocFile.readAll(engine, given.texts("paths"), language), given.text("out"), language);
+		} finally {
+			engine.close();
+		}
+		return JSONValue.Null;
+	});
+	commands.register(Command("docs-test", description = "Builds and runs the samples in doc comments, which can use Library.Core", parameters = [paths, dep, CommandParameter("json", ParameterKind.Flag, false, "Prints what came of each sample")]), (given) => {
+		EngineClient engine = EngineClient();
+		try {
+			Map<string, string> uses = {};
+			addAnswered(uses, engine.ask("language")["uses"]);
+			addNamed(uses, given.texts("dep"));
+			failed = !runSamples(engine, given.texts("paths"), uses, given.flag("json", false));
+		} finally {
+			engine.close();
+		}
+		return JSONValue.Null;
+	});
+	commands.register(Command("test", description = "Runs a package's program with the arguments, and then the samples in its doc comments", parameters = [
+		CommandParameter("package", positional = true), CommandParameter("arguments", ParameterKind.List, fallback = JSONValue.Array([]), positional = true), dep, CommandParameter("profile", fallback = JSONValue.Text("debug")),
+	]), (given) => {
+		failed = !testPackage(given);
+		return JSONValue.Null;
+	});
+	i32 code = CommandLine("btrc-build", commands).run(args.slice(1, args.length));
+	return code == 0 && failed ? 1 : code;
+}

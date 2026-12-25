@@ -13,6 +13,7 @@ import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.Apple.RawCoreAudioHal;
 import Library.Audio.Devices.StreamProgress;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hash;
 
 i64 readHalChannelCount(u32 deviceId, u32 scope) {
 	MemoryRange<u8> raw = readHalProperty(deviceId, kAudioDevicePropertyStreamConfiguration(), scope);
@@ -145,18 +146,19 @@ class CoreAudioPlatformDevices {
 	/// A number that differs once a device came, went, became the default, runs at another rate or plays stereo sound on
 	/// other channels.
 	i64 version() {
-		u64 hash = u64(halDefaultDevice(false)) << 32 | u64(halDefaultDevice(true));
+		Hash hash = Hash();
+		hash.add(u64(halDefaultDevice(false)) << 32 | u64(halDefaultDevice(true)));
 		for id in halDeviceIds() {
-			hash = (hash ^ u64(id)) * 1099511628211;
+			hash.add(u64(id));
 			try {
-				hash = (hash ^ Math.f64ToBits(halSampleRate(id))) * 1099511628211;
+				hash.add(Math.f64ToBits(halSampleRate(id)));
 				var (left, right) = halStereoPair(id, kAudioObjectPropertyScopeOutput());
-				hash = (hash ^ u64(left) << 32 ^ u64(right)) * 1099511628211;
+				hash.add(u64(left) << 32 ^ u64(right));
 			} catch (IError unplugged) {
 				continue;
 			}
 		}
-		return i64(hash >> 1);
+		return i64(hash.value >> 1);
 	}
 
 	/// The unit converts the rate of its output but not of its input, so both have to run at the stream's. An exclusive

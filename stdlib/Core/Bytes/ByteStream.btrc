@@ -33,11 +33,11 @@ public abstract class ByteStream implements IByteStream {
 	/// Writes as much of `data` as there is room for, and at least one byte of it. Returns how many.
 	public abstract i64 write(const MemoryRange<u8> data);
 
-	/// Writes every byte of `data`. Each time the stream takes only a part, the rest needs a new view, which allocates.
+	/// Writes every byte of `data`.
 	public void writeAll(const MemoryRange<u8> data) {
 		i64 done = 0;
 		while (done < data.length) {
-			i64 count = self.write(done == 0 ? data : data.sliceFrom(done));
+			i64 count = self.write(data.sliceFrom(done));
 			if (count <= 0) {
 				throw PlatformError("ByteStream.writeAll", kind = ErrorKind.BrokenPipe, detail = "the stream takes no more bytes");
 			}

@@ -45,18 +45,17 @@ class PlatformHTTPTransportSession {
 	}
 
 	private static TCPStream connect(string host, u16 port, HTTPClientConfig config, i64? deadlineNs) {
-		TCPStream? holder = TCPStream.connectHostBefore(host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(config.connectTimeoutMs)));
+		TCPStream tcp = TCPStream.connectHostBefore(host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(config.connectTimeoutMs)));
 		try {
-			holder.setDeadline(deadlineNs);
-			holder.setReadTimeout(config.readTimeoutMs);
-			holder.setWriteTimeout(config.writeTimeoutMs);
-			holder.setNoDelay(true);
-			TCPStream tcp = holder;
-			holder = null;
-			return tcp;
-		} finally {
-			holder?.close();
+			tcp.setDeadline(deadlineNs);
+			tcp.setReadTimeout(config.readTimeoutMs);
+			tcp.setWriteTimeout(config.writeTimeoutMs);
+			tcp.setNoDelay(true);
+		} catch (IError e) {
+			tcp.close();
+			throw e;
 		}
+		return tcp;
 	}
 
 	private static HTTPResponse overTCP(@closes TCPStream tcp, HTTPMethod method, const MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {

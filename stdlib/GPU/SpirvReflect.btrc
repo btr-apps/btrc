@@ -189,13 +189,6 @@ struct SpirvMember {
 	u32 index;
 	u32 what;
 	u32 value;
-
-	@inline @noThrow SpirvMember(i64 block, u32 index, u32 what, u32 value) {
-		self.block = block;
-		self.index = index;
-		self.what = what;
-		self.value = value;
-	}
 }
 
 /// What the pass over a module learns about each result id.
@@ -436,16 +429,16 @@ MemoryRange<T> zeroedRange<T : bitwise>(i64 count) {
 	return r;
 }
 
-/// Reads the literal string that starts at byte `at`.
-string readSpirvString(const MemoryRange<u8> code, i64 at, i64 end) {
-	i64 stop = at;
-	while (stop < end && code[stop] != 0) {
-		stop += 1;
+/// The literal string at the start of `words`, which a zero ends.
+string readSpirvString(const MemoryRange<u8> words) {
+	i64 length = 0;
+	while (length < words.length && words[length] != 0) {
+		length += 1;
 	}
-	if (stop >= end) {
+	if (length == words.length) {
 		throw InvalidArgumentError("SPIR-V module has an unterminated string");
 	}
-	return string.fromBytes(code.subrange(at, stop - at), stop - at);
+	return string.fromBytes(words, length);
 }
 
 /// The bit of an execution mode for floats of 16, 32 or 64 bits. Each mode has three bits.
@@ -507,7 +500,7 @@ SpirvInterface reflectSpirv(const MemoryRange<u8> code, string entryPoint) {
 		} else if (function != 0) {
 			ids.noteUses(code, at, op, words, function);
 		} else if (op == SPV_OP_ENTRY_POINT && words > 3) {
-			string name = readSpirvString(code, at + 12, end);
+			string name = readSpirvString(code.slice(at + 12, end - at - 12));
 			if (name == entryPoint) {
 				entry = ids.id(Bytes.readU32LE(code, at + 8));
 				// The name ends with at least one zero byte, and fills whole words.

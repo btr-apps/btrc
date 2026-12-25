@@ -8,39 +8,24 @@ import Library.System.InputBuffer;
 const i64 FILE_CHUNK_SIZE = 16384;
 const u32 PERMISSION_BITS = 0o777;
 const u32 NEW_FILE_MODE = 0o666;
-const i32 FILE_SEEK_START = 0;
-const i32 FILE_SEEK_CURRENT = 1;
-const i32 FILE_SEEK_END = 2;
 
 /// Seek origin for `File.seek`.
 public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
 
 /// Portable file metadata snapshot.
 public struct FileInfo {
-	public i64 size;
-	/// When the content last changed, in seconds since 1970. It's negative for a time before that.
-	public i64 modifiedSec;
+	public const i64 size;
+	public const bool isFile;
+	public const bool isDirectory;
+	public const bool isSymlink;
 	/// The kind of file and its permission bits. Windows has no such bits: there they only say whether the file is marked read-only
 	/// (`0o444`, or else `0o644`) and whether its name is that of a program. Who may read it stands in its access list.
-	public u32 mode;
-	public u32 uid;
-	public bool isFile;
-	public bool isDirectory;
-	public bool isSymlink;
+	public const u32 mode;
+	/// When the content last changed, in seconds since 1970. It's negative for a time before that.
+	public const i64 modifiedSec;
+	public const u32 uid = 0;
 	/// The part of the time after `modifiedSec`, as precise as the file system keeps it.
-	public u32 modifiedNsec;
-
-	@inline @noThrow public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec, u32 uid = 0, u32 modifiedNsec = 0) {
-		self.size = size;
-		self.modifiedSec = modifiedSec;
-		self.modifiedNsec = modifiedNsec;
-		self.mode = mode;
-		self.uid = uid;
-		self.isFile = isFile;
-		self.isDirectory = isDirectory;
-		self.isSymlink = isSymlink;
-	}
-
+	public const u32 modifiedNsec = 0;
 }
 
 /// Tells one file from every other on this machine. Every name of a file and every link to it leads to the same `FileId`.
@@ -50,11 +35,6 @@ public struct FileId {
 	public u64 volume;
 	/// The number of the file on that volume.
 	public u64 file;
-
-	@inline @noThrow public FileId(u64 volume, u64 file) {
-		self.volume = volume;
-		self.file = file;
-	}
 }
 
 /// Reads a file chunk by chunk for `File.copy`.
@@ -199,16 +179,7 @@ public class File implements IByteStream {
 
 	/// Repositions the file offset relative to `from`, returning the new offset.
 	public i64 seek(i64 offset, SeekFrom from = SeekFrom.Start) {
-		i32 origin = FILE_SEEK_START;
-		switch (from) {
-			case SeekFrom.Start:
-				origin = FILE_SEEK_START;
-			case SeekFrom.Current:
-				origin = FILE_SEEK_CURRENT;
-			case SeekFrom.End:
-				origin = FILE_SEEK_END;
-		}
-		return self.inner.seek(offset, origin);
+		return self.inner.seek(offset, from);
 	}
 
 	/// Writes the file's data through to the disk, so that it lasts through a power cut.

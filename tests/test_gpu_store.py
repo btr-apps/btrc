@@ -66,9 +66,10 @@ void show(GpuDevice device) {
 		MemoryRange<u8> large = floats.readMipBytes(0, 0);
 		i64 row = bytes.mipRowPitch(0);
 		i64 wideRow = floats.mipRowPitch(0);
-		for at in [0, 2, 12] {
-			i64 b = row * 3 + i64(at) * 4;
-			i64 f = wideRow * 3 + i64(at) * 16;
+		i64[3] columns = [0, 2, 12];
+		for at in columns {
+			i64 b = row * 3 + at * 4;
+			i64 f = wideRow * 3 + at * 16;
 			Console.print(f"{small[b]} {small[b + 1]} {small[b + 2]} {small[b + 3]}, {Bytes.readF32LE(large, f)} {Bytes.readF32LE(large, f + 4)} {Bytes.readF32LE(large, f + 8)} {Bytes.readF32LE(large, f + 12)}");
 		}
 		try {

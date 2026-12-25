@@ -35,13 +35,7 @@ public enum ShutdownMode : i32 { Read = 0, Write = 1, Both = 2 }
 public struct SocketAddr implements IFormattable, IHashable {
 	public IPAddr addr;
 	public u16 port;
-	public u32 scopeId;
-
-	@inline @noThrow public SocketAddr(IPAddr addr, u16 port, u32 scopeId = 0) {
-		self.addr = addr;
-		self.port = port;
-		self.scopeId = scopeId;
-	}
+	public u32 scopeId = 0;
 
 	/// Creates an IPv4 socket endpoint.
 	@inline @realtime public static SocketAddr v4(IPv4Addr ip, u16 port) {

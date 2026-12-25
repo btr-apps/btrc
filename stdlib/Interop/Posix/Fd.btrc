@@ -13,8 +13,8 @@ const i64 MAX_TRANSFER = 0x7FFFFFFF;
 
 /// An owned POSIX file descriptor closed deterministically via `close()` or on destruction.
 public class FileDescriptor {
-	private i32 fd;
-	private Atomic<i32> closed;
+	private const i32 fd;
+	private const Atomic<bool> closed = Atomic<bool>(false);
 
 	/// Wraps a valid non-negative POSIX file descriptor.
 	public FileDescriptor(i32 fd) {
@@ -22,11 +22,10 @@ public class FileDescriptor {
 			throw PlatformError("FileDescriptor", fd);
 		}
 		self.fd = fd;
-		self.closed = Atomic<i32>(0);
 	}
 
 	@noThrow @send private void closeInternal() {
-		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
+		if (self.closed.trySet(false, true, MemoryOrder.AcquireRelease)) {
 			close(self.fd);
 		}
 	}
@@ -37,14 +36,14 @@ public class FileDescriptor {
 
 	/// Raw descriptor number; throws if already closed.
 	@send public i32 raw() {
-		if (self.closed.get(MemoryOrder.Acquire) != 0) {
+		if (self.closed.get(MemoryOrder.Acquire)) {
 			throw PlatformError("FileDescriptor", -1);
 		}
 		return self.fd;
 	}
 
 	/// Whether this descriptor has already been closed.
-	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
+	@inline @realtime @send public bool isClosed { get => self.closed.get(MemoryOrder.Acquire); }
 
 	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
 	@send public i64 readBytes(MemoryRange<u8> buffer) {

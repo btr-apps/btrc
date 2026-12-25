@@ -67,7 +67,7 @@ class TestStdlibGpuRender(unittest.TestCase):
                 "IGpuSwapchain",
                 "import Library.GPU.Device;\n"
                 "import Library.GPU.PipelineDesc;\n"
-                "void main() { GpuDevice d = GpuDevice.createSoftware(); try { IGpuSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16, 60)); } finally { d.close(); } }\n",
+                "void main() { GpuDevice d = GpuDevice.createSoftware(); try { IGpuSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16)); } finally { d.close(); } }\n",
             ),
         )
         for label, src in cases:
@@ -116,7 +116,7 @@ void pushV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32 
 
 void main() {
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw-oracle", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
 	try {
 		// 1. SoftwareCompute + overflow guard.
 		sw.registerComputeShader("mixKernel", (SoftwareComputeContext ctx) => {
@@ -127,7 +127,7 @@ void main() {
 			ctx.writeBufferF32(1, lin * 4, v * 2.0 + px.x);
 			ctx.storeTexel2D(1, x, y, f32x4(Math.clamp01(v * 0.1), px.y, 0.5, 1.0));
 		});
-		GpuComputePipeline cp = dev.createComputePipelineFromShader(ShaderModule.fromSoftware("mixKernel", GpuShaderStage.Compute, 4, 4, 1), "mix");
+		GpuComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("mixKernel", GpuShaderStage.Compute, 4, 4, 1), "mix");
 		try {
 			GpuBuffer inBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
 			GpuBuffer outBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
@@ -209,7 +209,7 @@ void main() {
 			GpuTexture r16Tex = dev.createTexture(4, 4, GpuFormat.R16Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
 			GpuTexture s32Tex = dev.createTexture(4, 4, GpuFormat.R32Sint, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
 			GpuTexture checker = dev.createTexture(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
-			GpuSampler samp = dev.createSampler(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest); try {
+			GpuSampler samp = dev.createSampler(SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest)); try {
 			GpuBuffer texUp = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {
 			GpuBuffer vb = dev.createBuffer(12 * 36, BUFFER_USAGE_VERTEX); try {
 			GpuBuffer instVb = dev.createBuffer(16, BUFFER_USAGE_VERTEX); try {
@@ -292,7 +292,7 @@ void main() {
 		} finally { uintPipe.close(); } } finally { linePipe.close(); } } finally { stripPipe.close(); } } finally { hdrPipe.close(); } } finally { flatPipe.close(); } } finally { quadPipe.close(); }
 
 		// 3. SoftwareSwapchain acquire -> invalid present rollback -> failed resize rollback -> submitAndPresent -> resize!
-		IGpuSwapchain sc = dev.createSwapchain(SwapchainDesc(16, 16, 60));
+		IGpuSwapchain sc = dev.createSwapchain(SwapchainDesc(16, 16));
 		try {
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool scOk = false;
@@ -378,7 +378,7 @@ void writeV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32
 		GpuTexture colorTex = dev.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
 		GpuTexture depthTex = dev.createTexture(32, 32, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
 		GpuTexture srcTex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {{
-		GpuSampler samp = dev.createSampler(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest); try {{
+		GpuSampler samp = dev.createSampler(SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest)); try {{
 		GpuBuffer texUp = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC); try {{
 		GpuBuffer vb = dev.createBuffer(11 * 36, BUFFER_USAGE_VERTEX); try {{
 		GpuBuffer ib16 = dev.createBuffer(12, BUFFER_USAGE_INDEX); try {{
@@ -441,8 +441,8 @@ void main() {{
 	MemoryRange<u8> metalPixels = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> metalDepth = MemoryRange.allocate<u8>(1);
 	bool swapchainOk = false;
-	MetalGpuBackend metal = MetalGpuBackend.create();
-	GpuDevice metalDev = GpuDevice.create(metal, metal.adapterInfo());
+	MetalGpuBackend metal = MetalGpuBackend.open();
+	GpuDevice metalDev = GpuDevice.create(metal);
 	IGpuSwapchain? postCloseSc = null;
 	try {{
 		string msl = {msl_lit};
@@ -450,7 +450,7 @@ void main() {{
 		metalPixels = mp; metalDepth = md;
 
 		// Live CAMetalLayer: DisplayP3 + Immediate + single-CB submitAndPresent + rollback + nativeSurfaceHandle adoption!
-		IGpuSwapchain sc = metalDev.createSwapchain(SwapchainDesc(64, 48, 120, presentMode = GpuPresentMode.Immediate, colorSpace = GpuColorSpace.DisplayP3, label = "live-sc"));
+		IGpuSwapchain sc = metalDev.createSwapchain(SwapchainDesc(64, 48, presentMode = GpuPresentMode.Immediate, colorSpace = GpuColorSpace.DisplayP3, label = "live-sc"));
 		try {{
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool frame1Ok = false;
@@ -492,7 +492,7 @@ void main() {{
 				if (metal.executedCommandBuffers - beforeCbs != 1) {{ resizeOk = false; break; }}
 			}}
 			// HDR RGBA16Float + nativeSurfaceHandle adoption test!
-			IGpuSwapchain hdrSc = metalDev.createSwapchain(SwapchainDesc(32, 32, 120, GpuFormat.RGBA16Float, bufferCount = 2, colorSpace = GpuColorSpace.ExtendedLinearFloat16, opaque = false, label = "hdr"));
+			IGpuSwapchain hdrSc = metalDev.createSwapchain(SwapchainDesc(32, 32, GpuFormat.RGBA16Float, bufferCount = 2, colorSpace = GpuColorSpace.ExtendedLinearFloat16, opaque = false, label = "hdr"));
 			bool adoptOk = false;
 			try {{
 				u64 rawHandle = 0;
@@ -508,7 +508,7 @@ void main() {{
 					adoptOk = hdrSc.colorSpace == GpuColorSpace.ExtendedLinearFloat16 && hdrSc.format == GpuFormat.RGBA16Float;
 				}}
 			}} finally {{ hdrSc.close(); }}
-			postCloseSc = metalDev.createSwapchain(SwapchainDesc(16, 16, 60));
+			postCloseSc = metalDev.createSwapchain(SwapchainDesc(16, 16));
 			swapchainOk = frame1Ok && resizeOk && adoptOk && metalDev.executed.draws == 3;
 		}} finally {{ sc.close(); }}
 	}} finally {{ metalDev.close(); }}
@@ -533,7 +533,7 @@ void main() {{
 	MemoryRange<u8> softPixels = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> softDepth = MemoryRange.allocate<u8>(1);
 	bool softDrawsOk = false;
-	GpuDevice softDev = GpuDevice.create(sw, GpuAdapterInfo("sw-parity", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice softDev = GpuDevice.create(sw, GpuLimits());
 	try {{
 		var (sp, sd) = renderParityScene(softDev, ShaderModule.fromSoftware("sceneVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("texturedFrag", GpuShaderStage.Pixel), ShaderModule.fromSoftware("flatFrag", GpuShaderStage.Pixel, flatVaryingMask = 2), ShaderModule.fromSoftware("solidFrag", GpuShaderStage.Pixel));
 		softPixels = sp; softDepth = sd; softDrawsOk = softDev.executed.draws == 3;
@@ -813,13 +813,13 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 	bool s1Mismatch = false; bool s1Closed = false; bool s2D3 = false; bool s2D1 = false; bool s3Mip1 = false;
 	GpuBuffer srcB = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {{
 	GpuBuffer dstB = dev.createBuffer(16, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {{
-	IGpuSwapchain scB = dev.createSwapchain(SwapchainDesc(16, 16, 60)); try {{
+	IGpuSwapchain scB = dev.createSwapchain(SwapchainDesc(16, 16)); try {{
 		MemoryRange<u8> pat = MemoryRange.allocate<u8>(16); pat.fill(0xAB); srcB.writeBytes(0, pat);
 		GpuCommandEncoder cEnc = dev.createCommandEncoder("r3-s1");
 		cEnc.copyBufferToBuffer(srcB.id, 0, dstB.id, 0, 16);
 		GpuCommandBuffer mutCmd = cEnc.finish();
 		SwapchainFrame? heldA = null;
-		IGpuSwapchain scA = dev.createSwapchain(SwapchainDesc(16, 16, 60));
+		IGpuSwapchain scA = dev.createSwapchain(SwapchainDesc(16, 16));
 		try {{
 			SwapchainFrame? fa = scA.acquireNextDrawable(0, 1000);
 			if (fa != null) {{
@@ -858,17 +858,17 @@ void main() {{
 	MemoryRange<u8> mSt = MemoryRange.allocate<u8>(1); MemoryRange<u8> mD32 = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> mBlend = MemoryRange.allocate<u8>(1); MemoryRange<u8> mD24 = MemoryRange.allocate<u8>(1);
 	bool mExtra = false; bool computeSampOk = false; bool adoptHandleOk = false; bool mR3Ok = false; bool sR3Ok = false;
-	MetalGpuBackend metal = MetalGpuBackend.create();
-	GpuDevice mDev = GpuDevice.create(metal, metal.adapterInfo());
+	MetalGpuBackend metal = MetalGpuBackend.open();
+	GpuDevice mDev = GpuDevice.create(metal);
 	try {{
 		var (a, b, c, d, e, f, ok) = runRound1Suite(mDev, ShaderModule.fromMsl("isoVert", GpuShaderStage.Vertex, msl), ShaderModule.fromMsl("mrtFrag", GpuShaderStage.Pixel, msl), ShaderModule.fromMsl("passthroughFrag", GpuShaderStage.Pixel, msl));
 		mSrgb = a; mMrt1 = b; mSt = c; mD32 = d; mBlend = e; mD24 = f; mExtra = ok;
 		mR3Ok = checkRound3Guards(mDev, metal);
 
 		// Live Metal compute pass bindSampler test!
-		GpuComputePipeline csPipe = mDev.createComputePipelineFromShader(ShaderModule.fromMsl("sampleCompute", GpuShaderStage.Compute, msl, 1, 1, 1)); try {{
+		GpuComputePipeline csPipe = mDev.createComputePipeline(ShaderModule.fromMsl("sampleCompute", GpuShaderStage.Compute, msl, 1, 1, 1)); try {{
 		GpuTexture cTex = mDev.createTexture(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED); try {{
-		GpuSampler cSamp = mDev.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Nearest); try {{
+		GpuSampler cSamp = mDev.createSampler(SamplerDesc(mipFilter = GpuFilterMode.Nearest)); try {{
 		GpuBuffer cOut = mDev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ); try {{
 			GpuCommandEncoder cEnc = mDev.createCommandEncoder("cs-samp");
 			cEnc.beginRenderPass(ColorAttachmentDesc(cTex.id, clearColor = f32x4(0.25, 0.5, 0.75, 1.0))); cEnc.endRenderPass();
@@ -883,10 +883,10 @@ void main() {{
 		}} finally {{ cOut.close(); }} }} finally {{ cSamp.close(); }} }} finally {{ cTex.close(); }} }} finally {{ csPipe.close(); }}
 
 		// Live CAMetalLayer nativeSurfaceHandle adoption test: extract real CAMetalLayer* handle from s1 and adopt into s2!
-		MetalSwapchain s1 = metal.createMetalSwapchain(SwapchainDesc(32, 32, 60));
+		MetalSwapchain s1 = metal.createMetalSwapchain(SwapchainDesc(32, 32));
 		try {{
 			u64 rawLayer = s1.layerHandle;
-			MetalSwapchain s2 = metal.createMetalSwapchain(SwapchainDesc(48, 32, 120, bufferCount = 2), rawLayer);
+			MetalSwapchain s2 = metal.createMetalSwapchain(SwapchainDesc(48, 32, bufferCount = 2), rawLayer);
 			try {{
 				SwapchainFrame? af = s2.acquireNextDrawable(0, 1000000);
 				bool afOk = false;
@@ -920,7 +920,7 @@ void main() {{
 	MemoryRange<u8> sSt = MemoryRange.allocate<u8>(1); MemoryRange<u8> sD32 = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> sBlend = MemoryRange.allocate<u8>(1); MemoryRange<u8> sD24 = MemoryRange.allocate<u8>(1);
 	bool sExtra = false;
-	GpuDevice sDev = GpuDevice.create(sw, GpuAdapterInfo("sw-r1", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice sDev = GpuDevice.create(sw, GpuLimits());
 	try {{
 		var (a, b, c, d, e, f, ok) = runRound1Suite(sDev, ShaderModule.fromSoftware("isoVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("mrtFrag", GpuShaderStage.Pixel), ShaderModule.fromSoftware("passthroughFrag", GpuShaderStage.Pixel));
 		sSrgb = a; sMrt1 = b; sSt = c; sD32 = d; sBlend = e; sD24 = f; sExtra = ok;

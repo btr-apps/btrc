@@ -25,6 +25,13 @@ syntax objc_readonly;
 syntax objc_class_fwd;
 @syntax("@optional", "@required")
 syntax objc_skip;
+// Words that only the type of a method or a property starts with: `(out NSError **)` and `(nullable NSString *)`.
+@syntax("in", "out", "inout", "bycopy", "byref", "oneway")
+syntax objc_direction;
+@syntax("nullable", "null_unspecified")
+syntax objc_nullable;
+@syntax("nonnull")
+syntax objc_nonnull;
 @syntax("instancetype")
 syntax objc_instancetype;
 // The types that can name a protocol, as `id<P>` and `Class<P>` do. The first is the C type of every object.
@@ -38,70 +45,22 @@ syntax block_op;
 syntax cf_enum;
 @syntax("CoreFoundation/CFAvailability.h")
 syntax words_header;
-@syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN", "DISPATCH_ASSUME_NONNULL_BEGIN",
-	"OS_WORKGROUP_ASSUME_NONNULL_BEGIN", "XPC_ASSUME_NONNULL_BEGIN", "SEC_ASSUME_NONNULL_BEGIN",
-	"#pragma clang assume_nonnull begin")
+@syntax("#pragma clang assume_nonnull begin")
 syntax assume_nonnull_begin;
-@syntax("CF_ASSUME_NONNULL_END", "NS_ASSUME_NONNULL_END", "DISPATCH_ASSUME_NONNULL_END",
-	"OS_WORKGROUP_ASSUME_NONNULL_END", "XPC_ASSUME_NONNULL_END", "SEC_ASSUME_NONNULL_END",
-	"#pragma clang assume_nonnull end")
+@syntax("#pragma clang assume_nonnull end")
 syntax assume_nonnull_end;
-@syntax("CF_RETURNS_RETAINED", "NS_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED",
-	"OS_WORKGROUP_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED_BLOCK", "XPC_RETURNS_RETAINED", "SEC_RETURNS_RETAINED",
-	"cf_returns_retained", "ns_returns_retained", "os_returns_retained")
+@syntax("cf_returns_retained", "ns_returns_retained", "os_returns_retained")
 syntax returns_retained;
-@syntax("CF_RETURNS_NOT_RETAINED", "NS_RETURNS_NOT_RETAINED",
-	"cf_returns_not_retained", "ns_returns_not_retained", "os_returns_not_retained")
+@syntax("cf_returns_not_retained", "ns_returns_not_retained", "os_returns_not_retained")
 syntax returns_not_retained;
-@syntax("CF_CONSUMED", "NS_CONSUMED", "CF_RELEASES_ARGUMENT", "cf_consumed", "ns_consumed", "os_consumed")
+@syntax("cf_consumed", "ns_consumed", "os_consumed")
 syntax consumed;
-@syntax("CF_AVAILABLE", "CG_AVAILABLE_STARTING", "NS_AVAILABLE", "availability")
-syntax avail_macro;
-@syntax("cg_nullable")
-syntax nullable;
-@syntax("CF_SWIFT_NAME", "NS_SWIFT_NAME", "CF_AVAILABLE", "CF_DEPRECATED", "CF_ENUM_AVAILABLE",
-	"CG_AVAILABLE_STARTING", "CG_AVAILABLE_BUT_DEPRECATED", "CG_AVAILABLE_STARTING_IOS", "NS_AVAILABLE",
-	"NS_SWIFT_UNAVAILABLE", "OS_SWIFT_UNAVAILABLE", "OS_SWIFT_UNAVAILABLE_FROM_ASYNC", "OS_SWIFT_NAME",
-	"DISPATCH_SWIFT3_UNAVAILABLE", "XPC_PRINTF", "XPC_TYPE", "OS_OBJECT_DECL_BASE", "OS_WORKGROUP_DECL",
-	"OS_WORKGROUP_SUBCLASS_DECL_PROTO", "__SECURETRANSPORT_API_DEPRECATED", "NS_OPENGL_CLASS_DEPRECATED",
-	"CF_FORMAT_FUNCTION", "NS_FORMAT_FUNCTION", "NS_FORMAT_ARGUMENT", "__CF_ENUM_GET_MACRO",
-	"CF_FORMAT_ARGUMENT", "CF_BRIDGED_TYPE", "CF_BRIDGED_MUTABLE_TYPE", "IOKIT_AVAILABLE",
-	"DISPATCH_SWIFT_NAME", "DISPATCH_SWIFT_UNAVAILABLE", "DISPATCH_SIZED_BY", "NS_CLASS_AVAILABLE")
-syntax ignored;
-@syntax("NS_RETURNS_INNER_POINTER", "OS_EXPORT", "CF_EXPORT", "CF_INLINE", "IOKIT_EXPORT",
-	"DISPATCH_EXPORT", "DISPATCH_INLINE", "DISPATCH_ALWAYS_INLINE", "DISPATCH_CONST",
-	"DISPATCH_MALLOC", "DISPATCH_WARN_RESULT", "DISPATCH_NOTHROW", "DISPATCH_PURE",
-	"DISPATCH_COLD", "DISPATCH_REFINED_FOR_SWIFT", "DISPATCH_NORETURN", "DISPATCH_UNAVAILABLE",
-	"DISPATCH_UNSAFE_INDEXABLE", "DISPATCH_NOESCAPE",
-	"DISPATCH_NONNULL_ALL", "DISPATCH_NONNULL1", "DISPATCH_NONNULL2", "DISPATCH_NONNULL3",
-	"DISPATCH_NONNULL4", "DISPATCH_NONNULL5",
-	"DISPATCH_ASSUME_ABI_SINGLE_BEGIN", "DISPATCH_ASSUME_ABI_SINGLE_END",
-	"APPKIT_API_UNAVAILABLE_BEGIN_MACCATALYST", "API_UNAVAILABLE_END",
-	"NS_SWIFT_UI_ACTOR", "NS_SWIFT_NONISOLATED", "NS_UNAVAILABLE", "IBOutlet",
-	"FOUNDATION_EXPORT", "APPKIT_EXTERN", "MTL_EXTERN", "MTL_INLINE", "NS_INLINE",
-	"XPC_EXPORT", "OS_OBJECT_OBJC_RUNTIME_VISIBLE", "OS_WORKGROUP_EXPORT",
-	"OS_WORKGROUP_ASSUME_ABI_SINGLE_BEGIN", "OS_WORKGROUP_ASSUME_ABI_SINGLE_END",
-	"OS_WORKGROUP_UNSAFE_INDEXABLE", "OS_WORKGROUP_WARN_RESULT", "OS_REFINED_FOR_SWIFT",
-	"NS_SWIFT_SENDABLE", "NS_SWIFT_NONSENDABLE", "NS_ROOT_CLASS",
-	"NS_AUTOMATED_REFCOUNT_WEAK_UNAVAILABLE", "NS_REQUIRES_PROPERTY_DEFINITIONS",
-	"CF_IMPLICIT_BRIDGING_ENABLED", "CF_IMPLICIT_BRIDGING_DISABLED", "CF_EXTERN_C_BEGIN",
-	"CF_EXTERN_C_END", "CF_AUDIT_BEGIN", "CF_AUDIT_END",
-	"CF_BOXABLE", "CG_BOXABLE", "CG_EXTERN", "CG_INLINE", "CG_PURE",
-	"CF_STRING_ENUM", "CF_EXTENSIBLE_STRING_ENUM", "CF_TYPED_ENUM", "CF_TYPED_EXTENSIBLE_ENUM",
-	"NS_STRING_ENUM", "NS_EXTENSIBLE_STRING_ENUM",
-	"NS_TYPED_ENUM", "NS_TYPED_EXTENSIBLE_ENUM", "NS_SWIFT_BRIDGED_TYPEDEF", "SEC_ASN1_API_DEPRECATED",
-	"NS_NOESCAPE", "NS_REFINED_FOR_SWIFT", "__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")
+@syntax("availability")
+syntax availability;
+@syntax("__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")
 syntax bare_ignored;
-@syntax("DISPATCH_TRANSPARENT_UNION")
-syntax transparent_union_macro;
-@map(kind = "handle_macro", macros = "DISPATCH_DECL,DISPATCH_DECL_SWIFT,DISPATCH_DECL_SUBCLASS,DISPATCH_DECL_SUBCLASS_SWIFT,DISPATCH_DECL_FACTORY_CLASS_SWIFT,DISPATCH_DECL_SERIAL_EXECUTOR_SWIFT,DISPATCH_DATA_DECL,DISPATCH_DATA_DECL_SWIFT,DISPATCH_SOURCE_DECL,DISPATCH_SOURCE_DECL_SWIFT", alias = "{name}_t", tag = "{name}_s")
-rule apple_dispatch_handles;
-@syntax("NS_HEADER_AUDIT_BEGIN", "NS_HEADER_AUDIT_END")
-syntax ignored_blocks;
 
-// Apple macro-to-handle constant rule (`CFSTR("...")` -> `CFStringRef`).
-@map(kind = "const_macro", macro = "CFSTR", type = "CFStringRef")
-rule apple_cfstr_macro;
+// What `CFSTR("...")` stands for.
 @map(kind = "const_macro", macro = "__builtin___CFStringMakeConstantString", type = "CFStringRef")
 rule apple_cfstr_builtin;
 
@@ -233,3 +192,43 @@ rule apple_fw_ct;
 rule apple_fw_qc;
 @map(kind = "link_flags", prefix = "AVFAudio/", flags = "-framework,AVFAudio,-framework,Foundation,-lobjc")
 rule apple_fw_avfaudio;
+
+// The functions that can wait, as c.btrd describes them. A method also stands for the ones that replace it in a subclass.
+@map(kind = "blocking", to = "io", symbols = "copyfile,fcopyfile,clonefile,clonefileat,fclonefileat,removefile,removefileat,renamex_np,renameatx_np,exchangedata,getattrlist,fgetattrlist,getattrlistat,getattrlistbulk,setattrlist,fsetattrlist,setattrlistat,searchfs,fsctl,ffsctl,getfsstat,getmntinfo")
+rule apple_io_files;
+@map(kind = "blocking", to = "io", symbols = "CFReadStreamOpen,CFReadStreamRead,CFReadStreamGetBuffer,CFWriteStreamOpen,CFWriteStreamWrite,CFPropertyListWrite,CFPropertyListCreateWithStream,CFSocketConnectToAddress,CFSocketCreateConnectedToSocketSignature,CFSocketSendData,CFMessagePortSendRequest,CFHostStartInfoResolution,CFHostGetReachability,CFNetServiceResolveWithTimeout,SCNetworkReachabilityGetFlags,SCDynamicStoreCopyValue,DNSServiceProcessResult,DNSServiceCreateConnection")
+rule apple_io_streams;
+@map(kind = "blocking", to = "io", symbols = "CFURLCreateFileReferenceURL,CFURLCreateBookmarkData,CFURLCreateBookmarkDataFromFile,CFURLCreateByResolvingBookmarkData,CFURLWriteBookmarkDataToFile,CFURLCopyResourcePropertyForKey,CFURLCopyResourcePropertiesForKeys,CFURLSetResourcePropertyForKey,CFURLSetResourcePropertiesForKeys,CFURLResourceIsReachable,CFURLEnumeratorGetNextURL,CFBundleCreate,CFBundleCreateBundlesFromDirectory,CFBundleLoadExecutable,CFBundleLoadExecutableAndReturnError,CFBundlePreflightExecutable,CFPreferencesSynchronize,CFPreferencesAppSynchronize,CTFontManagerRegisterFontsForURL")
+rule apple_io_core_paths;
+@map(kind = "blocking", to = "io", symbols = "SecItemAdd,SecItemCopyMatching,SecItemUpdate,SecItemDelete,SecKeyCreateRandomKey,SecKeyCreateSignature,SecKeyCreateDecryptedData,SecTrustEvaluateWithError,SecTrustCopyAnchorCertificates,SecTrustCopyCertificateChain,SecTrustSettingsCopyCertificates,SecTrustSettingsCopyTrustSettings,SecTrustSettingsSetTrustSettings,SecTrustSettingsRemoveTrustSettings,SecCodeCheckValidity,SecStaticCodeCheckValidity,SecPKCS12Import")
+rule apple_io_keychain;
+@map(kind = "blocking", to = "threadWait", symbols = "AuthorizationCreate,AuthorizationCopyRights,CFUserNotificationDisplayAlert,CFUserNotificationReceiveResponse,NSAlert.runModal,NSSavePanel.runModal,NSPrintPanel.runModal,NSPageLayout.runModal,NSPrintOperation.runOperation,NSApplication.runModalForWindow:")
+rule apple_waits_for_user;
+@map(kind = "blocking", to = "io", symbols = "IOHIDManagerOpen,IOHIDDeviceOpen,IOHIDDeviceSetReport,IOHIDDeviceGetReport,IOHIDDeviceSetValue,IOHIDDeviceGetValue,IOCreatePlugInInterfaceForService,IOServiceOpen,IOServiceWaitQuiet,IOKitWaitQuiet,IORegistryEntrySetCFProperties")
+rule apple_io_io_kit;
+@map(kind = "blocking", to = "io", symbols = "AudioComponentInstanceNew,AudioUnitInitialize,AudioOutputUnitStart,AudioObjectGetPropertyDataSize,AudioObjectGetPropertyData,AudioObjectSetPropertyData,AudioDeviceStart,AudioQueueStart,AudioQueuePrime,AudioFileOpenURL,AudioFileCreateWithURL,AudioFileReadBytes,AudioFileReadPacketData,AudioFileWriteBytes,AudioFileWritePackets,AudioFileOptimize,ExtAudioFileOpenURL,ExtAudioFileCreateWithURL,ExtAudioFileRead,ExtAudioFileWrite,AVAudioSession.setActive:error:,AVAudioSession.setCategory:mode:options:error:,AVAudioEngine.startAndReturnError:,AVAudioFile.initForReading:error:,AVAudioFile.initForWriting:settings:error:,AVAudioFile.readIntoBuffer:error:,AVAudioFile.writeFromBuffer:error:")
+rule apple_io_core_audio;
+@map(kind = "blocking", to = "threadWait", symbols = "AudioComponentInstanceDispose,AudioUnitUninitialize,AudioOutputUnitStop,AudioDeviceStop,AudioQueueStop,AudioQueueDispose,AudioQueueFlush,AVAudioEngine.stop")
+rule apple_waits_for_core_audio;
+@map(kind = "blocking", to = "threadWait", endings = "_f", symbols = "dispatch_wait,dispatch_semaphore_wait,dispatch_group_wait,dispatch_block_wait,dispatch_sync,dispatch_barrier_sync,dispatch_async_and_wait,dispatch_barrier_async_and_wait,dispatch_apply,dispatch_once")
+rule apple_waits_for_dispatch;
+@map(kind = "blocking", to = "threadWait", symbols = "os_unfair_lock_lock,os_sync_wait_on_address,os_sync_wait_on_address_with_deadline,os_sync_wait_on_address_with_timeout,pthread_cond_timedwait_relative_np,CFRunLoopRun,CFRunLoopRunInMode,NSRunLoop.run,NSRunLoop.runMode:beforeDate:,NSRunLoop.runUntilDate:,NSLocking.lock,NSLock.lockBeforeDate:,NSRecursiveLock.lockBeforeDate:,NSConditionLock.lockWhenCondition:,NSConditionLock.lockBeforeDate:,NSConditionLock.lockWhenCondition:beforeDate:,NSCondition.wait,NSCondition.waitUntilDate:,NSThread.sleepForTimeInterval:,NSThread.sleepUntilDate:,NSTask.waitUntilExit,NSOperation.waitUntilFinished,NSOperationQueue.waitUntilAllOperationsAreFinished,NSOperationQueue.addOperations:waitUntilFinished:")
+rule apple_waits_for_locks;
+@map(kind = "blocking", to = "spawn", symbols = "NSTask.launchAndReturnError:,NSTask.launchedTaskWithExecutableURL:arguments:error:terminationHandler:,NSThread.start,NSThread.detachNewThreadWithBlock:,NSThread.detachNewThreadSelector:toTarget:withObject:,AuthorizationExecuteWithPrivileges")
+rule apple_starts_processes;
+@map(kind = "blocking", to = "io", symbols = "MTLCreateSystemDefaultDevice,MTLCopyAllDevices,MTLDevice.newDefaultLibrary,MTLDevice.newDefaultLibraryWithBundle:error:,MTLDevice.newLibraryWithURL:error:,MTLDevice.newLibraryWithFile:error:,MTLDevice.newLibraryWithData:error:")
+rule apple_io_metal;
+@map(kind = "blocking", to = "compute", symbols = "MTLDevice.newLibraryWithSource:options:error:,MTLDevice.newComputePipelineStateWithFunction:error:,MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:,MTLDevice.newComputePipelineStateWithDescriptor:options:reflection:error:,MTLDevice.newRenderPipelineStateWithDescriptor:error:,MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:,MTLDevice.newRenderPipelineStateWithTileDescriptor:options:reflection:error:,MTLDevice.newRenderPipelineStateWithMeshDescriptor:options:reflection:error:")
+rule apple_computes_metal;
+@map(kind = "blocking", to = "gpuWait", symbols = "MTLCommandBuffer.waitUntilCompleted,MTLCommandBuffer.waitUntilScheduled,MTLSharedEvent.waitUntilSignaledValue:timeoutMS:,CAMetalLayer.nextDrawable")
+rule apple_waits_for_metal;
+@map(kind = "blocking", to = "io", symbols = "NSData.dataWithContentsOfFile:,NSData.dataWithContentsOfFile:options:error:,NSData.dataWithContentsOfURL:,NSData.dataWithContentsOfURL:options:error:,NSData.initWithContentsOfFile:,NSData.initWithContentsOfFile:options:error:,NSData.initWithContentsOfURL:,NSData.initWithContentsOfURL:options:error:,NSData.writeToFile:atomically:,NSData.writeToFile:options:error:,NSData.writeToURL:atomically:,NSData.writeToURL:options:error:,NSString.stringWithContentsOfFile:encoding:error:,NSString.stringWithContentsOfFile:usedEncoding:error:,NSString.stringWithContentsOfURL:encoding:error:,NSString.stringWithContentsOfURL:usedEncoding:error:,NSString.initWithContentsOfFile:encoding:error:,NSString.initWithContentsOfURL:encoding:error:,NSString.writeToFile:atomically:encoding:error:,NSString.writeToURL:atomically:encoding:error:,NSArray.arrayWithContentsOfURL:error:,NSArray.initWithContentsOfURL:error:,NSArray.writeToURL:error:,NSDictionary.dictionaryWithContentsOfURL:error:,NSDictionary.initWithContentsOfURL:error:,NSDictionary.writeToURL:error:,NSImage.initWithContentsOfFile:,NSImage.initWithContentsOfURL:,UIImage.imageWithContentsOfFile:,UIImage.initWithContentsOfFile:")
+rule apple_io_foundation_files;
+@map(kind = "blocking", to = "io", symbols = "NSFileHandle.fileHandleForReadingAtPath:,NSFileHandle.fileHandleForWritingAtPath:,NSFileHandle.fileHandleForUpdatingAtPath:,NSFileHandle.fileHandleForReadingFromURL:error:,NSFileHandle.fileHandleForWritingToURL:error:,NSFileHandle.fileHandleForUpdatingURL:error:,NSFileHandle.readDataToEndOfFileAndReturnError:,NSFileHandle.readDataUpToLength:error:,NSFileHandle.writeData:error:,NSFileHandle.seekToEndReturningOffset:error:,NSFileHandle.synchronizeAndReturnError:,NSFileHandle.truncateAtOffset:error:,NSInputStream.read:maxLength:,NSOutputStream.write:maxLength:,NSStream.open,NSPortMessage.sendBeforeDate:")
+rule apple_io_foundation_handles;
+@map(kind = "blocking", to = "io", symbols = "NSURL.fileURLWithPath:,NSURL.fileURLWithPath:relativeToURL:,NSURL.initFileURLWithPath:,NSURL.initFileURLWithPath:relativeToURL:,NSURL.URLByAppendingPathComponent:,NSURL.URLByResolvingSymlinksInPath,NSURL.URLByResolvingAliasFileAtURL:options:error:,NSURL.URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:,NSURL.initByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:,NSURL.bookmarkDataWithContentsOfURL:error:,NSURL.bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:error:,NSURL.writeBookmarkData:toURL:options:error:,NSURL.checkResourceIsReachableAndReturnError:,NSURL.fileReferenceURL,NSURL.getResourceValue:forKey:error:,NSURL.resourceValuesForKeys:error:,NSURL.setResourceValue:forKey:error:,NSURL.setResourceValues:error:,NSBundle.bundleWithPath:,NSBundle.bundleWithURL:,NSBundle.initWithPath:,NSBundle.initWithURL:,NSBundle.load,NSBundle.loadAndReturnError:,NSBundle.preflightAndReturnError:,NSProcessInfo.hostName,NSHost.currentHost,NSHost.hostWithName:,NSHost.hostWithAddress:")
+rule apple_io_foundation_paths;
+@map(kind = "blocking", to = "io", symbols = "NSFileManager.contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:,NSFileManager.contentsOfDirectoryAtPath:error:,NSFileManager.subpathsOfDirectoryAtPath:error:,NSFileManager.subpathsAtPath:,NSFileManager.enumeratorAtPath:,NSFileManager.enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:,NSFileManager.mountedVolumeURLsIncludingResourceValuesForKeys:options:,NSFileManager.URLForDirectory:inDomain:appropriateForURL:create:error:,NSFileManager.URLsForDirectory:inDomains:,NSFileManager.containerURLForSecurityApplicationGroupIdentifier:,NSFileManager.URLForUbiquityContainerIdentifier:,NSFileManager.createDirectoryAtURL:withIntermediateDirectories:attributes:error:,NSFileManager.createDirectoryAtPath:withIntermediateDirectories:attributes:error:,NSFileManager.createSymbolicLinkAtURL:withDestinationURL:error:,NSFileManager.createSymbolicLinkAtPath:withDestinationPath:error:,NSFileManager.destinationOfSymbolicLinkAtPath:error:,NSFileManager.createFileAtPath:contents:attributes:,NSFileManager.contentsAtPath:,NSFileManager.contentsEqualAtPath:andPath:,NSFileManager.attributesOfItemAtPath:error:,NSFileManager.attributesOfFileSystemForPath:error:,NSFileManager.setAttributes:ofItemAtPath:error:,NSFileManager.fileExistsAtPath:,NSFileManager.fileExistsAtPath:isDirectory:,NSFileManager.isReadableFileAtPath:,NSFileManager.isWritableFileAtPath:,NSFileManager.isExecutableFileAtPath:,NSFileManager.isDeletableFileAtPath:,NSFileManager.displayNameAtPath:,NSFileManager.componentsToDisplayForPath:,NSFileManager.changeCurrentDirectoryPath:")
+rule apple_io_file_manager;
+@map(kind = "blocking", to = "io", symbols = "NSFileManager.copyItemAtPath:toPath:error:,NSFileManager.moveItemAtPath:toPath:error:,NSFileManager.linkItemAtPath:toPath:error:,NSFileManager.removeItemAtPath:error:,NSFileManager.copyItemAtURL:toURL:error:,NSFileManager.moveItemAtURL:toURL:error:,NSFileManager.linkItemAtURL:toURL:error:,NSFileManager.removeItemAtURL:error:,NSFileManager.trashItemAtURL:resultingItemURL:error:,NSFileManager.replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:,NSFileCoordinator.coordinateReadingItemAtURL:options:error:byAccessor:,NSFileCoordinator.coordinateWritingItemAtURL:options:error:byAccessor:")
+rule apple_io_file_changes;

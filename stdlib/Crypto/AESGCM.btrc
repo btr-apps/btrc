@@ -19,7 +19,7 @@ public struct AESGCMKey {
 	const GHASHKey hash;
 
 	/// Expands a 16-byte (AES-128) or 32-byte (AES-256) key.
-	public AESGCMKey(const MemoryRange<u8> key) {
+	@dataIndependentTiming public AESGCMKey(const MemoryRange<u8> key) {
 		if (key.length != 16 && key.length != 32) {
 			throw InvalidKeyError("AES-GCM key must be 16 (AES-128) or 32 (AES-256) bytes");
 		}
@@ -141,7 +141,7 @@ public class AESGCM {
 	}
 
 	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. Allocates nothing.
-	public static void sealInPlace(AESGCMKey key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, AESGCMScratch scratch) {
+	@dataIndependentTiming public static void sealInPlace(AESGCMKey key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, AESGCMScratch scratch) {
 		AESGCM.requireRoom(Math.max(buffer.length - AESGCM_TAG_BYTES, 0), buffer.length);
 		scratch.start(key, nonce);
 		scratch.seal(key, buffer, aad);
@@ -149,7 +149,7 @@ public class AESGCM {
 
 	/// Verifies the tag in the last 16 bytes of `buffer`, and only then decrypts what is before it, in place. Allocates nothing.
 	/// Throws `AuthenticationError` if the tag is wrong, and leaves the buffer as it was.
-	public static void openInPlace(AESGCMKey key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, AESGCMScratch scratch) {
+	@dataIndependentTiming public static void openInPlace(AESGCMKey key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, AESGCMScratch scratch) {
 		i64 length = AESGCM.textLength(buffer);
 		scratch.start(key, nonce);
 		if (!scratch.verifyTag(key, buffer, aad)) {
@@ -159,7 +159,7 @@ public class AESGCM {
 	}
 
 	/// Zero-allocation AES-GCM encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
-	public static void sealIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+	@dataIndependentTiming public static void sealIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
 		AESGCM.requireRoom(plaintext.length, out.length);
 		scratch.start(key, nonce);
 		out.copyFrom(plaintext);
@@ -168,7 +168,7 @@ public class AESGCM {
 
 	/// Zero-allocation AES-GCM tag verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
 	/// A wrong tag throws `AuthenticationError` and leaves zeros in `out`.
-	public static void openIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+	@dataIndependentTiming public static void openIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
 		i64 length = AESGCM.textLength(ciphertextAndTag);
 		if (out.length < length) {
 			throw InvalidArgumentError("AES-GCM plaintext output buffer too small");

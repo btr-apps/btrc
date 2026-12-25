@@ -40,7 +40,30 @@ SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
 	throw PlatformError("sockaddr", kind = ErrorKind.Unsupported, detail = f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
 
-/// Package-private owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
+/// Waits for any of `events`, an error or a hang-up at `fd`, returning what happened or 0 once the deadline has passed. `awaited` is the
+/// one entry of `waiting`.
+@send i16 awaitSocket(NetPollFdArray waiting, NetPollFd awaited, FileDescriptor fd, i16 events, i64? deadlineNs) {
+	while (true) {
+		awaited.setFd(fd.raw());
+		awaited.setEvents(events);
+		i32 waitMs = SocketDeadline.pollMs(deadlineNs);
+		try {
+			if (poll(waiting, 1, waitMs) > 0) {
+				return awaited.revents();
+			}
+			if (waitMs == 0) {
+				return 0;
+			}
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.Interrupted) {
+				throw e;
+			}
+		}
+	}
+	return 0;
+}
+
+/// An owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
 ///
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
 class PlatformRawSocket {
@@ -69,22 +92,18 @@ class PlatformRawSocket {
 		return PlatformRawSocket.adopt(socket(domain, sockType, protocol));
 	}
 
-	private static PlatformRawSocket adopt(i32 rawFd) {
-		FileDescriptor fd = FileDescriptor(rawFd);
-		PlatformRawSocket? holder = PlatformRawSocket(fd);
+	private static PlatformRawSocket adopt(i32 number) {
+		FileDescriptor fd = FileDescriptor(number);
 		try {
 			try {
-				fcntl(rawFd, i32(F_SETFD()), i32(FD_CLOEXEC()));
+				fcntl(number, i32(F_SETFD()), i32(FD_CLOEXEC()));
 			} catch (IError ignored) {}
-			fcntl(rawFd, i32(F_SETFL()), fcntl(rawFd, i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
-			PlatformRawSocket sock = holder;
-			holder = null;
-			return sock;
-		} catch (PlatformError e) {
+			fcntl(number, i32(F_SETFL()), fcntl(number, i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
+		} catch (IError e) {
+			fd.close();
 			throw e;
-		} finally {
-			holder?.close();
 		}
+		return PlatformRawSocket(fd);
 	}
 
 	i32 rawFd() {
@@ -116,25 +135,7 @@ class PlatformRawSocket {
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
-		NetPollFd pfd = self.awaited;
-		while (true) {
-			pfd.setFd(self.rawFd());
-			pfd.setEvents(events);
-			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
-			try {
-				if (poll(self.waiting, 1, waitMs) > 0) {
-					return pfd.revents();
-				}
-				if (waitMs == 0) {
-					return 0;
-				}
-			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e;
-				}
-			}
-		}
-		return 0;
+		return awaitSocket(self.waiting, self.awaited, self.fd, events, deadlineNs);
 	}
 
 	/// After a failed system call: waits until it is worth trying again. Throws `e` if it never is, and a time-out once the deadline has passed.
@@ -153,26 +154,24 @@ class PlatformRawSocket {
 
 	/// Starts to connect to `addr`, without waiting for that. `isConnected` says how it went.
 	static PlatformRawSocket startConnect(SocketAddr addr) {
-		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
-			if (holder == null) {
-				throw PlatformError("connect", path = addr.toString(), kind = ErrorKind.Other, detail = "socket open failed");
-			}
-			posixConfigureSocketNoSigpipe(holder.rawFd());
+			PlatformRawSocket sock = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 			try {
-				connect(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
-			} catch (PlatformError e) {
-				if (e.code != i32(EINPROGRESS()) && e.code != i32(EALREADY()) && e.code != i32(EINTR()) && e.code != i32(EAGAIN()) && e.code != i32(EWOULDBLOCK()) && e.code != i32(EISCONN())) {
-					throw e;
+				posixConfigureSocketNoSigpipe(sock.rawFd());
+				try {
+					connect(sock.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
+				} catch (PlatformError e) {
+					if (e.code != i32(EINPROGRESS()) && e.code != i32(EALREADY()) && e.code != i32(EINTR()) && e.code != i32(EAGAIN()) && e.code != i32(EWOULDBLOCK()) && e.code != i32(EISCONN())) {
+						throw e;
+					}
 				}
+			} catch (IError e) {
+				sock.close();
+				throw e;
 			}
-			PlatformRawSocket sock = holder;
-			holder = null;
 			return sock;
 		} catch (PlatformError e) {
 			throw e.at(addr.toString());
-		} finally {
-			holder?.close();
 		}
 	}
 
@@ -197,40 +196,36 @@ class PlatformRawSocket {
 
 	/// Binds and listens on IPv4 or IPv6 `addr`.
 	static PlatformRawSocket bindTCPListener(SocketAddr addr, i32 backlog) {
-		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
-			if (holder == null) {
-				throw PlatformError("bind", path = addr.toString(), kind = ErrorKind.Other, detail = "socket open failed");
+			PlatformRawSocket sock = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+			try {
+				posixConfigureSocketNoSigpipe(sock.rawFd());
+				sock.setReuseAddr(true);
+				bind(sock.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
+				listen(sock.rawFd(), backlog);
+			} catch (IError e) {
+				sock.close();
+				throw e;
 			}
-			posixConfigureSocketNoSigpipe(holder.rawFd());
-			holder.setReuseAddr(true);
-			bind(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
-			listen(holder.rawFd(), backlog);
-			PlatformRawSocket sock = holder;
-			holder = null;
 			return sock;
 		} catch (PlatformError e) {
 			throw e.at(addr.toString());
-		} finally {
-			holder?.close();
 		}
 	}
 
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
 	static PlatformRawSocket bindUDP(SocketAddr addr) {
-		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
 		try {
-			if (holder == null) {
-				throw PlatformError("bind", path = addr.toString(), kind = ErrorKind.Other, detail = "socket open failed");
+			PlatformRawSocket sock = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+			try {
+				bind(sock.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
+			} catch (IError e) {
+				sock.close();
+				throw e;
 			}
-			bind(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
-			PlatformRawSocket sock = holder;
-			holder = null;
 			return sock;
 		} catch (PlatformError e) {
 			throw e.at(addr.toString());
-		} finally {
-			holder?.close();
 		}
 	}
 
@@ -252,20 +247,14 @@ class PlatformRawSocket {
 				}
 				continue;
 			}
-			PlatformRawSocket? holder = PlatformRawSocket.adopt(clientFd);
+			PlatformRawSocket client = PlatformRawSocket.adopt(clientFd);
 			try {
-				if (holder == null) {
-					throw PlatformError("accept", kind = ErrorKind.Other, detail = "socket adopt failed");
-				}
-				posixConfigureSocketNoSigpipe(holder.rawFd(), true);
-				PlatformRawSocket clientSock = holder;
-				holder = null;
-				return clientSock;
-			} catch (PlatformError e) {
+				posixConfigureSocketNoSigpipe(client.rawFd(), true);
+			} catch (IError e) {
+				client.close();
 				throw e;
-			} finally {
-				holder?.close();
 			}
+			return client;
 		}
 		throw PlatformError("accept", kind = ErrorKind.Other, detail = "unreachable");
 	}

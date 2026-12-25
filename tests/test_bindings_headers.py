@@ -9,7 +9,7 @@ from pathlib import Path
 from test_bindings_tags import ROOT, THING, Bindings, binding
 from test_preprocessor import find_header
 
-from btrc import conventions, loader
+from btrc import conventions, loader, reader
 
 
 class Headers(Bindings):
@@ -47,8 +47,7 @@ class Headers(Bindings):
             return [d for d in res.diagnostics if "E0144" in d]
 
         self.assertEqual(errors("BadFile", "thing", 'conventions-file = "bad.btrd"\n'), [
-            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `pattern` and valid "
-            "`ownership`"])
+            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `ownership`"])
         self.assertEqual(errors("NoName", "nothing"), [
             "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
 
@@ -78,7 +77,8 @@ class Headers(Bindings):
 
     def test_class_with_a_protocol(self):
         unit = self.read("apple", "typedef Class<NSObject> Appearance;\nClass objc_lookUpClass(const char *name);\n")
-        self.assertNotEqual(getattr(unit.types.get("Class"), "kind", ""), "unbindable")
+        self.assertEqual(unit.types["Appearance"].target.raw, "Class")
+        self.assertNotIn("Class", unit.types)
 
     def test_a_macro_call_with_no_semicolon(self):
         unit = self.read("posix", (
@@ -87,8 +87,27 @@ class Headers(Bindings):
         self.assertIn("adw_style_manager_get_dark", unit.functions)
 
     def test_a_library_name_with_a_dot(self):
-        self.assertTrue(conventions._valid_link_flags("-lpipewire-0.3"))
-        self.assertFalse(conventions._valid_link_flags("-l.hidden"))
+        self.assertEqual(self.wrong_rule('kind = "link_flags", flags = "-lpipewire-0.3"'), "")
+        self.assertEqual(self.wrong_rule('kind = "link_flags", flags = "-l.hidden"'), (
+            "own.btrd:4: rule 'own_rule' has invalid `link_flags`: it can't have the `flags` '-l.hidden'"))
+
+    def test_a_number_and_a_kind_that_no_rule_can_have(self):
+        self.assertEqual(self.wrong_rule('kind = "status", fail = "-1"'), "")
+        self.assertEqual(self.wrong_rule('kind = "status", fail = "-1\u0662"'), (
+            "own.btrd:4: rule 'own_rule' has invalid `status`: it can't have the `fail` '-1\u0662'"))
+        self.assertEqual(self.wrong_rule('kind = "link_flag", flags = "-lm"'), (
+            "own.btrd:4: rule 'own_rule' needs a `kind` that exists, not 'link_flag'"))
+
+    def wrong_rule(self, fields: str) -> str:
+        """What is wrong with a file of conventions that has one rule."""
+        with tempfile.TemporaryDirectory() as folder:
+            own = Path(folder, "own.btrd")
+            own.write_text(f"@extends(c) @reader(c)\nconvention own;\n\n@map({fields})\nrule own_rule;\n")
+            try:
+                conventions.load_conventions(loader.load(ROOT / "spec"), [own])
+            except reader.LanguageError as error:
+                return str(error)
+        return ""
 
     def test_a_handle_whose_null_is_an_error_is_never_null(self):
         self.assert_prints("open", "NullErrno", (
@@ -134,12 +153,12 @@ class Headers(Bindings):
         self.assertEqual(constants(
             "#define V F(2)\n#define F(x) ((x) * 3)\nenum { E = F(5), G = V };\n#undef F\n#define F(x) ((x) * 4)\n"),
             {"E": 15, "G": 6, "V": 8})
-        # Seven doublings are 128 terms. Fourteen are more than one expression may have, so they have no value.
+        # Seven doublings are 128 terms, and fourteen are 16384.
         self.assertEqual(constants(
             "#define D(x) x + x\n#define TWICE(x) D(D(D(D(D(D(D(x)))))))\n#define SMALL TWICE(1)\n"
-            "#define LARGE TWICE(TWICE(1))\n"), {"SMALL": 128, "LARGE": ""})
+            "#define LARGE TWICE(TWICE(1))\n"), {"SMALL": 128, "LARGE": 16384})
         deep = {name: "(" * levels + "7" + ")" * levels for name, levels in (("DEEP", 63), ("DEEPER", 64))}
-        self.assertEqual(constants("".join(f"#define {name} {text}\n" for name, text in deep.items())), {"DEEP": 7})
+        self.assertEqual(constants("".join(f"#define {name} {text}\n" for name, text in deep.items())), {"DEEP": 7, "DEEPER": 7})
         self.assertEqual(constants(
             "#define LL sizeof(long long)\n#define CHAR sizeof(const unsigned char)\n#define POINTER sizeof(char *)\n"
             "#define RECORD sizeof(struct r)\n#define DOUBLE sizeof(double)\n"), {"LL": 8, "CHAR": 1})

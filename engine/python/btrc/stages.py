@@ -35,8 +35,8 @@ from . import captures, effect_graph, interface as decls, jobs, manifest, owners
 from .annotations import Annotations
 from .build import ENGINE
 from .constant_rules import Constants
-from .fields import harmless, imported, mark
-from .lexer import NAMED, lex, location
+from .fields import alone, harmless, imported, mark
+from .lexer import NAMED
 from .loader import TYPE, split
 from .manifest import LOCK, MANIFEST, OLD
 from .queries import Untracked
@@ -74,6 +74,7 @@ class Stages(Annotations, Constants, Run):
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
                 "variables": self.variables, "shape": self.shape, "harmless": lambda path: harmless(self, path),
+                "alone": lambda path: alone(self, path),
                 "private members": self.private_members, "has private": self.has_private,
                 "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
@@ -143,9 +144,10 @@ class Stages(Annotations, Constants, Run):
         return [[each["label"], each["n"], effect in each["declares"].get("effects", ()) if effect else each["entry"]]
                 for each in (parsed or {}).get("declarations", [])]
 
-    def compiled_here(self, path: str):
-        """The same, without what this target doesn't compile: see @entries."""
-        declarations, module = yield [("declarations", path), ("module", path)]
+    def compiled_here(self, path: str, of: str = "emitted"):
+        """The same, without what this target doesn't compile: see @entries. Tests that nothing lists are only among the
+        `declarations`, which get checked."""
+        declarations, module = yield [(of, path), ("module", path)]
         if not self.target.entries:
             return declarations
         [used] = yield [("in use",)]
@@ -213,10 +215,10 @@ class Stages(Annotations, Constants, Run):
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "promises", "constructor",
-                                                      "closes", "closes_params", "exclusive", "exclusive_params", "lazy",
-                                                      "placed", "constraints", "param_ranges",
+                                                      "closes", "closes_params", "exclusive", "exclusive_params",
+                                                      "lazy", "placed", "constraints", "param_ranges",
                                                       "result_range", "proven", "mutating", "memberwise", "derived",
-                                                      "stored")
+                                                      "stored", "test")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -289,7 +291,8 @@ class Stages(Annotations, Constants, Run):
         for other, mod_vars, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
             for word, variable in mod_vars.items():
                 if usable(table, path, other, variable):
-                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
+                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"]),
+                                   "settable": variable["whole"] is None}
         return found
 
     def private_members(self, path: str, word: str):
@@ -346,15 +349,6 @@ class Stages(Annotations, Constants, Run):
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
         constants = {word: ("const value", table["names"][info["module"]], word) for word, info in variables.items()}
         values = dict(zip(constants, (yield Untracked(constants.values()))))  # what a proof reads is recorded below
-        # What is stored in the program before it runs: static fields, and a constant array, or every constant of a
-        # target that defines them as data. Another constant array that it reads is stored too, so only the others are
-        # asked about.
-        stored = interface.get("kind") == "Variable" and (self.stored(interface["result"]) or any(
-            each.template.slots for each in self.target.emits.get(interface["feature"], ())))
-        asked = [(*self.on, "const init", table["names"][info["module"]], word) for word, info in variables.items()
-                 if interface.get("static_fields") or (stored and not self.stored(info["type"]))]
-        found = yield asked
-        variables |= {word: {**variables[word], "static_ok": False} for (*_, word), ok in zip(asked, found) if not ok}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible
@@ -370,6 +364,9 @@ class Stages(Annotations, Constants, Run):
                        if interface.get("kind") == "TypeName" else set())
         shapes, seen = {}, set()
         used = [*type_names.values(), *types, *(each["type"] for each in variables.values())]
+        [tests] = (yield [("tests", table["owner"][path])]) if "Tests" in mentions else [[]]
+        for other, name in dict.fromkeys((other, type or name) for other, type, name, *_ in tests):  # needs no import
+            [functions[f"{other}.{name}"]] = yield [("names", table["names"][other], name, *named_arg)]
         wanted = named([*used, *(each for found in functions.values() for one in found
                                  for each in [*one["parameters"], one["result"]])])
         if "Prelude" in mentions:
@@ -416,12 +413,14 @@ class Stages(Annotations, Constants, Run):
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
                    "native": native, "rules": rules, **({"generated": True} if gen else {}),
                    **({"annotations": declaration["annotations"]} if "annotations" in declaration else {}),
+                   **({"tests": tests} if tests else {}),
                    **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               *([read] if read else ()), *extra_key, *filter(None, [job.get("annotations"), rules])))
+                               *([read] if read else ()), *extra_key,
+                               *filter(None, [job.get("annotations"), rules, tests])))
             result = json.loads(output)
             used = result.pop("values", {})
             if any(values[word] != value for word, value in used.items()):  # it was saved for other values
@@ -463,19 +462,14 @@ class Stages(Annotations, Constants, Run):
         [scope] = yield [("scope", path)]
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
-        here = [each[:2] for each in (yield from self.compiled_here(path))]
+        here = [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
-        errors, entries, seen = [], 0, {}  # each error with its token, counted from the start of the file
+        errors, entries, seen = [], 0, {}  # each error with its declaration and its token there
         for declaration, each in zip(parsed["declarations"], made):
-            # A type's declaration numbers its tokens without its members: `table` maps them back.
-            first, table = declaration["first"], declaration["tokens"]
-            for token, code, message in each["diagnostics"] + (
-                    yield from captures.report(self, path, declaration, each)) if each else []:
-                if code:  # an error without a code is reported by the declaration it is about
-                    item = [first + (table[token] if table else token), code, message]
-                    if item not in errors:
-                        errors.append(item)
+            key_of = declaration["label"], declaration["n"]
+            reports = each["diagnostics"] + (yield from captures.report(self, path, declaration, each)) if each else []
+            errors += [(*key_of, *report) for report in reports]
             name, again = declaration["declares"]["name"], None
             arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
             acc = declaration["declares"].get("accessor", "")
@@ -490,15 +484,11 @@ class Stages(Annotations, Constants, Run):
             if not again:
                 seen.setdefault(declaration["label"], []).append(arity if arity is not None else acc)
             if again:
-                token = declaration["declares"]["token"]
-                item = [first + (table[token] if table else token), "E0111", again]
-                if item not in errors:
-                    errors.append(item)
+                errors.append((*key_of, declaration["declares"]["token"], "E0111", again))
             entries += declaration["entry"]
             if declaration["entry"] and entries > 1:
-                errors.append([first, "E0113", f"a program has one {self.entry}, and this is one more"])
-        if errors:  # a token's line and column come from lexing the file again, which only an error pays for
-            source = self.read(path)
-            starts = lex(source, self.language.symbols).starts
-            found += [[file, *location(source, starts[token]), code, message] for token, code, message in errors]
-        return found
+                errors.append((*key_of, 0, "E0113", f"a program has one {self.entry}, and this is one more"))
+        # A token's line and column come from lexing the file again, which only an error pays for. An error without
+        # a code is reported by the declaration that it is about, and two declarations can tell the same one.
+        told = self.format_diags(path, parsed, errors) if errors else ()
+        return found + [each for at, each in enumerate(told) if each not in told[:at]]

@@ -1,14 +1,14 @@
 """What uses an array or an element where it is stored, though reading either gives a copy.
 
-A change to a part of an element, as in `items[0].x = 5` and `items[0].scale(2)`: the element is replaced by the place
-where it is stored. See @assignTarget. And a constant that is set to an array, which a loop over the array has: where
-nothing changes the array while the constant exists, the array itself is read. And a cell for atomic numbers, which
-nothing can copy.
+A change to a part of an element, as in `items[0].x = 5` and `items[0].scale(2)`, or of what a guard has: the element is
+replaced by the place where it is stored. See @assignTarget. And a constant that is set to an array, which a loop over
+the array has: where nothing changes the array while the constant exists, the array itself is read. And a cell for
+atomic numbers, which nothing can copy.
 """
 
 from . import layout, releases
 from .changes import changes, runs_other_code
-from .flow_analysis import declared, every, operands, variable
+from .flow_analysis import declared, every, operands as operands_of, variable
 from .inference import Core
 from .lowering import constant
 from .symbol_table import CheckError, Local, Word
@@ -30,8 +30,10 @@ def change(checker, declaration: Core) -> None:
 def place(checker, core: Core, element: Core, setter) -> None:
     """Replaces the element that a node changes. What else the node needs is evaluated before the element is found if it
     can move that. If the node itself can, as a method can that gets the element's address, the element's object counts
-    it while it runs."""
-    language, kept, operands = checker.language, [], [element.values[index] for index in element.feature.order]
+    it while it runs. A structure such as a MemoryRange needs no count: the variable that has it keeps the elements. The
+    value of a property takes and gives no object, which a mutex's guard lends for as long as it lives only."""
+    language, kept = checker.language, []
+    operands = [value for index in element.feature.order if not isinstance(value := element.values[index], dict)]
 
     def copy(node: Core) -> Core:
         same = Core(node.feature, node.values, node.word)
@@ -62,15 +64,18 @@ def place(checker, core: Core, element: Core, setter) -> None:
     if runs(core):
         settle(core)
     try:
+        if not setter.part_call and any(each in checker.types and checker.types[each].reference_counted for each in [
+                core.type, *(value.type for _, value in operands_of(core) if value is not element)]):
+            raise CheckError(element.word, "E0108", "")
         part = language.by_name[setter.part]
         element.become(checker.added(part, operands, element.word, **{part.result: element.type}))
     except CheckError:
-        raise CheckError(element.word, "E0108", f"'{language.spell(operands[0].type)}' gives a copy of an element: "
-                                                f"change a variable, and set the element to it") from None
+        raise CheckError(element.word, "E0108", f"'{language.spell(operands[0].type)}' gives a copy here: "
+                                                f"change a variable, and store that") from None
     if held := runs():
         settle(operands[0])
     keep(element.values[0])  # the address, which is found once
-    if held:
+    if held and setter.part_call and checker.types[operands[0].type].heap:
         wrap(language.by_name[setter.part_call], operands[0])
     for local, value in reversed(kept):
         wrap(language.temporary, local, value)
@@ -103,7 +108,7 @@ def check_copied(checker, declaration: Core) -> None:
     for node in every(declaration):
         if "names" in releases.called(node):  # a native function gets the cell itself
             continue
-        for parameter, value in operands(node):
+        for parameter, value in operands_of(node):
             if parameter.has("lvalue") or "<" in parameter.kind or not releases.is_place(checker.types, value):
                 continue
             if releases.called(value) or value.feature.annotation("lvalue") is not None:
@@ -118,11 +123,11 @@ def changed(checker, value: Core, code: list) -> bool:
            or any(isinstance(each, dict) for each in node.values) for node in inside):
         return True
     locals = {variable(node) for node in inside} - {None}
-    if not locals.isdisjoint(layout.mutated_locals(types, code, every, variable)):
+    if not locals.isdisjoint(layout.mutated_locals(types, code, every)):
         return True
-    root = layout.root_value_local(types, value)
+    root = layout.root(types, value)
     if root is not None and not (root.boxed or root.by_ref) or (
-            layout.static_field(types, value) or [None])[-1]:
+            named := layout.static_field(types, value)) and named.constant:
         return False
     fields, setters = changes(types, code), checker.language.setters.values()
     given = [types[node.values[0].type] for node in every(code) if node.feature in setters]

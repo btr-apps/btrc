@@ -1,18 +1,18 @@
-//! UploadRing: a ring of upload memory with aligned wrap-around, a byte budget per frame, and frames that
-//! give their bytes back when the GPU has passed their fence. It allocates nothing after the constructor, and
-//! nothing in it waits for the GPU: a full ring says so.
+//! UploadRing: data on its way to the GPU, for a frame that is being recorded. It allocates nothing after the constructor,
+//! and nothing in it waits for the GPU: a full ring says so.
 
 import Library.Core.Collections.Deque;
-import Library.Core.Collections.Handle;
-import Library.Core.Collections.RingWindow;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Queue;
+import Library.GPU.RecordedCopies;
 
 // Direct3D 12 copies to a texture only from a buffer offset with this alignment, the largest of any system.
 const i64 TEXTURE_COPY_ALIGNMENT = 512;
+// How many frames can wait for the GPU, each with bytes of its own to give back. More of them share the last one's fence.
+const i64 WAITING_FRAMES = 32;
 
 /// The rows of a picture in upload memory are a multiple of this apart. Metal copies rows whose pitch is a multiple of 4
 /// at least.
@@ -20,236 +20,69 @@ i64 uploadRowAlignment(GpuDevice device) {
 	return Math.max(device.limits.textureRowPitchAlignment, 4);
 }
 
-/// The fence after which the GPU has read the uploads of `last`, the encoder that got the last upload of a frame and
-/// was submitted with `ticket`. The frame began when `ticketBefore` was the last ticket. The fence is that of everything
-/// submitted so far, because the frame can have had other encoders.
-i64 uploadFence(GpuQueue queue, GpuCommandEncoder last, i64 ticketBefore, i64 ticket) {
-	i64 submitted = queue.fence.submittedValue;
-	if (!last.isFinished || ticket <= ticketBefore || ticket > submitted) {
-		throw InvalidArgumentError("endFrame takes the ticket of the submission that has the frame's uploads: call cancelFrame if they weren't submitted");
-	}
-	return submitted;
-}
-
 /// A frame that ended, and how many bytes of the ring it has. They are free once the GPU has passed `fence`.
 struct UploadFrame {
-	public i64 fence;
-	public i64 ringBytes;
-
-	@inline @noThrow UploadFrame(i64 fence, i64 ringBytes) {
-		self.fence = fence;
-		self.ringBytes = ringBytes;
-	}
+	public const i64 fence;
+	public const i64 ringBytes;
 }
 
-/// Upload memory for the frames that are in flight.
+/// A mapped GPU buffer that the CPU writes into and the GPU copies out of, which the frames in flight share.
 ///
-/// With a device it is one mapped GPU buffer: the CPU writes into it and the GPU copies out of it. Such a ring asks the
-/// device's queue which bytes the GPU has read, so they can't be handed out too early. Without a device it is CPU
-/// memory for a program that copies by itself, which tells it with `retireFrame` what is free again.
+/// Whatever a frame uploads is taken from the ring until `endFrame` gets the ticket of the submission that has the copies.
+/// The bytes are free again when the GPU has finished that submission. If the encoder was dropped, or the queue refused it,
+/// call `cancelFrame` in its place. A frame without uploads needs neither.
 ///
-/// Every frame that `beginFrame` or `tryBeginFrame` opens ends in one of two ways: with `endFrame`, once each encoder
-/// that has its uploads was submitted, or with `cancelFrame`, if one of them was dropped or the queue refused it.
+///     UploadRing uploads = UploadRing(device, 48 << 20, 16 << 20);
+///     // In each frame:
+///     uploads.uploadToBuffer(encoder, vertices, 0, bytes);
+///     uploads.endFrame(queue.submit(encoder.finish()));
 public class UploadRing {
-	MemoryRange<u8> staging;
-	GpuQueue? queue = null;
-	// The last ticket from before the open frame, and the encoder that got its last upload.
-	i64 ticketBefore = 0;
-	GpuCommandEncoder? encoder = null;
-	// Counts the frames that were opened, so that a slice of an earlier one is refused.
+	/// How many bytes the ring has.
+	public const i64 capacityBytes;
+	/// How many bytes one frame can upload, so that no frame gets long.
+	public const i64 perFrameBudgetBytes;
+	/// The mapped GPU buffer that the ring is.
+	public const GpuBuffer buffer;
+	const GpuQueue queue;
+	const i64 rowAlignment;
+	RecordedCopies copies;
+	// Counts frames, so that a slice of an earlier one is refused.
 	i64 frameNumber = 0;
-	// Where the open frame's first byte is.
-	i64 frameHead = 0;
-	i64 rowAlignment = 1;
-	// The frames that ended and whose bytes the GPU may still read, the oldest first. There is room for `maxFrames`.
+	// The frames that ended and whose bytes the GPU may still read, the oldest first.
 	Deque<UploadFrame> waiting;
-	RingWindow<i64> frameHistory;
-	i64 capBytes;
-	i64 frameBudget;
-	i64 maxFrames;
+	// Where the next bytes are, and where the first ones of the open frame are.
 	i64 head = 0;
-	i64 used = 0;
-	i64 curFramePayload = 0;
-	i64 curFrameRing = 0;
-	i64 lastSubmittedFence = 0;
-	i64 wrapCount = 0;
+	i64 frameHead = 0;
+	// The bytes of the open frame without and with the gaps between them.
+	i64 framePayload = 0;
+	i64 frameRing = 0;
 
-	/// Allocates a ring of `capacityBytes` in CPU memory, of which one frame can use `perFrameBudgetBytes`. At most
-	/// `maxFramesInFlight` frames can wait for the GPU.
-	public UploadRing(i64 capacityBytes, i64 perFrameBudgetBytes, i64 maxFramesInFlight = 3, i64 historyFrames = 64) {
-		if (capacityBytes <= 0 || perFrameBudgetBytes <= 0 || perFrameBudgetBytes > capacityBytes) {
-			throw InvalidArgumentError("UploadRing requires 0 < perFrameBudgetBytes <= capacityBytes");
+	/// The bytes that the open frame and those before it still have.
+	@realtime public i64 usedBytes { get; private set; } = 0;
+
+	/// Takes a buffer of `capacityBytes` from `device`, of which one frame can use `perFrameBudgetBytes`. Three times as
+	/// much as a frame needs is enough for a GPU that is two frames behind.
+	public UploadRing(GpuDevice device, i64 capacityBytes, i64 perFrameBudgetBytes) {
+		if (perFrameBudgetBytes < 1 || perFrameBudgetBytes > capacityBytes) {
+			throw InvalidArgumentError("an UploadRing needs a budget for each frame of 1 byte up to its capacity");
 		}
-		if (maxFramesInFlight < 1 || maxFramesInFlight > 32) {
-			throw InvalidArgumentError("UploadRing maxFramesInFlight must be in 1..32");
-		}
-		if (historyFrames < 1) {
-			throw InvalidArgumentError("UploadRing historyFrames must be positive");
-		}
-		self.staging = MemoryRange.allocate<u8>(capacityBytes);
-		self.waiting = Deque<UploadFrame>(maxFramesInFlight);
-		self.frameHistory = RingWindow<i64>(historyFrames);
-		self.capBytes = capacityBytes;
-		self.frameBudget = perFrameBudgetBytes;
-		self.maxFrames = maxFramesInFlight;
+		self.capacityBytes = capacityBytes;
+		self.perFrameBudgetBytes = perFrameBudgetBytes;
+		self.queue = device.queue;
+		self.rowAlignment = uploadRowAlignment(device);
+		self.copies = RecordedCopies(device.queue);
+		self.waiting = Deque<UploadFrame>(WAITING_FRAMES);
+		self.buffer = device.createBuffer(capacityBytes, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload ring");
 	}
 
-	/// Creates a ring like the constructor does, but in a buffer of `device`, so that the GPU can copy out of it.
-	public static UploadRing forDevice(GpuDevice device, i64 capacityBytes, i64 perFrameBudgetBytes, i64 maxFramesInFlight = 3, i64 historyFrames = 64) {
-		UploadRing ring = UploadRing(capacityBytes, perFrameBudgetBytes, maxFramesInFlight, historyFrames);
-		ring.queue = device.queue;
-		ring.buffer = device.createBuffer(capacityBytes, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload ring");
-		ring.rowAlignment = uploadRowAlignment(device);
-		ring.staging = MemoryRange.allocate<u8>(0);
-		return ring;
-	}
-
-	/// Total ring buffer capacity in bytes.
-	@inline @realtime @range(min = 0) public i64 capacityBytes { get => clampMin0I64(self.capBytes); }
-
-	/// Maximum payload bytes allowed within a single frame.
-	@inline @realtime @range(min = 1) public i64 perFrameBudgetBytes { get {
-		i64 v = self.frameBudget;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// How many submitted frames can wait for the GPU.
-	@inline @realtime @range(min = 1) public i64 maxFramesInFlight { get => clampMin1I64(self.maxFrames); }
-
-	/// Total ring bytes currently occupied by live in-flight frames plus the open frame.
-	@inline @realtime @range(min = 0) public i64 usedBytes { get {
-		i64 v = self.used;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Free ring bytes currently available for allocation.
-	@inline @realtime @range(min = 0) public i64 freeBytes { get {
-		i64 v = self.capBytes - self.used;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Payload bytes allocated so far in the current open frame.
-	@inline @realtime @range(min = 0) public i64 currentFrameBytes { get {
-		i64 v = self.curFramePayload;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Remaining byte budget available in the current frame.
-	@inline @realtime @range(min = 0) public i64 remainingFrameBudget { get {
-		i64 v = self.frameBudget - self.curFramePayload;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Current ring write cursor offset.
-	@inline @realtime @range(min = 0) public i64 writeHead { get {
-		i64 v = self.head;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Number of submitted frames awaiting fence retirement.
-	@inline @realtime @range(min = 0) public i64 inFlightFrames { get => self.waiting.length; }
-
-	/// Number of times allocations wrapped around from the end of the ring to offset 0.
-	@inline @realtime @range(min = 0) public i64 wrapAroundCount { get {
-		i64 v = self.wrapCount;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Whether a frame recording scope is currently open.
-	@realtime public bool isFrameOpen { get; private set; } = false;
-
-	/// Sliding window length of recent per-frame uploaded payload byte counts.
-	@inline @realtime @range(min = 0) public i64 recordedFrameHistoryLength { get => self.frameHistory.length; }
-
-	/// Most recently recorded frame's payload byte count, or `0` if none recorded.
-	@inline @realtime @range(min = 0) public i64 lastFramePayloadBytes { get {
-		i64 v = self.frameHistory.newest() || 0;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Opens a frame. Throws if one is open already, or if the GPU hasn't finished with any of the frames before.
-	public void beginFrame() {
-		if (!self.tryBeginFrame()) {
-			throw StateError("UploadRing has no free frame-in-flight slots; retire completed fences first");
-		}
-	}
-
-	/// Opens a frame, or returns false if the GPU hasn't finished with any of the frames before: go on without uploads
-	/// and try again in the next frame. Throws if a frame is open already.
-	public bool tryBeginFrame() {
-		if (self.isFrameOpen) {
-			throw StateError("UploadRing frame is already open");
-		}
-		GpuQueue? gpu = self.queue;
-		if (gpu != null) {
-			self.retireFrame(gpu.completedFence);
-			if (self.waiting.length >= self.maxFrames) {
-				self.retireFrame(gpu.poll());
-			}
-			self.ticketBefore = gpu.fence.submittedValue;
-		}
-		if (self.waiting.length >= self.maxFrames) {
-			return false;
-		}
-		self.isFrameOpen = true;
-		self.frameNumber += 1;
-		self.frameHead = self.head;
-		self.curFramePayload = 0;
-		self.curFrameRing = 0;
-		return true;
-	}
-
-	/// Where `size` bytes aligned to `align` would start, and how many ring bytes they would take with the padding
-	/// before them, or `null` if they don't fit into the ring or the frame's budget.
-	@realtime private (i64, i64)? findRoom(i64 size, i64 align) {
-		if (!self.isFrameOpen || size <= 0 || align <= 0 || (align & (align - 1)) != 0) {
-			return null;
-		}
-		i64 freeSpace = self.capBytes - self.used;
-		if (size > freeSpace || size > self.frameBudget - self.curFramePayload) {
-			return null;
-		}
-		i64 mask = align - 1;
-		i64 alignPad = (align - (self.head & mask)) & mask;
-		i64 tailRoom = self.capBytes - self.head;
-		if (alignPad <= tailRoom && size <= tailRoom - alignPad) {
-			i64 need = alignPad + size;
-			return need <= freeSpace ? (self.head + alignPad, need) : null;
-		}
-		// Skip the end of the ring: offset 0 suits every alignment.
-		return size <= freeSpace - tailRoom ? (0, tailRoom + size) : null;
-	}
-
-	/// Sub-allocates `size` bytes aligned to power-of-two `align` without heap allocation.
-	/// Returns the aligned byte offset in `[0, capacityBytes)`, or `null` if invalid or budget/ring space is exhausted.
-	@realtime public i64? tryAllocate(i64 size, i64 align = 256) {
-		(i64, i64)? room = self.findRoom(size, align);
-		if (room == null) {
-			return null;
-		}
-		var (offset, need) = room;
-		if (offset < self.head) {
-			self.wrapCount += 1;
-		}
-		self.head = offset + size;
-		if (self.head == self.capBytes) {
-			self.head = 0;
-		}
-		self.used += need;
-		self.curFrameRing += need;
-		self.curFramePayload += size;
-		return offset;
-	}
-
-	/// The mapped GPU buffer that this ring is, or `null` if it is CPU memory.
-	public GpuBuffer? buffer { get; private set; } = null;
-
-	/// Takes `size` bytes at a multiple of `align` for the open frame, to write into bit by bit, or returns null if the
-	/// frame's budget or the ring is used up: try again in a later frame.
+	/// Takes `size` bytes at a multiple of `align`, a power of two, to write into bit by bit. Returns null if the frame's
+	/// budget or the ring is used up: try again in a later frame.
 	public UploadSlice? slice(i64 size, i64 align = 256) {
-		self.requireFits(size);
-		i64? at = self.tryAllocate(size, align);
-		return at == null ? null : UploadSlice(self, at, size, size);
+		if (align < 1 || (align & (align - 1)) != 0) {
+			throw InvalidArgumentError(f"the alignment of an upload is a power of two, not {align}");
+		}
+		i64 at = self.take(size, align);
+		return at < 0 ? null : UploadSlice(self, at, size, size);
 	}
 
 	/// Takes room for a picture that `UploadSlice.copyToTexture` copies to a texture of `format`, or returns null like
@@ -258,47 +91,63 @@ public class UploadRing {
 		if (width <= 0 || height <= 0) {
 			throw InvalidArgumentError(f"a texture upload can't be {width}x{height} texels");
 		}
-		i64 size = self.textureUploadBytes(format, width, height);
-		self.requireFits(size);
-		i64? at = self.tryAllocate(size, TEXTURE_COPY_ALIGNMENT);
-		if (at == null) {
+		i64 pitch = checkedAlignUp(bytesPerPixel(format) * i64(width), self.rowAlignment);
+		i64 at = self.take(pitch * i64(height), TEXTURE_COPY_ALIGNMENT);
+		if (at < 0) {
 			return null;
 		}
-		UploadSlice made = UploadSlice(self, at, size, size / i64(height));
+		UploadSlice made = UploadSlice(self, at, pitch * i64(height), pitch);
 		made.format = format;
 		made.width = width;
 		made.height = height;
 		return made;
 	}
 
-	/// Throws if no frame is open, or if `size` bytes don't fit in any frame, which trying again later wouldn't change.
-	private void requireFits(i64 size) {
-		if (!self.isFrameOpen) {
-			throw StateError("open a frame of the UploadRing before uploading");
+	/// Where `size` bytes for the open frame start, or -1 if there is no room now. Throws if no frame ever has room.
+	private i64 take(i64 size, i64 align) {
+		if (size < 1 || size > self.perFrameBudgetBytes) {
+			throw InvalidArgumentError(f"one frame of this UploadRing can upload from 1 to {self.perFrameBudgetBytes} bytes, not {size}");
 		}
-		if (size > self.frameBudget) {
-			throw InvalidArgumentError(f"{size} bytes are more than one frame of the UploadRing can upload, which is {self.frameBudget}");
+		if (size > self.perFrameBudgetBytes - self.framePayload) {
+			return -1;
 		}
+		self.takeBack(self.queue.completedFence);
+		i64 at = self.place(size, align);
+		if (at < 0) {
+			self.takeBack(self.queue.poll());
+			at = self.place(size, align);
+		}
+		return at;
 	}
 
-	/// The ID of the GPU buffer, for a copy out of it that `enc` records.
-	Handle<GpuBuffer> source(GpuCommandEncoder enc) {
-		GpuBuffer? memory = self.buffer;
-		if (memory == null) {
-			throw StateError("this UploadRing is CPU memory: create it with forDevice to upload to the GPU");
+	/// Takes `size` bytes after those that were taken last, or returns -1 if they would reach the oldest that are in use.
+	private i64 place(i64 size, i64 align) {
+		i64 at = (self.head + align - 1) & ~(align - 1);
+		if (at > self.capacityBytes - size) {
+			// Skip the end of the ring: its start suits every alignment.
+			at = 0;
 		}
-		self.encoder = enc;
-		return memory.id;
+		i64 needed = (at < self.head ? self.capacityBytes : 0) + at + size - self.head;
+		if (needed > self.capacityBytes - self.usedBytes) {
+			return -1;
+		}
+		if (self.frameRing == 0) {
+			self.frameHead = self.head;
+		}
+		self.head = at + size == self.capacityBytes ? 0 : at + size;
+		self.usedBytes += needed;
+		self.frameRing += needed;
+		self.framePayload += size;
+		return at;
 	}
 
 	/// Copies `src` through the ring to `dst` at `dstOffset`, recording the GPU's part in `enc`. The offset and
 	/// the length must be multiples of 4.
 	/// Returns false when the frame's budget or the ring is used up: try again in a later frame.
-	public bool uploadToBuffer(GpuCommandEncoder enc, GpuBuffer dst, i64 dstOffset, const MemoryRange<u8> src) {
+	public bool uploadToBuffer(GpuCommandEncoder enc, GpuBuffer dst, i64 dstOffset, MemoryRange<u8> src) {
 		if (((dstOffset | src.length) & 3) != 0) {
 			throw InvalidArgumentError("upload offset and length must be multiples of 4");
 		}
-		self.source(enc);
 		UploadSlice? to = self.slice(src.length, 4);
 		if (to == null) {
 			return false;
@@ -310,12 +159,11 @@ public class UploadRing {
 
 	/// Copies `pixels`, whose rows have no padding, through the ring to a rectangle of one mip level and layer of
 	/// `dst`, recording the GPU's part in `enc`. Returns false when the frame's budget or the ring is used up.
-	public bool uploadToTexture(GpuCommandEncoder enc, GpuTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height, const MemoryRange<u8> pixels) {
+	public bool uploadToTexture(GpuCommandEncoder enc, GpuTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height, MemoryRange<u8> pixels) {
 		i64 rowBytes = bytesPerPixel(dst.format) * i64(width);
 		if (pixels.length != rowBytes * i64(height)) {
 			throw InvalidArgumentError(f"texture upload of {width}x{height} texels needs {rowBytes * i64(height)} bytes, not {pixels.length}");
 		}
-		self.source(enc);
 		UploadSlice? to = self.textureSlice(dst.format, width, height);
 		if (to == null) {
 			return false;
@@ -331,125 +179,45 @@ public class UploadRing {
 		return true;
 	}
 
-	/// How many ring bytes `uploadToTexture` takes, besides aligning the start: this device may want padded rows.
-	public i64 textureUploadBytes(GpuFormat format, i32 width, i32 height) {
-		return checkedAlignUp(bytesPerPixel(format) * i64(width), self.rowAlignment) * i64(height);
+	/// Says that the uploads since the last call were submitted, the last of them with `ticket`. Each encoder that has some
+	/// was submitted by now. No slice can be written after this.
+	public void endFrame(i64 ticket) {
+		self.closeFrame(self.copies.endFrame(ticket));
 	}
 
-	/// Whether `uploadToTexture` would find room for `size` bytes now.
-	@realtime public bool hasTextureRoom(i64 size) {
-		return self.findRoom(size, TEXTURE_COPY_ALIGNMENT) != null;
-	}
-
-	/// Reads a single byte from the staging ring at `offset` (`ring[offset]`).
-	@inline public u8 operator [](i64 offset) {
-		return self.staging[offset];
-	}
-
-	/// Writes a single byte into the staging ring at `offset` (`ring[offset] = value`).
-	@inline public void operator []=(i64 offset, u8 value) {
-		self.staging[offset] = value;
-	}
-
-	/// Writes a single byte into the staging ring at `offset` with zero allocations.
-	@inline public void writeByteAt(i64 offset, u8 value) {
-		self.staging[offset] = value;
-	}
-
-	/// Reads a single byte from the staging ring at `offset` with zero allocations.
-	@inline public u8 readByteAt(i64 offset) {
-		return self.staging[offset];
-	}
-
-	/// Copies `src`, or `byteCount` bytes of it from `srcOffset`, into the ring at `offset` (zero heap allocations).
-	public void writeBytesAt(i64 offset, const MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
-		GpuBuffer? memory = self.buffer;
-		if (memory != null) {
-			memory.writeBytes(offset, src, srcOffset, byteCount);
-		} else {
-			self.staging.copyRange(offset, src, srcOffset, byteCount || (src.length - srcOffset));
-		}
-	}
-
-	/// The bytes `[offset, offset + length)` of a ring in CPU memory. In GPU memory, `slice` and `textureSlice` give
-	/// something to write into.
-	public MemoryRange<u8> sliceAt(i64 offset, i64 length) {
-		if (self.buffer != null) {
-			throw StateError("this UploadRing is GPU memory: write into it with slice or textureSlice");
-		}
-		return self.staging.slice(offset, length);
-	}
-
-	/// Ends the open frame, whose uploads were submitted with ticket `fenceValue`. With a device, that must be a ticket
-	/// from after `beginFrame`, and the bytes are kept until the GPU has finished everything that was submitted so far.
-	public void endFrame(i64 fenceValue) {
-		if (!self.isFrameOpen) {
-			throw StateError("UploadRing endFrame called with no open frame");
-		}
-		if (fenceValue <= 0 || fenceValue < self.lastSubmittedFence) {
-			throw InvalidArgumentError("UploadRing fenceValue must be positive and monotonic");
-		}
-		GpuQueue? gpu = self.queue;
-		GpuCommandEncoder? last = self.encoder;
-		if (gpu != null && last != null) {
-			self.closeFrame(uploadFence(gpu, last, self.ticketBefore, fenceValue));
-		} else {
-			self.closeFrame(fenceValue);
-		}
-	}
-
-	/// Ends the open frame without its uploads, because the encoder that has them was dropped, or because submitting it
-	/// failed. It must not be submitted after this. The bytes are free again as soon as the GPU can't read them.
+	/// Says that the uploads since the last call won't happen, because their encoder was dropped, or because submitting it
+	/// failed. It must not be submitted after this.
 	public void cancelFrame() {
-		if (!self.isFrameOpen) {
-			return;
-		}
-		GpuQueue? gpu = self.queue;
-		i64 submitted = gpu == null ? 0 : gpu.fence.submittedValue;
-		if (submitted > self.ticketBefore) {
-			// Something was submitted. If presenting failed after that, it was this frame, and the GPU reads it now.
-			self.closeFrame(submitted);
-			return;
-		}
-		self.used -= self.curFrameRing;
-		self.head = self.used == 0 ? 0 : self.frameHead;
-		self.curFrameRing = 0;
-		self.closeFrame(0);
+		self.closeFrame(self.copies.cancelFrame());
 	}
 
-	/// Closes the open frame. If it has bytes, they are free once the GPU has passed `fence`.
+	/// Closes the open frame, whose bytes are free once the GPU has passed `fence`.
 	private void closeFrame(i64 fence) {
-		if (self.curFrameRing > 0) {
-			self.waiting.pushBack(UploadFrame(fence, self.curFrameRing));
+		if (self.frameRing > 0) {
+			if (fence == 0) {
+				self.usedBytes -= self.frameRing;
+				self.head = self.frameHead;
+			} else if (self.waiting.length == WAITING_FRAMES) {
+				UploadFrame last = self.waiting[WAITING_FRAMES - 1];
+				self.waiting[WAITING_FRAMES - 1] = UploadFrame(fence, last.ringBytes + self.frameRing);
+			} else {
+				self.waiting.pushBack(UploadFrame(fence, self.frameRing));
+			}
 		}
-		self.lastSubmittedFence = Math.max(self.lastSubmittedFence, fence);
-		self.frameHistory.push(self.curFramePayload);
-		self.isFrameOpen = false;
-		self.encoder = null;
-		self.curFramePayload = 0;
-		self.curFrameRing = 0;
+		self.frameNumber += 1;
+		self.framePayload = 0;
+		self.frameRing = 0;
 	}
 
-	/// Takes back the bytes of every frame that ended with a fence up to `completedFence`, and returns how many. With a
-	/// device this isn't needed, and a fence that the device hasn't passed counts for nothing.
-	public i64 retireFrame(i64 completedFence) {
-		GpuQueue? gpu = self.queue;
-		i64 passed = gpu == null ? completedFence : Math.min(completedFence, gpu.completedFence);
-		i64 reclaimed = 0;
-		while (!self.waiting.isEmpty) {
-			UploadFrame oldest = self.waiting[0];
-			if (oldest.fence > passed) {
-				break;
-			}
-			reclaimed += oldest.ringBytes;
+	/// Takes back the bytes of every frame that the GPU has finished, which has passed the fence `passed`.
+	private void takeBack(i64 passed) {
+		while (!self.waiting.isEmpty && self.waiting[0].fence <= passed) {
+			self.usedBytes -= self.waiting[0].ringBytes;
 			self.waiting.popFront();
 		}
-		self.used -= reclaimed;
-		if (self.used == 0) {
+		if (self.usedBytes == 0) {
 			self.head = 0;
-			self.frameHead = 0;
 		}
-		return reclaimed;
 	}
 }
 
@@ -480,30 +248,31 @@ public struct UploadSlice {
 	}
 
 	private void requireOpen() {
-		if (!self.ring.isFrameOpen || self.frame != self.ring.frameNumber) {
+		if (self.frame != self.ring.frameNumber) {
 			throw StateError("the frame of this UploadSlice has ended, and the GPU may be reading it");
 		}
 	}
 
 	/// Copies `src`, or `byteCount` bytes of it from `srcOffset`, to the byte `at` of this slice.
-	public void write(i64 at, const MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
+	public void write(i64 at, MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
 		self.requireOpen();
 		i64 count = byteCount || (src.length - srcOffset);
 		if (at < 0 || count < 0 || at > self.length - count) {
 			throw IndexError(at < 0 ? at : at + count, self.length);
 		}
-		self.ring.writeBytesAt(self.offset + at, src, srcOffset, count);
+		self.ring.buffer.writeBytes(self.offset + at, src, srcOffset, count);
 	}
 
 	/// Copies `src`, or a part of it as in `write`, to the start of row `row`.
-	public void writeRow(i64 row, const MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
+	public void writeRow(i64 row, MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
 		self.write(row * self.rowPitch, src, srcOffset, byteCount);
 	}
 
 	/// Records in `enc` that the GPU copies the slice to `dst` at `dstOffset`, a multiple of 4 like the slice's length.
 	public void copyToBuffer(GpuCommandEncoder enc, GpuBuffer dst, i64 dstOffset = 0) {
 		self.requireOpen();
-		enc.copyBufferToBuffer(self.ring.source(enc), self.offset, dst.id, dstOffset, self.length);
+		enc.copyBufferToBuffer(self.ring.buffer.id, self.offset, dst.id, dstOffset, self.length);
+		self.ring.copies.add(enc);
 	}
 
 	/// Records in `enc` that the GPU copies the picture in this slice, one of `UploadRing.textureSlice`, to `x`, `y` in one
@@ -513,6 +282,7 @@ public struct UploadSlice {
 		if (self.width == 0 || self.format != dst.format) {
 			throw InvalidArgumentError("copyToTexture needs an UploadSlice from textureSlice, with the format of the texture");
 		}
-		enc.copyBufferToTexture(BufferRows(self.ring.source(enc), self.offset, self.rowPitch), TextureRegion(dst.id, x, y, self.width, self.height, mipLevel, layer));
+		enc.copyBufferToTexture(BufferRows(self.ring.buffer.id, self.offset, self.rowPitch), TextureRegion(dst.id, x, y, self.width, self.height, mipLevel, layer));
+		self.ring.copies.add(enc);
 	}
 }

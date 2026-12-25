@@ -365,7 +365,7 @@ void main() {{
 	GpuRenderPipeline white = drawing(dev, "white"); try {{
 	GpuRenderPipeline filled = drawing(dev, "filled"); try {{
 	GpuRenderPipeline sampled = drawing(dev, "sampled"); try {{
-	GpuComputePipeline add = dev.createComputePipelineFromShader(own("add", GpuShaderStage.Compute)); try {{
+	GpuComputePipeline add = dev.createComputePipeline(own("add", GpuShaderStage.Compute)); try {{
 	GpuBuffer shades = dev.createBuffer(768, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST); try {{
 	GpuBuffer sums = dev.createBuffer(512, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {{
 	GpuTexture four = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
@@ -443,7 +443,7 @@ bool reads(GpuDevice dev, GpuComputePipeline pipe, GpuBuffer to, GpuTextureDesc 
 
 void readWith(GpuDevice dev, GpuBuffer to, string name) {
 	ShaderModule shader = ShaderModule(ShaderFormat.Msl, ShaderReflection("read_" + name.replace(" ", "_"), GpuShaderStage.Compute), readers());
-	GpuComputePipeline pipe = dev.createComputePipelineFromShader(shader); try {
+	GpuComputePipeline pipe = dev.createComputePipeline(shader); try {
 		Vector<string> read = Vector<string>();
 		for each in textures() {
 			var (kind, desc) = each;
@@ -614,7 +614,7 @@ void main() {
 	GpuBuffer places = dev.createBuffer(1000 * 256, BUFFER_USAGE_UNIFORM); try {
 	GpuTexture image = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
 	GpuSampler sampler = dev.createSampler(); try {
-	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(SIDE, SIDE, 60.0)); try {
+	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(SIDE, SIDE)); try {
 		countDraws(dev, chain, 1, pipe, corners, order, places, image, sampler);
 		countDraws(dev, chain, 1000, pipe, corners, order, places, image, sampler);
 	} finally { chain.close(); } } finally { sampler.close(); } } finally { image.close(); } } finally { places.close(); }

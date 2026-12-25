@@ -20,7 +20,7 @@ public class Poly1305 {
 	private bool finished = false;
 
 	/// Creates a Poly1305 authenticator from a 32-byte one-time key (`r || s`).
-	public Poly1305(const MemoryRange<u8> key) {
+	@dataIndependentTiming public Poly1305(const MemoryRange<u8> key) {
 		self.reset(key);
 	}
 
@@ -65,7 +65,7 @@ public class Poly1305 {
 	}
 
 	/// Reinitializes this authenticator with a fresh 32-byte one-time `key` without reallocating.
-	public void reset(const MemoryRange<u8> key) {
+	@dataIndependentTiming public void reset(const MemoryRange<u8> key) {
 		if (key.length != 32) {
 			throw InvalidKeyError("Poly1305 key must be 32 bytes");
 		}
@@ -89,7 +89,7 @@ public class Poly1305 {
 	}
 
 	/// Absorbs `data` into the Poly1305 accumulator.
-	public void update(const MemoryRange<u8> data) {
+	@dataIndependentTiming public void update(const MemoryRange<u8> data) {
 		self.requireUnfinished();
 		i64 pos = 0;
 		while (self.partLength > 0 && pos < data.length) {
@@ -142,7 +142,7 @@ public class Poly1305 {
 	}
 
 	/// Finalizes and writes the 16-byte authentication tag into `out`, wiping secret state.
-	public void finishInto(MemoryRange<u8> out) {
+	@dataIndependentTiming public void finishInto(MemoryRange<u8> out) {
 		if (out.length < 16) {
 			throw InvalidArgumentError("Poly1305 output buffer must be at least 16 bytes");
 		}

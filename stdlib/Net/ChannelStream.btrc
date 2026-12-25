@@ -29,7 +29,6 @@ public class ChannelStream {
 	private SecureChannel channel;
 	private ReceiveBuffer incoming = ReceiveBuffer(CHANNEL_READ_BYTES);
 	private bool peerEnded = false;
-	private bool closed = false;
 	private i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 
 	private ChannelStream(@closes ITransport transport, @closes SecureChannel channel) {
@@ -73,27 +72,26 @@ public class ChannelStream {
 	}
 
 	private static ChannelStream open(@closes ITransport transport, bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted, i32 timeoutMs) {
-		ITransport? holder = transport;
+		SecureChannel? channel = null;
 		try {
-			i64? deadlineNs = SocketDeadline.after(timeoutMs);
-			if (holder == null) {
-				throw StateError("ChannelStream needs a connection");
-			}
-			ChannelHandshake handshake = ChannelStream.begin(starts, attempt, identity, trusted);
-			if (starts) {
-				holder.writeAllBefore(handshake.start(), deadlineNs);
-			}
-			while (!handshake.isDone) {
-				MemoryRange<u8> message = ChannelStream.readExact(holder, handshake.nextLength, deadlineNs);
-				holder.writeAllBefore(handshake.receive(message), deadlineNs);
-			}
-			SecureChannel channel = handshake.finish();
-			ITransport connection = holder;
-			holder = null;
-			return ChannelStream(connection, channel);
-		} finally {
-			holder?.close();
+			channel = ChannelStream.shakeHands(transport, starts, attempt, identity, trusted, SocketDeadline.after(timeoutMs));
+		} catch (IError e) {
+			transport.close();
+			throw e;
 		}
+		return ChannelStream(transport, channel);
+	}
+
+	private static SecureChannel shakeHands(ITransport transport, bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted, i64? deadlineNs) {
+		ChannelHandshake handshake = ChannelStream.begin(starts, attempt, identity, trusted);
+		if (starts) {
+			transport.writeAllBefore(handshake.start(), deadlineNs);
+		}
+		while (!handshake.isDone) {
+			MemoryRange<u8> message = ChannelStream.readExact(transport, handshake.nextLength, deadlineNs);
+			transport.writeAllBefore(handshake.receive(message), deadlineNs);
+		}
+		return handshake.finish();
 	}
 
 	private static MemoryRange<u8> readExact(ITransport transport, i64 count, i64? deadlineNs) {
@@ -134,14 +132,14 @@ public class ChannelStream {
 	}
 
 	/// Whether this side is closed, by `close` or by a failure.
-	@inline public bool isClosed { get => self.closed; }
+	public bool isClosed { get; private set; } = false;
 
 	/// Sends one message of at most `CHANNEL_MAX_MESSAGE_BYTES`, within the connection's write time-out.
 	public void send(const MemoryRange<u8> message) {
 		if (message.length > CHANNEL_MAX_MESSAGE_BYTES) {
 			throw InvalidArgumentError(f"a channel message has at most {CHANNEL_MAX_MESSAGE_BYTES} bytes");
 		}
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("ChannelStream is closed");
 		}
 		self.sendFrame(self.channel.send(message), self.transport.writeDeadline());
@@ -149,7 +147,7 @@ public class ChannelStream {
 
 	/// Changes this side's key, after which earlier messages can't be read even with the new one.
 	public void rekey() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("ChannelStream is closed");
 		}
 		self.sendFrame(self.channel.sendRekey(), self.transport.writeDeadline());
@@ -172,7 +170,7 @@ public class ChannelStream {
 	/// After a time-out, call it again: what has arrived of a message is kept.
 	public MemoryRange<u8>? receive() {
 		while (!self.peerEnded) {
-			if (self.closed) {
+			if (self.isClosed) {
 				throw StateError("ChannelStream is closed");
 			}
 			if (!self.channel.isConfirmed) {
@@ -228,13 +226,13 @@ public class ChannelStream {
 
 	/// Closes without a last frame, after a failure.
 	@noThrow private void abandon() {
-		self.closed = true;
+		self.isClosed = true;
 		self.channel.close();
 		self.transport.close();
 	}
 
 	@noThrow private void end() {
-		if (!self.closed) {
+		if (!self.isClosed) {
 			try {
 				self.sendFrame(self.channel.sendClose(), SocketDeadline.earlier(self.transport.writeDeadline(), SocketDeadline.after(self.closeTimeoutMs)));
 			} catch (IError ignored) {}

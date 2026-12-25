@@ -60,11 +60,12 @@ def resolve(language, feature: Feature, split, a) -> None:
                 raise LanguageError(f"{where}: @overload on a `Function` feature names one or more pattern strings")
             feature.overloads = tuple(texts)
             feature.overload_category = str(category) if category is not None else None
-        elif not overload.values and not overload.named and (shorthand is not None or feature.kind != VALUE):
-            feature.derived = True
+        elif (shorthand is not None or feature.kind != VALUE) and not overload.named and (
+                overload.words() == {*overload.values} <= {"last"}):
+            feature.derived, feature.last = True, bool(overload.values)
         else:
             raise LanguageError(f"{where}: @overload on a feature goes on a `Function` feature with pattern strings, "
-                                f"or on a @reducible expression with no values")
+                                f"or on a @reducible expression with no value but `last`")
     if feature.kind in language.lowers and shorthand is None:
         raise LanguageError(f"{where}: every feature of '{feature.kind}' is a @reducible")
     for generic, category in feature.generics.items():
@@ -181,11 +182,12 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: an @assignTarget feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
                          if any(p.has(a) for a in ("self", "virtual", "count", "context", "overload", "defaultValue",
-                                                   "components", "place"))
+                                                   "components", "place", "typeName", "parts", "tests"))
                          or (p.has("binds") and p.takes == "Number")
                          or (p.has("variant") and p.takes == "Number")
                          or (p.has("result") and p.takes == "Variable")
                          or (p.has("super") and not p.has("memberOf"))]
+    feature.repeats |= {index for index, p in enumerate(feature.parameters) if p.has("parts") or p.has("tests")}
     if (var_ann := ann("variant")) is not None and var_ann.named:
         raise LanguageError(f"{where}: @variant on a feature takes no named values")
     underlying = [p for p in feature.parameters if p.has("underlying")]

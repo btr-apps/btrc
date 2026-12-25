@@ -1,0 +1,113 @@
+//! DocFile: what the doc comments of one file say.
+
+import BtrcDocs.DocSample;
+import EngineClient.EngineClient;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.{Directory, File, Path};
+
+/// A declaration that the documentation shows.
+public struct DocItem {
+	public const string name;
+	/// Its signature, or what kind of type it is.
+	public const string header;
+	public const string doc;
+}
+
+/// The documentation of one file.
+public class DocFile {
+	public const string path;
+	/// The comment at the top of the file, whose lines start with `//!`.
+	public const string overview;
+	/// What is public or has a doc comment.
+	public const Vector<DocItem> items;
+	public const Vector<DocSample> samples;
+
+	/// Asks the engine for the declarations of the file at `path`. Throws an `EngineError` for a file with errors.
+	public DocFile(EngineClient engine, string path, string language) {
+		self.path = path;
+		Vector<string> lines = [];
+		i64 first = 1;
+		for line in File.readText(path).split("\n") {
+			string text = line.trim();
+			if (text.startsWith("//!")) {
+				lines.push(text.slice(3, text.length).trim());
+			} else if (text.isEmpty && lines.isEmpty) {
+				first += 1;
+			} else {
+				break;
+			}
+		}
+		string overview = string.join(lines, "\n");
+		Vector<DocSample> samples = DocSample.find(overview, path, first, language);
+		Vector<DocItem> items = [];
+		JSONNode outline = engine.ask("outline", {"path": JSONValue.Text(path)});
+		for error in outline["diagnostics"].items {
+			JSONItems parts = error.items;
+			throw EngineError(f"{path}:{parts[0].integer}:{parts[1].integer}: error {parts[2].text}: {parts[3].text}");
+		}
+		for symbol in outline["symbols"].items {
+			string doc = symbol["doc"].text;
+			if (!doc.isEmpty) {
+				samples.extend(DocSample.find(doc, path, symbol["start"].integer - doc.split("\n").length, language));
+			}
+			if (!doc.isEmpty || symbol["public"].boolean) {
+				items.push(DocItem(symbol["name"].text, symbol["detail"].text, doc));
+			}
+		}
+		self.overview = overview;
+		self.samples = samples;
+		self.items = items;
+	}
+
+	public string title { get => Path.stem(self.path); }
+
+	/// The page as Markdown.
+	public string page(string language) {
+		StringBuilder page = StringBuilder();
+		page.append(f"# {self.title}\n\n");
+		if (!self.overview.isEmpty) {
+			page.append(f"{self.overview}\n\n");
+		}
+		for item in self.items {
+			page.append(f"## `{item.name}`\n\n```{language}\n{item.header}\n```\n\n");
+			if (!item.doc.isEmpty) {
+				page.append(f"{item.doc}\n\n");
+			}
+		}
+		return f"{page.toString().trimEnd()}\n";
+	}
+
+	/// Reads the files at `paths`. From a folder it takes every source file of `language` and every one that describes a language,
+	/// except those in folders called `build`.
+	public static Vector<DocFile> readAll(EngineClient engine, Vector<string> paths, string language) {
+		Vector<string> files = [];
+		for path in paths {
+			if (File.info(path).isDirectory) {
+				addFiles(files, path, language);
+			} else {
+				files.push(path);
+			}
+		}
+		return files.map((file) => DocFile(engine, file, language));
+	}
+}
+
+/// Adds the files of a folder in the order of their names.
+void addFiles(Vector<string> files, string folder, string language) {
+	for each in Directory.list(folder) {
+		// The schema of the btrd files describes no language, and has a form of its own.
+		const bool isSchema = each.name == "schema.btrd" || each.name == "schema" && File.exists(f"{each.path}.btrd");
+		if (isSchema || each.name == "build") {
+			continue;
+		}
+		if (each.isDirectory) {
+			if (!each.isSymlink) {
+				addFiles(files, each.path, language);
+			}
+			continue;
+		}
+		if (each.name.endsWith(f".{language}") || each.name.endsWith(".btrd")) {
+			files.push(each.path);
+		}
+	}
+}

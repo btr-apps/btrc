@@ -44,7 +44,6 @@ public enum ChannelReceive { Message(MemoryRange<u8> payload), Rekeyed, Closed }
 /// Once that is done, keep the peer's key in a `TrustedKeys`: connecting again with it needs no code, and may be tried again freely.
 public class ChannelPairing {
 	private Ed25519SigningKey identity;
-	private bool used = false;
 
 	/// An attempt as `identity`.
 	public ChannelPairing(Ed25519SigningKey identity) {
@@ -52,7 +51,7 @@ public class ChannelPairing {
 	}
 
 	/// Whether this attempt has made its handshake, so that the user has to ask for another.
-	@inline @realtime public bool isUsed { get => self.used; }
+	@realtime public bool isUsed { get; private set; } = false;
 
 	/// The handshake of the side that speaks first, with fresh keys.
 	public ChannelHandshake initiator() {
@@ -65,10 +64,10 @@ public class ChannelPairing {
 	}
 
 	private ChannelHandshake begin(bool isInitiator) {
-		if (self.used) {
+		if (self.isUsed) {
 			throw StateError("this attempt to pair is over: make another ChannelPairing when the user asks to try again");
 		}
-		self.used = true;
+		self.isUsed = true;
 		return ChannelHandshake.forPairing(isInitiator, self.identity);
 	}
 }
@@ -339,17 +338,15 @@ public class SecureChannel {
 	/// `confirmPairing`. If any digit differs, or the other side shows none, someone may be in the middle: `close` the channel. The next
 	/// attempt has new keys and another code, and must wait until the user asks for it.
 	public const string pairingCode;
-	private bool confirmed;
 	private bool ended = false;
 	private bool peerEnded = false;
-	private bool closed = false;
 
 	SecureChannel(@closes SecretStreamPush sender, @closes SecretStreamPull receiver, Ed25519PublicKey peer, string pairingCode, bool confirmed) {
 		self.sender = sender;
 		self.receiver = receiver;
 		self.peer = peer;
 		self.pairingCode = pairingCode;
-		self.confirmed = confirmed;
+		self.isConfirmed = confirmed;
 	}
 
 	~SecureChannel() {
@@ -357,31 +354,31 @@ public class SecureChannel {
 	}
 
 	@noThrow private void wipe() {
-		self.closed = true;
+		self.isClosed = true;
 		self.sender.close();
 		self.receiver.close();
 	}
 
 	/// Whether the peer is known: its key was trusted from the start, or the user has confirmed the pairing code.
-	@inline @realtime public bool isConfirmed { get => self.confirmed; }
+	@realtime public bool isConfirmed { get; private set; }
 
 	/// Says that the user has compared `pairingCode` on both sides and found it the same. Never call this without asking them.
 	public void confirmPairing() {
 		self.requireOpen();
-		self.confirmed = true;
+		self.isConfirmed = true;
 	}
 
 	private void requireConfirmed() {
-		if (!self.confirmed) {
+		if (!self.isConfirmed) {
 			throw StateError("the user hasn't confirmed the pairing code of this SecureChannel");
 		}
 	}
 
 	/// Whether this channel has been closed, by `close` or by a frame that wasn't authentic.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	private void requireOpen() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("SecureChannel is closed");
 		}
 	}
@@ -426,9 +423,7 @@ public class SecureChannel {
 		try {
 			var (payload, tag) = self.receiver.pull(frame, MemoryRange.allocate<u8>(0));
 			switch (tag) {
-				case SecretStreamTag.Message:
-					return ChannelReceive.Message(payload);
-				case SecretStreamTag.Push:
+				case SecretStreamTag.Message, SecretStreamTag.Push:
 					return ChannelReceive.Message(payload);
 				case SecretStreamTag.Rekey:
 					return ChannelReceive.Rekeyed;

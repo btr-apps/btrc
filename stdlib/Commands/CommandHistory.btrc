@@ -6,11 +6,6 @@ import Library.Core.Collections.Deque;
 struct UndoStep {
 	const Function<void()> undo;
 	const Function<void()> redo;
-
-	UndoStep(Function<void()> undo, Function<void()> redo) {
-		self.undo = undo;
-		self.redo = redo;
-	}
 }
 
 /// All that one command changed, which is undone at once.

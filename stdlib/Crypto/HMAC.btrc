@@ -14,7 +14,7 @@ public class HMAC {
 	private bool begun = false;
 
 	/// Initializes a reusable HMAC context with `algo` and `key`.
-	public HMAC(HashAlgorithm algo, const MemoryRange<u8> key) {
+	@dataIndependentTiming public HMAC(HashAlgorithm algo, const MemoryRange<u8> key) {
 		IDigest innerDigest = createDigest(algo);
 		IDigest outerDigest = createDigest(algo);
 		i64 blockLen = innerDigest.blockSize;
@@ -60,13 +60,13 @@ public class HMAC {
 	}
 
 	/// Absorbs `data` into the HMAC calculation.
-	public void update(const MemoryRange<u8> data) {
+	@dataIndependentTiming public void update(const MemoryRange<u8> data) {
 		self.begin();
 		self.inner.update(data);
 	}
 
 	/// Finalizes and returns the MAC tag, resetting the context for reuse.
-	public MemoryRange<u8> finish() {
+	@dataIndependentTiming public MemoryRange<u8> finish() {
 		self.begin();
 		MemoryRange<u8> innerDigest = self.inner.finish();
 		self.outer.update(innerDigest);

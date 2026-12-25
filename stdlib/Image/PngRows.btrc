@@ -78,7 +78,7 @@ class PngRows {
 		i64 before = self.stream.outputGiven;
 		string? problem = null;
 		try {
-			self.stream.read(self.stored, 0, count);
+			self.stream.read(self.stored.sliceTo(count));
 		} catch (CompressionError error) {
 			problem = f"PNG: {error.message()}";
 		}
@@ -105,8 +105,7 @@ class PngRows {
 		i64 more = 0;
 		try {
 			while (self.problem == null && !self.stream.isFinished && more <= self.total) {
-				i64 count = self.stream.read(self.stored, 0, self.stored.length);
-				more += count;
+				more += self.stream.read(self.stored);
 			}
 		} catch (CompressionError error) {
 			self.problem = f"PNG: {error.message()}";

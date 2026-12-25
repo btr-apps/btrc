@@ -48,7 +48,7 @@ class PlatformFileHandle {
 		throw PlatformError("File.write", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 
-	i64 seek(i64 offset, i32 origin) {
+	i64 seek(i64 offset, SeekFrom from) {
 		throw PlatformError("File.seek", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 

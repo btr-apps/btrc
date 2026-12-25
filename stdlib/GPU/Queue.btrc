@@ -6,7 +6,6 @@ import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
 import Library.GPU.PipelineDesc;
 import Library.GPU.Resources;
@@ -69,15 +68,18 @@ public class GpuFence {
 	}
 }
 
-/// GPU submission queue validating and executing `GpuCommandBuffer` batches and tracking async timeline fences.
+/// Takes the command buffers of a device in order, and gives each a ticket.
 public class GpuQueue implements IGpuClock {
 	/// How far the device is with the submitted work.
 	public const GpuFence fence;
 	IGpuBackend gpuImpl;
 	GpuCommandCheck rules;
-	i64 batches = 0;
 	// An error of earlier work that came up while new work was submitted.
 	IError? earlier = null;
+	// What `drawFrame` records into. A backend is done with a command buffer when `submit` returns, so one is enough.
+	GpuCommandEncoder encoder = GpuCommandEncoder("frame");
+	GpuCommandBuffer frameCommands = GpuCommandBuffer.empty("frame");
+	bool isDrawing = false;
 
 	GpuQueue(IGpuBackend backend, GpuLimits limits) {
 		self.gpuImpl = backend;
@@ -85,7 +87,6 @@ public class GpuQueue implements IGpuClock {
 		self.fence = GpuFence(backend);
 	}
 
-	@inline @realtime @range(min = 0) public i64 submittedBatches { get => clampMin0I64(self.batches); }
 	@inline @realtime public i64 completedFence { get => self.fence.completedValue; }
 
 	/// Asks without blocking how far the device is, and advances the fence. Throws if work that was submitted before
@@ -144,7 +145,7 @@ public class GpuQueue implements IGpuClock {
 	/// If this throws, none of its commands runs.
 	public i64 submit(GpuCommandBuffer cmdBuf) {
 		if (self.gpuImpl.isClosed) {
-			throw StateError("cannot submit to closed GpuDevice");
+			throw closed("the GpuDevice", self.gpuImpl.adapterInfo.name);
 		}
 		i64 ticket = self.run(cmdBuf, null);
 		self.advance();
@@ -157,10 +158,10 @@ public class GpuQueue implements IGpuClock {
 	/// throws and the frame is given back: acquire the next one. In the last case the commands did run.
 	public i64 submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i64? nowNs = null) {
 		if (self.gpuImpl.isClosed) {
-			throw StateError("cannot submitAndPresent to closed GpuDevice");
+			throw closed("the GpuDevice", self.gpuImpl.adapterInfo.name);
 		}
 		if (nowNs != null && nowNs < 0) {
-			throw InvalidArgumentError("submitAndPresent timestamp must be non-negative");
+			throw InvalidArgumentError(f"submitAndPresent got the time {nowNs}: pass Clock.monotonicNanos(), or nothing");
 		}
 		swapchain.requireAcquired(frame);
 		i64 ticket = 0;
@@ -179,21 +180,31 @@ public class GpuQueue implements IGpuClock {
 		return ticket;
 	}
 
-	/// Draws and presents the next frame of `swapchain`: `record` gets the frame and returns the commands that draw it.
-	/// Returns the ticket, or null if the device still works on every frame.
+	/// Draws and presents the next frame of `swapchain`: `record` records the commands that draw it into an encoder that
+	/// the queue keeps. Returns the ticket, or null if the device still works on every frame.
 	///
-	/// If `record` or anything after it throws, the frame is given back and the error goes on. To allocate nothing in a
-	/// frame, keep `record`, its encoder and its command buffer from one frame to the next.
-	public i64? drawFrame(IGpuSwapchain swapchain, Function<GpuCommandBuffer(SwapchainFrame)> record) {
+	/// If `record` or anything after it throws, the frame is given back and the error goes on. A program that keeps
+	/// `record` from one frame to the next allocates nothing here.
+	public i64? drawFrame(IGpuSwapchain swapchain, Function<void(GpuCommandEncoder, SwapchainFrame)> record) {
+		if (self.isDrawing) {
+			throw StateError("drawFrame was called while it records another frame: draw one after the other");
+		}
 		SwapchainFrame? frame = swapchain.acquireNextDrawable(self.poll());
 		if (frame == null) {
 			return null;
 		}
+		GpuCommandEncoder encoder = self.encoder;
+		self.isDrawing = true;
 		try {
-			return self.submitAndPresent(record(frame), swapchain, frame);
+			record(encoder, frame);
+			encoder.finishInto(self.frameCommands);
+			return self.submitAndPresent(self.frameCommands, swapchain, frame);
 		} catch (IError err) {
 			swapchain.cancel(frame);
 			throw err;
+		} finally {
+			encoder.reset();
+			self.isDrawing = false;
 		}
 	}
 
@@ -206,7 +217,6 @@ public class GpuQueue implements IGpuClock {
 			self.rules.undo();
 			throw err;
 		}
-		self.batches += 1;
 		i64 ticket = self.fence.nextTicket();
 		cmdBuf.markSubmitted(ticket);
 		return ticket;

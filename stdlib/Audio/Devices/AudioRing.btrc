@@ -1,0 +1,141 @@
+//! AudioRing: sound from one thread to one other, of which neither ever waits, and the callback that plays from it.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Core.Concurrency.{Atomic, SPSCRing};
+
+/// A ring of sound with any number of channels, from one thread to one other. Neither waits, locks or allocates.
+///
+/// The ring has two ends, and gives each of them once. One thread at a time can use an end, which the compiler checks.
+/// A `RingCallback` plays what comes out of the reader:
+///
+/// ```btrc
+/// import Library.Audio.Devices.AudioRing;
+///
+/// void main() {
+/// 	AudioRing ring = AudioRing(2, 48000);
+/// 	AudioRingWriter sound = ring.takeWriter();
+/// 	Vector<MemoryRange<f32>> second = [MemoryRange.allocate<f32>(48000), MemoryRange.allocate<f32>(48000)];
+/// 	Console.print(sound.put(second, 48000)); // => 48000
+/// }
+/// ```
+public class AudioRing {
+	private const i64 channels;
+	/// Whole frames, one after the other, each with a sample for every channel.
+	private const SPSCRing<f32> samples;
+
+	/// Room for at least `frames` frames.
+	public AudioRing(i64 channels, i64 frames) {
+		if (channels <= 0 || frames <= 0) {
+			throw InvalidArgumentError("AudioRing: channels and frames must be positive");
+		}
+		self.channels = channels;
+		self.samples = SPSCRing<f32>(frames * channels);
+	}
+
+	/// The end that puts sound in. Only the first call returns it, and a later one throws an error.
+	@exclusive @send public AudioRingWriter takeWriter() {
+		return AudioRingWriter(self.samples.takeWriter(), self.channels);
+	}
+
+	/// The end that takes sound out. Only the first call returns it, and a later one throws an error.
+	@exclusive @send public AudioRingReader takeReader() {
+		return AudioRingReader(self.samples.takeReader(), self.channels);
+	}
+}
+
+/// The end of an `AudioRing` that puts sound in.
+public class AudioRingWriter {
+	private const SPSCWriter<f32> samples;
+	private const i64 channels;
+
+	AudioRingWriter(SPSCWriter<f32> samples, i64 channels) {
+		self.samples = samples;
+		self.channels = channels;
+	}
+
+	/// Frames that have room. There can only be more by the time that they are put in.
+	@dsp public i64 availableWrite { get {
+		i64 channels = self.channels;
+		return channels > 0 ? self.samples.availableWrite / channels : 0;
+	} }
+
+	/// Puts in up to `frames` frames and returns how many had room. A channel that `channels` doesn't have is silent.
+	@dsp public i64 put(Vector<MemoryRange<f32>> channels, i64 frames) {
+		i64 count = Math.clamp(self.availableWrite, 0, Math.max(0, frames));
+		for (i64 i = 0; i < count; i += 1) {
+			for (i64 c = 0; c < self.channels; c += 1) {
+				f32 sample = 0.0;
+				if (c < channels.length) {
+					MemoryRange<f32> source = channels[c];
+					sample = i < source.length ? source[i] : 0.0;
+				}
+				self.samples.tryPush(sample);
+			}
+		}
+		return count;
+	}
+}
+
+/// The end of an `AudioRing` that takes sound out.
+public class AudioRingReader {
+	private const SPSCReader<f32> samples;
+	private const i64 channels;
+
+	AudioRingReader(SPSCReader<f32> samples, i64 channels) {
+		self.samples = samples;
+		self.channels = channels;
+	}
+
+	/// Frames that wait. There can only be more by the time that they are taken out.
+	@dsp public i64 availableRead { get {
+		i64 channels = self.channels;
+		return channels > 0 ? self.samples.availableRead / channels : 0;
+	} }
+
+	/// Takes out up to `frames` frames and returns how many there were. The rest of `channels` stays as it is.
+	@dsp public i64 take(Vector<MemoryRange<f32>> channels, i64 frames) {
+		i64 count = Math.clamp(self.availableRead, 0, Math.max(0, frames));
+		for (i64 i = 0; i < count; i += 1) {
+			for (i64 c = 0; c < self.channels; c += 1) {
+				f32 sample = self.samples.tryPop() || 0.0;
+				if (c < channels.length) {
+					MemoryRange<f32> target = channels[c];
+					if (i < target.length) {
+						target[i] = sample;
+					}
+				}
+			}
+		}
+		return count;
+	}
+}
+
+/// Plays what another thread puts in one ring, and leaves what the inputs hear in another.
+public class RingCallback implements IAudioCallback {
+	private const AudioRingReader? playback;
+	private const AudioRingWriter? recording;
+	private const Atomic<i64> underruns = Atomic<i64>(0);
+	private const Atomic<i64> overruns = Atomic<i64>(0);
+
+	public RingCallback(AudioRingReader? playback = null, AudioRingWriter? recording = null) {
+		self.playback = playback;
+		self.recording = recording;
+	}
+
+	/// Blocks that the other thread didn't fill in time.
+	@inline @dsp @send public i64 underrunCount { get => self.underruns.get(MemoryOrder.Acquire); }
+
+	/// Blocks of input that found no room.
+	@inline @dsp @send public i64 overrunCount { get => self.overruns.get(MemoryOrder.Acquire); }
+
+	@dsp public void process(AudioBlock block) {
+		AudioRingReader? source = self.playback;
+		if (source != null && source.take(block.outputs, block.frames) < block.frames) {
+			self.underruns.add(1, MemoryOrder.Relaxed);
+		}
+		AudioRingWriter? target = self.recording;
+		if (target != null && target.put(block.inputs, block.frames) < block.frames) {
+			self.overruns.add(1, MemoryOrder.Relaxed);
+		}
+	}
+}

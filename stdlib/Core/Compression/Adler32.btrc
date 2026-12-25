@@ -50,16 +50,11 @@ public struct Adler32 {
 	}
 
 	/// Feeds all bytes of `data` into the checksum using chunked modulo reduction.
-	@mut @realtime public void update(const MemoryRange<u8> data) {
-		self.updateRange(data, 0, data.length);
-	}
-
-	/// Feeds the bytes of `data` from `start` up to `end` into the checksum.
-	@mut @realtime void updateRange(const MemoryRange<u8> data, i64 start, i64 end) {
+	@mut @realtime public void update(MemoryRange<u8> data) {
 		u32 a = self.s1;
 		u32 b = self.s2;
-		for (i64 at = start; at < end; at += ADLER32_NMAX) {
-			i64 stop = Math.min(end, at + ADLER32_NMAX);
+		for (i64 at = 0; at < data.length; at += ADLER32_NMAX) {
+			i64 stop = Math.min(data.length, at + ADLER32_NMAX);
 			for (i64 i = at; i >= 0 && i < stop && i < data.length; i += 1) {
 				a += u32(data[i]);
 				b += a;
@@ -82,7 +77,7 @@ public struct Adler32 {
 	}
 
 	/// One-shot Adler-32 over `data`.
-	@realtime public static u32 compute(const MemoryRange<u8> data) {
+	@realtime public static u32 compute(MemoryRange<u8> data) {
 		Adler32 h = Adler32();
 		h.update(data);
 		return h.finish();

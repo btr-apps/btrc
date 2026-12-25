@@ -20,9 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import manifests  # noqa: E402
+from header_text import HeaderReader  # noqa: E402
 from test_bindings_tags import Bindings  # noqa: E402
 
-from btrc import bind_c, bind_pp, build, conventions, loader, templates  # noqa: E402
+from btrc import bind_pp, build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -283,16 +284,20 @@ class LateCallbacks(Interop):
             'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
             LATE + BOX.replace("#include <stdint.h>\n", ""), self.HOLDER + program)
 
-    def let_go(self, field: str) -> None:
-        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", "\n".join(self.holds(
-            f"@realtime void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n").diagnostics))
+    def let_go(self, field: str, effect: str) -> str:
+        return "\n".join(self.holds(
+            f"{effect} void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n").diagnostics)
 
-    def test_realtime_code_cannot_let_go_of_a_callback(self):
-        self.let_go("tick")
+    def test_realtime_code_lets_go_of_what_other_code_ends(self):
+        for field in ("tick", "handle"):
+            self.assertEqual("", self.let_go(field, "@realtime"))
+
+    def test_code_that_never_blocks_cannot_let_go_of_a_callback(self):
+        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", self.let_go("tick", "@ui"))
 
     @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
-    def test_realtime_code_cannot_let_go_of_a_handle(self):
-        self.let_go("handle")
+    def test_code_that_never_blocks_cannot_let_go_of_a_handle(self):
+        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", self.let_go("handle", "@ui"))
 
     def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
         made = "\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n"
@@ -447,6 +452,24 @@ class CallbacksInRecords(Interop):
             with self.subTest(new=new):
                 self.refuses(message, manifest.replace(old, new), LISTENED)
 
+    def test_a_function_deeper_in_the_record_is_named_too(self):
+        """C may call each function that it finds in the record, so the manifest says of every one that it's null."""
+        for field, named in (("struct inner inside", "inside.moved"), ("union { int n; void (*moved)(int); }", "moved"),
+                             ("union { void (*a)(int); void (*b)(void); } one", "one.a = \"null\", one.b"),
+                             ("void (*(*moved)(void))(int)", "moved"), ("_Atomic(void (*)(int)) moved", "moved")):
+            header = ("struct inner { void (*moved)(int); int n; };\n"
+                      f"struct deep {{ {field}; void (*ready)(void *data); }};\n"
+                      "static inline void deep_watch(const struct deep *events, void *data) { events->ready(data); }\n")
+            manifest = (
+                '[[native.bindings.callbacks]]\nname = "Ready"\nthread = "caller"\nc-result = "void"\n'
+                'params = [{ name = "data", c-type = "void *", role = "context" }]\n'
+                '[[native.bindings.callbacks.calls]]\nsymbol = "deep_watch"\nctx = "data"\nfn = "events.ready"\n')
+            with self.subTest(field=field):
+                self.refuses(f"'values' has to say {named} = \"null\"", manifest, header)
+        program = "void main() {\n\tReady ready = Ready(() => Console.print(\"ready\"));\n\tdeep_watch(ready);\n}\n"
+        self.prints(["ready"], manifest + 'values = { "inside.moved" = "null", "inside.n" = 3 }\n',
+                    header.replace("_Atomic(void (*)(int)) moved", "struct inner inside"), program)
+
     def test_a_listener_of_pipewire(self):
         if (pipewire := next(iter(sorted(Path("/nix/store").glob("*-pipewire-*-dev/include"))), None)) is None:
             self.skipTest("no PipeWire headers in the Nix store")
@@ -598,21 +621,20 @@ class Lengths(Interop):
             "\t}\n}\n")
 
     def test_length_from_another_method_of_an_object(self):
-        method = '[[native.bindings.com-calls]]\nhandle = "BoxHandle"\nrealtime = true\nname = '
         self.prints(
             ["4: 4 0", "close 4"],
-            f'symbols = ["box_open"]\n{method}"memory"\nslot = 0\nresult-view = "ForeignReadView"\n'
-            f'c-result = "const void *"\nlength = "size"\n{method}"size"\nslot = 1\nresult = "u64"\n'
-            'c-result = "uint64_t"\n',
+            'symbols = ["box_open", "Box_memory", "Box_size"]\n[native.bindings.overrides]\n'
+            'Box_memory = { result = "view:ForeignReadView", length = "Box_size", realtime = true }\n'
+            'Box_size = { realtime = true }\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef struct Box Box;\n"
-            "typedef struct { const void *(*memory)(void *box); uint64_t (*size)(void *box); } Methods;\n"
+            "typedef struct { const void *(*memory)(Box *box); uint64_t (*size)(Box *box); } Methods;\n"
             "struct Box { const Methods *methods; };\n"
-            "static inline const void *box_memory(void *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
-            "static inline uint64_t box_size(void *box) { (void)box; return 4; }\n"
+            "static inline const void *box_memory(Box *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
+            "static inline uint64_t box_size(Box *box) { (void)box; return 4; }\n"
             "static inline Box *box_open(void) {\n    static const Methods methods = { box_memory, box_size };\n"
             "    static Box box = { &methods };\n    return &box;\n}\n"
             'static inline void box_close(Box *box) { (void)box; puts("close 4"); fflush(stdout); }\n',
-            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = memory(box);\n"
+            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = Box_memory(box);\n"
             '\t\tConsole.print(f"{all.length()}: {all.readByteAt(3)} {all.readByteAt(4)}");\n\t}\n}\n')
 
     def test_a_length_that_means_nothing_is_refused(self):
@@ -781,7 +803,7 @@ class WhatTheCompilerSees(Interop):
 
     def test_an_enum_that_has_a_type_and_no_name(self):
         """Apple declares the error codes of its Security library and the codes of CoreAudio this way."""
-        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
+        reader = HeaderReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
         reader.read_text("typedef int OSStatus;\nCF_ENUM(OSStatus)\n{\n    errSecSuccess = 0,\n    errSecExpired = -67818,\n};\n"
                          "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n"
                          "typedef unsigned int UInt32;\nCF_ENUM(UInt32) { kOutput = 'auou', kNext };\nenum : UInt32 { kPlain = 'dflt' };\n")

@@ -130,6 +130,14 @@ public class Bytes {
 		return Bytes.load<u64>(buf.address, off);
 	}
 
+	/// Reads sixteen bytes, the first four into the first lane, each lane's lowest first.
+	@inline public static u32x4 readU32x4LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 16)) {
+			Bytes.outside();
+		}
+		return Bytes.load<u32x4>(buf.address, off);
+	}
+
 	@inline public static u64 readU64BE(const MemoryRange<u8> buf, i64 off) {
 		return Bits.bswap64(Bytes.readU64LE(buf, off));
 	}
@@ -233,6 +241,14 @@ public class Bytes {
 
 	@inline public static void writeI32BE(MemoryRange<u8> buf, i64 off, i32 v) {
 		Bytes.writeU32BE(buf, off, u32(v));
+	}
+
+	/// Writes sixteen bytes in the order of `readU32x4LE`.
+	@inline public static void writeU32x4LE(MemoryRange<u8> buf, i64 off, u32x4 val) {
+		if (!Bytes.isInside(buf.length, off, 16)) {
+			Bytes.outside();
+		}
+		Bytes.store<u32x4>(buf.address, off, val);
 	}
 
 	@inline public static void writeU64LE(MemoryRange<u8> buf, i64 off, u64 v) {

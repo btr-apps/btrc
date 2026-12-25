@@ -338,13 +338,9 @@ public struct BleAdvPacket {
 					throw FormatError("BLE Flags AD structure requires at least 1 byte");
 				}
 				self.flags = data[0];
-			case BleAdType.IncompleteUuids16:
+			case BleAdType.IncompleteUuids16, BleAdType.CompleteUuids16:
 				self.readUuids16(data);
-			case BleAdType.CompleteUuids16:
-				self.readUuids16(data);
-			case BleAdType.ShortLocalName:
-				self.localName = UTF8.decodeLossy(data);
-			case BleAdType.CompleteLocalName:
+			case BleAdType.ShortLocalName, BleAdType.CompleteLocalName:
 				self.localName = UTF8.decodeLossy(data);
 			case BleAdType.TxPowerLevel:
 				if (data.length != 1) {
@@ -406,7 +402,6 @@ public class BleDevice {
 	public const i32 rssi;
 	IBleTransport transport;
 	bool connected = true;
-	bool closed = false;
 
 	BleDevice(BleAddress address, string name, IBleTransport transport, i32 rssi) {
 		self.address = address;
@@ -425,16 +420,16 @@ public class BleDevice {
 	}
 
 	private void requireConnected() {
-		if (self.closed || !self.connected) {
+		if (self.isClosed || !self.connected) {
 			throw StateError("BLE device is not connected");
 		}
 	}
 
 	/// Whether this peripheral session is currently connected and open.
-	@inline @realtime public bool isConnected { get => self.connected && !self.closed; }
+	@inline @realtime public bool isConnected { get => self.connected && !self.isClosed; }
 
 	/// Whether this device handle has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Looks up a GATT characteristic by `uuid`, or `null`.
 	public BleCharacteristic? characteristic(BleUuid uuid) {
@@ -455,8 +450,8 @@ public class BleDevice {
 	}
 
 	@noThrow private void dispose() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.connected = false;
 			self.transport.closeTransport();
 		}

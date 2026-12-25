@@ -37,6 +37,8 @@ static inline double sample_of_both(int index) { return samples_of_both[index]; 
 
 IMPORTS = """import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.CoreAudioBackend;
+import Library.Audio.Devices.AppleAudioClock;
+import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.DeviceBackend;
@@ -59,6 +61,19 @@ class Halves extends DeviceCallback {
 			packed[i] = i < frames * 2 ? (i % 2 == 0 ? 0.25 : 0.5) : 7.0;
 		}
 	}
+}
+
+AudioUnitHandle unitWithoutDevice() {
+	AudioComponentDesc wanted = AudioComponentDesc();
+	wanted.setComponentType(kAudioUnitType_Output());
+	wanted.setComponentSubType(0x67656E72);
+	wanted.setComponentManufacturer(kAudioUnitManufacturer_Apple());
+	AudioComp? component = AudioComponentFindNext(null, wanted);
+	AudioUnitHandle? unit = component == null ? null : AudioComponentInstanceNew(component);
+	if (unit == null) {
+		throw StateError("this Mac has no unit without a device");
+	}
+	return unit;
 }
 """
 
@@ -119,20 +134,19 @@ class AudioUnitTests(unittest.TestCase):
         shown = self.run_inside("""
 void main() {
 	DeviceFormat format = DeviceFormat(48000.0, 48000.0, 0, 2, 4, 4, 0, 0);
-	CoreAudioRenderState state = CoreAudioRenderState(CoreAudioEndpoint(0, 0, format, 0, 0));
+	CallbackGate<CoreAudioRun> gate = CallbackGate<CoreAudioRun>();
 	Halves halves = Halves();
-	state.callback = halves;
-	state.gate.letThrough();
-	state.runSlice(no_flags(), no_time(), 2, two_buffers());
+	gate.open(CoreAudioRun(unitWithoutDevice(), CoreAudioEndpoint(0, 0, format, 0, 0), AppleAudioClock(), halves));
+	runSlice(gate, no_flags(), no_time(), 2, two_buffers());
 	Console.print(f"{sample_of(0, 0)} {sample_of(0, 1)} {sample_of(0, 2)} {sample_of(1, 0)} {sample_of(1, 1)} {sample_of(1, 2)}");
-	state.runSlice(no_flags(), no_time(), 2, one_buffer());
+	runSlice(gate, no_flags(), no_time(), 2, one_buffer());
 	Console.print(f"{sample_of_both(0)} {sample_of_both(1)} {sample_of_both(2)} {sample_of_both(3)} {sample_of_both(4)} {sample_of_both(5)}");
 	// More frames than announced don't fit: the slice is silent, and it counts as a gap.
-	state.runSlice(no_flags(), no_time(), 5, one_buffer());
+	runSlice(gate, no_flags(), no_time(), 5, one_buffer());
 	Console.print(f"{halves.calls.get()} {halves.progress.missCount} {sample_of_both(0)} {sample_of_both(1)}");
 	// A slice that comes when the stream doesn't run is silent as well, and counts as nothing.
-	state.gate.shut();
-	state.runSlice(no_flags(), no_time(), 2, two_buffers());
+	gate.shut();
+	runSlice(gate, no_flags(), no_time(), 2, two_buffers());
 	Console.print(f"{halves.calls.get()} {halves.progress.missCount} {sample_of(0, 0)} {sample_of(1, 1)}");
 }
 """)
@@ -144,20 +158,7 @@ void main() {
         # has no input, so it refuses each one: what counts is when the slice still uses it.
         shown = self.run_inside("""
 import Library.Core.Concurrency.{Atomic, Task};
-AudioUnitHandle unitWithoutDevice() {
-	AudioComponentDesc wanted = AudioComponentDesc();
-	wanted.setComponentType(kAudioUnitType_Output());
-	wanted.setComponentSubType(0x67656E72);
-	wanted.setComponentManufacturer(kAudioUnitManufacturer_Apple());
-	AudioComp? component = AudioComponentFindNext(null, wanted);
-	AudioUnitHandle? unit = component == null ? null : AudioComponentInstanceNew(component);
-	if (unit == null) {
-		throw StateError("this Mac has no unit without a device");
-	}
-	return unit;
-}
-
-CoreAudioStream open(CoreAudioRenderState state, CoreAudioEndpoint endpoint) {
+CoreAudioStream open(CallbackGate<CoreAudioRun> gate, CoreAudioEndpoint endpoint) {
 	AuRenderCallback unused = AuRenderCallback((ForeignWriteView flags, AudioTimeStampRecView time, u32 bus, u32 frames, AudioBufferListRecView data) => i32(0));
 	AudioUnitHandle? unit = null;
 	try {
@@ -166,7 +167,7 @@ CoreAudioStream open(CoreAudioRenderState state, CoreAudioEndpoint endpoint) {
 		unused.close();
 		throw e;
 	}
-	return CoreAudioStream(unit, unused, state, endpoint);
+	return CoreAudioStream(unit, unused, gate, endpoint);
 }
 
 /// Waits until `count` has grown by twenty.
@@ -204,7 +205,7 @@ void main() {
 	for (i64 round = 0; round < 50; round += 1) {
 		// Number 1 is the system itself, which tells of late blocks to whoever listens.
 		CoreAudioEndpoint endpoint = CoreAudioEndpoint(0, 1, DeviceFormat(48000.0, 48000.0, 1, 2, 4, 4, 0, 0), 0, 0);
-		CoreAudioRenderState state = CoreAudioRenderState(endpoint);
+		CallbackGate<CoreAudioRun> gate = CallbackGate<CoreAudioRun>();
 		Halves halves = Halves(1);
 		Atomic<bool> ended = Atomic<bool>(false);
 		Atomic<i64> slices = Atomic<i64>(0);
@@ -213,12 +214,12 @@ void main() {
 		AudioBufferListRecView list = two_buffers();
 		VoidTask system = spawn(() => {
 			while (!ended.get(MemoryOrder.Acquire)) {
-				state.runSlice(flags, time, 4, list);
+				runSlice(gate, flags, time, 4, list);
 				slices.add(1);
 			}
 		});
 		try {
-			late += lateBlocks(open(state, endpoint), halves, slices);
+			late += lateBlocks(open(gate, endpoint), halves, slices);
 		} finally {
 			ended.set(true, MemoryOrder.Release);
 			system.join();

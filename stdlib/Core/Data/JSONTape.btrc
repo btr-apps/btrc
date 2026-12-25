@@ -158,9 +158,6 @@ public class JSONTape {
 	/// Total number of nodes in the tape.
 	@inline @realtime @range(min = 0) public i64 nodeCount { get => self.kinds.length; }
 
-	/// Total UTF-8 string bytes stored in the arena buffer.
-	@inline @realtime @range(min = 0) public i64 textByteCount { get => self.bytes.length; }
-
 	private void checkIndex(i64 idx) {
 		if (idx < 0 || idx >= self.kinds.length) {
 			throw IndexError(idx, self.kinds.length);
@@ -244,12 +241,13 @@ public class JSONTape {
 		return true;
 	}
 
-	private static bool sliceEquals(const MemoryRange<u8> bytes, i64 off, i64 len, string src, i64 start, i64 slen) {
-		if (len != slen) {
+	/// Whether the bytes of `part` are those of `text` from `start` up to `end`.
+	private static bool isPart(const MemoryRange<u8> part, string text, i64 start, i64 end) {
+		if (part.length != end - start) {
 			return false;
 		}
-		for (i64 i = 0; i < len; i += 1) {
-			if (bytes[off + i] != src.byteAt(start + i)) {
+		for (i64 i = 0; i < part.length; i += 1) {
+			if (part[i] != text.byteAt(start + i)) {
 				return false;
 			}
 		}
@@ -310,7 +308,7 @@ public class JSONTape {
 			i64? nextNode = null;
 			while (scan < end) {
 				i64 valIdx = scan + 1;
-				if (self.kinds[scan] == JSONTapeKind.Text && JSONTape.sliceEquals(self.bytes, self.a[scan], self.b[scan], dottedPath, start, dot - start)) {
+				if (self.kinds[scan] == JSONTapeKind.Text && JSONTape.isPart(self.bytes.slice(self.a[scan], self.b[scan]), dottedPath, start, dot)) {
 					nextNode = valIdx;
 				}
 				scan = self.nextSibling(valIdx);

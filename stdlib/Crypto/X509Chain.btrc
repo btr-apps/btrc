@@ -12,15 +12,10 @@ const i64 X509_MAX_NAME_COMPARISONS = 250000;
 
 /// Structured result returned by `X509Chain.verify`.
 public struct X509VerifyResult {
-	/// Human-readable diagnostic message.
-	public string detail;
 	/// Verification status (`X509VerifyStatus.Valid` on success).
-	public X509VerifyStatus status;
-
-	@inline @noThrow public X509VerifyResult(X509VerifyStatus status, string detail) {
-		self.detail = detail;
-		self.status = status;
-	}
+	public const X509VerifyStatus status;
+	/// Human-readable diagnostic message.
+	public const string detail;
 
 	/// Whether verification succeeded (`status == X509VerifyStatus.Valid`).
 	@inline @realtime public bool isValid { get => self.status == X509VerifyStatus.Valid; }
@@ -33,22 +28,7 @@ public struct X509VerifyResult {
 
 /// Pure-btrc RFC 5280 X.509 v3 certificate chain verifier with DFS backtracking, SKI/AKI matching, NameConstraints, and DoS budgets.
 public class X509Chain {
-	private static bool keyIdMatches(X509Certificate child, X509Certificate issuer) {
-		const MemoryRange<u8>? aki = child.authorityKeyId;
-		const MemoryRange<u8>? ski = issuer.subjectKeyId;
-		return aki != null && ski != null && ConstantTime.equals(aki, ski);
-	}
-
-	private static bool pathContains(Vector<X509Certificate> path, X509Certificate cert) {
-		for item in path {
-			if (ConstantTime.equals(item.rawDER, cert.rawDER)) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private static X509VerifyResult? checkValidity(X509Certificate cert, i64 nowUnixSeconds) {
+	static X509VerifyResult? checkValidity(X509Certificate cert, i64 nowUnixSeconds) {
 		if (nowUnixSeconds < cert.notBeforeUnix) {
 			return X509VerifyResult(X509VerifyStatus.NotYetValid, "certificate is not yet valid");
 		}
@@ -58,7 +38,7 @@ public class X509Chain {
 		return null;
 	}
 
-	private static X509VerifyResult? checkPurposeEku(X509Certificate cert, bool requireServerAuth, bool requireClientAuth) {
+	static X509VerifyResult? checkPurposeEku(X509Certificate cert, bool requireServerAuth, bool requireClientAuth) {
 		if (requireServerAuth && !cert.allowsServerAuth()) {
 			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "certificate EKU does not permit serverAuth");
 		}
@@ -68,15 +48,104 @@ public class X509Chain {
 		return null;
 	}
 
-	private static bool isExplicitlyDistrusted(X509Certificate cert, Vector<X509Certificate> trustedRoots, bool requireServerAuth, bool requireClientAuth) {
-		for anchor in trustedRoots {
+	/// Checks what the peer's own certificate says about itself: its critical extensions, dates, host and purpose. Returns null if all is
+	/// well. Whether to trust the certificate at all is for its issuers. A server's certificate can't be checked without a `host`.
+	public static X509VerifyResult? checkLeaf(X509Certificate leaf, X509Host? host, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
+		if (!leaf.unsupportedCriticalOID.isEmpty) {
+			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"leaf certificate has unsupported critical extension '{leaf.unsupportedCriticalOID}'");
+		}
+		X509VerifyResult? datesErr = X509Chain.checkValidity(leaf, nowUnixSeconds);
+		if (datesErr != null) {
+			return datesErr;
+		}
+		if (host == null && requireServerAuth) {
+			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, "a server's certificate can't be checked without the name of the host");
+		}
+		if (host != null && !leaf.isFor(host)) {
+			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, f"certificate does not match host '{x509HostText(host)}'");
+		}
+		return X509Chain.checkPurposeEku(leaf, requireServerAuth, requireClientAuth);
+	}
+
+	/// Verifies `chain` (`chain[0]` = leaf, `chain[1..]` = untrusted intermediates) against `trustedRoots` for `host` at `nowUnixSeconds`.
+	public static X509VerifyResult verify(Vector<X509Certificate> chain, Vector<X509Certificate> trustedRoots, X509Host? host, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
+		if (chain.isEmpty) {
+			return X509VerifyResult(X509VerifyStatus.EmptyChain, "certificate chain is empty");
+		}
+		X509Certificate leaf = chain[0];
+		X509VerifyResult? leafErr = X509Chain.checkLeaf(leaf, host, nowUnixSeconds, requireServerAuth, requireClientAuth);
+		if (leafErr != null) {
+			return leafErr;
+		}
+		if (leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
+			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "leaf certificate KeyUsage missing digitalSignature");
+		}
+		X509PathSearch search = X509PathSearch(leaf, chain.slice(1, chain.length), trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth);
+		if (search.isDistrusted(leaf)) {
+			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "leaf certificate is explicitly distrusted for requested purpose");
+		}
+		// Self-signed leaf directly pinned in trustedRoots (still enforcing anchor EKU/trust and critical extensions).
+		for root in trustedRoots {
+			if (ConstantTime.equals(root.rawDER, leaf.rawDER)) {
+				if (!root.unsupportedCriticalOID.isEmpty) {
+					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOID}'");
+				}
+				X509VerifyResult? pinEkuErr = X509Chain.checkPurposeEku(root, requireServerAuth, requireClientAuth);
+				if (pinEkuErr != null) {
+					return pinEkuErr;
+				}
+				return X509VerifyResult.ok();
+			}
+		}
+		return search.verifyFrom(leaf);
+	}
+}
+
+/// The search for a path from one certificate over `intermediates`, which nobody vouches for, up to one of the roots.
+class X509PathSearch {
+	private const Vector<X509Certificate> intermediates;
+	private const Vector<X509Certificate> roots;
+	private const i64 nowUnixSeconds;
+	private const bool requireServerAuth;
+	private const bool requireClientAuth;
+	/// The leaf and what was found above it so far.
+	private Vector<X509Certificate> path;
+	private i64 signaturesLeft = X509_MAX_SIG_VERIFIES;
+
+	X509PathSearch(X509Certificate leaf, Vector<X509Certificate> intermediates, Vector<X509Certificate> roots, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
+		self.intermediates = intermediates;
+		self.roots = roots;
+		self.nowUnixSeconds = nowUnixSeconds;
+		self.requireServerAuth = requireServerAuth;
+		self.requireClientAuth = requireClientAuth;
+		self.path = [leaf];
+	}
+
+	/// Whether the roots say that `cert` isn't to be trusted for this purpose.
+	bool isDistrusted(X509Certificate cert) {
+		for anchor in self.roots {
 			if (ConstantTime.equals(anchor.rawDER, cert.rawDER) || ConstantTime.equals(anchor.tbsRaw, cert.tbsRaw)) {
-				if (requireServerAuth && anchor.isDistrustedForServerAuth()) {
+				if (self.requireServerAuth && anchor.isDistrustedForServerAuth()) {
 					return true;
 				}
-				if (requireClientAuth && anchor.isDistrustedForClientAuth()) {
+				if (self.requireClientAuth && anchor.isDistrustedForClientAuth()) {
 					return true;
 				}
+			}
+		}
+		return false;
+	}
+
+	private static bool keyIdMatches(X509Certificate child, X509Certificate issuer) {
+		MemoryRange<u8>? aki = child.authorityKeyId;
+		MemoryRange<u8>? ski = issuer.subjectKeyId;
+		return aki != null && ski != null && ConstantTime.equals(aki, ski);
+	}
+
+	private bool pathContains(X509Certificate cert) {
+		for item in self.path {
+			if (ConstantTime.equals(item.rawDER, cert.rawDER)) {
+				return true;
 			}
 		}
 		return false;
@@ -111,24 +180,24 @@ public class X509Chain {
 	}
 
 	/// Whether every certificate below the issuer that carries `nc` satisfies it. RFC 5280 §6.1.3 exempts self-issued intermediates.
-	private static bool pathSatisfiesConstraints(Vector<X509Certificate> path, X509NameConstraints nc) {
+	private bool pathSatisfiesConstraints(X509NameConstraints nc) {
 		i64 names = 0;
-		for cert in path {
+		for cert in self.path {
 			names += 1 + cert.sanDNSNames.length + cert.sanIPAddresses.length + cert.sanDirectoryNames.length;
 		}
 		if (names * nc.length > X509_MAX_NAME_COMPARISONS) {
 			return false;
 		}
-		for (i64 i = 0; i < path.length; i += 1) {
-			if ((i == 0 || !path[i].isSelfIssued) && !X509Chain.namesSatisfyConstraints(path[i], nc)) {
+		for (i64 i = 0; i < self.path.length; i += 1) {
+			if ((i == 0 || !self.path[i].isSelfIssued) && !X509PathSearch.namesSatisfyConstraints(self.path[i], nc)) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	/// Whether the policies along `path`, which ends below `root`, leave one that is valid, or none is asked for.
-	private static bool policiesAreValid(Vector<X509Certificate> path, X509Certificate root) {
+	/// Whether the policies along the path, which ends below `root`, leave one that is valid, or none is asked for.
+	private bool policiesAreValid(X509Certificate root) {
 		X509PolicyCheck check = X509PolicyCheck();
 		// A root needn't name policies, but what it asks of those below it counts.
 		if (root.policies.named) {
@@ -136,17 +205,18 @@ public class X509Chain {
 		} else {
 			check.limit(root.policies);
 		}
-		for (i64 i = path.length - 1; i > 0; i -= 1) {
-			check.addIssuer(path[i].policies, path[i].isSelfIssued);
+		for (i64 i = self.path.length - 1; i > 0; i -= 1) {
+			check.addIssuer(self.path[i].policies, self.path[i].isSelfIssued);
 		}
-		return check.finish(path[0].policies);
+		return check.finish(self.path[0].policies);
 	}
 
-	private static X509VerifyResult? checkIssuerConstraints(X509Certificate issuer, Vector<X509Certificate> path, i64 nonSelfIssuedIntermediates, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, bool isRoot) {
+	/// What forbids `issuer` to be above the path, which has `nonSelfIssued` certificates between the leaf and it that count, or null.
+	private X509VerifyResult? checkIssuerConstraints(X509Certificate issuer, i64 nonSelfIssued, bool isRoot) {
 		if (!issuer.unsupportedCriticalOID.isEmpty) {
 			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"unsupported critical X.509 extension '{issuer.unsupportedCriticalOID}'");
 		}
-		X509VerifyResult? valErr = X509Chain.checkValidity(issuer, nowUnixSeconds);
+		X509VerifyResult? valErr = X509Chain.checkValidity(issuer, self.nowUnixSeconds);
 		if (valErr != null) {
 			return valErr;
 		}
@@ -158,16 +228,16 @@ public class X509Chain {
 		if (issuer.hasKeyUsage && !issuer.keyUsageKeyCertSign) {
 			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "issuing CA missing keyCertSign KeyUsage bit");
 		}
-		X509VerifyResult? ekuErr = X509Chain.checkPurposeEku(issuer, requireServerAuth, requireClientAuth);
+		X509VerifyResult? ekuErr = X509Chain.checkPurposeEku(issuer, self.requireServerAuth, self.requireClientAuth);
 		if (ekuErr != null) {
 			return ekuErr;
 		}
 		i64? pLen = issuer.pathLenConstraint;
-		if (pLen != null && nonSelfIssuedIntermediates > pLen) {
+		if (pLen != null && nonSelfIssued > pLen) {
 			return X509VerifyResult(X509VerifyStatus.PathLengthExceeded, "CA BasicConstraints pathLenConstraint exceeded");
 		}
 		X509NameConstraints? nc = issuer.nameConstraints;
-		if (nc != null && !X509Chain.pathSatisfiesConstraints(path, nc)) {
+		if (nc != null && !self.pathSatisfiesConstraints(nc)) {
 			return X509VerifyResult(X509VerifyStatus.NameConstraintsViolation, "certificate violates issuing CA NameConstraints");
 		}
 		return null;
@@ -220,7 +290,7 @@ public class X509Chain {
 		if (best == null) {
 			return cand;
 		}
-		return X509Chain.errorPriority(cand.status) > X509Chain.errorPriority(best.status) ? cand : best;
+		return X509PathSearch.errorPriority(cand.status) > X509PathSearch.errorPriority(best.status) ? cand : best;
 	}
 
 	private static Vector<X509Certificate> candidateIssuers(X509Certificate child, Vector<X509Certificate> pool) {
@@ -228,7 +298,7 @@ public class X509Chain {
 		Vector<X509Certificate> dnHits = Vector<X509Certificate>();
 		for cand in pool {
 			if (cand.canonicalSubject == child.canonicalIssuer) {
-				if (X509Chain.keyIdMatches(child, cand)) {
+				if (X509PathSearch.keyIdMatches(child, cand)) {
 					skiHits.push(cand);
 				} else {
 					dnHits.push(cand);
@@ -239,129 +309,62 @@ public class X509Chain {
 		return skiHits;
 	}
 
-	private static X509VerifyResult dfsVerify(X509Certificate current, Vector<X509Certificate> intermediates, Vector<X509Certificate> trustedRoots, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, i64 depth, i64 nonSelfIssuedCount, Vector<X509Certificate> path, Vector<i64> sigBudget) {
-		if (depth > X509_MAX_CHAIN_DEPTH) {
+	/// What forbids `issuer` to be the one of `current`, the last certificate of the path, or null.
+	private X509VerifyResult? checkIssuer(X509Certificate issuer, X509Certificate current, i64 nonSelfIssued, bool isRoot) {
+		string what = isRoot ? "trust anchor" : "intermediate CA";
+		if (self.isDistrusted(issuer)) {
+			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, f"{what} is explicitly distrusted for requested purpose");
+		}
+		if (self.signaturesLeft <= 0) {
+			return X509VerifyResult(X509VerifyStatus.SignatureBudgetExceeded, "X.509 chain verification exceeded signature budget");
+		}
+		self.signaturesLeft -= 1;
+		if (!issuer.publicKey.verifySignature(current.signatureAlgorithm, current.tbsRaw, current.signatureBytes, current.pssSaltLen, false)) {
+			return X509VerifyResult(X509VerifyStatus.BadSignature, f"certificate signature verification failed against {what}");
+		}
+		X509VerifyResult? wrong = self.checkIssuerConstraints(issuer, nonSelfIssued, isRoot);
+		if (wrong == null && isRoot && !self.policiesAreValid(issuer)) {
+			return X509VerifyResult(X509VerifyStatus.PolicyViolation, "the chain needs a certificate policy that is valid for all of it, and has none");
+		}
+		return wrong;
+	}
+
+	/// Goes on from `current`, the last certificate of the path: to a root if one fits, else to each intermediate that does.
+	X509VerifyResult verifyFrom(X509Certificate current, i64 nonSelfIssued = 0) {
+		if (self.path.length > X509_MAX_CHAIN_DEPTH + 1) {
 			return X509VerifyResult(X509VerifyStatus.ChainTooLong, "X.509 certificate chain exceeds maximum depth");
 		}
 		X509VerifyResult? bestErr = null;
-
-		// 1. Try direct trust anchors matching `current.canonicalIssuer` (SKI/AKI matches first).
-		Vector<X509Certificate> rootCands = X509Chain.candidateIssuers(current, trustedRoots);
-		for root in rootCands {
-			if (X509Chain.isExplicitlyDistrusted(root, trustedRoots, requireServerAuth, requireClientAuth)) {
-				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "trust anchor is explicitly distrusted for requested purpose"));
-				continue;
-			}
-			if (sigBudget[0] <= 0) {
-				return X509VerifyResult(X509VerifyStatus.SignatureBudgetExceeded, "X.509 chain verification exceeded signature budget");
-			}
-			sigBudget[0] -= 1;
-			if (!root.publicKey.verifySignature(current.signatureAlgorithm, current.tbsRaw, current.signatureBytes, current.pssSaltLen, false)) {
-				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.BadSignature, "certificate signature verification failed against trust anchor"));
-				continue;
-			}
-			X509VerifyResult? checkErr = X509Chain.checkIssuerConstraints(root, path, nonSelfIssuedCount, nowUnixSeconds, requireServerAuth, requireClientAuth, true);
-			if (checkErr != null) {
-				bestErr = X509Chain.pickBetterError(bestErr, checkErr);
-				continue;
-			}
-			if (!X509Chain.policiesAreValid(path, root)) {
-				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.PolicyViolation, "the chain needs a certificate policy that is valid for all of it, and has none"));
-				continue;
-			}
-			return X509VerifyResult.ok();
-		}
-
-		// 2. Backtrack across untrusted intermediates (skipping any already on this path).
-		Vector<X509Certificate> intCands = X509Chain.candidateIssuers(current, intermediates);
-		for inter in intCands {
-			if (X509Chain.pathContains(path, inter)) {
-				continue;
-			}
-			if (X509Chain.isExplicitlyDistrusted(inter, trustedRoots, requireServerAuth, requireClientAuth)) {
-				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "intermediate CA is explicitly distrusted for requested purpose"));
-				continue;
-			}
-			if (sigBudget[0] <= 0) {
-				return X509VerifyResult(X509VerifyStatus.SignatureBudgetExceeded, "X.509 chain verification exceeded signature budget");
-			}
-			sigBudget[0] -= 1;
-			if (!inter.publicKey.verifySignature(current.signatureAlgorithm, current.tbsRaw, current.signatureBytes, current.pssSaltLen, false)) {
-				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.BadSignature, "certificate signature verification failed against intermediate CA"));
-				continue;
-			}
-			X509VerifyResult? checkErr = X509Chain.checkIssuerConstraints(inter, path, nonSelfIssuedCount, nowUnixSeconds, requireServerAuth, requireClientAuth, false);
-			if (checkErr != null) {
-				bestErr = X509Chain.pickBetterError(bestErr, checkErr);
-				continue;
-			}
-			path.push(inter);
-			i64 nextNonSelf = inter.isSelfIssued ? nonSelfIssuedCount : (nonSelfIssuedCount + 1);
-			X509VerifyResult sub = X509Chain.dfsVerify(inter, intermediates, trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth, depth + 1, nextNonSelf, path, sigBudget);
-			path.pop();
-			if (sub.isValid) {
-				return sub;
-			}
-			bestErr = X509Chain.pickBetterError(bestErr, sub);
-		}
-
-		if (bestErr != null) {
-			return bestErr;
-		}
-		return X509VerifyResult(X509VerifyStatus.UntrustedRoot, "certificate chain does not terminate at a trusted root CA");
-	}
-
-	/// Checks what the peer's own certificate says about itself: its critical extensions, dates, host and purpose. Returns null if all is
-	/// well. Whether to trust the certificate at all is for its issuers. A server's certificate can't be checked without a `host`.
-	public static X509VerifyResult? checkLeaf(X509Certificate leaf, X509Host? host, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
-		if (!leaf.unsupportedCriticalOID.isEmpty) {
-			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"leaf certificate has unsupported critical extension '{leaf.unsupportedCriticalOID}'");
-		}
-		X509VerifyResult? datesErr = X509Chain.checkValidity(leaf, nowUnixSeconds);
-		if (datesErr != null) {
-			return datesErr;
-		}
-		if (host == null && requireServerAuth) {
-			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, "a server's certificate can't be checked without the name of the host");
-		}
-		if (host != null && !leaf.isFor(host)) {
-			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, f"certificate does not match host '{x509HostText(host)}'");
-		}
-		return X509Chain.checkPurposeEku(leaf, requireServerAuth, requireClientAuth);
-	}
-
-	/// Verifies `chain` (`chain[0]` = leaf, `chain[1..]` = untrusted intermediates) against `trustedRoots` for `host` at `nowUnixSeconds`.
-	public static X509VerifyResult verify(Vector<X509Certificate> chain, Vector<X509Certificate> trustedRoots, X509Host? host, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
-		if (chain.isEmpty) {
-			return X509VerifyResult(X509VerifyStatus.EmptyChain, "certificate chain is empty");
-		}
-		X509Certificate leaf = chain[0];
-		X509VerifyResult? leafErr = X509Chain.checkLeaf(leaf, host, nowUnixSeconds, requireServerAuth, requireClientAuth);
-		if (leafErr != null) {
-			return leafErr;
-		}
-		if (leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
-			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "leaf certificate KeyUsage missing digitalSignature");
-		}
-		if (X509Chain.isExplicitlyDistrusted(leaf, trustedRoots, requireServerAuth, requireClientAuth)) {
-			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "leaf certificate is explicitly distrusted for requested purpose");
-		}
-		// Self-signed leaf directly pinned in trustedRoots (still enforcing anchor EKU/trust and critical extensions).
-		for root in trustedRoots {
-			if (ConstantTime.equals(root.rawDER, leaf.rawDER)) {
-				if (!root.unsupportedCriticalOID.isEmpty) {
-					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOID}'");
-				}
-				X509VerifyResult? pinEkuErr = X509Chain.checkPurposeEku(root, requireServerAuth, requireClientAuth);
-				if (pinEkuErr != null) {
-					return pinEkuErr;
-				}
+		for root in X509PathSearch.candidateIssuers(current, self.roots) {
+			X509VerifyResult? wrong = self.checkIssuer(root, current, nonSelfIssued, true);
+			if (wrong == null) {
 				return X509VerifyResult.ok();
 			}
+			if (wrong.status == X509VerifyStatus.SignatureBudgetExceeded) {
+				return wrong;
+			}
+			bestErr = X509PathSearch.pickBetterError(bestErr, wrong);
 		}
-		Vector<X509Certificate> intermediates = chain.slice(1, chain.length);
-		Vector<X509Certificate> path = [leaf];
-		Vector<i64> sigBudget = [X509_MAX_SIG_VERIFIES];
-		return X509Chain.dfsVerify(leaf, intermediates, trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth, 0, 0, path, sigBudget);
+		for inter in X509PathSearch.candidateIssuers(current, self.intermediates) {
+			if (self.pathContains(inter)) {
+				continue;
+			}
+			X509VerifyResult? wrong = self.checkIssuer(inter, current, nonSelfIssued, false);
+			if (wrong == null) {
+				self.path.push(inter);
+				X509VerifyResult above = self.verifyFrom(inter, inter.isSelfIssued ? nonSelfIssued : nonSelfIssued + 1);
+				self.path.pop();
+				if (above.isValid) {
+					return above;
+				}
+				bestErr = X509PathSearch.pickBetterError(bestErr, above);
+				continue;
+			}
+			if (wrong.status == X509VerifyStatus.SignatureBudgetExceeded) {
+				return wrong;
+			}
+			bestErr = X509PathSearch.pickBetterError(bestErr, wrong);
+		}
+		return bestErr || X509VerifyResult(X509VerifyStatus.UntrustedRoot, "certificate chain does not terminate at a trusted root CA");
 	}
 }

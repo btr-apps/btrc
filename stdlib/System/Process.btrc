@@ -152,13 +152,6 @@ public struct ProcessOutput {
 	public MemoryRange<u8> stdoutBytes;
 	public MemoryRange<u8> stderrBytes;
 
-	public ProcessOutput(i32 exitCode, i32 signal, const MemoryRange<u8> stdoutBytes, const MemoryRange<u8> stderrBytes) {
-		self.exitCode = exitCode;
-		self.signal = signal;
-		self.stdoutBytes = stdoutBytes;
-		self.stderrBytes = stderrBytes;
-	}
-
 	/// The standard output as text. Each call reads the bytes again, and those that aren't UTF-8 become U+FFFD.
 	public string stdout { get => UTF8.decodeLossy(self.stdoutBytes); }
 
@@ -380,13 +373,13 @@ public class Process {
 	///
 	/// On Windows a `.bat` or `.cmd` program throws `InvalidArgumentError` for an argument that contains `"`, `%` or a line
 	/// break, and for a path that contains `%`, because `cmd.exe` would take part of it for a variable or a command.
-	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, const MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, bool inheritEnv = true) {
+	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, bool inheritEnv = true) {
 		var (exitCode, sig, output, errors) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes));
 		return ProcessOutput(exitCode, sig, output, errors);
 	}
 
 	/// Like `run`, but returns only the exit code. What the child writes is dropped, however much it is.
-	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, const MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, bool inheritEnv = true) {
+	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, bool inheritEnv = true) {
 		var (exitCode, _, _, _) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, null));
 		return exitCode;
 	}

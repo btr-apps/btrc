@@ -1,5 +1,6 @@
 //! MetalSwapchain: shows frames on a `CAMetalLayer`, a new one or the layer of a view.
 
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameRing;
@@ -43,9 +44,8 @@ class MetalSwapchainState {
 		if (layer == null) {
 			throw StateError("MetalSwapchain failed to create or adopt CAMetalLayer");
 		}
-		f64 rateHz = desc.rateOrDisplay(desc.refreshRateHz > 0.0 ? null : displayRateHz(layer));
 		configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
-		FrameRing ring = FrameRing(resources, desc, rateHz, queueTracker.finishTimes);
+		FrameRing ring = FrameRing(resources, desc, displayRateHz(layer), queueTracker.finishTimes);
 		Vector<MtlObject?> drawables = Vector<MtlObject?>(i64(desc.bufferCount));
 		drawables.resize(i64(desc.bufferCount), null);
 		self.objects = objects;
@@ -63,7 +63,7 @@ class MetalSwapchainState {
 
 	/// The frames' textures at a size. Each gets its Metal texture from the drawable that it's acquired with.
 	private void makeEntries(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, MTL_SWAPCHAIN_ROW_ALIGN, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
 			self.objects.textures[frame.textureId] = MetalTextureEntry(null, texture, mips);
@@ -224,7 +224,7 @@ public class MetalSwapchain implements IGpuSwapchain {
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.ring.width); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.ring.height); }
 	@inline @realtime public GpuFormat format { get => self.state.ring.format; }
-	@inline @realtime public f64 refreshRateHz { get => self.state.ring.stream.displayRateHz; }
+	@inline @realtime public f64? refreshRateHz { get => self.state.ring.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.ring.stream.bufferCount); }
 	@inline @realtime public GpuPresentMode presentMode { get => self.state.ring.presentMode; }
 	@inline @realtime public GpuColorSpace colorSpace { get => self.state.ring.colorSpace; }
@@ -235,7 +235,6 @@ public class MetalSwapchain implements IGpuSwapchain {
 	@inline @realtime public bool isClosed { get => self.state.isClosed; }
 	@inline @realtime @range(min = 0) public i64 presentedCount { get => clampMin0I64(self.state.ring.presentedFrames); }
 	@inline @realtime public FrameStream frameStream { get => self.state.ring.stream; }
-	@inline @realtime public MtlObject? metalLayer { get => self.state.caLayer; }
 	public u64 layerHandle { get => self.state.layerHandle(); }
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {

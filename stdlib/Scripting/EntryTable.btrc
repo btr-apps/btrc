@@ -12,7 +12,7 @@ class TableChanges {
 }
 
 /// A copy of `range` with room for `room` values.
-MemoryRange<T> largerRange<T : plain>(const MemoryRange<T> range, i64 room) {
+MemoryRange<T> largerRange<T : plain>(MemoryRange<T> range, i64 room) {
 	MemoryRange<T> made = MemoryRange.allocate<T>(room);
 	made.copyRange(0, range, 0, range.length);
 	return made;

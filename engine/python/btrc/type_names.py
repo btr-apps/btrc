@@ -120,6 +120,29 @@ def written(language: Language, node: list, leaf: Callable = name, context=None,
     return qualify_type(already.union(*forbids), base) if forbids else made
 
 
+def example(language: Language, value) -> tuple[str, str] | None:
+    """The type that an expression would have if each number in it that has no type had the type of the widest range for
+    such a number, and the first of those numbers with that type written out."""
+    found = {}
+    for wanted, each in value.deferred or ():
+        if isinstance(each, Word):
+            whole, sign = isinstance(number(each.text), int), any(p.has("negative") for p in value.feature.parameters)
+            type = min([one for one in language.types.values() if one.lowest is not None and (
+                one.mantissa is None) == whole], key=lambda one: one.lowest).name
+            return type, f"{type}({'-' * sign}{each.text})"
+        if wanted not in found and (made := example(language, each)) is not None:
+            found[wanted] = made
+    if not found or {*found} != {*value.unbound(value.pending or "")}:
+        return None
+    return renamed(value.pending, {name: type for name, (type, _) in found.items()}), [*found.values()][0][1]
+
+
+def both_ways(language: Language, value) -> str:
+    """How a program can say which type a list, a map or an object with bare numbers in it has, for the error."""
+    ways = None if isinstance(value, Word) or "<" not in (value.pending or "") else example(language, value)
+    return f": write out its type, such as {language.spell(ways[0])}, or a number's, such as {ways[1]}" if ways else ""
+
+
 class TypeCode:
     """Reads the types in the code of a declaration, for a `Checker`."""
 
@@ -164,7 +187,7 @@ class TypeCode:
 
     def length_of(self, word: Word) -> Word:
         """Checks that a word is a number that a length can be, and gives it back in decimal."""
-        text = str(number(word.text)) if word.text.isdecimal() else word.text
+        text = str(number(word.text)) if word.text[0].isdecimal() else word.text
         if (found := self.types.get(text)) is None or LENGTH not in found.categories:
             raise CheckError(word, "E0102", no_length(text, self.language.spell(text)))
         return Word(text, word.token, word.expansion)

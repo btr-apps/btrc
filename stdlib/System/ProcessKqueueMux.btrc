@@ -82,30 +82,29 @@ class ProcessMux {
 		}
 	}
 
-	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention. Returns its descriptor,
-	/// `CHILD_ENDED`, or `NOTHING_READY` when the time is up or a signal came, and whether a pipe is broken.
-	(i32, bool) waitOne(i64 nanos) {
+	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention.
+	ProcessEvent waitOne(i64 nanos) {
 		if (self.hasChildEnded) {
 			self.hasChildEnded = false;
-			return (CHILD_ENDED, false);
+			return ProcessEvent.ChildEnded;
 		}
 		self.time.setSec(nanos / NANOS_PER_SECOND);
 		self.time.setNsec(nanos % NANOS_PER_SECOND);
 		try {
 			if (kevent(self.queue.raw(), null, 0, self.event, 1, nanos < 0 ? null : self.time) == 0) {
-				return (NOTHING_READY, false);
+				return ProcessEvent.Nothing;
 			}
 		} catch (PlatformError e) {
 			if (e.code == i32(EINTR())) {
-				return (NOTHING_READY, false);
+				return ProcessEvent.Nothing;
 			}
 			throw e;
 		}
 		if (self.event.filter() == i16(EVFILT_PROC())) {
-			return (CHILD_ENDED, false);
+			return ProcessEvent.ChildEnded;
 		}
 		bool isBroken = self.event.filter() == i16(EVFILT_WRITE()) && (self.event.flags() & u16(EV_EOF() | EV_ERROR())) != 0;
-		return (i32(self.event.ident()), isBroken);
+		return ProcessEvent.PipeReady(i32(self.event.ident()), isBroken);
 	}
 
 	@closes @noThrow void close() {

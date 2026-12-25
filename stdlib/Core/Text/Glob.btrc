@@ -25,11 +25,7 @@ public class Glob {
 					}
 				}
 				return negated ? !found : found;
-			case GlobToken.Star:
-				return false;
-			case GlobToken.GlobStar:
-				return false;
-			case GlobToken.GlobStarDir:
+			case GlobToken.Star, GlobToken.GlobStar, GlobToken.GlobStarDir:
 				return false;
 		}
 	}
@@ -214,11 +210,7 @@ public class Glob {
 				continue;
 			}
 			switch (tokens[k]) {
-				case GlobToken.Star:
-					states[k + 1] = true;
-				case GlobToken.GlobStar:
-					states[k + 1] = true;
-				case GlobToken.GlobStarDir:
+				case GlobToken.Star, GlobToken.GlobStar, GlobToken.GlobStarDir:
 					states[k + 1] = true;
 				case GlobToken.Literal(_):
 					break;

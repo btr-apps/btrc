@@ -6,6 +6,13 @@ import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
+// What moves a sum on by 64 bytes and by 16, without carries: the first two lanes for its first half, the last two for its second.
+// The numbers are x^544, x^480, x^160 and x^96 modulo the polynomial, with their bits in reverse.
+const u32x4 IEEE_BY_64 = u32x4(0x54442BD4, 1, 0xC6E41596, 1);
+const u32x4 IEEE_BY_16 = u32x4(0x751997D0, 1, 0xCCAA009E, 0);
+const u32x4 CASTAGNOLI_BY_64 = u32x4(0x740EEF02, 0, 0x9E4ADDF8, 0);
+const u32x4 CASTAGNOLI_BY_16 = u32x4(0xF20C0DFE, 0, 0x4CD00BD6, 1);
+
 /// Incremental 32-bit cyclic redundancy check supporting IEEE (`0xEDB88320`) and Castagnoli (`0x82F63B78`).
 public struct CRC32 {
 	u32 state = 0xFFFFFFFF;
@@ -28,15 +35,18 @@ public struct CRC32 {
 		self.state = (self.state >> 8) ^ tbl;
 	}
 
-	/// The IEEE checksum `c` after `length` bytes more. It takes sixteen at a time: each has a table for the number of
-	/// bytes that come after it, so the sixteen are looked up side by side. The bytes that are left go one by one.
+	/// The IEEE checksum of sixteen bytes, the first of them the lowest of `low`. Each has a table for the number of bytes that come
+	/// after it, so the sixteen are looked up side by side.
+	@inline @realtime private static u32 sixteen(u64 low, u64 high) {
+		return IEEE[15][low & 0xFF] ^ IEEE[14][low >> 8 & 0xFF] ^ IEEE[13][low >> 16 & 0xFF] ^ IEEE[12][low >> 24 & 0xFF] ^ IEEE[11][low >> 32 & 0xFF] ^ IEEE[10][low >> 40 & 0xFF] ^ IEEE[9][low >> 48 & 0xFF] ^ IEEE[8][low >> 56] ^ IEEE[7][high & 0xFF] ^ IEEE[6][high >> 8 & 0xFF] ^ IEEE[5][high >> 16 & 0xFF] ^ IEEE[4][high >> 24 & 0xFF] ^ IEEE[3][high >> 32 & 0xFF] ^ IEEE[2][high >> 40 & 0xFF] ^ IEEE[1][high >> 48 & 0xFF] ^ IEEE[0][high >> 56];
+	}
+
+	/// The IEEE checksum `c` after `length` bytes more. It takes sixteen at a time, and the bytes that are left one by one.
 	@realtime private static u32 afterIEEE(u32 c, Address<u8> start, i64 length) {
 		u32 sum = c;
 		i64 at = 0;
 		while (length - at >= 16) {
-			u64 low = Bytes.load<u64>(start, at) ^ u64(sum);
-			u64 high = Bytes.load<u64>(start, at + 8);
-			sum = IEEE[15][low & 0xFF] ^ IEEE[14][low >> 8 & 0xFF] ^ IEEE[13][low >> 16 & 0xFF] ^ IEEE[12][low >> 24 & 0xFF] ^ IEEE[11][low >> 32 & 0xFF] ^ IEEE[10][low >> 40 & 0xFF] ^ IEEE[9][low >> 48 & 0xFF] ^ IEEE[8][low >> 56] ^ IEEE[7][high & 0xFF] ^ IEEE[6][high >> 8 & 0xFF] ^ IEEE[5][high >> 16 & 0xFF] ^ IEEE[4][high >> 24 & 0xFF] ^ IEEE[3][high >> 32 & 0xFF] ^ IEEE[2][high >> 40 & 0xFF] ^ IEEE[1][high >> 48 & 0xFF] ^ IEEE[0][high >> 56];
+			sum = CRC32.sixteen(Bytes.load<u64>(start, at) ^ u64(sum), Bytes.load<u64>(start, at + 8));
 			at += 16;
 		}
 		while (at < length) {
@@ -55,11 +65,53 @@ public struct CRC32 {
 		return sum;
 	}
 
+	/// Sixteen bytes that have the same checksum as `sum`, all that comes between, and then `more`.
+	@compiledFor(carryless) @inline @realtime private static u32x4 fold(u32x4 sum, u32x4 by, u32x4 more) {
+		return @carrylessMultiply(sum, by) ^ @carrylessMultiplyHigh(sum, by) ^ more;
+	}
+
+	/// The checksum `c` after `length` bytes more, which are at least 64, with carry-less multiplications: four sums side by side,
+	/// then one, and the tables for the sixteen bytes that this ends with and for those that are left.
+	@instructions(carryless) @realtime private static u32 folded(u32 c, Address<u8> start, i64 length, bool castagnoli) {
+		u32x4 far = castagnoli ? CASTAGNOLI_BY_64 : IEEE_BY_64;
+		u32x4 near = castagnoli ? CASTAGNOLI_BY_16 : IEEE_BY_16;
+		u32x4 first = Bytes.load<u32x4>(start, 0) ^ u32x4(c, 0, 0, 0);
+		u32x4 second = Bytes.load<u32x4>(start, 16);
+		u32x4 third = Bytes.load<u32x4>(start, 32);
+		u32x4 fourth = Bytes.load<u32x4>(start, 48);
+		i64 at = 64;
+		while (length - at >= 64) {
+			first = CRC32.fold(first, far, Bytes.load<u32x4>(start, at));
+			second = CRC32.fold(second, far, Bytes.load<u32x4>(start, at + 16));
+			third = CRC32.fold(third, far, Bytes.load<u32x4>(start, at + 32));
+			fourth = CRC32.fold(fourth, far, Bytes.load<u32x4>(start, at + 48));
+			at += 64;
+		}
+		u32x4 sum = CRC32.fold(CRC32.fold(CRC32.fold(first, near, second), near, third), near, fourth);
+		while (length - at >= 16) {
+			sum = CRC32.fold(sum, near, Bytes.load<u32x4>(start, at));
+			at += 16;
+		}
+		u64 low = u64(sum.x) | (u64(sum.y) << 32);
+		u64 high = u64(sum.z) | (u64(sum.w) << 32);
+		Address<u8> rest = Memory.offset(start, at);
+		if (!castagnoli) { return CRC32.afterIEEE(CRC32.sixteen(low, high), rest, length - at); }
+		u32 last = 0;
+		for (u64 bit = 0; bit < 64; bit += 8) { last = (last >> 8) ^ CASTAGNOLI[(last ^ u32(low >> bit & 0xFF)) & 0xFF]; }
+		for (u64 bit = 0; bit < 64; bit += 8) { last = (last >> 8) ^ CASTAGNOLI[(last ^ u32(high >> bit & 0xFF)) & 0xFF]; }
+		return CRC32.afterCastagnoli(last, rest, length - at);
+	}
+
 	@mut @inline @realtime private void add(Address<u8> start, i64 length) {
+		if (length >= 64 && @hasInstructions(carryless)) {
+			self.state = CRC32.folded(self.state, start, length, self.castagnoli);
+			return;
+		}
 		self.state = self.castagnoli ? CRC32.afterCastagnoli(self.state, start, length) : CRC32.afterIEEE(self.state, start, length);
 	}
 
-	/// Feeds all bytes of `data` into the checksum. CRC-32C takes about six times as long as the IEEE checksum.
+	/// Feeds all bytes of `data` into the checksum. On a processor without carry-less multiplication, CRC-32C takes about six times as
+	/// long as the IEEE checksum.
 	@mut @realtime public void update(const MemoryRange<u8> data) {
 		self.add(data.address, data.length);
 	}

@@ -115,10 +115,21 @@ class Secret { View? view = null; public void attach(View view) { self.view = vi
 class More extends Secret { public More? me = null; }
 """)
 
-    def test_a_place_after_a_statement_of_several_lines(self):
-        self.leaves(["1 x Loop.me -> Loop", "made at Program.btrc:6; '@weak' on Loop.me ends this"],
-                    'Vector<string> words = ["a",', '    "b"];', "Console.print(string.join(words, f\"{words.length}\") + words[0]);",
-                    "Loop one = Loop();", "one.me = one;", printed=["a2ba"], before="class Loop { public Loop? me = null; }\n")
+    def test_places_in_and_after_statements_of_several_lines(self):
+        self.leaves(["1 x Loop.work -> the function at Program.btrc:9 -> Loop",
+                     "made at Program.btrc:6; '@weak' in the function at Program.btrc:9 ends this",
+                     "1 x Loop.me -> Loop", "made at Program.btrc:12; '@weak' on Loop.me ends this"], """Loop two = Loop();
+    two.keep(
+        1,
+        () => {
+            two.n += 1;
+        });
+    Loop one = Loop();
+    one.me = one;""", before="""class Loop {
+    public Loop? me = null; public Function<void()>? work = null; public i64 n = 0;
+    public void keep(i64 n, Function<void()> work) { self.n = n; self.work = work; }
+}
+""")
 
     def test_no_other_build_lists_anything(self):
         workspace = self.program(("Node a = Node(1);", "a.next = a;"), NODE, "Gallery", {})
@@ -290,8 +301,8 @@ class Holder { public Node? a = null; }
 @realtime i64 clearInRt(Holder h) { h.a = null; return Log.last; }
 """)
 
-    def test_a_realtime_function_cannot_drop_an_object_that_prints_when_it_ends(self):
-        self.reports_code("E0136", "dropInRt(Holder(Node(77)));", before="""
+    def test_an_object_that_prints_when_it_ends_does_so_after_the_realtime_code_that_drops_it(self):
+        self.prints(["77", "1"], "dropInRt(Holder(Node(77)));", "Console.print(1);", before="""
 class Node {
     public i64 id;
     public Node(i64 id) { self.id = id; }
@@ -304,7 +315,7 @@ class Holder {
 @realtime void dropInRt(Holder h) {
     h.item = null;
 }
-""", contains="this can drop the last reference to a 'Node'")
+""")
 
 
 if __name__ == "__main__":

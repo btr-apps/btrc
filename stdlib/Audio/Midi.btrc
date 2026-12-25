@@ -200,12 +200,6 @@ public struct TempoEntry {
 	public const i64 microsPerQuarter;
 	public const f64 secondsAtTick;
 
-	@inline @noThrow public TempoEntry(i64 tick, i64 microsPerQuarter, f64 secondsAtTick) {
-		self.tick = tick;
-		self.microsPerQuarter = microsPerQuarter;
-		self.secondsAtTick = secondsAtTick;
-	}
-
 	@inline @dsp public bool operator <(TempoEntry other) {
 		return self.tick < other.tick;
 	}
@@ -632,21 +626,15 @@ public class MpeZone {
 
 	/// Releases the member channel currently holding `note`, returning that channel or `null` if absent (`@dsp`).
 	@dsp public i32? releaseNote(i32 note) {
-		Vector<MpeVoice> vs = self.voices;
-		i32 target = note & 0x7F;
-		i32 start = self.firstMemberChannel;
-		i32 end = start + self.memberTotal;
-		for (i32 ch = start; ch < end; ch += 1) {
-			i64 idx = i64(ch);
+		i32? channel = self.channelForNote(note);
+		if (channel != null) {
+			Vector<MpeVoice> vs = self.voices;
+			i64 idx = i64(channel);
 			if (idx >= 0 && idx < vs.length) {
-				i32? active = vs[idx].activeNote;
-				if (active != null && active == target) {
-					vs[idx].activeNote = null;
-					return ch;
-				}
+				vs[idx].activeNote = null;
 			}
 		}
-		return null;
+		return channel;
 	}
 
 	/// Looks up the active member channel for `note`, or `null` if not sounding (`@dsp`).

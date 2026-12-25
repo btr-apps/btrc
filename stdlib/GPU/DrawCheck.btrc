@@ -49,12 +49,6 @@ struct GpuTextureSeen {
 	i64 checked;
 	// The pipeline, pass and binding for which it was found to be right, as one number.
 	i64 fits;
-
-	@inline @noThrow GpuTextureSeen(Handle<GpuTexture> id, i64 checked, i64 fits) {
-		self.id = id;
-		self.checked = checked;
-		self.fits = fits;
-	}
 }
 
 /// Checks the draws and dispatches of command buffers. It keeps its lists, so a frame allocates nothing.
@@ -225,7 +219,7 @@ class GpuDrawCheck {
 		i64 firstAt = stagePlace(STAGE_FIRST, slot);
 		i64 pixelAt = stagePlace(STAGE_PIXEL, slot);
 		if (id.isNone || (first && self.buffers[firstAt].id != id) || (pixel && self.buffers[pixelAt].id != id)) {
-			GpuBufferFacts facts = self.table.usedBuffer(id, "the bound buffer", GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_STORAGE, "UNIFORM or BUFFER_USAGE_STORAGE");
+			GpuBufferFacts facts = self.table.usedBuffer(id, "the bound buffer", BUFFER_USAGE_UNIFORM | BUFFER_USAGE_STORAGE, "UNIFORM or BUFFER_USAGE_STORAGE");
 			GpuBufferSeen seen = GpuBufferSeen();
 			seen.id = id;
 			seen.byteLength = facts.byteLength;
@@ -369,11 +363,11 @@ class GpuDrawCheck {
 			throw InvalidArgumentError(f"the shader declares {need.byteSize} bytes for buffer {need.slot}, and it has {available}");
 		}
 		// A buffer that could be a uniform one has to be bound like one.
-		bool uniform = need.kind == ShaderBindingKind.UniformBuffer || (need.kind == ShaderBindingKind.Buffer && (usage & GPU_BUFFER_USAGE_UNIFORM) != 0);
+		bool uniform = need.kind == ShaderBindingKind.UniformBuffer || (need.kind == ShaderBindingKind.Buffer && (usage & BUFFER_USAGE_UNIFORM) != 0);
 		if (uniform) {
-			requireBinding(usage, GPU_BUFFER_USAGE_UNIFORM, "UNIFORM", need.slot, seen.offset, self.limits.minUniformBufferOffsetAlignment);
+			requireBinding(usage, BUFFER_USAGE_UNIFORM, "UNIFORM", need.slot, seen.offset, self.limits.minUniformBufferOffsetAlignment);
 		} else {
-			requireBinding(usage, GPU_BUFFER_USAGE_STORAGE, "STORAGE", need.slot, seen.offset, self.limits.minStorageBufferOffsetAlignment);
+			requireBinding(usage, BUFFER_USAGE_STORAGE, "STORAGE", need.slot, seen.offset, self.limits.minStorageBufferOffsetAlignment);
 			if (available > self.limits.maxStorageBufferBindingBytes) {
 				throw InvalidArgumentError(f"the shader's buffer {need.slot} has {available} bytes from its offset on, and the device can bind {self.limits.maxStorageBufferBindingBytes}");
 			}
@@ -397,13 +391,13 @@ class GpuDrawCheck {
 		if (self.texturesSeen[id.slot].fits == purpose) {
 			return;
 		}
-		u32 usage = GPU_TEXTURE_USAGE_STORAGE;
+		u32 usage = TEXTURE_USAGE_STORAGE;
 		string usageName = "STORAGE";
 		if (need.kind == ShaderBindingKind.SampledTexture) {
-			usage = GPU_TEXTURE_USAGE_SAMPLED;
+			usage = TEXTURE_USAGE_SAMPLED;
 			usageName = "SAMPLED";
 		} else if (need.kind == ShaderBindingKind.Texture) {
-			usage = GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_STORAGE;
+			usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_STORAGE;
 			usageName = "SAMPLED or TEXTURE_USAGE_STORAGE";
 		}
 		GpuTextureFacts facts = self.table.usedTexture(id, what, usage, usageName, need.slot);
@@ -434,7 +428,7 @@ class GpuDrawCheck {
 		if (i64(slot) >= self.vertexSlots) {
 			throw IndexError(i64(slot), self.vertexSlots);
 		}
-		GpuBufferFacts facts = self.table.usedBuffer(id, "the vertex buffer", GPU_BUFFER_USAGE_VERTEX, "VERTEX");
+		GpuBufferFacts facts = self.table.usedBuffer(id, "the vertex buffer", BUFFER_USAGE_VERTEX, "VERTEX");
 		if (offset > facts.byteLength) {
 			throw IndexError(offset, facts.byteLength);
 		}
@@ -451,7 +445,7 @@ class GpuDrawCheck {
 	}
 
 	void setIndexBuffer(Handle<GpuBuffer> id, i64 offset, bool index32) {
-		GpuBufferFacts facts = self.table.usedBuffer(id, "the index buffer", GPU_BUFFER_USAGE_INDEX, "INDEX");
+		GpuBufferFacts facts = self.table.usedBuffer(id, "the index buffer", BUFFER_USAGE_INDEX, "INDEX");
 		i64 size = index32 ? 4 : 2;
 		if (offset > facts.byteLength) {
 			throw IndexError(offset, facts.byteLength);

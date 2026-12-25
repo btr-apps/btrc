@@ -179,7 +179,7 @@ class IoKitHidTransport implements IHidTransport {
 			throw InvalidArgumentError("IoKitHidTransport.writeReport: report must not be empty");
 		}
 		// IOKit takes an unnumbered report without its leading zero byte.
-		MemoryRange<u8> body = report[0] == 0 ? report.slice(1, report.length - 1) : report;
+		MemoryRange<u8> body = report[0] == 0 ? report.sliceFrom(1) : report;
 		IOHIDDeviceSetReport(self.device, HID_REPORT_OUTPUT, i64(report[0]), body);
 		return report.length;
 	}

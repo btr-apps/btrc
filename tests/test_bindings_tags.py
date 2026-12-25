@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from header_text import HeaderReader
 from native_macos import live_macos
 from test_build import ROOT
 from tests.test_xplat_binder_round2 import _make_pkg, _run_pkg
 
 from btrc import conventions, loader
-from btrc.bind_c import CReader
 
 PAIR = '{ name = "a", type = "i32", c-type = "int32_t" }, { name = "b", type = "i32", c-type = "int32_t" }'
 
@@ -33,18 +33,16 @@ VALUE_PAIR = ('[[native.bindings.records]]\nname = "Pair"\nc-type = "PAIR"\nby-v
               f"fields = [{PAIR}]\n")
 COM_HEADER = (
     "#include <stdint.h>\n#include <stdlib.h>\ntypedef struct pair_ { int32_t a; int32_t b; } PAIR;\n"
-    "typedef struct thing thing_t;\ntypedef struct { void (*slots[1])(void); } table_t;\n"
+    "typedef struct thing thing_t;\ntypedef struct { int32_t (*add)(thing_t *self, const PAIR *p); } table_t;\n"
     "struct thing { const table_t *table; };\n"
-    "static inline int32_t add(void *self, const PAIR *p) { (void)self; return p->a + p->b; }\n"
-    "static const table_t TABLE = {{ (void (*)(void))add }};\n"
+    "static inline int32_t add(thing_t *self, const PAIR *p) { (void)self; return p->a + p->b; }\n"
+    "static const table_t TABLE = { add };\n"
     "static inline thing_t *thing_new(void) {\n"
     "    thing_t *t = (thing_t *)calloc(1, sizeof(thing_t)); if (t) t->table = &TABLE; return t;\n}\n"
     "static inline void thing_free(thing_t *t) { free(t); }\n")
-COM_TABLES = 'conventions-file = "thing.btrd"\n' + VALUE_PAIR + (
-    '[[native.bindings.com-calls]]\nname = "add"\nhandle = "Thing"\nslot = 0\nc-result = "int32_t"\n'
-    'result = "i32"\nparams = [{ name = "p", type = "Pair", c-type = "const PAIR *" }]\n')
+COM_TABLES = 'conventions-file = "thing.btrd"\n' + VALUE_PAIR
 COM_MAIN = ("void main() {\n\tThing? t = thing_new();\n\ttry {\n\t\tif (t != null) {\n"
-            '\t\t\tConsole.print(f"{add(t, Pair(3, 4))}");\n\t\t}\n'
+            '\t\t\tConsole.print(f"{thing_t_add(t, Pair(3, 4))}");\n\t\t}\n'
             "\t} finally {\n\t\tif (t != null) {\n\t\t\tt.close();\n\t\t}\n\t}\n}\n")
 
 
@@ -55,7 +53,7 @@ class Bindings(unittest.TestCase):
     def read(self, convention: str, text: str):
         ranges = {name: (t.lowest, t.highest) for name, t in loader.load(ROOT / "spec").types.items()
                   if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        reader = CReader(self.conventions()[convention], type_ranges=ranges)
+        reader = HeaderReader(self.conventions()[convention], type_ranges=ranges)
         reader.read_text(text)
         return reader.unit
 

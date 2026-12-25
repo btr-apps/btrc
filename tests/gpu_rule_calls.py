@@ -19,7 +19,7 @@ void wrongDescriptions(GpuDevice dev) {
 	wrong("texture with an unknown usage", () => makeTexture(dev, GpuFormat.RGBA8Unorm, 32, GpuTextureDimension.D2));
 	wrong("buffer without a usage", () => dev.createBuffer(16, 0).close());
 	wrong("buffer with an unknown usage", () => dev.createBuffer(16, 256 | BUFFER_USAGE_COPY_SRC).close());
-	wrong("anisotropy between nearest texels", () => dev.createSampler(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4).close());
+	wrong("anisotropy between nearest texels", () => dev.createSampler(SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest, maxAnisotropy = 4)).close());
 	wrong("depth cleared to 2", () => {
 		GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
 			emptyPass(dev, RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, clearDepth = 2.0)));
@@ -269,7 +269,7 @@ void wrongTextureShapes(GpuDevice dev, GpuComputePipeline paint, GpuTexture to, 
 }
 
 void wrongShapes(GpuDevice dev, Kernels k) {
-	GpuComputePipeline paint = dev.createComputePipelineFromShader(k.paint); try {
+	GpuComputePipeline paint = dev.createComputePipeline(k.paint); try {
 	GpuTexture to = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE); try {
 	GpuTexture otherFormat = dev.createTexture(N, N, GpuFormat.R32Float, TEXTURE_USAGE_STORAGE); try {
 		wrongTextureShapes(dev, paint, to, otherFormat);
@@ -326,12 +326,13 @@ i32 drawFrames(GpuDevice dev, IGpuSwapchain chain, i32 count, i32 failing) {
 	i32 begun = 0;
 	for (i32 n = 0; n < 1000 && shown < count; n += 1) {
 		try {
-			i64? ticket = dev.queue.drawFrame(chain, (SwapchainFrame frame) => {
+			i64? ticket = dev.queue.drawFrame(chain, (GpuCommandEncoder enc, SwapchainFrame frame) => {
 				begun += 1;
+				enc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 				if (begun <= failing) {
 					throw StateError("the drawing failed");
 				}
-				return clearFrame(dev, frame);
+				enc.endRenderPass();
 			});
 			if (ticket == null) {
 				dev.queue.waitIdle();
@@ -386,8 +387,8 @@ void framesAfterReading(GpuDevice dev, IGpuSwapchain chain) {
 }
 
 void wrongFrames(GpuDevice dev, GpuDevice other) {
-	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
-	IGpuSwapchain foreign = other.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
+	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N)); try {
+	IGpuSwapchain foreign = other.createSwapchain(SwapchainDesc(N, N)); try {
 		framesBeside(dev, chain, other, foreign);
 		dev.queue.waitIdle();
 		framesAfterReading(dev, chain);

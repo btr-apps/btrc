@@ -59,21 +59,11 @@ struct DxilBinding {
 	ShaderBindingKind kind;
 	bool readOnly;
 	// What a texture has to be.
-	ShaderTextureShape? texture;
+	ShaderTextureShape? texture = null;
 	// The bytes that the shader declares for a constant buffer, or 0 if the container doesn't say.
-	i64 byteSize;
+	i64 byteSize = 0;
 	// Whether the shader computes where in a constant buffer it reads.
-	bool indexed;
-
-	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly, ShaderTextureShape? texture = null, i64 byteSize = 0, bool indexed = true) {
-		self.slot = slot;
-		self.space = space;
-		self.kind = kind;
-		self.readOnly = readOnly;
-		self.texture = texture;
-		self.byteSize = byteSize;
-		self.indexed = indexed;
-	}
+	bool indexed = true;
 
 	/// Whether everything that the shader reads through this binding lies in the bytes that it declares.
 	@inline @realtime bool hasFixedReads { get => self.byteSize > 0 && !self.indexed; }

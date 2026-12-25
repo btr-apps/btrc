@@ -12,15 +12,6 @@ public struct MacPowerSnapshot {
 	public const bool isCharging;
 	public const bool isCharged;
 	public const u8? batteryPercent;
-
-	public MacPowerSnapshot(bool isSupported, bool hasBattery, bool onAcPower, bool isCharging, bool isCharged, u8? batteryPercent) {
-		self.isSupported = isSupported;
-		self.hasBattery = hasBattery;
-		self.onAcPower = onAcPower;
-		self.isCharging = isCharging;
-		self.isCharged = isCharged;
-		self.batteryPercent = batteryPercent;
-	}
 }
 
 /// Returns whether IOKit reports a power sources snapshot on this Mac.

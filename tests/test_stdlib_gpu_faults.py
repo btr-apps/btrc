@@ -62,14 +62,14 @@ import Library.GPU.VulkanBackend;
 import Library.GPU.VulkanHeadless;
 
 void main() {
-\tVulkanGpuBackend vulkan = VulkanGpuBackend.create();
+\tVulkanGpuBackend vulkan = VulkanGpuBackend.open();
 \tVkSurfaceKHR surface = createHeadlessSurface(vulkan);
-\tGpuDevice gpu = GpuDevice.create(vulkan, GpuAdapterInfo(vulkan.deviceName, vulkan.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits())); try {
+\tGpuDevice gpu = GpuDevice.create(vulkan, GpuLimits()); try {
 \t\ttry {
-\t\t\tgpu.createSwapchain(SwapchainDesc(16, 16, 60.0), GpuWindow(GpuWindowKind.Wayland, surface.rawAddress())).close();
+\t\t\tgpu.createSwapchain(SwapchainDesc(16, 16), GpuWindow(GpuWindowKind.Wayland, surface.rawAddress())).close();
 \t\t} catch (InvalidArgumentError e) { Console.print(e.message()); }
 \t\ttry {
-\t\t\tIGpuSwapchain chain = vulkan.createSurfaceSwapchain(SwapchainDesc(16, 16, 60.0), surface); try {
+\t\t\tIGpuSwapchain chain = vulkan.createSurfaceSwapchain(SwapchainDesc(16, 16), surface); try {
 \t\t\t\ti32 shown = 0;
 \t\t\t\tfor (i32 n = 0; n < 1000 && shown < 8; n += 1) {
 \t\t\t\t\tif (shown == 4 && chain.width == 16) { chain.resize(24, 8); }
@@ -125,7 +125,7 @@ class GpuFaultTests(unittest.TestCase):
             tmp = Path(td)
             with mock.patch.object(gpu_apps, "STDLIB_GPU", library_with_headless_surfaces(tmp)):
                 app = make_gpu_app(tmp, name, source)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(self.loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "VK_DRIVER_FILES": self.driver, "LD_LIBRARY_PATH": str(self.loader)}

@@ -18,43 +18,41 @@ const u64 HASH_GOLDEN = 0x9E3779B97F4A7C15;
 ///     hash.add(u64(width));
 ///     u64 key = hash.value;
 public struct Hash {
-	private u64 state;
-
 	public Hash() {
-		self.state = HASH_BASIS;
+		self.value = HASH_BASIS;
 	}
 
 	/// The hash of what was added so far.
-	@inline @realtime public u64 value { get => self.state; }
+	@realtime public u64 value { get; private set; }
 
 	@mut @inline @realtime public void addByte(u8 byte) {
-		self.state = (self.state ^ u64(byte)) * HASH_PRIME;
+		self.value = (self.value ^ u64(byte)) * HASH_PRIME;
 	}
 
 	/// Adds the eight bytes of `number`, the lowest first.
 	@mut @inline @realtime public void add(u64 number) {
-		u64 state = self.state;
+		u64 state = self.value;
 		for (u64 shift = 0; shift < 64; shift += 8) {
 			state = (state ^ (number >> shift & 0xFF)) * HASH_PRIME;
 		}
-		self.state = state;
+		self.value = state;
 	}
 
 	@mut @realtime public void addBytes(const MemoryRange<u8> bytes) {
-		u64 state = self.state;
+		u64 state = self.value;
 		for byte in bytes {
 			state = (state ^ u64(byte)) * HASH_PRIME;
 		}
-		self.state = state;
+		self.value = state;
 	}
 
 	/// Adds the UTF-8 bytes of `text`. Its length isn't part of them: "ab" and "c" add the same as "a" and "bc".
 	@mut public void addText(string text) {
-		u64 state = self.state;
+		u64 state = self.value;
 		for (i64 at = 0; at < text.length; at += 1) {
 			state = (state ^ u64(text.byteAt(at))) * HASH_PRIME;
 		}
-		self.state = state;
+		self.value = state;
 	}
 
 	/// The hash of a text, which is its `hashCode`.

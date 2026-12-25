@@ -42,7 +42,6 @@ public interface ITransport extends IByteStream {
 public class MemoryTransport extends ByteStream implements ITransport {
 	private ReceiveBuffer rx;
 	private ReceiveBuffer tx;
-	private bool closed = false;
 	private bool failWrites = false;
 	private i64 maxChunkSize = 0;
 
@@ -91,7 +90,7 @@ public class MemoryTransport extends ByteStream implements ITransport {
 
 	/// Reads up to `buffer.length` bytes from the inbound pipe, returning `0` on EOF or empty queue.
 	public override i64 read(MemoryRange<u8> buffer) {
-		if (self.closed) {
+		if (self.isClosed) {
 			return 0;
 		}
 		if (buffer.length == 0) {
@@ -113,7 +112,7 @@ public class MemoryTransport extends ByteStream implements ITransport {
 
 	/// Writes `data` into the outbound pipe.
 	public override i64 write(const MemoryRange<u8> data) {
-		if (self.closed || self.failWrites) {
+		if (self.isClosed || self.failWrites) {
 			throw StateError("MemoryTransport write failed or transport closed");
 		}
 		if (data.length == 0) {
@@ -140,10 +139,10 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	}
 
 	/// Whether this transport has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Closes this transport. The peer still gets what was written.
 	@closes @noThrow public void close() {
-		self.closed = true;
+		self.isClosed = true;
 	}
 }

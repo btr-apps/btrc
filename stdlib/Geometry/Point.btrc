@@ -11,13 +11,8 @@
 /// }
 /// ```
 public struct Point implements IFormattable {
-	public f64 x;
-	public f64 y;
-
-	@realtime public Point(f64 x = 0.0, f64 y = 0.0) {
-		self.x = x;
-		self.y = y;
-	}
+	public f64 x = 0.0;
+	public f64 y = 0.0;
 
 	@inline @realtime public Point operator +(Point other) {
 		return Point(self.x + other.x, self.y + other.y);
