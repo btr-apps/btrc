@@ -1,6 +1,6 @@
 //! Memory and CPU time of this process on Apple systems.
 
-import Library.System.PosixMetrics;
+import Library.System.MetricsPosix;
 import Library.System.ProcessMetrics;
 import Library.System.RawMachTask;
 

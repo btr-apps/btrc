@@ -666,7 +666,7 @@ void check<T>(T value) {
 	Vector<T>().sortBy((T a, T b) => 0);
 	MemoryRange<T> nothing = Vector<T>().memoryRange();
 	nothing.fill(value);
-	nothing.copyFrom(nothing.slice(0, 0));
+	nothing.copyFrom(nothing.subrange(0, 0));
 
 	Array<T> none = Array<T>(0);
 	none.fill(value);

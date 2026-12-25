@@ -73,7 +73,7 @@ public abstract class ByteStream implements IByteStream {
 		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(STREAM_READ_CHUNK);
 		i64 got = self.read(chunk);
 		while (got > 0) {
-			all.writeBytes(chunk.slice(0, got));
+			all.writeBytes(chunk.subrange(0, got));
 			got = self.read(chunk);
 		}
 		return all.toMemoryRange();

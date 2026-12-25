@@ -370,7 +370,7 @@ void depthReadback(GPUDevice dev) {
 			enc.beginRenderPassWithDesc(RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, clearDepth = 0.25, stencilLoadOp = GPULoadOp.Clear, stencilStoreOp = GPUStoreOp.Store, clearStencil = 7)));
 			enc.endRenderPass();
 			dev.queue.submit(enc.finish());
-			Console.print(f"depth read back: {hex(depth.readMipBytes().slice(0, hasStencil(format) ? 5 : 4))}");
+			Console.print(f"depth read back: {hex(depth.readMipBytes().subrange(0, hasStencil(format) ? 5 : 4))}");
 		} finally { depth.close(); }
 	}
 }
@@ -517,7 +517,7 @@ void resolves(GPUDevice dev) {
 		GPUTexture once = dev.createTexture(N, N, format, DRAWN); try {
 			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(several.id, clearColor = f32x4(0.5, 0.25, 1.0, 1.0), resolveTargetId = resolved.id)]));
 			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(once.id, clearColor = f32x4(0.5, 0.25, 1.0, 1.0))]));
-			if (hex(resolved.readMipBytes().slice(0, bytesPerPixel(format))) != hex(once.readMipBytes().slice(0, bytesPerPixel(format)))) {
+			if (hex(resolved.readMipBytes().subrange(0, bytesPerPixel(format))) != hex(once.readMipBytes().subrange(0, bytesPerPixel(format)))) {
 				Console.print(f"{webgpuFormatName(format)} resolves to another color");
 			}
 		} finally { once.close(); } } finally { resolved.close(); } } finally { several.close(); }

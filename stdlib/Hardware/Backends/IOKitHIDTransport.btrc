@@ -203,7 +203,7 @@ class IOKitHIDTransport implements IHIDTransport {
 		raw[0] = reportId;
 		i64 got = IOHIDDeviceGetReport(self.device, HID_REPORT_FEATURE, i64(reportId), raw);
 		i64 header = reportId != 0 ? 1 : 0;
-		return got > header ? raw.slice(header, got - header).clone() : null;
+		return got > header ? raw.subrange(header, got - header).clone() : null;
 	}
 
 	/// Unschedules and closes the manager, which ends input delivery, before it closes the callback.

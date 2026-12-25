@@ -117,7 +117,7 @@ void main() {
 		show("client handshake traffic secret", clientHandshake);
 		show("server handshake traffic secret", serverHandshake);
 		MemoryRange<u8> flight = Direction(serverHandshake).pass("server flight", 5);
-		transcript.writeBytes(flight.slice(0, flight.length - 36));
+		transcript.writeBytes(flight.subrange(0, flight.length - 36));
 		show("server finished", flight.sliceFrom(flight.length - 32));
 		show("server finished, computed", TLSKeySchedule.computeFinishedVerifyData(hash, serverHandshake, SHA256.hash(transcript.toMemoryRange())));
 		transcript.writeBytes(flight.sliceFrom(flight.length - 36));

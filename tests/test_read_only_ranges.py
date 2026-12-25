@@ -101,7 +101,7 @@ MemoryRange<f32>? nothing() { return null; }
         functions = (
             ("void f(const MemoryRange<f32> r) { r[0] = 1.0; }", writes),
             ("void f(const MemoryRange<f32> r) { r.fill(1.0); }", writes),
-            ("void f(const MemoryRange<f32> r) { r.slice(0, 1).fill(1.0); }", writes),
+            ("void f(const MemoryRange<f32> r) { r.subrange(0, 1).fill(1.0); }", writes),
             ("void f(const MemoryRange<f32> r) { r[0] += 1.0; }", writes),
             ("void f(const MemoryRange<f32> r) { var w = r; w.fill(1.0); }", writes),
             ("void f(const MemoryRange<f32> r) { r.asBytes()[0] = 1; }", writes),

@@ -3,9 +3,8 @@
 import Library.Interop.Windows.WideString;
 import Library.System.RawWinFs;
 
-const i64 WIN_ENV_INITIAL_CAP = 512;
-const i64 WIN_HOST_INITIAL_CAP = 256;
-const i64 WIN_HOST_MAX_CAP = 4096;
+/// More than any name that `GetComputerNameW` gives: they have 15 characters at most.
+const i64 COMPUTER_NAME_ROOM = 256;
 
 /// The value of a variable, which can be empty, or `null` without one. No variable that a program sets has a `=` in its name.
 string? lookupHostEnv(string name) {
@@ -13,28 +12,21 @@ string? lookupHostEnv(string name) {
 		return null;
 	}
 	MemoryRange<u16> wideName = utf8ToWideNullTerminated(name);
-	i64 cap = WIN_ENV_INITIAL_CAP;
-	while (true) {
-		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+	i32 error = 0;
+	string value = readWideText((room) => {
+		// Another thread may change the variable between two calls. An empty one gives 0 too, and then there's no error.
 		SetLastError(0);
-		i64 written = i64(GetEnvironmentVariableW(wideName, buf));
-		if (written == 0) {
-			i32 err = i32(GetLastError());
-			if (err == 0) {
-				return "";
-			}
-			if (err == i32(ERROR_ENVVAR_NOT_FOUND())) {
-				return null;
-			}
-			throw PlatformError("GetEnvironmentVariableW", err, name);
-		}
-		if (written < cap) {
-			return wideToUTF8(buf.sliceTo(written));
-		}
-		// The value did not fit: `written` is the size it needs, and another thread may change it before the next call.
-		cap = written + 1;
+		u32 length = GetEnvironmentVariableW(wideName, room);
+		error = length == 0 ? i32(GetLastError()) : 0;
+		return length;
+	});
+	if (error == i32(ERROR_ENVVAR_NOT_FOUND())) {
+		return null;
 	}
-	return null;
+	if (error != 0) {
+		throw PlatformError("GetEnvironmentVariableW", error, name);
+	}
+	return value;
 }
 
 void setHostEnv(string name, string value) {
@@ -69,21 +61,8 @@ Vector<string> readHostEnvironment() {
 }
 
 string hostMachineName() {
-	i64 cap = WIN_HOST_INITIAL_CAP;
-	while (cap <= WIN_HOST_MAX_CAP) {
-		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
-		try {
-			u32 written = GetComputerNameW(buf);
-			return wideToUTF8(buf.sliceTo(Math.min(i64(written), buf.length)));
-		} catch (PlatformError e) {
-			if (e.code == i32(ERROR_BUFFER_OVERFLOW())) {
-				cap *= 2;
-				continue;
-			}
-			throw e;
-		}
-	}
-	throw PlatformError("GetComputerNameW", i32(ERROR_BUFFER_OVERFLOW()), kind = ErrorKind.InvalidPath, detail = "computer name exceeds buffer limit");
+	MemoryRange<u16> name = MemoryRange.allocate<u16>(COMPUTER_NAME_ROOM);
+	return wideToUTF8(name.sliceTo(i64(GetComputerNameW(name))));
 }
 
 i64 hostPageSize() {
