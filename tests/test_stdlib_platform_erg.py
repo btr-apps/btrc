@@ -343,10 +343,11 @@ void main() {{
             sub_dir.mkdir()
 
             lines = self._run(["Library.Core", "Library.System"], f"""
+import Library.Core.Memory.Runtime;
 import Library.System.MappedFile;
 
 void main() {{
-	// 1. Multi-page MappedFile open, length, readSlice, copyInto, readByteAt, bounds, close & post-close guard
+	// 1. Read across pages and copy into existing storage without allocating.
 	MappedFile mf = MappedFile.openRead("{data_path}");
 	bool normalOk = false;
 	try {{
@@ -355,11 +356,14 @@ void main() {{
 		MemoryRange<u8> tail = mf.readSlice(20464, 16);
 		MemoryRange<u8> emptySlice = mf.readSlice(20480, 0);
 		MemoryRange<u8> dst = MemoryRange.allocate<u8>(40);
+		MemoryRange<u8> toEnd = MemoryRange.allocate<u8>(8);
 		dst.sliceTo(4).fill(0xA5);
 		dst.sliceFrom(36).fill(0x5A);
+		i64 before = Runtime.allocationCount();
 		mf.copyInto(12287, dst, 4, 32);
-		MemoryRange<u8> toEnd = MemoryRange.allocate<u8>(8);
 		mf.copyInto(20472, toEnd);
+		i64 allocations = Runtime.allocationCount() - before;
+		Console.print(allocations);
 
 		bool bytesMatch = mf.length == 20480 && !mf.isClosed && emptySlice.isEmpty;
 		for (i64 i = 0; i < 4; i += 1) {{
@@ -425,7 +429,7 @@ void main() {{
 	Console.print(missingOk && dirOk);
 }}
 """)
-            self.assertEqual(lines, ["true", "true", "true"])
+            self.assertEqual(lines, ["0", "true", "true", "true"])
 
             # 4. @closes E0141 enforcement when a MappedFile is never closed
             leak_pkg = td / "MappedLeakApp"
