@@ -129,6 +129,11 @@ class BindCallbackTests(unittest.TestCase):
             "\tafter = invoke_table(tbl, 10);\n"
             "\tfill_table_labels(tbl);\n"
             "\tu8[32] lbl = tbl.label;\n"
+            "\tStringBuilder label = StringBuilder();\n"
+            "\tfor byte in lbl {\n"
+            "\t\tif (byte == 0) { break; }\n"
+            "\t\tlabel.appendByte(byte);\n"
+            "\t}\n"
             "\tu16[16] wl = tbl.wlabel;\n"
             "\tu8[4] tg = tbl.tag;\n"
             "\ttbl.tag = [9, 8, 7, 6];\n"
@@ -176,7 +181,8 @@ class BindCallbackTests(unittest.TestCase):
             "\t} finally {\n"
             "\t\trt.close();\n"
             "\t}\n"
-            "\tConsole.print(f\"{a},{b},{after},{afterChurn},{lbl[0]},{lbl[7]},{lbl[8]},{wl[1]},{wl[2]},{tg[3]},{tg2[0]},{s1},{sg1},{r1}\");\n"
+            '\tConsole.print(f"{a},{b},{after},{afterChurn},{label.toString()},{lbl[8]},{wl[0]},{wl[1]},{wl[2]},'
+            '{tg[3]},{tg2[0]},{s1},{sg1},{r1}");\n'
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -184,7 +190,7 @@ class BindCallbackTests(unittest.TestCase):
             pkg = _make_pkg(tmp, "CbApp", {"cb_probe.h": hdr, "btrc.toml": toml, "Main.btrc": main_ok})
             res, out = _run_pkg(pkg, tmp / "store")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "21,30,-99,-99,97,107,0,66,0,4,9,25,22,123")
+            self.assertEqual(out.strip(), "21,30,-99,-99,audio-ok,0,65,66,0,4,9,25,22,123")
 
             rep_path = pkg / "build" / "bindings" / here() / "CbApp.Raw.report.json"
             self.assertTrue(rep_path.is_file())
