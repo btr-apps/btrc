@@ -476,14 +476,11 @@ GPUFormat? spirvFormat(u32 code) {
 
 /// The literal string at the start of `words`, which a zero ends.
 string readSPIRVString(MemoryRange<u8> words) {
-	i64 length = 0;
-	while (length < words.length && words[length] != 0) {
-		length += 1;
-	}
-	if (length == words.length) {
+	MemoryRange<u8> text = Bytes.beforeZero(words);
+	if (text.length == words.length) {
 		throw InvalidArgumentError("SPIR-V module has an unterminated string");
 	}
-	return string.fromBytes(words, length);
+	return string.fromBytes(text);
 }
 
 /// The bit of an execution mode for floats of 16, 32 or 64 bits. Each mode has three bits.

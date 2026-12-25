@@ -1,6 +1,7 @@
 //! Windows USB (`winusb.h`), implementing `IUSBTransport` and `IUSBProvider` for the devices WinUSB drives.
 
 import Library.Core.Bytes.Bytes;
+import Library.Core.Text.UTF8;
 import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.RawWinHw;
 import Library.Hardware.Backends.WinDevicePaths;
@@ -90,7 +91,7 @@ class WinUSBTransport implements IUSBTransport {
 		try {
 			MemoryRange<u8> raw = self.readDescriptor(USBDescriptorType.String, index, USB_LANGUAGE_ENGLISH, USB_STRING_DESCRIPTOR_BYTES);
 			i64 header = Bytes.sizeOf<USBDescriptorHeader>();
-			return raw.length > header ? decodeWideText(raw.sliceFrom(header)) : "";
+			return raw.length > header ? UTF8.decodeUTF16UnitsNullTerminated(raw.sliceFrom(header).viewAs<u16>()) : "";
 		} catch (PlatformError refused) {
 			return "";
 		}

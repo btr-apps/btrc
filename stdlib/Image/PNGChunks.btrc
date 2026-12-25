@@ -93,10 +93,7 @@ class PNGColor {
 	}
 
 	private static ColorProfile readProfile(MemoryRange<u8> content) {
-		i64 end = 0;
-		while (end < content.length && content[end] != 0) {
-			end += 1;
-		}
+		i64 end = Bytes.beforeZero(content).length;
 		if (end + 2 > content.length || content[end + 1] != 0) {
 			return ColorProfile.unusable("the profile can't be read: the iCCP chunk is damaged");
 		}

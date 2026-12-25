@@ -1,5 +1,6 @@
 //! Windows HID (`hidsdi.h`) over overlapped I/O, implementing `IHIDTransport` and `IHIDProvider`.
 
+import Library.Core.Text.UTF8;
 import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.RawWinHw;
 import Library.Hardware.Backends.WinDevicePaths;
@@ -211,9 +212,9 @@ class WinHIDProvider implements IHIDProvider {
 		}
 		HidpCaps caps = readHIDCaps(device);
 		MemoryRange<u8> text = MemoryRange.allocate<u8>(HID_STRING_BYTES);
-		string manufacturer = HidD_GetManufacturerString(device, text) ? decodeWideText(text) : "";
-		string product = HidD_GetProductString(device, text) ? decodeWideText(text) : "";
-		string serial = HidD_GetSerialNumberString(device, text) ? decodeWideText(text) : "";
+		string manufacturer = HidD_GetManufacturerString(device, text) ? UTF8.decodeUTF16UnitsNullTerminated(text.viewAs<u16>()) : "";
+		string product = HidD_GetProductString(device, text) ? UTF8.decodeUTF16UnitsNullTerminated(text.viewAs<u16>()) : "";
+		string serial = HidD_GetSerialNumberString(device, text) ? UTF8.decodeUTF16UnitsNullTerminated(text.viewAs<u16>()) : "";
 		return HIDDeviceInfo(path, attributes.vendorId(), attributes.productId(), caps.usagePage(), caps.usage(), manufacturer, product, serial);
 	}
 
