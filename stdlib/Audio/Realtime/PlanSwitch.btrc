@@ -26,13 +26,44 @@
 
 import Library.Core.Concurrency.{Atomic, AtomicSlot, Slot};
 
+/// A slot number is 0, 1 or 2. The reader adds this to the number to claim the plan in that slot.
+const i64 PLAN_TAKEN = 3;
+
+/// One thread fills empty slots. The other takes a plan by its slot number.
+class PlanSlots<T> {
+	private const AtomicSlot<T> first = AtomicSlot<T>();
+	private const AtomicSlot<T> second = AtomicSlot<T>();
+	private const AtomicSlot<T> third = AtomicSlot<T>();
+
+	PlanSlots() {}
+
+	/// The caller always has a free slot. Only this thread puts plans in it.
+	@dsp @send i64 put(@exclusive T plan) {
+		if (self.first.isEmpty) {
+			self.first.tryPut(plan);
+			return 0;
+		}
+		if (self.second.isEmpty) {
+			self.second.tryPut(plan);
+			return 1;
+		}
+		self.third.tryPut(plan);
+		return 2;
+	}
+
+	@exclusive @dsp @send T? take(i64 slot) {
+		if (slot == 0) { return self.first.tryTake(); }
+		if (slot == 1) { return self.second.tryTake(); }
+		return self.third.tryTake();
+	}
+}
+
 /// The end of the control thread: it publishes plans, and the plans that were replaced end here.
 public class PlanSwitch<T> {
-	/// The way to the reader. It has two places: while the reader takes a plan out of one, the other is free.
-	private const AtomicSlot<T> here = AtomicSlot<T>();
-	private const AtomicSlot<T> there = AtomicSlot<T>();
-	/// The way back, for one plan at a time.
-	private const AtomicSlot<T> back = AtomicSlot<T>();
+	/// The reader can be taking one plan while another waits. The third slot holds the next one until it is ready.
+	private const PlanSlots<T> pending = PlanSlots<T>();
+	private const Atomic<i64> ready = Atomic<i64>(PLAN_TAKEN);
+	private const PlanSlots<T> back = PlanSlots<T>();
 	private const Atomic<bool> hasReader = Atomic<bool>(false);
 
 	/// A switch without a plan.
@@ -43,43 +74,43 @@ public class PlanSwitch<T> {
 		if (!self.hasReader.trySet(false, true)) {
 			throw StateError("one thread at a time plays this, and it has the reader already");
 		}
-		return PlanReader<T>(self.here, self.there, self.back, self.hasReader);
+		return PlanReader<T>(self.pending, self.ready, self.back, self.hasReader);
 	}
 
 	/// Makes `plan` the one that the reader takes for its next block. A plan that it hasn't taken yet is replaced, and ends.
 	public void publish(@exclusive T plan) {
-		// Both end with this function, when the switch is ready for a destructor that publishes again.
-		T? unheard = self.here.tryTake();
-		T? other = self.there.tryTake();
-		if (self.here.isEmpty) {
-			self.here.tryPut(plan);
+		i64 before = self.ready.get();
+		i64 next = self.pending.put(plan);
+		// Replace a waiting plan without a gap. If the reader claimed it first, only we can publish again.
+		T? unheard = null;
+		if (before < PLAN_TAKEN && self.ready.trySet(before, next)) {
+			unheard = self.pending.take(before);
 		} else {
-			// The reader is just taking the plan before out of there.
-			self.there.tryPut(plan);
+			self.ready.set(next);
 		}
 		self.freeReplaced();
 	}
 
-	/// Lets go of a plan that the reader has left. `publish` does that too, but the reader still has the plan before then.
+	/// Lets go of the plans the reader has left. Each publish does this too.
 	public void freeReplaced() {
-		T? replaced = self.back.tryTake();
+		// Empty all three slots before a destructor can publish again.
+		T? first = self.back.take(0);
+		T? second = self.back.take(1);
+		T? third = self.back.take(2);
 	}
 }
 
 /// The end of the audio thread, which takes the newest plan for each block.
 public class PlanReader<T> {
-	private const AtomicSlot<T> here;
-	private const AtomicSlot<T> there;
-	private const AtomicSlot<T> back;
+	private const PlanSlots<T> pending;
+	private const Atomic<i64> ready;
+	private const PlanSlots<T> back;
 	private const Atomic<bool> hasReader;
 	private const Slot<T> kept = Slot<T>();
-	/// A plan that was left while the way back had one already. The reader takes no new one as long as there is one here, so
-	/// `publish` empties the way back after it puts a plan on the way.
-	private const Slot<T> left = Slot<T>();
 
-	PlanReader(AtomicSlot<T> here, AtomicSlot<T> there, AtomicSlot<T> back, Atomic<bool> hasReader) {
-		self.here = here;
-		self.there = there;
+	PlanReader(PlanSlots<T> pending, Atomic<i64> ready, PlanSlots<T> back, Atomic<bool> hasReader) {
+		self.pending = pending;
+		self.ready = ready;
 		self.back = back;
 		self.hasReader = hasReader;
 	}
@@ -111,15 +142,11 @@ public class PlanReader<T> {
 	/// `take` is made of, for an audio thread that has something to do with both plans. It has to `leave` the plan that it kept
 	/// before it calls this again.
 	@exclusive @dsp public T? tryTakeNext() {
-		T? left = self.left.take();
-		if (left != null) {
-			if (!self.back.isEmpty) {
-				self.left.put(left);
-				return null;
-			}
-			self.back.tryPut(left);
+		if (self.ready.get() >= PLAN_TAKEN) {
+			return null;
 		}
-		return self.here.tryTake() || self.there.tryTake();
+		// Only this reader claims a plan. A publish since the check just changes which slot we claim.
+		return self.pending.take(self.ready.add(PLAN_TAKEN));
 	}
 
 	/// The plan that `put` kept, or `null`.
@@ -129,10 +156,7 @@ public class PlanReader<T> {
 
 	/// Sends a plan back to the control thread, where it ends.
 	@dsp public void leave(@exclusive T plan) {
-		if (self.back.isEmpty) {
-			self.back.tryPut(plan);
-		} else {
-			self.left.put(plan);
-		}
+		// Between two drains we can finish one take already in progress, take a waiting plan, and take the new one.
+		self.back.put(plan);
 	}
 }
