@@ -841,7 +841,18 @@ def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str
     wine = find_wine()
     env = {k: x for k, x in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
-    return subprocess.run([str(wine), str(exe)] if wine else [str(exe)], capture_output=True, text=True, timeout=300, env=env)
+    if wine is None:
+        return subprocess.run([exe], capture_output=True, text=True, timeout=300, env=env)
+    # Wine writes its own setup and font warnings to the host's stderr. Redirect inside Windows
+    # so the test still sees every byte the program writes, including when it succeeds.
+    errors = exe.with_suffix(".stderr")
+    errors.unlink(missing_ok=True)
+    ran = subprocess.run([wine, "cmd", "/d", "/c", exe.name, "2>", errors.name], cwd=exe.parent,
+                         capture_output=True, text=True, timeout=300, env=env)
+    if not errors.exists():
+        raise RuntimeError(f"Wine did not launch {exe.name}: {ran.stderr}")
+    ran.stderr = errors.read_text()
+    return ran
 
 
 @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
