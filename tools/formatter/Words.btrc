@@ -77,8 +77,9 @@ class Words {
 	private Vector<i64> heads = [];
 	private Vector<i64> tails = [];
 
-	/// The number of each symbol, in the order of their texts.
+	/// The number of each symbol, in the order of their texts, and how many are before those that start with each byte.
 	private Vector<i64> symbols = [];
+	private Vector<i64> before = [];
 	/// The number of each word, at the hash of its text, for a search that makes no string.
 	private Vector<i64> slots = [];
 
@@ -109,6 +110,13 @@ class Words {
 				self.heads.push(list.of(text.slice(0, size)));
 				self.tails.push(list.of(text.slice(size, text.length)));
 			}
+		}
+		for (i64 letter = 0; letter <= 256; letter += 1) {
+			i64 count = self.before.isEmpty ? 0 : self.before[letter - 1];
+			while (count < symbols.length && i64(symbols[count].byteAt(0)) < letter) {
+				count += 1;
+			}
+			self.before.push(count);
 		}
 		self.fillSlots();
 	}
@@ -151,8 +159,12 @@ class Words {
 		return self.slots[slot];
 	}
 
-	/// How many symbols there are, and the word that one is.
+	/// How many symbols there are, how many of them start with a byte below `letter`, and the word that one is.
 	@inline @send i64 symbolCount { get => self.symbols.length; }
+
+	@inline @send i64 symbolsBefore(i64 letter) {
+		return self.before[letter];
+	}
 
 	@inline @send i64 symbolAt(i64 index) {
 		return self.symbols[index];
@@ -204,8 +216,8 @@ i64 findWord(Words words, MemoryRange<u8> source, i64 start, i64 end) {
 /// The longest symbol that starts at a place, or `NO_WORD`. One that ends in a letter is a whole word: `@ui` isn't at the start
 /// of `@uiThread`. A text that starts with a name, as `f"` does, isn't looked for, nor is `"` alone.
 i64 findSymbol(Words words, MemoryRange<u8> source, i64 start) {
-	i64 low = 0;
-	i64 high = words.symbolCount;
+	i64 low = words.symbolsBefore(i64(source[start]));
+	i64 high = words.symbolsBefore(i64(source[start]) + 1);
 	i64 best = NO_WORD;
 	for (i64 size = 1; low < high && start + size <= source.length; size += 1) {
 		i64 wanted = i64(source[start + size - 1]);

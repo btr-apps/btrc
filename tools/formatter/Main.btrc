@@ -122,16 +122,13 @@ bool formatFiles(string grammar, Vector<string> paths, bool isCheck) {
 	return isRight;
 }
 
-/// Formats each text that is asked for. It keeps the last grammar, because most requests have the same.
+/// Formats each text that is asked for.
 void answerAll() {
-	string known = "";
-	Formatter? formatter = null;
+	Map<string, Formatter> formatters = Map<string, Formatter>();
 	answerRequests((Vector<MemoryRange<u8>> parts) => {
 		string path = string.fromBytes(parts[0]);
-		if (formatter == null || path != known) {
-			formatter = Formatter(Grammar(File.readText(path)));
-			known = path;
-		}
+		Formatter formatter = formatters[path] || Formatter(Grammar(File.readText(path)));
+		formatters[path] = formatter;
 		return [formatter.format(Formatter.withPlainLines(parts[1])).toBytes()];
 	});
 }

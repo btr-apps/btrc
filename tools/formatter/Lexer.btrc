@@ -189,9 +189,14 @@ class Lexer {
 		return at;
 	}
 
-	private i64 endOfDigits(i64 start, i64 radix) {
+	private bool isDigitAt(i64 at, i64 radix) {
+		return at < self.source.length && ASCII.isHexDigit(self.source[at]) && i64(ASCII.hexNibble(self.source[at])) < radix;
+	}
+
+	/// The end of some digits. With `isSplit`, one `_` can be between two of them.
+	private i64 endOfDigits(i64 start, i64 radix, bool isSplit = false) {
 		i64 at = start;
-		while (at < self.source.length && ASCII.isHexDigit(self.source[at]) && i64(ASCII.hexNibble(self.source[at])) < radix) {
+		while (self.isDigitAt(at, radix) || (isSplit && at > start && self.isLetterAt(at, '_') && self.isDigitAt(at + 1, radix))) {
 			at += 1;
 		}
 		return at;
@@ -208,11 +213,11 @@ class Lexer {
 		if (self.source[start] == '0') {
 			radix = self.isLetterAt(start + 1, 'x') ? 16 : self.isLetterAt(start + 1, 'b') ? 2 : self.isLetterAt(start + 1, 'o') ? 8 : 10;
 		}
-		i64 whole = radix != 10 ? self.endOfDigits(start + 2, radix) : self.source[start] == '0' ? start + 1 : self.endOfDigits(start, 10);
+		i64 whole = radix != 10 ? self.endOfDigits(start + 2, radix, true) : self.source[start] == '0' ? start + 1 : self.endOfDigits(start, 10, true);
 		i64 end = whole;
 		if (radix == 10) {
 			if (self.isLetterAt(end, '.')) {
-				i64 fraction = self.endOfDigits(end + 1, 10);
+				i64 fraction = self.endOfDigits(end + 1, 10, true);
 				end = fraction > end + 1 ? fraction : end;
 			}
 			if (self.isLetterAt(end, 'e')) {
