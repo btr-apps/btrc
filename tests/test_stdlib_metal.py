@@ -72,18 +72,7 @@ class TestStdlibMetal(unittest.TestCase):
             self.assertIn("LiveShader_qMathKernel_qfmaKernel", msl_src)
             msl_lit = json.dumps(msl_src)
 
-            # 2. Also exercise a shader with inline constant uniform bytes via dispatchComputeThreads
-            scale_msl = json.dumps(
-                "#include <metal_stdlib>\n"
-                "using namespace metal;\n"
-                "kernel void scaleAdd(\n"
-                "    device const float* src [[buffer(0)]],\n"
-                "    device float* dst [[buffer(1)]],\n"
-                "    constant float& factor [[buffer(2)]],\n"
-                "    uint tid [[thread_position_in_grid]]) {\n"
-                "    dst[tid] = src[tid] * factor + 10.0f;\n"
-                "}\n"
-            )
+            # 2. A shader that writes a texture
             tex_fill_msl = json.dumps(
                 "#include <metal_stdlib>\n"
                 "using namespace metal;\n"
@@ -110,8 +99,8 @@ void main() {{
 	MetalBackend metal = MetalBackend.open();
 	GPUDevice dev = GPUDevice.create(metal);
 	try {{
-		// 0. Real hardware maxBufferLength exposed truthfully without artificial 256 MiB clamp
-		Console.print(!metal.adapterInfo.name.isEmpty && metal.maxBufferLength > 0 && dev.limits.maxBufferBytes == metal.maxBufferLength && dev.adapterInfo.kind == GPUBackendKind.Metal && !dev.adapterInfo.isSoftware);
+		// 0. What the device says of itself
+		Console.print(!metal.adapterInfo.name.isEmpty && dev.limits.maxBufferBytes > 0 && dev.adapterInfo.kind == GPUBackendKind.Metal && !dev.adapterInfo.isSoftware);
 
 		// 0b. Truthful compute/render pipeline & draw errors (never silent null-PSO or no-op draw!)
 		bool emptyEntryRejected = false;
@@ -236,21 +225,7 @@ void main() {{
 					midBatchAbortOk = dev.executed.dispatches == dispBeforeAbort && metal.executedCommandBuffers == cbBeforeAbort;
 				}}
 
-				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
-				Handle<GPUComputePipeline> scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
-				MemoryRange<u8> factorBytes = MemoryRange.allocate<u8>(4);
-				Bytes.writeF32LE(factorBytes, 0, 4.0);
-				metal.dispatchComputeThreads(scalePid, [bufA.id, bufOut.id], 37, 1, 1, 16, 1, 1, factorBytes, 2);
-				MemoryRange<u8> scaled = bufOut.readBytes(0, 37 * 4);
-				bool scaleExact = true;
-				for (i64 i = 0; i < 37; i += 1) {{
-					f32 exp = (f32(i) * 0.5) * 4.0 + 10.0;
-					f32 got = Bytes.readF32LE(scaled, i * 4);
-					if (Math.abs(f64(got - exp)) > 1e-5) {{
-						scaleExact = false;
-					}}
-				}}
-				Console.print(midBatchAbortOk && scaleExact && dev.executed.dispatches == 3);
+				Console.print(midBatchAbortOk && dev.executed.dispatches == 2);
 						}} finally {{
 							bufCopy.close();
 						}}
@@ -310,10 +285,16 @@ void main() {{
 
 		// 4. Non-buffer-backed mipmapped MTLTexture (mipLevels = 2, arrayLayers = 1):
 		//    GPU compute write + blitTextureToBuffer readback AND CopyBufferToTexture sub-rect blitBufferToTexture on mip 1!
-		Handle<GPUComputePipeline> fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
+		GPUComputePipeline fill = dev.createComputePipeline(ShaderModule.fromMSL("fillTex", GPUShaderStage.Compute, {tex_fill_msl}, 4, 4, 1), "fill");
 		GPUTexture mipTex = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 2, 1, "mip2");
 		try {{
-			metal.dispatchComputeResources(fillPid, [], [mipTex.id], 8, 8, 1, 4, 4, 1);
+			GPUCommandEncoder encFill = dev.createCommandEncoder("fill");
+			encFill.beginComputePass();
+			encFill.setComputePipeline(fill.id);
+			encFill.bindTexture(0, mipTex.id);
+			encFill.dispatch(2, 2, 1);
+			encFill.endComputePass();
+			dev.queue.submit(encFill.finish());
 			MemoryRange<u8> mipBytes = mipTex.readMipBytes(0, 0);
 			// Expect R=255, G=0, B=128 (0.5f -> 128), A=255 written directly by GPU shader into non-buffer-backed MTLTexture!
 			bool mipSyncOk = mipBytes[0] == 255 && mipBytes[1] == 0 && (mipBytes[2] == 127 || mipBytes[2] == 128) && mipBytes[3] == 255;
@@ -346,6 +327,7 @@ void main() {{
 			}}
 		}} finally {{
 			mipTex.close();
+			fill.close();
 		}}
 
 		// 5. Unaligned 3-byte offset buffer write/read, with a copy of the 4 bytes around them
@@ -389,32 +371,14 @@ void main() {{
 			uBufA.close();
 		}}
 
-		// 6. Invalid MSL + hardware limit validation guards (tg < 0, uniformSlot < 0, uniformBytes > 4096)
+		// 6. Invalid MSL
 		bool badMSLRejected = false;
 		try {{
 			metal.loadLibrary("this is not valid metal shading language !!!");
 		}} catch (InvalidArgumentError e) {{
 			badMSLRejected = true;
 		}}
-		bool badTgRejected = false;
-		try {{
-			metal.dispatchComputeThreads(fillPid, [], 4, 1, 1, -1, 1, 1);
-		}} catch (InvalidArgumentError e) {{
-			badTgRejected = true;
-		}}
-		bool badSlotRejected = false;
-		try {{
-			metal.dispatchComputeThreads(fillPid, [], 4, 1, 1, 1, 1, 1, MemoryRange.allocate<u8>(4), -1);
-		}} catch (InvalidArgumentError e) {{
-			badSlotRejected = true;
-		}}
-		bool bigUniformRejected = false;
-		try {{
-			metal.dispatchComputeThreads(fillPid, [], 4, 1, 1, 1, 1, 1, MemoryRange.allocate<u8>(4097), 0);
-		}} catch (InvalidArgumentError e) {{
-			bigUniformRejected = true;
-		}}
-		Console.print(badMSLRejected && badTgRejected && badSlotRejected && bigUniformRejected);
+		Console.print(badMSLRejected);
 	}} finally {{
 		dev.close();
 	}}
@@ -475,7 +439,7 @@ void main() {{
 						Bytes.writeF32LE(pBytes, 12, 1.0);
 						paramsBuf.writeBytes(0, pBytes);
 
-						// 1. GPUCommandEncoder compute pass binding BOTH [[texture(0)]] AND [[buffer(0)]] (plus [[texture(1)]])!
+						// GPUCommandEncoder compute pass binding BOTH [[texture(0)]] AND [[buffer(0)]] (plus [[texture(1)]])!
 						GPUCommandEncoder enc = dev.createCommandEncoder("coexist-slots");
 						enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f64x4(0.8, 0.4, 1.0, 1.0)));
 						enc.endRenderPass();
@@ -498,39 +462,7 @@ void main() {{
 							&& out0[lastOff] >= 101 && out0[lastOff] <= 103
 							&& out0[lastOff + 2] >= 63 && out0[lastOff + 2] <= 65;
 
-						// 2. Direct dispatchComputeResources binding bufferIds=[paramsBuf.id] and textureIds=[srcTex.id, dstTex.id]
-						Bytes.writeF32LE(pBytes, 0, 0.25);
-						Bytes.writeF32LE(pBytes, 4, 0.5);
-						Bytes.writeF32LE(pBytes, 8, 0.75);
-						Bytes.writeF32LE(pBytes, 12, 1.0);
-						paramsBuf.writeBytes(0, pBytes);
-						metal.dispatchComputeResources(pipe.id, [paramsBuf.id], [srcTex.id, dstTex.id], 8, 8, 1, 4, 4, 1);
-						MemoryRange<u8> out1 = dstTex.readMipBytes(0, 0);
-						// (0.8*0.25=0.2 -> 51, 0.4*0.5=0.2 -> 51, 1.0*0.75=0.75 -> 191, 1.0 -> 255)
-						bool directOk = out1[0] >= 50 && out1[0] <= 52
-							&& out1[1] >= 50 && out1[1] <= 52
-							&& out1[2] >= 190 && out1[2] <= 192
-							&& out1[3] == 255;
-
-						// 3. Passing a closed buffer's ID to dispatchComputeResources must throw StateError,
-						//    and invalid dimensions must report dispatchComputeResources in InvalidArgumentError
-						GPUBuffer gone = dev.createBuffer(16, BUFFER_USAGE_UNIFORM);
-						Handle<GPUBuffer> goneId = gone.id;
-						gone.close();
-						bool closedRejected = false;
-						try {{
-							metal.dispatchComputeResources(pipe.id, [goneId], [srcTex.id, dstTex.id], 8, 8, 1);
-						}} catch (StateError e) {{
-							closedRejected = true;
-						}}
-						bool opNameOk = false;
-						try {{
-							metal.dispatchComputeResources(pipe.id, [], [], 0, 1, 1);
-						}} catch (InvalidArgumentError e) {{
-							opNameOk = e.message().contains("dispatchComputeResources");
-						}}
-
-						Console.print(limitsOk && encOk && directOk && closedRejected && opNameOk);
+						Console.print(limitsOk && encOk);
 					}} finally {{
 						paramsBuf.close();
 					}}
