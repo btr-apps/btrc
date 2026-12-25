@@ -8,7 +8,7 @@ import re
 import unittest
 from pathlib import Path
 
-from test_gpu import build, verify_metal_live, verify_spirv
+from test_gpu import build, verify_dxil, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
 
 SHADERS = """
@@ -97,6 +97,28 @@ class Stages(GpuCase):
         # Fields 1 to 3 leave the vertex function and enter the pixel function, and that has its color at 0.
         self.assertEqual(sorted(locations.values()), [0, 1, 1, 2, 2, 3, 3])
         self.assertEqual(sorted(locations[each] for each in flat), [2, 2, 3, 3])
+
+    def test_direct3d(self):
+        """What a vertex shader gives is what the pixel shader takes: the position first, and a register for each field."""
+        found = {}
+        for path in self.built(self.package("Shaders", {"Stages.btrc": SHADERS}), "dxil").outputs:
+            self.validate("dxil", str(path))
+            found[Path(path).stem.rpartition(".")[2]] = verify_dxil(Path(path).read_bytes())
+        given = found["spread"]["outputs"]
+        self.assertEqual([(each.name, each.kind, each.lanes) for each in given],
+                         [("SV_Position", 3, 15), ("VARYING", 3, 3), ("VARYING", 1, 1), ("VARYING", 3, 15)])
+        self.assertEqual((found["paint"]["inputs"], found["plain"]["outputs"]), (given, given[:1]))
+
+    def test_direct3d_has_a_register_for_each_of_sixteen_fields(self):
+        fields = " ".join(f"public f32x{2 + n % 3} n{n};" for n in range(15))
+        shaders = f"""public struct Wide {{ {fields} @position public f32x4 position; }}
+@gpu(vertex) public Wide wide(@vertexInput Wide given) {{ return given; }}
+@gpu(pixel) public f32x4 last(Wide at) {{ return at.n14 + at.position * at.n0.x; }}
+"""
+        vertex, pixel = [Path(each).read_bytes() for each in sorted(
+            self.built(self.package("Wide", {"Stages.btrc": shaders}), "dxil").outputs, key=lambda each: "last" in str(each))]
+        self.assertEqual(verify_dxil(vertex)["outputs"], verify_dxil(pixel)["inputs"])
+        self.assertEqual(len(verify_dxil(pixel)["inputs"]), 16)
 
     def test_targets_that_draw_nothing_say_so(self):
         found = build(self.package("Shaders", {"Stages.btrc": SHADERS}), self.store, target="ptx")
