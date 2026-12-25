@@ -1,6 +1,7 @@
 //! MetalRender: makes Metal's samplers and render pipelines, and fills the attachments of render passes.
 
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.MetalFoundation;
 import Library.GPU.MetalResources;
 import Library.GPU.MetalShaderCache;
@@ -42,14 +43,13 @@ const u64 MTL_PIPELINE_OPTION_BINDING_INFO = 1;
 	return out;
 }
 
-@inline @realtime f64 sanitizeMetalClearChannel(f32 c, GPUFormat fmt) {
-	if (!Math.isFinite(f64(c))) {
-		return 0.0;
+/// What a channel of a clear color is for Metal, which wants the numbers that the format has.
+@realtime f64 metalClearChannel(f64 value, GPUFormat format) {
+	if (isInteger(format)) {
+		u32 bits = clearedChannel(value, format);
+		return isSignedInteger(format) ? f64(i32(bits)) : f64(bits);
 	}
-	if (!isFloat(fmt) && !isInteger(fmt)) {
-		return f64(Math.clamp01(c));
-	}
-	return f64(c);
+	return isFloat(format) ? value : Math.clamp(value, 0.0, 1.0);
 }
 
 MTLObject buildMetalSampler(MTLObject dev, SamplerDesc desc) {
@@ -267,8 +267,8 @@ class MetalPassTargets {
 		MTLRenderPassAttachmentDescriptor_setStoreAction(target, u64(metalStoreOp(desc.storeOp)));
 		if (desc.loadOp == GPULoadOp.Clear) {
 			GPUFormat format = entry.desc.format;
-			f32x4 clear = desc.clearColor;
-			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MTLClearColor(sanitizeMetalClearChannel(clear.x, format), sanitizeMetalClearChannel(clear.y, format), sanitizeMetalClearChannel(clear.z, format), sanitizeMetalClearChannel(clear.w, format)));
+			f64x4 clear = desc.clearColor;
+			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MTLClearColor(metalClearChannel(clear.x, format), metalClearChannel(clear.y, format), metalClearChannel(clear.z, format), metalClearChannel(clear.w, format)));
 		}
 	}
 

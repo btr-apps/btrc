@@ -151,7 +151,8 @@ void requireColorAttachment(ColorAttachmentDesc color) {
 	if (color.textureId.isNone) {
 		throw InvalidArgumentError("a color attachment got an empty ID: give it the `id` of an open texture");
 	}
-	requireFiniteColor("clearColor", color.clearColor);
+	f64x4 clear = color.clearColor;
+	requireFiniteColor("clearColor", f32x4(f32(clear.x), f32(clear.y), f32(clear.z), f32(clear.w)));
 }
 
 void requireDepthStencilAttachment(DepthStencilAttachmentDesc depth) {

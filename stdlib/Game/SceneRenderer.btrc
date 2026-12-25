@@ -149,7 +149,7 @@ public class SceneRenderer {
 	u64 lastXformRev = 0;
 	u64 lastCamRev = 0;
 	GPULoadOp lastLoadOp = GPULoadOp.Clear;
-	f32x4 lastClearColor = f32x4(0.0, 0.0, 0.0, 1.0);
+	f64x4 lastClearColor = f64x4(0.0, 0.0, 0.0, 1.0);
 
 	/// How many of the entities with a `Renderable` the last culling had in view, and how many it hadn't.
 	public i64 visibleSlotCount { get; private set; } = 0;
@@ -477,7 +477,7 @@ public class SceneRenderer {
 	/// The commands that draw what `camera` sees of `scene` to `colorTarget`: those of the last call if nothing has changed, and
 	/// new ones otherwise. The world matrices go to the GPU only when a transform or the set of visible entities changed.
 	/// A device or target that is closed, or a target of another device, is a `StateError`.
-	public GPUCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GPUDevice device, GPUTexture colorTarget, GPULoadOp loadOp = GPULoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
+	public GPUCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GPUDevice device, GPUTexture colorTarget, GPULoadOp loadOp = GPULoadOp.Clear, f64x4 clearColor = f64x4(0.0, 0.0, 0.0, 1.0)) {
 		if (device.isClosed) {
 			throw StateError("cannot build command buffer on closed GPUDevice");
 		}
@@ -565,7 +565,7 @@ public class SceneRenderer {
 	/// Draws `scene` as the next frame of `stream`, and returns the frame's timing with the commands that drew it, or
 	/// null if every slot of the stream is still in flight. A frame that ends with an error or with null holds nothing:
 	/// the stream has its slot and the renderer the memory of the view.
-	public (FrameTiming, GPUCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GPUDevice device, GPUTexture colorTarget, FrameStream stream, i64? nowNs = null, GPULoadOp loadOp = GPULoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
+	public (FrameTiming, GPUCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GPUDevice device, GPUTexture colorTarget, FrameStream stream, i64? nowNs = null, GPULoadOp loadOp = GPULoadOp.Clear, f64x4 clearColor = f64x4(0.0, 0.0, 0.0, 1.0)) {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("SceneRenderer: the time of a frame must not be negative");
 		}

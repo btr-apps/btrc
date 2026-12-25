@@ -369,7 +369,6 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.Rect;
-import Library.Core.Time.Clock;
 
 const i32 W = 64;
 const i32 H = 48;
@@ -430,7 +429,7 @@ MemoryRange<u8> runRender(GPUDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\t}
 \t\tverts.writeBytes(0, v);
 \t\tGPUCommandEncoder enc = dev.createCommandEncoder("scene");
-\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f32x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
+\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f64x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(pipe.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, verts.id, i64(t) * 48);
@@ -536,7 +535,7 @@ void runLive(GPUDevice gpu, ShaderModule mix, ShaderModule vert, ShaderModule fr
 \t\tif (frames) {
 \t\t\trunFrames(gpu, spin);
 \t\t}
-\t\tConsole.print(f"allocations in 20 frames: {countDrawnFrames(gpu, mix, vert, frag, 4)}");
+\t\tConsole.print(f"allocations in 20 frames: {countDrawnFrames(gpu, mix, vert, frag)}");
 \t} finally { cpu.close(); }
 }
 """ + FRAME_COUNT_SRC
@@ -688,7 +687,7 @@ void main() {
 \t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel(gpu, "mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GPUShaderStage.Compute, 64)))}");
 \t\trunQueue(gpu, kernel(gpu, "spin"));
 \t\trunWithoutArgument(gpu, kernel(gpu, "mix"));
-\t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel(gpu, "mix"), null, null, null, 0)}");
+\t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel(gpu, "mix"), null, null, null)}");
 \t} finally { gpu.close(); } } finally { cpu.close(); }
 }
 """

@@ -17,6 +17,7 @@ import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.Thread;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;

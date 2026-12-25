@@ -283,7 +283,7 @@ void srgbCopy(GPUDevice dev) {
 void copyToTwin(GPUDevice dev, GPUTexture plain, GPUTexture twin) {
 	wrong("copy to sRGB", () => {
 		GPUCommandEncoder enc = dev.createCommandEncoder();
-		enc.beginRenderPass(ColorAttachmentDesc(plain.id, clearColor = f32x4(0.4, 0.0, 0.0, 1.0)));
+		enc.beginRenderPass(ColorAttachmentDesc(plain.id, clearColor = f64x4(0.4, 0.0, 0.0, 1.0)));
 		enc.endRenderPass();
 		enc.copyTextureToTexture(TextureRegion(plain.id, 0, 0, N, N), TextureRegion(twin.id, 0, 0, N, N));
 		dev.queue.submit(enc.finish());
@@ -515,8 +515,8 @@ void resolves(GPUDevice dev) {
 		GPUTexture several = dev.createTextureWithDesc(GPUTextureDesc(N, N, format, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
 		GPUTexture resolved = dev.createTexture(N, N, format, DRAWN); try {
 		GPUTexture once = dev.createTexture(N, N, format, DRAWN); try {
-			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(several.id, clearColor = f32x4(0.5, 0.25, 1.0, 1.0), resolveTargetId = resolved.id)]));
-			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(once.id, clearColor = f32x4(0.5, 0.25, 1.0, 1.0))]));
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(several.id, clearColor = f64x4(0.5, 0.25, 1.0, 1.0), resolveTargetId = resolved.id)]));
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(once.id, clearColor = f64x4(0.5, 0.25, 1.0, 1.0))]));
 			if (hex(resolved.readMipBytes().subrange(0, bytesPerPixel(format))) != hex(once.readMipBytes().subrange(0, bytesPerPixel(format)))) {
 				Console.print(f"{webgpuFormatName(format)} resolves to another color");
 			}

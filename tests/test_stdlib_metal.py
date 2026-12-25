@@ -273,7 +273,7 @@ void main() {{
 			GPUBuffer stage = dev.createBuffer(tex.mipByteSize(0), BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST, 256, "stage");
 			try {{
 				GPUCommandEncoder enc2 = dev.createCommandEncoder("tex-pass");
-				enc2.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(0.0, 1.0, 0.0, 1.0)));
+				enc2.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f64x4(0.0, 1.0, 0.0, 1.0)));
 				enc2.endRenderPass();
 				enc2.copyTextureToBuffer(TextureRegion(tex.id, 0, 0, 8, 4), BufferRows(stage.id, 0, tex.mipRowPitch(0)));
 				dev.queue.submit(enc2.finish());
@@ -330,7 +330,7 @@ void main() {{
 				}}
 				subBuf.writeBytes(0, patch);
 				GPUCommandEncoder encMip = dev.createCommandEncoder("mip1-subrect");
-				encMip.beginRenderPass(ColorAttachmentDesc(mipTex.id, clearColor = f32x4(0.0, 0.0, 1.0, 1.0)));
+				encMip.beginRenderPass(ColorAttachmentDesc(mipTex.id, clearColor = f64x4(0.0, 0.0, 1.0, 1.0)));
 				encMip.endRenderPass();
 				encMip.copyBufferToTexture(BufferRows(subBuf.id, 0, 8), TextureRegion(mipTex.id, 1, 2, 2, 2, 1));
 				dev.queue.submit(encMip.finish());
@@ -477,7 +477,7 @@ void main() {{
 
 						// 1. GPUCommandEncoder compute pass binding BOTH [[texture(0)]] AND [[buffer(0)]] (plus [[texture(1)]])!
 						GPUCommandEncoder enc = dev.createCommandEncoder("coexist-slots");
-						enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f32x4(0.8, 0.4, 1.0, 1.0)));
+						enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f64x4(0.8, 0.4, 1.0, 1.0)));
 						enc.endRenderPass();
 						enc.beginComputePass();
 						enc.setComputePipeline(pipe.id);

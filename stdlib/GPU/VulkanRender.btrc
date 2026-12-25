@@ -9,6 +9,7 @@ import Library.GPU.Command;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.PassUses;
 import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
@@ -253,11 +254,12 @@ class VkEncoder {
 		att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 		att.loadOp = vulkanLoadOp(c.loadOp);
 		att.storeOp = vulkanStoreOp(c.storeOp);
-		f32x4 clear = c.clearColor;
+		f64x4 clear = c.clearColor;
 		if (isInteger(tex.format)) {
-			att.clearValue.color.uint32 = [vkIntegerClear(clear.x, tex.format), vkIntegerClear(clear.y, tex.format), vkIntegerClear(clear.z, tex.format), vkIntegerClear(clear.w, tex.format)];
+			u32x4 bits = integerClear(clear, tex.format);
+			att.clearValue.color.uint32 = [bits.x, bits.y, bits.z, bits.w];
 		} else {
-			att.clearValue.color.float32 = [clear.x, clear.y, clear.z, clear.w];
+			att.clearValue.color.float32 = [f32(clear.x), f32(clear.y), f32(clear.z), f32(clear.w)];
 		}
 		if (!c.resolveTargetId.isNone) {
 			VkTextureEntry target = self.objects.texture(c.resolveTargetId);
@@ -489,9 +491,4 @@ class VkEncoder {
 		info.offset = u64(offset);
 		info.range = u64(Math.min(available, uniform ? self.gpu.limits.maxUniformRange : self.gpu.limits.maxStorageRange));
 	}
-}
-
-/// A whole-number clear value as its bits.
-@realtime u32 vkIntegerClear(f32 value, GPUFormat format) {
-	return format == GPUFormat.R32Sint ? u32(i32(value)) : u32(value);
 }

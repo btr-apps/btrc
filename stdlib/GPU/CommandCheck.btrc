@@ -28,6 +28,7 @@ import Library.GPU.Device;
 import Library.GPU.DrawCheck;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineCheck;
 import Library.GPU.Settings;
@@ -201,6 +202,10 @@ class GPUCommandCheck {
 		self.table.uses.begin();
 		for color in desc.colorAttachments {
 			GPUTextureFacts facts = self.colorAttachment(color.textureId, color.mipLevel, color.arrayLayer);
+			// Direct3D 12 clears samples only with floats.
+			if (facts.sampleCount > 1 && isInteger(facts.format) && !fitsFloats(integerClear(color.clearColor, facts.format), facts.format)) {
+				throw InvalidArgumentError("the clearColor of an attachment with several samples has a whole number that an f32 doesn't hold");
+			}
 			if (!color.resolveTargetId.isNone) {
 				self.resolveTarget(color, facts);
 			}

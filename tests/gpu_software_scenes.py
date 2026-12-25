@@ -54,7 +54,7 @@ void drawOnce(Rig rig, RenderPassDesc pass, GPURenderPipeline pipe, MemoryRange<
 
 /// A target that is cleared to transparent black, and resolved into another one if there is one.
 ColorAttachmentDesc cleared(Handle<GPUTexture> id, Handle<GPUTexture> into = Handle<GPUTexture>()) {
-	return ColorAttachmentDesc(id, clearColor = f32x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = into);
+	return ColorAttachmentDesc(id, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = into);
 }
 
 /// The bytes of the 32-bit words in some texts, which have a space between any two numbers.
@@ -101,7 +101,7 @@ void shapes(
 	GPUTexture many = rig.dev.createTextureWithDesc(GPUTextureDesc(size, size, state.format, TEXTURE_USAGE_RENDER_TARGET, sampleCount = samples)); try {
 		for (i64 first = 0; first < all.length; first += some.length) {
 			some.copyRange(0, all, first, some.length);
-			ColorAttachmentDesc into = samples > 1 ? cleared(many.id, tex.id) : ColorAttachmentDesc(tex.id, clearColor = f32x4(clear[0], clear[1], clear[2], clear[3]));
+			ColorAttachmentDesc into = samples > 1 ? cleared(many.id, tex.id) : ColorAttachmentDesc(tex.id, clearColor = f64x4(clear[0], clear[1], clear[2], clear[3]));
 			drawOnce(rig, RenderPassDesc([into]), pipe, some, with);
 			printTexels(name, tex);
 		}
