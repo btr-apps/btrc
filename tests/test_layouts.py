@@ -185,5 +185,200 @@ void main() {}
       "Main.btrc:6:45: E0103: expected a struct, found T"])
 
 
+class Passing(Programs):
+    """A struct or an array of more than 16 bytes goes to a function by its address, and is a copy all the same."""
+
+    def test_every_kind_of_call(self):
+        name = self.prints("""import Library.Core.Collections.Array;
+struct Matrix {
+	public f32[16] at = [0.0; 16];
+	public f32 trace() { return self.at[0] + self.at[5] + self.at[10] + self.at[15]; }
+	public Matrix times(Matrix other) {
+		Matrix made = Matrix();
+		for (i32 row = 0; row < 4; row += 1) {
+			for (i32 column = 0; column < 4; column += 1) {
+				f32 sum = 0.0;
+				for (i32 i = 0; i < 4; i += 1) { sum += self.at[row * 4 + i] * other.at[i * 4 + column]; }
+				made.at[row * 4 + column] = sum;
+			}
+		}
+		return made;
+	}
+	@mut public void add(Matrix other) { for (i32 i = 0; i < 16; i += 1) { self.at[i] += other.at[i]; self.at[0] = 7.0; } }
+	public Matrix operator +(Matrix other) { Matrix made = self; made.add(other); return made; }
+	public bool operator ==(Matrix other) { return self.at[0] == other.at[0]; }
+}
+struct Person { public string name = ""; public i64 age = 0; public i64 height = 0; public string city = ""; }
+enum Shape { Box(Matrix matrix), Named(Person person), Empty }
+const Matrix ONE = Matrix([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+const u32[64] TABLE = [3; 64];
+interface IDraw { string draw(Person person, Matrix matrix); }
+class Pen implements IDraw {
+	Person last = Person();
+	public Matrix kept = ONE;
+	public string draw(Person person, Matrix matrix) { self.last = person; self.kept = matrix; return f"{person.name} {person.age} {matrix.trace()}"; }
+	public string again() { return self.draw(self.last, self.kept); }
+	public Pen() {}
+}
+class Loud extends Pen {
+	public Loud() { super(); }
+	public override string draw(Person person, Matrix matrix) { return super.draw(person, matrix) + "!"; }
+}
+f32 trace(Matrix m) { return m.trace(); }
+f32 through(Matrix m) { return trace(m) + trace(m.times(m)); }
+Matrix same(Matrix m) { return m; }
+u32 color(u32[64] table, i32 i) { return table[i & 63]; }
+u32 row(u32[8][8] all, i32 y) { u32 sum = 0; for each in all[y & 7] { sum += each; } return sum + first(all[y & 7]); }
+u32 first(u32[8] row) { return row[0]; }
+f32 changed(Matrix a, f32 b) { return a.at[0] + b; }
+f32 bump(Matrix m) { return m.at[0]; }
+string who(Person person, string more = "?", Matrix matrix = ONE) { return person.name + more + f"{matrix.trace()}"; }
+Person older(Person person) { Person made = person; made.age += 1; made.name = made.name + "+"; return made; }
+Function<f32()> later(Matrix m) { return () => m.trace(); }
+T pass<T>(T value) { return value; }
+f32 apply(Function<f32(Matrix)> f, Matrix m) { return f(m); }
+string shape(Shape s) {
+	switch (s) {
+		case Shape.Box(matrix): return f"box {matrix.trace()}";
+		case Shape.Named(person): return person.name;
+		case Shape.Empty: return "none";
+	}
+}
+@requires(m.at[0] > 0.0) f32 checked(Matrix m) { return m.at[0]; }
+f32 throwing(Matrix m, i32 v) { if (v < 0) { throw FormatError("negative"); } return m.trace() + f32(v); }
+void main() {
+	Matrix m = ONE;
+	Console.print(f"{trace(m)} {through(m)} {trace(ONE)} {trace(same(m))} {trace(m + m)} {m == ONE}");
+	m.add(m);
+	Console.print(f"{m.at[0]} {m.at[1]} {m.at[5]} {m.at[15]}");
+	u32[64] table = TABLE; table[5] = 9;
+	u32[8][8] rows = [[1, 2, 3, 4, 5, 6, 7, 8]; 8];
+	Console.print(f"{color(table, 5)} {color(TABLE, 5)} {color([4; 64], 1)} {row(rows, 3)} {first(rows[2])}");
+	Person ann = Person("Ann", 30, 170, "Bern");
+	Pen pen = Loud(); IDraw draw = pen;
+	Console.print(f"{pen.draw(ann, m)} {draw.draw(older(ann), ONE)} {pen.again()}");
+	Console.print(f"{who(ann)} {who(ann, "!")} {who(older(older(ann)), matrix = m)}");
+	Vector<Matrix> all = [m, ONE]; all[1] = m; all.push(ONE);
+	Console.print(f"{all[1].trace()} {trace(all[2])} {trace(pen.kept)} {later(m)()} {trace(pass(m))} {apply(trace, m)} {apply((Matrix x) => x.trace() * 2.0, m)}");
+	Console.print(f"{shape(Shape.Box(m))} {shape(Shape.Named(ann))} {shape(Shape.Empty)} {checked(m)}");
+	Map<string, Person> people = {"a": ann}; people["b"] = older(ann);
+	Person? found = people["b"]; if (found != null) { Console.print(f"{found.name} {people.length}"); }
+	try { Console.print(f"{throwing(m, 1)}"); Console.print(f"{throwing(m, -1)}"); } catch (IError e) { Console.print("caught"); }
+}
+""", [
+            "4 8 4 4 13 true", "7 0 2 2", "9 3 4 37 1", "Ann 30 13! Ann+ 31 4! Ann+ 31 4!", "Ann?4 Ann!4 Ann++?13",
+            "13 4 4 13 13 13 26", "box 13 Ann none 7", "Ann+ 2", "14", "caught"])
+        code = self.code(name)
+        for part in ("__trace(&m);", f"__trace(&{name}__Main__ONE);", f"__color(&{name}__Main__TABLE, 5);"):
+            with self.subTest(part=part):
+                self.assertIn(part, code)
+
+    def test_a_variable_that_the_call_changes_is_copied(self):
+        self.prints("""import Library.Core.Collections.Array;
+struct Matrix {
+	public f32[16] at = [0.0; 16];
+	@mut public f32 bump() { self.at[0] += 1.0; return self.at[0]; }
+	public f32 first() { return self.at[0]; }
+	public f32 after(Function<void()> change) { change(); return self.at[0]; }
+}
+class Box {
+	public Matrix kept = Matrix();
+	public Matrix[2] two = [Matrix(), Matrix()];
+	public Vector<Matrix> all = [Matrix()];
+	public f32 show(Matrix m) { self.kept.at[0] = 9.0; self.two[1].at[0] = 9.0; self.all.clear(); self.all.push(self.kept); return m.at[0]; }
+	public f32 run() { return self.show(self.kept) + self.show(self.two[1]); }
+	public f32 element() { self.all = [Matrix()]; f32 was = self.show(self.all[0]); return was; }
+	public Box() {}
+}
+f32 pair(Matrix m, f32 b) { return m.at[0] * 10.0 + b; }
+f32 other(f32 b, Matrix m) { return m.at[0] * 10.0 + b; }
+f32 call(Matrix m, Function<void()> change) { change(); return m.at[0]; }
+Matrix up(Matrix m) { Matrix made = m; made.at[0] = m.at[0] + 1.0; made.at[1] = m.at[0]; return made; }
+void main() {
+	Box box = Box();
+	Console.print(f"{box.run()} {box.element()}");
+	Matrix m = Matrix();
+	Console.print(f"{pair(m, m.bump())} {other(m.bump(), m)}");
+	Matrix c = Matrix();
+	Function<void()> change = () => { c.at[0] = 5.0; };
+	Console.print(f"{call(c, change)} {c.at[0]}");
+	c.at[0] = 0.0;
+	Console.print(f"{c.after(change)} {c.at[0]}");
+	m = up(m); m = up(up(m));
+	Console.print(f"{m.at[0]} {m.at[1]}");
+	Vector<Matrix> all = [m, m];
+	f32 sum = 0.0;
+	for each in all { sum += up(each).first(); }
+	Matrix[2] two = [m, c]; two[0] = up(two[0]); two[1] = up(two[0]);
+	Console.print(f"{sum} {two[0].first()} {two[1].at[1]} {(m.at[0] > 100.0 ? m : c).first()}");
+}
+""", ["9 0", "1 22", "0 5", "0 5", "5 4", "12 6 6 5"])
+
+    def test_a_field_that_the_call_changes_is_copied(self):
+        self.prints("""struct Matrix {
+	public f32[16] at = [0.0; 16];
+	public f32 first() { return self.at[0]; }
+	public f32 after(Shelf shelf) { shelf.empty(); return self.at[0]; }
+}
+struct Track { public string name = ""; public i64 plays = 0; public Matrix gain = Matrix(); }
+struct Scene { public i64 id = 0; public Matrix fixed = Matrix(); public Matrix moved = Matrix(); }
+interface IChange { void change(Shelf shelf); }
+class Mover implements IChange { public Mover() {} public void change(Shelf shelf) { shelf.scene.moved.at[0] = 7.0; } }
+class Box { public Matrix kept = Matrix(); public Box(f32 first) { self.kept.at[0] = first; } }
+class Shelf {
+	public Box box = Box(1.0);
+	public Scene scene = Scene();
+	public Track track = Track("Intro");
+	public Matrix still = Matrix();
+	public Shelf() { self.still.at[0] = 3.0; self.scene.fixed.at[0] = 4.0; }
+	public void empty() { self.box = Box(2.0); }
+	f32 replaced(Matrix m) { self.empty(); return m.at[0]; }
+	f32 swapped(Matrix m, IChange change) { change.change(self); return m.at[0]; }
+	string renamed(Track track) { self.track = Track("Outro" + f"{self.track.plays}", 5); return track.name; }
+	string named(Track track) { return track.name; }
+	public f32 run(IChange change) { return self.replaced(self.box.kept) + self.box.kept.after(self) * 10.0 + self.swapped(self.scene.moved, change) * 100.0; }
+	public f32 stay(IChange change) { return self.replaced(self.still) + self.swapped(self.scene.fixed, change) * 10.0 + self.still.first() * 100.0; }
+	public string names() { return self.renamed(self.track) + self.named(self.track) + self.renamed(self.track) + self.named(self.track); }
+}
+void main() {
+	Shelf shelf = Shelf();
+	Console.print(f"{shelf.run(Mover())} {shelf.stay(Mover())} {shelf.names()}");
+}
+""", ["21 343 IntroOutro0Outro0Outro5"])
+
+    def test_members_that_generated_code_calls(self):
+        self.prints("""import Library.Core.Collections.Array;
+interface INamed { string named(i32 times); }
+struct Person implements INamed, IHashable {
+	public string name = ""; public i64 age = 0; public i64 height = 0; public string city = "";
+	public bool operator ==(Person other) { return self.age == other.age; }
+	public u64 hashCode() { return u64(self.age); }
+	public string toString() { return f"<{self.name}>"; }
+	public string named(i32 times) { return self.name + f"{times}"; }
+	public i64 operator [](i64 index) { return self.age * index; }
+	public i64 double { get { return self.age * 2; } }
+	public static Person of(string name) { return Person(name, 1, 2, ""); }
+}
+i64 ages(Vector<Person> all) { i64 sum = 0; for each in all { sum += each.age; } return sum; }
+string say(INamed named) { return named.named(3); }
+void main() {
+	Person ann = Person("Ann", 30, 170, "Bern");
+	Person bob = Person("Bob", 40, 180, "Bonn");
+	Vector<Person> all = [ann, bob, Person.of("Cid")];
+	Console.print(f"{all.contains(bob)} {all.indexOf(bob)} {ann == bob} {ann == ann} {ages(all)}");
+	Map<Person, i64> map = {ann: 1, bob: 2}; Person? key = ann; i64? two = map[bob];
+	Console.print(f"{map.has(ann)} {ann} {bob[3]} {ann.double} {say(ann)}");
+	if (key != null && two != null) { Console.print(f"{key.named(2)} {all.contains(key)} {two}"); }
+	INamed boxed = bob; Function<string(i32)> bound = ann.named; ann.name = "Eve";
+	Console.print(f"{boxed.named(4)} {bound(5)} {ann.named(6)}");
+	Set<Person> set = Set(); set.add(ann); set.add(bob); set.add(ann);
+	all.sortBy((Person a, Person b) => b.age - a.age);
+	Vector<string> names = all.map((Person each) => each.named(1));
+	Console.print(f"{set.length} {all[0].name} {names[0]} {names[2]}");
+}
+""", [
+            "true 1 false true 71", "true <Ann> 120 60 Ann3", "Ann2 true 2", "Bob4 Ann5 Eve6", "2 Bob Bob1 Cid1"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -317,6 +317,7 @@ irreducible parameter;
 @when(T, struct, array, above = 16)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
 	read = "(*{name})", address = "&{name}", made = "({type}[1]){{ {name} }}",
+	either = "({check} ? &{name} : ({type}[1]){{ {ret} }})",
 	payloadAssign = "arm__->p__{n} = *{name};")
 irreducible parameter;
 // `{lent}` is 1 if the function only calls what it is given here. Then a caller can have its lambda in its own frame.

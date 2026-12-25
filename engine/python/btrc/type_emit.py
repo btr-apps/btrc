@@ -91,9 +91,10 @@ class TypeWriter:
             return str(layout.type_layout(self.types, type.name)[slot.name == "align"])
         return {"value": value, "n": number}.get(slot.name, symbol)
 
-    def addressed(self, emit: Emit, named: str, type_name: str, value: str) -> str:
+    def addressed(self, emit: Emit, named: str, type_name: str, value: str, **given: str) -> str:
         """What the template of a parameter that gets an address has for reading it, or for giving it a value."""
-        return emit.named[named].fill(lambda slot: value if slot.name == "name" else self.type(type_name, slot.named))
+        given["name"] = value
+        return emit.named[named].fill(lambda slot: given.get(slot.name) or self.type(type_name, slot.named))
 
     def type_helper(self, name: str | None, type_name: str, number: str = "", offset: int = 0) -> str:
         """Fills a helper that is written for a type, or one of the type's own named templates. `number` is the place of
