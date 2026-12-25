@@ -8,13 +8,13 @@ import Library.Crypto.X509Key;
 /// A certificate chain and the private key of its first certificate, checked to belong together.
 public struct X509Identity {
 	/// The chain as DER: the identity's own certificate first, then each issuer.
-	public const Vector<MemoryRange<u8>> chainDER;
+	public const Vector<const MemoryRange<u8>> chainDER;
 	/// The private key of `chainDER[0]`.
 	public const X509PrivateKey privateKey;
 
 	/// Throws `InvalidKeyError` if `privateKey` isn't the key of the first certificate, and `FormatError` for a chain that is empty or
 	/// whose first certificate can't be read.
-	public X509Identity(Vector<MemoryRange<u8>> chainDER, X509PrivateKey privateKey) {
+	public X509Identity(Vector<const MemoryRange<u8>> chainDER, X509PrivateKey privateKey) {
 		if (chainDER.isEmpty) {
 			throw FormatError("an identity needs at least one certificate");
 		}
@@ -27,7 +27,7 @@ public struct X509Identity {
 
 	/// Reads the `CERTIFICATE` blocks of `chainPEM`, own certificate first, and the private key in `privateKeyPEM`.
 	public static X509Identity fromPEM(string chainPEM, string privateKeyPEM) {
-		Vector<MemoryRange<u8>> chain = Vector<MemoryRange<u8>>();
+		Vector<const MemoryRange<u8>> chain = Vector<const MemoryRange<u8>>();
 		for certificate in X509Certificate.parsePEMBundle(chainPEM) {
 			chain.push(certificate.rawDER);
 		}

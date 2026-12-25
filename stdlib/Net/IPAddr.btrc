@@ -38,7 +38,7 @@ public struct IPv4Addr implements IFormattable, IHashable {
 	}
 
 	/// Reads the 4 bytes at `offset` in network order.
-	public static IPv4Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+	public static IPv4Addr fromBytes(const MemoryRange<u8> bytes, i64 offset = 0) {
 		return IPv4Addr(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
 	}
 
@@ -110,7 +110,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 	}
 
 	/// Reads the 16 bytes at `offset` in network order.
-	public static IPv6Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+	public static IPv6Addr fromBytes(const MemoryRange<u8> bytes, i64 offset = 0) {
 		u64 hi = Bytes.readU64BE(bytes, offset);
 		u64 lo = Bytes.readU64BE(bytes, offset + 8);
 		return IPv6Addr(u16(hi >> 48), u16((hi >> 32) & 0xFFFF), u16((hi >> 16) & 0xFFFF), u16(hi & 0xFFFF), u16(lo >> 48), u16((lo >> 32) & 0xFFFF), u16((lo >> 16) & 0xFFFF), u16(lo & 0xFFFF));

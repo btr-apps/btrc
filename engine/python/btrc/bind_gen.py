@@ -347,7 +347,7 @@ def job_of(run, root: str, entry: dict, target: str, inputs: tuple[list, list, s
             "inside": root if run.fetched(root) else ""}
 
 
-def bind_entry(run, root: str, host: str, entry_json: str):
+def bind_entry(run, root: str, _, host: str, entry_json: str):
     """Query generator executing one `[[native.bindings]]` entry in parallel on `Pool`."""
     entry = json.loads(entry_json)
     mod_name = entry["module"]
@@ -471,3 +471,6 @@ def link_flags(run):
     made = yield [("bind entry", root, *each) for root, one in (own, *others)
                   for path, each in one["entries"].items() if root == run.package or path in reach]
     return dedup_link_flags(each.get("link_flags", ()) for each in made)
+
+
+RULES = {"bindings": bindings, "bind entry": bind_entry, "link flags": link_flags}

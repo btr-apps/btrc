@@ -118,7 +118,7 @@ void writeWinStdStream(i32 fd, string text, string op) {
 }
 
 /// Writes a part of `bytes`, which has at least one, to a file or a pipe, and returns how many.
-@send i64 writeWinBytes(WinPseudoHandle h, MemoryRange<u8> bytes, string op) {
+@send i64 writeWinBytes(WinPseudoHandle h, const MemoryRange<u8> bytes, string op) {
 	i64 wrote = i64(WriteFile(h, bytes.sliceTo(Math.min(bytes.length, WIN_STDIO_MAX_CHUNK)), null));
 	if (wrote == 0) {
 		throw PlatformError(op, kind = ErrorKind.Other, detail = "a standard stream took no bytes");
@@ -128,7 +128,7 @@ void writeWinStdStream(i32 fd, string text, string op) {
 
 /// Writes a part of `data`, which has at least one byte, to standard output, and returns how many. A console shows the bytes as text,
 /// and what is no UTF-8 as U+FFFD.
-@send i64 platformStdioWrite(MemoryRange<u8> data) {
+@send i64 platformStdioWrite(const MemoryRange<u8> data) {
 	string op = "StdioStream.write";
 	WinPseudoHandle? h = winStdHandleForFd(WIN_STDOUT_FD);
 	if (h == null) {
