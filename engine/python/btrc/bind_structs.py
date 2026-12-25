@@ -57,7 +57,8 @@ class Structs:
         if not made and (inner := self.struct(ref)) is not None:
             made = inner["name"]
         c_type = made and in_c(self.conv, self.unit, declared, {}, partial(self.cls.surf.part, "module"))
-        return {"name": name, "btrc": safe_ident(name, self.cls.reserved), "type": made, "c-type": c_type} if made else None
+        return {"name": name, "btrc": safe_ident(name, self.cls.reserved), "type": made,
+                "c-type": c_type} if made else None
 
     def of_function(self, fn, said: dict[str, str]) -> None:
         for name, declared in [("", fn.result), *((each.name, each.type) for each in fn.params)]:

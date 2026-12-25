@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, effects, layout, lengths, lowering, parts
+from . import arguments, closures, layout, lengths, lowering, parts, promises
 from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -432,7 +432,7 @@ class Checker(Flow):
                         self.commit_matches(core, index, value)
                     elif isinstance(value, tuple):  # code, or an expression that follows code
                         if self.contracts and (parameter.has("body") or (constructor and index in feature.defaulted)):
-                            effects.check_contracts(self, value if parameter.has("body") else None)
+                            promises.check_contracts(self, value if parameter.has("body") else None)
                         self.commit_code(core, index, parameter, value, sides)
         finally:
             if feature.scoped:

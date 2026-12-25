@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
+from . import captures, elements, layout, ownership, promises, workgroups
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import ends, every, marked, steps, within
 from .inference import Core
@@ -45,7 +45,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
-        effects.check_handles(checker, declaration)
+        promises.check_handles(checker, declaration)
     for n in every(declaration):
         if (st := checker.language.setters.get(n.feature.name)) is not None and not any(
                 p.takes == "Function" for p in st.parameters):
@@ -327,7 +327,7 @@ def keeps(checker: Checker, word: Word, own: tuple, base: tuple) -> None:
     """Checks that a method promises what the one that it replaces does. Each has the type that declares it first."""
     checker.replaced.append((base, own))
     both = word, own[1], base[1], base[0].word
-    effects.check_override(checker.language, *both)
+    promises.check_override(checker.language, *both)
     ownership.check_override(checker.language, *both)
     check_range_override(*both)
 
