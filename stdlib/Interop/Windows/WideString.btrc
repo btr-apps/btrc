@@ -66,7 +66,7 @@ public string readWideText(Function<u32(MemoryRange<u16>)> write) {
 }
 
 /// The text of `wide` up to its first NUL, or all of it.
-@send public string wideToUTF8(MemoryRange<u16> wide) {
+@send public string wideToUTF8(const MemoryRange<u16> wide) {
 	ByteWriter out = ByteWriter(wide.length);
 	i64 i = 0;
 	while (i < wide.length && wide[i] != 0) {

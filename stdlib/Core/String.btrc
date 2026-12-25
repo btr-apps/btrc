@@ -116,7 +116,7 @@ public class string implements IFormattable, IHashable {
 
 	/// Copies the first `length` bytes, or all of them, into a string. Throws `EncodingError` if they are no UTF-8:
 	/// `UTF8.decodeLossy` takes any bytes, and `fromSystemBytes` is for names from the system.
-	@ui public static string fromBytes(MemoryRange<u8> bytes, i64? length = null) {
+	@ui public static string fromBytes(const MemoryRange<u8> bytes, i64? length = null) {
 		string text = string.copyOf(bytes, length);
 		i64? broken = UTF8.firstBroken(text);
 		if (broken != null) {
@@ -132,12 +132,12 @@ public class string implements IFormattable, IHashable {
 	/// given back to the system, and printing sends the bytes as they are. JSON, TOML and UTF-16 get U+FFFD for each
 	/// broken part, so a name read back from them may be another one. To show the name, use
 	/// `UTF8.decodeLossy(name.toBytes())`.
-	@ui public static string fromSystemBytes(MemoryRange<u8> bytes, i64? length = null) {
+	@ui public static string fromSystemBytes(const MemoryRange<u8> bytes, i64? length = null) {
 		return string.copyOf(bytes, length);
 	}
 
 	/// Copies bytes without a look at them, for `Core` itself where they come from a string or were checked before.
-	@ui static string copyOf(MemoryRange<u8> bytes, i64? length = null) {
+	@ui static string copyOf(const MemoryRange<u8> bytes, i64? length = null) {
 		i64 n = length || bytes.length;
 		if (n < 0 || n > bytes.length) {
 			throw IndexError(n, bytes.length);

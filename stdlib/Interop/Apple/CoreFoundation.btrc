@@ -18,7 +18,7 @@ public i64 cfStringLength(CFString value) {
 }
 
 /// Creates an RC-managed `CFData` copying bytes from `bytes`.
-public CFData createCFData(MemoryRange<u8> bytes) {
+public CFData createCFData(const MemoryRange<u8> bytes) {
 	CFData? created = CFDataCreate(null, bytes);
 	if (created == null) {
 		throw PlatformError("CFDataCreate", -1);

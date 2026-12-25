@@ -152,9 +152,9 @@ public class GPUCommandBuffer implements IIterable<GPUCommand> {
 	}
 
 	/// The push constants that a command names by `index`.
-	PushPayload pushPayloadAt(i32 index) {
+	MemoryRange<u8> pushConstantsAt(i32 index) {
 		PushPlace place = self.list.pushes[i64(index)];
-		return PushPayload(self.list.pushBytes, place.offset, place.length);
+		return self.list.pushBytes.subrange(place.offset, place.length);
 	}
 }
 

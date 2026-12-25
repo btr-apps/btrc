@@ -197,12 +197,17 @@ class Name implements IHashable {
             "    i64 sum = 0; twice((n) => { sum += n; }); Console.print(sum);",
             "    later.add(() => slowly()); through(later, () => slowly());",  # only kept
             "});",
+            "click(slowlyNot);",
             "calm();",
-            before=before + '@noThrow void calm() { quietly(() => { throw StateError("no"); }); }\n\n', corpus="Gallery")
+            before=before + "void slowlyNot() {}\n" + '@noThrow void calm() { quietly(() => { throw StateError("no"); }); }\n\n', corpus="Gallery")
         reached = "reached 'blocks:threadWait' via"
         advice = "let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once"
         for code, expected in (
                 ("@ui void f() { run(() => slowly()); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                ("void f() { click(slowly); }", f"closure in 'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                ("void f(IRun one) { click(one.go); }\ninterface IRun { void go(); }\n"
+                 "class Slow implements IRun { public Slow() {} public void go() { slowly(); } }",
+                 f"closure in 'f' forbids 'blocks', {reached} f > IRun.go > Slow.go > slowly > Clock.waitMillis: {advice}"),
                 ("@ui void f() { run(slowly); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
                 ("@ui void f() { twice((n) => slowly()); }",
                  f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
@@ -222,6 +227,16 @@ class Name implements IHashable {
                 workspace = self.workspace("Gallery")
                 workspace.write("Program.btrc", f"{before}{code}\nvoid main() {{}}\n")
                 self.assertEqual([each.partition(" error E0136: ")[2] for each in workspace.build().diagnostics], [expected])
+
+    def test_a_generic_function_that_nothing_uses_can_use_a_list_or_a_set(self):
+        self.prints(["1"], "Console.print(1);", before="""
+            class Chosen {
+                private Set<u64> keys = Set<u64>();
+                public Chosen() {}
+                public bool has<T>(T _key, u64 number) { return self.keys.has(number); }
+            }
+            @ui Function<bool()> asks<T>(Chosen chosen, T key) { return () => chosen.has(key, 3); }
+            """, corpus="Gallery")
 
     def test_override_and_interface_effect_subtyping(self):
         # Valid covariant overrides: adding @noThrow, strengthening @alloc(arena) -> @alloc(none), dropping @blocking.

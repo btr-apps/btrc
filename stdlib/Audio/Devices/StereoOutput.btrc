@@ -35,8 +35,8 @@ const i64 MONO_FRAMES = 256;
 /// while the others stay silent. A mono output gets the mean of both sides.
 public class StereoOutput implements IAudioCallback {
 	private const IStereoSource source;
-	private const MemoryRange<f32> left = MemoryRange.allocate<f32>(MONO_FRAMES);
-	private const MemoryRange<f32> right = MemoryRange.allocate<f32>(MONO_FRAMES);
+	private MemoryRange<f32> left = MemoryRange.allocate<f32>(MONO_FRAMES);
+	private MemoryRange<f32> right = MemoryRange.allocate<f32>(MONO_FRAMES);
 
 	public StereoOutput(@exclusive IStereoSource source) {
 		self.source = source;

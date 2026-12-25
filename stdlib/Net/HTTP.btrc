@@ -322,7 +322,7 @@ public class HTTPCodec {
 	}
 
 	/// Encodes `body` using RFC 9112 chunked transfer coding with chunks up to `chunkSize` bytes.
-	public static MemoryRange<u8> encodeChunked(MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
+	public static MemoryRange<u8> encodeChunked(const MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
 		i64 step = chunkSize > 0 ? chunkSize : DEFAULT_CHUNK_SIZE;
 		ByteWriter out = ByteWriter(body.length + 32);
 		i64 offset = 0;
@@ -349,7 +349,7 @@ public class HTTPCodec {
 
 	/// Writes a whole message. The body decides how it is framed: a `Transfer-Encoding` or `Content-Length` of the caller has to agree with it.
 	/// With `sendsBody` off, as for the answer to HEAD, the headers may speak of a body that isn't there.
-	private static MemoryRange<u8> encodeMessage(string startLine, HTTPHeaders headers, MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
+	private static MemoryRange<u8> encodeMessage(string startLine, HTTPHeaders headers, const MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		bool hasCoding = headers.has("Transfer-Encoding");
 		if (hasCoding) {

@@ -323,7 +323,9 @@ public class TileStore extends TransientMemory {
 		} catch (IError ignored) {}
 	}
 
-	@noThrow private void closeInternal() {
+	/// Frees the tiles and the upload memory once the GPU is done with them. A tile that a worker is making is dropped when
+	/// it's done, and what the worker writes into stays there until then. This doesn't wait for either.
+	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.clear();
@@ -332,13 +334,7 @@ public class TileStore extends TransientMemory {
 		}
 	}
 
-	/// Frees the tiles and the upload memory once the GPU is done with them. A tile that a worker is making is dropped when
-	/// it's done, and what the worker writes into stays there until then. This doesn't wait for either.
-	@closes @noThrow public void close() {
-		self.closeInternal();
-	}
-
 	~TileStore() {
-		self.closeInternal();
+		self.close();
 	}
 }

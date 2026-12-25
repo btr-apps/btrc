@@ -102,7 +102,7 @@ class PlatformFileHandle {
 		return 0;
 	}
 
-	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+	i64 writeAt(i64 offset, const MemoryRange<u8> data) {
 		while (!data.isEmpty) {
 			try {
 				return self.fd.pwriteBytes(data, offset);
@@ -115,7 +115,7 @@ class PlatformFileHandle {
 		return 0;
 	}
 
-	i64 write(MemoryRange<u8> data) {
+	i64 write(const MemoryRange<u8> data) {
 		while (!data.isEmpty) {
 			try {
 				return self.fd.writeBytes(data);
