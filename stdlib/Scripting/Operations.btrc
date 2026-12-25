@@ -264,30 +264,22 @@ class ScriptOperations {
 		bool isSwapped = said == ScriptOpcode.Gt || said == ScriptOpcode.Ge;
 		bool holds = false;
 		switch (code.op) {
-			case CodeOp.Equal:
+			case CodeOp.Equal, CodeOp.JumpIfEqual:
 				holds = self.equal(x, y);
-			case CodeOp.NotEqual:
+			case CodeOp.NotEqual, CodeOp.JumpUnlessEqual:
 				holds = !self.equal(x, y);
-			case CodeOp.Less:
+			case CodeOp.Less, CodeOp.JumpIfLess:
 				holds = self.isOrdered(x, y, false, isSwapped);
-			case CodeOp.LessEqual:
+			case CodeOp.LessEqual, CodeOp.JumpIfLessEqual:
 				holds = self.isOrdered(x, y, true, isSwapped);
 			case CodeOp.JumpIfTrue:
 				holds = self.isTrue(x);
 			case CodeOp.JumpIfFalse:
 				holds = !self.isTrue(x);
-			case CodeOp.JumpIfLess:
-				holds = self.isOrdered(x, y, false, isSwapped);
 			case CodeOp.JumpUnlessLess:
 				holds = !self.isOrdered(x, y, false, isSwapped);
-			case CodeOp.JumpIfLessEqual:
-				holds = self.isOrdered(x, y, true, isSwapped);
 			case CodeOp.JumpUnlessLessEqual:
 				holds = !self.isOrdered(x, y, true, isSwapped);
-			case CodeOp.JumpIfEqual:
-				holds = self.equal(x, y);
-			case CodeOp.JumpUnlessEqual:
-				holds = !self.equal(x, y);
 			case CodeOp.JumpIfEqualInt:
 				holds = self.equal(x, Slot.ofInt(code.short));
 			case CodeOp.JumpUnlessEqualInt:

@@ -82,7 +82,7 @@ struct ModelBytes {
 		if (shape.length == 0) {
 			throw FormatError(f"{what} is a single value without dimensions, which a Tensor can't hold");
 		}
-		var (count, strides) = Tensor.checkedLayout(shape);
+		var (count, _) = Tensor.checkedLayout(shape);
 		if (dtype == DType.Q8_0) {
 			return Quantization.dequantizeQ8_0(self.read(offset, dtypeStorageBytes(dtype, count)), shape);
 		}
@@ -91,6 +91,6 @@ struct ModelBytes {
 		}
 		MemoryRange<f32> values = MemoryRange.allocate<f32>(count);
 		self.loadScalars(dtype, offset, values);
-		return Tensor(shape, strides, values, count);
+		return Tensor(shape, values);
 	}
 }

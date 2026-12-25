@@ -22,12 +22,6 @@ struct WinEntry {
 	const string name;
 	const bool isFolder;
 	const bool isLink;
-
-	WinEntry(string name, bool isFolder, bool isLink) {
-		self.name = name;
-		self.isFolder = isFolder;
-		self.isLink = isLink;
-	}
 }
 
 /// An open folder. What is in it is listed, opened and removed through the folder itself and never by a path. So it doesn't matter
@@ -474,7 +468,7 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 			while (chunk != null) {
 				i64 written = 0;
 				while (written < chunk.length) {
-					written += file.write(chunk.slice(written, chunk.length - written));
+					written += file.write(chunk.sliceFrom(written));
 				}
 				chunk = next();
 			}

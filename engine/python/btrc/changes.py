@@ -212,7 +212,7 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
         named(types, each.type) | (isinstance(each, Core) and element(types, each) or set()) for each in changed))
     for p_i, _ in node.feature.assigns:
         if isinstance(place := node.values[p_i], Core):
-            root = variable(place, True) or layout.root_value_local(types, place)
+            root = layout.root(types, place)
             if (root is None or root.by_ref) and (parts := element(types, place)) is not None:
                 names |= parts | named(types, place.type)
             elif root is None or root.by_ref:

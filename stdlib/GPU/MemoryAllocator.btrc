@@ -71,7 +71,7 @@
 //!     class VkBlocks implements IGpuBlockSource {
 //!         public bool openBlock(i32 block, i32 kind, i64 bytes) {
 //!             if (self.deviceIsLost) { throw StateError("the Vulkan device was lost"); }
-//!             VkDeviceMemory? made = tryAllocateVkMemory(self.device, u32(kind), bytes);   // null if that heap is full
+//!             VkDeviceMemory? made = ... vkAllocateMemory, or null if that heap is full ...
 //!             self.memory[i64(block)] = made;
 //!             ... vkMapMemory for all of it, if the type is host visible ...
 //!             return made != null;
@@ -149,14 +149,6 @@ public struct GpuPlacement {
 	public const i64 offset;
 	/// How many bytes it has.
 	public const i64 size;
-
-	@inline @noThrow GpuPlacement(i32 piece, u32 use, i32 block, i64 offset, i64 size) {
-		self.piece = piece;
-		self.use = use;
-		self.block = block;
-		self.offset = offset;
-		self.size = size;
-	}
 
 	/// Whether the resource has memory of its own, which the backend takes from the device together with the resource
 	/// and gives back after `free`.

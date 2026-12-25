@@ -190,10 +190,15 @@ Vector<string> posixBuildArgv(string program, string path, Vector<string> args) 
 	return argv;
 }
 
+/// The child's end of `pipe`, or the stream of this program when there is none.
+ChildStream sharedOr(PlatformChildPipe? pipe) {
+	return pipe == null ? ChildStream.Shared : ChildStream.Descriptor(pipe.childFd());
+}
+
 /// With `input` and `output` the child gets their ends in place of the two streams of this program.
 PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
 	string path = posixProgramPath(program, cwd);
-	ChildStreams streams = ChildStreams(input?.childFd() || SHARED_STREAM, output?.childFd() || SHARED_STREAM, SHARED_STREAM);
+	ChildStreams streams = ChildStreams(sharedOr(input), sharedOr(output), ChildStream.Shared);
 	i32 pid = startPosixChild(path, posixBuildArgv(program, path, args), posixChildEnv(env, inheritEnv), cwd, streams);
 	input?.closeChildEnd();
 	output?.closeChildEnd();
@@ -363,8 +368,13 @@ class PosixRun {
 	void start(string path) {
 		Vector<string> argv = posixBuildArgv(self.run.program, path, self.run.args);
 		Vector<string> envp = posixChildEnv(self.run.env, self.run.inheritEnv);
-		i32 childInput = self.input?.childFd() || (self.run.shareStdin ? SHARED_STREAM : NO_INPUT);
-		self.pid = startPosixChild(path, argv, envp, self.run.cwd, ChildStreams(childInput, self.output.childFd(), self.errors.childFd()));
+		PosixInputWriter? writer = self.input;
+		ChildStream childInput = self.run.shareStdin ? ChildStream.Shared : ChildStream.Empty;
+		if (writer != null) {
+			childInput = ChildStream.Descriptor(writer.childFd());
+		}
+		ChildStreams streams = ChildStreams(childInput, ChildStream.Descriptor(self.output.childFd()), ChildStream.Descriptor(self.errors.childFd()));
+		self.pid = startPosixChild(path, argv, envp, self.run.cwd, streams);
 		self.output.watch(self.mux);
 		self.errors.watch(self.mux);
 		self.input?.watch(self.mux);
@@ -381,15 +391,19 @@ class PosixRun {
 			if (left == 0) {
 				throw self.run.timedOut(i32(ETIMEDOUT()));
 			}
-			var (ready, isBroken) = self.mux.waitOne(left);
-			if (ready == CHILD_ENDED) {
-				self.hasEnded = true;
-			} else if (ready == outputFd) {
-				self.output.step(self.run, self.mux);
-			} else if (ready == errorsFd) {
-				self.errors.step(self.run, self.mux);
-			} else if (ready != NOTHING_READY) {
-				self.input?.step(self.mux, isBroken);
+			switch (self.mux.waitOne(left)) {
+				case ProcessEvent.Nothing:
+					break;
+				case ProcessEvent.ChildEnded:
+					self.hasEnded = true;
+				case ProcessEvent.PipeReady(fd, isBroken):
+					if (fd == outputFd) {
+						self.output.step(self.run, self.mux);
+					} else if (fd == errorsFd) {
+						self.errors.step(self.run, self.mux);
+					} else {
+						self.input?.step(self.mux, isBroken);
+					}
 			}
 		}
 		i32 ended = self.pid;
@@ -407,8 +421,12 @@ class PosixRun {
 		i64 deadline = Clock.monotonicNanos() + CHILD_END_NANOS;
 		i64 left = CHILD_END_NANOS;
 		while (!self.hasEnded && left > 0) {
-			var (ready, _) = self.mux.waitOne(left);
-			self.hasEnded = ready == CHILD_ENDED;
+			switch (self.mux.waitOne(left)) {
+				case ProcessEvent.ChildEnded:
+					self.hasEnded = true;
+				default:
+					break;
+			}
 			left = deadline - Clock.monotonicNanos();
 		}
 		if (self.hasEnded) {
