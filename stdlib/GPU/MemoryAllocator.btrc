@@ -173,8 +173,6 @@ public struct GpuMemoryUse {
 	/// The size of the largest free piece, or up to a sixteenth less.
 	public i64 largestFreeBytes = 0;
 
-	@inline @noThrow public GpuMemoryUse() {}
-
 	/// Bytes that were taken from the device and hold nothing. If this is large and `largestFreeBytes` is small, the
 	/// free memory is in pieces.
 	@inline @realtime public i64 wastedBytes { get => self.reservedBytes - self.usedBytes; }
@@ -185,32 +183,19 @@ enum PieceState : u8 { Unused = 0, Free = 1, Empty = 2, Linear = 3, Optimal = 4 
 
 /// A part of a block, free or with one resource in it. Pieces name each other by number, and 0 is none.
 struct MemoryPiece {
-	i64 offset;
-	i64 size;
 	i32 block;
 	i32 kind;
+	i64 offset;
+	i64 size;
 	// The neighbours in the block. Two free pieces are never neighbours.
-	i32 before;
-	i32 after;
+	i32 before = 0;
+	i32 after = 0;
 	// The neighbours in the list of its size class, or the next unused piece.
-	i32 previous;
-	i32 next;
+	i32 previous = 0;
+	i32 next = 0;
 	// Counts up when the piece gets or loses a resource, so that an old placement is refused.
-	u32 use;
-	PieceState state;
-
-	@inline @noThrow MemoryPiece(i32 block, i32 kind, i64 offset, i64 size) {
-		self.block = block;
-		self.kind = kind;
-		self.offset = offset;
-		self.size = size;
-		self.before = 0;
-		self.after = 0;
-		self.previous = 0;
-		self.next = 0;
-		self.use = 0;
-		self.state = PieceState.Free;
-	}
+	u32 use = 0;
+	PieceState state = PieceState.Free;
 }
 
 /// Places resources in blocks of device memory. See the module's text for how a backend uses it.
@@ -437,9 +422,7 @@ public class GpuMemoryAllocator {
 		use.blocks += 1;
 		use.reservedBytes += bytes;
 		self.uses[i64(kind)] = use;
-		MemoryPiece whole = MemoryPiece(block, kind, 0, bytes);
-		whole.state = PieceState.Empty;
-		return self.newPiece(whole);
+		return self.newPiece(MemoryPiece(block, kind, 0, bytes, state = PieceState.Empty));
 	}
 
 	/// Closes the block that the piece `at`, which is in no list, is all of.
@@ -475,8 +458,8 @@ public class GpuMemoryAllocator {
 		// A piece of the size's own class can be large enough: the one that the same thing had before is.
 		i32 at = self.firstOf(kind, classOf(size));
 		for (i32 tries = 0; at != 0 && tries < CLOSE_FITS; tries += 1) {
-			i64 start = self.startIn(at, size, alignment, state);
-			if (start >= 0) {
+			i64? start = self.startIn(at, size, alignment, state);
+			if (start != null) {
 				return (at, start);
 			}
 			at = self.pieces[i64(at)].next;
@@ -484,21 +467,21 @@ public class GpuMemoryAllocator {
 		// In these classes every piece has `size` bytes, and in the second ones room to move the start and end too.
 		i64 padding = Math.max(alignment, self.granularity) - 1 + self.granularity - 1;
 		for (i64 need = size; need <= size + padding; need += Math.max(padding, 1)) {
-			i64 found = self.firstClass(kind, classOf(roundedToClass(need)));
-			if (found < 0) {
+			i64? found = self.firstClass(kind, classOf(roundedToClass(need)));
+			if (found == null) {
 				break;
 			}
 			at = self.firstOf(kind, found);
-			i64 start = self.startIn(at, size, alignment, state);
-			if (start >= 0) {
+			i64? start = self.startIn(at, size, alignment, state);
+			if (start != null) {
 				return (at, start);
 			}
 		}
 		return (0, 0);
 	}
 
-	/// Where `size` bytes start in the free piece `at`, or -1 if they don't fit.
-	private i64 startIn(i32 at, i64 size, i64 alignment, PieceState state) {
+	/// Where `size` bytes start in the free piece `at`, or null if they don't fit.
+	private i64? startIn(i32 at, i64 size, i64 alignment, PieceState state) {
 		MemoryPiece piece = self.pieces[i64(at)];
 		i64 start = alignedUp(piece.offset, alignment);
 		i64 page = self.granularity;
@@ -513,7 +496,7 @@ public class GpuMemoryAllocator {
 		if (page > 1 && piece.after != 0 && self.pieces[i64(piece.after)].state != state) {
 			end &= ~(page - 1);
 		}
-		return start <= end - size ? start : -1;
+		return start <= end - size ? start : null;
 	}
 
 	/// Puts `size` bytes at `start` into the free piece `at`, and makes free pieces of what is left on both sides.
@@ -523,9 +506,7 @@ public class GpuMemoryAllocator {
 			self.unlist(at);
 		}
 		if (start > piece.offset) {
-			MemoryPiece rest = MemoryPiece(piece.block, piece.kind, piece.offset, start - piece.offset);
-			rest.before = piece.before;
-			rest.after = at;
+			MemoryPiece rest = MemoryPiece(piece.block, piece.kind, piece.offset, start - piece.offset, before = piece.before, after = at);
 			i32 front = self.newPiece(rest);
 			self.setAfter(piece.before, front);
 			piece.before = front;
@@ -534,10 +515,7 @@ public class GpuMemoryAllocator {
 			self.list(front);
 		}
 		if (piece.size > size) {
-			MemoryPiece rest = MemoryPiece(piece.block, piece.kind, start + size, piece.size - size);
-			rest.before = at;
-			rest.after = piece.after;
-			i32 back = self.newPiece(rest);
+			i32 back = self.newPiece(MemoryPiece(piece.block, piece.kind, start + size, piece.size - size, before = at, after = piece.after));
 			self.setBefore(piece.after, back);
 			piece.after = back;
 			piece.size = size;
@@ -670,18 +648,18 @@ public class GpuMemoryAllocator {
 		return self.classFirst[i64(kind) * (CLASS_ROWS << CLASS_BITS) + sizeClass];
 	}
 
-	/// The first class from `from` on that has a piece, or -1.
-	private i64 firstClass(i32 kind, i64 from) {
+	/// The first class from `from` on that has a piece, or null.
+	private i64? firstClass(i32 kind, i64 from) {
 		i64 row = from >> CLASS_BITS;
 		if (row >= CLASS_ROWS) {
-			return -1;
+			return null;
 		}
 		i64 rows = i64(kind) * CLASS_ROWS;
 		u32 classes = self.classBits[rows + row] & (ROW_BITS << u32(from & CLASS_MASK));
 		if (classes == 0) {
 			u64 later = self.rowBits[i64(kind)] & (~u64(0) << u64(row + 1));
 			if (later == 0) {
-				return -1;
+				return null;
 			}
 			row = Bits.ctz64(later);
 			classes = self.classBits[rows + row];
@@ -705,8 +683,8 @@ public class GpuMemoryAllocator {
 			self.pieces[i64(piece.next)] = next;
 		}
 		self.classFirst[first] = at;
-		self.classBits[kind * CLASS_ROWS + row] = self.classBits[kind * CLASS_ROWS + row] | (u32(1) << u32(sizeClass & CLASS_MASK));
-		self.rowBits[kind] = self.rowBits[kind] | (u64(1) << u64(row));
+		self.classBits[kind * CLASS_ROWS + row] |= u32(1) << u32(sizeClass & CLASS_MASK);
+		self.rowBits[kind] |= u64(1) << u64(row);
 		GpuMemoryUse use = self.uses[kind];
 		use.freePieces += 1;
 		self.uses[kind] = use;
@@ -733,7 +711,7 @@ public class GpuMemoryAllocator {
 				u32 left = self.classBits[kind * CLASS_ROWS + row] & ~(u32(1) << u32(sizeClass & CLASS_MASK));
 				self.classBits[kind * CLASS_ROWS + row] = left;
 				if (left == 0) {
-					self.rowBits[kind] = self.rowBits[kind] & ~(u64(1) << u64(row));
+					self.rowBits[kind] &= ~(u64(1) << u64(row));
 				}
 			}
 		}

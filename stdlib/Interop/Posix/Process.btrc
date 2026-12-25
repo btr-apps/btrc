@@ -1,8 +1,7 @@
-//! Safe POSIX process, environment, and monotonic/wall clock helpers.
+//! Processes, the environment and the clocks of a process on POSIX systems.
 
 import Library.Core.Time.Duration;
 import Library.Interop.Posix.Raw;
-import Library.Interop.Posix.UptimeClock;
 
 const i64 HOST_NAME_BUF_BYTES = 256;
 
@@ -76,30 +75,4 @@ public void sendSignal(i32 targetPid, i32 signal) {
 @realtime public i64 clockNanos(i32 clock) {
 	var (_, now) = clock_gettime(clock);
 	return Math.satAdd(Math.satMul(now.tv_sec, NANOS_PER_SECOND), now.tv_nsec);
-}
-
-/// Nanoseconds on a clock that nobody can set, and that stands still while the machine sleeps.
-@realtime public i64 monotonicNanos() {
-	return clockNanos(uptimeClock());
-}
-
-/// Wall-clock timestamp in nanoseconds since the Unix epoch.
-@realtime public i64 wallNanos() {
-	return clockNanos(i32(CLOCK_REALTIME()));
-}
-
-/// Suspends the calling thread for at least `nanos` nanoseconds. A signal that interrupts it doesn't end the wait.
-public void sleepNanos(i64 nanos) {
-	i64 deadline = Math.satAdd(monotonicNanos(), nanos);
-	i64 left = nanos;
-	while (left > 0) {
-		try {
-			nanosleep(timespec(left / NANOS_PER_SECOND, left % NANOS_PER_SECOND));
-		} catch (PlatformError e) {
-			if (e.code != i32(EINTR())) {
-				throw e;
-			}
-		}
-		left = deadline - monotonicNanos();
-	}
 }

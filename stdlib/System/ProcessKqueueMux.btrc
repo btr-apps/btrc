@@ -81,16 +81,18 @@ class ProcessMux {
 		}
 	}
 
-	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention.
-	ProcessEvent waitOne(i64 nanos) {
+	/// Waits up to `nanos`, or without end if that's `null`, for one of them to need attention.
+	ProcessEvent waitOne(i64? nanos) {
 		if (self.hasChildEnded) {
 			self.hasChildEnded = false;
 			return ProcessEvent.ChildEnded;
 		}
-		self.time.tv_sec = nanos / NANOS_PER_SECOND;
-		self.time.tv_nsec = nanos % NANOS_PER_SECOND;
+		if (nanos != null) {
+			self.time.tv_sec = nanos / NANOS_PER_SECOND;
+			self.time.tv_nsec = nanos % NANOS_PER_SECOND;
+		}
 		try {
-			if (kqueueWait(self.queue.raw(), null, self.event, nanos < 0 ? null : self.time) == 0) {
+			if (kqueueWait(self.queue.raw(), null, self.event, nanos == null ? null : self.time) == 0) {
 				return ProcessEvent.Nothing;
 			}
 		} catch (PlatformError e) {

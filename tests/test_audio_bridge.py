@@ -21,7 +21,7 @@ from tests.test_audio_graph import _thread_sanitizer
 # two threads, and without any order for the memory around it, so that ThreadSanitizer sees each access that the bridge
 # itself doesn't put in order.
 BY_HAND = """
-import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.Concurrency.{AtomicSlot, Task};
 
 const f64 RATE = 48000.0;
 const i64 STEP_VALUES = 6;

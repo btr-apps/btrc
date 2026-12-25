@@ -48,7 +48,7 @@ SocketAddr decodeWinSockAddr(SOCKADDR_IN6 raw, i32 length) {
 
 /// As much of `data` as one call takes, whose length has 32 bits.
 MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
-	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
+	return data.length <= i64(I32_MAX) ? data : data.sliceTo(i64(I32_MAX));
 }
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.

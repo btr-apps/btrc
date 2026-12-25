@@ -30,14 +30,14 @@ symbols = [
 	"mkdir", "chmod",
 	"opendir", "fdopendir", "readdir",
 	"getenv", "setenv", "unsetenv",
-	"clock_gettime", "nanosleep",
+	"clock_gettime",
 	"posix_spawn", "posix_spawnp", "waitpid", "waitid", "kill",
 	"socket", "shutdown", "poll",
 	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND",
 	"EINTR", "ERANGE",
 	"SEEK_SET", "SEEK_CUR", "SEEK_END",
 	"S_IFMT", "S_IFDIR", "S_IFREG", "S_IFLNK",
-	"CLOCK_REALTIME", "WNOHANG", "P_PID", "WEXITED", "WNOWAIT",
+	"WNOHANG", "P_PID", "WEXITED", "WNOWAIT",
 	"STDIN_FILENO", "STDOUT_FILENO", "STDERR_FILENO",
 ]
 
@@ -89,8 +89,6 @@ parameters = { arg1 = "out" }
 status = "none"
 realtime = true
 parameters = { arg1 = "out" }
-[native.bindings.overrides.nanosleep.parameters]
-arg1 = "null"
 
 [native.bindings.overrides.poll.parameters]
 arg0 = "buffer:arg1"
@@ -101,21 +99,6 @@ os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/eventfd.h", "sys/epoll.h", "sys/random.h"]
 symbols = ["eventfd", "EFD_NONBLOCK", "EFD_CLOEXEC", "epoll_create1", "EPOLL_CLOEXEC", "getrandom"]
-
-# The clock that stands still while the machine sleeps.
-[[native.bindings]]
-module = "Library.Interop.Posix.RawClock"
-os = ["macos", "ios", "ipados"]
-conventions = "posix"
-sdk-header = ["time.h"]
-symbols = ["CLOCK_UPTIME_RAW"]
-
-[[native.bindings]]
-module = "Library.Interop.Posix.RawClock"
-os = ["linux", "android"]
-conventions = "posix"
-sdk-header = ["time.h"]
-symbols = ["CLOCK_MONOTONIC"]
 
 # File metadata. Two of the fields have other names on Apple's systems: see StatFields.
 [[native.bindings]]
@@ -165,13 +148,3 @@ file = "StatFieldsApple.btrc"
 module = "Library.Interop.Posix.StatFields"
 os = ["linux", "android"]
 file = "StatFieldsLinux.btrc"
-
-[[platform.modules]]
-module = "Library.Interop.Posix.UptimeClock"
-os = ["macos", "ios", "ipados"]
-file = "UptimeClockApple.btrc"
-
-[[platform.modules]]
-module = "Library.Interop.Posix.UptimeClock"
-os = ["linux", "android"]
-file = "UptimeClockLinux.btrc"

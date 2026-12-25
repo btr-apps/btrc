@@ -310,7 +310,7 @@ class WinInputWriter {
 			if (self.sent >= self.data.length) {
 				self.transfer.close();
 			} else if (self.transfer.event() == null) {
-				self.transfer.start(self.data.slice(self.sent, Math.min(WIN_PIPE_BYTES, self.data.length - self.sent)));
+				self.transfer.start(self.data.subrange(self.sent, Math.min(WIN_PIPE_BYTES, self.data.length - self.sent)));
 			}
 		} catch (PlatformError ignored) {
 			self.transfer.close();

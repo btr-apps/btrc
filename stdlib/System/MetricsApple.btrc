@@ -1,13 +1,13 @@
 //! Memory and CPU time of this process on Apple systems.
 
 import Library.System.PosixMetrics;
+import Library.System.ProcessMetrics;
 import Library.System.RawMachTask;
 
 /// `task_info` counts in units of four bytes.
 const i64 MACH_INFO_UNIT_BYTES = 4;
 
-/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds.
-(i64, i64, i64) platformProcessUsage() {
+ProcessUsage? platformProcessUsage() {
 	mach_task_basic_info_data_t info = mach_task_basic_info_data_t();
 	u32 task = task_self_trap();
 	try {
@@ -15,5 +15,5 @@ const i64 MACH_INFO_UNIT_BYTES = 4;
 	} finally {
 		mach_port_deallocate(task, task);
 	}
-	return (i64(info.resident_size), i64(info.resident_size_max), posixCpuNanos());
+	return ProcessUsage(i64(info.resident_size), i64(info.resident_size_max), posixCpuNanos());
 }

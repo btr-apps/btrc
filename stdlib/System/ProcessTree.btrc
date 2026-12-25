@@ -1,6 +1,5 @@
 //! Ends a child together with what it started. Only a run that has reached a limit needs this, and only such a run pays for it.
 
-import Library.Core.Time.Duration;
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.Core.Time.Clock;

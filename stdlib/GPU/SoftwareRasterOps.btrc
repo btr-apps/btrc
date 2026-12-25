@@ -9,8 +9,6 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Collections.Handle;
-import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -20,9 +18,8 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareTexOps;
 
 const u32 PACKED_10_MASK = 1023;
-const i32 I8_SIGN_BIT = 128;
-const i32 I8_SIGN_SUB = 256;
-const u16 SW_RESTART_U16 = 0xFFFF;
+/// The index that ends a strip, with 16 bits and with 32.
+const u32 SW_RESTART_U16 = 0xFFFF;
 const u32 SW_RESTART_U32 = 0xFFFFFFFF;
 const i32 SW_STENCIL_BYTE_MAX = 255;
 
@@ -121,7 +118,7 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 
 /// Whether a format's colors go from 0 to 1.
 @realtime bool holdsUnitColors(GpuFormat format) {
-	return hasPlainBytes(format) || isSrgbFormat(format) || format == GpuFormat.RGB10A2Unorm || format == GpuFormat.R16Unorm || format == GpuFormat.RGBA16Unorm;
+	return hasPlainBytes(format) || isSrgb(format) || format == GpuFormat.RGB10A2Unorm || format == GpuFormat.R16Unorm || format == GpuFormat.RGBA16Unorm;
 }
 
 /// Blends a color over the one in the target. The caller has brought `src` and `blendColor` into the format's range.
@@ -161,8 +158,7 @@ u32x4 decodeIntegerAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) 
 
 /// A signed byte as a number from -1 to 1. Both -128 and -127 are -1.
 @inline @realtime f32 decodeSnorm8(u8 raw) {
-	i32 signedVal = i32(raw) >= I8_SIGN_BIT ? (i32(raw) - I8_SIGN_SUB) : i32(raw);
-	return Math.max(-1.0, f32(signedVal) / 127.0);
+	return Math.max(-1.0, f32(i8(raw)) / 127.0);
 }
 
 /// An attribute as floats, with 0, 0 and 1 for a missing second, third and fourth one.
@@ -198,31 +194,19 @@ f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
 	}
 }
 
-/// Resolves an indexed or non-indexed vertex ID with overflow checks and strip primitive restart detection.
-(bool, i64) resolveSoftwareVertexIndex(SoftwareBufferData? idxBuf, i64 idxOffset, bool index32, i32 drawIdx, i32 firstElem, i32 baseVertex, bool allowRestart) {
-	if (idxBuf == null) {
-		return (false, i64(firstElem) + i64(drawIdx));
+/// The number of the vertex at `place` of a draw, from its indexes if it has any, or null where a strip ends.
+i64? drawnVertex(MemoryRange<u8>? indexes, bool index32, i64 place, i32 baseVertex, bool strip) {
+	if (indexes == null) {
+		return place;
 	}
-	i64 elemBytes = index32 ? 4 : 2;
-	i64 elemPos = i64(firstElem) + i64(drawIdx);
-	if (elemPos < 0 || elemPos > (I64_MAX - idxOffset) / elemBytes) {
-		throw IndexError(elemPos, idxBuf.bytes.length);
-	}
-	i64 off = idxOffset + elemPos * elemBytes;
-	if (off < 0 || off > idxBuf.bytes.length || elemBytes > idxBuf.bytes.length - off) {
-		throw IndexError(off, idxBuf.bytes.length);
-	}
-	if (index32) {
-		u32 raw32 = Bytes.readU32LE(idxBuf.bytes, off);
-		return (allowRestart && raw32 == SW_RESTART_U32) ? (true, 0) : (false, i64(raw32) + i64(baseVertex));
-	}
-	u16 raw16 = Bytes.readU16LE(idxBuf.bytes, off);
-	return (allowRestart && raw16 == SW_RESTART_U16) ? (true, 0) : (false, i64(raw16) + i64(baseVertex));
+	u32 index = index32 ? Bytes.readU32LE(indexes, place * 4) : u32(Bytes.readU16LE(indexes, place * 2));
+	return strip && index == (index32 ? SW_RESTART_U32 : SW_RESTART_U16) ? null : i64(index) + i64(baseVertex);
 }
 
 /// Where one vertex attribute of a draw is. Without a buffer it's 0.
 struct SoftwareAttributeSource {
-	SoftwareBufferData? buffer;
+	MemoryRange<u8>? buffer;
+	/// Where the attribute of vertex 0 is in it.
 	i64 first;
 	i64 stride;
 	/// The instances that share one element, or 0 for an element for each vertex.
@@ -239,11 +223,10 @@ struct SoftwareVertexFetch {
 	const Vector<SoftwareAttributeSource> sources;
 
 	/// Finds the buffers of the pipeline's attributes.
-	void prepare(Vector<VertexAttributeDesc> attributes, Vector<VertexBufferLayoutDesc> layouts, Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, MemoryRange<Handle<GpuBuffer>> boundIds, MemoryRange<i64> boundOffsets) {
+	void prepare(Vector<VertexAttributeDesc> attributes, Vector<VertexBufferLayoutDesc> layouts, Vector<MemoryRange<u8>?> buffers) {
 		self.sources.clear();
 		for attribute in attributes {
 			i64 slot = i64(attribute.bufferSlot);
-			bool bound = slot >= 0 && slot < boundIds.length;
 			i64 stride = 0;
 			i64 step = 0;
 			for layout in layouts {
@@ -253,7 +236,7 @@ struct SoftwareVertexFetch {
 					break;
 				}
 			}
-			self.sources.push(SoftwareAttributeSource(bound ? buffers[boundIds[slot]] : null, (bound ? boundOffsets[slot] : 0) + attribute.offset, stride, step, i64(attribute.location), attribute.format, vertexFormatFacts(attribute.format).bytes, isWhole(attribute.format)));
+			self.sources.push(SoftwareAttributeSource(slot >= 0 && slot < buffers.length ? buffers[slot] : null, attribute.offset, stride, step, i64(attribute.location), attribute.format, vertexFormatFacts(attribute.format).bytes, isWhole(attribute.format)));
 		}
 	}
 
@@ -267,18 +250,18 @@ struct SoftwareVertexFetch {
 			}
 			floats[at] = f32x4(0.0);
 			bits[at] = u32x4(0);
-			SoftwareBufferData? buffer = source.buffer;
+			MemoryRange<u8>? buffer = source.buffer;
 			i64 element = source.step > 0 ? firstInstance + instance / source.step : vertex;
 			if (buffer == null || element < 0 || (source.stride > 0 && element > (I64_MAX - source.first) / source.stride)) {
 				continue;
 			}
 			i64 off = source.first + element * source.stride;
-			if (off < 0 || off > buffer.bytes.length - source.bytes) {
+			if (off < 0 || off > buffer.length - source.bytes) {
 				continue;
 			}
-			floats[at] = decodeVertexAttribute(buffer.bytes, off, source.format);
+			floats[at] = decodeVertexAttribute(buffer, off, source.format);
 			if (source.whole) {
-				bits[at] = decodeIntegerAttribute(buffer.bytes, off, source.format);
+				bits[at] = decodeIntegerAttribute(buffer, off, source.format);
 			}
 		}
 	}

@@ -377,7 +377,8 @@ class Writer(Control):
         node that only passes the value through, as parentheses do, does neither: what takes the
         node's value does."""
         if self.copies and (copy := loop_reads.copy(self, core, value)):
-            return self.type(value.type, "copyRead", "", copy), 0, ""
+            text = self.type(value.type, "copyRead", "", copy)
+            return ownership.handed(self, core, value, text, True) or text, 0, ""
         if parameter.takes in (TYPE, "TypeName"):
             type = core.types.get(parameter.of, value.text)
             if parameter.has("declares"):
@@ -395,8 +396,11 @@ class Writer(Control):
             if (parameter.has("declares") and owned and core.feature.kind != VALUE
                     and value not in self.scopes[-1] and value not in self.pending_locals):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
-            is_self_decl = parameter.has("self") and value.by_ref and "Function" in core.feature.declares
-            text = self.raw_local(value) if is_self_decl else self.local(value)
+            declared = parameter.has("declares") or parameter.has("self") and "Function" in core.feature.declares
+            raw = declared and (value.by_ref or value in self.fn_params)
+            text = self.raw_local(value) if raw else self.local(value)
+            if not declared and (given := ownership.handed(self, core, value, text)):
+                return given, 1, ""
             if (not parameter.has("declares") and value.boxed and not value.weak
                     and self.types[value.type].reference_counted and not layout.is_mut_receiver(core, parameter)
                     and loop_reads.loses(self, core, core)):
@@ -425,12 +429,12 @@ class Writer(Control):
         text, precedence, operator = self.emit(value)
         self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
+        kept = True if self.source(value) in self.hoisted or value in self.held else None  # in a variable already
         if type is not None and type.reference_counted and not ownership.is_rc_passthrough(self, core, parameter):
             borrow_decl = core.feature.kind != VALUE and not self.borrowed_locals.isdisjoint(
                 flow_analysis.declared(core))
-            source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
+            source, hoisted, stored = self.source(value), bool(kept), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
-            hoisted = source in self.hoisted or value in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn or source in self.lent) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
@@ -446,8 +450,11 @@ class Writer(Control):
                 if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
                     text, precedence, operator = self.type(type.name, "retain", text), 1, ""
             elif new or from_field:
+                kept = False
                 text, precedence, operator = self.hold_temp(
                     type.name, text, from_field, self.stays(core, source) if from_field else ""), 1, ""
+        if given := ownership.handed(self, core, value, text, kept):
+            return given, 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify
                         and not (beside == operator and binary[operator][3]) for beside in slot.beside)
