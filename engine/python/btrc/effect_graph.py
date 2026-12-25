@@ -58,6 +58,13 @@ def graph(modules: list[tuple[str, str, dict]]):
     return nodes, rows, pairs, known
 
 
+def called_modules(summary: dict) -> set[str]:
+    """The modules of all that the code of a module calls."""
+    return {row[0] for *_, info in summary["items"] for calls in (
+        info.get("calls", ()), *(one.get("calls", ()) for *_, one in info.get("nodes", ())),
+        *(calls for _, calls, *_ in info.get("inner", ())), *info.get("under", ())) for row in calls}
+
+
 def run(nodes: dict[tuple, dict], rows: list[tuple], known: Callable) -> None:
     """Adds what each closure that a call gives does to the code that gives it, if the function runs the closure: calls
     it, or gives it to another function that runs it. That is all that a call of it does, so it counts nothing by
@@ -104,20 +111,12 @@ def run(nodes: dict[tuple, dict], rows: list[tuple], known: Callable) -> None:
 def users(modules: list[tuple[str, str, dict]], wanted: Iterable[tuple]) -> dict[tuple, tuple[tuple, tuple]]:
     """A function without type parameters that calls each of some instances, or something that calls it, and what it
     calls for that."""
-    callers: dict[tuple, dict[tuple, None]] = {}
     _, rows, _, known = graph(modules)
-    for key, row in rows:
+    for _, row in rows:
         known(row)  # which adds what the release of an object runs
-        callers.setdefault(plainly(row, 1), {})[key] = None
-    found: dict[tuple, tuple[tuple, tuple]] = {}
-    for key in wanted:
-        todo = [key]
-        for each in todo:
-            for caller in callers.get(each, ()):
-                if len(caller) == 3 and caller[0]:
-                    found.setdefault(key, (caller, each))
-            todo += [one for one in callers.get(each, ()) if one not in todo]
-    return found
+    calling = sharing.ways((plainly(row, 1), key) for key, row in rows)
+    return {key: next(((caller, each) for each in sharing.reached([key], calling) for caller in calling(each)
+                       if len(caller) == 3 and caller[0]), None) for key in wanted}
 
 
 def ends(key: tuple) -> bool:
@@ -137,26 +136,16 @@ def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) 
     late = {known(row)[0]: None for *_, summary in modules for *_, info in summary["items"] for calls in (
         info.get("calls", ()) if info.get("late") else (),
         *(calls for forbids, calls, *_ in info.get("inner", ()) if ends_later(language, forbids))) for row in calls}
-    callers: dict[tuple, list[tuple]] = {}
-    calling: dict[tuple, list[tuple]] = {}
-    for key, row in rows:
-        callers.setdefault(known(row)[0], []).append(key)
-        calling.setdefault(key, []).append(known(row)[0])
-    reached = [*late]
-    for key in reached:
-        more = [each for each in calling.get(key, ()) if each not in late]
-        late.update(dict.fromkeys(more))
-        reached += dict.fromkeys(more)
-    for key in filter(ends, reached):
-        callers.setdefault(key, []).append(LEFT)
-    callers[LEFT] = [*filter(ends, nodes)]
+    calls = sharing.ways((key, known(row)[0]) for key, row in rows)
+    callers = sharing.ways([*((known(row)[0], key) for key, row in rows), *((LEFT, key) for key in nodes if ends(key)),
+                            *((key, LEFT) for key in sharing.reached(late, calls) if ends(key))])
     found = {key: -1 if "" in (named := info.get("sets", ())) else sum(bits.get(name, 0) for name in named)
              for key, info in nodes.items()}
     taken = sum(bits.get(name[1:], 0) for name in {name for info in nodes.values() for name in info.get("sets", ())
                                                    if name.startswith("&")})
     todo = sorted((key for key, mask in found.items() if mask), key=lambda key: found[key] > 0)
     for key in todo:  # what can assign any field comes first, so that no caller of it is looked at again
-        for caller in callers.get(key, ()):
+        for caller in callers(key):
             if (more := found.get(caller, 0) | found[key]) != found.get(caller, 0):
                 found[caller] = more
                 todo.append(caller)
@@ -228,16 +217,16 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                         state = GIVEN if risk else SENT if risk is None else PLAIN
                     roots.append((what, forbid, state, (path, lbl, n), (opening, risk or "", forbids), calls))
 
-    below: dict[tuple, set[tuple]] = {}  # each type and method, with those that extend or replace it
-    for base, end in pairs:
-        below.setdefault(plainly(base, 1), set()).add(plainly(end, 1))
+    both = [(plainly(base, 1), plainly(end, 1)) for base, end in pairs]
+    below, above = sharing.ways(both), sharing.ways((end, base) for base, end in both)  # what extends or replaces what
     starts = [(*root, [(*known(row), row[4]) for row in calls]) for *root, calls in roots]
-    back: dict[tuple, list[tuple]] = {}
-    for key, row in rows:
-        to, caught, made = known(row)
-        back.setdefault(to, []).append((key, caught, made))
-
+    callers = sharing.ways((to, (key, *how)) for key, row in rows for to, *how in [known(row)])
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls")]
+
+    def declared(key: tuple) -> dict:
+        """What a function does, or the one that a method extends or that an instance is made of."""
+        key = (key[0], key[1].removesuffix("#"), *key[2:])
+        return nodes.get(key) or nodes.get(key[:3], {})
 
     def after(state: int, to: tuple, made: bool, forbid: str) -> int | None:
         """What is known in a function that some code calls. An object that is released is no other thread's any more,
@@ -254,8 +243,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             return PLAIN
         if made or state is not SENT or not to[1].endswith("#"):
             return OWNED if made else state
-        one = (to[0], to[1][:-1], *to[2:])
-        return state if forbid in (nodes.get(one) or nodes.get(one[:3], {})).get("forbids", ()) else GIVEN
+        return state if forbid in declared(to).get("forbids", ()) else GIVEN
 
     def broken(key: tuple, state: int, forbid: str, changed: bool = False) -> list[tuple[str, list[str]]]:
         """The ways in which a node by itself breaks a restriction, each with the call that does it. With `changed`, so
@@ -281,7 +269,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid, changed)]
         ahead: dict[tuple, tuple | None] = dict.fromkeys(todo)
         for at in todo:
-            for key, caught, made in back.get(at[0], ()) if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
+            for key, caught, made in callers(at[0]) if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
                 for state in states:
                     if ((key, state) not in ahead and after(state, at[0], made, forbid) == at[1]
                             and (state is OWNED or "'" not in key[1]) and not (caught and forbid == err_eff)):
@@ -298,15 +286,14 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             changes[field] = who
 
     unsafe = cache(lambda: sharing.unsafe([(plainly(type), name, kind if isinstance(kind, str) else plainly(kind), [
-        *map(plainly, objects)]) for type, name, kind, objects in facts], below, writes))
+        *map(plainly, objects)]) for type, name, kind, objects in facts], below, above, writes))
 
     def keeps(key: tuple, place: int) -> bool:
         """Whether a function, or one that replaces it, can keep a closure that it's given and doesn't only call it."""
         todo = [(key, place)]
         for each, at in todo:
             for one in sharing.reached([each], below) if each[1][-1] == "#" else [each]:
-                name = (one[0], one[1].removesuffix("#"), *one[2:])
-                calls = dict((nodes.get(name) or nodes.get(name[:3], {})).get("lends", ())).get(at)
+                calls = dict(declared(one).get("lends", ())).get(at)
                 if calls is None:
                     return True
                 todo += [to for row, place in calls if (to := (plainly(row), place)) not in todo]
@@ -353,14 +340,13 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     def used(key: tuple) -> list[tuple]:
         """The methods that some code calls on its own object, by itself or on another thread. What another closure
         calls is left out: the object keeps it for later, as it does with what a button calls."""
-        info = nodes.get(key) or nodes.get(key[:3], {})
+        info = declared(key)
         return [plainly(row, 1) for calls in (info.get("calls", ()), *(
             inner[1] for inner in info.get("inner", ()) if shared & {*inner[0]})) for row in calls if row[3] & SELF]
 
     for maker, type in makers.items():
         kinds = sharing.reached([type], below)[1:]
-        todo = used(maker) if kinds else []
-        for method in todo:
+        for method in sharing.reached(used(maker), used) if kinds else ():
             for one in sharing.reached([method], below)[1:]:
                 own = one[1].partition(".")[0]
                 if (one[0], f"{own}#", *one[2:]) in kinds:
@@ -368,5 +354,4 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                         f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker[1]}', which makes "
                         f"the object, uses '{method[1][:-1]}' on it: call it when the object is made, or let "
                         f"'{maker[1]}' use a private member function")))
-            todo += [each for each in used((method[0], method[1].removesuffix("#"), *method[2:])) if each not in todo]
     return list(found.values())

@@ -4,6 +4,7 @@ function's summary, and effect_graph.py asks `unsafe` about the types of a whole
 
 from collections.abc import Callable, Iterable, Iterator
 from functools import cache
+from typing import Any
 
 from . import exclusive, releases
 from .flow_analysis import declared, every, in_order, marked, variable
@@ -27,11 +28,22 @@ def one_at_a_time(language, function: dict) -> bool:
     return language.box_effects <= {*function.get("forbids", ())} and not vouches(language, function)
 
 
-def reached(start: Iterable[tuple], ways: dict[tuple, set[tuple]]) -> list[tuple]:
-    """Some types or methods, and after them all that `ways` leads to from there."""
-    todo = [*start]
+def ways(pairs: Iterable[tuple]) -> Callable[[Any], Iterable]:
+    """What some pairs lead to from the first thing of each."""
+    found: dict[Any, list] = {}
+    for one, other in pairs:
+        found.setdefault(one, []).append(other)
+    return lambda each: found.get(each, ())
+
+
+def reached(start: Iterable, ahead: Callable[[Any], Iterable]) -> list:
+    """Some things, and after them all that `ahead` leads to from there."""
+    found = dict.fromkeys(start)
+    todo = [*found]
     for each in todo:
-        todo += [other for other in sorted(ways.get(each, ()), key=str) if other not in todo]
+        more = dict.fromkeys(other for other in ahead(each) if other not in found)
+        found.update(more)
+        todo += more
     return todo
 
 
@@ -217,17 +229,13 @@ class Fields:
             place = value
 
 
-def unsafe(facts: Iterable[tuple], below: dict[tuple, set[tuple]], writes: Callable[[tuple], bool]) -> Callable:
+def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Callable[[tuple], bool]) -> Callable:
     """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program, or,
     with the name of one of its fields, whether anything gets the closure in that and can run it later. `below` has what
     extends or implements each type, and `writes` is whether a function can change what it's given."""
     fields: dict[tuple, dict[str, list[tuple]]] = {}  # a generic type's own, by its key without arguments, too
-    above: dict[tuple, set[tuple]] = {}
     for type, name, kind, objects in facts:
         fields.setdefault(type, {}).setdefault(name, []).append((kind, objects))
-    for base, all in below.items():
-        for derived in all:
-            above.setdefault(derived, set()).add(base)
 
     def keys(names: Iterable[str]) -> Iterator[tuple]:
         for head, arguments in map(split, names):

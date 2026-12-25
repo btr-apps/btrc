@@ -16,6 +16,7 @@ Only what the entry can reach is compiled. Elsewhere the bytes are `empty`, or o
 """
 
 import re
+from collections.abc import Iterable
 
 from . import jobs, tools
 from .loader import COMPILED
@@ -67,6 +68,17 @@ class Embedded:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 
+    def uses(self, query: str, wanted: Iterable[Iterable], seen: set[tuple]):
+        """The answers to a query for all that some code uses, and for what that uses in turn, by use. `seen` is what
+        to leave out, and gets what is found."""
+        [table], found = (yield [("table",)]), {}
+        while batch := sorted({tuple(each) for each in wanted} - seen):
+            seen.update(batch)
+            found.update(zip(batch, (yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch])))
+            wanted = [use for each in map(found.get, batch) if each for use in (
+                *each["uses"], *(entry[1] for entry in each.get("entries", ())))]
+        return found
+
     def in_use(self):
         table, modules = yield [("table",), ("reachable",)]
         if self.target.entries:  # only the package's own: a library's are for the packages that use them
@@ -74,14 +86,8 @@ class Embedded:
         listed = yield [("declarations", path) for path in modules]
         every = [(entry, (table["modules"][path], label, n))
                  for path, each in zip(modules, listed) for label, n, entry in each]
-        # The entry point, or everything in a library, which has none.
-        seen, wanted = set(), {key for entry, key in every if entry} or {key for _, key in every}
-        while wanted:
-            seen |= wanted
-            batch = sorted(wanted)
-            made = [each or {} for each in (yield [("check", table["names"][name], *rest) for name, *rest in batch])]
-            wanted = {tuple(use) for each in made for use in (
-                *each.get("uses", ()), *(entry[1] for entry in each.get("entries", ())))} - seen
+        seen: set[tuple] = set()  # of the entry point, or of everything in a library, which has none
+        yield from self.uses("check", {key for entry, key in every if entry} or {key for _, key in every}, seen)
         return [list(key) for key in sorted({key[:3] for key in seen})]  # a generic function without its types
 
     def reached(self):

@@ -123,18 +123,13 @@ class Program(Embedded, EffectQueries, Stages):
         made = yield [("check", path, *rest) for rest in mine]
         if None in made:
             return None
-        target_errs = []
-        for (label, n, *types), each in zip(mine, made):
-            # The check for every type finds every error except target-unsupported concrete instances (E0143).
-            if each["diagnostics"]:
-                if all(d[1] == "E0143" for d in each["diagnostics"]):
-                    target_errs += [(label, n, *d) for d in each["diagnostics"]]
-                    continue
-                return None  # `effect diagnostics` has the error
-        if target_errs:
+        errors = [(label, n, *each) for (label, n, *_), one in zip(mine, made) for each in one["diagnostics"]]
+        if any(code != "E0143" for _, _, _, code, _ in errors):  # `effect diagnostics` has what isn't about the target
+            return None
+        if errors:
             [parsed] = yield [("parse", path)]
             return {"label": f"{module} instances", "path": None,
-                    "diagnostics": self.format_diags(path, parsed, target_errs)}
+                    "diagnostics": self.format_diags(path, parsed, errors)}
         made = yield from self.resolve_lines(path, [(rest[0], rest[1]) for rest in mine], made)
         text = yield from self.assembled(f"{module} instances", made, [(module, *rest) for rest in mine])
         if text is None:
@@ -220,30 +215,17 @@ class Program(Embedded, EffectQueries, Stages):
         """Assembles a self-contained output for a non-linked target, bundling transitively used
         external declarations and generic instances before the module's own definitions."""
         [table] = yield [("table",)]
-        extra, order, visited = {}, [], set(seen)
-        wanted = {tuple(use) for each in made for use in each["uses"]} - visited
-        while wanted:
-            batch = sorted(wanted)
-            visited |= wanted
-            checks = yield [(*self.on, "check", table["names"][other], *rest) for other, *rest in batch]
-            diags, deferred, had_err, nxt = [], [], False, set()
-            for (other, *rest), each in zip(batch, checks):
-                if each is None:
-                    return None, [], []
-                if each["diagnostics"]:
-                    had_err, p = True, table["names"][other]
-                    [parsed] = yield [("parse", p)]
-                    raw_d = [(rest[0], rest[1], *d) for d in each["diagnostics"]]
-                    diags += self.format_diags(p, parsed, raw_d)
-                    deferred += self.format_diags(p, parsed, raw_d, "E0102")
-                    continue
-                extra[(other, *rest)] = each
-                order.append((other, *rest))
-                nxt |= {tuple(use) for use in each["uses"]} - visited
-            if had_err:
-                return None, diags, deferred
-            wanted = nxt
-        placed = after(order, lambda one: [use for each in extra[one]["uses"] if (use := tuple(each)) in extra])
+        diags, deferred = [], []
+        extra = yield from self.uses("check", [use for each in made for use in each["uses"]], {*seen})
+        for (other, label, n, *_), each in extra.items():
+            if each and each["diagnostics"]:
+                path = table["names"][other]
+                [parsed], errors = (yield [("parse", path)]), [(label, n, *one) for one in each["diagnostics"]]
+                diags += self.format_diags(path, parsed, errors)
+                deferred += self.format_diags(path, parsed, errors, "E0102")
+        if diags or deferred or None in extra.values():
+            return None, diags, deferred
+        placed = after([*extra], lambda one: [use for each in extra[one]["uses"] if (use := tuple(each)) in extra])
         by_path: dict[str, list[tuple]] = {}
         for one in placed:
             by_path.setdefault(table["names"][one[0]], []).append(one)
@@ -264,20 +246,16 @@ class Program(Embedded, EffectQueries, Stages):
         [table] = yield [("table",)]
         forward = list((yield [("forward", table["names"][own[0][0]], *rest) for _, *rest in own]))
         seen, absent = set(own), []
-        wanted = {tuple(use) for each in made for use in each["uses"]} - seen
+        wanted = {tuple(use) for each in made for use in each["uses"]}
         entries = [entry for each in made for entry in each.get("entries", [])]
         if entries:  # a function of a virtual table that the program doesn't use has the entry's lines instead
             live = yield [("used instance", table["names"][entry[1][0]], *entry[1][1:]) for entry in entries]
             unused = [entry for entry, kept in zip(entries, live) if not kept]
-            wanted |= {tuple(entry[1]) for entry, kept in zip(entries, live) if kept} - seen
+            wanted |= {tuple(entry[1]) for entry, kept in zip(entries, live) if kept}
             absent = [lines for _, _, lines in unused]
-        while wanted:  # the forward declarations of what the file uses, and what those need in turn
-            seen |= wanted
-            answers = yield [("forward", table["names"][other], *rest) for other, *rest in sorted(wanted)]
-            if None in answers:
-                return None
-            forward += answers
-            wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
+        forward += (yield from self.uses("forward", wanted, seen)).values()  # and what those need in turn
+        if None in forward:
+            return None
         return (yield from self.answered(self.render_module(module, made, forward, absent)))
 
     def text(self, path: str):

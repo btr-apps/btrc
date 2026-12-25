@@ -424,7 +424,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         if not job.get("profile_tpl"):  # another version of the function can come while the program runs
-            writer.only_called, writer.reached = closure_emit.only_called(checked), checker.reached
+            writer.only_called, writer.reached = closure_emit.only_called(checker, checked), checker.reached
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:
