@@ -5,6 +5,8 @@ import Library.Crypto.Errors;
 import Library.Crypto.Digest;
 import Library.Crypto.HMAC;
 
+const i64 PBKDF2_MAX_BLOCKS = 4294967295;
+
 /// RFC 2898 PBKDF2-HMAC parameterized by `HashAlgorithm`.
 public class PBKDF2 {
 	/// Derives `dkLen` bytes from `password` and `salt` using `iterations` rounds of HMAC.
@@ -12,14 +14,14 @@ public class PBKDF2 {
 		if (iterations < 1) {
 			throw InvalidArgumentError("PBKDF2 iterations must be at least 1");
 		}
-		if (dkLen < 0) {
-			throw InvalidArgumentError("PBKDF2 output length must be non-negative");
+		i64 hLen = hashDigestSize(algo);
+		if (dkLen < 0 || dkLen > PBKDF2_MAX_BLOCKS * hLen) {
+			throw InvalidArgumentError("PBKDF2 output length out of RFC 8018 range");
 		}
 		MemoryRange<u8> dk = MemoryRange.allocate<u8>(dkLen);
 		if (dkLen == 0) {
 			return dk;
 		}
-		i64 hLen = hashDigestSize(algo);
 		i64 blockCount = (dkLen + hLen - 1) / hLen;
 		HMAC mac = HMAC(algo, password);
 		MemoryRange<u8> intBlock = MemoryRange.allocate<u8>(4);
@@ -51,6 +53,9 @@ public class PBKDF2 {
 				written += take;
 			}
 			return dk;
+		} catch (IError e) {
+			dk.wipe();
+			throw e;
 		} finally {
 			u.wipe();
 			acc.wipe();

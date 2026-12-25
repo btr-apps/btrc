@@ -9,6 +9,7 @@ import Library.Crypto.Limbs;
 import Library.Crypto.SystemRandom;
 
 const i64 RSA_MIN_MODULUS_BITS = 512;
+const i64 RSA_MAX_MODULUS_BITS = 16384;
 const i64 RSA_PKCS1_MIN_PAD_BYTES = 11;
 const i64 RSA_PSS_TRAILER_BYTE = 0xBC;
 const i64 RSA_PSS_MPRIME_PREFIX_BYTES = 8;
@@ -18,11 +19,11 @@ const i64 RSA_DEFAULT_PSS_SALT_BYTES = 32;
 /// Refuses what can't be a public key, and returns how many bytes the modulus has.
 @range(min = 1) i64 validateRSAModulusAndExponent(BigInt n, BigInt e) {
 	i64 bits = n.bitLength;
-	if (bits < RSA_MIN_MODULUS_BITS || !n.isOdd) {
-		throw InvalidKeyError("RSA modulus must be an odd integer of at least 512 bits");
+	if (bits < RSA_MIN_MODULUS_BITS || bits > RSA_MAX_MODULUS_BITS || !n.isOdd) {
+		throw InvalidKeyError("RSA modulus must be an odd integer between 512 and 16384 bits");
 	}
-	if (e < BigInt.fromU64(3) || !e.isOdd) {
-		throw InvalidKeyError("RSA public exponent must be an odd integer >= 3");
+	if (e < BigInt.fromU64(3) || !e.isOdd || e >= n) {
+		throw InvalidKeyError("RSA public exponent must be an odd integer with 3 <= e < n");
 	}
 	return ((bits - 1) >> 3) + 1;
 }
@@ -136,7 +137,10 @@ class RSAPrimes {
 			made.wipe();
 			return null;
 		} finally {
+			wide.wipe();
 			work.wipe();
+			moduloP.wipeScratch();
+			moduloQ.wipeScratch();
 		}
 	}
 }
@@ -301,7 +305,7 @@ public class RSA {
 		i64 emLen = (emBits + 7) >> 3;
 		i64 hLen = hashDigestSize(algo);
 		i64 sLen = salt.length;
-		if (emLen < hLen + sLen + 2) {
+		if (emLen < hLen + 2 || sLen > emLen - hLen - 2) {
 			throw InvalidKeyError("RSA modulus too short for PSS with requested salt length");
 		}
 		const MemoryRange<u8> mHash = hashWith(algo, message);
@@ -366,7 +370,7 @@ public class RSA {
 		}
 		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
-		if (emLen < hLen + sLen + 2) {
+		if (emLen < hLen + 2 || sLen > emLen - hLen - 2) {
 			return false;
 		}
 		BigInt m = key.rawVerify(s);

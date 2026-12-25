@@ -362,27 +362,40 @@ string x509HostText(X509Host host) {
 
 /// Compares DNS names as certificates hold them.
 class X509NameUtil {
-	/// Returns `true` when `name` has non-empty dot-separated DNS labels (rejects leading `.`, trailing `.`, and empty `..` labels).
-	private static bool hasValidDNSLabels(string name) {
+	/// Returns `true` when `name` has valid non-empty dot-separated DNS labels (`[a-z0-9-_]`, rejecting IP literals, colons, control chars,
+	/// leading/trailing dots, empty `..` labels, and all-numeric final TLD labels per RFC 1123/3696).
+	private static bool hasValidDNSLabels(string name, bool allowLeadingWildcard) {
 		if (name.isEmpty || name.startsWith(".") || name.endsWith(".")) {
 			return false;
 		}
-		bool prevDot = false;
-		for (i64 i = 0; i < name.length; i += 1) {
+		i64 start = allowLeadingWildcard && name.startsWith("*.") ? 2 : 0;
+		if (start >= name.length) {
+			return false;
+		}
+		bool prevDot = true;
+		bool finalAllDigits = true;
+		for (i64 i = start; i < name.length; i += 1) {
 			u8 ch = name.byteAt(i);
 			if (ch == '.') {
 				if (prevDot) {
 					return false;
 				}
 				prevDot = true;
+				finalAllDigits = true;
 			} else {
+				if (!ASCII.isAlphaNum(ch) && ch != '-' && ch != '_') {
+					return false;
+				}
+				if (!ASCII.isDigit(ch)) {
+					finalAllDigits = false;
+				}
 				prevDot = false;
 			}
 		}
-		return true;
+		return !prevDot && !finalAllDigits;
 	}
 
-	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects NUL, `*`, leading/trailing dots, and empty `..` labels).
+	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects IP literals, NUL, `*`, leading/trailing dots, and `..`).
 	static bool matchDNSPattern(string pattern, string hostname) {
 		string p = pattern.toLowerASCII();
 		string h = hostname.toLowerASCII();
@@ -392,14 +405,8 @@ class X509NameUtil {
 		if (h.endsWith(".")) {
 			h = h.slice(0, h.length - 1);
 		}
-		if (!X509NameUtil.hasValidDNSLabels(p) || !X509NameUtil.hasValidDNSLabels(h)) {
+		if (!X509NameUtil.hasValidDNSLabels(p, true) || !X509NameUtil.hasValidDNSLabels(h, false)) {
 			return false;
-		}
-		for (i64 i = 0; i < h.length; i += 1) {
-			u8 ch = h.byteAt(i);
-			if (ch == 0 || ch == '*') {
-				return false;
-			}
 		}
 		if (!p.contains("*")) {
 			return p == h;

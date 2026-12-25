@@ -69,16 +69,30 @@ public class Ed25519 {
 	}
 
 	/// Signs `message` using either a 32-byte seed or a 64-byte `seed || publicKey` secret key.
+	/// For a 64-byte key, verifies that the public-key half matches the seed to prevent mismatched-keypair scalar recovery.
 	@dataIndependentTiming public static MemoryRange<u8> sign(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message) {
 		if (seedOrSecretKey.length != 32 && seedOrSecretKey.length != 64) {
 			throw InvalidKeyError("Ed25519 signing key must be 32-byte seed or 64-byte secret key");
 		}
+		return Ed25519.signChecked(seedOrSecretKey, message, false);
+	}
+
+	/// Package-internal signing fast path for validated 64-byte `seed || publicKey` buffers derived by `keyPairFromSeed`.
+	@dataIndependentTiming static MemoryRange<u8> signVerified(const MemoryRange<u8> secretKey64, const MemoryRange<u8> message) {
+		if (secretKey64.length != 64) {
+			throw InvalidKeyError("Ed25519 verified signing key must be 64 bytes");
+		}
+		return Ed25519.signChecked(secretKey64, message, true);
+	}
+
+	private static MemoryRange<u8> signChecked(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message, bool trustPublicHalf) {
 		const MemoryRange<u8> seed = seedOrSecretKey.subrange(0, 32);
-		MemoryRange<u8> h = SHA512.hash(seed);
-		MemoryRange<u8> aBytes = Ed25519.clampScalar(h);
-		MemoryRange<u8> prefix = h.subrange(32, 32);
+		MemoryRange<u8> h = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> aBytes = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> nonceHash = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> nonce = MemoryRange.allocate<u8>(0);
+		MemoryRange<u64> wide = MemoryRange.allocate<u64>(0);
+		MemoryRange<u64> plain = MemoryRange.allocate<u64>(0);
 		// r, a, k and s modulo the group order
 		MemoryRange<u64> numbers = MemoryRange.allocate<u64>(4 * ED25519_SCALAR_LIMBS);
 		MemoryRange<u64> r = numbers.subrange(0, ED25519_SCALAR_LIMBS);
@@ -87,12 +101,18 @@ public class Ed25519 {
 		MemoryRange<u64> s = numbers.subrange(3 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
 		MontgomeryContext order = Ed25519.groupOrder();
 		try {
-			const MemoryRange<u8> pub = seedOrSecretKey.length == 64 ? seedOrSecretKey.subrange(32, 32) : Ed25519.multiplyBase(aBytes);
+			h = SHA512.hash(seed);
+			aBytes = Ed25519.clampScalar(h);
+			MemoryRange<u8> prefix = h.subrange(32, 32);
+			const MemoryRange<u8> pub = trustPublicHalf ? seedOrSecretKey.subrange(32, 32) : Ed25519.multiplyBase(aBytes);
+			if (!trustPublicHalf && seedOrSecretKey.length == 64 && !ConstantTime.equals(seedOrSecretKey.subrange(32, 32), pub)) {
+				throw InvalidKeyError("Ed25519 64-byte secret key public half does not match seed");
+			}
 			SHA512 rHash = SHA512();
 			rHash.update(prefix);
 			rHash.update(message);
 			nonceHash = rHash.finish();
-			MemoryRange<u64> wide = Limbs.fromLittleEndian(nonceHash, 2 * ED25519_SCALAR_LIMBS);
+			wide = Limbs.fromLittleEndian(nonceHash, 2 * ED25519_SCALAR_LIMBS);
 			order.reduceInto(wide, r);
 			wide.wipe();
 			order.leaveInto(r, r);
@@ -104,7 +124,7 @@ public class Ed25519 {
 			kHash.update(pub);
 			kHash.update(message);
 			order.reduceInto(Limbs.fromLittleEndian(kHash.finish(), 2 * ED25519_SCALAR_LIMBS), k);
-			MemoryRange<u64> plain = Limbs.fromLittleEndian(aBytes, ED25519_SCALAR_LIMBS);
+			plain = Limbs.fromLittleEndian(aBytes, ED25519_SCALAR_LIMBS);
 			a.copyFrom(plain);
 			plain.wipe();
 			// s = r + k a; k is in Montgomery form and a isn't, so the product leaves it.
@@ -117,6 +137,8 @@ public class Ed25519 {
 			return sig;
 		} finally {
 			numbers.wipe();
+			wide.wipe();
+			plain.wipe();
 			h.wipe();
 			aBytes.wipe();
 			nonceHash.wipe();

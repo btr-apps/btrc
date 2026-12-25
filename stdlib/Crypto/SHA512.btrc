@@ -62,6 +62,7 @@ class SHA512Core {
 
 	@realtime void reset() {
 		self.state = self.is384 ? SHA384_START : SHA512_START;
+		@wipe(self.schedule);
 		self.totalBytes = 0;
 	}
 

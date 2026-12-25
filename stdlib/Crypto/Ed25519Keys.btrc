@@ -107,7 +107,7 @@ public class Ed25519SigningKey {
 
 	/// Produces a 64-byte Ed25519 signature over `message`.
 	public MemoryRange<u8> sign(const MemoryRange<u8> message) {
-		return Ed25519.sign(self.secretKey, message);
+		return Ed25519.signVerified(self.secretKey, message);
 	}
 }
 

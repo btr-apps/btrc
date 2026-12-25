@@ -759,6 +759,20 @@ void main() {
 	for name in ["ok", "ca", "root"] {
 		Console.print(f"{name}={trustOf([name], false)},{trustOf([name], true)}");
 	}
+	// Universal distrust (`distrust()` / OID_EKU_ANY) must still reject when both serverAuth and clientAuth are false.
+	X509Certificate leaf = load("ok");
+	X509Certificate ca = load("ca");
+	X509Certificate root = load("root");
+	X509Certificate badRoot = load("root");
+	badRoot.distrust();
+	X509Certificate badLeaf = load("ok");
+	badLeaf.distrust();
+	i64 now = Clock.unixSeconds();
+	bool noPurposeDistrust = X509Chain.verify([leaf, ca], [badRoot], null, now, false, false).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify([leaf], [badLeaf], null, now, false, false).status == X509VerifyStatus.ExtendedKeyUsageViolation;
+	// IP literals and wildcarded IP literals must never match X509Host.DNS.
+	bool noIpAsDns = !leaf.isFor(X509Host.DNS("192.168.1.1")) && !leaf.isFor(X509Host.DNS("::1"));
+	Console.print(f"hardened={noPurposeDistrust && noIpAsDns}");
 }
 """,
             args=[str(Path(self._tmp.name) / "directory_pki")],
@@ -769,6 +783,7 @@ void main() {
             "bad_value_prefix=constraint", "bad_parent=constraint", "bad_excluded=constraint", "bad_san=constraint",
             "under_ok_sub_ca=valid", "under_bad_sub_ca=constraint",
             "none=trusted", "ok=distrusted,distrusted", "ca=distrusted,distrusted", "root=distrusted,distrusted",
+            "hardened=true",
         ])
 
 

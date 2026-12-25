@@ -249,7 +249,7 @@ class NISTCurveOf<N : Number> extends NISTCurve {
 		if (hash.length != self.bytes) {
 			throw InvalidArgumentError(f"an ECDSA {self.title} hash must be {self.bytes} bytes");
 		}
-		MemoryRange<u64> plainD = self.privateScalar(privateKey);
+		MemoryRange<u64> plainD = MemoryRange.allocate<u64>(0);
 		MontgomeryContext m = self.moduloOrder();
 		// d, z, r and s modulo the order, in Montgomery form unless a line says otherwise.
 		MemoryRange<u64> numbers = MemoryRange.allocate<u64>(4 * m.n);
@@ -257,14 +257,17 @@ class NISTCurveOf<N : Number> extends NISTCurve {
 		MemoryRange<u64> z = numbers.subrange(m.n, m.n);
 		MemoryRange<u64> r = numbers.subrange(2 * m.n, m.n);
 		MemoryRange<u64> s = numbers.subrange(3 * m.n, m.n);
-		m.reduceInto(plainD, d);
-		plainD.wipe();
-		m.reduceInto(self.scalar(hash), z);
-		m.leaveInto(z, s);
-		DeterministicNonce nonces = DeterministicNonce(self.hashAlgorithm, privateKey, Limbs.toBigEndian(s, self.bytes));
+		DeterministicNonce? nonces = null;
 		try {
+			plainD = self.privateScalar(privateKey);
+			m.reduceInto(plainD, d);
+			plainD.wipe();
+			m.reduceInto(self.scalar(hash), z);
+			m.leaveInto(z, s);
+			DeterministicNonce drbg = DeterministicNonce(self.hashAlgorithm, privateKey, Limbs.toBigEndian(s, self.bytes));
+			nonces = drbg;
 			for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
-				MemoryRange<u64> k = self.scalar(nonces.next());
+				MemoryRange<u64> k = self.scalar(drbg.next());
 				try {
 					if (Limbs.isScalar(k, self.order)) {
 						var (x, _) = self.baseTimes(k);
@@ -287,11 +290,12 @@ class NISTCurveOf<N : Number> extends NISTCurve {
 				} finally {
 					k.wipe();
 				}
-				nonces.reject();
+				drbg.reject();
 			}
 			throw CryptoError(f"RFC 6979 gave no usable {self.title} nonce");
 		} finally {
-			nonces.wipe();
+			plainD.wipe();
+			nonces?.wipe();
 			numbers.wipe();
 			m.wipeScratch();
 		}

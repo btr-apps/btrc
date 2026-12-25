@@ -39,9 +39,10 @@ public class SHA256 implements IDigest {
 		@wipe(self.schedule);
 	}
 
-	/// Resets this hasher to its initial state without heap allocation.
+	/// Resets this hasher to its initial state without heap allocation, wiping any buffered message schedule.
 	@realtime public void reset() {
 		self.state = SHA256_START;
+		@wipe(self.schedule);
 		self.totalBytes = 0;
 	}
 

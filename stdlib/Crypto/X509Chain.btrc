@@ -39,6 +39,9 @@ public class X509Chain {
 	}
 
 	static X509VerifyResult? checkPurposeEKU(X509Certificate cert, bool requireServerAuth, bool requireClientAuth) {
+		if (cert.isUniversallyDistrusted()) {
+			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "certificate is explicitly distrusted for all purposes");
+		}
 		if (requireServerAuth && !cert.allowsServerAuth()) {
 			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "certificate EKU does not permit serverAuth");
 		}
@@ -125,6 +128,9 @@ class X509PathSearch {
 	bool isDistrusted(X509Certificate cert) {
 		for anchor in self.roots {
 			if (ConstantTime.equals(anchor.rawDER, cert.rawDER) || ConstantTime.equals(anchor.tbsRaw, cert.tbsRaw)) {
+				if (anchor.isUniversallyDistrusted()) {
+					return true;
+				}
 				if (self.requireServerAuth && anchor.isDistrustedForServerAuth()) {
 					return true;
 				}

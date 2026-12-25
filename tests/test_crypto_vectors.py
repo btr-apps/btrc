@@ -213,6 +213,8 @@ void check(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature)
 	bool bad = RSA.verifyPSS(key, "other".toBytes(), signature)
 		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 20)
 		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 0)
+		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, I64_MAX)
+		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, I64_MAX - 10)
 		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA384, message, signature)
 		|| RSA.verifyPSS(key, message, signature.subrange(1, signature.length - 1));
 	signature[0] ^= 1;
@@ -270,6 +272,66 @@ void main() {{
 }}
 """)
         self.assertEqual(lines, [want] * 4)
+
+    def test_security_hardening_ed25519_rsa_pss_pbkdf2_and_keys(self):
+        d = pow(65537, -1, (RSA_P - 1) * (RSA_Q - 1))
+        lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
+import Library.Crypto.{{BigInt, Digest, Ed25519, Errors, KeyPair, PBKDF2, RSA, X509Key}};
+
+void main() {{
+	// 1. Ed25519.sign rejects a 64-byte secret key whose public-key half does not match the seed.
+	KeyPair kp = Ed25519.keyPairFromSeed(Hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
+	MemoryRange<u8> goodSig = Ed25519.sign(kp.secretKey, "hello".toBytes());
+	MemoryRange<u8> badSk = kp.secretKey.clone();
+	badSk[32] ^= 1;
+	bool edMismatchRejected = false;
+	try {{
+		Ed25519.sign(badSk, "hello".toBytes());
+	}} catch (InvalidKeyError e) {{
+		edMismatchRejected = true;
+	}}
+	Console.print(Ed25519.verify(kp.publicKey, "hello".toBytes(), goodSig) && edMismatchRejected);
+
+	// 2. PBKDF2 rejects dkLen exceeding RFC 8018 (2^32 - 1) * hLen.
+	bool pbkdf2Rejected = false;
+	try {{
+		PBKDF2.deriveKey(HashAlgorithm.SHA256, "pw".toBytes(), "salt".toBytes(), 1, 4294967296 * 32);
+	}} catch (InvalidArgumentError e) {{
+		pbkdf2Rejected = true;
+	}}
+	Console.print(pbkdf2Rejected);
+
+	// 3. BigInt.modPowConstantTime handles bases wider than 2*n limbs.
+	BigInt wideBase = BigInt.fromHex("01" + "ff" + "00" + "11" + "22" + "33" + "44" + "55" + "66" + "77" + "88" + "99" + "aa" + "bb" + "cc" + "dd" + "ee" + "ff" + "01");
+	BigInt mod = BigInt.fromU64(65537);
+	BigInt exp = BigInt.fromU64(19);
+	Console.print(wideBase.modPowConstantTime(exp, mod) == wideBase.modPow(exp, mod));
+
+	// 4. X509PrivateKey rejects invalid EC scalars and forbids PKCS#1 v1.5 signing with isPSSOnly keys.
+	bool zeroP256Rejected = false;
+	try {{
+		X509PrivateKey.fromP256Scalar(MemoryRange.allocate<u8>(32));
+	}} catch (InvalidKeyError e) {{
+		zeroP256Rejected = true;
+	}}
+	bool zeroP384Rejected = false;
+	try {{
+		X509PrivateKey.fromP384Scalar(MemoryRange.allocate<u8>(48));
+	}} catch (InvalidKeyError e) {{
+		zeroP384Rejected = true;
+	}}
+	RSAPrivateKey rsa2048 = RSAPrivateKey(BigInt.fromHex("{PSS_N}"), BigInt.fromHex("010001"), BigInt.fromHex("{d:x}"));
+	X509PrivateKey pssOnly = X509PrivateKey.fromRSA(rsa2048, true);
+	bool pssOnlyBlocksPkcs1 = false;
+	try {{
+		pssOnly.sign(X509SignatureAlgorithm.RsaPkcs1Sha256, "msg".toBytes());
+	}} catch (InvalidKeyError e) {{
+		pssOnlyBlocksPkcs1 = true;
+	}}
+	Console.print(zeroP256Rejected && zeroP384Rejected && pssOnlyBlocksPkcs1);
+}}
+""")
+        self.assertEqual(lines, ["true", "true", "true", "true"])
 
     def test_p256_ecdh_rfc5903_and_invalid_points(self):
         prime = 2**256 - 2**224 + 2**192 + 2**96 - 1

@@ -390,7 +390,7 @@ public struct BigInt implements IHashable {
 		}
 		MontgomeryContext ctx = MontgomeryContext(m);
 		MemoryRange<u64> power = exp.toLimbs((width + LIMB_BITS - 1) >> 6);
-		MemoryRange<u64> value = ctx.toMont(self);
+		MemoryRange<u64> value = ctx.toMont(self.wideCount > ctx.n * 2 ? self % m : self);
 		try {
 			ctx.powInto(value, power, width, value);
 			return ctx.fromMont(value);
@@ -501,10 +501,9 @@ public class MontgomeryContext {
 		self.sumA = MemoryRange.allocate<u64>(n);
 		self.sumB = MemoryRange.allocate<u64>(n);
 		self.plainOne[0] = 1;
-		// The power of two below the modulus, doubled until it is R.
-		i64 top = modulus.bitLength - 1;
-		self.one[top >> 6] = u64(1) << u64(top & 63);
-		self.doubleTimes(self.one, n * LIMB_BITS - top);
+		// Start at 2^(64*(n-1)) < m (since m is odd, m > 1, and top limb is non-zero) and double 64 times so work depends only on n.
+		self.one[n - 1] = 1;
+		self.doubleTimes(self.one, LIMB_BITS);
 		// Doubling 1 gives 2^k R mod m; squaring that in Montgomery form doubles k. k ends at 64 n, which is R^2.
 		i64 k = n * LIMB_BITS;
 		i64 squarings = 0;

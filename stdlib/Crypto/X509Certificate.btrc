@@ -131,6 +131,9 @@ public class X509Certificate {
 			throw FormatError("X.509 tbsCertificate.signature does not match outer signatureAlgorithm DER bytes");
 		}
 		X509DistinguishedName issuer = X509DistinguishedName(tbs[at + 2]);
+		if (issuer.canonical.isEmpty) {
+			throw FormatError("X.509 certificate issuer must not be empty");
+		}
 		tbs[at + 3].expectTag(ASN1_TAG_SEQUENCE);
 		Vector<ASN1Element> times = tbs[at + 3].children();
 		if (times.length != 2) {
@@ -373,6 +376,11 @@ public class X509Certificate {
 	/// Marks this certificate as distrusted for every purpose.
 	public void distrust() {
 		self.auxRejectOIDs.push(OID_EKU_ANY);
+	}
+
+	/// Whether this certificate is explicitly distrusted for all purposes (`anyExtendedKeyUsage` in OpenSSL aux reject).
+	public bool isUniversallyDistrusted() {
+		return self.auxRejectOIDs.contains(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate explicitly rejects `serverAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
