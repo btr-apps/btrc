@@ -50,8 +50,9 @@ def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type
     if "-nostdinc" in convention.command:  # it's for another system than this one
         convention = dataclasses.replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
     known = bind_pp.Source(convention, bind_pp.includes(convention, files)).macros
-    wanted = {name for name, (params, _, header, _) in known.items() if params is None and header}
-    return bind_c.read_files(convention, files, wanted, set(), [], type_ranges, "bool").unit
+    # Probe the macro values without asking to link any function that has the same name.
+    macros = {name for name, (params, _, header, _) in known.items() if params is None and header}
+    return bind_c.read_files(convention, files, set(), macros, [], type_ranges, "bool").unit
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,
