@@ -153,7 +153,7 @@ string opened() {
 }
 
 void use(AppKitBackend backend) {
-	UiSession session = UiSession.withBackend(backend, 200.0, 160.0, 120.0, backend);
+	UISession session = UISession.withBackend(backend, 200.0, 160.0, 120.0, backend);
 	try {
 		backend.attachHost(session.host);
 		string selected = "first";
