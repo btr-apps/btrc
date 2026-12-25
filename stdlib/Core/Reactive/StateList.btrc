@@ -12,11 +12,11 @@
 //! }
 //! ```
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleTable};
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
-import Library.Core.Reactive.{Filtered, Outline};
+import Library.Core.Reactive.{Filtered, KeyOrder, Outline};
 import Library.Core.Reactive.Selection;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
@@ -45,30 +45,31 @@ public interface IUndoLog {
 	void record(@ui Function<void()> undo, @ui Function<void()> redo);
 }
 
-/// Items that a change puts into a list or takes out of it, with their keys.
+/// Items that a change puts into a list or takes out of it.
 class ListPart<T> {
-	HandleAllocator<T> allocator;
+	/// Has the items, in the list or not.
+	private HandleTable<T> table;
 	/// Where the items are when they're in the list, in rising order.
 	Vector<i64> places = [];
-	Vector<T> items = [];
 	Vector<Handle<T>> keys = [];
 	bool isIn = false;
 
-	ListPart(HandleAllocator<T> allocator) {
-		self.allocator = allocator;
+	ListPart(HandleTable<T> table, i64 count) {
+		self.table = table;
+		self.places.reserve(count);
+		self.keys.reserve(count);
 	}
 
-	void add(i64 place, T item, Handle<T> key) {
+	void add(i64 place, Handle<T> key) {
 		self.places.push(place);
-		self.items.push(item);
 		self.keys.push(key);
 	}
 
-	/// Nobody can bring the items back any more, so their keys are free.
+	/// Nobody can bring the items back any more, so they end.
 	~ListPart() {
 		if (!self.isIn) {
 			for key in self.keys {
-				self.allocator.release(key);
+				self.table.remove(key);
 			}
 		}
 	}
@@ -90,15 +91,13 @@ class ListValues<T> {
 /// `commands.list` makes one that belongs to a document: only a command can change it, and each change is undone with its
 /// command. An item that comes back has its old key, so it's selected again if it was.
 ///
-/// The items are in one array. Finding an item by its key takes the same time in a list of any length. Putting items in and
-/// taking some out moves those after them once, however many there are.
+/// An item stays where it is in memory, and only its key moves, in blocks. So reading an item, finding one by its key, putting
+/// one in and taking one out take about as long in a list of 1,000 items as in one of 100,000.
 public class StateList<T> implements IItems<T> {
-	Vector<T> items = [];
-	Vector<Handle<T>> keys = [];
+	private HandleTable<T> table = HandleTable<T>();
+	private KeyOrder<T> order = KeyOrder<T>();
+	/// The last change of the item in each slot of the table.
 	private Vector<i64> revisions = [];
-	private HandleAllocator<T> allocator = HandleAllocator<T>();
-	/// Where the item of each slot of the allocator is, or -1.
-	private Vector<i64> placeOfSlot = [];
 	private State<i64> version = State(0);
 	private i64 changes = 0;
 	@weak IUndoLog? log;
@@ -124,7 +123,7 @@ public class StateList<T> implements IItems<T> {
 	/// How many items there are.
 	@range(min = 0) public i64 length { get {
 		self.follow();
-		return self.items.length;
+		return self.order.length;
 	} }
 
 	public bool isEmpty { get => self.length == 0; }
@@ -137,17 +136,30 @@ public class StateList<T> implements IItems<T> {
 	/// The item at a place.
 	public T get(i64 index) {
 		self.follow();
-		return self.items[index];
+		return self.itemAt(index);
+	}
+
+	/// The item at a place, for a reader that follows the list already.
+	T itemAt(i64 index) {
+		return self.valueOf(self.order.at(index));
+	}
+
+	private T valueOf(Handle<T> key) {
+		T? item = self.table[key];
+		if (item == null) {
+			throw StateError("a list lost an item, which is an error in StateList");
+		}
+		return item;
 	}
 
 	public Handle<T> keyAt(i64 index) {
 		self.follow();
-		return self.keys[index];
+		return self.order.at(index);
 	}
 
 	public i64 revisionAt(i64 index) {
 		self.follow();
-		return self.revisions[index];
+		return self.revisions[self.order.at(index).slot];
 	}
 
 	public i64 placeOf(Handle<T> key) {
@@ -156,14 +168,13 @@ public class StateList<T> implements IItems<T> {
 	}
 
 	private i64 find(Handle<T> key) {
-		i64 slot = self.allocator.slotOf(key);
-		return slot >= 0 && slot < self.placeOfSlot.length ? self.placeOfSlot[slot] : -1;
+		return self.table.isValid(key) ? self.order.placeOf(key.slot) : -1;
 	}
 
 	/// The item with this key, or null when it isn't in the list.
 	public T? item(Handle<T> key) {
 		i64 place = self.placeOf(key);
-		return place >= 0 ? self.items[place] : null;
+		return place >= 0 ? self.itemAt(place) : null;
 	}
 
 	/// The first item of the list that is selected, or null.
@@ -174,23 +185,23 @@ public class StateList<T> implements IItems<T> {
 			i64 place = self.find(Handle<T>(selection.keyAt(i)));
 			first = place >= 0 && (first < 0 || place < first) ? place : first;
 		}
-		return first >= 0 ? self.items[first] : null;
+		return first >= 0 ? self.itemAt(first) : null;
 	}
 
 	/// Adds an item at the end, and returns its key.
 	public Handle<T> add(T item) {
-		return self.insert(self.items.length, item);
+		return self.insert(self.order.length, item);
 	}
 
 	/// Adds items at the end.
 	public void addAll(Vector<T> items) {
-		self.include(self.partOf(items, self.items.length));
+		self.include(self.partOf(items, self.order.length));
 	}
 
 	/// Puts an item before the one at `index`, or at the end, and returns its key.
 	public Handle<T> insert(i64 index, T item) {
-		if (index < 0 || index > self.items.length) {
-			throw IndexError(index, self.items.length);
+		if (index < 0 || index > self.order.length) {
+			throw IndexError(index, self.order.length);
 		}
 		ListPart<T> part = self.partOf([item], index);
 		self.include(part);
@@ -200,12 +211,12 @@ public class StateList<T> implements IItems<T> {
 	/// Takes out all items and puts `items` in, which have new keys. It's one step of undo.
 	public void setAll(Vector<T> items) {
 		Vector<i64> places = [];
-		for (i64 i = 0; i < self.items.length; i += 1) {
+		for (i64 i = 0; i < self.order.length; i += 1) {
 			places.push(i);
 		}
 		ListPart<T> before = self.partAt(places);
 		ListPart<T> after = self.partOf(items, 0);
-		self.makeRoom(items.length);
+		self.makeRoom(after);
 		self.record(() => {
 			self.takeOut(after);
 			self.putIn(before);
@@ -214,7 +225,7 @@ public class StateList<T> implements IItems<T> {
 			self.putIn(after);
 		});
 		self.takeOut(before);
-		self.putIn(after);
+		self.place(after);
 	}
 
 	/// Changes the items that are selected to what `change` returns for each.
@@ -246,8 +257,8 @@ public class StateList<T> implements IItems<T> {
 	/// Moves the items that are selected before the one that is at `index` now, or to the end. They're then side by side, in
 	/// the order that they had.
 	public void move(Selection selection, i64 index) {
-		if (index < 0 || index > self.items.length) {
-			throw IndexError(index, self.items.length);
+		if (index < 0 || index > self.order.length) {
+			throw IndexError(index, self.order.length);
 		}
 		Vector<i64> before = self.placesOf(selection);
 		if (before.isEmpty) {
@@ -308,8 +319,9 @@ public class StateList<T> implements IItems<T> {
 		Vector<Handle<T>> keys = [];
 		Vector<T> values = [];
 		for place in places {
-			keys.push(self.keys[place]);
-			values.push(change(self.items[place]));
+			Handle<T> key = self.order.at(place);
+			keys.push(key);
+			values.push(change(self.valueOf(key)));
 		}
 		ListValues<T> step = ListValues<T>(keys, values);
 		// A drag changes the same items again and again. The step has their values from before the drag already.
@@ -346,11 +358,11 @@ public class StateList<T> implements IItems<T> {
 	private void swap(ListValues<T> step) {
 		self.changes += 1;
 		for (i64 i = 0; i < step.keys.length; i += 1) {
-			i64 place = self.find(step.keys[i]);
-			if (place >= 0) {
-				T now = self.items[place];
-				self.items[place] = step.values[i];
-				self.revisions[place] = self.changes;
+			Handle<T> key = step.keys[i];
+			if (self.find(key) >= 0) {
+				T now = self.valueOf(key);
+				self.table.set(key, step.values[i]);
+				self.revisions[key.slot] = self.changes;
 				step.values[i] = now;
 			}
 		}
@@ -359,19 +371,19 @@ public class StateList<T> implements IItems<T> {
 
 	/// New items for the places from `first` on. They have keys, and aren't in the list yet.
 	private ListPart<T> partOf(Vector<T> items, i64 first) {
-		ListPart<T> part = ListPart<T>(self.allocator);
+		ListPart<T> part = ListPart<T>(self.table, items.length);
 		for (i64 i = 0; i < items.length; i += 1) {
-			part.add(first + i, items[i], self.allocator.allocate());
+			part.add(first + i, self.table.insert(items[i]));
 		}
 		return part;
 	}
 
 	/// The items at these places, which stay in the list.
 	private ListPart<T> partAt(Vector<i64> places) {
-		ListPart<T> part = ListPart<T>(self.allocator);
+		ListPart<T> part = ListPart<T>(self.table, places.length);
 		part.isIn = true;
 		for place in places {
-			part.add(place, self.items[place], self.keys[place]);
+			part.add(place, self.order.at(place));
 		}
 		return part;
 	}
@@ -402,64 +414,48 @@ public class StateList<T> implements IItems<T> {
 	}
 
 	private void moveTo(ListPart<T> part, Vector<i64> places) {
+		self.makeRoom(part);
 		self.takeOut(part);
 		part.places = places;
-		self.putIn(part);
+		self.place(part);
 	}
 
-	/// Makes room for `count` items and all keys, so that nothing fails while items move.
-	private void makeRoom(i64 count) {
-		self.placeOfSlot.resize(Math.max(self.placeOfSlot.length, self.allocator.slotCount), -1);
-		self.items.reserve(count);
-		self.keys.reserve(count);
-		self.revisions.reserve(count);
+	/// Makes room for `part`, so that nothing fails while keys move.
+	private void makeRoom(ListPart<T> part) {
+		self.revisions.resize(Math.max(self.revisions.length, self.table.slotCount), 0);
+		self.order.reserve(part.keys.length, self.table.slotCount);
 	}
 
-	/// Puts the items of `part` at their places. Those behind move up, each of them once.
 	private void putIn(ListPart<T> part) {
+		self.makeRoom(part);
+		self.place(part);
+	}
+
+	/// Puts the items of `part` at their places. `makeRoom` comes first.
+	private void place(ListPart<T> part) {
 		if (part.isIn || part.keys.isEmpty) {
 			return;
 		}
-		i64 before = self.items.length;
-		Vector<i64> revisions = [];
-		revisions.resize(part.keys.length, self.changes + 1);
-		self.makeRoom(before + part.keys.length);
 		self.changes += 1;
-		self.items.insertAll(part.places, part.items);
-		self.keys.insertAll(part.places, part.keys);
-		self.revisions.insertAll(part.places, revisions);
-		self.numberFrom(Math.min(part.places[0], before));
+		self.order.put(part.places, part.keys);
+		for key in part.keys {
+			self.revisions[key.slot] = self.changes;
+		}
 		part.isIn = true;
 		self.changed();
 	}
 
-	/// Takes the items of `part` out, with the values that they have now. Those behind move down, each of them once.
+	/// Takes the items of `part` out. The table keeps them, with the values that they have now.
 	private void takeOut(ListPart<T> part) {
 		if (!part.isIn || part.keys.isEmpty) {
 			return;
 		}
 		for (i64 i = 0; i < part.keys.length; i += 1) {
-			i64 place = self.find(part.keys[i]);
-			part.places[i] = place;
-			part.items[i] = self.items[place];
-			self.placeOfSlot[part.keys[i].slot] = -1;
+			part.places[i] = self.find(part.keys[i]);
 		}
-		// The part has the items too, so none of them ends here.
-		self.items.removeAll(part.places);
-		self.keys.removeAll(part.places);
-		self.revisions.removeAll(part.places);
-		self.numberFrom(part.places[0]);
+		self.order.takeOut(part.keys);
 		part.isIn = false;
 		self.changes += 1;
 		self.changed();
-	}
-
-	/// Notes where the items from `first` on are now.
-	private void numberFrom(i64 first) {
-		Vector<Handle<T>> keys = self.keys;
-		Vector<i64> places = self.placeOfSlot;
-		for (i64 place = first; place < keys.length; place += 1) {
-			places[keys[place].slot] = place;
-		}
 	}
 }

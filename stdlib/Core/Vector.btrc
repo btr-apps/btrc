@@ -151,49 +151,6 @@ public class Vector<T> implements IIterable<T> {
 		return removed;
 	}
 
-	/// Inserts each value of `added` so that it ends up at the place of the same number in `places`, which rise and lie inside
-	/// the longer list. The others keep their order, and each of them moves once.
-	void insertAll(Vector<i64> places, Vector<T> added) {
-		if (self.isOpen) {
-			throw RangeOpenError();
-		}
-		i64 left = added.length;
-		i64 end = self.storage.count;
-		self.reserve(end + left);
-		i64 length = end + left;
-		// From the last one on. Nothing fails and no destructor runs in here, so nobody sees the gaps.
-		while (left > 0) {
-			// The first of the old values that go behind this one.
-			i64 behind = Math.clamp(places[left - 1] - left + 1, 0, end);
-			if (end > behind) {
-				Memory.move(Memory.offset(self.storage.start, behind + left), Memory.offset(self.storage.start, behind), end - behind);
-			}
-			Memory.put(self.storage, self.storage.start, behind + left - 1, added[left - 1]);
-			end = behind;
-			left -= 1;
-		}
-		self.storage.count = length;
-	}
-
-	/// Removes the values at `places`, which rise. The others keep their order, and each of them moves once. The caller still
-	/// holds what the removed values refer to, so no destructor runs while they move.
-	void removeAll(Vector<i64> places) {
-		if (self.isOpen) {
-			throw RangeOpenError();
-		}
-		i64 to = places.isEmpty ? self.storage.count : places[0];
-		for (i64 i = 0; i < places.length; i += 1) {
-			i64 from = places[i] + 1;
-			i64 end = i + 1 < places.length ? places[i + 1] : self.storage.count;
-			Memory.destroy(Memory.offset(self.storage.start, places[i]), 1);
-			if (end > from) {
-				Memory.move(Memory.offset(self.storage.start, to), Memory.offset(self.storage.start, from), end - from);
-				to += end - from;
-			}
-		}
-		self.storage.count = to;
-	}
-
 	/// O(1) removal: replaces slot `index` with the last element and returns the removed value.
 	public T swapRemove(i64 index) {
 		if (self.isOpen) {
