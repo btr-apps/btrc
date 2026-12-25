@@ -526,10 +526,10 @@ public struct SymbolResolver {
 	}
 
 	/// How many symbols there are.
-	@inline @realtime @send @range(min = 0) public i64 length { get => self.sorted.length; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.sorted.length; }
 
 	/// The symbol that covers `address`, or the one right before it if the file doesn't say how large that is.
-	@send public SymbolEntry? findEntry(u64 address) {
+	public SymbolEntry? findEntry(u64 address) {
 		// How many of them start at `address` or before it.
 		i64 count = 0;
 		i64 end = self.sorted.length;
@@ -567,7 +567,7 @@ public struct SymbolResolver {
 	}
 
 	/// The name of the symbol that `address` belongs to, with `+0x` and the distance from its start if it isn't the start itself.
-	@send public string? resolve(u64 address) {
+	public string? resolve(u64 address) {
 		SymbolEntry? symbol = self.findEntry(address);
 		if (symbol == null) {
 			return null;

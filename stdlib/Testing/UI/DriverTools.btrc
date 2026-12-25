@@ -108,7 +108,7 @@ struct TakenPicture {
 /// What `telemetry` reads in the background.
 struct SampledProcess {
 	const ProcessSnapshot process;
-	const JSONValue? watchdog;
+	const Vector<StallEvent>? stalls;
 }
 
 /// The commands that look at an app's window, act on it as a person does, and measure it.
@@ -442,13 +442,13 @@ class DriverTools {
 
 	/// Asks the system in the background, which on Linux means to read files, and the watchdog, which its thread can have locked.
 	private Run measured(CommandArguments args) {
-		@send Function<JSONValue()>? watched = self.watchdog?.reporter();
-		return Run.start<SampledProcess>(() => SampledProcess(ProcessMetrics.sample(), watched != null ? watched() : null), (sampled) => {
-			args.answer(self.measurement(sampled.process, sampled.watchdog));
+		@send Function<Vector<StallEvent>()>? stalls = self.watchdog?.reader();
+		return Run.start<SampledProcess>(() => SampledProcess(ProcessMetrics.sample(), stalls != null ? stalls() : null), (sampled) => {
+			args.answer(self.measurement(sampled.process, sampled.stalls));
 		});
 	}
 
-	private JSONValue measurement(ProcessSnapshot sample, JSONValue? watchdog) {
+	private JSONValue measurement(ProcessSnapshot sample, Vector<StallEvent>? stalls) {
 		Map<string, JSONValue> process = JSON.asObject(sample.toJSONValue()) || Map<string, JSONValue>();
 		process.remove("heap_allocs"); // nothing counts them for the whole process
 		UITelemetry? tel = self.telemetry;
@@ -463,8 +463,9 @@ class DriverTools {
 		if (tel != null) {
 			res["summary"] = tel.summarize().toJSONValue();
 		}
-		if (watchdog != null) {
-			res["watchdog"] = watchdog;
+		IUIWatchdog? watchdog = self.watchdog;
+		if (watchdog != null && stalls != null) {
+			res["watchdog"] = watchdog.report(stalls);
 		}
 		return JSONValue.Object(res);
 	}
