@@ -65,13 +65,6 @@ symbols = [
 ]
 
 [[native.bindings]]
-module = "Library.GPU.RawUptime"
-os = ["macos", "ios", "ipados"]
-conventions = "posix"
-sdk-header = ["time.h"]
-symbols = ["clock_gettime_nsec_np", "CLOCK_UPTIME_RAW"]
-
-[[native.bindings]]
 module = "Library.GPU.RawMetal"
 os = ["macos", "ios", "ipados"]
 sdk-header = [

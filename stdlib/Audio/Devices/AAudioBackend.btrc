@@ -7,10 +7,10 @@
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.DeviceBackend;
-import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.Android.RawAAudio;
 import Library.Audio.Devices.Linux.RawLinuxClock;
 import Library.Core.Concurrency.{Atomic, AtomicSlot};
+import Library.Core.Time.Clock;
 
 /// Longest a stream that was asked to stop is waited for.
 const i64 AAUDIO_STOP_TIMEOUT_NS = 1000000000;
@@ -36,7 +36,7 @@ class AAudioRun {
 			return;
 		}
 		DeviceCallback callback = self.callback;
-		i64 now = audioNanoseconds();
+		i64 now = Clock.monotonicNanos();
 		self.noteMisses(callback);
 		i64 time = self.timeOf(now);
 		bool isInput = self.format.inputChannels > 0;
