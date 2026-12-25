@@ -18,6 +18,7 @@ from pathlib import Path
 
 from gpu_debug_layer import without_layer
 from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EXPECTED
+from gpu_rule_compute import COMPUTE_EXPECTED, COMPUTE_IMPORTS, COMPUTE_SRC
 from gpu_rule_scenes import HLSL, MSL, RULES_SRC, SOFTWARE_MAIN
 from gpu_rule_values import VALUES_EXPECTED, VALUES_SRC
 from test_stdlib_gpu_faults import find_lavapipe
@@ -25,7 +26,7 @@ from real_headers import REAL_WINDOWS
 from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
 
-PROGRAM = RULES_SRC + CALLS_SRC + VALUES_SRC
+PROGRAM = COMPUTE_IMPORTS + RULES_SRC + CALLS_SRC + VALUES_SRC + COMPUTE_SRC
 
 METAL_MAIN = f"""
 string mslSource() {{
@@ -49,6 +50,7 @@ void main() {{
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
 		runValues(dev, other, k);
+		runCompute(dev);
 		strideOfNothing(Canvas(dev), k);
 		startNumbers(Canvas(dev), k.numbered, k.shaded);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
@@ -85,6 +87,7 @@ void main() {
 		runRules(dev, other, k);
 		runCalls(dev, other, k, spirv("placedUniform", GPUShaderStage.Vertex), spirv("tintedUniform", GPUShaderStage.Pixel));
 		runValues(dev, other, k);
+		runCompute(dev);
 		strideOfNothing(Canvas(dev), k);
 		startNumbers(Canvas(dev), k.numbered, k.shaded);
 		damagedCode(dev, File.readBytes(f"{Env.get("RULES_SPIRV") || ""}/copyWords.spv"), (MemoryRange<u8> code) => ShaderModule.fromSPIRV("main", GPUShaderStage.Compute, code));
@@ -143,6 +146,7 @@ void main() {{
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
 		runValues(dev, other, k);
+		runCompute(dev);
 		strideOfNothing(Canvas(dev), k);
 		startNumbers(Canvas(dev), withStart("b0"), k.shaded);
 		wrongStart(Canvas(dev), k);
@@ -298,6 +302,7 @@ EXPECTED = [
     f"step rate 3: {eight('33366699')}",
     *CALLS_EXPECTED,
     *VALUES_EXPECTED,
+    *COMPUTE_EXPECTED,
 ]
 
 # Direct3D 12 doesn't tell a shader from which vertex and instance a draw starts, so such a draw is an error for a shader
