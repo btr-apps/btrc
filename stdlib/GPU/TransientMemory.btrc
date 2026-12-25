@@ -1,0 +1,18 @@
+//! TransientMemory: memory that commands use only until the GPU has run them, such as a part of an upload buffer.
+//!
+//! Whoever gives such memory out hears from the commands themselves what became of them, so a program never has to say
+//! which submission has its uploads. A `CommandList` notes each part that its commands use. When it's submitted, or dropped,
+//! it tells the owner of each part.
+
+/// The owner of memory that commands use for one submission: a ring, a pool, a store of tiles.
+interface ITransientMemory {
+	/// The commands that use `part` were submitted with `ticket`. The GPU is done with it once the queue has passed that. If
+	/// `ticket` is 0, they were dropped, and the GPU never uses it.
+	void releaseAfter(i64 part, i64 ticket);
+}
+
+/// One part of an owner's memory that commands use.
+struct TransientPart {
+	const ITransientMemory owner;
+	const i64 part;
+}

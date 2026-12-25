@@ -22,6 +22,7 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.ReadbackRing;
 import Library.GPU.SoftwareBackend;
+import Library.GPU.Swapchain;
 import Library.GPU.Tile;
 import Library.GPU.TilePyramid;
 import Library.GPU.TileStore;
@@ -32,8 +33,13 @@ import Library.Core.Concurrency.BlockingQueue;
 class SlowGpu extends SoftwareGpuBackend {
 	public i64 done = 0;
 	public i64 submitAllocations = 0;
+	public bool refuses = false;
 
 	public SlowGpu() { super(); }
+	public override void submitCommandBuffer(GpuCommandBuffer cmd, i64 ticket, SwapchainFrame? frame) {
+		if (self.refuses) { throw StateError("the GPU refuses it"); }
+		super.submitCommandBuffer(cmd, ticket, frame);
+	}
 	public override i64 pollCompletedFence() { return self.done; }
 	public override void waitForFence(i64 ticket) { throw StateError("the frame waited for the GPU"); }
 
@@ -43,11 +49,13 @@ class SlowGpu extends SoftwareGpuBackend {
 		dev.queue.poll();
 	}
 
-	/// Submits what `enc` has. The queue allocates for that, which is counted here.
+	/// Submits what `enc` has, and returns the ticket, or 0 if the GPU refuses it. The queue allocates for that, which is
+	/// counted here.
 	i64 submit(GpuDevice dev, GpuCommandEncoder enc, GpuCommandBuffer cmd) {
 		enc.finishInto(cmd);
 		i64 before = Runtime.allocationCount();
-		i64 ticket = dev.queue.submit(cmd);
+		i64 ticket = 0;
+		try { ticket = dev.queue.submit(cmd); } catch (IError refused) {}
 		self.submitAllocations += Runtime.allocationCount() - before;
 		return ticket;
 	}
@@ -86,7 +94,7 @@ TILE_SRC = """
 void frame(GpuDevice dev, TileStore store, TilePyramid pic, f64 x, f64 y, f64 w, f64 h, f64 scale) {
 	GpuCommandEncoder enc = dev.createCommandEncoder("picture");
 	pic.show(enc, x, y, w, h, scale);
-	store.endFrame(dev.queue.submit(enc.finish()));
+	dev.queue.submit(enc.finish());
 	Clock.sleepMillis(1);
 }
 
@@ -129,18 +137,20 @@ void main() {
 	GpuBuffer dst = dev.createBuffer(32768, BUFFER_USAGE_COPY_DST); try {
 		UploadRing ring = UploadRing(dev, 65536, 24576);
 		RandomGenerator random = SplitMix64(7);
-		GpuCommandEncoder enc = dev.createCommandEncoder("uploads");
-		GpuCommandBuffer cmd = GpuCommandBuffer.empty("uploads");
+		// Two encoders record at the same time, so their bytes lie between each other's in the ring.
+		Vector<GpuCommandEncoder> encoders = [dev.createCommandEncoder("uploads"), dev.createCommandEncoder("more uploads")];
+		Vector<GpuCommandBuffer> buffers = [GpuCommandBuffer.empty(), GpuCommandBuffer.empty()];
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(24576);
 		// The GPU reads the bytes of the ring between `from` and `to` until it has finished `until`.
 		Vector<i64> from = Vector<i64>(100000);
 		Vector<i64> to = Vector<i64>(100000);
 		Vector<i64> until = Vector<i64>(100000);
-		i64 oldest = 0;
+		Vector<i64> encoder = Vector<i64>(100000);
 		i64 handedOutEarly = 0;
 		i64 full = 0;
 		i64 slices = 0;
-		i64 cancelled = 0;
+		i64 dropped = 0;
+		i64 refused = 0;
 		i64 before = 0;
 		for (i64 f = 0; f < 4000; f += 1) {
 			if (f == 500) {
@@ -148,48 +158,53 @@ void main() {
 			}
 			// The GPU is up to six submissions behind.
 			gpu.follow(dev, random.nextRange(0, 7));
-			while (oldest < until.length && until[oldest] <= gpu.done) {
-				oldest += 1;
-			}
-			enc.reset();
+			encoders[0].reset();
+			encoders[1].reset();
 			i64 first = until.length;
 			i64 count = random.nextRange(0, 6);
 			for (i64 i = 0; i < count; i += 1) {
 				i64 size = random.nextRange(1, 3000) * 4;
-				UploadSlice? slice = ring.slice(size, i64(4) << random.nextRange(0, 8));
+				i64 which = random.nextRange(0, 2);
+				UploadSlice? slice = ring.slice(encoders[which], size, i64(4) << random.nextRange(0, 8));
 				if (slice == null) {
 					full += 1;
 					continue;
 				}
 				slices += 1;
-				for (i64 b = oldest; b < until.length; b += 1) {
+				// The ring keeps bytes of 64 command buffers at most, and those have five slices or fewer.
+				for (i64 b = Math.max(until.length - 400, 0); b < until.length; b += 1) {
 					handedOutEarly += until[b] > gpu.done && slice.offset < to[b] && from[b] < slice.offset + size ? 1 : 0;
 				}
 				slice.write(0, bytes, 0, size);
-				slice.copyToBuffer(enc, dst);
+				slice.copyToBuffer(dst);
 				from.push(slice.offset);
 				to.push(slice.offset + size);
 				until.push(I64_MAX);
+				encoder.push(which);
 			}
-			// One encoder in ten is dropped, so the GPU never reads its bytes. For another, presenting fails after the work was
-			// submitted, so the program has no ticket.
-			i64 outcome = random.nextRange(0, 10);
-			i64 ticket = outcome == 0 ? 0 : gpu.submit(dev, enc, cmd);
-			if (outcome < 2) {
-				ring.cancelFrame();
-				cancelled += 1;
-			} else {
-				ring.endFrame(ticket);
+			// One of ten command buffers is dropped, and the GPU refuses another one: it never reads their bytes. The second
+			// encoder goes first in half of the frames.
+			i64 early = random.nextRange(0, 2);
+			for (i64 turn = 0; turn < 2; turn += 1) {
+				i64 which = (early + turn) & 1;
+				i64 outcome = random.nextRange(0, 10);
+				gpu.refuses = outcome == 1;
+				i64 ticket = outcome == 0 ? 0 : gpu.submit(dev, encoders[which], buffers[which]);
+				dropped += outcome == 0 ? 1 : 0;
+				refused += outcome == 1 && ticket == 0 ? 1 : 0;
+				for (i64 b = first; b < until.length; b += 1) {
+					if (encoder[b] == which) { until[b] = ticket; }
+				}
 			}
-			for (i64 b = first; b < until.length; b += 1) {
-				until[b] = ticket;
-			}
+			gpu.refuses = false;
 		}
 		i64 allocations = Runtime.allocationCount() - gpu.submitAllocations - before;
-		Console.print(f"{handedOutEarly} handed out early, {allocations} allocations, {slices > 3000} {full > 100} {cancelled > 200}");
+		Console.print(f"{handedOutEarly} handed out early, {allocations} allocations, {slices > 3000} {full > 100} {dropped > 200} {refused > 200}");
 		// When the GPU has caught up, a whole frame fits.
 		gpu.follow(dev, 0);
-		Console.print(f"{ring.slice(24576) != null}, {ring.usedBytes} in use");
+		encoders[0].reset();
+		encoders[1].reset();
+		Console.print(f"{ring.slice(encoders[0], 24576) != null}, {ring.usedBytes} in use");
 	} finally { dst.close(); } } finally { dev.close(); }
 }
 """
@@ -209,22 +224,38 @@ void uploads() {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		try { ring.uploadToBuffer(enc, dst, 0, filled(1028, 1)); Console.print("too much: accepted"); } catch (IError e) { Console.print(f"too much: {e.message()}"); }
 		Console.print(f"{ring.uploadToBuffer(enc, dst, 0, half)} {ring.uploadToBuffer(enc, dst, 512, half)} {ring.uploadToBuffer(enc, dst, 0, half)}");
-		i64 other = submitEmpty(dev);
-		try { ring.endFrame(other); Console.print("not submitted: accepted"); } catch (IError e) { Console.print(f"not submitted: {e.message()}"); }
-		i64 ticket = dev.queue.submit(enc.finish());
-		ring.endFrame(ticket);
+		submitEmpty(dev);
+		GpuCommandBuffer once = enc.finish();
+		i64 ticket = dev.queue.submit(once);
 		Console.print(f"{ring.usedBytes} in use");
+		// Its bytes are for the next one, so the same commands can't run again before they are recorded again.
+		try { dev.queue.submit(once); Console.print("twice: accepted"); } catch (IError e) { Console.print(f"twice: {e.message()}"); }
 		// The next frame takes the other half, and the one after it finds nothing until the GPU has read the first.
 		GpuCommandEncoder second = dev.createCommandEncoder();
 		bool fits = ring.uploadToBuffer(second, dst, 0, half) && ring.uploadToBuffer(second, dst, 512, half);
-		ring.endFrame(dev.queue.submit(second.finish()));
+		dev.queue.submit(second.finish());
 		GpuCommandEncoder third = dev.createCommandEncoder();
 		bool early = ring.uploadToBuffer(third, dst, 0, half);
 		gpu.done = ticket;
 		Console.print(f"{fits} {early} {ring.uploadToBuffer(third, dst, 0, half)}, {ring.usedBytes} in use");
-		// A dropped encoder gives its bytes back at once.
-		ring.cancelFrame();
+		// Commands that are dropped give their bytes back at once. So do those that the GPU refuses.
+		UploadSlice? kept = ring.slice(third, 4);
+		third.reset();
 		Console.print(f"{ring.usedBytes} in use");
+		if (kept != null) {
+			try { kept.write(0, half, 0, 4); Console.print("dropped: accepted"); } catch (IError e) { Console.print(f"dropped: {e.message()}"); }
+		}
+		ring.uploadToBuffer(third, dst, 0, half);
+		gpu.refuses = true;
+		try { dev.queue.submit(third.finish()); Console.print("accepted"); } catch (IError e) { Console.print(f"{e.message()}, {ring.usedBytes} in use"); }
+		// A command buffer that isn't submitted keeps them until it is cleared, or goes.
+		gpu.refuses = false;
+		third.reset();
+		ring.uploadToBuffer(third, dst, 0, half);
+		GpuCommandBuffer unused = third.finish();
+		i64 waiting = ring.usedBytes;
+		unused.clear();
+		Console.print(f"{waiting} and {ring.usedBytes} in use");
 	} finally { dst.close(); } } finally { dev.close(); }
 }
 
@@ -236,18 +267,18 @@ void readbacks() {
 		ReadbackRing ring = ReadbackRing(dev, 2, 64);
 		MemoryRange<u8> got = MemoryRange.allocate<u8>(64);
 		// A dropped encoder: the ticket never becomes ready, and its slot is free again.
-		i64 dropped = ring.requestCopy(dev.createCommandEncoder(), src, 0, 64) || 0;
-		i64 other = submitEmpty(dev);
-		try { ring.endFrame(other); Console.print("dropped copy: accepted"); } catch (IError e) { Console.print(f"dropped copy: {e.message()}"); }
-		ring.cancelFrame();
-		Console.print(f"{ring.isReady(dropped)} {ring.cancel(dropped)}, {ring.activeCount} active");
+		GpuCommandEncoder unused = dev.createCommandEncoder();
+		i64 dropped = ring.requestCopy(unused, src, 0, 64) || 0;
+		i64 waiting = ring.activeCount;
+		unused.reset();
+		submitEmpty(dev);
+		Console.print(f"{ring.isReady(dropped)} {ring.cancel(dropped)}, {waiting} and {ring.activeCount} active");
 		// Submitted, but cancelled: the GPU may write to the slot until it is done.
 		gpu.follow(dev, 0);
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		i64 first = ring.requestCopy(enc, src, 0, 64) || 0;
 		i64 second = ring.requestCopy(enc, src, 0, 32) || 0;
-		i64 ticket = dev.queue.submit(enc.finish());
-		ring.endFrame(ticket);
+		dev.queue.submit(enc.finish());
 		Console.print(f"{ring.isReady(first)} {ring.cancel(first)} {ring.cancel(first)} {ring.activeCount}");
 		GpuCommandEncoder next = dev.createCommandEncoder();
 		Console.print(ring.requestCopy(next, src, 0, 4) == null);
@@ -263,7 +294,7 @@ void rows(GpuDevice dev) {
 	GpuTexture tex = dev.createTexture(70, 40, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC); try {
 		UploadRing ring = UploadRing(dev, 65536, 32768);
 		GpuCommandEncoder enc = dev.createCommandEncoder("rows");
-		UploadSlice? to = ring.textureSlice(GpuFormat.RGBA8Unorm, 64, 32);
+		UploadSlice? to = ring.textureSlice(enc, GpuFormat.RGBA8Unorm, 64, 32);
 		if (to != null) {
 			MemoryRange<u8> row = MemoryRange.allocate<u8>(256);
 			for (i64 y = 0; y < 32; y += 1) {
@@ -273,9 +304,8 @@ void rows(GpuDevice dev) {
 				to.write(y * to.rowPitch + 128, row, 0, 128);
 			}
 			try { to.writeRow(32, row); Console.print("outside: accepted"); } catch (IError e) { Console.print(f"outside: {e.message()}"); }
-			to.copyToTexture(enc, tex, 0, 0, 6, 8);
+			to.copyToTexture(tex, 0, 0, 6, 8);
 			dev.queue.waitFor(dev.queue.submit(enc.finish()));
-			ring.endFrame(dev.queue.fence.submittedValue);
 			try { to.writeRow(0, row); Console.print("ended: accepted"); } catch (IError e) { Console.print(f"ended: {e.message()}"); }
 		}
 		MemoryRange<u8> got = tex.readMipBytes(0, 0);
@@ -411,16 +441,18 @@ void main() {
 	}
 }
 """
-NO_TICKET = "endFrame takes the ticket of the submission that has the frame's copies: call cancelFrame if they weren't submitted"
+GONE = "the commands of this UploadSlice were submitted or dropped, so the bytes aren't theirs any more"
 RING_LINES = [
     "too much: one frame of this UploadRing can upload from 1 to 1024 bytes, not 1028",
     "true true false",
-    f"not submitted: {NO_TICKET}",
     "1024 in use",
+    "twice: the commands '' use memory of a ring or a TileStore, which was theirs for one submission: record them again",
     "true false true, 1536 in use",
     "1024 in use",
-    f"dropped copy: {NO_TICKET}",
-    "false false, 0 active",
+    f"dropped: {GONE}",
+    "the GPU refuses it, 1024 in use",
+    "1536 and 1024 in use",
+    "false false, 1 and 0 active",
     "false true false 1",
     "true",
     "false true true",
@@ -428,7 +460,7 @@ RING_LINES = [
 ]
 ROW_LINES = [
     "outside: index 8448 out of range for length 8192",
-    "ended: the frame of this UploadSlice has ended, and the GPU may be reading it",
+    f"ended: {GONE}",
     "0 wrong bytes",
     "0 wrong parts, complete true, 20 drawn, 0 blurred again, 0 made again",
     "0 wrong bytes after closing",
@@ -491,7 +523,7 @@ void slotModel(JobGroup jobs) {
 			different += done == (now.stage < stage) ? 0 : 1;
 			if (done) {
 				enc.finishInto(cmd);
-				store.endFrame(dev.queue.submit(cmd));
+				dev.queue.submit(cmd);
 				held[x] = Held();
 				i64 inPool = 0;
 				for one in held {
@@ -535,7 +567,7 @@ void slotModel(JobGroup jobs) {
 				enc.reset();
 				if (store.put(enc, TileKey(1, i32(random.nextRange(0, 100)), 0), stageOf(stage), made(store, stage, 0))) {
 					enc.finishInto(cmd);
-					store.endFrame(dev.queue.submit(cmd));
+					dev.queue.submit(cmd);
 				} else {
 					refused += 1;
 				}
@@ -553,21 +585,23 @@ void storeCases(JobGroup jobs) {
 		for (i64 i = 0; i < 12; i += 1) {
 			store.put(enc, TileKey(0, i32(i), 0), stageOf(i / 4 + 1), made(store, i / 4 + 1, i));
 		}
-		store.endFrame(dev.queue.submit(enc.finish()));
+		dev.queue.submit(enc.finish());
 		i64 right = 0;
 		for (i64 i = 0; i < 12; i += 1) {
 			TileEntry? one = store.tile(TileKey(0, i32(i), 0));
 			right += one != null && i64(store.texture.readMipBytes(one.mipLevel, one.layer)[0]) == i ? 1 : 0;
 		}
 		Console.print(f"{store.residentCount} tiles in 4 layers, {right} right, {store.evictedCount} evicted");
-		// The frame's encoder is dropped: the tile isn't there, and the next frame can bring it.
+		// The encoder is dropped: the tile isn't there, and the next frame can bring it. Until then no other one can add to it.
 		TileKey late = TileKey(0, 0, 9);
 		store.beginView();
-		store.put(dev.createCommandEncoder(), late, TileLodState.LowRes, made(store, 1, 77));
-		store.cancelFrame();
+		GpuCommandEncoder unused = dev.createCommandEncoder();
+		store.put(unused, late, TileLodState.LowRes, made(store, 1, 77));
+		try { store.put(enc, TileKey(0, 1, 9), TileLodState.LowRes, made(store, 1, 1)); Console.print("accepted"); } catch (StateError e) { Console.print("not with other commands"); }
+		unused.reset();
 		GpuCommandEncoder next = dev.createCommandEncoder();
 		Console.print(f"{store.lodOf(late) == TileLodState.Empty} {store.put(next, late, TileLodState.LowRes, made(store, 1, 78))}");
-		store.endFrame(dev.queue.submit(next.finish()));
+		dev.queue.submit(next.finish());
 		TileEntry? got = store.tile(late);
 		Console.print(got == null ? 0 : i32(store.texture.readMipBytes(2, got.layer)[0]));
 		// The wrong size is an error for the caller. What a worker can't make is remembered, and not asked for again.
@@ -605,7 +639,7 @@ void storeCases(JobGroup jobs) {
 			store.upload(last);
 			Clock.sleepMillis(1);
 		}
-		store.endFrame(dev.queue.submit(last.finish()));
+		dev.queue.submit(last.finish());
 		TileEntry? asked = store.tile(TileKey(2, 5, 0));
 		Console.print(asked == null ? 0 : i32(store.texture.readMipBytes(asked.mipLevel, asked.layer)[0]));
 	} finally { store.close(); } } finally { dev.close(); }
@@ -765,11 +799,17 @@ void walk(JobGroup jobs) {
 			scale = Math.clamp(scale * zoom, 0.002, 4.0);
 			GpuCommandEncoder enc = dev.createCommandEncoder();
 			pic.show(enc, x, y, 100.0, 60.0, scale);
-			if (random.nextRange(0, 12) == 0) {
-				store.cancelFrame();
+			// Some frames never get to the GPU, and it refuses others. Their tiles come again.
+			i64 outcome = random.nextRange(0, 16);
+			if (outcome == 0) {
 				continue;
 			}
-			store.endFrame(dev.queue.submit(enc.finish()));
+			gpu.refuses = outcome == 1;
+			try { dev.queue.submit(enc.finish()); } catch (StateError refused) {}
+			gpu.refuses = false;
+			if (outcome == 1) {
+				continue;
+			}
 			gpu.follow(dev, random.nextRange(0, 5));
 			if (f % 4 == 0) {
 				wrong += wrongParts(pic, store, x, y, 100.0, 60.0, scale, side);
@@ -783,7 +823,8 @@ void walk(JobGroup jobs) {
 		}
 		wrong += wrongParts(pic, store, 9000.0, 9000.0, 100.0, 60.0, 1.0, side);
 		bool complete = pic.isComplete;
-		i64 outside = pic.show(dev.createCommandEncoder(), 1.0e12, -1.0e12, 100.0, 60.0, 1.0) + pic.show(dev.createCommandEncoder(), 20000.0, 5.0, 9.0, 9.0, 1.0);
+		i64 outside = pic.show(dev.createCommandEncoder(), 1.0e12, -1.0e12, 100.0, 60.0, 1.0);
+		outside += pic.show(dev.createCommandEncoder(), 20000.0, 5.0, 9.0, 9.0, 1.0);
 		Console.print(f"{outside} drawn outside, {wrong} wrong, complete {complete}, {store.failedCount} failed, {store.droppedCount > 100}");
 	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
 }
@@ -859,7 +900,7 @@ void main() {
 class GpuMemoryTests(unittest.TestCase):
     def test_the_gpu_never_reads_bytes_that_were_handed_out_again(self):
         self.assertEqual(run_gpu_app("UploadModel", UPLOAD_MODEL_SRC), [
-            "0 handed out early, 0 allocations, true true true", "true, 24576 in use",
+            "0 handed out early, 0 allocations, true true true true", "true, 24576 in use",
         ])
 
     def test_full_rings_dropped_encoders_and_rows(self):
@@ -871,6 +912,7 @@ class GpuMemoryTests(unittest.TestCase):
         self.assertEqual(run_gpu_app("TileStores", STORE_SRC), [
             "0 different, 0 gone, true true",
             "12 tiles in 4 layers, 12 right, 0 evicted",
+            "not with other commands",
             "true true",
             "78",
             "tile has 5 bytes, but its TileStore needs 64 at this stage",

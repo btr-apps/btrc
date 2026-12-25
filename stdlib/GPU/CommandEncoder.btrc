@@ -138,6 +138,14 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		return old;
 	}
 
+	/// Drops the commands. What they had of an `UploadRing`, a `ReadbackRing` or a `TileStore` is free again. A program that
+	/// keeps its command buffers calls this for one that it doesn't submit.
+	public void clear() {
+		self.list.clear();
+		self.submittedTicket = 0;
+		self.submissionCount = 0;
+	}
+
 	/// The render pass that a command names by `index`.
 	RenderPassDesc passDescAt(i32 index) {
 		return self.list.passes[i64(index)];
@@ -187,6 +195,12 @@ public class GpuCommandEncoder {
 		if (self.state == EncoderPassState.Finished) {
 			throw StateError(f"{command} came after finish: call reset to record the next command buffer");
 		}
+	}
+
+	/// The list that `command` adds to.
+	CommandList openList(string command) {
+		self.requireOpen(command);
+		return self.list;
 	}
 
 	private void requireOutside(string command) {

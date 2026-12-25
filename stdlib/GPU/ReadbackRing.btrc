@@ -2,9 +2,10 @@
 //! after the constructor, and nothing in it waits for the GPU.
 
 import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.Queue;
-import Library.GPU.RecordedCopies;
+import Library.GPU.TransientMemory;
 
 const i64 MAX_SLOTS = 256;
 
@@ -31,23 +32,21 @@ class ReadbackSlot {
 
 /// Slots for data that the GPU sends back, each a buffer that the CPU can read.
 ///
-/// `requestCopy` records a copy into a slot and returns a ticket. `endFrame` says which submission has the copies, and
-/// polling reads a slot only after the GPU has finished that. If the encoder was dropped, or the queue refused it, call
-/// `cancelFrame` in its place.
+/// `requestCopy` records a copy into a slot and returns a ticket. Polling that reads the slot only after the GPU has run the
+/// commands. If they were dropped, or the queue refused them, polling gives `Unknown`.
 ///
 ///     ReadbackRing readbacks = ReadbackRing(device, 8, 4096);
 ///     // In each frame:
 ///     i64? ticket = readbacks.requestCopy(encoder, results, 0, 4096);
-///     readbacks.endFrame(queue.submit(encoder.finish()));
+///     queue.submit(encoder.finish());
 ///     // In a later frame, `bytes` has what the GPU wrote if this isn't null:
 ///     var next = readbacks.pollNextReady(bytes);
-public class ReadbackRing {
+public class ReadbackRing implements ITransientMemory {
 	/// How many slots there are.
 	public const i64 capacity;
 	/// How many bytes fit in a slot.
 	public const i64 slotCapacityBytes;
 	const GpuQueue queue;
-	RecordedCopies copies;
 	Vector<ReadbackSlot> slots;
 	// Counts the tickets. A ticket is its count times `MAX_SLOTS`, plus its slot.
 	i64 ticketCount = 0;
@@ -68,7 +67,6 @@ public class ReadbackRing {
 		self.capacity = slotCount;
 		self.slotCapacityBytes = slotCapacityBytes;
 		self.queue = device.queue;
-		self.copies = RecordedCopies(device.queue);
 		self.slots = ring;
 	}
 
@@ -106,8 +104,10 @@ public class ReadbackRing {
 			return null;
 		}
 		ReadbackSlot one = self.slots[slot];
+		CommandList commands = enc.openList("requestCopy");
+		commands.reserveParts(1);
 		enc.copyBufferToBuffer(src.id, srcOffset, one.memory.id, 0, byteCount);
-		self.copies.add(enc);
+		commands.usePart(self, slot);
 		self.ticketCount += 1;
 		one.state = ReadbackSlotState.Recorded;
 		one.ticket = self.ticketCount * MAX_SLOTS + slot;
@@ -118,32 +118,12 @@ public class ReadbackRing {
 		return one.ticket;
 	}
 
-	/// Says that all copies recorded since the last call were submitted, the last of them with `ticket`. They can be read
-	/// when the GPU has finished everything that was submitted so far.
-	public void endFrame(i64 ticket) {
-		if (!self.copies.isEmpty) {
-			self.closeFrame(self.copies.endFrame(ticket), true);
-		}
-	}
-
-	/// Says that the copies recorded since the last call won't happen, because their encoder was dropped, or because
-	/// submitting it failed. It must not be submitted after this. Polling their tickets gives `Unknown`.
-	public void cancelFrame() {
-		if (!self.copies.isEmpty) {
-			self.closeFrame(self.copies.cancelFrame(), false);
-		}
-	}
-
-	/// Gives every recorded copy the fence after which the GPU can't write to its slot.
-	private void closeFrame(i64 fence, bool isSubmitted) {
-		for one in self.slots {
-			if (one.state == ReadbackSlotState.Recorded) {
-				one.state = ReadbackSlotState.Pending;
-				one.fence = fence;
-				if (!isSubmitted) {
-					self.giveUp(one);
-				}
-			}
+	void releaseAfter(i64 slot, i64 ticket) {
+		ReadbackSlot one = self.slots[slot];
+		one.state = ReadbackSlotState.Pending;
+		one.fence = ticket;
+		if (ticket == 0) {
+			self.giveUp(one);
 		}
 	}
 

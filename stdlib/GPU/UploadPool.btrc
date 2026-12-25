@@ -10,11 +10,12 @@
 import Library.Core.Collections.Deque;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Queue;
-import Library.GPU.RecordedCopies;
 import Library.GPU.Resources;
+import Library.GPU.TransientMemory;
 import Library.GPU.UploadRing;
 
 /// Whose turn it is with a part: nobody's, that of the thread that writes into it, or that of the GPU, which has it from
@@ -38,32 +39,29 @@ struct UploadPartRecord {
 	public i64 next = -1;
 }
 
-/// A part that the GPU may read until it has passed `fence`.
+/// A part that the GPU may read until it has passed `ticket`.
 struct UploadWait {
 	public const i64 slot;
-	public const i64 fence;
+	public const i64 ticket;
 }
 
 /// Parts of mapped upload memory. Only the thread that draws calls this, and gives the bytes of a part to another one.
 ///
 /// A part that was taken is written by one thread. It ends in one of two ways: a copy out of it is recorded, after which
-/// it comes back by itself when the GPU is done, or `giveBack` returns it at once. When an encoder with such copies was
-/// submitted, `endFrame` takes its ticket. If it was dropped, or submitting it failed, call `cancelFrame`.
-class UploadPool {
+/// it comes back by itself when the GPU has run the commands or they are dropped, or `giveBack` returns it at once.
+class UploadPool implements ITransientMemory {
 	/// How many parts there are, and how many bytes each has.
 	const i64 count;
 	const i64 partBytes;
 	const GpuBuffer memory;
 	const GpuQueue queue;
-	RecordedCopies copies;
 	// What a thread writes into: the buffer's own memory, or if the device can't map it, memory of the CPU that is copied
 	// to the buffer when a part is recorded. It is null once the pool is closed.
 	MemoryRange<u8>? bytes = null;
 	bool isMapped = false;
 	Vector<UploadPartRecord> parts;
 	i64 firstFree = 0;
-	// The slots that the open frame has recorded, and the parts that the GPU may still read, the oldest first.
-	Vector<i64> recorded;
+	// The parts that the GPU may still read, the oldest first.
 	Deque<UploadWait> waiting;
 	bool closedFlag = false;
 
@@ -81,9 +79,7 @@ class UploadPool {
 		}
 		self.count = count;
 		self.queue = device.queue;
-		self.copies = RecordedCopies(device.queue);
 		self.parts = records;
-		self.recorded = Vector<i64>(count);
 		self.waiting = Deque<UploadWait>(count);
 		self.partBytes = size;
 		self.memory = device.createBuffer(count * size, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload pool");
@@ -149,12 +145,13 @@ class UploadPool {
 		if (!self.isMapped) {
 			self.memory.writeBytes(part.slot * self.partBytes, made, 0, byteCount);
 		}
+		CommandList commands = enc.openList("the copy of a part of an UploadPool");
+		commands.reserveParts(1);
 		enc.copyBufferToTexture(BufferRows(self.memory.id, part.slot * self.partBytes, rowPitch), TextureRegion(dst.id, 0, 0, width, height, mipLevel, layer));
-		self.copies.add(enc);
+		commands.usePart(self, part.slot);
 		UploadPartRecord record = self.parts[part.slot];
 		record.state = UploadPartState.Recorded;
 		self.parts[part.slot] = record;
-		self.recorded.push(part.slot);
 	}
 
 	/// Returns a part that no thread writes into any more. It does nothing for one that was recorded: that comes back when
@@ -175,34 +172,20 @@ class UploadPool {
 		self.firstFree = slot;
 	}
 
+	void releaseAfter(i64 slot, i64 ticket) {
+		if (ticket == 0) {
+			self.free(slot);
+		} else {
+			self.waiting.pushBack(UploadWait(slot, ticket));
+		}
+	}
+
 	/// Frees the parts whose copies the GPU has done.
 	private void takeBack(i64 passed) {
-		while (!self.waiting.isEmpty && self.waiting[0].fence <= passed) {
+		while (!self.waiting.isEmpty && self.waiting[0].ticket <= passed) {
 			self.free(self.waiting[0].slot);
 			self.waiting.popFront();
 		}
-	}
-
-	/// Says that the copies that were recorded since the last call were submitted, the last of them with `ticket`.
-	void endFrame(i64 ticket) {
-		self.closeFrame(self.copies.endFrame(ticket));
-	}
-
-	/// Says that the copies since the last call weren't submitted, and never will be.
-	void cancelFrame() {
-		self.closeFrame(self.copies.cancelFrame());
-	}
-
-	/// Lets the parts of the open frame come back once the GPU has passed `fence`.
-	private void closeFrame(i64 fence) {
-		for (i64 i = 0; i < self.recorded.length; i += 1) {
-			if (fence == 0) {
-				self.free(self.recorded[i]);
-			} else {
-				self.waiting.pushBack(UploadWait(self.recorded[i], fence));
-			}
-		}
-		self.recorded.clear();
 	}
 
 	@noThrow private void closeInternal() {

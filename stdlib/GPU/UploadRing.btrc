@@ -3,16 +3,19 @@
 
 import Library.Core.Collections.Deque;
 import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Queue;
-import Library.GPU.RecordedCopies;
+import Library.GPU.TransientMemory;
 
 // Direct3D 12 copies to a texture only from a buffer offset with this alignment, the largest of any system.
 const i64 TEXTURE_COPY_ALIGNMENT = 512;
-// How many frames can wait for the GPU, each with bytes of its own to give back. More of them share the last one's fence.
-const i64 WAITING_FRAMES = 32;
+// How many command buffers can have bytes of a ring at a time.
+const i64 MAX_RUNS = 64;
+// Stands for the ticket of commands that weren't submitted yet: the GPU never passes it.
+const i64 NOT_SUBMITTED = I64_MAX;
 
 /// The rows of a picture in upload memory are a multiple of this apart. Metal copies rows whose pitch is a multiple of 4
 /// at least.
@@ -20,44 +23,47 @@ i64 uploadRowAlignment(GpuDevice device) {
 	return Math.max(device.limits.textureRowPitchAlignment, 4);
 }
 
-/// A frame that ended, and how many bytes of the ring it has. They are free once the GPU has passed `fence`.
-struct UploadFrame {
-	public const i64 fence;
-	public const i64 ringBytes;
+/// Bytes that were taken one after another for the same commands.
+struct UploadRun {
+	/// Where the bytes before it end.
+	public const i64 start;
+	/// How many bytes of the ring it has, with and without the gaps between them.
+	public i64 ringBytes;
+	public i64 payload;
+	/// The GPU has read them when it has passed this ticket.
+	public i64 ticket = NOT_SUBMITTED;
 }
 
 /// A mapped GPU buffer that the CPU writes into and the GPU copies out of, which the frames in flight share.
 ///
-/// Whatever a frame uploads is taken from the ring until `endFrame` gets the ticket of the submission that has the copies.
-/// The bytes are free again when the GPU has finished that submission. If the encoder was dropped, or the queue refused it,
-/// call `cancelFrame` in its place. A frame without uploads needs neither.
+/// Whatever is taken from the ring belongs to the commands that the encoder records. The bytes are free again when the GPU
+/// has run those, or when they are dropped. A program doesn't have to say either.
 ///
 ///     UploadRing uploads = UploadRing(device, 48 << 20, 16 << 20);
 ///     // In each frame:
 ///     uploads.uploadToBuffer(encoder, vertices, 0, bytes);
-///     uploads.endFrame(queue.submit(encoder.finish()));
-public class UploadRing {
+///     queue.submit(encoder.finish());
+public class UploadRing implements ITransientMemory {
 	/// How many bytes the ring has.
 	public const i64 capacityBytes;
-	/// How many bytes one frame can upload, so that no frame gets long.
+	/// How many bytes one frame can upload, so that no frame gets long: more can't wait to be submitted.
 	public const i64 perFrameBudgetBytes;
 	/// The mapped GPU buffer that the ring is.
 	public const GpuBuffer buffer;
 	const GpuQueue queue;
 	const i64 rowAlignment;
-	RecordedCopies copies;
-	// Counts frames, so that a slice of an earlier one is refused.
-	i64 frameNumber = 0;
-	// The frames that ended and whose bytes the GPU may still read, the oldest first.
-	Deque<UploadFrame> waiting;
-	// Where the next bytes are, and where the first ones of the open frame are.
+	// What was taken and that the GPU may still read, the oldest first. The first run has the number `firstRun`, and each
+	// other one the next number.
+	Deque<UploadRun> runs;
+	i64 firstRun = 0;
+	// The note of the newest run in the list of its commands.
+	i64 note = -1;
+	// Where the next bytes are.
 	i64 head = 0;
-	i64 frameHead = 0;
-	// The bytes of the open frame without and with the gaps between them.
-	i64 framePayload = 0;
-	i64 frameRing = 0;
+	// The payload of all runs that weren't submitted yet.
+	i64 openBytes = 0;
 
-	/// The bytes that the open frame and those before it still have.
+	/// How many bytes are in use, by commands that weren't submitted yet or that the GPU still runs.
 	@realtime public i64 usedBytes { get; private set; } = 0;
 
 	/// Takes a buffer of `capacityBytes` from `device`, of which one frame can use `perFrameBudgetBytes`. Three times as
@@ -70,75 +76,124 @@ public class UploadRing {
 		self.perFrameBudgetBytes = perFrameBudgetBytes;
 		self.queue = device.queue;
 		self.rowAlignment = uploadRowAlignment(device);
-		self.copies = RecordedCopies(device.queue);
-		self.waiting = Deque<UploadFrame>(WAITING_FRAMES);
+		self.runs = Deque<UploadRun>(MAX_RUNS);
 		self.buffer = device.createBuffer(capacityBytes, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload ring");
 	}
 
-	/// Takes `size` bytes at a multiple of `align`, a power of two, to write into bit by bit. Returns null if the frame's
-	/// budget or the ring is used up: try again in a later frame.
-	public UploadSlice? slice(i64 size, i64 align = 256) {
+	/// Takes `size` bytes at a multiple of `align`, a power of two, for the commands that `enc` records, to write into bit by
+	/// bit. Returns null if the frame's budget or the ring is used up: try again in a later frame.
+	public UploadSlice? slice(GpuCommandEncoder enc, i64 size, i64 align = 256) {
 		if (align < 1 || (align & (align - 1)) != 0) {
 			throw InvalidArgumentError(f"the alignment of an upload is a power of two, not {align}");
 		}
-		i64 at = self.take(size, align);
-		return at < 0 ? null : UploadSlice(self, at, size, size);
+		i64 at = self.take(enc, size, align);
+		return at < 0 ? null : UploadSlice(self, enc, at, size, size);
 	}
 
 	/// Takes room for a picture that `UploadSlice.copyToTexture` copies to a texture of `format`, or returns null like
 	/// `slice`. The rows are `UploadSlice.rowPitch` bytes apart.
-	public UploadSlice? textureSlice(GpuFormat format, i32 width, i32 height) {
+	public UploadSlice? textureSlice(GpuCommandEncoder enc, GpuFormat format, i32 width, i32 height) {
 		if (width <= 0 || height <= 0) {
 			throw InvalidArgumentError(f"a texture upload can't be {width}x{height} texels");
 		}
 		i64 pitch = checkedAlignUp(bytesPerPixel(format) * i64(width), self.rowAlignment);
-		i64 at = self.take(pitch * i64(height), TEXTURE_COPY_ALIGNMENT);
+		i64 at = self.take(enc, pitch * i64(height), TEXTURE_COPY_ALIGNMENT);
 		if (at < 0) {
 			return null;
 		}
-		UploadSlice made = UploadSlice(self, at, pitch * i64(height), pitch);
+		UploadSlice made = UploadSlice(self, enc, at, pitch * i64(height), pitch);
 		made.format = format;
 		made.width = width;
 		made.height = height;
 		return made;
 	}
 
-	/// Where `size` bytes for the open frame start, or -1 if there is no room now. Throws if no frame ever has room.
-	private i64 take(i64 size, i64 align) {
+	/// The number of the newest run.
+	@inline i64 lastRun { get => self.firstRun + self.runs.length - 1; }
+
+	/// Where `size` bytes for the commands of `enc` start, or -1 if there is no room now. Throws if no frame ever has room.
+	private i64 take(GpuCommandEncoder enc, i64 size, i64 align) {
+		CommandList commands = enc.openList("taking a slice of an UploadRing");
 		if (size < 1 || size > self.perFrameBudgetBytes) {
 			throw InvalidArgumentError(f"one frame of this UploadRing can upload from 1 to {self.perFrameBudgetBytes} bytes, not {size}");
 		}
-		if (size > self.perFrameBudgetBytes - self.framePayload) {
+		if (size > self.perFrameBudgetBytes - self.openBytes) {
 			return -1;
 		}
 		self.takeBack(self.queue.completedFence);
-		i64 at = self.place(size, align);
+		i64 at = self.place(commands, size, align);
 		if (at < 0) {
 			self.takeBack(self.queue.poll());
-			at = self.place(size, align);
+			at = self.place(commands, size, align);
 		}
+		if (at < 0) {
+			return -1;
+		}
+		i64 ringBytes = self.bytesUpTo(at + size, at);
+		if (commands.hasPart(self.note, self, self.lastRun)) {
+			UploadRun run = self.runs[self.runs.length - 1];
+			run.ringBytes += ringBytes;
+			run.payload += size;
+			self.runs[self.runs.length - 1] = run;
+		} else {
+			self.note = commands.usePart(self, self.lastRun + 1);
+			self.runs.pushBack(UploadRun(self.head, ringBytes, size));
+		}
+		self.head = at + size == self.capacityBytes ? 0 : at + size;
+		self.usedBytes += ringBytes;
+		self.openBytes += size;
 		return at;
 	}
 
-	/// Takes `size` bytes after those that were taken last, or returns -1 if they would reach the oldest that are in use.
-	private i64 place(i64 size, i64 align) {
+	/// Where `size` bytes after those that were taken last start, or -1 if they would reach the oldest that are in use, or if
+	/// `commands` need a run and there is none left.
+	private i64 place(CommandList commands, i64 size, i64 align) {
+		if (self.runs.length == MAX_RUNS && !commands.hasPart(self.note, self, self.lastRun)) {
+			return -1;
+		}
 		i64 at = (self.head + align - 1) & ~(align - 1);
 		if (at > self.capacityBytes - size) {
 			// Skip the end of the ring: its start suits every alignment.
 			at = 0;
 		}
-		i64 needed = (at < self.head ? self.capacityBytes : 0) + at + size - self.head;
-		if (needed > self.capacityBytes - self.usedBytes) {
-			return -1;
+		return self.bytesUpTo(at + size, at) > self.capacityBytes - self.usedBytes ? -1 : at;
+	}
+
+	/// How many bytes it is from those that were taken last to the end of new ones, which start at `at`.
+	@inline private i64 bytesUpTo(i64 end, i64 at) {
+		return (at < self.head ? self.capacityBytes : 0) + end - self.head;
+	}
+
+	/// Takes back the bytes of everything that the GPU has read, which has passed the ticket `passed`.
+	private void takeBack(i64 passed) {
+		while (!self.runs.isEmpty && self.runs[0].ticket <= passed) {
+			self.usedBytes -= self.runs[0].ringBytes;
+			self.runs.popFront();
+			self.firstRun += 1;
 		}
-		if (self.frameRing == 0) {
-			self.frameHead = self.head;
+		if (self.usedBytes == 0) {
+			self.head = 0;
 		}
-		self.head = at + size == self.capacityBytes ? 0 : at + size;
-		self.usedBytes += needed;
-		self.frameRing += needed;
-		self.framePayload += size;
-		return at;
+	}
+
+	/// Whether the commands of a run weren't submitted or dropped yet.
+	bool isOpen(i64 run) {
+		return run >= self.firstRun && self.runs[run - self.firstRun].ticket == NOT_SUBMITTED;
+	}
+
+	void releaseAfter(i64 run, i64 ticket) {
+		UploadRun one = self.runs[run - self.firstRun];
+		one.ticket = ticket;
+		self.runs[run - self.firstRun] = one;
+		self.openBytes -= one.payload;
+		// What was dropped and has nothing after it can be taken again at once.
+		for (i64 i = self.runs.length - 1; i >= 0 && self.runs[i].ticket == 0; i -= 1) {
+			UploadRun last = self.runs[i];
+			self.head = last.start;
+			self.usedBytes -= last.ringBytes;
+			last.ringBytes = 0;
+			self.runs[i] = last;
+		}
 	}
 
 	/// Copies `src` through the ring to `dst` at `dstOffset`, recording the GPU's part in `enc`. The offset and
@@ -148,12 +203,12 @@ public class UploadRing {
 		if (((dstOffset | src.length) & 3) != 0) {
 			throw InvalidArgumentError("upload offset and length must be multiples of 4");
 		}
-		UploadSlice? to = self.slice(src.length, 4);
+		UploadSlice? to = self.slice(enc, src.length, 4);
 		if (to == null) {
 			return false;
 		}
 		to.write(0, src);
-		to.copyToBuffer(enc, dst, dstOffset);
+		to.copyToBuffer(dst, dstOffset);
 		return true;
 	}
 
@@ -164,7 +219,7 @@ public class UploadRing {
 		if (pixels.length != rowBytes * i64(height)) {
 			throw InvalidArgumentError(f"texture upload of {width}x{height} texels needs {rowBytes * i64(height)} bytes, not {pixels.length}");
 		}
-		UploadSlice? to = self.textureSlice(dst.format, width, height);
+		UploadSlice? to = self.textureSlice(enc, dst.format, width, height);
 		if (to == null) {
 			return false;
 		}
@@ -175,60 +230,22 @@ public class UploadRing {
 				to.writeRow(row, pixels, row * rowBytes, rowBytes);
 			}
 		}
-		to.copyToTexture(enc, dst, mipLevel, layer, x, y);
+		to.copyToTexture(dst, mipLevel, layer, x, y);
 		return true;
-	}
-
-	/// Says that the uploads since the last call were submitted, the last of them with `ticket`. Each encoder that has some
-	/// was submitted by now. No slice can be written after this.
-	public void endFrame(i64 ticket) {
-		self.closeFrame(self.copies.endFrame(ticket));
-	}
-
-	/// Says that the uploads since the last call won't happen, because their encoder was dropped, or because submitting it
-	/// failed. It must not be submitted after this.
-	public void cancelFrame() {
-		self.closeFrame(self.copies.cancelFrame());
-	}
-
-	/// Closes the open frame, whose bytes are free once the GPU has passed `fence`.
-	private void closeFrame(i64 fence) {
-		if (self.frameRing > 0) {
-			if (fence == 0) {
-				self.usedBytes -= self.frameRing;
-				self.head = self.frameHead;
-			} else if (self.waiting.length == WAITING_FRAMES) {
-				UploadFrame last = self.waiting[WAITING_FRAMES - 1];
-				self.waiting[WAITING_FRAMES - 1] = UploadFrame(fence, last.ringBytes + self.frameRing);
-			} else {
-				self.waiting.pushBack(UploadFrame(fence, self.frameRing));
-			}
-		}
-		self.frameNumber += 1;
-		self.framePayload = 0;
-		self.frameRing = 0;
-	}
-
-	/// Takes back the bytes of every frame that the GPU has finished, which has passed the fence `passed`.
-	private void takeBack(i64 passed) {
-		while (!self.waiting.isEmpty && self.waiting[0].fence <= passed) {
-			self.usedBytes -= self.waiting[0].ringBytes;
-			self.waiting.popFront();
-		}
-		if (self.usedBytes == 0) {
-			self.head = 0;
-		}
 	}
 }
 
-/// Bytes of an `UploadRing` that the open frame has, for data that is made bit by bit. A decoder writes each row here as
+/// Bytes of an `UploadRing` for the commands of one encoder, for data that is made bit by bit. A decoder writes each row here as
 /// soon as it has it, so no whole picture is copied from other memory. Making a slice allocates nothing.
 ///
-/// It can be written until the frame ends, because after that the GPU reads it. The CPU reads this memory very slowly
-/// on some devices, so there is no way to read it.
+/// It can be written until the commands are submitted, because after that the GPU reads it. The CPU reads this memory very
+/// slowly on some devices, so there is no way to read it.
 public struct UploadSlice {
-	UploadRing ring;
-	i64 frame;
+	const UploadRing ring;
+	const GpuCommandEncoder encoder;
+	// Which run of the ring it is in, and the note of that in the list of the commands.
+	const i64 run;
+	const i64 note;
 	/// Where in `UploadRing.buffer` the slice starts.
 	public const i64 offset;
 	/// How many bytes it has.
@@ -239,17 +256,28 @@ public struct UploadSlice {
 	i32 height = 0;
 	GpuFormat format = GpuFormat.R8Unorm;
 
-	@noThrow UploadSlice(UploadRing ring, i64 start, i64 bytes, i64 pitch) {
+	/// A slice of the newest run.
+	@noThrow UploadSlice(UploadRing ring, GpuCommandEncoder enc, i64 start, i64 bytes, i64 pitch) {
 		self.ring = ring;
-		self.frame = ring.frameNumber;
+		self.encoder = enc;
+		self.run = ring.lastRun;
+		self.note = ring.note;
 		self.offset = start;
 		self.length = bytes;
 		self.rowPitch = pitch;
 	}
 
 	private void requireOpen() {
-		if (self.frame != self.ring.frameNumber) {
-			throw StateError("the frame of this UploadSlice has ended, and the GPU may be reading it");
+		if (!self.ring.isOpen(self.run)) {
+			throw StateError("the commands of this UploadSlice were submitted or dropped, so the bytes aren't theirs any more");
+		}
+	}
+
+	/// Throws unless the encoder still records the commands that the slice belongs to.
+	private void requireRecording(string command) {
+		self.requireOpen();
+		if (!self.encoder.openList(command).hasPart(self.note, self.ring, self.run)) {
+			throw StateError(f"{command} came after the encoder gave away the commands that this UploadSlice belongs to");
 		}
 	}
 
@@ -268,21 +296,19 @@ public struct UploadSlice {
 		self.write(row * self.rowPitch, src, srcOffset, byteCount);
 	}
 
-	/// Records in `enc` that the GPU copies the slice to `dst` at `dstOffset`, a multiple of 4 like the slice's length.
-	public void copyToBuffer(GpuCommandEncoder enc, GpuBuffer dst, i64 dstOffset = 0) {
-		self.requireOpen();
-		enc.copyBufferToBuffer(self.ring.buffer.id, self.offset, dst.id, dstOffset, self.length);
-		self.ring.copies.add(enc);
+	/// Records that the GPU copies the slice to `dst` at `dstOffset`, a multiple of 4 like the slice's length.
+	public void copyToBuffer(GpuBuffer dst, i64 dstOffset = 0) {
+		self.requireRecording("copyToBuffer");
+		self.encoder.copyBufferToBuffer(self.ring.buffer.id, self.offset, dst.id, dstOffset, self.length);
 	}
 
-	/// Records in `enc` that the GPU copies the picture in this slice, one of `UploadRing.textureSlice`, to `x`, `y` in one
-	/// mip level and layer of `dst`.
-	public void copyToTexture(GpuCommandEncoder enc, GpuTexture dst, i32 mipLevel = 0, i32 layer = 0, i32 x = 0, i32 y = 0) {
-		self.requireOpen();
+	/// Records that the GPU copies the picture in this slice, one of `UploadRing.textureSlice`, to `x`, `y` in one mip level
+	/// and layer of `dst`.
+	public void copyToTexture(GpuTexture dst, i32 mipLevel = 0, i32 layer = 0, i32 x = 0, i32 y = 0) {
+		self.requireRecording("copyToTexture");
 		if (self.width == 0 || self.format != dst.format) {
 			throw InvalidArgumentError("copyToTexture needs an UploadSlice from textureSlice, with the format of the texture");
 		}
-		enc.copyBufferToTexture(BufferRows(self.ring.buffer.id, self.offset, self.rowPitch), TextureRegion(dst.id, x, y, self.width, self.height, mipLevel, layer));
-		self.ring.copies.add(enc);
+		self.encoder.copyBufferToTexture(BufferRows(self.ring.buffer.id, self.offset, self.rowPitch), TextureRegion(dst.id, x, y, self.width, self.height, mipLevel, layer));
 	}
 }
