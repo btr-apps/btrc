@@ -1000,7 +1000,11 @@ annotation include;
 /// it, as in `@when(T, floating)`, or with `referenceCounted`, where that type is reference
 /// counted. With more than one @when, where each of them holds. Of two that hold, the first in
 /// the file is used. One template of the feature has no @when, and is for the rest.
-@on(template) @takes(2, any)
+/// With `above = 16` it is only for types whose values take more than 16 bytes. A template of a parameter for those
+/// can have a function get the address of the value instead of the value: then it has three templates more, `read`,
+/// which reads the value in the function, and what a call gives: `address` of a place that nothing changes before
+/// the function returns, or of a copy that is `made` for the call. `{name}` in them is the parameter, or the value.
+@on(template) @takes(2, any) @named(above)
 annotation when;
 
 // The built-in parameter nodes, besides a grammar node, a type and a type parameter.

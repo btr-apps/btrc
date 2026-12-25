@@ -44,6 +44,9 @@ def emit_local(writer, local: Local) -> str:
     base = writer.raw_local(local)
     if local.by_ref and not writer.raw_cell:
         return layout.deref_by_ref(writer, local.type, base)
+    if local in writer.fn_params and local not in writer.env_map and local not in writer.boxed_active and (
+            large := writer.target.by_address(writer.types, local.type)) is not None:
+        return writer.addressed(large, "read", local.type, base)
     if local in writer.boxed_active and not writer.raw_cell:
         return fill_cell(writer, local.type, "deref", register=not local.weak, value=base)
     return base
@@ -55,10 +58,9 @@ def box_params(writer, params: list[Local]) -> list[str]:
     for local in params:
         if not local.boxed or local in writer.boxed_active:
             continue
-        raw = writer.raw_local(local)
-        writer.saved_emitted.setdefault(local, raw)
-        boxed = writer.fresh_name(local.text)
-        lines.append(fill_cell(writer, local.type, "makeParam", name=boxed, expr=raw))
+        writer.saved_emitted.setdefault(local, writer.raw_local(local))
+        given, boxed = emit_local(writer, local), writer.fresh_name(local.text)
+        lines.append(fill_cell(writer, local.type, "makeParam", name=boxed, expr=given))
         local.emitted = boxed
         writer.boxed_active.add(local)
         if writer.scopes and local not in writer.scopes[-1]:

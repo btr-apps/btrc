@@ -4,7 +4,7 @@ from . import layout, releases
 from .loader import HELPER, Type, renamed
 from .reader import LanguageError
 from .symbol_table import value_parts
-from .templates import WRITTEN, Slot
+from .templates import WRITTEN, Emit, Slot
 
 
 class TypeWriter:
@@ -91,13 +91,17 @@ class TypeWriter:
             return str(layout.type_layout(self.types, type.name)[slot.name == "align"])
         return {"value": value, "n": number}.get(slot.name, symbol)
 
+    def addressed(self, emit: Emit, named: str, type_name: str, value: str) -> str:
+        """What the template of a parameter that gets an address has for reading it, or for giving it a value."""
+        return emit.named[named].fill(lambda slot: value if slot.name == "name" else self.type(type_name, slot.named))
+
     def type_helper(self, name: str | None, type_name: str, number: str = "", offset: int = 0) -> str:
         """Fills a helper that is written for a type, or one of the type's own named templates. `number` is the place of
         a value in the one that it is in, or its name, and `offset` how many bytes come before it."""
         if name not in self.target.type_helpers:
             return self.type(type_name, name)
         found = self.types[type_name]
-        emit = next(each for each in self.target.type_helpers[name] if all(each.takes(g, found) for g in each.when))
+        emit = next(each for each in self.target.type_helpers[name] if each.suits(self.types, lambda _: type_name))
         self.includes.update(emit.includes)
 
         def fill(slot: Slot) -> str:

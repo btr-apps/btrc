@@ -262,8 +262,17 @@ irreducible readStatic;
 @when(O, struct) @emit("{type}__{field}")
 irreducible readStatic;
 
-// Struct methods (mutating by pointer, non-mutating by value + interface box thunk `{name}__direct__`). A mutating one is in no
-// table, so its `Entered` templates are the same as the others.
+// Struct methods (mutating by pointer, others by value or by the address of a constant, like any large parameter, with an interface
+// box thunk `{name}__direct__`). A mutating one is in no table, so its `Entered` templates are the same as the others.
+
+@when(T, struct, above = 16) @emit("const {T} *")
+helper taken<T>;
+@emit("{T} ")
+helper taken<T>;
+@when(T, struct, above = 16) @emit("&")
+helper given<T>;
+@emit("")
+helper given<T>;
 
 @mutating @when(O, struct) @when(R, void)
 @emit("void {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
@@ -290,27 +299,27 @@ irreducible method;
 irreducible method;
 
 @when(O, struct) @when(R, void)
-@emit("void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
-	declarations = "void {name}({O} {self}{parameters+:, });\nvoid {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
+@emit("void {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	declarations = "void {name}({O.taken}{self}{parameters+:, });\nvoid {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
-	inlineDeclarations = "static inline void {name}({O} {self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
-	inlineDeclarationsEntered = "static inline void {name}({O} {self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\nstatic inline void {name}__entry__({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpersEntered = "static inline void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__entry__({O} {self}{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{name}({self}{parameters.name+:, });\n\t{helper.rtLeave}();\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}__entry__((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
-	failingDeclarations = "static inline void {name}__try__(_Bool *failed__, {O} {self}{parameters+:, });\nstatic inline void {name}({O} {self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
-	failingHelpers = "static inline void {name}({O} {self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}\n\nstatic inline void {name}__try__(_Bool *failed__, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+	inlineDeclarations = "static inline void {name}({O.taken}{self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline void {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
+	inlineDeclarationsEntered = "static inline void {name}({O.taken}{self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\nstatic inline void {name}__entry__({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline void {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__entry__({O.taken}{self}{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{name}({self}{parameters.name+:, });\n\t{helper.rtLeave}();\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}__entry__({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
+	failingDeclarations = "static inline void {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, });\nstatic inline void {name}({O.taken}{self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline void {name}({O.taken}{self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}\n\nstatic inline void {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
 irreducible method;
 
 @when(O, struct)
-@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}({O} {self}{parameters+:, });\n{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
+@emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
-	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
-	inlineDeclarationsEntered = "static inline {result} {name}({O} {self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\nstatic inline {result} {name}__entry__({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpersEntered = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__entry__({O} {self}{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{result} result__ = {name}({self}{parameters.name+:, });\n\t{helper.rtLeave}();\n\treturn result__;\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}__entry__((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
-	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, });\nstatic inline {result} {name}({O} {self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
-	failingHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
+	inlineDeclarationsEntered = "static inline {result} {name}({O.taken}{self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\nstatic inline {result} {name}__entry__({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline {result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__entry__({O.taken}{self}{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{result} result__ = {name}({self}{parameters.name+:, });\n\t{helper.rtLeave}();\n\treturn result__;\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}__entry__({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, });\nstatic inline {result} {name}({O.taken}{self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({O.taken}{self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
 irreducible method;
 
 @mutating @when(O, struct) @when(R, void)
@@ -334,23 +343,23 @@ irreducible genericMethod;
 irreducible genericMethod;
 
 @when(O, struct) @when(R, void)
-@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}({O} {self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
+@emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
-	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}",
-	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, });\nstatic inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	failingHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, });\nstatic inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({O.taken}{self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
 irreducible genericMethod;
 
 @when(O, struct)
-@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}({O} {self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
+@emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
-	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}",
-	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, });\nstatic inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	failingHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, });\nstatic inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({O.taken}{self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
 irreducible genericMethod;
 
 // Member access, mutating calls, setters, and non-RC bound method values on structs.
@@ -385,12 +394,12 @@ irreducible indexSet;
 
 @when(R, void)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn {helper.here}(&env__->base__);\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}({O.given}env__->receiver__{P.argGiven+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn {helper.here}(&env__->base__);\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}({O.given}env__->receiver__{P.argGiven+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 
