@@ -361,11 +361,6 @@ public class QaSuite {
 		self.recorded.record(frameNanos > 0 ? frameNanos : null, allocDelta, rssBytes, self.budget);
 	}
 
-	/// Forgets every recorded frame.
-	@inline @realtime public void resetMetrics() {
-		self.recorded.clear();
-	}
-
 	private (Set<string>, Map<string, QaEdge>) bfsFrom(string startState) {
 		Set<string> seen = Set<string>();
 		Map<string, QaEdge> prevEdge = Map<string, QaEdge>();

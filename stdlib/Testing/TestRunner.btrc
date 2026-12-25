@@ -164,9 +164,6 @@ public class TestSuite {
 		self.name = name;
 	}
 
-	/// Number of registered test cases.
-	@inline @realtime public i64 caseCount { get => self.cases.length; }
-
 	/// Adds the test `name` and returns this suite.
 	public TestSuite add(string name, Function<void()> body, SourceLocation at = @sourceLocation()) {
 		if (name.isEmpty) {
@@ -198,9 +195,6 @@ public class TestRunner {
 
 	/// Creates an empty test runner.
 	public TestRunner() {}
-
-	/// Number of registered test suites.
-	@inline @realtime public i64 suiteCount { get => self.suites.length; }
 
 	/// Registers `suite` on this runner and returns `self`.
 	public TestRunner addSuite(TestSuite suite) {
@@ -281,13 +275,6 @@ public class TestDir {
 	private string pathToWrite(string rel) {
 		string full = self.path(rel);
 		Directory.createAll(Path.parent(full));
-		return full;
-	}
-
-	/// Creates subdirectory `rel` (and any missing parents) inside `root`, returning its full path.
-	public string makeDir(string rel) {
-		string full = self.path(rel);
-		Directory.createAll(full);
 		return full;
 	}
 
