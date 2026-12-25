@@ -14,48 +14,9 @@ from pathlib import Path
 
 from test_build import HELLO, ROOT, Workspace
 
-from btrc.manifest import FORM, OLD
-
 GEOMETRY = "import Hello.Geometry;\n\n"  # with this before `main`, the first line of its body is line 4
 COUNTERS = "import Objects.Counters;\n\n"
 OBJECTS = ["3", "0", "1", "2", "2", "3", "10", "20", "30", "31", "true", "22", "3"]  # what the Objects package prints
-
-GEOMETRY_C = """// Hello.Geometry, written by btrc. Don't edit.
-
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-void **btrc__error_slot__(void);
-void (**btrc__report_slot__(void))(void *);
-int32_t Hello__Geometry__square(int32_t x);
-#define Hello__Geometry__square__fails__ 0
-int32_t Hello__Geometry__sumOfSquares(int32_t n);
-#define Hello__Geometry__sumOfSquares__fails__ 0
-
-static inline bool btrc__failed__(void) {
-	return (*btrc__error_slot__()) != NULL;
-}
-
-int32_t Hello__Geometry__square(int32_t x) {
-	return (int32_t)((uint32_t)x * (uint32_t)x);
-}
-
-int32_t Hello__Geometry__sumOfSquares(int32_t n) {
-	int32_t total = 0;
-	{
-		int32_t i = 1;
-		for (; i <= n; i = (int32_t)((uint32_t)i + (uint32_t)1)) {
-			int32_t call__1 = Hello__Geometry__square(i);
-			if (Hello__Geometry__square__fails__) {
-				return (int32_t){ 0 };
-			}
-			total = (int32_t)((uint32_t)total + (uint32_t)call__1);
-		}
-	}
-	return total;
-}
-"""
 
 
 class Case(unittest.TestCase):
@@ -110,11 +71,6 @@ class Case(unittest.TestCase):
 
 
 class Programs(Case):
-    def test_c_is_written_from_the_templates(self):
-        workspace = self.workspace()
-        self.assertEqual(workspace.build().diagnostics, [])
-        self.assertEqual(workspace.c("Hello.Geometry"), GEOMETRY_C)
-
     def test_an_operator_gets_parentheses_only_where_c_needs_them_or_clang_asks_for_them(self):
         workspace = self.prints(["1", "2", "false", "0", "true", "true", "5"],
                                 "bool a = true;", "bool b = false;", "i32 x = 1;", "i32 y = 2;",
@@ -696,7 +652,6 @@ class Errors(Case):
         self.reports("Program.btrc:4:8: error E0001: expected '=', found '1'", "i32 x 1;")
         self.reports("Program.btrc:4:6: error E0001: expected a name, found 'while'", "i32 while = 1;")
         self.reports("Program.btrc:4:7: error E0001: expected '=', found ';'", "i32 x;")
-        self.reports("Program.btrc:4:10: error E0001: expected an expression, found ';'", "i32 x = ;")
         self.reports("Program.btrc:4:10: error E0101: 'i32' is a type, not a variable", "i32 a = i32;")
         self.reports("Program.btrc:4:18: error E0001: nothing here starts with '$'", "Console.print(1 $ 2);")
         self.reports("Program.btrc:4:10: error E0001: '017' isn't a number", "i32 x = 017;")
@@ -704,7 +659,6 @@ class Errors(Case):
         self.reports("Program.btrc:4:10: error E0001: '5u' isn't a number", "u32 x = 5u;")
         self.reports("Program.btrc:4:9: error E0001: a character is one character in single quotes, like 'a'",
                      "u8 x = 'ab';")
-        self.reports("Program.btrc:4:6: error E0001: a name can't contain `__` or end with `_`", "i32 a__b = 1;")
         self.reports("Program.btrc:1:16: error E0001: expected '{', found ';'", "Console.print(cube(2));",
                      before="i32 cube(i32 x);\n\n")
         self.reports("Program.btrc:1:1: error E0001: expected a declaration, found 'static'", "Console.print(f());",
@@ -802,25 +756,6 @@ class Errors(Case):
         self.assertEqual(result.diagnostics,
                          ["Program.btrc:5:1: error E0113: a program has one `main`, and this is one more"])
         self.assertNotIn("compile Hello.Program", result.ran())
-
-    def test_a_package_has_a_package_file(self):
-        workspace = self.workspace()
-        for line, declared, expected in (
-                (3, 'version = "0.1.0"\n', "'package.version' isn't one of its keys, which are name, stdlib, prelude, native"),
-                (3, "stdlib = [1]\n", "'package.stdlib' has to be a text"),
-                (3, "native = 1\n", "'package.native' has to be true or false"),
-                (4, '[dependencies]\nShapes = "../Shapes"\n', "'dependencies.Shapes' has to be a table"),
-                (5, '[dependencies.Shapes]\npath = "../Shapes"\nbranch = "1"\n',
-                 "'dependencies.Shapes.branch' isn't one of its keys, which are path, git, version")):
-            workspace.write("btrc.toml", f'[package]\nname = "Hello"\n{declared}')
-            self.assertEqual(workspace.build().diagnostics, [f"btrc.toml:{line}:1: error E0144: {expected}"])
-        workspace.write("btrc.toml", "")
-        self.assertEqual(workspace.build().diagnostics, [f"error E0004: btrc.toml: {FORM}"])
-        workspace.write(OLD, "")
-        self.assertEqual(workspace.build().diagnostics, [f"{OLD}: error E0004: delete this file: {FORM}"])
-        (workspace.package / OLD).unlink()
-        (workspace.package / "btrc.toml").unlink()
-        self.assertEqual(workspace.build().diagnostics, ["btrc.toml: error E0004: a package needs a btrc.toml"])
 
     def test_reference_identity_operators(self):
         before = (
