@@ -155,8 +155,7 @@ def runtime(run):
     from .code_generator import Writer, grouped
     writer = Writer(run.target, None)
     state = {"definition": writer.helper("entryState"), "includes": writer.includes, "needs": grouped(writer.needs)}
-    return run.generate("runtime", run.render_module("runtime", [state], []), "runtime")
-    yield
+    return (yield from run.generate("runtime", run.render_module("runtime", [state], []), "runtime"))
 
 
 def runtime_object(run):

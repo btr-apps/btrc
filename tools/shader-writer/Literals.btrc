@@ -1,0 +1,127 @@
+//! Literals: the numbers that an atom stands for.
+
+import Library.Core.Bytes.ASCII;
+import ShaderWriter.FormReader;
+
+/// Whether an atom is a symbol, or one with a tag, as `val:%x`.
+bool isSymbol(string atom) {
+	return atom.startsWith("%") || atom.startsWith("$") || atom.contains(":%") && atom.indexOf(":%") == atom.indexOf(":");
+}
+
+/// The numbers that an atom without a symbol stands for, by its tag: the bits of a float (`fl16`, `fl32`, `fl64`), the two
+/// halves of 64 bits (`w64`), an integer with its sign in the lowest bit (`svbr`), the words (`zstr`) or bytes (`ascii`) of a
+/// text, a sum (`sum`), and without a tag 32 bits.
+Vector<u64> numbersOf(string atom) {
+	i64 colon = atom.indexOf(":");
+	if (colon < 0) {
+		return [integer(atom) & 0xFFFFFFFF];
+	}
+	string tag = atom.slice(0, colon);
+	string text = atom.slice(colon + 1, atom.length);
+	if (tag == "fl32") {
+		return [u64(Math.f32ToBits(f32(float(text))))];
+	}
+	if (tag == "fl64") {
+		return [Math.f64ToBits(float(text))];
+	}
+	if (tag == "fl16") {
+		return [f16Bits(float(text))];
+	}
+	if (tag == "w64") {
+		u64 value = integer(text);
+		return [value & 0xFFFFFFFF, value >> 32];
+	}
+	if (tag == "svbr") {
+		u64 value = integer(text);
+		return [value >> 63 == 0 ? value << 1 : (0 - value) << 1 | 1];
+	}
+	if (tag == "zstr") {
+		return textWords(unquoted(text));
+	}
+	if (tag == "ascii") {
+		Vector<u64> bytes = [];
+		for (i64 i = 0; i < unquoted(text).length; i += 1) {
+			bytes.push(u64(unquoted(text).byteAt(i)));
+		}
+		return bytes;
+	}
+	if (tag == "sum") {
+		u64 sum = 0;
+		for each in text.split("+") {
+			sum += integer(each);
+		}
+		return [sum];
+	}
+	throw FormatError(f"unknown literal '{atom}'");
+}
+
+/// An atom as an instruction has it: a symbol as it is, and else each of its numbers.
+void addOperands(Vector<string> operands, string atom) {
+	if (isSymbol(atom)) {
+		operands.push(atom);
+		return;
+	}
+	for each in numbersOf(atom) {
+		operands.push(f"{each}");
+	}
+}
+
+/// A whole number in 64 bits, whose negative ones begin again at the highest.
+u64 integer(string text) {
+	bool negative = text.startsWith("-");
+	string digits = negative ? text.slice(1, text.length) : text;
+	u64? value = digits.startsWith("0x") ? hexadecimal(digits) : digits.parseU64();
+	if (value == null) {
+		throw FormatError(f"'{text}' isn't a whole number");
+	}
+	return negative ? 0 - value : value;
+}
+
+u64? hexadecimal(string digits) {
+	u64 value = 0;
+	for (i64 i = 2; i < digits.length; i += 1) {
+		i32 digit = ASCII.hexNibble(digits.byteAt(i));
+		if (digit < 0) {
+			return null;
+		}
+		value = value << 4 | u64(digit);
+	}
+	return digits.length > 2 && digits.length <= 18 ? value : null;
+}
+
+f64 float(string text) {
+	f64? value = text.parseF64();
+	if (value == null) {
+		throw FormatError(f"'{text}' isn't a number");
+	}
+	return value;
+}
+
+/// The nearest 16-bit float, the even one of two that are as near.
+u64 f16Bits(f64 value) {
+	u64 bits = Math.f64ToBits(value);
+	u64 sign = bits >> 48 & 0x8000;
+	i64 power = i64(bits >> 52 & 0x7FF) - 1023;
+	if (power > 15) {
+		return sign | (Math.isNaN(value) ? 0x7E00 | bits >> 42 & 0x3FF : 0x7C00);
+	}
+	i64 least = Math.max(power, -14);
+	f64 scaled = Math.ldexp(Math.abs(value), 10 - least);
+	u64 whole = u64(scaled);
+	f64 rest = scaled - f64(whole);
+	u64 nearest = rest > 0.5 || rest == 0.5 && (whole & 1) == 1 ? whole + 1 : whole;
+	return sign | (u64(least + 14) << 10) + nearest;
+}
+
+/// The bytes of a text and a zero after them, in words of 32 bits.
+Vector<u64> textWords(string text) {
+	Vector<u64> words = [];
+	for (i64 at = 0; at <= text.length; at += 4) {
+		u64 word = 0;
+		for (i64 i = at; i < Math.min(at + 4, text.length); i += 1) {
+			word |= u64(text.byteAt(i)) << u64(8 * (i - at));
+		}
+		words.push(word);
+	}
+	return words;
+}

@@ -1,0 +1,8 @@
+# Writes the files of a shader target whose `.btrd` names a format: the words of SPIR-V, the bitstream of DXIL and the lines of
+# PTX. A build sends it the text of each module.
+[package]
+name = "ShaderWriter"
+stdlib = ["Library.Core", "Library.Crypto"]
+
+[dependencies]
+ToolRequests = { path = "../tool-requests" }

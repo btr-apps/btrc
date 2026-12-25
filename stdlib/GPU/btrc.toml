@@ -238,6 +238,11 @@ VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nu
 VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
+# ~VkLeftMemory calls these three. Realtime code may let go of the last range over mapped memory, and what ends then waits
+# for ordinary code. But the compiler looks at a destructor as if it ran at once, so it has to see calls that never throw.
+vkFreeMemory = { realtime = true }
+vkDestroyDevice = { realtime = true }
+vkDestroyInstance = { realtime = true }
 vkDeviceWaitIdle.blocking = "gpuWait"
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"
