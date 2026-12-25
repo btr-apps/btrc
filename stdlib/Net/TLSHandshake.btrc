@@ -31,16 +31,12 @@ class TLSHandshake {
 		self.stream = stream;
 		self.transcript = TLSTranscript();
 		self.suite = suite;
-		self.hashAlgo = TLSHandshake.hashOf(suite);
+		self.hashAlgo = tlsCipherHash(suite);
 	}
 
 	void useSuite(TLSCipherSuite suite) {
 		self.suite = suite;
-		self.hashAlgo = TLSHandshake.hashOf(suite);
-	}
-
-	private static HashAlgorithm hashOf(TLSCipherSuite suite) {
-		return tlsCipherUsesSHA384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+		self.hashAlgo = tlsCipherHash(suite);
 	}
 
 	MemoryRange<u8> transcriptHash() {

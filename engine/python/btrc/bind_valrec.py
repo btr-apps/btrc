@@ -6,7 +6,9 @@ templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvo
 
 from __future__ import annotations
 
-from . import bind_handles as bhand, bind_report as brep, bind_rules as br
+from dataclasses import replace
+
+from . import bind_handles as bhand, bind_memory as bmem, bind_report as brep, bind_rules as br
 from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
 from .conventions import (ANON_TAG, BindingError, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit,
@@ -199,52 +201,17 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
             {"name": name, "c_type": ct, "by_value": True, "fields": rep_fields})
 
 
-def inout_len_type(cls, p: RawParam) -> str:
-    """Returns integer btrc type if `p` is a non-const 1-pointer integer length out/inout param."""
-    lref = cls._resolve_alias(p.type)
-    if lref.c_tag or lref.pointers != 1 or lref.is_const or lref.array_len is not None or lref.sal_count:
-        return ""
-    tm = cls.conv.type_maps.get(lref.base, {})
-    bt = "" if tm.get("valueRecord") else tm.get("to", "")
-    return bt if bt in cls.int_types else ""
-
-
-def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_name: dict[str, int],
-                      p_ov: dict[str, str], skip: set[int], sym_key: str) -> dict[int, tuple[str, int]]:
-    """Pre-pass pairing non-adjacent `buffer:<len>` and `[nullable_]inout_buffer:<len>` overrides."""
-    pairs: dict[int, tuple[str, int]] = {}
-    for i, p in enumerate(raw_params):
-        if i in skip:
-            continue
-        okey = next((k for k in (p.name, pnames[i], f"arg{i}") if k in p_ov), "")
-        po = p_ov.get(okey, "")
-        if not po.startswith(("buffer:", "inout_buffer:", "nullable_inout_buffer:")):
-            continue
-        if p.type.sal_count:
-            raise cls._err(f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
-        mode, lname = po.split(":", 1)
-        if lname not in by_name:
-            raise cls._err(f"buffer override on '{p.name or pnames[i]}' names unknown length '{lname}' in '{sym_key}'")
-        lidx = by_name[lname]
-        if lidx == i or lidx in skip:
-            raise cls._err(f"invalid paired length parameter '{lname}' in '{sym_key}'")
-        if mode == "buffer":
-            if not cls._int_len_type(raw_params[lidx]):
-                raise cls._err(f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
-        elif not inout_len_type(cls, raw_params[lidx]):
-            raise cls._err(f"inout_buffer length '{lname}' must be non-const integer pointer in '{sym_key}'")
-        skip.add(lidx)
-        pairs[i] = (mode, lidx)
-    return pairs
-
-
 def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str, idx: int,
                          raw_void: str, ov_buf_pairs: dict[int, tuple[str, int]],
                          raw_params: list[RawParam]) -> BoundParam | None:
-    """Classifies `buffer:`, `inout_buffer:`, `as:`, `inout`, `view:`, `out_view:`, `callback_ctx:`, `raw_buffer`."""
+    """Classifies the overrides `buffer:`, `text:`, `inout_buffer:`, `as:`, `inout`, `view:`, `out_view:`,
+    `callback_ctx:` and `raw_buffer`."""
     if idx in ov_buf_pairs:
         mode, lidx = ov_buf_pairs[idx]
         len_p = raw_params[lidx]
+        if mode == "text":
+            return replace(classify_text_like(cls, pname, ref, p, mode, sym_key, idx), paired_idx=lidx,
+                           len_type=cls._int_len_type(len_p), len_c_type=cls._c_abi(len_p.type))
         elem = cls._buf_elem(ref) if (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None) else None
         if elem is None or (mode != "buffer" and ref.is_const):
             raise cls._err(f"{mode} override on incompatible '{p.name or pname}' of '{sym_key}'")
@@ -256,7 +223,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         len_c = brep.strip_one_ptr(cls._c_abi(cls._resolve_alias(len_p.type)))
         return BoundParam(pname, "inout_buffer", rt, at, cls._c_abi(ref), ref.raw, "manifest", is_null,
                           elem_type=elem, check=cls._buf_elem_check(ref), paired_idx=lidx, orig_idx=idx,
-                          len_type=inout_len_type(cls, len_p), len_c_type=len_c)
+                          len_type=bmem.inout_len_type(cls, len_p), len_c_type=len_c)
     if po.startswith("as:"):
         tm, new, ranges = type_map_for(cls.conv, ref) or {}, po[3:], cls.type_ranges
         old = tm.get("to") or ("" if ref.pointers else br.enum_scalar(ref, cls.conv, cls.unit))

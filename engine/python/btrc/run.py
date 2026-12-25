@@ -338,7 +338,7 @@ class Run:
         answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots),
                          *(("libraries", r) for r in self.roots)]
         packages, bound, libraries = (answers[at:at + n] for at in range(0, 3 * n, n))
-        modules, names, owner, generated, companions = {}, {}, {}, [], {}
+        modules, names, owner, generated, companions = {}, {}, {}, {}, {}
         # For each package, the packages it depends on. One that isn't the package its folder has is an error.
         uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
@@ -360,7 +360,7 @@ class Run:
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, (gname, *_) in binfo["entries"].items():
-                generated.append(gpath)
+                generated[gpath] = [gname, *binfo["shares"].get(gpath, ())]
                 if gname in names and owner[names[gname]] == index and names[gname] not in generated:
                     companions.setdefault(names[gname], []).append(gpath)
                     gname += ".Bindings"

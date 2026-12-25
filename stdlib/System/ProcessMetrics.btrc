@@ -4,7 +4,13 @@ import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
 import Library.System.MetricsBackend;
 
-const i64 BYTES_PER_KIB = 1024;
+/// What the system says that this process has used so far.
+struct ProcessUsage {
+	/// The memory in RAM now, and at most so far, in bytes.
+	i64 residentBytes;
+	i64 peakResidentBytes;
+	i64 cpuNanos;
+}
 
 /// Immutable snapshot of current process memory, CPU, wall-clock time, and allocations if someone counted them.
 public struct ProcessSnapshot {
@@ -21,13 +27,13 @@ public struct ProcessSnapshot {
 	/// How many heap allocations whoever took this snapshot had counted, or null when nobody counted.
 	public const i64? heapAllocs;
 
-	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero. A negative `rssBytes` or `cpuNanos` means not reported.
-	/// `peakRssBytes` is at least `rssBytes`.
-	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64? heapAllocs = null, i64 peakRssBytes = 0) {
-		self.hasUsage = rssBytes >= 0 && cpuNanos >= 0;
-		self.rssBytes = Math.max(0, rssBytes);
-		self.peakRssBytes = Math.max(Math.max(0, rssBytes), peakRssBytes);
-		self.cpuNanos = Math.max(0, cpuNanos);
+	/// Creates a snapshot. `rssBytes` and `cpuNanos` are `null` if nobody reports them, and a negative number counts as 0. `peakRssBytes`
+	/// is at least `rssBytes`.
+	@inline @noThrow public ProcessSnapshot(i64? rssBytes, i64? cpuNanos, i64 wallNanos, i64? heapAllocs = null, i64 peakRssBytes = 0) {
+		self.hasUsage = rssBytes != null && cpuNanos != null;
+		self.rssBytes = Math.max(0, rssBytes || 0);
+		self.peakRssBytes = Math.max(Math.max(0, rssBytes || 0), peakRssBytes);
+		self.cpuNanos = Math.max(0, cpuNanos || 0);
 		self.wallNanos = Math.max(0, wallNanos);
 		self.heapAllocs = heapAllocs != null ? Math.max(0, heapAllocs) : null;
 	}
@@ -81,9 +87,12 @@ public class ProcessMetrics {
 	/// Captures a live `ProcessSnapshot` for the current process. Nothing counts the allocations of a whole process, so
 	/// the snapshot has only the count that the caller passes, such as `Runtime.allocationCount()` for its own thread.
 	public static ProcessSnapshot sample(i64? heapAllocs = null) {
-		var (rss, peak, cpuNanos) = platformProcessUsage();
-		ProcessMetrics.highest = Math.max(ProcessMetrics.highest, Math.max(rss, peak));
-		return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, ProcessMetrics.highest);
+		ProcessUsage? usage = platformProcessUsage();
+		if (usage == null) {
+			return ProcessSnapshot(null, null, Clock.monotonicNanos(), heapAllocs);
+		}
+		ProcessMetrics.highest = Math.max(ProcessMetrics.highest, Math.max(usage.residentBytes, usage.peakResidentBytes));
+		return ProcessSnapshot(usage.residentBytes, usage.cpuNanos, Clock.monotonicNanos(), heapAllocs, ProcessMetrics.highest);
 	}
 
 	/// Computes the `ProcessDelta` from `before` to `after`.
@@ -92,17 +101,5 @@ public class ProcessMetrics {
 		i64? last = after.heapAllocs;
 		i64? made = first != null && last != null ? last - first : null;
 		return ProcessDelta(after.rssBytes - before.rssBytes, after.cpuNanos - before.cpuNanos, after.wallNanos - before.wallNanos, made);
-	}
-
-	/// Normalizes a raw `ru_maxrss` value to bytes (`rawIsBytes == true` on Apple Darwin, `false` for Linux KiB), saturating at `I64_MAX`.
-	@inline @realtime @range(min = 0) public static i64 normalizeRssBytes(i64 rawMaxRss, bool rawIsBytes) {
-		if (rawMaxRss <= 0) {
-			return 0;
-		}
-		if (rawIsBytes) {
-			return rawMaxRss;
-		}
-		i64 scaled = Math.satMul(rawMaxRss, BYTES_PER_KIB);
-		return scaled >= 0 ? scaled : 0;
 	}
 }

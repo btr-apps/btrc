@@ -27,7 +27,7 @@ class Printer {
     public Vector<Reusable<Page>> pages = Vector<Reusable<Page>>();
     public Printer() {}
 
-    public Page print(i64 number) {
+    public Page draw(i64 number) {
         for kept in self.pages {
             if (kept.isUnused) {
                 kept.value.number = number;
@@ -42,6 +42,12 @@ class Printer {
 }
 
 i64 numberOf(Page page) { return page.number; }
+
+/// Asks while the caller's argument is still used.
+string asked(Page page, Reusable<Page> kept) {
+    bool isUnused = kept.isUnused;
+    return f"{isUnused} {page.number}";
+}
 """
 
 # A field that never changes and one that does, whose file asks who else has the object.
@@ -92,15 +98,18 @@ class ReusableObjects(Case):
 
     def test_it_is_used_as_long_as_somebody_has_it(self):
         self.lines(
-            ["new true", "variable false", "after it true", "field false true", "list false true", "structure false true",
-             "lambda false true", "call 7 true"],
+            ["new true", "variable false 8", "argument false 8", "after it true", "field false true", "list false true", "structure false true",
+             "lambda false true", "call 8", "after the call true"],
             "Reusable<Page> kept = Reusable(Page());",
             'Console.print(f"new {kept.isUnused}");',
             "{",
             "    Page page = kept.value;",
             "    page.number = 7;",
-            '    Console.print(f"variable {kept.isUnused}");',
+            "    bool whileUsed = kept.isUnused;",
+            "    page.number += 1;",
+            '    Console.print(f"variable {whileUsed} {page.number}");',
             "}",
+            'Console.print(f"argument {asked(kept.value, kept)}");',
             'Console.print(f"after it {kept.isUnused}");',
             "Reader reader = Reader();",
             "reader.page = kept.value;",
@@ -122,20 +131,21 @@ class ReusableObjects(Case):
             "bool inLambda = kept.isUnused;",
             "later = null;",
             'Console.print(f"lambda {inLambda} {kept.isUnused}");',
-            'Console.print(f"call {numberOf(kept.value)} {kept.isUnused}");',
+            'Console.print(f"call {numberOf(kept.value)}");',
+            'Console.print(f"after the call {kept.isUnused}");',
         )
 
     def test_a_loop_that_lets_go_of_each_one_makes_one(self):
         self.lines(
             ["1 page", "3 pages 100 101 102", "still 3, and 100 is kept"],
             "Printer printer = Printer();",
-            "for (i64 i = 0; i < 100; i += 1) { printer.print(i); }",
+            "for (i64 i = 0; i < 100; i += 1) { printer.draw(i); }",
             'Console.print(f"{printer.pages.length} page");',
             "Vector<Page> kept = Vector<Page>();",
-            "for (i64 i = 100; i < 103; i += 1) { kept.push(printer.print(i)); }",
+            "for (i64 i = 100; i < 103; i += 1) { kept.push(printer.draw(i)); }",
             'Console.print(f"{printer.pages.length} pages {kept[0].number} {kept[1].number} {kept[2].number}");',
             "kept.pop();",
-            "printer.print(200);",
+            "printer.draw(200);",
             'Console.print(f"still {printer.pages.length}, and {kept[0].number} is kept");',
         )
 
