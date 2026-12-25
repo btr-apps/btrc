@@ -7,6 +7,7 @@ import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
 import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;

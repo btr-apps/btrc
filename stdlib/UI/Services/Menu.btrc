@@ -124,6 +124,8 @@ public class Menu {
 	private Vector<KeptMenu> submenus = [];
 	/// How many times the rows were set.
 	private i64 changes = 0;
+	/// Whether it's the menu bar of a window or in it. Then it runs nothing while the window has a dialog open.
+	bool isInBar = false;
 	public bool isClosed { get; private set; } = false;
 
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
@@ -133,8 +135,10 @@ public class Menu {
 		self.commands = commands;
 		self.refresh = refresh;
 		self.peer = PlatformMenuPeer(title, (name) => {
-			commands.press(name);
-		}, (name) => (commands.isEnabled(name), commands.isOn(name) == true));
+			if (@weak(self)?.canRun(name) == true) {
+				commands.press(name);
+			}
+		}, (name) => (@weak(self)?.canRun(name) == true, commands.isOn(name) == true));
 		if (refresh != null) {
 			self.peer.onUpdate = () => {
 				@weak(self)?.update();
@@ -157,6 +161,11 @@ public class Menu {
 		if (self.isClosed) {
 			throw StateError("Menu is closed");
 		}
+	}
+
+	private bool canRun(string name) {
+		@ui Function<bool()>? hasDialog = self.isInBar ? self.commands.hasDialog : null;
+		return self.commands.isEnabled(name) && !(hasDialog != null && hasDialog());
 	}
 
 	/// Shows `shown` in place of the commands that are in the menu. When that fails, the menu keeps those.
@@ -194,6 +203,7 @@ public class Menu {
 				made.addSeparator();
 			} else {
 				Menu sub = Menu(row.title, [], self.commands);
+				sub.isInBar = self.isInBar;
 				PlatformMenuPeer subPeer = sub.peer;
 				KeptMenu kept = KeptMenu(sub);
 				subs.push(kept);
@@ -218,7 +228,7 @@ public class Menu {
 	public bool triggerItem(string name) {
 		self.ensureOpen();
 		self.update();
-		return self.commands.isEnabled(name) && self.click(name);
+		return self.canRun(name) && self.click(name);
 	}
 
 	private bool click(string name) {
@@ -260,6 +270,7 @@ public class MenuBar {
 	public MenuBar(Commands commands) {
 		self.commands = commands;
 		self.root = Menu("MainMenu", [], commands);
+		self.root.isInBar = true;
 		self.root.peer.onUpdate = () => {
 			@weak(self)?.update();
 		};
@@ -285,7 +296,8 @@ public class MenuBar {
 		self.root.peer.installAsMainMenu();
 	}
 
-	/// Clicks the row of the command called `name`. False if no menu has it, or if the command can't run now.
+	/// Clicks the row of the command called `name`. False if no menu has it, if the command can't run now, or while the window
+	/// has a dialog open.
 	public bool triggerItem(string name) {
 		self.ensureOpen();
 		self.update();

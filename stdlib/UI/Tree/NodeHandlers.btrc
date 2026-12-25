@@ -1,6 +1,7 @@
 //! NodeHandlers: the functions that a node calls when somebody uses it.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
 import Library.UI.Input.Drag;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
@@ -17,6 +18,8 @@ class NodeHandlers {
 	@ui Function<void(Handle<View>, i64)>? select = null;
 	@ui Function<void(ControlHost, Handle<View>)>? placeOnScroll = null;
 	@ui Function<void(Handle<View>, f64, f64)>? scroll = null;
+	@ui Function<void(Handle<View>, Point, f64)>? pinch = null;
+	@ui Function<void()>? dismiss = null;
 	/// Selects the item that the node shows, and returns whether it wasn't selected yet. A menu does it before it opens.
 	@ui Function<bool()>? selectItem = null;
 

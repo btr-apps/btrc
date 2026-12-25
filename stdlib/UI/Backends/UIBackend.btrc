@@ -1,0 +1,66 @@
+//! UIBackend: what `ControlHost` asks of whoever draws a window: AppKit and the toolkits of other systems, or the GPU.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// Backend abstraction implemented by native OS backends (`AppKitBackend`, etc.) and `DrawnUIBackend`.
+public interface IUIBackend {
+	/// Identifies this backend family.
+	UIBackendKind backendKind { get; }
+
+	/// Allocates the backend peer for retained node `handle`.
+	void createNativeNode(Handle<View> handle, ControlKind kind);
+
+	/// Releases the backend peer for `handle`.
+	void destroyNativeNode(Handle<View> handle);
+
+	/// Attaches `child`'s peer beneath `parent`'s peer.
+	void attachChild(Handle<View> parent, Handle<View> child);
+
+	/// Detaches `child`'s peer from `parent`'s peer.
+	void detachChild(Handle<View> parent, Handle<View> child);
+
+	/// Synchronizes only the dirty properties indicated by `dirtyMask`.
+	void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask);
+
+	/// Gives `handle`'s peer a menu, which the system opens for a right click there, or takes it away if `shown` is null.
+	/// `shown` gives the commands each time, right before the menu opens. Without any, or after an error, no menu opens.
+	///
+	/// The backend keeps `shown` as long as the node has the menu, and the host keeps the backend. So `shown` holds the host
+	/// with `@weak(host)`, or neither ever ends.
+	void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, Commands commands);
+
+	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.).
+	void beginBatchArrange();
+
+	/// Updates one node's solved frame inside an open batch arrange transaction.
+	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
+
+	/// Commits the open batched geometry transaction.
+	void endBatchArrange();
+
+	/// Updates the backend's active theme mode (`Light`, `Dark`, or `HighContrast`).
+	void setThemeMode(ThemeMode mode);
+
+	/// Resizes the backend surface or host window content area to logical `(width, height)`.
+	void resizeSurface(f64 width, f64 height);
+
+	/// Updates the backend's display backing scale factor.
+	void setBackingScale(f64 scale);
+}
+
+class HostReconcileSink implements IUIReconcileSink {
+	IUIBackend backend;
+
+	public HostReconcileSink(IUIBackend backend) {
+		self.backend = backend;
+	}
+
+	public void onNodeDirty(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		self.backend.updateProps(tree, handle, dirtyMask);
+	}
+}

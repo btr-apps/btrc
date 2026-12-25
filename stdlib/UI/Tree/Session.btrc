@@ -9,15 +9,15 @@ import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
-import Library.UI.Input.GestureRecognizer;
-import Library.UI.Input.Keymap;
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.FocusScopes;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
@@ -87,12 +87,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.themeMode = theme;
 		self.isAppleShortcuts = isApple;
 		host.commands = self.commands;
+		host.isApple = isApple;
 		self.keymap.bindShortcuts(self.commands);
 		self.commands.askFirst = (command, run) => {
 			@weak(self)?.ask(command, run);
 		};
 		self.commands.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
+		};
+		self.commands.hasDialog = () => {
+			return @weak(self).host.hasDialog == true;
 		};
 	}
 
@@ -311,21 +315,41 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		if (phase != DragPhase.Move) {
 			self.draggedNode = Handle();
 		}
-		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, at));
+		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, at, self.host.held));
 	}
 
-	/// Cancels what a person is doing, as Escape does: the question about a command, a drag, or the change of a field's text.
-	private bool cancel() {
-		if (self.host.tree.isValid(self.question)) {
-			self.host.destroySubtree(self.question);
-			return true;
+	/// Sends two fingers that move apart or together around `(x, y)` to the nearest view from there outwards that zooms, as
+	/// far as its window, popover or dialog, and returns whether there is one.
+	private bool pinch(f64 x, f64 y, f64 factor) {
+		ViewTree tree = self.host.tree;
+		Handle<View> node = Math.isFinite(factor) && factor > 0.0 ? self.host.hitTest(x, y) : Handle();
+		while (self.host.isInteractable(node)) {
+			@ui Function<void(Handle<View>, Point, f64)>? zoom = self.host.handlers[node].pinch;
+			if (zoom != null) {
+				zoom(node, Point(x, y), factor);
+				return true;
+			}
+			ControlKind kind = tree.kindOf(node);
+			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : tree.parentOf(node);
 		}
+		return false;
+	}
+
+	/// Cancels what a person is doing, as Escape does: a drag, or else the dialog or popover in front with the change of a text
+	/// in it, or the change of a field's text.
+	private bool cancel() {
 		bool moved = self.gestures.phase == GesturePhase.Dragging;
 		bool pressed = self.gestures.cancel() != GestureActionKind.None;
 		// Where the drag began, so nothing is moved.
 		bool dragged = moved && self.drag(DragPhase.Cancel, self.dragStart);
 		self.draggedNode = Handle();
-		return self.host.cancelSliderGesture() || dragged || pressed || self.host.cancelTextEditing();
+		if (self.host.cancelSliderGesture() || dragged || pressed) {
+			return true;
+		}
+		self.host.focus.follow(self.host);
+		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
+		bool edited = self.host.cancelTextEditing();
+		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
 	}
 
 	/// The node that is pressed now, or none.
@@ -396,10 +420,30 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 	}
 
+	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
+	/// given to this.
+	bool pressKey(KeyChord pressed) {
+		switch (self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog)) {
+			case KeyDispatchOutcome.FocusNext:
+				return !self.host.focusNext().isNone;
+			case KeyDispatchOutcome.FocusPrev:
+				return !self.host.focusPrev().isNone;
+			case KeyDispatchOutcome.Cancel:
+				return self.cancel();
+			case KeyDispatchOutcome.Activate:
+				return self.activateFocused();
+			case KeyDispatchOutcome.Unhandled:
+				return false;
+			default:
+				return true;
+		}
+	}
+
 	public bool dispatchEvent(UISyntheticEvent ev) {
 		self.ensureOpen();
 		switch (ev) {
-			case UISyntheticEvent.Click(target):
+			case UISyntheticEvent.Click(target, held):
+				self.host.held = held;
 				return self.host.dispatchClick(target);
 			case UISyntheticEvent.DoubleClick(target):
 				if (!self.host.tree.isValid(target)) {
@@ -425,14 +469,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 					return self.host.dispatchSlider(target, self.gestures.previewValue, true);
 				}
 				return self.host.dispatchSlider(target, self.gestures.previewValue, false);
-			case UISyntheticEvent.PointerDown(x, y, _ts):
+			case UISyntheticEvent.PointerDown(x, y, _ts, held):
+				self.host.held = held;
 				return self.press(x, y);
-			case UISyntheticEvent.PointerMove(x, y, _ts):
+			case UISyntheticEvent.PointerMove(x, y, _ts, held):
+				self.host.held = held;
 				Handle<View> active = self.pressedNode;
 				if (active.isNone) {
 					return false;
 				}
-				GestureActionKind moveAct = self.gestures.pointerMove(x, y);
+				GestureActionKind moveAct = self.gestures.pointerMove(x, y, held.alt);
 				if (moveAct == GestureActionKind.DragPreview && self.host.tree.kindOf(active) == ControlKind.Slider) {
 					return self.host.dispatchSlider(active, self.gestures.previewValue, false);
 				}
@@ -440,32 +486,14 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 					self.drag(DragPhase.Move, Point(x, y));
 				}
 				return true;
-			case UISyntheticEvent.PointerUp(x, y, ts):
+			case UISyntheticEvent.PointerUp(x, y, ts, held):
+				self.host.held = held;
 				return self.release(x, y, ts);
+			case UISyntheticEvent.Pinch(x, y, factor):
+				return self.pinch(x, y, factor);
 			case UISyntheticEvent.KeyPress(chord):
 				KeyChord? pressed = KeyChord.parse(chord);
-				if (pressed == null || self.typesInField(pressed)) {
-					return false;
-				}
-				KeyDispatchOutcome res = self.keymap.press(pressed, self.commands, self.isAppleShortcuts);
-				switch (res) {
-					case KeyDispatchOutcome.FocusNext:
-						return !self.host.focusNext().isNone;
-					case KeyDispatchOutcome.FocusPrev:
-						return !self.host.focusPrev().isNone;
-					case KeyDispatchOutcome.Cancel:
-						return self.cancel();
-					case KeyDispatchOutcome.Command:
-						return true;
-					case KeyDispatchOutcome.Undo:
-						return true;
-					case KeyDispatchOutcome.Redo:
-						return true;
-					case KeyDispatchOutcome.Activate:
-						return self.activateFocused();
-					case KeyDispatchOutcome.Unhandled:
-						return false;
-				}
+				return pressed != null && !self.typesInField(pressed) && self.pressKey(pressed);
 			case UISyntheticEvent.Scroll(target, deltaX, deltaY):
 				return Math.isFinite(deltaX) && Math.isFinite(deltaY) && self.host.isInteractable(target) && self.scrollFrom(target, deltaX, deltaY);
 			case UISyntheticEvent.Resize(width, height):
@@ -530,6 +558,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.host.commands = null;
 		self.commands.askFirst = null;
 		self.commands.showError = null;
+		self.commands.hasDialog = null;
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {

@@ -349,17 +349,25 @@ public class UI {
 		});
 	}
 
-	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens.
+	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it.
+	/// When it closes and has the focus, the focus goes back to where it was before.
 	public static View popover(View content, State<bool> isOpen) {
-		return raised(ControlKind.Popover, MaterialKind.Popover, content).visible(isOpen.value);
+		return dismissed(raised(ControlKind.Popover, MaterialKind.Popover, content), () => {
+			isOpen.value = false;
+		}).visible(isOpen.value);
 	}
 
-	/// Shows `content` in a dialog while `isOpen` is true, in the middle of the layers that it is one of. The others take no input
-	/// meanwhile: `UI.layers([photos, UI.dialog(exportForm, isExporting)])`.
+	/// Shows `content` in a dialog while `isOpen` is true, in the middle of the layers that it is one of:
+	/// `UI.layers([photos, UI.dialog(exportForm, isExporting)])`.
+	///
+	/// Meanwhile the rest of the window takes no input, and the keys and the menu bar run no command. The buttons in the dialog
+	/// do. It has the focus, Tab stays in it, and Escape closes it. Then the focus is where it was before.
 	///
 	/// A command that needs a confirmation asks by itself.
 	public static View dialog(View content, State<bool> isOpen) {
-		return dialogView(content).visible(isOpen.value);
+		return dialogView(content, () => {
+			isOpen.value = false;
+		}).visible(isOpen.value);
 	}
 
 	/// All that the program can do, found by a part of its name. It's shown while `isOpen` is true, over what is there. A click
@@ -412,7 +420,8 @@ public class UI {
 	}
 
 	/// A view of `content` that can be scrolled and zoomed, such as a photo or a plan. The content is `size` large at zoom
-	/// 1. `camera` says what part is seen, and follows when a person scrolls.
+	/// 1. `camera` says what part is seen, and follows when a person scrolls or zooms with two fingers. Its `minZoom` and
+	/// `maxZoom` are the limits.
 	public static View zoomable(View content, Size size, State<PanZoom> camera) {
 		return scrollView(content, Axis.Both, camera, size);
 	}

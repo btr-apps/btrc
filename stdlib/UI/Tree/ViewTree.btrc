@@ -580,6 +580,7 @@ public class ViewTree {
 			throw InvalidArgumentError("minValue must be <= maxValue");
 		}
 		i64 s = self.requireSlot(handle);
+
 		self.storage.minVals[s] = minValue;
 		self.storage.maxVals[s] = maxValue;
 		self.storage.values[s] = Math.clamp(self.storage.values[s], minValue, maxValue);

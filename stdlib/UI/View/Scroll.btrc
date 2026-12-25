@@ -3,7 +3,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
-import Library.Geometry.{PanZoom, Rect};
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Layout.LayoutAlign;
@@ -49,6 +49,20 @@ class ScrolledContent {
 			now.moveTo(x, y);
 			camera.value = now;
 		}
+	}
+
+	/// Makes what is at the point `at` of the window `factor` times as large. That point stays where it is, unless the view
+	/// would show something outside of the content.
+	void zoom(ControlHost host, Point at, f64 factor) {
+		State<PanZoom>? camera = self.camera;
+		Rect? shown = host.layout.frame.rectOf(host.tree, self.view);
+		if (camera == null || shown == null) {
+			return;
+		}
+		PanZoom now = camera.peek();
+		now.zoomAt(factor, Point(at.x - shown.x, at.y - shown.y));
+		now.clampTo(self.full, Size(shown.width, shown.height));
+		camera.value = now;
 	}
 
 	/// Places the content for the size of the view, its own size and how far it is scrolled.
@@ -116,6 +130,13 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 		view.bind<PanZoom>(() => shown.value, (host, node, now) => {
 			host.tree.setViewportCamera(node, now.x, now.y, now.zoom);
 			scrolled.place(host);
+		}).with((host, node) => {
+			host.onPinched(node, (_node, at, factor) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					scrolled.zoom(live, at, factor);
+				}
+			});
 		});
 	}
 	return view;
