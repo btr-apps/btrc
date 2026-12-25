@@ -105,7 +105,7 @@ class D3d12CopyEncoder {
 		image.pResource = tex.live();
 		image.SubresourceIndex = u32(tex.subresource(at.mipLevel, at.layer) + plane * tex.planeStride);
 		inBuffer.pResource = buf.resource;
-		u32 format = d3d12CopyFormat(tex.format, plane);
+		i32 format = d3d12CopyFormat(tex.format, plane);
 		// A depth texture is only copied whole, and then without a box.
 		bool whole = isDepth(tex.format);
 		i32 rowsAtOnce = aligned ? at.height : 1;

@@ -49,26 +49,21 @@ class D3d12OpenDevice {
 	GpuLimits limits { get => GpuLimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(GPU_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D, maxStorageBufferBindingBytes = D3D12_MAX_RAW_VIEW_BYTES); }
 
 	/// The `D3D12_FORMAT_SUPPORT1` flags of `format`, or none if the device doesn't know it.
-	private u32 supportOf(u32 format) {
-		D3D12_FEATURE_DATA_FORMAT_SUPPORT told = D3D12_FEATURE_DATA_FORMAT_SUPPORT();
-		told.Format = format;
-		i32 status = checkFormatSupport(self.device, D3D12_FEATURE_FORMAT_SUPPORT, told, u32(D3D12_FEATURE_DATA_FORMAT_SUPPORT.byteSize()));
-		return status < 0 ? 0 : told.Support1;
+	private i32 supportOf(i32 format) {
+		D3D12_FEATURE_DATA_FORMAT_SUPPORT? told = d3d12Feature(self.device, D3D12_FEATURE_FORMAT_SUPPORT, D3D12_FEATURE_DATA_FORMAT_SUPPORT(format));
+		return told.Support1 || 0;
 	}
 
-	private bool hasSamples(u32 format, u32 count) {
-		D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS told = D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS();
-		told.Format = format;
-		told.SampleCount = count;
-		i32 status = checkSampleLevels(self.device, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, told, u32(D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS.byteSize()));
-		return status >= 0 && told.NumQualityLevels > 0;
+	private bool hasSamples(i32 format, u32 count) {
+		D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS? told = d3d12Feature(self.device, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS(format, count));
+		return (told.NumQualityLevels || 0) > 0;
 	}
 
 	/// What the device can do with textures of `format`.
 	GpuFormatSupport formatSupport(GpuFormat format) {
 		bool deep = isDepth(format);
-		u32 own = self.supportOf(dxgiFormat(format));
-		u32 read = deep ? self.supportOf(d3d12SampledFormat(format)) : own;
+		i32 own = self.supportOf(dxgiFormat(format));
+		i32 read = deep ? self.supportOf(d3d12SampledFormat(format)) : own;
 		if ((own & D3D12_FORMAT_SUPPORT1_TEXTURE2D) == 0) {
 			return GpuFormatSupport(0, 0, false, false, false);
 		}
@@ -85,6 +80,15 @@ class D3d12OpenDevice {
 		bool filters = (read & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) != 0;
 		return GpuFormatSupport(usages, samples, filters, (own & D3D12_FORMAT_SUPPORT1_BLENDABLE) != 0, (own & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE) != 0);
 	}
+}
+
+/// What a device says to `asked`, a `D3D12_FEATURE_DATA` struct whose first fields are the question, or null if it doesn't
+/// know the answer.
+T? d3d12Feature<T : bitwise>(ID3D12Device device, i32 feature, T asked) {
+	MemoryRange<T> told = MemoryRange.allocate<T>(1);
+	told[0] = asked;
+	i32 status = ID3D12Device_CheckFeatureSupport(device, feature, told.asBytes(), u32(T.byteSize()));
+	return status < 0 ? null : told[0];
 }
 
 /// Opens a device of feature level 11.0, the lowest that Direct3D 12 has: nothing in the backend needs more.
@@ -107,9 +111,8 @@ D3d12OpenDevice openD3d12Device() {
 	IDXGIFactory4 factory = CreateDXGIFactory2(0, IID_IDXGIFactory4);
 	LUID luid = ID3D12Device_GetAdapterLuid(dev);
 	DXGI_ADAPTER_DESC1 adapter = IDXGIAdapter1_GetDesc1(IDXGIFactory4_EnumAdapterByLuid(factory, luid, IID_IDXGIAdapter1));
-	D3D12_FEATURE_DATA_ARCHITECTURE built = D3D12_FEATURE_DATA_ARCHITECTURE();
-	checkArchitecture(dev, D3D12_FEATURE_ARCHITECTURE, built, u32(D3D12_FEATURE_DATA_ARCHITECTURE.byteSize()));
-	bool unified = built.UMA != 0;
+	D3D12_FEATURE_DATA_ARCHITECTURE? built = d3d12Feature(dev, D3D12_FEATURE_ARCHITECTURE, D3D12_FEATURE_DATA_ARCHITECTURE());
+	bool unified = (built.UMA || 0) != 0;
 	bool isWarp = adapter.VendorId == WARP_VENDOR_ID && adapter.DeviceId == WARP_DEVICE_ID;
 	i64 total = unified ? i64(adapter.SharedSystemMemory) : i64(adapter.DedicatedVideoMemory);
 	i64 largest = Math.min(Math.max(total / 4, D3D12_MIN_MAX_RESOURCE_BYTES), D3D12_MAX_MAX_RESOURCE_BYTES);

@@ -18,7 +18,7 @@ import Library.GPU.Resources;
 
 const i64 D3D12_CPU_HEAP_SLOTS = 256;
 
-ID3D12DescriptorHeap createD3d12Heap(ID3D12Device dev, u32 type, i64 slots, bool shaderVisible) {
+ID3D12DescriptorHeap createD3d12Heap(ID3D12Device dev, i32 type, i64 slots, bool shaderVisible) {
 	D3D12_DESCRIPTOR_HEAP_DESC d = D3D12_DESCRIPTOR_HEAP_DESC();
 	d.Type = type;
 	d.NumDescriptors = u32(slots);
@@ -30,18 +30,18 @@ ID3D12DescriptorHeap createD3d12Heap(ID3D12Device dev, u32 type, i64 slots, bool
 /// can be used again right after its owner is gone.
 class D3d12CpuHeap {
 	ID3D12Device device;
-	u32 type;
+	i32 type;
 	i64 stride;
 	Vector<ID3D12DescriptorHeap> heaps;
-	Vector<i64> starts;
+	Vector<u64> starts;
 	Vector<i32> free;
 
-	D3d12CpuHeap(ID3D12Device device, u32 type) {
+	D3d12CpuHeap(ID3D12Device device, i32 type) {
 		self.device = device;
 		self.type = type;
 		self.stride = i64(ID3D12Device_GetDescriptorHandleIncrementSize(device, type));
 		self.heaps = Vector<ID3D12DescriptorHeap>();
-		self.starts = Vector<i64>();
+		self.starts = Vector<u64>();
 		self.free = Vector<i32>();
 	}
 
@@ -68,7 +68,7 @@ class D3d12CpuHeap {
 
 	D3D12_CPU_DESCRIPTOR_HANDLE at(i32 index) {
 		i64 i = i64(index);
-		return D3D12_CPU_DESCRIPTOR_HANDLE(self.starts[i / D3D12_CPU_HEAP_SLOTS] + i % D3D12_CPU_HEAP_SLOTS * self.stride);
+		return D3D12_CPU_DESCRIPTOR_HANDLE(self.starts[i / D3D12_CPU_HEAP_SLOTS] + u64(i % D3D12_CPU_HEAP_SLOTS * self.stride));
 	}
 }
 
@@ -99,7 +99,7 @@ ID3D12Resource requireD3d12Resource(D3d12Placed placed) {
 class D3d12BufferEntry {
 	ID3D12Resource resource;
 	D3d12Placed placed;
-	u32 heap;
+	i32 heap;
 	ForeignWriteView? mapped;
 	u64 address;
 	i64 byteLength;
@@ -109,7 +109,7 @@ class D3d12BufferEntry {
 	// What the ranges over the memory hold, while there are any.
 	@weak OpenRanges? ranges = null;
 
-	D3d12BufferEntry(ID3D12Resource resource, D3d12Placed placed, u32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated) {
+	D3d12BufferEntry(ID3D12Resource resource, D3d12Placed placed, i32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated) {
 		self.resource = resource;
 		self.placed = placed;
 		self.heap = heap;
@@ -133,7 +133,7 @@ class D3d12BufferEntry {
 
 	/// Prepares the buffer for a use in state `want`. In CPU memory it has one state, which `chooseD3d12Heap` made sure
 	/// is enough for everything its usage allows.
-	void prepare(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, u32 want) {
+	void prepare(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, i32 want) {
 		if (self.heap == D3D12_HEAP_TYPE_DEFAULT) {
 			rec.useBuffer(cl, self.sync, self.resource, want);
 		} else {
@@ -144,7 +144,7 @@ class D3d12BufferEntry {
 
 /// The kind of memory for a buffer: what the CPU only writes or only reads, and otherwise GPU memory,
 /// which the CPU reaches through copies.
-@realtime u32 chooseD3d12Heap(u32 usage) {
+@realtime i32 chooseD3d12Heap(u32 usage) {
 	bool gpuWrites = (usage & (BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST)) != 0;
 	if (!gpuWrites && ((usage & BUFFER_USAGE_MAP_WRITE) != 0 || usage == BUFFER_USAGE_COPY_SRC)) {
 		return D3D12_HEAP_TYPE_UPLOAD;
@@ -153,7 +153,7 @@ class D3d12BufferEntry {
 }
 
 /// Makes a buffer. Its bytes are zeros only if `placed.isZero`.
-D3d12BufferEntry createD3d12Buffer(D3d12Memory memory, u32 heap, i64 byteLength, u32 usage, bool alone = false) {
+D3d12BufferEntry createD3d12Buffer(D3d12Memory memory, i32 heap, i64 byteLength, u32 usage, bool alone = false) {
 	i64 allocated = d3d12AlignUp(byteLength, D3D12_CONSTANT_ALIGNMENT);
 	D3D12_RESOURCE_DESC rd = D3D12_RESOURCE_DESC();
 	rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -164,7 +164,7 @@ D3d12BufferEntry createD3d12Buffer(D3d12Memory memory, u32 heap, i64 byteLength,
 	rd.SampleDesc = DXGI_SAMPLE_DESC(1, 0);
 	rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	rd.Flags = heap == D3D12_HEAP_TYPE_DEFAULT && (usage & BUFFER_USAGE_STORAGE) != 0 ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : 0;
-	u32 state = D3D12_RESOURCE_STATE_COMMON;
+	i32 state = D3D12_RESOURCE_STATE_COMMON;
 	if (heap != D3D12_HEAP_TYPE_DEFAULT) {
 		state = heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
 	}
@@ -239,7 +239,7 @@ class D3d12TextureEntry {
 	}
 
 	/// Prepares one mip level and slice for a use in state `want`.
-	void prepareSlice(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, i32 mipLevel, i32 slice, u32 want) {
+	void prepareSlice(D3d12SyncRecorder rec, ID3D12GraphicsCommandList cl, i32 mipLevel, i32 slice, i32 want) {
 		ID3D12Resource r = self.live();
 		for (i64 plane = 0; plane < self.planes; plane += 1) {
 			rec.useSubresource(cl, self.sync, r, self.subresource(mipLevel, slice) + plane * self.planeStride, want);
@@ -370,7 +370,7 @@ D3d12TextureEntry createD3d12Texture(D3d12Memory memory, D3d12CpuHeaps heaps, Gp
 	rd.Format = d3d12ResourceFormat(desc.format, sampled);
 	rd.SampleDesc = DXGI_SAMPLE_DESC(u32(desc.sampleCount), 0);
 	rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-	u32 flags = toD3d12ResourceFlags(desc.usage, desc.format, desc.sampleCount);
+	i32 flags = toD3d12ResourceFlags(desc.usage, desc.format, desc.sampleCount);
 	rd.Flags = flags;
 	bool target = (flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
 	D3d12Placed placed = memory.makeTexture(rd, isSmallD3d12Texture(desc), target);

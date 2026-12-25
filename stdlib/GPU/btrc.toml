@@ -283,8 +283,9 @@ os = ["windows"]
 sdk-header = ["unknwnbase.h", "d3d12.h", "dxgi1_3.h", "dxgi1_4.h", "dxgi1_5.h", "synchapi.h", "handleapi.h", "dwmapi.h"]
 symbols = [
 	"D3D12CreateDevice", "D3D12SerializeRootSignature", "CreateDXGIFactory2", "WaitForSingleObjectEx", "CloseHandle", "DwmGetCompositionTimingInfo",
+	"D3D12_FEATURE_DATA_ARCHITECTURE", "D3D12_FEATURE_DATA_FORMAT_SUPPORT", "D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS",
 	"ID3D12Device_CreateCommandQueue", "ID3D12Device_CreateCommandAllocator", "ID3D12Device_CreateGraphicsPipelineState",
-	"ID3D12Device_CreateComputePipelineState", "checkArchitecture", "checkFormatSupport", "checkSampleLevels",
+	"ID3D12Device_CreateComputePipelineState", "ID3D12Device_CheckFeatureSupport",
 	"ID3D12Device_GetDeviceRemovedReason", "ID3D12Device_CreateQueryHeap", "ID3D12Device_GetAdapterLuid",
 	"ID3D12Device_CreateCommandList", "ID3D12Device_CreateDescriptorHeap", "ID3D12Device_GetDescriptorHandleIncrementSize",
 	"ID3D12Device_CreateRootSignature", "ID3D12Device_CreateConstantBufferView", "ID3D12Device_CreateShaderResourceView",
@@ -340,52 +341,42 @@ WaitForSingleObjectEx = { blocking = "gpuWait", status = "none" }
 DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable", pTimingInfo = "handle:DWM_TIMING_INFO" } }
 # In a method, arg0 is the object.
 ID3D12Device_CreateCommandQueue = { parameters = { arg3 = "out_handle:ID3D12CommandQueue" } }
-ID3D12Device_CreateCommandAllocator = { parameters = { arg1 = "as:u32", arg3 = "out_handle:ID3D12CommandAllocator" } }
+ID3D12Device_CreateCommandAllocator = { parameters = { arg3 = "out_handle:ID3D12CommandAllocator" } }
 ID3D12Device_CreateGraphicsPipelineState = { blocking = "compute", parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
 ID3D12Device_CreateComputePipelineState = { blocking = "compute", parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
-checkArchitecture = { of = "ID3D12Device_CheckFeatureSupport", parameters = { arg1 = "as:u32", arg2 = "handle:D3D12_FEATURE_DATA_ARCHITECTURE" } }
-checkFormatSupport = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3D12_FEATURE_DATA_FORMAT_SUPPORT" } }
-checkSampleLevels = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS" } }
+ID3D12Device_CheckFeatureSupport = { status = "none", parameters = { arg2 = "raw_buffer" } }
 ID3D12Device_GetDeviceRemovedReason = { status = "none" }
 ID3D12Device_CreateQueryHeap = { parameters = { arg3 = "out_handle:ID3D12QueryHeap" } }
-ID3D12Device_CreateCommandList = { parameters = { arg2 = "as:u32", arg4 = "null", arg6 = "out_handle:ID3D12GraphicsCommandList" } }
+ID3D12Device_CreateCommandList = { parameters = { arg4 = "null", arg6 = "out_handle:ID3D12GraphicsCommandList" } }
 ID3D12Device_CreateDescriptorHeap = { parameters = { arg3 = "out_handle:ID3D12DescriptorHeap" } }
-ID3D12Device_GetDescriptorHandleIncrementSize = { parameters = { arg1 = "as:u32" } }
 ID3D12Device_CreateRootSignature = { parameters = { arg2 = "view:ForeignReadView", arg5 = "out_handle:ID3D12RootSignature" } }
 ID3D12Device_CreateShaderResourceView = { parameters = { arg1 = "nullable" } }
 ID3D12Device_CreateUnorderedAccessView = { parameters = { arg1 = "nullable", arg2 = "null", arg3 = "nullable" } }
 ID3D12Device_CreateRenderTargetView = { parameters = { arg2 = "nullable" } }
 ID3D12Device_CreateDepthStencilView = { parameters = { arg2 = "nullable" } }
-ID3D12Device_CopyDescriptorsSimple = { parameters = { arg4 = "as:u32" } }
-ID3D12Device_CreateCommittedResource = { parameters = { arg2 = "as:u32", arg4 = "as:u32", arg5 = "null", arg7 = "out_handle:ID3D12Resource" } }
+ID3D12Device_CreateCommittedResource = { parameters = { arg5 = "null", arg7 = "out_handle:ID3D12Resource" } }
 ID3D12Device_CreateHeap = { parameters = { arg3 = "out_handle:ID3D12Heap" } }
-ID3D12Device_CreatePlacedResource = { parameters = { arg4 = "as:u32", arg5 = "null", arg7 = "out_handle:ID3D12Resource" } }
-ID3D12Device_CreateFence = { parameters = { arg2 = "as:u32", arg4 = "out_handle:ID3D12Fence" } }
+ID3D12Device_CreatePlacedResource = { parameters = { arg5 = "null", arg7 = "out_handle:ID3D12Resource" } }
+ID3D12Device_CreateFence = { parameters = { arg4 = "out_handle:ID3D12Fence" } }
 ID3D12CommandQueue_GetTimestampFrequency = { parameters = { arg1 = "out" } }
 ID3D12GraphicsCommandList_Reset = { parameters = { arg2 = "null" } }
 ID3D12GraphicsCommandList_CopyTextureRegion = { parameters = { arg6 = "nullable_raw_buffer" } }
-ID3D12GraphicsCommandList_ResolveSubresource = { parameters = { arg5 = "as:u32" } }
-ID3D12GraphicsCommandList_IASetPrimitiveTopology = { parameters = { arg1 = "as:u32" } }
 ID3D12GraphicsCommandList_OMSetBlendFactor = { parameters = { arg1 = "in_array" } }
 ID3D12GraphicsCommandList_OMSetRenderTargets = { parameters = { arg2 = "nullable_raw_buffer", arg4 = "nullable_raw_buffer" } }
-ID3D12GraphicsCommandList_ClearDepthStencilView = { parameters = { arg2 = "as:u32", arg6 = "null" } }
+ID3D12GraphicsCommandList_ClearDepthStencilView = { parameters = { arg6 = "null" } }
 ID3D12GraphicsCommandList_ClearRenderTargetView = { parameters = { arg2 = "in_array", arg4 = "null" } }
-ID3D12GraphicsCommandList_EndQuery = { parameters = { arg2 = "as:u32" } }
-ID3D12GraphicsCommandList_ResolveQueryData = { parameters = { arg2 = "as:u32" } }
 ID3D12Resource_Map = { parameters = { arg2 = "null", arg3 = "out_view:ForeignWriteView" } }
 ID3D12Fence_SetEventOnCompletion = { blocking = "gpuWait", parameters = { arg2 = "null" } }
 ID3DBlob_GetBufferPointer = { result = "view:ForeignReadView" }
 IDXGIFactory4_EnumAdapterByLuid = { parameters = { arg3 = "out_handle:IDXGIAdapter1" } }
 IDXGIAdapter1_GetDesc1 = { parameters = { arg1 = "out" } }
 IDXGIFactory4_QueryInterface = { parameters = { arg2 = "out_handle:IDXGIFactory5" } }
-IDXGIFactory5_CheckFeatureSupport = { parameters = { arg1 = "as:u32", arg2 = "raw_buffer" } }
+IDXGIFactory5_CheckFeatureSupport = { parameters = { arg2 = "raw_buffer" } }
 IDXGIFactory4_CreateSwapChainForHwnd = { parameters = { arg1 = "handle:ID3D12CommandQueue", arg2 = "as:u64", arg4 = "null", arg5 = "null", arg6 = "out_handle:IDXGISwapChain1" } }
 IDXGISwapChain1_QueryInterface = { parameters = { arg2 = "out_handle:IDXGISwapChain3" } }
 IDXGISwapChain3_GetBuffer = { parameters = { arg3 = "out_handle:ID3D12Resource" } }
-IDXGISwapChain3_ResizeBuffers = { parameters = { arg4 = "as:u32" } }
 IDXGISwapChain3_GetFrameLatencyWaitableObject = { result = "handle:WinHandle" }
-IDXGISwapChain3_CheckColorSpaceSupport = { parameters = { arg1 = "as:u32", arg2 = "out" } }
-IDXGISwapChain3_SetColorSpace1 = { parameters = { arg1 = "as:u32" } }
+IDXGISwapChain3_CheckColorSpaceSupport = { parameters = { arg2 = "out" } }
 
 [[native.libraries]]
 os = ["linux", "windows"]

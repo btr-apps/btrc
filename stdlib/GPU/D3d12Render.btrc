@@ -334,7 +334,7 @@ class D3d12Encoder {
 			return;
 		}
 		GpuFormat format = self.entries.texture(depth.textureId).format;
-		u32 flags = depth.depthLoadOp == GpuLoadOp.Clear ? D3D12_CLEAR_FLAG_DEPTH : 0;
+		i32 flags = depth.depthLoadOp == GpuLoadOp.Clear ? D3D12_CLEAR_FLAG_DEPTH : 0;
 		if (hasStencil(format) && depth.stencilLoadOp == GpuLoadOp.Clear) {
 			flags |= D3D12_CLEAR_FLAG_STENCIL;
 		}
@@ -386,7 +386,7 @@ class D3d12Encoder {
 	}
 
 	/// The index that ends a strip of `pipe` with the bound index buffer.
-	private u32 stripCutOf(D3d12RenderPipelineEntry pipe) {
+	private i32 stripCutOf(D3d12RenderPipelineEntry pipe) {
 		if (!pipe.isStrip) {
 			return D3D12_STRIP_CUT_NONE;
 		}
@@ -416,7 +416,7 @@ class D3d12Encoder {
 			changed.stripCut = self.stripCutOf(bound);
 			self.setVariant(changed);
 		}
-		u32 format = index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+		i32 format = index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
 		ID3D12GraphicsCommandList_IASetIndexBuffer(cl, D3D12_INDEX_BUFFER_VIEW(buf.address + u64(offset), d3d12ViewBytes(buf.byteLength - offset), format));
 	}
 
@@ -457,7 +457,7 @@ class D3d12Encoder {
 			if ((use.how & USED_AS_ATTACHMENT) != 0) {
 				continue;
 			}
-			u32 want = d3d12PassState(use.how);
+			i32 want = d3d12PassState(use.how);
 			if (use.isTexture) {
 				D3d12TextureEntry tex = self.entries.texture(use.texture);
 				self.sync.useTexture(cl, tex.sync, tex.live(), want);
@@ -638,11 +638,11 @@ class D3d12Encoder {
 }
 
 /// The state for all uses of a resource in one pass or dispatch, as `GpuPassUses` lists them.
-@realtime u32 d3d12PassState(u32 how) {
+@realtime i32 d3d12PassState(u32 how) {
 	if ((how & USED_FOR_WRITING) != 0) {
 		return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 	}
-	u32 state = (how & (USED_BY_VERTEX_INPUT | USED_AS_UNIFORM)) != 0 ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER : 0;
+	i32 state = (how & (USED_BY_VERTEX_INPUT | USED_AS_UNIFORM)) != 0 ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER : 0;
 	state |= (how & USED_BY_INDEX_INPUT) != 0 ? D3D12_RESOURCE_STATE_INDEX_BUFFER : 0;
 	return state | ((how & USED_FOR_READING) != 0 ? D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE : 0);
 }

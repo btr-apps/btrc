@@ -20,9 +20,9 @@ import Library.GPU.ShaderModule;
 // How many variants a pipeline keeps for depth biases that commands set.
 const i64 D3D12_PIPELINE_VARIANTS = 8;
 // The index after which a strip starts again.
-const u32 D3D12_STRIP_CUT_NONE = 0;
-const u32 D3D12_STRIP_CUT_16_BITS = 1;
-const u32 D3D12_STRIP_CUT_32_BITS = 2;
+const i32 D3D12_STRIP_CUT_NONE = 0;
+const i32 D3D12_STRIP_CUT_16_BITS = 1;
+const i32 D3D12_STRIP_CUT_32_BITS = 2;
 const i32 D3D12_MAX_DEPTH_BIAS = 1000000;
 // How many constant buffers of one stage are root parameters. Each takes 2 of the 64 words of a root signature, and the
 // four tables take one each.
@@ -169,7 +169,7 @@ struct D3d12LayoutCache {
 	}
 }
 
-u32 d3d12RangeType(DxilBinding b) {
+i32 d3d12RangeType(DxilBinding b) {
 	switch (b.kind) {
 		case ShaderBindingKind.UniformBuffer, ShaderBindingKind.Buffer:
 			return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
@@ -209,7 +209,7 @@ ID3D12RootSignature createD3d12RootSignature(ID3D12Device dev, D3d12StageLayout 
 }
 
 /// Fills in the root parameters of a stage, from number `count` on, and returns the number after them.
-i64 describeD3d12Stage(D3D12_ROOT_PARAMETER params, i64 count, D3d12StageLayout stage, u32 visibility) {
+i64 describeD3d12Stage(D3D12_ROOT_PARAMETER params, i64 count, D3d12StageLayout stage, i32 visibility) {
 	i64 next = count;
 	stage.firstRoot = u32(next);
 	for b in stage.roots {
@@ -241,7 +241,7 @@ i64 describeD3d12Stage(D3D12_ROOT_PARAMETER params, i64 count, D3d12StageLayout 
 }
 
 /// Fills in a root parameter for a table with one descriptor for each of `bindings`.
-void describeD3d12Table(D3D12_ROOT_PARAMETER param, Vector<DxilBinding> bindings, u32 visibility) {
+void describeD3d12Table(D3D12_ROOT_PARAMETER param, Vector<DxilBinding> bindings, i32 visibility) {
 	MemoryRange<D3D12_DESCRIPTOR_RANGE> ranges = MemoryRange.allocate<D3D12_DESCRIPTOR_RANGE>(bindings.length);
 	for (i64 i = 0; i < bindings.length; i += 1) {
 		ranges[i] = D3D12_DESCRIPTOR_RANGE(d3d12RangeType(bindings[i]), 1, u32(bindings[i].slot), bindings[i].space, u32(i));
@@ -254,7 +254,7 @@ void describeD3d12Table(D3D12_ROOT_PARAMETER param, Vector<DxilBinding> bindings
 /// Describes a sampler. A filter has 2 bits each for shrinking, enlarging and mip levels.
 D3D12_SAMPLER_DESC describeD3d12Sampler(SamplerDesc desc) {
 	D3D12_SAMPLER_DESC sd = D3D12_SAMPLER_DESC();
-	u32 filter = (d3d12FilterMode(desc.minFilter) << 4) | (d3d12FilterMode(desc.magFilter) << 2) | d3d12FilterMode(desc.mipFilter);
+	i32 filter = (d3d12FilterMode(desc.minFilter) << 4) | (d3d12FilterMode(desc.magFilter) << 2) | d3d12FilterMode(desc.mipFilter);
 	if (desc.maxAnisotropy > 1) {
 		filter = D3D12_FILTER_ANISOTROPIC;
 	}
@@ -278,10 +278,10 @@ struct D3d12Variant {
 	i32 bias;
 	f32 slopeScale;
 	f32 clamp;
-	u32 stripCut;
+	i32 stripCut;
 
 	/// Direct3D 12 has whole steps of depth bias only.
-	@noThrow D3d12Variant(DepthBias bias, u32 stripCut) {
+	@noThrow D3d12Variant(DepthBias bias, i32 stripCut) {
 		self.bias = clampFiniteToI32(Math.round(f64(bias.amount)), -D3D12_MAX_DEPTH_BIAS, D3D12_MAX_DEPTH_BIAS);
 		self.slopeScale = bias.slopeScale;
 		self.clamp = bias.clamp;
@@ -320,7 +320,7 @@ class D3d12RenderPipelineEntry {
 	}
 
 	/// The variant with the depth bias of the pipeline's description.
-	D3d12Variant own(u32 stripCut) {
+	D3d12Variant own(i32 stripCut) {
 		return D3d12Variant(self.depthBias, stripCut);
 	}
 
@@ -358,7 +358,7 @@ struct D3d12ComputePipelineEntry {
 }
 
 /// The code of a blend factor for the alpha channel, which Direct3D 12 names by its alpha form only.
-u32 d3d12AlphaBlendFactor(GpuBlendFactor factor) {
+i32 d3d12AlphaBlendFactor(GpuBlendFactor factor) {
 	if (factor == GpuBlendFactor.SrcColor) {
 		return d3d12BlendFactor(GpuBlendFactor.SrcAlpha);
 	}
@@ -425,7 +425,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 		D3D12_INPUT_ELEMENT_DESC elems = D3D12_INPUT_ELEMENT_DESC(desc.vertexAttributes.length);
 		for (i64 i = 0; i < desc.vertexAttributes.length; i += 1) {
 			VertexAttributeDesc a = desc.vertexAttributes[i];
-			u32 stepClass = 0;
+			i32 stepClass = 0;
 			u32 stepRate = 0;
 			for lay in desc.vertexLayouts {
 				if (lay.bufferSlot == a.bufferSlot && lay.stepMode == VertexStepMode.PerInstance) {
@@ -458,7 +458,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 	psoDesc.NumRenderTargets = u32(nColors);
 	D3D12_BLEND_DESC blend = D3D12_BLEND_DESC();
 	blend.IndependentBlendEnable = nColors > 1 ? 1 : 0;
-	u32[MAX_COLOR_ATTACHMENTS] formats = [0; MAX_COLOR_ATTACHMENTS];
+	i32[MAX_COLOR_ATTACHMENTS] formats = [0; MAX_COLOR_ATTACHMENTS];
 	for (i64 i = 0; i < nColors; i += 1) {
 		blend.RenderTarget[i] = d3d12TargetBlend(desc.colorTargets[i]);
 		formats[i] = dxgiFormat(desc.colorTargets[i].format);
