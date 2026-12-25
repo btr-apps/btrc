@@ -258,7 +258,7 @@ void integers(Rig rig) {
 	rig.sw.registerVertexShader("numbers", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 		out.position = f32x4(f32((inp.vertexId & 1) * 4 - 1), f32((inp.vertexId >> 1) * 4 - 1), 0.5, 1.0);
 		out.setVaryingU32(0, inp.attributeU32(0));
-		i32x4 low = inp.attributeI32(1);
+		u32x4 low = inp.attributeU32(1);
 		out.setVaryingU32(1, u32x4(u32(low.x), 0, 0, 0));
 	});
 	rig.sw.registerPixelShader("numbers", (SoftwareFragmentInput inp) => {

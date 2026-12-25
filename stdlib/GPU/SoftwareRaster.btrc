@@ -121,10 +121,6 @@ public class SoftwareVertexInput extends SoftwareBindings {
 		}
 		return self.attributeBits[i64(location)];
 	}
-
-	@send public i32x4 attributeI32(i32 location) {
-		return asSigned(self.attributeU32(location));
-	}
 }
 
 /// What a vertex shader gives: the position, before the division by w, and up to 16 varyings.
@@ -149,10 +145,6 @@ public class SoftwareVertexOutput {
 		requireVarying(location);
 		self.bits[i64(location)] = val;
 		self.bitMask |= u32(1) << u32(location);
-	}
-
-	@inline @send public void setVaryingI32(i32 location, i32x4 val) {
-		self.setVaryingU32(location, asUnsigned(val));
 	}
 
 	@inline @send public f32x4 varying(i32 location) {
@@ -267,15 +259,13 @@ public class SoftwareFragmentInput extends SoftwareBindings {
 		}
 	}
 
-	@inline @send public f32x4 outColor { get => self.outColorAt(0); }
-
 	/// A varying at this pixel. One that the vertex shader didn't set is 0.
 	@inline @send public f32x4 varying(i32 location) {
 		requireVarying(location);
 		u32 bit = u32(1) << u32(location);
 		if ((self.floatMask & bit) == 0) {
 			if ((self.bitMask & bit) != 0) {
-				throw SoftwareShaderError("varying # holds whole numbers: read it with varyingU32 or varyingI32", location);
+				throw SoftwareShaderError("varying # holds whole numbers: read it with varyingU32", location);
 			}
 			return f32x4(0.0);
 		}
@@ -294,10 +284,6 @@ public class SoftwareFragmentInput extends SoftwareBindings {
 			return u32x4(0);
 		}
 		return self.baseBits[i64(location)];
-	}
-
-	@send public i32x4 varyingI32(i32 location) {
-		return asSigned(self.varyingU32(location));
 	}
 
 	@inline @realtime @send public void discard() {
@@ -328,19 +314,6 @@ public class SoftwareFragmentInput extends SoftwareBindings {
 		}
 		self.bits[i64(targetIndex)] = value;
 		self.givenBits |= bit;
-	}
-
-	@inline @send public void emitI32(i32x4 value) {
-		self.emitU32At(0, asUnsigned(value));
-	}
-
-	@inline @send public void emitI32At(i32 targetIndex, i32x4 value) {
-		self.emitU32At(targetIndex, asUnsigned(value));
-	}
-
-	@inline @send public f32x4 outColorAt(i32 targetIndex) {
-		requireTarget(targetIndex);
-		return self.colors[i64(targetIndex)];
 	}
 
 	/// The whole numbers for a target: those that were given, or the ones made of its color.
