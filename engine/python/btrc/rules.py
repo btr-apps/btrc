@@ -93,20 +93,27 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
             if any(value is object and not parameter.has("self")
                    for parameter, value in zip(node.feature.parameters, node.values)):
                 raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
-    own_type, lacking = checker.types[object.type], {}
-    unset = unset_after(body, [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
-                               if uninitialized and type in checker.types and not checker.types[type].void],
-                        object, own_type, lacking)
-    if unset:
+    lacking: dict[str, Core] = {}
+    if unset := unset_fields(checker.types, body, object, lacking)[0]:
         raise CheckError(lacking[unset[0]].word if unset[0] in lacking else checker.declared, "E0116",
                          f"the constructor must set {field_label(unset[0], lacking)}")
 
 
-def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: dict[str, Core]) -> list[str]:
+def unset_fields(types, body: list, object: Local, lacking: dict[str, Core]) -> tuple[list[str], list[Core]]:
+    """The fields that the body of a constructor doesn't set, and the statements after which none is left to set."""
+    own_type, whole = types[object.type], []
+    return unset_after(body, [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
+                              if uninitialized and type in types and not types[type].void],
+                       object, own_type, lacking, whole), whole
+
+
+def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: dict[str, Core],
+                whole: list[Core]) -> list[str]:
     """Those of an object's unset fields that some way through this code of its constructor leaves unset and goes on.
     Until all are set, a statement may assign to a field of the object, and may not use the object for anything else.
     The ways are the parameters that @terminates names, or the guarded code and the handlers of @handles, where a
-    handler can't tell what the guarded code has set. `lacking` gets the statement that sets a field on one way only."""
+    handler can't tell what the guarded code has set. `lacking` gets the statement that sets a field on one way only,
+    and `whole` each one after which nothing is unset."""
     for statement in code:
         if not unset:
             break
@@ -124,8 +131,8 @@ def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: 
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
                                                     f"{field_label(unset[0], lacking)}")
         if ways:
-            always, *left = [unset_after(way if isinstance(way, list) else [way], unset, object, own_type, lacking)
-                             for way in [last, *ways]]
+            always, *left = [unset_after(way if isinstance(way, list) else [way], unset, object, own_type, lacking,
+                                         whole) for way in [last, *ways]]
             left = [fields for way, fields in zip(ways, left) if not ends(way)]
             unset = [each for each in always if any(each in fields for fields in left)]
             lacking.update({each: statement for each in unset if not all(each in fields for fields in left)})
@@ -133,6 +140,7 @@ def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: 
         if unset and not ways and (returned := next(filter(returns, every(statement, False)), None)):
             raise CheckError(returned.word, "E0116",
                              f"the constructor returns before it sets {field_label(unset[0], lacking)}")
+        whole += [] if unset else [statement]
     return unset
 
 
