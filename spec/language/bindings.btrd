@@ -924,5 +924,5 @@ surface link_flagsFields;
 surface statusFields;
 @surface("foreign to", to = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?")
 surface enum_scalarFields;
-@surface("buffer_pair buffer_unnamed const_macro infallible jni_bytes mode out_array out_name ownership_name sdk_of str_array text thread wide_text")
+@surface("blocking buffer_pair buffer_unnamed const_macro infallible jni_bytes mode out_array out_name ownership_name sdk_of str_array text thread wide_text")
 surface ruleKinds;
