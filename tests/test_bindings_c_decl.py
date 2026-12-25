@@ -870,6 +870,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 if not want:
                     self.assertNotIn("B", rc_e.unit.consts)
                     self.assertNotIn("E1", rc_e.unit.consts)
+            # A macro with the name of a constant takes its place, and what is left is no C.
+            for no_c in ("#define A 5\nenum { A = 10, E2 = A };\n", "#define A 5\n#define B (A + 1)\nenum { A = 10, E2 = B };\n",
+                         "#define X 5\nconst int X = X + 1;\n", "#define X 5\n#define Y (X + 1)\nextern const int X;\n"):
+                self.assertFalse(compiles(self.convs["windows"], no_c), no_c)
             # Round-43: immediate _sync_cast invalidation inside multi-declarator typedefs.
             rc_td1 = HeaderReader(self.convs["windows"], type_ranges=self.tr)
             rc_td1.read_text("#define M ((T) 5)\ntypedef int T, Arr[M];\n")
