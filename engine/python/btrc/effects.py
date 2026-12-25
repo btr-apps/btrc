@@ -16,7 +16,7 @@ from .reader import PLACE, covers, ends_later
 from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
-STATIC = "static"  # what a function does that reaches a static field whose object the program changes
+STATIC = "~"  # what a function does that reaches a static field whose object the program changes
 VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
 OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
 

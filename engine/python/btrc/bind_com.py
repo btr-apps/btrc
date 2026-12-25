@@ -62,20 +62,21 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
 
     The object's first field points to the table, as in COM, or the object does itself, as in Apple's plugins, or the
     manifest says how to get there. Only the last counts if `stated`, before a function of that name in the header."""
+    to = cls.surf.part("cb", "cField").format
     for of, method, rule in readings(cls.conv.rules_of("methods"), name):
         own = RawTypeRef(f"{of} *", of, 1, c_tag="" if of in cls.unit.types else cls.conv.first_token("struct_kw"))
         if rule:
             check_bind(not all(map(brec.C_FIELD_RE.match, (rule["table"], rule["first"]))),
                        f"the methods of '{of}' have an invalid 'table' or 'first'")
             table = parse_variadic_types([rule["functions"]], cls.conv)[0].type
-            where = f"{rule['record']} *", f"->{rule['table']}", f"->{rule['first']}"
+            where = f"{rule['record']} *", to(name=rule["table"]), to(name=rule["first"])
         elif stated:
             continue
         elif method in (fields := _fields_of(cls, own)):
             table, own = own, replace(own, raw=f"{of} **", pointers=2)
             where = cls._c_abi(own), "[0]", ""
         elif fields:
-            table, where = next(iter(fields.values())), (cls._c_abi(own), f"->{next(iter(fields))}", "")
+            table, where = next(iter(fields.values())), (cls._c_abi(own), to(name=next(iter(fields))), "")
         else:
             continue
         found = _fields_of(cls, table).get(method)
@@ -84,7 +85,7 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
             if params and params[0].name in cls.conv.syntax_set("result_address"):
                 fn, params = replace(fn, result=replace(fn.result, raw=fn.result.base, pointers=0)), params[1:]
             return replace(fn, name=name, params=[replace(fn.params[0], type=own), *params], method=dict(zip(
-                ("object", "table", "first", "functions", "method"),
+                ("object", "table", "first", "functions", "entry"),
                 (*where, br.format_c_abi(table.base, table.c_tag, ""), method))))
     return None
 

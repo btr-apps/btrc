@@ -98,7 +98,7 @@ class Feature:
         self.literal_fields: frozenset[str] = frozenset()  # literal @declares Field names inside `trees`
         self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
         self.overloads: tuple[str, ...] = ()  # expression patterns this operator Function feature overloads
-        self.overload_category: str | None = None  # category added to types declaring this operator for themselves
+        self.overload_category: str | None = None  # added to the types that declare this operator themselves
         # Whether this @reducible is a derived @overload that yields to direct overloads, or one that is the last to try.
         self.derived = self.last = False
         self.setter_for: str | None = None  # the @lvalue core feature whose assignments redirect here

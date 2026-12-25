@@ -121,8 +121,8 @@ annotation extern;
 annotation surface;
 
 /// On a `convention` declaration: selects the foreign declaration reader (`c` for C/ObjC/SAL
-/// headers, `java` for JVM class/jar archives, `webidl` for Web IDL). Inherited via `@extends`.
-@on(convention) @takes(1) @words(c, java, webidl)
+/// headers, `java` for JVM class/jar archives, `idl` for Web IDL). Inherited via `@extends`.
+@on(convention) @takes(1) @words(c, java, idl)
 annotation reader;
 
 /// On a `syntax` declaration inside a convention file: lexical keywords, attributes, or tokens

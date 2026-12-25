@@ -118,7 +118,7 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
             wrong.append(f"unknown convention '{entry['conventions']}'")
     except reader.LanguageError as err:
         wrong.append(str(err))
-    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "webidl": ("idl",)}
+    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",)}
     wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
               if conv and entry.get(key) and key not in takes[conv.reader]]
     if not wrong and conv.reader == "c":  # the C compiler finds the headers

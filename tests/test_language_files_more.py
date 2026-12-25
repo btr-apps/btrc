@@ -825,7 +825,7 @@ class LanguageFilesMore(Case):
         self.assertEqual(set(convs), {"c", "posix", "apple", "windows", "android", "web"})
         self.assertEqual(convs["apple"].reader, "c")
         self.assertEqual(convs["android"].reader, "java")
-        self.assertEqual(convs["web"].reader, "webidl")
+        self.assertEqual(convs["web"].reader, "idl")
         # Inheritance apple -> posix -> c merges scalar maps, handles, and syntax tables.
         self.assertEqual(convs["apple"].type_maps["int"]["to"], "i32")
         self.assertEqual(convs["apple"].type_maps["pid_t"]["to"], "i32")
