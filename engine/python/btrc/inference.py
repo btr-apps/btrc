@@ -114,6 +114,12 @@ class Core:
         """The type parameters in a type that have no type yet."""
         return [name for name in TYPE_NAME.findall(type) if name in self.generics and name not in self.types]
 
+    def unknown(self) -> CheckError:
+        """The error for an expression with a type parameter that nothing gives a type."""
+        own = [name for name in self.generics if name not in self.types and name not in self.feature.generics]
+        what = f"'{own[0].lstrip('$')}' is: write it out in the call" if own else "this is"
+        return CheckError(self.word, "E0104", f"can't infer which type {what}")
+
 
 class Wider(Exception):
     """While an overload is tried: a type parameter needs a wider type than the first expression
@@ -448,10 +454,8 @@ class Inference(TypeCode):
                     where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
                     + both_ways(self.language, value))
         if core.pending is None and len(core.generics) > len(core.feature.generics):
-            for name in core.generics:  # a type parameter of the function it calls that nothing gives a type
-                if name not in core.types and name not in core.feature.generics:
-                    raise CheckError(core.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is: write "
-                                                         f"it out in the call")
+            if any(name not in core.types and name not in core.feature.generics for name in core.generics):
+                raise core.unknown()
 
     def supercategory(self, categories: list[str]) -> str | None:
         """The narrowest category containing all of `categories`, if those categories are pairwise disjoint."""
