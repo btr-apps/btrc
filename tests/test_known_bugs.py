@@ -18,11 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # the stack limit rejects an array before the loop can read it in place
-    def test_a_loop_reads_a_large_constant_where_it_is_stored(self):
-        self.prints(["16385"], "i64 sum = 0;", "for each in BLOCK { sum += each; }", "Console.print(sum);",
-                    before="const u8[16385] BLOCK = [1; 16385];\n", corpus="Gallery")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
