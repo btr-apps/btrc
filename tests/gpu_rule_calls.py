@@ -85,7 +85,7 @@ void drawStarts(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
 	drawWith(c, pipe, (GpuCommandEncoder enc) => {
 		enc.draw(6, 1, 0, 1);
 		enc.draw(6, 1, 6, 4);
-		enc.setIndexBuffer(indexes.id, 0, true);
+		enc.setIndexBuffer(indexes.id);
 		enc.drawIndexed(6, 1, 0, -6, 6);
 	});
 	Console.print(f"three starts: {picture(c.color)}");
@@ -104,7 +104,7 @@ void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
 }
 
 ColorAttachmentDesc cleared(GpuTexture to, f32 shade) {
-	return ColorAttachmentDesc(to.id, clearR = shade);
+	return ColorAttachmentDesc(to.id, clearColor = f32x4(shade, 0.0, 0.0, 1.0));
 }
 
 /// Two passes from one list, which is empty before they are submitted, and a command buffer whose encoder goes on.
@@ -230,7 +230,7 @@ void wrongCopySizes(GpuDevice dev, GpuBuffer a, GpuBuffer b, GpuTexture tex) {
 	wrong("copy from byte 2", () => copyBytes(dev, a, 2, b, 0, 4));
 	wrong("row pitch over 32 bits", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.copyBufferToTexture(a.id, 0, 8589934592, tex.id, 0, 0, 0, N, 1);
+		enc.copyBufferToTexture(BufferRows(a.id, 0, 8589934592), TextureRegion(tex.id, 0, 0, N, 1));
 		dev.queue.submit(enc.finish());
 	});
 }
@@ -309,13 +309,13 @@ void promisedFeatures(GpuDevice dev, Kernels k) {
 void promisedCommands(Canvas c, GpuRenderPipeline pipe, GpuFeatures can) {
 	promised("two stencil references", can.stencilReferencePerFace, () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setStencilReference(1, 2)));
 	promised("one stencil reference", true, () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setStencilReference(1)));
-	promised("clamp of the depth bias", can.depthBiasClamp, () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setDepthBias(1.0, 0.0, 0.5)));
+	promised("clamp of the depth bias", can.depthBiasClamp, () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setDepthBias(DepthBias(1.0, 0.0, 0.5))));
 }
 
 /// The commands of a frame that is only cleared.
 GpuCommandBuffer clearFrame(GpuDevice dev, SwapchainFrame frame) {
 	GpuCommandEncoder enc = dev.createCommandEncoder();
-	enc.beginRenderPass(frame.textureId);
+	enc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 	enc.endRenderPass();
 	return enc.finish();
 }

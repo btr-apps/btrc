@@ -1,5 +1,6 @@
-"""The members that a type has without declaring them: the constructor of a struct with a parameter for each field, and
-the operators that are made from the fields, as trees that are checked like written ones, and the values of an enum."""
+"""The members that a type has without declaring them: the constructor of a struct with a parameter for each field, the
+operators that are made from the fields and the accessors of public fields, as trees that are checked like written ones,
+and the values of an enum."""
 
 from .layout import finish_enum_categories
 from .lexer import lex, number
@@ -89,15 +90,25 @@ def memberwise_constructor(loaded: Language, whole: list, declared: dict) -> tup
         else [MANY, params] if ctor_f.parameters[pi].kind == p_kind else [MANY, []] for pi in ctor_f.order]], acc
 
 
-def derived_members(language: Language, declared: dict, names: list[str]) -> list[list]:
-    """The members that a type can get without declaring them, made from the type and its fields: see @derives."""
+def derived_members(language: Language, declared: dict, tree: list, names: list[str]) -> list[tuple[list, dict]]:
+    """The members that a type can get without declaring them, each with what is known of it: the operators that are
+    made from its fields (@derives), and the accessors of its public fields, for the interfaces that it implements."""
     feature, generics, made = language.by_name.get(declared.get("feature")), [n for n, _ in declared["generics"]], []
+    patterns = {each[0].name: index for index, each in enumerate(language.grammar.patterns)}
     for _, category, _, makes in feature.derives if feature is not None else ():
         if makes and all(language.operator_categories.get(name) != category for name in names):
-            pattern = next(index for index, each in enumerate(language.grammar.patterns) if each[0].name == makes)
             written = lex(declared["name"] + f"<{','.join(generics)}>" * bool(generics), language.symbols)
             type = unplaced(Parser(written, language.grammar).node(TYPE))
-            made.append([NODE, pattern, 0, 0, [type, [MANY, [[LEAF, 0, name] for name, *_ in declared["fields"]]]]])
+            fields = [[LEAF, 0, name] for name, *_ in declared["fields"]]
+            made.append(([NODE, patterns[makes], 0, 0, [type, [MANY, fields]]], {}))
+    consts, weak = declared.get("consts", {}), {name for name, *_, weak in declared["fields"] if weak}
+    fields = stored(language, tree, declared["name"]) if declared.get("implements") or declared.get("extends") else ()
+    for access, type, name, called, _ in fields:
+        for role, makes in language.field_accessors.items():
+            if access == ACCESS[0] and name == called and name not in (*weak, *names) and (
+                    role == "get" or name not in consts and declared["reference_counted"]):
+                made.append(([NODE, patterns[makes], 0, 0, [unplaced(type), [LEAF, 0, name]]],
+                             {"result_range": consts[name]} if role == "get" and consts.get(name) else {}))
     return made
 
 

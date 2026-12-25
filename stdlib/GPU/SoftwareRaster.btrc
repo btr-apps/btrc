@@ -676,10 +676,6 @@ class SoftwareRasterizer {
 		self.scH = h;
 	}
 
-	@inline @realtime void setBlendColor(f32 r, f32 g, f32 b, f32 a) {
-		self.blendColor = f32x4(r, g, b, a);
-	}
-
 	@inline @realtime void setStencilReference(u32 frontRef, u32 backRef) {
 		self.stencilFrontRef = frontRef & STENCIL_MASK_ALL;
 		self.stencilBackRef = backRef & STENCIL_MASK_ALL;

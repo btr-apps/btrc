@@ -113,7 +113,8 @@ public class JobGroup {
 public struct RunningJob {
 	private JobGroup group;
 	private i64 lane;
-	private i64 generation;
+	/// The generation that the job belongs to.
+	public const i64 generation;
 
 	RunningJob(JobGroup group, i64 lane, i64 generation) {
 		self.group = group;

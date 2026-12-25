@@ -42,6 +42,26 @@ void main() {
 }
 """, ["start", "text/css unknown", "of 1", "of 2", "2 20", "of 4", "30 text 40 40 c 2", "text/html"])
 
+    def test_a_private_constructor_makes_the_value_of_a_class_with_an_interface(self):
+        self.prints("""interface INamed { string name(); }
+class Row implements INamed {
+	private static Row nothing = Row(3);
+	private static Vector<Row> all = [Row(1), Row(2)];
+	private i64 id;
+	private Row(i64 id) { self.id = id; }
+	public string name() { return f"row {self.id}"; }
+	public static string first() { return f"{Row.all.length} {Row.say(Row.nothing)}"; }
+	static string say(INamed named) { return named.name(); }
+}
+struct Cell {
+	public static Vector<Cell> some = [Cell(4)];
+	private i64 id;
+	private Cell(i64 id) { self.id = id; }
+	public i64 now() { return self.id; }
+}
+void main() { Console.print(f"{Row.first()} {Cell.some[0].now()}"); }
+""", ["2 row 3 4"])
+
     def test_threads_that_come_at_once_get_one_value(self):
         self.prints("""import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.Task;
