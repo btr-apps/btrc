@@ -273,7 +273,7 @@ void main() {
 \t\t\t}
 \t\t\tdev.queue.waitFor(dev.queue.submitAndPresent(enc.finish(), chain, frame));
 \t\t}
-\t\tFrameTiming slow = chain.frameStream.timingAt(0);
+\t\tFrameTiming slow = chain.frameStream[0];
 \t\tConsole.print(f"late: {slow.overBudget}, longer than a period: {slow.frameDurationNs > 8333333}");
 \t} finally { chain.close(); } } finally { a.close(); } } finally { pipe.close(); } } finally { dev.close(); }
 }

@@ -326,6 +326,34 @@ class Reader {
 	}
 }
 """
+READERS = """
+import Library.Core.Concurrency.{AtomicSlot, BlockingQueue};
+class Item { public i64 n = 0; }
+class Shelf<T> {
+	const AtomicSlot<T> next = AtomicSlot<T>();
+	@exclusive Reader<T> reader() { return Reader<T>(self.next); }
+	@exclusive Viewer<T> viewer() { return Viewer<T>(self.next); }
+}
+class Reader<T> {
+	private const AtomicSlot<T> next;
+	Reader(AtomicSlot<T> next) { self.next = next; }
+	@exclusive T? take() { return self.next.tryTake(); }
+}
+class Viewer<T> {
+	private const AtomicSlot<T> next;
+	private T? last = null;
+	Viewer(AtomicSlot<T> next) { self.next = next; }
+	@exclusive T? take() { return self.next.tryTake(); }
+	T? peek() { return self.last; }
+}
+class Desk {
+	Shelf<Item> items = Shelf<Item>();
+	BlockingQueue<Reader<Item>> readers = BlockingQueue<Reader<Item>>(2);
+	BlockingQueue<Viewer<Item>> viewers = BlockingQueue<Viewer<Item>>(2);
+	void fineReader() { self.readers.push(self.items.reader()); }
+	void wrongViewer() { self.viewers.push(self.items.viewer()); }
+}
+"""
 HELD = """
 import Library.Core.Concurrency.Mutex;
 struct Kept { public Vector<i64>? all = null; }
@@ -418,6 +446,9 @@ class Exclusive(Programs):
             });
             reader.fineRead();
             Console.print(adding.join());""", before=without_wrong(COPIES))
+
+    def test_a_reader_that_hands_everything_over_can_be_handed_over(self):
+        self.refuses_wrong(READERS)
 
     def test_a_task_hands_its_value_over_once(self):
         self.refuses_wrong(TASKS)
