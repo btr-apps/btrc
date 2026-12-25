@@ -215,8 +215,8 @@ void main() {
 \tf64 testRate = defOut != null ? defOut.outputs.sampleRate : 48000.0;
 \ti64 testFrames = defOut != null ? Math.min(defOut.outputs.bufferFrames, 256) : 128;
 \tSignalGraph g = SignalGraph(testRate);
-\tu64 osc = g.addSineOsc(440.0, 0.5);
-\tu64 outNode = g.addOutput();
+\tvar osc = g.addSineOsc(440.0, 0.5);
+\tvar outNode = g.addOutput();
 \tg.connect(osc, outNode);
 \tg.prepare(testFrames);
 \tVirtualAudioBackend vback = VirtualAudioBackend.simple(testRate, testFrames);
@@ -240,9 +240,24 @@ void main() {
 \tAudioRing ring = AudioRing(2, testFrames * 2);
 \tAudioRingWriter into = ring.takeWriter();
 \tAudioRingReader out = ring.takeReader();
-\ti64 pushed = into.put(put, testFrames);
-\tbool ringMatch = pushed == testFrames && out.take(taken, testFrames) == testFrames && taken[0][1] == put[0][1] && taken[1][1] == put[1][1];
 \ti64 room = into.availableWrite;
+\tbool ringMatch = true;
+\t// Start with the graph's sound. After that, give each frame and channel a distinct sample across wraps.
+\tfor (i64 first = 0; first < 3 * room; first += testFrames) {
+\t\tif (first > 0) {
+\t\t\tfor (i64 i = 0; i < testFrames; i += 1) {
+\t\t\t\tleft[i] = f32(first + i + 1) / f32(4 * room);
+\t\t\t\tright[i] = -left[i];
+\t\t\t}
+\t\t}
+\t\ti64 pushed = into.put(put, testFrames);
+\t\ti64 popped = out.take(taken, testFrames);
+\t\tringMatch = ringMatch && pushed == testFrames && popped == testFrames;
+\t\tfor (i64 i = 0; i < testFrames; i += 1) {
+\t\t\tringMatch = ringMatch && taken[0][i] == left[i] && taken[1][i] == right[i];
+\t\t}
+\t}
+\tringMatch = ringMatch && into.availableWrite == room && ring.overrunCount == 0 && ring.underrunCount == 0;
 \tAudioStream rstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), RingCallback(out));
 \ttry {
 \t\tinto.put(put, testFrames);
