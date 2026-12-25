@@ -18,6 +18,15 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # E0136 when the last owner of a player releases its plan
+    def test_a_player_can_end_on_the_thread_that_took_it(self):
+        workspace = self.workspace("Gallery")
+        workspace.write("btrc.toml", '[package]\nname = "Gallery"\nstdlib = ["Library.Core", "Library.Audio"]\n')
+        workspace.main("AtomicSlot<AudioBusMixerPlayer> slot = AtomicSlot<AudioBusMixerPlayer>();",
+                       "slot.tryPut(AudioBusMixer(48000.0, 64).takePlayer());",
+                       before="import Library.Audio.DSP.AudioBusMixer;\n")
+        self.assertEqual(workspace.build().diagnostics, [])
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
