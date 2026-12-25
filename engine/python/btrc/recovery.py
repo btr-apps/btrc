@@ -212,13 +212,8 @@ def left_out(language, node: list, token: int) -> bool:
 
 def offset_of(source: str, line: int, col: int) -> int:
     """Converts 1-based `(line, col)` into a 0-based character offset in `source`."""
-    cur, pos = 1, 0
-    while cur < line and pos < len(source):
-        nl = source.find("\n", pos)
-        if nl < 0:
-            return len(source)
-        pos, cur = nl + 1, cur + 1
-    return min(len(source), pos + max(0, col - 1))
+    before = sum(len(each) + 1 for each in source.split("\n")[:line - 1])
+    return min(len(source), before + max(0, col - 1))
 
 
 def extract_doc(source: str, line: int) -> str:

@@ -1,4 +1,4 @@
-"""What an editor asks the engine, each question and each answer a line of JSON. tools/btrc-editor is the server that asks.
+"""What an editor asks the engine, each question and answer a line of JSON. tools/btrc-editor is the server that asks.
 
 Reuses the build's query engine with in-memory buffer overlays and `recovery.parse_recovering`,
 caching position-independent per-declaration type, definition, and scope facts under declaration
@@ -61,6 +61,10 @@ class OverlayProgram(Program):
 
     def read(self, path: str) -> str:
         return self.overlays[path] if path in self.overlays else super().read(path)
+
+    def starts(self, path: str) -> list[int]:
+        tokens = self.tokens_by_path.get(path)
+        return tokens.starts if tokens else super().starts(path)
 
     def parse(self, path: str):
         [file_digest] = yield [("file", path)]
@@ -187,21 +191,15 @@ class IdeWorkspace:
         if used and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
         if used and parsed["diagnostics"]:
-            source = self.prog.read(real)
             tokens = self.prog.tokens_by_path.get(real)
-            starts = tokens.starts if tokens else []
             # What else is wrong on a broken line, or in a declaration that something was left out of comes from that.
             broken, partial = {line for line, *_ in parsed["diagnostics"]}, incomplete(parsed["declarations"], tokens)
             for number, d in enumerate(parsed["declarations"]):
                 checked = self.query(("check", real, d["label"], d["n"])) if number not in partial else None
-                first, table = d["first"], d["tokens"]
-                for tok, code, msg in (checked or {}).get("diagnostics", ()):
-                    if code and starts:
-                        idx = min(first + (table[tok] if table and tok < len(table) else tok), len(starts) - 1)
-                        ln, col = location(source, starts[idx])
-                        item = [self.prog.display(real), ln, col, code, msg]
-                        if item not in raw and ln not in broken:
-                            raw.append(item)
+                reports = [(d["label"], d["n"], *each) for each in (checked or {}).get("diagnostics", ())]
+                for item in self.prog.format_diags(real, parsed, reports) if reports and tokens else ():
+                    if item not in raw and item[1] not in broken:
+                        raw.append(item)
         return [{"path": f, "line": ln, "column": col, "code": code, "message": msg} for f, ln, col, code, msg in raw]
 
     def symbols(self, path: str | Path) -> list[dict]:
@@ -407,7 +405,7 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
             return {"id": req_id, "result": [p for p in ws.prog.listing[ws.package] if p.endswith(ending)]}, False
         if q == "format":
             text = ws.prog.read(ws.norm(params["path"]))
-            return {"id": req_id, "result": format_source(text, ws.prog.language)}, False
+            return {"id": req_id, "result": format_source(text, ws.prog.language, ws.prog.store.root)}, False
         if q in ("diagnostics", "symbols"):
             fn = ws.diagnostics if q == "diagnostics" else ws.symbols
             return {"id": req_id, "result": fn(params["path"])}, False
