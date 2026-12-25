@@ -54,10 +54,45 @@ public struct URL implements IFormattable {
 		return parsed;
 	}
 
+	static bool isRegNameChar(u8 ch) {
+		if (URL.isUnreserved(ch)) {
+			return true;
+		}
+		switch (ch) {
+			case '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=':
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	static void validateRegName(string host) {
+		for (i64 i = 0; i < host.length; i += 1) {
+			u8 ch = host.byteAt(i);
+			if (ch == '%') {
+				if (i + 2 >= host.length || ASCII.hexNibble(host.byteAt(i + 1)) < 0 || ASCII.hexNibble(host.byteAt(i + 2)) < 0) {
+					throw FormatError(f"invalid percent-escape in URL host '{host}'");
+				}
+				i += 2;
+				continue;
+			}
+			if (!URL.isRegNameChar(ch)) {
+				throw FormatError(f"invalid character in URL host '{host}'");
+			}
+		}
+	}
+
 	static (string, string, u16?) parseAuthority(string auth) {
+		if (auth.contains("\\")) {
+			throw FormatError(f"backslash not allowed in URL authority '{auth}'");
+		}
 		string userInfo = "";
 		string hostPort = auth;
+		i64 firstAt = auth.indexOf("@");
 		i64 at = auth.lastIndexOf("@");
+		if (firstAt != at) {
+			throw FormatError(f"multiple '@' characters in URL authority '{auth}'");
+		}
 		if (at >= 0) {
 			userInfo = auth.slice(0, at);
 			hostPort = auth.sliceFrom(at + 1);
@@ -100,6 +135,7 @@ public struct URL implements IFormattable {
 			} else {
 				host = hostPort.toLowerASCII();
 			}
+			URL.validateRegName(host);
 		}
 		return (userInfo, host, port);
 	}

@@ -128,8 +128,9 @@ class AppleSecTrustVerifier implements ICertificateVerifier {
 			NSMutableArray_addObject(certArr, secCert);
 		}
 		SecRef? hostCf = null;
-		if (!serverName.isEmpty) {
-			hostCf = CFStringCreateWithCString(null, serverName, kCFStringEncodingUTF8());
+		string host = (serverName.startsWith("[") && serverName.endsWith("]") && serverName.length > 2) ? serverName.slice(1, serverName.length - 1) : serverName;
+		if (!host.isEmpty) {
+			hostCf = CFStringCreateWithCString(null, host, kCFStringEncodingUTF8());
 			if (hostCf == null) {
 				throw TLSCertificateError("failed to encode serverName as CFString", X509VerifyStatus.HostnameMismatch);
 			}

@@ -95,21 +95,82 @@ public class DNS {
 	}
 
 	/// Passes over a name, which may end with a pointer to the rest of it (RFC 1035, 4.1.4).
-	private static void skipName(ByteReader packet) {
+	private static void skipName(ByteReader packet, const MemoryRange<u8> raw) {
+		i64 wireBytes = 0;
 		for (i64 step = 0; step < DNS_MAX_NAME_STEPS; step += 1) {
+			i64 ptrPos = packet.position;
 			u8 length = packet.readU8();
 			u8 tag = length & DNS_LABEL_TAG_MASK;
 			if (length == 0) {
+				wireBytes += 1;
+				if (wireBytes > DNS_MAX_WIRE_NAME_LEN) {
+					throw FormatError("DNS: name exceeds 255 bytes");
+				}
 				return;
 			}
 			if (tag == DNS_POINTER_TAG) {
-				packet.skip(1);
+				u8 lo = packet.readU8();
+				i64 target = ((i64(length & 0x3F)) << 8) | i64(lo);
+				DNS.validatePointerTarget(raw, target, ptrPos, wireBytes, step + 1);
 				return;
 			}
 			if (tag != 0) {
 				throw FormatError("DNS: a label of a reserved kind");
 			}
+			wireBytes += 1 + i64(length);
+			if (wireBytes > DNS_MAX_WIRE_NAME_LEN) {
+				throw FormatError("DNS: name exceeds 255 bytes");
+			}
 			packet.skip(i64(length));
+		}
+		throw FormatError("DNS: a name with too many labels");
+	}
+
+	private static void validatePointerTarget(const MemoryRange<u8> raw, i64 target, i64 limitPos, i64 wireBytes, i64 step) {
+		i64 pos = target;
+		i64 maxTarget = limitPos;
+		if (pos < 12 || pos >= maxTarget || pos >= raw.length) {
+			throw FormatError("DNS: invalid compression pointer");
+		}
+		maxTarget = pos;
+		i64 total = wireBytes;
+		for (i64 s = step; s < DNS_MAX_NAME_STEPS; s += 1) {
+			if (pos >= raw.length) {
+				throw FormatError("DNS: truncated compressed name");
+			}
+			u8 length = raw[pos];
+			u8 tag = length & DNS_LABEL_TAG_MASK;
+			if (length == 0) {
+				total += 1;
+				if (total > DNS_MAX_WIRE_NAME_LEN) {
+					throw FormatError("DNS: name exceeds 255 bytes");
+				}
+				return;
+			}
+			if (tag == DNS_POINTER_TAG) {
+				if (pos + 1 >= raw.length) {
+					throw FormatError("DNS: truncated compression pointer");
+				}
+				i64 nextTarget = ((i64(length & 0x3F)) << 8) | i64(raw[pos + 1]);
+				if (nextTarget < 12 || nextTarget >= maxTarget || nextTarget >= raw.length) {
+					throw FormatError("DNS: invalid compression pointer");
+				}
+				maxTarget = nextTarget;
+				pos = nextTarget;
+				continue;
+			}
+			if (tag != 0) {
+				throw FormatError("DNS: a label of a reserved kind");
+			}
+			i64 labelLen = i64(length);
+			if (labelLen > raw.length - pos - 1) {
+				throw FormatError("DNS: truncated compressed label");
+			}
+			total += 1 + labelLen;
+			if (total > DNS_MAX_WIRE_NAME_LEN) {
+				throw FormatError("DNS: name exceeds 255 bytes");
+			}
+			pos += 1 + labelLen;
 		}
 		throw FormatError("DNS: a name with too many labels");
 	}
@@ -126,11 +187,11 @@ public class DNS {
 				return out;
 			}
 			for (i64 i = 0; i < i64(header.qdCount); i += 1) {
-				DNS.skipName(reader);
+				DNS.skipName(reader, packet);
 				reader.skip(DNS_QUESTION_TRAILER_BYTES);
 			}
 			for (i64 i = 0; i < i64(header.anCount); i += 1) {
-				DNS.skipName(reader);
+				DNS.skipName(reader, packet);
 				DNSRecordHead record = reader.read<DNSRecordHead>();
 				const MemoryRange<u8> data = reader.readBytes(i64(record.rdLength));
 				if (record.rtype == type && record.rclass == DNS_CLASS_IN && data.length == length) {
