@@ -50,8 +50,9 @@ def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type
     if "-nostdinc" in convention.command:  # it's for another system than this one
         convention = dataclasses.replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
     known = bind_pp.Source(convention, bind_pp.includes(convention, files)).macros
-    wanted = {name for name, (params, _, header, _) in known.items() if params is None and header}
-    return bind_c.read_files(convention, files, wanted, set(), [], type_ranges, "bool").unit
+    # Probe the macro values without asking to link any function that has the same name.
+    macros = {name for name, (params, _, header, _) in known.items() if params is None and header}
+    return bind_c.read_files(convention, files, set(), macros, [], type_ranges, "bool").unit
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,
@@ -194,6 +195,11 @@ class ThisSystem(unittest.TestCase):
     def test_a_condition_that_the_compiler_refuses(self):
         for condition in ("1 +", "UNKNOWN(1)", "1 / 0", '"text"', "1 && 1 / 0", "1 / 0 && 0", "0 ? 1 : 1 % 0", "__FILE__", "__DATE__"):
             self.assertRegex(self.fails(f"int a;\n#if {condition}\nint b;\n#endif\n"), r"own\.h:2:\d+: error: ", condition)
+
+    def test_an_unfinished_macro_call_is_a_header_error_with_or_without_requested_values(self):
+        for names in ([], ["LIMIT"]):
+            source = bind_pp.Source(self.conventions["posix"], "#define LIMIT 1\n#define USE(x) x\nUSE(\n", names)
+            self.assertIn("unterminated", source.error)
 
     def test_a_header_that_the_compiler_cannot_follow(self):
         for header, message in (

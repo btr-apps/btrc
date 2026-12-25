@@ -781,11 +781,12 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
              + "\n".join(f"#define B_{i} (B_{i-1} + 0)" for i in range(1, 1600)) + "\n"
              + "".join(f"#define B_0 (U + 0)\n#define B_0 (BASE + 0)\n#define U (A_{t} + 0)\n"
                        f"#define A_{t} (B_1599 + 0)\n#define U (BASE + 0)\n" for t in range(1600)), ("C_0", "1")),
-            ("interleaved_demand_1600", "windows", "#define BASE 1\n#define U (BASE + 0)\n"
-             + "\n".join(f"#define C_{i} (U + 0)" for i in range(1600)) + "\n#define B_0 (BASE + 0)\n"
-             + "\n".join(f"#define B_{i} (B_{i-1} + 0)" for i in range(1, 1600)) + "\n"
-             + "".join(f"#define U (B_{t} + 0)\nenum {{ E_{t} = U }};\n#define U (BASE + 0)\n"
-                       for t in range(1600)), ("E_1599", "1")),
+            # Each demand reads what the last one produced. Chaining the macros instead of the enumerators
+            # would make cc hand the reader a quadratic number of tokens before the timing check.
+            ("interleaved_demand_1600", "windows", "#define BASE 1\n#define U BASE\n"
+             + "\n".join(f"#define C_{i} (U + 0)" for i in range(1600)) + "\nenum { E_0 = U };\n"
+             + "".join(f"#undef U\n#define U (E_{t-1} + 1)\nenum {{ E_{t} = U }};\n#undef U\n#define U BASE\n"
+                       for t in range(1, 1600)), ("E_1599", "1600")),
             ("unclosed_str_3000", "windows", '"' + '\\"' * 3000 + '\\', None),
         ):
             took = []

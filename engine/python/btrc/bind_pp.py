@@ -90,12 +90,16 @@ class Source:
     def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c", logical: str = ""):
         self.toks, self.marks, self.parts, self.macros, self.included, self.packs = [], [], [], {}, [], [(0, 0)]
         ends = "".join(f'"{VALUES}:{name}" {name}\n' for name in names)
-        whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n#line 1 "{VALUES}"\n{ends}'
+        header = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n'
+        whole = header + (f'#line 1 "{VALUES}"\n{ends}' if ends else "")
         ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole, cwd="/",
                              env={**os.environ, "LC_ALL": "C"}, capture_output=True, encoding="utf-8", errors="replace")
-        errors = [line for line in ran.stderr.splitlines() if FAILED.search(line)]  # a macro may have no value
+        errors = [line for line in ran.stderr.splitlines() if FAILED.search(line)]
         self.error = "" if ran.returncode == 0 else next(
-            (line for line in errors if not line.startswith(VALUES)), "" if errors else ran.stderr)
+            (line for line in errors if not ends or not line.startswith(VALUES + ":")), "" if errors else ran.stderr)
+        # GCC attributes an unfinished call to the last line. Ignore probe errors only if the header alone is valid.
+        if ends and ran.returncode and not self.error:
+            self.error = Source(conv, text, language=language, logical=logical).error
         self.folders = [(Path(path), bool(framework)) for path, framework in FOLDER.findall(
             ran.stderr.partition(SEARCH)[2])]
         output, _, ends = ran.stdout.partition(f'# 1 "{VALUES}"')
