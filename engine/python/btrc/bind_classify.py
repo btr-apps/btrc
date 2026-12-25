@@ -109,21 +109,16 @@ class Classifier:
         return bool(rx.match(raw)) and bhand.spec_ok(rule, raw, c_tag, self.conv, self.unit, self.surf)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
-        ct = self.conv.first_token("const_tok")
         for rx, spec in self._rx_handles:
             if self._handle_hit(rx, spec, raw, c_tag):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if not (hname.isascii() and hname.isidentifier()) or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
-                sig = bhand.signature(spec, hname, raw, c_tag, ct)
-                if (h := self.handles.get(hname)) is not None:
-                    if h.sig != sig:
-                        raise self._err(f"handle '{hname}' collides for '{h.sig[0]}' and '{raw}'")
-                    return replace(h, out_retain=spec.get("outRetain", "").startswith("t"))
-                self.handles[hname] = bhand.make_handle_spec(
-                    hname, spec, spec.get("cType", br.format_c_abi(raw, c_tag, ct)), self.unit, self.surf, sig,
-                    self.used_views, raw)
-                return self.handles[hname]
+                h = bhand.make_handle_spec(hname, spec, raw, c_tag, self.conv, self.unit, self.surf, self.used_views)
+                known = self.handles.setdefault(hname, h)
+                if known.sig != h.sig:
+                    raise self._err(f"handle '{hname}' collides for '{known.sig[0]}' and '{raw}'")
+                return replace(known, out_retain=h.out_retain)
         return None
 
     def _int_len_type(self, p: RawParam) -> str:

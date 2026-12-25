@@ -59,15 +59,12 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
     tmaps, has_valrec = register_value_records(conv, entry, unit)
     ptr_t, c_vp = surf.part("module", "rawPtr"), surf.part("cb", "cVoidPtr")
     t_b, f_b = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
-    st_kw, un_kw, c_tok = conv.first_token("struct_kw"), conv.first_token("union_kw"), conv.first_token("const_tok")
-    c_pfx = f"(?:{re.escape(c_tok)}\\s+)?" if c_tok else ""
     for rec in entry.get("records", ()):
         if rec.get("by-value"):
             continue
         name, ct = rec["name"], " ".join(rec["c-type"].split())
         skip.add(name)
-        kw = next((k for k in (st_kw, un_kw) if k and ct.startswith(k + " ")), "")
-        tag, rtag = (ct[len(kw) + 1:].strip(), kw) if kw else (ct, "*")
+        keyword, tag = bhand.tag_of(conv, ct)
         rel, alloc = rec.get("release", ""), bool(rec.get("alloc", not bool(rec.get("release", ""))))
         own = "unique" if rel else ("rec_alloc" if alloc else "borrowed")
         base = {"name": name, "ownership": own, "release": rel or rec.get("destroy", ""),
@@ -83,10 +80,10 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                                       "cType": ahc, "noAggregate": f_b, "unify": t_b, "_synthetic": t_b})
         elif rec.get("array-handle-pattern") or rec.get("array-handle-c-type"):
             raise BindingError("E0144", f"record '{name}' array-handle-* requires array = true")
-        names, c_tag = ([tag], None) if kw else rec_tag_aliases(tag, conv, unit)
-        pats = [("|".join(map(re.escape, names)), rtag)] + ([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])
+        names, c_tag = rec_tag_aliases(tag, conv, unit) if keyword == "*" else ([tag], None)
+        pats = [("|".join(map(re.escape, names)), keyword)] + ([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])
         for alt, tag_kw in pats:
-            extra_handles.append({**base, "pattern": f"^{c_pfx}(?:{alt})\\s*\\*$", "cType": f"{ct} *",
+            extra_handles.append({**base, "pattern": bhand.pointer_to(conv, alt), "cType": f"{ct} *",
                                   "recTag": tag_kw})
         if pat := rec.get("handle-pattern", ""):
             _compile_pat(pat, name)
@@ -302,7 +299,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                                           handle_meta, views, mod.used_views, float_types, type_ranges,
                                           cb_ctx_names, mat_h))
             elif key == "handle-arrays":
-                bs, r = bhand.emit_handle_array(surf, conv, it, mod, unit, handle_meta, used_top, reserved, float_types)
+                bs, r = bhand.emit_handle_array(surf, it, mat_h, used_top, reserved, float_types)
             else:
                 kind = key.removesuffix("s")
                 check_bind(it["name"] in reserved or it["name"] in used_top,
