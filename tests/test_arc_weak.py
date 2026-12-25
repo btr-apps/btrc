@@ -173,11 +173,19 @@ struct NumberValue implements IValue {
                     "\tfor (i64 way = 0; way < 5; way += 1) { end(way); }", "}", before=ENDS)
 
     def test_an_object_that_must_be_closed(self):
-        for code in ("Function<void()> f = () => @weak(file)?.close(); f(); file.close();",
-                     "@weak File? weak = file; weak?.close(); file.close();"):
+        for code, error in (
+                ("Function<void()> f = () => @weak(file)?.close(); f(); file.close();",
+                 "'file' must be closed here, not captured while open"),
+                ("@weak File? weak = file; weak?.close(); file.close();", "only the code that has to close this object can"),
+                ("@weak File? weak = file; File? same = weak; if (same != null) { same.close(); } file.close();",
+                 "only the code that has to close this object can"),
+                ("file.close(); @weak File? weak = file;", "'file' was already closed"),
+                ("@weak File? weak = file; Console.print(weak?.size() || 0);", "'file' may not be closed")):
             with self.subTest(code=code):
-                self.reports_code("E0141", "File file = File();", code, before=FILE,
-                                  contains="'file' must be closed here, not captured while open")
+                self.reports_code("E0141", "File file = File();", code, before=FILE, contains=error)
+        self.prints(["5", "5", "true"], "File file = File();", "try {", "\t@weak File? weak = file;",
+                    "\tConsole.print(weak?.size() || 0);", "\tFile? same = weak;",
+                    "\tif (same != null) { Console.print(same.size()); }", "} finally { file.close(); }", before=FILE)
         self.reports_code("E0141", "Holder holder = Holder();", "File file = File();", "holder.seen = file;",
                           before=FILE, contains="'file' must be closed")
         self.prints(["5", "5", "true"], "Holder holder = Holder();", "File file = File();", "holder.file = file;",
