@@ -137,7 +137,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     places: dict[tuple, tuple] = {}  # where a type replaces a method, or says which one it extends
     statics: list[tuple] = []  # each static field whose object some code can change, and the call that does it
     later: list[tuple] = []  # what is an error only if something is so of a type or a call
-    for path, _, summary in modules:
+    for path, mod, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
             facts += info.get("fields", ())
             statics += [((*row[:2], 0), lbl, row[2:]) for row in info.get("statics", ())]
