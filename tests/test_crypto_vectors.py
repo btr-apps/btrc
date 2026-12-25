@@ -198,14 +198,14 @@ class TestPublishedVectors(_SharedStoreTestCase):
         calls = "\n".join(
             f'\tConsole.print(Hex.encode(HMAC.compute(HashAlgorithm.{algo}, Hex.decode("{key}"), Hex.decode("{data}"))));'
             for key, data, *_ in HMAC_RFC4231 for algo in ("SHA256", "SHA384", "SHA512"))
-        lines = self._run(CRYPTO, f"import Library.Core.Bytes.Hex;\nimport Library.Crypto.{{Errors, HMAC}};\n\nvoid main() {{\n{calls}\n}}\n")
+        lines = self._run(CRYPTO, f"import Library.Core.Bytes.Hex;\nimport Library.Crypto.{{Digest, Errors, HMAC}};\n\nvoid main() {{\n{calls}\n}}\n")
         self.assertEqual(lines, [mac for row in HMAC_RFC4231 for mac in row[2:]])
 
     def test_rsa_pss_wycheproof(self):
         checks = "\n".join(
             f'\tcheck(key, Hex.decode("{msg}"), Hex.decode("{sig}"));' for msg, sig in PSS_WYCHEPROOF)
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{{Errors, RSA}};
+import Library.Crypto.{{Digest, Errors, RSA}};
 
 /// The signature verifies; another message, salt length or hash, and a change in the first or last byte, don't.
 void check(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature) {{
@@ -344,7 +344,7 @@ void main() {{
                           for key, msg, sig, _ in cases)
         keys = "\n".join(f'\tConsole.print(isKey("{key}"));' for key in [*SMALL_ORDER, "02" + "00" * 31, "f0" + "ff" * 31, WYCHEPROOF_ED25519_KEY])
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{Ed25519Keys, Errors, {Ed25519}};
+import Library.Crypto.{{Ed25519, Ed25519Keys, Errors}};
 
 bool isKey(string hex) {{
 	try {{
@@ -739,7 +739,7 @@ class TestSecureChannel(_SharedStoreTestCase):
     def test_a_handshake_needs_trusted_keys_or_an_attempt_to_pair(self) -> None:
         for call in ("ChannelHandshake.initiator(Ed25519SigningKey.generate())", "ChannelHandshake.responder(Ed25519SigningKey.generate())",
                      "ChannelHandshake.forPairing(true, Ed25519SigningKey.generate())"):
-            code = f"import Library.Crypto.{Ed25519Keys, {Channel}};\nvoid main() {{ ChannelHandshake h = {call}; Console.print(h.isDone); }}\n"
+            code = f"import Library.Crypto.{{Channel, Ed25519Keys}};\nvoid main() {{ ChannelHandshake h = {call}; Console.print(h.isDone); }}\n"
             self.assertNotEqual(self._build_diagnostics(CRYPTO, code), [], call)
 
     def test_frames_open_once_in_order_until_the_last(self) -> None:
@@ -780,7 +780,7 @@ class TestInternalArithmetic(_SharedStoreTestCase):
                                               ("Edwards25519", "EdPoint", "", "E0115"), ("Field25519", "Field25519", "", "E0115"),
                                               ("Limbs", "Limbs", "", "E0115"), ("Limbs", "Missing", "", "E0101")):
             found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {name}({arguments}); }}\n")
-            self.assertTrue(any(code in d and name in d for d in found), (name, found))
+            self.assertTrue(any(code in d and name.partition("<")[0] in d for d in found), (name, found))
 
 
 if __name__ == "__main__":
