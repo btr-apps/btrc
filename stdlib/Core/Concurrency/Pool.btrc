@@ -437,7 +437,7 @@ class Pool {
 	}
 
 	/// Lets go of the queue at `place`. Its owner does so once, which closes it. The last one to let go frees the place.
-	@noThrow @blocking(threadWait) @send void leave(i64 place) {
+	@noThrow @send void leave(i64 place) {
 		LineCells users = LineCells(self.users.start);
 		i64 count = users.get(place, MemoryOrder.Relaxed);
 		while (!users.trySet(place, count, count == 1 ? PLACE_IN_CHANGE : count - 1, MemoryOrder.AcquireRelease)) {

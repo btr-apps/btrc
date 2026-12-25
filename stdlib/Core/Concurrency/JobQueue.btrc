@@ -497,10 +497,16 @@ class JobSlots<T> implements IJobSource {
 		return slot;
 	}
 
-	/// Takes the job in a slot for the calling thread, unless it was taken back just now.
+	/// Takes the job in a slot for the calling thread, unless it was taken already.
 	@noThrow @realtime @send private bool tryTake(i64 slot) {
 		i64 now = self.cellOf(slot, STATE);
-		return (now & WAITS) != 0 && self.trySetCell(slot, STATE, now, now & ~WAITS);
+		@proven("some thread always gets ahead") while ((now & WAITS) != 0) {
+			if (self.trySetCell(slot, STATE, now, now & ~WAITS)) {
+				return true;
+			}
+			now = self.cellOf(slot, STATE);
+		}
+		return false;
 	}
 
 	/// Takes the most urgent job for the calling thread, and returns its slot, or `NO_SLOT`.
@@ -560,8 +566,8 @@ class JobSlots<T> implements IJobSource {
 		self.group.count(DONE, 1);
 	}
 
-	/// Takes no more jobs and drops those that wait.
-	@noThrow @blocking(threadWait) @send void close() {
+	/// Takes no more jobs and drops those that wait. This never waits for another thread, so a queue can end anywhere.
+	@noThrow @send void close() {
 		if (Memory.atomicCompareExchange(self.state, QUEUE_OPEN, QUEUE_CLOSING, i32(MemoryOrder.AcquireRelease))) {
 			self.dropAll();
 			Pool.ready().leave(self.place);
@@ -580,11 +586,14 @@ class JobSlots<T> implements IJobSource {
 		}
 	}
 
-	@noThrow @blocking(threadWait) @send private void dropAll() {
-		i64 slot = self.takeFirst();
-		while (slot != NO_SLOT) {
-			self.drop(slot);
-			slot = self.takeFirst();
+	/// Takes back each job that waits, as `cancel` does.
+	@noThrow @send private void dropAll() {
+		i64 used = Math.min(self.ends.get(FRESH, MemoryOrder.Acquire), self.capacity);
+		for (i64 slot = 0; slot < used; slot += 1) {
+			if (self.tryTake(slot)) {
+				self.countWaiting(-1);
+				self.drop(slot);
+			}
 		}
 	}
 
