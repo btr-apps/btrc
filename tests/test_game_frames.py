@@ -180,7 +180,6 @@ i64 allocations(Stage stage, Scene scene, Camera3D cam, Function<void(i64)> chan
 		if (i >= 8) {
 			most = Math.max(most, Runtime.allocationCount() - before);
 		}
-		stage.renderer.discard(commands);
 	}
 	return most;
 }

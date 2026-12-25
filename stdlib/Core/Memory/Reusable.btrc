@@ -1,0 +1,30 @@
+//! Reusable: an object that is used again when nobody else has it any more.
+
+/// Keeps an object that it also gives to others, and knows when they have all let go of it. Then its owner can fill it
+/// again in place of making a new one, and nobody sees the change. So nobody has to give the object back.
+///
+/// ```btrc
+/// import Library.Core.Memory.Reusable;
+///
+/// void main() {
+/// 	Reusable<Vector<i64>> kept = Reusable(Vector<i64>());
+/// 	Vector<Vector<i64>> readers = [kept.value];
+/// 	Console.print(kept.isUnused); // => false
+/// 	readers.clear();
+/// 	Console.print(kept.isUnused); // => true
+/// }
+/// ```
+///
+/// An object that another thread can reach, or that has a weak reference to it, always counts as used.
+public class Reusable<T : object> {
+	/// The object. Whoever keeps it in a variable or a field has it.
+	public const T value;
+
+	/// Keeps `value`, which its owner lets go of.
+	public Reusable(T value) {
+		self.value = value;
+	}
+
+	/// Whether nobody else has the object.
+	public bool isUnused { get => @isUnique(self.value); }
+}

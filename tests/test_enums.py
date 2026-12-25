@@ -484,6 +484,59 @@ class Enums(Case):
             before=before,
         )
 
+    def test_a_switch_over_a_string(self):
+        before = """string kindOf(string name) {
+	switch (name) {
+		case "png", "jpeg", "gif": return "image";
+		case "": return "nothing";
+		case "caf\\u{e9}": return "place";
+		case "htm", "html": { string kind = "page"; return kind; }
+		default: return f"unknown {name}";
+	}
+}
+
+class Track {
+	public string title;
+	public Track(string title) { self.title = title; }
+	public string name() { return f"{self.title}g"; }
+}
+
+"""
+        self.prints(
+            ["image", "image", "image", "nothing", "place", "page", "page", "unknown pngx", "unknown gi", "made", "1",
+             "2", "out", "field"],
+            *(f'Console.print(kindOf("{each}"));' for each in (
+                "png", "jpeg", "gif", "", "café", "htm", "html", "pngx", "gi")),
+            'switch (Track("pn").name()) { case "png": Console.print("made"); default: Console.print("wrong"); }',
+            'for each in ["a", "b", "c", "d"] {',
+            '\tswitch (each) {',
+            '\t\tcase "a": Console.print(i64(1));',
+            '\t\tcase "b": switch (each + "b") { case "b": Console.print("wrong"); case "bb": Console.print(i64(2)); default: break; }',
+            '\t\tcase "c": finish(); return;',
+            '\t\tdefault: Console.print("wrong");',
+            "\t}",
+            "}",
+            before=before + """void finish() {
+	Track track = Track("x");
+	Console.print("out");
+	switch (track.title) {
+		case "x": track.title = "y"; Console.print("field");
+		default: Console.print("wrong");
+	}
+}
+
+""", corpus="Gallery")
+        for why, first, second in (
+                ('E0135: duplicate value "png"', '"png"', '"png"'), ('E0135: duplicate value "A"', '"A"', '"\\u{41}"'),
+                ("E0135: branch value must be a text in quotes", '"png"', "NAME"),
+                ("E0103: expected string, found i64", '"png"', "i64(3)")):
+            with self.subTest(second=second):
+                self.reports(f"Program.btrc:6:8: error {why}", "switch (NAME) {", f"\tcase {first}: break;",
+                             f"\tcase {second}: break;", "\tdefault: break;", "}",
+                             before='const string NAME = "jpeg";\n\n', corpus="Gallery")
+        self.reports("Program.btrc:4:2: error E0135: 'switch' on string needs a default", 'switch ("png") {',
+                     '\tcase "png": break;', "}", before="\n\n", corpus="Gallery")
+
     def test_switch_errors(self):
         before = (
             "const i64 LIMIT = 10;\n"
