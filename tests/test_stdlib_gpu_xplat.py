@@ -7,7 +7,6 @@ import glob
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from tests import native_sdks, real_headers  # noqa: E402
 
 LANGUAGE = ROOT / "spec"
 STDLIB_GPU = ROOT / "stdlib" / "GPU"
@@ -66,11 +66,16 @@ def find_vulkan_include() -> Path | None:
 
 @contextlib.contextmanager
 def cross_target_sdkroot(target: str, tmp_dir: Path):
-    """An `SDKROOT` with this computer's headers, or with MinGW's for Windows. Vulkan's and CUDA's are never there: the
-    package has the declarations that it uses."""
+    """Use the Windows or Android SDK for a cross build, and the host's headers as a fallback for syntax checks."""
     if target in ("macos", "ios", "ipados", "web") or target == "linux" and sys.platform.startswith("linux"):
         yield None
         return
+    if target == "android":
+        ndk, cc = find_ndk_sysroot()
+        if ndk and cc:
+            with mock.patch.dict(os.environ, {"SDKROOT": str(ndk.parents[1])}):
+                yield ndk
+            return
     mingw = find_mingw_include()
     sdk_root = (tmp_dir / f"sdk_{target}").resolve()
     inc = sdk_root / "usr" / "include"
@@ -112,21 +117,6 @@ def find_vulkan_loader() -> Path | None:
             if data[:5] == b"\x7fELF\x02" and b"libc.so.6\0" in data:
                 return lib.parent
     return None
-
-
-def musl_headers(tmp: Path) -> Path:
-    """An `SDKROOT` with musl's and Linux's own headers, which Zig carries, and nobody else's."""
-    zig = find_zig_bin()
-    if zig is None:
-        raise unittest.SkipTest("found no zig, which carries musl's headers")
-    inc = tmp / "musl" / "usr" / "include"
-    for part in ("any-linux-any", "x86-linux-any", "generic-musl", "x86_64-linux-musl"):
-        folder = zig.parents[1] / "lib" / "zig" / "libc" / "include" / part
-        for header in filter(Path.is_file, folder.rglob("*")):
-            own = inc / header.relative_to(folder)
-            own.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(header, own)
-    return tmp / "musl"
 
 
 def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
@@ -560,18 +550,16 @@ class GpuXplatTests(unittest.TestCase):
 
     def test_a_program_with_only_the_software_device_needs_no_vulkan(self):
         """It builds with musl's headers and no `vulkan` folder, and links without `libvulkan`."""
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, real_headers.system("linux", self) as sdk:
             tmp = Path(td)
-            sdk = musl_headers(tmp)
-            self.assertFalse((sdk / "usr" / "include" / "vulkan").exists())
-            # A compiler that refuses every program makes a build on Linux write its C and link nothing, as on other systems.
-            with mock.patch.dict(os.environ, {"SDKROOT": str(sdk), "BTRC_CC": build.executable_on_path("false")}):
-                res = build.build(make_gpu_app(tmp, "SoftwareOnly", SOFTWARE_ONLY_SRC), tmp / "store", jobs=4, language=LANGUAGE, target="linux")
+            self.assertFalse((sdk.root / "include" / "vulkan").exists())
+            app = make_gpu_app(tmp, "SoftwareOnly", SOFTWARE_ONLY_SRC)
+            cc = native_sdks._script(tmp / "cc-musl", sdk.compiler)
+            with mock.patch.dict(os.environ, {"BTRC_CC": cc}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
             self.assertEqual(res.diagnostics, [])
-            exe = tmp / "app"
-            link = [str(find_zig_bin()), "cc", "-target", "x86_64-linux-musl", "-std=c11", "-pedantic-errors", "-D_GNU_SOURCE", *(p for p in res.outputs if p.endswith(".c")), "-lm", "-o", str(exe)]
-            made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
-            self.assertEqual(made.returncode, 0, made.stderr)
+            sources = sorted(map(str, (app / "build" / f"linux-{sdk.processor}").rglob("*.c")))
+            exe = sdk.link(sources, tmp, "app")
             if sys.platform.startswith("linux") and platform.machine() == "x86_64":
                 proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(proc.stdout, "on btrc Software Reference GPU\n", proc.stderr)
