@@ -8,8 +8,6 @@ import SystemChecks.ConsoleWindow;
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
 const i64 LONGEST_READ_MILLIS = 300000;
 
-public const i64 ORDERED_LINES = 20000;
-
 /// Reads `path` until a file `stop` appears, and writes a file `started` after the first time. Returns 0 if each read found one
 /// whole content: 100,000 times the same letter.
 i32 readUntil(string path, string stop, string started) {
@@ -57,7 +55,7 @@ public i32 child(string mode, Vector<string> args, string own) {
 		if (args[0] == "thread") {
 			ConsoleOutput.useThread();
 		}
-		for (i64 i = 0; i < ORDERED_LINES; i += 1) {
+		for (i64 i = 0; i < (args[1].parseI64() || 0); i += 1) {
 			Console.print(i);
 		}
 		Stdio.writeStdout("written\n");

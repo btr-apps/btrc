@@ -5,6 +5,8 @@ import Library.Core.Time.Clock;
 import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics};
 import SystemChecks.Checks;
 
+const i64 ORDERED_LINES = 20000;
+
 i64 openFiles() {
 	return hostPathStyle() == PathStyle.Posix && File.exists("/proc/self/fd") ? Directory.list("/proc/self/fd").length : 0;
 }
@@ -321,7 +323,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	}
 	ordered += "written\nprinted\n[child]\n";
 	for how in ["at once", "thread"] {
-		string lines = Process.run(own, ["ordered", how]).stdout.replace("\r\n", "\n");
+		string lines = Process.run(own, ["ordered", how, f"{ORDERED_LINES}"]).stdout.replace("\r\n", "\n");
 		check.that(lines == ordered, f"the order of Console, Stdio and a child, with lines written by {how}: {lines.length} of {ordered.length} bytes");
 	}
 
