@@ -458,10 +458,6 @@ public class SoftwareBackend implements IGPUBackend {
 					case GPUCommand.GenerateMipmaps(id):
 						generateSoftwareMipmaps(self.requireTexture(id));
 						self.executed += GPUCounts(copies = 1);
-					case GPUCommand.TextureBarrier(_, _, _):
-						self.executed += GPUCounts(barriers = 1);
-					case GPUCommand.BufferBarrier(_, _, _):
-						self.executed += GPUCounts(barriers = 1);
 				}
 			}
 			if (fenceTicket > self.completedTicket) {

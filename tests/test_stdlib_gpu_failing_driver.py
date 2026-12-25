@@ -291,9 +291,9 @@ void drawAll(Canvas c, GPURenderPipeline white, GPURenderPipeline filled, GPURen
 	for (i32 i = 0; i < 3; i += 1) {{
 		shades.writeBytes(i64(i) * 256, shade(f32(i + 1)));
 	}}
-	enc.beginRenderPass(ColorAttachmentDesc(four.id, clearColor = f32x4(4.0 / 15.0, 0.0, 0.0, 1.0)));
+	enc.beginRenderPass(ColorAttachmentDesc(four.id, clearColor = f64x4(4.0 / 15.0, 0.0, 0.0, 1.0)));
 	enc.endRenderPass();
-	enc.beginRenderPass(ColorAttachmentDesc(six.id, clearColor = f32x4(6.0 / 15.0, 0.0, 0.0, 1.0)));
+	enc.beginRenderPass(ColorAttachmentDesc(six.id, clearColor = f64x4(6.0 / 15.0, 0.0, 0.0, 1.0)));
 	enc.endRenderPass();
 	enc.beginRenderPass(ColorAttachmentDesc(c.color.id));
 	enc.setRenderPipeline(filled.id);
@@ -663,8 +663,7 @@ kernel void fill(device uint *words [[buffer(0)]]) { words[0] += 1; }
 
 def metal_benchmark() -> str:
     """The program of `benchmark_gpu`, with these shaders and on Metal."""
-    # Metal reads the clock once for each command buffer, when the GPU has finished it.
-    program = benchmark_gpu.PROGRAM.replace("2 * clockAllocations()", "clockAllocations()").replace("GPUBackendKind.Vulkan", "GPUBackendKind.Metal")
+    program = benchmark_gpu.PROGRAM.replace("GPUBackendKind.Vulkan", "GPUBackendKind.Metal")
     head, _, rest = program.partition("ShaderModule spirv(")
     main = rest.partition("\n}\n")[2]
     shader = f"ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), {json.dumps(BENCHMARK_MSL)})"
@@ -692,9 +691,7 @@ def counted_loops(tmp: Path, sizes: list[int], textures: int) -> dict[int, dict[
     for number, linked in enumerate(sorted((app / "build" / "objects").rglob("*.o"))):
         # An object is in objects/<target>/ or, for a module's generic instances, in objects/instances/<target>/.
         *kind, target = linked.parent.relative_to(app / "build" / "objects").parts
-        text = (app / "build").joinpath(target, *kind, f"{linked.stem}.c").read_text()
-        for head, line in benchmark_gpu.BODIES.items():
-            text = re.sub(rf"^{head} \{{\n", lambda found, line=line: f"{found[0]}\t{line}\n", text, flags=re.MULTILINE)
+        text = benchmark_gpu.counting_bodies((app / "build").joinpath(target, *kind, f"{linked.stem}.c").read_text())
         text = re.sub(r"^[\w *]*\bLibrary__GPU__Raw\w+__raw_(?P<name>\w+)\([^;{}]*\) \{\n", raw, text, flags=re.MULTILINE)
         sources.append(folder / f"{number}.c")
         sources[-1].write_text('#include "counting.h"\n' + text)

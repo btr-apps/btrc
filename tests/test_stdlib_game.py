@@ -714,7 +714,7 @@ void main() {
 
 					Camera3D cam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
 					cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
-					FrameStream stream = FrameStream(60, 3);
+					FrameStream stream = FrameStream(60.0);
 					SceneRenderer renderer = SceneRenderer();
 
 					// Frame 1: builds slots, culls 1, merges 2 into 1 batched draw call.

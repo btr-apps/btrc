@@ -1,0 +1,81 @@
+//! IntegerPixels: the whole numbers in texels of integer formats, in memory, as floats, and as a clear color.
+
+import Library.Core.Bytes.Bytes;
+import Library.GPU.Format;
+
+const u32 MAX_U16 = 65535;
+
+/// The whole number at or towards zero from `value`. NaN becomes 0, and what is out of range the nearest end.
+@inline @realtime u32 floatToU32(f32 value) {
+	return u32(Math.clamp(i64(value), 0, i64(U32_MAX)));
+}
+
+@inline @realtime i32 floatToI32(f32 value) {
+	return i32(Math.clamp(i64(value), i64(I32_MIN), i64(I32_MAX)));
+}
+
+/// The whole numbers of an integer format as the floats nearest to them.
+@inline @realtime f32x4 integerToFloat(u32x4 bits, bool isSigned) {
+	return isSigned ? f32x4(f32(i32(bits.x)), f32(i32(bits.y)), f32(i32(bits.z)), f32(i32(bits.w))) : f32x4(f32(bits.x), f32(bits.y), f32(bits.z), f32(bits.w));
+}
+
+/// The bits of floats as whole numbers.
+@inline @realtime u32x4 floatToInteger(f32x4 value, bool isSigned) {
+	return isSigned ? u32x4(u32(floatToI32(value.x)), u32(floatToI32(value.y)), u32(floatToI32(value.z)), u32(floatToI32(value.w))) : u32x4(floatToU32(value.x), floatToU32(value.y), floatToU32(value.z), floatToU32(value.w));
+}
+
+/// Writes the channels that an integer `format` has.
+@send void writeIntegerPixel(MemoryRange<u8> dst, i64 off, GPUFormat format, u32x4 bits) {
+	if (format == GPUFormat.R16Uint) {
+		Bytes.writeU16LE(dst, off, u16(Math.min(bits.x, MAX_U16)));
+		return;
+	}
+	Bytes.writeU32LE(dst, off, bits.x);
+	if (format == GPUFormat.RG32Uint || format == GPUFormat.RGBA32Uint) {
+		Bytes.writeU32LE(dst, off + 4, bits.y);
+	}
+	if (format == GPUFormat.RGBA32Uint) {
+		Bytes.writeU32LE(dst, off + 8, bits.z);
+		Bytes.writeU32LE(dst, off + 12, bits.w);
+	}
+}
+
+/// The channels of a texel of an integer format, with 0, 0 and 1 for a missing green, blue and alpha.
+@send u32x4 readIntegerPixel(const MemoryRange<u8> src, i64 off, GPUFormat format) {
+	if (format == GPUFormat.R16Uint) {
+		return u32x4(u32(Bytes.readU16LE(src, off)), 0, 0, 1);
+	}
+	u32 r = Bytes.readU32LE(src, off);
+	if (format == GPUFormat.RG32Uint) {
+		return u32x4(r, Bytes.readU32LE(src, off + 4), 0, 1);
+	}
+	if (format == GPUFormat.RGBA32Uint) {
+		return u32x4(r, Bytes.readU32LE(src, off + 4), Bytes.readU32LE(src, off + 8), Bytes.readU32LE(src, off + 12));
+	}
+	return u32x4(r, 0, 0, 1);
+}
+
+/// The channels of a clear color for an integer format: the whole numbers at or towards zero, or the nearest ones that the
+/// format has.
+@realtime u32x4 integerClear(f64x4 color, GPUFormat format) {
+	return u32x4(clearedChannel(color.x, format), clearedChannel(color.y, format), clearedChannel(color.z, format), clearedChannel(color.w, format));
+}
+
+@realtime u32 clearedChannel(f64 value, GPUFormat format) {
+	if (isSignedInteger(format)) {
+		return u32(i32(Math.clamp(value, f64(I32_MIN), f64(I32_MAX))));
+	}
+	return u32(Math.clamp(value, 0.0, f64(format == GPUFormat.R16Uint ? MAX_U16 : U32_MAX)));
+}
+
+/// Whether an `f32` holds each channel that `format` has, as every whole number up to 2^24.
+@realtime bool fitsFloats(u32x4 bits, GPUFormat format) {
+	bool isSigned = isSignedInteger(format);
+	i32 channels = channelCount(format);
+	return fitsFloat(bits.x, isSigned) && (channels < 2 || fitsFloat(bits.y, isSigned)) && (channels < 4 || (fitsFloat(bits.z, isSigned) && fitsFloat(bits.w, isSigned)));
+}
+
+@inline @realtime bool fitsFloat(u32 bits, bool isSigned) {
+	f64 exact = isSigned ? f64(i32(bits)) : f64(bits);
+	return f64(f32(exact)) == exact;
+}

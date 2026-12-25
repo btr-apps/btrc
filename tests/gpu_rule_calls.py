@@ -104,7 +104,7 @@ void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
 }
 
 ColorAttachmentDesc cleared(GPUTexture to, f32 shade) {
-	return ColorAttachmentDesc(to.id, clearColor = f32x4(shade, 0.0, 0.0, 1.0));
+	return ColorAttachmentDesc(to.id, clearColor = f64x4(shade, 0.0, 0.0, 1.0));
 }
 
 /// Two passes from one list, which is empty before they are submitted, and a command buffer whose encoder goes on.

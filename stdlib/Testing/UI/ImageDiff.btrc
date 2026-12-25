@@ -72,13 +72,13 @@ public struct ImageDiffResult {
 ///
 /// ```btrc
 /// import Library.Geometry.Rect;
-/// import Library.Image.{Color, Image};
+/// import Library.Image.{Color, Image, PixelFormat};
 /// import Library.Testing.UI.ImageDiff;
 ///
 /// void main() {
 /// 	Image before = Image.allocate(8, 8);
 /// 	before.fill(Color.white);
-/// 	Image after = before.toRGBA8();
+/// 	Image after = before.toFormat(PixelFormat.RGBA8);
 /// 	after.setColorAt(1, 2, Color.black);
 /// 	Console.print(ImageDiff.compare(before, after).changedPixels); // => 1
 /// 	Console.print(ImageDiff.compare(before, after, Rect(4.0, 4.0, 4.0, 4.0)).changedPixels); // => 0
@@ -86,7 +86,7 @@ public struct ImageDiffResult {
 /// ```
 public class ImageDiff {
 	private static Image rgba8(Image image) {
-		return image.format == PixelFormat.RGBA8 ? image : image.toRGBA8();
+		return image.format == PixelFormat.RGBA8 ? image : image.toFormat(PixelFormat.RGBA8);
 	}
 
 	/// The first column and row of the pixels that `region` touches, and those after the last.

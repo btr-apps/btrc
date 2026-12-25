@@ -139,7 +139,6 @@ const u32 VK_STAGE_BOTTOM_OF_PIPE_BIT = 8192;
 const u32 VK_STAGE_HOST_BIT = 16384;
 const u32 VK_STAGE_ALL_COMMANDS_BIT = 65536;
 // Stages a render pass and a compute pass read shader resources in.
-const u32 VK_STAGES_ALL_SHADERS = 2184;
 
 /// One way a command uses a resource: the image layout it needs, its access and stages, and whether it writes.
 struct VkUse {
@@ -198,25 +197,6 @@ struct VkUse {
 		return VkUse(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, VK_STAGE_BOTTOM_OF_PIPE_BIT, false);
 	}
 
-	/// The use an explicit barrier to `state` prepares a texture of `fmt`, or a buffer, for.
-	@inline @realtime @noThrow static VkUse forState(GPUResourceState state, GPUFormat fmt) {
-		switch (state) {
-			case GPUResourceState.Undefined:
-				return VkUse(VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_STAGE_TOP_OF_PIPE_BIT, false);
-			case GPUResourceState.CopySrc:
-				return VkUse.copySource();
-			case GPUResourceState.CopyDst:
-				return VkUse.copyTarget();
-			case GPUResourceState.ShaderRead:
-				return VkUse.shaderRead(VK_STAGES_ALL_SHADERS);
-			case GPUResourceState.ShaderWrite:
-				return VkUse.shaderReadWrite(VK_STAGES_ALL_SHADERS);
-			case GPUResourceState.RenderTarget:
-				return VkUse.attachment(fmt);
-			case GPUResourceState.Present:
-				return VkUse.present();
-		}
-	}
 }
 
 /// Maps portable `BUFFER_USAGE_*` bits to `VkBufferUsageFlags`.
