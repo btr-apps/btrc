@@ -160,7 +160,7 @@ void vectors(Turn turn) {
 		return "";
 	}));
 	steps.push(Step<Vector<Item>>("set", (c) => {
-		c.set(0, Item(4, turn));
+		c[0] = Item(4, turn);
 		return "";
 	}));
 	steps.push(Step<Vector<Item>>("reverse", (c) => {
@@ -221,7 +221,7 @@ void deques(Turn turn) {
 		return "";
 	}));
 	steps.push(Step<Deque<Item>>("set", (c) => {
-		c.set(1, Item(4, turn));
+		c[1] = Item(4, turn);
 		return "";
 	}));
 	check(turn, "Deque", () => {
@@ -255,7 +255,7 @@ string handleTable(Handles c) {
 	string text = f"{c.table.length}";
 	for (i64 id = 1; id <= 12; id += 1) {
 		for handle in c.made {
-			Item? item = c.table.get(handle);
+			Item? item = c.table[handle];
 			if (item != null && item.id == id) {
 				text = f"{text} {id}";
 			}

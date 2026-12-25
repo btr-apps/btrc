@@ -470,7 +470,7 @@ void run() {
 	Key asks = Key(2);
 	Vector<Function<void()>> calls = [
 		() => { map.has(asks); }, () => { map[asks] = 5; }, () => { map.remove(asks); }, () => { set.has(asks); },
-		() => { set.add(asks); }, () => { cache.get(asks); }, () => { cache.put(asks, 5); }, () => { cache.remove(asks); }
+		() => { set.add(asks); }, () => { cache[asks]; }, () => { cache.put(asks, 5); }, () => { cache.remove(asks); }
 	];
 	asks.atEqual = add;
 	tell(calls);
@@ -546,7 +546,7 @@ void run() {
 			i64 id = random.nextRange(0, 40);
 			if (action < 12) { cache.put(Key(id, 5), Item(id, (ended) => { Function<void()>? call = change; if (call != null) { call(); } }), random.nextRange(0, 9)); }
 			else if (action < 17) { cache.remove(Key(id, 5)); }
-			else if (action < 19) { cache.get(Key(id, 5)); }
+			else if (action < 19) { cache[Key(id, 5)]; }
 			else if (random.nextRange(0, 10) == 0) { cache.clear(); }
 			depth -= 1;
 		}
@@ -662,7 +662,7 @@ void run() {
 				evicted.clear();
 				if (cache.put(key, step, weight) != (weight <= budget) || evicted.toString() != expected.toString()) { wrong += 1; }
 			} else if (action < 90) {
-				i64? value = cache.get(key);
+				i64? value = cache[key];
 				if ((value != null) != (at >= 0) || (at >= 0 && value != model[at].value)) { wrong += 1; }
 				if (at >= 0) { model.push(model.removeAt(at)); }
 			} else if (action < 99) {
@@ -761,9 +761,9 @@ void run() {
         kinds = {
             "Map<i64, Item>": ("id", "map[id] = Item(id)", "map[id] = after(held, Item(id))", "Item? got = map[after(held, id)]"),
             "Set<Key>": ("Key(id, 7)", "map.add(Key(id, 7))", "map.add(after(held, Key(id, 7)))",
-                         "if (after(held, map).length > 0) { map.get(0); }"),
+                         "if (after(held, map).length > 0) { map[0]; }"),
             "WeightedCache<i64, Item>": ("id", "map.put(id, Item(id))", "map.put(id, after(held, Item(id)))",
-                                         "Item? got = map.get(after(held, id))"),
+                                         "Item? got = map[after(held, id)]"),
         }
         code, uses = [], []
         for kind, (key, put, add, get) in kinds.items():

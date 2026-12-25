@@ -121,7 +121,7 @@ Subject make(i64 kind, End end) {
 		HandleTable<Item> table = HandleTable<Item>();
 		MemoryRange<Handle<Item>> handles = MemoryRange.allocate<Handle<Item>>(1000);
 		return Subject("HandleTable", (id) => { handles[id] = table.insert(Item(id, end)); }, (id) => {
-			Item? item = table.get(handles[id]);
+			Item? item = table[handles[id]];
 			return item != null && item.id == id;
 		}, (id) => { table.remove(handles[id]); }, () => { table.clear(); }, () => table.length);
 	}

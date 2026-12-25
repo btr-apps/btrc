@@ -156,9 +156,9 @@ void main() {
 	IPv4Addr a2 = IPv4Addr.localhost();
 	IPv4Addr a3 = IPv4Addr(192, 168, 1, 1);
 	Map<IPv4Addr, string> m4 = Map<IPv4Addr, string>();
-	m4.set(a1, "loop");
-	m4.set(a3, "lan");
-	bool v4Ok = a1 == a2 && a1.hashCode() == a2.hashCode() && a1.toU32() == 0x7F000001 && m4.get(a2) == "loop" && m4.length == 2;
+	m4[a1] = "loop";
+	m4[a3] = "lan";
+	bool v4Ok = a1 == a2 && a1.hashCode() == a2.hashCode() && a1.toU32() == 0x7F000001 && m4[a2] == "loop" && m4.length == 2;
 
 	IPv6Addr g1 = IPv6Addr.parse("fe80::1");
 	IPv6Addr g2 = IPv6Addr(0xfe80, 0, 0, 0, 0, 0, 0, 1);
@@ -170,8 +170,8 @@ void main() {
 		v6BoundsOk = true;
 	}
 	Map<IPv6Addr, i64> m6 = Map<IPv6Addr, i64>();
-	m6.set(g1, 42);
-	bool v6Ok = g1 == g2 && g1.hashCode() == g2.hashCode() && g1[0] == 0xfe80 && g1[7] == 1 && g1.toString() == "fe80::1" && m6.get(g2) == 42 && v6BoundsOk;
+	m6[g1] = 42;
+	bool v6Ok = g1 == g2 && g1.hashCode() == g2.hashCode() && g1[0] == 0xfe80 && g1[7] == 1 && g1.toString() == "fe80::1" && m6[g2] == 42 && v6BoundsOk;
 
 	SocketAddr s1 = SocketAddr.v4(a1, 443);
 	SocketAddr s2 = SocketAddr.parse("127.0.0.1:443");

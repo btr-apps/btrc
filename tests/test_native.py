@@ -38,7 +38,7 @@ class Native(Case):
 
     def test_a_call_is_written_with_the_targets_code_for_the_function(self):
         workspace = self.prints(["20", "368"], "Vector<i64> numbers = Vector<i64>(0);",
-                                "for (i64 i = 0; i < 20; i += 1) {", "\tnumbers.push(i * i);", "}", "numbers.set(3, 7);",
+                                "for (i64 i = 0; i < 20; i += 1) {", "\tnumbers.push(i * i);", "}", "numbers[3] = 7;",
                                 "Console.print(numbers.length);", "Console.print(numbers.get(3) + numbers.get(19));",
                                 before="", corpus="Gallery")
         # A call is the function's template: a slot is the argument for one of the function's
@@ -58,7 +58,7 @@ class Native(Case):
     def test_a_template_for_some_types_keeps_the_references_of_objects(self):
         workspace = self.prints(["6", "-3", "-2", "101", "-1"], "Vector<Note> notes = Vector<Note>(1);",
                                 "notes.push(Note(1));", "notes.push(Note(2));", "Note first = notes.get(0);",
-                                "notes.set(0, Note(3));",
+                                "notes[0] = Note(3);",
                                 "Console.print(first.pitch + notes.get(0).pitch + notes.get(1).pitch);",
                                 "notes.clear();", "Console.print(100 + first.pitch);", before=NOTE,
                                 corpus="Gallery")

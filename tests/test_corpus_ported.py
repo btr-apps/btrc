@@ -634,8 +634,8 @@ void main() {
 		&& Math.abs(f64(Bits.bf16BitsToF32(bf)) + 2.5) < 1e-6;
 	JSONValue jv = JSON.parse("{\\"k\\": \\"hi\\", \\"n\\": 42}");
 	Map<string, JSONValue>? obj = JSON.asObject(jv);
-	bool jsonOk = obj != null && JSON.asString(obj.get("k") || JSONValue.Null) == "hi"
-		&& JSON.asInt(obj.get("n") || JSONValue.Null) == 42;
+	bool jsonOk = obj != null && JSON.asString(obj["k"] || JSONValue.Null) == "hi"
+		&& JSON.asInt(obj["n"] || JSONValue.Null) == 42;
 	Console.print(rangeOk && ascOk && f16Ok && jsonOk);
 }
 """, deps=("Library.Core",))

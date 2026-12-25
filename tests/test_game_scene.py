@@ -223,7 +223,7 @@ class Item {
 				string names = "";
 				for (i64 row = 0; row < store.length; row += 1) {
 					Item? each = store.valueAt(row);
-					bool isFound = each != null && store.get(store.entityAt(row)) === each;
+					bool isFound = each != null && store[store.entityAt(row)] === each;
 					names += " " + (each == null ? "none" : each.name) + (isFound ? "" : " lost");
 				}
 				self.notes.lines.push(f"{self.name} ends:{names}");

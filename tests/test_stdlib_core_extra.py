@@ -899,7 +899,7 @@ void main() {
 	string badTomlUTF8 = "k = " + badUTF8;
 	bool tUTF8Err = false; try { TOML.parse(badTomlUTF8); } catch (FormatError e) { tUTF8Err = true; }
 	Map<string, TOMLValue> tm4 = TOML.parse("a = \\"\\"\\"hello\\"\\"\\"\\"\\nb = '''world'''''");
-	TOMLValue? tma = tm4.get("a"); TOMLValue? tmb = tm4.get("b");
+	TOMLValue? tma = tm4["a"]; TOMLValue? tmb = tm4["b"];
 	bool tmQOk = false;
 	if (tma != null && tmb != null) {
 		string sa = ""; string sb = "";

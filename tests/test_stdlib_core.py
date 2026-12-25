@@ -288,13 +288,13 @@ void main() {
 	// Map.remove immediately releases RC MemoryRange + NaN key consistency.
 	Vector<i64> mv = [1, 2, 3];
 	Map<string, MemoryRange<i64>> mm = Map<string, MemoryRange<i64>>();
-	mm.set("r", mv.memoryRange());
+	mm["r"] = mv.memoryRange();
 	mm.remove("r");
 	mv.push(4);
 	Map<f64, i64> fm = Map<f64, i64>();
-	fm.set(Math.nan(), 10);
-	fm.set(Math.nan(), 20);
-	i64? nanVal = fm.get(Math.nan());
+	fm[Math.nan()] = 10;
+	fm[Math.nan()] = 20;
+	i64? nanVal = fm[Math.nan()];
 	Console.print(mv.length == 4 && fm.length == 1 && nanVal != null && nanVal == 20);
 
 	// Atomic Storage.pinned concurrent pin/unpin across threads.
