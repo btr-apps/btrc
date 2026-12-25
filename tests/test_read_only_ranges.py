@@ -86,9 +86,10 @@ struct Rows implements IRows {
                     "Console.print(Named(a, 1).data.length);", before=BEFORE, corpus="Gallery")
 
     def test_a_list_literal_has_the_element_type_that_is_expected(self):
-        self.prints(["8", "7", "8"], *RANGE, "Console.print(count([Square(), Square()]));",
+        self.prints(["8", "7", "7", "8"], *RANGE, "Console.print(count([Square(), Square()]));",
                     "IShape triangle = Triangle();", "Vector<IShape> some = [triangle, Square()];",
-                    "Console.print(count(some));",
+                    "Console.print(count(some));", "Vector<IShape> mixed = [Square(), Triangle()];",
+                    "Console.print(count(mixed));",
                     "Console.print(total([a, b]));", before=BEFORE, corpus="Gallery")
 
     def test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked(self):
