@@ -122,23 +122,10 @@ def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: 
             unset = [each for each in always if any(each in fields for fields in left)]
             lacking.update({each: statement for each in unset if not all(each in fields for fields in left)})
         unset = [each for each in unset if each != field]
-        if unset and not ways and (returned := outer_return(statement)) is not None:
+        if unset and not ways and (returned := next(filter(returns, every(statement, False)), None)):
             raise CheckError(returned.word, "E0116",
                              f"the constructor returns before it sets {field_label(unset[0], lacking)}")
     return unset
-
-
-def outer_return(code: Core | list) -> Core | None:
-    """First normal return in `code` belonging to the enclosing function/constructor (not nested closures)."""
-    for item in code if isinstance(code, list) else [code]:
-        if not isinstance(item, Core) or item.values is None or item.feature.callable == "statements":
-            continue
-        if returns(item):
-            return item
-        for value in item.values:
-            if isinstance(value, (Core, list)) and (found := outer_return(value)) is not None:
-                return found
-    return None
 
 
 def field_label(name: str, lacking: dict[str, Core]) -> str:

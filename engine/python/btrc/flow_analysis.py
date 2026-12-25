@@ -430,16 +430,17 @@ def given(function: Core) -> list[Local]:
     return found
 
 
-def every(code) -> list[Core]:
-    """Each node of some checked code, and every node inside it."""
+def every(code, closures: bool = True) -> list[Core]:
+    """Each node of some checked code, and every node inside it, with those of the `closures` in it or without."""
     found = []
     for each in code if isinstance(code, list) else [code]:
         if isinstance(each, list):
-            found += every(each)
-        elif isinstance(each, Core) and each.values is not None:
+            found += every(each, closures)
+        elif isinstance(each, Core) and each.values is not None and (
+                closures or each.feature.callable != "statements"):
             found.append(each)
             for value in each.values:
-                found += every(value) if isinstance(value, (Core, list)) else []
+                found += every(value, closures) if isinstance(value, (Core, list)) else []
     return found
 
 
