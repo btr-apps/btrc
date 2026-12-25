@@ -193,7 +193,7 @@ def sets(checker, node: Core) -> set[str] | None:
     for parameter, value in zip(feature.parameters, node.values):
         if isinstance(value, Core) and not declares and (
                 parameter.has("lvalue") or layout.is_mut_receiver(node, parameter)):
-            root = layout.root_value_local(types, value)
+            root = layout.root(types, value)
             names |= path(types, value, False) if root is None or root.by_ref else set()
     return names
 
