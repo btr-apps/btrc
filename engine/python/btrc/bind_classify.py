@@ -76,6 +76,13 @@ class Classifier:
             r.get("direction", direction) == direction and r.get("foreign") == ref.raw
             for r in self.conv.rules_of(kind))
 
+    def _by_rule(self, ref: RawTypeRef, direction: str, is_text: bool = False) -> tuple[str, str] | None:
+        """The role and the btrc type of a text or an array of bytes, as the conventions or the manifest say it is."""
+        if is_text or self._has_rule("text", ref, direction):
+            return "text", self._mp("textType")
+        is_bytes = self._has_rule("jni_bytes", ref, direction)
+        return ("jni_bytes", self._mp("rangeType").format(elem=self._mp("rawByte"))) if is_bytes else None
+
     def _rule_words(self, kind: str, key: str, lower: bool) -> set[str]:
         return {t.lower() if lower else t for r in self.conv.rules_of(kind)
                 for s in r.get(key, "").split(",") if (t := s.strip())}
@@ -187,78 +194,59 @@ class Classifier:
                 sal_pairs[i] = lidx
         ov_buf_pairs = bmem.prepass_buf_pairs(self, raw_params, pnames, by_name, p_ov, skip, sym_key)
         n, raw_void = len(raw_params), self._mp("rawVoid")
-        for i, p in enumerate(raw_params):
-            if i in skip:
-                continue
+
+        def bound(i: int, p: RawParam) -> BoundParam:
             pname, ref = pnames[i], self._resolve_alias(br.argument_type(p.type, self.unit, self._has_handle))
             if okey := next((k for k in (p.name, pname, f"arg{i}") if k in p_ov), ""):
                 seen_ov.add(okey)
             po = p_ov.get(okey, "")
             if i in left_out:
-                params.append(bv.classify_left_out(self, fn, p, ref, pname, sym_key, i, po.partition(":")[2]))
-                continue
+                return bv.classify_left_out(self, fn, p, ref, pname, sym_key, i, po.partition(":")[2])
             nxt = raw_params[i + 1] if i + 1 < n and (i + 1) not in skip else None
             if po.startswith("callback_fn:"):
-                params.append(bcom.classify_callback_fn(self, pname, p, ref, call, po[12:], sym_key, i))
-                continue
+                return bcom.classify_callback_fn(self, pname, p, ref, call, po[12:], sym_key, i)
             if ref.is_promise or br.is_callback_ref(ref, self.unit):
                 k = "Promise" if ref.is_promise else "callback"
                 raise self._err(f"{k} parameter '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
             if ref.array_len is not None:
-                params.append(bv.classify_array_param(self, pname, ref, p, po, sym_key, i, raw_void))
-                continue
+                return bv.classify_array_param(self, pname, ref, p, po, sym_key, i, raw_void)
             if po in ("out_array", "in_array"):
                 raise self._err(f"{po} override on non-array '{p.name or pname}' of '{sym_key}'")
             if (xp := bv.classify_xplat_param(self, pname, ref, p, po, sym_key, i, raw_void,
                                               ov_buf_pairs, raw_params)) is not None:
-                params.append(xp)
-                continue
+                return xp
             if ref.sal_count:
                 elem = self._buf_elem(ref) if (i in sal_pairs and ref.pointers == 1 and not po) else None
                 if elem is None or (ref.sal_bytes and elem not in self.byte_types):
                     raise self._err(f"SAL buffer '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
-                params.append(self._buf_param(pname, ref, elem, "decl", i, sal_pairs[i], raw_params[sal_pairs[i]]))
-                continue
+                return self._buf_param(pname, ref, elem, "decl", i, sal_pairs[i], raw_params[sal_pairs[i]])
             if (tp := bv.classify_text_like(self, pname, ref, p, po, sym_key, i)) is not None:
-                params.append(tp)
-                continue
+                return tp
             if po == "out":
                 if (bp := self._classify_out(pname, ref, "manifest", i, p, sym_key, nxt)) is None:
                     raise self._err(f"out override on incompatible '{p.name or pname}' of '{sym_key}'")
-                params.append(bp)
-                continue
+                return bp
             if ref.seq_elem:
                 if po and po != "nullable":
                     raise self._err(f"incompatible override '{po}' on sequence '{p.name or pname}' of '{sym_key}'")
                 if (et := self._seq_elem_type(ref.seq_elem)) and et != raw_void:
                     is_null = bool(ref.nullable is True or p.optional or po == "nullable")
                     bt = self._opt(self._mp("rangeType").format(elem=et), is_null)
-                    params.append(BoundParam(pname, "scalar", bt, bt, ref.raw, ref.raw,
-                                             "manifest" if po else "decl", is_null, elem_type=et, orig_idx=i))
-                    continue
+                    return BoundParam(pname, "scalar", bt, bt, ref.raw, ref.raw,
+                                      "manifest" if po else "decl", is_null, elem_type=et, orig_idx=i)
             if (ref.pointers == 1 and not po and ref.sal_dir != "out" and i + 1 < n and (i + 1) not in skip
                     and self._is_buf_pair(raw_params[i + 1], ref)):
                 skip.add(i + 1)
-                params.append(self._buf_param(pname, ref, self._buf_elem(ref), "convention", i, i + 1,
-                                              raw_params[i + 1]))
-                continue
+                return self._buf_param(pname, ref, self._buf_elem(ref), "convention", i, i + 1,
+                                       raw_params[i + 1])
             if (vp := bv.classify_value_param(self, ref, pname, p, po, sym_key, i, fn.kind, raw_void, nxt)) is not None:
-                params.append(vp)
-                continue
-            if not po and self._has_rule("text", ref, "inp"):
+                return vp
+            if not po and (known := self._by_rule(ref, "inp")):
                 is_null = bool(ref.nullable is True or p.optional)
-                params.append(BoundParam(pname, "text", self._opt(self._mp("textType"), is_null),
-                                         self._mp("rawPtr"), ref.raw, ref.raw, "convention", is_null, orig_idx=i))
-                continue
-            if not po and self._has_rule("jni_bytes", ref, "inp"):
-                is_null = bool(ref.nullable is True or p.optional)
-                bt = self._opt(self._mp("rangeType").format(elem=self._mp("rawByte")), is_null)
-                params.append(BoundParam(pname, "jni_bytes", bt, self._mp("rawPtr"), ref.raw, ref.raw,
-                                         "convention", is_null, orig_idx=i))
-                continue
+                return BoundParam(pname, known[0], self._opt(known[1], is_null), self._mp("rawPtr"), ref.raw, ref.raw,
+                                  "convention", is_null, orig_idx=i)
             if not po and ref.sal_dir == "out" and (bp := self._classify_out(pname, ref, "decl", i, p, sym_key, nxt)):
-                params.append(bp)
-                continue
+                return bp
             if (h := self._match_handle(ref.raw, ref.c_tag)) is not None:
                 if po not in ("", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"):
                     raise self._err(f"incompatible override '{po}' on handle '{p.name or pname}' of '{sym_key}'")
@@ -273,21 +261,21 @@ class Classifier:
                                  else bool(p.optional or (h.nullable and not ref.in_nonnull_region))))
                 c_abi = (h.c_type if fn.kind == "objc_msg"
                          else (h.raw_type if fn.kind in ("jvm_fn", "idl_fn") else (h.abi_type or self._c_abi(ref))))
-                params.append(BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, ref.raw,
-                                         "manifest" if po else ("decl" if ref.ownership_attr else "convention"),
-                                         is_null, own, h.name, orig_idx=i))
-                continue
+                return BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, ref.raw,
+                                  "manifest" if po else ("decl" if ref.ownership_attr else "convention"),
+                                  is_null, own, h.name, orig_idx=i)
             if (not po and not ref.sal_dir and p.name.lower() in self._out_names
                     and (bp := self._classify_out(pname, ref, "convention", i, p, sym_key, nxt))):
-                params.append(bp)
-                continue
+                return bp
             raise self._err(f"cannot classify parameter '{p.name or pname}' of '{sym_key}': "
                             f"its type '{p.type.raw}' is not bindable")
-        for bound in params:  # C takes a transparent union as a union, unless the handle's class names another type
-            own = bound.handle in self.handles and self.handles[bound.handle].abi_type
-            c = raw_params[bound.orig_idx].type if bound.orig_idx >= 0 and not (bound.check or own) else None
+
+        params += [bound(i, p) for i, p in enumerate(raw_params) if i not in skip]
+        for made in params:  # C takes a transparent union as a union, unless the handle's class names another type
+            own = made.handle in self.handles and self.handles[made.handle].abi_type
+            c = raw_params[made.orig_idx].type if made.orig_idx >= 0 and not (made.check or own) else None
             if c and not c.pointers and br.is_ptr_union_val(c.base, c.c_tag, self.unit):
-                bound.c_type, bound.check = self._c_abi(c), "in_union"
+                made.c_type, made.check = self._c_abi(c), "in_union"
         if extra := sorted(set(p_ov) - seen_ov):
             raise self._err(f"override for '{sym_key}' references unknown parameter '{extra[0]}'")
         length = ov.get("length", "")
@@ -319,15 +307,11 @@ class Classifier:
                 raise self._err(f"result of '{sym_key}' cannot be nullable")
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if (ret_null and fn.kind in ("jvm_fn", "idl_fn")) else raw_res
-        elif self._has_rule("text", rref, "out") or (
-                ov_res == "text" and rref.pointers == 1 and self._buf_elem(rref) in self.byte_types):
+        elif known := self._by_rule(rref, "out", ov_res == "text" and rref.pointers == 1
+                                    and self._buf_elem(rref) in self.byte_types):
             ret_null = (not no_null_chk) and bool(rref.nullable is True or (
                 rref.nullable is not False and not rref.in_nonnull_region))
-            ret_role, raw_res, ret_type = "text", self._mp("rawPtr"), self._opt(self._mp("textType"), ret_null)
-        elif self._has_rule("jni_bytes", rref, "out"):
-            ret_null = bool(rref.nullable is True or (rref.nullable is not False and not rref.in_nonnull_region))
-            bt = self._opt(self._mp("rangeType").format(elem=self._mp("rawByte")), ret_null)
-            ret_role, raw_res, ret_type = "jni_bytes", self._mp("rawPtr"), bt
+            ret_role, raw_res, ret_type = known[0], self._mp("rawPtr"), self._opt(known[1], ret_null)
         elif (h := bv.named_handle(self, ov_res, rref, sym_key) or self._match_handle(rref.raw, rref.c_tag)):
             if h.ownership == "rec_alloc" or (self.conv.reader == "c" and rref.pointers == 0
                                               and br.is_ptr_union_val(rref.base, rref.c_tag, self.unit)):
