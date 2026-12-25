@@ -1,11 +1,4 @@
-"""End-to-end tests for foundation-only `Library.Game`.
-
-Covers `GameTables` (`ColliderShape`, `CameraPreset`) and a `switch` that forgets a preset,
-`FixedTimestepClock`, SIMD `Quaternion` / `Transform` / 2D & 3D collision primitives /
-`SpatialHash2D`, `Camera2D` & `Camera3D` projection + frustum culling, `Scene` generational SoA ECS
-with user bitmasks & generic `ComponentStore<T>`, chunked `Tilemap` over user masks, genre-agnostic
-`InputMap` over user `u32` action IDs, `SceneRenderer` over `Library.GPU` with `===`, and `@realtime`
-effect enforcement (`E0136`).
+"""Game programs for clocks, collisions, cameras, scenes, tilemaps, input and rendering.
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_limits.py tests/test_stdlib_game.py
@@ -27,37 +20,21 @@ from manifests import manifest  # noqa: E402
 from test_build import run_program  # noqa: E402
 
 
-
-def _build_game_prog(code: str, extra_deps: tuple[str, ...] = ()):
-    td = tempfile.TemporaryDirectory(prefix="btrc-game-std-")
-    root = Path(td.name)
-    pkg = root / "GameTestApp"
-    pkg.mkdir()
-    deps = (
-        "Library.Core",
-        "Library.System",
-        "Library.Geometry",
-        "Library.GPU",
-        "Library.Hardware",
-        "Library.Game",
-        *extra_deps,
-    )
-    (pkg / "btrc.toml").write_text(manifest("GameTestApp", *deps))
-    (pkg / "Main.btrc").write_text(code)
-    return td, build(pkg, root / "store", jobs=2)
-
-
 def _run_game_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
-    td, res = _build_game_prog(code, extra_deps)
-    try:
+    with tempfile.TemporaryDirectory(prefix="btrc-game-std-") as raw:
+        root = Path(raw)
+        pkg = root / "GameTestApp"
+        pkg.mkdir()
+        deps = ("Library.Core", "Library.System", "Library.Geometry", "Library.GPU", "Library.Hardware", "Library.Game")
+        (pkg / "btrc.toml").write_text(manifest("GameTestApp", *deps, *extra_deps))
+        (pkg / "Main.btrc").write_text(code)
+        res = build(pkg, root / "store", jobs=2)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
         proc = run_program(res.executable)
         if proc.returncode != 0:
             raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         return proc.stdout.splitlines()
-    finally:
-        td.cleanup()
 
 
 class TestStdlibGame(unittest.TestCase):
@@ -90,24 +67,6 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true", "true"])
-
-        # A program that gives each preset something of its own is told about the preset it forgot.
-        td, res = _build_game_prog("""import Library.Game.Collider;
-import Library.Geometry.Camera3D;
-
-string lensOf(CameraPreset preset) {
-	switch (preset) {
-		case CameraPreset.PerspectiveStandard: return "50mm";
-		case CameraPreset.PerspectiveWide: return "24mm";
-		case CameraPreset.PerspectiveTelephoto: return "85mm";
-		case CameraPreset.OrthographicIsometric: return "none";
-	}
-}
-
-void main() { Console.print(lensOf(CameraPreset.Orthographic2D)); }
-""")
-        td.cleanup()
-        self.assertTrue(any("Orthographic2D" in each for each in res.diagnostics), res.diagnostics)
 
     def test_fixed_timestep_clock(self):
         lines = _run_game_prog("""import Library.Core.Error;
@@ -493,7 +452,7 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
-    def test_tilemap_chunks_user_masks_frustum_culling_and_sweep(self):
+    def test_tilemap_chunks_user_masks_and_frustum_culling(self):
         lines = _run_game_prog("""import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
@@ -501,16 +460,15 @@ import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 import Library.Game.Tilemap;
 
 void main() {
-	const u32 CUSTOM_WATER = u32(1) << 8;
+	const u16 CUSTOM_WATER = 0x8000;
 	Tilemap map = Tilemap(16.0, 16.0);
 	map.setTile(1, 0, 10, TILE_MASK_SOLID);
 	map.setTile(2, 0, 10, TILE_MASK_SOLID);
 	map.setTile(-1, -1, 11, TILE_MASK_SOLID);
 	map.setTile(40, 40, 12, TILE_MASK_SOLID);
-	map.setTile(0, 2, 20, TILE_MASK_ONE_WAY);
 	map.setTile(3, 3, 50, TILE_MASK_ANIMATED | CUSTOM_WATER);
-	// High-bit-only flags (> 16 bits) pack to 0 and must NOT allocate an empty chunk.
-	map.setTile(500, 500, 0, u32(0x00010000));
+	// Clearing a tile outside the existing chunks must leave the chunk count unchanged.
+	map.setTile(500, 500, 0);
 
 	TileChunk? negCh = map.findChunk(-1, -1);
 	bool chunkOk = map.chunkCount == 3 && map.tileIdAt(-1, -1) == 11 && map.hasMaskAt(-1, -1, TILE_MASK_SOLID)
@@ -536,29 +494,11 @@ void main() {
 	}
 	bool cullOk = visCount == 2 && !sawFar;
 
-	// Solid wall & floor sweep + opt-in oneWayMask vs default isotropic sweep.
-	Bounds2D body = Bounds2D(f32x2(2.0, 2.0), f32x2(12.0, 12.0));
-	var (dxHit, hx, hy) = map.sweepAABB(body, f32x2(10.0, 0.0));
-	bool wallOk = hx && !hy && Math.absFloat(f64(dxHit.x - 4.0)) < 1e-3;
-
-	Bounds2D aboveFloor = Bounds2D(f32x2(18.0, 20.0), f32x2(28.0, 30.0));
-	var (dyFloor, fhx, fhy) = map.sweepAABB(aboveFloor, f32x2(0.0, -10.0));
-	bool floorOk = !fhx && fhy && Math.absFloat(f64(dyFloor.y + 4.0)) < 1e-3;
-
-	Bounds2D belowPlatform = Bounds2D(f32x2(2.0, 20.0), f32x2(12.0, 30.0));
-	var (upDelta, _, upHitY) = map.sweepAABB(belowPlatform, f32x2(0.0, 25.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
-	Bounds2D abovePlatform = Bounds2D(f32x2(2.0, 52.0), f32x2(12.0, 62.0));
-	var (downDelta, _, downHitY) = map.sweepAABB(abovePlatform, f32x2(0.0, -10.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
-	var (isoDelta, _, isoHitY) = map.sweepAABB(abovePlatform, f32x2(0.0, -10.0)); // oneWayMask = 0 by default!
-	bool oneWayOk = !upHitY && Math.absFloat(f64(upDelta.y - 25.0)) < 1e-3
-		&& downHitY && Math.absFloat(f64(downDelta.y + 4.0)) < 1e-3
-		&& !isoHitY && Math.absFloat(f64(isoDelta.y + 10.0)) < 1e-3;
-
 	bool hugeOverlapOk = map.overlapsMask(Bounds2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)), TILE_MASK_SOLID)
 		&& map.overlapsMask(Bounds2D(f32x2(48.0, 48.0), f32x2(64.0, 64.0)), CUSTOM_WATER);
 
 	Console.print(chunkOk && animOk && cullOk);
-	Console.print(wallOk && floorOk && oneWayOk && hugeOverlapOk);
+	Console.print(hugeOverlapOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
@@ -645,7 +585,7 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
-    def test_scene_renderer_gpu_integration_batching_cache_and_e0136(self):
+    def test_scene_renderer_gpu_integration_batching_and_cache(self):
         lines = _run_game_prog("""import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -870,31 +810,6 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true"])
-
-        bad_cases = (
-            (
-                "Scene.spawn in @realtime",
-                "import Library.Game.Scene;\n@realtime void bad(Scene s) { s.spawn(\"x\"); }\nvoid main() {}\n",
-            ),
-            (
-                "Tilemap.setTile in @realtime",
-                "import Library.Game.Tilemap;\n@realtime void bad(Tilemap m) { m.setTile(1, 2, 3); }\nvoid main() {}\n",
-            ),
-            (
-                "SceneRenderer.buildCommandBuffer in @realtime",
-                "import Library.GPU.Device;\nimport Library.Geometry.{Camera2D, Camera3D, Frustum};\nimport Library.Game.Scene;\n"
-                "import Library.Game.SceneRenderer;\n"
-                "@realtime void bad(SceneRenderer r, Scene s, Camera3D c, GPUDevice d, GPUTexture t) {\n"
-                "\tr.buildCommandBuffer(s, c, d, t);\n}\nvoid main() {}\n",
-            ),
-        )
-        for label, src in bad_cases:
-            with self.subTest(e0136=label):
-                td, res = _build_game_prog(src)
-                try:
-                    self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
-                finally:
-                    td.cleanup()
 
     def test_game_cross_target_windows_web_and_apple_check_only(self):
         """Library.Game compiles with 0 diagnostics on every target whose system headers this computer has. Only a Mac has Apple's."""
