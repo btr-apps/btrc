@@ -86,10 +86,13 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     lent = {} if own_forbids or not closures else {
         each: at for each, at in closures.items() if each not in reassigned(declaration)}
 
+    def concrete(name: str) -> bool:
+        return name in types and not isinstance(types[name], TypeParameter)
+
     def target(module: str, label: str, n: int, arguments: Iterable[str], caught: bool = False) -> tuple:
         """The key of a call. A type argument that is a type parameter leaves the instance open."""
         given = [*releases.flat(arguments)]
-        known = all(each in types and not isinstance(types[each], TypeParameter) for each in given)
+        known = all(map(concrete, given))
         return module, label, n, caught, *(given if known else ())
 
     def release(name: str) -> tuple:
@@ -426,7 +429,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     receivers = cache(lambda: releases.receivers(checker, declaration))
     lends = [[at, [[callee(call, releases.called(call)), place] for call, place in found]]
              for each, at in closures.items() if (found := receivers()(each)) is not None]
-    under = {(release(to), release(each)) for to, each in moved}
+    # Only an instance can give an object of a generic class to an interface. The class without its
+    # arguments would add its destructor even when no instance makes this conversion.
+    under = {(release(to), release(each)) for to, each in moved
+             if not isinstance(types[each], UserType) or all(map(concrete, releases.arguments(types[each])))}
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
         nodes.append([own["name"] + "$", own["n"], {"calls": rows(ways)}])

@@ -341,6 +341,22 @@ class Soundness(Programs):
                                   "scene.clear();", before=shapes)
         self.assertIn("via Scene.clear > IShape > Box > Loud > Loud.~", found)
 
+    def test_an_unused_generic_cast_contributes_no_destructor_to_an_interface(self):
+        code = """
+        interface IShape { void draw(); }
+        @blocking(io) void write() {}
+        class Box<T> implements IShape {
+            public void draw() {}
+            public ~Box() { write(); }
+        }
+        IShape asShape<T>(Box<T> item) { return item; }
+        class Scene { public IShape? shape = null; @ui public void clear() { self.shape = null; } }
+        """
+        self.prints([], "Scene().clear();", before=code)
+        found = self.reports_code("E0136", "Scene scene = Scene();", "scene.shape = asShape(Box<i64>());",
+                                  "scene.clear();", before=code)
+        self.assertIn("via Scene.clear > IShape > Box > Box.~", found)
+
     def test_a_release_that_ends_nothing_breaks_no_restriction(self):
         self.prints(["1", "drop"], "Loud mine = Loud();", "Top top = Top(mine);", "keep(top, mine);",
                     'Console.print("1");', before=LOUD + """
