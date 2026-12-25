@@ -15,9 +15,10 @@ from .bind_com import find_method
 from .bind_report import check_bind, zero_literal
 from .bind_rules import enum_scalar, fields_of, format_c_abi, resolve_alias, safe_ident
 from .bind_valrec import buffer_elem
-from .conventions import ANON_TAG, RawParam, RawTypeRef
+from .conventions import ANON_TAG, RawParam, RawTypeRef, RawUnit
 
-LEFT_TO_C = ("", "nullable", "out")  # what a manifest may say of a parameter whose struct comes from the header
+# What a manifest may say of a parameter whose struct comes from the header.
+LEFT_TO_C = re.compile(r"(nullable_)?(raw_buffer|buffer:\w+)|nullable|out|")
 
 
 class Facts:
@@ -122,13 +123,17 @@ class Structs:
     def reach(self, declared: RawTypeRef, said: str = "") -> None:
         """Makes the struct that a type is or points to, unless the module has that type in another way."""
         ref = self._leaf(declared)
-        if said in LEFT_TO_C and ref.pointers < 2 and ref.fn_ptr is None and not (
+        if LEFT_TO_C.fullmatch(said) and ref.pointers < 2 and ref.fn_ptr is None and not (
                 self._known(ref) or self.cls.has_handle(ref) or self.cls.has_handle(declared)):
             self.struct(ref)
 
     def names(self, symbol: str) -> bool:
         """Makes the struct that a symbol of the manifest names, if it is one."""
         ref = self._leaf(RawTypeRef(symbol, symbol))
+        known = self.unit.types.get(symbol)
+        check_bind(known is not None and known.kind == "alias" and not ref.c_tag and not ref.pointers
+                   and self.unit.types.get(ref.base) is not None and bool(self.unit.types[ref.base].fields),
+                   f"'{symbol}' is another name of '{ref.base}', and that is the one to use")
         return not ref.pointers and (self.struct(ref) is not None or format_c_abi(
             ref.base, ref.c_tag, "") in self.classes or symbol in self.classes)
 
@@ -153,7 +158,8 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
         fn = find_method(cls, of, True) or cls.unit.functions.get(of) or (
             None if found.names(name) or of in cls.unit.consts else find_method(cls, of))
         if fn is not None:
-            found.of_function(fn, said.get("parameters", {}))
+            given = said.get("parameters", {})
+            found.of_function(fn, {**given, **cls.facts.of_params(fn, given, cls)})
         if fn is not None or not found.names(name):
             others.append(name)
     for name in sorted(found.objects):
@@ -161,16 +167,27 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
     return found.entries(), others
 
 
-def _tag_value(cls, owner: str, ref: RawTypeRef) -> str:
+def tag_of(unit: RawUnit, owner: str, ref: RawTypeRef) -> tuple[str, int]:
     """The enumerator that has the name of a struct: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO for a VkBufferCreateInfo."""
-    known, plain = cls.unit.types.get(ref.base), lambda text: text.replace("_", "").lower()
+    known, plain = unit.types.get(ref.base), lambda text: text.replace("_", "").lower()
     kind, struct = plain(ref.base), plain(owner)
-    ends = {plain(name)[len(kind):]: value for name, value in (known.variants if known else ())
+    ends = {plain(name)[len(kind):]: (name, value) for name, value in (known.variants if known else ())
             if plain(name).startswith(kind)}
     end = max((each for each in ends if each and struct.endswith(each) and kind.startswith(
         struct[:len(struct) - len(each)])), key=len, default="")
     check_bind(not end, f"no value of '{ref.base}' has the name of '{owner}'")
-    return str(ends[end])
+    return ends[end]
+
+
+def tags_in(unit: RawUnit, said: dict[str, str], structs: list[str]) -> set[str]:
+    """The names of the enumerators that these structs have as their own."""
+    facts, made = Facts(said), set()
+    for owner in structs:
+        fields = fields_of(RawTypeRef(owner, owner), unit)
+        names = [each.name for each in fields if each.name]
+        made |= {tag_of(unit, owner, each.type)[0] for each in fields
+                 if each.name and facts.of(owner, each.name, names)[0] == "struct name"}
+    return made
 
 
 class ClassWriter:
@@ -218,7 +235,7 @@ class ClassWriter:
         else:
             at |= {"limit": "", "counted": ""}
         if kind in ("struct name", "size"):
-            self.made.append(write("set", type=value["type"], value=_tag_value(self.cls, self.name, ref)
+            self.made.append(write("set", type=value["type"], value=tag_of(self.cls.unit, self.name, ref)[1]
                                    if kind == "struct name" else write("size", type=value["type"])))
         elif value and each.name not in self.counts:
             self.members.append(write("number", type=value["type"] + "".join(f"[{n}]" for n in ref.dims)))

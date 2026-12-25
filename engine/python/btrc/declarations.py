@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from . import bind_com, bind_eval, bind_gen, conventions, jobs, toolchain
+from . import bind_com, bind_eval, bind_gen, bind_structs, conventions, jobs, toolchain
 from .build import executable_on_path
 from .run import BuildError, describe
 
@@ -70,7 +70,8 @@ def declared(conv, unit, stated: dict[str, tuple], constant: str, entry: dict, e
     for name, statement in stated.items():
         if statement in chosen:
             groups.setdefault(statement, []).append(name)
-    uses = every.union(*(each for each in chosen if not is_enum(each)))
+    uses = every.union(*(each for each in chosen if not is_enum(each)), bind_structs.tags_in(
+        unit, entry.get("fields", {}), [name for name in unit.types if stated.get(name) in chosen]))
     known, made = set(), {}
     for text, group in groups.items():
         if is_enum(text):
