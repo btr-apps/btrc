@@ -9,8 +9,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
-               loader, lowering, meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
+from . import (bounds, changes, closure_emit, code_generator, derived, effects, exclusive, interface as declarations,
+               layout, loader, lowering, meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
@@ -422,7 +422,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
-        writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
+        writer.owned, writer.taken = checker.owned, exclusive.taken(checker, checked)
+        writer.borrowed_locals = ownership.borrowed_locals(checker, checked, writer.taken)
         if not job.get("profile_tpl"):  # another version of the function can come while the program runs
             writer.only_called, writer.reached = closure_emit.only_called(checked), checker.reached
         definition, forward, needs, runs = writer.declaration(checked)

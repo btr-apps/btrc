@@ -79,6 +79,30 @@ Effect sendEffect();
 /// What the caller gives has to be its own: an object that it made, or got through `@exclusive` itself, and that it
 /// has stored nowhere. After the call it can't use the object, or anything that leads to it (E0148). Text, and an object
 /// whose methods are all `@send`, can go on being used, because any thread can use those at any time.
+///
+/// The call takes the object out of the variable that it is given, and the function has it from then on, also if it throws.
+/// So the caller never ends an object that it handed over: another thread that takes it ends it, or the function does, if it
+/// keeps it nowhere. Where the function stores its parameter and doesn't use it again, it has let go of it too:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.Slot;
+///
+/// class Page {
+/// 	public Page() {}
+/// 	public ~Page() { Console.print("ended"); }
+/// }
+///
+/// void main() {
+/// 	Slot<Page> slot = Slot<Page>();
+/// 	Page page = Page();
+/// 	slot.put(page);
+/// 	slot.take(); // => ended
+/// 	Console.print("taken"); // => taken
+/// }
+/// ```
+///
+/// A variable that is used after the call, as text can be, keeps its reference, and so does a field or an element of a list.
+/// A method that replaces another one takes the same parameters over as that one (E0148).
 @irreducible("@exclusive parameter") @exclusive
 Parameter exclusiveParameter(Parameter parameter);
 

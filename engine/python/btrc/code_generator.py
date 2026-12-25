@@ -18,7 +18,7 @@ The code generator does three things itself, so that no template has to:
 import contextlib
 import hashlib
 
-from . import closure_emit, flow_analysis, layout, loop_reads, ownership, workgroups
+from . import closure_emit, exclusive, flow_analysis, layout, loop_reads, ownership, workgroups
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
@@ -52,6 +52,8 @@ class Writer(Control):
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
         self.skip_weak, self.current_word, self.struct_info = None, None, None
         self.only_called: frozenset[Local] = frozenset()  # the parameters that it only calls
+        # What exclusive.taken finds, the parameters that own their object, and what let_go empties for the next node.
+        self.taken, self.owned, self.gave = set(), [], []
         self.lent: dict[Core, str] = {}  # what says for a lambda whether it can stay in this frame
         self.reached: dict[Core, set[tuple]] | None = None  # what each node calls, if that can't change while it runs
         self.asks: set[str] = set()
@@ -98,7 +100,7 @@ class Writer(Control):
                        self.own)
         inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
         inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
-        inner.reached, inner.asks = self.reached, self.asks
+        inner.reached, inner.asks, inner.taken = self.reached, self.asks, self.taken
         inner.in_inline, inner.in_weak, inner.current_word = self.in_inline, self.in_weak, self.current_word
         return inner
 
@@ -267,16 +269,17 @@ class Writer(Control):
                 return self.emit_exit(core, template, emit)
             if template.passthrough:
                 return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
-            ctor_box = core.feature.annotation("constructor") is not None and any(p.boxed for p in self.fn_params)
             if core.feature.kind != VALUE:
                 self.defer_locals = not core.feature.scoped and any(p.takes == "value" for p in core.feature.parameters)
-            if core.feature.scoped and self.scopes or ctor_box:
+            if core.feature.scoped and self.scopes or core.feature.annotation("constructor") is not None and any(
+                    p.boxed or p in self.owned for p in self.fn_params):
                 self.scopes = [*self.scopes, []]
-            text = template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
+            gave, text = len(self.gave), template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
+            given = exclusive.let_go(self, core, gave)
             if core is not self.skip_weak and not self.raw_cell and is_weak_expr(self.types, core):
                 return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
-            if throws:
-                return self.hoist_call(core, text, self.item_number if flags else "")
+            if throws or given:
+                return self.hoist_call(core, text, self.item_number if flags else "", throws)
             return text, template.precedence, template.operator
 
     def slot(self, core: Core, slot: Slot) -> tuple[str, int, str]:
@@ -429,7 +432,7 @@ class Writer(Control):
             borrow_decl = core.feature.kind != VALUE and not self.borrowed_locals.isdisjoint(
                 flow_analysis.declared(core))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
-                parameter.has("retains") or parameter.has("result"))
+                parameter.has("retains") or parameter.has("result") or value in exclusive.handed(core))
             hoisted = source in self.hoisted or value in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn or source in self.lent) else (

@@ -55,6 +55,8 @@ def box_params(writer, params: list[Local]) -> list[str]:
     """Boxes any mutated captured parameter `Local`s at function, constructor, or closure entry."""
     lines = []
     for local in params:
+        if local in writer.owned and writer.scopes and not any(local in scope for scope in writer.scopes):
+            writer.scopes[-1].append(local)
         if not local.boxed or local in writer.boxed_active:
             continue
         raw = writer.raw_local(local)

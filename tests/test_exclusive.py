@@ -12,8 +12,54 @@ class Page {
 	public void fill() { self.text = "full"; }
 }
 """
+# What prints when it ends, and what takes it over, keeps it, refuses it with an error or lets go of it.
+ENDING = """
+import Library.Core.Concurrency.{AtomicSlot, Slot, Task};
+class Item {
+	public const string name;
+	public i64 size = 3;
+	public Item(string name) { self.name = name; }
+	public ~Item() { Console.print("ended"); }
+}
+struct Two { public Item item; public Two(Item item) { self.item = item; } }
+class Sealed {
+	private i64 size = 4;
+	public Sealed() {}
+	public ~Sealed() { Console.print("ended"); }
+	@send public i64 length() { return self.size; }
+}
+class Keeper {
+	private Item? kept = null;
+	public Keeper() {}
+	public i64 keep(@exclusive Item item) { self.kept = item; return 1; }
+	public i64 keepIf(@exclusive Item item, bool fine) {
+		if (!fine) { throw InvalidArgumentError("not kept"); }
+		self.kept = item;
+		return 1;
+	}
+	@noThrow public i64 size(@exclusive Item item) { return item.size; }
+	@ensures(item.size == 3) public void check(@exclusive Item item) { self.kept = item; }
+}
+class Made {
+	private Item kept;
+	public Made(@exclusive Item item, bool fails) {
+		self.kept = item;
+		if (fails) { throw InvalidArgumentError("not made"); }
+	}
+}
+i64 sum(i64 a, i64 b) { return a + b; }
+i64 fail() { throw InvalidArgumentError("failed"); }
+void drop(AtomicSlot<Item> slot) {
+	VoidTask task = spawn(() => {
+		Console.print("other takes it");
+		slot.tryTake();
+		Console.print("other goes on");
+	});
+	task.join();
+}
+"""
 # In each of these classes the methods whose names begin with `wrong` don't build, and the others do.
-HANDED = "import Library.Core.Concurrency.{Atomic, Slot, Task};" + PAGE + """
+HANDED = "import Library.Core.Concurrency.{Atomic, AtomicSlot, Slot, Task};" + PAGE + """
 class Count {
 	private Atomic<i64> n = Atomic<i64>(0);
 	@send void add() { self.n.add(1); }
@@ -87,7 +133,22 @@ class Shelf {
 	}
 	void wrongCaught() {
 		Page page = Page();
-		try { self.slot.put(page); } catch (IError error) { page.fill(); }
+		try {
+			self.slot.put(page);
+			throw StateError("too late");
+		} catch (IError error) { page.fill(); }
+	}
+	i64 length(Page page, bool more) { return page.text.length; }
+	i64 lengthOf(Function<i64()> length, bool more) { return length(); }
+	void wrongBeside() {
+		AtomicSlot<Page> other = AtomicSlot<Page>();
+		Page page = Page();
+		self.length(page, other.tryPut(page));
+	}
+	void wrongInside() {
+		AtomicSlot<Page> other = AtomicSlot<Page>();
+		Page page = Page();
+		self.lengthOf(() => page.text.length, other.tryPut(page));
 	}
 	@exclusive Page wrongKept() { return self.last; }
 	@exclusive Page wrongBoth() {
@@ -409,6 +470,84 @@ class Exclusive(Programs):
             Console.print(texts.take() == null);
             Shelf().fineTwice();""", before=without_wrong(HANDED))
 
+    def test_an_object_ends_with_the_thread_that_took_it(self):
+        # Main waits for the other thread, so what is printed between that one's lines is printed by it.
+        taken = ["other takes it", "ended", "other goes on"]
+        self.prints([*taken, "main goes on", *taken, "failed", "main goes on"], """
+            AtomicSlot<Item> slot = AtomicSlot<Item>();
+            Item item = Item("first");
+            slot.tryPut(item);
+            drop(slot);
+            Console.print("main goes on");
+            try {
+                Item second = Item("second");
+                slot.tryPut(second);
+                drop(slot);
+                fail();
+            } catch (IError error) { Console.print(error.message()); }
+            Console.print("main goes on");""", before=ENDING)
+
+    def test_an_object_that_a_function_did_not_keep_ends_there(self):
+        self.prints(["ended", "not kept", "ended", "not made", "ended", "failed", "ended", "6", "failed", "end", "ended"], """
+            Keeper keeper = Keeper();
+            Item a = Item("a");
+            try { keeper.keepIf(a, false); } catch (IError error) { Console.print(error.message()); }
+            Item b = Item("b");
+            try { Made made = Made(b, true); } catch (IError error) { Console.print(error.message()); }
+            Item c = Item("c");
+            try { Console.print(sum(keeper.size(c), fail())); } catch (IError error) { Console.print(error.message()); }
+            Item d = Item("d");
+            Console.print(sum(d.size, keeper.size(d)));
+            Item e = Item("e");
+            try { keeper.keepIf(e, fail() > 0); } catch (IError error) { Console.print(error.message()); }
+            Console.print("end");""", before=ENDING)
+
+    def test_every_kind_of_value_is_handed_over(self):
+        self.prints(["ended", "struct", "ended", "sealed", "4", "ended", "ended", "optional", "ended", "branch", "end",
+                     "ended"], """
+            Slot<Two> twos = Slot<Two>();
+            Two two = Two(Item("a"));
+            twos.put(two);
+            two = Two(Item("b"));
+            twos.put(two);
+            Console.print("struct");
+            twos.take();
+            Slot<Sealed> all = Slot<Sealed>();
+            Sealed one = Sealed();
+            all.put(one);
+            Sealed used = Sealed();
+            Console.print("sealed");
+            Slot<Sealed> others = Slot<Sealed>();
+            others.put(used);
+            others.take();
+            Console.print(used.length());
+            all.take();
+            Slot<Item> slot = Slot<Item>();
+            Item? maybe = Item("c");
+            if (maybe != null) { slot.put(maybe); }
+            slot.take();
+            Console.print("optional");
+            Item last = Item("d");
+            if (slot.take() == null) { slot.put(last); } else { slot.put(last); }
+            slot.take();
+            Console.print("branch");
+            Console.print("end");""", before=ENDING)
+
+    def test_a_field_and_what_a_postcondition_reads_stay(self):
+        self.prints(["4", "true", "checked", "ended", "ended", "end", "ended"], """
+            Keeper keeper = Keeper();
+            keeper.check(Item("a"));
+            Slot<Sealed> slot = Slot<Sealed>();
+            Vector<Sealed> all = [Sealed()];
+            slot.put(all[0]);
+            slot.take();
+            Console.print(all[0].length());
+            Console.print(slot.take() == null);
+            Console.print("checked");
+            keeper.keep(Item("b"));
+            all.clear();
+            Console.print("end");""", before=ENDING)
+
     def test_the_object_of_a_guard_ends_with_it(self):
         self.refuses_wrong(GUARDED)
         self.refuses_wrong(HELD)
@@ -465,6 +604,9 @@ class Exclusive(Programs):
         taker = "interface ITaker { void take(Page page); }\nclass Taker implements ITaker { public Taker() {} "
         self.assertIn("'ITaker' doesn't", self.reports_code(
             "E0148", "Taker();", before=PAGE + taker + "public void take(@exclusive Page page) {} }"))
+        keeper = "class Base { public Base() {} public void take(@exclusive Page page) {} }\nclass Taker extends Base { "
+        self.assertIn("must keep '@exclusive' on a parameter", self.reports_code(
+            "E0148", "Taker();", before=PAGE + keeper + "public Taker() {} public override void take(Page page) {} }"))
         maker = "interface IMaker { @exclusive Page make(); }\nclass Maker implements IMaker { public Maker() {} "
         self.assertIn("must keep '@exclusive'", self.reports_code(
             "E0148", "Maker();", before=PAGE + maker + "public Page make() { return Page(); } }"))

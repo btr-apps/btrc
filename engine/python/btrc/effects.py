@@ -206,6 +206,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects
     ends, results, moved = releases.lasts(checker, declaration)
+    alone = own["exclusive_params"] and [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]]
+    checker.owned = [each for each in alone if types[each.type].reference_counted]
+    ends.setdefault(inner, []).extend(one for each in checker.owned for one in releases.objects(types, each.type))
 
     def target(module: str, label: str, n: int, arguments: Iterable[str], caught: bool = False) -> tuple:
         """The key of a call. A type argument that is a type parameter leaves the instance open."""
@@ -262,12 +265,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         limited = risk != "" and set(box_effs) & set(enforced)
         known = limited or checker.has_exclusive or checker.has_statics or own.get("constructor") or any(
             item.type and types[item.type].reference_counted for item in every(node))  # it can have made an object
-        alone = [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]] if (
-            node is declaration and own["exclusive_params"]) else ()
         reach = groups.Groups(checker, cache(lambda name: sharing.shares(checker, name) or types[name].native),
-                              cache(lambda name: sharing.shares(checker, name, inside=False)), alone,
-                              node is declaration and own["exclusive"] == "result" and not checker.table.native,
-                              suppose)
+                              cache(lambda name: sharing.shares(checker, name, inside=False)),
+                              gives=node is declaration and own["exclusive"] == "result" and not checker.table.native,
+                              alone=alone if node is declaration else (), suppose=suppose)
         if known:
             reach.check(node)
             statics.update(reach.changed)

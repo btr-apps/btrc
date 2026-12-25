@@ -22,6 +22,13 @@ def join_state(a: int, b: int, optional: bool) -> int:
     return MAYBE
 
 
+def read(core):
+    """What an expression converts, if that is all that it does."""
+    while isinstance(core, Core) and core.values and core.feature.language.converts(core.feature):
+        core = core.values[0]
+    return core
+
+
 class ClosesFlow:
     """Path-sensitive linear resource obligation analyzer for `@closes` types (`E0141`)."""
 
@@ -39,9 +46,7 @@ class ClosesFlow:
                 for loc in live[0] if all(loc in each for each in live)} if live else None
 
     def root_local(self, core) -> Local | None:
-        while isinstance(core, Core) and core.values and self.checker.language.converts(core.feature):
-            core = core.values[0]
-        return flow_analysis.variable(core, True)
+        return flow_analysis.variable(read(core), True)
 
     def refuse(self, word: Word, text: str) -> None:
         raise CheckError(word, "E0141", text)

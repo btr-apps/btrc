@@ -7,7 +7,7 @@ and evaluate statically known branch conditions. inequalities.py keeps what is k
 
 from collections.abc import Callable
 
-from . import constant_rules, layout, releases
+from . import constant_rules, exclusive, layout, releases
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
 from .fields import fixed_fields
 from .flow_analysis import every, variable
@@ -193,6 +193,7 @@ def assigned_locals(node, types=None) -> set[Local]:
                else variable(n.values[p_i], True)) is not None}
     if types is not None:
         out |= layout.mutated_locals(types, node, every)
+        out |= {variable(exclusive.read(each)) for one in every(node) for each in exclusive.handed(one)} - {None}
     return out
 
 

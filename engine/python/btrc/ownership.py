@@ -10,7 +10,7 @@ from . import closes, exclusive, layout, releases
 from .changes import changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
-from .intervals import lasts
+from .intervals import assigned_locals, lasts
 from .loader import VALUE
 from .lowering import repeatable
 from .reader import Parameter
@@ -25,12 +25,12 @@ def closes_label(language) -> str:
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
     """A method that replaces another one says `@closes` (`E0141`) where that one does. It gives what that one gives
-    with `@exclusive` (`E0148`), and takes nothing over that it doesn't."""
+    with `@exclusive` (`E0148`), and takes over what it takes over."""
     for key, code, tag in (("closes", "E0141", f"'{closes_label(language)}'"),
                            ("exclusive", exclusive.CODE, exclusive.MARK)):
         for name, where in (key, ""), (f"{key}_params", " on a parameter"):
             mine, theirs = ({*has} if isinstance(has := each.get(name) or [], list) else {has} for each in (own, base))
-            if theirs - mine and (key == "closes" or not where):
+            if theirs - mine:
                 raise CheckError(word, code, f"'{word.text}' must keep {tag}{where}, from '{base_word}'")
             if mine - theirs and (key == "closes" or where):
                 raise CheckError(word, code, f"'{word.text}' adds {tag}{where}, which '{base_word}' doesn't have")
@@ -196,13 +196,13 @@ def is_rc_passthrough(writer, core: Core, parameter) -> bool:
             or (tpl.passthrough and tpl.slots[0].name == parameter.name))
 
 
-def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
+def borrowed_locals(checker, declaration: Core, taken: set[Core] = frozenset()) -> frozenset[Local]:
     """The variables that need no reference of their own, since what they start with stays in its place until they end:
     another variable that nothing assigns, or a field that no code after the declaration can change."""
     if not checker.table.has_rc:
         return frozenset()
     nodes, types = every(declaration), checker.types
-    assigned = layout.mutated_locals(types, declaration, every)
+    assigned = layout.mutated_locals(types, declaration, every) | {*map(variable, taken)}
     captured = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
     after = {id(each): block[at + 1:] for node in nodes for block in node.values if isinstance(block, list)
              for at, each in enumerate(block) if isinstance(each, Core) and each.values
@@ -271,6 +271,11 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     a call that a declaration, an assignment or a return keeps."""
     feature, line, after = core.feature, writer.hoisted.get(source), writer.statements[-1][1]
     if (returns := parameter.has("result") and writer.moved is not None) and variable(source) is writer.moved:
+        return True
+    local = variable(taken) if (taken := closes.read(source)) in writer.taken else None
+    if local and not local.boxed and any(local in scope for scope in writer.scopes) or line in after and any(
+            writer.source(each) is source for each in exclusive.handed(core)):
+        writer.gave.append(local or line)
         return True
     if line not in after:
         return False
@@ -385,7 +390,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
-    mutated = layout.mutated_locals(types, [each for _, each in written], every) if any(ran) else ()
+    mutated = assigned_locals([each for _, each in written], types) if any(ran) else ()
     reads = [any(ran) and changeable(writer, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]

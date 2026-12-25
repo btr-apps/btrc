@@ -3,10 +3,11 @@ object that belongs to a guard. groups.py finds which variables lead to such an 
 paths through the code, to find a use of one after the object is gone.
 """
 
-from . import releases
-from .closes import ABSENT, CLOSED, STORED, ClosesFlow
-from .flow_analysis import declared, operands
+from . import releases, sharing
+from .closes import ABSENT, CLOSED, STORED, ClosesFlow, read
+from .flow_analysis import declared, every, operands, variable
 from .inference import Core
+from .loader import VALUE
 from .symbol_table import CheckError, Local, Type, UserType, Word
 
 CODE = "E0148"
@@ -61,7 +62,36 @@ def handed(node: Core) -> list[Core]:
     places = releases.called(node).get("exclusive_params", ())
     given = [each for parameter, value in zip(node.feature.parameters, node.values) if parameter.takes == "Arguments"
              for each in value] or [value for _, value in operands(node)][-1:]  # a setter's
-    return [given[at] for at in places]
+    return [each for at, each in enumerate(given) if at in places]
+
+
+def taken(checker, declaration: Core) -> set[Core]:
+    """The reads that take the object out of a variable: an argument that a call takes over, and what stores a parameter
+    that the function took over itself. Nothing uses the variable after that: E0148 sees to it for an object that other
+    code could change, and otherwise it's the last use. What a postcondition reads stays."""
+    nodes = every(declaration)
+    after = every([each for node in nodes if node.feature.contract == "postcondition" for _, each in operands(node)])
+    last = {each: node for node in nodes + after for each in node.values if isinstance(each, Local)}
+    kept = {each for node in nodes for each in (
+        every(node) if node.feature.loops else (node.closure or {}).get("captures", ()))}  # used again, or by a closure
+    given = [(read(each), True) for node in nodes for each in handed(node)] + [
+        (read(node.values[at]), False) for node in nodes for _, at in node.feature.assigns if at is not None]
+    return {each for each, over in given if (local := variable(each)) and last[local] not in after and (
+        over and sharing.shares(checker, local.type)
+        or (over or local in checker.owned) and last[local] is each and kept.isdisjoint([local, each]))}
+
+
+def let_go(writer, core: Core, first: int) -> bool:
+    """Empties the variables that a call takes over, once all that it needs is there, or the one that is stored. The
+    result of another call needs no release then. Whether the node has to be written before its statement for that."""
+    given, after = writer.gave[first:], writer.statements[-1][1]
+    if not given or writer.target.language.converts(core.feature):
+        return False
+    del writer.gave[first:]
+    after[:] = [each for each in after if each not in given]
+    after[:0] = [writer.fill(writer.handler_emit().named["emptied"], expr=writer.local(each), ret=writer.type(
+        each.type, "empty")) for each in given if isinstance(each, Local)]
+    return core.feature.kind == VALUE
 
 
 class Handover(ClosesFlow):
@@ -71,7 +101,7 @@ class Handover(ClosesFlow):
 
     def __init__(self, checker, groups):
         super().__init__(checker, [], lambda _, name: (groups.shares(name) or self.is_guard(name), False), "")
-        self.groups = groups
+        self.groups, self.handed = groups, set().union(*groups.handed.values())
         self.why: dict[Local, str] = {}
         self.lent: dict[Local, set[Local]] = {}  # what each guard gave
         self.brief: dict[Local, str] = {}  # what is over with the expression that runs, and why
@@ -114,6 +144,8 @@ class Handover(ClosesFlow):
 
     def did(self, node: Core, env: dict[Local, int]) -> None:
         function = releases.called(node)
+        for each in self.groups.leads.get(node, set()) & self.handed:  # a later operand can have taken it over
+            self.check_alive(env, each, node.word)
         named = {self.root_local(each) for each in handed(node)} if node in self.groups.handed else ()
         for each in self.groups.handed.get(node, ()):
             env[each] = CLOSED
