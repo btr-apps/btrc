@@ -412,9 +412,15 @@ import Library.UI.ControlCatalog;
 /// The labels that can be seen in the window, from the top down.
 string shown(UISession session) {
 	session.sync();
+	// A reused cell keeps its place in the tree even when it shows another row.
+	Vector<UIInspectNode> labels = session.inspectTree().filter((node) => node.kind == ControlKind.Label && !node.text.isEmpty);
+	labels.sortBy((a, b) => {
+		f64 distance = a.parentHandle == b.parentHandle ? a.frame.x - b.frame.x : a.frame.y - b.frame.y;
+		return distance < 0.0 ? -1 : (distance > 0.0 ? 1 : 0);
+	});
 	string text = "";
-	for node in session.inspectTree() {
-		text = node.kind == ControlKind.Label && !node.text.isEmpty ? f"{text} [{node.text}]" : text;
+	for node in labels {
+		text = f"{text} [{node.text}]";
 	}
 	return text;
 }
@@ -469,6 +475,10 @@ Handle<View> button(UISession session, string title) {
 	return Handle();
 }
 
+void state(UISession session, i64 cleared, string what) {
+	Console.print(f"{what}: asks {!button(session, "Cancel").isNone}, cleared {cleared}");
+}
+
 void main() {
 	UISession session = UISession.headless(800, 600, 120.0);
 	try {
@@ -480,28 +490,25 @@ void main() {
 		});
 		View start = UI.button(clear).id("start");
 		UI.window("Song", 800, 600).body(UI.column([start])).mount(session.host);
-		Function<void(string)> state = (what) => {
-			Console.print(f"{what}: asks {!button(session, "Cancel").isNone}, cleared {cleared}");
-		};
-		state("at first");
+		state(session, cleared, "at first");
 		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
-		state("clicked");
+		state(session, cleared, "clicked");
 		Console.print(f"Cancel has the focus: {session.host.focusedHandle == button(session, "Cancel")}");
 		session.dispatchEvent(UISyntheticEvent.Click(button(session, "Cancel")));
-		state("cancelled");
+		state(session, cleared, "cancelled");
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
-		state("by its keys");
+		state(session, cleared, "by its keys");
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
-		state("Escape");
+		state(session, cleared, "Escape");
 		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
-		state("asked twice");
+		state(session, cleared, "asked twice");
 		for node in session.inspectTree() {
 			if (node.handle != start.handle && node.kind == ControlKind.Button && node.title == "Clear Song") {
 				session.dispatchEvent(UISyntheticEvent.Click(node.handle));
 			}
 		}
-		state("confirmed");
+		state(session, cleared, "confirmed");
 	} finally {
 		session.close();
 	}
@@ -595,8 +602,6 @@ void main() {
 
 
 class Screens(test_stdlib_ui.UiProgram):
-    packages = (*test_stdlib_ui.UI_DEPS, "Library.Commands")
-
     def test_panes_open_close_and_follow_their_divider(self):
         self.assertEqual(self._run_ui_prog(PANES), [
             "list: 0 0 240 400", "stage: 245 0 470 400", "facts: 720 0 280 400", "stage alone: 0 0 1000 400",
@@ -678,7 +683,7 @@ class Screens(test_stdlib_ui.UiProgram):
             "typed: [Song] [Export Song] [Writes a WAV file] [Cmd+E]",
             "exported",
             "after a click: [Song]",
-            "open again: [Song] [Play] [Export Song] [Writes a WAV file] [Cmd+E] [Stop]",
+            "open again: [Song] [Export Song] [Writes a WAV file] [Cmd+E] [Play] [Stop]",
         ])
 
     def test_a_command_that_needs_a_confirmation_asks_first(self):

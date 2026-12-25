@@ -350,8 +350,62 @@ public struct WatchdogSender {
 	}
 }
 
+/// A live view of the counters and stall log. Releasing the last view never stops or joins the watchdog thread.
+public class WatchdogStatus {
+	private const WatchdogShared shared;
+	SymbolResolver? symbolResolver;
+
+	WatchdogStatus(WatchdogShared shared, SymbolResolver? symbolResolver) {
+		self.shared = shared;
+		self.symbolResolver = symbolResolver;
+	}
+
+	/// Whether there is a clock to measure stalls with. When there is none, `stallCount` says nothing.
+	@inline @realtime public bool isMeasuring { get => self.shared.clockRuns.get(MemoryOrder.Acquire); }
+
+	/// Total number of distinct stall events detected so far.
+	@inline @realtime public i64 stallCount { get => self.shared.stallCount.get(MemoryOrder.Acquire); }
+
+	/// Longest observed stall duration in nanoseconds.
+	@inline @realtime public i64 maxStallNanos { get => self.shared.longestNanos(); }
+
+	/// How many stalls ended before the watchdog had room to record them.
+	@inline @realtime public i64 droppedEventCount { get => self.shared.droppedCount.get(MemoryOrder.Acquire); }
+
+	Vector<StallEvent> named(Vector<StallEvent> stalls) {
+		SymbolResolver? symbols = self.symbolResolver;
+		return stalls.map((stall) => {
+			StallEvent named = stall;
+			u64? address = stall.instructionAddress;
+			named.symbolName = address != null ? symbols?.resolve(address) || "" : "";
+			return named;
+		});
+	}
+
+	/// Reads the recorded stalls on any thread, without the names of their functions. That waits while the watchdog looks, so a
+	/// handler gives this to its work in the background, and the result to `report`.
+	public @send Function<Vector<StallEvent>()> reader() {
+		WatchdogShared shared = self.shared;
+		return () => shared.stalls();
+	}
+
+	/// Combines the live counters and symbol names with stalls from `reader`.
+	public JSONValue report(Vector<StallEvent> stalls) {
+		return JSONValue.Object({
+			"stall_count": Measure.json(self.isMeasuring ? self.stallCount : null),
+			"max_stall_ns": Measure.json(self.isMeasuring ? self.maxStallNanos : null),
+			"threshold_ns": JSONValue.Int(self.shared.thresholdNanos),
+			"dropped_events": JSONValue.Int(self.droppedEventCount),
+			"events": JSONValue.Array(self.named(stalls).map((stall) => stall.toJSONValue())),
+		});
+	}
+}
+
 /// What a driver or a QA harness uses of a `UIWatchdog` that somebody else owns and closes.
 public interface IUIWatchdog {
+	/// Live measurements a UI handler can keep without owning this watchdog.
+	@realtime WatchdogStatus status { get; }
+
 	/// Whether there is a clock to measure stalls with. When there is none, `stallCount` says nothing.
 	@realtime bool isMeasuring { get; }
 
@@ -402,7 +456,11 @@ public class UIWatchdog implements IUIWatchdog {
 	public const i64 stallThresholdNanos;
 	public const i64 pollIntervalMs;
 	/// Names the function at a stall's address. Without it, stalls have no `symbolName`.
-	public SymbolResolver? symbolResolver;
+	public SymbolResolver? symbolResolver {
+		get => self.readings.symbolResolver;
+		set { self.readings.symbolResolver = value; }
+	}
+	private const WatchdogStatus readings;
 	private WatchdogShared shared;
 	private VoidTask? worker = null;
 	private Atomic<bool> closed = Atomic<bool>(false);
@@ -417,7 +475,7 @@ public class UIWatchdog implements IUIWatchdog {
 		WatchdogShared shared = WatchdogShared(thresholdNanos, pollIntervalMs);
 		self.stallThresholdNanos = thresholdNanos;
 		self.pollIntervalMs = pollIntervalMs;
-		self.symbolResolver = symbolResolver;
+		self.readings = WatchdogStatus(shared, symbolResolver);
 		self.shared = shared;
 		if (Runtime.hasThreads()) {
 			self.worker = spawn(() => {
@@ -446,17 +504,20 @@ public class UIWatchdog implements IUIWatchdog {
 	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire); }
 
 	/// Whether there is a clock to measure stalls with. When there is none, `stallCount` says nothing.
-	@inline @realtime public bool isMeasuring { get => self.shared.clockRuns.get(MemoryOrder.Acquire); }
+	@inline @realtime public bool isMeasuring { get => self.readings.isMeasuring; }
 
 	/// Total number of distinct stall events detected so far.
-	@inline @realtime public i64 stallCount { get => self.shared.stallCount.get(MemoryOrder.Acquire); }
+	@inline @realtime public i64 stallCount { get => self.readings.stallCount; }
 
 	/// Longest observed stall duration in nanoseconds.
-	@inline @realtime public i64 maxStallNanos { get => self.shared.longestNanos(); }
+	@inline @realtime public i64 maxStallNanos { get => self.readings.maxStallNanos; }
 
 	/// How many stalls are missing in `stallEvents`, because more ended than a watchdog remembers before its thread or
 	/// `pollOnce` looked.
-	@inline @realtime public i64 droppedEventCount { get => self.shared.droppedCount.get(MemoryOrder.Acquire); }
+	@inline @realtime public i64 droppedEventCount { get => self.readings.droppedEventCount; }
+
+	/// Live measurements a UI handler can keep without keeping this watchdog alive.
+	@inline @realtime public WatchdogStatus status { get => self.readings; }
 
 	/// The part of this watchdog a worker can keep. Only the owner closes the watchdog.
 	@inline @realtime public WatchdogSender sender { get => WatchdogSender(self.shared); }
@@ -484,17 +545,7 @@ public class UIWatchdog implements IUIWatchdog {
 
 	/// The recorded stalls, the oldest first, with the names of their functions.
 	public Vector<StallEvent> stallEvents() {
-		return self.named(self.shared.stalls());
-	}
-
-	private Vector<StallEvent> named(Vector<StallEvent> stalls) {
-		SymbolResolver? symbols = self.symbolResolver;
-		return stalls.map((stall) => {
-			StallEvent named = stall;
-			u64? address = stall.instructionAddress;
-			named.symbolName = address != null ? symbols?.resolve(address) || "" : "";
-			return named;
-		});
+		return self.readings.named(self.shared.stalls());
 	}
 
 	/// Serializes watchdog counters and stall events into a `JSONValue.Object`.
@@ -502,22 +553,14 @@ public class UIWatchdog implements IUIWatchdog {
 		return self.report(self.shared.stalls());
 	}
 
-	/// Reads the recorded stalls on any thread, without the names of their functions. That waits while the watchdog looks, so a
-	/// handler gives this to its work in the background, and the result to `report`.
+	/// A background reader of recorded stalls. See `WatchdogStatus.reader`.
 	public @send Function<Vector<StallEvent>()> reader() {
-		WatchdogShared shared = self.shared;
-		return () => shared.stalls();
+		return self.readings.reader();
 	}
 
 	/// What `toJSONValue` gives, with these stalls.
 	public JSONValue report(Vector<StallEvent> stalls) {
-		return JSONValue.Object({
-			"stall_count": Measure.json(self.isMeasuring ? self.stallCount : null),
-			"max_stall_ns": Measure.json(self.isMeasuring ? self.maxStallNanos : null),
-			"threshold_ns": JSONValue.Int(self.stallThresholdNanos),
-			"dropped_events": JSONValue.Int(self.droppedEventCount),
-			"events": JSONValue.Array(self.named(stalls).map((stall) => stall.toJSONValue())),
-		});
+		return self.readings.report(stalls);
 	}
 
 	/// Serializes watchdog counters and stall events to JSON text.

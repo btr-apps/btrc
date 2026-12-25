@@ -23,11 +23,20 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import tool_commands  # noqa: E402
 from btrc.build import build  # noqa: E402
+from tests import real_headers  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Image", "Library.UI")
+
+SCROLL_TO = """
+void scrollTo(UISession session, View list, i64 row, f64 rowHeight) {
+	session.tree.setViewportCamera(list.handle, 0.0, f64(row) * rowHeight);
+	session.host.dispatchScroll(list.handle, 0.0, 0.0);
+	session.sync();
+}
+"""
 
 
 class UiProgram(unittest.TestCase):
@@ -126,6 +135,7 @@ import Library.UI.Tree.Session;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
+""" + SCROLL_TO + """
 /// The cells of `list` that can be seen, with their texts.
 i64 seen(ControlHost host, View list, i64 first, i64 end) {
 	i64 found = 0;
@@ -155,11 +165,6 @@ void main() {
 			return UI.row([UI.label(f"row-{item.value}"), UI.textField(note)]);
 		}, ItemLayout.Rows(20.0));
 		UI.window("Rows", 200, 200).body(list).mount(host);
-		Function<void(i64)> scrollTo = (row) => {
-			host.tree.setViewportCamera(list.handle, 0.0, f64(row) * 20.0);
-			host.dispatchScroll(list.handle, 0.0, 0.0);
-			session.sync();
-		};
 		Function<Handle<View>(string)> fieldOf = (text) => {
 			Handle<View> cell = host.tree.firstChildOf(list.handle);
 			while (!cell.isNone && host.tree.textOf(host.tree.firstChildOf(cell)) != text) {
@@ -172,13 +177,13 @@ void main() {
 		Console.print(f"at first: {seen(host, list, 0, 10)} of 10");
 		host.setFocus(fieldOf("row-2"));
 		host.capturedHandle = fieldOf("row-3");
-		scrollTo(100);
+		scrollTo(session, list, 100, 20.0);
 		Console.print(f"far away: {seen(host, list, 100, 110)} of 10, in use {seen(host, list, 2, 4)}, others {seen(host, list, 0, 2) + seen(host, list, 4, 20)}");
 		host.setFocus(Handle());
-		scrollTo(200);
+		scrollTo(session, list, 200, 20.0);
 		Console.print(f"without the focus: {seen(host, list, 200, 210)} of 10, in use {seen(host, list, 2, 4)}");
 		host.capturedHandle = Handle();
-		scrollTo(300);
+		scrollTo(session, list, 300, 20.0);
 		Console.print(f"let go: {seen(host, list, 300, 310)} of 10, in use {seen(host, list, 2, 4)}");
 		Console.print(f"at most two more cells: {built <= builtAtFirst + 2}");
 	} finally {
@@ -205,6 +210,11 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
+
+/// One binding ran for the changed state, and handlers can run again.
+bool changedOnce(ControlHost host) {
+	return host.bindings.runChanged() == 1 && !host.isQuiet;
+}
 
 void main() {
 	DrawnUIBackend be = DrawnUIBackend(1200, 600, ThemeMode.Dark, 2.0);
@@ -281,6 +291,35 @@ void main() {
 	gain.value = 0.75;
 	bool ranBoth = host.bindings.runChanged() == 2;
 	bool liveUpdated = ranBoth && tree.textOf(lbl) == "items=42" && Math.abs(tree.valueOf(sld) - 0.75) < 1e-6 && userSliderCalls == 0;
+	count.value = 7;
+	liveUpdated = changedOnce(host) && tree.textOf(lbl) == "items=7" && liveUpdated;
+	gain.value = 0.5;
+	liveUpdated = changedOnce(host) && tree.valueOf(sld) == 0.5 && userSliderCalls == 0 && liveUpdated;
+
+	// The other properties of the same control have independent bindings too.
+	State<string> text = State("old");
+	State<string> title = State("old");
+	State<bool> checked = State(true);
+	State<bool> visible = State(true);
+	State<bool> enabled = State(true);
+	host.bind(sld, (live) => { live.tree.setText(sld, text.value); });
+	host.bind(sld, (live) => { live.tree.setTitle(sld, title.value); });
+	host.bind(sld, (live) => { live.tree.setChecked(sld, checked.value); });
+	host.bind(sld, (live) => { live.tree.setVisible(sld, visible.value); });
+	host.bind(sld, (live) => { live.tree.setEnabled(sld, enabled.value); });
+	for on in [false, true] {
+		string next = on ? "last" : "new";
+		text.value = next;
+		liveUpdated = changedOnce(host) && tree.textOf(sld) == next && liveUpdated;
+		title.value = next;
+		liveUpdated = changedOnce(host) && tree.titleOf(sld) == next && liveUpdated;
+		checked.value = on;
+		liveUpdated = changedOnce(host) && tree.isChecked(sld) == on && liveUpdated;
+		visible.value = on;
+		liveUpdated = changedOnce(host) && tree.isVisible(sld) == on && liveUpdated;
+		enabled.value = on;
+		liveUpdated = changedOnce(host) && tree.isEnabled(sld) == on && liveUpdated;
+	}
 	host.destroySubtree(lbl);
 	count.value = 99;
 	bool endedWithNode = host.bindings.runChanged() == 0;
@@ -327,6 +366,7 @@ import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Virtual.LODRefinery;
 
+""" + SCROLL_TO + """
 void main() {
 	UISession session = UISession.headless(640, 480, 120.0, ThemeMode.Dark, 2.0);
 	bool millionOk = false;
@@ -345,11 +385,6 @@ void main() {
 		}, ItemLayout.Rows(32.0));
 		UI.window("Rows", 640, 480).body(list).mount(host);
 		session.sync();
-		Function<void(i64)> scrollTo = (row) => {
-			host.tree.setViewportCamera(list.handle, 0.0, f64(row) * 32.0);
-			host.dispatchScroll(list.handle, 0.0, 0.0);
-			session.sync();
-		};
 		Function<Rect?(string)> placeOf = (name) => {
 			Handle<View> cell = host.tree.firstChildOf(list.handle);
 			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(cell) != name)) {
@@ -357,7 +392,7 @@ void main() {
 			}
 			return cell.isNone ? null : host.layout.frame.rectOf(host.tree, cell);
 		};
-		scrollTo(999500);
+		scrollTo(session, list, 999500, 32.0);
 		Rect? top = placeOf("#999500");
 		// The row that a person types in is kept when it's scrolled away, above the others, and never over them.
 		Handle<View> cell = host.tree.firstChildOf(list.handle);
@@ -365,7 +400,7 @@ void main() {
 			cell = host.tree.nextSiblingOf(cell);
 		}
 		host.setFocus(cell);
-		scrollTo(999520);
+		scrollTo(session, list, 999520, 32.0);
 		Rect? kept = placeOf("#999500");
 		millionOk = built <= 25 && top != null && Math.abs(top.y) < 1.0 && top.height == 32.0 && kept != null && kept.y < -100.0;
 	} finally {
@@ -873,7 +908,7 @@ void main() {
         if sys.platform.startswith("linux"):
             targets.extend(["linux", "android"])
         for tgt in targets:
-            with self.subTest(target=tgt):
+            with self.subTest(target=tgt), real_headers.for_target(tgt, self):
                 td, res = self._build_ui_prog(src, target=tgt, check_only=True)
                 try:
                     self.assertEqual(res.diagnostics, [], f"target={tgt}: {res.diagnostics}")

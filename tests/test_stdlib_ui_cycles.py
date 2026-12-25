@@ -155,21 +155,30 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 	return weakHost;
 }
 
-void bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
+bool bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 	ViewTree tree = ViewTree(16);
 	Handle<View> lbl = tree.createNode(ControlKind.Label, "lbl");
 	Handle<View> gone = tree.createNode(ControlKind.Label, "gone");
-	// Two for each node. Those of the second end with it.
+	// Both nodes read the shared state. Only the one we remove reads the other.
+	State<i64> other = State(0);
 	for node in [lbl, lbl, gone, gone] {
+		bool goes = node == gone;
 		tree.attachBinding(node, bindings.add(() => {
 			state.value;
+			if (goes) { other.value; }
 			hits.count += 1;
 		}));
 	}
+	if (hits.count != 4 || tree.bindingCountOf(lbl) != 2 || tree.bindingCountOf(gone) != 2) { return false; }
+	hits.count = 0;
+	other.value = 1;
+	if (bindings.runChanged() != 2 || hits.count != 2) { return false; }
 	tree.destroySubtree(gone);
+	other.value = 2;
+	if (tree.bindingCountOf(gone) != 0 || bindings.runChanged() != 0 || hits.count != 2) { return false; }
 	hits.count = 0;
 	state.value = 1;
-	bindings.runChanged();
+	return tree.bindingCountOf(lbl) == 2 && bindings.runChanged() == 2 && hits.count == 2;
 }
 
 void main() {
@@ -183,10 +192,9 @@ void main() {
 	Bindings bindings = Bindings();
 	State<i64> state = State(0);
 	BoxI64 hits = BoxI64();
-	bindInScopedViewTree(bindings, state, hits);
-	i64 hitsBeforeDrop = hits.count;
+	bool removedOnlyOne = bindInScopedViewTree(bindings, state, hits);
 	state.value = 2;
-	bool viewTreeDtorOk = hitsBeforeDrop == 2 && bindings.runChanged() == 0 && hits.count == 2;
+	bool viewTreeDtorOk = removedOnlyOne && bindings.runChanged() == 0 && hits.count == 2;
 
 	// (c) The rows of a tree are recycled in a scroll, and the button of a row opens the node that it shows then.
 	DrawnUIBackend be = DrawnUIBackend(320, 200, ThemeMode.Dark);
@@ -205,15 +213,20 @@ void main() {
 	host.root = root;
 	host.syncFrame(300.0, 100.0);
 	i64 initialMounted = host.tree.childCountOf(rows);
-	host.dispatchClick(openerOf(host, rows, "Group 1"));
+	Handle<View> first = openerOf(host, rows, "Group 1");
+	bool openedFirst = host.dispatchClick(first);
 	host.syncFrame(300.0, 100.0);
 	i64 rowsAfterFirst = outline.length;
+	// A cell with the focus keeps its item. Let the scroll reuse this one.
+	bool hadFocus = host.focusedHandle == first;
+	host.setFocus(Handle());
 	// Group 27 is odd, so it has Leaf 27 under it. Group 26 has nothing.
 	host.tree.setViewportCamera(rows, 0.0, 26.0 * 20.0);
 	host.dispatchScroll(rows, 0.0, 520.0);
 	host.syncFrame(300.0, 100.0);
 	bool recycledSlots = host.tree.childCountOf(rows) == initialMounted && openerOf(host, rows, "Group 1").isNone;
-	host.dispatchClick(openerOf(host, rows, "Group 26"));
+	Handle<View> leaf = openerOf(host, rows, "Group 26");
+	bool noOpener = !leaf.isNone && !host.tree.isVisible(leaf) && !host.dispatchClick(leaf);
 	host.syncFrame(300.0, 100.0);
 	i64 rowsAfterLeafClick = outline.length;
 	host.dispatchClick(openerOf(host, rows, "Group 27"));
@@ -223,7 +236,8 @@ void main() {
 	host.dispatchClick(openerOf(host, rows, "Group 27"));
 	host.syncFrame(300.0, 100.0);
 	i64 rowsAfterCollapse = outline.length;
-	bool scrollToggleOk = recycledSlots && rowsAfterFirst == 41 && rowsAfterLeafClick == 41 && rowsAfterExpand == 42 && isLeafShown && rowsAfterCollapse == 41;
+	bool scrollToggleOk = openedFirst && hadFocus && recycledSlots && rowsAfterFirst == 41 && noOpener && rowsAfterLeafClick == 41
+		&& rowsAfterExpand == 42 && isLeafShown && rowsAfterCollapse == 41 && openerOf(host, rows, "Leaf 27").isNone;
 	tv.unmount(host);
 
 	// (d) Grid placement overflow caps + LayoutEngine safety + refactored property setters.

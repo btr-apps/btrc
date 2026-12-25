@@ -87,16 +87,16 @@ class DestructorsInside(unittest.TestCase):
                         UI.Tree.ViewTree UI.View.View""", TREE + """
 /// Belongs to a binding, and makes a change when that ends.
 class Ending {
-	Function<void()> change;
-	public Ending(Function<void()> change) { self.change = change; }
+	@ui Function<void()> change;
+	public Ending(@ui Function<void()> change) { self.change = change; }
 	~Ending() {
 		try {
-			Function<void()> call = self.change;
+			@ui Function<void()> call = self.change;
 			call();
 		} catch (IError error) {}
 	}
 }
-void follow(Bindings bindings, ViewTree tree, Handle<View> node, Function<void()> change) {
+void follow(Bindings bindings, ViewTree tree, Handle<View> node, @ui Function<void()> change) {
 	Ending ending = Ending(change);
 	tree.attachBinding(node, bindings.add(() => { Ending same = ending; }));
 }
@@ -113,7 +113,7 @@ void main() {
 		tree.appendChild(box, leaf);
 		tree.appendChild(inner, deep);
 		Places.changed = 0;
-		Function<void()> change = () => {
+		@ui Function<void()> change = () => {
 			Places.changed += 1;
 			add(tree, f"late {Places.changed}");
 		};
@@ -153,7 +153,7 @@ void step(Commands commands, Done done) {
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	Commands commands = Commands();
 	Done done = Done();
-	Function<void()> change = () => { commands.transaction("inner", () => { step(commands, done); }); };
+	@ui Function<void()> change = () => { commands.transaction("inner", () => { step(commands, done); }); };
 	if (what == 1) { change = () => { step(commands, done); }; }
 	if (what == 2) { change = () => { commands.undo(); }; }
 	if (what == 3) { change = () => { commands.redo(); }; }
@@ -228,12 +228,12 @@ class Recorder implements IUIBackend {
 	public Set<Handle<View>> nodes = Set<Handle<View>>();
 	public i64 calls = 0;
 	public i64 at = -1;
-	public Function<void()> inside = () => {};
+	public @ui Function<void()> inside = () => {};
 	public Recorder() {}
 	void count() {
 		self.calls += 1;
 		if (self.calls == self.at) {
-			Function<void()> now = self.inside;
+			@ui Function<void()> now = self.inside;
 			now();
 		}
 	}
@@ -255,7 +255,7 @@ class Recorder implements IUIBackend {
 		self.parents.remove(child);
 		self.count();
 	}
-	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {

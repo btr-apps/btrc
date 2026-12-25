@@ -369,6 +369,42 @@ void main() {
 }
 """)
 
+    def test_driver_commands_can_report_stalls_without_owning_the_watchdog(self):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "telemetry"}}
+        with _socket_dir() as folder:
+            lines = self._run("""import Library.Core.Concurrency.MainQueue;
+import Library.System.Symbols;
+import Library.Testing.UI.UIDriver;
+import Library.Testing.UIWatchdog;
+import Library.UI.Tree.Session;
+
+i32 main(Vector<string> args) {
+	UISession session = UISession.headless(64, 64, 120.0);
+	try {
+		UIWatchdog dog = UIWatchdog(10, 100000);
+		try {
+			UIDriver driver = UIDriver.bind(args[1], session, watchdog = dog);
+			try {
+				dog.beatAt(1000000, 7, instructionAddress = 0x5000);
+				dog.beatAt(21000000, 8);
+				dog.symbolResolver = SymbolResolver.fromSymbols([SymbolEntry("paint", 0x5000, 64, true)]);
+				string answer = "";
+				driver.answer(args[2], (reply) => { answer = reply; });
+				while (answer == "") { MainThread.waitForValues(1000000000); }
+				Console.print(answer);
+			} finally { driver.close(); }
+			Console.print(dog.isClosed);
+		} finally { dog.close(); }
+	} finally { session.close(); }
+	return 0;
+}
+""", args=[str(Path(folder) / "w.sock"), json.dumps(request)])
+        report = json.loads(lines[0])["result"]["structuredContent"]["watchdog"]
+        self.assertEqual(report["stall_count"], 1)
+        self.assertEqual(report["events"][0]["frame"], 7)
+        self.assertEqual(report["events"][0]["symbol"], "paint")
+        self.assertEqual(lines[1], "false")
+
     def test_driver_answers_mcp_and_cross_target_web_c11(self):
         with _socket_dir() as folder:
             lines = self._run("""import Library.Geometry.Rect;

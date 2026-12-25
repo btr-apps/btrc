@@ -569,6 +569,21 @@ void main() {
 }
 """)
 
+    MENU_CHANGES = """
+void main() {
+	Count wrong = Count();
+	bool failedEach = true;
+	for (i64 size = 0; size < 3; size += 1) {
+		for (i64 again = 0; again < 2; again += 1) {
+			i64 at = 1;
+			while (isFailing(size, at, again, wrong)) { at += 1; }
+			failedEach = failedEach && at > 1;
+		}
+	}
+	Console.print(f"failed {failedEach}, wrong {wrong.count}");
+}
+"""
+
     @(live_session if sys.platform == "darwin" else lambda test: test)
     def test_a_menu_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "Commands UI", "Commands.Command Commands.Commands UI.Services.Menu", """
@@ -599,13 +614,17 @@ class Holder {
 	/// Whether the menu has the commands of `of(name, size)` and no others, and the lines between their sections.
 	public bool has(string name, i64 size) {
 		bool isRight = self.menu.itemCount == Math.max(0, size * 3 - 1);
+		for (i64 row = 0; row < self.menu.itemCount; row += 1) {
+			isRight = isRight && self.menu.isSeparatorAt(row) == (row % 3 == 2);
+		}
 		for other in ["old", "new"] {
 			for (i64 index = 0; index < 4; index += 1) {
 				for kind in ["item", "other"] {
 					string id = f"{other} {kind} {index}";
 					self.chosen.clear();
 					bool isThere = self.menu.triggerItem(id);
-					isRight = isRight && isThere == (other == name && index < size) && self.chosen.length == (isThere ? 1 : 0);
+					isRight = isRight && isThere == (other == name && index < size)
+						&& (isThere ? self.chosen.length == 1 && self.chosen[0] == id : self.chosen.isEmpty);
 				}
 			}
 		}
@@ -632,18 +651,7 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	wrong.count += isRight && holder.menu.isClosed ? 0 : 1;
 	return hasFailed;
 }
-void main() {
-	Count wrong = Count();
-	i64 failures = 0;
-	for (i64 size = 0; size < 3; size += 1) {
-		for (i64 again = 0; again < 2; again += 1) {
-			i64 at = 1;
-			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
-		}
-	}
-	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
-}
-""")
+""" + self.MENU_CHANGES)
 
     @(live_session if sys.platform == "darwin" else lambda test: test)
     def test_a_menu_bar_that_has_no_room(self):
@@ -662,23 +670,26 @@ class Holder {
 	}
 	~Holder() { self.bar.close(); }
 	/// Adds a menu with a command in it, and one in a menu in it.
-	public void add(i64 index) {
+	public void add(i64 index, bool onBar = true) {
 		Vector<string> chosen = self.chosen;
 		for path in [f"Menu {index}", f"Menu {index}/More"] {
-			self.commands.action(path, "Item", () => { chosen.push(path); }, "Cmd+K", path);
+			self.commands.action(path, "Item", () => { chosen.push(path); }, "Cmd+K", onBar ? path : "");
 		}
 	}
-	/// Takes the two commands of a menu away.
-	public void take(i64 index) {
+	/// Keep both commands enabled off the bar until the last check. A stale submenu could still run one.
+	public void take(i64 index, bool keepEnabled = true) {
 		for path in [f"Menu {index}", f"Menu {index}/More"] { self.commands.unregister(path); }
+		if (keepEnabled) { self.add(index, false); }
 	}
-	/// Whether the bar has `size` menus, and all their commands can be chosen.
-	public bool has(i64 size) {
-		bool isRight = self.bar.menuCount == size;
-		for (i64 index = 0; index < size; index += 1) {
+	/// Only the menus from `first` up to `end` and their children should respond.
+	public bool has(i64 first, i64 end) {
+		bool isRight = self.bar.menuCount == end - first;
+		for (i64 index = 0; index < end; index += 1) {
 			for path in [f"Menu {index}", f"Menu {index}/More"] {
 				self.chosen.clear();
-				isRight = isRight && self.bar.triggerItem(path) && self.chosen.length == 1;
+				bool ran = self.bar.triggerItem(path);
+				isRight = isRight && self.commands.isEnabled(path) && ran == (index >= first)
+					&& (ran ? self.chosen.length == 1 && self.chosen[0] == path : self.chosen.isEmpty);
 			}
 		}
 		return isRight;
@@ -697,32 +708,40 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	failAt(0);
 	bool isRight = holder.bar.menuCount == (hasFailed ? size : size + 1);
 	holder.bar.update();
-	isRight = isRight && holder.has(size + 1);
+	isRight = isRight && holder.has(0, size + 1);
 	// The first menu goes and another one comes, then all go.
 	holder.take(0);
 	holder.add(size + 1);
 	holder.bar.update();
-	isRight = isRight && holder.bar.menuCount == size + 1 && !holder.bar.triggerItem("Menu 0");
-	isRight = isRight && holder.bar.triggerItem(f"Menu {size + 1}/More");
+	isRight = isRight && holder.has(1, size + 2);
 	for (i64 index = 1; index < size + 2; index += 1) { holder.take(index); }
 	holder.bar.update();
-	isRight = isRight && holder.bar.menuCount == 0 && !holder.bar.triggerItem(f"Menu {size + 1}");
+	isRight = isRight && holder.has(size + 2, size + 2);
+	for (i64 index = 0; index < size + 2; index += 1) { holder.take(index, false); }
+	holder.bar.update();
+	isRight = isRight && holder.bar.menuCount == 0 && !holder.bar.triggerItem(f"Menu {size + 1}") && !holder.bar.triggerItem(f"Menu {size + 1}/More");
 	holder.bar.close();
 	wrong.count += isRight && holder.bar.isClosed ? 0 : 1;
 	return hasFailed;
 }
+""" + self.MENU_CHANGES)
+
+    INPUT_CHANGES = """
 void main() {
 	Count wrong = Count();
-	i64 failures = 0;
-	for (i64 size = 0; size < 3; size += 1) {
-		for (i64 again = 0; again < 2; again += 1) {
+	bool failedEach = true;
+	for (i64 again = 0; again < 3; again += 1) {
+		// Registering an action can use spare room. Each pass must also run out of room.
+		bool failed = false;
+		for (i64 size = 0; size < 40; size += 1) {
 			i64 at = 1;
-			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+			while (isFailing(size, at, again, wrong)) { at += 1; failed = true; }
 		}
+		failedEach = failedEach && failed;
 	}
-	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+	Console.print(f"failed {failedEach}, wrong {wrong.count}");
 }
-""")
+"""
 
     def test_an_input_map_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "Game", "Game.InputMap", """
@@ -748,18 +767,7 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	wrong.count += isRight && input.actionCount == size + 1 ? 0 : 1;
 	return hasFailed;
 }
-void main() {
-	Count wrong = Count();
-	i64 failures = 0;
-	for (i64 again = 0; again < 3; again += 1) {
-		for (i64 size = 0; size < 40; size += 1) {
-			i64 at = 1;
-			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
-		}
-	}
-	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
-}
-""")
+""" + self.INPUT_CHANGES)
 
     def test_a_binding_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "Game", "Game.InputMap", """
@@ -789,18 +797,7 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	wrong.count += isRight ? 0 : 1;
 	return hasFailed;
 }
-void main() {
-	Count wrong = Count();
-	i64 failures = 0;
-	for (i64 again = 0; again < 3; again += 1) {
-		for (i64 size = 0; size < 40; size += 1) {
-			i64 at = 1;
-			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
-		}
-	}
-	Console.print(f"failed {failures > 20}, wrong {wrong.count}");
-}
-""")
+""" + self.INPUT_CHANGES)
 
     def test_views_that_have_no_room(self):
         self.prints(["failed true, wrong 0"], "Geometry UI", VIEW_IMPORTS, VIEWS + """
@@ -848,18 +845,29 @@ bool isFailingToSet(i64 kind, bool isFirst, i64 at, i64 again, Count wrong) {
 }
 void main() {
 	Count wrong = Count();
-	i64 failures = 0;
+	bool failedEach = true;
 	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
 		for (i64 again = 0; again < 2; again += 1) {
 			i64 at = 1;
-			while (isFailingToMake(kind, at, again, wrong)) { at += 1; failures += 1; }
-			for isFirst in [false, true] {
-				at = 1;
-				while (isFailingToSet(kind, isFirst, at, again, wrong)) { at += 1; failures += 1; }
+			string step = "mount";
+			try {
+				while (isFailingToMake(kind, at, again, wrong)) { at += 1; }
+				failedEach = failedEach && at > 1;
+				for isFirst in [false, true] {
+					step = isFirst ? "first items" : "replace items";
+					at = 1;
+					while (isFailingToSet(kind, isFirst, at, again, wrong)) { at += 1; }
+					// The first items need slots. Replacements can reuse them.
+					if (isFirst) { failedEach = failedEach && at > 1; }
+				}
+			} catch (OutOfMemory error) {
+				failAt(0);
+				Console.print(f"unexpected failure during {step}, view {kind}, storage {at}, again {again}");
+				throw error;
 			}
 		}
 	}
-	Console.print(f"failed {failures > 500}, wrong {wrong.count}");
+	Console.print(f"failed {failedEach}, wrong {wrong.count}");
 }
 """)
 
@@ -895,16 +903,17 @@ bool isFailing(i64 kind, i64 what, i64 at, i64 again, Count wrong) {
 }
 void main() {
 	Count wrong = Count();
-	i64 failures = 0;
+	bool failedEach = true;
 	for (i64 again = 0; again < 3; again += 1) {
 		for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
 			for (i64 what = 0; what < 4; what += 1) {
 				i64 at = 1;
-				while (isFailing(kind, what, at, again, wrong)) { at += 1; failures += 1; }
+				while (isFailing(kind, what, at, again, wrong)) { at += 1; }
+				if (what == 0) { failedEach = failedEach && at > 1; }
 			}
 		}
 	}
-	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+	Console.print(f"failed {failedEach}, wrong {wrong.count}");
 }
 """)
 
