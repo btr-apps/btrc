@@ -113,7 +113,7 @@ class Handover(ClosesFlow):
             self.checker.taken.add(self.read)
 
     def is_guard(self, name: str | None) -> bool:
-        return bool(name) and any(each.get("exclusive") == "self" for each in functions(
+        return bool(name) and self.read is None and any(each.get("exclusive") == "self" for each in functions(
             self.checker.types[self.groups.present(name)]))
 
     def refuse(self, word: Word, text: str) -> None:
@@ -123,7 +123,7 @@ class Handover(ClosesFlow):
         return False
 
     def check_alive(self, env: dict[Local, int], loc: Local, word: Word) -> None:
-        if env.get(loc) == CLOSED and not self.is_guard(loc.type):
+        if env.get(loc) == CLOSED and (loc in self.why or not self.is_guard(loc.type)):
             self.again = True
             if self.read is None:
                 raise CheckError(word, CODE, f"{f"'{loc.text}'" if loc.token >= 0 else 'this'} {self.why[loc]}")
@@ -212,8 +212,7 @@ class Handover(ClosesFlow):
         inside = every(items)
         new = {each for node in inside for each in node.values if isinstance(each, Local)} - {
             *(env or ()), *(each for node in inside for each in declared(node))}
-        after = None if env is None else super().stmts(items, env | {
-            each: STORED for each in new if not self.is_guard(each.type)}, word)
+        after = None if env is None else super().stmts(items, env | dict.fromkeys(new, STORED), word)
         return after and self.within(after, env)
 
     def stmt(self, node: Core, env: dict[Local, int], owned: list[Local]) -> dict[Local, int] | None:

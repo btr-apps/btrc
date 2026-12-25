@@ -614,6 +614,22 @@ class Exclusive(Programs):
             Console.print(names.count());
             Console.print(names.text().length);""", before=without_wrong(GUARDED))
 
+    def test_a_guard_that_was_handed_over_ends_there_unless_it_is_used_again(self):
+        self.prints(["true", "3", "4"], """
+            Mutex<Vector<i64>> mutex = Mutex<Vector<i64>>([]);
+            MutexGuard<Vector<i64>> guard = mutex.lock();
+            finish(guard);
+            Console.print(mutex.tryLock() != null);
+            MutexGuard<Vector<i64>> again = mutex.lock();
+            finish(again);
+            again.value.push(2);
+            Console.print(again.value.length);
+            again.value.push(3);
+            Console.print(again.value.length);""", before="""
+import Library.Core.Concurrency.Mutex;
+void finish(@exclusive MutexGuard<Vector<i64>> guard) { guard.value.push(1); }
+""")
+
     def test_a_copy_of_numbers_leads_nowhere(self):
         """What a call is given can lead to each other afterwards, unless none of it has a place for an object."""
         self.refuses_wrong(COPIES)
