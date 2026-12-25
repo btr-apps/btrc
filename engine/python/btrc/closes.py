@@ -8,7 +8,7 @@ from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, Word
 
-CLOSED, STORED, ABSENT, OPEN, MAYBE = range(5)
+CLOSED, STORED, ABSENT, OPEN, MAYBE, LENT = range(6)  # LENT: open, in a closure that only runs before that ends
 UNCLOSED = (OPEN, MAYBE)
 
 
@@ -27,6 +27,8 @@ class ClosesFlow:
 
     def __init__(self, checker, closes_params: list[Local], info_fn, tag: str):
         self.checker, self.closes_params, self.info_fn, self.tag = checker, closes_params, info_fn, tag
+        self.declaration: Core | None = None
+        self.receivers = cache(lambda: releases.receivers(checker, self.declaration))
         self.info = cache(lambda name: info_fn(checker, name) if name else (False, False))
         self.handlers: list[dict] = []
         self.loops: list[dict] = []
@@ -65,13 +67,18 @@ class ClosesFlow:
         if (st := env.get(loc)) in (CLOSED, MAYBE):
             self.refuse(word, f"'{loc.text}' {'may already be' if st == MAYBE else 'was already'} closed")
 
+    def check_own(self, env: dict[Local, int], loc: Local, word: Word) -> None:
+        if env.get(loc) == LENT:
+            self.refuse(word, f"'{loc.text}' is closed by the code that this closure is in")
+
     def check_kept(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
         """A lambda and a @weak variable take no obligation, and could close the object a second time."""
         self.check_alive(env, loc, word)
-        if env.get(loc) in UNCLOSED:
+        if env.get(loc) in (*UNCLOSED, LENT):
             self.refuse(word, f"'{loc.text}' must be closed here, not captured while open")
 
     def run(self, declaration: Core) -> None:
+        self.declaration = declaration
         body_node = next((n for n in every(declaration) if n.feature.callable != "statements"
                           and marked(n, "body", "code") is not None), None)
         if body_node is None:
@@ -225,10 +232,22 @@ class ClosesFlow:
     def expr(self, node: Core, env: dict[Local, int], consume) -> int | None:
         feat = node.feature
         if feat.callable == "statements" and node.closure is not None:
+            lent = {}
             for cap in node.closure["captures"]:
-                self.check_kept(env, cap.source or cap, node.word)
+                loc, given = cap.source or cap, None
+                if env.get(loc) in (*UNCLOSED, LENT) and not (
+                        cap.boxed or cap.weak or self.checker.language.box_effects <= node.closure["forbids"]):
+                    given = self.receivers()(node)
+                for call, at in given or ():
+                    self.checker.lent.append((call, at, node.word, f"'{loc.text}' must be closed here, but "
+                                              f"'{releases.called(call)['name']}' can keep the closure that has it"))
+                if given is None:
+                    self.check_kept(env, loc, node.word)
+                else:
+                    lent[loc] = LENT
             inner = ClosesFlow(self.checker, [], self.info_fn, self.tag)
-            if (after := inner.stmt(marked(node, "body"), {}, [])) is not None:
+            inner.declaration = self.declaration
+            if (after := inner.stmt(marked(node, "body"), lent, [])) is not None:
                 inner.ensure_closed(after, list(after), node.word, " before leaving this closure")
             return STORED
         if feat.generated == "temporary":
@@ -267,6 +286,8 @@ class ClosesFlow:
             loc = node.values[0]
             self.check_alive(env, loc, node.word)
             state = env.get(loc, STORED)
+            if consume:
+                self.check_own(env, loc, node.word)
             if state == OPEN and consume in ("close", "transfer", "store"):
                 env[loc] = STORED if consume == "store" else CLOSED
                 return OPEN if consume == "transfer" else env[loc]
@@ -300,6 +321,7 @@ class ClosesFlow:
                     self.refuse(node.word, f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
             elif loc in env:
                 self.check_alive(env, loc, node.word)
+                self.check_own(env, loc, node.word)
                 env[loc] = CLOSED
         self.did(node, env)
         if self.may_throw(node):
