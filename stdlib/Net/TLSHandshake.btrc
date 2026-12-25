@@ -487,12 +487,7 @@ class TLSServerHandshake extends TLSHandshake {
 
 	/// This side's share for `group`, and the secret it gives together with `clientShare`.
 	private static (MemoryRange<u8>, MemoryRange<u8>) agree(TLSNamedGroup group, const MemoryRange<u8> clientShare) {
-		ECDHEKeyExchange kex = ECDHEKeyExchange.generate(group);
-		try {
-			return (kex.publicKey(), kex.decapsulate(clientShare));
-		} finally {
-			kex.close();
-		}
+		return ECDHEKeyExchange.encapsulate(group, clientShare);
 	}
 
 	private void complete(ParsedClientHello hello, const MemoryRange<u8> clientShare) {

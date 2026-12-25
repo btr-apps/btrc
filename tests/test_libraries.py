@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import real_headers
 from btrc import conventions, loader, templates
 from btrc.build import build
 from manifests import manifest, tables
@@ -44,7 +45,7 @@ symbols = ["shape_area", "shape_count"]
 
 [[native.libraries]]
 """
-ZIG = '#!/bin/sh\nexec zig cc -target {system} "$@"\n'
+ZIG = str((real_headers.zig() or [""])[0])
 
 
 class Libraries(unittest.TestCase):
@@ -128,7 +129,7 @@ class Libraries(unittest.TestCase):
             self.assertEqual([Path(path).name for path in result.outputs], outputs)
             self.assertEqual((Path(result.executable).parent / SHARED).exists(), bool(outputs))
 
-    @unittest.skipUnless(shutil.which("zig"), "needs zig, as a C compiler for other systems")
+    @unittest.skipUnless(ZIG, "needs zig, as a C compiler for other systems")
     def test_zig_links_it_for_other_systems(self):
         # Each linker looks for a library in its own way, so this machine's own says nothing about the others.
         for system, target, shared, flags in (
@@ -136,11 +137,11 @@ class Libraries(unittest.TestCase):
                 ("x86_64-linux-musl", "linux", "libshapes.so.2", ["-Wl,-soname,libshapes.so.2"]),
                 ("x86_64-windows-gnu", "windows", "shapes.dll", [])):
             compiler = self.root / system
-            compiler.write_text(ZIG.format(system=system))
+            compiler.write_text(f'#!/bin/sh\nexec {ZIG} cc -target {system} "$@"\n')
             compiler.chmod(0o755)
             for name in ("libshapes.a", shared):
                 with self.subTest(system=system, name=name), mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
-                    made = self.library(name, *flags, cc=str(compiler), ar=("zig", "ar"))
+                    made = self.library(name, *flags, cc=str(compiler), ar=(ZIG, "ar"))
                     shutil.copy(made, self.package / "native")
                     result = self.build(f'file = "native/{name}"\n', target=target)
                     self.assertEqual(result.diagnostics, [])

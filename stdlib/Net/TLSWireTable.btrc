@@ -12,8 +12,8 @@ public enum TLSHandshakeType : u8 { ClientHello = 1, ServerHello = 2, NewSession
 /// The cipher suites that TLS offers and takes (RFC 8446, B.4).
 public enum TLSCipherSuite : u16 { Aes128GcmSha256 = 0x1301, Aes256GcmSha384 = 0x1302, ChaCha20Poly1305Sha256 = 0x1303 }
 
-/// The groups for the key exchange (RFC 8446, 4.2.7).
-public enum TLSNamedGroup : u16 { Secp256r1 = 0x0017, Secp384r1 = 0x0018, X25519 = 0x001D }
+/// The groups for the key exchange (RFC 8446, 4.2.7; hybrid ML-KEM per draft-ietf-tls-ecdhe-mlkem).
+public enum TLSNamedGroup : u16 { Secp256r1 = 0x0017, Secp384r1 = 0x0018, X25519 = 0x001D, X25519MLKEM768 = 0x11EC }
 
 /// The signature schemes (RFC 8446, 4.2.3).
 public enum TLSSignatureScheme : u16 { RsaPkcs1Sha256 = 0x0401, EcdsaSecp256r1Sha256 = 0x0403, RsaPkcs1Sha384 = 0x0501, EcdsaSecp384r1Sha384 = 0x0503, RsaPkcs1Sha512 = 0x0601, RsaPssRsaeSha256 = 0x0804, RsaPssRsaeSha384 = 0x0805, RsaPssRsaeSha512 = 0x0806, Ed25519 = 0x0807, RsaPssPssSha256 = 0x0809, RsaPssPssSha384 = 0x080A, RsaPssPssSha512 = 0x080B }
@@ -61,7 +61,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 	}
 }
 
-/// The group's name in RFC 8446.
+/// The group's name in RFC 8446 / IANA TLS Supported Groups.
 @noThrow public string tlsNamedGroupName(TLSNamedGroup group) {
 	switch (group) {
 		case TLSNamedGroup.Secp256r1:
@@ -70,10 +70,12 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 			return "secp384r1";
 		case TLSNamedGroup.X25519:
 			return "x25519";
+		case TLSNamedGroup.X25519MLKEM768:
+			return "X25519MLKEM768";
 	}
 }
 
-/// How long a public key of the group is in a key share: a point uncompressed, or 32 bytes for X25519 (RFC 8446, 4.2.8.2).
+/// How long a client key share of the group is: an uncompressed point, 32 bytes for X25519, or `1184 + 32` for `X25519MLKEM768`.
 @inline @realtime @range(min = 1) i64 tlsNamedGroupPublicKeyBytes(TLSNamedGroup group) {
 	switch (group) {
 		case TLSNamedGroup.Secp256r1:
@@ -82,7 +84,14 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 			return 97;
 		case TLSNamedGroup.X25519:
 			return 32;
+		case TLSNamedGroup.X25519MLKEM768:
+			return 1216;
 	}
+}
+
+/// How long a server key share of the group is: equal to the client share for ECDHE, or `1088 + 32` for `X25519MLKEM768`.
+@inline @realtime @range(min = 1) i64 tlsNamedGroupServerShareBytes(TLSNamedGroup group) {
+	return group == TLSNamedGroup.X25519MLKEM768 ? 1120 : tlsNamedGroupPublicKeyBytes(group);
 }
 
 /// Whether a handshake may be signed with it. RSA with PKCS #1 v1.5 is for certificates only (RFC 8446, 4.2.3).

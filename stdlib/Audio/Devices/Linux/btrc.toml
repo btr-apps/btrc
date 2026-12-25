@@ -8,15 +8,9 @@ stdlib = ["Library.Core"]
 
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawLinuxClock"
-os = ["linux", "android"]
+os = ["android"]
 sdk-header = ["time.h"]
-symbols = ["clock_gettime", "CLOCK_MONOTONIC"]
-
-# "The following functions are async-signal-safe": signal-safety(7) lists it, and POSIX asks it of every system.
-[native.bindings.overrides.clock_gettime]
-status = "none"
-realtime = true
-parameters = { arg1 = "out" }
+symbols = ["CLOCK_MONOTONIC"]
 
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawLinuxThreads"
