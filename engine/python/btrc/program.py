@@ -216,7 +216,7 @@ class Program(Embedded, EffectQueries, Stages):
         external declarations and generic instances before the module's own definitions."""
         [table] = yield [("table",)]
         diags, deferred = [], []
-        extra = yield from self.uses("check", [use for each in made for use in each["uses"]], {*seen})
+        extra = yield from self.all_used("check", [use for each in made for use in each["uses"]], {*seen})
         for (other, label, n, *_), each in extra.items():
             if each and each["diagnostics"]:
                 path = table["names"][other]
@@ -253,7 +253,7 @@ class Program(Embedded, EffectQueries, Stages):
             unused = [entry for entry, kept in zip(entries, live) if not kept]
             wanted |= {tuple(entry[1]) for entry, kept in zip(entries, live) if kept}
             absent = [lines for _, _, lines in unused]
-        forward += (yield from self.uses("forward", wanted, seen)).values()  # and what those need in turn
+        forward += (yield from self.all_used("forward", wanted, seen)).values()  # and what those need in turn
         if None in forward:
             return None
         return (yield from self.answered(self.render_module(module, made, forward, absent)))

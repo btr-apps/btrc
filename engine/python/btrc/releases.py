@@ -47,11 +47,12 @@ def field(node: Core) -> tuple[Core | None, str]:
     return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
-def field_of(types: Types, place: Core) -> tuple[str, Sequence]:
-    """The name of the field that a place is, and what its type declares of it. Nothing if it is no field of a value."""
+def field_of(types: Types, place: Core) -> tuple[str, Sequence, str]:
+    """The name of the field that a place is, what its type declares of it, and which type that is. Nothing if it is no
+    field of a value."""
     value, name = field(place)
     owners = types.chain(value.type) if isinstance(value, Core) else ()
-    return name, next((each.fields[name] for each in owners if name in each.fields), ())
+    return name, *next(((each.fields[name], each.name) for each in owners if name in each.fields), ((), ""))
 
 
 def is_weak_expr(types: Types, core) -> bool:
@@ -231,7 +232,7 @@ def flows(types: Types, node: Core) -> list[tuple[str, str]]:
 
 def unset(types: Types, place: Core) -> str | None:
     """The field that a place is, if the field has no value until a constructor sets it."""
-    name, declared = field_of(types, place)
+    name, declared, _ = field_of(types, place)
     return name if declared and declared[2] else None
 
 

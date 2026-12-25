@@ -3,7 +3,7 @@
 from functools import cache, partial, reduce
 
 from . import flow_analysis, releases
-from .flow_analysis import every, marked, steps
+from .flow_analysis import marked, steps
 from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, Word
@@ -77,8 +77,7 @@ class ClosesFlow:
 
     def run(self, declaration: Core) -> None:
         self.declaration = declaration
-        body_node = next((n for n in every(declaration) if n.feature.callable != "statements"
-                          and marked(n, "body", "code") is not None), None)
+        body_node = flow_analysis.within(declaration, lambda each: each.has("body") and each.takes == "code")
         if body_node is None:
             return
         after = self.stmts(marked(body_node, "body"), dict.fromkeys(self.closes_params, OPEN), body_node.word)

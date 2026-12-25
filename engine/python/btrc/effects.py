@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
 from . import changes, groups, layout, releases, sharing
-from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable
+from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable, within
 from .inference import Core
 from .loader import split
 from .reader import PLACE
@@ -47,9 +47,7 @@ def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
         value, name = releases.field(place)
         if name and (place is not last or not place.type or releases.inside(types[place.type])
                      or not changes.number(types, place.type)):
-            owner = next((each.name for each in (types.chain(value.type) if isinstance(value, Core) else ())
-                          if name in each.fields), "")
-            names.add(f"{split(owner)[0]}.{name}")
+            names.add(f"{split(releases.field_of(types, place)[2])[0]}.{name}")
         elif not name and layout.projected(types, place) is not None or place.feature.otherwise:
             names.add("[]")
         place = through and value or layout.projected(types, place)
@@ -108,11 +106,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
     decl_name = decl_word.text or own["name"]
-    inner = declaration
-    while "Function" not in inner.feature.declares and inner.values and (nxt := next(
-            (v for p, v in zip(inner.feature.parameters, inner.values)
-             if isinstance(v, Core) and p.kind == inner.feature.kind), None)) is not None:
-        inner = nxt
+    inner = within(declaration, lambda each: each.has("declares") and each.takes == "Function") or declaration
     self_eff, self_forb = set(inner.feature.effects), list(inner.feature.forbids)
     for eff in own_effects:
         if (forbid := matching_forbid(own_forbids, eff)) is not None and (

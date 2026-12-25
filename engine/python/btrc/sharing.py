@@ -7,7 +7,7 @@ from functools import cache
 from typing import Any
 
 from . import exclusive, releases
-from .flow_analysis import declared, every, in_order, marked, variable
+from .flow_analysis import declared, every, in_order, marked, variable, within
 from .inference import Core
 from .loader import VALUE, split
 from .symbol_table import Local, TypeParameter, UserType
@@ -57,7 +57,7 @@ def waits(language, function: dict) -> bool:
 def alone(checker, declaration: Core) -> Local | None:
     """The object that a constructor makes, which no other thread has yet, or that a destructor ends, which none has any
     more. A destructor declares nothing."""
-    body = next((each for each in every(declaration) if any(one.has("body") for one in each.feature.parameters)), None)
+    body = within(declaration, lambda parameter: parameter.has("body"))
     return checker.object if checker.table.own.get("constructor") or body and not body.feature.declares else None
 
 
@@ -110,12 +110,10 @@ def receiver(node) -> Core | None:
                  if parameter.takes == "value" and isinstance(value, Core)), None) if isinstance(node, Core) else None
 
 
-def field_of(types, node: Core) -> tuple[UserType, str] | None:
+def field_of(types, node: Core) -> tuple[str, str] | None:
     """The type that declares the field of an object that a node is, and the name of the field."""
-    name, declared = releases.field_of(types, node)
-    if not declared or not types[(value := receiver(node)).type].heap:
-        return None
-    return next(each for each in reversed(types.chain(value.type)) if name in each.fields), name
+    name, _, owner = releases.field_of(types, node)
+    return (owner, name) if owner and types[receiver(node).type].heap else None
 
 
 class Fields:
@@ -139,7 +137,7 @@ class Fields:
         """The type that declares the field of an object that a node is, its name, and the types of what is in it."""
         if (found := field_of(self.types, node)) is None:
             return None
-        return self.release(found[0].name), found[1], (*[GIVEN] * self.open(node.type), *(
+        return self.release(found[0]), found[1], (*[GIVEN] * self.open(node.type), *(
             SENT if self.sent(each) else self.release(each) for each in releases.objects(self.types, node.type)
             if each not in self.checker.language.texts))
 

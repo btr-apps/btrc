@@ -68,7 +68,7 @@ class Embedded:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 
-    def uses(self, query: str, wanted: Iterable[Iterable], seen: set[tuple]):
+    def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple]):
         """The answers to a query for all that some code uses, and for what that uses in turn, by use. `seen` is what
         to leave out, and gets what is found."""
         [table], found = (yield [("table",)]), {}
@@ -87,7 +87,7 @@ class Embedded:
         every = [(entry, (table["modules"][path], label, n))
                  for path, each in zip(modules, listed) for label, n, entry in each]
         seen: set[tuple] = set()  # of the entry point, or of everything in a library, which has none
-        yield from self.uses("check", {key for entry, key in every if entry} or {key for _, key in every}, seen)
+        yield from self.all_used("check", {key for entry, key in every if entry} or {key for _, key in every}, seen)
         return [list(key) for key in sorted({key[:3] for key in seen})]  # a generic function without its types
 
     def reached(self):

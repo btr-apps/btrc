@@ -89,7 +89,7 @@ class Captures:
         while isinstance(value, Core) and value.feature.callable not in ("statements", "bound"):
             if not value.values:
                 return None, fields
-            name, declared = releases.field_of(self.types, value)
+            name, declared, _ = releases.field_of(self.types, value)
             if variable(value, True) is not None:
                 value = variable(value, True)
             elif declared and not releases.is_weak_expr(self.types, value):
