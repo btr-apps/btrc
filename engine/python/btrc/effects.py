@@ -92,6 +92,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         known = all(each in types and not isinstance(types[each], TypeParameter) for each in given)
         return module, label, n, caught, *(given if known else ())
 
+    def concrete(name: str) -> bool:
+        type = types[name]
+        return not isinstance(type, TypeParameter) and all(map(concrete, releases.arguments(type)))
+
     def release(name: str) -> tuple:
         type = types[name]
         return target(type.module, f"{type.word}#", 0, type.arguments.values()) if isinstance(type, UserType) else (
@@ -426,7 +430,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     receivers = cache(lambda: releases.receivers(checker, declaration))
     lends = [[at, [[callee(call, releases.called(call)), place] for call, place in found]]
              for each, at in closures.items() if (found := receivers()(each)) is not None]
-    under = {(release(to), release(each)) for to, each in moved}
+    # Only an instance can give an object of a generic class to an interface. The class without its
+    # arguments would add its destructor even when no instance makes this conversion.
+    under = {(release(to), release(each)) for to, each in moved
+             if not isinstance(types[each], UserType) or concrete(each)}
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
         nodes.append([own["name"] + "$", own["n"], {"calls": rows(ways)}])

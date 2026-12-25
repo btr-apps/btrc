@@ -336,7 +336,8 @@ class GraphReader {
 	}
 
 	/// The players go on in the plan of the next reader.
-	~GraphReader() {
+	/// The plan reader stays here until every node player is back in its atomic slot.
+	@send ~GraphReader() {
 		GraphPlan? kept = self.plans.takeKept();
 		if (kept != null) {
 			kept.leave();

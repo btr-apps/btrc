@@ -340,15 +340,15 @@ class FunctionEffectsAndRealtime(FunctionCase):
     def test_effect_subtyping_and_invariance(self):
         before = (
             "@realtime i64 rt(i64 x) { return x + 1; }\n\n"
-            "@noThrow i64 nt(i64 x) { return x + 2; }\n\n"
+            "@noThrow @alloc(none) i64 nt(i64 x) { return x + 2; }\n\n"
             "i64 plain(i64 x) { return x + 3; }\n\n"
             "i64 callPlain(Function<i64(i64)> f, i64 x) { return f(x); }\n\n"
             "@noThrow i64 callNoThrow(@noThrow Function<i64(i64)> f, i64 x) { return f(x); }\n\n"
             "i64 callOpt(Function<i64(i64)>? f, i64 x) { return f != null ? f(x) : 0; }\n\n"
         )
         self.prints(
-            ["11", "11", "12", "13", "11"],
-            "Console.print(callNoThrow(rt, 10));",
+            ["12", "11", "12", "13", "11"],
+            "Console.print(callNoThrow(nt, 10));",
             "Console.print(callPlain(rt, 10));",
             "Console.print(callPlain(nt, 10));",
             "Console.print(callPlain(plain, 10));",
@@ -356,6 +356,12 @@ class FunctionEffectsAndRealtime(FunctionCase):
             "Console.print(callOpt(optRt, 10));",
             before=before,
             corpus="Gallery",
+        )
+        # A realtime callback defers destruction to its caller. A noThrow callback gives no such warning.
+        self.reports(
+            "Program.btrc:14:28: error E0103: expected @noThrow Function<i64(i64)>, found @realtime Function<i64(i64)>",
+            "Console.print(callNoThrow(rt, 10));",
+            before=before, corpus="Gallery",
         )
         # Reversing effect subtyping or breaking Vector invariance is rejected with E0103.
         self.reports(
@@ -392,13 +398,13 @@ class FunctionEffectsAndRealtime(FunctionCase):
         self.reports(
             "Program.btrc:6:10: error E0136: '.' has effect 'allocates', forbidden here (allocates)",
             "Console.print(i64(0));",
-            before="class C {\n\t@realtime public i64 f() { return 1; }\n}\n\n"
+            before="public class C {\n\t@realtime public i64 f() { return 1; }\n}\n\n"
                    "@realtime public Function<i64()> bad(C c) {\n\treturn c.f;\n}\n\n",
             corpus="Gallery",
         )
         # Direct lambda passed to @realtime cannot print -> E0136.
         self.reports(
-            "Program.btrc:3:19: error E0136: 'Console.print' has effect 'blocks', forbidden here (blocks)",
+            "Program.btrc:3:19: error E0136: 'Console.print' has effect 'allocates', forbidden here (allocates)",
             "Console.print(i64(0));",
             before="void run(@realtime Function<i64(i64)> f) {}\n"
                    "void bad() {\n\trun((i64 x) => { Console.print(x); return x; });\n}\n\n",
@@ -593,7 +599,8 @@ class FunctionErrors(FunctionCase):
             corpus="Gallery",
         )
         self.reports(
-            "Program.btrc:1:7: error E0103: expected a value, found Function<i64()>",
+            "Program.btrc:1:27: error E0118: the value of a module's constant is made of numbers, texts, operators and other "
+            "constants",
             "Console.print(i64(0));",
             before="const Function<i64()> F = () => 1;\n\n",
             corpus="Gallery",

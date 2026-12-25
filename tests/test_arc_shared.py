@@ -72,7 +72,8 @@ class Box {
 	}
 }
 Function<void()> touches(Part part) { return () => part.touch(); }
-void fill(Box box, Ended ended) {
+// Only main fills the box. The worker waits for go until every part is in place.
+@send void fill(Box box, Ended ended) {
 	box.field = Part(ended, 0);
 	Inner inner = Inner();
 	box.inner = inner;

@@ -7,7 +7,7 @@
 //! 	Background<i64> total = Background(0);
 //! 	Run counting = total.run(() => {
 //! 		i64 sum = 0;
-//! 		for i in 0..1001 { sum += i; }
+//! 		for (i64 i = 1; i <= 1000; i += 1) { sum += i; }
 //! 		return sum;
 //! 	});
 //! 	Console.print(total.isRunning); // => true

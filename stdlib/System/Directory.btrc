@@ -25,17 +25,26 @@ public struct DirEntry {
 /// Each folder is opened by its whole path. So if something else puts a link in the place of a folder further up while the walk is
 /// beneath it, the walk goes on where that link leads.
 ///
-/// ```btrc compile-only
-/// import Library.System.Directory;
+/// ```btrc
+/// import Library.System.{Directory, Path};
 ///
 /// void main() {
-/// 	DirectoryWalk walk = DirectoryWalk("project");
-/// 	DirEntry? entry = walk.next();
-/// 	while (entry != null) {
-/// 		if (entry.name == ".git") {
-/// 			walk.skip();
+/// 	string project = Directory.makeTempDir();
+/// 	try {
+/// 		Directory.createAll(Path.joinAll([project, ".git", "objects"]));
+/// 		Directory.create(Path.join(project, "src"));
+/// 		DirectoryWalk walk = DirectoryWalk(project);
+/// 		DirEntry? entry = walk.next();
+/// 		while (entry != null) {
+/// 			if (entry.name == ".git") {
+/// 				walk.skip();
+/// 			} else {
+/// 				Console.print(entry.name); // => src
+/// 			}
+/// 			entry = walk.next();
 /// 		}
-/// 		entry = walk.next();
+/// 	} finally {
+/// 		Directory.removeAll(project);
 /// 	}
 /// }
 /// ```

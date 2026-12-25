@@ -186,6 +186,13 @@ def ends_one(types: Types, node: Core, declares: bool = False) -> bool:
     if (held := holder(types, node)) is not None and not releases.quiet(types, held[1].type):
         return True
     for each in releases.ended(types, node):
+        # An implicit conversion such as putting an object in an optional can keep a copy of a
+        # variable's reference. Ending the copy can't end what the variable still has.
+        if (isinstance(each, Core) and each.feature.annotation("coercion") and not each.feature.owns_result
+                and each.feature.parameters[0].has("retains")):
+            kept = variable(releases.source(types, each.values[0]))
+            if kept is not None and not (kept.boxed or kept.by_ref or kept.module):
+                continue
         made = each if isinstance(each, Core) else next(
             (releases.source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
              if parameter.has("retains") and isinstance(value, Core)), None)

@@ -49,7 +49,7 @@ class QueueItems<T> {
 /// An object is handed over with `push`, and the thread that takes it has it alone, so that it can change it:
 ///
 /// ```btrc
-/// import Library.Core.Concurrency.BlockingQueue;
+/// import Library.Core.Concurrency.{BlockingQueue, Task};
 ///
 /// void main() {
 /// 	BlockingQueue<Vector<i64>> lists = BlockingQueue<Vector<i64>>();

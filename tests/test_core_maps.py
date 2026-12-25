@@ -761,7 +761,7 @@ void run() {
         kinds = {
             "Map<i64, Item>": ("id", "map[id] = Item(id)", "map[id] = after(held, Item(id))", "Item? got = map[after(held, id)]"),
             "Set<Key>": ("Key(id, 7)", "map.add(Key(id, 7))", "map.add(after(held, Key(id, 7)))",
-                         "if (after(held, map).length > 0) { map[0]; }"),
+                         "Key? got = after(held, map).length > 0 ? map.get(0) : null"),
             "WeightedCache<i64, Item>": ("id", "map.put(id, Item(id))", "map.put(id, after(held, Item(id)))",
                                          "Item? got = map[after(held, id)]"),
         }

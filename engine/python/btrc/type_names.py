@@ -58,7 +58,7 @@ def constant(language: Language, node: list, leaf: Callable = name, context=None
             return f"{'-' * parameters[0].has('negative')}{number(text)}"
         return str(ord(unescape(text, "'"))) if kind == "Character" else (
             leaf(parts[0], context) if kind == "Variable" else "")
-    if len(parts) == 2 and parameters[1].kind == "Field":  # a constant of a type: `Filter.TAPS`
+    if len(parts) == 2 and parameters[1].kind == "Field" and parts[1][0] == LEAF:  # a constant of a type: `Filter.TAPS`
         owner = parts[0][4][0] if parts[0][0] == NODE and len(parts[0][4]) == 1 else parts[0]
         return leaf([LEAF, owner[1], f"{owner[2]}.{parts[1][2]}"], context) if owner[0] == LEAF else ""
     return ""

@@ -205,8 +205,8 @@ void main() {
         self.reports(BODY + """
 @realtime void at(Vector<Body> bodies, i64 i) { bodies[i].x = 1; }
 void main() {}
-""", ["Main.btrc:10:55: E0136: 'at' forbids 'throws', reached 'throws' via at > Vector.place",
-      "Main.btrc:10:55: E0136: 'at' forbids 'allocates', reached 'allocates' via at > Vector.place"])
+""", ["Main.btrc:10:55: E0136: 'at' forbids 'throws', reached 'throws' via at > Vector.place > throwOutside",
+      "Main.btrc:10:55: E0136: 'at' forbids 'allocates', reached 'allocates' via at > Vector.place > throwOutside"])
 
     def test_the_object_of_a_changed_element_lasts_until_the_change_is_done(self):
         """Also where a method, or the value that is stored, replaces the object or makes a list longer."""
@@ -240,7 +240,7 @@ void main() {
 	o.box.values[1] += more(o);
 	Console.print(f"values {o.box.values[0]} {o.box.values[1]} {o.box.values.length}");
 }
-""", ["list 11 11 0", GROWS, "push 3 1", "box 13 6", "array 0 7", "values 8 10 202"])
+""", ["list 11 11 0", GROWS, "push 3 1", "box 13 6", "array 7 0", "values 8 10 202"])
         self.prints("""class Note { public i64 id; public Note(i64 id) { self.id = id; } }
 struct Slot {
 	public i64 n = 0;
@@ -263,7 +263,7 @@ void main() {
 	o.box.slots[1].swap(o, 13);
 	Console.print(f"box {o.box.slots[1].n}");
 }
-""", ["array 7", "values 9", "box 6"])
+""", ["array 0", "values 6", "box 6"])
 
     def test_a_destructor_can_run_while_an_element_changes(self):
         """It clears or replaces the list where the new value or the method ends its object. Where a function value is made,
@@ -277,8 +277,6 @@ void main() {
             with self.subTest(act=act, change=change):
                 self.prints(LOST % (act, change), expected or ["1 0", ""])
 
-    # Today a task is refused only a method or a setter of an object that another thread has, and no assignment.
-    @unittest.expectedFailure
     def test_a_task_cannot_change_an_element_that_another_thread_has(self):
         for change in ("all[0] = Slot(2)", "all[0].id = 2", "all[0].add()", "box.slots[0] = Slot(2)", "box.slots[0].add()"):
             with self.subTest(change):
@@ -522,8 +520,7 @@ void main() {}
       "Main.btrc:15:48: E0121: this may have no value: call the method with `?.`"])
 
     def test_an_operand_that_changes_the_index_of_another(self):
-        """A C compiler can run the later operand first."""
-        caught = [f"{what} caught 90000000" for what in ("array", "row", "sum", "both")]
+        """The sum reads the old index before next runs. A second read after next sees the new one."""
         self.prints("""class O { public i32 i = 0; public i32[4] a = [1, 2, 3, 4]; public i32[2][4] rows = [[1, 2, 3, 4], [5, 6, 7, 8]]; public O() {} }
 i32[4] later(O o) { o.i = 90000000; return [1, 2, 3, 4]; }
 i32 row(O o) { o.i = 90000000; return 1; }
@@ -538,7 +535,7 @@ void main() {
 	tell("write", () => { O o = O(); if (o.i >= 0 && o.i < 4) { o.a[o.i] = next(o); return o.a[0]; } return -1; });
 	tell("part", () => { O o = O(); if (o.i >= 0 && o.i < 4) { o.rows[1][o.i] = next(o); return o.rows[1][0]; } return -1; });
 }
-""", [*caught, "before 1", "write 0", "part 0"])
+""", ["array caught 90000000", "row caught 90000000", "sum 1", "both caught 90000000", "before 1", "write 0", "part 0"])
 
     def test_a_write_arrives_in_the_array_that_the_program_names(self):
         """An index that is checked is found in a statement of its own. The array must not be, or a copy is written to."""

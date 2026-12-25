@@ -14,6 +14,8 @@ public class Runtime {
 	/// libraries take for themselves isn't counted.
 	///
 	/// ```btrc
+	/// import Library.Core.Memory.Runtime;
+	///
 	/// void main() {
 	/// 	i64 before = Runtime.allocationCount();
 	/// 	Vector<i64> takes = [1, 2, 3];

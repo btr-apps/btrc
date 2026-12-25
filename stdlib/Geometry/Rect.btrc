@@ -61,7 +61,7 @@ public struct Insets implements IFormattable {
 /// 	Rect? shared = panel.intersection(Rect(300.0, 100.0, 200.0, 200.0));
 /// 	Console.print(panel.contains(Point(30.0, 30.0))); // => true
 /// 	if (shared != null) {
-/// 		Console.print(shared); // => Rect(300, 100, 40, 100)
+/// 		Console.print(shared.toString()); // => Rect(300, 100, 40, 100)
 /// 	}
 /// }
 /// ```
