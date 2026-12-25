@@ -217,20 +217,8 @@ public class TestDir {
 		return TestDir(Directory.makeTempDir(prefix));
 	}
 
-	@noThrow private void closeInternal() {
-		if (self.isClosed) {
-			return;
-		}
-		self.isClosed = true;
-		try {
-			if (File.exists(self.root)) {
-				Directory.removeAll(self.root);
-			}
-		} catch (IError ignored) {}
-	}
-
 	~TestDir() {
-		self.closeInternal();
+		self.close();
 	}
 
 	/// Resolves a validated relative path strictly inside `root`, rejecting absolute paths, NULs, `.`, `..` escapes, and symlinks.
@@ -293,6 +281,14 @@ public class TestDir {
 
 	/// Recursively deletes the temporary directory. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.closeInternal();
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		try {
+			if (File.exists(self.root)) {
+				Directory.removeAll(self.root);
+			}
+		} catch (IError ignored) {}
 	}
 }

@@ -499,7 +499,7 @@ i64 onMetal() {
 
 void main() {
 \tConsole.print(f"software {onSoftware()}");
-\tif (isBackendAvailable(nativeBackendKind())) {
+\tif (isBackendAvailable(GPUBackendKind.Metal)) {
 \t\tConsole.print(f"metal {onMetal()}");
 \t}
 }
@@ -669,8 +669,7 @@ class GpuXplatTests(unittest.TestCase):
 class GpuFrameAllocationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
-        lines = run_gpu_app("AllocationsApp", ALLOCATIONS_SRC, None if native else "web")
+        lines = run_gpu_app("AllocationsApp", ALLOCATIONS_SRC)
         cls.counts = {name: int(count) for name, count in map(str.split, lines)}
 
     def test_a_software_frame_allocates_nothing(self):

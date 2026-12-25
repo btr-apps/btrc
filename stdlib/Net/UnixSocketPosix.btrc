@@ -41,7 +41,7 @@ FileDescriptor ownUnixSocket(i32 number, bool isAccepted = false) {
 
 /// An `AF_UNIX` stream. One thread can write while another waits for something to read.
 class PlatformUnixStream {
-	private const FileDescriptor fd;
+	@closes private const FileDescriptor fd;
 
 	PlatformUnixStream(@closes FileDescriptor fd) {
 		self.fd = fd;
@@ -129,7 +129,7 @@ class PlatformUnixStream {
 
 /// An `AF_UNIX` listener, which removes its socket file when it closes.
 class PlatformUnixListener {
-	private const FileDescriptor fd;
+	@closes private const FileDescriptor fd;
 	const string path;
 	private const Atomic<bool> stopped = Atomic<bool>(false);
 
@@ -139,7 +139,7 @@ class PlatformUnixListener {
 	}
 
 	~PlatformUnixListener() {
-		self.end();
+		self.close();
 	}
 
 	static PlatformUnixListener bind(string path, i32 backlog) {
@@ -205,16 +205,12 @@ class PlatformUnixListener {
 	}
 
 	/// Removes the file before it closes the socket, so that nobody else can have bound the path by then.
-	@noThrow @send private void end() {
+	@closes @noThrow @send void close() {
 		if (!self.fd.isClosed) {
 			try {
 				unlink(self.path);
 			} catch (IError ignored) {}
-			self.fd.close();
 		}
-	}
-
-	@closes @noThrow @send void close() {
-		self.end();
+		self.fd.close();
 	}
 }

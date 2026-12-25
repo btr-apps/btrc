@@ -118,7 +118,7 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
         if whole := enum_scalar(found, conv, unit):
             return format_c_abi(found.raw, found.c_tag, ""), whole
         known = conv.type_maps.get(found.raw)
-        check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "struct" in known,
+        check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "value" in known,
                    f"{what}: unbindable {place}")
         return found.raw, known["to"]
 
@@ -268,8 +268,8 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
     values = {each["name"] for each in structs if each.get("value")}
     rep = {"structs": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": []}
     for each in structs:
-        check_bind(each["name"] in reserved or each["name"] in used_top, f"'{each['name']}' is a struct of the header, "
-                   "and another thing in the module: 'of' gives it a name of its own")
+        check_bind(each["name"] in reserved or each["name"] in used_top, f"'{each['name']}' is a structure of the "
+                   "header, and another thing in the module: 'of' gives it a name of its own")
         used_top.add(each["name"])
         rep["structs"].append({"name": each["name"], "c_type": each["c-type"]})
         if each.get("value"):  # bind_structs and bind_views write the others

@@ -26,15 +26,20 @@ PipePair privatePipe() {
 /// Both ends of a pipe on which this program waits. The child's end is closed here once the child has it.
 class PlatformChildPipe {
 	private const bool isInput;
-	private const PipePair ends;
+	@closes private const PipePair ends;
 	private const QuietPipeWriter? writer;
 
 	/// `isInput` is for a pipe that the child reads.
 	PlatformChildPipe(bool isInput) {
 		self.isInput = isInput;
 		PipePair ends = privatePipe();
+		try {
+			self.writer = isInput ? QuietPipeWriter(ends.writer.raw()) : null;
+		} catch (IError e) {
+			ends.close();
+			throw e;
+		}
 		self.ends = ends;
-		self.writer = isInput ? QuietPipeWriter(ends.writer.raw()) : null;
 	}
 
 	~PlatformChildPipe() {

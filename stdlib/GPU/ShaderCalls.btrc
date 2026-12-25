@@ -14,26 +14,26 @@ import Library.GPU.ShaderModule;
 
 /// The pipeline of a function, which ends with this object.
 class ReadyPipeline {
-	GPUComputePipeline pipeline;
+	@closes GPUComputePipeline pipeline;
 
 	ReadyPipeline(@closes GPUComputePipeline pipeline) {
 		self.pipeline = pipeline;
 	}
 
-	@noThrow void close() {
+	~ReadyPipeline() {
 		self.pipeline.close();
 	}
 }
 
 /// The render pipeline of two functions, which ends with this object.
 class ReadyDraw {
-	GPURenderPipeline pipeline;
+	@closes GPURenderPipeline pipeline;
 
 	ReadyDraw(@closes GPURenderPipeline pipeline) {
 		self.pipeline = pipeline;
 	}
 
-	@noThrow void close() {
+	~ReadyDraw() {
 		self.pipeline.close();
 	}
 }
@@ -221,13 +221,7 @@ public class ShaderCalls {
 	/// Closes the pipelines. A call makes its own again.
 	@noThrow public void clear() {
 		try {
-			for made in self.ready.values() {
-				made.close();
-			}
 			self.ready.clear();
-			for made in self.readyDraws.values() {
-				made.close();
-			}
 			self.readyDraws.clear();
 		} catch (IError ignored) {}
 	}

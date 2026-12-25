@@ -20,7 +20,7 @@ import Library.System.RawPosix;
 
 /// An open file, by its descriptor.
 class PlatformFileHandle {
-	private FileDescriptor fd;
+	@closes private FileDescriptor fd;
 	string filePath;
 
 	PlatformFileHandle(@closes FileDescriptor fd, string path) {

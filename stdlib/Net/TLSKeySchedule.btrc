@@ -218,14 +218,7 @@ public class ECDHEKeyExchange {
 	}
 
 	~ECDHEKeyExchange() {
-		self.releaseSecrets();
-	}
-
-	@noThrow private void releaseSecrets() {
-		if (!self.closed) {
-			self.closed = true;
-			self.keyPair.wipe();
-		}
+		self.close();
 	}
 
 	/// Generates a fresh ephemeral ECDHE key exchange instance for `group`.
@@ -266,7 +259,10 @@ public class ECDHEKeyExchange {
 
 	/// Wipes the private key. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.releaseSecrets();
+		if (!self.closed) {
+			self.closed = true;
+			self.keyPair.wipe();
+		}
 	}
 }
 
@@ -317,14 +313,7 @@ public class TLSKeySchedule {
 	}
 
 	~TLSKeySchedule() {
-		self.releaseSecrets();
-	}
-
-	@noThrow private void releaseSecrets() {
-		if (!self.closed) {
-			self.closed = true;
-			self.currentSecret.wipe();
-		}
+		self.close();
 	}
 
 	/// RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)` enforcing `0 <= length <= 65535`.
@@ -433,7 +422,10 @@ public class TLSKeySchedule {
 
 	/// Wipes the current secret. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.releaseSecrets();
+		if (!self.closed) {
+			self.closed = true;
+			self.currentSecret.wipe();
+		}
 	}
 }
 
@@ -472,20 +464,7 @@ public class TLSRecordCipher {
 	}
 
 	~TLSRecordCipher() {
-		self.releaseKeys();
-	}
-
-	@noThrow private void releaseKeys() {
-		if (!self.isClosed) {
-			self.isClosed = true;
-			self.trafficSecret.wipe();
-			self.keyBytes.wipe();
-			self.ivBytes.wipe();
-			self.nonceScratch.wipe();
-			self.aesScratch?.wipe();
-			self.chachaScratch?.wipe();
-			self.aesKey = null;
-		}
+		self.close();
 	}
 
 	/// Current 64-bit record sequence number.
@@ -612,6 +591,15 @@ public class TLSRecordCipher {
 
 	/// Wipes the traffic secret, the key, the IV and the buffers for sealing. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.releaseKeys();
+		if (!self.isClosed) {
+			self.isClosed = true;
+			self.trafficSecret.wipe();
+			self.keyBytes.wipe();
+			self.ivBytes.wipe();
+			self.nonceScratch.wipe();
+			self.aesScratch?.wipe();
+			self.chachaScratch?.wipe();
+			self.aesKey = null;
+		}
 	}
 }
