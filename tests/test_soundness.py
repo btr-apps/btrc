@@ -39,7 +39,7 @@ class Killer {
 }
 """
 LOUD = """
-class Loud { @noThrow public ~Loud() { Console.print("drop"); } public void hello() {} }
+class Loud { @blocking(io) public ~Loud() { Console.print("drop"); } public void hello() {} }
 """
 KEYS = """
 class Key implements IHashable {
@@ -55,11 +55,6 @@ class Base { }
 class Child extends Base implements IHashable { public Child() { super(); } public u64 hashCode() { return Key(-3).hashCode(); } }
 struct Own implements IHashable { public i64 id = -1; public u64 hashCode() { return Key(self.id).hashCode(); } }
 struct Plain { public i64 id = 1; }
-"""
-# A task's destructor waits for its thread, and `Loud`'s prints.
-TASK = """
-i64 slow() { return 7; }
-class Loud { public ~Loud() { Console.print("printed"); } }
 """
 
 
@@ -277,14 +272,17 @@ class Soundness(Programs):
     # What a release runs
 
     def test_a_restriction_covers_the_destructor_that_a_release_runs(self):
-        for effect, type, made in (("@ui", "Loud", "Loud()"), ("@ui", "Task<i64>", "spawn(slow)")):
-            holder = (f"class Holder {{ public {type}? item = null;\n"
-                      f"{effect} public void drop() {{ self.item = null; }} }}")
-            found = self.reports_code("E0136", "Holder h = Holder();", f"h.item = {made};", "h.drop();",
-                                      before=TASK + holder)
-            self.assertIn("forbids 'blocks'", found)
-            self.assertIn(f"via Holder.drop > {type.partition('<')[0]}", found)
-            self.assertIn(f"this can drop the last reference to a '{type.partition('<')[0]}'", found)
+        holder = "class Holder { public Loud? item = null; @ui public void drop() { self.item = null; } }"
+        found = self.reports_code("E0136", "Holder h = Holder();", "h.item = Loud();", "h.drop();", before=LOUD + holder)
+        self.assertIn("forbids 'blocks'", found)
+        self.assertIn("via Holder.drop > Loud > Loud.~", found)
+        self.assertIn("this can drop the last reference to a 'Loud'", found)
+        # A task can finish after its last owner drops it.
+        self.prints(["true"], "Holder h = Holder();", "h.item = spawn(() => i64(7));", "h.drop();",
+                    "Console.print(h.item == null);", before="""
+        import Library.Core.Concurrency.Task;
+        class Holder { public Task<i64>? item = null; @ui public void drop() { self.item = null; } }
+        """)
 
     def test_what_realtime_code_lets_go_of_ends_in_the_code_after_it(self):
         slot = LOUD + """
@@ -305,10 +303,10 @@ class Soundness(Programs):
         def refused(function: str, via: str) -> None:
             self.assertIn(via, self.reports_code("E0136", before=f"import Library.Core.Vector;\n{LOUD}\n{function}"))
 
-        refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Loud > Loud.~")
+        refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Memory.destroy > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }",
-                "Vector.operator []= > Memory.write > Loud > Loud.~")
+                "Vector.operator []= > Memory.replace > Loud > Loud.~")
         refused("@ui void f() { Loud mine = Loud(); }", "via f > Loud > Loud.~")
         refused("@ui void f() { Loud(); }", "via f > Loud > Loud.~")
         refused("Loud make() { return Loud(); }\n@ui void f() { Loud mine = make(); }", "via f > make > Loud > Loud.~")
@@ -341,6 +339,22 @@ class Soundness(Programs):
                                   "scene.clear();", before=shapes)
         self.assertIn("via Scene.clear > IShape > Box > Loud > Loud.~", found)
 
+    def test_an_unused_generic_cast_contributes_no_destructor_to_an_interface(self):
+        code = """
+        interface IShape { void draw(); }
+        @blocking(io) void write() {}
+        class Box<T> implements IShape {
+            public void draw() {}
+            public ~Box() { write(); }
+        }
+        IShape asShape<T>(Box<T> item) { return item; }
+        class Scene { public IShape? shape = null; @ui public void clear() { self.shape = null; } }
+        """
+        self.prints([], "Scene().clear();", before=code)
+        found = self.reports_code("E0136", "Scene scene = Scene();", "scene.shape = asShape(Box<i64>());",
+                                  "scene.clear();", before=code)
+        self.assertIn("via Scene.clear > IShape > Box > Box.~", found)
+
     def test_a_release_that_ends_nothing_breaks_no_restriction(self):
         self.prints(["1", "drop"], "Loud mine = Loud();", "Top top = Top(mine);", "keep(top, mine);",
                     'Console.print("1");', before=LOUD + """
@@ -356,6 +370,7 @@ class Soundness(Programs):
 
     def test_a_destructor_leaves_the_error_that_is_on_its_way_out_alone(self):
         before = """
+        import Library.Core.Concurrency.Task;
         void mayThrow(bool really) { if (really) { throw StateError("inner"); } }
         @noThrow void quietly() { try { mayThrow(false); } catch (IError e) { Console.print("wrong catch"); } }
         class Held {
@@ -385,7 +400,7 @@ class Soundness(Programs):
         void list() { Vector<Held> all = [Held("a"), Held("b")]; fail(); }
         void closure() { Held held = Held("captured"); Function<i64()> size = () => held.size(); fail(); }
         void temporary() { i64 n = failing(Held("temporary").size()); }
-        void task() { Task<Held> made = spawn(() => Held("result")); fail(); }
+        void task() { Task<Held> made = spawn(() => Held("result")); Held held = made.join(); fail(); }
         void handler() { try { fail(); } catch (IError e) { Held held = Held("handler"); throw e; } }
         i64 returns() { try { Held held = Held("body"); return failing(1); } finally { Held held = Held("after"); } }
         void tried(Function<void()> work) {
@@ -620,6 +635,7 @@ class Soundness(Programs):
         Function<i64()> closure = () => held != null ? held.tag : 0;
         Console.print(closure());
         """, before="""
+        import Library.Core.Concurrency.Task;
         @align(32) struct Wide { public f32x4x4 matrix; public i64 tag; }
         @align(64) struct Line { public f32x4 lanes; public i64 tag; }
 
