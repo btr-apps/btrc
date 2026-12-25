@@ -136,7 +136,7 @@ void check(Stage stage) {
 	GpuCommandEncoder encoder = stage.dev.createCommandEncoder("twice");
 	for (i64 i = 0; i < 2; i += 1) {
 		encoder.reset();
-		encoder.beginRenderPass(stage.target.id);
+		encoder.beginRenderPass(ColorAttachmentDesc(stage.target.id));
 		encoder.endRenderPass();
 		encoder.finishInto(commands);
 		Console.print(f"recorded: ticket {commands.submittedTicket}, submitted {commands.submissionCount} times");

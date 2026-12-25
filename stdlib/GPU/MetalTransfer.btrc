@@ -1,6 +1,7 @@
 //! MetalTransfer: copies between Metal's buffers and textures, and reads textures back for the CPU.
 
 import Library.Core.Bytes.Bytes;
+import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.MetalQueue;
@@ -12,20 +13,20 @@ import Library.GPU.RawMetal;
 const i64 MTL_MAX_COPY_PITCH_TEXELS = 32767;
 
 /// Copies between a buffer and a rectangle of a texture, `upload` into the texture.
-void encodeMetalBufferTextureCopy(MetalCommandBatch batch, MetalBufferEntry buf, i64 offset, i64 pitch, MetalTextureEntry tex, TextureRegion region, i32 width, i32 height, bool upload) {
+void encodeMetalRowsCopy(MetalCommandBatch batch, MetalBufferEntry buf, BufferRows rows, MetalTextureEntry tex, TextureRegion region, bool upload) {
 	batch.use(buf);
 	MtlObject blit = batch.blitEncoder();
 	MtlObject texture = tex.live();
 	bool is3d = tex.desc.dimension == GpuTextureDimension.D3;
-	u64 slice = is3d ? 0 : u64(region.slice);
-	u64 z = is3d ? u64(region.slice) : 0;
+	u64 slice = is3d ? 0 : u64(region.layer);
+	u64 z = is3d ? u64(region.layer) : 0;
 	i64 texel = i64(bytesPerPixel(tex.desc.format));
 	// Rows that lie further apart than Metal allows are copied one by one. A 1D texture has no pitch at all.
-	i32 rowsAtOnce = pitch <= MTL_MAX_COPY_PITCH_TEXELS * texel ? height : 1;
-	u64 metalPitch = tex.desc.dimension == GpuTextureDimension.D1 ? 0 : u64(rowsAtOnce == 1 ? i64(width) * texel : pitch);
-	MtlSize size = MtlSize(u64(width), u64(rowsAtOnce), 1);
-	for (i32 row = 0; row < height; row += rowsAtOnce) {
-		u64 at = u64(offset + i64(row) * pitch);
+	i32 rowsAtOnce = rows.rowPitch <= MTL_MAX_COPY_PITCH_TEXELS * texel ? region.height : 1;
+	u64 metalPitch = tex.desc.dimension == GpuTextureDimension.D1 ? 0 : u64(rowsAtOnce == 1 ? i64(region.width) * texel : rows.rowPitch);
+	MtlSize size = MtlSize(u64(region.width), u64(rowsAtOnce), 1);
+	for (i32 row = 0; row < region.height; row += rowsAtOnce) {
+		u64 at = u64(rows.offset + i64(row) * rows.rowPitch);
 		MtlOrigin corner = MtlOrigin(u64(region.x), u64(region.y + row), z);
 		if (upload) {
 			MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(blit, buf.buffer, at, metalPitch, 0, size, texture, slice, u64(region.mipLevel), corner, MTL_BLIT_OPTION_NONE);
@@ -36,13 +37,13 @@ void encodeMetalBufferTextureCopy(MetalCommandBatch batch, MetalBufferEntry buf,
 }
 
 /// Copies a rectangle between two textures of one format, or of a format and its sRGB form.
-void encodeMetalTextureCopy(MetalCommandBatch batch, MetalTextureEntry src, TextureRegion from, MetalTextureEntry dst, TextureRegion to, i32 width, i32 height) {
+void encodeMetalTextureCopy(MetalCommandBatch batch, MetalTextureEntry src, TextureRegion from, MetalTextureEntry dst, TextureRegion to) {
 	bool sameFormat = src.desc.format == dst.desc.format;
 	bool from3d = src.desc.dimension == GpuTextureDimension.D3;
 	bool to3d = dst.desc.dimension == GpuTextureDimension.D3;
-	MtlOrigin fromCorner = MtlOrigin(u64(from.x), u64(from.y), from3d ? u64(from.slice) : 0);
-	MtlOrigin toCorner = MtlOrigin(u64(to.x), u64(to.y), to3d ? u64(to.slice) : 0);
-	MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(batch.blitEncoder(), sameFormat ? src.live() : src.liveLinear(), from3d ? 0 : u64(from.slice), u64(from.mipLevel), fromCorner, MtlSize(u64(width), u64(height), 1), sameFormat ? dst.live() : dst.liveLinear(), to3d ? 0 : u64(to.slice), u64(to.mipLevel), toCorner);
+	MtlOrigin fromCorner = MtlOrigin(u64(from.x), u64(from.y), from3d ? u64(from.layer) : 0);
+	MtlOrigin toCorner = MtlOrigin(u64(to.x), u64(to.y), to3d ? u64(to.layer) : 0);
+	MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(batch.blitEncoder(), sameFormat ? src.live() : src.liveLinear(), from3d ? 0 : u64(from.layer), u64(from.mipLevel), fromCorner, MtlSize(u64(from.width), u64(from.height), 1), sameFormat ? dst.live() : dst.liveLinear(), to3d ? 0 : u64(to.layer), u64(to.mipLevel), toCorner);
 }
 
 /// Reads one mip level and layer with depth and stencil, which Metal copies one after the other, and packs them as

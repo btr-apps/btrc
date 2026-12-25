@@ -14,6 +14,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
+import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -543,14 +544,14 @@ void averageSoftwareLevel(SoftwareTextureData tex, i32 mip, i32 layer, i32 fromW
 
 /// Writes the average of the samples of each texel of `source` to `target`, which has one sample. sRGB colors are
 /// averaged as linear ones, as both APIs say.
-void resolveSoftwareSamples(SoftwareTextureData source, TextureRegion from, SoftwareTextureData target, TextureRegion to, i32 width, i32 height) {
+void resolveSoftwareSamples(SoftwareTextureData source, TextureRegion from, SoftwareTextureData target, TextureRegion to) {
 	i64 samples = i64(source.sampleCount);
 	bool plain = hasPlainBytes(source.format) && source.format == target.format;
 	f32 share = 1.0 / f32(source.sampleCount);
-	for (i32 y = 0; y < height; y += 1) {
-		i64 at = source.texelOffset(from.x, from.y + y, from.mipLevel, from.slice);
-		i64 out = target.texelOffset(to.x, to.y + y, to.mipLevel, to.slice);
-		for (i32 x = 0; x < width; x += 1) {
+	for (i32 y = 0; y < from.height; y += 1) {
+		i64 at = source.texelOffset(from.x, from.y + y, from.mipLevel, from.layer);
+		i64 out = target.texelOffset(to.x, to.y + y, to.mipLevel, to.layer);
+		for (i32 x = 0; x < from.width; x += 1) {
 			if (plain) {
 				for (i64 c = 0; c < source.texelBytes; c += 1) {
 					i64 sum = 0;
