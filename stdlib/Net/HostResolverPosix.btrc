@@ -20,33 +20,27 @@ PlatformError posixLookupError(i32 code, string host) {
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
 Vector<SocketAddr> osResolveHost(string host) {
 	// One socket type, so the resolver lists each address once.
-	addrinfo hints = addrinfo();
-	hints.ai_socktype = i32(SOCK_STREAM());
+	AddrInfo hints = AddrInfo();
+	hints.setSocktype(i32(SOCK_STREAM()));
 	try {
-		addrinfoView? found = getaddrinfo(host, null, hints.view);
+		AddrInfoView found = getaddrinfo(host, null, hints);
 		try {
 			Vector<SocketAddr> all = Vector<SocketAddr>();
-			addrinfoView? next = found;
-			for (i64 i = 0; i < POSIX_DNS_MAX_RESULTS; i += 1) {
-				addrinfoView? each = next;
-				if (each == null) {
-					break;
-				}
-				ForeignWriteView address = each.ai_addr;
-				bool isIPv6 = each.ai_family == i32(AF_INET6());
-				i64 size = isIPv6 ? sockaddr_in6.byteSize() : sockaddr_in.byteSize();
-				if (!address.isNull() && (isIPv6 || each.ai_family == i32(AF_INET())) && i64(each.ai_addrlen) >= size) {
+			AddrInfoView each = found;
+			for (i64 i = 0; !each.isNull() && i < POSIX_DNS_MAX_RESULTS; i += 1) {
+				ForeignReadView address = each.addr();
+				bool isIPv6 = each.family() == i32(AF_INET6());
+				i64 size = isIPv6 ? SockAddrInet.byteSize() : SockAddrIn.byteSize();
+				if (!address.isNull() && (isIPv6 || each.family() == i32(AF_INET())) && i64(each.addrLen()) >= size) {
 					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
 					address.copyBytesAt(0, bytes);
 					addHostAddress(all, bytes, isIPv6);
 				}
-				next = each.ai_next;
+				each = each.next();
 			}
 			return all;
 		} finally {
-			if (found != null) {
-				freeaddrinfo(found);
-			}
+			freeaddrinfo(found);
 		}
 	} catch (PlatformError e) {
 		throw posixLookupError(e.code, host);

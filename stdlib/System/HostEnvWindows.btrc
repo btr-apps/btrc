@@ -87,5 +87,5 @@ string hostMachineName() {
 }
 
 i64 hostPageSize() {
-	return i64(GetSystemInfo().dwPageSize);
+	return i64(GetSystemInfo().pageSize);
 }
