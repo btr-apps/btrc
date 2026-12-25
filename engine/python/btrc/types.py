@@ -165,8 +165,7 @@ class Checker(Flow):
             if takes == "code" or param.has("body") or (after_code and takes == "value") or (
                     feature.contract and takes == "value"):
                 found.append((child, expansion))
-                if not param.has("binds"):
-                    after_code = True
+                after_code |= not param.has("binds")
             elif feature.condition is not None and feature.parameters[index].guard is not None:
                 # It runs only where the condition is true, or only where it is false.
                 facts = self.facts(found[feature.condition], feature.parameters[index].guard)
