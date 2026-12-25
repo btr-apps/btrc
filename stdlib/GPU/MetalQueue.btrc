@@ -41,8 +41,8 @@ class MetalQueueTracker {
 	// Null once the device is closed.
 	MtlObject? queue;
 	// The last ones that were committed, the oldest first. Those that have finished stay until the next commit.
-	Deque<MetalSubmission> submissions;
-	FinishTimes finishTimes;
+	Deque<MetalSubmission> submissions = Deque<MetalSubmission>(MTL_MAX_INFLIGHT_CMDBUFS);
+	FinishTimes finishTimes = FinishTimes();
 	// The number of the last one that was committed, and of the last that has finished.
 	i64 committed = 0;
 	i64 finished = 0;
@@ -51,8 +51,6 @@ class MetalQueueTracker {
 
 	MetalQueueTracker(MtlObject queue) {
 		self.queue = queue;
-		self.submissions = Deque<MetalSubmission>(MTL_MAX_INFLIGHT_CMDBUFS);
-		self.finishTimes = FinishTimes();
 	}
 
 	@inline @realtime @range(min = 0) i64 completedFence { get => clampMin0I64(self.completedTicket); }
@@ -210,17 +208,9 @@ class MetalCommandBatch {
 	MtlObject? cmdBuf = null;
 	MtlObject? encoder = null;
 	MetalEncoderKind kind = MetalEncoderKind.Render;
-	MemoryRange<u8> pushScratch;
 
 	MetalCommandBatch(MetalQueueTracker tracker) {
 		self.tracker = tracker;
-		self.pushScratch = MemoryRange.allocate<u8>(MTL_MAX_INLINE_BYTES);
-	}
-
-	/// Memory that starts with `payload`, for a call that copies its bytes before it returns.
-	MemoryRange<u8> stagePush(PushPayload payload) {
-		self.pushScratch.copyRange(0, payload.bytes, payload.offset, payload.length);
-		return self.pushScratch;
 	}
 
 	private MtlObject ensureCommandBuffer() {

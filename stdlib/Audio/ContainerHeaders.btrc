@@ -1,6 +1,5 @@
 //! ContainerHeaders: the fixed records of WAV files, FLAC streams and Standard MIDI Files, as they are in the bytes.
 
-import Library.Core.Error;
 
 // The names in a WAV file, whose numbers have their lowest byte first.
 const u32 WAV_RIFF = 0x46464952; // "RIFF"
