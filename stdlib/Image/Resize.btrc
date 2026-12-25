@@ -120,7 +120,7 @@ class Resizer {
 		}
 	}
 
-	@send private void resizeRow(MemoryRange<f32x4> row, MemoryRange<f32x4> to) {
+	@send private void resizeRow(const MemoryRange<f32x4> row, MemoryRange<f32x4> to) {
 		i64 most = self.across.most;
 		for (i64 x = 0; x < to.length; x += 1) {
 			i64 first = self.across.first[x];

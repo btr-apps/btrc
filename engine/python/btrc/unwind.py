@@ -132,10 +132,10 @@ class Control(TypeWriter):
         return [self.fill(h_emit.named[way + ("Void" if void else "Return")], ret="" if void else self.type(
             self.return_type, None), cleanup=self.cleanup_lines(0, 0, consume))]
 
-    def hoist_call(self, core: Core, text: str, flag: str) -> tuple[str, int, str]:
+    def hoist_call(self, core: Core, text: str, flag: str, throws: bool = True) -> tuple[str, int, str]:
         """Puts a call that may throw before its statement, with a test of whether it did: of its own flag,
         which has the number `flag`, or of the thread's error, unless the function's own declaration
-        in the target says that its code never throws."""
+        in the target says that its code never throws. A call that takes a variable over goes there too."""
         self.temporaries += not flag
         num, h_emit = flag or str(self.temporaries), self.handler_emit()
         self.includes.update(h_emit.includes)
@@ -148,13 +148,13 @@ class Control(TypeWriter):
         check = failed if not (flag or name) else self.fill(
             h_emit.named["flagged" if flag else "known"], n=num, expr=name)
         fails, self.fails = self.fails, set()
-        unwind = self.unwind(False)
+        unwind = self.unwind(False) if throws else []
         if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:
             self.fails = {(function.get("declared_in", function["name"]), function["n"])}
         self.fails |= fails
         self.statements[-1][0].append(self.fill(
-            h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, check=check,
-            ret="" if void else self.type(core.type, None), unwind=unwind,
+            h_emit.named[("hoist" if throws else "quiet") + ("Void" if void else "Value")], expr=text, n=num,
+            ret="" if void else self.type(core.type, None), unwind=unwind, check=check,
             before=self.fill(h_emit.named["flag"], n=num) if flag else ""))
         return self.hoisted_value(core, h_emit, n=num)
 
@@ -257,22 +257,18 @@ class Control(TypeWriter):
         """Handles `return [value];` inside cleanup handlers or functions with `@ensures`."""
         if not self.postconditions and not any(each["has_cleanup"] for each in self.handlers):
             return None
-        val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.has("result") and p.takes == "value"),
-                       None)
-        val_text = (self.value(core, core.feature.parameters[val_idx], core.values[val_idx],
-                               emit.template.slots[0])[0] if val_idx is not None else "")
-        saved = self.leaving("Void" if val_idx is None else "Ret", True, value=val_text)
+        result = next((each for each in zip(core.feature.parameters, core.values) if each[0].has("result")
+                       and each[0].takes == "value"), None)
+        text = self.value(core, *result, emit.template.slots[0])[0] if result else ""
+        saved = self.leaving("Ret" if result else "Void", True, value=text)
         if saved is not None:
             return saved, 0, ""
         p_emit = self.target.emit(self.postconditions[0], self.types)
         self.includes.update(p_emit.includes)
-        ret_ref = self.fill(p_emit.named["returnRef"]) if val_idx is not None else None
-        checks = self.checked_posts(ret_ref)
+        checks = self.checked_posts(self.fill(p_emit.named["returnRef"]) if result else None)
         lines = self.cleanup_lines(0, 0, True)
-        if val_idx is not None:
-            return self.fill(p_emit.named["returnPost"], ret=self.type(self.return_type, None),
-                             value=val_text, check=checks, cleanup=lines), 0, ""
-        return self.fill(p_emit.named["returnPostVoid"], check=checks, cleanup=lines), 0, ""
+        return self.fill(p_emit.named["returnPost" if result else "returnPostVoid"], check=checks, cleanup=lines,
+                         ret=result and self.type(self.return_type, None), value=text), 0, ""
 
     def emit_leave(self, core: Core) -> tuple[str, int, str] | None:
         """Intercepts `break`/`continue` escaping a cleanup handler frame."""
@@ -439,6 +435,7 @@ class Control(TypeWriter):
             lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
                      else [self.release(local) for local in reversed(self.scopes[-1])])
             if feature.annotation("constructor") is not None:
+                self.scopes = self.scopes[:-1]  # what comes next, as a default value, is a function of its own
                 for p, old in self.saved_emitted.items():
                     p.emitted = old
                     self.boxed_active.discard(p)

@@ -107,9 +107,10 @@ class UsbfsTransport implements IUSBTransport {
 		}
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		i32 fd = self.node.number();
-		return payload.isEmpty ? 0 : transferUsbfs(fd, endpointAddress, payload);
+		// The struct has one pointer for both directions, so Linux gets a copy that it could write to.
+		return payload.isEmpty ? 0 : transferUsbfs(fd, endpointAddress, payload.clone());
 	}
 
 	@noThrow public void closeTransport() {

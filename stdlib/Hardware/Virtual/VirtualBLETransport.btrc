@@ -37,7 +37,7 @@ public class VirtualBLETransport implements IBLETransport {
 		return ch.readValue();
 	}
 
-	public void writeCharacteristic(BluetoothUUID uuid, MemoryRange<u8> data) {
+	public void writeCharacteristic(BluetoothUUID uuid, const MemoryRange<u8> data) {
 		self.requireOpen();
 		BLECharacteristic? ch = self.characteristics[uuid];
 		if (ch == null) {

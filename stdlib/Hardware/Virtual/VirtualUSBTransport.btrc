@@ -29,7 +29,7 @@ public class VirtualUSBTransport implements IUSBTransport {
 	}
 
 	/// Queues synthetic IN endpoint bytes for deterministic virtual reads.
-	public void enqueueBulkIn(u8 endpointAddress, MemoryRange<u8> payload) {
+	public void enqueueBulkIn(u8 endpointAddress, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		if ((endpointAddress & USB_ENDPOINT_DIR_IN) == 0) {
 			throw InvalidArgumentError("enqueueBulkIn requires an IN endpoint address (bit 7 set)");
@@ -70,7 +70,7 @@ public class VirtualUSBTransport implements IUSBTransport {
 		return q.popFront();
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		self.sentOutPayloads.push(payload.clone());
 		return payload.length;

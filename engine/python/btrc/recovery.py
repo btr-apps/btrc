@@ -218,18 +218,10 @@ def offset_of(source: str, line: int, col: int) -> int:
 
 def extract_doc(source: str, line: int) -> str:
     """Collects contiguous leading `///` doc comment lines immediately above 1-based `line`."""
-    lines = source.splitlines()
-    idx, acc = min(line - 2, len(lines) - 1), []
-    while idx >= 0:
-        stripped = lines[idx].strip()
-        if stripped.startswith("///"):
-            acc.append(stripped[3:].removeprefix(" "))
-            idx -= 1
-        elif stripped.startswith("@") and not acc:
-            idx -= 1
-        else:
-            break
-    return "\n".join(reversed(acc))
+    above, found = source.splitlines()[:max(line - 1, 0)], []
+    while above and (text := above.pop().strip()).startswith("///" if found else ("///", "@")):
+        found += [text[3:].removeprefix(" ")] if text[0] == "/" else []
+    return "\n".join(reversed(found))
 
 
 def fmt_sig(language, name: str, params: list[str], res: str | None, labels: Iterable[str] = ()) -> str:
