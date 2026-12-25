@@ -226,6 +226,54 @@ void main() { Image image = JPEGCodec.decode(File.readBytes("DIR/no-bits.jpg"));
 """.replace("DIR", self._tmp.name)), ["JPEG: a scan is missing, so only 0 of 27 rows are whole"])
 
 
+class WrittenJpegs(_ImageTestCase):
+    def test_quality_100_gives_back_noise_and_the_largest_coefficients(self):
+        """All divisors are 1 there, so what a picture loses is only the rounding of its coefficients and colors."""
+        lines = self.run_media("""
+i64 worst(Image image) {
+	Image again = JPEGCodec.decode(JPEGCodec.encode(image, 100));
+	i64 most = 0;
+	for (i64 y = 0; y < image.height; y += 1) {
+		for (i64 x = 0; x < image.width; x += 1) {
+			Color a = image.colorAt(x, y);
+			Color b = again.colorAt(x, y);
+			most = Math.max(most, Math.max(Math.abs(i64(a.r) - i64(b.r)), Math.max(Math.abs(i64(a.g) - i64(b.g)), Math.abs(i64(a.b) - i64(b.b)))));
+		}
+	}
+	return most;
+}
+
+/// A block for each frequency, with `low` where its cosines are negative and `high` elsewhere.
+Image waves(Color low, Color high, PixelFormat format) {
+	Image image = Image.allocate(64, 64, format);
+	for (i64 y = 0; y < 64; y += 1) {
+		for (i64 x = 0; x < 64; x += 1) {
+			f64 across = Math.cos(f64((x % 8 * 2 + 1) * (x / 8)) * Math.pi() / 16.0);
+			f64 down = Math.cos(f64((y % 8 * 2 + 1) * (y / 8)) * Math.pi() / 16.0);
+			image.setColorAt(x, y, across * down < 0.0 ? low : high);
+		}
+	}
+	return image;
+}
+
+void main() {
+	Image noise = Image.allocate(37, 29);
+	u32 random = 1;
+	for (i64 i = 0; i < noise.bytes.length; i += 1) {
+		random = random * 1664525 + 1013904223;
+		noise.bytes[i] = i % 4 == 3 ? 255 : u8(random >> 24);
+	}
+	Console.print(worst(noise));
+	Console.print(worst(noise.toFormat(PixelFormat.Gray8)));
+	Console.print(worst(waves(Color(0, 0, 0), Color(255, 255, 255), PixelFormat.Gray8)));
+	Console.print(worst(waves(Color(0, 0, 255), Color(255, 255, 0), PixelFormat.RGBA8)));
+	Console.print(worst(waves(Color(255, 0, 0), Color(0, 255, 255), PixelFormat.RGBA8)));
+}
+""")
+        for name, most, line in zip(["noise", "gray noise", "black and white", "blue and yellow", "red and cyan"], [3, 1, 1, 1, 1], lines, strict=True):
+            self.assertLessEqual(int(line), most, name)
+
+
 class JpegThreads(_ImageTestCase):
     # Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
     def test_several_threads_give_the_same_pixels_and_errors(self):
