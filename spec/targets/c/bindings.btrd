@@ -732,12 +732,12 @@ irreducible externHandleArraySet;
 @emit("_Static_assert(sizeof({cType}) == sizeof({elemType}), \"btrc enum buffer element width mismatch\");")
 irreducible externEnumElemCheck;
 
-@emit("(*({T} *)memcpy((&({T}){{ 0 }}), (const void *)(uintptr_t)&(({cType} *)(uintptr_t)({at}))->{field}, sizeof(char[sizeof({T}) == sizeof((({cType} *)0)->{field}) ? (int)sizeof({T}) : -1])))")
-@include("stdint.h", "string.h")
+@emit("(*({T} *)memcpy((&({T}){{ 0 }}), (const uint8_t *)(uintptr_t)({at}) + offsetof({cType}, {field}), sizeof(char[sizeof({T}) == sizeof((({cType} *)0)->{field}) ? (int)sizeof({T}) : -1])))")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible externFieldGet;
 
-@emit("memcpy((void *)(uintptr_t)&(({cType} *)(uintptr_t)({at}))->{field}, (({T}[1]){{ ({value}) }}), sizeof(char[sizeof({T}) == sizeof((({cType} *)0)->{field}) ? (int)sizeof({T}) : -1]));")
-@include("stdint.h", "string.h")
+@emit("memcpy((uint8_t *)(uintptr_t)({at}) + offsetof({cType}, {field}), (({T}[1]){{ ({value}) }}), sizeof(char[sizeof({T}) == sizeof((({cType} *)0)->{field}) ? (int)sizeof({T}) : -1]));")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible externFieldSet;
 
 @emit("((int64_t)offsetof({cType}, {field}))")
