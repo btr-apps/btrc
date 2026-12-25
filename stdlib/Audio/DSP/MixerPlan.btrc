@@ -14,10 +14,10 @@ import Library.Core.Collections.Handle;
 class BusSignal {
 	// Set by any thread, read by the audio thread.
 	Atomic<f32> gainDb;
-	Atomic<bool> muted;
-	Atomic<bool> solo;
+	const Atomic<bool> muted = Atomic<bool>(false);
+	const Atomic<bool> solo = Atomic<bool>(false);
 	// Set by the audio thread, read by any thread.
-	Atomic<f64> duckMultiplier;
+	const Atomic<f64> duckMultiplier = Atomic<f64>(1.0);
 	/// Lets the bus's own voices into its sum, and is shut when a solo elsewhere silences them.
 	Atomic<f32> gate;
 	/// The bus's gain, after its processors.
@@ -35,9 +35,6 @@ class BusSignal {
 
 	BusSignal(Atomic<f32> gate, Atomic<f32> fader, f32 defaultGainDb, i64 maxBlockFrames) {
 		self.gainDb = Atomic<f32>(Math.clamp(defaultGainDb, AUDIO_MIN_DB, AUDIO_MAX_DB));
-		self.muted = Atomic<bool>(false);
-		self.solo = Atomic<bool>(false);
-		self.duckMultiplier = Atomic<f64>(1.0);
 		self.gate = gate;
 		self.fader = fader;
 		self.stageL = MemoryRange.allocate<f32>(maxBlockFrames);
@@ -108,22 +105,25 @@ class MixerPlan {
 		}
 	}
 
-	/// The place of a bus in `buses`, or -1 for a stale handle.
-	@dsp i64 placeOf(Handle<AudioBus> handle) {
+	/// A bus and its parent, or `null` for a stale handle.
+	@dsp private PlanBus? entryOf(Handle<AudioBus> handle) {
 		i64 slot = handle.slot;
 		MemoryRange<i64> table = self.places;
 		if (slot < 0 || slot >= table.length) {
-			return -1;
+			return null;
 		}
 		i64 place = table[slot];
 		Vector<PlanBus> list = self.buses;
-		return place >= 0 && place < list.length && list[place].handle == handle ? place : -1;
+		if (place < 0 || place >= list.length) {
+			return null;
+		}
+		PlanBus entry = list[place];
+		return entry.handle == handle ? entry : null;
 	}
 
 	@inline @dsp BusSignal? find(Handle<AudioBus> handle) {
-		i64 place = self.placeOf(handle);
-		Vector<PlanBus> list = self.buses;
-		return place >= 0 && place < list.length ? list[place].bus : null;
+		PlanBus? entry = self.entryOf(handle);
+		return entry == null ? null : entry.bus;
 	}
 
 	@dsp void setGain(Handle<AudioBus> handle, f32 db) {
@@ -188,15 +188,18 @@ class MixerPlan {
 
 	/// The linear gain from a bus to the output, with every fader, mute, solo and duck on the way.
 	@dsp f32 effectiveGain(Handle<AudioBus> handle) {
+		PlanBus? at = self.entryOf(handle);
+		if (at == null) {
+			return 0.0;
+		}
 		Vector<PlanBus> list = self.buses;
-		i64 place = self.placeOf(handle);
-		bool heard = place >= 0 && !self.anySolo();
-		f64 gain = place >= 0 ? 1.0 : 0.0;
-		for (i64 seen = 0; seen < list.length && place >= 0 && place < list.length; seen += 1) {
-			PlanBus at = list[place];
+		bool heard = !self.anySolo();
+		f64 gain = 1.0;
+		for (i64 seen = 0; seen < list.length && at != null; seen += 1) {
 			gain *= at.bus.muted.get() ? 0.0 : f64(dbToLinear(at.bus.gainDb.get())) * at.bus.duckMultiplier.get();
 			heard = heard || at.bus.solo.get();
-			place = at.parent;
+			i64 parent = at.parent;
+			at = parent >= 0 && parent < list.length ? list[parent] : null;
 		}
 		return heard ? sanitizeSample(f32(gain)) : 0.0;
 	}

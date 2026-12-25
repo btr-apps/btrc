@@ -96,7 +96,7 @@ public class IccProfile {
 		i64 count = i64(Bytes.readU32BE(tag, 8));
 		if (type == ICC_TAG_DESC && count > 0 && count <= tag.length - 12) {
 			i64 trimmed = tag[12 + count - 1] == 0 ? (count - 1) : count;
-			return UTF8.decodeLossy(tag.slice(12, trimmed));
+			return UTF8.decodeLossy(tag.subrange(12, trimmed));
 		}
 		if (type != ICC_TYPE_TEXTS || tag.length < 16) {
 			return "";
@@ -129,7 +129,7 @@ public class IccProfile {
 	/// The bytes of the tag with a 32-bit big-endian FourCC `signature`, or `null` if the profile has none.
 	public MemoryRange<u8>? tagBytes(u32 signature) {
 		IccTagRecord? tag = self.findTag(signature);
-		return tag == null ? null : self.fileBytes.slice(i64(tag.offset), i64(tag.size));
+		return tag == null ? null : self.fileBytes.subrange(i64(tag.offset), i64(tag.size));
 	}
 
 	/// Looks up a tag record by 32-bit big-endian FourCC signature.
