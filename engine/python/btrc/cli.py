@@ -193,10 +193,12 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str]) -> int:
         if "--trace" in vals["_flags"]:
             for s in res.steps:
                 print(f"{'ran   ' if s.ran else 'cached'}  {s.stage:<8} {s.name}")
-        if res.why:
+        if res.why and not res.outputs:
+            print(f"btrc-build: {res.why}", file=sys.stderr)
+        elif res.why:
             print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
                   f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
-        if res.diagnostics or res.why:
+        if res.diagnostics or res.why and (res.outputs or cmd == "run"):
             return 1
         if cmd == "run":
             if res.executable is None:
