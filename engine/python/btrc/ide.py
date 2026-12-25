@@ -1,4 +1,4 @@
-"""What an editor asks the engine, each question and each answer a line of JSON. tools/btrc-editor is the server that asks.
+"""What an editor asks the engine, each question and answer a line of JSON. tools/btrc-editor is the server that asks.
 
 Reuses the build's query engine with in-memory buffer overlays and `recovery.parse_recovering`,
 caching position-independent per-declaration type, definition, and scope facts under declaration

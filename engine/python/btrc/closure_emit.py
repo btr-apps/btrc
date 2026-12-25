@@ -187,8 +187,9 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     if core.feature.callable in ("reference", "bound"):
         # A function raises the depth itself for what it promises, except an @inline one.
         function, asked = releases.called(core), writer.types[core.closure.get("given", core.type)].forbids
-        extra = dict(zip(("before", "after"), hooks(writer, lambda each: (
-            function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked)).values()))
+        before, after = hooks(writer, lambda each: (
+            function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked)).values()
+        extra = {"before": before, "after": after}
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
     body_core = marked(core, "body")

@@ -213,8 +213,8 @@ class Stages(Annotations, Constants, Run):
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "promises", "constructor",
-                                                      "closes", "closes_params", "exclusive", "exclusive_params", "lazy",
-                                                      "placed", "constraints", "param_ranges",
+                                                      "closes", "closes_params", "exclusive", "exclusive_params",
+                                                      "lazy", "placed", "constraints", "param_ranges",
                                                       "result_range", "proven", "mutating", "memberwise", "derived",
                                                       "stored")
                             if interface.get(k)},
