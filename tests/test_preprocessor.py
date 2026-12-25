@@ -84,13 +84,21 @@ class AnotherSystem(unittest.TestCase):
         spelled = {each for rule in self.conventions["posix"].rules_of("spelling") for each in rule["words"].split(",")}
         for target in TRIPLES:
             ours = {name: macro[:2] for name, macro in self.source(target, "").macros.items()
-                    if name not in spelled and macro[1] != name}  # a word that stays in the text for the reader
+                    if name not in spelled and macro[1] != name  # a word that stays in the text for the reader
+                    and not name.startswith("__is_target_")}  # Apple's compiler answers these and doesn't list them
             theirs = {name: (parameters and parameters.split(","), body) for name, parameters, body in re.findall(
                 r"(?m)^#define (\w+)(?:\(([^)]*)\))? ?(.*)$", self.clang(target, "", "-dM"))}
             named = ours.keys() if target in ("macos", "ios") else theirs.keys() | ours.keys()  # each Xcode has a few more
             differ = {name: (theirs.get(name), ours.get(name)) for name in named
                       if (theirs.get(name) or ("", None))[1] != (ours.get(name) or ("", None))[1]}
             self.assertEqual({}, {name: both for name, both in differ.items() if not FLAGS.fullmatch(name)}, target)
+
+    @unittest.skipUnless("macos" in TRIPLES, "Apple's compiler alone has these calls")
+    def test_what_a_header_asks_about_its_target(self):
+        asked = ("os(macos)", "os(ios)", "os(linux)", "vendor(apple)", "vendor(pc)", "environment(simulator)")
+        text = "".join(f"#if __is_target_{each}\nint yes{n};\n#else\nint no{n};\n#endif\n" for n, each in enumerate(asked))
+        for target in ("macos", "ios"):
+            self.assertEqual(bind_scan.C_TOKEN.findall(self.clang(target, text, "-P")), self.source(target, text).toks, target)
 
     def test_the_headers_that_come_with_a_compiler(self):
         basic = Path(subprocess.run(["cc", "-print-file-name=include"], capture_output=True, text=True).stdout.strip())
