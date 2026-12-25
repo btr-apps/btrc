@@ -229,17 +229,9 @@ const i32 SPACE_SAMPLER = 2;
 /// Buffers, textures and samplers each have slots of their own: slot 0 can hold one of each.
 @inline @realtime i32 bindingSpace(ShaderBindingKind kind) {
 	switch (kind) {
-		case ShaderBindingKind.UniformBuffer:
+		case ShaderBindingKind.UniformBuffer, ShaderBindingKind.StorageBuffer, ShaderBindingKind.Buffer:
 			return SPACE_BUFFER;
-		case ShaderBindingKind.StorageBuffer:
-			return SPACE_BUFFER;
-		case ShaderBindingKind.Buffer:
-			return SPACE_BUFFER;
-		case ShaderBindingKind.SampledTexture:
-			return SPACE_TEXTURE;
-		case ShaderBindingKind.StorageTexture:
-			return SPACE_TEXTURE;
-		case ShaderBindingKind.Texture:
+		case ShaderBindingKind.SampledTexture, ShaderBindingKind.StorageTexture, ShaderBindingKind.Texture:
 			return SPACE_TEXTURE;
 		case ShaderBindingKind.Sampler:
 			return SPACE_SAMPLER;

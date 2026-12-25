@@ -527,8 +527,8 @@ class SoftwareRenderPipelineData {
 		self.pixelName = pixel.entryPoint;
 		self.vertexFn = vertexFn;
 		self.pixelFn = pixelFn;
-		self.vertSpecs = mergeSoftwareSpecConstants(vertex.specConstants, desc.specializationConstants);
-		self.pixSpecs = mergeSoftwareSpecConstants(pixel.specConstants, desc.specializationConstants);
+		self.vertSpecs = mergeSpecConstants(vertex.specConstants || [], desc.specializationConstants);
+		self.pixSpecs = mergeSpecConstants(pixel.specConstants || [], desc.specializationConstants);
 		self.vertexBound = desc.vertexShader.cpu == null ? null : vertex.bindings;
 		self.pixelBound = desc.pixelShader.cpu == null ? null : pixel.bindings;
 	}

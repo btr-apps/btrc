@@ -149,7 +149,7 @@ void makeTextures(Rig rig) {
 }
 
 void makePipelines(GpuDevice dev, Kernels k) {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
 	GpuRenderPipeline plain = pulledPipeline(dev, k, GpuTopology.TriangleList, 1); try {
 	GpuRenderPipeline deep = pulledPipeline(dev, k, GpuTopology.TriangleStrip, 2, null, DepthStencilState(GpuFormat.D32FloatStencil8, depthWrite = true, stencilFront = StencilFaceState())); try {
 	} finally { deep.close(); } } finally { plain.close(); } } finally { copy.close(); }
@@ -339,7 +339,7 @@ void withRig(Function<IStage()> open, Function<Kernels()> kernels, Function<void
 	GpuDevice dev = stage.device(); try {
 	Kernels k = kernels();
 	GpuRenderPipeline columns = pulledPipeline(dev, k, GpuTopology.TriangleList, 3); try {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
 		withSwapchain(open, kernels, stage, columns, copy, use);
 	} finally { copy.close(); } } finally { columns.close(); } } finally { dev.close(); }
 }
