@@ -279,7 +279,7 @@ rule windows_io_virtual_disks;
 rule windows_io_c_library;
 @map(kind = "blocking", to = "io", symbols = "_getch,_getche,_getwch,_getwche,_cgets,_cgetws,_cputs,_cputws,_cprintf,_cwprintf,_cscanf,_cwscanf,_putch,_putwch")
 rule windows_io_keys;
-@map(kind = "blocking", to = "threadWait", symbols = "Sleep,SleepEx,WaitForSingleObject,WaitForSingleObjectEx,WaitForMultipleObjects,WaitForMultipleObjectsEx,MsgWaitForMultipleObjects,MsgWaitForMultipleObjectsEx,SignalObjectAndWait,WaitOnAddress,WaitForInputIdle,CoWaitForMultipleHandles,CoWaitForMultipleObjects,WSAWaitForMultipleEvents,NtWaitForSingleObject,WaitForDebugEvent,WaitForDebugEventEx,WaitMessage")
+@map(kind = "blocking", to = "threadWait", symbols = "Sleep,SleepEx,WaitForSingleObject,WaitForSingleObjectEx,WaitForMultipleObjects,WaitForMultipleObjectsEx,MsgWaitForMultipleObjects,MsgWaitForMultipleObjectsEx,SignalObjectAndWait,WaitOnAddress,WaitForInputIdle,CoWaitForMultipleHandles,CoWaitForMultipleObjects,WSAWaitForMultipleEvents,NtWaitForSingleObject,WaitForDebugEvent,WaitForDebugEventEx,WaitMessage,ClosePseudoConsole")
 rule windows_waits_for_time;
 @map(kind = "blocking", to = "threadWait", symbols = "EnterCriticalSection,AcquireSRWLockExclusive,AcquireSRWLockShared,SleepConditionVariableCS,SleepConditionVariableSRW,EnterSynchronizationBarrier,InitOnceExecuteOnce,InitOnceBeginInitialize,LockFileEx,LockServiceDatabase")
 rule windows_waits_for_locks;
