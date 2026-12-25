@@ -93,8 +93,8 @@ def let_go(writer, core: Core, first: int) -> bool:
 class Handover(ClosesFlow):
     """Where a variable leads to an object that was handed over, or that belongs to a guard which was used for something
     else since, or has ended. A variable is CLOSED from there on until it is assigned again, and a guard is from where
-    other code can have it: what it gives then lasts for one expression. For one `read`, which takes the object out of
-    its variable, it finds whether something can read that `again`, and is None if the code doesn't get to it."""
+    other code can have it: what it gives then lasts for one expression. With a `read` that takes the
+    object out of its variable, `again` is whether something can read that later, and None if no code gets to the read."""
 
     def __init__(self, groups, read: Core | None):
         super().__init__(groups.checker, [], lambda _, name: (

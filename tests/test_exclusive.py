@@ -574,7 +574,7 @@ class Exclusive(Programs):
             };
             code(true);
             Sealed used = Sealed();
-            if (left.isEmpty) { end(used); Console.print("used"); }
+            if (!back.isEmpty) { end(used); Console.print("used"); }
             Console.print(used.length());
             Console.print("end");""", before=ENDING)
 
