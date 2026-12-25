@@ -112,6 +112,11 @@ irreducible externParam;
 @include("stdint.h")
 irreducible externParam;
 
+@when(T, struct) @when(T, 17)
+@emit("const {type} *{name}", name = "{name}", arg = "((const {cType}[1]){{ btrc__to_c__{type}__(*{name}) }})",
+	abi = "const {cType} *", objcArg = "((const {cType}[1]){{ btrc__to_c__{type}__(*{name}) }})",
+	objcAbi = "const {cType} *", pre = "", post = "")
+irreducible externPtrParam;
 @emit("{type} {name}", name = "{name}", arg = "((const {cType}[1]){{ btrc__to_c__{type}__({name}) }})",
 	abi = "const {cType} *", objcArg = "((const {cType}[1]){{ btrc__to_c__{type}__({name}) }})",
 	objcAbi = "const {cType} *", pre = "", post = "")
