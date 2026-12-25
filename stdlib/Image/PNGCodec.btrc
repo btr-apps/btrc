@@ -2,51 +2,13 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Compression.Zlib;
-import Library.Image.{ColorSpace, Image, ImageHeaders, PixelFormat, PNGChunks, PNGDecoder};
+import Library.Image.{ColorSpace, Image, ImageHeaders, PixelFormat, PNGChunks, PNGDecoder, PNGFilters};
 
 /// Public PNG encoder scanline filter selection strategy.
 public enum PNGFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
 
 /// Pure-btrc PNG encoder and decoder.
 public class PNGCodec {
-	/// Filters the row `cur` into `out`. `above` is the row before it, or zeros for the first one.
-	private static void filterRow(PNGWireFilter filter, const MemoryRange<u8> cur, const MemoryRange<u8> above, i64 bpp, MemoryRange<u8> out) {
-		switch (filter) {
-			case PNGWireFilter.None:
-				out.copyFrom(cur);
-			case PNGWireFilter.Sub:
-				for (i64 i = 0; i < cur.length; i += 1) {
-					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
-					out[i] = u8((i32(cur[i]) - i32(left)) & 0xFF);
-				}
-			case PNGWireFilter.Up:
-				for (i64 i = 0; i < cur.length; i += 1) {
-					out[i] = u8((i32(cur[i]) - i32(above[i])) & 0xFF);
-				}
-			case PNGWireFilter.Average:
-				for (i64 i = 0; i < cur.length; i += 1) {
-					i32 left = i >= bpp ? i32(cur[i - bpp]) : 0;
-					out[i] = u8((i32(cur[i]) - ((left + i32(above[i])) >> 1)) & 0xFF);
-				}
-			case PNGWireFilter.Paeth:
-				for (i64 i = 0; i < cur.length; i += 1) {
-					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
-					u8 upLeft = i >= bpp ? above[i - bpp] : u8(0);
-					out[i] = u8((i32(cur[i]) - i32(pngPaeth(left, above[i], upLeft))) & 0xFF);
-				}
-		}
-	}
-
-	/// How large the values of a filtered row are, as signed bytes. A row with small ones is compressed better.
-	private static i64 scoreFiltered(const MemoryRange<u8> filtered) {
-		i64 score = 0;
-		for value in filtered {
-			i32 b = i32(value);
-			score += i64(b < 128 ? b : (256 - b));
-		}
-		return score;
-	}
-
 	/// Encodes an image of 8 or 16 bits into a PNG byte stream that says what its colors are: with an
 	/// `sRGB` or `cICP` chunk or a profile. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
 	/// An image that is stored sideways is turned.
@@ -64,10 +26,8 @@ public class PNGCodec {
 		i64 rowBytes = w * bpp;
 		i64 scanlineLen = rowBytes + 1;
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(scanlineLen * h);
-		MemoryRange<u8> cand = MemoryRange.allocate<u8>(rowBytes);
-		MemoryRange<u8> bestBuf = MemoryRange.allocate<u8>(rowBytes);
 		Vector<MemoryRange<u8>> swapped = [MemoryRange.allocate<u8>(isDeep ? rowBytes : 0), MemoryRange.allocate<u8>(isDeep ? rowBytes : 0)];
-		Vector<PNGWireFilter> allFilters = [PNGWireFilter.None, PNGWireFilter.Sub, PNGWireFilter.Up, PNGWireFilter.Average, PNGWireFilter.Paeth];
+		PNGFilters filters = PNGFilters(rowBytes, bpp);
 		// `Adaptive` is none of the format's filters.
 		PNGWireFilter? fixedFilter = PNGWireFilter.of(u8(filterMode));
 		MemoryRange<u8> nothing = MemoryRange.allocate<u8>(rowBytes);
@@ -84,25 +44,8 @@ public class PNGCodec {
 					cur[i + 1] = img.bytes[y * rowBytes + i];
 				}
 			}
-			PNGWireFilter chosen = PNGWireFilter.None;
-			if (fixedFilter == null) {
-				i64 bestScore = I64_MAX;
-				for ft in allFilters {
-					PNGCodec.filterRow(ft, cur, above, bpp, cand);
-					i64 sc = PNGCodec.scoreFiltered(cand);
-					if (sc < bestScore) {
-						bestScore = sc;
-						chosen = ft;
-						bestBuf.copyFrom(cand);
-					}
-				}
-			} else {
-				chosen = fixedFilter;
-				PNGCodec.filterRow(chosen, cur, above, bpp, bestBuf);
-			}
-			i64 outOff = y * scanlineLen;
-			raw[outOff] = u8(chosen);
-			raw.copyRange(outOff + 1, bestBuf, 0, rowBytes);
+			i64 start = y * scanlineLen;
+			raw[start] = u8(filters.write(cur, above, fixedFilter, raw.subrange(start + 1, rowBytes)));
 		}
 
 		MemoryRange<u8> idat = Zlib.compress(raw);
