@@ -1,0 +1,203 @@
+//! PrefixEncoder: the prefix codes that a compressed block is written with.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Compression.PrefixCode;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+
+/// A sorted symbol has its count above so many bits.
+const u32 PREFIX_SYMBOL_BITS = 9;
+const u32 PREFIX_SYMBOL_MASK = 511;
+
+/// A canonical prefix code (RFC 1951, section 3.2.2) to write with. `PrefixCode` reads what this one writes.
+class PrefixEncoder {
+	/// How often each symbol comes, below 65,536 times. The caller fills it before `choose`.
+	MemoryRange<u32> counts;
+	/// The length of each symbol's code, or 0 if it has none.
+	MemoryRange<u8> lengths;
+	/// The code of each symbol, with its first bit lowest, times 16, plus its length. `assign` fills them.
+	MemoryRange<u32> codes;
+	/// The symbols that come at all, the rarest first, each with its count.
+	private MemoryRange<u32> sorted;
+	private MemoryRange<u32> other;
+	private MemoryRange<i64> places = MemoryRange.allocate<i64>(256);
+	/// How many codes there are of each length. A tree can be deeper than any code may be long, but has less than 64 levels:
+	/// the counts of one with n levels add up to more than the n-th Fibonacci number.
+	private MemoryRange<i64> depths = MemoryRange.allocate<i64>(64);
+
+	/// A code for `size` symbols, up to 512.
+	PrefixEncoder(i64 size) {
+		self.counts = MemoryRange.allocate<u32>(size);
+		self.lengths = MemoryRange.allocate<u8>(size);
+		self.codes = MemoryRange.allocate<u32>(size);
+		self.sorted = MemoryRange.allocate<u32>(size);
+		self.other = MemoryRange.allocate<u32>(size);
+	}
+
+	/// Fills `lengths` with the code that needs the fewest bits for `counts` and has no length above `longest`. There are always at
+	/// least two symbols with a code: some programs refuse a code with less, since it has a gap.
+	void choose(i64 longest) {
+		i64 used = self.sort();
+		self.lengths.fill(0);
+		if (used < 2) {
+			i64 only = used == 0 ? 0 : i64(self.sorted[0] & PREFIX_SYMBOL_MASK);
+			self.lengths[only] = 1;
+			self.lengths[only == 0 ? 1 : 0] = 1;
+		} else {
+			MemoryRange<u32> sorted = self.sorted;
+			for (i64 i = 0; i < used; i += 1) {
+				self.other[i] = sorted[i] >> PREFIX_SYMBOL_BITS;
+			}
+			self.countDepths(self.other.sliceTo(used));
+			self.shorten(longest);
+			i64 at = 0;
+			for (i64 length = longest; length > 0; length -= 1) {
+				for (i64 left = self.depths[length]; left > 0; left -= 1) {
+					self.lengths[i64(sorted[at] & PREFIX_SYMBOL_MASK)] = u8(length);
+					at += 1;
+				}
+			}
+		}
+	}
+
+	/// Puts the symbols that come at all into `sorted`, by the low and then by the high byte of their count, and returns how many.
+	private i64 sort() {
+		MemoryRange<u32> counts = self.counts;
+		MemoryRange<u32> from = self.other;
+		MemoryRange<u32> to = self.sorted;
+		i64 used = 0;
+		for (i64 symbol = 0; symbol < counts.length; symbol += 1) {
+			if (counts[symbol] != 0) {
+				from[used] = (counts[symbol] << PREFIX_SYMBOL_BITS) | u32(symbol);
+				used += 1;
+			}
+		}
+		self.sortBy(PREFIX_SYMBOL_BITS, from.sliceTo(used), to);
+		self.sortBy(PREFIX_SYMBOL_BITS + 8, to.sliceTo(used), from);
+		to.copyRange(0, from, 0, used);
+		return used;
+	}
+
+	private void sortBy(u32 shift, const MemoryRange<u32> from, MemoryRange<u32> to) {
+		MemoryRange<i64> places = self.places;
+		places.fill(0);
+		for each in from {
+			places[i64((each >> shift) & 255)] += 1;
+		}
+		i64 next = 0;
+		for (i64 value = 0; value < places.length; value += 1) {
+			i64 count = places[value];
+			places[value] = next;
+			next += count;
+		}
+		for each in from {
+			i64 value = i64((each >> shift) & 255);
+			to[places[value]] = each;
+			places[value] += 1;
+		}
+	}
+
+	/// Fills `depths` with how many symbols are at each depth of the best tree for `tree`, which has their counts, the lowest first.
+	/// It works in this one array: Moffat and Katajainen, "In-Place Calculation of Minimum-Redundancy Codes" (1995).
+	private void countDepths(MemoryRange<u32> tree) {
+		i64 count = tree.length;
+		// First each inner node gets its weight, and once it has a parent, the place of that.
+		tree[0] += tree[1];
+		i64 node = 0;
+		i64 leaf = 2;
+		for (i64 next = 1; next < count - 1; next += 1) {
+			u32 weight = 0;
+			for (i64 child = 0; child < 2; child += 1) {
+				if (leaf >= count || (node < next && tree[node] < tree[leaf])) {
+					weight += tree[node];
+					tree[node] = u32(next);
+					node += 1;
+				} else {
+					weight += tree[leaf];
+					leaf += 1;
+				}
+			}
+			tree[next] = weight;
+		}
+		// Then its depth, from the root on, which leaves the rest of the places at each depth to the symbols.
+		tree[count - 2] = 0;
+		for (i64 next = count - 3; next >= 0; next -= 1) {
+			tree[next] = tree[i64(tree[next])] + 1;
+		}
+		self.depths.fill(0);
+		i64 free = 1;
+		node = count - 2;
+		for (i64 depth = 0; free > 0; depth += 1) {
+			i64 inner = 0;
+			while (node >= 0 && i64(tree[node]) == depth) {
+				inner += 1;
+				node -= 1;
+			}
+			self.depths[depth] = free - inner;
+			free = inner * 2;
+		}
+	}
+
+	/// Moves the codes that are longer than `longest` up to that length, and makes the room there with shorter codes that get longer.
+	private void shorten(i64 longest) {
+		MemoryRange<i64> depths = self.depths;
+		i64 room = 1 << longest;
+		for (i64 depth = depths.length - 1; depth > longest; depth -= 1) {
+			depths[longest] += depths[depth];
+		}
+		for (i64 depth = 1; depth <= longest; depth += 1) {
+			room -= depths[depth] << (longest - depth);
+		}
+		while (room < 0) {
+			i64 depth = longest - 1;
+			while (depths[depth] == 0) {
+				depth -= 1;
+			}
+			// One code of this length becomes two that are a bit longer: its own, and one that was too long.
+			depths[depth] -= 1;
+			depths[depth + 1] += 2;
+			depths[longest] -= 1;
+			room += 1;
+		}
+	}
+
+	/// Fills `codes` from `lengths`: shorter codes first, and symbols in order among those of one length.
+	void assign() {
+		MemoryRange<u8> lengths = self.lengths;
+		MemoryRange<i64> next = self.depths;
+		next.fill(0);
+		for length in lengths {
+			next[i64(length & 15)] += 1;
+		}
+		next[0] = 0;
+		i64 code = 0;
+		for (i64 length = 1; length <= PREFIX_CODE_MAX_LENGTH; length += 1) {
+			i64 count = next[length];
+			next[length] = code;
+			code = (code + count) << 1;
+		}
+		for (i64 symbol = 0; symbol < lengths.length; symbol += 1) {
+			i64 length = i64(lengths[symbol] & 15);
+			self.codes[symbol] = length == 0 ? 0 : (Bits.bitReverseLow(u32(next[length]), length) << 4) | u32(length);
+			next[length] += 1;
+		}
+	}
+
+	/// How many bits the codes of all symbols take, each as often as it comes.
+	i64 bitCount() {
+		i64 bits = 0;
+		for (i64 symbol = 0; symbol < self.counts.length && symbol < self.lengths.length; symbol += 1) {
+			bits += i64(self.counts[symbol]) * i64(self.lengths[symbol]);
+		}
+		return bits;
+	}
+
+	/// How many symbols are up to the last one that has a code.
+	i64 usedLength() {
+		i64 end = self.lengths.length;
+		while (end > 0 && self.lengths[end - 1] == 0) {
+			end -= 1;
+		}
+		return end;
+	}
+}
