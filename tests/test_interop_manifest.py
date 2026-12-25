@@ -613,6 +613,10 @@ class SharedClasses(Interop):
 
     def test_what_does_not_fit_together_is_an_error(self):
         missing = "no binding above and no package in 'uses' has the module"
+        (self.folder / "App").mkdir()
+        (self.folder / "App" / "other.h").write_text(
+            "typedef struct other { int number; } lib_db;\n"
+            "static inline int other_number(const lib_db *db) { return db->number; }\n")
         for message, manifest in (
                 (f"'Database' of 'App.More': {missing} 'App.Rwa'", self.OWNER + self.more("App.Rwa")),
                 (f"'Database' of 'App.More': {missing} 'App.More'", self.OWNER + self.more("App.More")),
@@ -620,10 +624,18 @@ class SharedClasses(Interop):
                  self.OWNER + self.more("App.Raw", ', release = "lib_close"')),
                 ("App.Raw has no class 'Database', which App.More takes from it",
                  self.OWNER.replace("lib_open", "lib_fill") + self.more("App.Raw")),
-                ("'Database' has the C type lib_db 'lib_db' in App.More, and 'struct other *' in App.Raw",
-                 self.OWNER.replace("symbols", 'include-dirs = ["other"]\nsymbols') + self.more("App.Raw"))):
+                ("'Database' has the C type lib_db 'struct other' in App.More, and 'struct lib_db' in App.Raw",
+                 self.OWNER + self.more("App.Raw", symbols='"other_number"').replace("box.h", "other.h"))):
             with self.subTest(message=message):
                 self.refuses(message, manifest, Resources.HEADER)
+
+    def test_a_structure_that_one_header_only_names_is_the_same_type(self):
+        (self.folder / "App").mkdir()
+        (self.folder / "App" / "other.h").write_text(
+            "typedef struct lib_db lib_db;\nstatic inline int other_number(const lib_db *db) { return db != 0; }\n")
+        self.prints(["1", "close 4"], self.OWNER + self.more("App.Raw", symbols='"other_number"').replace("box.h", "other.h"),
+                    Resources.HEADER, "import App.More;\n\nvoid main() {\n\tDatabase? database = lib_open(4);\n"
+                    "\tif (database != null) {\n\t\tConsole.print(other_number(database));\n\t}\n}\n")
 
 
 class FunctionsThatWait(Interop):
