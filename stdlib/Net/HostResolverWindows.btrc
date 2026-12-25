@@ -1,9 +1,55 @@
 //! HostResolverWindows: name lookup through Winsock.
 
-import Library.Net.SocketAddr;
+import Library.Net.HostLookup;
 import Library.Net.NetSocketBackend;
+import Library.Net.RawWinNet;
+import Library.Net.SocketAddr;
+
+const i64 WIN_DNS_MAX_RESULTS = 256;
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
 Vector<SocketAddr> osResolveHost(string host) {
-	return windowsResolveHost(host);
+	PlatformRawSocket.startWinsock();
+	try {
+		// One socket type, so the resolver lists each address once.
+		ADDRINFOA hints = ADDRINFOA();
+		hints.ai_socktype = i32(SOCK_STREAM());
+		ADDRINFOAView? found = getaddrinfo(host, null, hints.view);
+		try {
+			Vector<SocketAddr> all = Vector<SocketAddr>();
+			ADDRINFOAView? next = found;
+			for (i64 i = 0; i < WIN_DNS_MAX_RESULTS; i += 1) {
+				ADDRINFOAView? each = next;
+				if (each == null) {
+					break;
+				}
+				ForeignWriteView address = each.ai_addr;
+				bool isIPv6 = each.ai_family == i32(AF_INET6());
+				i64 size = isIPv6 ? SOCKADDR_IN6.byteSize() : SOCKADDR_IN.byteSize();
+				if (!address.isNull() && (isIPv6 || each.ai_family == i32(AF_INET())) && i64(each.ai_addrlen) >= size) {
+					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+					address.copyBytesAt(0, bytes);
+					addHostAddress(all, bytes, isIPv6);
+				}
+				next = each.ai_next;
+			}
+			return all;
+		} finally {
+			if (found != null) {
+				freeaddrinfo(found);
+			}
+		}
+	} catch (PlatformError e) {
+		if (e.code == i32(WSAHOST_NOT_FOUND()) || e.code == i32(WSANO_DATA())) {
+			throw PlatformError("getaddrinfo", e.code, host, kind = ErrorKind.NotFound, detail = "no such host");
+		}
+		if (e.code == i32(WSATRY_AGAIN()) || e.code == i32(WSANO_RECOVERY())) {
+			throw PlatformError("getaddrinfo", e.code, host, kind = ErrorKind.Other, detail = "the name server gave no answer");
+		}
+		throw e.at(host);
+	} finally {
+		try {
+			WSACleanup();
+		} catch (IError ignored) {}
+	}
 }
