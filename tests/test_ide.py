@@ -203,10 +203,11 @@ class IdeTests(unittest.TestCase):
 
     def test_edit_invalidation_and_shifted_fact_cache(self):
         ws = Workspace(self)
-        ws.write("Two.btrc", (
+        source = (
             "public i64 first(i64 x) { return x + 1; }\n"
             "public i64 second(i64 y) { return y + 2; }\n"
-        ))
+        )
+        ws.write("Two.btrc", source)
         server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
         self.addCleanup(server.shutdown)
         # Clean diagnostics, then open a broken overlay: Engine.done must invalidate.
@@ -215,33 +216,23 @@ class IdeTests(unittest.TestCase):
         broken_diags = server.diagnostics("Two.btrc")
         self.assertTrue(any(d["code"] == "E0001" for d in broken_diags), broken_diags)
         # Restore valid buffer and hover `x` on line 1.
-        server.set_buffer("Two.btrc", (
-            "public i64 first(i64 x) { return x + 1; }\n"
-            "public i64 second(i64 y) { return y + 2; }\n"
-        ))
+        server.set_buffer("Two.btrc", source)
         self.assertEqual(server.diagnostics("Two.btrc"), [])
         h1 = server.hover("Two.btrc", 1, 34)
+        self.assertEqual(h1["type"], "i64")
         self.assertEqual(h1["symbol"], "x")
         self.assertEqual(h1["range"], [1, 34, 1, 35])
-        cached = len(server.facts_cache)
-        # Insert 5 blank lines above `first`: hits facts_cache AND shifts hover range to line 6.
-        server.set_buffer("Two.btrc", (
-            "\n\n\n\n\n"
-            "public i64 first(i64 x) { return x + 1; }\n"
-            "public i64 second(i64 y) { return y + 2; }\n"
-        ))
+        cached = server.facts_cache.copy()
+        shifted = "\n" * 5 + source
+        server.set_buffer("Two.btrc", shifted)
         h6 = server.hover("Two.btrc", 6, 34)
         self.assertEqual(h6["symbol"], "x")
         self.assertEqual(h6["range"], [6, 34, 6, 35])
-        self.assertEqual(len(server.facts_cache), cached)
-        # An edit of `second` leaves the facts of `first` in the cache.
-        server.set_buffer("Two.btrc", (
-            "\n\n\n\n\n"
-            "public i64 first(i64 x) { return x + 1; }\n"
-            "public i64 second(i64 y) { return y + 99; }\n"
-        ))
+        self.assertEqual(server.facts_cache, cached)
+        # Editing second leaves the facts of first in the cache.
+        server.set_buffer("Two.btrc", shifted.replace("y + 2", "y + 99"))
         self.assertEqual(server.hover("Two.btrc", 6, 34)["type"], "i64")
-        self.assertEqual(len(server.facts_cache), cached)
+        self.assertEqual(server.facts_cache, cached)
         # Edit `first` return type from i64 to bool: hover must reflect the new type.
         server.set_buffer("Two.btrc", "public bool first(bool x) { return x; }\n")
         h_bool = server.hover("Two.btrc", 1, 36)

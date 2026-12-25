@@ -43,28 +43,30 @@ JobPriority priorityOf(i64 n) {
 /// A queue whose jobs wait until the gate opens.
 class Held {
 	public JobGroup group;
-	public Atomic<i64> isOpen;
+	private Atomic<i64> gate;
 	public Mutex<Vector<i64>> ran;
 	public JobQueue<i64> jobs;
 	public Held(i64 capacity) {
-		Atomic<i64> isOpen = Atomic<i64>(0);
+		Atomic<i64> gate = Atomic<i64>(0);
 		Mutex<Vector<i64>> ran = Mutex<Vector<i64>>([]);
 		JobGroup group = JobGroup(1, 2);
-		self.isOpen = isOpen;
+		self.gate = gate;
 		self.ran = ran;
 		self.group = group;
 		self.jobs = JobQueue<i64>(group, capacity, (i64 number, RunningJob job) => {
 			if (number < 0) {
-				while (isOpen.get() == 0) {}
+				gate.set(1);
+				while (gate.get() == 1) {}
 				return;
 			}
 			ran.lock().value.push(number);
 		});
 		self.jobs.add(-1, JobPriority.Critical);
-		while (self.group.waitingCount > 0) {}
+		// The slot is free when the handler starts.
+		while (gate.get() == 0) {}
 	}
 	public void finish() {
-		self.isOpen.set(1);
+		self.gate.set(2);
 		while (self.group.waitingCount > 0 || self.group.doneCount == 0) {}
 		self.jobs.close();
 	}
@@ -190,18 +192,20 @@ class Jobs(Programs):
             held.finish();""")
 
     def test_a_moved_job_belongs_to_the_lanes_generation_of_now(self):
-        # A job that comes with a generation that is over is refused, and counts as dropped like job 1.
-        self.prints(["true", "true", "1", "2", "2"], """
-            Held held = Held(2);
+        # Job 1 goes stale in the queue. Job 3 arrives stale. Only job 4 can use the last slot.
+        self.prints(["true", "true", "2", "2", "4", "2"], """
+            Held held = Held(3);
             held.jobs.add(1, JobPriority.Background, 0, 1);
             Handle<i64> renewed = held.jobs.add(2, JobPriority.Background, 5, 1);
             i64 old = held.group.generation(1);
-            held.group.startGeneration(1);
+            i64 now = held.group.startGeneration(1);
             Console.print(held.jobs.move(renewed, JobPriority.Visible));
             Console.print(held.jobs.add(3, JobPriority.Critical, 0, 1, old).isNone);
+            held.jobs.add(4, JobPriority.Background, 0, 1, now);
             held.finish();
             Console.print(held.ran.lock().value.length);
             Console.print(held.ran.lock().value[0]);
+            Console.print(held.ran.lock().value[1]);
             Console.print(held.group.droppedCount);""")
 
     def test_jobs_and_ranges_allocate_nothing(self):
