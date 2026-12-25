@@ -26,7 +26,7 @@ from test_stdlib_tls import _find_openssl3
 
 ALLOCATIONS = """import Library.Core.Memory.Runtime;
 import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
-import Library.Net.{IPAddr, Socket};
+import Library.Net.{IPAddr, SocketAddr};
 
 /// Counts what one kind of call allocates, for every length that it is tried with.
 class Count {
@@ -231,7 +231,7 @@ void main() {
 # Does what the first argument says, says that it is ready, and stays until it is killed, so that its memory can be read.
 SECRETS = """import Library.Core.Memory.Runtime;
 import Library.Crypto.X509Key;
-import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
+import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
 import Library.Core.Time.Clock;
 import Library.System.{File, Terminal};
 

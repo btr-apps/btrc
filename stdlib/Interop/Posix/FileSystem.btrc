@@ -1,6 +1,6 @@
 //! Safe POSIX filesystem operations built over generated bindings.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 
 /// Opens an existing file read-only.

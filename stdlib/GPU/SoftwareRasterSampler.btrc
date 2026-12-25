@@ -20,9 +20,9 @@
 //! - `maxAnisotropy` doesn't change anything: the texels are averaged as with 1, which both APIs allow.
 
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.SoftwareTexOps;
 
@@ -49,19 +49,19 @@ const f64 SW_COORDINATE_LIMIT = 1099511627776.0;
 }
 
 /// The texel that `at` stands for in a row of `size`, or -1 for the border.
-@inline @send i64 wrapTexel(i64 at, i64 size, GpuAddressMode mode) {
+@inline @send i64 wrapTexel(i64 at, i64 size, GPUAddressMode mode) {
 	if (at >= 0 && at < size) {
 		return at;
 	}
 	switch (mode) {
-		case GpuAddressMode.ClampToEdge:
+		case GPUAddressMode.ClampToEdge:
 			return at < 0 ? 0 : size - 1;
-		case GpuAddressMode.ClampToBorder:
+		case GPUAddressMode.ClampToBorder:
 			return -1;
-		case GpuAddressMode.Repeat:
+		case GPUAddressMode.Repeat:
 			i64 rest = at % size;
 			return rest < 0 ? rest + size : rest;
-		case GpuAddressMode.MirrorRepeat:
+		case GPUAddressMode.MirrorRepeat:
 			i64 period = size * 2;
 			i64 there = at % period;
 			if (there < 0) {
@@ -72,9 +72,9 @@ const f64 SW_COORDINATE_LIMIT = 1099511627776.0;
 }
 
 /// A border color as a texel of `format` would give it.
-@realtime f32x4 borderTexel(GpuBorderColor color, GpuFormat format) {
-	f32 rgb = color == GpuBorderColor.OpaqueWhite ? 1.0 : 0.0;
-	f32 alpha = color == GpuBorderColor.TransparentBlack ? 0.0 : 1.0;
+@realtime f32x4 borderTexel(GPUBorderColor color, GPUFormat format) {
+	f32 rgb = color == GPUBorderColor.OpaqueWhite ? 1.0 : 0.0;
+	f32 alpha = color == GPUBorderColor.TransparentBlack ? 0.0 : 1.0;
 	i32 channels = isDepth(format) ? 1 : channelCount(format);
 	return f32x4(rgb, channels > 1 ? rgb : 0.0, channels > 2 ? rgb : 0.0, channels > 3 ? alpha : 1.0);
 }
@@ -94,7 +94,7 @@ const f64 SW_COORDINATE_LIMIT = 1099511627776.0;
 
 /// What a sample needs besides its coordinates: the filter, and one or two levels.
 struct SoftwareSampleLevels {
-	GpuFilterMode filter;
+	GPUFilterMode filter;
 	i32 first;
 	i32 second;
 	/// How much of the second level goes in, in 1/256.
@@ -104,7 +104,7 @@ struct SoftwareSampleLevels {
 		f32 known = Math.isNaN(f64(lod)) ? 0.0 : lod;
 		f32 level = Math.clamp(known, sampler.lodMinClamp, sampler.lodMaxClamp);
 		i64 last = i64(tex.mipLevels) - 1;
-		bool nearest = sampler.mipFilter == GpuFilterMode.Nearest;
+		bool nearest = sampler.mipFilter == GPUFilterMode.Nearest;
 		i64 fixed = nearest ? Math.clamp(floorToI64(f64(level) + 0.5), 0, last) << 8 : Math.clamp(floorToI64(f64(level) * SW_WEIGHT_STEPS + 0.5), 0, last << 8);
 		self.filter = level > 0.0 ? sampler.minFilter : sampler.magFilter;
 		self.first = i32(fixed >> 8);
@@ -122,12 +122,12 @@ struct SoftwareSampleLevels {
 }
 
 /// One filtered color of one level's slice.
-@send f32x4 sampleSlice(SoftwareTextureData tex, SamplerDesc sampler, GpuFilterMode filter, i32 mip, i32 slice, f32 u, f32 v) {
+@send f32x4 sampleSlice(SoftwareTextureData tex, SamplerDesc sampler, GPUFilterMode filter, i32 mip, i32 slice, f32 u, f32 v) {
 	i64 width = i64(textureMipExtent(tex.width, mip));
 	i64 height = i64(textureMipExtent(tex.height, mip));
 	f64 atX = scaledCoordinate(u, i32(width));
 	f64 atY = scaledCoordinate(v, i32(height));
-	if (filter == GpuFilterMode.Nearest) {
+	if (filter == GPUFilterMode.Nearest) {
 		return wrappedTexel(tex, sampler, mip, slice, wrapTexel(floorToI64(atX), width, sampler.addressU), wrapTexel(floorToI64(atY), height, sampler.addressV));
 	}
 	var (left, weightX) = linearTexels(atX);
@@ -154,10 +154,10 @@ struct SoftwareSampleLevels {
 	return at.weight == 0 ? color : mixTexels(color, sampleSlice(tex, sampler, at.filter, at.second, slice, u, v), at.weight);
 }
 
-@send f32x4 sampleVolumeLevel(SoftwareTextureData tex, SamplerDesc sampler, GpuFilterMode filter, i32 mip, f32 u, f32 v, f32 w) {
+@send f32x4 sampleVolumeLevel(SoftwareTextureData tex, SamplerDesc sampler, GPUFilterMode filter, i32 mip, f32 u, f32 v, f32 w) {
 	i64 depth = i64(tex.sliceCountForMip(mip));
 	f64 atZ = scaledCoordinate(w, i32(depth));
-	if (filter == GpuFilterMode.Nearest) {
+	if (filter == GPUFilterMode.Nearest) {
 		i64 z = wrapTexel(floorToI64(atZ), depth, sampler.addressW);
 		return z < 0 ? borderTexel(sampler.borderColor, tex.format) : sampleSlice(tex, sampler, filter, mip, i32(z), u, v);
 	}
@@ -249,11 +249,11 @@ struct SoftwareSampleLevels {
 	return tex.read(tex.texelOffset(i32(Math.clamp(floorToI64(u * f64(size)), 0, size - 1)), i32(Math.clamp(floorToI64(v * f64(size)), 0, size - 1)), mip, there));
 }
 
-@send f32x4 sampleCubeLevel(SoftwareTextureData tex, GpuFilterMode filter, i32 mip, i32 face, f64 u, f64 v) {
+@send f32x4 sampleCubeLevel(SoftwareTextureData tex, GPUFilterMode filter, i32 mip, i32 face, f64 u, f64 v) {
 	i64 size = i64(textureMipExtent(tex.width, mip));
 	f64 atX = u * f64(size);
 	f64 atY = v * f64(size);
-	if (filter == GpuFilterMode.Nearest) {
+	if (filter == GPUFilterMode.Nearest) {
 		return tex.read(tex.texelOffset(i32(Math.clamp(floorToI64(atX), 0, size - 1)), i32(Math.clamp(floorToI64(atY), 0, size - 1)), mip, face));
 	}
 	var (x0, weightX) = linearTexels(atX);
@@ -287,17 +287,17 @@ struct SoftwareSampleLevels {
 	return at.weight == 0 ? color : mixTexels(color, sampleCubeLevel(tex, at.filter, at.second, face, u, v), at.weight);
 }
 
-@inline @send f32 comparedTexel(SoftwareTextureData tex, SamplerDesc sampler, GpuCompareOp compare, i32 mip, i32 slice, i64 x, i64 y, f32 depth) {
+@inline @send f32 comparedTexel(SoftwareTextureData tex, SamplerDesc sampler, GPUCompareOp compare, i32 mip, i32 slice, i64 x, i64 y, f32 depth) {
 	return evalCompareOp(compare, depth, wrappedTexel(tex, sampler, mip, slice, x, y).x) ? 1.0 : 0.0;
 }
 
-@send f32 compareSlice(SoftwareTextureData tex, SamplerDesc sampler, GpuFilterMode filter, i32 mip, i32 slice, f32 u, f32 v, f32 depth) {
-	GpuCompareOp compare = sampler.compareOp || GpuCompareOp.LessEqual;
+@send f32 compareSlice(SoftwareTextureData tex, SamplerDesc sampler, GPUFilterMode filter, i32 mip, i32 slice, f32 u, f32 v, f32 depth) {
+	GPUCompareOp compare = sampler.compareOp || GPUCompareOp.LessEqual;
 	i64 width = i64(textureMipExtent(tex.width, mip));
 	i64 height = i64(textureMipExtent(tex.height, mip));
 	f64 atX = scaledCoordinate(u, i32(width));
 	f64 atY = scaledCoordinate(v, i32(height));
-	if (filter == GpuFilterMode.Nearest) {
+	if (filter == GPUFilterMode.Nearest) {
 		return comparedTexel(tex, sampler, compare, mip, slice, wrapTexel(floorToI64(atX), width, sampler.addressU), wrapTexel(floorToI64(atY), height, sampler.addressV), depth);
 	}
 	var (left, weightX) = linearTexels(atX);
@@ -319,7 +319,7 @@ struct SoftwareSampleLevels {
 @send f32 compareSoftware2D(SoftwareTextureData tex, SamplerDesc sampler, f32 u, f32 v, f32 depth, f32 lod, i32 layer) {
 	SoftwareSampleLevels at = SoftwareSampleLevels(tex, sampler, lod);
 	i32 slice = nearestLayer(tex, layer);
-	bool floats = tex.format == GpuFormat.D32Float || tex.format == GpuFormat.D32FloatStencil8 || tex.format == GpuFormat.R32Float;
+	bool floats = tex.format == GPUFormat.D32Float || tex.format == GPUFormat.D32FloatStencil8 || tex.format == GPUFormat.R32Float;
 	f32 reference = floats ? depth : Math.clamp01(depth);
 	f32 share = compareSlice(tex, sampler, at.filter, at.first, slice, u, v, reference);
 	return at.weight == 0 ? share : share + (compareSlice(tex, sampler, at.filter, at.second, slice, u, v, reference) - share) * (f32(at.weight) / 256.0);

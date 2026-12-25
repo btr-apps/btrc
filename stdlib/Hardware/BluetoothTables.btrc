@@ -1,36 +1,35 @@
 //! BluetoothTables: the services of Bluetooth Low Energy that btrc knows by name.
 
-/// A service of a Bluetooth Low Energy device.
-public enum BleGattService : u8 { GenericAccess = 0, BatteryService = 1, HidService = 2, MidiOverBle = 3 }
+import Library.Hardware.Bluetooth;
 
 /// A service as the Bluetooth SIG numbers it. One with a UUID of its own has 0 for `uuid16`.
-struct BleServiceRow {
-	BleGattService service;
+struct BLEServiceRow {
+	GATTService service;
 	string name;
 	u16 uuid16;
 	string uuid128;
 }
 
 /// The row of a service has the service's number.
-const BleServiceRow[4] BLE_SERVICES = [
-	BleServiceRow(BleGattService.GenericAccess, "Generic Access", 0x1800, "00001800-0000-1000-8000-00805f9b34fb"),
-	BleServiceRow(BleGattService.BatteryService, "Battery Service", 0x180F, "0000180f-0000-1000-8000-00805f9b34fb"),
-	BleServiceRow(BleGattService.HidService, "Human Interface Device", 0x1812, "00001812-0000-1000-8000-00805f9b34fb"),
-	BleServiceRow(BleGattService.MidiOverBle, "MIDI over BLE", 0, "03b80e5a-ede8-4b33-a751-6ce34ec4c700"),
+const BLEServiceRow[4] BLE_SERVICES = [
+	BLEServiceRow(GATTService.GenericAccess, "Generic Access", 0x1800, "00001800-0000-1000-8000-00805f9b34fb"),
+	BLEServiceRow(GATTService.BatteryService, "Battery Service", 0x180F, "0000180f-0000-1000-8000-00805f9b34fb"),
+	BLEServiceRow(GATTService.HIDService, "Human Interface Device", 0x1812, "00001812-0000-1000-8000-00805f9b34fb"),
+	BLEServiceRow(GATTService.MIDIOverBLE, "MIDI over BLE", 0, "03b80e5a-ede8-4b33-a751-6ce34ec4c700"),
 ];
 
 /// The UUID of `service` as text, `"0000180f-0000-1000-8000-00805f9b34fb"`.
-public string bleGattUuid128(BleGattService service) {
+public string gattUUID128(GATTService service) {
 	return BLE_SERVICES[i64(service)].uuid128;
 }
 
 /// The 16 bits that the Bluetooth SIG gave `service`, or 0 for a service with a UUID of its own.
-u16 bleGattUuid16(BleGattService service) {
+u16 gattUUID16(GATTService service) {
 	return BLE_SERVICES[i64(service)].uuid16;
 }
 
-/// The service with the 16 bits `uuid`, or `null` for one that `BleGattService` doesn't have.
-@realtime public BleGattService? bleGattServiceFromUuid16(u16 uuid) {
+/// The service with the 16 bits `uuid`, or `null` for one that `GATTService` doesn't have.
+@realtime public GATTService? bleGATTServiceFromUUID16(u16 uuid) {
 	for row in BLE_SERVICES {
 		if (uuid != 0 && row.uuid16 == uuid) {
 			return row.service;
@@ -40,7 +39,7 @@ u16 bleGattUuid16(BleGattService service) {
 }
 
 /// The name of the service whose UUID is `uuid`, in lower case with hyphens, or an empty string.
-@noThrow string bleGattServiceNameFromUuid128(string uuid) {
+@noThrow string bleGATTServiceNameFromUUID128(string uuid) {
 	for row in BLE_SERVICES {
 		if (row.uuid128 == uuid) {
 			return row.name;

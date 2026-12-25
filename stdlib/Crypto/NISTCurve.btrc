@@ -1,0 +1,331 @@
+//! NISTCurve: ECDH and RFC 6979 ECDSA on the NIST curves P-256 (`secp256r1`) and P-384 (`secp384r1`).
+
+import Library.Crypto.BigInt;
+import Library.Crypto.Digest;
+import Library.Crypto.Errors;
+import Library.Crypto.HMAC;
+import Library.Crypto.KeyPair;
+import Library.Crypto.Limbs;
+import Library.Crypto.NISTPoints;
+import Library.Crypto.PrimeField;
+import Library.Crypto.ShortWeierstrass;
+import Library.Crypto.SystemRandom;
+
+const u8 SEC1_UNCOMPRESSED = 0x04;
+/// A random scalar or nonce is out of range less than once in 2^32 times, so this many in a row means a broken source.
+const i64 SCALAR_MAX_ATTEMPTS = 256;
+
+/// The nonces RFC 6979 section 3.2 derives from a private key and a message hash.
+struct DeterministicNonce {
+	private const HashAlgorithm algo;
+	private const MemoryRange<u8> key;
+	private const MemoryRange<u8> value;
+
+	/// `secret` and `hash` are as long as the output of `algo`.
+	DeterministicNonce(HashAlgorithm algo, MemoryRange<u8> secret, MemoryRange<u8> hash) {
+		self.algo = algo;
+		self.key = MemoryRange.allocate<u8>(hash.length);
+		self.value = MemoryRange.allocate<u8>(hash.length);
+		self.value.fill(0x01);
+		self.mix(0x00, secret, hash);
+		self.mix(0x01, secret, hash);
+	}
+
+	private void step() {
+		MemoryRange<u8> made = HMAC.compute(self.algo, self.key, self.value);
+		self.value.copyFrom(made);
+		made.wipe();
+	}
+
+	private void mix(u8 separator, MemoryRange<u8> secret, MemoryRange<u8> hash) {
+		MemoryRange<u8> mark = MemoryRange.allocate<u8>(1);
+		mark[0] = separator;
+		HMAC mac = HMAC(self.algo, self.key);
+		mac.update(self.value);
+		mac.update(mark);
+		mac.update(secret);
+		mac.update(hash);
+		MemoryRange<u8> made = mac.finish();
+		self.key.copyFrom(made);
+		made.wipe();
+		self.step();
+	}
+
+	/// The next candidate, valid until the call after it.
+	MemoryRange<u8> next() {
+		self.step();
+		return self.value;
+	}
+
+	/// Moves on after a candidate that can't be used.
+	void reject() {
+		MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
+		self.mix(0x00, none, none);
+	}
+
+	@noThrow void wipe() {
+		self.key.wipe();
+		self.value.wipe();
+	}
+}
+
+/// A NIST curve for ECDH key agreement and deterministic ECDSA signatures (RFC 6979): `NISTCurve.p256().sign(key, message)`.
+///
+/// A private key and a shared secret have `bytes` bytes. A public key is the uncompressed point of SEC 1 in `1 + 2 * bytes`, and a signature
+/// is `r || s` in `2 * bytes`. The numbers of a curve are constants and it has no working memory, so `p256()` and `p384()` cost little and
+/// threads can share what they give.
+public abstract class NISTCurve {
+	/// "P-256" or "P-384", for the text of an error.
+	const string title;
+	/// The length of a private key, a shared secret and the curve's own hash.
+	public const i64 bytes;
+	/// The hash that `sign` and `verify` use.
+	public const HashAlgorithm hashAlgorithm;
+
+	NISTCurve(string title, i64 bytes, HashAlgorithm hashAlgorithm) {
+		self.title = title;
+		self.bytes = bytes;
+		self.hashAlgorithm = hashAlgorithm;
+	}
+
+	/// NIST P-256 (`secp256r1`), with SHA-256.
+	public static NISTCurve p256() {
+		ShortWeierstrass<4> points = ShortWeierstrass<4>(PrimeField<4>(P256_PRIME, P256_R, P256_R2, 1), P256_B, P256_POINTS);
+		return NISTCurveOf<4>("P-256", HashAlgorithm.SHA256, points, LimbArray<4>(P256_ORDER));
+	}
+
+	/// NIST P-384 (`secp384r1`), with SHA-384.
+	public static NISTCurve p384() {
+		ShortWeierstrass<6> points = ShortWeierstrass<6>(PrimeField<6>(P384_PRIME, P384_R, P384_R2, 0x100000001), P384_B, P384_POINTS);
+		return NISTCurveOf<6>("P-384", HashAlgorithm.SHA384, points, LimbArray<6>(P384_ORDER));
+	}
+
+	/// The length of an encoded public key: `0x04 || X || Y`.
+	@inline i64 publicKeyBytes { get => 1 + 2 * self.bytes; }
+
+	/// Whether `publicKey` is the uncompressed encoding of a point on this curve.
+	public abstract bool isValidPublicKey(MemoryRange<u8> publicKey);
+
+	/// Whether `privateKey` is as long as a scalar and in `1 ..< order`.
+	abstract bool isValidPrivateKey(MemoryRange<u8> privateKey);
+
+	/// The public key of a private key.
+	public abstract MemoryRange<u8> publicKey(MemoryRange<u8> privateKey);
+
+	/// The ECDH shared secret: the X coordinate of `privateKey * peerPublicKey`.
+	public abstract MemoryRange<u8> sharedSecret(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey);
+
+	/// Signs a hash as long as the curve's scalars, returning `r || s`. The nonce is the one of RFC 6979.
+	public abstract MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash);
+
+	/// Whether `signature`, as `r || s`, is valid for a digest of any length; one longer than a scalar counts by its leftmost bytes.
+	public abstract bool verifyDigest(MemoryRange<u8> publicKey, MemoryRange<u8> digest, MemoryRange<u8> signature);
+
+	/// A fresh key pair, drawing random keys until one is in range.
+	@dataIndependentTiming public KeyPair generateKeyPair() {
+		for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
+			MemoryRange<u8> key = SystemRandom.bytes(self.bytes);
+			try {
+				if (self.isValidPrivateKey(key)) {
+					return KeyPair(self.publicKey(key), key);
+				}
+			} finally {
+				key.wipe();
+			}
+		}
+		throw RandomSourceError(f"no random {self.title} key was in range");
+	}
+
+	/// Signs `message`, hashed with `hashAlgorithm`, returning `r || s`.
+	public MemoryRange<u8> sign(MemoryRange<u8> privateKey, MemoryRange<u8> message) {
+		return self.signHash(privateKey, hashWith(self.hashAlgorithm, message));
+	}
+
+	/// Whether `signature` is valid for a hash of `hashAlgorithm`; false for a hash of another length.
+	public bool verifyHash(MemoryRange<u8> publicKey, MemoryRange<u8> hash, MemoryRange<u8> signature) {
+		return hash.length == self.bytes && self.verifyDigest(publicKey, hash, signature);
+	}
+
+	/// Whether `signature` is valid for `message`, hashed with `hashAlgorithm`.
+	public bool verify(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
+		return self.verifyHash(publicKey, hashWith(self.hashAlgorithm, message), signature);
+	}
+}
+
+/// A NIST curve whose coordinates and scalars have `N` limbs. Scalars that are secret stay in ranges, which are wiped.
+class NISTCurveOf<N : Number> extends NISTCurve {
+	private ShortWeierstrass<N> points;
+	/// The order of the base point.
+	private MemoryRange<u64> order;
+
+	NISTCurveOf(string name, HashAlgorithm algo, ShortWeierstrass<N> points, LimbArray<N> order) {
+		super(name, order.limbs.length * LIMB_BYTES, algo);
+		self.points = points;
+		self.order = order.toRange();
+	}
+
+	/// Decodes a SEC 1 uncompressed point, or null if the bytes aren't one: wrong length or form, a coordinate `>= p`, or off the curve.
+	private CurvePoint<N>? decode(MemoryRange<u8> encoded) {
+		if (encoded.length != self.publicKeyBytes || encoded[0] != SEC1_UNCOMPRESSED) {
+			return null;
+		}
+		LimbArray<N> x = LimbArray.fromBigEndian<N>(encoded.slice(1, self.bytes));
+		LimbArray<N> y = LimbArray.fromBigEndian<N>(encoded.slice(1 + self.bytes, self.bytes));
+		return self.points.pointAt(x, y);
+	}
+
+	public override bool isValidPublicKey(MemoryRange<u8> publicKey) {
+		return self.decode(publicKey) != null;
+	}
+
+	/// Reads a number of at most `bytes` bytes.
+	private MemoryRange<u64> scalar(MemoryRange<u8> bytes) {
+		return Limbs.fromBigEndian(bytes, self.order.length);
+	}
+
+	override bool isValidPrivateKey(MemoryRange<u8> privateKey) {
+		if (privateKey.length != self.bytes) {
+			return false;
+		}
+		MemoryRange<u64> d = self.scalar(privateKey);
+		bool valid = Limbs.isScalar(d, self.order);
+		d.wipe();
+		return valid;
+	}
+
+	private MemoryRange<u64> privateScalar(MemoryRange<u8> privateKey) {
+		if (privateKey.length != self.bytes) {
+			throw InvalidKeyError(f"a {self.title} private key must be {self.bytes} bytes");
+		}
+		if (!self.isValidPrivateKey(privateKey)) {
+			throw InvalidKeyError(f"a {self.title} private key must be at least 1 and less than the group order");
+		}
+		return self.scalar(privateKey);
+	}
+
+	/// The plain coordinates of `a G`.
+	private (LimbArray<N>, LimbArray<N>) baseTimes(MemoryRange<u64> a) {
+		CurveMultiple<N> multiple = CurveMultiple<N>(self.points, a, null, null);
+		return self.points.affine(multiple.point);
+	}
+
+	@dataIndependentTiming public override MemoryRange<u8> publicKey(MemoryRange<u8> privateKey) {
+		MemoryRange<u64> d = self.privateScalar(privateKey);
+		try {
+			var (x, y) = self.baseTimes(d);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(self.publicKeyBytes);
+			out[0] = SEC1_UNCOMPRESSED;
+			x.writeBigEndian(out, 1);
+			y.writeBigEndian(out, 1 + self.bytes);
+			return out;
+		} finally {
+			d.wipe();
+		}
+	}
+
+	@dataIndependentTiming public override MemoryRange<u8> sharedSecret(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
+		CurvePoint<N>? peer = self.decode(peerPublicKey);
+		if (peer == null) {
+			throw InvalidKeyError(f"a {self.title} public key must be the {self.publicKeyBytes}-byte uncompressed encoding of a point on the curve");
+		}
+		MemoryRange<u64> d = self.privateScalar(privateKey);
+		try {
+			CurveMultiple<N> multiple = CurveMultiple<N>(self.points, null, d, peer);
+			var (x, _) = self.points.affine(multiple.point);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(self.bytes);
+			x.writeBigEndian(out, 0);
+			return out;
+		} finally {
+			d.wipe();
+		}
+	}
+
+	/// Arithmetic modulo the order. It wipes its memory when it ends.
+	private MontgomeryContext moduloOrder() {
+		return MontgomeryContext(BigInt.fromLimbs(self.order));
+	}
+
+	@dataIndependentTiming public override MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash) {
+		if (hash.length != self.bytes) {
+			throw InvalidArgumentError(f"an ECDSA {self.title} hash must be {self.bytes} bytes");
+		}
+		MemoryRange<u64> plainD = self.privateScalar(privateKey);
+		MontgomeryContext m = self.moduloOrder();
+		// d, z, r and s modulo the order, in Montgomery form unless a line says otherwise.
+		MemoryRange<u64> numbers = MemoryRange.allocate<u64>(4 * m.n);
+		MemoryRange<u64> d = numbers.slice(0, m.n);
+		MemoryRange<u64> z = numbers.slice(m.n, m.n);
+		MemoryRange<u64> r = numbers.slice(2 * m.n, m.n);
+		MemoryRange<u64> s = numbers.slice(3 * m.n, m.n);
+		m.reduceInto(plainD, d);
+		plainD.wipe();
+		m.reduceInto(self.scalar(hash), z);
+		m.leaveInto(z, s);
+		DeterministicNonce nonces = DeterministicNonce(self.hashAlgorithm, privateKey, Limbs.toBigEndian(s, self.bytes));
+		try {
+			for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
+				MemoryRange<u64> k = self.scalar(nonces.next());
+				try {
+					if (Limbs.isScalar(k, self.order)) {
+						var (x, _) = self.baseTimes(k);
+						m.reduceInto(x.toRange(), r);
+						// s = (z + r d) / k
+						m.mulInto(r, d, s);
+						m.addInto(s, z, s);
+						m.reduceInto(k, k);
+						m.invertInto(k, k);
+						m.mulInto(s, k, s);
+						m.leaveInto(r, r);
+						m.leaveInto(s, s);
+						if (Limbs.isZero(r) == 0 && Limbs.isZero(s) == 0) {
+							MemoryRange<u8> signature = MemoryRange.allocate<u8>(2 * self.bytes);
+							signature.copyRange(0, Limbs.toBigEndian(r, self.bytes), 0, self.bytes);
+							signature.copyRange(self.bytes, Limbs.toBigEndian(s, self.bytes), 0, self.bytes);
+							return signature;
+						}
+					}
+				} finally {
+					k.wipe();
+				}
+				nonces.reject();
+			}
+			throw CryptoError(f"RFC 6979 gave no usable {self.title} nonce");
+		} finally {
+			nonces.wipe();
+			numbers.wipe();
+			m.wipeScratch();
+		}
+	}
+
+	public override bool verifyDigest(MemoryRange<u8> publicKey, MemoryRange<u8> digest, MemoryRange<u8> signature) {
+		if (digest.length == 0 || signature.length != 2 * self.bytes) {
+			return false;
+		}
+		CurvePoint<N>? key = self.decode(publicKey);
+		if (key == null) {
+			return false;
+		}
+		MemoryRange<u64> r = self.scalar(signature.slice(0, self.bytes));
+		MemoryRange<u64> s = self.scalar(signature.slice(self.bytes, self.bytes));
+		if (!Limbs.isScalar(r, self.order) || !Limbs.isScalar(s, self.order)) {
+			return false;
+		}
+		// u1 = z / s and u2 = r / s; dividing in Montgomery form by a number that has left it leaves plain numbers.
+		MontgomeryContext m = self.moduloOrder();
+		MemoryRange<u64> inverse = MemoryRange.allocate<u64>(m.n);
+		m.reduceInto(s, inverse);
+		m.invertInto(inverse, inverse);
+		MemoryRange<u64> u1 = self.scalar(digest.slice(0, Math.min(digest.length, self.bytes)));
+		MemoryRange<u64> u2 = MemoryRange.allocate<u64>(m.n);
+		m.mulInto(u1, inverse, u1);
+		m.mulInto(r, inverse, u2);
+		CurvePoint<N> sum = CurveMultiple<N>(self.points, u1, u2, key).point;
+		if (sum.z.isZero() == 1) {
+			return false;
+		}
+		var (x, _) = self.points.affine(sum);
+		m.reduceInto(x.toRange(), u1);
+		m.leaveInto(u1, u1);
+		return Limbs.isEqual(u1, r) == 1;
+	}
+}

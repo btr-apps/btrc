@@ -66,8 +66,8 @@ class TileSlots {
 	}
 
 	/// The stage whose pool `place` is in.
-	@inline TileLodState stageAt(i64 place) {
-		return place < self.perStage ? TileLodState.LowRes : (place < self.perStage * 2 ? TileLodState.MidRes : TileLodState.FullRes);
+	@inline TileLODState stageAt(i64 place) {
+		return place < self.perStage ? TileLODState.LowRes : (place < self.perStage * 2 ? TileLODState.MidRes : TileLODState.FullRes);
 	}
 
 	private void unlink(i64 place) {
@@ -156,8 +156,8 @@ class TileSlots {
 
 	/// Takes a slot of `stage` for a tile, in place of the coarser one that it may have. Returns -1, and changes nothing, if
 	/// every tile in the pool must stay.
-	i64 claim(i64 key, TileLodState stage) {
-		i64 pool = i64(tileLodRank(stage)) - 1;
+	i64 claim(i64 key, TileLODState stage) {
+		i64 pool = i64(tileLODRank(stage)) - 1;
 		if (self.free[pool] < 0) {
 			i64 gone = self.oldestToGo(pool);
 			if (gone < 0) {

@@ -18,11 +18,11 @@ class Player(Programs):
     PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
-import Library.Core.Time.Timer;
+import Library.Core.Time.Stopwatch;
 import Library.Core.Time.Clock;
 
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		Handle<View> play = button(session, root, "play");
@@ -40,7 +40,7 @@ void main() {
 			return JSONValue.Object({"playing": JSONValue.Bool(playing), "volume": JSONValue.Int(1), "track": JSONValue.Object(track)});
 		});
 		session.sync();
-		AutoQaHarness.serveIfDriverSockSet(session, UiTelemetry(120.0));
+		AutoQAHarness.serveIfDriverSockSet(session, UITelemetry(120.0));
 	} finally {
 		session.close();
 	}

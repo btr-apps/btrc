@@ -16,7 +16,7 @@ import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -302,7 +302,7 @@ public class UI {
 	/// Gives a control the label of its value: a form writes it, and a screen reader says it.
 	private static View named(View control, string label) {
 		return control.labeled(label).with((host, node) => {
-			host.tree.setAriaLabel(node, label);
+			host.tree.setARIALabel(node, label);
 		});
 	}
 

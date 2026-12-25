@@ -1,4 +1,4 @@
-//! ShortWeierstrass: points of a curve `y^2 = x^3 - 3x + b` over a prime field, for `NistCurve`.
+//! ShortWeierstrass: points of a curve `y^2 = x^3 - 3x + b` over a prime field, for `NISTCurve`.
 //!
 //! They use the complete projective formulas of Renes, Costello and Batina (2015), which hold for any two points. Coordinates and scalars
 //! decide no branch and no memory address.
@@ -19,7 +19,7 @@ struct CurvePoint<N : Number> {
 class ShortWeierstrass<N : Number> {
 	private PrimeField<N> field;
 	private LimbArray<N> b;
-	/// Two tables of 16 points for multiples of the base point, as `NistPoints` says.
+	/// Two tables of 16 points for multiples of the base point, as `NISTPoints` says.
 	private u64[32][2][N] base;
 
 	ShortWeierstrass(PrimeField<N> field, LimbArray<N> b, u64[32][2][N] base) {
