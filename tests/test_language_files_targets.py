@@ -3,6 +3,7 @@
 """
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -41,13 +42,12 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
         return pkg
 
     def test_the_names_in_a_supplied_functions_template_are_reserved_from_the_start(self):
-        # Reserved at the first call, they gave a local named `slot` one name in C or another, depending on what the
-        # same worker had built before.
+        # Waiting for the first call to reserve these names would make local names depend on what the worker built before.
         target = templates.load(loader.load(SPEC), "c")
         texts = [text for written in target.natives.values() for each in written if each.all("emit")
                  for text in (each.only("emit").text(), *each.only("emit").named.values())]
-        for name in ("slot", "fwrite"):
-            self.assertTrue(any(name in text for text in texts), name)
+        for name in ("processors__", "sysconf"):
+            self.assertTrue(any(re.search(rf"\b{name}\b", text) for text in texts), name)
             self.assertIn(name, target.identifiers)
 
     def test_a_build_without_a_target_is_for_the_computer_that_it_runs_on(self):
