@@ -11,8 +11,9 @@
 //! /// Passes a guitar on to both speakers.
 //! class Amp implements IAudioCallback {
 //! 	@dsp public void process(AudioBlock block) {
-//! 		for (i64 c = 0; c < block.outputs.length; c += 1) {
-//! 			block.outputs[c].tryCopyRange(0, block.inputs[0], 0, block.frames);
+//! 		if (block.inputs.length > 0) {
+//! 			MemoryRange<f32> guitar = block.inputs[0];
+//! 			for speaker in block.outputs { speaker.tryCopyRange(0, guitar, 0, block.frames); }
 //! 		}
 //! 	}
 //! }
