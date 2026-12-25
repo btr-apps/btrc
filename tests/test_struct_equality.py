@@ -173,22 +173,6 @@ class StructEquality(Case):
                 self.reports(f"Program.btrc:{expected}", "Holder holder = Holder(1, Thing());",
                              "Pair<i64, Thing> pair = Pair<i64, Thing>(1, Thing());", line, before=TYPES, corpus="Gallery")
 
-    def test_a_type_with_its_own_equality_and_no_hash_is_no_key(self):
-        for kind in ("struct", "class"):
-            with self.subTest(kind):
-                workspace = self.program(("Map<Name, i64> ages = Map<Name, i64>();", 'ages[Name("ann", 1)] = 7;',
-                                          'Console.print(f"{Name("ann", 1) == Name("ann", 2)} '
-                                          '{ages[Name("ann", 2)] || -1}");'),
-                                         kind + """ Name {
-    public string text;
-    public i64 line; // where the name was read, which is no part of it
-    public Name(string text, i64 line) { self.text = text; self.line = line; }
-    public bool operator ==(Name other) { return self.text == other.text; }
-}""", "Gallery", {})
-                result = workspace.build()
-                self.assertIsNone(result.executable)
-                self.assertIn("hashCode", " ".join(result.diagnostics))
-
     def test_a_key_says_which_type_in_it_lacks_what(self):
         own, none = "has an '==' of its own, but no 'IHashable.hashCode'", "has no '=='"
         for type, why in (("Place", f"'Place' {own}"), ("Song", f"'Song' {own}"), ("Cue", f"'Place' {own}"),
@@ -198,6 +182,8 @@ class StructEquality(Case):
                 self.reports(f"Program.btrc:20:2: error E0102: 'Set<{type}>' is no type: it takes an IKey, "
                              f"not {type}: {why}",
                              f"Set<{type}> all = Set<{type}>();", before=KEYS, corpus="Gallery")
+        self.reports(f"Program.btrc:20:2: error E0102: 'Map<Place, i64>' is no type: it takes an IKey, not Place: 'Place' {own}",
+                     "Map<Place, i64> all = {};", before=KEYS, corpus="Gallery")
         self.reports("Program.btrc:19:27: error E0102: 'Set<T>' is no type: it takes an IKey, not T",
                      "Console.print(true);", before=KEYS + "void fill<T : IEquatable>(Set<T> all) { }\n",
                      corpus="Gallery")

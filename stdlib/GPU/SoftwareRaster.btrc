@@ -89,12 +89,12 @@ public class SoftwareVertexInput extends SoftwareBindings {
 	}
 
 	/// Forgets the attributes of the last draw.
-	@send void begin(Vector<VertexAttributeDesc> declared) {
+	@send void begin(Vector<SoftwareAttribute> declared) {
 		self.attributes.fill(f32x4(0.0));
 		self.attributeBits.fill(u32x4(0));
 		self.wholeAttributes = 0;
 		for attribute in declared {
-			if (isWhole(attribute.format) && attribute.location >= 0 && attribute.location < MAX_VERTEX_ATTRIBUTES) {
+			if (attribute.whole) {
 				self.wholeAttributes |= u32(1) << u32(attribute.location);
 			}
 		}
@@ -362,8 +362,7 @@ public class SoftwareFragmentInput extends SoftwareBindings {
 class SoftwareRenderPipelineData {
 	Vector<ColorTargetState> colorTargets;
 	DepthStencilState? depthStencil;
-	Vector<VertexBufferLayoutDesc> vertexLayouts;
-	Vector<VertexAttributeDesc> vertexAttributes;
+	Vector<SoftwareAttribute> attributes;
 	GPUTopology topology;
 	GPUCullMode cullMode;
 	FrontFaceWinding frontFace;
@@ -382,10 +381,13 @@ class SoftwareRenderPipelineData {
 	SoftwareRenderPipelineData(RenderPipelineDesc desc, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn, @send Function<void(SoftwareFragmentInput)>? pixelFn) {
 		ShaderReflection? vertex = desc.vertexShader.reflection;
 		ShaderReflection? pixel = desc.pixelShader.reflection;
+		Vector<SoftwareAttribute> attributes = Vector<SoftwareAttribute>(desc.vertexAttributes.length);
+		for attribute in desc.vertexAttributes {
+			attributes.push(SoftwareAttribute(desc, attribute));
+		}
 		self.colorTargets = desc.colorTargets.clone();
 		self.depthStencil = desc.depthStencil;
-		self.vertexLayouts = desc.vertexLayouts.clone();
-		self.vertexAttributes = desc.vertexAttributes.clone();
+		self.attributes = attributes;
 		self.topology = desc.topology;
 		self.cullMode = desc.cullMode;
 		self.frontFace = desc.frontFace;
@@ -410,7 +412,6 @@ class SoftwareRasterizer {
 	SoftwareResourceTable resources;
 	SoftwareVertexInput vertexIn;
 	SoftwareVertexOutput vertexOut;
-	SoftwareVertexFetch fetch;
 	SoftwareDraw draw;
 	SoftwareRasterWorkers workers;
 	/// Has the worker with a number take bands. It's kept, so that a draw allocates nothing.
@@ -448,7 +449,6 @@ class SoftwareRasterizer {
 		self.resources = resources;
 		self.vertexIn = SoftwareVertexInput(resources);
 		self.vertexOut = SoftwareVertexOutput();
-		self.fetch = SoftwareVertexFetch(Vector<SoftwareAttributeSource>(SW_MAX_VERTEX_ATTRIBS));
 		self.draw = draw;
 		self.workers = workers;
 		self.drawBands = (i64 number) => workers.drawBands(number);
@@ -555,8 +555,7 @@ class SoftwareRasterizer {
 		shapes.winding = pipe.frontFace;
 		shapes.setView(f64(self.vpX), f64(self.vpY), f64(self.vpW), f64(self.vpH), f64(self.vpMinD), f64(self.vpMaxD), i64(self.scX), i64(self.scY), i64(self.scW), i64(self.scH), self.passW, self.passH);
 		shapes.setBias(pipe.depthStencil.format, self.depthBias || pipe.depthStencil.depthBias || DepthBias());
-		self.vertexIn.begin(pipe.vertexAttributes);
-		self.fetch.prepare(pipe.vertexAttributes, pipe.vertexLayouts, self.vertexBuffers);
+		self.vertexIn.begin(pipe.attributes);
 		self.enterVertexStage(pipe);
 		Vector<ShaderBindingInfo>? bound = pipe.vertexBound;
 		if (bound != null) {
@@ -596,12 +595,7 @@ class SoftwareRasterizer {
 	/// Draws the shapes that there are: large ones on every core, and small ones on this thread, since starting the
 	/// others takes longer than drawing them.
 	private void drawShapes() {
-		SoftwareShapes shapes = self.draw.shapes;
-		i64 pixels = 0;
-		for (i64 s = 0; s < shapes.count && pixels < SW_SHARED_PIXELS; s += 1) {
-			pixels += i64(shapes.all[s].right - shapes.all[s].left) * i64(shapes.bottoms[s] - shapes.tops[s]);
-		}
-		if (pixels < SW_SHARED_PIXELS) {
+		if (self.draw.shapes.area < SW_SHARED_PIXELS) {
 			self.workers.drawAlone();
 			return;
 		}
@@ -619,8 +613,8 @@ class SoftwareRasterizer {
 	/// The slot of a vertex. The shader runs if the vertex isn't there yet.
 	private i32 vertexAt(SoftwareRenderPipelineData pipe, i64 number, i32 instance, i32 firstInstance) {
 		SoftwareVertexPool vertices = self.draw.vertices;
-		i32 slot = vertices.slotOf(number);
-		if (slot >= 0) {
+		i32? slot = vertices.slotOf(number);
+		if (slot != null) {
 			return slot;
 		}
 		i64 instanceNumber = i64(firstInstance) + i64(instance);
@@ -630,7 +624,7 @@ class SoftwareRasterizer {
 		SoftwareVertexInput input = self.vertexIn;
 		input.vertexId = i32(number);
 		input.instanceId = i32(instanceNumber);
-		self.fetch.read(input.attributes, input.attributeBits, number, i64(instance), i64(firstInstance));
+		readSoftwareAttributes(pipe.attributes, self.vertexBuffers, input.attributes, input.attributeBits, number, i64(instance), i64(firstInstance));
 		self.vertexOut.reset();
 		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? shader = pipe.vertexFn;
 		if (shader != null) {

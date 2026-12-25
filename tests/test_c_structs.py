@@ -258,6 +258,15 @@ class StructsOfAHeader(Interop):
             "\tld_info hints = ld_info();\n\thints.family = 9;\n\tvar (_, none) = ld_find(hints.view);\n"
             '\tConsole.print(f"{none == null}");\n}\n')
 
+    def test_a_handle_has_no_view(self):
+        """The header gives a `NodeRef`, which the module has as a handle, so it doesn't look at the struct behind it."""
+        self.refuses(
+            "unknown type 'NodeView'", 'symbols = ["node_open"]\n[native.bindings.resources]\n'
+            'NodeHandle = { types = ["NodeRef"], ownership = "borrowed" }\n',
+            "typedef struct Node { int number; } *NodeRef;\nstatic struct Node only = { 5 };\n"
+            "static inline NodeRef node_open(void) { return &only; }\n",
+            "void main() {\n\tNodeHandle? node = node_open();\n\tNodeView view = node;\n}\n")
+
     def test_what_a_manifest_adds_to_a_field(self):
         """`memory` gives a field in place, `handle` the object that a `void *` goes to, and a function that takes one
         struct can take another that begins the same way."""

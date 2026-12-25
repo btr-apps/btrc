@@ -4,12 +4,12 @@ import re
 
 from . import bind_rules as br
 from .bind_handles import spec_ok
-from .bind_rec import is_id
+from .bind_params import is_id
 from .bind_report import check_bind
-from .bind_valrec import rec_tag_aliases
+from .bind_values import tag_aliases
 from .conventions import BoundFunc, Convention, RawTypeRef, RawUnit, Surface
 
-RECORD_KINDS = frozenset({"aggregate", "union_agg", "ptr_union"})
+STRUCT_KINDS = frozenset({"aggregate", "union_agg", "ptr_union"})
 OWNERSHIP = {"unique": "unique", "counted": "rc", "borrowed": "borrowed"}
 
 
@@ -21,7 +21,7 @@ def _said(spec: dict) -> str:
 
 def _spellings(written: str, conv: Convention, unit: RawUnit, needed: bool = True) -> tuple[list[tuple[str, str]], str]:
     """How C writes an object of the type `written`, each with its `struct` or `union`, and the type of a number that
-    is one. The name of a record, a class or `void` stands for a pointer to one. Of a type that no header declares there
+    is one. The name of a struct, a class or `void` stands for a pointer to one. Of a type that no header declares there
     is nothing, if it isn't `needed`."""
     words, stars = written.replace("*", " ").split(), written.count("*")
     check_bind(not words, f"'{written}' isn't a type of C")
@@ -32,8 +32,8 @@ def _spellings(written: str, conv: Convention, unit: RawUnit, needed: bool = Tru
     if stars or ref.pointers or name in conv.syntax_union("objc_id", "objc_sel"):
         return [(f"{name} {'*' * stars}".rstrip(), "")], ""
     if ref.c_tag in keywords or ref.base in conv.syntax_set("void_tok") or (
-            ref.base in unit.types and unit.types[ref.base].kind in RECORD_KINDS):
-        names, tag = rec_tag_aliases(name, conv, unit)
+            ref.base in unit.types and unit.types[ref.base].kind in STRUCT_KINDS):
+        names, tag = tag_aliases(name, conv, unit)
         return [(f"{each} *", "") for each in names] + ([(f"{tag[1]} *", tag[0])] if tag else []), ""
     if ref.array_len is None and not ref.c_tag and (number := conv.type_maps.get(ref.raw)):
         return [(name, "")], number["to"]
@@ -103,7 +103,7 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                 **{key: said.get(key, "") for key in ("ownership", "retain", "release", "closes")},
                 **{key: yes[spec[key]] for key in ("closes", "nullable", "send") if key in spec}}
         const = f"^(?:{re.escape(conv.first_token('const_tok'))}\\s+)?"
-        exact += [{**rule, "pattern": f"{const}{re.escape(raw)}$", "recTag": tag or "*",
+        exact += [{**rule, "pattern": f"{const}{re.escape(raw)}$", "keyword": tag or "*",
                    "outRetain": known(raw, tag).get("outRetain", "")} for raw, tag in spelled]
         for prefix in prefixes:
             more = [h for h in conv.handles if any(re.match(h["pattern"], f"{prefix}X{end}") for end in ends)]

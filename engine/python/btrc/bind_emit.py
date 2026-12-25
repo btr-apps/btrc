@@ -5,15 +5,15 @@ from __future__ import annotations
 from . import bind_load, bind_memory as bmem, bind_report as brep
 from .bind_const import check_c_sym, emit_const
 from .bind_report import check_lit as _check_lit
-from .bind_rec import valid_fnptr
+from .bind_params import valid_fnptr
 from .bind_rules import OUT_ROLES, format_c_abi
 from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
 SHAPES = {"objc_self": "handle", "out_scalar": "out", "out_handle": "out", "out_view": "out"}
-ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_valrec": "abiOutStructParam",
-              "in_records": "abiArrayParam", "inout_records": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
+ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_struct": "abiOutStructParam",
+              "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
 
 
 def _indented(blocks: list[str]) -> str:
@@ -101,7 +101,7 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
 
 def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], float_types: frozenset[str],
                type_ranges: dict[str, tuple[int, int]] | None = None,
-               valrec_types: frozenset[str] = frozenset(), loaded: RawUnit | None = None) -> str:
+               struct_types: frozenset[str] = frozenset(), loaded: RawUnit | None = None) -> str:
     wp = lambda k: surf.part("wrapper", k)
     raw_i64, raw_ptr = surf.part("module", "rawI64"), surf.part("module", "rawPtr")
     closes_ps = [p for p in fn.params if p.role == "handle" and p.ownership == "consumed"
@@ -122,7 +122,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
         given = {"name": p.name, "op": fn.name, "elem": p.elem_type, "count": p.count, "raw_type": p.raw_type,
                  "max_val": most, "len_type": p.len_type,
                  "length": wp("rangeLenCast" if cast else "rangeLen").format(len_type=p.len_type, name=p.name),
-                 "zero": surf.part("cb", "valRecZeroStruct").format(type=p.elem_type) if p.check == "out_valrec"
+                 "zero": surf.part("cb", "valueZero").format(type=p.elem_type) if p.check == "out_struct"
                  else brep.zero_literal(surf, p.elem_type or p.raw_type, float_types)}
         flags = [flag for flag, on in (("Kept", has_c or p.nullable), ("Most", most < (1 << 63) - 1),
                                        ("Opt", p.nullable), ("Rt", fn.realtime), ("Jvm", fn.kind == "jvm_fn")) if on]
@@ -148,7 +148,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
             elif p.role != "objc_self":
                 commits.append(wp(f"{opt}Take").format(name=p.name))
     if fn.table or loaded is not None and fn.kind == "c_fn" and not fn.method:
-        preps.insert(0, bind_load.check(surf, loaded, fn, outs, float_types, valrec_types))
+        preps.insert(0, bind_load.check(surf, loaded, fn, outs, float_types, struct_types))
     u_handles = [p for p in fn.params if p.role == "handle" and handles[p.handle].ownership == "unique"]
     for idx_a, pa in enumerate(u_handles):
         for pb in u_handles[idx_a + 1:]:
@@ -176,7 +176,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     else:
         body_lines.extend(preps)
     if rt_guards:
-        zr = brep.rt_zero_return(surf, fn, outs, float_types, valrec_types)
+        zr = brep.rt_zero_return(surf, fn, outs, float_types, struct_types)
         body_lines.extend(wp("rtGuard").format(missing=each, ret_zero=zr) for each in rt_guards)
     body_lines.extend(commits)
     if fn.status.get("check") == "endErrno":
@@ -226,7 +226,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
 
 def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bool, needs_ret: bool,
                  force_local: bool, length: str) -> tuple[list[str], str]:
-    wp, length = lambda k: surf.part("wrapper", k), length if h.memory else ""
+    wp, length = lambda k: surf.part("wrapper", k), length if h.memory or h.lent else ""
     if nullable:
         return [brep.wrap_opt_handle(surf, h.name, h.raw_type == surf.part("module", "rawPtr"),
                                      h.retain, expr, out, needs_ret, length)], out
@@ -333,12 +333,12 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         blocks.append(surf.main("choice_set").format(name=ename, underlying=under, variants=vlines))
     blocks.extend(emit_const(surf, "" if unit.declared and c.kind == "cstr" else mod.reader, c, mod.handles)
                   for c in mod.consts)
-    valrec_types = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("valueRecord"))
-    blocks.extend(emit_func(surf, fn, mod.handles, float_types, type_ranges, valrec_types, unit if mod.load else None)
+    struct_types = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("struct"))
+    blocks.extend(emit_func(surf, fn, mod.handles, float_types, type_ranges, struct_types, unit if mod.load else None)
                   for fn in mod.functions)
     for entry, of in mod.tables:
         blocks.extend(emit_extern(surf, conv, fn, unit) for fn in of)
-        made = [emit_func(surf, fn, mod.handles, float_types, type_ranges, valrec_types, unit) for fn in of]
+        made = [emit_func(surf, fn, mod.handles, float_types, type_ranges, struct_types, unit) for fn in of]
         blocks.append(bind_load.table(surf, conv, mod, unit, entry, of, made))
     if mod.load:
         blocks = bind_load.library(surf, mod, unit, blocks)

@@ -100,10 +100,11 @@ class Rings(Programs):
             try { many.takeReader(); } catch (IError error) { Console.print(error.message()); }""", before=IMPORTS)
 
     def test_every_item_comes_once_and_in_order(self):
-        self.prints(["true", "0", "4950000"], """
+        self.prints(["true", "true", "0", "4950000", "true"], """
             SPSCRing<i64> ring = SPSCRing<i64>(8);
             SPSCWriter<i64> writer = ring.takeWriter();
             SPSCReader<i64> reader = ring.takeReader();
+            Console.print(ring.capacity == 8 && reader.isEmpty && reader.availableRead == 0 && writer.availableWrite == 8 && !writer.isFull);
             VoidTask pushing = spawn(() => { for (i64 i = 0; i < 200000; i += 1) { while (!writer.tryPush(i)) {} } });
             i64 next = 0;
             i64 wrong = 0;
@@ -132,7 +133,8 @@ class Rings(Programs):
             Parallel.forRange(0, 1000, (i64 worker) => {
                 for (i64 i = 0; i < 100; i += 1) { while (!many.tryPush(i)) {} }
             });
-            Console.print(adding.join());""", before=IMPORTS)
+            Console.print(adding.join());
+            Console.print(taken.isEmpty && taken.availableRead == 0);""", before=IMPORTS)
 
 
 if __name__ == "__main__":

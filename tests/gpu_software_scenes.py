@@ -919,7 +919,7 @@ def scene_calls(software: bool) -> list[str]:
     for form, pick, ops, mask, source, target, constant in BLENDS:
         a, b, c, d = (f"GPUBlendFactor.{name}" for name in pick)
         state = f"ColorTargetState(GPUFormat.{form}, blendEnabled = true, srcColorBlend = {a}, dstColorBlend = {b}, colorBlendOp = GPUBlendOp.{ops[0]}, srcAlphaBlend = {c}, dstAlphaBlend = {d}, alphaBlendOp = GPUBlendOp.{ops[1]}, writeMask = {mask})"
-        with_constant = f"(GPUCommandEncoder enc) => enc.setBlendColor({floats_text(constant)[1:-1]})"
+        with_constant = f"(GPUCommandEncoder enc) => enc.setBlendColor(f32x4({floats_text(constant)[1:-1]}))"
         calls.append(f'shapes(rig, "blend {form}", GPUTopology.TriangleList, 3, {text(everywhere(source))}, 1, 1, {state}, "shown", {floats_text(target)}, {with_constant});')
     calls.append("GPUTexture tex = rig.dev.createTexture(5, 3, GPUFormat.R32Float, PLAIN, 2); try {")
     for mip, texels in enumerate(LEVEL_TEXELS):
