@@ -1,4 +1,4 @@
-//! Apple POSIX socket hooks (`SO_NOSIGPIPE`).
+//! UnixOsApple: writing to a Unix socket on Apple's systems without a `SIGPIPE` if the peer has gone: the socket's `SO_NOSIGPIPE` turns it off.
 
 import Library.Net.RawAppleSock;
 import Library.Net.RawUnixSock;
@@ -21,7 +21,7 @@ void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {
 	}
 }
 
-/// Writes `data` to `fd` without triggering `SIGPIPE` (`SO_NOSIGPIPE` configured on socket).
+/// Writes `data` to `fd`. `posixConfigureSocketNoSigpipe` has turned `SIGPIPE` off for it.
 @send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {
 	return write(fd, data);
 }

@@ -1,4 +1,4 @@
-//! Safe connectionless UDP datagram sockets (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets).
+//! UDP: sockets that send and receive single datagrams, over IPv4 and IPv6.
 
 import Library.Core.Text.UTF8;
 import Library.Net.NetSocketBackend;
@@ -19,7 +19,7 @@ public struct UDPDatagram {
 	}
 }
 
-/// Owned, deterministically closed UDP datagram socket (`@closes`, IPv4 + IPv6).
+/// A UDP socket that is bound to an address.
 public class UDPSocket {
 	private PlatformRawSocket sock;
 

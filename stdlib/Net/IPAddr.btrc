@@ -1,33 +1,23 @@
-//! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IPAddr`) and shared port/hex helpers.
+//! IPAddr: IPv4 and IPv6 addresses as values, and reading addresses and port numbers from text.
 
-import Library.Core.Bytes.Hash;
-import Library.Core.Bytes.{ASCII, Bytes, Hex};
+import Library.Core.Bytes.{ASCII, Bytes, Hash, Hex};
 
 const i64 MAX_PORT_DIGITS = 5;
-const i32 MAX_PORT = 65535;
 const i64 IPV4_OCTETS = 4;
 const i64 IPV4_MAX_OCTET_DIGITS = 3;
-const i64 MAX_IPV4_OCTET = 255;
 const i64 IPV6_GROUPS = 8;
 const i64 IPV6_MAX_GROUP_DIGITS = 4;
 
-/// Strict ASCII-digits-only port parser (`0..65535`; rejects `+`, `-`, spaces, or non-digits).
+/// The number that `text` writes with 1 to `maxDigits` decimal digits and nothing else, or null if it doesn't or the number is over `largest`.
+u64? tryParseDecimal(string text, i64 maxDigits, u64 largest) {
+	u64? number = text.length > maxDigits ? null : text.parseU64();
+	return number != null && number <= largest ? number : null;
+}
+
+/// The port number that `portStr` writes in digits, or null. A sign or a space makes it none.
 u16? tryParsePortStrict(string portStr) {
-	if (portStr.isEmpty || portStr.length > MAX_PORT_DIGITS) {
-		return null;
-	}
-	i32 acc = 0;
-	for (i64 i = 0; i < portStr.length; i += 1) {
-		u8 ch = portStr.byteAt(i);
-		if (!ASCII.isDigit(ch)) {
-			return null;
-		}
-		acc = acc * 10 + i32(ch - '0');
-	}
-	if (acc > MAX_PORT) {
-		return null;
-	}
-	return u16(acc);
+	u64? port = tryParseDecimal(portStr, MAX_PORT_DIGITS, u64(U16_MAX));
+	return port == null ? null : u16(port);
 }
 
 /// Immutable 4-byte IPv4 value address (`a.b.c.d`).
@@ -69,25 +59,12 @@ public struct IPv4Addr implements IFormattable, IHashable {
 			return null;
 		}
 		Vector<u8> octets = Vector<u8>(IPV4_OCTETS);
-		for p in parts {
-			if (p.isEmpty || p.length > IPV4_MAX_OCTET_DIGITS) {
+		for part in parts {
+			u64? octet = tryParseDecimal(part, IPV4_MAX_OCTET_DIGITS, u64(U8_MAX));
+			if (octet == null || (part.length > 1 && part.byteAt(0) == '0')) {
 				return null;
 			}
-			if (p.length > 1 && p.byteAt(0) == '0') {
-				return null;
-			}
-			i64 acc = 0;
-			for (i64 j = 0; j < p.length; j += 1) {
-				u8 ch = p.byteAt(j);
-				if (!ASCII.isDigit(ch)) {
-					return null;
-				}
-				acc = acc * 10 + i64(ch - '0');
-			}
-			if (acc > MAX_IPV4_OCTET) {
-				return null;
-			}
-			octets.push(u8(acc));
+			octets.push(u8(octet));
 		}
 		return IPv4Addr(octets[0], octets[1], octets[2], octets[3]);
 	}
@@ -146,18 +123,13 @@ public struct IPv6Addr implements IFormattable, IHashable {
 	}
 
 	/// Reads the 16-bit group at `index` (`0..7`).
-	@inline public u16 group(i64 index) {
+	@inline public u16 operator [](i64 index) {
 		if (index < 0 || index >= IPV6_GROUPS) {
 			throw IndexError(index, IPV6_GROUPS);
 		}
 		u64 word = index < 4 ? self.hiBits : self.loBits;
 		u64 shift = u64((3 - (index & 3)) * 16);
 		return u16((word >> shift) & 0xFFFF);
-	}
-
-	/// Reads the 16-bit group at `index` (`0..7`).
-	@inline public u16 operator [](i64 index) {
-		return self.group(index);
 	}
 
 	static u16? parseHexGroup(string s) {
@@ -247,7 +219,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 		i64 curStart = -1;
 		i64 curLen = 0;
 		for (i64 i = 0; i < IPV6_GROUPS; i += 1) {
-			if (self.group(i) == 0) {
+			if (self[i] == 0) {
 				if (curStart < 0) {
 					curStart = i;
 					curLen = 1;
@@ -278,7 +250,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 			if (i > 0 && !(bestStart >= 0 && i == bestStart + bestLen)) {
 				sb.append(":");
 			}
-			sb.append(Hex.encodeNumber(u64(self.group(i))));
+			sb.append(Hex.encodeNumber(u64(self[i])));
 			i += 1;
 		}
 		return sb.toString();

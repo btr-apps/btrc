@@ -95,8 +95,9 @@ class TLSExtensionReader {
 	}
 }
 
-/// Pure-btrc RFC 8446 handshake message framing and strict wire codec helpers.
+/// Writes (`build...`) and reads (`parse...`) one kind of handshake message each.
 class TLSWireCodec {
+	/// The random that tells a `HelloRetryRequest` from a `ServerHello` (RFC 8446, 4.1.3).
 	static MemoryRange<u8> hrrSentinelRandom() {
 		return Hex.decode("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C");
 	}

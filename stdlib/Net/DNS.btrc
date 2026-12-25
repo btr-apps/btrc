@@ -1,4 +1,4 @@
-//! Host resolution through the OS resolver, plus hosts-file and RFC 1035 DNS packet codecs.
+//! DNS: the addresses of a host from the system's resolver, and reading and writing hosts files and DNS messages (RFC 1035).
 
 import Library.Core.Bytes.{ASCII, ByteReader, ByteWriter};
 import Library.Net.DNSPackets;
@@ -24,25 +24,25 @@ const i64 DNS_QUESTION_TRAILER_BYTES = 4;
 const i64 DNS_IPV4_RDATA_LEN = 4;
 const i64 DNS_IPV6_RDATA_LEN = 16;
 
-/// Hostname resolution and RFC 1035 DNS packet encoder/decoder.
+/// Looks up host names, and reads and writes DNS messages.
 public class DNS {
-	static Vector<string> splitAsciiWhitespace(string line) {
-		Vector<string> tokens = Vector<string>();
+	/// The words of `line`, between spaces, tabs and line ends.
+	private static Vector<string> wordsOf(string line) {
+		Vector<string> words = Vector<string>();
 		i64 pos = 0;
-		i64 n = line.length;
-		while (pos < n) {
-			while (pos < n && ASCII.isSpace(line.byteAt(pos))) {
+		while (pos < line.length) {
+			while (pos < line.length && ASCII.isSpace(line.byteAt(pos))) {
 				pos += 1;
 			}
 			i64 start = pos;
-			while (pos < n && !ASCII.isSpace(line.byteAt(pos))) {
+			while (pos < line.length && !ASCII.isSpace(line.byteAt(pos))) {
 				pos += 1;
 			}
 			if (pos > start) {
-				tokens.push(line.slice(start, pos));
+				words.push(line.slice(start, pos));
 			}
 		}
-		return tokens;
+		return words;
 	}
 
 	/// Parses `/etc/hosts`-formatted text and returns all IP literals matching `hostname`.
@@ -52,24 +52,12 @@ public class DNS {
 		if (target.isEmpty) {
 			return out;
 		}
-		Vector<string> lines = content.split("\n");
-		for rawLine in lines {
-			string line = rawLine;
-			i64 hash = line.indexOf("#");
-			if (hash >= 0) {
-				line = line.slice(0, hash);
-			}
-			Vector<string> tokens = DNS.splitAsciiWhitespace(line);
-			if (tokens.length < 2) {
-				continue;
-			}
-			string ipStr = tokens[0];
-			for (i64 j = 1; j < tokens.length; j += 1) {
-				if (tokens[j].toLowerASCII() == target) {
-					if (!out.contains(ipStr)) {
-						out.push(ipStr);
-					}
-					break;
+		for line in content.split("\n") {
+			// An address and the names it has. Everything after a `#` is a comment.
+			Vector<string> words = DNS.wordsOf(line.split("#")[0]);
+			for (i64 i = 1; i < words.length; i += 1) {
+				if (words[i].toLowerASCII() == target && !out.contains(words[0])) {
+					out.push(words[0]);
 				}
 			}
 		}
@@ -166,12 +154,10 @@ public class DNS {
 	/// Resolves `host` to its IPv4 addresses, in the order of `resolveAddrs`.
 	public static Vector<IPv4Addr> resolveIPv4(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv4Addr> out = Vector<IPv4Addr>();
-		for addr in DNS.resolveAddrs(host, timeoutMs) {
-			switch (addr) {
-				case IPAddr.V4(v4):
-					out.push(v4);
-				case IPAddr.V6(_):
-					continue;
+		for endpoint in DNS.resolveEndpoints(host, 0, timeoutMs) {
+			IPv4Addr? address = endpoint.ipv4;
+			if (address != null) {
+				out.push(address);
 			}
 		}
 		return out;
@@ -180,12 +166,10 @@ public class DNS {
 	/// Resolves `host` to its IPv6 addresses, in the order of `resolveAddrs`.
 	public static Vector<IPv6Addr> resolveIPv6(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv6Addr> out = Vector<IPv6Addr>();
-		for addr in DNS.resolveAddrs(host, timeoutMs) {
-			switch (addr) {
-				case IPAddr.V4(_):
-					continue;
-				case IPAddr.V6(v6):
-					out.push(v6);
+		for endpoint in DNS.resolveEndpoints(host, 0, timeoutMs) {
+			IPv6Addr? address = endpoint.ipv6;
+			if (address != null) {
+				out.push(address);
 			}
 		}
 		return out;

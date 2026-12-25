@@ -1,30 +1,12 @@
-//! Portable `SocketAddr` value struct and `ShutdownMode` enum (available on all 7 OS targets).
+//! SocketAddr: an IP address with a port, and which directions of a connection to shut down.
 
-import Library.Core.Bytes.ASCII;
-import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.Hash;
+import Library.Core.Bytes.{Bytes, Hash};
 import Library.Net.IPAddr;
 
 const i64 MAX_SCOPE_ID_DIGITS = 9;
 const i64 SOCKADDR_PORT_BYTES = 2;
 const i64 SOCKADDR_IPV4_BYTES = 4;
 const i64 SOCKADDR_IPV6_BYTES = 16;
-
-/// The number after the `%` of an IPv6 address, or null if it isn't one.
-u32? tryParseScopeId(string text) {
-	if (text.isEmpty || text.length > MAX_SCOPE_ID_DIGITS) {
-		return null;
-	}
-	u32 id = 0;
-	for (i64 i = 0; i < text.length; i += 1) {
-		u8 digit = text.byteAt(i);
-		if (!ASCII.isDigit(digit)) {
-			return null;
-		}
-		id = id * 10 + u32(digit - '0');
-	}
-	return id;
-}
 
 /// Direction to shut down on a connected socket.
 public enum ShutdownMode : i32 { Read = 0, Write = 1, Both = 2 }
@@ -104,13 +86,13 @@ public struct SocketAddr implements IFormattable, IHashable {
 			string hostStr = text.slice(1, close);
 			string portStr = text.slice(close + 2, text.length);
 			i64 percent = hostStr.indexOf("%");
-			u32? scope = percent < 0 ? 0 : tryParseScopeId(hostStr.slice(percent + 1, hostStr.length));
+			u64? scope = percent < 0 ? 0 : tryParseDecimal(hostStr.slice(percent + 1, hostStr.length), MAX_SCOPE_ID_DIGITS, u64(U32_MAX));
 			IPv6Addr? ip6 = IPv6Addr.tryParse(percent < 0 ? hostStr : hostStr.slice(0, percent));
 			u16? pNum = tryParsePortStrict(portStr);
 			if (ip6 == null || pNum == null || scope == null) {
 				return null;
 			}
-			return SocketAddr.v6(ip6, pNum, scope);
+			return SocketAddr.v6(ip6, pNum, u32(scope));
 		}
 		i64 colon = text.lastIndexOf(":");
 		if (colon <= 0) {

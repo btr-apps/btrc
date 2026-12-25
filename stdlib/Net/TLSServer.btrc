@@ -1,4 +1,4 @@
-//! TLSServer: pure-btrc RFC 8446 TLS 1.3 server listener and server-side handshake (including HRR, ALPN, and mTLS).
+//! TLSServer: accepts TCP connections and runs the server's side of the TLS 1.3 handshake on them.
 
 import Library.Net.Socket;
 import Library.Net.TCP;
@@ -52,7 +52,7 @@ public class TLSPendingConnection {
 	}
 }
 
-/// Owned RFC 8446 TLS 1.3 TCP server listener (`@closes`, IPv4 + IPv6).
+/// Listens on a TCP port for clients that speak TLS 1.3.
 public class TLSServer {
 	private TCPListener listener;
 	private TLSServerConfig config;

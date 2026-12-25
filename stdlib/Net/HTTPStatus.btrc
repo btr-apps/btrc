@@ -1,20 +1,164 @@
-//! RFC 9110 HTTP status code predicates, typed categories, and reason phrases backed by `HTTPStatusTable`.
-
-import Library.Net.HTTPStatusTable;
+//! HTTPStatus: the registered HTTP status codes (RFC 9110, 15, and the IANA registry), what they are called and what class they are of.
 
 /// Coarse RFC 9110 HTTP status code class (`1xx` through `5xx`).
 public enum HTTPStatusCategory : u8 { Unknown = 0, Informational = 1, Success = 2, Redirect = 3, ClientError = 4, ServerError = 5 }
 
 /// HTTP status code metadata and classification helpers.
 public class HTTPStatus {
-	/// Standard RFC 9110 reason phrase for `code`, or `"Unknown"` if unregistered.
-	@inline public static string reasonPhrase(i32 code) {
-		return httpReasonPhrase(code);
+	/// What the registry calls `code`, or null if it doesn't have it.
+	@realtime private static string? registeredReason(i32 code) {
+		switch (code) {
+			case 100:
+				return "Continue";
+			case 101:
+				return "Switching Protocols";
+			case 102:
+				return "Processing";
+			case 103:
+				return "Early Hints";
+			case 200:
+				return "OK";
+			case 201:
+				return "Created";
+			case 202:
+				return "Accepted";
+			case 203:
+				return "Non-Authoritative Information";
+			case 204:
+				return "No Content";
+			case 205:
+				return "Reset Content";
+			case 206:
+				return "Partial Content";
+			case 207:
+				return "Multi-Status";
+			case 208:
+				return "Already Reported";
+			case 226:
+				return "IM Used";
+			case 300:
+				return "Multiple Choices";
+			case 301:
+				return "Moved Permanently";
+			case 302:
+				return "Found";
+			case 303:
+				return "See Other";
+			case 304:
+				return "Not Modified";
+			case 305:
+				return "Use Proxy";
+			case 307:
+				return "Temporary Redirect";
+			case 308:
+				return "Permanent Redirect";
+			case 400:
+				return "Bad Request";
+			case 401:
+				return "Unauthorized";
+			case 402:
+				return "Payment Required";
+			case 403:
+				return "Forbidden";
+			case 404:
+				return "Not Found";
+			case 405:
+				return "Method Not Allowed";
+			case 406:
+				return "Not Acceptable";
+			case 407:
+				return "Proxy Authentication Required";
+			case 408:
+				return "Request Timeout";
+			case 409:
+				return "Conflict";
+			case 410:
+				return "Gone";
+			case 411:
+				return "Length Required";
+			case 412:
+				return "Precondition Failed";
+			case 413:
+				return "Content Too Large";
+			case 414:
+				return "URI Too Long";
+			case 415:
+				return "Unsupported Media Type";
+			case 416:
+				return "Range Not Satisfiable";
+			case 417:
+				return "Expectation Failed";
+			case 418:
+				return "I'm a Teapot";
+			case 421:
+				return "Misdirected Request";
+			case 422:
+				return "Unprocessable Content";
+			case 423:
+				return "Locked";
+			case 424:
+				return "Failed Dependency";
+			case 425:
+				return "Too Early";
+			case 426:
+				return "Upgrade Required";
+			case 428:
+				return "Precondition Required";
+			case 429:
+				return "Too Many Requests";
+			case 431:
+				return "Request Header Fields Too Large";
+			case 451:
+				return "Unavailable For Legal Reasons";
+			case 500:
+				return "Internal Server Error";
+			case 501:
+				return "Not Implemented";
+			case 502:
+				return "Bad Gateway";
+			case 503:
+				return "Service Unavailable";
+			case 504:
+				return "Gateway Timeout";
+			case 505:
+				return "HTTP Version Not Supported";
+			case 506:
+				return "Variant Also Negotiates";
+			case 507:
+				return "Insufficient Storage";
+			case 508:
+				return "Loop Detected";
+			case 510:
+				return "Not Extended";
+			case 511:
+				return "Network Authentication Required";
+			default:
+				return null;
+		}
 	}
 
-	/// Coarse RFC 9110 status category enum (`Unknown` if unregistered).
-	@inline @realtime public static HTTPStatusCategory category(i32 code) {
-		return httpStatusCategory(code);
+	/// What the registry calls `code`, or `"Unknown"` if it doesn't have it.
+	public static string reasonPhrase(i32 code) {
+		return HTTPStatus.registeredReason(code) || "Unknown";
+	}
+
+	/// The class of a registered code, which its first digit names, and `Unknown` for any other.
+	@realtime public static HTTPStatusCategory category(i32 code) {
+		if (HTTPStatus.registeredReason(code) == null) {
+			return HTTPStatusCategory.Unknown;
+		}
+		switch (code / 100) {
+			case 1:
+				return HTTPStatusCategory.Informational;
+			case 2:
+				return HTTPStatusCategory.Success;
+			case 3:
+				return HTTPStatusCategory.Redirect;
+			case 4:
+				return HTTPStatusCategory.ClientError;
+			default:
+				return HTTPStatusCategory.ServerError;
+		}
 	}
 
 	/// True for 1xx Informational status codes (`100..199`).
