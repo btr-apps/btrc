@@ -334,7 +334,7 @@ void test() {
 	engine.close();
 	Console.print(engine.memoryItemsUsed);
 	// An engine that nothing refers to closes itself.
-	Console.print(dropped().isAlive);
+	Console.print(dropped().value != null);
 }
 """)
         self.assertEqual(lines, ["true a script is running 3", "false true 0123 0 true", "the script engine is closed", "0", "false"])
