@@ -173,7 +173,6 @@ class PlatformMenuItems {
 
 /// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuItemTarget`.
 class PlatformMenuPeer {
-	const bool isNative = true;
 	NSMenu nativeMenu;
 	@ui Function<void(string)>? invokeCb;
 	@ui Function<(bool, bool)(string)>? stateOf;
@@ -430,7 +429,6 @@ void platformAskSave(string title, Vector<string> allowedExtensions, string defa
 
 /// Live macOS `NSStatusBar` / `NSStatusItem` peer (`@closes`, removing item on close).
 class PlatformTrayPeer {
-	const bool isNative = true;
 	NSStatusBar? statusBar;
 	NSStatusItem? item;
 	bool isClosed = false;

@@ -753,12 +753,12 @@ void main() {
 		try {
 			bar.install();
 			bool trigSubParent = bar.triggerItem("Export");
-			bool barOk = bar.isNative && bar.menuCount == 1 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
+			bool barOk = bar.menuCount == 1 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
 
 			Menu ctx = Menu("Ctx", [exported], cmds);
 			try {
-				bool ctxOk = ctx.isNative && ctx.itemCount == 1 && ctx.triggerItem("doc.export");
-				menuOk = fileMenu.isNative && fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigUnknown && !trigSubParent
+				bool ctxOk = ctx.itemCount == 1 && ctx.triggerItem("doc.export");
+				menuOk = fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigUnknown && !trigSubParent
 					&& newCount == 2 && subCount == 3 && disabledCount == 0 && barOk && ctxOk;
 			} finally {
 				ctx.close();
@@ -771,7 +771,7 @@ void main() {
 		TrayItem tray = TrayItem("VPN", "Connected", "shield");
 		try {
 			tray.menu = fileMenu;
-			bool beforeClose = tray.isNative && tray.nativeTitle == "VPN" && tray.nativeTooltip == "Connected" && tray.hasNativeIcon && tray.hasNativeMenu && !tray.isClosed;
+			bool beforeClose = tray.nativeTitle == "VPN" && tray.nativeTooltip == "Connected" && tray.hasNativeIcon && tray.hasNativeMenu && !tray.isClosed;
 			tray.title = "VPN2";
 			tray.tooltip = "Idle";
 			bool mutated = tray.nativeTitle == "VPN2" && tray.nativeTooltip == "Idle";
