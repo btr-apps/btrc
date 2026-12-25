@@ -25,6 +25,23 @@ public struct Shape {
 	public const i64 content = -1;
 }
 
+/// How high the wave of `peaks` in `area` is at a column that is `width` wide and starts at `x`: the largest peak there, and at
+/// least `width`, which is a pixel. The time depends only on how many peaks the column has.
+@realtime f64 waveHeight(const MemoryRange<f32> peaks, Rect area, f64 x, f64 width) {
+	if (area.isEmpty) {
+		return 0.0;
+	}
+	f64 each = f64(peaks.length) / area.width;
+	i64 end = i64(Math.ceil((x + width - area.x) * each));
+	f32 largest = 0.0;
+	for (i64 i = Math.max(0, i64(Math.floor((x - area.x) * each))); i < end; i += 1) {
+		if (i >= 0 && i < peaks.length) {
+			largest = Math.max(largest, Math.abs(peaks[i]));
+		}
+	}
+	return Math.min(area.height, Math.max(width, f64(largest) * area.height));
+}
+
 /// Draws for a view that `UI.canvas` made. A later shape is over an earlier one.
 ///
 /// The lists keep their memory, so painting as many shapes as the last time allocates nothing.
@@ -78,7 +95,7 @@ public class Canvas {
 		self.shapes.push(Shape(ShapeKind.Line, ink, from, to, 0.0, width));
 	}
 
-	/// Writes `text` on one line in `area`, from its left edge on. What doesn't fit is cut off.
+	/// Writes `text` on one line in the middle of the height of `area`, from its left edge on. What doesn't fit is cut off.
 	public void text(string text, Rect area, Ink ink = Ink.TextPrimary, Font font = Font.Body) {
 		self.texts.push(text);
 		self.shapes.push(Shape(ShapeKind.Text, ink, area.origin, Point(area.right, area.bottom), font = font, content = self.texts.length - 1));
@@ -90,8 +107,9 @@ public class Canvas {
 		self.shapes.push(Shape(ShapeKind.Picture, Ink.TextPrimary, area.origin, Point(area.right, area.bottom), content = self.pictures.length - 1));
 	}
 
-	/// Draws `peaks` over the width of `area`: a line up and down from its middle for each, where 1 is as high as `area`.
-	/// The canvas reads them when it is drawn, so they have to stay until the next painting.
+	/// Draws `peaks` over the width of `area`: a line up and down from its middle for each, where 1 is as high as `area`. Where
+	/// several share a pixel, the largest is seen, and silence is a line of one pixel. The canvas reads them when it is
+	/// drawn, so they have to stay until the next painting.
 	public void wave(const MemoryRange<f32> peaks, Rect area, Ink ink) {
 		self.waves.push(peaks);
 		self.shapes.push(Shape(ShapeKind.Wave, ink, area.origin, Point(area.right, area.bottom), content = self.waves.length - 1));

@@ -129,6 +129,7 @@ class ItemsView<T> {
 			if (!self.slotOf.has(index)) {
 				i64 slot = self.free.pop() || self.addSlot(host, items, index);
 				self.slots[slot].index = index;
+				self.slotOf[index] = slot;
 			}
 		}
 		if (places.count == 0) {

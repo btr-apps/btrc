@@ -700,6 +700,11 @@ public class ViewTree {
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
 	}
 
+	/// How the picture of an image fills the node. It's stretched when nobody has said how.
+	public ImageFit imageFitOf(Handle<View> handle) {
+		return self.storage.imageFits[self.requireSlot(handle)] || ImageFit.Stretch;
+	}
+
 	/// The shapes that a canvas shows, or `null` when it shows a picture.
 	public Canvas? drawingOf(Handle<View> handle) {
 		return self.storage.drawings[self.requireSlot(handle)];

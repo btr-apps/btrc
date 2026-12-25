@@ -16,6 +16,7 @@ import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Geometry.Rect;
+import Library.Testing.Measure;
 import Library.UI.Input.HeldKeys;
 import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ScrollPosition};
@@ -87,6 +88,7 @@ void main() {
 			press(session, list, selection, "PageDown");
 			press(session, list, selection, "PageDown");
 			press(session, list, selection, "End");
+			press(session, list, selection, "Return");
 			press(session, list, selection, "Shift+PageUp");
 			press(session, list, selection, "Home");
 			press(session, list, selection, "Primary+A");
@@ -217,10 +219,10 @@ void main() {
 	for count in [i64(1000), 100000] {
 		UISession session = UISession.headless(300, 300, 120.0);
 		try {
-			StateList<i64> list = StateList<i64>();
-			for (i64 i = 0; i < count; i += 1) { list.add(i); }
+			StateList<string> list = StateList<string>();
+			for (i64 i = 0; i < count; i += 1) { list.add(messageOf(i)); }
 			ScrollPosition position = ScrollPosition();
-			View messages = UI.items<i64>(list, (message) => UI.label(messageOf(message.value)), ItemLayout.FittedRows(40.0), position = position);
+			View messages = UI.items<string>(list, (message) => UI.label(message.value), ItemLayout.FittedRows(40.0), position = position);
 			UI.window("Chat", 300, 300).body(messages).mount(session.host);
 			session.sync();
 			Console.print(f"{count}: {look(session, messages, heights)}");
@@ -238,8 +240,8 @@ void main() {
 			session.dispatchEvent(UISyntheticEvent.Scroll(messages.handle, 0.0, 3.0));
 			session.sync();
 			string seen = look(session, messages, heights);
-			list.insert(0, 5000);
-			list.insert(400, 5001);
+			list.insert(0, messageOf(5000));
+			list.insert(400, messageOf(5001));
 			session.sync();
 			list.removeItem(list.keyAt(3));
 			session.sync();
@@ -250,6 +252,17 @@ void main() {
 				isRight = isRight && look(session, messages, heights).startsWith("true");
 			}
 			Console.print(f"up: {isRight}");
+			// The list keeps the heights that it has measured, so a jump there and back ends where it started.
+			i64 allocated = 0;
+			string places = "";
+			for (i64 i = 0; i < 12; i += 1) {
+				i64 before = Measure.allocations();
+				session.dispatchEvent(UISyntheticEvent.Scroll(messages.handle, 0.0, i % 2 == 0 ? 4000.0 : -4000.0));
+				session.sync();
+				allocated = Measure.allocations() - before;
+				if (i == 7) { places = look(session, messages, heights); }
+			}
+			Console.print(f"there and back: {look(session, messages, heights) == places}, {allocated} allocations");
 			position.scrollTo(list.keyAt(0));
 			session.sync();
 			Console.print(f"start: {look(session, messages, heights)}");
@@ -303,12 +316,16 @@ void main() {
 
 
 class Lists(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+
     def test_clicks_with_modifier_keys_and_the_keyboard_select(self):
-        clicks = ["click 2 1: 2", "click 5 4: 2 3 4 5", "click 4 3: 2 3 5", "click 7 4: 2 3 5 7", "click 9 3: 7 8 9", "click 1 1: 1"]
+        clicks = [
+            "click 2 1: 2", "click 5 4: 2 3 4 5", "click 4 3: 2 3 5", "click 7 4: 2 3 5 7", "click 9 3: 7 8 9", "click 1 1: 1"]
         self.assertEqual(self._run_ui_prog(SELECTING), clicks + [
             "Down 1: 2, from 0", "Shift+Down 2: 2 3, from 0", "Shift+Down 3: 2 3 4, from 0", "Shift+Up 2: 2 3, from 0",
             "Shift+Up 1: 2, from 0", "Shift+Up 2: 1 2, from 0", "Up 1: 0, from 0", "Up 1: 0, from 0",
             "PageDown 1: 9, from 0", "PageDown 1: 18, from 180", "End 1: 99999, from 1999800",
+            "open 1: 99999", "Return 1: 99999, from 1999800",
             "Shift+PageUp 10: 99990 99991 99992 99993 99994 99995 99996 99997, from 1999800", "Home 1: 0, from 0",
             "Primary+A 100000: 0 1 2 3 4 5 6 7, from 0", "Shift+Home 1: 0, from 0", "open 1: 0", "Return 1: 0, from 0",
             "Left 1: 0, from 0", "Down 1: 51, from 930", "Down 1: 0, from 0"] + clicks)
@@ -327,12 +344,12 @@ class Lists(test_stdlib_ui.UiProgram):
     def test_rows_of_different_heights(self):
         """The first frame is right, and so is each one after a scroll, a jump and a change of rows that aren't seen."""
         lines = self._run_ui_prog(FITTED)
-        for at in (0, 6):
+        for at in (0, 7):
             self.assertRegex(lines[at], r"^\d+: true, Message 0 at 0$")
             self.assertRegex(lines[at + 1], r"^down: true, true, Message \d+ at ")
             self.assertRegex(lines[at + 2], r"^far: true, Message 49\d at ")
-            self.assertEqual(lines[at + 3:at + 5], ["others come and go: true", "up: true"])
-            self.assertEqual(lines[at + 5], "start: true, Message 5000 at 0")
+            self.assertEqual(lines[at + 3:at + 7], [
+                "others come and go: true", "up: true", "there and back: true, 0 allocations", "start: true, Message 5000 at 0"])
 
     def test_items_of_the_index_come_and_go(self):
         self.assertEqual(self._run_ui_prog(INDEX), ["0 wrong, 0 left, 0 high, 0"])
