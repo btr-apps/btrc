@@ -33,6 +33,14 @@ class FormatterTests(unittest.TestCase):
     def setUpClass(cls):
         cls.loaded = jobs.language({"language": str(LANGUAGE), "identity": "fmt-test"})
 
+    def formatted(self, source, language=None):
+        """Check that formatting preserves the syntax tree and a second pass changes nothing."""
+        language = self.loaded if language is None else language
+        result = formatter.format_source(source, language)
+        self.assertEqual(formatter.format_source(result, language), result)
+        self.assertEqual(ast_of(result, language), ast_of(source, language))
+        return result
+
     def test_normalizes_spacing_indentation_and_preserves_comments(self):
         messy = (
             "//! Module doc.\n\n\n"
@@ -47,7 +55,7 @@ class FormatterTests(unittest.TestCase):
             "return 0;\n"
             "}\n"
         )
-        formatted = formatter.format_source(messy, self.loaded)
+        formatted = self.formatted(messy)
         self.assertIn("//! Module doc.", formatted)
         self.assertIn("/// Computes a sum.", formatted)
         self.assertIn("// inline", formatted)
@@ -57,9 +65,6 @@ class FormatterTests(unittest.TestCase):
         self.assertIn("\tif (neg < b) {", formatted)
         self.assertIn("\t\treturn a + b;", formatted)
         self.assertNotIn("\n\n\n", formatted)
-        # Strict idempotency and exact AST preservation.
-        self.assertEqual(formatter.format_source(formatted, self.loaded), formatted)
-        self.assertEqual(ast_of(formatted, self.loaded), ast_of(messy, self.loaded))
 
     def test_all_corpus_btrc_files_are_idempotent_and_ast_preserving(self):
         corpus = ROOT / "tests" / "corpus"
@@ -67,12 +72,7 @@ class FormatterTests(unittest.TestCase):
         self.assertGreater(len(files), 5)
         for path in files:
             with self.subTest(file=str(path.relative_to(ROOT))):
-                original = path.read_text()
-                once = formatter.format_source(original, self.loaded)
-                twice = formatter.format_source(once, self.loaded)
-                self.assertEqual(twice, once, f"formatter not idempotent on {path.name}")
-                self.assertEqual(ast_of(once, self.loaded), ast_of(original, self.loaded),
-                                 f"formatter changed AST on {path.name}")
+                self.formatted(path.read_text())
 
     def test_a_list_keeps_the_lines_of_its_items(self):
         """Where its first item starts on a line of its own, and so do arguments and parameters.
@@ -151,11 +151,9 @@ class FormatterTests(unittest.TestCase):
             )
             loaded = jobs.language({"language": str(mini), "identity": "mini-fmt"})
             src = "// hi\ndef f begin give 1+2 ~ finish\n"
-            out = formatter.format_source(src, loaded)
+            out = self.formatted(src, loaded)
             self.assertIn("// hi\n", out)
             self.assertIn("\tgive 1 + 2 ~\n", out)
-            self.assertEqual(formatter.format_source(out, loaded), out)
-            self.assertEqual(ast_of(out, loaded), ast_of(src, loaded))
 
     def test_edge_cases_eof_comments_nested_generics_classes_try_catch_and_leading_blank(self):
         # 1. Trailing EOF comment without final newline is preserved.
@@ -170,15 +168,15 @@ class FormatterTests(unittest.TestCase):
         gen_src = (
             "public i64 nested(Vector<Vector<i64>> xs) {\n"
             "\tFunction<i64(Vector<Vector<i64>>)> g = (Vector<Vector<i64>> ys) => 1;\n"
+            '\tConsole.print(f"count={xs.length + 1} ok");\n'
             "\treturn g(xs);\n"
             "}\n"
         )
-        gen_fmt = formatter.format_source(gen_src, self.loaded)
+        gen_fmt = self.formatted(gen_src)
         self.assertIn("Vector<Vector<i64>> xs", gen_fmt)
+        self.assertIn('f"count={xs.length + 1} ok"', gen_fmt)
         self.assertIn("Function<i64(Vector<Vector<i64>>)> g", gen_fmt)
         self.assertIn("(Vector<Vector<i64>> ys) => 1;", gen_fmt)
-        self.assertEqual(formatter.format_source(gen_fmt, self.loaded), gen_fmt)
-        self.assertEqual(ast_of(gen_fmt, self.loaded), ast_of(gen_src, self.loaded))
         # 4. Non-generic class keeps space before `{`.
         cls_src = "public class C {\n\tpublic i64 x;\n}\n"
         cls_fmt = formatter.format_source(cls_src, self.loaded)
@@ -190,10 +188,8 @@ class FormatterTests(unittest.TestCase):
             "\ttry { return 1; } catch (Error e) { return 2; } finally { i64 z = 0; }\n"
             "}\n"
         )
-        try_fmt = formatter.format_source(try_src, self.loaded)
+        try_fmt = self.formatted(try_src)
         self.assertNotIn("\t\tcatch", try_fmt)
-        self.assertEqual(formatter.format_source(try_fmt, self.loaded), try_fmt)
-        self.assertEqual(ast_of(try_fmt, self.loaded), ast_of(try_src, self.loaded))
         # 6. Float/string dots, adjacent `- -x`, constructors, tuples, @blocking, implements, enums.
         more = (
             "public f64 flt() {\n\treturn 3.14 + 1.0;\n}\n\n"
@@ -203,7 +199,7 @@ class FormatterTests(unittest.TestCase):
             "public (i64, i64, i64) triple() {\n\treturn (1, 2, 3);\n}\n\n"
             "public class Sub {\n\tpublic i64 x;\n\tpublic Sub(i64 v) {\n\t\ti64 k = v + 1;\n\t\tself.x = k;\n\t}\n}\n"
         )
-        m_fmt = formatter.format_source(more, self.loaded)
+        m_fmt = self.formatted(more)
         self.assertIn("return 3.14 + 1.0;\n}", m_fmt)
         self.assertIn('string a = "hello.world";\n\tstring b = "foo";', m_fmt)
         self.assertIn('if (s == "a.b.c") {', m_fmt)
@@ -211,8 +207,6 @@ class FormatterTests(unittest.TestCase):
         self.assertIn("public (i64, i64, i64) triple()", m_fmt)
         self.assertIn("return (1, 2, 3);", m_fmt)
         self.assertIn("\tpublic Sub(i64 v) {\n\t\ti64 k = v + 1;\n\t\tself.x = k;\n\t}", m_fmt)
-        self.assertEqual(formatter.format_source(m_fmt, self.loaded), m_fmt)
-        self.assertEqual(ast_of(m_fmt, self.loaded), ast_of(more, self.loaded))
         # Real Core corpus formatting checks (constructors, @blocking, implements, enums).
         core = ROOT / "stdlib" / "Core"
         self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Concurrency" / "Parallel.btrc").read_text(), self.loaded))
@@ -221,8 +215,9 @@ class FormatterTests(unittest.TestCase):
                       formatter.format_source((core / "Memory" / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
                       formatter.format_source((core / "Concurrency" / "Atomic.btrc").read_text(), self.loaded))
-        self.assertIn("operator []", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
-        self.assertIn("operator []=", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
+        mapping = formatter.format_source((core / "Map.btrc").read_text(), self.loaded)
+        self.assertIn("operator []", mapping)
+        self.assertIn("operator []=", mapping)
         self.assertIn("operator ==", formatter.format_source((core / "String.btrc").read_text(), self.loaded))
         # Prefix-symbol separation prevents `- --x` merging into `---x` in a mini-language.
         with tempfile.TemporaryDirectory(prefix="btrc-sym-fmt-") as d:
@@ -248,15 +243,12 @@ class FormatterTests(unittest.TestCase):
             )
             ml = jobs.language({"language": str(mini), "identity": "mini-sym"})
             msrc = "def f(x) { give - --x; }\n"
-            mout = formatter.format_source(msrc, ml)
+            mout = self.formatted(msrc, ml)
             self.assertIn("- --x", mout)
-            self.assertEqual(ast_of(mout, ml), ast_of(msrc, ml))
         # Constructor with `parent` (`super(...)`) + body statements formats cleanly.
         sup_src = "public class Base { public i64 a; public Base(i64 x) { self.a = x; } }\npublic class Der extends Base { public i64 b; public Der(i64 x) { super(x); self.b = x; } }\n"
-        sup_fmt = formatter.format_source(sup_src, self.loaded)
+        sup_fmt = self.formatted(sup_src)
         self.assertIn("\tpublic Der(i64 x) {\n\t\tsuper(x);\n\t\tself.b = x;\n\t}", sup_fmt)
-        self.assertEqual(formatter.format_source(sup_fmt, self.loaded), sup_fmt)
-        self.assertEqual(ast_of(sup_fmt, self.loaded), ast_of(sup_src, self.loaded))
 
     def test_code_in_a_string_is_formatted_like_other_code(self):
         source = 'void show() {\n\tshow(f"a  {b+c }  {f"{ d }  "}");\n}\n'
