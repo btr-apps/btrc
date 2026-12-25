@@ -24,7 +24,7 @@ class PlatformChildPipe {
 		self.pipe.closeChildEnd();
 	}
 
-	@send i64 read(MemoryRange<u8> buffer) {
+	@send i64 read(const MemoryRange<u8> buffer) {
 		try {
 			i64 count = 0;
 			while (count == 0) {

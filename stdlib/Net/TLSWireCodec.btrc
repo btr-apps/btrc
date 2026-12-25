@@ -70,7 +70,7 @@ class TLSExtensionReader {
 	}
 
 	/// The content of the one block, with its length in `prefix` bytes, that the extension has to consist of.
-	MemoryRange<u8> onlyBlock(i64 prefix, i64 least) {
+	const MemoryRange<u8> onlyBlock(i64 prefix, i64 least) {
 		TLSReader reader = self.content();
 		const MemoryRange<u8> block = reader.readBlock(prefix, least);
 		reader.expectEnd();
@@ -258,7 +258,7 @@ class TLSWireCodec {
 	}
 
 	/// The session ID that `reader` has next.
-	private static MemoryRange<u8> readSessionId(TLSReader reader) {
+	private static const MemoryRange<u8> readSessionId(TLSReader reader) {
 		const MemoryRange<u8> id = reader.readBlock(1);
 		if (id.length > TLS_MAX_SESSION_ID_BYTES) {
 			throw TLSReader.malformed("a legacy_session_id of more than 32 bytes");
@@ -291,7 +291,7 @@ class TLSWireCodec {
 		if (reader.readU16BE() != TLS_LEGACY_VERSION) {
 			throw TLSError("ServerHello legacy_version must be 0x0303", TLSAlertDescription.ProtocolVersion);
 		}
-		MemoryRange<u8> random = reader.readBytes(TLS_RANDOM_BYTES);
+		const MemoryRange<u8> random = reader.readBytes(TLS_RANDOM_BYTES);
 		bool isRetry = ConstantTime.equals(random, TLSWireCodec.hrrSentinelRandom());
 		if (!isRetry && (Bytes.readU64BE(random, TLS_RANDOM_BYTES - 8) & ~u64(1)) == TLS_DOWNGRADE_CANARY) {
 			throw TLSError("TLS 1.3 downgrade canary detected in ServerHello.random", TLSAlertDescription.IllegalParameter);

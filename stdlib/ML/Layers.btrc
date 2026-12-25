@@ -365,7 +365,7 @@ public class AdamW implements IOptimizer {
 		}
 	}
 
-	private void change(MemoryRange<f32> numbers, const MemoryRange<f32> slopes, AdamMoments moments) {
+	private void change(const MemoryRange<f32> numbers, const MemoryRange<f32> slopes, AdamMoments moments) {
 		MemoryRange<f32> means = moments.means;
 		MemoryRange<f32> squares = moments.squares;
 		f64 b1 = f64(self.beta1);

@@ -8,7 +8,7 @@ const i64 STATUS_BYTES = 4096;
 
 /// Reads the file at `path` into `text` and returns its length. The system gives such a file whole to one call, or as much of it as
 /// there is room for.
-i64 readProcFile(string path, MemoryRange<u8> text) {
+i64 readProcFile(string path, const MemoryRange<u8> text) {
 	i32 file = open(path, i32(O_RDONLY() | O_CLOEXEC()), 0);
 	try {
 		return read(file, text);

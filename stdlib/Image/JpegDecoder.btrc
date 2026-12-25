@@ -125,7 +125,7 @@ class JpegDecoder {
 			if (p + JPEG_MAX_HUFF_BITS > end) {
 				throw FormatError("JPEG: truncated DHT bit counts");
 			}
-			MemoryRange<u8> bits = self.bytes.slice(p, JPEG_MAX_HUFF_BITS);
+			const MemoryRange<u8> bits = self.bytes.slice(p, JPEG_MAX_HUFF_BITS);
 			p += JPEG_MAX_HUFF_BITS;
 			i64 totalSyms = 0;
 			for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {

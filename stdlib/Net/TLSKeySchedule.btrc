@@ -405,7 +405,7 @@ public class TLSKeySchedule {
 	}
 
 	/// RFC 8446 §7.5 `TLS-Exporter(label, context, key_length)`.
-	public static MemoryRange<u8> exportKeyingMaterial(HashAlgorithm algo, const MemoryRange<u8> exporterMasterSecret, string label, MemoryRange<u8> context, i64 length) {
+	public static MemoryRange<u8> exportKeyingMaterial(HashAlgorithm algo, const MemoryRange<u8> exporterMasterSecret, string label, const MemoryRange<u8> context, i64 length) {
 		if (length < 0 || length > TLS_HKDF_MAX_OUTPUT_BYTES) {
 			throw InvalidArgumentError("TLS exporter output length must be in 0..65535");
 		}
@@ -566,7 +566,7 @@ public class TLSRecordCipher {
 
 	/// Encrypts a record in place and returns it, the first part of `buffer`. That has `length` bytes of content behind the room for the
 	/// header, and behind them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
-	public MemoryRange<u8> seal(TLSContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
+	public MemoryRange<u8> seal(TLSContentType contentType, const MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
 		if (self.closed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
@@ -584,7 +584,7 @@ public class TLSRecordCipher {
 		if (buffer.length < TLS_RECORD_HEADER_BYTES + ctLen) {
 			throw InvalidArgumentError("TLS output record buffer too small");
 		}
-		MemoryRange<u8> header = buffer.sliceTo(TLS_RECORD_HEADER_BYTES);
+		const MemoryRange<u8> header = buffer.sliceTo(TLS_RECORD_HEADER_BYTES);
 		MemoryRange<u8> sealed = buffer.slice(TLS_RECORD_HEADER_BYTES, ctLen);
 		header.write(0, TLSRecordHeader(u8(TLSContentType.ApplicationData), TLS_LEGACY_VERSION, u16(ctLen)));
 		sealed[length] = u8(contentType);
@@ -621,7 +621,7 @@ public class TLSRecordCipher {
 			throw TLSError("TLS receive sequence number overflow", TLSAlertDescription.InternalError);
 		}
 		const MemoryRange<u8> header = record.sliceTo(TLS_RECORD_HEADER_BYTES);
-		const MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
 		self.prepareNonce();
 		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
 		AESGCMKey? ak = self.aesKey;

@@ -99,10 +99,10 @@ public class RPCReader {
 	}
 
 	/// The length that a header gives whose first line is `first`. This reads up to the empty line behind it.
-	private i64 lengthFrom(MemoryRange<u8> first) {
+	private i64 lengthFrom(const MemoryRange<u8> first) {
 		i64? length = null;
 		i64 size = 0;
-		MemoryRange<u8>? line = first;
+		const MemoryRange<u8>? line = first;
 		while (line != null) {
 			string field = UTF8.decodeLossy(line).trim();
 			if (field.isEmpty) {

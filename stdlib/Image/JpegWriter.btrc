@@ -135,7 +135,7 @@ public class JpegWriter {
 	}
 
 	/// The profile of `img`. A JPEG without one is sRGB.
-	private static MemoryRange<u8>? profileOf(Image img, bool isGray) {
+	private static const MemoryRange<u8>? profileOf(Image img, bool isGray) {
 		return img.colorSpace == ColorSpace.SRGB ? null : img.profileFor("JPEG", isGray);
 	}
 

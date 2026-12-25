@@ -17,7 +17,7 @@ class ReceiveBuffer {
 	}
 
 	/// A queue whose memory is `bytes`, all of which wait.
-	static ReceiveBuffer over(MemoryRange<u8> bytes) {
+	static ReceiveBuffer over(const MemoryRange<u8> bytes) {
 		ReceiveBuffer made = ReceiveBuffer(0);
 		made.memory = bytes;
 		made.end = bytes.length;

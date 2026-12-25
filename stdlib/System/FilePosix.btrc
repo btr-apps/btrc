@@ -78,7 +78,7 @@ class PlatformFileHandle {
 
 	@inline @realtime bool isClosed { get => self.fd.isClosed; }
 
-	i64 read(MemoryRange<u8> buffer) {
+	i64 read(const MemoryRange<u8> buffer) {
 		if (buffer.isEmpty) {
 			return 0;
 		}
@@ -95,7 +95,7 @@ class PlatformFileHandle {
 		return 0;
 	}
 
-	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+	i64 readAt(i64 offset, const MemoryRange<u8> buffer) {
 		while (!buffer.isEmpty) {
 			try {
 				return self.fd.preadBytes(buffer, offset);

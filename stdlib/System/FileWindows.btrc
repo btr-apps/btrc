@@ -134,7 +134,7 @@ class PlatformFileHandle {
 
 	@inline @realtime bool isClosed { get => self.inner == null; }
 
-	i64 read(MemoryRange<u8> buffer) {
+	i64 read(const MemoryRange<u8> buffer) {
 		if (buffer.isEmpty) {
 			return 0;
 		}
@@ -155,7 +155,7 @@ class PlatformFileHandle {
 	}
 
 	/// Windows moves the file's position when it reads at an offset, so this puts it back.
-	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+	i64 readAt(i64 offset, const MemoryRange<u8> buffer) {
 		if (buffer.isEmpty) {
 			return 0;
 		}

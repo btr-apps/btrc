@@ -152,7 +152,7 @@ public struct ProcessOutput {
 	public MemoryRange<u8> stdoutBytes;
 	public MemoryRange<u8> stderrBytes;
 
-	public ProcessOutput(i32 exitCode, i32 signal, MemoryRange<u8> stdoutBytes, MemoryRange<u8> stderrBytes) {
+	public ProcessOutput(i32 exitCode, i32 signal, const MemoryRange<u8> stdoutBytes, const MemoryRange<u8> stderrBytes) {
 		self.exitCode = exitCode;
 		self.signal = signal;
 		self.stdoutBytes = stdoutBytes;

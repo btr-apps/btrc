@@ -77,7 +77,7 @@ public class TCPStream extends ByteStream implements ITransport {
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`, a time of `Clock.monotonicNanos()`, instead of within
 	/// the read time-out. Returns `0` on EOF.
-	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+	public i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
 		return self.sock.read(buffer, deadlineNs);
 	}
 

@@ -221,12 +221,12 @@ class TLSRecordEngine {
 
 	/// Sends `record`, which lies in the send buffer. `continues` says that it is part of a write already under way, which ends when its time is
 	/// up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
-	private void sendWire(MemoryRange<u8> record, i64? deadlineNs, bool continues = false) {
+	private void sendWire(const MemoryRange<u8> record, i64? deadlineNs, bool continues = false) {
 		self.startRecord(record);
 		self.finishRecord(deadlineNs, continues);
 	}
 
-	private void startRecord(MemoryRange<u8> record) {
+	private void startRecord(const MemoryRange<u8> record) {
 		self.tx = record;
 		self.txIsOut = false;
 	}
@@ -706,7 +706,7 @@ class TLSRecordEngine {
 	}
 
 	/// Reads decrypted application data into `buffer`, transparently handling post-handshake messages and `close_notify`.
-	public i64 read(MemoryRange<u8> buffer) {
+	public i64 read(const MemoryRange<u8> buffer) {
 		return self.readBefore(buffer, self.readDeadline());
 	}
 

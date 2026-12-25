@@ -194,7 +194,7 @@ public class BinarySymbols {
 	}
 
 	/// Auto-detects the binary format of `bytes` and parses all symbols.
-	public static Vector<SymbolEntry> parse(MemoryRange<u8> bytes) {
+	public static Vector<SymbolEntry> parse(const MemoryRange<u8> bytes) {
 		BinaryFormat fmt = BinarySymbols.detectFormat(bytes);
 		switch (fmt) {
 			case BinaryFormat.Elf64:
@@ -281,7 +281,7 @@ public class BinarySymbols {
 	}
 
 	/// Parses `LC_SYMTAB` (`nlist_64`) entries from a Mach-O 64-bit binary or universal fat slice (overflow-safe).
-	public static Vector<SymbolEntry> parseMachO64(MemoryRange<u8> bytes) {
+	public static Vector<SymbolEntry> parseMachO64(const MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> out = Vector<SymbolEntry>();
 		SymbolLimit limit = SymbolLimit(bytes);
 		u64 totalAll = u64(bytes.length);
@@ -552,7 +552,7 @@ public struct SymbolResolver {
 	}
 
 	/// Parses ELF64, Mach-O 64, or PE/COFF symbols from `binaryBytes` and builds an indexed resolver.
-	public static SymbolResolver fromBinaryBytes(MemoryRange<u8> binaryBytes) {
+	public static SymbolResolver fromBinaryBytes(const MemoryRange<u8> binaryBytes) {
 		return SymbolResolver.fromSymbols(BinarySymbols.parse(binaryBytes));
 	}
 

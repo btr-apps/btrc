@@ -368,7 +368,7 @@ class PlatformRawSocket {
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
-	i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
+	i64 read(const MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (buffer.length == 0) {
 			return 0;
 		}
@@ -434,7 +434,7 @@ class PlatformRawSocket {
 	}
 
 	/// Receives one UDP datagram into `buffer`: its length, or that of `buffer` if the datagram is longer, and its sender.
-	(i64, SocketAddr) recvFrom(MemoryRange<u8> buffer) {
+	(i64, SocketAddr) recvFrom(const MemoryRange<u8> buffer) {
 		while (true) {
 			WinSockAddrInet raw = WinSockAddrInet();
 			i32 rawSize = i32(WinSockAddrInet.byteSize());

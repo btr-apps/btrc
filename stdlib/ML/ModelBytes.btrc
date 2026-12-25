@@ -25,7 +25,7 @@ struct ModelBytes {
 	const MappedFile? file;
 	const i64 byteLength;
 
-	static ModelBytes inMemory(MemoryRange<u8> bytes) {
+	static ModelBytes inMemory(const MemoryRange<u8> bytes) {
 		return ModelBytes(bytes, null, bytes.length);
 	}
 

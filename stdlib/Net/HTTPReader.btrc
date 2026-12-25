@@ -31,7 +31,7 @@ class HTTPReader {
 	}
 
 	/// Reads a message that has arrived in full.
-	static HTTPReader over(MemoryRange<u8> message) {
+	static HTTPReader over(const MemoryRange<u8> message) {
 		HTTPReader reader = HTTPReader(null, 0);
 		reader.buffer = ReceiveBuffer.over(message);
 		return reader;

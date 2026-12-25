@@ -37,7 +37,7 @@ public class Tensor implements IFormattable {
 	@inline @realtime public MemoryRange<f32> data { get => self.numbers; }
 
 	/// A tensor with these numbers, which it doesn't copy. `strides` and `elementCount` have to be those of `checkedLayout`.
-	public Tensor(Vector<i64> shape, Vector<i64> strides, MemoryRange<f32> data, i64 elementCount) {
+	public Tensor(Vector<i64> shape, Vector<i64> strides, const MemoryRange<f32> data, i64 elementCount) {
 		var (n, expectedStrides) = Tensor.checkedLayout(shape);
 		if (elementCount != n) {
 			throw InvalidArgumentError("Tensor elementCount does not match shape product");

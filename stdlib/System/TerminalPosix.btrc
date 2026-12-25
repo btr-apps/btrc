@@ -22,7 +22,7 @@ void flushConsole() {
 }
 
 /// Writes a part of `bytes`, which has at least one, and returns how many.
-i64 writePosixFd(i32 fd, MemoryRange<u8> bytes) {
+i64 writePosixFd(i32 fd, const MemoryRange<u8> bytes) {
 	flushConsole();
 	while (true) {
 		try {
@@ -49,7 +49,7 @@ void writeAllPosixFd(i32 fd, string text) {
 }
 
 /// Writes a part of `data`, which has at least one byte, to standard output, and returns how many.
-i64 platformStdioWrite(MemoryRange<u8> data) {
+i64 platformStdioWrite(const MemoryRange<u8> data) {
 	return writePosixFd(POSIX_STDOUT_FD, data);
 }
 
@@ -67,7 +67,7 @@ void platformStdioWriteStderr(string text) {
 }
 
 /// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.
-i64 platformStdioRead(MemoryRange<u8> buffer) {
+i64 platformStdioRead(const MemoryRange<u8> buffer) {
 	flushConsole();
 	while (true) {
 		try {

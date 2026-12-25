@@ -34,7 +34,7 @@ struct TiffBytes {
 	const i64 directory;
 
 	/// Reads the start of `bytes`. Messages about it begin with `format`.
-	TiffBytes(MemoryRange<u8> bytes, string format) {
+	TiffBytes(const MemoryRange<u8> bytes, string format) {
 		if (bytes.length < Bytes.sizeOf<TiffHeader>()) {
 			throw FormatError(f"{format}: the data ends inside its header");
 		}

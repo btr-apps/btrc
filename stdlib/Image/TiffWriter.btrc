@@ -80,7 +80,7 @@ public class TiffWriter {
 			throw InvalidArgumentError("TIFF: BGRA8 isn't a TIFF format: convert the image with toRGBA8");
 		}
 		Image img = rows.forFile();
-		MemoryRange<u8>? icc = img.profileFor("TIFF", img.format.channels == 1);
+		const MemoryRange<u8>? icc = img.profileFor("TIFF", img.format.channels == 1);
 		if (self.rowsTaken == 0) {
 			self.format = img.format;
 			self.profileBytes = icc;

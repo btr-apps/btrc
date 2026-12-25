@@ -49,20 +49,20 @@ public class StdioStream implements IByteStream {
 	}
 
 	/// Reads up to `buffer.length` bytes of standard input, and waits until there is one. Returns how many, or 0 at the end.
-	@send public i64 read(MemoryRange<u8> buffer) {
+	@send public i64 read(const MemoryRange<u8> buffer) {
 		self.check();
 		return buffer.length == 0 ? 0 : platformStdioRead(buffer);
 	}
 
 	/// Writes a part of `data` to standard output, and returns how many bytes.
-	@send public i64 write(MemoryRange<u8> data) {
+	@send public i64 write(const MemoryRange<u8> data) {
 		MutexGuard<bool> guard = self.writing.lock();
 		self.check();
 		return data.length == 0 ? 0 : platformStdioWrite(data);
 	}
 
 	/// Writes every byte of `data` to standard output.
-	@send public void writeAll(MemoryRange<u8> data) {
+	@send public void writeAll(const MemoryRange<u8> data) {
 		MutexGuard<bool> guard = self.writing.lock();
 		self.check();
 		i64 done = 0;

@@ -242,7 +242,7 @@ public class HTTPRequest {
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HTTPRequest(HTTPMethod method, string target, HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HTTPRequest(HTTPMethod method, string target, HTTPHeaders? headers = null, const MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.method = method;
 		self.target = target;
 		self.version = version;
@@ -269,7 +269,7 @@ public class HTTPResponse {
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HTTPResponse(i32 statusCode, string reasonPhrase = "", HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HTTPResponse(i32 statusCode, string reasonPhrase = "", HTTPHeaders? headers = null, const MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.version = version;
 		self.statusCode = statusCode;
 		self.reasonPhrase = reasonPhrase.isEmpty ? HTTPStatus.reasonPhrase(statusCode) : reasonPhrase;

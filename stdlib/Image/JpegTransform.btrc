@@ -111,7 +111,7 @@ class JpegTransform {
 	}
 
 	@send private void dequantize(const MemoryRange<i16> coeffs, i64 at) {
-		MemoryRange<i32> quant = self.quant;
+		const MemoryRange<i32> quant = self.quant;
 		MemoryRange<i32> work = self.work;
 		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || quant.length < JPEG_BLOCK_SIZE || work.length < JPEG_BLOCK_SIZE) {
 			throw IndexError(at, coeffs.length);

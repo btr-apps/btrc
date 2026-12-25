@@ -23,7 +23,7 @@ struct InkTable {
 	private InkTable(IccTable table) {
 		f32x3x3 toLinear = Gamut.SRGB.fromXyz * iccToDaylight();
 		TransferTable curve = TransferTable(TransferFunction.SRGB);
-		MemoryRange<u16> colors = self.colors;
+		const MemoryRange<u16> colors = self.colors;
 		table.eachColor(INK_NODES, (i, light) => {
 			f32x3 linear = toLinear * light;
 			colors[i * 3] = InkTable.stored(curve, linear.x);

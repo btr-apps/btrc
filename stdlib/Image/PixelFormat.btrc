@@ -75,7 +75,7 @@ public struct PixelFormat implements IFormattable {
 
 	/// Stores a pixel from byte `at` on. Gray gets the color's brightness (ITU-R BT.709), but a single float, which can be
 	/// anything, gets the red as it is.
-	@inline @realtime void setPixelAt(MemoryRange<u8> bytes, i64 at, f32x4 pixel) {
+	@inline @realtime void setPixelAt(const MemoryRange<u8> bytes, i64 at, f32x4 pixel) {
 		i64 size = self.bitDepth / 8;
 		if (self.hasAlpha) {
 			self.setAlphaAt(bytes, at, pixel.a);
@@ -94,7 +94,7 @@ public struct PixelFormat implements IFormattable {
 	@inline @noThrow @realtime private bool isFourBytes { get => self.channels == 4 && self.bitDepth == 8; }
 
 	/// The pixel that starts at byte `at` in 8 bits for each channel. Past the end of `bytes` it is nothing.
-	@inline @realtime Color colorAt(MemoryRange<u8> bytes, i64 at) {
+	@inline @realtime Color colorAt(const MemoryRange<u8> bytes, i64 at) {
 		if (!self.isFourBytes) {
 			return Color.of(self.pixelAt(bytes, at));
 		}
@@ -111,7 +111,7 @@ public struct PixelFormat implements IFormattable {
 	}
 
 	/// Stores the alpha of the pixel that starts at byte `at`, if the format has one.
-	@inline @realtime void setAlphaAt(MemoryRange<u8> bytes, i64 at, f32 alpha) {
+	@inline @realtime void setAlphaAt(const MemoryRange<u8> bytes, i64 at, f32 alpha) {
 		self.setChannelAt(bytes, at + (self.channels - 1) * (self.bitDepth / 8), alpha);
 	}
 

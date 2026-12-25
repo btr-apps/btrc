@@ -78,7 +78,7 @@ public class HTTPClient {
 	///
 	/// On the web this always throws a `PlatformError` of kind `Unsupported`: the answer of `fetch` arrives only after the code that asked has
 	/// returned to the browser.
-	public HTTPResponse send(HTTPMethod method, string urlText, MemoryRange<u8>? body = null, HTTPHeaders? headers = null) {
+	public HTTPResponse send(HTTPMethod method, string urlText, const MemoryRange<u8>? body = null, HTTPHeaders? headers = null) {
 		if (HTTPClient.handsOver(method, headers)) {
 			throw PlatformError("HTTPClient.send", path = urlText, kind = ErrorKind.Unsupported, detail = "this call closes its connection; use sendOverTransport for CONNECT and for an upgrade");
 		}

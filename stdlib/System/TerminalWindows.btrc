@@ -118,7 +118,7 @@ void writeWinStdStream(i32 fd, string text, string op) {
 }
 
 /// Writes a part of `bytes`, which has at least one, to a file or a pipe, and returns how many.
-@send i64 writeWinBytes(WinPseudoHandle h, MemoryRange<u8> bytes, string op) {
+@send i64 writeWinBytes(WinPseudoHandle h, const MemoryRange<u8> bytes, string op) {
 	i64 wrote = i64(WriteFile(h, bytes.slice(0, Math.min(bytes.length, WIN_STDIO_MAX_CHUNK)), null));
 	if (wrote == 0) {
 		throw PlatformError(op, kind = ErrorKind.Other, detail = "a standard stream took no bytes");
@@ -128,7 +128,7 @@ void writeWinStdStream(i32 fd, string text, string op) {
 
 /// Writes a part of `data`, which has at least one byte, to standard output, and returns how many. A console shows the bytes as text,
 /// and what is no UTF-8 as U+FFFD.
-@send i64 platformStdioWrite(MemoryRange<u8> data) {
+@send i64 platformStdioWrite(const MemoryRange<u8> data) {
 	string op = "StdioStream.write";
 	WinPseudoHandle? h = winStdHandleForFd(WIN_STDOUT_FD);
 	if (h == null) {
@@ -152,7 +152,7 @@ void platformStdioWriteStderr(string text) {
 }
 
 /// Reads what was typed as UTF-8, in whole characters. Ctrl+Z at the start of a line is the end, as it is for a file.
-@send i64 readWinConsole(WinPseudoHandle h, MemoryRange<u8> buffer) {
+@send i64 readWinConsole(WinPseudoHandle h, const MemoryRange<u8> buffer) {
 	if (buffer.length < MAX_CHARACTER_BYTES) {
 		throw InvalidArgumentError(f"a console needs room for a whole character, which can have {MAX_CHARACTER_BYTES} bytes");
 	}
@@ -176,7 +176,7 @@ i64 platformStdinRoom(i64 wanted) {
 }
 
 /// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.
-@send i64 platformStdioRead(MemoryRange<u8> buffer) {
+@send i64 platformStdioRead(const MemoryRange<u8> buffer) {
 	WinPseudoHandle? h = winStdHandleForFd(WIN_STDIN_FD);
 	if (h == null) {
 		return 0;

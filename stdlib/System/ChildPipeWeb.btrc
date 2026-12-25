@@ -4,7 +4,7 @@
 class PlatformChildPipe {
 	PlatformChildPipe(bool isInput) {}
 
-	@send i64 read(MemoryRange<u8> buffer) {
+	@send i64 read(const MemoryRange<u8> buffer) {
 		throw PlatformError("ChildPipe.read", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
 	}
 

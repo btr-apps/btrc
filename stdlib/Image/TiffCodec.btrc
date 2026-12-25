@@ -40,7 +40,7 @@ class TiffDecoder {
 	/// The palette's 16-bit colors, all of red first, or none.
 	Vector<i64> palette = Vector<i64>();
 
-	TiffDecoder(MemoryRange<u8> bytes) {
+	TiffDecoder(const MemoryRange<u8> bytes) {
 		self.file = TiffBytes(bytes, "TIFF");
 		self.readDirectory();
 		self.readLayout();
@@ -309,7 +309,7 @@ class TiffDecoder {
 	}
 
 	/// Writes sample `first` of every `step` in a row to the channel of the image that sample `index` of a pixel stands for.
-	private void putSamples(MemoryRange<u8> line, i64 first, i64 step, i64 index, i64 columns, bool highFirst, Image image, i64 to) {
+	private void putSamples(const MemoryRange<u8> line, i64 first, i64 step, i64 index, i64 columns, bool highFirst, Image image, i64 to) {
 		i64 channels = image.format.channels;
 		bool isAlpha = index == self.colors;
 		// Gray goes to all three colors of an image that has them.
@@ -380,7 +380,7 @@ class TiffDecoder {
 /// colors are, so the image's `colorSpace` is `null`: `tagged` says what to take them for.
 public class TiffCodec {
 	/// Reads the size, colors and EXIF of a TIFF. Its directory can be anywhere, so this needs the whole file, which can be mapped.
-	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
+	public static ImageInfo readInfo(const MemoryRange<u8> bytes) {
 		return TiffDecoder(bytes).info();
 	}
 
@@ -392,7 +392,7 @@ public class TiffCodec {
 	/// or is damaged are shown and don't count. What the file has nothing for is empty. Without any row it is an error.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
-	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static Image decode(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return TiffDecoder(bytes).decode(maxBytes);
 	}
 
