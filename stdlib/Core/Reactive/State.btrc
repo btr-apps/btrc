@@ -183,7 +183,7 @@ struct Kept<T> {
 
 /// A value that is worked out from states, when it's read and one of them has changed.
 public class Computed<T> {
-	Function<T()> work;
+	@ui Function<T()> work;
 	Kept<T>? kept = null;
 	Vector<i64> states = [];
 	/// Every write until this one is in the value.
@@ -193,7 +193,7 @@ public class Computed<T> {
 	bool isRunning = false;
 
 	/// Works the value out with `work`, but not before it's read.
-	public Computed(Function<T()> work) {
+	public Computed(@ui Function<T()> work) {
 		self.work = work;
 	}
 

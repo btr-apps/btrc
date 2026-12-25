@@ -116,7 +116,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public void attachChild(Handle<View> parent, Handle<View> child) {}
 	public void detachChild(Handle<View> parent, Handle<View> child) {}
 	/// Nobody clicks in an image, so no menu opens there.
-	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.boundTree = tree;

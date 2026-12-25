@@ -26,7 +26,7 @@ import Library.Core.Vector;
 /// One function of `Bindings`. It runs until it's closed, or until the `Bindings` are gone.
 public class Binding {
 	/// What runs, or nothing once this is closed.
-	Function<void()>? work;
+	@ui Function<void()>? work;
 	@weak Bindings? owner;
 	/// Its place in the order in which bindings run.
 	i64 number;
@@ -34,7 +34,7 @@ public class Binding {
 	i64 firstRead = -1;
 	bool isMarked = false;
 
-	Binding(Bindings owner, Function<void()> work, i64 number) {
+	Binding(Bindings owner, @ui Function<void()> work, i64 number) {
 		self.owner = owner;
 		self.work = work;
 		self.number = number;
@@ -70,7 +70,8 @@ public class Bindings {
 	i64 freeRead = -1;
 	/// The first reader of each state that has one.
 	Map<i64, i64> readers = Map<i64, i64>();
-	Heap<Binding> marked = Heap<Binding>((a, b) => a.number - b.number);
+	/// Those that have to run, the oldest first, as `Heap` orders them.
+	Vector<Binding> marked = [];
 	i64 made = 0;
 	/// How many are open, and how many `marked` has room for: all of them, so that marking needs no memory.
 	i64 open = 0;
@@ -85,7 +86,7 @@ public class Bindings {
 	public Bindings() {}
 
 	/// Runs `work` now, and again in `runChanged` after a state that it read has changed. When it throws now, it isn't added.
-	public Binding add(Function<void()> work) {
+	public Binding add(@ui Function<void()> work) {
 		if (self.open == self.room) {
 			i64 room = Math.max(16, self.room * 2);
 			self.marked.reserve(room);
@@ -106,7 +107,7 @@ public class Bindings {
 
 	/// Runs `make`, in which reading the `value` of a state is an error, except in the function of a binding. Views are built
 	/// in it, because a view that is given a value in place of a function would never show a change.
-	public static void build(Function<void()> make) {
+	public static void build(@ui Function<void()> make) {
 		Recording outer = Reads.begin(building = true);
 		try {
 			make();
@@ -132,7 +133,7 @@ public class Bindings {
 		i64 ran = 0;
 		IError? failed = null;
 		try {
-			Binding? binding = self.marked.pop();
+			Binding? binding = Heap.takeFirst<Binding>(self.marked, (a, b) => a.number - b.number);
 			while (binding != null) {
 				binding.isMarked = false;
 				ran += binding.isClosed ? 0 : 1;
@@ -142,7 +143,7 @@ public class Bindings {
 					failed = failed || error;
 					self.failed.push(binding);
 				}
-				binding = self.marked.pop();
+				binding = Heap.takeFirst<Binding>(self.marked, (a, b) => a.number - b.number);
 			}
 		} finally {
 			self.isRunning = false;
@@ -172,7 +173,7 @@ public class Bindings {
 	}
 
 	private void run(Binding binding) {
-		Function<void()>? work = binding.work;
+		@ui Function<void()>? work = binding.work;
 		if (work == null) {
 			return;
 		}
@@ -230,7 +231,7 @@ public class Bindings {
 
 	private void mark(Binding binding) {
 		if (!binding.isMarked) {
-			self.marked.push(binding);
+			Heap.add<Binding>(self.marked, binding, (a, b) => a.number - b.number);
 			binding.isMarked = true;
 		}
 	}

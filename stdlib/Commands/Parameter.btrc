@@ -38,7 +38,7 @@ public class Parameter extends Field<f64> {
 	public const ParameterRange range;
 	public const Unit unit;
 
-	public Parameter(Commands commands, string name, string label, ParameterRange range, Unit unit = Unit.None, Function<f64()>? read = null, Function<void(f64)>? write = null) {
+	public Parameter(Commands commands, string name, string label, ParameterRange range, Unit unit = Unit.None, @ui Function<f64()>? read = null, @ui Function<void(f64)>? write = null) {
 		super(commands, Command(name, label, parameters = [CommandParameter("value", ParameterKind.Number, description = f"From {range.minimum} to {range.maximum}")]), range.initial, read, write);
 		self.range = range;
 		self.unit = unit;
@@ -68,7 +68,7 @@ public class Choice extends Field<i64> {
 	/// What a person picks from. A call of the command gives one of these texts.
 	public const Vector<string> options;
 
-	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
+	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, @ui Function<i64()>? read = null, @ui Function<void(i64)>? write = null) {
 		super(commands, Command(name, label, parameters = [CommandParameter("value", description = f"One of {string.join(options, ", ")}")]), initial, read, write);
 		self.options = options;
 		if (options.isEmpty || initial < 0 || initial >= options.length) {
