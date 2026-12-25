@@ -18,6 +18,16 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # E0900: the linker cannot find mv_fn
+    def test_static_function_only_in_an_objective_c_header(self):
+        workspace = Workspace(self)
+        workspace.write("btrc.toml", '[package]\nname = "Hello"\n[[native.bindings]]\nmodule = "Hello.Api"\n'
+                        'conventions = "apple"\nheader = ["b.h"]\nsymbols = ["mv_fn"]\n')
+        workspace.write("b.h", "static inline int mv_fn(void) { return 1; }\n@interface MvX : NSObject\n@end\n")
+        workspace.main("Console.print(mv_fn());", before="import Hello.Api;\n")
+        made = workspace.build()
+        self.assertIn("error E0144: Hello.Api: 'mv_fn' is local to an Objective-C header", "\n".join(made.diagnostics))
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
