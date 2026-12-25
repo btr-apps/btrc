@@ -3,7 +3,7 @@
 # frame pacing, shader container headers, and portable `@gpu` shader kernels.
 [package]
 name = "Library.GPU"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.Image", "Library.System"]
 
 [[platform.modules]]
 module = "Library.GPU.NativeBackend"

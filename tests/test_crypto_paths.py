@@ -27,7 +27,7 @@ import Library.Crypto.AESGCM;
 import Library.Crypto.GHASH;
 import Library.Crypto.SHA256;
 
-MemoryRange<u8> anyBytes(PCG32 random, i64 length) {
+MemoryRange<u8> anyBytes(Random random, i64 length) {
 	MemoryRange<u8> made = MemoryRange.allocate<u8>(length);
 	for (i64 i = 0; i < length; i += 1) { made[i] = u8(random.nextU32() & 0xFF); }
 	return made;
@@ -45,7 +45,7 @@ AESGCMKey keyBy(MemoryRange<u8> key, bool usesAES, bool usesCarryless) {
 
 /// How many texts one way seals differently from the other, or can't open.
 public i64 differentGCM(i64 most) {
-	PCG32 random = PCG32(5);
+	Random random = Random(5);
 	i64 wrong = 0;
 	for (i64 length = 0; length <= most; length += 1) {
 		MemoryRange<u8> key = anyBytes(random, length % 2 == 0 ? 16 : 32);
@@ -65,7 +65,7 @@ public i64 differentGCM(i64 most) {
 
 /// How many counters near the end of the 32 bits give another stream one way than the other.
 public i64 differentCounters() {
-	PCG32 random = PCG32(6);
+	Random random = Random(6);
 	AESBlocks blocks = AESBlocks();
 	MemoryRange<u8> key = anyBytes(random, 32);
 	AESRoundKeys fast = AESRoundKeys(key, blocks);
@@ -87,7 +87,7 @@ public i64 differentCounters() {
 
 /// The same for SHA-256, whole and in pieces.
 public i64 differentSHA256(i64 most) {
-	PCG32 random = PCG32(7);
+	Random random = Random(7);
 	i64 wrong = 0;
 	for (i64 length = 0; length <= most; length += 1) {
 		MemoryRange<u8> text = anyBytes(random, length);

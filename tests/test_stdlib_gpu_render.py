@@ -67,7 +67,7 @@ class TestStdlibGpuRender(unittest.TestCase):
                 "IGpuSwapchain",
                 "import Library.GPU.Device;\n"
                 "import Library.GPU.PipelineDesc;\n"
-                "void main() { GpuDevice d = GpuDevice.createSoftware(); try { IGpuSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16, 60)); } finally { d.close(); } }\n",
+                "void main() { GpuDevice d = GpuDevice.createSoftware(); try { IGpuSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16)); } finally { d.close(); } }\n",
             ),
         )
         for label, src in cases:
@@ -292,7 +292,7 @@ void main() {
 		} finally { uintPipe.close(); } } finally { linePipe.close(); } } finally { stripPipe.close(); } } finally { hdrPipe.close(); } } finally { flatPipe.close(); } } finally { quadPipe.close(); }
 
 		// 3. SoftwareSwapchain acquire -> invalid present rollback -> failed resize rollback -> submitAndPresent -> resize!
-		IGpuSwapchain sc = dev.createSwapchain(SwapchainDesc(16, 16, 60));
+		IGpuSwapchain sc = dev.createSwapchain(SwapchainDesc(16, 16));
 		try {
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool scOk = false;
@@ -450,7 +450,7 @@ void main() {{
 		metalPixels = mp; metalDepth = md;
 
 		// Live CAMetalLayer: DisplayP3 + Immediate + single-CB submitAndPresent + rollback + nativeSurfaceHandle adoption!
-		IGpuSwapchain sc = metalDev.createSwapchain(SwapchainDesc(64, 48, 120, presentMode = GpuPresentMode.Immediate, colorSpace = GpuColorSpace.DisplayP3, label = "live-sc"));
+		IGpuSwapchain sc = metalDev.createSwapchain(SwapchainDesc(64, 48, presentMode = GpuPresentMode.Immediate, colorSpace = GpuColorSpace.DisplayP3, label = "live-sc"));
 		try {{
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool frame1Ok = false;
@@ -492,7 +492,7 @@ void main() {{
 				if (metal.executedCommandBuffers - beforeCbs != 1) {{ resizeOk = false; break; }}
 			}}
 			// HDR RGBA16Float + nativeSurfaceHandle adoption test!
-			IGpuSwapchain hdrSc = metalDev.createSwapchain(SwapchainDesc(32, 32, 120, GpuFormat.RGBA16Float, bufferCount = 2, colorSpace = GpuColorSpace.ExtendedLinearFloat16, opaque = false, label = "hdr"));
+			IGpuSwapchain hdrSc = metalDev.createSwapchain(SwapchainDesc(32, 32, GpuFormat.RGBA16Float, bufferCount = 2, colorSpace = GpuColorSpace.ExtendedLinearFloat16, opaque = false, label = "hdr"));
 			bool adoptOk = false;
 			try {{
 				u64 rawHandle = 0;
@@ -508,7 +508,7 @@ void main() {{
 					adoptOk = hdrSc.colorSpace == GpuColorSpace.ExtendedLinearFloat16 && hdrSc.format == GpuFormat.RGBA16Float;
 				}}
 			}} finally {{ hdrSc.close(); }}
-			postCloseSc = metalDev.createSwapchain(SwapchainDesc(16, 16, 60));
+			postCloseSc = metalDev.createSwapchain(SwapchainDesc(16, 16));
 			swapchainOk = frame1Ok && resizeOk && adoptOk && metalDev.executed.draws == 3;
 		}} finally {{ sc.close(); }}
 	}} finally {{ metalDev.close(); }}
@@ -813,13 +813,13 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 	bool s1Mismatch = false; bool s1Closed = false; bool s2D3 = false; bool s2D1 = false; bool s3Mip1 = false;
 	GpuBuffer srcB = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {{
 	GpuBuffer dstB = dev.createBuffer(16, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {{
-	IGpuSwapchain scB = dev.createSwapchain(SwapchainDesc(16, 16, 60)); try {{
+	IGpuSwapchain scB = dev.createSwapchain(SwapchainDesc(16, 16)); try {{
 		MemoryRange<u8> pat = MemoryRange.allocate<u8>(16); pat.fill(0xAB); srcB.writeBytes(0, pat);
 		GpuCommandEncoder cEnc = dev.createCommandEncoder("r3-s1");
 		cEnc.copyBufferToBuffer(srcB.id, 0, dstB.id, 0, 16);
 		GpuCommandBuffer mutCmd = cEnc.finish();
 		SwapchainFrame? heldA = null;
-		IGpuSwapchain scA = dev.createSwapchain(SwapchainDesc(16, 16, 60));
+		IGpuSwapchain scA = dev.createSwapchain(SwapchainDesc(16, 16));
 		try {{
 			SwapchainFrame? fa = scA.acquireNextDrawable(0, 1000);
 			if (fa != null) {{
@@ -883,10 +883,10 @@ void main() {{
 		}} finally {{ cOut.close(); }} }} finally {{ cSamp.close(); }} }} finally {{ cTex.close(); }} }} finally {{ csPipe.close(); }}
 
 		// Live CAMetalLayer nativeSurfaceHandle adoption test: extract real CAMetalLayer* handle from s1 and adopt into s2!
-		MetalSwapchain s1 = metal.createMetalSwapchain(SwapchainDesc(32, 32, 60));
+		MetalSwapchain s1 = metal.createMetalSwapchain(SwapchainDesc(32, 32));
 		try {{
 			u64 rawLayer = s1.layerHandle;
-			MetalSwapchain s2 = metal.createMetalSwapchain(SwapchainDesc(48, 32, 120, bufferCount = 2), rawLayer);
+			MetalSwapchain s2 = metal.createMetalSwapchain(SwapchainDesc(48, 32, bufferCount = 2), rawLayer);
 			try {{
 				SwapchainFrame? af = s2.acquireNextDrawable(0, 1000000);
 				bool afOk = false;

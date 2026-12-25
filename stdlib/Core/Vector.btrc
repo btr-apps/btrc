@@ -1,4 +1,4 @@
-//! Vector: a growable contiguous list of values.
+//! Vector: a list that grows. It's what `[1, 2, 3]` gives.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
@@ -185,7 +185,8 @@ public class Vector<T> implements IIterable<T> {
 		storage.shorten(0);
 	}
 
-	/// Ensures capacity for at least `minCapacity` total elements.
+	/// Makes room for `minCapacity` values in all. Where that needs new storage, it has at least twice the room of the last one,
+	/// so a list that many others are added to doesn't move its values each time.
 	public void reserve(i64 minCapacity) {
 		if (minCapacity <= self.storage.capacity) {
 			return;
@@ -193,7 +194,7 @@ public class Vector<T> implements IIterable<T> {
 		if (self.isOpen) {
 			throw RangeOpenError();
 		}
-		self.storage = self.storage.moved(minCapacity);
+		self.storage = self.storage.moved(Math.max(minCapacity, Math.min(self.storage.capacity, I64_MAX / 2) * 2));
 	}
 
 	/// Resizes to `newLength`, filling new slots with `fill` or destroying excess elements.
@@ -387,13 +388,6 @@ public class Vector<T> implements IIterable<T> {
 		return result;
 	}
 
-	/// Calls `visit` on each element in order.
-	public void each(Function<void(T)> visit) {
-		for (i64 i = 0; i < self.storage.count; i += 1) {
-			visit(Memory.read(self.storage.start, i));
-		}
-	}
-
 	/// Folds all elements into one value starting from `initial`.
 	public U reduce<U>(U initial, Function<U(U, T)> combine) {
 		U acc = initial;
@@ -418,7 +412,7 @@ public class Vector<T> implements IIterable<T> {
 	@inline @realtime private bool isOpen { get => self.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
 
 	private void grow() {
-		self.reserve(Math.max(8, self.storage.capacity * 2));
+		self.reserve(Math.max(8, self.storage.count + 1));
 	}
 }
 

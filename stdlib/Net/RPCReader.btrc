@@ -9,10 +9,127 @@ const i64 RPC_READ_BYTES = 65536;
 const i64 RPC_MAX_HEADER_BYTES = 16384;
 const string RPC_LENGTH_HEADER = "content-length";
 
-/// Reads the messages of a client or a server, for one thread.
+/// Takes in bytes as they come, and gives the messages in them.
 ///
 /// A message is a line, as MCP has it, or comes behind a header with its length, as in the language server protocol:
 /// `Content-Length: 52`, an empty line, then 52 bytes. A stream can have both.
+///
+/// `RPCReader` reads a stream with it. A thread that reads from a stream which others use too, such as a `ChildPipe` or a
+/// `StdioStream`, has a decoder of its own: `decoder.add(stream.read(decoder.room()))`, then `next` until that gives null.
+public class RPCDecoder {
+	private const i64 maxBytes;
+	private ReceiveBuffer incoming = ReceiveBuffer(RPC_READ_BYTES);
+	/// The length that the lines of the header gave so far, while `isInHeader`, and then how long the message is.
+	private i64? length = null;
+	private bool isInHeader = false;
+	private i64 headerBytes = 0;
+	/// Whether the last message had a header. Its answer then has one too.
+	public bool hasHeader { get; private set; } = false;
+	/// Whether the stream has ended.
+	public bool hasEnded { get; private set; } = false;
+
+	/// Takes messages of at most `maxBytes` bytes.
+	public RPCDecoder(i64 maxBytes = 64 * 1024 * 1024) {
+		if (maxBytes < 1) {
+			throw InvalidArgumentError("a message has at least one byte");
+		}
+		self.maxBytes = maxBytes;
+	}
+
+	/// Memory for the next bytes. It holds until the next call.
+	public MemoryRange<u8> room() {
+		return self.incoming.room(RPC_READ_BYTES / 2);
+	}
+
+	/// Takes in the first `count` bytes of `room`. None means that the stream has ended.
+	public void add(i64 count) {
+		self.incoming.add(count);
+		self.hasEnded = count == 0;
+	}
+
+	/// The next message, or null if it isn't there as a whole. Throws a `FormatError` for a header that can't be read, and for a
+	/// message that is too long or cut off. Throws an `EncodingError` for a message that is no UTF-8, and then gives the next one.
+	public string? next() {
+		while (true) {
+			i64? length = self.length;
+			if (length != null && !self.isInHeader) {
+				return self.body(length);
+			}
+			MemoryRange<u8>? line = self.line();
+			if (line == null) {
+				if (self.isInHeader && self.hasEnded) {
+					throw FormatError("the stream ended in the header of a message");
+				}
+				return null;
+			}
+			i64 start = 0;
+			while (start < line.length && ASCII.isSpace(line[start])) {
+				start += 1;
+			}
+			if (self.isInHeader && start == line.length) {
+				if (length == null) {
+					throw FormatError("a message has no Content-Length header");
+				}
+				self.isInHeader = false;
+			} else if (start < line.length) {
+				if (!self.isInHeader && (line[start] == '{' || line[start] == '[')) {
+					self.hasHeader = false;
+					return string.fromBytes(line.sliceFrom(start)).trim();
+				}
+				self.takeField(UTF8.decodeLossy(line).trim());
+			}
+		}
+		return null;
+	}
+
+	/// A line of a header.
+	private void takeField(string field) {
+		if (!self.isInHeader) {
+			self.isInHeader = true;
+			self.hasHeader = true;
+			self.headerBytes = 0;
+		}
+		i64 colon = field.indexOf(":");
+		self.headerBytes += field.length;
+		if (colon < 1 || self.headerBytes > RPC_MAX_HEADER_BYTES) {
+			throw FormatError(colon < 1 ? "a line of a message's header has no ':'" : "the header of a message is too long");
+		}
+		if (field.slice(0, colon).trim().toLowerASCII() == RPC_LENGTH_HEADER) {
+			string digits = field.slice(colon + 1, field.length).trim();
+			i64? given = digits.startsWith("+") ? null : digits.parseI64();
+			if (self.length != null || given == null || given < 1 || given > self.maxBytes) {
+				throw FormatError(self.length != null ? "a message has two Content-Length headers" : f"the length of a message can't be '{digits}'");
+			}
+			self.length = given;
+		}
+	}
+
+	private string? body(i64 length) {
+		if (self.incoming.length < length) {
+			if (self.hasEnded) {
+				throw FormatError(f"the stream ended after {self.incoming.length} of the {length} bytes of a message");
+			}
+			return null;
+		}
+		self.length = null;
+		return string.fromBytes(self.incoming.take(length));
+	}
+
+	/// The next line without its end, or null if it isn't there as a whole. What stands behind the last line end is a line too.
+	private MemoryRange<u8>? line() {
+		i64 most = self.isInHeader ? RPC_MAX_HEADER_BYTES : self.maxBytes;
+		i64 length = self.incoming.find("\n");
+		if ((length < 0 ? self.incoming.length : length) > most) {
+			throw FormatError(f"a line of a message has more than {most} bytes");
+		}
+		if (length >= 0) {
+			return self.incoming.take(length + 1).sliceTo(length);
+		}
+		return self.hasEnded && self.incoming.length > 0 ? self.incoming.take(self.incoming.length) : null;
+	}
+}
+
+/// Reads the messages of a client or a server, for one thread.
 ///
 /// ```btrc
 /// import Library.Core.Data.{JSON, JSONRPC};
@@ -31,18 +148,12 @@ const string RPC_LENGTH_HEADER = "content-length";
 /// ```
 public class RPCReader {
 	private const IByteStream source;
-	private const i64 maxBytes;
-	private ReceiveBuffer incoming = ReceiveBuffer(RPC_READ_BYTES);
-	/// Whether the last message had a header. Its answer then has one too.
-	public bool hasHeader = false;
+	private const RPCDecoder decoder;
 
 	/// Reads from `source` messages of at most `maxBytes` bytes.
 	public RPCReader(IByteStream source, i64 maxBytes = 64 * 1024 * 1024) {
-		if (maxBytes < 1) {
-			throw InvalidArgumentError("a message has at least one byte");
-		}
 		self.source = source;
-		self.maxBytes = maxBytes;
+		self.decoder = RPCDecoder(maxBytes);
 	}
 
 	/// The message as it goes into a stream: with a header, or as a line.
@@ -78,85 +189,18 @@ public class RPCReader {
 		return null;
 	}
 
-	/// The next message, or null at the end of the stream. Throws a `FormatError` for a header that can't be read, and for a
-	/// message that is too long or cut off. Throws an `EncodingError` for a message that is no UTF-8, and then reads the next one.
+	/// Whether the last message had a header. Its answer then has one too.
+	public bool hasHeader { get => self.decoder.hasHeader; }
+
+	/// The next message, or null at the end of the stream. Throws what `RPCDecoder.next` throws.
 	public string? next() {
 		while (true) {
-			MemoryRange<u8>? line = self.line(self.maxBytes);
-			if (line == null) {
-				return null;
+			string? message = self.decoder.next();
+			if (message != null || self.decoder.hasEnded) {
+				return message;
 			}
-			i64 start = 0;
-			while (start < line.length && ASCII.isSpace(line[start])) {
-				start += 1;
-			}
-			if (start < line.length) {
-				self.hasHeader = line[start] != '{' && line[start] != '[';
-				return self.hasHeader ? self.body(self.lengthFrom(line)) : string.fromBytes(line.sliceFrom(start)).trim();
-			}
+			self.decoder.add(self.source.read(self.decoder.room()));
 		}
 		return null;
-	}
-
-	/// The length that a header gives whose first line is `first`. This reads up to the empty line behind it.
-	private i64 lengthFrom(MemoryRange<u8> first) {
-		i64? length = null;
-		i64 size = 0;
-		MemoryRange<u8>? line = first;
-		while (line != null) {
-			string field = UTF8.decodeLossy(line).trim();
-			if (field.isEmpty) {
-				break;
-			}
-			i64 colon = field.indexOf(":");
-			size += field.length;
-			if (colon < 1 || size > RPC_MAX_HEADER_BYTES) {
-				throw FormatError(colon < 1 ? "a line of a message's header has no ':'" : "the header of a message is too long");
-			}
-			if (field.slice(0, colon).trim().toLowerASCII() == RPC_LENGTH_HEADER) {
-				string digits = field.slice(colon + 1, field.length).trim();
-				i64? given = digits.startsWith("+") ? null : digits.parseI64();
-				if (length != null || given == null || given < 1 || given > self.maxBytes) {
-					throw FormatError(length != null ? "a message has two Content-Length headers" : f"the length of a message can't be '{digits}'");
-				}
-				length = given;
-			}
-			line = self.line(RPC_MAX_HEADER_BYTES);
-		}
-		if (line == null || length == null) {
-			throw FormatError(line == null ? "the stream ended in the header of a message" : "a message has no Content-Length header");
-		}
-		return length;
-	}
-
-	private string body(i64 length) {
-		while (self.incoming.length < length) {
-			if (!self.fill(length - self.incoming.length)) {
-				throw FormatError(f"the stream ended after {self.incoming.length} of the {length} bytes of a message");
-			}
-		}
-		return string.fromBytes(self.incoming.take(length));
-	}
-
-	/// The next line without its end. What stands behind the last line end is a line too. It holds until the next one is read.
-	private MemoryRange<u8>? line(i64 most) {
-		i64 length = self.incoming.find("\n");
-		while (length < 0 && self.incoming.length <= most) {
-			if (!self.fill(1)) {
-				return self.incoming.length == 0 ? null : self.incoming.take(self.incoming.length);
-			}
-			length = self.incoming.find("\n");
-		}
-		if (length < 0 || length > most) {
-			throw FormatError(f"a line of a message has more than {most} bytes");
-		}
-		return self.incoming.take(length + 1).sliceTo(length);
-	}
-
-	/// Reads what is there, and makes room for `wanted` bytes at least. Returns false at the end.
-	private bool fill(i64 wanted) {
-		i64 count = self.source.read(self.incoming.room(Math.max(wanted, RPC_READ_BYTES / 2)));
-		self.incoming.add(count);
-		return count > 0;
 	}
 }

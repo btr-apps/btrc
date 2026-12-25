@@ -8,6 +8,7 @@ import Library.Audio.Devices.Linux.RawPipeWire;
 
 /// Native Linux backend.
 public class PipeWireBackend implements IAudioDeviceBackend {
+	public const AudioBackendKind kind = AudioBackendKind.PipeWire;
 	PipeWireGraph graph;
 	/// Changes of the graphs that others took the place of.
 	i64 earlierChanges = 0;
@@ -18,7 +19,6 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 		self.graph = PipeWireGraph.open();
 	}
 
-	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.PipeWire; }
 	public string name { get => "PipeWire"; }
 
 	/// The graph as it is now: a new one if the daemon ended and runs again, or if this program didn't look for too long.
