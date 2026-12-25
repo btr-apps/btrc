@@ -161,9 +161,9 @@ class Run:
         self.stamps, self.digests, self.canon = {}, {}, {}
         btrds = {path for path in self.inputs.engine if path.endswith(".btrd")}
         self.stamp(self.inputs.engine, btrds)
-        self.identity = key("engine", [[self.inputs.labels[p], self.canon.get(p, self.digests[p])]
-                                       for p in self.inputs.engine])
-        raw = key("btrd", marshal.version, [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine])
+        names = self.inputs.labels()
+        self.identity = key("engine", [[names[p], self.canon.get(p, self.digests[p])] for p in self.inputs.engine])
+        raw = key("btrd", marshal.version, [[names[p], self.digests[p]] for p in self.inputs.engine])
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
                      "store": str(self.store.root), "target": self.target_name, "processor": self.inputs.processor}
 

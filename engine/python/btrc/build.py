@@ -56,17 +56,13 @@ class Inputs:
         self.package, self.language, self.roots, self.target, self.profile, self.check_only, self.processor = (
             package, language, (package,), target, profile, check_only, processor)
         python = sorted(engine_files(ENGINE))
-        btrd = sorted(p for p in sources(language, language, (".btrd", ".toml"))
-                      if os.path.relpath(p, language).split(os.sep)[0] not in ("schema", "schema.btrd"))
+        schemas = tuple(os.path.join(language, name) for name in ("schema" + os.sep, "schema.btrd"))
+        btrd = sorted(p for p in sources(language, language, (".btrd", ".toml")) if not p.startswith(schemas))
         schema = [META, *sorted(sources(META[:-5], META[:-5], (".btrd", ".toml")))]
         # What writes a target's files belongs to the engine, although it's a program in btrc.
         writer = sorted(file for name in ("shader-writer", "tool-requests")
                         for folder in [os.path.join(ROOT, "tools", name)] for file in sources(folder, folder, ("",)))
-        self.engine = python + writer + schema + btrd
-        # What each engine file is called in the engine's identity, the same in every checkout.
-        self.labels = {**{p: os.path.relpath(p, ENGINE) for p in (*python, *writer)},
-                       **{p: os.path.relpath(p, language) for p in btrd},
-                       **{p: os.path.relpath(p, os.path.dirname(META)) for p in schema}}
+        self.engine, self.from_language, self.from_schema = python + writer + schema + btrd, btrd, schema
         self.suffixes, self.packages, self.cc = (), [], resolve_cc()
         self.environment = {name: value for name, value in os.environ.items() if name.startswith(COMPILER_ENVIRONMENT)}
 
@@ -77,6 +73,12 @@ class Inputs:
         self.packages = [
             (root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else []) for root in self.roots
         ]
+
+    def labels(self) -> dict[str, str]:
+        """What each engine file is called in the engine's identity, the same in every checkout."""
+        return {**{p: os.path.relpath(p, ENGINE) for p in self.engine},
+                **{p: os.path.relpath(p, self.language) for p in self.from_language},
+                **{p: os.path.relpath(p, os.path.dirname(META)) for p in self.from_schema}}
 
     def files(self, compiles: bool = True) -> list[str]:
         return self.engine + [path for _, paths in self.packages for path in paths] + (
