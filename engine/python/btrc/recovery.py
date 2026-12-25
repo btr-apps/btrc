@@ -11,8 +11,9 @@ from collections.abc import Callable, Iterable
 from . import effects, jobs, restrictions, symbol_table
 from .flow_analysis import every, operands
 from .lexer import END, NAME, SYMBOL, LexError, Tokens, lex, location
-from .loader import ONE, TYPE, VALUE, split
+from .loader import TYPE, VALUE
 from .parser import MANY, NODE, WORD, Grammar, ParseError, Parser, State
+from .reader import ONE, split
 from .types import Checker
 
 MISSING = "<missing>"  # the name that is put in where a name is missing, which no program can write

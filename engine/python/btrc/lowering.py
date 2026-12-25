@@ -301,10 +301,12 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
         effects = [checker.node(value, each) for each in times]
         if not repeats and (constant(effects[0]) or repeatable(checker.types, effects[0], False)):
             effects = []  # it only reads, so there is nothing to do
-        rest = run(position + 1)
-        for effect in reversed(effects):
-            rest = checker.added(checker.language.sequence, [effect, rest], core.word)
-        return rest
+        return joined([*effects, run(position + 1)])
+
+    def joined(parts: list[Core]) -> Core:  # in halves, since code that reads nodes calls itself for each in another
+        half = len(parts) // 2
+        return parts[0] if not half else checker.added(
+            checker.language.sequence, [joined(parts[:half]), joined(parts[half:])], core.word)
 
     checker.table.open()
     try:

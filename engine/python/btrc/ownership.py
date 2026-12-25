@@ -474,10 +474,8 @@ def chosen(writer, core: Core, emit: Emit, slot: Slot) -> str:
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:
     """Fills a named template (`load`, `store`, `release`) on the language's `@weak` declaration."""
     feat = writer.target.language.weak_declare
-    if feat is None or feat.name not in writer.target.emits:
-        label = feat.label if feat is not None else "this feature"
-        raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support '{label}'")
-    emit = writer.target.emits[feat.name][-1]
+    emit = writer.target.first(writer.target.emits.get(feat.name, ())[-1:], bool, writer.current_word,
+                               lambda: f"'{feat.label}'")
     writer.includes.update(emit.includes)
     tpl, types = emit.named[named], dict.fromkeys(feat.generics, type_name)
     return writer.fill(tpl, types=types, **vals), tpl.precedence, tpl.operator
@@ -493,13 +491,12 @@ def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[s
 def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     """Emits an assignment whose target is a `@weak` local or field without strong retention."""
     place_idx, val_idx = core.feature.assigns[0]
-    left_core = core.values[place_idx]
-    val_param, val_core = core.feature.parameters[val_idx], core.values[val_idx]
+    left_core, val_param = core.values[place_idx], core.feature.parameters[val_idx]
     saved_skip, saved_weak = writer.skip_weak, writer.in_weak
     writer.skip_weak = left_core
     raw_left = writer.emit(left_core)[0]
     writer.skip_weak, writer.in_weak = saved_skip, True
-    val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]
+    val_text = writer.value(core, val_param, core.values[val_idx], Slot(val_param.name))[0]
     writer.in_weak = saved_weak
     return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text,
                      owner=place_owner(writer, left_core) or beside(writer, "nobody"))

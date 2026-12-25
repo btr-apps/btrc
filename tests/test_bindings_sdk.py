@@ -1,6 +1,5 @@
 """Live macOS SDK, MemoryRange pinning, and incremental binding-cache end-to-end tests."""
 
-import json
 import os
 import re
 import subprocess
@@ -438,8 +437,6 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertIn("public u64 DISPATCH_TIME_FOREVER()", ds_btrc)
             self.assertIn('@abi("void *") Address<u8> object', ds_btrc)
             self.assertIn('@abi("void *") Address<u8> h_raw', ds_btrc)
-            rep = json.loads((pkg / "build" / "bindings" / here() / "MacOS.PowerProvider.report.json").read_text())
-            self.assertIn("IOKit", rep["link_flags"])
             out = subprocess.check_output([res.executable], text=True).strip()
             self.assertTrue(out.startswith(
                 "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true fe=true asc=-1 url=true info="
@@ -757,16 +754,12 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(r_okc.diagnostics, [], r_okc.diagnostics)
             self.assertEqual(subprocess.check_output([r_okc.executable], text=True).strip(), "42")
             # Direct `sysHeader` `>` breakout guard + Round-24 reader/evaluator/declarator regression checks.
-            from header_text import HeaderReader
+            from header_text import HeaderReader, eval_int
             from btrc import bind_classify, bind_emit, conventions, jobs as bjobs
             loaded_l = bjobs.language({"language": str(ROOT / "spec"), "identity": "sdk-hdr-test"})
             surf_l, convs_l = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)
             tr_l = {n: (t.lowest, t.highest) for n, t in loaded_l.types.items()
                     if t.lowest is not None and t.highest is not None and t.mantissa is None}
-            res_l = frozenset(loaded_l.keywords | set(loaded_l.types) | set(loaded_l.aliases)
-                              | set(loaded_l.prelude) | set(loaded_l.generic))
-            byt_l = frozenset(n for n, (lo, hi) in tr_l.items() if lo >= -128 and hi <= 255)
-            int_l, sig_l = frozenset(tr_l), frozenset(n for n, (lo, _) in tr_l.items() if lo < 0)
             bad_mod = conventions.ClassifiedModule("Ev.Hdr", "c", "c", [("stdio.h>\n#include <x.h", True)], {}, [], [], [])
             with self.assertRaises(conventions.BindingError):
                 bind_emit.emit_module(surf_l, convs_l["c"], bad_mod, conventions.RawUnit())
@@ -783,8 +776,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 if "int transparent_union" in tu_hdr:
                     self.assertIn("transparent_union", r_tu.unit.functions)
                 with self.assertRaises(conventions.BindingError, msg=tu_hdr):
-                    bind_classify.Classifier("Mod.TU1", convs_l["apple"], surf_l, r_tu.unit, res_l, {},
-                                             byt_l, int_l, sig_l, tr_l).classify_all(["f1"], [("tu.h", False)])
+                    bind_classify.Classifier("Mod.TU1", convs_l["apple"], surf_l, r_tu.unit, {}).classify_all(["f1"], [("tu.h", False)])
             # Round-25/26 ReDoS, Unicode-digit, and targeted `_replay_defs` speed guards.
             import time as _time
             from btrc import bind_eval
@@ -795,7 +787,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertLess(_time.process_time() - t0, 0.05)
             self.assertIsNone(re.fullmatch(of_number, "-1\u0662", re.ASCII))
             self.assertIsNone(bind_eval.parse_const_int("-1\u0662"))
-            self.assertIsNone(bind_eval.eval_int("1\u0662 + 0\u0667", {}))
+            self.assertIsNone(eval_int("1\u0662 + 0\u0667", {}))
             r_ud = HeaderReader(convs_l["c"], type_ranges=tr_l)
             r_ud.read_text("#define BAD_U 1\u0662\nenum EU { EVU = 1\u0662 };\n")
             self.assertNotIn("BAD_U", r_ud.unit.consts)
@@ -868,8 +860,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("windows", "typedef int ((MY_ATTR (HANDLE)));\nvoid f(HANDLE h);\n"),
             ):
                 rb = HeaderReader(convs_l[cn], type_ranges=tr_l).read_text(hdr)
-                mod = bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, res_l, {},
-                                               byt_l, int_l, sig_l, tr_l).classify_all(["f"], [("b.h", False)])
+                mod = bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, {}).classify_all(["f"], [("b.h", False)])
                 self.assertEqual(mod.handles, {}, hdr)
                 self.assertEqual(mod.functions[0].params[0].btrc_type, "i32", hdr)
             # A struct, an array or a pointer to an integer is no handle either.
@@ -882,8 +873,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             ):
                 rb = HeaderReader(convs_l[cn], type_ranges=tr_l).read_text(hdr)
                 with self.assertRaises(conventions.BindingError, msg=hdr):
-                    bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, res_l, {},
-                                             byt_l, int_l, sig_l, tr_l).classify_all(["f"], [("b.h", False)])
+                    bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, {}).classify_all(["f"], [("b.h", False)])
             # Round-27: active-def invalidation (no stale #define resurrection) + unknown-base `_sync_cast` purge.
             for r_src in (
                 "#define K1 (LONG)-1\n#undef K1\n#define K1 42\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n",
@@ -924,8 +914,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "size_t get_len(void);\nvoid use_str(CFStringRef s);\nconst char *q_lbl(dispatch_queue_t q);\n"
                 "size_t read_b(const uint8_t *buf, size_t len);\nvoid use_d(CFDataRef d);\nint use_a(IOPMAssertionID a);\n"
             )
-            m_ok24 = bind_classify.Classifier("Mod.OK24", convs_l["apple"], surf_l, r_ok24.unit, res_l, {},
-                                              byt_l, int_l, sig_l, tr_l).classify_all(
+            m_ok24 = bind_classify.Classifier("Mod.OK24", convs_l["apple"], surf_l, r_ok24.unit, {}).classify_all(
                 ["get_len", "use_str", "q_lbl", "read_b", "use_d", "use_a"], [("ok24.h", False)])
             self.assertEqual(m_ok24.functions[0].emitted_result, "i64")
             for cn, ok_h, ok_s in (
@@ -934,8 +923,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             ):
                 r_okw = HeaderReader(convs_l[cn], type_ranges=tr_l)
                 r_okw.read_text(ok_h)
-                bind_classify.Classifier("Mod.OKW", convs_l[cn], surf_l, r_okw.unit, res_l, {},
-                                         byt_l, int_l, sig_l, tr_l).classify_all([ok_s], [("okw.h", False)])
+                bind_classify.Classifier("Mod.OKW", convs_l[cn], surf_l, r_okw.unit, {}).classify_all([ok_s], [("okw.h", False)])
             # 8. Live macOS: `<dispatch/dispatch.h>` + `<Security/SecCertificate.h>` + `<CoreFoundation/CFString.h>`.
             if sys.platform == "darwin" and os.environ.get("SDKROOT"):
                 p_disp = make_package(tmp, "DispLive", {

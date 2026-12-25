@@ -31,18 +31,12 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         cls.convs["apple"] = cls.convs["apple"].compiled_for(mac.targets, "macos", [])
         cls.tr = {n: (t.lowest, t.highest) for n, t in loaded.types.items()
                   if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        cls.res = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
-                            | set(loaded.prelude) | set(loaded.generic))
-        cls.byt = frozenset(n for n, (lo, hi) in cls.tr.items() if lo >= -128 and hi <= 255)
-        cls.ints = frozenset(cls.tr)
-        cls.sigs = frozenset(n for n, (lo, _) in cls.tr.items() if lo < 0)
 
     def _classify(self, conv_name: str, hdr: str, syms: list[str], fname: str = "t.h"):
         r = HeaderReader(self.convs[conv_name], type_ranges=self.tr)
         r.read_text(hdr)
         return r, bind_classify.Classifier(
-            "Mod.T", self.convs[conv_name], self.surf, r.unit, self.res, {},
-            self.byt, self.ints, self.sigs, self.tr).classify_all(syms, [(fname, False)])
+            "Mod.T", self.convs[conv_name], self.surf, r.unit, {}).classify_all(syms, [(fname, False)])
 
     def _refused(self, conv_name: str, hdr: str) -> None:
         """Checks that no program gets a wrong binding of `hdr`, whose last line has a function. The binder refuses it, or C
@@ -819,8 +813,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                         self.assertTrue((known := r.unit.types.get(fb)) is None or known.target.base, (nm, fb))
                     if syms:
                         bind_classify.Classifier(
-                            f"M.{nm}", self.convs["apple"], self.surf, r.unit, self.res, {},
-                            self.byt, self.ints, self.sigs, self.tr).classify_all(syms, [(f"{nm}.h", False)])
+                            f"M.{nm}", self.convs["apple"], self.surf, r.unit, {}).classify_all(syms, [(f"{nm}.h", False)])
             u_ak = read_c_headers(self.convs["apple"], [("AppKit/AppKit.h", True)], [], self.tr)
             for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError"):
                 self.assertNotIn(fb, u_ak.types)
@@ -889,15 +882,13 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 rc_td.read_text(tsrc)
                 self.assertEqual(rc_td.unit.types["Y"].target.array_len, exp_len, tsrc)
             bind_classify.Classifier(
-                "M.CG", self.convs["apple"], self.surf, u_cg, self.res, {},
-                self.byt, self.ints, self.sigs, self.tr).classify_all(
+                "M.CG", self.convs["apple"], self.surf, u_cg, {}).classify_all(
                 ["CGColorSpaceCreateDeviceRGB", "kCGColorSpaceSRGB"], [("CoreGraphics/CoreGraphics.h", True)])
             fn_ax = u_ak.functions["NSAccessibilityPostNotificationWithUserInfo"]
             self.assertEqual((len(fn_ax.params), fn_ax.params[2].name, fn_ax.params[2].type.base,
                               fn_ax.params[2].type.pointers), (3, "userInfo", "NSDictionary", 1))
             bind_classify.Classifier(
-                "M.AK", self.convs["apple"], self.surf, u_ak, self.res, {},
-                self.byt, self.ints, self.sigs, self.tr).classify_all(
+                "M.AK", self.convs["apple"], self.surf, u_ak, {}).classify_all(
                 ["NSProtocolChecker.target", "NSObject.attemptRecoveryFromError:optionIndex:"],
                 [("AppKit/AppKit.h", True)])
 

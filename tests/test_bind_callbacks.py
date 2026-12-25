@@ -192,9 +192,6 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out.strip(), "21,30,-99,-99,audio-ok,0,65,66,0,4,9,25,22,123")
 
-            rep_path = pkg / "build" / "bindings" / here() / "CbApp.Raw.report.json"
-            self.assertTrue(rep_path.is_file())
-
             # Effect safety: throwing callback must be rejected statically (E0136).
             bad_throw = (
                 "import CbApp.Raw;\n"
@@ -448,10 +445,6 @@ class BindCallbackTests(unittest.TestCase):
         surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        int_t = frozenset(tr)
-        signed_t = frozenset(n for n, (lo, _) in tr.items() if lo < 0)
-        byte_t = frozenset(n for n, (lo, hi) in tr.items() if lo >= -128 and hi <= 255)
-        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
         rw = HeaderReader(convs["windows"], type_ranges=tr)
         rw.read_text(
             "typedef const WCHAR *LPCWSTR;\n"
@@ -471,11 +464,10 @@ class BindCallbackTests(unittest.TestCase):
             "WinHttpOpen": {"status": "nullWin", "parameters": {"agent": "nullable_wide_text"}},
             "send": {"status": "wsa"},
         }
-        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, reserved, ovs,
-                                       byte_t, int_t, signed_t, tr)
+        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, ovs)
         mod = clf.classify_all(["CreateFileW", "WinHttpOpen", "socket", "send"], [("winsock2.h", True), ("winhttp.h", True)])
-        conventions.finalize_report(mod, convs["windows"], ovs)
-        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit, frozenset({"f32", "f64"}), tr)
+        conventions.finalize_flags(mod, convs["windows"])
+        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit)
         self.assertIn("public WinHandle CreateFileW(const MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
         self.assertIn("lpFileName[lpFileName.length - 1] != 0", src)
         self.assertIn("@externIsInvalidHandle(raw_res)", src)
@@ -612,8 +604,8 @@ class BindCallbackTests(unittest.TestCase):
                 rb = build.build(bp, tmp / f"store_b{idx}", language=LANGUAGE)
                 self.assertTrue(any("E0144" in d for d in rb.diagnostics), (idx, rb.diagnostics))
 
-            # 3. The report says closed-value.
-            def _report_of(tag: str, closed_v: str) -> bytes:
+            # 3. A closed callback gives closed-value.
+            def _module_of(tag: str, closed_v: str) -> bytes:
                 t = (
                     '[[native.bindings]]\nmodule = "LockSens.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                     f'[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\nclosed-value = "{closed_v}"\n'
@@ -622,8 +614,8 @@ class BindCallbackTests(unittest.TestCase):
                 lp = _make_pkg(tmp, f"Lock_{tag}", {"box.h": hdr, "btrc.toml": t, "Main.btrc": "import LockSens.Raw;\nvoid main() {}\n"})
                 rl = build.build(lp, tmp / f"store_l_{tag}", language=LANGUAGE)
                 self.assertEqual(rl.diagnostics, [], rl.diagnostics)
-                return (lp / "build" / "bindings" / here() / "LockSens.Raw.report.json").read_bytes()
-            self.assertNotEqual(_report_of("base", "0"), _report_of("closed", "-1"))
+                return (lp / "build" / "bindings" / here() / "LockSens.Raw.btrc").read_text()
+            self.assertNotEqual(_module_of("base", "0"), _module_of("closed", "-1"))
 
         # 4. mid_const alias: preserves `char * const *` / `const char * const *` AND blocks read-only `const my_file_t *` out_handle (M9).
         lang = loader.load(LANGUAGE)
@@ -631,7 +623,6 @@ class BindCallbackTests(unittest.TestCase):
         surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
         rp = HeaderReader(convs["posix"], type_ranges=tr)
         rp.read_text(
             "typedef struct __file FILE;\n"
@@ -642,8 +633,7 @@ class BindCallbackTests(unittest.TestCase):
             "int takes_carr(const cpchar_t *arr);\n"
             "void bad_out(const my_file_t *out);\n"
         )
-        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, reserved, {},
-                                       frozenset({"i8", "u8"}), frozenset(tr), frozenset({"i32", "i64"}), tr)
+        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, {})
         mod = clf.classify_all(["takes_arr", "takes_carr"], [("mid.h", False)])
         self.assertEqual(mod.functions[0].params[0].role, "str_array")
         self.assertEqual(mod.functions[1].params[0].role, "str_array")
@@ -763,9 +753,6 @@ class BindCallbackTests(unittest.TestCase):
         surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        int_t = frozenset(tr)
-        signed_t = frozenset(n for n, (lo, _) in tr.items() if lo < 0)
-        byte_t = frozenset(n for n, (lo, hi) in tr.items() if lo >= -128 and hi <= 255)
         objc_hdr = (
             "typedef signed long NSInteger;\n"
             "typedef enum NSApplicationActivationPolicy : NSInteger { NSAppRegular = 0, NSAppAccessory = 1 } "
@@ -781,7 +768,6 @@ class BindCallbackTests(unittest.TestCase):
             "+ (NSButton *)makeButton;\n"
             "@end\n"
         )
-        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
         # ObjC @property setters + readonly omission + enum return + unify = "true"
         apple_c = convs["apple"]
         unified = conventions.Convention(
@@ -795,8 +781,7 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
         self.assertIn("NSView.applyLevel:", r1.unit.functions)
         self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
-        clf = bind_classify.Classifier(
-            "Ui.Raw", unified, surf, r1.unit, reserved, {}, byte_t, int_t, signed_t, tr)
+        clf = bind_classify.Classifier("Ui.Raw", unified, surf, r1.unit, {})
         mod = clf.classify_all(["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
                                 "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"],
                                [("ui.h", False)])

@@ -5,6 +5,7 @@ declaration bindings, and @assignTarget redirections on an object's type.
 """
 
 from . import layout, read_only
+from .derived import lacks
 from .inference import Core, Inference, wrap_implicit
 from .loader import TYPE, VALUE, a, split
 from .parser import LEAF, MANY, NODE
@@ -107,7 +108,7 @@ class Members(Inference):
                 if g in declaring.arguments and cat not in self.types[declaring.arguments[g]].categories:
                     got = self.language.spell(declaring.arguments[g])
                     err = CheckError(word, "E0103", f"'{word.text}' requires {a(cat)}, not {got}"
-                                     + self.types.lacks(declaring.arguments[g], cat))
+                                     + lacks(self.types, declaring.arguments[g], cat))
                     err.called = True
                     raise err
             core.types.update(declaring.arguments)

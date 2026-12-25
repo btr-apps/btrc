@@ -134,7 +134,7 @@ class Tools(unittest.TestCase):
         self.assertEqual((os.path.exists(used), os.path.exists(newer)), (False, True))
 
     def test_a_tool_that_stays_open_answers_one_request_after_another(self):
-        shutil.copytree(ROOT / "tools" / "tool-requests", self.tools / "tool-requests")
+        shutil.copytree(ROOT / "tools" / "tool-requests", self.tools / "tool-requests", ignore=shutil.ignore_patterns("build"))
         self.write("answers/btrc.toml", '[package]\nname = "Answers"\nstdlib = ["Library.Core"]\n\n'
                                         '[dependencies]\nToolRequests = { path = "../tool-requests" }\n')
         self.write("answers/Main.btrc", ANSWER)

@@ -9,13 +9,9 @@ from pathlib import Path
 
 from .build import ENGINE, LANGUAGE, sources
 from .store import Store, digest, key
-from .tools import Refused, ask, store_of, tool
+from .tools import store_of, tool
 
 STORE = os.path.expanduser("~/.cache/btrc/store")
-
-
-class FormatError(RuntimeError):
-    """Why a text is no program, with the line and the column. Such a text is never rewritten."""
 
 
 def syntax(loaded) -> bytes:
@@ -85,11 +81,3 @@ def command(store: str = STORE, language: str = LANGUAGE) -> list[str]:
 def grammar_of(loaded, store: str) -> str:
     data = syntax(loaded)
     return keep(store, digest(data), lambda: data)
-
-
-def format_source(source: str, loaded, store: str = STORE) -> str:
-    """The formatted text of a program."""
-    try:
-        return ask(store, "formatter", grammar_of(loaded, store).encode(), source.encode())[0].decode()
-    except Refused as error:
-        raise FormatError(str(error)) from None

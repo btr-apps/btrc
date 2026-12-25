@@ -28,8 +28,8 @@ doesn't change when the code before it does.
 """
 
 from .lexer import ALONE, BRACKETS, CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
-from .loader import LITERAL, ONE, REPEAT, TYPE, VALUE, Language, a, part_parameters
-from .reader import Feature, LanguageError
+from .loader import TYPE, VALUE, Language
+from .reader import LITERAL, ONE, REPEAT, Feature, LanguageError, a, part_parameters
 
 NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is

@@ -10,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_emit, bind_eval, bind_scan, conventions, jobs  # noqa: E402
+from btrc import bind_classify, bind_emit, bind_eval, conventions, jobs  # noqa: E402
 from foreign_files import found  # noqa: E402
-from header_text import HeaderReader, compiles  # noqa: E402
+from header_text import HeaderReader, compiles, eval_int  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 
@@ -211,37 +211,37 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(bc.params[1].type.sal_count, "cbBuffer")
         self.assertEqual(win_r.unit.functions["CreateFileW"].result.base, "HANDLE")
         # 3. ISO C11 §6.4.4.1 unsuffixed hex/octal/binary typing in eval_int.
-        self.assertEqual(bind_scan.eval_int("~0xFFFFFFFF", {}), 0)
-        self.assertEqual(bind_scan.eval_int("~0x80000000", {}), 0x7FFFFFFF)
-        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1", {}), 0)
-        self.assertEqual(bind_scan.eval_int("~0xFFFFFFFFFFFFFFFF", {}), 0)
-        self.assertEqual(bind_scan.eval_int("~020000000000", {}), 0x7FFFFFFF)
-        self.assertEqual(bind_scan.eval_int("~0b10000000000000000000000000000000", {}), 0x7FFFFFFF)
-        self.assertIsNone(bind_scan.eval_int("0x10000000000000000", {}))
-        self.assertIsNone(bind_scan.eval_int("~0x80000000L", {}))
-        self.assertEqual(bind_scan.eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+        self.assertEqual(eval_int("~0xFFFFFFFF", {}), 0)
+        self.assertEqual(eval_int("~0x80000000", {}), 0x7FFFFFFF)
+        self.assertEqual(eval_int("0xFFFFFFFF + 1", {}), 0)
+        self.assertEqual(eval_int("~0xFFFFFFFFFFFFFFFF", {}), 0)
+        self.assertEqual(eval_int("~020000000000", {}), 0x7FFFFFFF)
+        self.assertEqual(eval_int("~0b10000000000000000000000000000000", {}), 0x7FFFFFFF)
+        self.assertIsNone(eval_int("0x10000000000000000", {}))
+        self.assertIsNone(eval_int("~0x80000000L", {}))
+        self.assertEqual(eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
                          -2147483649)
-        self.assertEqual(bind_scan.eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0x7FFFFFFF)
+        self.assertEqual(eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0x7FFFFFFF)
         # 4. ISO C11 §6.3.1.8 usual arithmetic conversions (s64 + u32 -> s64) and macro type preservation.
-        self.assertEqual(bind_scan.eval_int("0x100000000 | 0x80000000", {}), 0x180000000)
-        self.assertEqual(bind_scan.eval_int("(1LL << 32) | 0x80000000", {}), 0x180000000)
-        self.assertEqual(bind_scan.eval_int("(1LL << 32) | 0xFFFFFFFFU", {}), 0x1FFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1LL", {}), 0x100000000)
-        self.assertEqual(bind_scan.eval_int("0xFFFFFFFFU + 1LL", {}), 0x100000000)
-        self.assertEqual(bind_scan.eval_int("0x100000000 + 1U", {}), 0x100000001)
-        self.assertEqual(bind_scan.eval_int("-2LL + 1U", {}), -1)
-        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF - 0x100000000", {}), -1)
-        self.assertEqual(bind_scan.eval_int("1LL - 2U", {}), -1)
-        self.assertIsNone(bind_scan.eval_int("0xFFFFFFFF + 1L", {}))
-        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+        self.assertEqual(eval_int("0x100000000 | 0x80000000", {}), 0x180000000)
+        self.assertEqual(eval_int("(1LL << 32) | 0x80000000", {}), 0x180000000)
+        self.assertEqual(eval_int("(1LL << 32) | 0xFFFFFFFFU", {}), 0x1FFFFFFFF)
+        self.assertEqual(eval_int("0xFFFFFFFF + 1LL", {}), 0x100000000)
+        self.assertEqual(eval_int("0xFFFFFFFFU + 1LL", {}), 0x100000000)
+        self.assertEqual(eval_int("0x100000000 + 1U", {}), 0x100000001)
+        self.assertEqual(eval_int("-2LL + 1U", {}), -1)
+        self.assertEqual(eval_int("0xFFFFFFFF - 0x100000000", {}), -1)
+        self.assertEqual(eval_int("1LL - 2U", {}), -1)
+        self.assertIsNone(eval_int("0xFFFFFFFF + 1L", {}))
+        self.assertEqual(eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
                          0x100000000)
-        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0)
-        self.assertIsNone(bind_scan.eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}))
-        self.assertEqual(bind_scan.eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+        self.assertEqual(eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0)
+        self.assertIsNone(eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}))
+        self.assertEqual(eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
                          0x100000000)
-        cw, cr, dq = bind_scan.cast_spec(self.convs["c"], {"i64": (-(1 << 63), (1 << 63) - 1),
+        cw, cr, dq = bind_eval.cast_spec(self.convs["c"], {"i64": (-(1 << 63), (1 << 63) - 1),
                                                            "u64": (0, (1 << 64) - 1), "u32": (0, (1 << 32) - 1)})
-        self.assertEqual(bind_scan.eval_int("(int64_t)0x100000000 | 0x80000000U", {}, cw, cr, dq), 0x180000000)
+        self.assertEqual(eval_int("(int64_t)0x100000000 | 0x80000000U", {}, cw, cr, dq), 0x180000000)
         mr = HeaderReader(self.convs["apple"])
         mr.read_text(
             "#define MASK32 0xFFFFFFFFU\n#define INV32 (~MASK32)\n#define WRAP32 (MASK32 + 1)\n"
@@ -257,15 +257,15 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(mr.unit.consts["INVBIT31"].value, str(0x7FFFFFFF))
         self.assertEqual(mr.unit.consts["OptBoth"].value, str(0x180000000))
         # 5. Round-12: signed overflow, UB left shifts, size_t unsigned cast, static const conversion, enum promo.
-        self.assertIsNone(bind_scan.eval_int("1 << 31", {}))
-        self.assertIsNone(bind_scan.eval_int("(-1) << 1", {}))
-        self.assertIsNone(bind_scan.eval_int("0x7FFFFFFF + 1", {}))
-        self.assertIsNone(bind_scan.eval_int("1000000 * 1000000", {}))
-        self.assertIsNone(bind_scan.eval_int("1LL << 63", {}))
-        self.assertIsNone(bind_scan.eval_int("0x7FFFFFFFFFFFFFFFLL + 1", {}))
-        self.assertEqual(bind_scan.eval_int("(size_t)-1", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("~(size_t)0", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("((size_t)-1) >> 1", {}, cw, cr, dq), 0x7FFFFFFFFFFFFFFF)
+        self.assertIsNone(eval_int("1 << 31", {}))
+        self.assertIsNone(eval_int("(-1) << 1", {}))
+        self.assertIsNone(eval_int("0x7FFFFFFF + 1", {}))
+        self.assertIsNone(eval_int("1000000 * 1000000", {}))
+        self.assertIsNone(eval_int("1LL << 63", {}))
+        self.assertIsNone(eval_int("0x7FFFFFFFFFFFFFFFLL + 1", {}))
+        self.assertEqual(eval_int("(size_t)-1", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(eval_int("~(size_t)0", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(eval_int("((size_t)-1) >> 1", {}, cw, cr, dq), 0x7FFFFFFFFFFFFFFF)
         tr_all = {"i8": (-128, 127), "u8": (0, 255), "i32": (-(1 << 31), (1 << 31) - 1), "u32": (0, (1 << 32) - 1),
                   "i64": (-(1 << 63), (1 << 63) - 1), "u64": (0, (1 << 64) - 1)}
         mr2 = HeaderReader(self.convs["apple"], type_ranges=tr_all)
@@ -287,9 +287,9 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(mr2.unit.consts["OptComb"].value, str(0x100000001))
         self.assertEqual(mr2.unit.consts["E2_INV"].value, str(0xFFFFFFFEFFFFFFFF))
         # 6. Round-13: huge decimal literals, bool/float static consts, enum underlying kind & overflow, C11 declarators.
-        self.assertIsNone(bind_scan.eval_int("9223372036854775808", {}))
-        self.assertIsNone(bind_scan.eval_int("99999999999999999999 - 99999999999999999999", {}))
-        self.assertEqual(bind_scan.eval_int("-9223372036854775808", {}), -9223372036854775808)
+        self.assertIsNone(eval_int("9223372036854775808", {}))
+        self.assertIsNone(eval_int("99999999999999999999 - 99999999999999999999", {}))
+        self.assertEqual(eval_int("-9223372036854775808", {}), -9223372036854775808)
         surf = conventions.load_surface(self.loaded)
         mr3 = HeaderReader(self.convs["apple"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr3.read_text(
@@ -332,17 +332,11 @@ class BindingReaderTests(unittest.TestCase):
         self.assertTrue(mr3.unit.tags["E3"].eval_failed)
         self.assertFalse(mr3.unit.types["OkMax"].eval_failed)
         self.assertNotIn("my_fp", mr3.unit.functions)
-        reserved = frozenset(self.loaded.keywords | set(self.loaded.types) | set(self.loaded.aliases)
-                             | set(self.loaded.prelude) | set(self.loaded.generic))
         tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
                    if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        int_ts = frozenset(tr_full)
-        sig_ts = frozenset(n for n, (lo, _) in tr_full.items() if lo < 0)
-        byt_ts = frozenset(n for n, (lo, hi) in tr_full.items() if lo >= -128 and hi <= 255)
 
         def classifier(module, convention, unit):
-            return bind_classify.Classifier(module, self.convs[convention], surf, unit, reserved, {},
-                                            byt_ts, int_ts, sig_ts, tr_full)
+            return bind_classify.Classifier(module, self.convs[convention], surf, unit, {})
 
         for bad_fn in ("get_cb", "use_cfs_bad", "use_cfs_mat", "use_cfe_cb", "use_ns_sptr", "use_cf_pp", "use_cf_badb",
                        "use_cf_matb", "use_cf_nest", "use_ns_parfn", "use_cf_parfn", "ret_ns_box",
@@ -523,12 +517,12 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 classifier("Mod.R17W", "windows", mr7w.unit).classify_all([fn_nm], [("r17w.h", False)])
         # 11. Round-18: _Nullable handle alias, _Atomic/unmapped/dropped typedefs, volatile, char lits, enum : T, tag params.
-        self.assertIsNone(bind_scan.eval_int("'\\xff'", {}))
-        self.assertIsNone(bind_scan.eval_int("'\\200'", {}))
-        self.assertEqual(bind_scan.eval_int("'\\x0001'", {}), 1)
-        self.assertIsNone(bind_scan.eval_int("'\\x100'", {}))
-        self.assertEqual(bind_scan.eval_int("'\\x80\\x00\\x00\\x00' | 0", {}), -2147483648)
-        self.assertIsNone(bind_scan.eval_int("'€'", {}))
+        self.assertIsNone(eval_int("'\\xff'", {}))
+        self.assertIsNone(eval_int("'\\200'", {}))
+        self.assertEqual(eval_int("'\\x0001'", {}), 1)
+        self.assertIsNone(eval_int("'\\x100'", {}))
+        self.assertEqual(eval_int("'\\x80\\x00\\x00\\x00' | 0", {}), -2147483648)
+        self.assertIsNone(eval_int("'€'", {}))
         mr8a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr8a.read_text(
             "enum MyWide : uint64_t { MW_A = 1, MW_B = (~MW_A) >> 1 };\n"
@@ -955,14 +949,9 @@ class BindingReaderTests(unittest.TestCase):
         tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
                    if t.lowest is not None and t.highest is not None and t.mantissa is None}
         surf = conventions.load_surface(self.loaded)
-        reserved = frozenset(self.loaded.keywords | set(self.loaded.types) | set(self.loaded.aliases)
-                             | set(self.loaded.prelude) | set(self.loaded.generic))
         u_nsa = read_c_headers(self.mac, [("Foundation/NSArray.h", True)], type_ranges=tr_full)
         m_nsa = bind_classify.Classifier(
-            "Mod.LiveLP64", self.convs["apple"], surf, u_nsa, reserved, {},
-            frozenset(n for n, (lo, hi) in tr_full.items() if lo >= -128 and hi <= 255),
-            frozenset(tr_full), frozenset(n for n, (lo, _) in tr_full.items() if lo < 0), tr_full,
-        ).classify_all(["NSArray.count"], [("Foundation/NSArray.h", True)])
+            "Mod.LiveLP64", self.convs["apple"], surf, u_nsa, {}).classify_all(["NSArray.count"], [("Foundation/NSArray.h", True)])
         self.assertEqual(m_nsa.functions[0].emitted_result, "u64")
         u_proto = read_c_headers(self.mac, [("objc/Protocol.h", True)], type_ranges=tr_full)
         self.assertEqual(u_proto.objc_headers, set())

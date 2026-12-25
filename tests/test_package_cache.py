@@ -261,7 +261,7 @@ class PackageCache(unittest.TestCase):
 
     def test_what_the_bindings_of_a_fetched_package_read(self):
         """The author of a program can name any file of the computer. A package from a repository names its own, and the
-        headers that the SDK has."""
+        headers that the SDK has. It has the conventions that come with btrc, and no file of others."""
         self.write(self.root, {"elsewhere/size.h": "static inline int size(void) { return 7; }\n"})
         bound = '\n[[native.bindings]]\nmodule = "{}.Raw"\nconventions = "c"\nheader = ["size.h"]\nsymbols = ["size"]\n'
         rooms = "import {}.Raw;\n\npublic i64 room() {{\n\treturn size();\n}}\n"
@@ -271,17 +271,18 @@ class PackageCache(unittest.TestCase):
         self.publish(self.shapes, {**files, "btrc.toml": f'{inside}include-dirs = [".", "native"]\n'}, "v5")
         self.uses("Shapes", "v5")
         self.prints("5")
-        outside = f"{self.root}/elsewhere"
-        for n, (key, value) in enumerate((
-                ("header", f"{outside}/size.h"), ("header", "native/../../../elsewhere/size.h"),
-                ("sdk-header", f"{outside}/size.h"), ("include-dirs", outside), ("include-dirs", "native/.."),
-                ("conventions-file", f"{outside}/c.btrd"))):
+        outside, inner = f"{self.root}/elsewhere", "isn't a path that stays in its folder"
+        for n, (key, value, why) in enumerate((
+                ("header", f"{outside}/size.h", inner), ("header", "native/../../../elsewhere/size.h", inner),
+                ("sdk-header", f"{outside}/size.h", inner), ("include-dirs", outside, inner),
+                ("include-dirs", "native/..", inner),
+                ("conventions-file", "native/c.btrd", "isn't allowed in a package from a repository"))):
             with self.subTest(key, value=value):
                 said = value if key == "conventions-file" else [value]
                 text = inside.replace('header = ["size.h"]\n', "") if key == "header" else inside
                 self.publish(self.shapes, {**files, "btrc.toml": f"{text}{key} = {json.dumps(said)}\n"}, f"v6.{n}")
                 self.uses("Shapes", f"v6.{n}")
-                self.refuses(f"'{value}' in 'native.bindings.{key}' isn't a path that stays in its folder")
+                self.refuses(f"'{value}' in 'native.bindings.{key}' {why}")
         # A package in a folder of this computer is the author's own.
         self.write(self.root / "Doors", {"btrc.toml": f'[package]\nname = "Doors"\n{bound.format("Doors")}'
                                                       f'include-dirs = ["{outside}"]\n',

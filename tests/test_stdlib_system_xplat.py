@@ -30,7 +30,7 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-sys-win-") as raw:
             td = Path(raw)
             sys_copy = td / "SystemCopy"
-            shutil.copytree(STDLIB / "System", sys_copy)
+            shutil.copytree(STDLIB / "System", sys_copy, ignore=shutil.ignore_patterns("build"))
             app = td / "WinSysApp"
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
@@ -207,7 +207,7 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-sys-web-") as raw:
             td = Path(raw)
             sys_copy = td / "SystemCopy"
-            shutil.copytree(STDLIB / "System", sys_copy)
+            shutil.copytree(STDLIB / "System", sys_copy, ignore=shutil.ignore_patterns("build"))
             app = td / "WebSysApp"
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("WebSysApp", "Library.Core", "Library.System", "Library.Interop.Web"))
@@ -364,7 +364,7 @@ void main() {
     def test_apple_systems_bind_against_the_apple_sdk(self):
         for target in ("macos", "ios", "ipados"):
             with self.subTest(target=target), tempfile.TemporaryDirectory(prefix="btrc-sys-apple-") as raw:
-                shutil.copytree(STDLIB / "System", Path(raw) / "System")
+                shutil.copytree(STDLIB / "System", Path(raw) / "System", ignore=shutil.ignore_patterns("build"))
                 result = build.build(Path(raw) / "System", Path(raw) / "store", target=target, jobs=2, check_only=True)
                 self.assertEqual(result.diagnostics, [], result.diagnostics)
 
@@ -375,7 +375,7 @@ void main() {
                   real_headers.system(target, self)):
                 for name in ("System", "Interop/Windows" if target == "windows" else "Interop/Posix"):
                     copy = Path(raw) / name.replace("/", "")
-                    shutil.copytree(STDLIB / name, copy)
+                    shutil.copytree(STDLIB / name, copy, ignore=shutil.ignore_patterns("build"))
                     result = build.build(copy, Path(raw) / "store", target=target, jobs=2, check_only=True)
                     self.assertEqual(result.diagnostics, [], result.diagnostics)
 

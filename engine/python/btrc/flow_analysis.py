@@ -289,13 +289,13 @@ class Flow(Members):
     def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:
         """Checks what the program wrote for a parameter: one node, or each of several. Where a
         shorthand's body uses a parameter of its own that repeats, the program's nodes replace it."""
-        if child[0] != MANY:
-            return self.node(child, expansion)
         found = []
-        for each in child[1]:
+        for each in child[1] if child[0] == MANY else [child]:
             made = self.node(each, expansion)
             if isinstance(made, Core):
                 made.raw = each, expansion
+            if each is child:
+                return made
             found += made if isinstance(made, list) else [made]
         return found
 
@@ -452,11 +452,16 @@ def reassigned(code: Core | list) -> set[Local]:
     return {*places} - {None}
 
 
-def origin(word: Word) -> int:
-    """Source token index in the program file, unwinding any shorthand expansions."""
+def outermost(word: Word) -> Word:
+    """The word of the program's own code that a word in the bodies of shorthands is there for."""
     while word.expansion.feature is not None:
         word = word.expansion.word
-    return word.token
+    return word
+
+
+def origin(word: Word) -> int:
+    """Source token index in the program file, unwinding any shorthand expansions."""
+    return outermost(word).token
 
 
 def in_order(node: Core) -> list[tuple[Parameter, Core]]:

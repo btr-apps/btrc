@@ -933,8 +933,8 @@ void main() {{
             td = Path(raw)
             gpu_copy = td / "GPU"
             game_copy = td / "Game"
-            shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
-            shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
+            shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy, ignore=shutil.ignore_patterns("build"))
+            shutil.copytree(ROOT / "stdlib" / "Game", game_copy, ignore=shutil.ignore_patterns("build"))
             for tgt in targets:
                 with cross_target_sdkroot(tgt, td):
                     with self.subTest(pkg="GPU", target=tgt):

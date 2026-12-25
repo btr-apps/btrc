@@ -6,6 +6,7 @@ subinterpreter, and its result can be cached under the hash of its input.
 
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser, below
 from .store import digest, places, saved
 from .types import Checker
 
+# Each item of a list, operator and `else if` of a program is inside the one before it.
+sys.setrecursionlimit(100_000)
 _languages: dict[tuple[str, str, str], loader.Language] = {}
 
 

@@ -5,13 +5,14 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 
 from native_macos import live_macos
 import manifests
 from test_interop_safety import BINDING, BOX_RULES, LATE, ROOT, TICK, Interop
 
-from btrc import bind_gen, bind_rules, conventions, loader
+from btrc import bind_checks, bind_gen, bind_rules, conventions, loader
 from btrc.conventions import RawTypeRef
 
 HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "macos")
@@ -368,6 +369,19 @@ class StructsOfObjectiveC(Interop):
             f"\tMTLTextureDescriptor flat = {flat.replace('.', '_').replace(':', '_')[:-1]}(MTLPixelFormatRGBA8Unorm(), 4, 4, false);\n"
             "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
 
+
+    def test_the_copy_of_a_structure_has_the_limit_of_its_header(self):
+        language, blocks = loader.load(ROOT / "spec"), {}
+        conv, part = conventions.load_conventions(language)["c"], conventions.load_surface(language).part
+        unit = read_text(
+            "#pragma pack(push, 2)\ntypedef struct { char pitch; double length; } note_t;\n#pragma pack(pop)\n"
+            "struct chord { double length; };\n", ["note_t", "chord"])[0]
+        unit.objc_types |= {"note_t", "chord"}
+        for ref in (RawTypeRef("note_t", "note_t"), RawTypeRef("chord", "chord", c_tag="struct")):
+            bind_checks.in_c(conv, unit, ref, blocks, partial(part, "module"))
+        self.assertEqual({
+            "note_t": '@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");',
+            "struct chord": '@externTagCopy("struct chord", "struct_chord", " double length;", "");'}, blocks)
 
     @live_macos
     def test_a_function_and_a_variable_of_an_objective_c_header(self):

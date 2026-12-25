@@ -14,8 +14,9 @@ from test_language import Case
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import tool_commands  # noqa: E402
-from btrc import formatter, ide, jobs  # noqa: E402
+from btrc import ide, jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
+from formatted import format_source  # noqa: E402
 
 SHAPES = '[package]\nname = "Shapes"\n'
 RULES = """/// Talks to the network.
@@ -166,8 +167,8 @@ class AppEffectTools(Case):
                  "@uiThread @network void a() {}\n\n@( noThrow , uiThread ) void b(@uiThread Function<void()> f) {}\n")
         right = ("annotation @network;\n@effect(forbids = [@blocking, @network]) public annotation @uiThread;\n\n"
                  "@uiThread @network void a() {}\n\n@(noThrow, uiThread) void b(@uiThread Function<void()> f) {}\n")
-        self.assertEqual(formatter.format_source(wrong, loaded), right)
-        self.assertEqual(formatter.format_source(right, loaded), right)
+        self.assertEqual(format_source(wrong, loaded), right)
+        self.assertEqual(format_source(right, loaded), right)
 
     def test_the_docs_and_the_editor_show_a_rule(self):
         workspace = self.workspace("Gallery")
