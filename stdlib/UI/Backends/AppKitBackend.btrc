@@ -177,7 +177,7 @@ public class AppKitWindow {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow public void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -198,12 +198,8 @@ public class AppKitWindow {
 		}
 	}
 
-	@closes @noThrow public void close() {
-		self.closeInternal();
-	}
-
 	~AppKitWindow() {
-		self.closeInternal();
+		self.close();
 	}
 }
 
@@ -805,7 +801,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		captureNativeView(rootView, r.width, r.height, scale, self.themeMode, into);
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow public void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -831,11 +827,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.windowNodeHandle = Handle();
 	}
 
-	@closes @noThrow public void close() {
-		self.closeInternal();
-	}
-
 	~AppKitBackend() {
-		self.closeInternal();
+		self.close();
 	}
 }

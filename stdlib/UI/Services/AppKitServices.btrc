@@ -257,7 +257,7 @@ class PlatformMenuPeer {
 		NSApplication_setMainMenu(ensureAppKitApplication(), self.nativeMenu);
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -270,12 +270,8 @@ class PlatformMenuPeer {
 		self.shown.letGo();
 	}
 
-	@closes @noThrow void close() {
-		self.closeInternal();
-	}
-
 	~PlatformMenuPeer() {
-		self.closeInternal();
+		self.close();
 	}
 }
 
@@ -537,7 +533,7 @@ class PlatformTrayPeer {
 		NSStatusItem_setMenu(st, menu != null ? menu.nativeMenu : null);
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -558,11 +554,7 @@ class PlatformTrayPeer {
 		}
 	}
 
-	@closes @noThrow void close() {
-		self.closeInternal();
-	}
-
 	~PlatformTrayPeer() {
-		self.closeInternal();
+		self.close();
 	}
 }
