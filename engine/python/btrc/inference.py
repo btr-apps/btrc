@@ -30,8 +30,9 @@ class Core:
     is checked. `values` has one entry per parameter: a Core, a list of them, or what a name
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
-    __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw", "named")
+    __slots__ = (
+        "feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
+        "loose", "converted", "widened", "use", "narrowed", "others", "miss", "closure", "checked", "raw", "named")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -48,7 +49,7 @@ class Core:
         self.converted: tuple = ()  # (expression, the @coercion features it goes inside, each with its types)
         self.widened = False  # whether a type parameter had to be a wider type than its first expression gave it
         self.narrowed: frozenset | None = None
-        self.others: list[tuple] = []  # the overloads that fit too, for a context that expects the type of one
+        self.others, self.miss = (), None  # overloads to retry with an expected type, and any error without it
         self.closure: dict | None = None
         self.checked = False  # whether its index is proven to be in range, or checked: see bounds.py
         self.raw: tuple | None = None  # an argument as it is written, for a @lazy parameter
@@ -58,7 +59,7 @@ class Core:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
         self.feature, self.values, self.word, self.named = other.feature, other.values, other.word, other.named
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
-        self.pending, self.category = other.pending, other.category
+        self.pending, self.category, self.miss = other.pending, other.category, other.miss
         self.deferred, self.converted, self.others, self.closure, self.checked = (
             other.deferred, other.converted, other.others, other.closure, other.checked)
 
@@ -230,7 +231,8 @@ class Inference(TypeCode):
         if value.others:
             self.measure(core, wanted, value)
         known, type = core.resolve(wanted)
-        if value.pending is not None:
+        # A literal whose items didn't agree needs a fresh fit with the expected type.
+        if value.pending is not None and not (known and type and value.miss):
             deferred.append((wanted, value))
             return
         if value.closure and "fn" in value.closure and type:
@@ -263,12 +265,22 @@ class Inference(TypeCode):
             if conversion is not None:
                 core.converted += ((value, conversion),)
                 return
-            name = core.slot(wanted)
+            name = core.slot(wanted) if value.type else None  # only a typed value can widen a parameter
             category = core.generics.get(name)
             if (name not in (core.loose or ()) or (category and category not in self.types[value.type].categories)
                     or self.conversion(type, value.type, value.word) is None):
-                raise self.mismatch(value.word, type, value.type)
+                raise value.miss or self.mismatch(value.word, type, value.type)
             raise Wider(name, value.type)
+
+    def unresolved(self, over, given, error):
+        """Items that don't convert to one another may all convert to the expected element type.
+        Keep the original diagnostic if no context supplies one."""
+        choices = [(f, o, given) for f, o in over if f.repeats and split(f.result)[0] in self.types.generic]
+        if not choices:
+            raise error
+        value = Core(choices[0][0], given, error.word)
+        value.pending, value.others, value.narrowed, value.miss = value.feature.result, choices, self.narrowed, error
+        return value
 
     def other(self, value: Core, type: str) -> list | None:
         """How to make an expression of the type its context expects from an overload that wasn't chosen for
@@ -295,10 +307,9 @@ class Inference(TypeCode):
         """How well an overload fits, where less is better: how many expressions it converts, and how specific it is.
         A member or a declaration for each type yields to one for a category.
         A number with no type yet is converted where a type is expected that no number has."""
-        later = [(value.category, self.types.get(core.resolve(wanted)[1])) for wanted, value in core.deferred
-                 if isinstance(value, Core) and value.category is not None]
         converts = len(core.converted) + sum(
-            type is not None and category not in type.categories for category, type in later)
+            item.category not in type.categories for name, item in core.deferred
+            if isinstance(item, Core) and item.category is not None and (type := self.types.get(core.resolve(name)[1])))
         generics = core.feature.generics.values()
         return core.feature.last, converts or core.widened, core.feature.derived, len(generics), (
             core.feature.kind != VALUE and sum(category is None for category in generics))
@@ -451,9 +462,10 @@ class Inference(TypeCode):
                 core.deferred.append((wanted, value))
             else:
                 category = core.generics[core.unbound(type)[0]]
-                where, others = (value, []) if isinstance(value, Word) else (value.word, value.others)
+                where, others, miss = (value, (), None) if isinstance(value, Word) else (
+                    value.word, value.others, value.miss)
                 missing = [self.missing_prelude(feature.sig_prelude, where) for feature, *_ in others]
-                raise next(filter(None, missing), None) or CheckError(
+                raise miss or next(filter(None, missing), None) or CheckError(
                     where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
                     + both_ways(self.language, value))
         if core.pending is None and len(core.generics) > len(core.feature.generics):
@@ -474,13 +486,11 @@ class Inference(TypeCode):
     def infer(self, value: Core, type: str) -> None:
         """Gives a deferred expression the type its context expects."""
         if value.closure is not None:
-            self.closures.infer(self, value, type)
-            return
+            return self.closures.infer(self, value, type)
         if (steps := self.other(value, type)) is not None:
-            value.become(self.steps(value, steps))
-            return
-        if not self.binds(value, value.feature.result, type, value.word):
-            raise self.unexpected(value, type)
+            return value.become(self.steps(value, steps))
+        if value.miss or not self.binds(value, value.feature.result, type, value.word):
+            raise value.miss or self.unexpected(value, type)
         value.type, value.pending = type, None
         self.propagate(value)
         if value.feature.body is not None:
