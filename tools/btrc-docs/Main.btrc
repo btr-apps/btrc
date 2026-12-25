@@ -1,14 +1,12 @@
 //! btrc-docs: the commands `docs`, `docs-test` and `test` of `btrc-build`.
 
 import BtrcDocs.{DocFile, DocSample, Pages, SampleRunner};
-import EngineClient.EngineClient;
+import EngineClient.{EngineClient, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
 import Library.Core.Data.{JSON, JSONNode};
-import Library.Core.Time.Clock;
-import Library.System.{Directory, Process, SignalTable};
+import Library.System.Directory;
 
 const i64 TEST_MILLISECONDS = 60000;
-const i64 POLL_MILLISECONDS = 5;
 
 /// Runs the samples in the doc comments of `paths`, and returns whether each does what it says. `asJSON` prints what came of each
 /// one; without it only those that fail are named.
@@ -44,25 +42,6 @@ bool runSamples(EngineClient engine, Vector<string> paths, Map<string, string> u
 	return failed == 0;
 }
 
-/// Runs a program that shares this one's streams, and returns its exit code.
-i32 runProgram(string program, Vector<string> words) {
-	ChildProcess child = Process.spawn(program, words, {"BTRC_REPORT": "fail"});
-	try {
-		i64 end = Clock.monotonicMillis() + TEST_MILLISECONDS;
-		while (Clock.monotonicMillis() <= end) {
-			i32? code = child.tryWait();
-			if (code != null) {
-				return code;
-			}
-			Clock.sleepMillis(POLL_MILLISECONDS);
-		}
-		child.kill(Signal.SIGKILL);
-		throw StateError(f"{program} didn't end in {TEST_MILLISECONDS / 1000} seconds");
-	} finally {
-		child.close();
-	}
-}
-
 /// Runs a package's program, and then the samples in its doc comments. It is a debug build, and with `BTRC_REPORT` one that leaves
 /// objects that keep each other fails.
 bool testPackage(CommandArguments args) {
@@ -86,7 +65,7 @@ bool testPackage(CommandArguments args) {
 		if (!hasProgram) {
 			uses[name] = package;
 		} else {
-			i32 code = runProgram(built["executable"].text, args.texts("arguments"));
+			i32 code = runProgram(built["executable"].text, args.texts("arguments"), TEST_MILLISECONDS, {"BTRC_REPORT": "fail"});
 			if (code != 0) {
 				Console.printError(f"btrc-build: {name} failed: exit code {code}");
 				return false;

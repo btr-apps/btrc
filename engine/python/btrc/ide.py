@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
 
-from . import bounds, outline, ownership, rules, symbol_table
+from . import bounds, jobs, live, outline, ownership, rules, symbol_table
 from .build import LANGUAGE, Inputs, build
 from .formatter import format_source
 from .lexer import Tokens, location
@@ -21,9 +21,21 @@ from .queries import Engine
 from .recovery import (
     collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, tok_span,
 )
+from .run import BuildError
 from .scheduler import Job, Pool
 from .store import digest, key
 from .types import Checker
+
+
+def library_profile(kind: str, language: str, target: str) -> str:
+    """The profile that builds a library of the kind that `--as` names, or nothing if it names none."""
+    if not kind:
+        return ""
+    chosen = jobs.target_of({"language": language, "identity": "library", "target": target}, lazy=True)
+    if not chosen.flags_of("name", kind):
+        kinds = " or ".join(profile for stage, profile in chosen.stages if stage == "name")
+        raise BuildError("E0004", f"--as takes {kinds} for {chosen.name}, not '{kind}'")
+    return kind
 
 
 class OverlayProgram(Program):
@@ -137,10 +149,23 @@ class IdeWorkspace:
             self.prog.pool.stop()
             self.prog.store.flush()
 
-    def build(self, package: str, profile: str = "", check: bool = False) -> dict:
-        made = build(package, self.store_path, self.jobs, self.language, self.keep_days, self.target, profile, check)
+    def build(self, package: str, profile: str = "", check: bool = False, processor: str = "",
+              library: str = "") -> dict:
+        made = build(package, self.store_path, self.jobs, self.language, self.keep_days, self.target,
+                     library_profile(library, self.language, self.target) or profile, check, processor)
         return {"diagnostics": made.diagnostics, "executable": made.executable, "outputs": made.outputs,
-                "ran": any(step.ran for step in made.steps)}
+                "ran": any(step.ran for step in made.steps), "target": self.target}
+
+    @cached_property
+    def edits(self) -> live.Edits:
+        return live.Edits(self.package, self.language, self.target)
+
+    def live(self) -> dict | None:
+        """Builds the package, and says what that changes for the program that runs: see live.py."""
+        return self.edits.next(self.build(self.package, "debug")["diagnostics"])
+
+    def patch(self, source: str, output: str, program: str) -> str | None:
+        return self.edits.patch(source, output, program)
 
     def dependencies(self) -> dict:
         """The package's name, and the folder of each package that it depends on."""
@@ -391,8 +416,8 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
         if q in ("hover", "definition", "completions"):
             fn = ws.hover if q == "hover" else (ws.definition if q == "definition" else ws.completions)
             return {"id": req_id, "result": fn(params["path"], params["line"], params["column"])}, False
-        if q in ("build", "dependencies"):
-            return {"id": req_id, "result": (ws.build if q == "build" else ws.dependencies)(**params)}, False
+        if q in ("build", "dependencies", "live", "patch"):
+            return {"id": req_id, "result": getattr(ws, q)(**params)}, False
         if q in ("language", "outline"):
             fn = outline.entry if q == "language" else outline.outline
             return {"id": req_id, "result": fn(ws.language, **params)}, False

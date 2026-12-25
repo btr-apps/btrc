@@ -5,17 +5,15 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
-import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import tool_commands  # noqa: E402
-from btrc import cli, live  # noqa: E402
+from btrc import cli  # noqa: E402
 from test_build import HELLO, Workspace  # noqa: E402
 
 
@@ -59,12 +57,12 @@ class ToolingTests(unittest.TestCase):
         # watch runs bounded cycle cleanly
         self.assertEqual(cli.main(["watch", str(ws.package), "--store", str(ws.store), "--max-cycles", "1",
                                    "--interval", "1"]), 0)
+        watched = tool_commands.command("watch", ws.package, "--max-cycles", "2", "--interval", "1", "--run")
+        self.assertEqual((watched.returncode, watched.stdout.splitlines(), watched.stderr), (0, HELLO, ""))
         # debug --dry-run builds debug binary and writes LLDB script
-        out = io.StringIO()
-        with redirect_stdout(out):
-            self.assertEqual(cli.main(["debug", str(ws.package), "--store", str(ws.store), "--dry-run",
-                                       "--batch", "breakpoint set --file Geometry.btrc --line 5"]), 0)
-        self.assertIn("lldb", out.getvalue())
+        debugged = tool_commands.command("debug", ws.package, "--dry-run", "--batch", "breakpoint set --file Geometry.btrc --line 5")
+        self.assertEqual((debugged.returncode, debugged.stderr), (0, ""))
+        self.assertIn("lldb", debugged.stdout)
         lldb_script = (ws.package / "build" / "debug.lldb").read_text()
         self.assertIn("target.source-map", lldb_script)
         self.assertIn("Geometry.btrc", lldb_script)
@@ -97,24 +95,14 @@ class ToolingTests(unittest.TestCase):
             "}",
             before="import Hello.LiveMod;\n\n",
         )
-        sess = live.LiveSession(ws.package, ws.store, ws.language)
-        self.addCleanup(sess.stop)
-        errs = sess.start()
-        self.assertEqual(errs, [])
-        pid_before = sess.proc.pid
-        # Wait briefly so the running process prints initial `1` and enters its loop.
-        time.sleep(0.05)
+        run = tool_commands.LiveRun(self, ws.package, ws.language)
+        # Wait until the running process prints initial `1` and enters its loop.
+        run.until(lambda: run.output.read_text() == "1\n")
         # Edit LiveMod.btrc on disk to return 42 and trigger live patch reload without restarting!
         ws.edit("LiveMod.btrc", "return 1;", "return 42;")
-        reloaded, poll_errs = sess.poll()
-        self.assertEqual(poll_errs, [])
-        self.assertTrue(reloaded)
-        # Wait for the SAME process (same PID) to observe `42` and exit cleanly.
-        self.assertEqual(sess.proc.wait(timeout=10), 0)
-        self.assertEqual(sess.proc.pid, pid_before)
-        out, err = sess.stop()
-        self.assertEqual(err, "")
-        self.assertEqual(out.splitlines(), ["1", "42"])
+        # Wait for the SAME process, which is the only one that was started, to observe `42` and exit cleanly.
+        self.assertEqual(run.ended(), (0, "1\n42\n", ""))
+        self.assertEqual(run.names(), ["start", "patch"])
 
     def test_live_hot_reload_cross_module_core_boxed_param_and_cached_revert(self):
         ws = Workspace(self)
@@ -135,29 +123,19 @@ class ToolingTests(unittest.TestCase):
             "}",
             before="import Hello.LiveMod;\n\n",
         )
-        sess = live.LiveSession(ws.package, ws.store, ws.language, target="c")
-        self.addCleanup(sess.stop)
-        self.assertEqual(sess.start(), [])
-        time.sleep(0.05)
+        run = tool_commands.LiveRun(self, ws.package, ws.language, target="c")
+        run.until(lambda: run.output.read_text() == "11\n")
         # First reload: change 10 -> 20 (calls Helper.bump with closure-boxed param).
         ws.edit("LiveMod.btrc", "bump(10)", "bump(20)")
-        reloaded1, errs1 = sess.poll()
-        self.assertEqual(errs1, [])
-        self.assertTrue(reloaded1)
-        time.sleep(0.05)
+        run.until(lambda: run.output.read_text() == "11\n21\n")
         # Second reload: revert 20 -> 10 (hits CAS store, MUST still hot-reload!).
         ws.edit("LiveMod.btrc", "bump(20)", "bump(10)")
-        reloaded2, errs2 = sess.poll()
-        self.assertEqual(errs2, [])
-        self.assertTrue(reloaded2)
-        self.assertEqual(sess.proc.wait(timeout=10), 0)
-        out, err = sess.stop()
-        self.assertEqual(err, "")
-        self.assertEqual(out.splitlines(), ["11", "21", "11"])
+        self.assertEqual(run.ended(), (0, "11\n21\n11\n", ""))
+        self.assertEqual(run.names(), ["start", "patch", "patch"])
 
     def test_check_reports_cross_module_effects_duplicate_entry_and_empty_flag_value(self):
         # Empty `--opt=` does not swallow the next positional arg.
-        vals, pos, _, _, err = cli.parse_args(["build", "--profile=", "pkg"])
+        vals, pos, err = cli.parse_args(["build", "--profile=", "pkg"])
         self.assertIsNone(err)
         self.assertEqual(vals["--profile"], "")
         self.assertEqual(pos, ["build", "pkg"])

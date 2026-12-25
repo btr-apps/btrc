@@ -6,14 +6,12 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
-from . import formatter, ide, jobs, live, manifest, packages, tools
-from .build import ENGINE, LANGUAGE, Inputs, alone, build, executable_on_path
+from . import formatter, ide, jobs, manifest, packages, tools
+from .build import ENGINE, LANGUAGE, Inputs, alone, build
 from .reader import LanguageError
 from .run import BuildError
-from .store import digest
 
 USAGE = """usage: btrc-build <command> <path...> [options]
 
@@ -40,10 +38,11 @@ Commands:
 """
 
 VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str, "--processor": str,
-            "--profile": str, "--as": str, "--out": str, "--interval": int, "--max-cycles": int}
+            "--profile": str, "--as": str}
 
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
-TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor"}
+TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "live": "btrc-dev",
+         "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
 
 
 def divided(arguments: list[str]) -> tuple[list[str], list[str]]:
@@ -60,22 +59,23 @@ def divided(arguments: list[str]) -> tuple[list[str], list[str]]:
 
 def run_tool(words: list[str], options: list[str]) -> int:
     """Runs a command that is a program of tools/. The program asks the engine, which it starts as BTRC_ENGINE says."""
-    vals, _, _, wrong = parse_args(options)
+    vals, _, wrong = parse_args(options)
     if wrong is not None:
         print(f"btrc-build: {wrong}", file=sys.stderr)
         return 2
-    program = tools.tool(vals["--store"], TOOLS[words[0]])
+    command = [tools.tool(vals["--store"], TOOLS[words[0]]), *(words[1:] if words[0] == "lsp" else words)]
     engine = [sys.executable, "-B", "-S", "-m", "btrc.cli", *options]
-    return subprocess.run([program, *(words[1:] if words[0] == "lsp" else words)], env={
-        **os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)}).returncode
+    variables = {**os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)}
+    if __name__ == "__main__" and os.name != "nt":  # it takes the place of this process, and gets its signals
+        os.execve(command[0], command, variables)
+    return subprocess.run(command, env=variables).returncode
 
 
-def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], str | None]:
+def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:
     vals: dict = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"),
                   "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "", "--processor": "",
-                  "--as": "", "--out": "", "--interval": 150, "--max-cycles": 0, "--": []}
+                  "--as": "", "--": []}
     flags: set[str] = set()
-    batches: list[str] = []
     pos: list[str] = []
     it = iter(arguments)
     for word in it:
@@ -83,36 +83,28 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], str | 
         name, _, val = word.partition("=")
         if word == "--":  # the rest is for the program
             vals[word] = [*it]
-        elif word in ("--trace", "--check", "--run", "--dry-run"):
+        elif word in ("--trace", "--check"):
             flags.add(word)
-        elif name == "--batch":
-            batches.append(val if has_eq else next(it, ""))
         elif name in VAL_OPTS:
             raw = val if has_eq else next(it, "")
             try:
                 vals[name] = VAL_OPTS[name](raw)
             except ValueError:
-                return vals, pos, batches, f"{name} takes a {VAL_OPTS[name].__name__}, not {raw!r}"
+                return vals, pos, f"{name} takes a {VAL_OPTS[name].__name__}, not {raw!r}"
         elif word.startswith("-"):
-            return vals, pos, batches, f"unknown option {word}"
+            return vals, pos, f"unknown option {word}"
         else:
             pos.append(word)
     vals["_flags"] = flags
-    return vals, pos, batches, None
+    return vals, pos, None
 
 
-def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False, said: list | None = None):
-    """Builds `pkg` as the command line's options say, and prints what is wrong with it, unless that is what it `said`
-    the last time."""
-    if vals["--as"]:
-        base = {"language": str(Path(vals["--language"]).resolve()), "identity": "library"}
-        target = jobs.target_of({**base, "target": vals["--target"]}, lazy=True)
-        if not target.flags_of("name", vals["--as"]):
-            kinds = " or ".join(profile for stage, profile in target.stages if stage == "name")
-            raise BuildError("E0004", f"--as takes {kinds} for {target.name}, not '{vals['--as']}'")
+def built(pkg: str | Path, vals: dict, check_only: bool = False):
+    """Builds `pkg` as the command line's options say, and prints what is wrong with it."""
+    library = ide.library_profile(vals["--as"], os.path.realpath(vals["--language"]), vals["--target"])
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], vals["--as"] or profile or vals["--profile"], check_only, vals["--processor"])
-    for d in res.diagnostics if res.diagnostics != said else ():
+                vals["--target"], library or vals["--profile"], check_only, vals["--processor"])
+    for d in res.diagnostics:
         print(d, file=sys.stderr)
     return res
 
@@ -142,29 +134,6 @@ def cmd_fmt(paths: list[str], vals: dict) -> int:
     return 1 if (check_only and dirty) else 0
 
 
-def cmd_bundle(pkg: str, vals: dict) -> int:
-    out_dir = Path(vals["--out"] or os.path.join(pkg, "build", "bundle")).resolve()
-    profile = vals["--profile"] or "release"
-    res = built(pkg, vals, profile)
-    if res.diagnostics:
-        return 1
-    out_dir.mkdir(parents=True, exist_ok=True)
-    artifacts: list[dict] = []
-    sources = [*filter(None, [res.executable]), *res.outputs]
-    for src in sources:
-        src_p = Path(src)
-        data = src_p.read_bytes()
-        dst_p = out_dir / src_p.name
-        dst_p.write_bytes(data)
-        if res.executable and src == res.executable:
-            os.chmod(dst_p, 0o755)
-        artifacts.append({"name": dst_p.name, "sha256": digest(data), "bytes": len(data)})
-    manifest = {"package": Path(pkg).resolve().name, "target": vals["--target"] or "default",
-                "profile": profile, "outputs": artifacts}
-    (out_dir / "bundle.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    return 0
-
-
 def cmd_bind(pkg: str, vals: dict) -> int:
     from . import declarations
     workspace = ide.IdeWorkspace(pkg, vals["--store"], vals["--language"], vals["--target"])
@@ -179,25 +148,6 @@ def cmd_bind(pkg: str, vals: dict) -> int:
         Path(path).write_text(declarations.written(comment, rows))
         print(f"{path}: {len(rows)} declarations")
     return int(bool(inside))
-
-
-def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
-    root = Path(pkg).resolve()
-    res = built(root, vals, "debug")
-    if res.diagnostics or res.executable is None:
-        return 1
-    script = root / "build" / "debug.lldb"
-    esc_root = str(root).replace("\\", "\\\\").replace('"', '\\"')
-    esc_exe = str(res.executable).replace("\\", "\\\\").replace('"', '\\"')
-    lines = [f'settings set target.source-map . "{esc_root}"', f'target create "{esc_exe}"', *batches]
-    script.write_text("\n".join(lines) + "\n")
-    cmd = [executable_on_path("lldb") or "lldb", "-s", str(script)]
-    if batches:
-        cmd.append("--batch")
-    if "--dry-run" in vals["_flags"]:
-        print(" ".join(cmd))
-        return 0
-    return subprocess.run(cmd).returncode
 
 
 def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
@@ -218,21 +168,6 @@ def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
     return 0
 
 
-def cmd_watch(pkg: str, vals: dict) -> int:
-    """Builds again and again. That takes a few milliseconds while no file that the last build read has changed."""
-    cycles, limit, said = 0, vals["--max-cycles"], None
-    while True:
-        res = built(pkg, vals, said=said)
-        if not cycles or res.diagnostics != said or any(step.ran for step in res.steps):
-            said = res.diagnostics
-            if not said and "--run" in vals["_flags"] and res.executable:
-                subprocess.run([res.executable], timeout=60)
-        cycles += 1
-        if limit and cycles >= limit:
-            return 0
-        time.sleep(vals["--interval"] / 1000.0)
-
-
 def main(arguments: list[str] | None = None) -> int:
     args = sys.argv[1:] if arguments is None else arguments
     options, words = divided(args)
@@ -242,11 +177,11 @@ def main(arguments: list[str] | None = None) -> int:
         if not args or "-h" in args or "--help" in args:
             print(USAGE, end="")
             return 0
-        vals, pos, batches, err = parse_args(args)
+        vals, pos, err = parse_args(args)
         if err is not None or not pos:
             print(f"btrc-build: {err or 'give a command'}", file=sys.stderr)
             return 2
-        return dispatch_cmd(pos[0], pos[1:], vals, batches, args)
+        return dispatch_cmd(pos[0], pos[1:], vals, args)
     except (BuildError, LanguageError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"btrc-build: {exc}", file=sys.stderr)
         return 1
@@ -254,7 +189,7 @@ def main(arguments: list[str] | None = None) -> int:
         return 130
 
 
-def dispatch_cmd(cmd: str, rest: list[str], vals: dict, batches: list[str], args: list[str]) -> int:
+def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str]) -> int:
     if cmd in ("build", "run") and len(rest) == 1:
         res = built(rest[0], vals)
         if "--trace" in vals["_flags"]:
@@ -286,15 +221,6 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, batches: list[str], args
             ws.shutdown()
     if cmd == "add" and 2 <= len(rest) <= 3 or cmd == "update" and 1 <= len(rest) <= 3:
         return cmd_dependencies(cmd, rest[0], rest[1:], vals)
-    if cmd == "watch" and len(rest) == 1:
-        return cmd_watch(rest[0], vals)
-    if cmd == "bundle" and len(rest) == 1:
-        return cmd_bundle(rest[0], vals)
-    if cmd == "debug" and len(rest) == 1:
-        return cmd_debug(rest[0], vals, batches)
-    if cmd == "live" and len(rest) == 1:
-        sess = live.LiveSession(rest[0], vals["--store"], vals["--language"], vals["--target"], vals["--jobs"])
-        return sess.run_loop(vals["--interval"], vals["--max-cycles"])
     print(f"btrc-build: invalid command or arguments: {' '.join(args)}", file=sys.stderr)
     return 2
 

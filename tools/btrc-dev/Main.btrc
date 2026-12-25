@@ -1,0 +1,187 @@
+//! btrc-dev: the commands `live`, `watch`, `debug` and `bundle` of `btrc-build`.
+
+import BtrcDev.{Bundle, LiveSession};
+import EngineClient.{EngineClient, ProgramRun};
+import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+import Library.System.{Directory, File, Path, Process};
+
+const i64 RUN_MILLISECONDS = 60000;
+
+/// Builds the package that a command was given, as its options say, and returns the engine's answer.
+JSONNode build(EngineClient engine, CommandArguments args, string profile) {
+	return engine.ask("build", {
+		"package": JSONValue.Text(args.text("package")), "profile": JSONValue.Text(profile), "processor": JSONValue.Text(args.text("processor")), "library": JSONValue.Text(args.text("as")),
+	});
+}
+
+/// The errors of a build, a line for each.
+string errorsOf(JSONNode built) {
+	Vector<string> lines = [];
+	for each in built["diagnostics"].items {
+		lines.push(each.text);
+	}
+	return string.join(lines, "\n");
+}
+
+/// Runs a package's program and puts the edits of its code into it, until it ends or `most` looks were taken. Returns its exit code,
+/// and 1 if it can't be built at first.
+i32 runLive(CommandArguments args) {
+	i64 most = args.integer("maxCycles");
+	EngineClient engine = EngineClient(args.text("package"));
+	try {
+		LiveSession session = LiveSession(engine, File.realPath(args.text("package")), args.text("log"));
+		try {
+			session.update();
+			if (!session.hasProgram) {
+				return 1;
+			}
+			for (i64 cycles = 0; most == 0 || cycles < most; cycles += 1) {
+				i32? code = session.exitCode();
+				if (code != null) {
+					return code;
+				}
+				session.update();
+				Clock.sleepMillis(args.integer("interval"));
+			}
+			return 0;
+		} finally {
+			session.close();
+		}
+	} finally {
+		engine.close();
+	}
+}
+
+/// Builds a package again and again, which takes a few milliseconds while no file has changed that the last build read. Prints errors
+/// when they are others than those before.
+void watch(CommandArguments args) {
+	i64 most = args.integer("maxCycles");
+	EngineClient engine = EngineClient();
+	try {
+		string? last = null;
+		for (i64 cycles = 0; most == 0 || cycles < most; cycles += 1) {
+			if (cycles > 0) {
+				Clock.sleepMillis(args.integer("interval"));
+			}
+			JSONNode built = build(engine, args, args.text("profile"));
+			string errors = errorsOf(built);
+			bool isNew = last == null || errors != last;
+			if (isNew && !errors.isEmpty) {
+				Console.printError(errors);
+			}
+			if ((isNew || built["ran"].boolean) && errors.isEmpty && args.flag("run", false) && !built["executable"].isNull) {
+				runProgram(built["executable"].text, [], RUN_MILLISECONDS);
+			}
+			last = errors;
+		}
+	} finally {
+		engine.close();
+	}
+}
+
+/// `path` as a word of a command for LLDB.
+string quoted(string path) {
+	return f"\"{path.replace("\\", "\\\\").replace("\"", "\\\"")}\"";
+}
+
+/// Builds a package for the debugger, and starts LLDB with it. Returns the exit code.
+i32 debugProgram(CommandArguments args) {
+	string root = File.realPath(args.text("package"));
+	string program = "";
+	EngineClient engine = EngineClient();
+	try {
+		JSONNode built = build(engine, args, "debug");
+		string errors = errorsOf(built);
+		if (!errors.isEmpty) {
+			Console.printError(errors);
+			return 1;
+		}
+		if (built["executable"].isNull) {
+			throw StateError(f"{root} has no program to debug");
+		}
+		program = built["executable"].text;
+	} finally {
+		engine.close();
+	}
+	Vector<string> lines = [f"settings set target.source-map . {quoted(root)}", f"target create {quoted(program)}"];
+	Vector<string> batch = args.texts("batch");
+	lines.extend(batch);
+	string script = Path.joinAll([root, "build", "debug.lldb"]);
+	File.writeText(script, f"{string.join(lines, "\n")}\n");
+	Vector<string> command = [Process.findExecutable("lldb") || "lldb", "-s", script];
+	if (batch.length > 0) {
+		command.push("--batch");
+	}
+	if (args.flag("dryRun", false)) {
+		Console.print(string.join(command, " "));
+		return 0;
+	}
+	ChildProcess debugger = Process.spawn(command[0], command.slice(1, command.length));
+	try {
+		return debugger.wait();
+	} finally {
+		debugger.close();
+	}
+}
+
+/// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong.
+bool bundle(CommandArguments args) {
+	string package = args.text("package");
+	string profile = args.text("profile");
+	EngineClient engine = EngineClient();
+	try {
+		JSONNode built = build(engine, args, profile);
+		string errors = errorsOf(built);
+		if (!errors.isEmpty) {
+			Console.printError(errors);
+			return false;
+		}
+		string out = args.text("out");
+		writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out);
+		return true;
+	} finally {
+		engine.close();
+	}
+}
+
+CommandParameter option(string name, string fallback, string description) {
+	return CommandParameter(name, description = description, fallback = JSONValue.Text(fallback));
+}
+
+i32 main(Vector<string> args) {
+	Commands commands = Commands();
+	i32 result = 0;
+	CommandParameter package = CommandParameter("package", description = "The folder of the package", positional = true);
+	CommandParameter interval = CommandParameter("interval", ParameterKind.Integer, description = "Milliseconds between two looks at the files", fallback = JSONValue.Int(150));
+	CommandParameter most = CommandParameter("maxCycles", ParameterKind.Integer, description = "How often to look, or 0 for no end", fallback = JSONValue.Int(0));
+	CommandParameter processor = option("processor", "", "A processor that the target names");
+	CommandParameter library = option("as", "", "Build a library of this kind");
+	commands.register(Command("live", description = "Runs a package's program, and puts edits of its functions into it while it runs", parameters = [
+		package, interval, most, option("log", "", "A file that gets a line of JSON for each start, patch and error"),
+	]), (given) => {
+		result = runLive(given);
+		return JSONValue.Null;
+	});
+	commands.register(Command("watch", description = "Builds a package again after each edit", parameters = [
+		package, interval, most, option("profile", "", "The target's profile"), processor, library, CommandParameter("run", ParameterKind.Flag, false, "Runs the program after each build"),
+	]), (given) => {
+		watch(given);
+		return JSONValue.Null;
+	});
+	commands.register(Command("debug", description = "Builds a package for the debugger, and starts LLDB with it", parameters = [
+		package, processor, library, CommandParameter("batch", ParameterKind.List, description = "A command that LLDB runs before it ends", fallback = JSONValue.Array([])), CommandParameter("dryRun", ParameterKind.Flag, false, "Prints the command for LLDB instead"),
+	]), (given) => {
+		result = debugProgram(given);
+		return JSONValue.Null;
+	});
+	commands.register(Command("bundle", description = "Builds a package, and copies the results into a folder with a list of them", parameters = [
+		package, option("profile", "release", "The target's profile"), processor, library, option("out", "", "The folder, build/bundle by itself"),
+	]), (given) => {
+		result = bundle(given) ? 0 : 1;
+		return JSONValue.Null;
+	});
+	i32 code = CommandLine("btrc-build", commands).run(args.slice(1, args.length));
+	return code == 0 ? result : code;
+}
