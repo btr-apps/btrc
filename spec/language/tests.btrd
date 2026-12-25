@@ -7,14 +7,14 @@ type TestCase;
 /// A test: a function that checks something. It takes nothing, returns nothing, and has failed if it throws.
 ///
 /// ```btrc
-/// import Library.Testing.Expect;
-///
 /// @test void addsNumbers() {
-/// 	Expect.equal(2 + 3, 5);
+/// 	if (2 + 3 != 5) { throw StateError("2 + 3 isn't 5"); }
 /// }
 /// ```
 ///
-/// A test is checked with the rest of the code, but only a program with `@tests()` has it. No code can call it.
+/// `Expect` in the package Library.Testing has the usual checks, with a message that shows both values:
+/// `Expect.equal(2 + 3, 5);`. A test is checked with the rest of the code, but only a program with `@tests()` has it. No
+/// code can call it.
 @irreducible("@test declaration") @test
 Declaration testFunction(Declaration declaration);
 
@@ -26,14 +26,12 @@ Declaration limitedTestFunction(Number<i64> limit, Declaration declaration);
 /// that needs no arguments, or none. Its destructor cleans up.
 ///
 /// ```btrc
-/// import Library.Testing.Expect;
-/// import Library.Testing.TestRunner;
+/// class NamesTest {
+/// 	Vector<string> names = ["Ann"];
 ///
-/// class SavedStoreTest {
-/// 	TemporaryDirectory folder = TemporaryDirectory();
-///
-/// 	@test void hasAFolder() {
-/// 		Expect.isTrue(self.folder.path.length > 0);
+/// 	@test void addsAName() {
+/// 		self.names.push("Bob");
+/// 		if (self.names.length != 2) { throw StateError(f"there are {self.names.length} names"); }
 /// 	}
 /// }
 /// ```
@@ -47,6 +45,19 @@ Member limitedTestMethod(Number<i64> limit, Member member);
 /// The tests of this package, in the order of the modules' names, and in a module as they stand there. A module with
 /// tests is a suite and has its name, and so has a class with tests in it: `StoreTest`, `StoreTest.SavedStoreTest`. A
 /// program that has this in a module of its package has the tests too.
+///
+/// ```btrc
+/// @test void addsNumbers() {
+/// 	if (2 + 3 != 5) { throw StateError("2 + 3 isn't 5"); }
+/// }
+///
+/// void main() {
+/// 	for test in @tests() {
+/// 		test.body();
+/// 		Console.print(f"{test.name} passed"); // => addsNumbers passed
+/// 	}
+/// }
+/// ```
 @reducible("@tests()")
 Vector<TestCase> tests(@tests(testCase, functionValue, methodOfNew) TestCase cases, @count(cases) Number count) {
 	var list = Vector<TestCase>(count);

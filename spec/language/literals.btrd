@@ -217,7 +217,20 @@ FormatPart formatObject(@context TextWriter writer, IFormattable value) {
 	writer.append(value.toString())
 }
 
-/// Any other value interpolated into an f-string: `null`, `[1, 2]`, `Point(x = 1.0, y = 2.0)`. See `TextWriter.appendValue`.
+/// Any other value interpolated into an f-string. See `TextWriter.appendValue`.
+///
+/// ```btrc
+/// struct Point {
+/// 	public f64 x = 0.0;
+/// 	public f64 y = 0.0;
+/// }
+///
+/// void main() {
+/// 	Vector<i64> numbers = [1, 2];
+/// 	i64? none = null;
+/// 	Console.print(f"{Point(x = 1.5, y = 2.0)} {numbers} {none}"); // => Point(x = 1.5, y = 2) [1, 2] null
+/// }
+/// ```
 @reducible("{value}") @overload(last)
 FormatPart formatValue<T>(@context TextWriter writer, T value) {
 	writer.appendValue(value)
