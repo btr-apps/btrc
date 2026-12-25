@@ -328,7 +328,7 @@ class ClassWriter:
             return goes(h.name, h.raw_type, "ofHandle", given)
         element = count and ref.pointers == 1 and not ref.dims and (
             self.module("rawByte") if kind == "bytes" else buffer_elem(self.cls, ref))
-        return {"type": self.module("rangeType").format(elem=element), "address": self.part("ofRange"),
+        return {"type": self.cls._range(element, ref), "address": self.part("ofRange"),
                 "raw": self.module("addrType").format(elem=element), "given": "",
                 "zero": self.part("nowhere").format(elem=element)} if element else None
 
