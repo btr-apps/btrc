@@ -28,6 +28,6 @@ public class Reusable<T : object> {
 	/// The object. Whoever keeps it in a variable or a field has it.
 	public T value { get { return self.held; } }
 
-	/// Whether nobody else has the object.
+	/// Whether nobody else has the object. A statement that uses `value` has it until its end.
 	public bool isUnused { get => @isUnique(self.held); }
 }

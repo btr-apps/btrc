@@ -58,7 +58,7 @@ class ReusableObjects(Case):
     def test_it_is_used_as_long_as_somebody_has_it(self):
         self.lines(
             ["new true", "variable false 8", "argument false 8", "after it true", "field false true", "list false true", "structure false true",
-             "lambda false true", "call 8 true"],
+             "lambda false true", "call 8", "after the call true"],
             "Reusable<Page> kept = Reusable(Page());",
             'Console.print(f"new {kept.isUnused}");',
             "{",
@@ -90,7 +90,8 @@ class ReusableObjects(Case):
             "bool inLambda = kept.isUnused;",
             "later = null;",
             'Console.print(f"lambda {inLambda} {kept.isUnused}");',
-            'Console.print(f"call {numberOf(kept.value)} {kept.isUnused}");',
+            'Console.print(f"call {numberOf(kept.value)}");',
+            'Console.print(f"after the call {kept.isUnused}");',
         )
 
     def test_a_loop_that_lets_go_of_each_one_makes_one(self):
