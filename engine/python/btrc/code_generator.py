@@ -416,7 +416,8 @@ class Writer(Control):
                 return self.target.separator.join(value.text.split(".")) + self.target.separator, 0, ""
             return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
         if parameter.takes == "String":
-            text = self.target.escape(unescape(value.text))
+            text = unescape(value.text)
+            text = slot.separator.join(map(str, text.encode())) if slot.separator else self.target.escape(text)
             return hashlib.sha256(text.encode()).hexdigest()[:24] if slot.named else text, 0, ""
         if not isinstance(value, Core):
             return value.text, 0, ""

@@ -11,7 +11,6 @@
 
 import Library.Core.Time.Duration;
 import Library.GPU.FrameStream;
-import Library.Core.Time.Clock;
 
 const f64 MIN_FIXED_HZ = 1.0;
 const f64 MAX_FIXED_HZ = 1000.0;
@@ -158,7 +157,14 @@ public struct FixedTimestepClock {
 	}
 }
 
-/// The loop of a game: a clock for its simulation, and the frames of its display.
+/// The loop of a game: a clock for its simulation, and how fast the display shows its frames.
+///
+///     GameLoop loop = GameLoop.withFrameStream(120.0, swapchain.frameStream);
+///     // In each frame:
+///     for (i64 steps = loop.tickAtNanos(Clock.monotonicNanos()); steps > 0; steps -= 1) {
+///         game.step(loop.fixedStepSec);
+///     }
+///     device.queue.drawFrame(swapchain, (encoder, shown) => { game.draw(encoder, shown, loop.alpha); });
 public class GameLoop {
 	public FixedTimestepClock clock;
 
@@ -254,18 +260,5 @@ public class GameLoop {
 		i64 delta = nowNanos - prev;
 		self.lastTickNs = nowNanos;
 		return self.clock.advanceNanos(delta);
-	}
-
-	/// Begins a frame: its slot in `frameStream`, or null if none is free, and how many steps the simulation has to make.
-	public (FrameSlot?, i64) beginFrame(i64 completedFence, i64? nowNs = null) {
-		i64 ts = nowNs || Clock.monotonicNanos();
-		FrameSlot? slot = self.frameStream.acquireNextFrame(completedFence, ts);
-		i64 steps = self.tickAtNanos(ts);
-		return (slot, steps);
-	}
-
-	/// Shows the frame of `slot` when the GPU has reached `submittedFence`.
-	public void endFrame(FrameSlot slot, i64 submittedFence, i64? nowNs = null) {
-		self.frameStream.present(slot, submittedFence, nowNs);
 	}
 }

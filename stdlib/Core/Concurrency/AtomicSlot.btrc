@@ -37,6 +37,10 @@ public class AtomicSlot<T> {
 	/// An empty slot.
 	public AtomicSlot() {}
 
+	/// Whether there is no object in the slot, and none that a thread is just putting in or taking out. Where only one thread
+	/// puts objects in, its next `tryPut` can't fail then.
+	@inline @dsp @send public bool isEmpty { get => self.state.get(MemoryOrder.Acquire) == SLOT_EMPTY; }
+
 	/// Puts an object in the slot. If there is one already, that one stays, `item` ends and the result is `false`.
 	@dsp @send public bool tryPut(@exclusive T item) {
 		if (!self.state.trySet(SLOT_EMPTY, SLOT_BUSY, MemoryOrder.AcquireRelease)) {
@@ -49,7 +53,8 @@ public class AtomicSlot<T> {
 
 	/// The object in the slot, which is empty then. It's `null` if there is none, or if another thread is just putting it in.
 	@exclusive @dsp @send public T? tryTake() {
-		if (!self.state.trySet(SLOT_FULL, SLOT_BUSY, MemoryOrder.AcquireRelease)) {
+		// Reads first: a thread that asks for each block mostly finds nothing, and a read is all that costs it.
+		if (self.state.get(MemoryOrder.Relaxed) != SLOT_FULL || !self.state.trySet(SLOT_FULL, SLOT_BUSY, MemoryOrder.AcquireRelease)) {
 			return null;
 		}
 		T? item = self.item;
