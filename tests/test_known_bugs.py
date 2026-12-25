@@ -29,12 +29,14 @@ class KnownBugs(Case):
 import Library.Core.Concurrency.{JobQueue, Mutex};
 class Shared {
     public Mutex<Vector<i64>> values;
-    public JobGroup group = JobGroup();
+    public JobGroup group;
     public JobQueue<i64> jobs;
     public Shared() {
         Mutex<Vector<i64>> values = Mutex<Vector<i64>>([]);
         self.values = values;
-        self.jobs = JobQueue<i64>(self.group, 1, (i64 n, RunningJob job) => {
+        JobGroup group = JobGroup();
+        self.group = group;
+        self.jobs = JobQueue<i64>(group, 1, (i64 n, RunningJob job) => {
             values.lock().value.push(n);
         });
     }
