@@ -35,7 +35,7 @@ const CodeRange[29] LENGTHS = [
 	CodeRange(15, 1), CodeRange(17, 1), CodeRange(19, 2), CodeRange(23, 2), CodeRange(27, 2),
 	CodeRange(31, 2), CodeRange(35, 3), CodeRange(43, 3), CodeRange(51, 3), CodeRange(59, 3),
 	CodeRange(67, 4), CodeRange(83, 4), CodeRange(99, 4), CodeRange(115, 4), CodeRange(131, 5),
-	CodeRange(163, 5), CodeRange(195, 5), CodeRange(227, 5), CodeRange(258, 0)
+	CodeRange(163, 5), CodeRange(195, 5), CodeRange(227, 5), CodeRange(258, 0),
 ];
 
 /// The match distances of the codes 0 to 29 (RFC 1951, section 3.2.5).
@@ -45,7 +45,7 @@ const CodeRange[30] DISTANCES = [
 	CodeRange(33, 4), CodeRange(49, 4), CodeRange(65, 5), CodeRange(97, 5), CodeRange(129, 6),
 	CodeRange(193, 6), CodeRange(257, 7), CodeRange(385, 7), CodeRange(513, 8), CodeRange(769, 8),
 	CodeRange(1025, 9), CodeRange(1537, 9), CodeRange(2049, 10), CodeRange(3073, 10), CodeRange(4097, 11),
-	CodeRange(6145, 11), CodeRange(8193, 12), CodeRange(12289, 12), CodeRange(16385, 13), CodeRange(24577, 13)
+	CodeRange(6145, 11), CodeRange(8193, 12), CodeRange(12289, 12), CodeRange(16385, 13), CodeRange(24577, 13),
 ];
 
 /// The order in which a block gives the lengths of its code-length codes (RFC 1951, section 3.2.7).

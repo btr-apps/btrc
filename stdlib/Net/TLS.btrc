@@ -1,8 +1,8 @@
 //! TLS: a TLS 1.3 connection (RFC 8446), and making one as a client.
 
 import Library.Core.Bytes.ByteStream;
-import Library.Crypto.X509;
-import Library.Net.Socket;
+import Library.Crypto.X509Certificate;
+import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.TLSConfig;
 import Library.Net.TLSHandshake;

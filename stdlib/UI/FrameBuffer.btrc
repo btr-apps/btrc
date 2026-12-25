@@ -1,0 +1,70 @@
+//! FrameBuffer: the `FrameBuffer` that frames are captured into, and `IFrameCapture`, which draws them.
+
+import Library.Image.Image;
+
+/// How wide and high a window can be, in points and in pixels.
+public const f64 UI_MAX_SURFACE_DIM = 8192.0;
+/// The most pixels that a display can have for each point.
+public const f64 UI_MAX_BACKING_SCALE = 8.0;
+const i64 MAX_SURFACE_DIM = 16384;
+/// A buffer that has to grow gets half as much again as the frame needs, so dragging a window wider seldom grows it.
+const i64 FRAME_BUFFER_ROOM = 2;
+
+/// Memory for one frame at a time. Whoever captures frames owns it and passes it to every capture.
+///
+/// ```btrc
+/// import Library.Image.Image;
+/// import Library.UI.FrameBuffer;
+///
+/// void main() {
+/// 	FrameBuffer buffer = FrameBuffer();
+/// 	buffer.resize(640, 400);
+/// 	Image kept = buffer.copy();
+/// 	Console.print(kept.width); // => 640
+/// }
+/// ```
+public class FrameBuffer {
+	/// What frames are drawn into, in `RGBA8`. The frame is at its top left, and the rest is room for larger ones: a new size
+	/// needs a new image only if it doesn't fit.
+	public Image surface { get; private set; }
+
+	/// The size of the frame in pixels.
+	public i64 width { get; private set; } = 1;
+	public i64 height { get; private set; } = 1;
+
+	/// How many pixels the frame has for each point of the display.
+	public f64 backingScale { get; private set; } = 1.0;
+
+	public FrameBuffer() {
+		self.surface = Image.allocate(1, 1);
+	}
+
+	/// Makes the buffer hold a frame of `width` x `height` pixels, which are undefined until something draws them.
+	public void resize(i64 width, i64 height, f64 backingScale = 1.0) {
+		if (width < 1 || height < 1 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"a frame has 1 to {MAX_SURFACE_DIM} pixels in each direction");
+		}
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
+			throw InvalidArgumentError("a frame has more than 0 pixels for each point");
+		}
+		i64 wide = self.surface.width;
+		i64 high = self.surface.height;
+		if (width > wide || height > high) {
+			self.surface = Image.allocate(width > wide ? width + width / FRAME_BUFFER_ROOM : wide, height > high ? height + height / FRAME_BUFFER_ROOM : high);
+		}
+		self.width = width;
+		self.height = height;
+		self.backingScale = backingScale;
+	}
+
+	/// The frame as an image of its own, which stays as it is when the next one is captured.
+	public Image copy() {
+		return self.surface.crop(0, 0, self.width, self.height).forDisplay(self.backingScale);
+	}
+}
+
+/// What can draw the current frame of a user interface into memory.
+public interface IFrameCapture {
+	/// Draws the current frame into `into`, which is made to fit it. The caller owns `into` and uses it again.
+	void captureFrame(FrameBuffer into);
+}

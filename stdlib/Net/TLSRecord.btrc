@@ -2,7 +2,8 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.Errors;
-import Library.Crypto.X509;
+import Library.Crypto.Digest;
+import Library.Crypto.X509Certificate;
 import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.TLSKeySchedule;

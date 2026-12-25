@@ -231,7 +231,7 @@ fields = [
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
-modules = ["Fd.btrc", "FileSystem.btrc", "Process.btrc"]
+modules = ["FileDescriptor.btrc", "FileSystem.btrc", "Process.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]

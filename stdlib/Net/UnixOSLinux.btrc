@@ -1,0 +1,11 @@
+//! UnixOSLinux: writing to a Unix socket on Linux and Android without a `SIGPIPE` if the peer has gone: each `send` says `MSG_NOSIGNAL`.
+
+import Library.Net.RawLinuxSock;
+
+/// Nothing to do: every write says `MSG_NOSIGNAL` itself.
+void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {}
+
+/// Writes `data` to `fd`. A peer that has gone is the error `EPIPE`.
+@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {
+	return send(fd, data, i32(MSG_NOSIGNAL()));
+}

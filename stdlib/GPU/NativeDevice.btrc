@@ -4,17 +4,17 @@
 
 import Library.GPU.Device;
 import Library.GPU.NativeBackend;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 
 /// The kind of GPU backend that belongs to this system: Metal, Vulkan, Direct3D 12 or WebGPU.
-@inline @realtime public GpuBackendKind nativeBackendKind() {
+@inline @realtime public GPUBackendKind nativeBackendKind() {
 	return nativeKind();
 }
 
 /// Whether this computer can open a device of `kind` with `createForBackend`. It opens the GPU to find out, so a program
 /// that wants a device asks for one and catches the error.
-public bool isBackendAvailable(GpuBackendKind kind) {
-	if (kind == GpuBackendKind.Software) {
+public bool isBackendAvailable(GPUBackendKind kind) {
+	if (kind == GPUBackendKind.Software) {
 		return true;
 	}
 	if (kind != nativeKind()) {
@@ -31,20 +31,20 @@ public bool isBackendAvailable(GpuBackendKind kind) {
 /// Opens this system's own GPU.
 ///
 /// It throws a `StateError` that says why when the computer has no driver or no GPU that the backend can use, and on
-/// the web, where btrc has no backend yet. A program that catches it can use `GpuDevice.createSoftware()`.
-public GpuDevice openNativeDevice(GpuLimits? limits = null) {
-	return GpuDevice.create(openNativeBackend(), limits);
+/// the web, where btrc has no backend yet. A program that catches it can use `GPUDevice.createSoftware()`.
+public GPUDevice openNativeDevice(GPULimits? limits = null) {
+	return GPUDevice.create(openNativeBackend(), limits);
 }
 
 /// Opens the software device or this system's own GPU.
 ///
-/// A program that wants another backend imports it: `GpuDevice.create(CudaGpuBackend.open())`.
-public GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? limits = null) {
-	if (kind == GpuBackendKind.Software) {
-		return GpuDevice.createSoftware(limits);
+/// A program that wants another backend imports it: `GPUDevice.create(CUDABackend.open())`.
+public GPUDevice createForBackend(GPUBackendKind kind, GPULimits? limits = null) {
+	if (kind == GPUBackendKind.Software) {
+		return GPUDevice.createSoftware(limits);
 	}
 	if (kind != nativeKind()) {
-		throw StateError("createForBackend opens the software device or this system's own GPU: for another backend, call GpuDevice.create with that backend's open()");
+		throw StateError("createForBackend opens the software device or this system's own GPU: for another backend, call GPUDevice.create with that backend's open()");
 	}
 	return openNativeDevice(limits);
 }

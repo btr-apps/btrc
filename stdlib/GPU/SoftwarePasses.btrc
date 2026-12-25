@@ -1,10 +1,10 @@
 //! SoftwarePasses: attaches and clears a render pass's textures, resolves them at its end, and copies between
-//! buffers and textures, for `SoftwareGpuBackend`. `GpuCommandCheck` has checked what comes here.
+//! buffers and textures, for `SoftwareBackend`. `GPUCommandCheck` has checked what comes here.
 
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareTexOps;
@@ -51,7 +51,7 @@ void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch,
 		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}
 	rasterizer.setColorTarget(index, tex, desc.mipLevel, desc.arrayLayer);
-	if (desc.loadOp == GpuLoadOp.Clear) {
+	if (desc.loadOp == GPULoadOp.Clear) {
 		clearSoftwareColor(tex, desc.mipLevel, desc.arrayLayer, desc.clearColor, scratch);
 	}
 }
@@ -62,5 +62,5 @@ void attachSoftwareDepth(SoftwareRasterizer rasterizer, SoftwareTextureData tex,
 		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}
 	rasterizer.setDepthTarget(tex, desc.mipLevel, desc.arrayLayer);
-	clearSoftwareDepthStencil(tex, desc.mipLevel, desc.arrayLayer, desc.depthLoadOp == GpuLoadOp.Clear ? desc.clearDepth : null, desc.stencilLoadOp == GpuLoadOp.Clear ? desc.clearStencil : null);
+	clearSoftwareDepthStencil(tex, desc.mipLevel, desc.arrayLayer, desc.depthLoadOp == GPULoadOp.Clear ? desc.clearDepth : null, desc.stencilLoadOp == GPULoadOp.Clear ? desc.clearStencil : null);
 }

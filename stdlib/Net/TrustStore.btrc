@@ -2,7 +2,7 @@
 
 import Library.Crypto.ASN1;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
 import Library.Net.SystemTrust;
@@ -160,13 +160,13 @@ public class TrustStore implements ICertificateVerifier {
 	public static TrustStore system() {
 		(string, string)? named = TrustStore.environmentOverride();
 		if (named == null) {
-			return TrustStore.loadOsStore();
+			return TrustStore.loadOSStore();
 		}
 		var (name, path) = named;
 		return name == "SSL_CERT_DIR" ? TrustStore.loadStrictEnvDir(name, path) : TrustStore.loadStrictEnvFile(name, path);
 	}
 
-	private static TrustStore loadOsStore() {
+	private static TrustStore loadOSStore() {
 		TrustStore store = TrustStore();
 		for path in trustBundlePaths() {
 			if (store.isEmpty && File.exists(path)) {

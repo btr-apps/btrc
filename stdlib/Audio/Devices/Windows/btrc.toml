@@ -51,7 +51,7 @@ symbols = [
 # the app's thread nor the stream's has it any more.
 WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = false, send = true }
 # Keeps the multithreaded apartment there without a thread in it.
-ComMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage", closes = true }
+COMMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage", closes = true }
 # "All the threads in the process that have been initialized as free-threaded reside in a single apartment.
 # Therefore, there is no need to marshal between threads" (Microsoft Learn, "Multithreaded Apartments"). The worker of a
 # WASAPI stream joins that apartment, and makes, uses and releases these objects there.
@@ -119,7 +119,7 @@ c-type = "SECURITY_ATTRIBUTES"
 alloc = false
 
 [[native.bindings.records]]
-name = "ComGuid"
+name = "WinGUID"
 c-type = "GUID"
 handle-pattern = "^(?:const\\s+)?(?:GUID|IID|CLSID|REFCLSID|REFIID|LPGUID|LPCGUID)(?:\\s*\\*)?$"
 handle-c-type = "const GUID *"

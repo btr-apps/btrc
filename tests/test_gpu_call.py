@@ -1,6 +1,6 @@
-"""`Gpu.call(brighten, input, output, 1.5)`: a `@gpu` function and its arguments, checked when the program is built.
+"""`GPU.call(brighten, input, output, 1.5)`: a `@gpu` function and its arguments, checked when the program is built.
 
-A program makes the call and prints what `GpuArguments` reads from it. The test then runs the kernel on this machine's
+A program makes the call and prints what `GPUArguments` reads from it. The test then runs the kernel on this machine's
 GPU with exactly those buffers and bytes, so the values are laid out as the shader reads them.
 """
 
@@ -34,7 +34,7 @@ public struct Look {
 
 @gpu(compute)
 public void brighten(ReadBuffer<f32x4> input, WriteBuffer<f32x4> output, f32 amount, Look look, f32x4x4 turn, f32x3 lift, u32x2 size) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	f32x4 c = turn * input[i];
 	f32x4 made = f32x4(c.x * look.tint.x + lift.x, c.y * look.tint.y + lift.y, c.z * look.tint.z + lift.z, f32(look.mode));
 	if (i < size.x * size.y) {
@@ -48,13 +48,13 @@ public f32x4 shade(Texture2D<f32> picture, Sampler smooth, f32 amount) {
 }
 
 @gpu(compute)
-public void clear(ReadWriteBuffer<f32x4> output) { output[Gpu.globalId().x] = f32x4(0.0); }
+public void clear(ReadWriteBuffer<f32x4> output) { output[GPU.globalId().x] = f32x4(0.0); }
 """
 
 HOST = """
 import Host.Kernels;
 import Library.Core.Collections.Handle;
-import Library.Core.Gpu.GpuArguments;
+import Library.Core.GPU.GPUArguments;
 import Library.Core.MemoryRange;
 
 public class Stored { public Stored() {} }
@@ -62,42 +62,42 @@ public class Picture { public Picture() {} }
 
 i32 same(i32 x) { return x; }
 
-void show(GpuCall call) {
-	string name = GpuArguments.name(call);
-	u32 count = GpuArguments.count(call);
-	bool compute = GpuArguments.isCompute(call);
+void show(GPUCall call) {
+	string name = GPUArguments.name(call);
+	u32 count = GPUArguments.count(call);
+	bool compute = GPUArguments.isCompute(call);
 	Console.print(f"{name} {count} {compute}");
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1024);
 	for (u32 n = 0; n < count; n += 1) {
-		switch (GpuArguments.at(call, n)) {
-			case GpuArgument.Buffer(id, offset, read, written): Console.print(f"buffer {id} {offset} {read} {written}");
-			case GpuArgument.Texture(id): Console.print(f"texture {id}");
-			case GpuArgument.WriteTexture(id, format): Console.print(f"written {id}");
-			case GpuArgument.Sampler(id): Console.print(f"sampler {id}");
-			case GpuArgument.Value(size): {
-				bool copied = GpuArguments.copyValue(call, n, bytes) && !GpuArguments.copyValue(call, n, bytes, 1021)
-					&& !GpuArguments.copyValue(call, n, bytes, -1) && !GpuArguments.copyValue(call, n, bytes, 9223372036854775807);
+		switch (GPUArguments.at(call, n)) {
+			case GPUArgument.Buffer(id, offset, read, written): Console.print(f"buffer {id} {offset} {read} {written}");
+			case GPUArgument.Texture(id): Console.print(f"texture {id}");
+			case GPUArgument.WriteTexture(id, format): Console.print(f"written {id}");
+			case GPUArgument.Sampler(id): Console.print(f"sampler {id}");
+			case GPUArgument.Value(size): {
+				bool copied = GPUArguments.copyValue(call, n, bytes) && !GPUArguments.copyValue(call, n, bytes, 1021)
+					&& !GPUArguments.copyValue(call, n, bytes, -1) && !GPUArguments.copyValue(call, n, bytes, 9223372036854775807);
 				Console.print(f"value {size} {copied}");
 				for (i64 at = 0; at < i64(size); at += 1) { Console.print(bytes[at]); }
 			}
-			case GpuArgument.None: Console.print("none");
+			case GPUArgument.None: Console.print("none");
 		}
 	}
 }
 
 void main() {
-	ReadWriteBuffer<f32x4> input = GpuArguments.buffer(Handle<Stored>());
+	ReadWriteBuffer<f32x4> input = GPUArguments.buffer(Handle<Stored>());
 	Handle<Stored> stored = Handle<Stored>(1);
-	ReadWriteBuffer<f32x4> output = GpuArguments.buffer(stored, 256);
-	Texture2D<f32> picture = GpuArguments.texture(Handle<Picture>(5));
-	Sampler smooth = GpuArguments.sampler(Handle<Picture>(6));
+	ReadWriteBuffer<f32x4> output = GPUArguments.buffer(stored, 256);
+	Texture2D<f32> picture = GPUArguments.texture(Handle<Picture>(5));
+	Sampler smooth = GPUArguments.sampler(Handle<Picture>(6));
 	WHAT
 }
 """
 
 LOOK = "Look(f32x3(1.0, 2.0, 3.0), 2.0, f32x2(0.5, 0.25), 3)"
 TURN = "f32x4x4(f32x4(0.0, 1.0, 0.0, 0.0), f32x4(1.0, 0.0, 0.0, 0.0), f32x4(0.0, 0.0, 2.0, 0.0), f32x4(0.0, 0.0, 0.0, 1.0))"
-CALL = f"Gpu.call(brighten, input, output, 1.5, {LOOK}, {TURN}, f32x3(4.0, 5.0, 6.0), u32x2(8, 4))"
+CALL = f"GPU.call(brighten, input, output, 1.5, {LOOK}, {TURN}, f32x3(4.0, 5.0, 6.0), u32x2(8, 4))"
 
 
 class GpuCalls(GpuCase):
@@ -129,22 +129,22 @@ class GpuCalls(GpuCase):
                 self.assertEqual(list(struct.unpack("<128f", made[1])), wanted)
 
     def test_textures_and_samplers_are_named_too(self):
-        lines = self.printed(self.host("show(Gpu.call(shade, picture, smooth, 1.0));\n\t"
-                                       "show(Gpu.call(clear, GpuArguments.buffer(stored, 256)));"))
+        lines = self.printed(self.host("show(GPU.call(shade, picture, smooth, 1.0));\n\t"
+                                       "show(GPU.call(clear, GPUArguments.buffer(stored, 256)));"))
         self.assertEqual(lines, ["Host_qKernels_qshade 3 false", "texture 5", "sampler 6", "value 4 true", "0", "0", "128",
                                  "63", "Host_qKernels_qclear 1 true", "buffer 1 256 true true"])
 
     def test_a_wrong_argument_is_an_error_of_the_build(self):
         wrong = {
-            "Gpu.call(clear, picture)": "E0103: expected ReadWriteBuffer<f32x4>, found Texture2D<f32>",
-            "Gpu.call(clear, GpuArguments.buffer<ReadWriteBuffer<f32>, Stored>(Handle<Stored>()))":
+            "GPU.call(clear, picture)": "E0103: expected ReadWriteBuffer<f32x4>, found Texture2D<f32>",
+            "GPU.call(clear, GPUArguments.buffer<ReadWriteBuffer<f32>, Stored>(Handle<Stored>()))":
                 "E0103: expected ReadWriteBuffer<f32x4>, found ReadWriteBuffer<f32>",
-            "Gpu.call(clear)": "E0103: 'clear' takes 1 argument, not 0",
-            "Gpu.call(shade, picture, smooth, true)": "E0103: expected f32, found bool",
-            "Gpu.call(shade, picture, smooth, 1.0, 2.0)": "E0103: 'shade' takes 3 arguments, not 4",
-            "Gpu.call(show, output)": "E0103: expected GpuCall, found ReadWriteBuffer<f32x4>",
-            "Gpu.call(same, 1)": "E0136: 'Gpu.call' takes a function with effect 'gpuEntry', which 'same' doesn't have",
-            "clear(output)": "E0103: expected GpuCall, found void",
+            "GPU.call(clear)": "E0103: 'clear' takes 1 argument, not 0",
+            "GPU.call(shade, picture, smooth, true)": "E0103: expected f32, found bool",
+            "GPU.call(shade, picture, smooth, 1.0, 2.0)": "E0103: 'shade' takes 3 arguments, not 4",
+            "GPU.call(show, output)": "E0103: expected GPUCall, found ReadWriteBuffer<f32x4>",
+            "GPU.call(same, 1)": "E0136: 'GPU.call' takes a function with effect 'gpuEntry', which 'same' doesn't have",
+            "clear(output)": "E0103: expected GPUCall, found void",
         }
         package = self.host("")
         with (package / "Main.btrc").open("a") as file:
@@ -155,13 +155,13 @@ class GpuCalls(GpuCase):
 
     def test_a_shader_makes_no_call(self):
         package = self.package("Host", {"Kernels.btrc": KERNELS + "\n@gpu(compute)\npublic void both(ReadWriteBuffer<f32x4> output) { "
-                                        "GpuCall call = Gpu.call(clear, output); }\n"})
+                                        "GPUCall call = GPU.call(clear, output); }\n"})
         self.assertEqual(build(package, self.store, target="metal").diagnostics,
-                         ["Kernels.btrc:35:66: error E0136: 'Gpu.call' has effect 'gpuEntry', forbidden here (gpuEntry)"])
+                         ["Kernels.btrc:35:66: error E0136: 'GPU.call' has effect 'gpuEntry', forbidden here (gpuEntry)"])
 
     TELL = """
-void tell(GpuCall call, string target) {
-	MemoryRange<u8> shader = GpuArguments.shader(call, target);
+void tell(GPUCall call, string target) {
+	MemoryRange<u8> shader = GPUArguments.shader(call, target);
 	Console.print(f"{target} {shader.length}");
 	for (i64 at = 0; at < shader.length; at += 1) { Console.print(shader[at]); }
 }
@@ -193,7 +193,7 @@ void tell(GpuCall call, string target) {
         others = [] if sys.platform == "darwin" else ["ptx"]
         for system in ("", "macos" if sys.platform == "darwin" else "linux"):
             with self.subTest(system=system):
-                found, package = self.shaders("Gpu.call(clear, output)", system)
+                found, package = self.shaders("GPU.call(clear, output)", system)
                 self.assertEqual([target for target, data in found.items() if data], [mine, *others])
                 self.assertNotIn(b"brighten", found[mine])
                 self.assertEqual(self.spots(package).count(f"{mine}__[] = {{ 0 }};"), 2)
@@ -207,7 +207,7 @@ void tell(GpuCall call, string target) {
 
     def test_windows_and_the_web_have_the_shader_of_their_own_target(self):
         for system, target, start in (("windows", "dxil", b"DXBC"), ("web", "wgsl", b"// Host.Kernels")):
-            package = self.host("show(Gpu.call(clear, output));")
+            package = self.host("show(GPU.call(clear, output));")
             self.assertEqual(build(package, self.store, target=system).diagnostics, [])
             self.assertIn(f"{target}__[] = {{ {', '.join(map(str, start))}, ", self.spots(package))
 
@@ -231,14 +231,14 @@ void tell(GpuCall call, string target) {
     def test_a_program_can_have_the_shaders_of_two_targets(self):
         """As on Linux, where a program can use CUDA beside Vulkan. PTX has no pixel shader, so `shade` has none for it."""
         both = self.language(("spirv", ""), ("ptx", "|0"))
-        found, _ = self.shaders("Gpu.call(clear, output)", "", both)
+        found, _ = self.shaders("GPU.call(clear, output)", "", both)
         self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "ptx": True})
         self.assertIn(b"Host_qKernels_qclear", found["ptx"])
-        found, _ = self.shaders("Gpu.call(shade, picture, smooth, 1.0)", "", both)
+        found, _ = self.shaders("GPU.call(shade, picture, smooth, 1.0)", "", both)
         self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "ptx": False})
 
     def test_what_the_other_target_cant_have_is_an_error_where_it_is(self):
-        package = self.host("show(Gpu.call(shade, picture, smooth, 1.0));")
+        package = self.host("show(GPU.call(shade, picture, smooth, 1.0));")
         only = self.language(("ptx", ""))
         for check_only in (True, False):
             found = build(package, self.store, language=only, check_only=check_only).diagnostics

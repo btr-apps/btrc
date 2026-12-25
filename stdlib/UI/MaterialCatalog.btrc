@@ -4,14 +4,14 @@ import Library.Image.Color;
 import Library.UI.ThemeCatalog;
 
 /// What a translucent surface is for. Each system draws it its own way.
-public enum MaterialKind : u8 { None = 0, Hud = 1, Sidebar = 2, Popover = 3, Sheet = 4, Toolbar = 5, Overlay = 6 }
+public enum MaterialKind : u8 { None = 0, HUD = 1, Sidebar = 2, Popover = 3, Sheet = 4, Toolbar = 5, Overlay = 6 }
 
 /// Blur radius in logical pixels for `mat`.
 @inline @realtime @range(min = 0) public i64 materialBlurPx(MaterialKind mat) {
 	switch (mat) {
 		case MaterialKind.None:
 			return 0;
-		case MaterialKind.Hud:
+		case MaterialKind.HUD:
 			return 24;
 		case MaterialKind.Sidebar:
 			return 20;
@@ -31,7 +31,7 @@ public enum MaterialKind : u8 { None = 0, Hud = 1, Sidebar = 2, Popover = 3, She
 	switch (mat) {
 		case MaterialKind.None:
 			return ThemedColor(0x00000000, 0x00000000, 0x00000000);
-		case MaterialKind.Hud:
+		case MaterialKind.HUD:
 			return ThemedColor(0xF5F7FCE6, 0x1A1E26D8, 0x080A0EF5);
 		case MaterialKind.Sidebar:
 			return ThemedColor(0xEEF1F7EB, 0x1E222AE0, 0x0C0E12F5);
@@ -51,7 +51,7 @@ public enum MaterialKind : u8 { None = 0, Hud = 1, Sidebar = 2, Popover = 3, She
 	switch (mat) {
 		case MaterialKind.None:
 			return ThemedColor(0x00000000, 0x00000000, 0x00000000);
-		case MaterialKind.Hud:
+		case MaterialKind.HUD:
 			return ThemedColor(0x14181F28, 0xFFFFFF2E, 0xFFFFFFFF);
 		case MaterialKind.Sidebar:
 			return ThemedColor(0x14181F20, 0xFFFFFF1F, 0xFFFFFFFF);

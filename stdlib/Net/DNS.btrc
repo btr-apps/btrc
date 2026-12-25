@@ -4,7 +4,7 @@ import Library.Core.Bytes.{ASCII, ByteReader, ByteWriter};
 import Library.Net.DNSPackets;
 import Library.Net.HostLookup;
 import Library.Net.IPAddr;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 

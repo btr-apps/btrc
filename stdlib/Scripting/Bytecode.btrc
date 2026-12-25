@@ -1,6 +1,6 @@
 //! Bytecode: what the compiler makes of a script: instructions, constants and functions.
 
-import Library.Scripting.{Error, OpcodeTable, Value};
+import Library.Scripting.{Error, Opcode, Value};
 
 const i64 MAX_FUNCTION_LOCALS = 1024;
 const i64 MAX_FUNCTION_CAPTURES = 256;

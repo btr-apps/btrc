@@ -5,7 +5,7 @@ import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Time.Clock;
 import Library.Net.HostResolver;
 import Library.Net.IPAddr;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 
 const i64 HOST_IPV4_OFFSET = 4;
 const i64 HOST_IPV6_OFFSET = 8;
