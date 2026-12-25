@@ -64,10 +64,11 @@ class InteropPackagesTests(unittest.TestCase):
             true_bin = shutil.which("true") or "/usr/bin/true"
             main_src = (
                 "import Library.Core.Concurrency.Mutex;\n"
+                "import Library.Core.Time.Clock;\n"
                 "import Library.Interop.Posix.FileDescriptor;\n"
                 "import Library.Interop.Posix.FileSystem;\n"
                 "import Library.Interop.Posix.Process;\n"
-                "import Library.Interop.Posix.RawStat;\n"
+                "import Library.Interop.Posix.{Raw, RawStat};\n"
                 "import Library.Interop.Apple.CoreFoundation;\n"
                 "import Library.Interop.Apple.Foundation;\n"
                 "import Library.Interop.Apple.PowerAssertion;\n"
@@ -86,13 +87,13 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t\tMemoryRange<u8> rb = MemoryRange.allocate<u8>(16);\n"
                 "\t\ti64 got = fd.readBytes(rb.subrange(0, 11));\n"
                 "\t\tstring back = string.fromBytes(rb, got);\n"
-                "\t\tFileStat fi = fstat(fd.raw());\n"
-                "\t\tConsole.print(f\"file={back}:{fi.size}:{(fi.mode & u32(S_IFMT())) == u32(S_IFREG())}\");\n"
+                "\t\tstat fi = fstat(fd.raw());\n"
+                "\t\tConsole.print(f\"file={back}:{fi.st_size}:{(u32(fi.st_mode) & u32(S_IFMT())) == u32(S_IFREG())}\");\n"
                 "\t} finally {\n"
                 "\t\tfd.close();\n"
                 "\t}\n"
                 "\tsymlinkPath(fpath, lpath);\n"
-                "\tFileStat li = lstat(lpath);\n"
+                "\tstat li = lstat(lpath);\n"
                 "\tstring target = readLink(lpath);\n"
                 "\tVector<string> names = listDirectory(sub);\n"
                 "\tremoveFile(lpath);\n"
@@ -117,16 +118,16 @@ class InteropPackagesTests(unittest.TestCase):
                 f'\targv.push("{true_bin}");\n'
                 f'\ti32 child = spawnProcess("{true_bin}", argv);\n'
                 "\tvar (wp, wst) = waitProcess(child);\n"
-                "\ti64 t0 = monotonicNanos();\n"
-                "\tsleepNanos(1000000);\n"
-                "\ti64 t1 = monotonicNanos();\n"
-                "\ti64 wall = wallNanos();\n"
+                "\ti64 t0 = Clock.monotonicNanos();\n"
+                "\tClock.sleepNanos(1000000);\n"
+                "\ti64 t1 = Clock.monotonicNanos();\n"
+                "\ti64 wall = Clock.realtimeNanos();\n"
                 "\tMutex<i32> mu = Mutex<i32>(0);\n"
                 "\tCondVar cv = CondVar();\n"
                 "\ti32 locked = 0;\n"
                 "\tMutexGuard<i32> held = mu.lock(); held.value = 1; locked = held.value; cv.wakeOne();\n"
                 "\tbool errOk = false;\n"
-                "\ttry { stat(\"/nonexistent/btrc_missing_path\"); } catch (PlatformError e) { errOk = e.code > 0; }\n"
+                "\ttry { statPath(\"/nonexistent/btrc_missing_path\"); } catch (PlatformError e) { errOk = e.code > 0; }\n"
                 "\tbool dirErrOk = false;\n"
                 "\ttry { listDirectory(\"/nonexistent/btrc_missing_dir\"); } catch (PlatformError e) { dirErrOk = e.code > 0; }\n"
                 "\tbool waitErrOk = false;\n"
@@ -155,7 +156,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t\tpaOk = e.code != 0;\n"
                 "\t}\n"
                 "\tbool ps = hasPowerSourcesInfo();\n"
-                "\tConsole.print(f\"posix={(li.mode & u32(S_IFMT())) == u32(S_IFLNK())}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{processId() > 0}:{currentDirectory().length > 0}\");\n"
+                "\tConsole.print(f\"posix={(u32(li.st_mode) & u32(S_IFMT())) == u32(S_IFLNK())}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{processId() > 0}:{currentDirectory().length > 0}\");\n"
                 "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{paOk && semErrOk}:{ps || !ps}\");\n"
                 "}\n"
             )
@@ -166,15 +167,15 @@ class InteropPackagesTests(unittest.TestCase):
             res = build.build(pkg, tmp / "store", jobs=2, language=SPEC, target="macos")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
-            out = subprocess.check_output([res.executable], text=True).strip().splitlines()
+            out = subprocess.check_output([res.executable], text=True, timeout=60).strip().splitlines()
             self.assertEqual(out[0], "file=hello-posix:11:true")
             self.assertEqual(out[1], "posix=true:true:2:hello:ok42:true:true:true:true:1:true:true:true")
             self.assertEqual(out[2], "apple=13:5:true:13:foundation-ok:true:true:true:true")
             # Raw release functions for unique handles must NOT be exported publicly (prevents double-free).
             raw_posix = next((pkg / "build").rglob("*Library.Interop.Posix.Raw.btrc")).read_text()
-            self.assertNotIn("public i32 closedir(", raw_posix)
+            self.assertNotRegex(raw_posix, r"\bpublic\b[^\n]*\bclosedir\(")
             raw_mac = next((pkg / "build").rglob("*Library.Interop.Apple.RawMac.btrc")).read_text()
-            self.assertNotIn("public void IOPMAssertionRelease(", raw_mac)
+            self.assertNotRegex(raw_mac, r"\bpublic\b[^\n]*\bIOPMAssertionRelease\(")
 
             # Verify iOS target excludes macOS-only PowerAssertion.btrc cleanly.
             ios_pkg = _make_consumer(tmp, "IosInteropApp", [

@@ -371,7 +371,7 @@ class BindCallbackTests(unittest.TestCase):
             'conventions = "posix"\n'
             'sdk-header = ["time.h", "pthread.h", "fcntl.h", "unistd.h", "spawn.h", "sys/wait.h"]\n'
             'symbols = ["CLOCK_MONOTONIC", "clock_gettime", "pthread_mutex_init", "pthread_mutex_lock",\n'
-            '           "pthread_mutex_unlock", "O_CREAT", "O_RDWR", "O_TRUNC", "open", "write", "close",\n'
+            '           "pthread_mutex_unlock", "pthread_mutex_destroy", "O_CREAT", "O_RDWR", "O_TRUNC", "open", "write", "close",\n'
             '           "posix_spawn", "waitpid"]\n'
             '\n'
             '[native.bindings.overrides.open]\n'
@@ -382,6 +382,7 @@ class BindCallbackTests(unittest.TestCase):
             'pthread_mutex_init.parameters = { arg0 = "handle:pthread_mutex_t", arg1 = "nullable_handle:pthread_mutexattr_t" }\n'
             'pthread_mutex_lock.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
             'pthread_mutex_unlock.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
+            'pthread_mutex_destroy.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
             '\n'
             '[native.bindings.overrides.posix_spawn]\n'
             'status = "nonZero"\n'
@@ -421,6 +422,7 @@ class BindCallbackTests(unittest.TestCase):
                 "\ti32 m1 = pthread_mutex_init(mu, null);\n"
                 "\ti32 m2 = pthread_mutex_lock(mu);\n"
                 "\ti32 m3 = pthread_mutex_unlock(mu);\n"
+                "\ti32 m4 = pthread_mutex_destroy(mu);\n"
                 f"\ti32 fd = open(\"{out_file}\", i32(O_CREAT() | O_RDWR() | O_TRUNC()), 420);\n"
                 "\tMemoryRange<u8> payload = \"ok\".toNullTerminatedBytes();\n"
                 "\ti64 wn = write(fd, payload.subrange(0, 2));\n"
@@ -429,7 +431,7 @@ class BindCallbackTests(unittest.TestCase):
                 f"\targv.push(\"{true_bin}\");\n"
                 f"\ti32 pid = posix_spawn(\"{true_bin}\", null, null, argv, null);\n"
                 "\tvar (wp, wstat) = waitpid(pid, 0);\n"
-                "\tConsole.print(f\"{d1},{b1},{tsOk},{m1 == 0 && m2 == 0 && m3 == 0},{wn},{wp == pid && wstat == 0}\");\n"
+                "\tConsole.print(f\"{d1},{b1},{tsOk},{m1 == 0 && m2 == 0 && m3 == 0 && m4 == 0},{wn},{wp == pid && wstat == 0}\");\n"
                 "}\n"
             )
             pkg = _make_pkg(tmp, "MacApp", {"objc_probe.h": objc_hdr, "proto_probe.h": proto_hdr,
