@@ -143,6 +143,17 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     return pkg
 
 
+def run_shader_app(executable: str | Path, native: bool) -> list[str]:
+    """Run the same shader checks on the software device or the system's GPU."""
+    env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
+    if native and sys.platform.startswith("linux") and (loader := find_vulkan_loader()) is not None:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (env.get("LD_LIBRARY_PATH"), str(loader))))
+    ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60, env=env)
+    if ran.returncode or ran.stderr:
+        raise AssertionError(f"exit={ran.returncode}\nstdout={ran.stdout}\nstderr={ran.stderr}")
+    return ran.stdout.splitlines()
+
+
 def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str]:
     """Builds a program, runs it here, and returns the lines it prints. The C of a `web` program runs here too."""
     with tempfile.TemporaryDirectory() as td:
