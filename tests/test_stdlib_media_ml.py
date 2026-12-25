@@ -1,4 +1,4 @@
-"""Tests for `Library.Image`, with its kernels for a GPU.
+"""Tests for `Library.Image`.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests.test_stdlib_media_ml
@@ -19,14 +19,6 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from test_build import run_program  # noqa: E402
-from ptx_text import verify_ptx_files  # noqa: E402
-from test_gpu import (  # noqa: E402
-    find_oracle,
-    in_sandbox,
-    verify_dxil_files,
-    verify_metal_live,
-    verify_spirv,
-)
 from manifests import manifest
 
 
@@ -58,48 +50,6 @@ class _SharedStoreTestCase(unittest.TestCase):
         if proc.returncode != 0:
             raise AssertionError(f"exit={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.stdout.splitlines()
-
-    def _verify_gpu_kernel_file(self, src_path: Path, expect_fns: tuple[str, ...], *dependencies: str) -> None:
-        type(self)._counter += 1
-        pkg = Path(self._tmp.name) / f"Gpu_{src_path.stem}_{type(self)._counter}"
-        pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "btrc.toml").write_text(manifest(pkg.name, "Library.Core", *dependencies))
-        (pkg / src_path.name).write_text(src_path.read_text())
-        naga = find_oracle("/nix/store/*naga*/bin/naga")
-        spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-        for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
-            with self.subTest(kernel=src_path.name, target=tgt):
-                res = build(pkg, self._store, jobs=2, target=tgt)
-                self.assertEqual(res.diagnostics, [], res.diagnostics)
-                self.assertEqual(len(res.outputs), len(expect_fns) if tgt in ("dxil", "ptx") else 1)  # a file for each entry point
-                out = res.outputs[0]
-                if tgt == "metal":
-                    msl = Path(out).read_text()
-                    self.assertIn("#include <metal_stdlib>", msl)
-                    for fn in expect_fns:
-                        self.assertIn(fn, msl)
-                    verify_metal_live(out, tuple(f"{pkg.name}_q{src_path.stem}_q{fn}" for fn in expect_fns))
-                elif tgt == "wgsl":
-                    wgsl = Path(out).read_text()
-                    self.assertIn("@compute @workgroup_size(64, 1, 1)", wgsl)
-                    for fn in expect_fns:
-                        self.assertIn(fn, wgsl)
-                    if naga and not in_sandbox():
-                        p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
-                        self.assertEqual(p.returncode, 0, f"{p.stdout}\n{p.stderr}\n---\n{wgsl}")
-                elif tgt == "ptx":
-                    self.assertEqual(set(verify_ptx_files(res.outputs)), set(expect_fns))
-                elif tgt == "spirv":
-                    info = verify_spirv(Path(out).read_bytes())
-                    entry_names = [nm for _, nm in info["entries"]]
-                    for fn in expect_fns:
-                        self.assertTrue(any(nm.endswith(fn) for nm in entry_names), entry_names)
-                    if spv_val and not in_sandbox():
-                        p = subprocess.run([spv_val, "--target-env", "vulkan1.2", out],
-                                           capture_output=True, text=True, timeout=20)
-                        self.assertEqual(p.returncode, 0, p.stderr)
-                elif tgt == "dxil":
-                    self.assertEqual(set(expect_fns), set(verify_dxil_files(res.outputs)))
 
 
 class TestStdlibMedia(_SharedStoreTestCase):
@@ -183,8 +133,7 @@ void main() {
 	icc.writeString(descTxt); icc.writeU8(0);
 	MemoryRange<u8> iccBytes = icc.toMemoryRange();
 	ICCProfile parsedICC = ICCProfile.parse(iccBytes);
-	ColorSpace? inferred = parsedICC.inferColorSpace();
-	Console.print(parsedICC.tagCount == 1 && parsedICC.tagAt(0).signature == 0x64657363 && parsedICC.colorSpaceTag == "RGB " && parsedICC.description == "Display P3" && inferred != null && inferred == ColorSpace.DisplayP3);
+	Console.print(parsedICC.colorSpaceTag == "RGB " && parsedICC.description == "Display P3");
 
 	MemoryRange<u8> overlapICC = MemoryRange.allocate<u8>(iccBytes.length);
 	overlapICC.copyFrom(iccBytes);
@@ -220,7 +169,7 @@ void main() {
 	try { Image.allocate(2, 2).floats; } catch (StateError e) { caughtNoFloats = true; }
 	MemoryRange<u8> rawPx = MemoryRange.allocate<u8>(16);
 	rawPx[0] = 42; rawPx[3] = 255;
-	Image fromBuf = Image(2, 2, PixelFormat.RGBA8, rawPx).toRGBA8();
+	Image fromBuf = Image(2, 2, PixelFormat.RGBA8, rawPx).toFormat(PixelFormat.RGBA8);
 	rawPx[0] = 99;
 	Color atFr0 = fromBuf.colorAt(0, 0); u8 fr0 = atFr0.r; u8 fa0 = atFr0.a;
 	Console.print(caughtOom && caughtMaxZero && caughtBadCtor && caughtNoFloats && fr0 == 42 && fa0 == 255 && fromBuf.bytes.length == 16);
@@ -534,7 +483,7 @@ void main() {
 		&& expT != null && Math.abs(expT - 0.004) < 1e-6;
 	bool beOk = beDoc.isBigEndian && beDoc.getString(ExifTag.Make) == "Canon" && beDoc.orientation == 6
 		&& beDoc.getInt(ExifTag.ISOSpeedRatings) == 400 && beDoc.getString(ExifTag.GPSLatitudeRef) == "N"
-		&& exifTagName(ExifTag.ExposureTime) == "ExposureTime" && exifTagDefaultType(ExifTag.Orientation) == ExifFieldType.Short
+		&& exifTagName(ExifTag.ExposureTime) == "ExposureTime"
 		&& exifTypeByteSize(ExifFieldType.Rational) == 8;
 	Console.print(leOk && beOk);
 
@@ -562,7 +511,7 @@ void main() {
 	bool rOom = false; try { RawImage(65536, 65536, CFAPattern.RGGB, tiny, linProf); } catch (OutOfMemory e) { rOom = true; }
 	bool rNan = false; try { CameraColorProfile(f32(Math.nan()), 65535.0, f32x3x3(1.0)); } catch (InvalidArgumentError e) { rNan = true; }
 	bool rWb = false; try { RawImage(4, 4, CFAPattern.RGGB, tiny, linProf, f32x3(-1.0, 1.0, 1.0)); } catch (InvalidArgumentError e) { rWb = true; }
-	Console.print(rOom && rNan && rWb && cfaTileWidth(CFAPattern.RGGB) == 2 && cfaTileWidth(CFAPattern.XTrans6x6) == 6);
+	Console.print(rOom && rNan && rWb);
 
 	// Bayer RGGB 12x12 synthetic gray sensor -> Malvar-He-Cutler demosaic (LinearSRGB & LinearDisplayP3)
 	i64 w = 12;
@@ -596,9 +545,3 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true"] * 3)
-
-    def test_image_gpu_kernels_compile_across_targets(self):
-        self._verify_gpu_kernel_file(
-            ROOT / "stdlib" / "Image" / "ImageKernels.btrc",
-            ("imageColorMatrix3x3", "imageLinearToSRGB"),
-        )

@@ -486,12 +486,6 @@ public class Image {
 		return u8(i32(f64(top) * cover + 0.5 + f64(below) * left));
 	}
 
-	/// The pixel nearest to `(x, y)`, which is one at the edge if that is outside the image.
-	@realtime public Color nearestColor(i64 x, i64 y) {
-		i64 at = Math.clamp(y, 0, self.height - 1) * self.width + Math.clamp(x, 0, self.width - 1);
-		return self.format.colorAt(self.bytes, at * self.format.bytesPerPixel);
-	}
-
 	/// The mix of the four pixels around a place in the image, whose top left corner is `(0, 0)`. The middle of its first pixel is
 	/// `(0.5, 0.5)`. Outside, the pixels at the edge go on. A transparent pixel gives no color to the mix.
 	@realtime public f32x4 sampleAt(f64 x, f64 y) {
@@ -549,23 +543,6 @@ public class Image {
 			}
 		}
 		return out;
-	}
-
-	public Image toRGBA8(i64 maxBytes = IMAGE_MAX_BYTES) {
-		return self.toFormat(PixelFormat.RGBA8, maxBytes);
-	}
-
-	public Image toRGBA16(i64 maxBytes = IMAGE_MAX_BYTES) {
-		return self.toFormat(PixelFormat.RGBA16, maxBytes);
-	}
-
-	public Image toRGBA32F(i64 maxBytes = IMAGE_MAX_BYTES) {
-		return self.toFormat(PixelFormat.RGBA32F, maxBytes);
-	}
-
-	/// The pixels as `RGBA8`: this image's own `bytes` if it has that format, and else a copy.
-	public MemoryRange<u8> rgba8BytesOrConvert() {
-		return self.format == PixelFormat.RGBA8 ? self.bytes : self.toRGBA8(I64_MAX).bytes;
 	}
 
 	/// A copy whose colors look the same and are stored in another color space, of at most `maxBytes` bytes. Throws `FormatError`

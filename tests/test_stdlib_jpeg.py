@@ -1,5 +1,5 @@
 """Comprehensive tests for `Library.Image.JPEGCodec` (Baseline DCT SOF0 encoder & decoder)
-and `Image.rgba8BytesOrConvert()`.
+and of images in other formats that become RGBA8.
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_stdlib_jpeg.py
@@ -52,40 +52,33 @@ class TestStdlibJpeg(unittest.TestCase):
         proc = run_program(res.executable, seconds=60, check=True)
         return proc.stdout.splitlines()
 
-    def test_image_rgba8_bytes_or_convert(self):
+    def test_an_image_of_another_format_becomes_rgba8(self):
         lines = self._run("""
 import Library.Image.{Color, ColorSpace, Image, PixelFormat};
 
 void main() {
-	// 1. Zero-copy when already RGBA8 (mutation through returned range reflects in img.bytes)
-	Image rgba = Image.allocate(4, 2);
-	rgba.setColorAt(1, 0, Color(10, 20, 30, 40));
-	MemoryRange<u8> direct = rgba.rgba8BytesOrConvert();
-	direct[0] = 99;
-	Console.print(rgba.bytes[0] == 99 && direct[4] == 10 && direct[5] == 20 && direct[6] == 30 && direct[7] == 40);
-
-	// 2. Converts RGB8 -> RGBA8 with alpha = 255
+	// 1. RGB8 -> RGBA8 with alpha = 255
 	Image rgb = Image.allocate(2, 1, PixelFormat.RGB8);
 	rgb.setColorAt(0, 0, Color(120, 140, 160));
 	rgb.setColorAt(1, 0, Color(10, 20, 30));
-	MemoryRange<u8> fromRGB = rgb.rgba8BytesOrConvert();
+	MemoryRange<u8> fromRGB = rgb.toFormat(PixelFormat.RGBA8).bytes;
 	Console.print(fromRGB.length == 8 && fromRGB[0] == 120 && fromRGB[1] == 140 && fromRGB[2] == 160 && fromRGB[3] == 255 && fromRGB[4] == 10);
 
-	// 3. Converts Gray8 -> RGBA8
+	// 2. Gray8 -> RGBA8
 	Image gray = Image.allocate(2, 1, PixelFormat.Gray8);
 	gray.setColorAt(0, 0, Color(77, 77, 77));
 	gray.setColorAt(1, 0, Color(211, 211, 211));
-	MemoryRange<u8> fromGray = gray.rgba8BytesOrConvert();
+	MemoryRange<u8> fromGray = gray.toFormat(PixelFormat.RGBA8).bytes;
 	Console.print(fromGray.length == 8 && fromGray[0] == 77 && fromGray[1] == 77 && fromGray[2] == 77 && fromGray[3] == 255 && fromGray[4] == 211);
 
-	// 4. Converts BGRA8 -> RGBA8
+	// 3. BGRA8 -> RGBA8
 	Image bgra = Image.allocate(1, 1, PixelFormat.BGRA8);
 	bgra.setColorAt(0, 0, Color(200, 100, 50, 220));
-	MemoryRange<u8> fromBgra = bgra.rgba8BytesOrConvert();
+	MemoryRange<u8> fromBgra = bgra.toFormat(PixelFormat.RGBA8).bytes;
 	Console.print(fromBgra.length == 4 && fromBgra[0] == 200 && fromBgra[1] == 100 && fromBgra[2] == 50 && fromBgra[3] == 220);
 }
 """)
-        self.assertEqual(lines, ["true", "true", "true", "true"])
+        self.assertEqual(lines, ["true", "true", "true"])
 
     def test_jpeg_roundtrip_444_420_grayscale_quality_psnr_and_odd_dims(self):
         lines = self._run("""
@@ -157,7 +150,7 @@ void main() {
 	MemoryRange<u8> grayJpg = JPEGCodec.encode(gray, 92);
 	Image grayDec = JPEGCodec.decode(grayJpg);
 	Color atGr = grayDec.colorAt(16, 12); u8 gr = atGr.r; u8 gg = atGr.g; u8 gb = atGr.b; u8 ga = atGr.a;
-	f64 grayPsnr = computePsnr(gray.toRGBA8(), grayDec);
+	f64 grayPsnr = computePsnr(gray.toFormat(PixelFormat.RGBA8), grayDec);
 	Console.print(grayDec.width == 33 && grayDec.height == 25 && gr == gg && gg == gb && ga == 255 && grayPsnr >= 38.0);
 
 	// 4. High-frequency checkerboard (triggers 0xFF byte stuffing and AC ZRL/nonzero runs)

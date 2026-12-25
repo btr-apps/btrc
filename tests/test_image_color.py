@@ -409,7 +409,7 @@ void main() {
         lines = self.run_media("""
 void main() {
 	Image image = PNGCodec.decode(File.readBytes("DIR/apple.png"));
-	Image edited = image.toRGBA32F().resized(8, 8).flipHorizontal().toRGBA8();
+	Image edited = image.toFormat(PixelFormat.RGBA32F).resized(8, 8).flipHorizontal().toFormat(PixelFormat.RGBA8);
 	var (_, metadata) = JPEGCodec.decodeWithMetadata(JPEGCodec.encode(edited, 100));
 	MemoryRange<u8>? written = metadata.iccProfile;
 	Console.print(written != null && written == File.readBytes("DIR/apple.icc"));
@@ -498,8 +498,8 @@ void main() {
 	Console.print(image.bytes.length);
 	try { Image.allocate(12000, 8400, PixelFormat.RGBA32F, ColorSpace.LinearSRGB, 1000000000); } catch (OutOfMemory e) { Console.print("refused"); }
 	Image small = Image.allocate(100, 100);
-	try { small.toRGBA32F(159999); } catch (OutOfMemory e) { Console.print("refused"); }
-	Console.print(small.toRGBA32F(160000).bytes.length);
+	try { small.toFormat(PixelFormat.RGBA32F, 159999); } catch (OutOfMemory e) { Console.print("refused"); }
+	Console.print(small.toFormat(PixelFormat.RGBA32F, 160000).bytes.length);
 }
 """)
         self.assertEqual(lines, ["1612800000", "refused", "refused", "160000"])
@@ -639,14 +639,14 @@ void main() {
 	Console.print(f"{space(again)}, {again.bytes == image.bytes}");
 	Image light = Image.allocate(1, 1, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
 	light.setPixelAt(0, 0, f32x4(0.001, 0.5, 1.0, 1.0));
-	f32x4 p = PNGCodec.decode(PNGCodec.encode(light.toRGBA16())).pixelAt(0, 0);
+	f32x4 p = PNGCodec.decode(PNGCodec.encode(light.toFormat(PixelFormat.RGBA16))).pixelAt(0, 0);
 	Console.print(f"{i64(Math.round(f64(p.r) * 65535.0))} {i64(Math.round(f64(p.g) * 65535.0))}");
 	try { PNGCodec.encode(light); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, [
             "Linear Display P3, true", "66 32768",
-            "a PNG has whole numbers of 8 or 16 bits with red first, not RGBA32F: convert the image with toRGBA8 or toRGBA16"])
+            "a PNG has whole numbers of 8 or 16 bits with red first, not RGBA32F: convert the image with toFormat"])
         file = Path(self.path("16.png")).read_bytes()
         self.assertEqual(struct.unpack(">IIBB", file[16:26]), (5, 3, 16, 6))
         at = file.index(b"IDAT")
@@ -908,7 +908,7 @@ void main() {
 			} finally { file.close(); }
 			line += f" {again.bytes == image.bytes && again.format == format && again.colorSpace == (format.channels == 1 ? ColorSpace.SRGB : ColorSpace.DisplayP3)} {File.readBytes("DIR/rows.tif") == whole}";
 		}
-		File.writeBytes(f"DIR/{format.name}.png", PNGCodec.encode(format == PixelFormat.RGBA8 || format == PixelFormat.RGB8 || format == PixelFormat.Gray8 ? image : image.toRGBA16()));
+		File.writeBytes(f"DIR/{format.name}.png", PNGCodec.encode(format == PixelFormat.RGBA8 || format == PixelFormat.RGB8 || format == PixelFormat.Gray8 ? image : image.toFormat(PixelFormat.RGBA16)));
 		Console.print(line);
 	}
 }
@@ -934,8 +934,8 @@ Image read(string name) {
 void main() {
 	for pair in "PAIRS".split(" ") {
 		Vector<string> names = pair.split(":");
-		Image a = read(names[0]).toRGBA16();
-		Image b = read(names[1]).toRGBA16();
+		Image a = read(names[0]).toFormat(PixelFormat.RGBA16);
+		Image b = read(names[1]).toFormat(PixelFormat.RGBA16);
 		i64 worst = 0;
 		// Where alpha is low, a premultiplied file has few colors left, so those pixels say nothing about the format.
 		for (i64 y = 0; y < b.height; y += 1) { for (i64 x = 200; x < b.width; x += 1) {

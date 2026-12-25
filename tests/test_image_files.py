@@ -535,8 +535,8 @@ import Library.Image.{ColorProfile, ColorSpace, Resize, TIFFCodec};
 void main() {
 	Image image = JPEGCodec.decode(File.readBytes("DIR/cut.jpg"));
 	ColorProfile? profile = ColorProfile.of(ColorSpace.DisplayP3);
-	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toRGBA16(),
-		image.toRGBA8(), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
+	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toFormat(PixelFormat.RGBA16),
+		image.toFormat(PixelFormat.RGBA8), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
 		image.rotate180(), image.rotate90CW(), image.resized(20, 24, ResizeFilter.Bilinear), image.resized(20, 24), image.generateMipmaps()[1]];
 	if (profile != null) { all.push(image.tagged(profile)); }
 	string problem = image.problem || "whole";
@@ -658,13 +658,13 @@ void main() {
 		Image other = TIFFCodec.decode(File.readBytes(f"DIR/{turn}.tif"));
 		// What is written is upright too, since none of these files says how to turn it.
 		Image again = PNGCodec.decode(PNGCodec.encode(image));
-		Image tiff = TIFFCodec.decode(TIFFCodec.encode(image.toRGBA16()));
+		Image tiff = TIFFCodec.decode(TIFFCodec.encode(image.toFormat(PixelFormat.RGBA16)));
 		Image qoi = QOICodec.decode(QOICodec.encode(image));
 		Console.print(f"{image.orientation} {PNGCodec.readInfo(file).orientation} {other.orientation} {upright.orientation} {upright.width} x {upright.height} {pixels(upright) == shown} {pixels(other.upright()) == shown} {pixels(again) == shown} {pixels(tiff) == shown} {pixels(qoi) == shown}");
 	}
 	MemoryRange<u8> photo = File.readBytes("DIR/6.jpg");
 	var (image, meta) = JPEGCodec.decodeWithMetadata(photo);
-	Console.print(f"{image.orientation} {JPEGCodec.decodeScaled(photo, 1, 1).orientation} {JPEGCodec.readInfo(photo).orientation} {image.toRGBA32F().orientation}");
+	Console.print(f"{image.orientation} {JPEGCodec.decodeScaled(photo, 1, 1).orientation} {JPEGCodec.readInfo(photo).orientation} {image.toFormat(PixelFormat.RGBA32F).orientation}");
 	// The EXIF that goes with a decoded picture into a new file says how that is stored.
 	Console.print(JPEGCodec.decode(JPEGCodec.encode(image, 90, false, meta.exifPayload)).orientation);
 	Console.print(JPEGCodec.decode(JPEGCodec.encode(image.upright(), 90, false, meta.exifPayload)).orientation);
