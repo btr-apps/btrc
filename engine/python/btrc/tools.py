@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 
-from .build import ENGINE, ROOT, executable_on_path, sources
+from .build import ENGINE, ROOT, build, executable_on_path, sources
 from .run import BuildError
 from .store import digest, keep, key
 
@@ -35,8 +35,8 @@ def tool_files() -> list[str]:
 
 def tool(store, name: str) -> str:
     """The program of tools/<name>, for this computer. The store has a copy of tools/ in which it's built: btrc's own
-    folder can be one where nobody writes, and a tool can use the packages beside it. The build finds out whether there
-    is something to do, in a process of its own, because the build of another package can be what asks."""
+    folder can be one where nobody writes, and a tool can use the packages beside it. A build that has something to do
+    is a process of its own, because the build of another package can be what asks."""
     store, wants = store_of(store), os.environ.get("BTRC_TOOL")
     if wants:
         raise BuildError("E0900", f"tools/{wants} can't be built from a package that needs tools/{name}")
@@ -48,6 +48,8 @@ def tool(store, name: str) -> str:
     if not os.path.isdir(home):
         keep(home, files)
     os.utime(home)  # so that the store keeps it
+    if (known := build(os.path.join(home, name), store, profile="release", only_look=True)) and known.executable:
+        return known.executable
     # SDKROOT and BTRC_CC can be for another system, which is what the package that asks is built for.
     other = {"SDKROOT", *(["BTRC_CC", "BTRC_AR"] if executable_on_path("cc") else [])}
     made = subprocess.run([sys.executable, "-B", "-S", "-m", "btrc.build", os.path.join(home, name), store],

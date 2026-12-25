@@ -62,14 +62,16 @@ class Inputs:
             package, language, (package,), target, profile, check_only, processor)
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd", ".toml"))
-                      if p != os.path.join(language, "schema.btrd"))
+                      if os.path.relpath(p, language).split(os.sep)[0] not in ("schema", "schema.btrd"))
+        schema = [META, *sorted(sources(META[:-5], META[:-5], (".btrd",)))]
         # What writes a target's files belongs to the engine, although it's a program in btrc.
         writer = sorted(file for name in ("shader-writer", "tool-requests")
                         for folder in [os.path.join(ROOT, "tools", name)] for file in sources(folder, folder, ("",)))
-        self.engine = python + writer + [META] + btrd
+        self.engine = python + writer + schema + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
         self.labels = {**{p: os.path.relpath(p, ENGINE) for p in (*python, *writer)},
-                       **{p: os.path.relpath(p, language) for p in btrd}, META: os.path.basename(META)}
+                       **{p: os.path.relpath(p, language) for p in btrd},
+                       **{p: os.path.relpath(p, os.path.dirname(META)) for p in schema}}
         self.suffixes: tuple = ()
         self.packages: list[tuple] = []
         self.cc = resolve_cc()
@@ -89,7 +91,8 @@ class Inputs:
 
 
 def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "",
-          profile: str = "", check_only: bool = False, processor: str = "") -> Result:
+          profile: str = "", check_only: bool = False, processor: str = "", only_look: bool = False) -> Result | None:
+    """Builds a package. With `only_look` it does nothing but look: the last build's result, if that still holds."""
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
     lock = None
@@ -106,6 +109,8 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
                     steps = [Step(stage, name, False) for stage, name in last["steps"]]
                     return Result(steps, last["diagnostics"], last["executable"], 0, 0,
                                   time.perf_counter() - started, outputs=last["outputs_list"], why=last["why"])
+            if only_look:
+                return None
             if check_only or lock is not None:
                 break
             lock = alone(package)  # and then it looks again: the build that it waited for can have done its work
