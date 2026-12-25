@@ -11,7 +11,6 @@ import unittest
 
 from test_build import ROOT, Workspace
 from test_language import Case
-from test_testing_tools import Programs
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
@@ -38,28 +37,6 @@ class KnownBugs(Case):
     return all;
 }
 """, corpus="Gallery")
-
-
-class WorkerBeat(Programs):
-    @unittest.expectedFailure  # E0136: the worker could have to close the watchdog and wait for it
-    def test_a_worker_can_record_a_heartbeat(self):
-        self.assertEqual(self.lines("""import Library.Testing.UIWatchdog;
-
-void work(IUIWatchdog dog) {
-	Vector<i64> frames = [1, 2];
-	parallel for frame in frames { dog.beat(frame); }
-}
-
-void main() {
-	UIWatchdog dog = UIWatchdog(10000, 10000);
-	try {
-		work(dog);
-		Console.print(dog.pollOnce(I64_MAX));
-	} finally {
-		dog.close();
-	}
-}
-"""), ["true"])
 
 
 if __name__ == "__main__":

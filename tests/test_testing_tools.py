@@ -359,12 +359,36 @@ void main() {
 }
 """), ["0", "1 2 300000000 300000000", "1", "1 7 true true"])
 
+    def test_a_worker_can_record_a_heartbeat(self):
+        self.assertEqual(self.lines("""import Library.Testing.UIWatchdog;
+
+(WatchdogSender, @send Function<Vector<StallEvent>()>) work() {
+	UIWatchdog dog = UIWatchdog(10, 100000);
+	try {
+		WatchdogSender sender = dog.sender;
+		Vector<i64> frames = [1, 2];
+		parallel for frame in frames { sender.beatAt(1000000, frame); }
+		Console.print(dog.pollOnce(21000000));
+		return (sender, dog.reader());
+	} finally {
+		dog.close();
+	}
+}
+
+void main() {
+	var (sender, read) = work();
+	sender.beatAt(91000000, 3);
+	Vector<StallEvent> stalls = read();
+	Console.print(f"{stalls.length} {stalls[0].stallDurationNanos}");
+}
+"""), ["true", "1 20000000"])
+
     def test_a_heartbeat_never_waits(self):
         """What a heartbeat ends goes into a ring. When that is full, the stall is dropped and counted."""
         self.assertEqual(self.lines("""import Library.Core.Time.Clock;
 import Library.Testing.UIWatchdog;
 
-void beatFromFour(IUIWatchdog shown) {
+void beatFromFour(WatchdogSender shown) {
 	Vector<i64> threads = [1, 2, 3, 4];
 	parallel for _thread in threads {
 		for (i64 i = 0; i < 200000; i += 1) {
@@ -378,7 +402,7 @@ void manyThreads() {
 	UIWatchdog busy = UIWatchdog(200, 1);
 	try {
 		for (i64 round = 0; round < 2; round += 1) {
-			beatFromFour(busy);
+			beatFromFour(busy.sender);
 			Console.print(f"{busy.stallCount}");
 			Clock.sleepMillis(400);
 			Console.print(f"{busy.stallCount}");
