@@ -1,10 +1,10 @@
 """Checks that every C function of the system that a package binds is known to wait, or known not to.
 
 A function that waits says so in the convention of its system (`kind = "blocking"` in spec/conventions), or with
-`blocking` in the package's manifest if it belongs to another library or is a method of a COM or IOKit interface. `@ui` and `@realtime` code can't call it then, so
-a function that waits and doesn't say so is a hole in both. This file lists those that don't wait. A new function that
-is in none of the lists fails here, until somebody has read what it does. For the large frameworks that counts only for
-names that sound like waiting.
+`blocking` in the package's manifest if it belongs to another library or is a method of a COM or IOKit interface.
+`@ui` and `@realtime` code can't call it then, so a function that waits and doesn't say so is a hole in both. This file
+lists those that don't wait. A new function that is in none of the lists fails here, until somebody has read what it
+does. For the large frameworks that counts only for names that sound like waiting.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_waiting_functions
