@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gpu_software_scenes import (
-    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, ENDS, EXACT, HLSL, HUGE, LARGEST, LEVEL_TEXELS, LINES,
-    MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEWS, VOLUME, VOLUME_PLACES,
+    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HLSL, HUGE, LARGEST, LEVEL_TEXELS, LINES,
+    MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEW_PAIRS, VIEWS, VOLUME, VOLUME_PLACES,
     VOLUME_TEXELS, WILD, bits, f32, packed, program,
 )  # fmt: skip
 from test_stdlib_gpu_faults import find_lavapipe
@@ -347,6 +347,20 @@ def view_mask(view: tuple[float, ...], scissor: tuple[int, ...], rounded: tuple[
     return [sum(1 << x for x in range(SIZE) if seen(view, scissor, x, y) and in_triangle(rounded, x * CELL + 128, y * CELL + 128)) for y in range(SIZE)]
 
 
+def check_view_pairs(test: unittest.TestCase, lines: list[str]) -> None:
+    """Both halves cover each visible pixel exactly once, even on the diagonal, before and after trimming."""
+    for view, rows in VIEW_PAIRS.items():
+        left, top, width, height = view
+        across = sum(1 << x for x in range(SIZE) if left <= x < left + width)
+        square = [across if top <= y < top + height else 0 for y in range(SIZE)]
+        masks = [words(line) for line in lines[rows]]
+        test.assertEqual(len(masks), 4 if any(square) else 2, view)
+        for n, (one, other) in enumerate(batched(masks, 2)):
+            with test.subTest(view=view, trimmed=bool(n)):
+                test.assertEqual([a & b for a, b in zip(one, other, strict=True)], [0] * SIZE)
+                test.assertEqual([a | b for a, b in zip(one, other, strict=True)], square)
+
+
 def beside_edge(corners: list[tuple[Fraction, Fraction]], x: Fraction, y: Fraction, reach: Fraction) -> bool:
     """Whether a point is so near to an edge that moving the edge by `reach` along both axes can change its side."""
     for (px, py), (qx, qy) in zip(corners, corners[1:] + corners[:1]):
@@ -533,12 +547,7 @@ class SoftwareDeviceTests(unittest.TestCase):
 
     def test_the_largest_viewport_shows_each_pixel_once_wherever_it_starts(self):
         """The two triangles over it share its diagonal: together they cover what is inside, and no pixel twice."""
-        lines = [words(line) for line in printed()["view"][len(VIEWS) - 2 * len(ENDS) : len(VIEWS)]]
-        for (left, _, side, _), (one, other) in zip(ENDS, batched(lines, 2), strict=True):
-            inside = sum(1 << x for x in range(SIZE) if left <= x < left + side)
-            with self.subTest(left):
-                self.assertEqual([a & b for a, b in zip(one, other)], [0] * SIZE)
-                self.assertEqual([a | b for a, b in zip(one, other)], [inside if inside >> y & 1 else 0 for y in range(SIZE)])
+        check_view_pairs(self, printed()["view"])
 
     def test_a_position_that_is_not_finite_draws_nothing(self):
         for corner, line in zip(WILD, printed()["view"][len(VIEWS) :]):
@@ -780,10 +789,14 @@ class DeviceTests(unittest.TestCase):
                     center = Fraction(2 * x + 1, 2), Fraction(2 * y + 1, 2)
                     cut = any(abs(c - side) < 1 for c, both in zip(center, sides) for side in both)
                     if not cut and not beside_edge(at, *center, Fraction(2, CELL) + size * self.freedom.cut):
-                        # The largest views draw two halves. Show both to distinguish a displaced edge from a missing draw.
-                        masks = [words(s) for (other, clip, _), s in zip(VIEWS, lines) if (other, clip) == (view, scissor)]
-                        rows = [" ".join(f"{bits:04x}" for bits in mask) for mask in [want, *masks]]
-                        self.fail(f"{view}, {scissor}, {corners} at ({x}, {y})\nexpected {rows[0]}\ndrawn " + "\n      ".join(rows[1:]))
+                        masks = [words(s) for s in lines[VIEW_PAIRS[view]]] if view in VIEW_PAIRS else [drawn]
+                        labels = ["drawn"] if len(masks) == 1 else ["first", "second", "trimmed first", "trimmed second"]
+                        rows = [label + " " + " ".join(f"{bits:04x}" for bits in mask)
+                                for label, mask in zip(["expected", *labels], [want, *masks])]
+                        self.fail(f"{view}, {scissor}, {corners} at ({x}, {y})\n" + "\n".join(rows))
+
+    def check_largest_views(self) -> None:
+        check_view_pairs(self, self.lines["view"])
 
     def check_wild_positions(self) -> None:
         """NaN draws nothing anywhere. What infinity does is left open."""
@@ -899,8 +912,8 @@ class DeviceTests(unittest.TestCase):
                     self.assertTrue(min(ends) - 1 <= word & 0xFFFFFF <= max(ends) + 1, (case, word, ends))
 
     CHECKS = (
-        check_shapes, check_samples, check_lines, check_views, check_wild_positions, check_perspective, check_stores, check_loads, check_blending,
-        check_sampling, check_cubes, check_levels, check_mipmaps, check_depths,
+        check_shapes, check_samples, check_lines, check_views, check_largest_views, check_wild_positions, check_perspective,
+        check_stores, check_loads, check_blending, check_sampling, check_cubes, check_levels, check_mipmaps, check_depths,
     )  # fmt: skip
 
     def check_device(self, output: list[str], freedom: Freedom) -> None:
