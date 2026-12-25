@@ -309,8 +309,7 @@ class Classifier:
             raw_res = ret_type if (ret_null and fn.kind in ("jvm_fn", "idl_fn")) else raw_res
         elif known := self._by_rule(rref, "out", ov_res == "text" and rref.pointers == 1
                                     and self._buf_elem(rref) in self.byte_types):
-            ret_null = (not no_null_chk) and bool(rref.nullable is True or (
-                rref.nullable is not False and not rref.in_nonnull_region))
+            ret_null = not no_null_chk and rref.can_be_null
             ret_role, raw_res, ret_type = known[0], self._mp("rawPtr"), self._opt(known[1], ret_null)
         elif (h := bv.named_handle(self, ov_res, rref, sym_key) or self._match_handle(rref.raw, rref.c_tag)):
             if h.ownership == "rec_alloc" or (self.conv.reader == "c" and rref.pointers == 0
@@ -319,9 +318,8 @@ class Classifier:
             ret_own, ret_tier = br.ret_ownership(fn, h, ov, self.conv)
             if ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain):
                 raise self._err(f"borrowed result '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
-            nonnull_decl = rref.nullable is False or (rref.in_nonnull_region and rref.nullable is not True)
-            ret_null = not no_null_chk and bool(
-                rref.nullable is True or (h.raw_type == self._mp("rawPtr") and not nonnull_decl))
+            ret_null = not no_null_chk and (
+                rref.nullable is True or h.raw_type == self._mp("rawPtr") and rref.can_be_null)
             if "handle:" in ov_res:
                 ret_null, ret_tier = ov_res.startswith("nullable_") and not no_null_chk, "manifest"
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)

@@ -145,6 +145,11 @@ class RawTypeRef:
     mid_const: bool = False
     dims: tuple[int, ...] = ()  # the length of each dimension of an array, and 0 for one that the reader doesn't know
 
+    @property
+    def can_be_null(self) -> bool:
+        """Whether it can be null: the header says so, or it says nothing about it."""
+        return self.nullable is True or self.nullable is None and not self.in_nonnull_region
+
 
 @dataclass
 class RawParam:

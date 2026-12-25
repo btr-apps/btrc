@@ -40,8 +40,7 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
     if c.type_hint == "<cstr>" or cls._has_rule("text", cref, "out") or cls._has_rule("text", cref, "inp"):
         if inline_lit:
             raise cls._err(f"constant '{sym_key}' from non-C11 header cannot be inlined")
-        is_null = not c.is_macro and (cref.nullable is True
-                                      or (cref.nullable is not False and not cref.in_nonnull_region))
+        is_null = not c.is_macro and cref.can_be_null
         return BoundConst(safe, c.name, "cstr", cls._opt(cls._mp("textType"), is_null),
                           nullable=is_null, value=c.value)
     if (h := cls._match_handle(cref.raw, cref.c_tag)) is not None:
@@ -50,8 +49,7 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
             raise cls._err(f"{'' if inline_lit else 'union '}handle constant '{sym_key}' is not bindable")
         if h.release and not (h.ownership == "rc" and h.retain):
             raise cls._err(f"global constant '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
-        is_null = not c.is_macro and bool(cref.nullable is True or (
-            h.raw_type == cls._mp("rawPtr") and cref.nullable is not False and not cref.in_nonnull_region))
+        is_null = not c.is_macro and (cref.nullable is True or h.raw_type == cls._mp("rawPtr") and cref.can_be_null)
         return BoundConst(safe, c.name, "handle", cls._opt(h.name, is_null), h.name, is_null, value=c.value)
     if (not cref.c_tag and (tm := cls.conv.type_maps.get(cref.raw)) and not tm.get("valueRecord")
             and (bt := tm["to"]) != cls._mp("rawVoid")):
