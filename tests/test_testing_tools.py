@@ -138,21 +138,46 @@ void main() {
 	Console.print(Expect.throws(() => { Expect.equalItems(takes, [1, 2]); }));
 	Console.print(Expect.throws(() => { Expect.equalItems(names, ["kick", "hat"], "drums"); }));
 }
-"""), ["assertion failed [equalItems] at Program.Program:8: expected equal items, got another item 1",
+"""), ["assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2",
        "assertion failed [equalItems] at Program.Program:9: expected 2 items, got 3 items",
-       "assertion failed [equalItems] at Program.Program:10 (drums): expected equal items, got another item 1"])
+       "assertion failed [equalItems] at Program.Program:10 (drums): expected \"hat\" as item 1, got \"snare\""])
 
-    # Today it says "expected equal values, got unequal values". A generic function can't make text of a value that it
-    # only knows to be equatable, which needs a change to the language.
-    @unittest.expectedFailure
-    def test_equal_shows_both_values(self):
-        [said] = self.lines("""import Library.Testing.Expect;
+    def test_a_failed_check_shows_the_values(self):
+        said = self.lines("""import Library.Testing.Expect;
+
+struct Take {
+	public string name;
+	public i64 bars = 4;
+}
+
+void failing(Function<void()> check) {
+	Console.print(Expect.throws(check));
+}
 
 void main() {
-	Console.print(Expect.throws(() => { Expect.equal(i64(3), 4); }));
+	Vector<i64> takes = [1, 2];
+	i64? chosen = 7;
+	failing(() => { Expect.equal(i64(3), 4); });
+	failing(() => { Expect.equal("", "kick "); });
+	failing(() => { Expect.equal("a".repeat(300), "b"); });
+	failing(() => { Expect.equal(Take("intro"), Take("intro", 8)); });
+	failing(() => { Expect.notEqual("kick", "kick"); });
+	failing(() => { Expect.lessThan(i64(7), 5); });
+	failing(() => { Expect.lessOrEqual(f64(2.5), 1.5); });
+	failing(() => { Expect.greaterThan(i64(4), 4); });
+	failing(() => { Expect.greaterOrEqual(i64(3), 4); });
+	failing(() => { Expect.containsItem(takes, 3); });
+	failing(() => { Expect.isNull(chosen); });
 }
 """)
-        self.assertRegex(said, r"at Program:4: expected 4, got 3")
+        expected = [("equal", "4, got 3"), ("equal", '"kick ", got ""'), ("equal", f'"b", got "{"a" * 300}"'),
+                    ("equal", 'Take(name = "intro", bars = 8), got Take(name = "intro", bars = 4)'),
+                    ("notEqual", 'another value than "kick"'), ("lessThan", "less than 5, got 7"),
+                    ("lessOrEqual", "at most 1.5, got 2.5"), ("greaterThan", "more than 4, got 4"),
+                    ("greaterOrEqual", "at least 4, got 3"), ("containsItem", "a list with 3, got [1, 2]"),
+                    ("isNull", "null, got 7")]
+        self.assertEqual(said, [f"assertion failed [{check}] at Program.Program:{line}: expected {values}"
+                                for line, (check, values) in enumerate(expected, 15)])
 
 
 class Measurements(Programs):

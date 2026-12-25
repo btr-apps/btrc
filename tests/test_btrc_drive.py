@@ -193,7 +193,7 @@ void main() {
 				Expect.isTrue(r1.passed && r2.passed && r3.passed && r1.actions.length == 18);
 				bool diffSeed = false;
 				for (i64 i = 0; i < 18; i += 1) {
-					Expect.equalText(r1.actions[i], r2.actions[i]);
+					Expect.equal(r1.actions[i], r2.actions[i]);
 					if (r1.actions[i] != r3.actions[i]) {
 						diffSeed = true;
 					}
@@ -249,7 +249,7 @@ void main() {
 				FilmstripJourneyResult film = AutoQaHarness.captureFilmstripJourney(ses, steps, 3, 120, 80);
 				Expect.equal(film.frameCount, 3);
 				Expect.notEqual(film.frameSha256s[0], film.frameSha256s[1]);
-				Expect.equalText(film.frameSha256s[0], film.frameSha256s[2]);
+				Expect.equal(film.frameSha256s[0], film.frameSha256s[2]);
 				string stripPath = td.path("journey.png");
 				Expect.greaterThan(film.writePng(stripPath), 100);
 				Image dec = PngCodec.decode(File.readBytes(stripPath));
@@ -273,7 +273,7 @@ void main() {
 					ses.sync();
 					return Expect.notNull(ses.inspectNode(tree.findByTag(tag))).foreground;
 				};
-				Expect.equalText(said("telemetry.mean"), "Mean --");
+				Expect.equal(said("telemetry.mean"), "Mean --");
 				UiTelemetry liveTel = UiTelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
 				stats.value = liveTel.summarize();

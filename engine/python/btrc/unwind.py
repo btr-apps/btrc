@@ -4,7 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, flow_analysis, layout, ownership, releases, workgroups
+from . import closure_emit, effect_graph, effects, flow_analysis, intervals, layout, ownership, releases, workgroups
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .symbol_table import Local
@@ -70,13 +70,29 @@ class Control(TypeWriter):
             return (slot.separator.join(v for v in val if v) if isinstance(val, list) else val) or slot.empty
         return tpl.fill(sub)
 
-    def hold_temp(self, type_name: str, text: str, retain: bool) -> str:
-        """Keeps an object expression alive in a statement temporary until the statement ends."""
+    def stays(self, core: Core, place: Core) -> str:
+        """The text that is 1 in the program's code if a place, a variable or a field that is read through one, keeps
+        what it has while a node runs, and 0 if it may not. "" if it can't be 1."""
+        found: set[tuple] = set()
+        if self.reached is None or not intervals.lasts(self, place, intervals.assigned_locals(core, self.types), set()):
+            return ""
+        names = effects.path(self.types, place)
+        for node in flow_analysis.every(core):
+            made = effects.sets(self, node)
+            if made is None or made & names:
+                return ""
+            found |= self.reached.get(node, set())
+        self.asks.add(text := effect_graph.asking(names, found))
+        return f"\1{text}\1"
+
+    def hold_temp(self, type_name: str, text: str, retain: bool, stays: str = "") -> str:
+        """Keeps an object expression alive in a statement temporary until the statement ends, unless its place does."""
         self.temporaries += 1
         number = str(self.temporaries)
         self.statements[-1][0].append(self.type(type_name, "temporary", "", number))
         self.statements[-1][1].append(self.type(type_name, "releaseTemporary", "", number))
-        return self.type(type_name, "storeTemporary", self.type(type_name, "retain", text) if retain else text, number)
+        kept = self.type(type_name, "storeTemporary", self.type(type_name, "retain", text) if retain else text, number)
+        return self.fill(self.handler_emit().named["choice"], check=stays, expr=text, ret=kept) if stays else kept
 
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
