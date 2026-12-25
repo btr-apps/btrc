@@ -335,6 +335,10 @@ class Stages(Annotations, Constants, Run):
     # Checking and code generation
 
     def check(self, path: str, label: str, n: int, *types: str):
+        if types:  # Every user of an instance needs the declaration to have passed for all types.
+            [generic] = yield [(*self.on, "check", path, label, n)]
+            if not generic or generic["diagnostics"]:
+                return None
         declaration, module, healthy = yield [("declaration", path, label, n), ("module", path), ("healthy", path)]
         if declaration is None or module is None or not healthy:
             return None
