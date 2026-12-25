@@ -31,7 +31,9 @@ def held(node: Core, types):
     if value is None or not function.get("fixed"):
         return None
     value = unwrap_expr(value)
-    return value if function in types[value.type].functions.get(function["name"].rpartition(".")[2], ()) else None
+    # A call made direct through an interface marks the method as an entry in the object's table.
+    kind = types[value.type]
+    return value if kind.module == function["module"] and kind.word == function["name"].rpartition(".")[0] else None
 
 
 @contextmanager
