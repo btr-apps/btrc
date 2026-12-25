@@ -1,76 +1,105 @@
-//! TokenTable: the tokens of the scripting language, its keywords, and what each token means to the parser.
+//! TokenTable: the tokens of the scripting language, how they are written, and how strongly operators bind.
 
 import Library.Scripting.OpcodeTable;
 
 /// Lexical token kinds for the scripting language.
 enum ScriptTokenKind : i32 { Eof = 0, IntLit = 1, FloatLit = 2, StringLit = 3, Ident = 4, KwLet = 10, KwVar = 11, KwFn = 12, KwIf = 13, KwElse = 14, KwWhile = 15, KwFor = 16, KwIn = 17, KwReturn = 18, KwBreak = 19, KwContinue = 20, KwTry = 21, KwCatch = 22, KwThrow = 23, KwTrue = 24, KwFalse = 25, KwNull = 26, LParen = 30, RParen = 31, LBrace = 32, RBrace = 33, LBracket = 34, RBracket = 35, Comma = 36, Dot = 37, Colon = 38, Semicolon = 39, Question = 40, Arrow = 41, Assign = 50, PlusAssign = 51, MinusAssign = 52, StarAssign = 53, SlashAssign = 54, Or = 60, And = 61, EqEq = 62, BangEq = 63, Lt = 64, LtEq = 65, Gt = 66, GtEq = 67, Plus = 68, Minus = 69, Star = 70, Slash = 71, Percent = 72, Bang = 73 }
 
-/// What a statement is that starts with a token.
-enum ScriptStmtKind : u8 { VarDecl, FnDecl, If, While, For, Try, Return, Throw, Break, Continue, Block, Empty, Expr }
-
-/// What an expression is that starts with a token.
-enum ScriptPrefixKind : u8 { IntLit, FloatLit, StringLit, TrueLit, FalseLit, NullLit, Neg, Not, Ident, GroupOrLambda, FnExpr, ListLit, MapLit, Unexpected }
-
-/// What a token does after an expression.
-enum ScriptInfixKind : u8 { Call, Index, Prop, And, Or, Ternary, Binary, Unsupported }
-
-/// The keyword that `word` is, or `null`.
-@noThrow ScriptTokenKind? lookupKeyword(string word) {
-	if (word == "let") {
-		return ScriptTokenKind.KwLet;
+/// The keyword that `word` is, or an identifier.
+@noThrow ScriptTokenKind wordKind(string word) {
+	switch (word) {
+		case "let":
+			return ScriptTokenKind.KwLet;
+		case "var":
+			return ScriptTokenKind.KwVar;
+		case "fn":
+			return ScriptTokenKind.KwFn;
+		case "if":
+			return ScriptTokenKind.KwIf;
+		case "else":
+			return ScriptTokenKind.KwElse;
+		case "while":
+			return ScriptTokenKind.KwWhile;
+		case "for":
+			return ScriptTokenKind.KwFor;
+		case "in":
+			return ScriptTokenKind.KwIn;
+		case "return":
+			return ScriptTokenKind.KwReturn;
+		case "break":
+			return ScriptTokenKind.KwBreak;
+		case "continue":
+			return ScriptTokenKind.KwContinue;
+		case "try":
+			return ScriptTokenKind.KwTry;
+		case "catch":
+			return ScriptTokenKind.KwCatch;
+		case "throw":
+			return ScriptTokenKind.KwThrow;
+		case "true":
+			return ScriptTokenKind.KwTrue;
+		case "false":
+			return ScriptTokenKind.KwFalse;
+		case "null":
+			return ScriptTokenKind.KwNull;
+		default:
+			return ScriptTokenKind.Ident;
 	}
-	if (word == "var") {
-		return ScriptTokenKind.KwVar;
-	}
-	if (word == "fn") {
-		return ScriptTokenKind.KwFn;
-	}
-	if (word == "if") {
-		return ScriptTokenKind.KwIf;
-	}
-	if (word == "else") {
-		return ScriptTokenKind.KwElse;
-	}
-	if (word == "while") {
-		return ScriptTokenKind.KwWhile;
-	}
-	if (word == "for") {
-		return ScriptTokenKind.KwFor;
-	}
-	if (word == "in") {
-		return ScriptTokenKind.KwIn;
-	}
-	if (word == "return") {
-		return ScriptTokenKind.KwReturn;
-	}
-	if (word == "break") {
-		return ScriptTokenKind.KwBreak;
-	}
-	if (word == "continue") {
-		return ScriptTokenKind.KwContinue;
-	}
-	if (word == "try") {
-		return ScriptTokenKind.KwTry;
-	}
-	if (word == "catch") {
-		return ScriptTokenKind.KwCatch;
-	}
-	if (word == "throw") {
-		return ScriptTokenKind.KwThrow;
-	}
-	if (word == "true") {
-		return ScriptTokenKind.KwTrue;
-	}
-	if (word == "false") {
-		return ScriptTokenKind.KwFalse;
-	}
-	if (word == "null") {
-		return ScriptTokenKind.KwNull;
-	}
-	return null;
 }
 
-/// How a token is written, for an error text.
+/// The operator or bracket that starts with `first`, if `second` is the byte after that. `null` if there is none.
+@noThrow ScriptTokenKind? symbolKind(u8 first, u8 second) {
+	switch (first) {
+		case '(':
+			return ScriptTokenKind.LParen;
+		case ')':
+			return ScriptTokenKind.RParen;
+		case '{':
+			return ScriptTokenKind.LBrace;
+		case '}':
+			return ScriptTokenKind.RBrace;
+		case '[':
+			return ScriptTokenKind.LBracket;
+		case ']':
+			return ScriptTokenKind.RBracket;
+		case ',':
+			return ScriptTokenKind.Comma;
+		case '.':
+			return ScriptTokenKind.Dot;
+		case ':':
+			return ScriptTokenKind.Colon;
+		case ';':
+			return ScriptTokenKind.Semicolon;
+		case '?':
+			return ScriptTokenKind.Question;
+		case '%':
+			return ScriptTokenKind.Percent;
+		case '+':
+			return second == '=' ? ScriptTokenKind.PlusAssign : ScriptTokenKind.Plus;
+		case '-':
+			return second == '=' ? ScriptTokenKind.MinusAssign : ScriptTokenKind.Minus;
+		case '*':
+			return second == '=' ? ScriptTokenKind.StarAssign : ScriptTokenKind.Star;
+		case '/':
+			return second == '=' ? ScriptTokenKind.SlashAssign : ScriptTokenKind.Slash;
+		case '!':
+			return second == '=' ? ScriptTokenKind.BangEq : ScriptTokenKind.Bang;
+		case '<':
+			return second == '=' ? ScriptTokenKind.LtEq : ScriptTokenKind.Lt;
+		case '>':
+			return second == '=' ? ScriptTokenKind.GtEq : ScriptTokenKind.Gt;
+		case '=':
+			return second == '=' ? ScriptTokenKind.EqEq : (second == '>' ? ScriptTokenKind.Arrow : ScriptTokenKind.Assign);
+		case '&':
+			return second == '&' ? ScriptTokenKind.And : null;
+		case '|':
+			return second == '|' ? ScriptTokenKind.Or : null;
+		default:
+			return null;
+	}
+}
+
+/// How a token is written. One that can be any number, text or name has a word for errors.
 @noThrow string tokenLabel(ScriptTokenKind kind) {
 	switch (kind) {
 		case ScriptTokenKind.Eof:
@@ -182,166 +211,65 @@ enum ScriptInfixKind : u8 { Call, Index, Prop, And, Or, Ternary, Binary, Unsuppo
 	}
 }
 
-/// What a token means to the parser. What isn't said of a token is what it doesn't do.
-struct TokenSyntax {
-	/// How strongly the token binds to the expression before it: `0` if it can't follow one, `1` for the weakest.
-	i64 precedence = 0;
-	/// Whether `a token b token c` means `a token (b token c)`.
-	bool rightToLeft = false;
-	bool assigns = false;
-	ScriptStmtKind statement = ScriptStmtKind.Expr;
-	ScriptPrefixKind prefix = ScriptPrefixKind.Unexpected;
-	ScriptInfixKind infix = ScriptInfixKind.Unsupported;
-	/// The instruction for an operator that takes a value on each side. `&&` and `||` have none, since they may skip
-	/// the value on their right.
+/// How strongly the operators bind that take a value on their right only, or give one to a variable.
+const i64 PRECEDENCE_ASSIGN = 1;
+const i64 PRECEDENCE_UNARY = 9;
+
+/// What a token does after an expression.
+struct ScriptOperator {
+	/// How strongly it binds to the expression before it: 0 if it can't follow one, `PRECEDENCE_ASSIGN` for the weakest.
+	i64 precedence;
+
+	/// The instruction that makes a value of the two on its sides. An assignment like `+=` has one for the new value.
 	ScriptOpcode? opcode = null;
+
+	/// Whether it is `=`, or an operator with `=`.
+	@inline @noThrow bool assigns { get => self.precedence == PRECEDENCE_ASSIGN; }
 }
 
-@realtime TokenSyntax tokenSyntax(ScriptTokenKind kind) {
+@noThrow ScriptOperator operatorOf(ScriptTokenKind kind) {
 	switch (kind) {
-		case ScriptTokenKind.Eof:
-			return TokenSyntax();
-		case ScriptTokenKind.IntLit:
-			return TokenSyntax(prefix = ScriptPrefixKind.IntLit);
-		case ScriptTokenKind.FloatLit:
-			return TokenSyntax(prefix = ScriptPrefixKind.FloatLit);
-		case ScriptTokenKind.StringLit:
-			return TokenSyntax(prefix = ScriptPrefixKind.StringLit);
-		case ScriptTokenKind.Ident:
-			return TokenSyntax(prefix = ScriptPrefixKind.Ident);
-		case ScriptTokenKind.KwLet, ScriptTokenKind.KwVar:
-			return TokenSyntax(statement = ScriptStmtKind.VarDecl);
-		case ScriptTokenKind.KwFn:
-			return TokenSyntax(statement = ScriptStmtKind.FnDecl, prefix = ScriptPrefixKind.FnExpr);
-		case ScriptTokenKind.KwIf:
-			return TokenSyntax(statement = ScriptStmtKind.If);
-		case ScriptTokenKind.KwElse:
-			return TokenSyntax();
-		case ScriptTokenKind.KwWhile:
-			return TokenSyntax(statement = ScriptStmtKind.While);
-		case ScriptTokenKind.KwFor:
-			return TokenSyntax(statement = ScriptStmtKind.For);
-		case ScriptTokenKind.KwIn:
-			return TokenSyntax();
-		case ScriptTokenKind.KwReturn:
-			return TokenSyntax(statement = ScriptStmtKind.Return);
-		case ScriptTokenKind.KwBreak:
-			return TokenSyntax(statement = ScriptStmtKind.Break);
-		case ScriptTokenKind.KwContinue:
-			return TokenSyntax(statement = ScriptStmtKind.Continue);
-		case ScriptTokenKind.KwTry:
-			return TokenSyntax(statement = ScriptStmtKind.Try);
-		case ScriptTokenKind.KwCatch:
-			return TokenSyntax();
-		case ScriptTokenKind.KwThrow:
-			return TokenSyntax(statement = ScriptStmtKind.Throw);
-		case ScriptTokenKind.KwTrue:
-			return TokenSyntax(prefix = ScriptPrefixKind.TrueLit);
-		case ScriptTokenKind.KwFalse:
-			return TokenSyntax(prefix = ScriptPrefixKind.FalseLit);
-		case ScriptTokenKind.KwNull:
-			return TokenSyntax(prefix = ScriptPrefixKind.NullLit);
-		case ScriptTokenKind.LParen:
-			return TokenSyntax(precedence = 10, prefix = ScriptPrefixKind.GroupOrLambda, infix = ScriptInfixKind.Call);
-		case ScriptTokenKind.RParen:
-			return TokenSyntax();
-		case ScriptTokenKind.LBrace:
-			return TokenSyntax(statement = ScriptStmtKind.Block, prefix = ScriptPrefixKind.MapLit);
-		case ScriptTokenKind.RBrace:
-			return TokenSyntax();
-		case ScriptTokenKind.LBracket:
-			return TokenSyntax(precedence = 10, prefix = ScriptPrefixKind.ListLit, infix = ScriptInfixKind.Index);
-		case ScriptTokenKind.RBracket, ScriptTokenKind.Comma:
-			return TokenSyntax();
-		case ScriptTokenKind.Dot:
-			return TokenSyntax(precedence = 10, infix = ScriptInfixKind.Prop);
-		case ScriptTokenKind.Colon:
-			return TokenSyntax();
-		case ScriptTokenKind.Semicolon:
-			return TokenSyntax(statement = ScriptStmtKind.Empty);
-		case ScriptTokenKind.Question:
-			return TokenSyntax(precedence = 2, rightToLeft = true, infix = ScriptInfixKind.Ternary);
-		case ScriptTokenKind.Arrow:
-			return TokenSyntax();
 		case ScriptTokenKind.Assign:
-			return TokenSyntax(precedence = 1, rightToLeft = true, assigns = true);
+			return ScriptOperator(PRECEDENCE_ASSIGN);
 		case ScriptTokenKind.PlusAssign:
-			return TokenSyntax(precedence = 1, rightToLeft = true, assigns = true, opcode = ScriptOpcode.Add);
+			return ScriptOperator(PRECEDENCE_ASSIGN, ScriptOpcode.Add);
 		case ScriptTokenKind.MinusAssign:
-			return TokenSyntax(precedence = 1, rightToLeft = true, assigns = true, opcode = ScriptOpcode.Sub);
+			return ScriptOperator(PRECEDENCE_ASSIGN, ScriptOpcode.Sub);
 		case ScriptTokenKind.StarAssign:
-			return TokenSyntax(precedence = 1, rightToLeft = true, assigns = true, opcode = ScriptOpcode.Mul);
+			return ScriptOperator(PRECEDENCE_ASSIGN, ScriptOpcode.Mul);
 		case ScriptTokenKind.SlashAssign:
-			return TokenSyntax(precedence = 1, rightToLeft = true, assigns = true, opcode = ScriptOpcode.Div);
+			return ScriptOperator(PRECEDENCE_ASSIGN, ScriptOpcode.Div);
+		case ScriptTokenKind.Question:
+			return ScriptOperator(2);
 		case ScriptTokenKind.Or:
-			return TokenSyntax(precedence = 3, infix = ScriptInfixKind.Or);
+			return ScriptOperator(3);
 		case ScriptTokenKind.And:
-			return TokenSyntax(precedence = 4, infix = ScriptInfixKind.And);
+			return ScriptOperator(4);
 		case ScriptTokenKind.EqEq:
-			return TokenSyntax(precedence = 5, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Eq);
+			return ScriptOperator(5, ScriptOpcode.Eq);
 		case ScriptTokenKind.BangEq:
-			return TokenSyntax(precedence = 5, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Neq);
+			return ScriptOperator(5, ScriptOpcode.Neq);
 		case ScriptTokenKind.Lt:
-			return TokenSyntax(precedence = 6, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Lt);
+			return ScriptOperator(6, ScriptOpcode.Lt);
 		case ScriptTokenKind.LtEq:
-			return TokenSyntax(precedence = 6, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Le);
+			return ScriptOperator(6, ScriptOpcode.Le);
 		case ScriptTokenKind.Gt:
-			return TokenSyntax(precedence = 6, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Gt);
+			return ScriptOperator(6, ScriptOpcode.Gt);
 		case ScriptTokenKind.GtEq:
-			return TokenSyntax(precedence = 6, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Ge);
+			return ScriptOperator(6, ScriptOpcode.Ge);
 		case ScriptTokenKind.Plus:
-			return TokenSyntax(precedence = 7, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Add);
+			return ScriptOperator(7, ScriptOpcode.Add);
 		case ScriptTokenKind.Minus:
-			return TokenSyntax(precedence = 7, prefix = ScriptPrefixKind.Neg, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Sub);
+			return ScriptOperator(7, ScriptOpcode.Sub);
 		case ScriptTokenKind.Star:
-			return TokenSyntax(precedence = 8, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Mul);
+			return ScriptOperator(8, ScriptOpcode.Mul);
 		case ScriptTokenKind.Slash:
-			return TokenSyntax(precedence = 8, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Div);
+			return ScriptOperator(8, ScriptOpcode.Div);
 		case ScriptTokenKind.Percent:
-			return TokenSyntax(precedence = 8, infix = ScriptInfixKind.Binary, opcode = ScriptOpcode.Mod);
-		case ScriptTokenKind.Bang:
-			return TokenSyntax(prefix = ScriptPrefixKind.Not);
+			return ScriptOperator(8, ScriptOpcode.Mod);
+		case ScriptTokenKind.LParen, ScriptTokenKind.LBracket, ScriptTokenKind.Dot:
+			return ScriptOperator(10);
+		default:
+			return ScriptOperator(0);
 	}
-}
-
-/// How strongly `kind` binds to the expression before it: `0` if it can't follow one, `1` for the weakest.
-@realtime i64 infixPrecedence(ScriptTokenKind kind) {
-	return tokenSyntax(kind).precedence;
-}
-
-/// Whether `a kind b kind c` means `a kind (b kind c)`.
-@realtime bool isRightAssoc(ScriptTokenKind kind) {
-	return tokenSyntax(kind).rightToLeft;
-}
-
-/// Whether `kind` assigns: `=`, or an operator with `=`.
-@realtime bool isAssignToken(ScriptTokenKind kind) {
-	return tokenSyntax(kind).assigns;
-}
-
-/// The opcode of the operator in `+=`, `-=`, `*=` and `/=`, or `null` for any other token.
-@realtime ScriptOpcode? tokenCompoundOpcode(ScriptTokenKind kind) {
-	TokenSyntax syntax = tokenSyntax(kind);
-	return syntax.assigns ? syntax.opcode : null;
-}
-
-/// The opcode of an operator that takes a value on each side, or `null` for any other token.
-@realtime ScriptOpcode? tokenBinaryOpcode(ScriptTokenKind kind) {
-	TokenSyntax syntax = tokenSyntax(kind);
-	return syntax.assigns ? null : syntax.opcode;
-}
-
-/// What a statement is that starts with `kind`.
-@realtime ScriptStmtKind tokenStmtKind(ScriptTokenKind kind) {
-	return tokenSyntax(kind).statement;
-}
-
-/// What an expression is that starts with `kind`.
-@realtime ScriptPrefixKind tokenPrefixKind(ScriptTokenKind kind) {
-	return tokenSyntax(kind).prefix;
-}
-
-/// What `kind` does after an expression.
-@realtime ScriptInfixKind tokenInfixKind(ScriptTokenKind kind) {
-	return tokenSyntax(kind).infix;
 }
