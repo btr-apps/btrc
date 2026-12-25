@@ -7,7 +7,18 @@ the mark. The comment on each mark is what happens today.
 
 import unittest
 
+from test_bindings_tags import Bindings, binding
 from test_language import Case
+
+
+class HandleAccess(Bindings):
+    @unittest.expectedFailure  # E0136 for a handle created, used and closed on the same worker.
+    def test_a_task_can_read_the_address_of_its_own_directory_stream(self):
+        self.assert_prints("true", "OwnFolder", "#include <dirent.h>\n",
+            binding("OwnFolder.Raw", ["opendir"], "posix", '[native.bindings.overrides.opendir]\nstatus = "nullErrno"\n'),
+            'void main() {\n\tvar task = spawn(() => {\n\t\tDirectoryStream stream = opendir(".");\n'
+            "\t\ttry {\n\t\t\treturn stream.rawAddress() != 0;\n\t\t} finally {\n\t\t\tstream.close();\n\t\t}\n"
+            "\t});\n\tConsole.print(task.join());\n}\n")
 
 
 class KnownBugs(Case):
