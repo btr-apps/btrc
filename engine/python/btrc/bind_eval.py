@@ -29,6 +29,10 @@ RANKS = {op: rank for rank, ops in enumerate((
     ("*", "/", "%"))) for op in ops}
 UNDEFINED = "undefined"  # what a division by zero or an overflow gives: C refuses it only where it is evaluated
 NO_VALUE = (None, UNDEFINED)
+# The kinds of integers, each with the most that it holds: i32, u32, i64 and u64, and a `long` or an `unsigned long` of
+# a target that isn't known.
+MOST = {0: 0x7FFFFFFF, 1: 0xFFFFFFFF, 2: 0x7FFFFFFFFFFFFFFF, 3: 0xFFFFFFFFFFFFFFFF, -1: 0x7FFFFFFF, -2: 0xFFFFFFFF}
+CHARACTER = re.compile(r"""\\(?:([0-7]{1,3})|x([0-9A-Fa-f]+)|([nrt\\'"abfv]))|([\x00-\x5B\x5D-\x7F])""")
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
@@ -113,21 +117,16 @@ def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False
 def next_enum_val(val: int, k: int) -> tuple[int, int] | None:
     """Advances an enum value by 1, promoting its arithmetic kind across 32/64-bit boundaries."""
     nv = val + 1
-    if nv > 0xFFFFFFFFFFFFFFFF:
+    if nv > MOST[3]:
         return None
-    if (k == 0 and nv > 0x7FFFFFFF) or (k == 1 and nv > 0xFFFFFFFF) or (k == 2 and nv > 0x7FFFFFFFFFFFFFFF):
-        return nv, (2 if k == 0 else 3)
-    return nv, k
+    return nv, (2 if k == 0 else 3) if k >= 0 and nv > MOST[k] else k
 
 
 def convert_enum_val(val: int, rng: tuple[int, int], is_explicit: bool) -> tuple[int, int] | None:
     """Checks fixed-underlying enum representability (no auto-increment wrap; rejects out-of-range)."""
     lo, hi = rng
-    if not is_explicit:
-        return convert_c_const(val, rng) if lo <= val <= hi else None
-    if lo == 0 and hi > 0:
-        return convert_c_const(val, rng) if -(hi + 1) // 2 <= val <= hi else None
-    return convert_c_const(val, rng) if lo <= val <= hi else None
+    least = -(hi + 1) // 2 if is_explicit and lo == 0 and hi > 0 else lo
+    return convert_c_const(val, rng) if least <= val <= hi else None
 
 
 def enum_underlying_kind(items: list[tuple[str, int]]) -> int | None:
@@ -144,38 +143,16 @@ def parse_char_lit(tok: str, unsigned: bool | None = None) -> int | None:
     """The value of a character constant. One of 128 or more needs to know if the target's `char` is unsigned."""
     if len(tok) < 3 or tok[0] != "'" or tok[-1] != "'":
         return None
-    s, i, vals = tok[1:-1], 0, []
-    while i < len(s):
-        if s[i] == "\\":
-            if i + 1 >= len(s):
-                return None
-            ch = s[i + 1]
-            if ch in CHAR_ESC:
-                vals.append(CHAR_ESC[ch])
-                i += 2
-            elif "0" <= ch <= "7":
-                end = i + 1
-                while end < len(s) and end - (i + 1) < 3 and "0" <= s[end] <= "7":
-                    end += 1
-                if (ov := int(s[i + 1:end], 8)) > 255:
-                    return None
-                vals.append(ov)
-                i = end
-            elif ch == "x":
-                end = i + 2
-                while end < len(s) and s[end] in "0123456789abcdefABCDEF":
-                    end += 1
-                if end == i + 2 or (hv := int(s[i + 2:end], 16)) > 255:
-                    return None
-                vals.append(hv)
-                i = end
-            else:
-                return None
-        else:
-            if (o := ord(s[i])) > 127:
-                return None
-            vals.append(o)
-            i += 1
+    vals, end = [], 1
+    while end < len(tok) - 1:
+        if (found := CHARACTER.match(tok, end, len(tok) - 1)) is None:
+            return None
+        octal, digits, escape, plain = found.groups()
+        vals.append(int(octal, 8) if octal else int(digits, 16) if digits else CHAR_ESC[escape] if escape
+                    else ord(plain))
+        end = found.end()
+    if any(value > 255 for value in vals):
+        return None
     if len(vals) == 1 and vals[0] >= 128:
         return None if unsigned is None else vals[0] - (0 if unsigned else 256)
     if not 1 <= len(vals) <= 4:
@@ -198,27 +175,11 @@ def _parse_int_lit(tok: str, ul_w: int = -1, char_unsigned: bool | None = None) 
         v = int(digits, 8) if is_oct else int(digits, 0)
     except ValueError:
         return None
-    if v > 0xFFFFFFFFFFFFFFFF:
-        return None
-    if "u" in suf:
-        if "ll" in suf or v > 0xFFFFFFFF:
-            return v, 3
-        return (v, 3 if ul_w == 64 else (1 if ul_w == 32 else -2)) if "l" in suf else (v, 1)
-    if not is_nondec and v > 0x7FFFFFFFFFFFFFFF:
-        return None
-    if "ll" in suf:
-        return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
-    if "l" in suf:
-        if v > 0xFFFFFFFF:
-            return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
-        if v > 0x7FFFFFFF:
-            return v, (2 if ul_w == 64 or not is_nondec else (1 if ul_w == 32 else -2))
-        return v, (2 if ul_w == 64 else (0 if ul_w == 32 else -1))
-    if v <= 0x7FFFFFFF:
-        return v, 0
-    if v <= 0xFFFFFFFF:
-        return v, (1 if is_nondec else 2)
-    return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
+    long = {64: (2, 3), 32: (0, 1)}.get(ul_w, (-1, -2))
+    signed, unsigned = (2, 3) if "ll" in suf else long if "l" in suf else (0, 1)
+    # The first type of a list that holds the number, where a decimal one without a `u` is never unsigned.
+    kinds = (unsigned, 3) if "u" in suf else (signed, unsigned, 2, 3) if is_nondec else (signed, 2)
+    return next(((v, kind) for kind in kinds if v <= MOST[kind]), None)
 
 
 def _uac(lk: int, rk: int) -> int:
