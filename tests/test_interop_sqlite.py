@@ -6,10 +6,10 @@ from __future__ import annotations
 import os
 import subprocess
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import manifests
+import native_sdks
 from native_macos import live_macos
 from test_interop_safety import ROOT, Interop
 
@@ -113,7 +113,6 @@ class LikeSqlite(Interop):
 class Sqlite(Interop):
     """The Mac's sqlite3. This is all that its author writes: which functions, and what the header doesn't say of them."""
 
-    SDK = Path("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")  # that of `nix develop` has no sqlite3.h
     MANIFEST = """
 [[native.libraries]]
 system = "sqlite3"
@@ -225,14 +224,14 @@ void main() {
 
     @live_macos
     def test_open_exec_prepare_bind_step_and_read(self):
-        if not (self.SDK / "usr" / "include" / "sqlite3.h").is_file():
-            self.skipTest(f"no sqlite3.h in {self.SDK}")
+        sdk = native_sdks.apple(self, "macosx")  # that of `nix develop` has no sqlite3.h
+        compiler = native_sdks._script(self.folder / "cc", sdk.compiler)
         package = self.folder / "Notes"
         package.mkdir()
         core = {"Library.Core": manifests.CORE}
         (package / "btrc.toml").write_text(manifests.manifest("Notes", folders=core) + self.MANIFEST)
         (package / "Program.btrc").write_text(self.PROGRAM)
-        with mock.patch.dict(os.environ, SDKROOT=str(self.SDK)):
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.root), BTRC_CC=compiler):
             result = build.build(package, self.folder / "store", language=ROOT / "spec")
         self.assertEqual([], result.diagnostics)
         ran = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60)
