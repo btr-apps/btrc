@@ -291,7 +291,7 @@ import Library.GPU.ShaderModule;
 
 void main() {
 \tGpuDevice dev = GpuDevice.createSoftware(); try {
-\tGpuComputePipeline cp = dev.createComputePipelineFromShader(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
+\tGpuComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
 \tGpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), label = "rp")); try {
 \tGpuTexture rt = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt"); try {
 \t\tGpuCommandEncoder a = dev.createCommandEncoder("compute");
@@ -344,7 +344,7 @@ import Library.GPU.ShaderModule;
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
 \tGpuDevice dev = openNativeDevice(); try {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
 \tGpuBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 \tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 120)); try {
 \t\tfor (i32 i = 0; i < 2; i += 1) {
@@ -377,7 +377,7 @@ import Library.GPU.Formats;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineState;
 import Library.GPU.ReadbackRing;
-import Library.GPU.TilePyramid;
+import Library.GPU.Tile;
 import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
 
@@ -388,24 +388,23 @@ MemoryRange<u8> filled(i64 length, u8 first) {
 }
 
 void buffers(GpuDevice dev) {
-\tUploadRing up = UploadRing.forDevice(dev, 4096, 1024, 2, 8);
-\tReadbackRing back = ReadbackRing.forDevice(dev, 2, 64);
+\tUploadRing up = UploadRing(dev, 4096, 1024);
+\tReadbackRing back = ReadbackRing(dev, 2, 64);
 \tMemoryRange<u8> got = MemoryRange.allocate<u8>(64);
 \tGpuBuffer dst = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("buffers");
-\t\tup.beginFrame();
 \t\tbool sent = up.uploadToBuffer(enc, dst, 16, filled(32, 5));
 \t\ti64 ticket = back.requestCopy(enc, dst, 20, 8, 7) || 0;
-\t\tbool early = back.isReady(ticket, I64_MAX) || back.pollNextReady(I64_MAX, got) != null;
+\t\tbool early = back.isReady(ticket) || back.pollNextReady(got) != null;
 \t\ti64 fence = dev.queue.submit(enc.finish());
 \t\tup.endFrame(fence);
-\t\tback.submitted(fence);
-\t\tbool tooSoon = back.isReady(ticket, fence - 1);
+\t\tback.endFrame(fence);
+\t\tbool unknown = back.isReady(ticket + 256);
 \t\tdev.queue.waitFor(fence);
-\t\tvar (gotTicket, tag, len) = back.pollNextReady(dev.queue.completedFence, got) || (0, 0, 0);
-\t\tConsole.print(f"{sent} {early} {tooSoon} {gotTicket == ticket} {tag} {len} {got[0]} {got[7]} {back.activeCount}");
-\t\tup.retireFrame(dev.queue.completedFence);
-\t\tConsole.print(f"{up.usedBytes} bytes in use, {up.buffer != null}");
+\t\tvar (gotTicket, tag, len) = back.pollNextReady(got) || (0, 0, 0);
+\t\tConsole.print(f"{sent} {early} {unknown} {gotTicket == ticket} {tag} {len} {got[0]} {got[7]} {back.activeCount}");
+\t\t// The frame before has given its bytes back, so a whole one fits, and nothing else is in use.
+\t\tConsole.print(f"{up.slice(1024) != null}, {up.usedBytes} bytes in use");
 \t} finally { dst.close(); }
 }
 
@@ -415,32 +414,30 @@ void tiles(GpuDevice dev) {
 \ti64 row = dev.limits.textureRowPitchAlignment;
 \ti64 smallTile = (8 + row - 1) / row * row * 2;
 \ti64 fullTile = (32 + row - 1) / row * row * 8;
-\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, 2); try {
-\tTilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, jobs); try {
+\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, jobs, framesInFlight = 2); try {
 \t\tTileKey a = TileKey(0, 1, 2, 3);
 \t\tTileKey b = TileKey(0, 1, 2, 4);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("tiles");
-\t\tcache.beginFrame();
-\t\tbool low = cache.refineTileSync(a, TileLodState.LowRes, filled(16, 1), enc);
-\t\tbool full = cache.refineTileSync(b, TileLodState.FullRes, filled(256, 9), enc);
-\t\tbool noRoom = cache.refineTileSync(a, TileLodState.FullRes, filled(256, 2), enc);
+\t\tbool low = store.put(enc, a, TileLodState.LowRes, filled(16, 1));
+\t\tbool full = store.put(enc, b, TileLodState.FullRes, filled(256, 9));
+\t\tbool noRoom = store.put(enc, a, TileLodState.FullRes, filled(256, 2));
 \t\ti64 fence = dev.queue.submit(enc.finish());
 \t\tstore.endFrame(fence);
 \t\tConsole.print(f"{low} {full} {noRoom}");
-\t\tTileEntry? ta = cache.tile(a);
-\t\tTileEntry? tb = cache.tile(b);
+\t\tTileEntry? ta = store.tile(a);
+\t\tTileEntry? tb = store.tile(b);
 \t\tif (ta != null && tb != null) {
-\t\t\tMemoryRange<u8> pa = store.texture.readMipBytes(ta.mipLevel, i32(ta.slotIndex));
-\t\t\tMemoryRange<u8> pb = store.texture.readMipBytes(tb.mipLevel, i32(tb.slotIndex));
+\t\t\tMemoryRange<u8> pa = store.texture.readMipBytes(ta.mipLevel, ta.layer);
+\t\t\tMemoryRange<u8> pb = store.texture.readMipBytes(tb.mipLevel, tb.layer);
 \t\t\ti64 pitch = pb.length / 8;
-\t\t\tConsole.print(f"mip {ta.mipLevel} {pa[0]} {pa[7]}, mip {tb.mipLevel} {pb[0]} {pb[pitch * 7 + 31]}, {ta.pixels.length} and {tb.pixels.length} bytes on the CPU, {tb.byteSize} for the budget");
+\t\t\tConsole.print(f"mip {ta.mipLevel} {pa[0]} {pa[7]}, mip {tb.mipLevel} {pb[0]} {pb[pitch * 7 + 31]}, {store.tileBytes(ta.mipLevel)} and {store.tileBytes(tb.mipLevel)} bytes");
 \t\t}
 \t\t// A later frame has room again once the GPU has finished the first.
 \t\tdev.queue.waitFor(fence);
 \t\tGpuCommandEncoder next = dev.createCommandEncoder("next");
-\t\tConsole.print(cache.refineTileSync(a, TileLodState.FullRes, filled(256, 2), next));
+\t\tConsole.print(store.put(next, a, TileLodState.FullRes, filled(256, 2)));
 \t\tstore.endFrame(dev.queue.submit(next.finish()));
-\t} finally { cache.close(); } } finally { store.close(); }
+\t} finally { store.close(); }
 }
 
 void main() {
@@ -452,9 +449,9 @@ void main() {
 """
 GPU_MEMORY_LINES = [
     "true false false true 7 8 9 16 0",
-    "0 bytes in use, true",
+    "true, 1024 bytes in use",
     "true true false",
-    "mip 2 1 8, mip 0 9 8, 0 and 0 bytes on the CPU, 256 for the budget",
+    "mip 2 1 8, mip 0 9 8, 16 and 256 bytes",
     "true",
 ]
 
@@ -468,7 +465,7 @@ import Library.GPU.ShaderModule;
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
 \tGpuDevice dev = openNativeDevice(); try {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
 \tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
 \tGpuBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
 \t\tGpuCommandEncoder copy = dev.createCommandEncoder("copy");
@@ -521,7 +518,7 @@ void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline
 
 /// Uploads, computes, draws if there are shaders for it, copies, and presents if there is a `chain`.
 i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, GpuTexture? depth, IGpuSwapchain? chain, i64 readings) {
-\tGpuComputePipeline mix = dev.createComputePipelineFromShader(compute, "count"); try {
+\tGpuComputePipeline mix = dev.createComputePipeline(compute, "count"); try {
 \tGpuBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
 \tGpuBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
 \t\tMemoryRange<u8> bytes = MemoryRange.allocate<u8>(96);
@@ -579,7 +576,7 @@ i64 onSoftware() {
 \tsw.registerVertexShader("vert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 16); });
 \tsw.registerPixelShader("frag", (SoftwareFragmentInput inp) => { inp.emit(inp.readBufferF32x4(0, 0)); });
 \tsw.registerComputeShader("mix", (SoftwareComputeContext c) => { c.writeBufferU32(1, i64(c.globalIdX) * 4, c.readBufferU32(0, i64(c.globalIdX) * 4) * 3 + c.readBufferU32(2, 0)); });
-\tGpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits())); try {
+\tGpuDevice dev = GpuDevice.create(sw, GpuLimits()); try {
 \t\treturn countDrawnFrames(dev, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64), ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel), 3);
 \t} finally { dev.close(); }
 }
@@ -709,11 +706,11 @@ class GpuXplatTests(unittest.TestCase):
             "\tbool hasWeb = isBackendAvailable(GpuBackendKind.WebGPU);\n"
             "\tbool hasSw = isBackendAvailable(GpuBackendKind.Software);\n"
             "\tGpuDevice hw = openNativeDevice();\n"
-            "\tGpuBackendKind hwKind = hw.backend.kind;\n"
+            "\tGpuBackendKind hwKind = hw.adapterInfo.kind;\n"
             "\tbool hwIsSw = hw.adapterInfo.isSoftware;\n"
             "\thw.close();\n"
             "\tGpuDevice sw = createForBackend(GpuBackendKind.Software);\n"
-            "\tGpuBackendKind swKind = sw.backend.kind;\n"
+            "\tGpuBackendKind swKind = sw.adapterInfo.kind;\n"
             "\tsw.close();\n"
             "\tbool valEq = (GpuLimits() == GpuLimits())\n"
             "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"

@@ -8,6 +8,7 @@ import Library.GPU.D3d12Objects;
 import Library.GPU.D3d12Render;
 import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Sync;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameRing;
@@ -111,7 +112,7 @@ class D3d12SwapchainState {
 		DxgiChain? chain = window != 0 ? createDxgiChain(d3d, desc, mode, window) : null;
 		f64 rateHz = desc.rateOrDisplay(window != 0 ? desktopRefreshRate() : null);
 		// Shaders can't read the buffers of a window.
-		FrameRing ring = FrameRing(resources, desc, rateHz, d3d.submits.finishTimes, window == 0 ? SWAPCHAIN_TEXTURE_USAGE : GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_RENDER_TARGET, presentMode = mode);
+		FrameRing ring = FrameRing(resources, desc, rateHz, d3d.submits.finishTimes, window == 0 ? SWAPCHAIN_TEXTURE_USAGE : TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, presentMode = mode);
 		D3d12SwapchainState state = D3d12SwapchainState(d3d, ring);
 		state.chain = chain;
 		try {
@@ -176,7 +177,7 @@ class D3d12SwapchainState {
 	/// Gets the back buffers, and makes the frames' textures at their size. Each gets its buffer when the frame is
 	/// acquired.
 	private void loadBuffers(D3d12Objects d3d, DxgiChain chain) {
-		GpuTextureDesc texture = GpuTextureDesc(self.width, self.height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		GpuTextureDesc texture = GpuTextureDesc(self.width, self.height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(self.width, self.height, 1, 1, self.ring.format, D3D12_ROW_PITCH_ALIGNMENT, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
 			d3d.entries.textures[frame.textureId] = D3d12TextureEntry(null, null, texture, mips);
@@ -426,7 +427,7 @@ DxgiChain createDxgiChain(D3d12Objects d3d, SwapchainDesc desc, GpuPresentMode m
 }
 
 /// A Direct3D 12 swapchain, which has to be closed before its backend's window goes away.
-public class D3d12Swapchain implements IGpuSwapchain {
+class D3d12Swapchain implements IGpuSwapchain {
 	D3d12SwapchainState state;
 
 	D3d12Swapchain(D3d12SwapchainState state) {

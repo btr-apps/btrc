@@ -133,9 +133,7 @@ class GpuCommandCheck {
 				self.beginRenderPass(cmdBuf.passDescAt(index));
 			case GpuCommand.BeginComputePass:
 				self.beginPass();
-			case GpuCommand.EndRenderPass:
-				self.draws.setPipeline(null);
-			case GpuCommand.EndComputePass:
+			case GpuCommand.EndRenderPass, GpuCommand.EndComputePass:
 				self.draws.setPipeline(null);
 			case GpuCommand.SetRenderPipeline(id):
 				self.setRenderPipeline(id);
@@ -256,7 +254,7 @@ class GpuCommandCheck {
 	}
 
 	private GpuTextureFacts attachment(Handle<GpuTexture> id, i32 mip, i32 layer, string what) {
-		GpuTextureFacts facts = self.table.usedTexture(id, what, GPU_TEXTURE_USAGE_RENDER_TARGET, "RENDER_TARGET");
+		GpuTextureFacts facts = self.table.usedTexture(id, what, TEXTURE_USAGE_RENDER_TARGET, "RENDER_TARGET");
 		requireSubresource(facts, mip, layer);
 		i32 width = textureMipExtent(facts.width, mip);
 		i32 height = textureMipExtent(facts.height, mip);
@@ -276,7 +274,7 @@ class GpuCommandCheck {
 		if (source.sampleCount == 1) {
 			throw InvalidArgumentError("a color attachment with one sample has nothing to resolve");
 		}
-		GpuTextureFacts facts = self.table.usedTexture(color.resolveTargetId, what, GPU_TEXTURE_USAGE_RENDER_TARGET, "RENDER_TARGET");
+		GpuTextureFacts facts = self.table.usedTexture(color.resolveTargetId, what, TEXTURE_USAGE_RENDER_TARGET, "RENDER_TARGET");
 		requireSubresource(facts, color.resolveMipLevel, color.resolveArrayLayer);
 		if (facts.sampleCount != 1) {
 			throw InvalidArgumentError(f"the resolve target has {facts.sampleCount} samples, and needs one");
@@ -341,8 +339,8 @@ class GpuCommandCheck {
 	// Copies
 
 	private void copyBuffer(Handle<GpuBuffer> src, i64 srcOffset, Handle<GpuBuffer> dst, i64 dstOffset, i64 count) {
-		GpuBufferFacts from = self.table.usedBuffer(src, "the copy's source", GPU_BUFFER_USAGE_COPY_SRC, "COPY_SRC");
-		GpuBufferFacts to = self.table.usedBuffer(dst, "the copy's destination", GPU_BUFFER_USAGE_COPY_DST, "COPY_DST");
+		GpuBufferFacts from = self.table.usedBuffer(src, "the copy's source", BUFFER_USAGE_COPY_SRC, "COPY_SRC");
+		GpuBufferFacts to = self.table.usedBuffer(dst, "the copy's destination", BUFFER_USAGE_COPY_DST, "COPY_DST");
 		requireByteRange(srcOffset, count, from.byteLength);
 		requireByteRange(dstOffset, count, to.byteLength);
 		if (src == dst && srcOffset < dstOffset + count && dstOffset < srcOffset + count) {
@@ -351,8 +349,8 @@ class GpuCommandCheck {
 	}
 
 	private void copyRows(BufferRows rows, TextureRegion region, bool upload) {
-		GpuBufferFacts bytes = self.table.usedBuffer(rows.buffer, "the copy's buffer", upload ? GPU_BUFFER_USAGE_COPY_SRC : GPU_BUFFER_USAGE_COPY_DST, upload ? "COPY_SRC" : "COPY_DST");
-		GpuTextureFacts facts = self.table.usedTexture(region.texture, "the copy's texture", upload ? GPU_TEXTURE_USAGE_COPY_DST : GPU_TEXTURE_USAGE_COPY_SRC, upload ? "COPY_DST" : "COPY_SRC");
+		GpuBufferFacts bytes = self.table.usedBuffer(rows.buffer, "the copy's buffer", upload ? BUFFER_USAGE_COPY_SRC : BUFFER_USAGE_COPY_DST, upload ? "COPY_SRC" : "COPY_DST");
+		GpuTextureFacts facts = self.table.usedTexture(region.texture, "the copy's texture", upload ? TEXTURE_USAGE_COPY_DST : TEXTURE_USAGE_COPY_SRC, upload ? "COPY_DST" : "COPY_SRC");
 		requireSubresource(facts, region.mipLevel, region.layer);
 		region.requireInside(facts.width, facts.height);
 		if (facts.sampleCount != 1) {
@@ -377,8 +375,8 @@ class GpuCommandCheck {
 	}
 
 	private void copyTexture(TextureRegion from, TextureRegion to) {
-		GpuTextureFacts source = self.table.usedTexture(from.texture, "the copy's source", GPU_TEXTURE_USAGE_COPY_SRC, "COPY_SRC");
-		GpuTextureFacts target = self.table.usedTexture(to.texture, "the copy's destination", GPU_TEXTURE_USAGE_COPY_DST, "COPY_DST");
+		GpuTextureFacts source = self.table.usedTexture(from.texture, "the copy's source", TEXTURE_USAGE_COPY_SRC, "COPY_SRC");
+		GpuTextureFacts target = self.table.usedTexture(to.texture, "the copy's destination", TEXTURE_USAGE_COPY_DST, "COPY_DST");
 		requireSubresource(source, from.mipLevel, from.layer);
 		requireSubresource(target, to.mipLevel, to.layer);
 		from.requireInside(source.width, source.height);

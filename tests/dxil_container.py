@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import re
+import struct
 from typing import NamedTuple
-
-from btrc import bitstream
 
 PARTS = ["SFI0", "ISG1", "OSG1", "PSV0", "DXIL"]
 STAGES = {0: "ps", 1: "vs", 5: "cs"}
@@ -215,12 +215,40 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
             "resources": [(*each, each[2]) for each in resources]}
 
 
+def md5_of_blocks(data: bytes) -> bytes:
+    """What RFC 1321 makes of blocks of 64 bytes that have their padding already."""
+    turned = lambda value, by: (value << by | value >> 32 - by) & 0xFFFFFFFF
+    state = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476]
+    for block in struct.iter_unpack("<16I", data):
+        a, b, c, d = state
+        for i in range(64):
+            mixed, at = ((b & c | ~b & d, i), (d & b | ~d & c, 5 * i + 1), (b ^ c ^ d, 3 * i + 5), (c ^ (b | ~d), 7 * i))[i // 16]
+            by = ((7, 12, 17, 22), (5, 9, 14, 20), (4, 11, 16, 23), (6, 10, 15, 21))[i // 16][i % 4]
+            added = a + mixed + int(abs(math.sin(i + 1)) * 2 ** 32) + block[at % 16] & 0xFFFFFFFF
+            a, b, c, d = d, b + turned(added, by) & 0xFFFFFFFF, b, c
+        state = [old + new & 0xFFFFFFFF for old, new in zip(state, (a, b, c, d))]
+    return struct.pack("<4I", *state)
+
+
+def digest(data: bytes) -> bytes:
+    """The MD5 digest of a container, whose padding isn't the one of RFC 1321: the number of bits is the first word of the
+    last block, and what comes last is a quarter of it with the lowest bit set."""
+    size, rest = 8 * len(data), len(data) % 64
+    whole, left = data[:len(data) - rest], data[len(data) - rest:]
+    count, last = size.to_bytes(4, "little"), (size >> 2 | 1).to_bytes(4, "little")
+    if rest < 56:
+        blocks = whole + (count + left + b"\x80").ljust(60, b"\0") + last
+    else:
+        blocks = whole + (left + b"\x80").ljust(64, b"\0") + count.ljust(60, b"\0") + last
+    return md5_of_blocks(blocks)
+
+
 def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict:
     """Checks a container: its digest, its five parts in the order and at the offsets that the validator computes, and
     that the signatures, the pipeline's part, the header and the bitcode say the same about the shader, whose groups
     have `threads` if it computes."""
     assert data[:4] == b"DXBC", "missing DXBC magic"
-    assert data[4:20] == bitstream.md5_digest(data[20:], "framed"), "DXBC MD5 checksum mismatch"
+    assert data[4:20] == digest(data[20:]), "DXBC MD5 checksum mismatch"
     version, total, count = words(data[20:32])
     assert version == 1 and total == len(data) and count == len(PARTS)
     parts, end = {}, 32 + 4 * count

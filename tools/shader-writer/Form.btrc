@@ -1,0 +1,175 @@
+//! Form: what a module's text is made of, and what its forms stand for.
+
+import Library.Core.Bytes.ASCII;
+
+enum FormKind { Atom, List, Parts, Variable, Cell, Memory, Nothing }
+
+/// One of the `size` scalars in the slot of an array: number `n`, counted from `at`.
+class Cell {
+	const string row;
+	const string type;
+	const i64 size;
+	const i64 n;
+	const string at;
+
+	Cell(string row, string type, i64 size, i64 n, string at = "") {
+		self.row = row;
+		self.type = type;
+		self.size = size;
+		self.n = n;
+		self.at = at;
+	}
+
+	/// The same for cells that are the same place.
+	string key { get => f"{self.row} {self.type} {self.size} {self.n} {self.at}"; }
+}
+
+/// A value in a buffer, `offset` bytes after `base`, or the whole buffer while it has no base.
+class Memory {
+	const string kind;
+	const string type;
+	const string handle;
+	const string? base;
+	const i64 offset;
+
+	Memory(string kind, string type, string handle, string? base = null, i64 offset = 0) {
+		self.kind = kind;
+		self.type = type;
+		self.handle = handle;
+		self.base = base;
+		self.offset = offset;
+	}
+
+	bool isAt(Memory other) {
+		return self.kind == other.kind && self.type == other.type && self.handle == other.handle && self.base == other.base && self.offset == other.offset;
+	}
+}
+
+/// A form of the text: an atom, or a list of forms. What a form stands for is one too, so that a macro can put a value where
+/// its argument was: an atom, the parts of a value of a type that has some, or the place of a variable or of a value in memory.
+class Form {
+	const FormKind kind;
+	/// An atom's.
+	const string text;
+	/// Whether a macro can put something in here.
+	const bool isOpen;
+	private const Vector<Form>? ownItems;
+	private const Cell? ownCell;
+	private const Memory? ownMemory;
+	private const Form? ownSlots;
+
+	Form(FormKind kind, string text = "", Vector<Form>? items = null, bool isOpen = false, Cell? cell = null, Memory? memory = null, Form? slots = null) {
+		self.kind = kind;
+		self.text = text;
+		self.ownItems = items;
+		self.isOpen = isOpen;
+		self.ownCell = cell;
+		self.ownMemory = memory;
+		self.ownSlots = slots;
+	}
+
+	static Form atom(string text) {
+		return Form(FormKind.Atom, text = text, isOpen = text.startsWith("*") || text.contains("$"));
+	}
+
+	static Form list(Vector<Form> items) {
+		bool open = false;
+		for each in items {
+			open = open || each.isOpen;
+		}
+		return Form(FormKind.List, items = items, isOpen = open);
+	}
+
+	/// The list of a word and atoms: `(load %pointer %type)`.
+	static Form words(Vector<string> words) {
+		return Form.list(words.map((string word) => Form.atom(word)));
+	}
+
+	static Form parts(Vector<Form> parts) {
+		return Form(FormKind.Parts, items = parts);
+	}
+
+	/// The place of a variable: one slot for each scalar, nested like the parts of its type.
+	static Form variable(Form slots) {
+		return Form(FormKind.Variable, slots = slots);
+	}
+
+	static Form cell(Cell cell) {
+		return Form(FormKind.Cell, cell = cell);
+	}
+
+	static Form memory(Memory memory) {
+		return Form(FormKind.Memory, memory = memory);
+	}
+
+	static Form none() {
+		return Form(FormKind.Nothing);
+	}
+
+	bool isAtom { get => self.kind == FormKind.Atom; }
+	bool isList { get => self.kind == FormKind.List; }
+	bool isNothing { get => self.kind == FormKind.Nothing; }
+	/// A list's forms, or a value's parts.
+	Vector<Form> items { get => self.ownItems || []; }
+	Cell? asCell { get => self.ownCell; }
+	Memory? asMemory { get => self.ownMemory; }
+	/// The slots of a variable.
+	Form? slots { get => self.ownSlots; }
+
+	/// The word that a list begins with, or nothing.
+	string head { get => self.isList && !self.items.isEmpty ? self.items[0].text : ""; }
+
+	/// An item of a list, which it has to have.
+	Form item(i64 n) {
+		Vector<Form> items = self.items;
+		if (n >= items.length) {
+			throw FormatError(f"'{self.head}' needs {n} operands or more, and one has {items.length - 1}");
+		}
+		return items[n];
+	}
+
+	/// The text of an item that is an atom.
+	string word(i64 n) {
+		return self.item(n).text;
+	}
+
+	/// The scalars of a value, in order.
+	Vector<Form> scalars() {
+		Vector<Form> found = [];
+		self.addScalars(found);
+		return found;
+	}
+
+	private void addScalars(Vector<Form> found) {
+		if (self.kind != FormKind.Parts) {
+			found.push(self);
+			return;
+		}
+		for each in self.items {
+			each.addScalars(found);
+		}
+	}
+}
+
+/// Whether a byte can be in the name of a macro's parameter or in a tag.
+bool isNamePart(u8 byte) {
+	return ASCII.isAlphaNum(byte) || byte == '_';
+}
+
+/// What `make` gives for each scalar of the values, nested as they are. One without parts goes with every part.
+Form byPart(Function<Form(Vector<Form>)> make, Vector<Form> values) {
+	i64 most = -1;
+	for each in values {
+		if (each.kind == FormKind.Parts) {
+			most = Math.max(most, each.items.length);
+		}
+	}
+	if (most < 0) {
+		return make(values);
+	}
+	Vector<Form> made = [];
+	for (i64 i = 0; i < most; i += 1) {
+		made.push(byPart(make, values.map((Form each) => each.kind == FormKind.Parts ? each.items[i] : each)));
+	}
+	return Form.parts(made);
+}

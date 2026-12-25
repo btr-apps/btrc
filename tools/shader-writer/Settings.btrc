@@ -1,0 +1,46 @@
+//! Settings: what a target's `(cfg ...)` says.
+
+import ShaderWriter.Form;
+import ShaderWriter.Literals;
+
+/// The settings of a target, each a name with words, and its templates: `(tpl name (ins code operand ...) ...)` has the
+/// instructions that a jump, a load or a return is written with.
+class Settings {
+	private const Map<string, Vector<string>> words = Map<string, Vector<string>>();
+	private const Map<string, Vector<Form>> templates = Map<string, Vector<Form>>();
+
+	Settings() {}
+
+	void read(Form form) {
+		for each in form.items.slice(1, form.items.length) {
+			if (each.head == "tpl") {
+				self.templates[each.word(1)] = each.items.slice(2, each.items.length);
+			} else {
+				self.words[each.head] = each.items.slice(1, each.items.length).map((Form word) => word.text);
+			}
+		}
+	}
+
+	bool hasTemplate(string name) {
+		return self.templates.has(name);
+	}
+
+	/// The instructions of a template, or none.
+	Vector<Form> template(string name) {
+		return self.templates.get(name) || [];
+	}
+
+	Vector<string> all(string name) {
+		return self.words.get(name) || [];
+	}
+
+	/// The one word of a setting, or nothing.
+	string word(string name) {
+		return self.all(name).first() || "";
+	}
+
+	i64 number(string name, i64 otherwise = 0) {
+		string word = self.word(name);
+		return word.isEmpty ? otherwise : i64(integer(word));
+	}
+}
