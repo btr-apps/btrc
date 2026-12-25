@@ -112,34 +112,34 @@ public class USBDescriptorParser {
 	}
 
 	/// The device descriptor at `offset`.
-	public static USBDeviceDescriptor parseDeviceDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
+	public static USBDeviceDescriptor parseDeviceDescriptor(const MemoryRange<u8> bytes, i64 offset = 0) {
 		USBDeviceDescriptor found = bytes.read<USBDeviceDescriptor>(offset);
 		USBDescriptorParser.check(found.length, found.descriptorType, USBDescriptorType.Device, Bytes.sizeOf<USBDeviceDescriptor>());
 		return found;
 	}
 
 	/// The configuration descriptor at `offset`, without what follows it.
-	public static USBConfigDescriptor parseConfigDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
+	public static USBConfigDescriptor parseConfigDescriptor(const MemoryRange<u8> bytes, i64 offset = 0) {
 		USBConfigDescriptor found = bytes.read<USBConfigDescriptor>(offset);
 		USBDescriptorParser.check(found.length, found.descriptorType, USBDescriptorType.Configuration, Bytes.sizeOf<USBConfigDescriptor>());
 		return found;
 	}
 
-	private static USBInterfaceDescriptor parseInterfaceDescriptor(MemoryRange<u8> bytes, i64 offset) {
+	private static USBInterfaceDescriptor parseInterfaceDescriptor(const MemoryRange<u8> bytes, i64 offset) {
 		USBInterfaceDescriptor found = bytes.read<USBInterfaceDescriptor>(offset);
 		USBDescriptorParser.check(found.length, found.descriptorType, USBDescriptorType.Interface, Bytes.sizeOf<USBInterfaceDescriptor>());
 		return found;
 	}
 
 	/// The endpoint descriptor at `offset`. More bytes can follow its fields, as those of audio devices.
-	public static USBEndpointDescriptor parseEndpointDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
+	public static USBEndpointDescriptor parseEndpointDescriptor(const MemoryRange<u8> bytes, i64 offset = 0) {
 		USBEndpointDescriptor found = bytes.read<USBEndpointDescriptor>(offset);
 		USBDescriptorParser.check(found.length, found.descriptorType, USBDescriptorType.Endpoint, Bytes.sizeOf<USBEndpointDescriptor>());
 		return found;
 	}
 
 	/// Decodes the configuration descriptor trees that follow each other from `offset` to the end of `bytes`.
-	public static Vector<USBConfigurationInfo> parseConfigurationList(MemoryRange<u8> bytes, i64 offset = 0) {
+	public static Vector<USBConfigurationInfo> parseConfigurationList(const MemoryRange<u8> bytes, i64 offset = 0) {
 		Vector<USBConfigurationInfo> configurations = Vector<USBConfigurationInfo>();
 		i64 pos = offset;
 		while (pos < bytes.length) {
@@ -151,7 +151,7 @@ public class USBDescriptorParser {
 	}
 
 	/// Decodes a full USB configuration descriptor tree (config, interfaces, endpoints, skipping class descriptors).
-	public static USBConfigurationInfo parseConfigurationTree(MemoryRange<u8> bytes, i64 offset = 0) {
+	public static USBConfigurationInfo parseConfigurationTree(const MemoryRange<u8> bytes, i64 offset = 0) {
 		USBConfigDescriptor cfg = USBDescriptorParser.parseConfigDescriptor(bytes, offset);
 		i64 totalLen = i64(cfg.totalLength);
 		if (totalLen < i64(cfg.length) || bytes.length - offset < totalLen) {
@@ -212,7 +212,7 @@ public interface IUSBTransport {
 	MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength);
 
 	/// Writes `payload` to an OUT endpoint, returning bytes written.
-	i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload);
+	i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload);
 
 	/// Releases transport resources when the owning `USBDevice` closes.
 	@noThrow void closeTransport();
@@ -317,7 +317,7 @@ public class USBDevice {
 	}
 
 	/// Writes `payload` to an OUT endpoint (`endpointAddress & 0x80 == 0`), returning bytes written.
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		if ((endpointAddress & USB_ENDPOINT_DIR_IN) != 0) {
 			throw InvalidArgumentError("bulkTransferOut requires an OUT endpoint address (bit 7 clear)");

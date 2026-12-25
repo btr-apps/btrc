@@ -267,13 +267,14 @@ class IOKitUSBTransport implements IUSBTransport {
 		return got > 0 ? raw.slice(0, got) : null;
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		IOKitPipe pipe = self.requirePipe(endpointAddress);
 		if (payload.isEmpty) {
 			return 0;
 		}
 		try {
-			IOUSBInterfaceInterface190_WritePipeTO(pipe.owner, pipe.pipeRef, payload, USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
+			// IOKit doesn't promise that it leaves the buffer as it is, so it gets a copy.
+			IOUSBInterfaceInterface190_WritePipeTO(pipe.owner, pipe.pipeRef, payload.clone(), USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
 		} catch (PlatformError e) {
 			IOKitUSBTransport.clearedTimeout(pipe, e);
 			throw e;

@@ -170,9 +170,10 @@ class WinUSBTransport implements IUSBTransport {
 		}
 	}
 
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		WinUSBInterface entry = self.requireEndpoint(endpointAddress);
-		return payload.isEmpty ? 0 : i64(WinUsb_WritePipe(entry.handle, endpointAddress, payload));
+		// WinUSB doesn't promise that it leaves the buffer as it is, so it gets a copy.
+		return payload.isEmpty ? 0 : i64(WinUsb_WritePipe(entry.handle, endpointAddress, payload.clone()));
 	}
 
 	/// Frees the associated interfaces before the first one, and closes the device last.
