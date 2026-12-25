@@ -534,44 +534,36 @@ class RegexCompiler {
 	bool digit = ASCII.isDigit(c);
 	bool letter = ASCII.isAlpha(c);
 	bool visible = c > ' ' && c < 0x7F;
-	if (name == "alnum") {
-		return letter || digit;
+	switch (name) {
+		case "alnum":
+			return letter || digit;
+		case "alpha":
+			return letter;
+		case "ascii":
+			return c < 0x80;
+		case "blank":
+			return c == ' ' || c == '\t';
+		case "cntrl":
+			return c < ' ' || c == 0x7F;
+		case "digit":
+			return digit;
+		case "graph":
+			return visible;
+		case "lower":
+			return letter && c >= 'a';
+		case "print":
+			return visible || c == ' ';
+		case "punct":
+			return visible && !letter && !digit;
+		case "space":
+			return c == ' ' || (c >= '\t' && c <= '\r');
+		case "upper":
+			return letter && c <= 'Z';
+		case "word":
+			return letter || digit || c == '_';
+		case "xdigit":
+			return ASCII.isHexDigit(c);
+		default:
+			return false;
 	}
-	if (name == "alpha") {
-		return letter;
-	}
-	if (name == "ascii") {
-		return c < 0x80;
-	}
-	if (name == "blank") {
-		return c == ' ' || c == '\t';
-	}
-	if (name == "cntrl") {
-		return c < ' ' || c == 0x7F;
-	}
-	if (name == "digit") {
-		return digit;
-	}
-	if (name == "graph") {
-		return visible;
-	}
-	if (name == "lower") {
-		return letter && c >= 'a';
-	}
-	if (name == "print") {
-		return visible || c == ' ';
-	}
-	if (name == "punct") {
-		return visible && !letter && !digit;
-	}
-	if (name == "space") {
-		return c == ' ' || (c >= '\t' && c <= '\r');
-	}
-	if (name == "upper") {
-		return letter && c <= 'Z';
-	}
-	if (name == "word") {
-		return letter || digit || c == '_';
-	}
-	return name == "xdigit" && ASCII.isHexDigit(c);
 }
