@@ -66,7 +66,8 @@ class Tools(unittest.TestCase):
         own = mock.patch.dict(os.environ)
         own.start()
         self.addCleanup(own.stop)
-        os.environ.pop("BTRC_TOOL_STORE", None)  # these tools go into the store above
+        for each in ("BTRC_TOOL_STORE", "BTRC_SHARED_STORE"):  # these tools go into the store above
+            os.environ.pop(each, None)
         self.write("words/btrc.toml", '[package]\nname = "Words"\nstdlib = ["Library.Core"]\n')
         self.words("Hello")
         self.write("greet/btrc.toml", '[package]\nname = "Greet"\nstdlib = ["Library.Core", "Library.System"]\n\n'
