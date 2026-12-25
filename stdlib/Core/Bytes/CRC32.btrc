@@ -113,7 +113,7 @@ public struct CRC32 {
 
 	/// Feeds all bytes of `data` into the checksum. On a processor without carry-less multiplication, CRC-32C takes about six times as
 	/// long as the IEEE checksum.
-	@mut @realtime public void update(MemoryRange<u8> data) {
+	@mut @realtime public void update(const MemoryRange<u8> data) {
 		self.add(data.address, data.length);
 	}
 
@@ -128,7 +128,7 @@ public struct CRC32 {
 	}
 
 	/// The checksum of `data`, all at once. `castagnoli` gives CRC-32C.
-	@realtime public static u32 compute(MemoryRange<u8> data, bool castagnoli = false) {
+	@realtime public static u32 compute(const MemoryRange<u8> data, bool castagnoli = false) {
 		CRC32 h = CRC32(castagnoli);
 		h.update(data);
 		return h.finish();

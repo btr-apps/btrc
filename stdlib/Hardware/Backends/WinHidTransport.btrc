@@ -128,7 +128,7 @@ class WinHidTransport implements IHidTransport {
 	}
 
 	/// Pads `report` to `length`, which Windows wants to be the longest report of its kind.
-	private static MemoryRange<u8> padded(MemoryRange<u8> report, i64 length, string kind) {
+	private static MemoryRange<u8> padded(const MemoryRange<u8> report, i64 length, string kind) {
 		if (length == 0) {
 			throw HardwareUnsupportedError(f"the HID device has no {kind} reports");
 		}

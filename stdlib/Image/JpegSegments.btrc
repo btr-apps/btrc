@@ -21,7 +21,7 @@ class JpegSegments {
 	/// Where the next segment begins or, after the header of a scan, the data of that scan.
 	i64 pos = 2;
 
-	JpegSegments(MemoryRange<u8> bytes) {
+	JpegSegments(const MemoryRange<u8> bytes) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
 			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
 		}

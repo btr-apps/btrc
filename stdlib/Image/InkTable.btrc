@@ -38,7 +38,7 @@ struct InkTable {
 
 	/// The colors of a profile. Throws `FormatError` if it isn't one for CMYK or can't be read. The memory for this table and for
 	/// the profile's grid counts against `limit`.
-	static InkTable fromIcc(MemoryRange<u8> bytes, DecodeLimit limit) {
+	static InkTable fromIcc(const MemoryRange<u8> bytes, DecodeLimit limit) {
 		IccProfile icc = IccProfile.parse(bytes);
 		if (icc.header.colorSpace != ICC_SPACE_CMYK) {
 			throw FormatError(f"it is for {icc.colorSpaceTag.trim()} values, not CMYK");
@@ -53,7 +53,7 @@ struct InkTable {
 
 	/// Replaces the first three of the four values of each pixel in `out`, the light that cyan, magenta and yellow let through,
 	/// with the sRGB colors that they give with the values in `black`.
-	@send void convert(MemoryRange<u8> out, MemoryRange<u8> black) {
+	@send void convert(MemoryRange<u8> out, const MemoryRange<u8> black) {
 		MemoryRange<u16> colors = self.colors;
 		for (i64 x = 0; x < out.length / 4; x += 1) {
 			i64 c = i64(out[x * 4]);

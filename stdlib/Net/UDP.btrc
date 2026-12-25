@@ -42,7 +42,7 @@ public class UDPSocket {
 	}
 
 	/// Sends `data` as a single datagram to `dest`, returning the number of bytes sent.
-	public i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
+	public i64 sendTo(const MemoryRange<u8> data, SocketAddr dest) {
 		return self.sock.sendTo(data, dest);
 	}
 

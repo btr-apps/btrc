@@ -88,7 +88,7 @@ class PlatformUnixStream {
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`. Returns 0 at the end.
-	@send i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
+	@send i64 read(const MemoryRange<u8> buffer, i64? deadlineNs) {
 		while (!buffer.isEmpty) {
 			if (deadlineNs != null && !self.isReadable(deadlineNs)) {
 				throw SocketDeadline.timeOut("UnixStream.read");
@@ -105,7 +105,7 @@ class PlatformUnixStream {
 	}
 
 	/// Writes some of `data`, waiting for room as long as it takes.
-	@send i64 write(MemoryRange<u8> data) {
+	@send i64 write(const MemoryRange<u8> data) {
 		while (!data.isEmpty) {
 			try {
 				return posixWriteSocketNoSigpipe(self.fd.raw(), data);

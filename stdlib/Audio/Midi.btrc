@@ -56,7 +56,7 @@ public struct MidiEvent {
 	public u8 data2;
 	public u8 metaType;
 
-	@inline @noThrow public MidiEvent(i64 tick, u8 status, u8 data1 = 0, u8 data2 = 0, u8 metaType = 0, MemoryRange<u8>? metaData = null) {
+	@inline @noThrow public MidiEvent(i64 tick, u8 status, u8 data1 = 0, u8 data2 = 0, u8 metaType = 0, const MemoryRange<u8>? metaData = null) {
 		self.tick = tick < 0 ? 0 : tick;
 		self.metaBytes = metaData != null && metaData.isEmpty ? null : metaData;
 		self.status = status;
@@ -280,7 +280,7 @@ public struct MidiFile {
 	}
 
 	/// Reads a Standard MIDI File of type 0 or 1.
-	public static MidiFile decode(MemoryRange<u8> bytes) {
+	public static MidiFile decode(const MemoryRange<u8> bytes) {
 		ByteReader source = ByteReader(bytes, "MIDI: the file ends too early");
 		MidiMthdHeader header = source.read<MidiMthdHeader>();
 		if (!header.isValid) {
@@ -306,7 +306,7 @@ public struct MidiFile {
 		return file;
 	}
 
-	private static MidiTrack readTrack(MemoryRange<u8> bytes) {
+	private static MidiTrack readTrack(const MemoryRange<u8> bytes) {
 		ByteReader source = ByteReader(bytes, "MIDI: a track ends inside an event");
 		MidiTrack track = MidiTrack();
 		i64 tick = 0;

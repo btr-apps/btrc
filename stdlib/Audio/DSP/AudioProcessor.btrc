@@ -53,7 +53,7 @@ public interface IAudioProcessor {
 }
 
 /// How many of `frames` both sides have.
-@inline @dsp i64 clampStereoFrames(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+@inline @dsp i64 clampStereoFrames(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
 	return Math.max(Math.min(frames, Math.min(left.length, right.length)), 0);
 }
 
@@ -97,7 +97,7 @@ class StatelessRun implements IAudioProcessorState {
 		self.processor.reset();
 	}
 
-	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
 		self.processor.processBlock(left, right, frames);
 	}
 }
@@ -136,7 +136,7 @@ public abstract class StatefulAudioProcessor extends ParameterizedProcessor {
 
 	/// Processes `frames` stereo samples in place (`@dsp`), and leaves them as they are before the first `prepare`. One thread at a
 	/// time runs the processor by itself: a second one that calls this meanwhile gets its samples back as they were.
-	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+	@dsp public void processBlock(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames) {
 		i64? pin = self.start();
 		if (pin != null) {
 			self.ownState.plan(pin)?.processBlock(left, right, frames);

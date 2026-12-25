@@ -30,7 +30,7 @@ class AESRoundKeys {
 	}
 
 	/// Expands another key. A test chooses the way with `usesInstructions`; both give the same blocks.
-	void expand(MemoryRange<u8> key, AESBlocks blocks, bool usesInstructions) {
+	void expand(const MemoryRange<u8> key, AESBlocks blocks, bool usesInstructions) {
 		if (key.length != 16 && key.length != 32) {
 			throw InvalidKeyError("AES key must be 16 (AES-128) or 32 (AES-256) bytes");
 		}
@@ -68,7 +68,7 @@ class AESRoundKeys {
 	}
 
 	/// The same with the processor's instructions, on words whose lowest byte is the first.
-	@instructions(aes) private void expandOwn(MemoryRange<u8> key) {
+	@instructions(aes) private void expandOwn(const MemoryRange<u8> key) {
 		u32[AES_KEY_WORDS / 4] words = [0; AES_KEY_WORDS / 4];
 		i64 given = key.length >> 2;
 		for (i64 i = 0; i < given; i += 1) {

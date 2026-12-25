@@ -226,7 +226,7 @@ class AlsaPump {
 	}
 
 	/// Queues the first `frames` frames of `samples`. It returns a negative error when ALSA does.
-	private i64 write(AlsaPcm pcm, MemoryRange<u8> samples, i64 frames) {
+	private i64 write(AlsaPcm pcm, const MemoryRange<u8> samples, i64 frames) {
 		i64 stride = self.format.outputChannels * 4;
 		i64 done = snd_pcm_writei(pcm, samples, u64(frames));
 		// A signal can cut a write short.

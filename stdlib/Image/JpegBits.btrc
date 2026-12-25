@@ -44,11 +44,11 @@ const i64 JPEG_ZRL_RUN = 16;
 const i64 JPEG_MAX_ICC_BYTES = 16707345;
 
 /// Whether an EXIF block begins with the name that it has in a JPEG: `Exif` and two zeros.
-@inline bool jpegHasExifPrefix(MemoryRange<u8> bytes) {
+@inline bool jpegHasExifPrefix(const MemoryRange<u8> bytes) {
 	return Bytes.tryReadU32BE(bytes, 0) == 0x45786966 && Bytes.tryReadU16BE(bytes, 4) == 0;
 }
 
 /// An EXIF block without that name, whether it has it or not.
-MemoryRange<u8> jpegExifWithoutPrefix(MemoryRange<u8> bytes) {
+MemoryRange<u8> jpegExifWithoutPrefix(const MemoryRange<u8> bytes) {
 	return jpegHasExifPrefix(bytes) ? bytes.sliceFrom(JPEG_EXIF_HEADER_LEN) : bytes;
 }

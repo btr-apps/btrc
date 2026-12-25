@@ -195,7 +195,7 @@ public class Image {
 	/// 	Console.print(f"{image.width} x {image.height}"); // => 4 x 3
 	/// }
 	/// ```
-	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static Image decode(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		if (PngCodec.matches(bytes)) {
 			return PngCodec.decode(bytes, maxBytes);
 		}

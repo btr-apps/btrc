@@ -50,7 +50,7 @@ class JpegDecoder {
 	JpegScan? openScan = null;
 	bool hasReadScan = false;
 
-	JpegDecoder(MemoryRange<u8> bytes) {
+	JpegDecoder(const MemoryRange<u8> bytes) {
 		self.bytes = bytes;
 		self.segments = JpegSegments(bytes);
 	}
@@ -146,7 +146,7 @@ class JpegDecoder {
 		}
 	}
 
-	private void readFrame(MemoryRange<u8> bytes) {
+	private void readFrame(const MemoryRange<u8> bytes) {
 		if (self.frame != null) {
 			throw FormatError("JPEG: duplicate SOF frame header");
 		}
@@ -191,7 +191,7 @@ class JpegDecoder {
 		self.frame = JpegFrame(i64(sof.width), i64(sof.height), components);
 	}
 
-	private void readScanHeader(MemoryRange<u8> bytes) {
+	private void readScanHeader(const MemoryRange<u8> bytes) {
 		JpegFrame? frame = self.frame;
 		if (frame == null) {
 			throw FormatError("JPEG: encountered SOS before SOF");
@@ -264,7 +264,7 @@ class JpegDecoder {
 		}
 	}
 
-	private void keepProfilePiece(JpegIccHeader header, MemoryRange<u8> piece) {
+	private void keepProfilePiece(JpegIccHeader header, const MemoryRange<u8> piece) {
 		i64 number = i64(header.piece);
 		i64 count = i64(header.pieces);
 		if (self.iccExpectedTotal == 0) {

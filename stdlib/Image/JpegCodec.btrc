@@ -34,7 +34,7 @@ public class JpegCodec {
 	}
 
 	/// Whether `bytes` start like a JPEG.
-	static bool matches(MemoryRange<u8> bytes) {
+	static bool matches(const MemoryRange<u8> bytes) {
 		return Bytes.tryReadU16BE(bytes, 0) == JPEG_START;
 	}
 

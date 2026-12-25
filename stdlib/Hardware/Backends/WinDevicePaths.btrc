@@ -54,7 +54,7 @@ WinHandle openDevicePath(string path, i64 access) {
 }
 
 /// Decodes UTF-16 text up to its first zero unit.
-string decodeWideText(MemoryRange<u8> raw) {
+string decodeWideText(const MemoryRange<u8> raw) {
 	i64 end = 0;
 	while (end + 1 < raw.length && (raw[end] != 0 || raw[end + 1] != 0)) {
 		end += 2;

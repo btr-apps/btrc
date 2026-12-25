@@ -209,7 +209,7 @@ public class BitWriter {
 	}
 
 	/// Writes raw bytes directly after byte-aligning an LSB-first stream.
-	public void writeAlignedBytes(MemoryRange<u8> bytes) {
+	public void writeAlignedBytes(const MemoryRange<u8> bytes) {
 		self.alignLSB();
 		self.out.writeBytes(bytes);
 	}

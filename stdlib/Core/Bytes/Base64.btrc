@@ -43,7 +43,7 @@ public class Base64 {
 	}
 
 	/// Encodes `data` into Base64 text (`urlSafe` selects `-_` alphabet; `pad` controls `=` padding).
-	public static string encode(MemoryRange<u8> data, bool urlSafe = false, bool pad = true) {
+	public static string encode(const MemoryRange<u8> data, bool urlSafe = false, bool pad = true) {
 		i64 n = data.length;
 		if (n == 0) {
 			return "";

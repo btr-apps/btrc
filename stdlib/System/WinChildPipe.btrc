@@ -110,7 +110,7 @@ class WinChildPipe {
 
 	/// Starts to read into `memory`, or to write it, and returns whether it did: a closed pipe does neither. Windows then uses the memory
 	/// until that is done, so whoever calls this has to call `finish` or `cancel` before `close`.
-	@send bool start(MemoryRange<u8> memory) {
+	@send bool start(const MemoryRange<u8> memory) {
 		WinProcHandle? pipe = self.pipe.raw();
 		if (pipe == null) {
 			return false;
@@ -139,7 +139,7 @@ class WinChildPipe {
 	}
 
 	/// Reads into `memory` or writes a part of it, and waits until that is done. Returns how many bytes.
-	@send i64 move(MemoryRange<u8> memory) {
+	@send i64 move(const MemoryRange<u8> memory) {
 		return self.start(memory.length > WIN_PIPE_BYTES ? memory.sliceTo(WIN_PIPE_BYTES) : memory) ? self.finish() : 0;
 	}
 
@@ -188,7 +188,7 @@ class WinTransfer {
 	}
 
 	/// Starts to read into `memory`, or to write it.
-	void start(MemoryRange<u8> memory) {
+	void start(const MemoryRange<u8> memory) {
 		if (self.pipe.start(memory)) {
 			self.memory = memory;
 		}
@@ -279,7 +279,7 @@ class WinInputWriter {
 	private MemoryRange<u8> data;
 	private i64 sent = 0;
 
-	WinInputWriter(MemoryRange<u8> data) {
+	WinInputWriter(const MemoryRange<u8> data) {
 		self.data = data;
 	}
 

@@ -70,7 +70,7 @@ public class UnixStream extends ByteStream {
 		self.sendAll(data);
 	}
 
-	@send private void sendAll(MemoryRange<u8> data) {
+	@send private void sendAll(const MemoryRange<u8> data) {
 		i64 done = 0;
 		while (done < data.length) {
 			i64 wrote = self.backend.write(data.sliceFrom(done));

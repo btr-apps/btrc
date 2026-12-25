@@ -382,7 +382,7 @@ class TiffDecoder {
 public class TiffCodec {
 	/// Whether `bytes` start like a TIFF: with `II` or `MM`, and then 42 in that order of bytes. A BigTIFF has 43, and `decode` says
 	/// that it isn't supported.
-	static bool matches(MemoryRange<u8> bytes) {
+	static bool matches(const MemoryRange<u8> bytes) {
 		switch (Bytes.tryReadU32BE(bytes, 0) || 0) {
 			case 0x49492A00, 0x4D4D002A, 0x49492B00, 0x4D4D002B:
 				return true;

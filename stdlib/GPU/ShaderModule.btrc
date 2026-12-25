@@ -148,7 +148,7 @@ public struct ShaderModule {
 	///
 	/// All its bindings are in descriptor set 0: buffer slot n is binding n, texture slot n is 16 + n, and sampler
 	/// slot n is 32 + n. A push constant block has no number, so it's at the first slot without a buffer. It copies the bytes.
-	public static ShaderModule fromSpirv(string entryPoint, GpuShaderStage stage, MemoryRange<u8> spirvBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
+	public static ShaderModule fromSpirv(string entryPoint, GpuShaderStage stage, const MemoryRange<u8> spirvBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
 		if (spirvBytes.isEmpty || (spirvBytes.length & 3) != 0) {
 			throw InvalidArgumentError("SPIR-V binary payload must be a non-empty multiple of 4 bytes");
 		}
@@ -157,7 +157,7 @@ public struct ShaderModule {
 	}
 
 	/// Creates a DXIL (`ShaderFormat.Dxil`) shader module from a DXIL or DXBC container. It copies the bytes.
-	public static ShaderModule fromDxil(string entryPoint, GpuShaderStage stage, MemoryRange<u8> dxilBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
+	public static ShaderModule fromDxil(string entryPoint, GpuShaderStage stage, const MemoryRange<u8> dxilBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
 		if (dxilBytes.isEmpty) {
 			throw InvalidArgumentError("DXIL binary payload must not be empty");
 		}
@@ -173,7 +173,7 @@ public struct ShaderModule {
 
 	/// Creates a shader module directly from a compiler-embedded payload and reflection table. The payload is a constant of
 	/// the program, so it isn't copied.
-	public static ShaderModule fromEmbedded(ShaderFormat format, ShaderReflection reflection, MemoryRange<u8> payload, string label = "") {
+	public static ShaderModule fromEmbedded(ShaderFormat format, ShaderReflection reflection, const MemoryRange<u8> payload, string label = "") {
 		if (payload.isEmpty) {
 			throw InvalidArgumentError("embedded shader payload must not be empty");
 		}

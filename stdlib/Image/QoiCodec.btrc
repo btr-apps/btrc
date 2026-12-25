@@ -117,7 +117,7 @@ public class QoiCodec {
 	}
 
 	/// Whether `bytes` start like a QOI file.
-	static bool matches(MemoryRange<u8> bytes) {
+	static bool matches(const MemoryRange<u8> bytes) {
 		return Bytes.tryReadU32BE(bytes, 0) == QOI_START;
 	}
 

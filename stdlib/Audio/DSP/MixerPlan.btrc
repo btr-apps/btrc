@@ -167,7 +167,7 @@ class MixerPlan {
 		return bus == null ? 1.0 : f32(bus.duckMultiplier.get());
 	}
 
-	@dsp void addVoice(Handle<AudioBus> handle, MemoryRange<f32> left, MemoryRange<f32> right, i64 frames, f32 leftGain, f32 rightGain) {
+	@dsp void addVoice(Handle<AudioBus> handle, const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames, f32 leftGain, f32 rightGain) {
 		BusSignal? bus = self.find(handle);
 		if (bus != null && Math.isFinite(f64(leftGain)) && Math.isFinite(f64(rightGain))) {
 			i64 n = clampStereoFrames(left, right, frames);
@@ -213,7 +213,7 @@ class MixerPlan {
 		}
 	}
 
-	@dsp void render(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+	@dsp void render(const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 frames) {
 		i64 done = 0;
 		while (done < frames) {
 			i64 n = Math.min(frames - done, self.blockCap);

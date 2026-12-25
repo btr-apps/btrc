@@ -286,7 +286,7 @@ class PosixInputWriter {
 	private const QuietPipeWriter writer;
 	private i64 sent = 0;
 
-	PosixInputWriter(MemoryRange<u8> data) {
+	PosixInputWriter(const MemoryRange<u8> data) {
 		self.data = data;
 		PipePair pipe = privatePipe();
 		self.pipe = pipe;

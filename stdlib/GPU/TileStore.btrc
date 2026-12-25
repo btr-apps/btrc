@@ -227,7 +227,7 @@ public class TileStore extends TransientMemory {
 	/// Puts a tile into a slot whose `pixels` are there already, and records its upload in `enc`, outside any pass. The rows
 	/// have no padding. Returns false if the tile is there in this stage or a finer one, or if this frame or this view has
 	/// no room for it.
-	public bool put(GpuCommandEncoder enc, TileKey key, TileLodState lod, MemoryRange<u8> pixels) {
+	public bool put(GpuCommandEncoder enc, TileKey key, TileLodState lod, const MemoryRange<u8> pixels) {
 		self.requireOwn();
 		i32 mip = tileMipLevel(lod);
 		if (lod == TileLodState.Empty || pixels.length != self.tileBytes(mip)) {

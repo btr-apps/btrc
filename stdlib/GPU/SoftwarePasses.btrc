@@ -46,7 +46,7 @@ void copySoftwareTexture(SoftwareTextureData src, TextureRegion from, SoftwareTe
 }
 
 /// Attaches `tex` as color target `index`, and clears it if the pass asks for that.
-void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch, i32 index, SoftwareTextureData tex, ColorAttachmentDesc desc) {
+void attachSoftwareColor(SoftwareRasterizer rasterizer, const MemoryRange<u8> scratch, i32 index, SoftwareTextureData tex, ColorAttachmentDesc desc) {
 	if (index == 0) {
 		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}

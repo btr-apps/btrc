@@ -131,7 +131,7 @@ public class Bytes {
 	}
 
 	/// Reads sixteen bytes, the first four into the first lane, each lane's lowest first.
-	@inline public static u32x4 readU32x4LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32x4 readU32x4LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 16)) {
 			Bytes.outside();
 		}
