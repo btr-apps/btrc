@@ -18,6 +18,16 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # the interface gives back a writable row from a read-only range
+    def test_an_interface_keeps_the_elements_of_a_read_only_range_read_only(self):
+        before = """void write(const MemoryRange<MemoryRange<u8>> rows) {
+    IIterable<MemoryRange<u8>> items = rows;
+    items.get(0).fill(1);
+}
+"""
+        result = self.program(('Console.print("1");',), before, "Gallery", {}).build()
+        self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0103"], result.diagnostics)
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
