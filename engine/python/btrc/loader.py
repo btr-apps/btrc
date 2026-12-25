@@ -143,6 +143,7 @@ class Language(Spelling):
         self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
         self.advice: list[tuple[frozenset[str], str]] = []  # (forbids, what code that needs one of these can do)
+        self.spellings: dict[tuple[str, bool], str] = {}  # what `spell` gave, with the `rules` of now
         self.rules: list[tuple[frozenset[str], str]] = []  # the same for those of the program, while a check names them
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference

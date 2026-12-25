@@ -67,7 +67,13 @@ class Spelling:
 
     def spell(self, type: str, full: bool = False) -> str:
         """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
-        for a generic class of the program. A name is written without its module, unless `full`."""
+        for a generic class of the program. A name is written without its module, unless `full`. An overload that
+        doesn't fit writes some, and most never reach a message, so each is worked out once."""
+        if (type, full) not in self.spellings:
+            self.spellings[type, full] = self.spelled_out(type, full)
+        return self.spellings[type, full]
+
+    def spelled_out(self, type: str, full: bool) -> str:
         forbids, type = qualifiers(steps_spelled(type, self.features))
         prefix = self.spell_forbids(forbids)
         if type in self.alias_names:
