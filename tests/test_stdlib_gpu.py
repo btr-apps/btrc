@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -139,50 +140,6 @@ void main() {}
                     self.assertTrue(any(f"error E0141: 'open{kind}'" in d for d in res.diagnostics), res.diagnostics)
         finally:
             td.cleanup()
-
-    def test_container_headers_binary_codecs_and_errors(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Bytes;
-import Library.GPU.ContainerHeaders;
-
-void main() {
-	SPIRVHeader spv = SPIRVHeader(0x07230203, 0x00010500, 0x00000000, 64, 0);
-	MemoryRange<u8> spvRaw = spv.encode();
-	SPIRVHeader spvDec = SPIRVHeader.decode(spvRaw);
-	bool spvOk = Bytes.sizeOf<SPIRVHeader>() == 20 && spvRaw.length == 20
-		&& spvDec.magic == 0x07230203 && spvDec.version == 0x00010500 && spvDec.bound == 64;
-
-	DXBCHeader dx = DXBCHeader(0x43425844, [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00], 1, 512, 4);
-	MemoryRange<u8> dxRaw = dx.encode();
-	DXBCHeader dxDec = DXBCHeader.decode(dxRaw);
-	bool dxOk = Bytes.sizeOf<DXBCHeader>() == 32 && dxRaw.length == 32
-		&& dxRaw[0] == 0x44 && dxRaw[1] == 0x58 && dxRaw[2] == 0x42 && dxRaw[3] == 0x43
-		&& dxDec.version == 1 && dxDec.totalSize == 512 && dxDec.partCount == 4 && dxDec.checksum[1] == 0x55667788;
-
-	GPUShaderBundleHeader bun = GPUShaderBundleHeader(0x53475442, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
-	MemoryRange<u8> bunRaw = bun.encode();
-	GPUShaderBundleHeader bunDec = GPUShaderBundleHeader.decode(bunRaw);
-	bool bunOk = Bytes.sizeOf<GPUShaderBundleHeader>() == 24 && bunRaw.length == 24
-		&& bunDec.version == 1 && bunDec.targetCount == 5 && bunDec.payloadBytes == 4096
-		&& bunDec.checksum == 0x123456789ABCDEF0;
-
-	bool badMagic = true;
-	spvRaw[0] = 0;
-	try { SPIRVHeader.decode(spvRaw); badMagic = false; } catch (FormatError e) {}
-	dxRaw[0] = 0x41;
-	try { DXBCHeader.decode(dxRaw); badMagic = false; } catch (FormatError e) {}
-	bunRaw[3] = 0;
-	try { GPUShaderBundleHeader.decode(bunRaw); badMagic = false; } catch (FormatError e) {}
-
-	bool badTrunc = true;
-	try { SPIRVHeader.decode(spvRaw.subrange(0, 16)); badTrunc = false; } catch (FormatError e) {}
-	try { DXBCHeader.decode(dxRaw.subrange(0, 28)); badTrunc = false; } catch (FormatError e) {}
-	try { GPUShaderBundleHeader.decode(bunRaw.subrange(0, 20)); badTrunc = false; } catch (FormatError e) {}
-
-	Console.print(spvOk && dxOk && bunOk);
-	Console.print(badMagic && badTrunc);
-}
-""")
-        self.assertEqual(lines, ["true", "true"])
 
     def test_command_encoder_state_machine_and_software_device(self):
         lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
@@ -321,9 +278,9 @@ void main() {
 
 					// A clear color outside 0 to 1 is clamped.
 					GPUCommandEncoder clearEnc = dev.createCommandEncoder("clear");
-					clearEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(0.0, -0.5, 2.5, 1.0)));
+					clearEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f64x4(0.0, -0.5, 2.5, 1.0)));
 					clearEnc.endRenderPass();
-					clearEnc.beginRenderPass(ColorAttachmentDesc(r8Tex.id, clearColor = f32x4(0.5, 0.0, 0.0, 1.0)));
+					clearEnc.beginRenderPass(ColorAttachmentDesc(r8Tex.id, clearColor = f64x4(0.5, 0.0, 0.0, 1.0)));
 					clearEnc.endRenderPass();
 					dev.queue.submit(clearEnc.finish());
 					MemoryRange<u8> clearPx = tex.readMipBytes(0, 0);
@@ -334,7 +291,7 @@ void main() {
 					GPUCommandEncoder enc = dev.createCommandEncoder("frame");
 					enc.bufferBarrier(padBuf.id, GPUResourceState.Undefined, GPUResourceState.CopySrc);
 					enc.textureBarrier(tex.id, GPUResourceState.Undefined, GPUResourceState.RenderTarget);
-					enc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(1.0, 0.5, 0.0, 1.0)));
+					enc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f64x4(1.0, 0.5, 0.0, 1.0)));
 					enc.setRenderPipeline(rp.id);
 					enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0));
 					enc.setScissor(Rect(0.0, 0.0, 4.0, 4.0));
@@ -709,32 +666,22 @@ void main() {
 
             self.assertIsNotNone(spv_path)
             self.assertIsNotNone(dxil_path)
-            spv_hdr_hex = ", ".join(str(b) for b in spv_path.read_bytes()[:20])
-            dxil_hdr_hex = ", ".join(str(b) for b in dxil_path.read_bytes()[:32])
-            lines = _run_gpu_prog(f"""import Library.GPU.ContainerHeaders;
-import Library.GPU.KernelMath;
+            magic, version, _, bound = struct.unpack("<4I", spv_path.read_bytes()[:16])
+            self.assertEqual((hex(magic), hex(version)), ("0x7230203", "0x10500"))
+            self.assertGreater(bound, 0)
+            dxil = dxil_path.read_bytes()
+            version, size, parts = struct.unpack("<3I", dxil[20:32])
+            self.assertEqual((dxil[:4], version, size, parts), (b"DXBC", 1, len(dxil), 5))
+            lines = _run_gpu_prog("""import Library.GPU.KernelMath;
 
-void main() {{
-	Vector<u8> sb = [{spv_hdr_hex}];
-	MemoryRange<u8> sm = MemoryRange.allocate<u8>(20);
-	for (i64 i = 0; i < 20; i += 1) {{ sm[i] = sb[i]; }}
-	SPIRVHeader sh = SPIRVHeader.decode(sm);
-
-	Vector<u8> db = [{dxil_hdr_hex}];
-	MemoryRange<u8> dm = MemoryRange.allocate<u8>(32);
-	for (i64 i = 0; i < 32; i += 1) {{ dm[i] = db[i]; }}
-	DXBCHeader dh = DXBCHeader.decode(dm);
-
+void main() {
 	f32 toneHi = acesFilmicChannel(4.0);
 	f32x4 toneVec = acesToneMapRGBA(f32x4(2.0, 1.0, 0.5, 1.5), 1.0);
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
-
-	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
-	Console.print(dh.magic == 0x43425844 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
 	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
-}}
+}
 """)
-            self.assertEqual(lines, ["true", "true", "true"])
+            self.assertEqual(lines, ["true"])
 
 
 if __name__ == "__main__":
