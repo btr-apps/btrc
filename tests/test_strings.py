@@ -105,7 +105,7 @@ class Strings(Case):
     def test_string_errors_are_reported(self):
         # A package with no prelude reports E0133 when writing a string literal.
         self.reports("Program.btrc:4:10: error E0133: 'string' is needed here, and no prelude of this package "
-                     "declares it", 'var s = "hello";')
+                     "declares it: Library.Core does", 'var s = "hello";')
         # A string cannot span lines or lack a closing quote.
         self.reports("Program.btrc:2:13: error E0001: a string is in double quotes on one line",
                      'string s = "unclosed;', before="", corpus="Gallery")
@@ -184,7 +184,7 @@ class Strings(Case):
                      'Console.print(f"a {1");', before="", corpus="Gallery")
         # A package with no prelude reports E0133.
         self.reports("Program.btrc:4:10: error E0133: 'string' is needed here, and no prelude of this package "
-                     "declares it", 'var s = f"hello";')
+                     "declares it: Library.Core does", 'var s = f"hello";')
 
 
 if __name__ == "__main__":

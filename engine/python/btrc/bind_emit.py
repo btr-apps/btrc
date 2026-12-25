@@ -48,7 +48,7 @@ def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str
         (p.orig_idx, p, p.c_type, "", False) for p in fn.params if p.role != "objc_self"
     ]
     for p in fn.params:
-        if p.role in ("buffer", "inout_buffer", "handle") and p.paired_idx >= 0:
+        if p.role in ("buffer", "text", "inout_buffer", "handle") and p.paired_idx >= 0:
             lc = p.len_c_type or (orig.params[p.paired_idx].type.raw
                                   if orig and p.paired_idx < len(orig.params) else "")
             if lc:
@@ -198,8 +198,10 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     if fn.status and (chk := fn.status.get("check", "")) in st_kinds:
         failed = (wp("nullRes") if fn.raw_result == raw_ptr else wp("failRes").format(
             fail_val=fn.status.get("fail", "-1")))
-        st_blk = wp(f"status_{chk}").format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"),
-                                            op=fn.name, failed=failed)
+        own = f"status_{chk}Own" if "own" in fn.status and surf.has_part("wrapper", f"status_{chk}Own") else ""
+        st_blk = wp(own or f"status_{chk}").format(
+            fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name, failed=failed,
+            text=fn.status.get("text", ""))
         body_lines.append(wp("guardBlock").format(
             body="\n".join("\t" + ln for ln in st_blk.splitlines()),
             closes="\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)) if pre_closes else st_blk)
@@ -310,7 +312,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
         if h.name in skip_handles:
             continue
-        for sym in (h.retain, h.release):
+        for sym in (h.retain, "" if h.module else h.release):  # the module with the class ends an object
             rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
@@ -321,7 +323,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
     blocks.extend(bmem.emit_handle_class(surf, h, brep.hlp_name, float_types)
-                  for h in sorted(mod.handles.values(), key=lambda x: x.name) if h.name not in skip_handles)
+                  for h in sorted(mod.handles.values(), key=lambda x: x.name)
+                  if h.name not in skip_handles and not h.module)
     blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)
@@ -337,4 +340,6 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         blocks.append(bind_load.table(surf, conv, mod, unit, entry, of, made))
     if mod.load:
         blocks = bind_load.library(surf, mod, unit, blocks)
-    return surf.main("module").format(module=mod.module, headers="\n".join(hdrs), body="\n\n".join(blocks))
+    shared = sorted({h.module for h in mod.handles.values()} - {""})
+    return surf.main("module").format(module=mod.module, body="\n\n".join(blocks), headers="\n".join(
+        [*(surf.part("module", "sharedClass").format(module=each) for each in shared), *hdrs]))

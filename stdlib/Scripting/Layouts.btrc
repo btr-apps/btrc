@@ -75,10 +75,9 @@ class KeyLayouts {
 		return number;
 	}
 
-	/// The number of the key `name`, or -1 if no layout has it.
-	i64 knownNumber(string name) {
-		i64? known = self.numbers[name];
-		return known == null ? -1 : known;
+	/// The number of the key `name`, or `null` if no layout has it.
+	i64? knownNumber(string name) {
+		return self.numbers[name];
 	}
 
 	/// How many keys `layout` has.
@@ -88,9 +87,6 @@ class KeyLayouts {
 
 	/// Where `layout` has the key `number`, or -1.
 	i64 find(i64 layout, i64 number) {
-		if (number < 0) {
-			return -1;
-		}
 		i64 slot = (layout * 31 + number) & (LAYOUT_SEEN - 1);
 		SeenKey last = self.seen[slot];
 		if (i64(last.layout) == layout && i64(last.key) == number) {
@@ -139,15 +135,6 @@ class KeyLayouts {
 			at = i64(self.layouts.entries[at].parent);
 		}
 		return self.names[i64(self.layouts.entries[at].key)];
-	}
-
-	/// The number of the key at `place` of `layout`.
-	i64 numberAt(i64 layout, i64 place) {
-		i64 at = layout;
-		while (i64(self.layouts.entries[at].count) > place + 1) {
-			at = i64(self.layouts.entries[at].parent);
-		}
-		return i64(self.layouts.entries[at].key);
 	}
 
 	/// Marks `layout` and those that it is made from.

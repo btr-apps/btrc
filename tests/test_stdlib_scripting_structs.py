@@ -6,7 +6,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +16,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from test_build import run_program  # noqa: E402
 
 
 class _SharedStoreTestCase(unittest.TestCase):
@@ -101,7 +101,7 @@ void main() {
 
     def test_strict_sandbox_uncatchable_budgets_depth_memory_and_permissions(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{Engine, Error, Permissions, VM, Value};
+import Library.Scripting.{Engine, Error, Permissions, Value};
 
 void main() {
 	// 1. Infinite loop hits ScriptBudgetError and CANNOT be caught by script try/catch!
@@ -179,7 +179,7 @@ void main() {
 	ScriptPermissions negP = ScriptPermissions();
 	negP.maxCallDepth = -5;
 	bool negVmOk = false;
-	try { ScriptVM(negP); } catch (InvalidArgumentError e) { negVmOk = true; }
+	try { ScriptEngine(negP); } catch (InvalidArgumentError e) { negVmOk = true; }
 	Console.print(compileErr && permIsoOk && negQuotaOk && negVmOk);
 }
 """)
@@ -187,7 +187,7 @@ void main() {
 
     def test_adversarial_sandbox_recursion_cycles_bytecode_and_numerics(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM, Value};
+import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, Value};
 
 void main() {
 	// 1. String concat bomb MUST throw uncatchable ScriptBudgetError before allocating MBs!
@@ -251,7 +251,7 @@ void main() {
 	Console.print(cycList.contains("...") && cycMap.contains("...") && cycEq == "true");
 
 	// 5. Malformed bytecode (empty, Jump -1, Const 99, MakeList 10, MakeMap/Call i64.max, entry upval, fwd closure, fall-off TryHandler, PopTry)
-	ScriptVM vm = ScriptVM(ScriptPermissions());
+	ScriptEngine vm = ScriptEngine(ScriptPermissions());
 	bool badEmpty = false;
 	try { vm.run(CompiledScript(Vector<CompiledFunction>())); } catch (ScriptRuntimeError e) { badEmpty = true; }
 	bool badJump = false;
@@ -314,14 +314,14 @@ void main() {
 	CompiledScript isoCs = eng.compile("fn get42() { mutate(); return 42; } get42()");
 	ScriptPermissions isoPerms = ScriptPermissions.standard();
 	isoPerms.grant("mutate");
-	ScriptVM isoVm = ScriptVM(isoPerms);
+	ScriptEngine isoVm = ScriptEngine(isoPerms);
 	isoVm.registerHostFunction("mutate", (Vector<ScriptValue> args) => {
 		isoCs.functions[1].chunk.patchA(0, 999999);
 		isoCs.functions[1].chunk.constants.clear();
 		isoCs.functions[1].localCount = 50000;
 		return ScriptValue.ofNull();
 	});
-	bool bcIsoOk = isoVm.run(isoCs).asInt() == 42 && isoVm.callFunction("get42", Vector<ScriptValue>()).asInt() == 42;
+	bool bcIsoOk = isoVm.run(isoCs).asInt() == 42 && isoVm.call("get42", Vector<ScriptValue>()).asInt() == 42;
 	Console.print(roGlobalHit && roRedefHit && hexOvfHit && bcIsoOk);
 }
 """)
