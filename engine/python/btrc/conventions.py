@@ -12,7 +12,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .bind_report import C_ABI_RE, STATUS, BindingError, MissingHeader, finalize_report  # noqa: F401
-from .reader import Annotation, Bare, Declaration, LanguageError, read
+from .meta import extended, optional_only
+from .reader import Annotation, Declaration, LanguageError, read
 
 
 @dataclass
@@ -373,7 +374,6 @@ def _group_declarations(declarations: list[Declaration],
 
 
 ANON_TAG = "__anon_"  # starts the tag that the readers give a record or enum that has none
-BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
 MACRO_RE = re.compile(r"\A([A-Za-z_]\w*)(?:\([\w, .]*\))?(?:=.*)?\Z")
 
 
@@ -394,16 +394,10 @@ def _check_map(surf: Surface, kind: str, item: Declaration, entry: dict[str, str
 
 
 def _extract_raw(surf: Surface, head: Declaration, items: list[Declaration],
-                 local_ids: frozenset[int] = frozenset()) -> tuple[str, str, dict, dict, list, list]:
-    """Extracts one convention's own (unmerged) reader, parent, syntax, type_maps, handles, rules."""
-    if len(reader_anns := head.all("reader")) > 1:
-        raise LanguageError(f"{reader_anns[1].where}: convention '{head.name}' already has @reader")
-    reader_kind = next(iter(reader_anns[0].words()), "") if reader_anns else ""
-    parent = ""
-    if ext_anns := head.all("extends"):
-        if len(ext_anns) > 1 or len(ext_anns[0].values) != 1 or not isinstance(ext_anns[0].values[0], Bare):
-            raise LanguageError(f"{ext_anns[0].where}: @extends on convention '{head.name}' names one parent")
-        parent = str(ext_anns[0].values[0])
+                 local_ids: frozenset[int] = frozenset()) -> tuple[str, dict, dict, list, list]:
+    """Extracts one convention's own (unmerged) reader, syntax, type_maps, handles, rules."""
+    said = optional_only(head, "reader")
+    reader_kind = next(iter(said.words()), "") if said else ""
     syntax, type_maps, handles, rules = {}, {}, [], []
     for item in items:
         kw = item.keyword
@@ -435,7 +429,7 @@ def _extract_raw(surf: Surface, head: Declaration, items: list[Declaration],
             except re.error as err:
                 raise LanguageError(f"{item.where}: {kw} '{item.name}' has invalid regex: {err}") from None
             (handles if kw == "handle" else rules).append(entry)
-    return reader_kind, parent, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
+    return reader_kind, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
 
 
 def resolve_conventions(surf: Surface, declarations: list[Declaration],
@@ -443,21 +437,12 @@ def resolve_conventions(surf: Surface, declarations: list[Declaration],
     """Resolves all conventions and their `@extends` inheritance chains with cycle rejection."""
     grouped = _group_declarations(declarations, local_ids)
     raw = {name: _extract_raw(surf, head, items, local_ids) for name, (head, items) in grouped.items()}
+    parents = dict(extended("convention", {name: head for name, (head, _) in grouped.items()}))
     resolved: dict[str, Convention] = {}
-
-    def build_one(name: str, trail: list[str]) -> Convention:
-        if name in resolved:
-            return resolved[name]
-        if name in trail:
-            cycle = " => ".join([*trail[trail.index(name):], name])
-            raise LanguageError(f"{grouped[name][0].where}: convention inheritance cycle: {cycle}")
-        if name not in raw:
-            raise LanguageError(f"unknown convention '{name}'")
-        reader_kind, parent, syntax, type_maps, handles, rules = raw[name]
-        if parent:
-            if parent not in raw:
-                raise LanguageError(f"{grouped[name][0].where}: convention '{name}' extends unknown '{parent}'")
-            base = build_one(parent, [*trail, name])
+    for name in [*(each for each in raw if each not in parents), *parents]:
+        reader_kind, syntax, type_maps, handles, rules = raw[name]
+        if parent := parents.get(name, ""):
+            base = resolved[parent]
             if reader_kind and base.reader and reader_kind != base.reader:
                 raise LanguageError(f"{grouped[name][0].where}: convention '{name}' reader '{reader_kind}' "
                                     f"conflicts with parent '{parent}' reader '{base.reader}'")
@@ -467,11 +452,7 @@ def resolve_conventions(surf: Surface, declarations: list[Declaration],
             handles, rules = [*handles, *base.handles], [*rules, *base.rules]  # the child's come first
         elif not reader_kind:
             raise LanguageError(f"{grouped[name][0].where}: convention '{name}' must declare @reader")
-        conv = resolved[name] = Convention(name, reader_kind, parent, syntax, type_maps, handles, rules)
-        return conv
-
-    for name in sorted(raw):
-        build_one(name, [])
+        resolved[name] = Convention(name, reader_kind, parent, syntax, type_maps, handles, rules)
     return resolved
 
 
