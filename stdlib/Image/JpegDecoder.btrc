@@ -1,17 +1,11 @@
-//! JpegDecoder: reads a JPEG's segments, and decodes baseline (`SOF0`), extended (`SOF1`) and progressive (`SOF2`) images at
+//! JpegDecoder: reads what the segments of a JPEG say, and decodes baseline (`SOF0`), extended (`SOF1`) and progressive (`SOF2`) images at
 //! full or reduced size, and lossless ones (`SOF3`) to their samples.
 
-import Library.Core.Bytes.Bytes;
-import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelFormat};
+import Library.Core.Bytes.{ByteReader, Bytes};
+import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegSegments, JpegTables, PixelFormat};
 
-const u8 JPEG_SOF1 = 0xC1;
-const u8 JPEG_SOF5 = 0xC5;
-const u8 JPEG_SOF7 = 0xC7;
-const u8 JPEG_SOF9 = 0xC9;
-const u8 JPEG_SOF11 = 0xCB;
-const u8 JPEG_SOF13 = 0xCD;
-const u8 JPEG_SOF15 = 0xCF;
-const i64 JPEG_MAX_TABLE_SLOTS = 4;
+/// How many tables of each kind a file can have at a time.
+const u8 JPEG_TABLE_SLOTS = 4;
 const i64 JPEG_MAX_MCU_BLOCKS = 10;
 const i64 JPEG_MAX_SAMPLING_FACTOR = 4;
 const i64 JPEG_HUFF_MAX_DECODED = 256;
@@ -22,13 +16,13 @@ const i64 JPEG_MIN_VISITED_BLOCKS = 4096;
 
 /// One JPEG being read. `nextScan` reads up to the start of the next scan's data, and `decode` all of the image.
 class JpegDecoder {
-	const MemoryRange<u8> bytes;
-	i64 pos = 2;
-	Map<i32, MemoryRange<i32>> quantTables = Map<i32, MemoryRange<i32>>();
-	Map<i32, JpegHuffDecTable> dcTables = Map<i32, JpegHuffDecTable>();
-	Map<i32, JpegHuffDecTable> acTables = Map<i32, JpegHuffDecTable>();
+	MemoryRange<u8> bytes;
+	JpegSegments segments;
+	Map<u8, MemoryRange<i32>> quantTables = Map<u8, MemoryRange<i32>>();
+	Map<u8, JpegHuffDecTable> dcTables = Map<u8, JpegHuffDecTable>();
+	Map<u8, JpegHuffDecTable> acTables = Map<u8, JpegHuffDecTable>();
 	JpegFrame? frame = null;
-	Optional<const MemoryRange<u8>> exifPayload = null;
+	MemoryRange<u8>? exifPayload = null;
 	Map<i64, MemoryRange<u8>> iccChunks = Map<i64, MemoryRange<u8>>();
 	i64 iccExpectedTotal = 0;
 	i64 iccTotalBytes = 0;
@@ -42,202 +36,148 @@ class JpegDecoder {
 	i64 damagedRow = I64_MAX;
 	i64 stopRow = I64_MAX;
 	bool isJfif = false;
-	i32 adobeTransform = -1;
+	/// How the colors were changed before they were stored, if Adobe's segment says it: 0 for not at all.
+	u8? adobeTransform = null;
 	bool isProgressive = false;
 	bool isLossless = false;
 	i64 precision = 8;
 	i64 restartInterval = 0;
 	/// The current scan.
-	JpegScanHeader header = JpegScanHeader();
+	JpegScanHeader header = JpegScanHeader(Vector<JpegScanPart>(), 0, 0, 0, 0);
 	/// How many blocks the scans have gone over so far.
 	i64 visitedBlocks = 0;
 	/// The scan of several that is being read, and whether any was read before it.
 	JpegScan? openScan = null;
 	bool hasReadScan = false;
 
-	JpegDecoder(const MemoryRange<u8> bytes) {
-		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
-			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
-		}
+	JpegDecoder(MemoryRange<u8> bytes) {
 		self.bytes = bytes;
+		self.segments = JpegSegments(bytes);
 	}
 
-	private static i64 readSegmentLength(const MemoryRange<u8> bytes, i64 pos) {
-		if (pos + 2 > bytes.length) {
-			throw FormatError("JPEG: truncated segment length");
-		}
-		i64 segLen = i64(Bytes.readU16BE(bytes, pos));
-		if (segLen < 2 || pos + segLen > bytes.length) {
-			throw FormatError("JPEG: segment length out of bounds");
-		}
-		return segLen;
-	}
-
-	private void parseDqt(i64 start, i64 end) {
-		if (start >= end) {
+	private void readQuantTables(JpegSegment segment) {
+		ByteReader tables = ByteReader(segment.content, "JPEG: truncated DQT quantization table");
+		if (tables.isEOF) {
 			throw FormatError("JPEG: empty DQT segment");
 		}
-		i64 p = start;
-		while (p < end) {
-			u8 pqTq = self.bytes[p];
-			p += 1;
-			i32 pq = i32((pqTq >> 4) & 0x0F);
-			i32 tq = i32(pqTq & 0x0F);
-			if (pq > 1 || tq >= i32(JPEG_MAX_TABLE_SLOTS)) {
+		while (!tables.isEOF) {
+			u8 kind = tables.readU8();
+			u8 slot = kind & 0x0F;
+			if (kind >> 4 > 1 || slot >= JPEG_TABLE_SLOTS) {
 				throw FormatError("JPEG: invalid DQT precision or table ID");
 			}
-			i64 need = pq == 0 ? JPEG_BLOCK_SIZE : (JPEG_BLOCK_SIZE * 2);
-			if (p + need > end) {
-				throw FormatError("JPEG: truncated DQT quantization table");
-			}
-			MemoryRange<i32> qNat = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
-			for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-				i32 qv = 0;
-				if (pq == 0) {
-					qv = i32(self.bytes[p]);
-					p += 1;
-				} else {
-					qv = i32(Bytes.readU16BE(self.bytes, p));
-					p += 2;
-				}
-				if (qv <= 0) {
+			MemoryRange<i32> table = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
+			for place in JPEG_ZIGZAG {
+				i32 divisor = kind >> 4 == 0 ? i32(tables.readU8()) : i32(tables.readU16BE());
+				if (divisor == 0) {
 					throw FormatError("JPEG: zero quantization coefficient in DQT");
 				}
-				qNat[i64(JPEG_ZIGZAG[i])] = qv;
+				table[i64(place)] = divisor;
 			}
-			self.quantTables[tq] = qNat;
+			self.quantTables[slot] = table;
 		}
 	}
 
-	private void parseDht(i64 start, i64 end) {
-		if (start >= end) {
+	private void readHuffmanTables(JpegSegment segment) {
+		ByteReader tables = ByteReader(segment.content, "JPEG: truncated DHT segment");
+		if (tables.isEOF) {
 			throw FormatError("JPEG: empty DHT segment");
 		}
-		i64 p = start;
-		while (p < end) {
-			u8 tcTh = self.bytes[p];
-			p += 1;
-			i32 tc = i32((tcTh >> 4) & 0x0F);
-			i32 th = i32(tcTh & 0x0F);
-			if (tc > 1 || th >= i32(JPEG_MAX_TABLE_SLOTS)) {
+		while (!tables.isEOF) {
+			u8 kind = tables.readU8();
+			u8 slot = kind & 0x0F;
+			bool isAc = kind >> 4 == 1;
+			if (kind >> 4 > 1 || slot >= JPEG_TABLE_SLOTS) {
 				throw FormatError("JPEG: invalid DHT table class or ID");
 			}
-			if (p + JPEG_MAX_HUFF_BITS > end) {
-				throw FormatError("JPEG: truncated DHT bit counts");
+			MemoryRange<u8> counts = tables.readBytes(JPEG_MAX_HUFF_BITS);
+			i64 symbols = 0;
+			for count in counts {
+				symbols += i64(count);
 			}
-			const MemoryRange<u8> bits = self.bytes.slice(p, JPEG_MAX_HUFF_BITS);
-			p += JPEG_MAX_HUFF_BITS;
-			i64 totalSyms = 0;
-			for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {
-				totalSyms += i64(bits[i]);
+			if (symbols > JPEG_HUFF_MAX_DECODED) {
+				throw FormatError("JPEG: a DHT table has too many symbols");
 			}
-			if (totalSyms > JPEG_HUFF_MAX_DECODED || p + totalSyms > end) {
-				throw FormatError("JPEG: invalid or truncated DHT symbol payload");
-			}
-			MemoryRange<u8> vals = self.bytes.slice(p, totalSyms);
-			p += totalSyms;
-			JpegHuffDecTable tbl = JpegHuffDecTable(bits, vals, tc == 1);
-			if (tc == 0) {
-				self.dcTables[th] = tbl;
+			JpegHuffDecTable table = JpegHuffDecTable(counts, tables.readBytes(symbols), isAc);
+			if (isAc) {
+				self.acTables[slot] = table;
 			} else {
-				self.acTables[th] = tbl;
+				self.dcTables[slot] = table;
 			}
 		}
-	}
-
-	/// The marker at the reader's position, past it and its fill bytes.
-	private u8 nextMarker() {
-		if (self.bytes[self.pos] != JPEG_MARKER_PREFIX) {
-			throw FormatError("JPEG: expected 0xFF marker prefix");
-		}
-		while (self.pos < self.bytes.length && self.bytes[self.pos] == JPEG_MARKER_PREFIX) {
-			self.pos += 1;
-		}
-		if (self.pos >= self.bytes.length) {
-			throw FormatError("JPEG: truncated marker code");
-		}
-		self.pos += 1;
-		return self.bytes[self.pos - 1];
 	}
 
 	/// Reads segments up to and with the header of the next scan. Returns false at the end of the image instead.
 	bool nextScan() {
-		while (self.pos < self.bytes.length) {
-			u8 marker = self.nextMarker();
-			if (marker == JPEG_STUFF_ZERO) {
-				throw FormatError("JPEG: unexpected 0x00 byte after 0xFF marker prefix");
-			}
-			if (marker == JPEG_SOI) {
-				throw FormatError("JPEG: duplicate SOI marker inside stream");
-			}
-			if (marker == JPEG_EOI) {
-				return false;
-			}
-			if (marker == JPEG_TEM || (marker >= JPEG_RST0 && marker <= JPEG_RST7)) {
-				continue;
-			}
-			i64 segStart = self.pos;
-			i64 segLen = JpegDecoder.readSegmentLength(self.bytes, segStart);
-			self.pos = segStart + segLen;
-			if (marker == JPEG_DQT) {
-				self.parseDqt(segStart + 2, self.pos);
-			} else if (marker == JPEG_DHT) {
-				self.parseDht(segStart + 2, self.pos);
-			} else if (marker == JPEG_DRI) {
-				if (segLen != 4) {
-					throw FormatError("JPEG: invalid DRI segment length");
-				}
-				self.restartInterval = i64(Bytes.readU16BE(self.bytes, segStart + 2));
-			} else if (marker == JPEG_SOF0 || marker == JPEG_SOF1 || marker == JPEG_SOF2 || marker == JPEG_SOF3) {
-				self.isProgressive = marker == JPEG_SOF2;
-				self.isLossless = marker == JPEG_SOF3;
-				self.parseFrame(segStart, segLen);
-			} else if ((marker >= JPEG_SOF5 && marker <= JPEG_SOF7) || (marker >= JPEG_SOF9 && marker <= JPEG_SOF11) || (marker >= JPEG_SOF13 && marker <= JPEG_SOF15)) {
-				throw FormatError(marker < JPEG_SOF9 ? "JPEG: hierarchical images aren't supported" : "JPEG: arithmetic coding isn't supported");
-			} else if (marker == JPEG_SOS) {
-				self.parseScan(segStart, segLen);
+		JpegSegment? segment = self.segments.next();
+		while (segment != null) {
+			self.readSegment(segment);
+			if (segment.marker == JPEG_SOS) {
 				return true;
-			} else {
-				self.parseApplicationData(marker, segStart + 2, segLen - 2);
 			}
+			segment = self.segments.next();
 		}
-		throw FormatError("JPEG: reached end of stream without image scan");
+		return false;
 	}
 
-	private void parseFrame(i64 segStart, i64 segLen) {
+	private void readSegment(JpegSegment segment) {
+		switch (segment.marker) {
+			case JPEG_DQT:
+				self.readQuantTables(segment);
+			case JPEG_DHT:
+				self.readHuffmanTables(segment);
+			case JPEG_DRI:
+				if (segment.bytes.length != 4) {
+					throw FormatError("JPEG: invalid DRI segment length");
+				}
+				self.restartInterval = i64(Bytes.readU16BE(segment.bytes, 2));
+			case JPEG_SOF0, JPEG_SOF1, JPEG_SOF2, JPEG_SOF3:
+				self.isProgressive = segment.marker == JPEG_SOF2;
+				self.isLossless = segment.marker == JPEG_SOF3;
+				self.readFrame(segment.bytes);
+			case JPEG_SOF5, JPEG_SOF6, JPEG_SOF7:
+				throw FormatError("JPEG: hierarchical images aren't supported");
+			case JPEG_SOF9, JPEG_SOF10, JPEG_SOF11, JPEG_SOF13, JPEG_SOF14, JPEG_SOF15:
+				throw FormatError("JPEG: arithmetic coding isn't supported");
+			case JPEG_SOS:
+				self.readScanHeader(segment.bytes);
+			default:
+				self.readApplicationData(segment);
+		}
+	}
+
+	private void readFrame(MemoryRange<u8> bytes) {
 		if (self.frame != null) {
 			throw FormatError("JPEG: duplicate SOF frame header");
 		}
-		if (segLen < Bytes.sizeOf<JpegFrameHeader>()) {
+		JpegFrameHeader? found = bytes.tryRead<JpegFrameHeader>();
+		if (found == null) {
 			throw FormatError("JPEG: truncated SOF header");
 		}
-		JpegFrameHeader sof = self.bytes.read<JpegFrameHeader>(segStart);
-		i64 height = i64(sof.height);
-		i64 width = i64(sof.width);
+		JpegFrameHeader sof = found;
+		i64 count = i64(sof.componentCount);
 		self.precision = i64(sof.precision);
-		i64 numComps = i64(sof.componentCount);
 		if (self.isLossless ? (self.precision < 2 || self.precision > 16) : self.precision != 8) {
 			throw FormatError(f"JPEG: samples of {self.precision} bits aren't supported");
 		}
-		if (width <= 0 || height <= 0) {
+		if (sof.width == 0 || sof.height == 0) {
 			throw FormatError("JPEG: SOF width and height must be positive");
 		}
-		if (self.isLossless ? (numComps < 1 || numComps > 4) : (numComps != 1 && numComps != 3 && numComps != 4)) {
-			throw FormatError(f"JPEG: images with {numComps} components aren't supported");
+		if (self.isLossless ? (count < 1 || count > 4) : (count != 1 && count != 3 && count != 4)) {
+			throw FormatError(f"JPEG: images with {count} components aren't supported");
 		}
-		if (segLen != Bytes.sizeOf<JpegFrameHeader>() + numComps * Bytes.sizeOf<JpegFrameComponent>()) {
+		if (bytes.length != Bytes.sizeOf<JpegFrameHeader>() + count * Bytes.sizeOf<JpegFrameComponent>()) {
 			throw FormatError("JPEG: SOF length does not match component count");
 		}
-		Vector<JpegComponent> components = Vector<JpegComponent>(numComps);
-		for (i64 c = 0; c < numComps; c += 1) {
-			JpegFrameComponent spec = self.bytes.read<JpegFrameComponent>(segStart + Bytes.sizeOf<JpegFrameHeader>() + c * Bytes.sizeOf<JpegFrameComponent>());
+		Vector<JpegComponent> components = Vector<JpegComponent>(count);
+		for (i64 c = 0; c < count; c += 1) {
+			JpegFrameComponent spec = bytes.read<JpegFrameComponent>(Bytes.sizeOf<JpegFrameHeader>() + c * Bytes.sizeOf<JpegFrameComponent>());
 			i64 hSamp = i64(spec.samplingFactors >> 4);
 			i64 vSamp = i64(spec.samplingFactors & 0x0F);
-			i64 qId = i64(spec.quantTableId);
 			if (hSamp < 1 || hSamp > JPEG_MAX_SAMPLING_FACTOR || vSamp < 1 || vSamp > JPEG_MAX_SAMPLING_FACTOR) {
 				throw FormatError("JPEG: invalid component sampling factors");
 			}
-			if (qId >= JPEG_MAX_TABLE_SLOTS) {
+			if (spec.quantTableId >= JPEG_TABLE_SLOTS) {
 				throw FormatError("JPEG: invalid SOF quantization table selector");
 			}
 			for existing in components {
@@ -246,53 +186,46 @@ class JpegDecoder {
 				}
 			}
 			// A scan of one component has one block after another, whatever its sampling factors.
-			components.push(numComps == 1 ? JpegComponent(spec.componentId, 1, 1, qId) : JpegComponent(spec.componentId, hSamp, vSamp, qId));
+			components.push(count == 1 ? JpegComponent(spec.componentId, 1, 1, spec.quantTableId) : JpegComponent(spec.componentId, hSamp, vSamp, spec.quantTableId));
 		}
-		self.frame = JpegFrame(width, height, components);
+		self.frame = JpegFrame(i64(sof.width), i64(sof.height), components);
 	}
 
-	private void parseScan(i64 segStart, i64 segLen) {
+	private void readScanHeader(MemoryRange<u8> bytes) {
 		JpegFrame? frame = self.frame;
 		if (frame == null) {
 			throw FormatError("JPEG: encountered SOS before SOF");
 		}
-		if (segLen < 6) {
+		if (bytes.length < 6) {
 			throw FormatError("JPEG: truncated SOS header");
 		}
-		i64 ns = i64(self.bytes[segStart + 2]);
-		if (ns < 1 || ns > frame.components.length || segLen != 6 + 2 * ns) {
+		i64 count = i64(bytes[2]);
+		if (count < 1 || count > frame.components.length || bytes.length != 6 + 2 * count) {
 			throw FormatError("JPEG: invalid SOS component count or length");
 		}
-		Vector<JpegScanPart> parts = Vector<JpegScanPart>(ns);
+		Vector<JpegScanPart> parts = Vector<JpegScanPart>(count);
 		i64 blocksPerMcu = 0;
-		for (i64 i = 0; i < ns; i += 1) {
-			JpegScanComponent chosen = self.bytes.read<JpegScanComponent>(segStart + 3 + i * Bytes.sizeOf<JpegScanComponent>());
-			u8 cs = chosen.componentId;
-			i32 td = i32((chosen.tables >> 4) & 0x0F);
-			i32 ta = i32(chosen.tables & 0x0F);
-			if (td >= i32(JPEG_MAX_TABLE_SLOTS) || ta >= i32(JPEG_MAX_TABLE_SLOTS)) {
+		for (i64 i = 0; i < count; i += 1) {
+			JpegScanComponent chosen = bytes.read<JpegScanComponent>(3 + i * Bytes.sizeOf<JpegScanComponent>());
+			u8 dcSlot = chosen.tables >> 4;
+			u8 acSlot = chosen.tables & 0x0F;
+			if (dcSlot >= JPEG_TABLE_SLOTS || acSlot >= JPEG_TABLE_SLOTS) {
 				throw FormatError("JPEG: invalid SOS Huffman table selector");
 			}
-			JpegComponent component = JpegDecoder.componentOf(frame, cs);
+			JpegComponent component = JpegDecoder.componentOf(frame, chosen.componentId);
 			for part in parts {
-				if (part.component.id == cs) {
+				if (part.component.id == chosen.componentId) {
 					throw FormatError("JPEG: duplicate component in SOS");
 				}
 			}
 			blocksPerMcu += component.hSamp * component.vSamp;
-			parts.push(JpegScanPart(component, JpegHuffDecTable.orEmpty(self.dcTables[td]), JpegHuffDecTable.orEmpty(self.acTables[ta])));
+			parts.push(JpegScanPart(component, JpegHuffDecTable.orEmpty(self.dcTables[dcSlot]), JpegHuffDecTable.orEmpty(self.acTables[acSlot])));
 		}
-		if (ns > 1 && blocksPerMcu > JPEG_MAX_MCU_BLOCKS) {
+		if (count > 1 && blocksPerMcu > JPEG_MAX_MCU_BLOCKS) {
 			throw FormatError("JPEG: MCU block count exceeds ISO/IEC 10918-1 limit (10)");
 		}
-		JpegScanHeader header = JpegScanHeader();
-		header.parts = parts;
-		JpegScanRange range = self.bytes.read<JpegScanRange>(segStart + segLen - Bytes.sizeOf<JpegScanRange>());
-		header.first = i64(range.first);
-		header.last = i64(range.last);
-		header.approximation = i64(range.approximation);
-		header.restartInterval = self.restartInterval;
-		self.header = header;
+		JpegScanRange range = bytes.read<JpegScanRange>(bytes.length - Bytes.sizeOf<JpegScanRange>());
+		self.header = JpegScanHeader(parts, i64(range.first), i64(range.last), i64(range.approximation), self.restartInterval);
 	}
 
 	private static JpegComponent componentOf(JpegFrame frame, u8 id) {
@@ -304,39 +237,49 @@ class JpegDecoder {
 		throw FormatError("JPEG: SOS references unknown component ID");
 	}
 
-	private bool startsWith(i64 start, i64 length, string name) {
-		i64 n = name.length;
-		return length > n && string.fromBytes(self.bytes.slice(start, n), n) == name && self.bytes[start + n] == 0;
+	/// Keeps EXIF, the color profile and what says how the colors are stored. Other application data and comments are skipped.
+	private void readApplicationData(JpegSegment segment) {
+		MemoryRange<u8> bytes = segment.bytes;
+		switch (segment.marker) {
+			case JPEG_APP0:
+				JpegJfifHeader? jfif = bytes.tryRead<JpegJfifHeader>();
+				self.isJfif = self.isJfif || (jfif != null && jfif.isValid);
+			case JPEG_APP1:
+				MemoryRange<u8>? exif = segment.exif;
+				if (exif != null && self.exifPayload == null) {
+					self.exifPayload = exif.clone();
+				}
+			case JPEG_APP2:
+				JpegIccHeader? icc = bytes.tryRead<JpegIccHeader>();
+				if (icc != null && icc.name == JPEG_ICC_NAME) {
+					self.keepProfilePiece(icc, bytes.sliceFrom(Bytes.sizeOf<JpegIccHeader>()));
+				}
+			case JPEG_APP14:
+				JpegAdobeHeader? adobe = bytes.tryRead<JpegAdobeHeader>();
+				if (adobe != null && adobe.name == JPEG_ADOBE_NAME) {
+					self.adobeTransform = adobe.transform;
+				}
+			default:
+				return;
+		}
 	}
 
-	/// Keeps EXIF, the color profile and what says how the colors are stored. Other application data and comments are skipped.
-	private void parseApplicationData(u8 marker, i64 start, i64 length) {
-		if (marker == JPEG_APP1 && self.exifPayload == null && jpegHasExifPrefix(self.bytes.slice(start, length))) {
-			self.exifPayload = self.bytes.slice(start + JPEG_EXIF_HEADER_LEN, length - JPEG_EXIF_HEADER_LEN).clone();
-		} else if (marker == JPEG_APP2 && length + 2 >= Bytes.sizeOf<JpegIccHeader>() && self.startsWith(start, length, "ICC_PROFILE")) {
-			JpegIccHeader header = self.bytes.read<JpegIccHeader>(start - 2);
-			i64 seqNo = i64(header.piece);
-			i64 totalChunks = i64(header.pieces);
-			i64 chunkLen = length + 2 - Bytes.sizeOf<JpegIccHeader>();
-			if (self.iccExpectedTotal == 0) {
-				self.iccExpectedTotal = totalChunks;
-			}
-			if (seqNo < 1 || seqNo > totalChunks || totalChunks != self.iccExpectedTotal) {
-				self.iccDamage = "its pieces are numbered wrongly";
-			} else if (self.iccChunks.has(seqNo)) {
-				self.iccDamage = "a piece of it is there twice";
-			} else if (chunkLen > JPEG_MAX_ICC_BYTES - self.iccTotalBytes) {
-				self.iccDamage = f"it has more than {JPEG_MAX_ICC_BYTES} bytes";
-			}
-			if (self.iccDamage != null) {
-				return;
-			}
-			self.iccChunks[seqNo] = self.bytes.slice(start + length - chunkLen, chunkLen).clone();
-			self.iccTotalBytes += chunkLen;
-		} else if (marker == JPEG_APP0 && self.startsWith(start, length, "JFIF")) {
-			self.isJfif = true;
-		} else if (marker == JPEG_APP14 && length >= 12 && string.fromBytes(self.bytes.slice(start, 5), 5) == "Adobe") {
-			self.adobeTransform = i32(self.bytes[start + 11]);
+	private void keepProfilePiece(JpegIccHeader header, MemoryRange<u8> piece) {
+		i64 number = i64(header.piece);
+		i64 count = i64(header.pieces);
+		if (self.iccExpectedTotal == 0) {
+			self.iccExpectedTotal = count;
+		}
+		if (number < 1 || number > count || count != self.iccExpectedTotal) {
+			self.iccDamage = "its pieces are numbered wrongly";
+		} else if (self.iccChunks.has(number)) {
+			self.iccDamage = "a piece of it is there twice";
+		} else if (piece.length > JPEG_MAX_ICC_BYTES - self.iccTotalBytes) {
+			self.iccDamage = f"it has more than {JPEG_MAX_ICC_BYTES} bytes";
+		}
+		if (self.iccDamage == null) {
+			self.iccChunks[number] = piece.clone();
+			self.iccTotalBytes += piece.length;
 		}
 	}
 
@@ -376,7 +319,7 @@ class JpegDecoder {
 			return self.adobeTransform == 2 ? JpegColors.Ycck : JpegColors.Cmyk;
 		}
 		bool isNamedRgb = components[0].id == 'R' && components[1].id == 'G' && components[2].id == 'B';
-		bool isRgb = !self.isJfif && (self.adobeTransform >= 0 ? self.adobeTransform == 0 : isNamedRgb);
+		bool isRgb = !self.isJfif && (self.adobeTransform == null ? isNamedRgb : self.adobeTransform == 0);
 		return isRgb ? JpegColors.Rgb : JpegColors.YCbCr;
 	}
 
@@ -388,13 +331,13 @@ class JpegDecoder {
 		}
 		string? damage = self.iccProblem();
 		if (damage != null) {
-			return ColorProfile.unusable(damage, "", MemoryRange.allocate<u8>(0));
+			return ColorProfile.unusable(damage);
 		}
 		MemoryRange<u8>? icc = self.iccProfile();
 		if (icc != null) {
 			return ColorProfile.fromIcc(icc);
 		}
-		const MemoryRange<u8>? exif = self.exifPayload;
+		MemoryRange<u8>? exif = self.exifPayload;
 		if (exif != null) {
 			try {
 				if (ExifReader.parse(exif).interoperabilityIndex == "R03") {
@@ -446,11 +389,11 @@ class JpegDecoder {
 				}
 				finished.push(part.component.id);
 			}
-			self.pos = out.readScan(self.header, JpegBitReader(self.bytes, self.pos));
+			self.segments.pos = out.readScan(self.header, JpegBitReader(self.bytes, self.segments.pos));
 			if (finished.length == count) {
 				return out;
 			}
-			more = self.pos < self.bytes.length && self.nextScan();
+			more = self.segments.pos < self.bytes.length && self.nextScan();
 		}
 		throw FormatError("JPEG: a component of the lossless image is missing");
 	}
@@ -478,13 +421,13 @@ class JpegDecoder {
 				}
 				continue;
 			}
-			MemoryRange<i32>? quant = self.quantTables[i32(component.quantId)];
+			MemoryRange<i32>? quant = self.quantTables[component.quantId];
 			if (quant == null) {
 				throw FormatError("JPEG: a scan needs a quantization table that isn't there");
 			}
 			component.quant = quant;
 		}
-		JpegScan scan = JpegScan(frame, self.header, self.isProgressive, JpegBitReader(self.bytes, self.pos));
+		JpegScan scan = JpegScan(frame, self.header, self.isProgressive, JpegBitReader(self.bytes, self.segments.pos));
 		self.visitedBlocks += scan.blockCount;
 		if (self.visitedBlocks > JpegDecoder.mostVisits(frame)) {
 			throw FormatError(f"JPEG: its scans go over more than {JpegDecoder.mostVisits(frame)} blocks of the image");
@@ -594,7 +537,7 @@ class JpegDecoder {
 
 	/// Goes on to the next scan. Returns false at the end of the image.
 	private bool goOn() {
-		if (self.pos >= self.bytes.length) {
+		if (self.segments.pos >= self.bytes.length) {
 			throw FormatError("JPEG: the file ends without an end marker (EOI)");
 		}
 		return self.nextScan();
@@ -604,7 +547,7 @@ class JpegDecoder {
 	private void readScan(JpegFrame frame, i64 dim, JpegBlocks blocks, JpegProgress progress) {
 		// An eighth of the size needs none of the detail in a scan of later coefficients.
 		if (self.isProgressive && self.header.first > 0 && self.header.parts.length == 1 && JpegPixels.needsOnlyFirst(frame, dim, self.header.parts[0].component)) {
-			self.pos = JpegBitReader.nextSegment(self.bytes, self.pos);
+			self.segments.pos = JpegBitReader.nextSegment(self.bytes, self.segments.pos);
 			return;
 		}
 		JpegScan scan = self.startScan(frame);
@@ -614,7 +557,7 @@ class JpegDecoder {
 		while (scan.nextRow < scan.rows) {
 			scan.readRow(scan.nextRow);
 		}
-		self.pos = JpegBitReader.nextSegment(self.bytes, scan.reader.window.pos);
+		self.segments.pos = JpegBitReader.nextSegment(self.bytes, scan.reader.window.pos);
 		self.note(scan, progress);
 		self.noteDamage(scan);
 		self.openScan = null;

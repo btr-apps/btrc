@@ -3,10 +3,11 @@
 //! A backend lists devices, opens one of them and calls a `DeviceCallback` from the device's audio thread with packed
 //! 32-bit samples. Choosing channels, cutting blocks, fading and bringing two devices together happen above it.
 
+import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, AtomicSlot};
 import Library.Core.Time.Clock;
 
 /// How an opened device runs. All frames count at `sampleRate`.
@@ -44,9 +45,9 @@ public struct DeviceRequest {
 	public string name = "";
 	public AudioPurpose purpose = AudioPurpose.Music;
 
-	/// The error for an exclusive stream at a rate that the device doesn't have.
-	static InvalidArgumentError wrongRate(AudioDevice device, AudioDeviceChannels channels, f64 sampleRate) {
-		return InvalidArgumentError(f"the audio device '{device.name}' runs at {channels.rateList} Hz, and {sampleRate} Hz was asked for");
+	/// The error for an exclusive stream at a rate that the device doesn't have, with the ones that it has.
+	static InvalidArgumentError wrongRate(string device, string rates, f64 sampleRate) {
+		return InvalidArgumentError(f"the audio device '{device}' runs at {rates} Hz, and {sampleRate} Hz was asked for");
 	}
 }
 
@@ -79,8 +80,27 @@ public abstract class DeviceCallback {
 		self.progress.miss(count);
 	}
 
-	/// Gets ready for a start, while the device doesn't call.
+	/// Forgets the sound before a stop. Whoever has the callback calls it before a start.
 	@noThrow void restart() {}
+
+	/// The app's callback, which this one calls, or `null`.
+	IAudioCallback? app { get => null; }
+}
+
+/// The app's callback that `callback` calls, which ends here.
+@exclusive IAudioCallback? appOf(@exclusive DeviceCallback callback) {
+	return callback.app;
+}
+
+/// Takes back what an audio thread takes out of `slot` for a block at a time. It waits until the block that runs has ended, so
+/// the slot has to be full whenever none runs.
+@exclusive @noThrow T takeBack<T>(AtomicSlot<T> slot) {
+	T? item = slot.tryTake();
+	if (item != null) {
+		return item;
+	}
+	Clock.waitMillis(1);
+	return takeBack(slot);
 }
 
 /// An open device. `start` and `stop` may follow each other as often as the app likes.
@@ -109,11 +129,12 @@ public abstract class DeviceStream {
 		return false;
 	}
 
-	/// Starts calling `callback`.
-	public abstract void start(DeviceCallback callback);
+	/// Starts calling `callback`. The device has it alone until `stop` gives it back, also when `start` throws.
+	public abstract void start(@exclusive DeviceCallback callback);
 
-	/// Ends the calls and waits for the last one.
-	public abstract void stop();
+	/// Ends the calls, waits until the audio thread has left the callback, and gives it back, also when the device is gone. It's
+	/// `null` if the device has none.
+	@exclusive @noThrow public abstract DeviceCallback? stop();
 
 	/// Lets the device run for this long.
 	void letRun(i64 nanoseconds) {
@@ -147,7 +168,7 @@ public interface IAudioDeviceBackend {
 
 /// Backend of a system on which this library can't play or record: every operation throws `AudioUnsupportedError`.
 public class UnsupportedAudioBackend implements IAudioDeviceBackend {
-	@realtime public AudioBackendKind kind { get; private set; }
+	public const AudioBackendKind kind;
 	string reason;
 
 	public UnsupportedAudioBackend(AudioBackendKind system, string reason) {

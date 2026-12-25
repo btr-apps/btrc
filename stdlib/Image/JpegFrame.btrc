@@ -10,7 +10,7 @@ class JpegComponent {
 	/// How many blocks an MCU (minimum coded unit) has of it on each side.
 	i64 hSamp;
 	i64 vSamp;
-	i64 quantId;
+	u8 quantId;
 	/// The quantization table that was there when the first scan of the component began.
 	MemoryRange<i32>? quant = null;
 	/// How many blocks a row of MCUs has of it, and how many it needs itself on each side.
@@ -18,7 +18,7 @@ class JpegComponent {
 	i64 ownBlocksPerRow = 0;
 	i64 ownBlockRows = 0;
 
-	JpegComponent(u8 id, i64 hSamp, i64 vSamp, i64 quantId) {
+	JpegComponent(u8 id, i64 hSamp, i64 vSamp, u8 quantId) {
 		self.id = id;
 		self.hSamp = hSamp;
 		self.vSamp = vSamp;

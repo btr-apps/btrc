@@ -12,11 +12,12 @@ shorthand's body and a variable of the program never collide, whatever they are 
 
 from collections.abc import Callable
 
+from . import read_only
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .parser import MANY, PARAMETER
 from .derived import lacks, resolve_derived
-from .reader import LENGTH, Feature, covers, ends_later, qualifiers
+from .reader import LENGTH, Feature, ends_later, qualifiers
 
 
 class Expansion:
@@ -159,8 +160,7 @@ class Types(dict):
             made.categories |= language.prelude_is.get(name, set())
         users = [found for found in self.values() if isinstance(found, UserType)]
         for found in users:
-            if found.shape["reference_counted"] is None:
-                found.reference_counted = self.resolve_rc(found.name, set())
+            found.reference_counted = self.resolve_rc(found.name, set())
         for found in users:
             resolve_derived(self, found, value_parts)
 
@@ -171,12 +171,7 @@ class Types(dict):
         visiting.add(name)
         if not isinstance(found, UserType) or found.shape["reference_counted"] is not None:
             return found.reference_counted
-        skip = found.shape.get("variants") or ()
-        nested = ([ft for _, ft in found.layout_fields] if found.layout_fields
-                  else [ft for fname, (ft, *_) in found.fields.items() if fname not in skip])
-        nested += [found.of(p) for fns in found.functions.values() for fn in fns
-                   if "tag" in fn for p in fn["parameters"]]
-        return any(self.resolve_rc(each, visiting) for each in nested)
+        return any(self.resolve_rc(each, visiting) for each in value_parts(found))
 
     def __missing__(self, name: str | None) -> Type:
         found = self.instance(name)
@@ -194,15 +189,9 @@ class Types(dict):
             inner = self.get(base)
             if inner is None:
                 return self.instance(base, written)
-            cat = self.language.closure_category
-            if cat and cat not in inner.categories:
-                return f"'{self.language.spell(name)}' is no type: effect qualifiers only go on {a(cat)}"
-            made = self[name] = Type(name, inner.categories)
-            made.category, made.instance_of, made.native = inner.category, inner.instance_of, inner.native
-            made.arguments, made.void = inner.arguments, inner.void
-            made.reference_counted, made.heap = inner.reference_counted, inner.heap
-            made.forbids, made.base_type = forbids, inner.base_type or inner.name
-            made.word = made.described = self.language.spell(name)
+            made = read_only.restricted(self, name, inner)
+            if isinstance(made, Type):
+                self[name] = made
             return made
         if name and (name[0].isdecimal() or name[0] in "-@"):  # a length, which is a type argument too
             unknown = next((n for n in TYPE_NAME.findall(name) if not n[0].isdecimal() and n not in self), name)
@@ -212,11 +201,11 @@ class Types(dict):
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
             return f"'{word}' isn't a generic type" if dict.__contains__(self, head) else f"unknown type '{word}'"
-        fixed = max(len(generic.generics) - (1 if generic.variadic is not None else 0), generic.min_args)
+        split_at = len(generic.generics) - (generic.variadic is not None)
+        fixed = max(split_at, generic.min_args)
         if len(arguments) < fixed or (generic.variadic is None and len(arguments) != fixed):
             need = f"at least {fixed}" if generic.variadic is not None else str(fixed)
             return f"'{word}' takes {need} type argument{'s' * (fixed != 1)}, not {len(arguments)}"
-        split_at = len(generic.generics) - (1 if generic.variadic is not None else 0)
         params = list(generic.generics.items())
         for index, each in enumerate(arguments):
             parameter, category = params[min(index, split_at)]
@@ -241,15 +230,13 @@ class Types(dict):
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
-            if made.shape["reference_counted"] is None:
-                made.reference_counted = self.resolve_rc(name, set())
+            made.reference_counted = self.resolve_rc(name, set())
             resolve_derived(self, made, value_parts)
             return made
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of, made.native = generic.category, head, generic.native
         made.components = generic.components
-        if generic.native:
-            self.has_native = True
+        self.has_native |= generic.native
         made.arguments = given
         made.void = any(self[each].void for index, each in enumerate(arguments)
                         if params[min(index, split_at)][0] != generic.allows_void)
@@ -267,8 +254,9 @@ class Types(dict):
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain
-        already has ends it, as one that extends itself does."""
+        already has ends it, as one that extends itself does. A read-only type is the type itself here."""
         found: list[UserType] = []
+        name = name and qualifiers(name)[1]
         while isinstance(self.get(name), UserType) and self[name] not in found:
             found.append(self[name])
             name = found[-1].extends
@@ -291,7 +279,7 @@ class Types(dict):
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
-            return one.forbids != other.forbids and covers(one.forbids, other.forbids) and (
+            return one.forbids != other.forbids and read_only.allows(self.language, one.forbids, other.forbids) and (
                 other.forbids <= self.language.box_effects or ends_later(self.language, other.forbids)
                 or not ends_later(self.language, one.forbids))
         if one is not None and other is not None and one.instance_of is not None and (
@@ -300,7 +288,7 @@ class Types(dict):
                 return False
             return all(given == expected or self.subtype(given, expected)
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
-        return other in self.inherited(found)
+        return other in self.inherited(found) and not (qualifiers(found)[0] and read_only.writers(self, wanted))
 
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
@@ -346,25 +334,25 @@ class SymbolTable:
                         settable=found["settable"])
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
+        for each in self.variables.values():
+            each.type = read_only.read_only(self.types, each.type)
+        for name, found in self.functions.items():
+            self.functions[name] = [read_only.from_fields(self.types, each) if each.get("memberwise") else each
+                                    for each in found]
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc = False
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
         # of them, which has the function's name before its own, as a module's type has its module's.
         own = job["own"]
-        cons: dict[str, list[str]] = {}
-        for cname, ccat in own.get("constraints", ()):
-            cons.setdefault(cname, []).append(ccat)
         for (name, category), type in zip(own["generics"], own["types"] or [None] * len(own["generics"])):
-            self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
+            whole = self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
-                cats = ({category} - {None}) | set(cons.get(name, ()))
+                cats = {category, *(asked for each, asked in own.get("constraints", ()) if each == name)} - {None}
                 cats |= {language.operator_categories[op] for op, (key, *_) in language.keys.items() if key in cats}
-                counted = not cats or all(c in language.counted for c in cats)
-                concrete = [c for c in cats if c not in language.counted]
-                types = ([] if counted else [each for each in language.types.values()
-                                             if all(c in each.categories for c in concrete)])
+                concrete = {each for each in cats if each not in language.counted}
+                types = [each for each in language.types.values() if concrete and concrete <= each.categories]
                 heap = any(c in language.heap_categories for c in cats)
-                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
+                self.types[whole] = TypeParameter(whole, cats, types, not concrete, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
         self.types.starting = split(self.owner)[0] if own.get("constructor") else ""  # whose fixed fields it assigns
@@ -422,17 +410,21 @@ class SymbolTable:
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
                 if hidden is not None or (extended and found[0].get("abstract")):
                     raise hidden or CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'")
-                return each, found[0] if field or extended else self.promised(type, found[0], word.text, accessor)
+                if field:
+                    return each, read_only.field_type(self.types, type, each, word.text, found)
+                function = found[0] if extended else self.promised(type, found[0], word.text, accessor)
+                if (refusal := read_only.refused(self.types, type, function)) is not None:
+                    raise CheckError(word, "E0108", refusal)
+                return each, read_only.given(self.types, type, each, function)
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
-        if not accessor and any(any(fn.get("accessor") for fn in each.functions.get(word.text, []))
-                                for each in searched):
+        accessors = {fn.get("accessor") for each in searched for fn in each.functions.get(word.text, ())}
+        if not accessor and any(accessors):
             raise CheckError(word, "E0101", f"'{word.text}' is a property of '{type.word}', not a field" if field
                              else f"'{word.text}' is a property of '{type.word}', not a function", not field)
         if priv := next((each for each in searched if word.text in each.private_names), None):
             raise CheckError(word, "E0115", f"'{word.text}' is private to '{priv.word}'")
-        if accessor == "set" and any(any(fn.get("accessor") == "get" for fn in each.functions.get(word.text, []))
-                                     for each in searched):
+        if accessor == "set" and "get" in accessors:
             raise CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned")
         if accessor:
             raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'", False)
@@ -475,10 +467,13 @@ class SymbolTable:
         self.scopes[-1][named] = Local(word.text, type, borrowed, token=tok)
         return self.scopes[-1][named]
 
+    def local(self, word: Word) -> Local | None:
+        named = word.text, word.expansion.number
+        return next((scope[named] for scope in reversed(self.scopes) if named in scope), None)
+
     def variable(self, word: Word) -> Local:
-        for scope in reversed(self.scopes):
-            if (word.text, word.expansion.number) in scope:
-                return scope[word.text, word.expansion.number]
+        if (local := self.local(word)) is not None:
+            return local
         if word.text in self.variables:
             return self.variables[word.text]
         a_type = word.text in self.type_names or word.text in self.types or word.text in self.types.language.aliases
@@ -559,10 +554,7 @@ def merge_generics(base: dict, function: dict, types: dict) -> dict:
 def shadows_callee(checker, callee: Word) -> bool:
     """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
     cat = checker.language.closure_category
-    if not cat:
-        return False
-    loc = next((s[(callee.text, callee.expansion.number)]
-                for s in reversed(checker.table.scopes) if (callee.text, callee.expansion.number) in s), None)
+    loc = checker.table.local(callee) if cat else None
     if loc is None:
         return False
     lt = checker.types[loc.type]

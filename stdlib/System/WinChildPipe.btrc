@@ -1,7 +1,8 @@
 //! Pipes between this program and a child on Windows, on which only the child's end waits.
 //!
-//! Windows uses the memory of a read or a write until it's finished. So the pipe, the memory and the `OVERLAPPED` are fields that live
-//! together, and closing takes back what is unfinished and waits until Windows has let go of them.
+//! Windows uses the memory of a read or a write until it's finished. `WinChildPipe.move` waits for that. Where nobody waits, a
+//! `WinTransfer` keeps the memory together with the pipe, and closing it takes back what is unfinished and waits until Windows has let
+//! go of both.
 
 import Library.Core.Bytes.Hex;
 import Library.Interop.Windows.WideString;
@@ -63,13 +64,11 @@ WinOwnedHandle ownedWinHandle(WinProcHandle? handle) {
 
 /// This program's end of a pipe, with at most one read or write under way.
 class WinChildPipe {
-	private bool isInput;
-	private WinOwnedHandle pipe;
-	private WinOwnedHandle other;
-	private WinOwnedHandle finished = WinOwnedHandle(CreateEventW(null, 1, 0, null));
-	private WinProcOverlapped request = WinProcOverlapped();
-	/// The memory of the read or write that is under way.
-	private MemoryRange<u8>? memory = null;
+	private const bool isInput;
+	private const WinOwnedHandle pipe;
+	private const WinOwnedHandle other;
+	private const WinOwnedHandle finished;
+	private const WinProcOverlapped request;
 
 	/// Makes the pipe, which must be a named one because Windows has no anonymous pipes that don't wait. `isInput` is for a pipe that
 	/// the child reads.
@@ -83,7 +82,11 @@ class WinChildPipe {
 		u32 pipeMode = u32(PIPE_TYPE_BYTE() | PIPE_WAIT() | PIPE_REJECT_REMOTE_CLIENTS());
 		self.pipe = WinOwnedHandle(CreateNamedPipeW(utf8ToWideNullTerminated(name), openMode, pipeMode, 1, u32(WIN_PIPE_BYTES), u32(WIN_PIPE_BYTES), 0, null));
 		self.other = openWinFile(name, isInput ? u32(GENERIC_READ()) : u32(GENERIC_WRITE()));
-		self.request.setEventHandle(self.finished.raw());
+		WinProcHandle event = CreateEventW(null, 1, 0, null);
+		self.finished = WinOwnedHandle(event);
+		WinProcOverlapped request = WinProcOverlapped();
+		request.setEventHandle(event);
+		self.request = request;
 	}
 
 	~WinChildPipe() {
@@ -100,18 +103,18 @@ class WinChildPipe {
 		self.other.close();
 	}
 
-	/// What Windows signals when the read or write is finished, or `null` if none is under way.
+	/// What Windows signals when a read or write is finished.
 	@noThrow WinProcHandle? event() {
-		return self.memory == null ? null : self.finished.raw();
+		return self.finished.raw();
 	}
 
-	/// Starts to read into `memory`, or to write it.
-	@send void start(const MemoryRange<u8> memory) {
+	/// Starts to read into `memory`, or to write it, and returns whether it did: a closed pipe does neither. Windows then uses the memory
+	/// until that is done, so whoever calls this has to call `finish` or `cancel` before `close`.
+	@send bool start(MemoryRange<u8> memory) {
 		WinProcHandle? pipe = self.pipe.raw();
 		if (pipe == null) {
-			return;
+			return false;
 		}
-		self.memory = memory;
 		try {
 			if (self.isInput) {
 				WriteFile(pipe, memory, self.request);
@@ -120,51 +123,95 @@ class WinChildPipe {
 			}
 		} catch (PlatformError e) {
 			if (e.code != i32(ERROR_IO_PENDING())) {
-				self.memory = null;
 				throw e;
 			}
 		}
+		return true;
 	}
 
-	/// Whether `take` has something to return.
-	bool isReady { get => self.memory != null && self.request.status() != u64(STATUS_PENDING()); }
+	/// Whether the read or write that was started is done.
+	bool isDone { get => self.request.status() != u64(STATUS_PENDING()); }
 
-	/// How many bytes the finished read or write moved.
-	i64 take() {
+	/// Waits for the read or write that was started. Returns how many bytes it moved.
+	@send i64 finish() {
 		WinProcHandle? pipe = self.pipe.raw();
-		self.memory = null;
-		return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 0));
+		return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 1));
 	}
 
 	/// Reads into `memory` or writes a part of it, and waits until that is done. Returns how many bytes.
-	@send i64 move(const MemoryRange<u8> memory) {
-		self.start(memory.length > WIN_PIPE_BYTES ? memory.sliceTo(WIN_PIPE_BYTES) : memory);
-		WinProcHandle? pipe = self.pipe.raw();
-		try {
-			return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 1));
-		} finally {
-			self.memory = null;
-		}
+	@send i64 move(MemoryRange<u8> memory) {
+		return self.start(memory.length > WIN_PIPE_BYTES ? memory.sliceTo(WIN_PIPE_BYTES) : memory) ? self.finish() : 0;
 	}
 
-	@noThrow @send private void closeInternal() {
+	/// Takes back the read or write that was started, and waits until Windows has let go of its memory.
+	@noThrow void cancel() {
 		WinProcHandle? pipe = self.pipe.raw();
-		if (pipe != null && self.memory != null) {
+		if (pipe != null) {
 			// Both calls also fail if it was finished in the meantime, and then there is nothing left to wait for.
 			try {
 				CancelIoEx(pipe, self.request);
 			} catch (IError ignored) {}
 			try {
-				GetOverlappedResult(pipe, self.request, 1);
+				self.finish();
 			} catch (IError ignored) {}
 		}
-		self.memory = null;
+	}
+
+	@noThrow @send private void closeInternal() {
 		self.pipe.close();
 		self.other.close();
 		self.finished.close();
 	}
 
 	@closes @noThrow @send void close() {
+		self.closeInternal();
+	}
+}
+
+/// A pipe on whose reads and writes nobody waits.
+class WinTransfer {
+	const WinChildPipe pipe;
+	/// The memory of the read or write that is under way.
+	private MemoryRange<u8>? memory = null;
+
+	WinTransfer(bool isInput) {
+		self.pipe = WinChildPipe(isInput);
+	}
+
+	~WinTransfer() {
+		self.closeInternal();
+	}
+
+	/// What Windows signals when the read or write is finished, or `null` if none is under way.
+	@noThrow WinProcHandle? event() {
+		return self.memory == null ? null : self.pipe.event();
+	}
+
+	/// Starts to read into `memory`, or to write it.
+	void start(MemoryRange<u8> memory) {
+		if (self.pipe.start(memory)) {
+			self.memory = memory;
+		}
+	}
+
+	/// Whether `take` has something to return.
+	bool isReady { get => self.memory != null && self.pipe.isDone; }
+
+	/// How many bytes the finished read or write moved.
+	i64 take() {
+		self.memory = null;
+		return self.pipe.finish();
+	}
+
+	@noThrow private void closeInternal() {
+		if (self.memory != null) {
+			self.pipe.cancel();
+			self.memory = null;
+		}
+		self.pipe.close();
+	}
+
+	@closes @noThrow void close() {
 		self.closeInternal();
 	}
 }
@@ -176,38 +223,38 @@ WinOwnedHandle openWinFile(string name, u32 access) {
 
 /// Reads one output stream of a child.
 class WinOutputReader {
-	private WinChildPipe pipe = WinChildPipe(isInput = false);
+	private const WinTransfer transfer = WinTransfer(isInput = false);
 	private InputBuffer kept = InputBuffer(WIN_PIPE_BYTES);
 	/// True once every copy of the child's end is closed, in other programs too.
 	bool isAtEnd = false;
 
 	~WinOutputReader() {
-		self.pipe.close();
+		self.transfer.close();
 	}
 
 	@noThrow WinProcHandle? childEnd() {
-		return self.pipe.childEnd();
+		return self.transfer.pipe.childEnd();
 	}
 
 	@noThrow void closeChildEnd() {
-		self.pipe.closeChildEnd();
+		self.transfer.pipe.closeChildEnd();
 	}
 
 	/// What Windows signals when `step` has something to do, or `null`.
 	@noThrow WinProcHandle? event() {
-		return self.pipe.event();
+		return self.transfer.event();
 	}
 
 	/// Keeps what a finished read brought, and starts the next one. To be called first when the child has its end.
 	void step(ProcessRun run) {
 		try {
-			if (self.pipe.isReady) {
+			if (self.transfer.isReady) {
 				// A child can write nothing at all, which isn't the end.
-				run.keep(self.kept, self.pipe.take());
+				run.keep(self.kept, self.transfer.take());
 			}
-			if (!self.isAtEnd && self.pipe.event() == null) {
+			if (!self.isAtEnd && self.transfer.event() == null) {
 				MemoryRange<u8> room = self.kept.room(WIN_LEAST_ROOM);
-				self.pipe.start(room.sliceTo(Math.min(room.length, WIN_PIPE_BYTES)));
+				self.transfer.start(room.sliceTo(Math.min(room.length, WIN_PIPE_BYTES)));
 			}
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.BrokenPipe) {
@@ -222,55 +269,55 @@ class WinOutputReader {
 	}
 
 	@closes @noThrow void close() {
-		self.pipe.close();
+		self.transfer.close();
 	}
 }
 
 /// Writes a child's input.
 class WinInputWriter {
-	private WinChildPipe pipe = WinChildPipe(isInput = true);
+	private const WinTransfer transfer = WinTransfer(isInput = true);
 	private MemoryRange<u8> data;
 	private i64 sent = 0;
 
-	WinInputWriter(const MemoryRange<u8> data) {
+	WinInputWriter(MemoryRange<u8> data) {
 		self.data = data;
 	}
 
 	~WinInputWriter() {
-		self.pipe.close();
+		self.transfer.close();
 	}
 
 	@noThrow WinProcHandle? childEnd() {
-		return self.pipe.childEnd();
+		return self.transfer.pipe.childEnd();
 	}
 
 	@noThrow void closeChildEnd() {
-		self.pipe.closeChildEnd();
+		self.transfer.pipe.closeChildEnd();
 	}
 
 	/// What Windows signals when `step` has something to do, or `null`.
 	@noThrow WinProcHandle? event() {
-		return self.pipe.event();
+		return self.transfer.event();
 	}
 
 	/// Counts what a finished write moved, and starts the next one or tells the child that nothing more comes. An error means that the
 	/// child no longer reads: its exit code then tells more than an error here.
 	void step() {
 		try {
-			if (self.pipe.isReady) {
-				self.sent += self.pipe.take();
+			if (self.transfer.isReady) {
+				self.sent += self.transfer.take();
 			}
 			if (self.sent >= self.data.length) {
-				self.pipe.close();
-			} else if (self.pipe.event() == null) {
-				self.pipe.start(self.data.slice(self.sent, Math.min(WIN_PIPE_BYTES, self.data.length - self.sent)));
+				self.transfer.close();
+			} else if (self.transfer.event() == null) {
+				self.transfer.start(self.data.slice(self.sent, Math.min(WIN_PIPE_BYTES, self.data.length - self.sent)));
 			}
 		} catch (PlatformError ignored) {
-			self.pipe.close();
+			self.transfer.close();
 		}
 	}
 
 	@closes @noThrow void close() {
-		self.pipe.close();
+		self.transfer.close();
 	}
 }

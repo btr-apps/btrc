@@ -57,10 +57,6 @@ public struct WavAudio {
 
 	/// Samples of each channel.
 	@range(min = 0) public i64 frameCount { get => self.channelData.isEmpty ? 0 : self.channelData[0].length; }
-
-	public MemoryRange<f32> channel(i64 index) {
-		return self.channelData[index];
-	}
 }
 
 /// Reads and writes RIFF/WAVE files in memory.
@@ -198,13 +194,9 @@ public class WavCodec {
 			throw FormatError("WAV RIFF chunkSize out of bounds");
 		}
 		i64 riffEnd = chunkHdrSize + riffPayload;
-		bool hasFmt = false;
-		bool hasData = false;
-		WavFmtPcm? fmtChunk = null;
+		WavFmtPcm? fmt = null;
 		i64 formatTag = 0;
-		i64 dataOff = 0;
-		i64 dataLen = 0;
-
+		MemoryRange<u8>? data = null;
 		i64 pos = riffSize;
 		while (pos < riffEnd) {
 			if (riffEnd - pos < chunkHdrSize) {
@@ -235,27 +227,19 @@ public class WavCodec {
 					}
 					formatTag = i64(extension.audioFormat);
 				}
-				fmtChunk = found;
-				hasFmt = true;
+				fmt = found;
 			} else if (hdr.name == WAV_DATA) {
-				dataOff = bodyPos;
-				dataLen = cSize;
-				hasData = true;
+				data = bytes.subrange(bodyPos, cSize);
 			}
-			i64 pad = cSize & 1;
-			if (pad > riffEnd - (bodyPos + cSize)) {
-				pos = riffEnd;
-			} else {
-				pos = bodyPos + cSize + pad;
-			}
+			// A chunk of an odd size has one more byte after it, which some programs leave out at the end.
+			pos = Math.min(bodyPos + cSize + (cSize & 1), riffEnd);
 		}
-		if (!hasFmt || fmtChunk == null) {
+		if (fmt == null) {
 			throw FormatError("WAV missing fmt chunk");
 		}
-		if (!hasData) {
+		if (data == null) {
 			throw FormatError("WAV missing data chunk");
 		}
-		WavFmtPcm fmt = fmtChunk;
 		i64 channels = i64(fmt.numChannels);
 		i64 sampleRate = i64(fmt.sampleRate);
 		i64 bits = i64(fmt.bitsPerSample);
@@ -274,18 +258,18 @@ public class WavCodec {
 		if (i64(fmt.byteRate) != sampleRate * expectedAlign) {
 			throw FormatError("WAV byteRate mismatch");
 		}
-		if (dataLen % expectedAlign != 0) {
+		if (data.length % expectedAlign != 0) {
 			throw FormatError("WAV data chunk length is not aligned to frame stride");
 		}
-		i64 frames = dataLen / expectedAlign;
+		i64 frames = data.length / expectedAlign;
 		Vector<MemoryRange<f32>> chData = Vector<MemoryRange<f32>>(channels);
 		for (i64 ch = 0; ch < channels; ch += 1) {
 			chData.push(MemoryRange.allocate<f32>(frames));
 		}
-		i64 cur = dataOff;
+		i64 cur = 0;
 		for (i64 f = 0; f < frames; f += 1) {
 			for chBuf in chData {
-				chBuf[f] = WavCodec.readSample(bytes, cur, format);
+				chBuf[f] = WavCodec.readSample(data, cur, format);
 				cur += bytesPerSample;
 			}
 		}

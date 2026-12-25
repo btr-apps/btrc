@@ -1,4 +1,5 @@
-//! Base64: RFC 4648 standard and URL-safe Base64 using branchless constant-time sextet conversion.
+//! Base64: bytes as Base64 text and back, for JSON, mail and links. `urlSafe = true, pad = false` gives the form for links and
+//! file names. The time it takes says nothing about the bytes, so it can take keys.
 
 import Library.Core.Bytes.ASCII;
 import Library.Core.Error;
@@ -14,7 +15,7 @@ public class Base64 {
 	}
 
 	/// Encodes a 6-bit value (`0..63`) to ASCII without tables or secret-dependent branches.
-	@inline @realtime public static u8 encodeSextet(u8 sextet, bool urlSafe) {
+	@inline @realtime private static u8 encodeSextet(u8 sextet, bool urlSafe) {
 		u8 v = sextet & 0x3F;
 		u8 isUpper = ASCII.inRangeU8(v, 0, 25);
 		u8 isLower = ASCII.inRangeU8(v, 26, 51);
@@ -26,7 +27,8 @@ public class Base64 {
 		return ((0 - isUpper) & u8(v + 'A')) | ((0 - isLower) & u8(v + ('a' - 26))) | ((0 - isDigit) & u8(v - (52 - '0'))) | ((0 - is62) & ch62) | ((0 - is63) & ch63);
 	}
 
-	/// Decodes one Base64 ASCII character branchlessly, returning `(sextet, validFlag)`.
+	/// The six bits of one character, and 1 if it is one of Base64 or 0 if it isn't, for a reader whose characters aren't in one text,
+	/// as in a PEM file. The time says nothing about the character. For a whole text use `decode`.
 	@inline @realtime public static (u8, u8) decodeSextet(u8 ch, bool urlSafe) {
 		u8 isUpper = ASCII.inRangeU8(ch, 'A', 'Z');
 		u8 isLower = ASCII.inRangeU8(ch, 'a', 'z');
@@ -41,7 +43,7 @@ public class Base64 {
 	}
 
 	/// Encodes `data` into Base64 text (`urlSafe` selects `-_` alphabet; `pad` controls `=` padding).
-	public static string encode(const MemoryRange<u8> data, bool urlSafe = false, bool pad = true) {
+	public static string encode(MemoryRange<u8> data, bool urlSafe = false, bool pad = true) {
 		i64 n = data.length;
 		if (n == 0) {
 			return "";
@@ -93,11 +95,6 @@ public class Base64 {
 				break;
 		}
 		return string.fromBytes(out);
-	}
-
-	/// Encodes `data` with RFC 4648 URL-safe Base64 (`-`, `_`, optional `=` padding).
-	public static string encodeURL(const MemoryRange<u8> data, bool pad = false) {
-		return Base64.encode(data, true, pad);
 	}
 
 	/// Strictly decodes Base64 text into bytes, validating alphabet, length, padding, and canonical zero bits.
@@ -175,10 +172,5 @@ public class Base64 {
 			throw FormatError("invalid Base64 data or non-canonical trailing bits");
 		}
 		return out;
-	}
-
-	/// Decodes RFC 4648 URL-safe Base64 (accepting padded or unpadded forms).
-	public static MemoryRange<u8> decodeURL(string text) {
-		return Base64.decode(text, true, false);
 	}
 }

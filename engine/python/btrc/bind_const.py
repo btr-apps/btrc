@@ -3,11 +3,11 @@
 import re
 
 from . import bind_report as brep, bind_rules as br
-from .bind_eval import parse_const_int
+from .bind_report import check_bind
 from .bind_valrec import classify_memory_result
 from .conventions import BindingError, BoundConst, HandleSpec, RawConst, RawTypeRef, Surface
 
-LIT_STR_RE = re.compile(r'\A"(?:\\["\\nrt0]|[^"\\\r\n])*"\Z')
+LIT_STR_RE = re.compile(r'\A"(?:\\["\\nrt0]|[^"\\\x00-\x1f])*"\Z')
 
 
 def check_c_sym(val: str, what: str = "symbol") -> str:
@@ -27,10 +27,8 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
     """Classifies a macro, an enum value or a global variable, which a function without parameters reads."""
     safe = cls._alloc_top_name(c.name, "item")
     if c.type_hint == "<int_lit>":
-        bt, cerr = br.int_lit_type(c.value, sym_key, cls._mp("rawI64"), cls._mp("rawU64"), cls.type_ranges)
-        if cerr is not None:
-            raise cls._err(cerr)
-        return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=c.value)
+        kind, value = br.int_literal(cls, c.value, sym_key)
+        return BoundConst(safe, "" if inline_lit else c.name, "scalar", kind, value=value)
     cref = cls._resolve_alias(RawTypeRef(
         c.type_hint, c.type_hint, nullable=c.nullable, in_nonnull_region=c.in_nonnull,
         c_tag=c.c_tag if cls.conv.reader == "c" else ""))
@@ -57,35 +55,19 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
         return BoundConst(safe, c.name, "handle", cls._opt(h.name, is_null), h.name, is_null, value=c.value)
     if (not cref.c_tag and (tm := cls.conv.type_maps.get(cref.raw)) and not tm.get("valueRecord")
             and (bt := tm["to"]) != cls._mp("rawVoid")):
-        if (cls.conv.reader != "c" or inline_lit) and (
-                cerr := br.check_const_scalar(c, sym_key, bt, cls.surf, cls.type_ranges)):
-            raise cls._err(cerr)
-        return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=c.value)
+        value = br.scalar_literal(cls, c, sym_key, bt) if cls.conv.reader != "c" or inline_lit else ""
+        return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=value)
     raise cls._err(f"cannot classify constant '{sym_key}' (type '{c.type_hint}')")
 
 
 def emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str, HandleSpec]) -> str:
     if reader_kind != "c" or not c.symbol:
-        if c.kind == "cstr":
-            if not LIT_STR_RE.match(c.value) or any(ord(ch) < 32 for ch in c.value):
-                raise BindingError("E0144", f"non-C constant '{c.symbol}' has unsafe text literal")
-            return surf.part("value_const", "litStr").format(name=c.name, value=c.value)
-        if c.kind != "scalar":
-            raise BindingError("E0144", f"non-C constant '{c.symbol}' of kind '{c.kind}' is not supported")
-        if c.btrc_type == surf.part("module", "rawBool"):
-            tb, fb = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
-            if c.value in (tb, fb):
-                val_s = c.value
-            else:
-                ev = parse_const_int(c.value)
-                if ev not in (0, 1):
-                    raise BindingError("E0144", f"non-C constant '{c.symbol}' has invalid literal '{c.value}'")
-                val_s = tb if ev == 1 else fb
-            return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=val_s)
-        ev = parse_const_int(c.value)
-        if ev is None:
-            raise BindingError("E0144", f"non-C constant '{c.symbol}' has non-literal value '{c.value}'")
-        return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=str(ev))
+        is_text = c.kind == "cstr"
+        check_bind(is_text and not LIT_STR_RE.match(c.value), f"non-C constant '{c.symbol}' has unsafe text literal")
+        check_bind(not is_text and c.kind != "scalar",
+                   f"non-C constant '{c.symbol}' of kind '{c.kind}' is not supported")
+        return surf.part("value_const", "litStr" if is_text else "lit").format(
+            type=c.btrc_type, name=c.name, value=c.value)
     if c.kind == "cstr":
         return surf.part("value_const", "optCstr" if c.nullable else "cstr").format(
             name=c.name, symbol=check_c_sym(c.symbol))

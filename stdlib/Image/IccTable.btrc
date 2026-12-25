@@ -69,7 +69,7 @@ class IccTable {
 			throw FormatError("the curves of its table are cut off");
 		}
 		for (i64 input = 0; input < self.inputs; input += 1) {
-			self.inputCurves.push(IccTable.curveOf(tag.slice(at, firstSize * size), isWide));
+			self.inputCurves.push(IccTable.curveOf(tag.subrange(at, firstSize * size), isWide));
 			self.sizes.push(places);
 			at += firstSize * size;
 		}
@@ -78,7 +78,7 @@ class IccTable {
 			throw FormatError("the curves of its table are cut off");
 		}
 		for (i64 i = 0; i < 3; i += 1) {
-			self.lastCurves.push(IccTable.curveOf(tag.slice(at, lastSize * size), isWide));
+			self.lastCurves.push(IccTable.curveOf(tag.subrange(at, lastSize * size), isWide));
 			at += lastSize * size;
 		}
 		if (self.isLab && isWide) {

@@ -1,116 +1,93 @@
 //! FrameRing: sound on its way from one audio thread to another, of which neither ever waits.
 
 import Library.Audio.DSP.Resampler;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.SPSCRing;
 
-/// Packed frames between one writer and one reader, each on its own audio thread. The writer has a `FrameWriter`, and the
-/// reader a `FrameReader`.
+/// The end of a ring that an audio thread puts packed frames in. It counts them from the start of the stream.
 ///
-/// Two counters say which thread may touch which frame. Both only grow, and each is changed by one thread alone:
-/// - `written` is the writer's: how many frames it has put in since the start.
-/// - `read` is the reader's: how many of them it's done with. It's never more than `written`.
-///
-/// Frame `n` lies in slot `n % capacity`. At every moment
-/// - the reader may read the frames from `read` up to `written`, and no others;
-/// - the writer may write the `capacity - (written - read)` frames from `written` on, and no others.
-///
-/// So no slot ever belongs to both. A thread raises its counter only after its last access to the slots that it gives away
-/// (`Release`), and the other one looks at that counter before its first access (`Acquire`). When the ring starts, `read`
-/// and `written` are 0 and all of it is the writer's.
-///
-/// The writer never waits: a block that doesn't fit is left out as a whole, and `written` stays. Only the reader can make
-/// room again, so it calls `skipTo` for each block that it plays, also while it plays silence, and the next block fits.
-class FrameRing {
-	const i64 channels;
-	/// Frames that fit.
-	const i64 capacity;
-	const MemoryRange<f32> samples;
-	const Atomic<i64> written = Atomic<i64>(0);
-	const Atomic<i64> read = Atomic<i64>(0);
-
-	/// A ring for at least `leastFrames` frames.
-	FrameRing(i64 channels, i64 leastFrames) {
-		i64 frames = i64(Math.nextPow2(u64(leastFrames)));
-		self.channels = channels;
-		self.capacity = frames;
-		self.samples = MemoryRange.allocate<f32>(frames * channels);
-	}
-
-	/// Empties the ring, while neither thread runs.
-	@noThrow void clear() {
-		self.read.set(0, MemoryOrder.Release);
-		self.written.set(0, MemoryOrder.Release);
-	}
-}
-
-/// The end of a `FrameRing` that puts frames in.
+/// It never waits: a block that doesn't fit is left out as a whole, and `next` stays. Only the reader can make room again, so
+/// it calls `skipTo` for each block that it plays, also while it plays silence, and the next block fits.
 class FrameWriter {
-	private const FrameRing ring;
+	private const SPSCWriter<f32> samples;
+	private const i64 channels;
+	private i64 written = 0;
 
-	FrameWriter(FrameRing ring) {
-		self.ring = ring;
+	FrameWriter(SPSCWriter<f32> samples, i64 channels) {
+		self.samples = samples;
+		self.channels = channels;
 	}
 
 	/// The number of the frame that goes in next.
-	@inline @dsp i64 next { get => self.ring.written.get(MemoryOrder.Relaxed); }
+	@inline @dsp i64 next { get => self.written; }
 
 	/// Puts in the first `count` frames of `packed`, or returns `false` when they don't fit.
-	@dsp bool tryWrite(const MemoryRange<f32> packed, i64 count) {
-		FrameRing ring = self.ring;
-		i64 first = ring.written.get(MemoryOrder.Relaxed);
-		if (first + count - ring.read.get(MemoryOrder.Acquire) > ring.capacity) {
+	@dsp bool tryWrite(MemoryRange<f32> packed, i64 count) {
+		i64 length = count * self.channels;
+		if (length > packed.length || length > self.samples.availableWrite) {
 			return false;
 		}
-		i64 at = first & (ring.capacity - 1);
-		i64 head = Math.min(count, ring.capacity - at);
-		ring.samples.tryCopyRange(at * ring.channels, packed, 0, head * ring.channels);
-		ring.samples.tryCopyRange(0, packed, head * ring.channels, (count - head) * ring.channels);
-		ring.written.set(first + count, MemoryOrder.Release);
+		for (i64 i = 0; i < length && i < packed.length; i += 1) {
+			self.samples.tryPush(packed[i]);
+		}
+		self.written += count;
 		return true;
 	}
 }
 
-/// The end of a `FrameRing` that takes frames out.
+/// The end of a ring that another audio thread takes the frames out of.
 class FrameReader {
-	private const FrameRing ring;
+	private const SPSCReader<f32> samples;
+	private const i64 channels;
+	private i64 read = 0;
+	/// The frame that is on its way to the resampler.
+	private const MemoryRange<f32> frame;
 
-	FrameReader(FrameRing ring) {
-		self.ring = ring;
+	FrameReader(SPSCReader<f32> samples, i64 channels) {
+		self.samples = samples;
+		self.channels = channels;
+		self.frame = MemoryRange.allocate<f32>(channels);
 	}
 
 	/// Frames that fit in the ring.
-	@inline @dsp i64 capacity { get => self.ring.capacity; }
+	@dsp i64 capacity { get => self.framesIn(self.samples.capacity); }
 
-	/// The oldest frame that is still there.
-	@inline @dsp i64 begin { get => self.ring.read.get(MemoryOrder.Relaxed); }
+	/// The number of the oldest frame that is still there.
+	@inline @dsp i64 begin { get => self.read; }
 
-	/// The frame after the newest one.
-	@inline @dsp i64 end { get => self.ring.written.get(MemoryOrder.Acquire); }
+	/// The number of the frame after the newest one.
+	@dsp i64 end { get => self.read + self.framesIn(self.samples.availableRead); }
 
-	/// Lets go of the frames before `frame`, as far as they are written.
+	@dsp private i64 framesIn(i64 samples) {
+		i64 channels = self.channels;
+		return channels > 0 ? samples / channels : 0;
+	}
+
+	@dsp private void takeFrame() {
+		for (i64 c = 0; c < self.frame.length; c += 1) {
+			self.frame[c] = self.samples.tryPop() || 0.0;
+		}
+		self.read += 1;
+	}
+
+	/// Lets go of the frames before `frame`, as far as they are there.
 	@dsp void skipTo(i64 frame) {
-		i64 until = Math.min(frame, self.end);
-		if (until > self.begin) {
-			self.ring.read.set(until, MemoryOrder.Release);
+		i64 gone = Math.min(frame, self.end) - self.read;
+		for (i64 i = 0; i < gone; i += 1) {
+			self.takeFrame();
 		}
 	}
 
 	/// Passes the next `count` frames to `resampler` and lets go of them. Where there are fewer, it gets silence for the
 	/// rest.
 	@dsp void pass(i64 count, Resampler resampler) {
-		if (count <= 0) {
-			return;
-		}
-		FrameRing ring = self.ring;
-		i64 first = self.begin;
-		i64 there = Math.min(count, self.end - first);
+		i64 there = Math.min(count, self.end - self.read);
 		for (i64 i = 0; i < there; i += 1) {
-			resampler.push(ring.samples, (first + i) & (ring.capacity - 1));
+			self.takeFrame();
+			resampler.push(self.frame, 0);
 		}
-		for (i64 i = there; i < count; i += 1) {
+		for (i64 i = Math.max(there, 0); i < count; i += 1) {
 			// There is no frame before the first.
-			resampler.push(ring.samples, -1);
+			resampler.push(self.frame, -1);
 		}
-		ring.read.set(first + there, MemoryOrder.Release);
 	}
 }

@@ -1,10 +1,11 @@
 //! QoiCodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
-import Library.Image.{ColorSpace, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelFormat};
+import Library.Image.{Color, ColorSpace, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelFormat};
 
 /// QOI v1.0 wire constants.
 const i64 QOI_MAX_RUN = 62;
+const i64 QOI_TABLE_COLORS = 64;
 const u64 QOI_END_MARKER = 1;
 const i64 QOI_END_BYTES = 8;
 const u8 QOI_TAG_MASK = 0xC0;
@@ -14,8 +15,14 @@ enum QoiOp : u8 { Index = 0x00, Diff = 0x40, Luma = 0x80, Run = 0xC0, Rgb = 0xFE
 
 /// Pure-btrc QOI lossless image encoder and decoder.
 public class QoiCodec {
-	@inline @realtime private static i64 colorHash(u8 r, u8 g, u8 b, u8 a) {
-		return (i64(r) * 3 + i64(g) * 5 + i64(b) * 7 + i64(a) * 11) & 63;
+	/// Where a color is in the table of the last ones.
+	@inline @realtime private static i64 placeOf(Color color) {
+		return (i64(color.r) * 3 + i64(color.g) * 5 + i64(color.b) * 7 + i64(color.a) * 11) & 63;
+	}
+
+	/// The operation for up to 62 pixels that are like the one before them.
+	@inline private static u8 runOf(i64 count) {
+		return u8(QoiOp.Run) | u8(count - 1);
 	}
 
 	/// Encodes an `RGB8` or `RGBA8` image into a QOI v1.0 byte stream. The format has sRGB and linear sRGB: other colors are
@@ -29,87 +36,74 @@ public class QoiCodec {
 			img.convertInto(converted);
 			img = converted;
 		}
-		u8 channels = 4;
-		if (img.format == PixelFormat.RGBA8) {
-			channels = 4;
-		} else if (img.format == PixelFormat.RGB8) {
-			channels = 3;
-		} else {
+		if (img.format != PixelFormat.RGBA8 && img.format != PixelFormat.RGB8) {
 			throw InvalidArgumentError("QoiCodec.encode supports RGB8 and RGBA8");
 		}
-		i64 ch = i64(channels);
+		i64 ch = img.format.channels;
 		i64 pixelBytes = Image.checkedByteSize(img.width, img.height, ch, I64_MAX);
 		u8 csFlag = img.colorSpace == ColorSpace.LinearSRGB ? u8(1) : u8(0);
 		i64 totalPixels = img.width * img.height;
 		ByteWriter out = ByteWriter(Bytes.sizeOf<QoiHeader>() + pixelBytes + QOI_END_BYTES);
-		out.write(QoiHeader(width = u32(img.width), height = u32(img.height), channels = channels, colorspace = csFlag));
+		out.write(QoiHeader(width = u32(img.width), height = u32(img.height), channels = u8(ch), colorspace = csFlag));
 
-		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
-		u8 pr = 0;
-		u8 pg = 0;
-		u8 pb = 0;
-		u8 pa = 255;
+		// The last color for each place, which starts as `Color.transparent`.
+		MemoryRange<Color> table = MemoryRange.allocate<Color>(QOI_TABLE_COLORS);
+		Color last = Color.black;
 		i64 run = 0;
-
 		for (i64 i = 0; i < totalPixels; i += 1) {
-			i64 off = i * ch;
-			u8 r = img.bytes[off];
-			u8 g = img.bytes[off + 1];
-			u8 b = img.bytes[off + 2];
-			u8 a = ch == 4 ? img.bytes[off + 3] : u8(255);
-
-			if (r == pr && g == pg && b == pb && a == pa) {
+			i64 at = i * ch;
+			Color color = Color(img.bytes[at], img.bytes[at + 1], img.bytes[at + 2], ch == 4 ? img.bytes[at + 3] : u8(255));
+			if (color == last) {
 				run += 1;
-				if (run == QOI_MAX_RUN || i == totalPixels - 1) {
-					out.writeU8(u8(u8(QoiOp.Run) | u8(run - 1)));
+				if (run == QOI_MAX_RUN) {
+					out.writeU8(QoiCodec.runOf(run));
 					run = 0;
 				}
-			} else {
-				if (run > 0) {
-					out.writeU8(u8(u8(QoiOp.Run) | u8(run - 1)));
-					run = 0;
-				}
-				i64 hIdx = QoiCodec.colorHash(r, g, b, a) * 4;
-				if (table[hIdx] == r && table[hIdx + 1] == g && table[hIdx + 2] == b && table[hIdx + 3] == a) {
-					out.writeU8(u8(hIdx >> 2));
-				} else {
-					table[hIdx] = r;
-					table[hIdx + 1] = g;
-					table[hIdx + 2] = b;
-					table[hIdx + 3] = a;
-					if (a == pa) {
-						i32 vr = i32(i8(u8(r - pr)));
-						i32 vg = i32(i8(u8(g - pg)));
-						i32 vb = i32(i8(u8(b - pb)));
-						i32 vgR = vr - vg;
-						i32 vgB = vb - vg;
-						if (vr > -3 && vr < 2 && vg > -3 && vg < 2 && vb > -3 && vb < 2) {
-							out.writeU8(u8(i32(u8(QoiOp.Diff)) | ((vr + 2) << 4) | ((vg + 2) << 2) | (vb + 2)));
-						} else if (vgR > -9 && vgR < 8 && vg > -33 && vg < 32 && vgB > -9 && vgB < 8) {
-							out.writeU8(u8(i32(u8(QoiOp.Luma)) | (vg + 32)));
-							out.writeU8(u8(((vgR + 8) << 4) | (vgB + 8)));
-						} else {
-							out.writeU8(u8(QoiOp.Rgb));
-							out.writeU8(r);
-							out.writeU8(g);
-							out.writeU8(b);
-						}
-					} else {
-						out.writeU8(u8(QoiOp.Rgba));
-						out.writeU8(r);
-						out.writeU8(g);
-						out.writeU8(b);
-						out.writeU8(a);
-					}
-				}
-				pr = r;
-				pg = g;
-				pb = b;
-				pa = a;
+				continue;
 			}
+			if (run > 0) {
+				out.writeU8(QoiCodec.runOf(run));
+				run = 0;
+			}
+			i64 place = QoiCodec.placeOf(color);
+			if (table[place] == color) {
+				out.writeU8(u8(place));
+			} else {
+				table[place] = color;
+				QoiCodec.writeColor(out, color, last);
+			}
+			last = color;
+		}
+		if (run > 0) {
+			out.writeU8(QoiCodec.runOf(run));
 		}
 		out.writeU64BE(QOI_END_MARKER);
 		return out.toMemoryRange();
+	}
+
+	/// Writes a color that isn't in the table: how it differs from the one before it if that is little, or else all of it.
+	private static void writeColor(ByteWriter out, Color color, Color last) {
+		if (color.a != last.a) {
+			out.writeU8(u8(QoiOp.Rgba));
+			out.writeU32BE(color.rgba);
+			return;
+		}
+		i32 red = i32(i8(u8(color.r - last.r)));
+		i32 green = i32(i8(u8(color.g - last.g)));
+		i32 blue = i32(i8(u8(color.b - last.b)));
+		i32 redOfGreen = red - green;
+		i32 blueOfGreen = blue - green;
+		if (red > -3 && red < 2 && green > -3 && green < 2 && blue > -3 && blue < 2) {
+			out.writeU8(u8(i32(u8(QoiOp.Diff)) | ((red + 2) << 4) | ((green + 2) << 2) | (blue + 2)));
+		} else if (redOfGreen > -9 && redOfGreen < 8 && green > -33 && green < 32 && blueOfGreen > -9 && blueOfGreen < 8) {
+			out.writeU8(u8(i32(u8(QoiOp.Luma)) | (green + 32)));
+			out.writeU8(u8(((redOfGreen + 8) << 4) | (blueOfGreen + 8)));
+		} else {
+			out.writeU8(u8(QoiOp.Rgb));
+			out.writeU8(color.r);
+			out.writeU8(color.g);
+			out.writeU8(color.b);
+		}
 	}
 
 	/// Where the end marker of a file is, or `null` if it has none. Bytes after it don't matter.
@@ -120,6 +114,11 @@ public class QoiCodec {
 			}
 		}
 		return null;
+	}
+
+	/// Whether `bytes` start like a QOI file.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU32BE(bytes, 0) == QOI_START;
 	}
 
 	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `Image` of at most `maxBytes` bytes. If the file was cut
@@ -150,11 +149,8 @@ public class QoiCodec {
 		i64? marker = QoiCodec.endOf(bytes);
 		i64 end = marker || bytes.length;
 
-		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
-		u8 r = 0;
-		u8 g = 0;
-		u8 b = 0;
-		u8 a = 255;
+		MemoryRange<Color> table = MemoryRange.allocate<Color>(QOI_TABLE_COLORS);
+		Color color = Color.black;
 		i64 run = 0;
 		i64 pos = Bytes.sizeOf<QoiHeader>();
 		i64 totalPixels = w * h;
@@ -170,52 +166,39 @@ public class QoiCodec {
 				u8 b1 = bytes[pos];
 				pos += 1;
 				if (b1 == u8(QoiOp.Rgb)) {
-					r = bytes[pos];
-					g = bytes[pos + 1];
-					b = bytes[pos + 2];
+					color = Color(bytes[pos], bytes[pos + 1], bytes[pos + 2], color.a);
 					pos += 3;
 				} else if (b1 == u8(QoiOp.Rgba)) {
-					r = bytes[pos];
-					g = bytes[pos + 1];
-					b = bytes[pos + 2];
-					a = bytes[pos + 3];
+					color = Color.hex(Bytes.readU32BE(bytes, pos));
 					pos += 4;
 				} else {
 					u8 tag = b1 & QOI_TAG_MASK;
 					if (tag == u8(QoiOp.Index)) {
-						i64 hIdx = i64(b1) * 4;
-						r = table[hIdx];
-						g = table[hIdx + 1];
-						b = table[hIdx + 2];
-						a = table[hIdx + 3];
+						color = table[i64(b1)];
 					} else if (tag == u8(QoiOp.Diff)) {
-						r = u8(i32(r) + i32((b1 >> 4) & 3) - 2);
-						g = u8(i32(g) + i32((b1 >> 2) & 3) - 2);
-						b = u8(i32(b1 & 3) + i32(b) - 2);
+						color.r = u8(i32(color.r) + i32((b1 >> 4) & 3) - 2);
+						color.g = u8(i32(color.g) + i32((b1 >> 2) & 3) - 2);
+						color.b = u8(i32(color.b) + i32(b1 & 3) - 2);
 					} else if (tag == u8(QoiOp.Luma)) {
 						u8 b2 = bytes[pos];
 						pos += 1;
 						i32 vg = i32(b1 & 0x3F) - 32;
-						r = u8(i32(r) + vg - 8 + i32((b2 >> 4) & 0x0F));
-						g = u8(i32(g) + vg);
-						b = u8(i32(b) + vg - 8 + i32(b2 & 0x0F));
+						color.r = u8(i32(color.r) + vg - 8 + i32((b2 >> 4) & 0x0F));
+						color.g = u8(i32(color.g) + vg);
+						color.b = u8(i32(color.b) + vg - 8 + i32(b2 & 0x0F));
 					} else {
 						run = i64(b1 & 0x3F);
 					}
 				}
 				// Per QOI v1.0 spec, every decoded chunk updates the 64-entry running pixel index.
-				i64 storeIdx = QoiCodec.colorHash(r, g, b, a) * 4;
-				table[storeIdx] = r;
-				table[storeIdx + 1] = g;
-				table[storeIdx + 2] = b;
-				table[storeIdx + 3] = a;
+				table[QoiCodec.placeOf(color)] = color;
 			}
-			i64 off = done * ch;
-			img.bytes[off] = r;
-			img.bytes[off + 1] = g;
-			img.bytes[off + 2] = b;
+			i64 at = done * ch;
+			img.bytes[at] = color.r;
+			img.bytes[at + 1] = color.g;
+			img.bytes[at + 2] = color.b;
 			if (ch == 4) {
-				img.bytes[off + 3] = a;
+				img.bytes[at + 3] = color.a;
 			}
 			done += 1;
 		}

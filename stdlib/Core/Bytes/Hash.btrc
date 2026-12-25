@@ -1,4 +1,5 @@
-//! Hash: 64-bit hashes of numbers, bytes and text.
+//! Hash: a 64-bit hash of numbers, bytes and text, for `hashCode` and for the name of a file in a cache. The same in every run
+//! and on every machine.
 
 import Library.Core.MemoryRange;
 import Library.Core.String;

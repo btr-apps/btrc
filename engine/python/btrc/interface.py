@@ -237,9 +237,12 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         {each[0] for each in named} if const else found.get("consts", {}).keys())
     if consts and (const or feature.bounds in ("min", "range")):
         found.setdefault("consts", {}).update(dict.fromkeys(consts, None if const else rng))
-    lazy, alone = feature.annotation("lazy") is not None, feature.annotation("exclusive")
-    takes = alone is not None and (not by_itself(language, node) or found.get("accessor") == "set")
-    bad_acc = (acc and len(found["errors"]) == before and (
+    lazy, exclusive = feature.annotation("lazy") is not None, feature.annotation("exclusive")
+    fine, alone = len(found["errors"]) == before, by_itself(language, node) is not None
+    on_parameter, of_type = not alone and len(found["parameters"]) > before_params, found.get("kind") == "TypeName"
+    function = alone and found.get("kind") == "Function" and not found.get("constructor")
+    takes = exclusive is not None and (not alone or found.get("accessor") == "set")
+    bad_acc = (acc and fine and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
         or len(found["parameters"]) != (0 if acc == "get" else 1)
@@ -249,51 +252,35 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (said and feature.kind == language.top and found["name"] is None,
          f"'{feature.label}' is for a declaration with a name, which other code can use"),
         (feature.annotation("abstract") is not None and "TypeName" not in feature.declares
-         and (found.get("kind") != "TypeName" or not found.get("constructed")
-              or found.get("reference_counted") is not True),
-         f"'{feature.label}' is for the declaration of a type" if found.get("kind") != "TypeName"
-         else f"'{feature.label}' can't go on '{found['name']}'"),
-        ((feature.align_wrap or derives) and len(found["errors"]) == before
-         and (found.get("kind") != "TypeName" or found.get("reference_counted") is True),
+         and (not of_type or not found.get("constructed") or found.get("reference_counted") is not True),
+         f"'{feature.label}' can't go on '{found['name']}'" if of_type
+         else f"'{feature.label}' is for the declaration of a type"),
+        ((feature.align_wrap or derives) and fine and (not of_type or found.get("reference_counted") is True),
          f"'{feature.label}' is for a value type declaration"),
-        (feature.mutating_wrap and len(found["errors"]) == before and (
-            found.get("kind") != "Function" or not found["object"] or found.get("constructor")
-            or found.get("accessor") or found.get("overrides") or not found.get("body")),
+        (feature.mutating_wrap and fine and (not function or not found["object"] or found.get("accessor")
+                                             or found.get("overrides") or not found.get("body")),
          f"'{feature.label}' is for a value type member function"),
-        (is_inline and (not found.get("body") or found["name"] is None
-                        or found.get("kind") == "TypeName"
+        (is_inline and (not found.get("body") or found["name"] is None or of_type
                         or any(e in found.get("forbids", ()) for e in found.get("effects", ()))),
          f"'{feature.label}' is for a function or property with a body"),
-        (is_effect_wrap and (not by_itself(language, node) or found.get("kind") == "TypeName"
-                             or (found["name"] is None and not found.get("body"))),
+        (is_effect_wrap and (not alone or of_type or (found["name"] is None and not found.get("body"))),
          f"'{eff_label or feature.label}' is for a function or property"),
         (bool(feature.forbids) and not is_effect_wrap and feature.kind == language.top
          and ((found.get("kind") != "Function" and not found["entry"]) or not found.get("body")),
          f"'{feature.label}' is for a function with a body"),
-        (feature.contract and (not by_itself(language, node) or not found.get("body")
-                               or found.get("kind") == "TypeName"),
+        (feature.contract and (not alone or not found.get("body") or of_type),
          f"'{feature.label}' is for a function or constructor with a body"),
-        (feature.constraint and len(found["errors"]) == before and (
-            not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")
-            or found.get("overrides") or (not found.get("body") and "names" not in found)),
+        (feature.constraint and fine and (not function or found.get("overrides")
+                                          or (not found.get("body") and "names" not in found)),
          f"'{feature.label}' is for a non-overriding member function"),
-        (feature.closes and len(found["errors"]) == before and not (
-            (not by_itself(language, node) and len(found["parameters"]) > before_params)
-            or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
-                and not found.get("constructor") and not accessor)),
+        (feature.closes and fine and not (on_parameter or (function and found["object"] and not accessor)),
          f"'{feature.label}' is for an object function or parameter"),
-        (lazy and len(found["errors"]) == before and (found.get("kind") != "Function" or not reads(
-            language, found["parameters"][-1])),
+        (lazy and fine and (found.get("kind") != "Function" or not reads(language, found["parameters"][-1])),
          f"'{feature.label}' is for a parameter that is a function with a result"),
-        (feature.bounds in ("min", "range") and len(found["errors"]) == before and not consts and not (
-            (not by_itself(language, node) and len(found["parameters"]) > before_params)
-            or (by_itself(language, node) and found.get("kind") == "Function" and not found.get("constructor"))),
+        (feature.bounds in ("min", "range") and fine and not (consts or on_parameter or function),
          f"'{feature.label}' is for a function, property, parameter or const field"),
-        (feature.proven and len(found["errors"]) == before and (
-            not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")),
-         f"'{feature.label}' is for a member function"),
-        (alone is not None and not takes and len(found["errors"]) == before and (
-            found.get("kind") != "Function" or found.get("constructor") or found.get("result") == language.void_type),
+        (feature.proven and fine and not function, f"'{feature.label}' is for a member function"),
+        (exclusive is not None and fine and not takes and (not function or found.get("result") == language.void_type),
          f"'{feature.label}' is for a parameter, or a function with a result"),
         (bad_acc, f"'{feature.label}' is for an object property {role}"),
         (feature.annotation("test") is not None and len(found["errors"]) == before and (
@@ -313,8 +300,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found.setdefault("lazy", []).append(len(found["parameters"]) - 1)
     if takes:
         found.setdefault("exclusive_params", []).append(len(found["parameters"]) - 1)
-    elif alone is not None:
-        found["exclusive"] = "self" if alone.values else "result"
+    elif exclusive is not None:
+        found["exclusive"] = "self" if exclusive.values else "result"
     return found
 
 

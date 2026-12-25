@@ -59,7 +59,7 @@ public interface IAudioProcessor {
 
 /// A processor with settings. Extend `AudioProcessorBase` or `StatefulAudioProcessor` rather than this class.
 public abstract class ParameterizedProcessor implements IAudioProcessor {
-	@dsp public AudioParameters parameters { get; private set; }
+	public const AudioParameters parameters;
 
 	public ParameterizedProcessor(Vector<AudioParameter> parameters) {
 		self.parameters = AudioParameters(parameters);
@@ -108,13 +108,11 @@ class StatelessRun implements IAudioProcessorState {
 /// A state that works something out from the settings, such as filter coefficients, does that again when `parameters.version` differs.
 public abstract class StatefulAudioProcessor extends ParameterizedProcessor {
 	/// The state that `processBlock` runs when the processor is used without a graph, bus or chain.
-	PlanSwitch<IAudioProcessorState> ownState;
-	Atomic<bool> resetAsked;
+	const PlanSwitch<IAudioProcessorState> ownState = PlanSwitch<IAudioProcessorState>();
+	const Atomic<bool> resetAsked = Atomic<bool>(false);
 
 	public StatefulAudioProcessor(Vector<AudioParameter> parameters) {
 		super(parameters);
-		self.ownState = PlanSwitch<IAudioProcessorState>();
-		self.resetAsked = Atomic<bool>(false);
 	}
 
 	/// Gets the processor ready to be used by itself. Control thread only. A block that another thread runs meanwhile ends with the

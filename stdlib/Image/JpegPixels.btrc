@@ -38,9 +38,8 @@ class JpegPlane {
 	i64 imageMcuHeight;
 	bool isSmoothAcross;
 	bool isSmoothDown;
-	/// The samples of the line of pixels being written: those of `line` from `lineStart` on.
+	/// The samples of the line of pixels that is being written.
 	MemoryRange<u8> line;
-	i64 lineStart = 0;
 	/// The line in full width, and the sums of two lines while it is made.
 	MemoryRange<u8> wide;
 	MemoryRange<i32> sums;
@@ -102,21 +101,22 @@ class JpegPlane {
 		i64 first = ((row - blocks.firstRow) * component.vSamp + y) * component.blocksPerRow;
 		i64 to = (1 + y * self.transform.height) * self.stride;
 		for (i64 x = 0; x < component.blocksPerRow; x += 1) {
-			self.transform.inverse(coeffs, (first + x) * JPEG_BLOCK_SIZE, used[first + x] == 0, self.samples, to + x * self.transform.width, self.stride);
+			MemoryRange<i16> block = coeffs.subrange((first + x) * JPEG_BLOCK_SIZE, JPEG_BLOCK_SIZE);
+			self.transform.inverse(block, used[first + x] == 0, self.samples.sliceFrom(to + x * self.transform.width), self.stride);
 		}
 	}
 
-	/// Where in `samples` the line `line` of the component starts. Lines outside the image are those at its edges.
-	@send private i64 startOf(i64 line, i64 row) {
-		return (Math.clamp(line, 0, self.height - 1) - row * self.lines + 1) * self.stride;
+	/// The line `line` of the component. Lines outside the image are those at its edges.
+	@send private MemoryRange<u8> lineOf(i64 line, i64 row) {
+		return self.samples.subrange((Math.clamp(line, 0, self.height - 1) - row * self.lines + 1) * self.stride, self.stride);
 	}
 
 	/// Makes `line` the samples of the line `y` of the image, in full width, while the row of MCUs `row` is there.
 	@send void prepare(i64 y, i64 row) {
 		i64 own = y * self.lines / self.imageMcuHeight;
-		i64 near = self.startOf(own, row);
+		MemoryRange<u8> near = self.lineOf(own, row);
 		if (self.isSmoothDown) {
-			i64 far = self.startOf(y % 2 == 0 ? (own - 1) : (own + 1), row);
+			MemoryRange<u8> far = self.lineOf(y % 2 == 0 ? (own - 1) : (own + 1), row);
 			if (self.isSmoothAcross) {
 				self.smoothBoth(near, far);
 			} else {
@@ -125,58 +125,53 @@ class JpegPlane {
 		} else if (self.isSmoothAcross) {
 			self.smoothAcross(near);
 		} else if (self.imageMcuWidth == self.mcuWidth) {
-			self.line = self.samples;
-			self.lineStart = near;
+			self.line = near;
 			return;
 		} else {
 			for (i64 x = 0; x < self.width * self.imageMcuWidth / self.mcuWidth; x += 1) {
-				self.wide[x] = self.samples[near + x * self.mcuWidth / self.imageMcuWidth];
+				self.wide[x] = near[x * self.mcuWidth / self.imageMcuWidth];
 			}
 		}
 		self.line = self.wide;
-		self.lineStart = 0;
 	}
 
-	@send private void smoothDown(i64 near, i64 far, i32 half) {
-		MemoryRange<u8> samples = self.samples;
+	@send private void smoothDown(MemoryRange<u8> near, MemoryRange<u8> far, i32 half) {
 		MemoryRange<u8> wide = self.wide;
 		i64 width = self.width;
-		if (width < 0 || near < 0 || far < 0 || near > samples.length - width || far > samples.length - width || width > wide.length) {
-			throw IndexError(near, samples.length);
+		if (width > near.length || width > far.length || width > wide.length) {
+			throw IndexError(width - 1, Math.min(near.length, Math.min(far.length, wide.length)));
 		}
 		for (i64 x = 0; x < width; x += 1) {
-			wide[x] = u8((i32(samples[near + x]) * 3 + i32(samples[far + x]) + half) >> 2);
+			wide[x] = u8((i32(near[x]) * 3 + i32(far[x]) + half) >> 2);
 		}
 	}
 
-	@send private void smoothAcross(i64 near) {
-		MemoryRange<u8> samples = self.samples;
+	@send private void smoothAcross(MemoryRange<u8> near) {
 		MemoryRange<u8> wide = self.wide;
 		i64 last = self.width - 1;
-		if (last < 1 || last > JPEG_MAX_SIDE || near < 0 || near > samples.length - last - 1 || last * 2 + 2 > wide.length) {
-			throw IndexError(near, samples.length);
+		if (last < 1 || last > JPEG_MAX_SIDE || last >= near.length || last * 2 + 2 > wide.length) {
+			throw IndexError(last, near.length);
 		}
-		wide[0] = samples[near];
-		wide[1] = u8((i32(samples[near]) * 3 + i32(samples[near + 1]) + 2) >> 2);
+		wide[0] = near[0];
+		wide[1] = u8((i32(near[0]) * 3 + i32(near[1]) + 2) >> 2);
 		for (i64 x = 1; x < last; x += 1) {
-			i32 own = i32(samples[near + x]) * 3;
-			wide[x * 2] = u8((own + i32(samples[near + x - 1]) + 1) >> 2);
-			wide[x * 2 + 1] = u8((own + i32(samples[near + x + 1]) + 2) >> 2);
+			i32 own = i32(near[x]) * 3;
+			wide[x * 2] = u8((own + i32(near[x - 1]) + 1) >> 2);
+			wide[x * 2 + 1] = u8((own + i32(near[x + 1]) + 2) >> 2);
 		}
-		wide[last * 2] = u8((i32(samples[near + last]) * 3 + i32(samples[near + last - 1]) + 1) >> 2);
-		wide[last * 2 + 1] = samples[near + last];
+		wide[last * 2] = u8((i32(near[last]) * 3 + i32(near[last - 1]) + 1) >> 2);
+		wide[last * 2 + 1] = near[last];
 	}
 
-	@send private void smoothBoth(i64 near, i64 far) {
-		MemoryRange<u8> samples = self.samples;
+	@send private void smoothBoth(MemoryRange<u8> near, MemoryRange<u8> far) {
 		MemoryRange<u8> wide = self.wide;
 		MemoryRange<i32> sums = self.sums;
 		i64 last = self.width - 1;
-		if (last < 1 || last > JPEG_MAX_SIDE || near < 0 || far < 0 || near > samples.length - last - 1 || far > samples.length - last - 1 || last > sums.length - 1 || last * 2 + 2 > wide.length) {
-			throw IndexError(near, samples.length);
+		if (last < 1 || last > JPEG_MAX_SIDE || last >= near.length || last >= far.length || last >= sums.length || last * 2 + 2 > wide.length) {
+			throw IndexError(last, near.length);
 		}
 		for (i64 x = 0; x <= last; x += 1) {
-			sums[x] = i32(samples[near + x]) * 3 + i32(samples[far + x]);
+			sums[x] = i32(near[x]) * 3 + i32(far[x]);
 		}
 		wide[0] = u8((sums[0] * 4 + 8) >> 4);
 		wide[1] = u8((sums[0] * 3 + sums[1] + 7) >> 4);
@@ -262,100 +257,89 @@ class JpegPixels {
 	}
 
 	@send private void writeLine(i64 y) {
-		i64 to = y * self.width * 4;
+		MemoryRange<u8> out = self.out.subrange(y * self.width * 4, self.width * 4);
 		switch (self.colors) {
 			case JpegColors.Gray:
-				self.writeRgb(to, self.planes[0], self.planes[0], self.planes[0]);
+				self.writeRgb(out, self.planes[0], self.planes[0], self.planes[0]);
 			case JpegColors.Rgb:
-				self.writeRgb(to, self.planes[0], self.planes[1], self.planes[2]);
+				self.writeRgb(out, self.planes[0], self.planes[1], self.planes[2]);
 			case JpegColors.YCbCr:
-				self.writeYCbCr(to, self.planes[0], self.planes[1], self.planes[2]);
+				self.writeYCbCr(out, self.planes[0], self.planes[1], self.planes[2]);
 			case JpegColors.Cmyk:
-				self.writeRgb(to, self.planes[0], self.planes[1], self.planes[2]);
-				self.darken(to, self.planes[3]);
+				self.writeRgb(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.darken(out, self.planes[3]);
 			case JpegColors.Ycck:
-				self.writeYCbCr(to, self.planes[0], self.planes[1], self.planes[2]);
-				self.invert(to);
-				self.darken(to, self.planes[3]);
+				self.writeYCbCr(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.invert(out);
+				self.darken(out, self.planes[3]);
 		}
 	}
 
-	@send private void writeRgb(i64 to, JpegPlane red, JpegPlane green, JpegPlane blue) {
-		MemoryRange<u8> out = self.out;
+	@send private void writeRgb(MemoryRange<u8> out, JpegPlane red, JpegPlane green, JpegPlane blue) {
 		MemoryRange<u8> rs = red.line;
 		MemoryRange<u8> gs = green.line;
 		MemoryRange<u8> bs = blue.line;
-		i64 r0 = red.lineStart;
-		i64 g0 = green.lineStart;
-		i64 b0 = blue.lineStart;
 		i64 width = self.width;
-		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4 || r0 < 0 || r0 > rs.length - width || g0 < 0 || g0 > gs.length - width || b0 < 0 || b0 > bs.length - width) {
-			throw IndexError(to, out.length);
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > rs.length || width > gs.length || width > bs.length) {
+			throw IndexError(width * 4 - 1, out.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {
-			out[to + x * 4] = rs[r0 + x];
-			out[to + x * 4 + 1] = gs[g0 + x];
-			out[to + x * 4 + 2] = bs[b0 + x];
-			out[to + x * 4 + 3] = JPEG_ALPHA_OPAQUE;
+			out[x * 4] = rs[x];
+			out[x * 4 + 1] = gs[x];
+			out[x * 4 + 2] = bs[x];
+			out[x * 4 + 3] = JPEG_ALPHA_OPAQUE;
 		}
 	}
 
-	@send private void writeYCbCr(i64 to, JpegPlane light, JpegPlane blue, JpegPlane red) {
-		MemoryRange<u8> out = self.out;
+	@send private void writeYCbCr(MemoryRange<u8> out, JpegPlane light, JpegPlane blue, JpegPlane red) {
 		MemoryRange<u8> ys = light.line;
 		MemoryRange<u8> cbs = blue.line;
 		MemoryRange<u8> crs = red.line;
-		i64 y0 = light.lineStart;
-		i64 b0 = blue.lineStart;
-		i64 r0 = red.lineStart;
 		i64 width = self.width;
-		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4 || y0 < 0 || y0 > ys.length - width || b0 < 0 || b0 > cbs.length - width || r0 < 0 || r0 > crs.length - width) {
-			throw IndexError(to, out.length);
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > ys.length || width > cbs.length || width > crs.length) {
+			throw IndexError(width * 4 - 1, out.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {
-			i32 y = i32(ys[y0 + x]);
-			i32 cb = i32(cbs[b0 + x]) - JPEG_SAMPLE_CENTER;
-			i32 cr = i32(crs[r0 + x]) - JPEG_SAMPLE_CENTER;
-			out[to + x * 4] = jpegClamp(y + ((cr * JPEG_RED_OF_CR + JPEG_COLOR_HALF) >> 16));
-			out[to + x * 4 + 1] = jpegClamp(y + ((JPEG_COLOR_HALF - cb * JPEG_GREEN_OF_CB - cr * JPEG_GREEN_OF_CR) >> 16));
-			out[to + x * 4 + 2] = jpegClamp(y + ((cb * JPEG_BLUE_OF_CB + JPEG_COLOR_HALF) >> 16));
-			out[to + x * 4 + 3] = JPEG_ALPHA_OPAQUE;
+			i32 y = i32(ys[x]);
+			i32 cb = i32(cbs[x]) - JPEG_SAMPLE_CENTER;
+			i32 cr = i32(crs[x]) - JPEG_SAMPLE_CENTER;
+			out[x * 4] = jpegClamp(y + ((cr * JPEG_RED_OF_CR + JPEG_COLOR_HALF) >> 16));
+			out[x * 4 + 1] = jpegClamp(y + ((JPEG_COLOR_HALF - cb * JPEG_GREEN_OF_CB - cr * JPEG_GREEN_OF_CR) >> 16));
+			out[x * 4 + 2] = jpegClamp(y + ((cb * JPEG_BLUE_OF_CB + JPEG_COLOR_HALF) >> 16));
+			out[x * 4 + 3] = JPEG_ALPHA_OPAQUE;
 		}
 	}
 
 	/// Inverts the colors of a line.
-	@send private void invert(i64 to) {
-		MemoryRange<u8> out = self.out;
+	@send private void invert(MemoryRange<u8> out) {
 		i64 width = self.width;
-		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4) {
-			throw IndexError(to, out.length);
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length) {
+			throw IndexError(width * 4 - 1, out.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {
-			out[to + x * 4] = 255 - out[to + x * 4];
-			out[to + x * 4 + 1] = 255 - out[to + x * 4 + 1];
-			out[to + x * 4 + 2] = 255 - out[to + x * 4 + 2];
+			out[x * 4] = 255 - out[x * 4];
+			out[x * 4 + 1] = 255 - out[x * 4 + 1];
+			out[x * 4 + 2] = 255 - out[x * 4 + 2];
 		}
 	}
 
 	/// Gives the colors of a line, which are how much light each ink lets through, the colors that they have with the black ink:
 	/// those of the profile, or else the light that both let through.
-	@send private void darken(i64 to, JpegPlane black) {
-		MemoryRange<u8> out = self.out;
+	@send private void darken(MemoryRange<u8> out, JpegPlane black) {
 		MemoryRange<u8> ks = black.line;
-		i64 k0 = black.lineStart;
 		i64 width = self.width;
-		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4 || k0 < 0 || k0 > ks.length - width) {
-			throw IndexError(to, out.length);
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > ks.length) {
+			throw IndexError(width * 4 - 1, out.length);
 		}
 		InkTable? inks = self.inks;
 		if (inks != null) {
-			inks.convert(out, to, ks, k0, width);
+			inks.convert(out, ks);
 			return;
 		}
 		for (i64 x = 0; x < width; x += 1) {
-			i32 k = i32(ks[k0 + x]);
+			i32 k = i32(ks[x]);
 			for (i64 c = 0; c < 3; c += 1) {
-				out[to + x * 4 + c] = u8((i32(out[to + x * 4 + c]) * k * 2 + 255) / 510);
+				out[x * 4 + c] = u8((i32(out[x * 4 + c]) * k * 2 + 255) / 510);
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-//! StringBuilder: builds text in one growable byte buffer.
+//! StringBuilder: puts a long text together piece by piece. For a short one use an f-string.
 
 import Library.Core.Error;
 import Library.Core.IFormattable;
@@ -25,10 +25,10 @@ public class StringBuilder {
 	/// Whether zero bytes have been appended.
 	@inline @realtime public bool isEmpty { get => self.writer.count == 0; }
 
-	/// Ensures room for at least `additional` more bytes without reallocating.
-	public void reserveCapacity(i64 additional) {
-		if (additional > 0) {
-			self.writer.reserve(additional);
+	/// Makes room for `capacity` bytes in all, so that adding them needs no more memory.
+	public void reserve(i64 capacity) {
+		if (capacity > self.writer.count) {
+			self.writer.reserve(capacity - self.writer.count);
 		}
 	}
 

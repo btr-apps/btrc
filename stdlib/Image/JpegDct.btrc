@@ -1,7 +1,7 @@
 //! JpegDct: what the JPEG encoder computes: ISO/IEC 10918-1 Annex K quantization and Huffman tables, the orthonormal 8x8
 //! forward DCT, and BT.601 full-range YCbCr.
 
-import Library.Core.Bytes.BitStream;
+import Library.Core.Bytes.{BitStream, Bits};
 import Library.Image.{JpegBits, JpegTables};
 
 const f64 JPEG_LEVEL_SHIFT = 128.0;
@@ -131,11 +131,5 @@ struct JpegDctKernel {
 
 /// Returns the JPEG magnitude category (bit length `0..11`) of a signed DCT coefficient.
 @inline @realtime i32 jpegCategory(i32 val) {
-	i32 mag = val < 0 ? -val : val;
-	i32 bits = 0;
-	while (mag > 0) {
-		bits += 1;
-		mag >>= 1;
-	}
-	return bits;
+	return i32(32 - Bits.clz32(u32(val < 0 ? -val : val)));
 }

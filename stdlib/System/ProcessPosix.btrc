@@ -281,13 +281,16 @@ class PosixOutputReader {
 
 /// Writes a child's input without ever waiting for it.
 class PosixInputWriter {
-	private PipePair pipe = privatePipe();
-	private const MemoryRange<u8> data;
-	private QuietPipeWriter writer = QuietPipeWriter();
+	private const PipePair pipe;
+	private MemoryRange<u8> data;
+	private const QuietPipeWriter writer;
 	private i64 sent = 0;
 
-	PosixInputWriter(const MemoryRange<u8> data) {
+	PosixInputWriter(MemoryRange<u8> data) {
 		self.data = data;
+		PipePair pipe = privatePipe();
+		self.pipe = pipe;
+		self.writer = QuietPipeWriter(pipe.writer.raw());
 	}
 
 	~PosixInputWriter() {
@@ -305,7 +308,6 @@ class PosixInputWriter {
 	void watch(ProcessMux mux) {
 		self.pipe.closeReader();
 		setNonBlocking(self.pipe.writer);
-		self.writer.open(self.fd);
 		mux.addWrite(self.fd);
 	}
 
@@ -353,7 +355,7 @@ class PosixRun {
 
 	PosixRun(ProcessRun run) {
 		self.run = run;
-		const MemoryRange<u8>? data = run.stdinData;
+		MemoryRange<u8>? data = run.stdinData;
 		if (data != null) {
 			self.input = PosixInputWriter(data);
 		}

@@ -16,12 +16,13 @@ const i32 PIPE_CLOSED = 2;
 /// One thread can read the output while another one writes the input. Each of the two takes one call at a time, and throws a
 /// `StateError` for a second one, or when it's closed.
 public class ChildPipe implements IByteStream {
-	const PlatformChildPipe pipe;
+	private const PlatformChildPipe pipe;
 	private const bool isInput;
 	private const Atomic<i32> state = Atomic<i32>(PIPE_FREE);
 
-	ChildPipe(bool isInput) {
-		self.pipe = PlatformChildPipe(isInput);
+	/// `pipe` is one whose other end the child has already: from here on only the calls below use it.
+	@noThrow ChildPipe(@closes PlatformChildPipe pipe, bool isInput) {
+		self.pipe = pipe;
 		self.isInput = isInput;
 	}
 

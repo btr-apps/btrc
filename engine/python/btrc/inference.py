@@ -15,6 +15,7 @@ expressions give one type parameter different types, the parameter takes the typ
 converts to.
 """
 
+from . import read_only
 from .lexer import number
 from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
@@ -75,6 +76,13 @@ class Core:
                          and self.category not in self.feature.language.wraps):
             return spell(self.type or self.pending)
         return a(self.category or "value")
+
+    def expand(self, feature: Feature, count: int) -> tuple[str, ...]:
+        """Gives the pack of a variadic feature `count` type parameters, and returns their names."""
+        names = tuple(f"{feature.variadic}${i}" for i in range(count))
+        self.packs = {feature.variadic: names}
+        self.generics = {**self.generics, **dict.fromkeys(names, feature.generics[feature.variadic])}
+        return names
 
     def resolve(self, wanted: str | None) -> tuple[bool, str | None]:
         """What a parameter expects here: (True, a type), or (False, what is known of it) while a
@@ -175,10 +183,8 @@ class Inference(TypeCode):
                 fine = (found is None or found in self.types[type].categories or self.other(value, type) is not None
                         or self.through(type, found, value.word) is not None)
                 name = core.slot(wanted)
-                for generic in self.types.generic.values() if not fine and name in (core.loose or ()) else []:
-                    wider = f"{generic.name}<{type}>"
-                    if found in generic.categories and self.conversion(type, wider, value.word) is not None:
-                        raise Wider(name, wider)
+                if not fine and name in (core.loose or ()) and (wider := self.wider(type, found, value.word)):
+                    raise Wider(name, wider)
             elif type == core.pending:  # a type that a @coercion feature makes from another can hold both
                 wraps = [each for each in (core.category, found) if each in self.language.wraps]
                 narrower = self.narrower(core.category, found) or (wraps[0] if wraps else None)
@@ -191,6 +197,11 @@ class Inference(TypeCode):
                 expected = self.language.spell(type) if known else a(self.category(core, type) or core.category or type)
                 raise CheckError(value.word, "E0103", f"expected {expected}, found "
                                                       f"{value.described(self.language.spell)}")
+
+    def wider(self, type: str, category: str | None, word: Word) -> str | None:
+        """The generic type of a category that a type converts to: `i64?` for `i64` and the category of `null`."""
+        made = [f"{each.name}<{type}>" for each in self.types.generic.values() if category in each.categories]
+        return next((each for each in made if self.conversion(type, each, word) is not None), None)
 
     def narrower(self, one: str | None, other: str | None) -> str | None:
         """Of two categories, the one whose types are all in the other as well. None if neither is."""
@@ -328,12 +339,9 @@ class Inference(TypeCode):
         """An expression inside the @coercion(narrowed) feature that takes its type, if one does."""
         for feature in self.language.narrowed:
             made = Core(feature, [value], value.word)
-            try:
-                self.bind(made, feature.parameters[0].kind, value.type, value.word)
-            except CheckError:
-                continue
-            made.type = made.resolve(feature.result)[1]
-            return made
+            if self.binds(made, feature.parameters[0].kind, value.type, value.word):
+                made.type = made.resolve(feature.result)[1]
+                return made
         return None
 
     def conversion(self, found: str, wanted: str, word: Word, inner: bool = True) -> list[tuple] | None:
@@ -401,7 +409,7 @@ class Inference(TypeCode):
             return
         exp_q, exp_base = qualifiers(expected)
         got_q, got_base = qualifiers(type)
-        if exp_q != got_q and not (top and self.types.allows(got_q, exp_q)):
+        if exp_q != got_q and not (top and read_only.allows(self.language, got_q, exp_q)):
             raise self.mismatch(word, expected, type)
         (head, arguments), (found, types) = split(exp_base), split(got_base)
         if head != found or len(arguments) != len(types):
@@ -515,9 +523,7 @@ class Inference(TypeCode):
             and (p.kind == pack or p.of == pack
                  or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
         ), 0)
-        names = tuple(f"{pack}${i}" for i in range(pack_len))
-        core.packs = {pack: names}
-        core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
+        core.expand(feature, pack_len)
 
     def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
         """The error for the first @prelude type that a feature needs and that this package has no prelude for."""

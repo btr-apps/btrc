@@ -33,15 +33,15 @@ class JpegScanPart {
 }
 
 /// What the header of a scan says.
-class JpegScanHeader {
-	Vector<JpegScanPart> parts = Vector<JpegScanPart>();
+struct JpegScanHeader {
+	const Vector<JpegScanPart> parts;
 	/// Which coefficients it has, in zigzag order.
-	i64 first = 0;
-	i64 last = 0;
+	const i64 first;
+	const i64 last;
 	/// How many low bits of them were missing before the scan, times 16, and how many are after it.
-	i64 approximation = 0;
+	const i64 approximation;
 	/// How many MCUs there are from one restart marker to the next, or 0.
-	i64 restartInterval = 0;
+	const i64 restartInterval;
 }
 
 /// One scan being read, a row at a time.
@@ -185,12 +185,8 @@ class JpegScan {
 		for part in self.parts {
 			parts.push(JpegScanPart(part.component, part.dcTable, part.acTable));
 		}
-		JpegScanHeader header = JpegScanHeader();
-		header.parts = parts;
-		header.first = self.header.first;
-		header.last = self.header.last;
-		header.approximation = self.header.approximation;
-		header.restartInterval = self.header.restartInterval;
+		JpegScanHeader own = self.header;
+		JpegScanHeader header = JpegScanHeader(parts, own.first, own.last, own.approximation, own.restartInterval);
 		JpegScan scan = JpegScan(self.frame, header, self.kind != JpegScanKind.Whole, JpegBitReader(self.reader.data, 0));
 		scan.rowStep = self.rowStep;
 		scan.places = self.places;
@@ -298,8 +294,8 @@ class JpegScan {
 		bool isRead = self.untilRestart == 0 && reader.window.count >= 0;
 		bool isAtEnd = isRead && !reader.hasDataLeft();
 		i64 left = JpegFrame.unitsFor(total, interval) - current - 2;
-		i64 gap = left < 0 ? -1 : reader.findRestart(left);
-		if (gap < 0) {
+		i64? gap = left < 0 ? null : reader.findRestart(left);
+		if (gap == null) {
 			if (JpegBitReader.nextMarker(reader.data, reader.window.pos) >= reader.data.length - 1) {
 				throw error;
 			}

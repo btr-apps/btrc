@@ -105,19 +105,19 @@ class Resizer {
 			next = Math.max(next, first);
 			while (next < first + most) {
 				self.image.readRow(next, row);
-				Resizer.multiply(row.slice(0, self.image.width));
-				self.resizeRow(row, kept.slice(next % most * width, width));
+				Resizer.multiply(row.sliceTo(self.image.width));
+				self.resizeRow(row, kept.subrange(next % most * width, width));
 				next += 1;
 			}
 			row.fill(f32x4(0.0));
 			for (i64 i = 0; i < most; i += 1) {
 				f32 weight = self.down.weights[y * most + i];
-				MemoryRange<f32x4> from = kept.slice((first + i) % most * width, width);
+				MemoryRange<f32x4> from = kept.subrange((first + i) % most * width, width);
 				for (i64 x = 0; x < width; x += 1) {
 					row[x] += from[x] * weight;
 				}
 			}
-			Resizer.divide(row.slice(0, width));
+			Resizer.divide(row.sliceTo(width));
 			self.out.writeRow(y, row);
 		}
 	}

@@ -24,29 +24,33 @@ public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 	}
 }
 
-/// Which tile it is: the tile at `x`, `y` of one level. `layer` tells pictures apart that have their tiles in one store.
+/// The highest number that a picture can have in a `TileKey`.
+public const i32 MAX_PICTURE = 16777215;
+
+/// Which tile it is: the tile at `x`, `y` of one level of a picture. A program that has several pictures in one store
+/// gives each a number of its own.
 public struct TileKey implements IHashable {
 	public const i32 level;
 	public const i32 x;
 	public const i32 y;
-	public const i32 layer;
+	public const i32 picture;
 
-	public TileKey(i32 level, i32 x, i32 y, i32 layer = 0) {
-		if (level < 0 || level > 31 || x < 0 || x > 65535 || y < 0 || y > 65535 || layer < 0 || layer > 255) {
-			throw InvalidArgumentError("TileKey requires level in 0..31, x/y in 0..65535, layer in 0..255");
+	public TileKey(i32 level, i32 x, i32 y, i32 picture = 0) {
+		if (level < 0 || level > 31 || x < 0 || x > 65535 || y < 0 || y > 65535 || picture < 0 || picture > MAX_PICTURE) {
+			throw InvalidArgumentError(f"a TileKey has a level from 0 to 31, x and y from 0 to 65535 and a picture from 0 to {MAX_PICTURE}");
 		}
 		self.level = level;
 		self.x = x;
 		self.y = y;
-		self.layer = layer;
+		self.picture = picture;
 	}
 
-	/// A number of 45 bits that no other tile has.
-	@inline @realtime public i64 packedKey { get => (i64(self.layer) << 37) | (i64(self.level) << 32) | (i64(self.y) << 16) | i64(self.x); }
+	/// A number of 61 bits that no other tile has.
+	@inline @realtime public i64 packedKey { get => (i64(self.picture) << 37) | (i64(self.level) << 32) | (i64(self.y) << 16) | i64(self.x); }
 
-	/// 64-bit SplitMix-avalanched hash consistent with structural equality.
+	/// A hash of all four numbers.
 	@inline @realtime public u64 hashCode() {
-		return Hash.mix(u64(self.layer) << 48 ^ u64(self.level) << 40 ^ u64(self.y) << 20 ^ u64(self.x));
+		return Hash.mix(u64(self.packedKey));
 	}
 }
 

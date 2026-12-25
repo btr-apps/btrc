@@ -1,7 +1,8 @@
 //! JpegCodec: pure-btrc ISO/IEC 10918-1 JPEG codec with APP1 EXIF & APP2 ICC passthrough: writes baseline (`SOF0`) files, reads
 //! those, extended (`SOF1`) and progressive (`SOF2`) ones, and the samples of lossless (`SOF3`) ones.
 
-import Library.Image.{ColorSpace, Exif, Image, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelFormat};
+import Library.Core.Bytes.Bytes;
+import Library.Image.{ColorSpace, Exif, Image, ImageHeaders, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelFormat};
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
@@ -30,6 +31,11 @@ public class JpegCodec {
 		JpegWriter writer = JpegWriter(stored.width, stored.height, quality, subsample420, exifPayload, iccProfile);
 		writer.append(stored);
 		return writer.finish();
+	}
+
+	/// Whether `bytes` start like a JPEG.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU16BE(bytes, 0) == JPEG_START;
 	}
 
 	/// Reads the size, colors and EXIF of a JPEG. The start of the file is enough, up to its first scan.

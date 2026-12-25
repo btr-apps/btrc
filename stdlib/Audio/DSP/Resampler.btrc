@@ -51,7 +51,7 @@ f64 besselI0(f64 x) {
 }
 
 /// The four values of `range` from `index` on.
-@inline @dsp f32x4 fourFrom(const MemoryRange<f32> range, i64 index) {
+@inline @dsp f32x4 fourFrom(MemoryRange<f32> range, i64 index) {
 	i64 second = index + 1;
 	i64 third = index + 2;
 	i64 fourth = index + 3;
@@ -135,8 +135,9 @@ public class Resampler {
 		return count <= 0 ? 0 : i64(self.offset + f64(count - 1) * self.step);
 	}
 
-	/// Takes input frame `index` of `packed`, which has one sample for each channel in each frame.
-	@dsp public void push(const MemoryRange<f32> packed, i64 index) {
+	/// Takes input frame `index` of `packed`, which has one sample for each channel in each frame. A frame before the first or after
+	/// the last is silent.
+	@dsp public void push(MemoryRange<f32> packed, i64 index) {
 		i64 taps = self.taps;
 		i64 at = self.newest + 1 >= taps ? 0 : self.newest + 1;
 		MemoryRange<f32> history = self.history;
@@ -158,7 +159,7 @@ public class Resampler {
 	}
 
 	/// Writes output frame `index` of `packed`.
-	@dsp public void pull(const MemoryRange<f32> packed, i64 index) {
+	@dsp public void pull(MemoryRange<f32> packed, i64 index) {
 		i64 taps = self.taps;
 		f64 exact = Math.clamp(self.offset, 0.0, 1.0) * f64(self.phases);
 		i64 phase = i64(exact);
@@ -210,7 +211,7 @@ public class Resampler {
 	}
 
 	/// All of `samples` at another rate, with the filter's latency taken out: a sound keeps its place and its length.
-	public static MemoryRange<f32> convert(const MemoryRange<f32> samples, f64 inputRate, f64 outputRate, ResamplerQuality quality = ResamplerQuality.Mix) {
+	public static MemoryRange<f32> convert(MemoryRange<f32> samples, f64 inputRate, f64 outputRate, ResamplerQuality quality = ResamplerQuality.Mix) {
 		Resampler resampler = Resampler(inputRate, outputRate, 1, quality);
 		i64 count = i64(Math.round(f64(samples.length) / resampler.nominalRatio));
 		MemoryRange<f32> output = MemoryRange.allocate<f32>(count);

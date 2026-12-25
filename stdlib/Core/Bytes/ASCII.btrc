@@ -1,4 +1,5 @@
-//! ASCII: `@realtime` ASCII character classification and hex nibble helpers.
+//! ASCII: what kind of character a byte is, for parsers that go through text byte by byte. `Unicode` answers the same for every
+//! character.
 
 const u8 ASCII_CASE_DIFF = u8('a') - u8('A');
 

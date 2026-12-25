@@ -88,7 +88,8 @@ public struct AudioStreamTime {
 
 /// What an app does with the sound of a stream.
 public interface IAudioCallback {
-	/// Reads `block.inputs` and fills `block.outputs`. It runs on the device's audio thread, so it may not allocate, lock,
-	/// wait or do I/O, and it shares data with other threads through atomics or a wait-free ring.
+	/// Reads `block.inputs` and fills `block.outputs`. It runs on the device's audio thread, which has the object alone. It may
+	/// not allocate, lock, wait, throw or do I/O. What it shares with other threads is an `Atomic`, the end of a ring or
+	/// another object that any thread can use; `AudioStream` shows one.
 	@dsp void process(AudioBlock block);
 }

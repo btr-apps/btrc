@@ -390,7 +390,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.waits = frozenset(f"{e}:{f.label}" for f in language.features if f.annotation("waits") for e in f.effects)
     language.texts = frozenset(f.result for f in language.features if any(p.takes == "String" for p in f.parameters))
     language.forbid_labels = sorted(
-        [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and (f.kind in language.effect_kinds or f.kind == TYPE)],
+        [(frozenset(f.forbids), f.label) for f in language.features
+         if f.forbids and f.kind in (*language.effect_kinds, TYPE)],
         key=lambda item: (-len(item[0]), item[1]))
     in_type = {p.kind for f in language.features if f.kind == TYPE for p in f.parameters if p.takes == "code"}
     in_other = {p.kind for f in language.features if f.kind != TYPE for p in f.parameters if p.takes == "code"}

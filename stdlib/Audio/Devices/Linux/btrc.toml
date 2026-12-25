@@ -79,8 +79,8 @@ symbols = [
 [native.bindings.resources]
 # "All the functions that are often called during streaming are covered as thread-safe", but `snd_pcm_hw_params()`
 # is not (alsa-lib documentation, "PCM (digital audio) interface", section "Thread-safety"). `AlsaBackend` sets the
-# parameters before the worker starts and closes the PCM after joining it.
-AlsaPcm = { types = ["snd_pcm_t"], release = "snd_pcm_close", closes = true, send = true }
+# parameters before the worker starts. A PCM closes when nothing uses it any more, so it can't close under the worker.
+AlsaPcm = { types = ["snd_pcm_t"], release = "snd_pcm_close", send = true }
 AlsaHwParams = { types = ["snd_pcm_hw_params_t"], release = "snd_pcm_hw_params_free" }
 AlsaCtl = { types = ["snd_ctl_t"], release = "snd_ctl_close", closes = true }
 AlsaCardInfo = { types = ["snd_ctl_card_info_t"], release = "snd_ctl_card_info_free" }
@@ -168,8 +168,9 @@ PwContext = { types = ["struct pw_context"], release = "pw_context_destroy", clo
 PwDataLoop = { types = ["struct pw_data_loop"], ownership = "borrowed", nullable = true }
 # PW_STREAM_FLAG_RT_PROCESS: "call process from the realtime thread. You MUST use RT safe functions" (pipewire/stream.h), and
 # that header marks the four functions "RT safe" that `PipeWireCycle` calls there: dequeue_buffer, queue_buffer, get_time_n
-# and trigger_process. The control thread calls all others under the connection's lock.
-PwStream = { types = ["struct pw_stream"], release = "pw_stream_destroy", closes = true, send = true }
+# and trigger_process. The control thread calls all others under the connection's lock, and there it lets go of the stream
+# last, after the data thread.
+PwStream = { types = ["struct pw_stream"], release = "pw_stream_destroy", send = true }
 PwProps = { types = ["struct pw_properties"], ownership = "borrowed", nullable = true }
 PwArgv = { types = ["char ***"], ownership = "borrowed", nullable = true }
 

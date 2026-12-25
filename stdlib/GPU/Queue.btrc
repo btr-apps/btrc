@@ -142,7 +142,8 @@ public class GpuQueue implements IGpuClock {
 	}
 
 	/// Checks and submits `cmdBuf`, and returns the ticket that `completedFence` reaches when the device is done.
-	/// If this throws, none of its commands runs.
+	/// If this throws, none of its commands runs. Commands that use memory of an `UploadRing`, a `ReadbackRing` or a
+	/// `TileStore` give it back with this, also if it throws, and can't be submitted again.
 	public i64 submit(GpuCommandBuffer cmdBuf) {
 		if (self.gpuImpl.isClosed) {
 			throw closed("the GpuDevice", self.gpuImpl.adapterInfo.name);
@@ -172,6 +173,7 @@ public class GpuQueue implements IGpuClock {
 			}
 			ticket = self.run(cmdBuf, frame);
 		} catch (IError err) {
+			cmdBuf.list.releaseParts(0);
 			swapchain.cancel(frame);
 			throw err;
 		}
@@ -210,15 +212,24 @@ public class GpuQueue implements IGpuClock {
 
 	/// Checks and submits. The ticket is taken as soon as the device has the commands.
 	private i64 run(GpuCommandBuffer cmdBuf, SwapchainFrame? frame) {
-		self.rules.check(cmdBuf);
-		try {
-			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
-		} catch (IError err) {
-			self.rules.undo();
-			throw err;
+		if (cmdBuf.list.isSpent) {
+			throw StateError(f"the commands '{cmdBuf.label}' use memory of a ring or a TileStore, which was theirs for one submission: record them again");
 		}
-		i64 ticket = self.fence.nextTicket();
-		cmdBuf.markSubmitted(ticket);
+		i64 ticket = 0;
+		try {
+			self.rules.check(cmdBuf);
+			try {
+				self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
+			} catch (IError err) {
+				self.rules.undo();
+				throw err;
+			}
+			ticket = self.fence.nextTicket();
+			cmdBuf.markSubmitted(ticket);
+		} finally {
+			// Without a ticket, the GPU never uses this memory.
+			cmdBuf.list.releaseParts(ticket);
+		}
 		return ticket;
 	}
 }

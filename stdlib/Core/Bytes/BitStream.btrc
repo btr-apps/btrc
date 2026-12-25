@@ -1,4 +1,5 @@
-//! BitStream: `BitReader` and `BitWriter`, for formats whose fields aren't whole bytes.
+//! BitStream: `BitReader` and `BitWriter`, for formats whose fields aren't whole bytes. For whole bytes use `ByteReader` and
+//! `ByteWriter`.
 //!
 //! ```btrc
 //! import Library.Core.Bytes.BitStream;

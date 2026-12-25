@@ -2,8 +2,6 @@
 
 import Library.Image.{JpegReader, JpegScan};
 
-const u8 JPEG_SOF3 = 0xC3;
-
 /// The samples of a lossless JPEG of 2 to 16 bits, as the raw files of cameras have them.
 public struct JpegSamples {
 	public const i64 width;
@@ -16,15 +14,14 @@ public struct JpegSamples {
 	public const i64 precision;
 
 	/// Sample `c` of the pixel at (x, y) is at `(y * width + x) * components + c`.
-	@inline @realtime public MemoryRange<u16> samples { get => self.values; }
-	private MemoryRange<u16> values;
+	public const MemoryRange<u16> samples;
 
 	JpegSamples(i64 width, i64 height, i64 components, i64 precision) {
 		self.width = width;
 		self.height = height;
 		self.components = components;
 		self.precision = precision;
-		self.values = MemoryRange.allocate<u16>(width * height * components);
+		self.samples = MemoryRange.allocate<u16>(width * height * components);
 	}
 
 	/// What the samples to the left, above, and above that one give for the next sample.
@@ -67,8 +64,8 @@ public struct JpegSamples {
 				reader.restart();
 				isFirst = true;
 			}
-			MemoryRange<u16> row = self.values.slice(y * stride, stride);
-			MemoryRange<u16> before = isFirst ? row : self.values.slice((y - 1) * stride, stride);
+			MemoryRange<u16> row = self.samples.subrange(y * stride, stride);
+			MemoryRange<u16> before = isFirst ? row : self.samples.subrange((y - 1) * stride, stride);
 			for (i64 x = 0; x < self.width; x += 1) {
 				for part in header.parts {
 					i64 at = x * self.components + part.component.index;
@@ -88,7 +85,7 @@ public struct JpegSamples {
 			for (i64 pixel = 0; pixel < self.width * self.height; pixel += 1) {
 				for part in header.parts {
 					i64 at = pixel * self.components + part.component.index;
-					self.values[at] = u16((i32(self.values[at]) << shift) & 0xFFFF);
+					self.samples[at] = u16((i32(self.samples[at]) << shift) & 0xFFFF);
 				}
 			}
 		}

@@ -2,7 +2,7 @@
 a key, which takes an operator and a method that go together (`key` and `hash` of `@overload`), and which properties
 of its interfaces its public fields answer for (`@fieldAccessor`)."""
 
-from .reader import LENGTH
+from .reader import LENGTH, qualifiers
 
 PROMISED = ("forbids", "promises")  # what a function says that it doesn't do
 
@@ -83,7 +83,7 @@ def resolve_derived(types, found, parts_fn) -> None:
     if found.shape is not None:
         found.categories |= {category for op, category in types.language.operator_categories.items() if any(
             fn["object"] and fn["access"] != "private" and len(fn["generics"]) == len(owner.shape["generics"])
-            and [owner.of(each) for each in fn["parameters"]] == [owner.name]
+            and [qualifiers(owner.of(each))[1] for each in fn["parameters"]] == [qualifiers(owner.name)[1]]
             for owner in (found, *types.inherited(found.name)) for fn in own(owner, op))}
         found.functions = {name: left for name, each in found.functions.items() if (left := [
             kept for fn in each if (kept := answering(types, found, fn) if fn.get("derived") and fn.get("accessor")

@@ -61,7 +61,7 @@ public class VirtualUsbTransport implements IUsbTransport {
 		if (q == null) {
 			return null;
 		}
-		MemoryRange<u8>? pkt = q.peekFront();
+		MemoryRange<u8>? pkt = q.first();
 		if (pkt == null) {
 			return null;
 		}

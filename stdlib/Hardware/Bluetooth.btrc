@@ -1,5 +1,6 @@
 //! Bluetooth Low Energy addresses, UUIDs, GATT characteristics, AD TLV parsing, `IBleTransport`, and `@closes` `BleDevice`.
 
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
@@ -53,12 +54,12 @@ public struct BleAddress implements IFormattable {
 			if (i > 0 && text.byteAt(off - 1) != ':') {
 				throw FormatError("expected ':' delimiter in BLE address");
 			}
-			var (hi, okHi) = Hex.decodeNibble(text.byteAt(off));
-			var (lo, okLo) = Hex.decodeNibble(text.byteAt(off + 1));
-			if (okHi == 0 || okLo == 0) {
+			i32 hi = ASCII.hexNibble(text.byteAt(off));
+			i32 lo = ASCII.hexNibble(text.byteAt(off + 1));
+			if (hi < 0 || lo < 0) {
 				throw FormatError("invalid hex digit in BLE address");
 			}
-			bits = (bits << 8) | u64((hi << 4) | lo);
+			bits = (bits << 8) | (u64(hi) << 4) | u64(lo);
 		}
 		return BleAddress(bits, addressType);
 	}
@@ -131,8 +132,8 @@ public struct BleUuid implements IFormattable, IHashable {
 		if (trimmed.length == 4) {
 			u16 id = 0;
 			for (i64 i = 0; i < 4; i += 1) {
-				var (nib, ok) = Hex.decodeNibble(trimmed.byteAt(i));
-				if (ok == 0) {
+				i32 nib = ASCII.hexNibble(trimmed.byteAt(i));
+				if (nib < 0) {
 					throw FormatError("invalid hex digit in BLE UUID");
 				}
 				id = u16((u32(id) << 4) | u32(nib));
@@ -153,8 +154,8 @@ public struct BleUuid implements IFormattable, IHashable {
 					throw FormatError("invalid BLE UUID hyphen position");
 				}
 			} else {
-				var (nib, ok) = Hex.decodeNibble(c);
-				if (ok == 0) {
+				i32 nib = ASCII.hexNibble(c);
+				if (nib < 0) {
 					throw FormatError("invalid hex digit in BLE UUID");
 				}
 				if (nibbleIdx < 16) {

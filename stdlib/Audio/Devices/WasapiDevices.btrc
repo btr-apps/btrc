@@ -22,12 +22,12 @@ const i64 WASAPI_MAX_TEXT_UNITS = 1024;
 class ComApartment {
 	bool joined;
 
-	@send public ComApartment() {
+	public ComApartment() {
 		self.joined = CoInitializeEx(null, u32(COINIT_MULTITHREADED())) >= 0;
 	}
 
 	/// Call it once every COM object that this thread made is gone.
-	@send @noThrow public void leave() {
+	@noThrow public void leave() {
 		if (self.joined) {
 			self.joined = false;
 			CoUninitialize();
@@ -77,7 +77,7 @@ class WasapiFactory {
 
 	public WasapiFactory() {}
 
-	@send public IMMDeviceEnumerator enumerator() {
+	public IMMDeviceEnumerator enumerator() {
 		IMMDeviceEnumerator? made = CoCreateInstance(self.enumeratorClass, null, COM_IN_PROCESS, self.enumeratorId);
 		if (made == null) {
 			throw StateError("Windows returned no audio device enumerator");
@@ -86,17 +86,17 @@ class WasapiFactory {
 	}
 
 	/// The endpoint with this ID, in null-terminated UTF-16.
-	@send public IMMDevice device(const MemoryRange<u16> deviceId) {
+	public IMMDevice device(MemoryRange<u16> deviceId) {
 		return IMMDeviceEnumerator_GetDevice(self.enumerator(), deviceId);
 	}
 
 	/// A client that isn't initialized yet. A client can be initialized only once, also when that fails.
-	@send public IAudioClient client(IMMDevice device) {
+	public IAudioClient client(IMMDevice device) {
 		return IMMDevice_Activate(device, self.clientId, COM_IN_PROCESS);
 	}
 
 	/// The same client as an `IAudioClient2`, which can be told what it is for, or `null` before Windows 8.
-	@send public IAudioClient2? client2(IAudioClient client) {
+	public IAudioClient2? client2(IAudioClient client) {
 		try {
 			return audioClient2(client, self.client2Id);
 		} catch (IError olderWindows) {
@@ -105,7 +105,7 @@ class WasapiFactory {
 	}
 
 	/// The same client as an `IAudioClient3`, which has short periods, or `null` before Windows 10.
-	@send public IAudioClient3? client3(IAudioClient client) {
+	public IAudioClient3? client3(IAudioClient client) {
 		try {
 			return audioClient3(client, self.client3Id);
 		} catch (IError olderWindows) {
