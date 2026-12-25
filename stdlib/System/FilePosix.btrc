@@ -1,6 +1,6 @@
 //! POSIX filesystem provider backing `Library.System.File` via `Library.Interop.Posix`.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.FileSystem;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawStat;

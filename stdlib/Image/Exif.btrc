@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Text.UTF8;
-import Library.Image.{ExifTables, JpegBits, JpegSegments, TiffBytes};
+import Library.Image.{ExifTables, JPEGMarkers, JPEGSegments, TIFFBytes};
 
 /// Maximum number of IFD tables traversed in one EXIF block (prevents cyclic DoS).
 const i64 EXIF_MAX_IFDS = 16;
@@ -161,8 +161,8 @@ public struct ExifDocument {
 	/// so they are found there too.
 	@noThrow public ExifEntry? findTag(ExifTag tag) {
 		ExifDirectory home = exifTagDirectory(tag);
-		if (home == ExifDirectory.Gps) {
-			return self.findIn(ExifDirectory.Gps, u16(tag));
+		if (home == ExifDirectory.GPS) {
+			return self.findIn(ExifDirectory.GPS, u16(tag));
 		}
 		if (home == ExifDirectory.Exif) {
 			ExifEntry? found = self.findIn(ExifDirectory.Exif, u16(tag));
@@ -316,7 +316,7 @@ public struct ExifDocument {
 
 /// Reads the directories of an EXIF block, each of which can name others.
 class ExifDirectories {
-	TiffBytes tiff;
+	TIFFBytes tiff;
 	Vector<ExifEntry> entries = Vector<ExifEntry>();
 	/// What was left out.
 	Vector<string> problems = Vector<string>();
@@ -330,7 +330,7 @@ class ExifDirectories {
 	i64? orientationEntry = null;
 
 	ExifDirectories(MemoryRange<u8> tiff) {
-		TiffBytes file = TiffBytes(tiff, "EXIF");
+		TIFFBytes file = TIFFBytes(tiff, "EXIF");
 		self.tiff = file;
 		self.queue.push((file.directory, ExifDirectory.Main));
 	}
@@ -351,8 +351,8 @@ class ExifDirectories {
 	}
 
 	private void readDirectory(i64 offset, ExifDirectory directory) {
-		TiffBytes tiff = self.tiff;
-		if (offset < Bytes.sizeOf<TiffHeader>() || offset > tiff.length - 2) {
+		TIFFBytes tiff = self.tiff;
+		if (offset < Bytes.sizeOf<TIFFHeader>() || offset > tiff.length - 2) {
 			throw FormatError(f"EXIF: the {ExifDirectories.nameOf(directory)} directory is outside the data");
 		}
 		if (self.visited.has(offset)) {
@@ -364,7 +364,7 @@ class ExifDirectories {
 		self.visited.add(offset);
 		i64 count = i64(tiff.u16At(offset));
 		i64 start = offset + 2;
-		i64 size = Bytes.sizeOf<TiffEntry>();
+		i64 size = Bytes.sizeOf<TIFFEntry>();
 		i64 whole = Math.min((tiff.length - start) / size, EXIF_MAX_ENTRIES);
 		if (count > whole) {
 			self.problems.push(f"EXIF: the {ExifDirectories.nameOf(directory)} directory has {count} entries, of which {whole} are read");
@@ -394,7 +394,7 @@ class ExifDirectories {
 				return "thumbnail";
 			case ExifDirectory.Exif:
 				return "EXIF";
-			case ExifDirectory.Gps:
+			case ExifDirectory.GPS:
 				return "GPS";
 			case ExifDirectory.Interop:
 				return "interoperability";
@@ -402,7 +402,7 @@ class ExifDirectories {
 	}
 
 	private void readEntry(i64 at, ExifDirectory directory) {
-		TiffEntry record = self.tiff.entryAt(at);
+		TIFFEntry record = self.tiff.entryAt(at);
 		ExifFieldType? type = ExifFieldType.of(record.type);
 		if (type == null) {
 			return;
@@ -410,7 +410,7 @@ class ExifDirectories {
 		// At most 2 to the power of 32 values of 8 bytes.
 		i64 bytes = i64(record.count) * exifTypeByteSize(type);
 		i64 place = bytes > 4 ? i64(record.value) : (at + 8);
-		if (place < Bytes.sizeOf<TiffHeader>() || bytes > self.tiff.length || place > self.tiff.length - bytes) {
+		if (place < Bytes.sizeOf<TIFFHeader>() || bytes > self.tiff.length || place > self.tiff.length - bytes) {
 			throw FormatError(f"EXIF: the value of tag {record.tag} is outside the data");
 		}
 		if (bytes > EXIF_MAX_TOTAL_BYTES - self.valueBytes) {
@@ -435,7 +435,7 @@ class ExifDirectories {
 			return ExifDirectory.Exif;
 		}
 		if (tagId == u16(ExifTag.GPSInfoIFDPointer)) {
-			return ExifDirectory.Gps;
+			return ExifDirectory.GPS;
 		}
 		return tagId == EXIF_INTEROP_POINTER && directory == ExifDirectory.Exif ? ExifDirectory.Interop : null;
 	}
@@ -443,7 +443,7 @@ class ExifDirectories {
 
 /// Pure-btrc TIFF/EXIF reader.
 public class ExifReader {
-	static ExifValue decodeValue(TiffBytes tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen) {
+	static ExifValue decodeValue(TIFFBytes tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen) {
 		if (ft == ExifFieldType.ASCII) {
 			i64 end = byteLen;
 			while (end > 0 && tiff.bytes[dataOff + end - 1] == 0) {
@@ -467,7 +467,7 @@ public class ExifReader {
 		return ExifValue.List(items);
 	}
 
-	private static ExifValue decodeNumber(TiffBytes tiff, i64 at, ExifFieldType ft) {
+	private static ExifValue decodeNumber(TIFFBytes tiff, i64 at, ExifFieldType ft) {
 		switch (ft) {
 			case ExifFieldType.Byte:
 				return ExifValue.Unsigned(u64(tiff.bytes[at]));
@@ -514,14 +514,14 @@ public class ExifReader {
 
 	/// Writes a directory's entry for the orientation, a SHORT. It stands at the start of the four bytes for the value.
 	private static void writeOrientation(ByteWriter out, i64 orientation, bool isBigEndian) {
-		TiffEntry entry = TiffEntry(u16(ExifTag.Orientation), u16(ExifFieldType.Short), 1, u32(isBigEndian ? orientation << 16 : orientation));
+		TIFFEntry entry = TIFFEntry(u16(ExifTag.Orientation), u16(ExifFieldType.Short), 1, u32(isBigEndian ? orientation << 16 : orientation));
 		out.write(isBigEndian ? entry.swapped : entry);
 	}
 
 	/// An EXIF block that says nothing but the orientation.
 	static MemoryRange<u8> onlyOrientation(i64 orientation) {
 		ByteWriter out = ByteWriter(26);
-		out.write(TiffHeader());
+		out.write(TIFFHeader());
 		out.writeU16LE(1);
 		ExifReader.writeOrientation(out, orientation, false);
 		out.writeU32LE(0);
@@ -545,7 +545,7 @@ public class ExifReader {
 			i64 start = bytes.length - tiff.length + at;
 			out.writeBytes(bytes.sliceTo(start));
 			ExifReader.writeOrientation(out, orientation, directories.tiff.isBigEndian);
-			out.writeBytes(bytes.sliceFrom(start + Bytes.sizeOf<TiffEntry>()));
+			out.writeBytes(bytes.sliceFrom(start + Bytes.sizeOf<TIFFEntry>()));
 			return out.take();
 		} catch (FormatError damaged) {
 			return null;
@@ -554,9 +554,9 @@ public class ExifReader {
 
 	/// The EXIF data of a JPEG file, or `null` if it has none before its first scan. Throws `FormatError` if the segments before that
 	/// are damaged.
-	public static ExifDocument? parseJpeg(MemoryRange<u8> jpegBytes) {
-		JpegSegments segments = JpegSegments(jpegBytes);
-		JpegSegment? segment = segments.next();
+	public static ExifDocument? parseJPEG(MemoryRange<u8> jpegBytes) {
+		JPEGSegments segments = JPEGSegments(jpegBytes);
+		JPEGSegment? segment = segments.next();
 		while (segment != null && segment.marker != JPEG_SOS) {
 			MemoryRange<u8>? exif = segment.exif;
 			if (exif != null) {

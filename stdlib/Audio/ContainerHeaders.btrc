@@ -1,6 +1,5 @@
 //! ContainerHeaders: the fixed records of WAV files, FLAC streams and Standard MIDI Files, as they are in the bytes.
 
-
 // The names in a WAV file, whose numbers have their lowest byte first.
 const u32 WAV_RIFF = 0x46464952; // "RIFF"
 const u32 WAV_WAVE = 0x45564157; // "WAVE"
@@ -11,8 +10,7 @@ const u32 MIDI_MTHD = 0x4D546864; // "MThd"
 const u32 MIDI_MTRK = 0x4D54726B; // "MTrk"
 
 /// The start of a WAV file.
-@layout(little)
-struct WavRiffHeader {
+@layout(little) struct RIFFHeader {
 	public u32 riff = WAV_RIFF;
 	/// The size of all that follows this number.
 	public u32 size = 0;
@@ -22,15 +20,13 @@ struct WavRiffHeader {
 }
 
 /// What stands in front of each chunk of a WAV file: its name and the size of its data.
-@layout(little)
-struct WavChunkHeader {
+@layout(little) struct WAVChunkHeader {
 	public u32 name = 0;
 	public u32 size = 0;
 }
 
 /// The `fmt ` chunk of a WAV file, the first 16 bytes of `WAVEFORMATEX`.
-@layout(little)
-struct WavFmtPcm {
+@layout(little) struct WAVFmtPCM {
 	public u16 audioFormat = 0;
 	public u16 numChannels = 0;
 	public u32 sampleRate = 0;
@@ -40,8 +36,7 @@ struct WavFmtPcm {
 }
 
 /// What `WAVEFORMATEXTENSIBLE` adds to the `fmt ` chunk.
-@layout(little)
-struct WavFmtExtension {
+@layout(little) struct WAVFmtExtension {
 	/// The size of what comes after this number.
 	public u16 size = 22;
 	/// The bits of a sample that count.
@@ -60,8 +55,7 @@ struct WavFmtExtension {
 }
 
 /// The start of a STREAMINFO block (RFC 9639, section 8.2). The MD5 sum of the samples comes next.
-@layout(big)
-struct FlacStreamInfoHeader {
+@layout(big) struct FLACStreamInfoHeader {
 	public u16 minBlockSize = 0;
 	public u16 maxBlockSize = 0;
 	/// The sizes of the smallest and of the largest frame, 0 when the encoder doesn't say, with 3 bytes for each.
@@ -71,8 +65,7 @@ struct FlacStreamInfoHeader {
 }
 
 /// The start of a Standard MIDI File.
-@layout(big)
-struct MidiMthdHeader {
+@layout(big) struct MIDIMthdHeader {
 	public u32 name = MIDI_MTHD;
 	/// The size of the three fields after it.
 	public u32 size = 6;
@@ -84,8 +77,7 @@ struct MidiMthdHeader {
 }
 
 /// What stands in front of each track of a Standard MIDI File: its name and the size of its events.
-@layout(big)
-struct MidiMtrkHeader {
+@layout(big) struct MIDIMtrkHeader {
 	public u32 name = MIDI_MTRK;
 	public u32 size = 0;
 }

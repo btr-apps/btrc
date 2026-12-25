@@ -26,12 +26,12 @@ LOOPS = ("draw", "upload and draw", "draw and read back", "place and free")
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.Core.Collections.Handle;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ReadbackRing;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
@@ -48,7 +48,7 @@ i64 counted(i64 number) {
 }
 
 /// Blocks without a device, so that only the allocator's own work is counted.
-class NoBlocks implements IGpuBlockSource {
+class NoBlocks implements IGPUBlockSource {
 	NoBlocks() {}
 	public bool openBlock(i32 block, i32 kind, i64 bytes) { return true; }
 	@noThrow public void closeBlock(i32 block) {}
@@ -56,33 +56,33 @@ class NoBlocks implements IGpuBlockSource {
 
 /// What the loops use, open for the whole run.
 class Rig {
-	GpuDevice dev;
+	GPUDevice dev;
 	i64 calls;
 	i64 step;
-	GpuTexture target;
-	GpuTexture picture;
-	GpuBuffer places;
-	GpuRenderPipeline pipe;
-	GpuCommandEncoder encoder;
-	GpuCommandBuffer frame;
+	GPUTexture target;
+	GPUTexture picture;
+	GPUBuffer places;
+	GPURenderPipeline pipe;
+	GPUCommandEncoder encoder;
+	GPUCommandBuffer frame;
 	UploadRing uploads;
 	ReadbackRing readbacks;
 	Vector<i64> tickets;
 	MemoryRange<u8> place;
-	GpuMemoryAllocator memory;
-	Vector<GpuPlacement> placed;
+	GPUMemoryAllocator memory;
+	Vector<GPUPlacement> placed;
 	i64 oldest = 0;
 
-	Rig(GpuDevice dev, i64 calls, i64 resources) {
+	Rig(GPUDevice dev, i64 calls, i64 resources) {
 		self.dev = dev;
 		self.calls = calls;
 		i64 step = dev.limits.minUniformBufferOffsetAlignment;
 		self.step = step;
-		self.target = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
-		self.picture = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+		self.target = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+		self.picture = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
 		self.places = dev.createBuffer(step * calls, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
-		self.pipe = dev.createRenderPipeline(RenderPipelineDesc(spirv("placed", GpuShaderStage.Vertex), spirv("shown", GpuShaderStage.Pixel), label = "placed"));
-		GpuCommandEncoder encoder = dev.createCommandEncoder();
+		self.pipe = dev.createRenderPipeline(RenderPipelineDesc(spirv("placed", GPUShaderStage.Vertex), spirv("shown", GPUShaderStage.Pixel), label = "placed"));
+		GPUCommandEncoder encoder = dev.createCommandEncoder();
 		self.frame = encoder.finish();
 		self.encoder = encoder;
 		self.uploads = openUploads(dev, calls);
@@ -93,8 +93,8 @@ class Rig {
 		}
 		self.tickets = tickets;
 		self.place = MemoryRange.allocate<u8>(PLACE_BYTES);
-		GpuMemoryAllocator memory = openMemory();
-		Vector<GpuPlacement> placed = Vector<GpuPlacement>(resources);
+		GPUMemoryAllocator memory = openMemory();
+		Vector<GPUPlacement> placed = Vector<GPUPlacement>(resources);
 		for (i64 i = 0; i < resources; i += 1) {
 			placed.push(placeOne(memory, i));
 		}
@@ -115,7 +115,7 @@ class Rig {
 		}
 		bool uploading = loop == "upload and draw";
 		bool reading = loop == "draw and read back";
-		GpuCommandEncoder enc = self.encoder;
+		GPUCommandEncoder enc = self.encoder;
 		enc.reset();
 		if (uploading) {
 			self.upload(enc);
@@ -139,7 +139,7 @@ class Rig {
 		}
 	}
 
-	private void upload(GpuCommandEncoder enc) {
+	private void upload(GPUCommandEncoder enc) {
 		for (i64 i = 0; i < self.calls; i += 1) {
 			UploadSlice? to = self.uploads.slice(PLACE_BYTES, PLACE_BYTES);
 			if (to == null) {
@@ -150,7 +150,7 @@ class Rig {
 		}
 	}
 
-	private void draw(GpuCommandEncoder enc) {
+	private void draw(GPUCommandEncoder enc) {
 		enc.beginRenderPass(ColorAttachmentDesc(self.target.id));
 		enc.setRenderPipeline(self.pipe.id);
 		enc.bindTexture(1, self.picture.id);
@@ -198,27 +198,27 @@ class Rig {
 	}
 }
 
-UploadRing openUploads(GpuDevice dev, i64 calls) {
+UploadRing openUploads(GPUDevice dev, i64 calls) {
 	return UploadRing(dev, calls * PLACE_BYTES * 3, calls * PLACE_BYTES);
 }
 
-GpuMemoryAllocator openMemory() {
-	return GpuMemoryAllocator(NoBlocks(), [i64(268435456)], 1024);
+GPUMemoryAllocator openMemory() {
+	return GPUMemoryAllocator(NoBlocks(), [i64(268435456)], 1024);
 }
 
 /// Places a resource of 256 bytes to 1 MB, in an order that has no pattern.
-GpuPlacement placeOne(GpuMemoryAllocator memory, i64 number) {
+GPUPlacement placeOne(GPUMemoryAllocator memory, i64 number) {
 	i64 mixed = (number * 40503) & 65535;
-	GpuPlacement? place = memory.allocate(0, i64(256) << (mixed % 13), 256, (mixed & 64) == 0 ? GpuMemoryTiling.Linear : GpuMemoryTiling.Optimal);
+	GPUPlacement? place = memory.allocate(0, i64(256) << (mixed % 13), 256, (mixed & 64) == 0 ? GPUMemoryTiling.Linear : GPUMemoryTiling.Optimal);
 	if (place == null) {
 		throw StateError("no memory left");
 	}
 	return place;
 }
 
-ShaderModule spirv(string name, GpuShaderStage stage) {
+ShaderModule spirv(string name, GPUShaderStage stage) {
 	string folder = Env.get("BENCHMARK_SPIRV") || "";
-	return ShaderModule.fromSpirv("main", stage, File.readBytes(f"{folder}/{name}.spv"));
+	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"{folder}/{name}.spv"));
 }
 
 /// Arguments: calls in a frame, resources that exist, frames, counters (0 to count nothing), and the loops.
@@ -226,7 +226,7 @@ void main() {
 	Vector<string> args = Runtime.args();
 	i64 frames = args[3].parseI64() || 1;
 	i64 counters = args[4].parseI64() || 0;
-	GpuDevice dev = createForBackend(GpuBackendKind.Vulkan); try {
+	GPUDevice dev = createForBackend(GPUBackendKind.Vulkan); try {
 	Console.print(dev.adapterInfo.name);
 	Rig rig = Rig(dev, args[1].parseI64() || 1, args[2].parseI64() || 1); try {
 		for (i64 at = 5; at < args.length; at += 1) {

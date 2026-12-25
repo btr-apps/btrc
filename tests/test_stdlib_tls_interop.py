@@ -76,8 +76,8 @@ class TestStdlibTls13Interop(unittest.TestCase):
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
 import Library.Core.Memory.Runtime;
-import Library.Crypto.{X509, X509Identity};
-import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TLS, TLSConfig, TLSWireTable};
+import Library.Crypto.{X509Certificate, X509Identity};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TLS, TLSConfig, TLSWireTable};
 import Library.System.File;
 
 u16 parsePort(string s) {
@@ -294,8 +294,8 @@ void main() {
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Memory.Runtime;
-import Library.Crypto.X509;
-import Library.Net.{IPAddr, Socket, TLS, TLSConfig, TLSServer, TLSWireTable, TrustStore};
+import Library.Crypto.X509Certificate;
+import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig, TLSServer, TLSWireTable, TrustStore};
 import Library.System.File;
 
 void main() {

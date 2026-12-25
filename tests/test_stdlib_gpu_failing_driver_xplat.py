@@ -43,22 +43,22 @@ VULKAN_ENDS = [
 VULKAN_STAGE = """
 /// A stage with a surface, which needs no window here.
 class VulkanStage implements IStage {
-	VulkanGpuBackend vulkan;
-	GpuDevice dev;
+	VulkanBackend vulkan;
+	GPUDevice dev;
 
 	VulkanStage() {
-		VulkanGpuBackend backend = VulkanGpuBackend.open();
+		VulkanBackend backend = VulkanBackend.open();
 		self.vulkan = backend;
-		self.dev = GpuDevice.create(backend, GpuLimits());
+		self.dev = GPUDevice.create(backend, GPULimits());
 	}
 
-	public GpuDevice device() {
+	public GPUDevice device() {
 		return self.dev;
 	}
 
-	public void withChain(Function<void(IGpuSwapchain)> use) {
+	public void withChain(Function<void(IGPUSwapchain)> use) {
 		VkSurfaceKHR surface = createHeadlessSurface(self.vulkan); try {
-		IGpuSwapchain chain = self.vulkan.createSurfaceSwapchain(SwapchainDesc(N, N), surface); try {
+		IGPUSwapchain chain = self.vulkan.createSurfaceSwapchain(SwapchainDesc(N, N), surface); try {
 			use(chain);
 		} finally { chain.close(); } } finally { destroySurface(self.vulkan, surface); }
 	}
@@ -155,7 +155,7 @@ def d3d12_changes() -> Changed:
     lines = {f"raw_{name}": f"if (gpu_test_fails({number})) {{ return (int32_t)(gpu_test_is_lost() ? 0x887A0005u : 0x8007000Eu); }}" for number, name in enumerate(D3D12_FAILURES)}
     close = D3D12_FAILURES.index("ID3D12GraphicsCommandList_Close")
     lines["raw_ID3D12GraphicsCommandList_Close"] = (
-        f"static int real; if (!real && gpu_test_fails({close})) {{ real = 1; Library__GPU__RawD3d12__raw_ID3D12GraphicsCommandList_Close(This); real = 0; "
+        f"static int real; if (!real && gpu_test_fails({close})) {{ real = 1; Library__GPU__RawD3D12__raw_ID3D12GraphicsCommandList_Close(This); real = 0; "
         "return (int32_t)(gpu_test_is_lost() ? 0x887A0005u : 0x80070057u); }"
     )
     lines["raw_ID3D12Fence_GetCompletedValue"] = "if (gpu_test_is_lost()) { return UINT64_MAX; }"
@@ -163,7 +163,7 @@ def d3d12_changes() -> Changed:
     for handle in D3D12_HANDLES:
         lines[f"{handle}__{handle}"] = "gpu_test_live(1);"
         lines[f"{handle}__destroy____body__"] = "gpu_test_live(-1);"
-    return Changed("Library.GPU.RawD3d12", lines)
+    return Changed("Library.GPU.RawD3D12", lines)
 
 
 # The operations that open a device and close it.
@@ -192,7 +192,7 @@ class D3d12FailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
-            source = failing_source(D3D12_MAIN, "OffscreenStage(GpuBackendKind.D3D12)", "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE").replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
+            source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)", "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE").replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
             tables(app, HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))

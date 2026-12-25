@@ -70,10 +70,10 @@ void main() {
         self.agrees("windows", "errno.h", numbers["posix"])
 
     def test_a_signal_has_the_number_that_the_headers_give_it(self):
-        signals = [name for name in re.findall(r"SIG[A-Z0-9]+(?= = )", (SYSTEM / "SignalTable.btrc").read_text())]
-        lines = _run_prog(f"""import Library.System.PlatformTable;
+        signals = [name for name in re.findall(r"SIG[A-Z0-9]+(?= = )", (SYSTEM / "Signal.btrc").read_text())]
+        lines = _run_prog(f"""import Library.System.TargetOS;
 import Library.System.Process;
-import Library.System.SignalTable;
+import Library.System.Signal;
 
 void main() {{
 	for sig in [{", ".join(f"Signal.{name}" for name in signals)}] {{

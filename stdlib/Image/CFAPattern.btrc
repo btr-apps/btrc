@@ -1,0 +1,51 @@
+//! CFAPattern: which color each photosite of a camera's sensor sees.
+
+/// Primary sensor color filter channel.
+public enum CFAChannel : u8 { Red = 0, Green = 1, Blue = 2 }
+
+/// Sensor Color Filter Array mosaic layout.
+public enum CFAPattern : u8 { RGGB = 0, BGGR = 1, GRBG = 2, GBRG = 3, XTrans6x6 = 4 }
+
+/// Fujifilm's X-Trans tile of 6 by 6: a bit for each photosite, row by row. What is neither green nor red is blue.
+const i64 XTRANS_GREEN = 0b100100 << 30 | 0b011011 << 24 | 0b011011 << 18 | 0b100100 << 12 | 0b011011 << 6 | 0b011011;
+const i64 XTRANS_RED = 0b001010 << 30 | 0b100000 << 24 | 0b000100 << 18 | 0b010001 << 12 | 0b000100 << 6 | 0b100000;
+
+/// How many photosites the pattern repeats after, in both directions: 2 for Bayer and 6 for X-Trans.
+@inline @realtime public i64 cfaTileWidth(CFAPattern cfa) {
+	return cfa == CFAPattern.XTrans6x6 ? 6 : 2;
+}
+
+/// Returns the sensor `CFAChannel` (`Red`, `Green`, or `Blue`) at pixel `(x, y)` for `cfa`.
+@realtime public CFAChannel cfaChannelAt(CFAPattern cfa, i64 x, i64 y) {
+	switch (cfa) {
+		case CFAPattern.RGGB:
+			return bayerAt(x, y, CFAChannel.Red, CFAChannel.Green, CFAChannel.Green, CFAChannel.Blue);
+		case CFAPattern.BGGR:
+			return bayerAt(x, y, CFAChannel.Blue, CFAChannel.Green, CFAChannel.Green, CFAChannel.Red);
+		case CFAPattern.GRBG:
+			return bayerAt(x, y, CFAChannel.Green, CFAChannel.Red, CFAChannel.Blue, CFAChannel.Green);
+		case CFAPattern.GBRG:
+			return bayerAt(x, y, CFAChannel.Green, CFAChannel.Blue, CFAChannel.Red, CFAChannel.Green);
+		case CFAPattern.XTrans6x6:
+			i64 column = x % 6;
+			i64 row = y % 6;
+			return xTransAt(column < 0 ? column + 6 : column, row < 0 ? row + 6 : row);
+	}
+}
+
+/// The channel at `(x, y)` where the four of a Bayer tile are given in reading order.
+@inline @realtime CFAChannel bayerAt(i64 x, i64 y, CFAChannel topLeft, CFAChannel topRight, CFAChannel bottomLeft, CFAChannel bottomRight) {
+	if ((y & 1) == 0) {
+		return (x & 1) == 0 ? topLeft : topRight;
+	}
+	return (x & 1) == 0 ? bottomLeft : bottomRight;
+}
+
+/// The channel in the X-Trans tile.
+@inline @realtime CFAChannel xTransAt(i64 column, i64 row) {
+	i64 at = 35 - 6 * row - column;
+	if ((XTRANS_GREEN >> at & 1) == 1) {
+		return CFAChannel.Green;
+	}
+	return (XTRANS_RED >> at & 1) == 1 ? CFAChannel.Red : CFAChannel.Blue;
+}

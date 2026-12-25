@@ -1,0 +1,688 @@
+//! SPIRVReflect: reads the resource bindings of one entry point out of a SPIR-V module, so a pipeline
+//! layout matches what the shader declares, and moves them to another descriptor set.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.GPU.ContainerHeaders;
+import Library.GPU.Format;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+
+// Version 1.3, the first with storage buffers of their own class.
+const u32 SPIRV_VERSION_1_3 = 0x00010300;
+
+// Opcodes.
+const u32 SPV_OP_EXT_INST = 12;
+const u32 SPV_OP_ENTRY_POINT = 15;
+const u32 SPV_OP_EXECUTION_MODE = 16;
+const u32 SPV_OP_TYPE_INT = 21;
+const u32 SPV_OP_TYPE_FLOAT = 22;
+const u32 SPV_OP_TYPE_VECTOR = 23;
+const u32 SPV_OP_TYPE_MATRIX = 24;
+const u32 SPV_OP_TYPE_IMAGE = 25;
+const u32 SPV_OP_TYPE_SAMPLER = 26;
+const u32 SPV_OP_TYPE_SAMPLED_IMAGE = 27;
+const u32 SPV_OP_TYPE_ARRAY = 28;
+const u32 SPV_OP_TYPE_STRUCT = 30;
+const u32 SPV_OP_TYPE_POINTER = 32;
+const u32 SPV_OP_CONSTANT = 43;
+const u32 SPV_OP_FUNCTION = 54;
+const u32 SPV_OP_FUNCTION_CALL = 57;
+const u32 SPV_OP_VARIABLE = 59;
+const u32 SPV_OP_IMAGE_TEXEL_POINTER = 60;
+const u32 SPV_OP_LOAD = 61;
+const u32 SPV_OP_STORE = 62;
+const u32 SPV_OP_COPY_MEMORY = 63;
+const u32 SPV_OP_COPY_MEMORY_SIZED = 64;
+const u32 SPV_OP_ACCESS_CHAIN = 65;
+const u32 SPV_OP_IN_BOUNDS_ACCESS_CHAIN = 66;
+const u32 SPV_OP_PTR_ACCESS_CHAIN = 67;
+const u32 SPV_OP_ARRAY_LENGTH = 68;
+const u32 SPV_OP_IN_BOUNDS_PTR_ACCESS_CHAIN = 70;
+const u32 SPV_OP_DECORATE = 71;
+const u32 SPV_OP_MEMBER_DECORATE = 72;
+const u32 SPV_OP_COPY_OBJECT = 83;
+const u32 SPV_OP_SELECT = 169;
+const u32 SPV_OP_ATOMIC_LOAD = 227;
+const u32 SPV_OP_ATOMIC_STORE = 228;
+const u32 SPV_OP_ATOMIC_XOR = 242;
+const u32 SPV_OP_PHI = 245;
+const u32 SPV_OP_RETURN_VALUE = 254;
+const u32 SPV_OP_ATOMIC_FMIN = 5614;
+const u32 SPV_OP_ATOMIC_FMAX = 5615;
+const u32 SPV_OP_ATOMIC_FADD = 6035;
+
+// Execution modes that say how an entry point computes with floats of one width.
+const u32 SPV_MODE_DENORM_PRESERVE = 4459;
+const u32 SPV_MODE_DENORM_FLUSH_TO_ZERO = 4460;
+const u32 SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE = 4461;
+const u32 SPV_MODE_ROUNDING_RTE = 4462;
+const u32 SPV_MODE_ROUNDING_RTZ = 4463;
+
+// Decorations.
+const u32 SPV_BUFFER_BLOCK = 3;
+const u32 SPV_ROW_MAJOR = 4;
+const u32 SPV_ARRAY_STRIDE = 6;
+const u32 SPV_MATRIX_STRIDE = 7;
+const u32 SPV_NON_WRITABLE = 24;
+const u32 SPV_LOCATION = 30;
+const u32 SPV_BINDING = 33;
+const u32 SPV_DESCRIPTOR_SET = 34;
+const u32 SPV_OFFSET = 35;
+
+// Storage classes.
+const u32 SPV_UNIFORM_CONSTANT = 0;
+const u32 SPV_INPUT = 1;
+const u32 SPV_UNIFORM = 2;
+const u32 SPV_OUTPUT = 3;
+const u32 SPV_PUSH_CONSTANT = 9;
+const u32 SPV_STORAGE_BUFFER = 12;
+
+// Dimensions of an image type.
+const u32 SPV_DIM_1D = 0;
+const u32 SPV_DIM_2D = 1;
+const u32 SPV_DIM_3D = 2;
+const u32 SPV_DIM_CUBE = 3;
+
+// Image formats that a storage image can name.
+const u32 SPV_RGBA32F = 1;
+const u32 SPV_RGBA16F = 2;
+const u32 SPV_R32F = 3;
+const u32 SPV_RGBA8 = 4;
+const u32 SPV_RG32F = 6;
+const u32 SPV_RG16F = 7;
+const u32 SPV_R16F = 9;
+const u32 SPV_RGBA16 = 10;
+const u32 SPV_RGB10A2 = 11;
+const u32 SPV_RG8 = 13;
+const u32 SPV_R16 = 14;
+const u32 SPV_R8 = 15;
+const u32 SPV_R32I = 24;
+const u32 SPV_RGBA32UI = 30;
+const u32 SPV_R32UI = 33;
+const u32 SPV_RG32UI = 35;
+const u32 SPV_R16UI = 38;
+
+/// One instruction of a module. `instruction[1]` is its first operand: word 0 has its operation and how many words it has.
+struct SPIRVInstruction {
+	const MemoryRange<u8> code;
+	/// The byte offset of word 0.
+	const i64 at;
+	const u32 op;
+	const i64 length;
+
+	SPIRVInstruction(MemoryRange<u8> code, i64 at) {
+		u32 head = Bytes.readU32LE(code, at);
+		self.code = code;
+		self.at = at;
+		self.op = head & 0xFFFF;
+		self.length = i64(head >> 16);
+	}
+
+	/// The byte offset of the next instruction.
+	@inline i64 end { get => self.at + self.length * 4; }
+
+	@inline u32 operator [](i64 word) {
+		return Bytes.readU32LE(self.code, self.at + word * 4);
+	}
+}
+
+/// The resources that one entry point of a SPIR-V module uses.
+class SPIRVInterface {
+	Vector<ShaderBindingInfo> bindings = [];
+	// The numbered inputs and outputs of the entry point, or null if one of them has a type that isn't a number or a vector.
+	Vector<ShaderVariable>? inputs = null;
+	Vector<ShaderVariable>? outputs = null;
+	// Byte offset of every descriptor set number in the module.
+	Vector<i64> setNumbers = [];
+	// The binding that stands for the push constant block, or -1 without one.
+	i32 pushSlot = -1;
+	// The module's push constant variables, and the byte offset of every storage class that says push constant.
+	Vector<u32> pushVariables = [];
+	Vector<i64> pushClasses = [];
+	// Byte offset of the first decoration.
+	i64 decorations = 0;
+	// The ways of computing with floats that the entry point asks for, one bit for each `floatModeBit`.
+	u32 floatModes = 0;
+
+	SPIRVInterface() {}
+
+	/// The first slot that none of the bindings has.
+	i32 freeSlot() {
+		i32 slot = 0;
+		while (self.hasSlot(slot)) {
+			slot += 1;
+		}
+		return slot;
+	}
+
+	private bool hasSlot(i32 slot) {
+		for binding in self.bindings {
+			if (binding.slot == slot) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// A copy of `code`, the module this was read from, with every binding in descriptor set `number`.
+	///
+	/// Its push constant block becomes a read-only storage buffer at `pushSlot`. All stages of a Vulkan pipeline
+	/// share the bytes of `vkCmdPushConstants`, while each stage has buffers of its own.
+	MemoryRange<u8> placeInSet(MemoryRange<u8> code, u32 number) {
+		// For each variable a binding, a descriptor set and `NonWritable`, which are 4, 4 and 3 words.
+		i64 added = self.pushSlot < 0 ? 0 : self.pushVariables.length * 44;
+		MemoryRange<u8> moved = MemoryRange.allocate<u8>(code.length + added);
+		moved.copyRange(0, code, 0, self.decorations);
+		moved.copyRange(self.decorations + added, code, self.decorations, code.length - self.decorations);
+		for at in self.setNumbers {
+			Bytes.writeU32LE(moved, at + added, number);
+		}
+		if (added == 0) {
+			return moved;
+		}
+		if (Bytes.readU32LE(moved, 4) < SPIRV_VERSION_1_3) {
+			Bytes.writeU32LE(moved, 4, SPIRV_VERSION_1_3);
+		}
+		for at in self.pushClasses {
+			Bytes.writeU32LE(moved, at + added, SPV_STORAGE_BUFFER);
+		}
+		i64 at = self.decorations;
+		for variable in self.pushVariables {
+			at = writeDecoration(moved, at, variable, SPV_BINDING, u32(self.pushSlot));
+			at = writeDecoration(moved, at, variable, SPV_DESCRIPTOR_SET, number);
+			at = writeDecoration(moved, at, variable, SPV_NON_WRITABLE, null);
+		}
+		return moved;
+	}
+}
+
+/// Writes one `OpDecorate` at byte `at` and returns where the next instruction goes.
+i64 writeDecoration(MemoryRange<u8> code, i64 at, u32 id, u32 what, u32? value) {
+	u32 words = value == null ? 3 : 4;
+	Bytes.writeU32LE(code, at, (words << 16) | SPV_OP_DECORATE);
+	Bytes.writeU32LE(code, at + 4, id);
+	Bytes.writeU32LE(code, at + 8, what);
+	if (value != null) {
+		Bytes.writeU32LE(code, at + 12, value);
+	}
+	return at + i64(words) * 4;
+}
+
+/// Where a member of a block lies: one decoration of an `OpMemberDecorate`.
+struct SPIRVMember {
+	i64 block;
+	u32 index;
+	u32 what;
+	u32 value;
+}
+
+/// What the pass over a module learns about one result id.
+struct SPIRVId {
+	/// Opcode of a type, or of the variable itself.
+	u32 op = 0;
+	/// A pointer's target type, or a variable's pointer type.
+	u32 target = 0;
+	/// A variable's storage class, or an image type's `Sampled` operand.
+	u32 detail = 0;
+	i32 binding = -1;
+	i32 descriptorSet = 0;
+	/// The number of an input or output, or -1.
+	i32 location = -1;
+	/// Bytes from one element of an array type to the next.
+	u32 stride = 0;
+	bool readOnly = false;
+	bool bufferBlock = false;
+	/// Whether the entry point reaches this function or variable.
+	bool reached = false;
+	/// Byte offset of an image type.
+	i64 image = 0;
+	/// Bytes of a type up to the end of its last value, or 0 for one without a fixed size. For a constant its value.
+	i64 bytes = 0;
+}
+
+/// What the pass over a module learns about its result ids.
+class SPIRVIds {
+	// By id.
+	MemoryRange<SPIRVId> facts;
+	Vector<SPIRVMember> members = [];
+	// Pairs of a function and an id that its body names.
+	Vector<(i64, i64)> uses = [];
+
+	SPIRVIds(i64 bound) {
+		self.facts = MemoryRange.allocate<SPIRVId>(bound);
+		self.facts.fill(SPIRVId());
+	}
+
+	/// Checks that an operand names an id of this module.
+	i64 id(u32 raw) {
+		if (raw == 0 || i64(raw) >= self.facts.length) {
+			throw InvalidArgumentError("SPIR-V module uses an id outside its bound");
+		}
+		return i64(raw);
+	}
+
+	private u32? member(i64 block, u32 index, u32 what) {
+		for m in self.members {
+			if (m.block == block && m.index == index && m.what == what) {
+				return m.value;
+			}
+		}
+		return null;
+	}
+
+	/// Notes what an `OpDecorate` says about an id, and in `out` where it numbers a descriptor set.
+	void decorate(SPIRVInstruction words, SPIRVInterface out) {
+		if (words.length < 3) {
+			return;
+		}
+		i64 id = self.id(words[1]);
+		u32 what = words[2];
+		if (what == SPV_NON_WRITABLE) {
+			self.facts[id].readOnly = true;
+		} else if (what == SPV_BUFFER_BLOCK) {
+			self.facts[id].bufferBlock = true;
+		} else if (words.length >= 4) {
+			switch (what) {
+				case SPV_ARRAY_STRIDE:
+					self.facts[id].stride = words[3];
+				case SPV_LOCATION:
+					self.facts[id].location = i32(words[3]);
+				case SPV_BINDING:
+					self.facts[id].binding = i32(words[3]);
+				case SPV_DESCRIPTOR_SET:
+					self.facts[id].descriptorSet = i32(words[3]);
+					out.setNumbers.push(words.at + 12);
+				default:
+					{}
+			}
+		}
+	}
+
+	/// Notes what an `OpMemberDecorate` says about a member of a block.
+	void decorateMember(SPIRVInstruction words) {
+		if (words.length < 4) {
+			return;
+		}
+		i64 block = self.id(words[1]);
+		u32 what = words[3];
+		// glslang marks the members of a read-only block instead of the variable.
+		if (what == SPV_NON_WRITABLE) {
+			self.facts[block].readOnly = true;
+		} else if (what == SPV_ROW_MAJOR || (words.length >= 5 && (what == SPV_OFFSET || what == SPV_MATRIX_STRIDE || what == SPV_LOCATION))) {
+			self.members.push(SPIRVMember(block, words[2], what, words.length >= 5 ? words[4] : 1));
+		}
+	}
+
+	/// Works out the size of the type or constant that an instruction declares. The ones that it is made of come before it in
+	/// the module.
+	void measure(SPIRVInstruction words) {
+		if (words.length < 3) {
+			return;
+		}
+		u32 op = words.op;
+		i64 id = self.id(words[1]);
+		u32 first = words[2];
+		if (op != SPV_OP_CONSTANT) {
+			self.facts[id].op = op;
+		}
+		if (op == SPV_OP_TYPE_INT || op == SPV_OP_TYPE_FLOAT) {
+			self.facts[id].bytes = i64(first) / 8;
+			// Whether an integer has a sign.
+			self.facts[id].detail = op == SPV_OP_TYPE_INT && words.length >= 4 ? words[3] : 0;
+		} else if (op == SPV_OP_TYPE_STRUCT) {
+			for (i64 i = 0; i < words.length - 2; i += 1) {
+				i64 type = self.id(words[2 + i]);
+				i64 size = self.facts[type].bytes;
+				u32? step = self.member(id, u32(i), SPV_MATRIX_STRIDE);
+				if (step != null && self.facts[type].op == SPV_OP_TYPE_MATRIX) {
+					// A matrix has its columns, or its rows, that far apart.
+					i64 column = self.id(self.facts[type].target);
+					i64 component = self.facts[self.id(self.facts[column].target)].bytes;
+					bool rows = self.member(id, u32(i), SPV_ROW_MAJOR) != null;
+					i64 lines = i64(rows ? self.facts[column].detail : self.facts[type].detail);
+					size = (lines - 1) * i64(step) + i64(rows ? self.facts[type].detail : self.facts[column].detail) * component;
+				}
+				self.facts[id].bytes = Math.max(self.facts[id].bytes, i64(self.member(id, u32(i), SPV_OFFSET) || 0) + size);
+			}
+		} else if (words.length >= 4) {
+			u32 second = words[3];
+			if (op == SPV_OP_CONSTANT) {
+				// Its result comes after its type.
+				self.facts[self.id(first)].bytes = i64(second);
+				return;
+			}
+			i64 element = self.id(first);
+			self.facts[id].target = first;
+			self.facts[id].detail = second;
+			if (op == SPV_OP_TYPE_ARRAY) {
+				i64 count = self.facts[self.id(second)].bytes;
+				self.facts[id].bytes = count == 0 || self.facts[element].bytes == 0 ? 0 : (count - 1) * i64(self.facts[id].stride) + self.facts[element].bytes;
+			} else {
+				self.facts[id].bytes = self.facts[element].bytes * i64(second);
+			}
+		}
+	}
+
+	/// The kind of number that a scalar or vector type has, or null for another type.
+	private ShaderNumberKind? numbers(i64 type) {
+		switch (self.facts[type].op) {
+			case SPV_OP_TYPE_VECTOR:
+				return self.numbers(self.id(self.facts[type].target));
+			case SPV_OP_TYPE_INT:
+				return self.facts[type].detail != 0 ? ShaderNumberKind.Int : ShaderNumberKind.Uint;
+			case SPV_OP_TYPE_FLOAT:
+				return ShaderNumberKind.Float;
+			default:
+				return null;
+		}
+	}
+
+	/// The variables of `interfaces` in storage class `storage` that have a number. Those without one are built in.
+	Vector<ShaderVariable>? numbered(Vector<i64> interfaces, u32 storage) {
+		Vector<ShaderVariable> found = Vector<ShaderVariable>();
+		for v in interfaces {
+			if (self.facts[v].op != SPV_OP_VARIABLE || self.facts[v].detail != storage) {
+				continue;
+			}
+			i64 type = self.id(self.facts[self.id(self.facts[v].target)].target);
+			ShaderNumberKind? kind = self.numbers(type);
+			if (self.facts[v].location >= 0 && kind != null) {
+				found.push(ShaderVariable(self.facts[v].location, kind));
+			} else if (self.facts[v].location >= 0 || self.hasNumberedMember(type)) {
+				return null;
+			}
+		}
+		return found;
+	}
+
+	private bool hasNumberedMember(i64 block) {
+		for m in self.members {
+			if (m.block == block && m.what == SPV_LOCATION) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// What the shader takes a texture of image type `type` for.
+	ShaderTextureShape shape(MemoryRange<u8> code, i64 type, string entryPoint) {
+		SPIRVInstruction image = SPIRVInstruction(code, self.facts[type].image);
+		u32 dimension = image[3];
+		bool layered = image[5] != 0;
+		GPUTextureDimension known = layered ? GPUTextureDimension.D2Array : GPUTextureDimension.D2;
+		if (dimension != SPV_DIM_2D) {
+			known = dimension == SPV_DIM_1D ? GPUTextureDimension.D1 : (dimension == SPV_DIM_3D ? GPUTextureDimension.D3 : GPUTextureDimension.Cube);
+			if (layered || dimension > SPV_DIM_CUBE) {
+				throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses a kind of image that btrc has no texture for");
+			}
+		}
+		bool depth = image[4] == 1;
+		ShaderNumberKind? kind = depth ? ShaderNumberKind.Depth : self.numbers(self.id(image[2]));
+		return ShaderTextureShape(known, kind, image[6] != 0, spirvFormat(image[8]));
+	}
+
+	/// Notes the functions and variables that an instruction in the body of `function` names.
+	void noteUses(SPIRVInstruction words, i64 function) {
+		var (first, last) = spirvPointerWords(words.op, words.length);
+		for (i64 word = first; word < last; word += 1) {
+			self.uses.push((function, self.id(words[word])));
+		}
+	}
+
+	/// Marks everything that `function` uses, directly or through the functions it calls.
+	void reachFrom(i64 function) {
+		self.facts[function].reached = true;
+		bool grew = true;
+		while (grew) {
+			grew = false;
+			for use in self.uses {
+				var (user, used) = use;
+				if (self.facts[user].reached && !self.facts[used].reached) {
+					self.facts[used].reached = true;
+					grew = true;
+				}
+			}
+		}
+	}
+}
+
+/// The format with SPIR-V's number `code`, or null for one that btrc doesn't have and for 0, which names none.
+GPUFormat? spirvFormat(u32 code) {
+	switch (code) {
+		case SPV_RGBA32F:
+			return GPUFormat.RGBA32Float;
+		case SPV_RGBA16F:
+			return GPUFormat.RGBA16Float;
+		case SPV_R32F:
+			return GPUFormat.R32Float;
+		case SPV_RGBA8:
+			return GPUFormat.RGBA8Unorm;
+		case SPV_RG32F:
+			return GPUFormat.RG32Float;
+		case SPV_RG16F:
+			return GPUFormat.RG16Float;
+		case SPV_R16F:
+			return GPUFormat.R16Float;
+		case SPV_RGBA16:
+			return GPUFormat.RGBA16Unorm;
+		case SPV_RGB10A2:
+			return GPUFormat.RGB10A2Unorm;
+		case SPV_RG8:
+			return GPUFormat.RG8Unorm;
+		case SPV_R16:
+			return GPUFormat.R16Unorm;
+		case SPV_R8:
+			return GPUFormat.R8Unorm;
+		case SPV_R32I:
+			return GPUFormat.R32Sint;
+		case SPV_RGBA32UI:
+			return GPUFormat.RGBA32Uint;
+		case SPV_R32UI:
+			return GPUFormat.R32Uint;
+		case SPV_RG32UI:
+			return GPUFormat.RG32Uint;
+		case SPV_R16UI:
+			return GPUFormat.R16Uint;
+		default:
+			return null;
+	}
+}
+
+/// The words of an instruction that can name a function or a variable: the first one, and the one after the last.
+(i64, i64) spirvPointerWords(u32 op, i64 words) {
+	switch (op) {
+		// A phi also names the blocks that its values come from, which nothing here looks up.
+		case SPV_OP_FUNCTION_CALL, SPV_OP_SELECT, SPV_OP_PHI:
+			return (3, words);
+		case SPV_OP_EXT_INST:
+			return (5, words);
+		case SPV_OP_STORE, SPV_OP_ATOMIC_STORE, SPV_OP_RETURN_VALUE:
+			return (1, Math.min(words, 2));
+		case SPV_OP_COPY_MEMORY, SPV_OP_COPY_MEMORY_SIZED:
+			return (1, Math.min(words, 3));
+		case SPV_OP_ACCESS_CHAIN, SPV_OP_IN_BOUNDS_ACCESS_CHAIN, SPV_OP_PTR_ACCESS_CHAIN, SPV_OP_IN_BOUNDS_PTR_ACCESS_CHAIN, SPV_OP_LOAD, SPV_OP_IMAGE_TEXEL_POINTER, SPV_OP_ARRAY_LENGTH, SPV_OP_COPY_OBJECT, SPV_OP_ATOMIC_FMIN, SPV_OP_ATOMIC_FMAX, SPV_OP_ATOMIC_FADD:
+			return (3, Math.min(words, 4));
+		default:
+			bool atomic = op >= SPV_OP_ATOMIC_LOAD && op <= SPV_OP_ATOMIC_XOR;
+			return atomic ? (3, Math.min(words, 4)) : (0, 0);
+	}
+}
+
+/// The literal string at the start of `words`, which a zero ends.
+string readSPIRVString(MemoryRange<u8> words) {
+	i64 length = 0;
+	while (length < words.length && words[length] != 0) {
+		length += 1;
+	}
+	if (length == words.length) {
+		throw InvalidArgumentError("SPIR-V module has an unterminated string");
+	}
+	return string.fromBytes(words, length);
+}
+
+/// The bit of an execution mode for floats of 16, 32 or 64 bits. Each mode has three bits.
+@inline @realtime u32 floatModeBit(u32 mode, u32 width) {
+	return u32(width == 16 ? 1 : (width == 32 ? 2 : 4)) << ((mode - SPV_MODE_DENORM_PRESERVE) * 3);
+}
+
+/// Throws if the entry point asks for a way of computing that isn't in `has`. The error has Vulkan's name for it.
+///
+/// A driver doesn't refuse such a shader, and computes in its own way: NVIDIA's `abs` and `floor` take a NaN for a
+/// number unless the shader asks for `SignedZeroInfNanPreserve`, as every shader does that btrc compiles.
+void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
+	u32 missing = wanted & ~has;
+	if (missing == 0) {
+		return;
+	}
+	Vector<string> modes = ["DenormPreserve", "DenormFlushToZero", "SignedZeroInfNanPreserve", "RoundingModeRTE", "RoundingModeRTZ"];
+	i64 bit = i64(Bits.ctz32(missing));
+	throw InvalidArgumentError(f"the shader '{entryPoint}' needs shader{modes[bit / 3]}Float{16 << i32(bit % 3)}, which this Vulkan device lacks");
+}
+
+/// The buffers, textures and samplers of descriptor set 0 that entry point `entryPoint` of `code` uses,
+/// each with its binding number, its kind, and whether the shader only reads it.
+///
+/// A module can hold many entry points, and before SPIR-V 1.4 none of them lists its resources, so this
+/// follows the code of each function that the entry point reaches.
+SPIRVInterface reflectSPIRV(MemoryRange<u8> code, string entryPoint) {
+	i64 headerBytes = Bytes.sizeOf<SPIRVHeader>();
+	SPIRVHeader header = code.length < headerBytes ? SPIRVHeader(magic = 0) : code.read<SPIRVHeader>();
+	if (header.magic != SPIRV_MAGIC || (code.length & 3) != 0) {
+		throw InvalidArgumentError("shader is not a little-endian SPIR-V module");
+	}
+	i64 bound = i64(header.bound);
+	// Every id is the result of an instruction of at least two words.
+	if (bound <= 0 || bound > code.length) {
+		throw InvalidArgumentError("SPIR-V module has an impossible id bound");
+	}
+	SPIRVIds ids = SPIRVIds(bound);
+	SPIRVInterface out = SPIRVInterface();
+	Vector<i64> variables = [];
+	// The inputs and outputs that the entry point lists.
+	Vector<i64> interfaces = [];
+	i64 entry = 0;
+	i64 function = 0;
+	i64 at = headerBytes;
+	while (at < code.length) {
+		SPIRVInstruction words = SPIRVInstruction(code, at);
+		u32 op = words.op;
+		if (words.length == 0 || words.end > code.length) {
+			throw InvalidArgumentError("SPIR-V module has a truncated instruction");
+		}
+		if (op == SPV_OP_FUNCTION && words.length >= 5) {
+			function = ids.id(words[2]);
+		} else if (function != 0) {
+			ids.noteUses(words, function);
+		} else {
+			switch (op) {
+				case SPV_OP_ENTRY_POINT:
+					if (words.length > 3 && readSPIRVString(code.subrange(at + 12, words.end - at - 12)) == entryPoint) {
+						entry = ids.id(words[2]);
+						// The name ends with at least one zero byte, and fills whole words.
+						for (i64 listed = 3 + entryPoint.length / 4 + 1; listed < words.length; listed += 1) {
+							interfaces.push(ids.id(words[listed]));
+						}
+					}
+				case SPV_OP_EXECUTION_MODE:
+					if (words.length >= 4) {
+						u32 mode = words[2];
+						if (mode >= SPV_MODE_DENORM_PRESERVE && mode <= SPV_MODE_ROUNDING_RTZ && ids.id(words[1]) == entry) {
+							out.floatModes |= floatModeBit(mode, words[3]);
+						}
+					}
+				case SPV_OP_DECORATE, SPV_OP_MEMBER_DECORATE:
+					if (out.decorations == 0) {
+						out.decorations = at;
+					}
+					if (op == SPV_OP_DECORATE) {
+						ids.decorate(words, out);
+					} else {
+						ids.decorateMember(words);
+					}
+				case SPV_OP_TYPE_INT, SPV_OP_TYPE_FLOAT, SPV_OP_TYPE_VECTOR, SPV_OP_TYPE_MATRIX, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_STRUCT, SPV_OP_CONSTANT:
+					ids.measure(words);
+				case SPV_OP_TYPE_POINTER:
+					if (words.length >= 4) {
+						i64 id = ids.id(words[1]);
+						ids.facts[id].op = op;
+						ids.facts[id].target = words[3];
+						if (words[2] == SPV_PUSH_CONSTANT) {
+							out.pushClasses.push(at + 8);
+						}
+					}
+				case SPV_OP_TYPE_IMAGE:
+					if (words.length >= 9) {
+						i64 id = ids.id(words[1]);
+						ids.facts[id].op = op;
+						ids.facts[id].detail = words[7];
+						ids.facts[id].image = at;
+					}
+				case SPV_OP_TYPE_SAMPLER, SPV_OP_TYPE_SAMPLED_IMAGE:
+					if (words.length >= 2) {
+						ids.facts[ids.id(words[1])].op = op;
+					}
+				case SPV_OP_VARIABLE:
+					if (words.length >= 4) {
+						i64 id = ids.id(words[2]);
+						ids.facts[id].op = op;
+						ids.facts[id].target = words[1];
+						ids.facts[id].detail = words[3];
+						variables.push(id);
+						if (words[3] == SPV_PUSH_CONSTANT) {
+							out.pushVariables.push(u32(id));
+							out.pushClasses.push(at + 12);
+						}
+					}
+				default:
+					{}
+			}
+		}
+		at = words.end;
+	}
+	if (entry == 0) {
+		throw InvalidArgumentError(f"SPIR-V module has no entry point '{entryPoint}'");
+	}
+	ids.reachFrom(entry);
+	out.inputs = ids.numbered(interfaces, SPV_INPUT);
+	out.outputs = ids.numbered(interfaces, SPV_OUTPUT);
+	i64? pushed = null;
+	for v in variables {
+		SPIRVId variable = ids.facts[v];
+		if (!variable.reached) {
+			continue;
+		}
+		u32 storage = variable.detail;
+		i64 pointee = ids.id(ids.facts[ids.id(variable.target)].target);
+		if (storage == SPV_PUSH_CONSTANT) {
+			pushed = pointee;
+		}
+		if (variable.binding < 0) {
+			continue;
+		}
+		if (variable.descriptorSet != 0) {
+			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses descriptor set {variable.descriptorSet}; btrc binds set 0 only");
+		}
+		SPIRVId held = ids.facts[pointee];
+		bool readOnly = variable.readOnly || held.readOnly;
+		bool isBlock = held.op == SPV_OP_TYPE_STRUCT;
+		if (isBlock && (storage == SPV_STORAGE_BUFFER || (storage == SPV_UNIFORM && held.bufferBlock))) {
+			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.StorageBuffer, readOnly = readOnly, byteSize = held.bytes));
+		} else if (isBlock && storage == SPV_UNIFORM) {
+			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.UniformBuffer, readOnly = true, byteSize = held.bytes));
+		} else if (storage == SPV_UNIFORM_CONSTANT && held.op == SPV_OP_TYPE_SAMPLER) {
+			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.Sampler, readOnly = true));
+		} else if (storage == SPV_UNIFORM_CONSTANT && held.op == SPV_OP_TYPE_IMAGE) {
+			// `Sampled` is 1 for a sampled image and 2 for a storage image.
+			bool sampled = held.detail == 1;
+			out.bindings.push(ShaderBindingInfo(variable.binding, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, entryPoint)));
+		} else {
+			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses an unsupported resource at binding {variable.binding}: combined image samplers and descriptor arrays are not bound");
+		}
+	}
+	if (pushed != null) {
+		out.pushSlot = out.freeSlot();
+		out.bindings.push(ShaderBindingInfo(out.pushSlot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.facts[pushed].bytes));
+	}
+	return out;
+}

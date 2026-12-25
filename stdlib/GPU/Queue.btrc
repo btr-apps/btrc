@@ -8,15 +8,15 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameClock;
 import Library.GPU.PipelineDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 
 /// How far a device is with the tickets that its queue gave out. Any thread can ask.
-public class GpuFence {
+public class GPUFence {
 	Atomic<i64> completed;
 	Atomic<i64> submitted;
-	IGpuBackend ownerBackend;
+	IGPUBackend ownerBackend;
 
-	GpuFence(IGpuBackend backend) {
+	GPUFence(IGPUBackend backend) {
 		self.completed = Atomic<i64>(0);
 		self.submitted = Atomic<i64>(0);
 		self.ownerBackend = backend;
@@ -69,22 +69,22 @@ public class GpuFence {
 }
 
 /// Takes the command buffers of a device in order, and gives each a ticket.
-public class GpuQueue implements IGpuClock {
+public class GPUQueue implements IFrameClock {
 	/// How far the device is with the submitted work.
-	public const GpuFence fence;
-	IGpuBackend gpuImpl;
-	GpuCommandCheck rules;
+	public const GPUFence fence;
+	IGPUBackend gpuImpl;
+	GPUCommandCheck rules;
 	// An error of earlier work that came up while new work was submitted.
 	IError? earlier = null;
 	// What `drawFrame` records into. A backend is done with a command buffer when `submit` returns, so one is enough.
-	GpuCommandEncoder encoder = GpuCommandEncoder("frame");
-	GpuCommandBuffer frameCommands = GpuCommandBuffer.empty("frame");
+	GPUCommandEncoder encoder = GPUCommandEncoder("frame");
+	GPUCommandBuffer frameCommands = GPUCommandBuffer.empty("frame");
 	bool isDrawing = false;
 
-	GpuQueue(IGpuBackend backend, GpuLimits limits) {
+	GPUQueue(IGPUBackend backend, GPULimits limits) {
 		self.gpuImpl = backend;
-		self.rules = GpuCommandCheck(backend.resources, limits);
-		self.fence = GpuFence(backend);
+		self.rules = GPUCommandCheck(backend.resources, limits);
+		self.fence = GPUFence(backend);
 	}
 
 	@inline @realtime public i64 completedFence { get => self.fence.completedValue; }
@@ -148,9 +148,9 @@ public class GpuQueue implements IGpuClock {
 	/// memory of an `UploadRing`, a `ReadbackRing` or a `TileStore` can be submitted once. They give that memory back with
 	/// this, also if it throws. A ring gives its memory out in order, so commands that kept a part of it would hold up all
 	/// uploads after it.
-	public i64 submit(GpuCommandBuffer cmdBuf) {
+	public i64 submit(GPUCommandBuffer cmdBuf) {
 		if (self.gpuImpl.isClosed) {
-			throw closed("the GpuDevice", self.gpuImpl.adapterInfo.name);
+			throw closed("the GPUDevice", self.gpuImpl.adapterInfo.name);
 		}
 		i64 ticket = self.run(cmdBuf, null);
 		self.advance();
@@ -161,9 +161,9 @@ public class GpuQueue implements IGpuClock {
 	///
 	/// If `cmdBuf` is refused or can't be submitted, if the frame is another device's, or if the display refuses it, this
 	/// throws and the frame is given back: acquire the next one. In the last case the commands did run.
-	public i64 submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i64? nowNs = null) {
+	public i64 submitAndPresent(GPUCommandBuffer cmdBuf, IGPUSwapchain swapchain, SwapchainFrame frame, i64? nowNs = null) {
 		if (self.gpuImpl.isClosed) {
-			throw closed("the GpuDevice", self.gpuImpl.adapterInfo.name);
+			throw closed("the GPUDevice", self.gpuImpl.adapterInfo.name);
 		}
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError(f"submitAndPresent got the time {nowNs}: pass Clock.monotonicNanos(), or nothing");
@@ -171,7 +171,7 @@ public class GpuQueue implements IGpuClock {
 		swapchain.requireAcquired(frame);
 		i64 ticket = 0;
 		try {
-			HandleAllocator<GpuTexture> open = self.gpuImpl.resources.textureIds;
+			HandleAllocator<GPUTexture> open = self.gpuImpl.resources.textureIds;
 			if (!open.isValid(frame.textureId)) {
 				throw refused(open, frame.textureId, "the frame");
 			}
@@ -191,7 +191,7 @@ public class GpuQueue implements IGpuClock {
 	///
 	/// If `record` or anything after it throws, the frame is given back and the error goes on. A program that keeps
 	/// `record` from one frame to the next allocates nothing here.
-	public i64? drawFrame(IGpuSwapchain swapchain, Function<void(GpuCommandEncoder, SwapchainFrame)> record) {
+	public i64? drawFrame(IGPUSwapchain swapchain, Function<void(GPUCommandEncoder, SwapchainFrame)> record) {
 		if (self.isDrawing) {
 			throw StateError("drawFrame was called while it records another frame: draw one after the other");
 		}
@@ -199,7 +199,7 @@ public class GpuQueue implements IGpuClock {
 		if (frame == null) {
 			return null;
 		}
-		GpuCommandEncoder encoder = self.encoder;
+		GPUCommandEncoder encoder = self.encoder;
 		self.isDrawing = true;
 		try {
 			record(encoder, frame);
@@ -215,7 +215,7 @@ public class GpuQueue implements IGpuClock {
 	}
 
 	/// Checks and submits. The ticket is taken as soon as the device has the commands.
-	private i64 run(GpuCommandBuffer cmdBuf, SwapchainFrame? frame) {
+	private i64 run(GPUCommandBuffer cmdBuf, SwapchainFrame? frame) {
 		if (cmdBuf.list.isSpent) {
 			throw StateError(f"the commands '{cmdBuf.label}' use memory of a ring or a TileStore, which was theirs for one submission: record them again");
 		}

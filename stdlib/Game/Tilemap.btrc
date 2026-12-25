@@ -484,7 +484,7 @@ public class Tilemap {
 	/// Moves `box` by `delta`, first along x and then along y, until tiles with a bit in `solidMask` stop it. Tiles with a bit
 	/// in `oneWayMask` stop it too, but only on its way to lower y. Returns the move that is left, and for each axis whether a
 	/// tile stopped the box there. A move of any length ends at the first such tile.
-	@realtime public (f32x2, bool, bool) sweepAabb(Bounds2D box, f32x2 delta, u16 solidMask = TILE_MASK_SOLID, u16 oneWayMask = 0) {
+	@realtime public (f32x2, bool, bool) sweepAABB(Bounds2D box, f32x2 delta, u16 solidMask = TILE_MASK_SOLID, u16 oneWayMask = 0) {
 		if (!isFiniteVec2(delta)) {
 			return (f32x2(0.0, 0.0), false, false);
 		}

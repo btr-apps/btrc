@@ -174,7 +174,7 @@ f64 hyperbolicTangent(f64 x) {
 PRODUCT = """
 @gpu(compute)
 public void product(ReadBuffer<f32> a, ReadBuffer<f32> b, WriteBuffer<f32> output) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	output[i] = a[i] * b[i];
 }
 """
@@ -241,7 +241,7 @@ void main() {{
 
 @gpu(compute)
 public void table(WriteBuffer<u32> output) {{
-	u32 n = Gpu.globalId().x;
+	u32 n = GPU.globalId().x;
 	output[n] = result(n / {COUNT}, n % {COUNT});
 }}
 """})
@@ -334,7 +334,7 @@ f32x4 corner(Texture2D<f32> picture, u32 level) { return load(picture, size(pict
 
 @gpu(compute)
 public void readAll(Texture2D<f32> picture, Texture2DArray<f32> pages, Texture3D<u32> block, Sampler smooth, WriteBuffer<f32x4> output) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	u32x2 at = u32x2(i & 3, i >> 2 & 3);
 	f32x2 middle = f32x2(0.5, 0.5);
 	u32 kind = i >> 4;
@@ -359,7 +359,7 @@ public void other(Texture2D<u32> picture, WriteBuffer<u32> output) { output[0] =
 
 @gpu(pixel)
 public f32x4 shade(Texture2D<f32> picture, Texture2DArray<f32> pages, Texture3D<f32> block, Sampler smooth) {
-	f32x2 at = Gpu.pixelPosition().xy * 0.01;
+	f32x2 at = GPU.pixelPosition().xy * 0.01;
 	return sample(picture, smooth, at) + sample(pages, smooth, at, 1) + sample(block, smooth, f32x3(at.x, at.y, 0.5));
 }
 """
@@ -412,7 +412,7 @@ f32 marked(u32 i) {
 
 @gpu(compute)
 public void step(ReadBuffer<Scene> scenes, ReadWriteBuffer<f32[4]> rows, WriteBuffer<f32> output, f32[4] gains, Mat4<f32> turn) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	f32 sum = scenes[i].weights[i & 3] + scenes[i].lights[i & 1].at.y + scenes[i].rows[i & 1][1] + three(gains[i & 3])[i & 1];
 	for (u32 n = 0; n < 16; n += 1) { sum += CURVE[n] * CURVE[(n + i) & 15]; }
 	rows[i][i & 3] += sum;

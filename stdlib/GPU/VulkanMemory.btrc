@@ -1,6 +1,6 @@
 //! VulkanMemory: places Vulkan's buffers and images in a few large blocks of memory.
 //!
-//! `GpuMemoryAllocator` decides where a resource goes. Here are the calls to Vulkan: the blocks of each memory type,
+//! `GPUMemoryAllocator` decides where a resource goes. Here are the calls to Vulkan: the blocks of each memory type,
 //! which stay mapped where the CPU can reach them, and memory for one resource alone. A large resource has its own, and
 //! so does one for which the driver asks it, such as many render targets.
 
@@ -27,7 +27,7 @@ struct VkMemoryBlock {
 
 /// Where a buffer or an image lies: from `offset` on in the block.
 struct VkPlace {
-	const GpuPlacement placement;
+	const GPUPlacement placement;
 	const VkMemoryBlock block;
 	// The properties of its memory type.
 	const u32 flags;
@@ -62,7 +62,7 @@ struct VkMemoryTypes {
 }
 
 /// Takes memory from the driver, and keeps the allocator's blocks by their numbers.
-class VkBlocks implements IGpuBlockSource {
+class VkBlocks implements IGPUBlockSource {
 	VkDevice device;
 	VkMemoryTypes types;
 	Vector<VkMemoryBlock?> blocks;
@@ -161,7 +161,7 @@ class VkLeftMemory extends LeftMemory {
 class VkMemory {
 	VkDevice device;
 	VkBlocks blocks;
-	GpuMemoryAllocator allocator;
+	GPUMemoryAllocator allocator;
 	// Whether every image has memory of its own.
 	bool imagesAlone;
 	// Set while the backend closes, if a range is open.
@@ -172,7 +172,7 @@ class VkMemory {
 		VkBlocks blocks = VkBlocks(device, types);
 		Vector<i64> sizes = Vector<i64>();
 		for bytes in types.heapBytes {
-			sizes.push(GpuMemoryAllocator.blockBytesFor(bytes));
+			sizes.push(GPUMemoryAllocator.blockBytesFor(bytes));
 		}
 		u64 granularity = Math.max(props.bufferImageGranularity(), u64(1));
 		bool coarse = granularity > VK_MOST_GRANULARITY;
@@ -180,7 +180,7 @@ class VkMemory {
 		self.device = device;
 		self.blocks = blocks;
 		self.imagesAlone = coarse;
-		self.allocator = GpuMemoryAllocator(blocks, sizes, coarse ? 1 : i64(granularity), most);
+		self.allocator = GPUMemoryAllocator(blocks, sizes, coarse ? 1 : i64(granularity), most);
 	}
 
 	/// Finds memory for a buffer and binds it. The memory has the `preferred` properties if such a heap has room, and
@@ -188,7 +188,7 @@ class VkMemory {
 	VkPlace placeBuffer(VkBuffer buffer, u32 preferred, u32 required) {
 		VkMemoryRequirements needs = VkMemoryRequirements();
 		vkGetBufferMemoryRequirements(self.device, buffer, needs);
-		VkPlace at = self.place(needs.memoryTypeBits(), i64(needs.size()), i64(needs.alignment()), preferred, required, GpuMemoryTiling.Linear, false, null);
+		VkPlace at = self.place(needs.memoryTypeBits(), i64(needs.size()), i64(needs.alignment()), preferred, required, GPUMemoryTiling.Linear, false, null);
 		try {
 			vkBindBufferMemory(self.device, buffer, at.block.memory, u64(at.offset));
 		} catch (IError err) {
@@ -213,7 +213,7 @@ class VkMemory {
 		VkMemoryDedicatedAllocateInfo owner = VkMemoryDedicatedAllocateInfo();
 		owner.setSType(VK_STYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
 		owner.setImage(image);
-		VkPlace at = self.place(needs.memoryTypeBits(), i64(needs.size()), i64(needs.alignment()), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, GpuMemoryTiling.Optimal, alone, owner);
+		VkPlace at = self.place(needs.memoryTypeBits(), i64(needs.size()), i64(needs.alignment()), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, GPUMemoryTiling.Optimal, alone, owner);
 		try {
 			vkBindImageMemory(self.device, image, at.block.memory, u64(at.offset));
 		} catch (IError err) {
@@ -225,7 +225,7 @@ class VkMemory {
 
 	/// Tries every memory type of `allowed`, one bit for each: first those with the `preferred` properties, and then the
 	/// others that have the `required` ones.
-	private VkPlace place(u32 allowed, i64 size, i64 alignment, u32 preferred, u32 required, GpuMemoryTiling tiling, bool alone, VkMemoryDedicatedAllocateInfo? owner) {
+	private VkPlace place(u32 allowed, i64 size, i64 alignment, u32 preferred, u32 required, GPUMemoryTiling tiling, bool alone, VkMemoryDedicatedAllocateInfo? owner) {
 		VkMemoryTypes types = self.blocks.types;
 		bool suits = false;
 		for (i32 round = 0; round < 2; round += 1) {
@@ -244,9 +244,9 @@ class VkMemory {
 		throw StateError(suits ? f"the Vulkan device has no room for {size} bytes" : "the Vulkan device has no memory type for this resource");
 	}
 
-	private VkPlace? placeIn(i32 kind, i64 size, i64 alignment, GpuMemoryTiling tiling, bool alone, VkMemoryDedicatedAllocateInfo? owner) {
+	private VkPlace? placeIn(i32 kind, i64 size, i64 alignment, GPUMemoryTiling tiling, bool alone, VkMemoryDedicatedAllocateInfo? owner) {
 		u32 flags = self.blocks.types.flags[i64(kind)];
-		GpuPlacement? at = self.allocator.allocate(kind, size, alignment, tiling, alone);
+		GPUPlacement? at = self.allocator.allocate(kind, size, alignment, tiling, alone);
 		if (at == null) {
 			return null;
 		}

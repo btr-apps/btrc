@@ -524,7 +524,7 @@ arg2 = "buffer:arg3"
 # The only call that opens a name in a folder that is open already.
 [native.bindings.overrides.NtOpenFile]
 status = "nonZero"
-parameters = { arg0 = "out", arg2 = "view:WinObjectView", arg3 = "view:WinIoStatusView" }
+parameters = { arg0 = "out", arg2 = "view:WinObjectView", arg3 = "view:WinIOStatusView" }
 [native.bindings.overrides.SetFileInformationByHandle.parameters]
 arg2 = "buffer:arg3"
 [native.bindings.overrides.GetDiskFreeSpaceExW.parameters]
@@ -634,7 +634,7 @@ by-value = true
 fields = [{ name = "QuadPart", btrc = "quadPart", type = "u64", c-type = "ULONGLONG" }]
 
 [[native.bindings.records]]
-name = "WinIoStatus"
+name = "WinIOStatus"
 c-type = "IO_STATUS_BLOCK"
 view = true
 fields = [{ name = "Information", btrc = "information", type = "u64", c-type = "ULONG_PTR" }]
