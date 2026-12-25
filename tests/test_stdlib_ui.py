@@ -207,6 +207,11 @@ import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
+/// One binding ran for the changed state, and handlers can run again.
+bool changedOnce(ControlHost host) {
+	return host.bindings.runChanged() == 1 && !host.isQuiet;
+}
+
 void main() {
 	DrawnUIBackend be = DrawnUIBackend(1200, 600, ThemeMode.Dark, 2.0);
 	ControlHost host = ControlHost(be, 64);
@@ -282,6 +287,35 @@ void main() {
 	gain.value = 0.75;
 	bool ranBoth = host.bindings.runChanged() == 2;
 	bool liveUpdated = ranBoth && tree.textOf(lbl) == "items=42" && Math.abs(tree.valueOf(sld) - 0.75) < 1e-6 && userSliderCalls == 0;
+	count.value = 7;
+	liveUpdated = changedOnce(host) && tree.textOf(lbl) == "items=7" && liveUpdated;
+	gain.value = 0.5;
+	liveUpdated = changedOnce(host) && tree.valueOf(sld) == 0.5 && userSliderCalls == 0 && liveUpdated;
+
+	// The other properties of the same control have independent bindings too.
+	State<string> text = State("old");
+	State<string> title = State("old");
+	State<bool> checked = State(true);
+	State<bool> visible = State(true);
+	State<bool> enabled = State(true);
+	host.bind(sld, (live) => { live.tree.setText(sld, text.value); });
+	host.bind(sld, (live) => { live.tree.setTitle(sld, title.value); });
+	host.bind(sld, (live) => { live.tree.setChecked(sld, checked.value); });
+	host.bind(sld, (live) => { live.tree.setVisible(sld, visible.value); });
+	host.bind(sld, (live) => { live.tree.setEnabled(sld, enabled.value); });
+	for on in [false, true] {
+		string next = on ? "last" : "new";
+		text.value = next;
+		liveUpdated = changedOnce(host) && tree.textOf(sld) == next && liveUpdated;
+		title.value = next;
+		liveUpdated = changedOnce(host) && tree.titleOf(sld) == next && liveUpdated;
+		checked.value = on;
+		liveUpdated = changedOnce(host) && tree.isChecked(sld) == on && liveUpdated;
+		visible.value = on;
+		liveUpdated = changedOnce(host) && tree.isVisible(sld) == on && liveUpdated;
+		enabled.value = on;
+		liveUpdated = changedOnce(host) && tree.isEnabled(sld) == on && liveUpdated;
+	}
 	host.destroySubtree(lbl);
 	count.value = 99;
 	bool endedWithNode = host.bindings.runChanged() == 0;

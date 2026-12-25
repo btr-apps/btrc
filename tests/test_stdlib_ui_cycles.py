@@ -155,21 +155,30 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 	return weakHost;
 }
 
-void bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
+bool bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 	ViewTree tree = ViewTree(16);
 	Handle<View> lbl = tree.createNode(ControlKind.Label, "lbl");
 	Handle<View> gone = tree.createNode(ControlKind.Label, "gone");
-	// Two for each node. Those of the second end with it.
+	// Both nodes read the shared state. Only the one we remove reads the other.
+	State<i64> other = State(0);
 	for node in [lbl, lbl, gone, gone] {
+		bool goes = node == gone;
 		tree.attachBinding(node, bindings.add(() => {
 			state.value;
+			if (goes) { other.value; }
 			hits.count += 1;
 		}));
 	}
+	if (hits.count != 4 || tree.bindingCountOf(lbl) != 2 || tree.bindingCountOf(gone) != 2) { return false; }
+	hits.count = 0;
+	other.value = 1;
+	if (bindings.runChanged() != 2 || hits.count != 2) { return false; }
 	tree.destroySubtree(gone);
+	other.value = 2;
+	if (tree.bindingCountOf(gone) != 0 || bindings.runChanged() != 0 || hits.count != 2) { return false; }
 	hits.count = 0;
 	state.value = 1;
-	bindings.runChanged();
+	return tree.bindingCountOf(lbl) == 2 && bindings.runChanged() == 2 && hits.count == 2;
 }
 
 void main() {
@@ -183,10 +192,9 @@ void main() {
 	Bindings bindings = Bindings();
 	State<i64> state = State(0);
 	BoxI64 hits = BoxI64();
-	bindInScopedViewTree(bindings, state, hits);
-	i64 hitsBeforeDrop = hits.count;
+	bool removedOnlyOne = bindInScopedViewTree(bindings, state, hits);
 	state.value = 2;
-	bool viewTreeDtorOk = hitsBeforeDrop == 2 && bindings.runChanged() == 0 && hits.count == 2;
+	bool viewTreeDtorOk = removedOnlyOne && bindings.runChanged() == 0 && hits.count == 2;
 
 	// (c) The rows of a tree are recycled in a scroll, and the button of a row opens the node that it shows then.
 	DrawnUIBackend be = DrawnUIBackend(320, 200, ThemeMode.Dark);
