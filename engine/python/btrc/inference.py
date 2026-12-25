@@ -76,6 +76,13 @@ class Core:
             return spell(self.type or self.pending)
         return a(self.category or "value")
 
+    def expand(self, feature: Feature, count: int) -> tuple[str, ...]:
+        """Gives the pack of a variadic feature `count` type parameters, and returns their names."""
+        names = tuple(f"{feature.variadic}${i}" for i in range(count))
+        self.packs = {feature.variadic: names}
+        self.generics = {**self.generics, **dict.fromkeys(names, feature.generics[feature.variadic])}
+        return names
+
     def resolve(self, wanted: str | None) -> tuple[bool, str | None]:
         """What a parameter expects here: (True, a type), or (False, what is known of it) while a
         type parameter in it has no type yet. A feature's type parameter can be a type parameter
@@ -513,9 +520,7 @@ class Inference(TypeCode):
             and (p.kind == pack or p.of == pack
                  or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
         ), 0)
-        names = tuple(f"{pack}${i}" for i in range(pack_len))
-        core.packs = {pack: names}
-        core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
+        core.expand(feature, pack_len)
 
     def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
         """The error for the first @prelude type that a feature needs and that this package has no prelude for."""

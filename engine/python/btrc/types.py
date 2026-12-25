@@ -21,7 +21,7 @@ from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
 from .loader import VALUE, Language, split
-from .reader import Feature
+from .reader import Feature, qualify_type
 from .parser import MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics, shadows_callee
 
@@ -252,9 +252,9 @@ class Checker(Flow):
         if feature.variadic is not None:
             self.setup_variadic(core)
         try:
-            if feature.callable in ("expression", "statements", "reference", "bound"):
-                self.has_lambdas = self.has_lambdas or feature.callable != "reference"
-                return closures.fit(self, core, function)
+            if feature.callable in ("expression", "statements"):
+                self.has_lambdas = True
+                return closures.fit(self, core)
             if feature.annotation("variant") is not None:
                 self.fit_variant(core)
             for index, parameter in enumerate(feature.parameters):
@@ -310,14 +310,17 @@ class Checker(Flow):
                     core.values[index], core.named = function if feature.body is None else value, value
                     self.has_exclusive |= "exclusive" in function or "exclusive_params" in function
                     target = self.target or self.language.target  # only a function that the target supplies has `names`
-                    if "names" in function and feature.body is None and target.supplied(function) is None:
+                    if ("names" in function and feature.body is None and not feature.callable
+                            and target.supplied(function) is None):
                         raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "
                                                          f"which only the target can supply")
                     core.generics = merge_generics(core.generics, function, self.language.types)
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)
-                    if parameter.has("memberOf") and feature.body is None:
+                    if feature.callable:
+                        closures.reference(self, core, function, value)
+                    elif parameter.has("memberOf") and feature.body is None:
                         self.check_function_ref(core, function, value)
                 elif parameter.takes == "TypeArguments":  # for the type parameters that nothing has given a type
                     own = [name for name in function.get("generics", {}) if name not in core.types] if value else []
@@ -350,8 +353,11 @@ class Checker(Flow):
                 else:
                     self.expect(core, wanted, val, deferred)
             known, result = core.resolve(feature.result)
+            category = None if known else self.category(core, result)
+            if core.closure is not None:
+                result = qualify_type(core.closure["forbids"], result)
             if not known:
-                core.pending, core.category = result, self.category(core, result)
+                core.pending, core.category = result, category
             elif feature.kind == VALUE and result not in self.types:
                 raise CheckError(core.word, "E0102", self.types.instance(result))
             elif feature.kind == VALUE:

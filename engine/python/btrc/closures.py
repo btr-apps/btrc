@@ -11,85 +11,54 @@ from .reader import covers, qualifiers, qualify_type
 from .symbol_table import CheckError, Word, shadows_callee
 
 
-def fit(checker, core: Core, function: dict | None) -> Core:
-    """Type-checks a `@callable(expression|statements|reference|bound)` node during overload fitting."""
-    feat, kind = core.feature, core.feature.callable
-    head = split(feat.result)[0]
-    cat = checker.types.generic[head].category if head in checker.types.generic else None
-    if kind in ("expression", "statements"):
-        p_idx = next(i for i, p in enumerate(feat.parameters) if not p.has("body"))
-        b_idx = next(i for i, p in enumerate(feat.parameters) if p.has("body"))
-        raw_params, body_raw = core.values[p_idx], core.values[b_idx]
-        items = raw_params[0][1] if raw_params[0][0] == MANY else [raw_params[0]]
-        p_exp, params, seen = raw_params[1], [], set()
-        for each in items:
-            p_feat = checker.language.grammar.patterns[each[1]][0]
-            t_node = next((c for idx, c in zip(p_feat.order, each[4]) if p_feat.parameters[idx].takes == TYPE), None)
-            n_leaf = next(c for idx, c in zip(p_feat.order, each[4]) if p_feat.parameters[idx].has("declares"))
-            word = p_exp.arguments[n_leaf[1]] if n_leaf[0] == PARAMETER else Word(n_leaf[2], n_leaf[1], p_exp)
-            if word.text in seen:
-                raise CheckError(word, "E0111", f"'{word.text}' is already declared in this scope")
-            seen.add(word.text)
-            t_name = None
-            if t_node is not None:
-                t_name = checker.written(t_node, p_exp).text
-                if checker.types[t_name].void:
-                    raise CheckError(word, "E0103",
-                                     f"'{word.text}' can't be {checker.types[t_name].word}, which has no values")
-            params.append((word, t_name, each, p_exp))
-        core.closure = {"kind": kind, "params": params, "body": body_raw, "forbids": frozenset(),
-                        "literal": True, "narrowed": checker.narrowed, "captures": []}
-        core.pending, core.category = head, cat
-        return core
-    deferred, fn_ref, index, found_fn = [], function, 0, False
-    try:
-        for index, parameter in enumerate(feat.parameters):
-            value = core.values[index]
-            if parameter.takes == "Function":
-                if parameter.has("memberOf"):
-                    fn_ref = checker.member(core, parameter, value)
-                found_fn = True
-                if "names" in fn_ref or fn_ref.get("mutating"):
-                    why = "is native" if "names" in fn_ref else "mutates its receiver"
-                    raise CheckError(value, "E0139", f"'{fn_ref['name']}' {why} and can't be used as a function value")
-                if fn_ref.get("exclusive_params") or fn_ref.get("exclusive") == "self":
-                    raise CheckError(value, "E0148", f"'{fn_ref['name']}' uses '@exclusive', which a function value "
-                                                     f"can't promise: call it in a closure")
-                core.values[index] = fn_ref
-                core.generics = {**feat.generics, **fn_ref.get("generics", {})}
-                for each in [*fn_ref["parameters"], fn_ref["result"]]:
-                    checker.known(core, each, value)
-                pack = feat.variadic
-                p_names = tuple(f"{pack}${i}" for i in range(len(fn_ref["parameters"])))
-                core.packs = {pack: p_names}
-                core.generics.update({n: feat.generics[pack] for n in p_names})
-                checker.bind(core, parameter.of, fn_ref["result"], value)
-                for p_name, p_ty in zip(p_names, fn_ref["parameters"]):
-                    checker.bind(core, p_name, p_ty, value)
-            elif parameter.takes == "value":
-                if isinstance(value, Word):
-                    raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
-                checker.expressions(core, index, deferred)
-            else:
-                checker.name(core, parameter, value, deferred)
-    except CheckError as error:
-        error.reached, error.called = index, error.called or found_fn
-        raise
-    known, base = core.resolve(feat.result)
-    forbids = frozenset(fn_ref.get("forbids", ()))
-    full_type = qualify_type(forbids, base)
-    non_virt = not ((fn_ref.get("virtual") or fn_ref.get("abstract")) and not fn_ref.get("inline")
-                    and fn_ref.get("access") != "private")
-    core.closure = {"kind": kind, "fn": fn_ref, "forbids": forbids, "no_box": non_virt}
-    if not known:
-        core.pending, core.category = full_type, cat
-    elif full_type not in checker.types:
-        raise CheckError(core.word, "E0102", checker.types.instance(full_type))
-    else:
-        core.type = full_type
-    checker.compatible(core, deferred)
-    core.deferred = deferred
+def fit(checker, core: Core) -> Core:
+    """Type-checks a `@callable(expression|statements)` node during overload fitting."""
+    feat = core.feature
+    p_idx = next(i for i, p in enumerate(feat.parameters) if not p.has("body"))
+    b_idx = next(i for i, p in enumerate(feat.parameters) if p.has("body"))
+    raw_params, body_raw = core.values[p_idx], core.values[b_idx]
+    items = raw_params[0][1] if raw_params[0][0] == MANY else [raw_params[0]]
+    p_exp, params, seen = raw_params[1], [], set()
+    for each in items:
+        p_feat = checker.language.grammar.patterns[each[1]][0]
+        t_node = next((c for idx, c in zip(p_feat.order, each[4]) if p_feat.parameters[idx].takes == TYPE), None)
+        n_leaf = next(c for idx, c in zip(p_feat.order, each[4]) if p_feat.parameters[idx].has("declares"))
+        word = p_exp.arguments[n_leaf[1]] if n_leaf[0] == PARAMETER else Word(n_leaf[2], n_leaf[1], p_exp)
+        if word.text in seen:
+            raise CheckError(word, "E0111", f"'{word.text}' is already declared in this scope")
+        seen.add(word.text)
+        t_name = None
+        if t_node is not None:
+            t_name = checker.written(t_node, p_exp).text
+            if checker.types[t_name].void:
+                raise CheckError(word, "E0103",
+                                 f"'{word.text}' can't be {checker.types[t_name].word}, which has no values")
+        params.append((word, t_name, each, p_exp))
+    core.closure = {"kind": feat.callable, "params": params, "body": body_raw, "forbids": frozenset(),
+                    "literal": True, "narrowed": checker.narrowed, "captures": []}
+    core.pending = split(feat.result)[0]
+    core.category = checker.category(core, core.pending)
     return core
+
+
+def reference(checker, core: Core, fn: dict, word: Word) -> None:
+    """Gives a `@callable(reference|bound)` feature the types of the parameters of the function that it names."""
+    error = None
+    if "names" in fn or fn.get("mutating"):
+        why = "is native" if "names" in fn else "mutates its receiver"
+        error = CheckError(word, "E0139", f"'{fn['name']}' {why} and can't be used as a function value")
+    elif fn.get("exclusive_params") or fn.get("exclusive") == "self":
+        error = CheckError(word, "E0148", f"'{fn['name']}' uses '@exclusive', which a function value "
+                                          f"can't promise: call it in a closure")
+    if error is not None:
+        error.called = True
+        raise error
+    for name, type in zip(core.expand(core.feature, len(fn["parameters"])), fn["parameters"]):
+        checker.bind(core, name, type, word)
+    virtual = (fn.get("virtual") or fn.get("abstract")) and not fn.get("inline") and fn.get("access") != "private"
+    core.closure = {"kind": core.feature.callable, "fn": fn, "forbids": frozenset(fn.get("forbids", ())),
+                    "no_box": not virtual}
+    checker.has_lambdas = checker.has_lambdas or core.feature.callable == "bound"
 
 
 def check_compatible(checker, core: Core, wanted: str, value: Core) -> None:
@@ -349,13 +318,10 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
          checker.contracts, checker.preconditions, checker.matched, checker.param_index, checker.current_fn,
          checker.inferred_returns, checker.provided) = saved
     bl = checker.language.block_lambda
-    pack = bl.variadic
-    p_names = tuple(f"{pack}${i}" for i in range(len(param_types)))
-    r_param = next(g for g in bl.generics if g != pack)
+    r_param = next(g for g in bl.generics if g != bl.variadic)
     core.feature, core.values = bl, [body_core if p.has("body") else param_cores for p in bl.parameters]
-    core.packs = {pack: p_names}
-    core.generics = {**bl.generics, **{n: bl.generics[pack] for n in p_names}}
-    core.types = {r_param: r_type, **dict(zip(p_names, param_types))}
+    core.generics = bl.generics
+    core.types = {r_param: r_type, **dict(zip(core.expand(bl, len(param_types)), param_types))}
     full_type = qualify_type(forbids, core.resolve(bl.result)[1])
     if full_type not in checker.types:
         raise CheckError(core.word, "E0102", checker.types.instance(full_type))
