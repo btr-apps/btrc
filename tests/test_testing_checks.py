@@ -54,7 +54,9 @@ import Library.UI.View.View;
 void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 	JSONValue call = JSONValue.Object({"name": JSONValue.Text(method), "arguments": JSONValue.Object(params)});
 	JSONValue request = JSONValue.Object({"id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": call});
-	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(driver.answer(JSON.stringify(request)) || "{}")) || Map<string, JSONValue>();
+	string said = "{}";
+	driver.answer(JSON.stringify(request), (reply) => { said = reply; });
+	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(said)) || Map<string, JSONValue>();
 	Map<string, JSONValue> error = JSON.asObject(answer["error"]) || Map<string, JSONValue>();
 	Map<string, JSONValue> told = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
 	Map<string, JSONValue> result = JSON.asObject(told["structuredContent"]) || Map<string, JSONValue>();
