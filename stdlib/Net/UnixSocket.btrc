@@ -6,8 +6,8 @@
 
 import Library.Core.Bytes.{Bytes, ByteStream};
 import Library.Core.Text.UTF8;
-import Library.Core.Time.Duration;
 import Library.Net.ReceiveBuffer;
+import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketBackend;
 
 /// Maximum `AF_UNIX` filesystem socket path length in UTF-8 bytes (104-byte `sun_path` minus NUL terminator).
@@ -31,21 +31,6 @@ public void validateUnixSocketPath(string path) {
 			throw InvalidArgumentError("Unix socket path must not contain NUL bytes");
 		}
 	}
-}
-
-/// Package-private monotonic deadline in nanoseconds `timeoutMs` milliseconds from now.
-i64 unixSocketDeadlineNs(i32 timeoutMs) {
-	return Math.satAdd(unixSocketMonotonicNanos(), i64(Math.max(0, timeoutMs)) * NANOS_PER_MILLI);
-}
-
-/// Package-private whole milliseconds remaining until `deadlineNs` (0 if expired, clamped to `I32_MAX`).
-i32 unixSocketRemainingMs(i64 deadlineNs) {
-	i64 remNs = deadlineNs - unixSocketMonotonicNanos();
-	if (remNs <= 0) {
-		return 0;
-	}
-	i64 remMs = (remNs - 1) / NANOS_PER_MILLI + 1;
-	return i32(Math.clamp(remMs, 1, i64(I32_MAX)));
 }
 
 /// Owned, deterministically closed `AF_UNIX` stream transport (`@closes`) with buffered `@send`-safe line and frame protocols.
@@ -72,7 +57,7 @@ public class UnixStream extends ByteStream {
 
 	/// Polls for readability up to `timeoutMs` milliseconds (`< 0` blocks indefinitely).
 	public bool pollReadable(i32 timeoutMs = 0) {
-		return self.incoming.length > 0 || self.backend.pollReadable(timeoutMs);
+		return self.incoming.length > 0 || self.backend.isReadable(SocketDeadline.after(timeoutMs));
 	}
 
 	/// Writes up to `data.length` bytes to the peer (`@send`).
@@ -80,7 +65,7 @@ public class UnixStream extends ByteStream {
 		return self.backend.write(data);
 	}
 
-	/// Writes every byte in `data` to the peer (`@send`). Each time the system takes only a part, the rest needs a new view, which allocates.
+	/// Writes every byte in `data` to the peer (`@send`).
 	@send public override void writeAll(MemoryRange<u8> data) {
 		self.sendAll(data);
 	}
@@ -88,7 +73,7 @@ public class UnixStream extends ByteStream {
 	@send private void sendAll(MemoryRange<u8> data) {
 		i64 done = 0;
 		while (done < data.length) {
-			i64 wrote = self.backend.write(done == 0 ? data : data.sliceFrom(done));
+			i64 wrote = self.backend.write(data.sliceFrom(done));
 			if (wrote <= 0) {
 				throw PlatformError("UnixStream.writeAll", kind = ErrorKind.BrokenPipe, detail = "short zero write on UnixStream");
 			}
@@ -99,17 +84,13 @@ public class UnixStream extends ByteStream {
 	/// Reads up to `buffer.length` bytes, first those that a line or frame has left, and waits for the first as long as it takes (`@send`).
 	/// Returns 0 at the end.
 	@send public override i64 read(MemoryRange<u8> buffer) {
-		i64 taken = self.incoming.moveTo(buffer);
-		return taken > 0 || buffer.length == 0 ? taken : self.backend.readBlocking(buffer);
+		return self.readBefore(buffer, null);
 	}
 
 	/// Like `read`, but waits until `deadlineNs`, a time of `Clock.monotonicNanos()` (null for no limit).
-	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
-		if (deadlineNs == null || buffer.length == 0) {
-			return self.read(buffer);
-		}
+	@send public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
 		i64 taken = self.incoming.moveTo(buffer);
-		return taken > 0 ? taken : self.backend.read(buffer, unixSocketRemainingMs(deadlineNs));
+		return taken > 0 ? taken : self.backend.read(buffer, deadlineNs);
 	}
 
 	/// Sends one newline-terminated UTF-8 message line (rejects embedded CR/LF to preserve framing, `@send`).
@@ -126,20 +107,9 @@ public class UnixStream extends ByteStream {
 		self.sendAll(out);
 	}
 
-	/// Takes in what a read brings, and waits for it as long as it takes. Returns whether anything came.
-	@send private bool fillBlocking() {
-		i64 count = self.backend.readBlocking(self.incoming.room(UNIX_READ_CHUNK_BYTES));
-		self.incoming.add(count);
-		return count > 0;
-	}
-
-	/// Takes in what a read brings before `deadlineNs`, or throws that `what` took more than `timeoutMs`. Returns whether anything came.
-	private bool fillBefore(i64 deadlineNs, string what, i32 timeoutMs) {
-		i32 waitMs = unixSocketRemainingMs(deadlineNs);
-		if (waitMs == 0 && !self.backend.pollReadable(0)) {
-			throwUnixSocketTimeout(what, timeoutMs);
-		}
-		i64 count = self.backend.read(self.incoming.room(UNIX_READ_CHUNK_BYTES), waitMs);
+	/// Takes in what a read brings by `deadlineNs`. Returns whether anything came before the end.
+	@send private bool fill(i64? deadlineNs) {
+		i64 count = self.backend.read(self.incoming.room(UNIX_READ_CHUNK_BYTES), deadlineNs);
 		self.incoming.add(count);
 		return count > 0;
 	}
@@ -194,29 +164,13 @@ public class UnixStream extends ByteStream {
 		return payload;
 	}
 
-	/// Receives one newline-terminated UTF-8 line, blocking until complete or EOF (`@send`).
-	@send public string? recvLineBlocking(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES) {
+	/// Receives one line of UTF-8, without the line break at its end (`@send`). Returns `null` when the peer ends the stream before a line,
+	/// and throws once `timeoutMs` have passed (never for a negative number). After that, call it again: what has arrived of a line is kept.
+	@send public string? recvLine(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES, i32 timeoutMs = 5000) {
+		i64? deadlineNs = SocketDeadline.after(timeoutMs);
 		string? line = self.takeLine(maxBytes);
 		while (line == null) {
-			if (!self.fillBlocking()) {
-				self.expectEnd("line");
-				return null;
-			}
-			line = self.takeLine(maxBytes);
-		}
-		return line;
-	}
-
-	/// Receives one newline-terminated UTF-8 line (stripping trailing `\r\n` or `\n`).
-	/// Returns `null` on clean peer EOF before any bytes arrive; enforces `maxBytes` and `timeoutMs` strictly.
-	public string? recvLine(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES, i32 timeoutMs = 5000) {
-		if (timeoutMs < 0) {
-			return self.recvLineBlocking(maxBytes);
-		}
-		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
-		string? line = self.takeLine(maxBytes);
-		while (line == null) {
-			if (!self.fillBefore(deadlineNs, "UnixStream.recvLine", timeoutMs)) {
+			if (!self.fill(deadlineNs)) {
 				self.expectEnd("line");
 				return null;
 			}
@@ -236,30 +190,12 @@ public class UnixStream extends ByteStream {
 		self.sendAll(out);
 	}
 
-	/// Receives one length-prefixed binary frame, blocking until complete or EOF (`@send`).
-	@send public MemoryRange<u8>? recvFrameBlocking(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES) {
+	/// Receives one frame that the peer sent with `sendFrame` (`@send`). It ends and times out like `recvLine`.
+	@send public MemoryRange<u8>? recvFrame(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES, i32 timeoutMs = 5000) {
+		i64? deadlineNs = SocketDeadline.after(timeoutMs);
 		MemoryRange<u8>? frame = self.takeFrame(maxBytes);
 		while (frame == null) {
-			if (!self.fillBlocking()) {
-				self.expectEnd("frame");
-				return null;
-			}
-			frame = self.takeFrame(maxBytes);
-		}
-		return frame;
-	}
-
-	/// Receives one length-prefixed binary frame (`u32` big-endian header + payload).
-	/// Returns `null` on clean EOF at a frame boundary; rejects payloads exceeding `maxBytes`.
-	/// After a time-out, call it again: what has arrived of a frame is kept.
-	public MemoryRange<u8>? recvFrame(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES, i32 timeoutMs = 5000) {
-		if (timeoutMs < 0) {
-			return self.recvFrameBlocking(maxBytes);
-		}
-		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
-		MemoryRange<u8>? frame = self.takeFrame(maxBytes);
-		while (frame == null) {
-			if (!self.fillBefore(deadlineNs, "UnixStream.recvFrame", timeoutMs)) {
+			if (!self.fill(deadlineNs)) {
 				self.expectEnd("frame");
 				return null;
 			}
@@ -303,17 +239,14 @@ public class UnixListener {
 
 	/// Polls for an incoming connection up to `timeoutMs` milliseconds.
 	public bool pollAcceptable(i32 timeoutMs = 0) {
-		return self.backend.pollAcceptable(timeoutMs);
+		return self.backend.isReadable(SocketDeadline.after(timeoutMs));
 	}
 
 	/// Accepts an incoming connection, waiting at most `timeoutMs` milliseconds (`< 0` blocks indefinitely).
 	/// Returns `null` when `timeoutMs >= 0` expires without an incoming client.
 	public UnixStream? accept(i32 timeoutMs = -1) {
-		PlatformUnixStream? accepted = self.backend.accept(timeoutMs);
-		if (accepted == null) {
-			return null;
-		}
-		return UnixStream(accepted);
+		PlatformUnixStream? accepted = self.backend.accept(SocketDeadline.after(timeoutMs));
+		return accepted == null ? null : UnixStream(accepted);
 	}
 
 	/// Closes the listening socket and removes its socket file. Safe to call more than once.

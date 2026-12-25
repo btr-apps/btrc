@@ -1,403 +1,197 @@
-//! UnixSocketPosix: live POSIX `AF_UNIX` `SOCK_STREAM` listener and stream transport with `FD_CLOEXEC`, `SIGPIPE` suppression, `poll()` deadlines, and safe unlink-before-close cleanup.
+//! UnixSocketPosix: `AF_UNIX` streams and listeners on macOS, iOS, Linux and Android.
 
-import Library.Core.Concurrency.Atomic;
+import Library.Interop.Posix.Fd;
+import Library.Net.NetSocketBackend;
 import Library.Net.RawNet;
 import Library.Net.RawUnixSock;
-import Library.Net.UnixSocket;
+import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketHooks;
-import Library.Core.Time.Clock;
 
+/// How many bytes of path a `sockaddr_un` has room for, and how many come before them.
 const i64 SUN_PATH_STORAGE_BYTES = 104;
 const i64 SOCKADDR_UN_HEADER_BYTES = 2;
 
-/// Monotonic clock nanoseconds for POSIX `UnixSocket` deadline tracking.
-i64 unixSocketMonotonicNanos() {
-	return Clock.monotonicNanos();
+/// `path` as the system takes it, and how many bytes of the record belong to it.
+(UnixSockAddr, u32) encodeUnixPath(string path) {
+	UnixSockAddr address = UnixSockAddr();
+	address.setFamily(u16(AF_UNIX()));
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SUN_PATH_STORAGE_BYTES);
+	path.copyIntoRange(bytes, 0);
+	address.setPath(bytes);
+	return (address, u32(SOCKADDR_UN_HEADER_BYTES + path.length + 1));
 }
 
-/// Throws a structured `ErrorKind.TimedOut` error for POSIX Unix socket timeouts.
-void throwUnixSocketTimeout(string op, i32 timeoutMs) {
-	throw PlatformError(op, kind = ErrorKind.TimedOut, detail = f"timed out after {timeoutMs}ms");
-}
-
-/// Closes raw descriptor `fd`, absorbing errors on constructor OOM cleanup paths.
-@noThrow void posixCloseUnixFd(i32 fd) {
-	if (fd >= 0) {
+/// Takes over a new socket. A child process doesn't inherit it, and writing to a peer that has gone raises no `SIGPIPE`.
+FileDescriptor ownUnixSocket(i32 number, bool isAccepted = false) {
+	FileDescriptor fd = FileDescriptor(number);
+	try {
 		try {
-			close(fd);
+			fcntl(number, i32(F_SETFD()), i32(FD_CLOEXEC()));
 		} catch (IError ignored) {}
+		posixConfigureSocketNoSigpipe(number, isAccepted);
+	} catch (IError e) {
+		fd.close();
+		throw e;
 	}
+	return fd;
 }
 
-/// Unlinks bound socket `path` and closes `fd` on constructor OOM cleanup paths.
-@noThrow void posixCleanupBoundUnixFd(i32 fd, string path) {
-	try {
-		unlink(path);
-	} catch (IError ignored) {}
-	posixCloseUnixFd(fd);
-}
-
-/// Encodes `path` into a validated `UnixSockAddr` record and returns `(addr, addrLen)`.
-(UnixSockAddr, u32) encodePosixUnixAddr(string path) {
-	validateUnixSocketPath(path);
-	UnixSockAddr addr = UnixSockAddr();
-	addr.setFamily(u16(AF_UNIX()));
-	MemoryRange<u8> rawPath = MemoryRange.allocate<u8>(SUN_PATH_STORAGE_BYTES);
-	path.copyIntoRange(rawPath, 0);
-	addr.setPath(rawPath);
-	u32 addrLen = u32(SOCKADDR_UN_HEADER_BYTES + path.length + 1);
-	return (addr, addrLen);
-}
-
-/// Sets `FD_CLOEXEC` on raw socket descriptor `rawFd`.
-void markUnixFdCloexec(i32 rawFd) {
-	try {
-		fcntl(rawFd, i32(F_SETFD()), i32(FD_CLOEXEC()));
-	} catch (IError ignored) {}
-}
-
-/// Polls raw descriptor `rawFd` for `events` up to `timeoutMs` (`< 0` blocks indefinitely), returning `revents` (`0` on timeout).
-i16 pollUnixFdRevents(i32 rawFd, i16 events, i32 timeoutMs) {
-	i64? deadlineNs = null;
-	if (timeoutMs >= 0) {
-		deadlineNs = unixSocketDeadlineNs(timeoutMs);
-	}
+/// Waits until one of `events`, an error or the end is there, and returns whether that came before `deadlineNs`.
+@send bool awaitUnixSocket(FileDescriptor fd, i64 events, i64? deadlineNs) {
 	NetPollFdArray waiting = NetPollFdArray(1);
-	NetPollFd pfd = waiting.at(0);
-	while (true) {
-		i32 waitMs = deadlineNs != null ? unixSocketRemainingMs(deadlineNs) : timeoutMs;
-		pfd.setFd(rawFd);
-		pfd.setEvents(events);
-		try {
-			i32 ready = poll(waiting, 1, waitMs);
-			if (ready > 0) {
-				return pfd.revents();
-			}
-			return 0;
-		} catch (PlatformError e) {
-			if (e.code == i32(EINTR())) {
-				continue;
-			}
-			throw e;
-		}
-	}
-	return 0;
+	return awaitSocket(waiting, waiting.at(0), fd, i16(events), deadlineNs) != 0;
 }
 
-/// Polls raw descriptor `rawFd` for `events` up to `timeoutMs` (`< 0` blocks indefinitely), retrying on `EINTR`.
-bool pollUnixFd(i32 rawFd, i16 events, i32 timeoutMs) {
-	i16 readyMask = events | i16(POLLHUP()) | i16(POLLERR());
-	return (pollUnixFdRevents(rawFd, events, timeoutMs) & readyMask) != 0;
-}
-
-/// Connects a new `AF_UNIX` `SOCK_STREAM` client descriptor to filesystem socket `path`, handling `EINTR`/`EINPROGRESS`/`EALREADY`.
-i32 posixUnixConnectFd(string path) {
-	var (addr, addrLen) = encodePosixUnixAddr(path);
-	i32 fd = -1;
-	try {
-		fd = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
-		markUnixFdCloexec(fd);
-		posixConfigureSocketNoSigpipe(fd);
-		while (true) {
-			try {
-				connect(fd, addr, addrLen);
-				break;
-			} catch (PlatformError e) {
-				if (e.code == i32(EISCONN())) {
-					break;
-				}
-				if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
-					i16 rev = pollUnixFdRevents(fd, i16(POLLOUT()), -1);
-					if ((rev & i16(POLLERR())) != 0) {
-						connect(fd, addr, addrLen);
-						throw PlatformError("UnixStream.connect", path = path, kind = ErrorKind.ConnectionRefused, detail = "poll says POLLERR, without an error code");
-					}
-					if ((rev & (i16(POLLOUT()) | i16(POLLHUP()))) == 0) {
-						throw PlatformError("UnixStream.connect", path = path, kind = ErrorKind.ConnectionRefused, detail = "the socket is neither connected nor failed");
-					}
-					continue;
-				}
-				throw e;
-			}
-		}
-		i32 owned = fd;
-		fd = -1;
-		return owned;
-	} catch (PlatformError e) {
-		throw e.at(path);
-	} finally {
-		if (fd >= 0) {
-			try {
-				close(fd);
-			} catch (IError ignored) {}
-		}
-	}
-}
-
-/// Binds and listens on filesystem socket `path` with `FD_CLOEXEC`, returning the raw listener descriptor.
-i32 posixUnixBindFd(string path, i32 backlog) {
-	if (backlog <= 0) {
-		throw InvalidArgumentError("UnixListener backlog must be positive");
-	}
-	var (addr, addrLen) = encodePosixUnixAddr(path);
-	i32 fd = -1;
-	bool didBind = false;
-	try {
-		fd = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
-		markUnixFdCloexec(fd);
-		posixConfigureSocketNoSigpipe(fd);
-		bind(fd, addr, addrLen);
-		didBind = true;
-		listen(fd, backlog);
-		i32 owned = fd;
-		fd = -1;
-		didBind = false;
-		return owned;
-	} catch (PlatformError e) {
-		throw e.at(path);
-	} finally {
-		if (didBind) {
-			try {
-				unlink(path);
-			} catch (IError ignored) {}
-		}
-		if (fd >= 0) {
-			try {
-				close(fd);
-			} catch (IError ignored) {}
-		}
-	}
-}
-
-/// Package-private owned POSIX `AF_UNIX` stream socket (`@closes`).
+/// An `AF_UNIX` stream. One thread can write while another waits for something to read.
 class PlatformUnixStream {
-	private i32 rawFd;
-	private Atomic<i32> closed;
+	private const FileDescriptor fd;
 
-	PlatformUnixStream(i32 rawFd) {
-		if (rawFd < 0) {
-			throw InvalidArgumentError("PlatformUnixStream requires a non-negative file descriptor");
-		}
-		self.rawFd = rawFd;
-		self.closed = Atomic<i32>(0);
-	}
-
-	/// The stream of the descriptor `fd`, which is closed if there is no memory for the stream.
-	static PlatformUnixStream adopt(i32 fd) {
-		try {
-			return PlatformUnixStream(fd);
-		} catch (IError err) {
-			posixCloseUnixFd(fd);
-			throw err;
-		}
-	}
-
-	static PlatformUnixStream connect(string path) {
-		return PlatformUnixStream.adopt(posixUnixConnectFd(path));
-	}
-
-	@noThrow @send private void closeInternal() {
-		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
-			try {
-				close(self.rawFd);
-			} catch (IError ignored) {}
-		}
+	PlatformUnixStream(@closes FileDescriptor fd) {
+		self.fd = fd;
 	}
 
 	~PlatformUnixStream() {
-		self.closeInternal();
+		self.fd.close();
 	}
 
-	@send private i32 activeFd() {
-		if (self.closed.get(MemoryOrder.Acquire) != 0) {
-			throw StateError("UnixStream is closed");
-		}
-		return self.rawFd;
-	}
-
-	/// Whether this stream has been closed.
-	@inline @realtime @send bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
-
-	/// Polls for readability up to `timeoutMs` milliseconds (`< 0` blocks indefinitely).
-	bool pollReadable(i32 timeoutMs) {
-		return pollUnixFd(self.activeFd(), i16(POLLIN()), timeoutMs);
-	}
-
-	/// Reads up to `buffer.length` bytes, blocking until data arrives or EOF, retrying on `EINTR` (`@send`).
-	@send i64 readBlocking(MemoryRange<u8> buffer) {
-		if (buffer.length == 0) {
-			return 0;
-		}
-		i32 fd = self.activeFd();
-		while (true) {
-			try {
-				return read(fd, buffer);
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
+	static PlatformUnixStream connect(string path) {
+		var (address, length) = encodeUnixPath(path);
+		FileDescriptor fd = ownUnixSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
+		try {
+			while (true) {
+				try {
+					connect(fd.raw(), address, length);
+					break;
+				} catch (PlatformError e) {
+					if (e.code == i32(EISCONN())) {
+						break;
+					}
+					if (e.kind != ErrorKind.Interrupted && e.code != i32(EINPROGRESS()) && e.code != i32(EALREADY())) {
+						throw e.at(path);
+					}
+					// macOS goes on connecting after a signal. Once that has ended, the next try says how it went.
+					awaitUnixSocket(fd, POLLOUT(), null);
 				}
-				ErrorKind kind = (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) ? ErrorKind.WouldBlock : ErrorKind.Other;
-				throw PlatformError("UnixStream.read", e.code, kind = kind);
+			}
+		} catch (IError e) {
+			fd.close();
+			throw e;
+		}
+		return PlatformUnixStream(fd);
+	}
+
+	@inline @realtime @send bool isClosed { get => self.fd.isClosed; }
+
+	/// Whether there is something to read, or the end, by `deadlineNs`.
+	@send bool isReadable(i64? deadlineNs) {
+		return awaitUnixSocket(self.fd, POLLIN(), deadlineNs);
+	}
+
+	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`. Returns 0 at the end.
+	@send i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
+		while (!buffer.isEmpty) {
+			if (deadlineNs != null && !self.isReadable(deadlineNs)) {
+				throw SocketDeadline.timeOut("UnixStream.read");
+			}
+			try {
+				return self.fd.readBytes(buffer);
+			} catch (PlatformError e) {
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e;
+				}
 			}
 		}
 		return 0;
 	}
 
-	/// Reads up to `buffer.length` bytes, enforcing `timeoutMs` via `poll()` across `EINTR` retries.
-	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
-		if (timeoutMs < 0) {
-			return self.readBlocking(buffer);
-		}
-		if (buffer.length == 0) {
-			return 0;
-		}
-		i32 fd = self.activeFd();
-		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
-		while (true) {
-			i32 waitMs = unixSocketRemainingMs(deadlineNs);
-			if (!pollUnixFd(fd, i16(POLLIN()), waitMs)) {
-				throwUnixSocketTimeout("UnixStream.read", timeoutMs);
-			}
-			try {
-				return read(fd, buffer);
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
-				}
-				throw e;
-			}
-		}
-		return 0;
-	}
-
-	/// Writes up to `data.length` bytes without triggering `SIGPIPE`, retrying on `EINTR` (`@send`).
+	/// Writes some of `data`, waiting for room as long as it takes.
 	@send i64 write(MemoryRange<u8> data) {
-		if (data.length == 0) {
-			return 0;
-		}
-		i32 fd = self.activeFd();
-		while (true) {
+		while (!data.isEmpty) {
 			try {
-				return posixWriteSocketNoSigpipe(fd, data);
+				return posixWriteSocketNoSigpipe(self.fd.raw(), data);
 			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e;
 				}
-				ErrorKind kind = (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) ? ErrorKind.WouldBlock : ErrorKind.BrokenPipe;
-				throw PlatformError("UnixStream.write", e.code, kind = kind);
 			}
 		}
 		return 0;
 	}
 
-	/// Closes the underlying socket descriptor. Safe to call more than once.
 	@closes @noThrow @send void close() {
-		self.closeInternal();
+		self.fd.close();
 	}
 }
 
-/// Package-private owned POSIX `AF_UNIX` listening socket (`@closes`) with unlink-before-close cleanup.
+/// An `AF_UNIX` listener, which removes its socket file when it closes.
 class PlatformUnixListener {
-	private i32 rawFd;
+	private const FileDescriptor fd;
 	const string path;
-	private Atomic<i32> closed;
 
-	PlatformUnixListener(i32 rawFd, string path) {
-		if (rawFd < 0) {
-			throw InvalidArgumentError("PlatformUnixListener requires a non-negative file descriptor");
-		}
-		self.rawFd = rawFd;
+	PlatformUnixListener(@closes FileDescriptor fd, string path) {
+		self.fd = fd;
 		self.path = path;
-		self.closed = Atomic<i32>(0);
-	}
-
-	static PlatformUnixListener bind(string path, i32 backlog) {
-		i32 fd = posixUnixBindFd(path, backlog);
-		try {
-			return PlatformUnixListener(fd, path);
-		} catch (IError err) {
-			posixCleanupBoundUnixFd(fd, path);
-			throw err;
-		}
-	}
-
-	@noThrow private void closeInternal() {
-		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
-			// Unlink before closing so no concurrent process can bind this path before unlink runs.
-			try {
-				unlink(self.path);
-			} catch (IError ignored) {}
-			try {
-				close(self.rawFd);
-			} catch (IError ignored) {}
-		}
 	}
 
 	~PlatformUnixListener() {
-		self.closeInternal();
+		self.end();
 	}
 
-	private i32 activeFd() {
-		if (self.closed.get(MemoryOrder.Acquire) != 0) {
-			throw StateError("UnixListener is closed");
-		}
-		return self.rawFd;
-	}
-
-	/// Bound filesystem path of this listener.
-	/// Whether this listener has been closed.
-	@inline @realtime bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
-
-	/// Polls for an incoming connection up to `timeoutMs` milliseconds (`< 0` blocks indefinitely).
-	bool pollAcceptable(i32 timeoutMs) {
-		return pollUnixFd(self.activeFd(), i16(POLLIN()), timeoutMs);
-	}
-
-	/// The next client, waiting at most `timeoutMs` for it (`< 0` blocks), or null if none came in time.
-	PlatformUnixStream? accept(i32 timeoutMs) {
-		i32? fd = self.acceptFd(timeoutMs);
-		return fd == null ? null : PlatformUnixStream.adopt(fd);
-	}
-
-	/// Accepts an incoming client descriptor, waiting at most `timeoutMs` via `poll()` (`< 0` blocks) across `EINTR` retries.
-	/// Returns `null` when `timeoutMs >= 0` expires with no pending client.
-	private i32? acceptFd(i32 timeoutMs) {
-		i32 fd = self.activeFd();
-		i64? deadlineNs = null;
-		if (timeoutMs >= 0) {
-			deadlineNs = unixSocketDeadlineNs(timeoutMs);
-		}
-		while (true) {
-			if (deadlineNs != null) {
-				i32 waitMs = unixSocketRemainingMs(deadlineNs);
-				if (!pollUnixFd(fd, i16(POLLIN()), waitMs)) {
-					return null;
-				}
-			}
+	static PlatformUnixListener bind(string path, i32 backlog) {
+		var (address, length) = encodeUnixPath(path);
+		try {
+			FileDescriptor fd = ownUnixSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
 			try {
-				i32 clientFd = accept(fd, null, null);
-				try {
-					markUnixFdCloexec(clientFd);
-					posixConfigureSocketNoSigpipe(clientFd, true);
-					return clientFd;
-				} catch (IError err) {
-					try {
-						close(clientFd);
-					} catch (IError ignored) {}
-					throw err;
-				}
+				bind(fd.raw(), address, length);
+			} catch (IError e) {
+				fd.close();
+				throw e;
+			}
+			PlatformUnixListener listener = PlatformUnixListener(fd, path);
+			try {
+				listen(listener.fd.raw(), backlog);
+			} catch (IError e) {
+				listener.close();
+				throw e;
+			}
+			return listener;
+		} catch (PlatformError e) {
+			throw e.at(path);
+		}
+	}
+
+	@inline @realtime bool isClosed { get => self.fd.isClosed; }
+
+	/// Whether a client is there by `deadlineNs`.
+	bool isReadable(i64? deadlineNs) {
+		return awaitUnixSocket(self.fd, POLLIN(), deadlineNs);
+	}
+
+	/// The next client, or `null` when none comes by `deadlineNs`.
+	PlatformUnixStream? accept(i64? deadlineNs) {
+		while (deadlineNs == null || self.isReadable(deadlineNs)) {
+			try {
+				return PlatformUnixStream(ownUnixSocket(accept(self.fd.raw(), null, null), true));
 			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e.at(self.path);
 				}
-				throw e.at(self.path);
 			}
 		}
 		return null;
 	}
 
-	/// Closes the listening socket and unlinks its filesystem socket node. Safe to call more than once.
+	/// Removes the file before it closes the socket, so that nobody else can have bound the path by then.
+	@noThrow private void end() {
+		if (!self.fd.isClosed) {
+			try {
+				unlink(self.path);
+			} catch (IError ignored) {}
+			self.fd.close();
+		}
+	}
+
 	@closes @noThrow void close() {
-		self.closeInternal();
+		self.end();
 	}
 }
