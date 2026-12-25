@@ -1,6 +1,6 @@
 //! MainQueue: values that other threads hand to the main thread, such as the results of jobs.
 //! ```btrc
-//! import Library.Core.Concurrency.MainQueue;
+//! import Library.Core.Concurrency.{MainQueue, Task};
 //!
 //! void main() {
 //! 	i64 total = 0;

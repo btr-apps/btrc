@@ -42,9 +42,9 @@ DOES_NOT_WAIT = """
     InitializeProcThreadAttributeList UpdateProcThreadAttribute DeleteProcThreadAttributeList CreateJobObjectW
     SetInformationJobObject TerminateJobObject TerminateProcess GetExitCodeProcess CreateToolhelp32Snapshot Process32FirstW
     Process32NextW GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode CreateFileMappingW MapViewOfFile
-    CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore
+    CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
 
-    Performance.now Performance.timeOrigin Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language
+    Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
 """
 
@@ -62,6 +62,7 @@ SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|block|open|connect
 SOUNDS_ONLY = """
     vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
+    NSSavePanel.beginSheetModalForWindow:completionHandler:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
@@ -76,12 +77,17 @@ def manifests() -> list[Path]:
     return [path for path in sorted((ROOT / "stdlib").rglob("btrc.toml")) if "build" not in path.relative_to(ROOT).parts]
 
 
-def functions(binding: dict) -> list[str]:
-    """The functions among a binding's symbols. The others are constants."""
+def functions(binding: dict):
+    """Each function's name in the header and the overrides for its name in the manifest."""
+    types = {"addrinfo", "sockaddr_in", "timespec", "posix_spawn_file_actions_t", "posix_spawnattr_t"}
     constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
                           r"|(e|AudioCategory_|AVAudio\w+Option|AVAudio\w+Permission)[A-Z]\w+"
                           r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")
-    return [name for name in binding.get("symbols", ()) if not constant.fullmatch(name)]
+    for name in binding.get("symbols", ()):
+        override = binding.get("overrides", {}).get(name, {})
+        symbol = override.get("of", name)
+        if symbol not in types and not constant.fullmatch(symbol):
+            yield symbol, override
 
 
 def bindings(path: Path) -> list[dict]:
@@ -94,43 +100,40 @@ def spec() -> tuple[dict, conventions.Surface]:
     return conventions.load_conventions(language), conventions.load_surface(language)
 
 
-def waits(binding: dict, system: str) -> dict[str, str]:
-    """The functions of a binding that wait on `system`, each with its kind."""
+def each_function():
+    """Each bound function, what its convention says and what the manifest says."""
     known, surface = spec()
     own = dict(each.strip().split(":") for each in surface.part("host", "conventions").split(","))
-    marks = bind_waits.waiting(known[binding.get("conventions", own[system])], surface.part("host", "blockingKinds"))
-    said = {name: each["blocking"] for name, each in binding.get("overrides", {}).items()
-            if isinstance(each, dict) and "blocking" in each}
-    return {name: kind for name in functions(binding) if (kind := said.get(name, marks.get(name, "")))}
-
-
-def each_binding():
-    """Every binding of the stdlib on every system that it's for, with where it is."""
+    kinds = surface.part("host", "blockingKinds")
+    marks = {name: bind_waits.waiting(convention, kinds) for name, convention in known.items()}
     for path in manifests():
+        package = path.relative_to(ROOT / "stdlib").parts[0]
         for binding in bindings(path):
             for system in binding["os"]:
-                yield path.relative_to(ROOT / "stdlib").parts[0], f"{binding['module']} on {system}", binding, waits(binding, system)
+                waits = marks[binding.get("conventions", own[system])]
+                where = f"{binding['module']} on {system}"
+                for name, override in functions(binding):
+                    yield package, where, name, waits.get(name), override
 
 
 class WaitingFunctions(unittest.TestCase):
     def test_every_function_is_known(self):
         """A function of the system waits or is in one of the lists, and so is one of a framework that sounds like it."""
-        unknown = {(name, where) for package, where, binding, waiting in each_binding() for name in functions(binding)
-                   if name not in waiting and name not in KNOWN
+        unknown = {(name, where) for package, where, name, kind, override in each_function()
+                   if not override.get("blocking", kind) and name not in KNOWN
                    and (SOUNDS_LIKE_WAITING.search(name) or package in SYSTEM and re.fullmatch(r"\w+", name)
                         and not re.match(r"CF|NS|Sec|IOPS|IOPM|dispatch_|objc_|class_", name))}
         self.assertEqual(sorted(unknown), [])
 
     def test_a_function_that_waits_is_in_no_list(self):
         """Only a function that one manifest marks can be in a list: it waits as that package uses it."""
-        both = {(name, where) for _, where, binding, waiting in each_binding() for name in waiting.keys() & KNOWN
-                if "blocking" not in binding.get("overrides", {}).get(name, {})}
+        both = {(name, where) for _, where, name, kind, override in each_function()
+                if kind and name in KNOWN and "blocking" not in override}
         self.assertEqual(sorted(both), [])
 
     def test_a_manifest_repeats_no_convention(self):
-        same = {(name, where) for _, where, binding, _ in each_binding()
-                for name, kind in waits({**binding, "overrides": {}}, where.rpartition(" ")[2]).items()
-                if binding.get("overrides", {}).get(name, {}).get("blocking") == kind}
+        same = {(name, where) for _, where, name, kind, override in each_function()
+                if kind and override.get("blocking") == kind}
         self.assertEqual(sorted(same), [])
 
 

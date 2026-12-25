@@ -5,7 +5,10 @@
 //! void main() {
 //! 	Bounds3D box = Bounds3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0));
 //! 	Ray3D ray = Ray3D(f32x3(0.0, 0.0, 5.0), f32x3(0.0, 0.0, -1.0));
-//! 	Console.print(ray.intersectBounds(box)); // => 4
+//! 	f32? distance = ray.intersectBounds(box);
+//! 	if (distance != null) {
+//! 		Console.print(distance); // => 4
+//! 	}
 //! }
 //! ```
 

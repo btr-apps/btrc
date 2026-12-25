@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc.build import build, executable_on_path  # noqa: E402
+from btrc.build import build  # noqa: E402
 from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
@@ -648,15 +648,15 @@ void main() {
 """,
             deps=("Library.Core", "Library.System", "Library.Testing"),
         )
-        res_web = build(cross_pkg, Path(self._tmp.name) / "store_web", target="web", jobs=2)
-        self.assertEqual(res_web.diagnostics, [], f"target=web failed: {res_web.diagnostics}")
-        self.assertTrue(res_web.outputs)
-        cc = executable_on_path("cc")
-        exe = Path(self._tmp.name) / "testing_web_c11_oracle"
-        comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *res_web.outputs, "-o", str(exe)], capture_output=True, text=True)
-        self.assertEqual(comp.returncode, 0, comp.stderr)
-        oracle = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=20)
-        self.assertEqual(oracle.stdout.strip(), "cross-c11-ok")
+        with self.subTest(target="web"), real_headers.system("web", self) as web:
+            folder = Path(self._tmp.name)
+            res_web = build(cross_pkg, folder / "store_web", target="web", jobs=2)
+            self.assertEqual(res_web.diagnostics, [], f"target=web failed: {res_web.diagnostics}")
+            program = web.link(res_web.outputs, folder, "testing.wasm")
+            with self.subTest(run="WASI"):
+                oracle = real_headers.run_wasi(program, timeout=20)
+                self.assertEqual(oracle.returncode, 0, oracle.stderr)
+                self.assertEqual(oracle.stdout.strip(), "cross-c11-ok")
 
         # Windows compiles too. Its clock and threads are Core's, so the package has no module of its own for a system.
         with self.subTest(target="windows"), real_headers.for_target("windows", self):

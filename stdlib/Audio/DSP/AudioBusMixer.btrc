@@ -506,7 +506,8 @@ public class AudioBusMixerPlayer implements IStereoSource {
 	}
 
 	/// The buses go on in the plan of the next player.
-	~AudioBusMixerPlayer() {
+	/// The plan reader stays here until every node player is back in its atomic slot.
+	@send ~AudioBusMixerPlayer() {
 		MixerPlan? kept = self.plans.takeKept();
 		if (kept != null) {
 			kept.leave();

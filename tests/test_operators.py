@@ -208,7 +208,7 @@ class Operators(Case):
                     "Vector<i64> before = shelf.list;",
                     "before[0] = 0;",
                     "shelf.list[shelf.replace()]++;",
-                    'Console.print(f"{before[0]} {shelf.list[0]}");', before=before)
+                    'Console.print(f"{before[0]} {shelf.list[0]}");', before=before, corpus="Gallery")
 
     def test_virtual_override_abstract_and_interface_operators(self):
         before = (
@@ -300,6 +300,20 @@ class Operators(Case):
             "\tConsole.print(maybeVec[1]);",
             "}",
             before=before, corpus="Gallery")
+
+    def test_an_inline_index_operator_through_an_interface(self):
+        self.prints(["4", "7", "11"], "IRow row = Row();", "Console.print(row[3]);",
+                    "row[3] = 9;", "Console.print(row[1]);", "row[2] += 5;", "Console.print(row[0]);", before="""
+interface IRow {
+    i64 operator [](i64 index);
+    void operator []=(i64 index, i64 value);
+}
+class Row implements IRow {
+    i64 offset = 1;
+    @inline public i64 operator [](i64 index) { return index + self.offset; }
+    @inline public void operator []=(i64 index, i64 value) { self.offset = value - index; }
+}
+""")
 
     def test_symmetric_optional_reference_identity(self):
         before = (

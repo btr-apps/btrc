@@ -297,7 +297,7 @@ const f16[2] HALVES = [1, 2.5];
 const string?[1] NAMES = ["a"];
 """, ["Main.btrc:1:24: E0103: 6 elements given, 64 needed",
       f"Main.btrc:3:29: {STORED}",
-      f"Main.btrc:5:26: {STORED}",
+      f"Main.btrc:4:23: {STORED}",
       "Main.btrc:6:12: E0108: 'PAIR' is a constant, so it can't be assigned",
       "Main.btrc:7:25: E0142: index 2 is out of range for length 2",
       "Main.btrc:8:46: E0103: expected u8[4], found u8[2]",
@@ -593,11 +593,12 @@ void main() { Holder.KEYS[0] = 1; }
 """, [f"Main.btrc:2:52: {why}", "Main.btrc:3:21: E0108: 'KEYS' is a constant, so it can't be assigned"])
 
     def test_a_table_keeps_its_lines(self):
-        table = "const i32[5] CODES = [\n\t1, 2, 3,\n\t4, 5\n];\n"
-        grid = "void main() {\n\tf32[2][2] made = [\n\t\t[1, 0],\n\t\t[0, 1]\n\t];\n}\n"
+        table = "const i32[5] CODES = [\n\t1, 2, 3,\n\t4, 5,\n];\n"
+        grid = "void main() {\n\tf32[2][2] made = [\n\t\t[1, 0],\n\t\t[0, 1],\n\t];\n}\n"
         language = jobs.language({"language": str(ROOT / "spec"), "identity": ""})
         for source, expected in (
                 (table, table), (grid, grid),
+                (table.replace("5,", "5"), table), (grid.replace("[0, 1],", "[0, 1]"), grid),
                 ("struct Grid { public f32[1][2][3] at; public Vector<i32[4][5]>[2] rows; }\n",
                  "struct Grid {\n\tpublic f32[1][2][3] at;\n\tpublic Vector<i32[4][5]>[2] rows;\n}\n"),
                 ("const i32[5] CODES = [\n1,2, 3,\n    4,5];\n", table),
@@ -801,6 +802,12 @@ class Checks(Programs):
     """An index that isn't proven to be in range is checked once, before what it is for."""
 
     def test_a_check_in_a_condition_says_nothing_about_what_follows_a_loop(self):
+        self.reports("""void step(i32[4] a) {
+	i32 n = 0;
+	for (i32 i = 0; a[i] != 9; a[i] = 9) { i = 5000; n += 1; if (n > 2) { break; } }
+}
+void main() {}
+""", ["Main.btrc:3:31: E0142: index 5000 is out of range for length 4"])
         self.prints("""import Library.Core.Error;
 
 void after(i32[4] a) {
@@ -810,9 +817,9 @@ void after(i32[4] a) {
 	a[i] = 77;
 }
 
-void step(i32[4] a) {
+void step(i32[4] a, i32 next) {
 	i32 n = 0;
-	for (i32 i = 0; a[i] != 9; a[i] = 9) { i = 5000; n += 1; if (n > 2) { break; } }
+	for (i32 i = 0; a[i] != 9; a[i] = 9) { i = next; n += 1; if (n > 2) { break; } }
 }
 
 void cleared(Vector<i32> v) {
@@ -823,7 +830,7 @@ void cleared(Vector<i32> v) {
 
 void main() {
 	try { after([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
-	try { step([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
+	try { step([1, 2, 3, 4], 5000); } catch (IndexError e) { Console.print(e.message()); }
 	try { cleared([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
 }
 """, ["50", "index 50 out of range for length 4", "index 5000 out of range for length 4",

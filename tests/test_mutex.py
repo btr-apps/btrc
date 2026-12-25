@@ -4,13 +4,12 @@ import os
 import subprocess
 import sys
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from test_build import ROOT
 from test_soundness import Programs
 
-from btrc import build
+import real_headers
 from manifests import manifest
 
 STATE = """
@@ -332,13 +331,13 @@ class Waits(Programs):
         self.assertEqual((ran.stdout, ran.stderr[:3000]), ("8004000\n", ""))
 
     def web(self, lines, before=""):
-        """Runs a program that was made for the web with the C compiler of this system, on one thread as there."""
-        program = self.program((lines,), before, "Gallery", {})
-        made = build.build(str(program.package), str(self.store), 2, target="web")
-        self.assertEqual(made.diagnostics, [])
-        exe = Path(program.package) / "web"
-        subprocess.run(["cc", "-std=c11", "-pedantic-errors", "-w", *made.outputs, "-lm", "-o", str(exe)], check=True)
-        return subprocess.run([str(exe)], capture_output=True, text=True, timeout=20)
+        """Run the single-threaded web target under WASI."""
+        workspace = self.program((lines,), before, "Gallery", {})
+        with real_headers.system("web", self) as web:
+            made = workspace.build(jobs=2, target="web")
+            self.assertEqual(made.diagnostics, [])
+            program = web.link(made.outputs, workspace.package, "case.wasm")
+            return real_headers.run_wasi(program, timeout=20)
 
     def test_objects_end_in_a_task_that_runs_where_it_is_started(self):
         ran = self.web("""

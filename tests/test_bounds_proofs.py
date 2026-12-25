@@ -346,6 +346,7 @@ i32 after(MemoryRange<i32> r, i64 i) {
     i64 n = r.length;
     if (n < 1 || i < 0) { return -1; }
     i64 at = i % n;
+    if (at > I64_MAX - 3) { return -1; }
     return at + 1 < n ? r[at] + r[(at + 3) % n] : r[at];
 }
 i32 masked(MemoryRange<i32> r, i64 i) {
@@ -574,6 +575,18 @@ i32 first(MemoryRange<i32> r) {
     return sum;
 }
 """)
+
+    def test_a_remainder_after_an_addition_that_can_wrap(self):
+        # If n is I64_MAX, at can be n - 2. Then at + 1 is below n but at + 3 wraps.
+        found = self.checks(["5"], ["after(range(5), 6)"], """
+i32 after(MemoryRange<i32> r, i64 i) {
+    i64 n = r.length;
+    if (n < 1 || i < 0) { return -1; }
+    i64 at = i % n;
+    return at + 1 < n ? r[at] + r[(at + 3) % n] : r[at];
+}
+""")
+        self.assertEqual(found, {"after": 1})
 
     def test_arithmetic_that_wraps_around(self):
         self.keeps(["product(range(8), 4294967296, 4294967296)", "sum(range(8), 9223372036854775807)",

@@ -156,14 +156,15 @@ class Threads(Programs):
         @realtime i64 tick(Base base) { return base.size(); }
         @ui i64 draw(Base base) { return base.size(); }
         """
-        loud = "import Gallery.Base;\npublic class Loud extends Base {{ public Loud() {{ super(); }} {} }}"
+        loud = ("import Gallery.Base;\nimport Library.Core.Time.Clock;\n"
+                "public class Loud extends Base {{ public Loud() {{ super(); }} {} }}")
         lines = ("Console.print(tick(Loud()) + draw(Loud()));",
                  "Console.print(spawn(() => { Base mine = Loud(); return mine.size(); }).join());")
         self.prints(["4", "2"], *lines, before=use, Base=base,
                     Loud=loud.format("public override i64 size() { return 2; }"))
         workspace = self.program(lines, use, "Gallery", {"Base": base, "Loud": loud.format(
             'static i64 calls = 0; '
-            'public override i64 size() { Loud.calls += 1; Base made = Base(); Console.print("size"); return 2; }')})
+            'public override i64 size() { Loud.calls += 1; Base made = Base(); Clock.waitMillis(1); return 2; }')})
         found = workspace.build().diagnostics
         self.assertEqual(4, len(found), found)  # one for each restriction that it breaks
         for who, effect in (("'tick'", "allocates"), ("'tick'", "blocks"), ("'draw'", "blocks"),
@@ -176,10 +177,11 @@ class Threads(Programs):
                                   "Console.print(area.join() + draw(Loud()));"), """
         import Bases.Base;
         import Bases.User;
+        import Library.Core.Time.Clock;
         class Loud extends Base {
             static i64 calls = 0;
             public Loud() { super(); }
-            public override f64 size() { Loud.calls += 1; Console.print("size"); return 2.0; }
+            public override f64 size() { Loud.calls += 1; Clock.waitMillis(1); return 2.0; }
         }
         """, "Gallery", {})
         workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
@@ -189,7 +191,8 @@ class Threads(Programs):
         declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(2, len(found), found)
-        self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
+        self.assertTrue(any("'draw' forbids 'blocks', reached 'blocks:threadWait' via draw > Base.size > Loud.size"
+                            in each for each in found), found)
         self.assertTrue(any("closure in 'main' forbids 'sharedMut'" in each for each in found), found)
 
     def test_an_implementation_in_another_package_keeps_the_restrictions_of_its_callers(self):
@@ -216,7 +219,8 @@ class Threads(Programs):
         user = "import Gallery.Base;\n@ui public i64 draw(Base base) { return base.size(); }"
         workspace = self.prints(["1"], "Base base = Base();", "Console.print(draw(base));",
                                 before="import Gallery.Base;\nimport Gallery.User;\nimport Gallery.Other;\n",
-                                Base=base, User=user, Other="public class Other { public Other() {} }")
+                                Base=base, User=user,
+                                Other="import Library.Core.Time.Clock;\npublic class Other { public Other() {} }")
 
         def rebuilt(text: str, errors: int = 0) -> list[str]:
             workspace.write("Other.btrc", text)
@@ -224,12 +228,14 @@ class Threads(Programs):
             self.assertEqual(errors, len(result.diagnostics), result.diagnostics)
             return [each for each in result.ran() if each.startswith("check") and " Gallery.Other" not in each]
 
-        other = "import Gallery.Base;\npublic class Other extends Base {{ public Other() {{ super(); }} {} }}"
+        other = ("import Gallery.Base;\nimport Library.Core.Time.Clock;\n"
+                 "public class Other extends Base {{ public Other() {{ super(); }} {} }}")
         self.assertEqual([], rebuilt(other.format("")))
         self.assertEqual([], rebuilt(other.format("public override i64 size() { return 2; }")))
         self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
+        self.assertEqual([], rebuilt(other.format('public override i64 size() { Console.print("size"); return 3; }')))
         self.assertEqual([], rebuilt(other.format(
-            'public override i64 size() { Console.print("size"); return 3; }'), errors=1))
+            'public override i64 size() { Clock.waitMillis(1); return 3; }'), errors=1))
         self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
 
     def test_the_restrictions_are_searched_again_only_when_what_code_does_changes(self):

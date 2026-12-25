@@ -75,6 +75,8 @@ public class Parallel {
 	/// Runs `body` for each number from `first` up to `end`, without `end` itself, as `forEach` does for items.
 	///
 	/// ```btrc
+	/// import Library.Core.Concurrency.{Atomic, Parallel};
+	///
 	/// void main() {
 	/// 	Atomic<i64> sum = Atomic<i64>(0);
 	/// 	Parallel.forRange(1, 101, (i64 number) => { sum.add(number); });
@@ -97,6 +99,8 @@ public class Parallel {
 	/// shorter. `body` gets where the part begins, and the part itself. Only that call has it, so it can write there.
 	///
 	/// ```btrc
+	/// import Library.Core.Concurrency.Parallel;
+	///
 	/// void main() {
 	/// 	MemoryRange<i64> squares = MemoryRange.allocate<i64>(1000);
 	/// 	Parallel.forParts(squares, 100, (i64 first, MemoryRange<i64> part) => {
