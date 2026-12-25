@@ -27,9 +27,10 @@ class HIDOperation {
 	bool pending = false;
 
 	HIDOperation() {
-		self.state = OVERLAPPED();
+		OVERLAPPED state = OVERLAPPED();
 		WinHandle event = CreateEventW(1, 0, null);
-		self.state.hEvent = event;
+		state.hEvent = event;
+		self.state = state;
 		self.event = event;
 	}
 
