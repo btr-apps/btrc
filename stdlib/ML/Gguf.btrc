@@ -489,7 +489,7 @@ class HeaderReader {
 	}
 
 	GgufValueType type() {
-		GgufValueType? type = ggufValueTypeFromCode(self.next(4).readU32LE());
+		GgufValueType? type = GgufValueType.of(self.next(4).readU32LE());
 		if (type == null) {
 			throw FormatError("GGUF: unknown metadata value type");
 		}

@@ -105,8 +105,8 @@ void main() {
 	Console.print(gamepadAxisIsTrigger(GamepadAxis.LeftTrigger) && !gamepadAxisIsTrigger(GamepadAxis.LeftX));
 
 	// Split declarative tables: UsbTables, HidTables, BluetoothTables, GamepadTables
-	Console.print(usbClassFromCode(0x03) == UsbClassCode.Hid && usbClassFromCode(0x0E) == UsbClassCode.Video);
-	Console.print(hidUsagePageFromCode(0x01) == HidUsagePage.GenericDesktop && hidUsagePageFromCode(0x07) == HidUsagePage.Keyboard);
+	Console.print(UsbClassCode.of(0x03) == UsbClassCode.Hid && UsbClassCode.of(0x0E) == UsbClassCode.Video);
+	Console.print(HidUsagePage.of(0x01) == HidUsagePage.GenericDesktop && HidUsagePage.of(0x07) == HidUsagePage.Keyboard);
 	Console.print(bleGattServiceFromUuid16(0x1812) == BleGattService.HidService);
 	Console.print(bleGattUuid128(BleGattService.MidiOverBle) == "03b80e5a-ede8-4b33-a751-6ce34ec4c700");
 	Console.print(identifyController(0x054C, 0x0CE6) == KnownControllerKind.DualSense && controllerLayoutFamily(KnownControllerKind.XboxSeries) == "xbox");
