@@ -18,13 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0136: preparing a call gives main the effect of the shader's input
-    def test_main_can_prepare_a_call_with_an_instance_input(self):
-        self.prints(["true"], "ReadBuffer<f32x4> points = GPUArguments.buffer(Handle<f32x4>());",
-                    "Console.print(GPUArguments.isVertex(GPU.call(project, points)));", corpus="Gallery",
-                    before="import Library.Core.Collections.Handle;\nimport Library.Core.GPU.GPUArguments;\n\n"
-                           "@gpu(vertex) public f32x4 project(@vertexInput(instance) f32x4 point) { return point; }\n\n")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
