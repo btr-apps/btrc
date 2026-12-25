@@ -342,6 +342,11 @@ def seen(view: tuple[float, ...], scissor: tuple[int, ...], x: int, y: int) -> b
     return inside and all(first <= at + 0.5 < Fraction(first) + Fraction(count) for first, count, at in zip(view[:2], view[2:], (x, y)))
 
 
+def view_mask(view: tuple[float, ...], scissor: tuple[int, ...], rounded: tuple[int, ...]) -> list[int]:
+    """One bit per pixel center inside both the visible rectangle and the triangle."""
+    return [sum(1 << x for x in range(SIZE) if seen(view, scissor, x, y) and in_triangle(rounded, x * CELL + 128, y * CELL + 128)) for y in range(SIZE)]
+
+
 def beside_edge(corners: list[tuple[Fraction, Fraction]], x: Fraction, y: Fraction, reach: Fraction) -> bool:
     """Whether a point is so near to an edge that moving the edge by `reach` along both axes can change its side."""
     for (px, py), (qx, qy) in zip(corners, corners[1:] + corners[:1]):
@@ -523,9 +528,8 @@ class SoftwareDeviceTests(unittest.TestCase):
         for (view, scissor, corners), line in zip(VIEWS, lines):
             at = [on_screen(view, corner) for corner in corners]
             rounded = tuple(round(c * CELL) for place in at for c in place)
-            want = [sum(1 << x for x in range(SIZE) if seen(view, scissor, x, y) and in_triangle(rounded, x * CELL + 128, y * CELL + 128)) for y in range(SIZE)]
             with self.subTest((view, scissor, corners)):
-                self.assertEqual(words(line), want)
+                self.assertEqual(words(line), view_mask(view, scissor, rounded))
 
     def test_the_largest_viewport_shows_each_pixel_once_wherever_it_starts(self):
         """The two triangles over it share its diagonal: together they cover what is inside, and no pixel twice."""
@@ -761,18 +765,25 @@ class DeviceTests(unittest.TestCase):
         of the viewport cuts can be drawn or not: Vulkan cuts the triangle there, Metal rounds the side outwards, and
         Direct3D 12 rounds it down. When a triangle is much larger than the target, devices cut it with less precision:
         see `Freedom`. The RTX 4090 keeps to the 2 steps."""
-        for (view, scissor, corners), line in zip(VIEWS, self.lines["view"]):
+        lines = self.lines["view"]
+        self.assertEqual(len(lines), len(VIEWS) + len(WILD) + len(HUGE))
+        for (view, scissor, corners), line in zip(VIEWS, lines):
             at = [on_screen(view, corner) for corner in corners]
             rounded = tuple(round(c * CELL) for place in at for c in place)
             size = max(max(c) - min(c) for c in zip(*at))
             sides = [(Fraction(first), Fraction(first) + Fraction(count)) for first, count in zip(view[:2], view[2:])]
-            for y, row in enumerate(words(line)):
+            drawn, want = words(line), view_mask(view, scissor, rounded)
+            for y, (row, expected) in enumerate(zip(drawn, want, strict=True)):
                 for x in range(SIZE):
-                    if bool(row >> x & 1) == (seen(view, scissor, x, y) and in_triangle(rounded, x * CELL + 128, y * CELL + 128)):
+                    if not (row ^ expected) & (1 << x):
                         continue
                     center = Fraction(2 * x + 1, 2), Fraction(2 * y + 1, 2)
                     cut = any(abs(c - side) < 1 for c, both in zip(center, sides) for side in both)
-                    self.assertTrue(cut or beside_edge(at, *center, Fraction(2, CELL) + size * self.freedom.cut), (view, scissor, corners, x, y))
+                    if not cut and not beside_edge(at, *center, Fraction(2, CELL) + size * self.freedom.cut):
+                        # The largest views draw two halves. Show both to distinguish a displaced edge from a missing draw.
+                        masks = [words(s) for (other, clip, _), s in zip(VIEWS, lines) if (other, clip) == (view, scissor)]
+                        rows = [" ".join(f"{bits:04x}" for bits in mask) for mask in [want, *masks]]
+                        self.fail(f"{view}, {scissor}, {corners} at ({x}, {y})\nexpected {rows[0]}\ndrawn " + "\n      ".join(rows[1:]))
 
     def check_wild_positions(self) -> None:
         """NaN draws nothing anywhere. What infinity does is left open."""
