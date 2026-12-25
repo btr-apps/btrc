@@ -198,14 +198,17 @@ class TLSRecordEngine {
 	/// Only here does a read look at the clock, and only after it has taken what was there: a record that has come is never late. The limits on
 	/// records without data keep that short.
 	private void receive(i64 count, i64? deadlineNs) {
+		i64 reads = 0;
+		i64? drainLimit = SocketDeadline.after(1);
 		while (self.incoming.length < count) {
 			i64 n = self.transport.readBefore(self.incoming.room(TLS_MAX_RECORD_BYTES), deadlineNs);
 			if (n <= 0) {
 				throw TLSError("the connection ended without a close_notify", TLSAlertDescription.UnexpectedMessage);
 			}
 			self.incoming.add(n);
-			// The peer may send for ever, a little at a time.
-			if (self.incoming.length < count && SocketDeadline.isOver(deadlineNs)) {
+			reads += 1;
+			// The peer may send for ever, a little at a time; still allow draining already-buffered segments on a 0 ms poll.
+			if (self.incoming.length < count && SocketDeadline.isOver(deadlineNs) && (reads >= 16 || SocketDeadline.isOver(drainLimit))) {
 				throw SocketDeadline.timeOut("TLSStream.read");
 			}
 		}
