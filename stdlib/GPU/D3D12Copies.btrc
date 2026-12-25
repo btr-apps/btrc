@@ -22,7 +22,7 @@ class D3D12CopyEncoder {
 	D3D12_TEXTURE_COPY_LOCATION texelsInBuffer;
 	D3D12_TEXTURE_COPY_LOCATION srcTexture;
 	D3D12_TEXTURE_COPY_LOCATION dstTexture;
-	const MemoryRange<D3D12_BOX> box = MemoryRange.allocate<D3D12_BOX>(1);
+	MemoryRange<D3D12_BOX> box = MemoryRange.allocate<D3D12_BOX>(1);
 
 	D3D12CopyEncoder(ID3D12Device device, D3D12SubmitQueue submits) {
 		self.device = device;
