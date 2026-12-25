@@ -18,6 +18,17 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # The check uses the C file's count, even when the header gave it another sign.
+    def test_a_function_result_keeps_the_sign_of_a_typedef(self):
+        from btrc import bind_checks, conventions, loader
+        from btrc.conventions import RawFunc, RawType, RawTypeRef, RawUnit
+        language = loader.load(ROOT / "spec")
+        unit = RawUnit(functions={"give": RawFunc("give", RawTypeRef("count", "count"))},
+                       types={"count": RawType("count", "type_alias", RawTypeRef("signed char", "signed char"))})
+        check, = bind_checks._functions(conventions.load_surface(language), conventions.load_conventions(language)["c"],
+                                        unit, {"give"})
+        self.assertIn('"signed char"', check)
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
