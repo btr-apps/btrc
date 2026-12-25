@@ -348,6 +348,7 @@ class Soundness(Programs):
             public ~Box() { write(); }
         }
         IShape asShape<T>(Box<T> item) { return item; }
+        IShape asListShape<T>(Box<Vector<T>> item) { return item; }
         class Scene { public IShape? shape = null; @ui public void clear() { self.shape = null; } }
         """
         self.prints([], "Scene().clear();", before=code)

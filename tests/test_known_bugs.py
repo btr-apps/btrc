@@ -18,18 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0136 through Box.~ when the open argument is nested
-    def test_an_open_argument_in_a_list_does_not_connect_a_destructor(self):
-        self.prints([], "Scene().clear();", before="""
-        interface IShape { void draw(); }
-        class Box<T> implements IShape {
-            public void draw() {}
-            @blocking(io) public ~Box() {}
-        }
-        IShape asShape<T>(Box<Vector<T>> item) { return item; }
-        class Scene { public IShape? shape = null; @ui public void clear() { self.shape = null; } }
-        """, corpus="Gallery")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
