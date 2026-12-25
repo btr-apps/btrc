@@ -347,4 +347,6 @@ class Classifier:
         if unused := sorted(set(self.overrides) - self._used_ov):
             raise BindingError(f"override references unknown or non-function symbol '{unused[0]}'")
         return ClassifiedModule(self.module, self.conv.name, self.conv.reader, headers,
-                                self.handles, funcs, consts, enums, used_views=set(self.used_views))
+                                self.handles, funcs, consts, enums, used_views=set(self.used_views),
+                                waits=self._waits | {name: ov["blocking"] for name, ov in self.overrides.items()
+                                                     if "blocking" in ov})

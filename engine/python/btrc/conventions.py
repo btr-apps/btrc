@@ -113,6 +113,7 @@ class ClassifiedModule:
     tables: list[tuple[dict, list[BoundFunc]]] = field(default_factory=list)  # each with its methods
     link_flags: list[str] = field(default_factory=list)
     used_views: set[str] = field(default_factory=set)
+    waits: dict[str, str] = field(default_factory=dict)  # each function that can wait, with the kind of its work
 
 
 @dataclass

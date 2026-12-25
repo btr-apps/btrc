@@ -312,7 +312,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
             rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
-                blocks.append(ln)
+                waits = surf.part("wrapper", "attrBlocking").format(kind=mod.waits[sym]) if mod.waits.get(sym) else ""
+                blocks.append(waits + ln)
                 if rule and rule["role"] not in preludes:
                     preludes.add(rule["role"])
                     hdrs.append(surf.part("module", rule["role"]))
