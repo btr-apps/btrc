@@ -180,8 +180,7 @@ public class Image {
 	}
 
 	/// Reads a PNG, JPEG, QOI or TIFF file into an image of at most `maxBytes` bytes. The first bytes say which of them it is, so
-	/// neither a name nor an ending is needed. A file that is none of them is a `FormatError`, and one with too many pixels for
-	/// `maxBytes` an `OutOfMemory`.
+	/// neither a name nor an ending is needed. A file that is none of them is a `FormatError`.
 	///
 	/// `PNGCodec`, `JPEGCodec`, `QOICodec` and `TIFFCodec` each read one format, say what they make of it, and write it.
 	/// `JPEGCodec.decodeScaled` is faster for a small picture of a large file.

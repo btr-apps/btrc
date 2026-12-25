@@ -509,7 +509,7 @@ void main() {
         lines = self.run_media("""
 void main() {
 	Console.print(PNGCodec.decode(File.readBytes("PATH"), 64).bytes.length);
-	try { PNGCodec.decode(File.readBytes("PATH"), 63); } catch (OutOfMemory e) { Console.print("refused"); }
+	try { PNGCodec.decode(File.readBytes("PATH"), 63); } catch (FormatError e) { Console.print("refused"); }
 }
 """.replace("PATH", self.path("limit.png")))
         self.assertEqual(lines, ["64", "refused"])
