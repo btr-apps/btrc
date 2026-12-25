@@ -102,9 +102,12 @@ class GenericClasses(Case):
 
     def test_a_generic_class_is_checked_once_for_every_type(self):
         # The error is in the class, so it is reported there, once, whatever the program uses the class with.
+        self.reports("Program.btrc:3:9: error E0116: the constructor must set 'value'",
+                     "Box<i64> whole = Box(5);", "Box<bool> flag = Box(true);",
+                     before="class Box<T> {\n\tpublic T value;\n\tpublic Box(T value) {}\n}\n\n")
+
         for expected, old, new in (
                 ("15:21: error E0106: no '+' takes (T, T)", "return self.value;", "return self.value + self.value;"),
-                ("5:9: error E0116: the constructor must set 'value'", "\t\tself.value = value;\n\t}\n\n\tpublic ~", "\t}\n\n\tpublic ~"),
                 ("2:19: error E0103: expected T, found a number", "public T value;", "public T value = 0;"),
                 ("23:14: error E0103: expected Box<T>, found T", "return Box(self.value);", "return self.value;"),
                 ("9:10: error E0103: expected Box<T>, found Plain", "~Box()", "~Plain()")):

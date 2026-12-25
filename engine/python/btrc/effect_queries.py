@@ -37,9 +37,12 @@ class EffectQueries:
         made = [*zip(checked, (yield [("check", path, *each) for each in checked]))]
         items = [[label, n, types, each.get("effects", {})] for (label, n, *types), each in made if each and (
             not each["diagnostics"]) and (types or each.get("effects"))]
+        # A call gets an error only if the declaration passed its check for every type.
+        broken = {tuple(place) for place, each in made if len(place) == 2 and each and each["diagnostics"]}
+        failed = [[*place, each["diagnostics"][0]] for place, each in made if each and len(place) > 2
+                  and any(found[1] != "E0143" for found in each["diagnostics"]) and tuple(place[:2]) not in broken]
         return {"module": module, "asks": sorted({text for _, each in made if each for text in each.get("asks", ())}),
-                "failed": [[*place, each["diagnostics"][0]] for place, each in made if each and len(place) > 2 and any(
-                    found[1] != "E0143" for found in each["diagnostics"])],
+                "failed": failed,
                 "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
