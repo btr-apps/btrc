@@ -44,7 +44,7 @@ public struct TLSConfig {
 	public TLSConfig(string serverName = "") {
 		self.serverName = serverName;
 		self.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256, TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.Aes256GcmSha384];
-		self.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp256r1, TLSNamedGroup.Secp384r1];
+		self.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.X25519MLKEM768, TLSNamedGroup.Secp256r1, TLSNamedGroup.Secp384r1];
 		self.alpnProtocols = Vector<string>();
 	}
 
@@ -101,7 +101,7 @@ public struct TLSServerConfig {
 	public TLSServerConfig(X509Identity identity) {
 		self.identity = identity;
 		self.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256, TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.Aes256GcmSha384];
-		self.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp256r1, TLSNamedGroup.Secp384r1];
+		self.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.X25519MLKEM768, TLSNamedGroup.Secp256r1, TLSNamedGroup.Secp384r1];
 		self.alpnProtocols = Vector<string>();
 	}
 

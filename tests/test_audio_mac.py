@@ -37,7 +37,6 @@ static inline double sample_of_both(int index) { return samples_of_both[index]; 
 
 IMPORTS = """import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.CoreAudioBackend;
-import Library.Audio.Devices.AppleAudioClock;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.DeviceBackend;
@@ -132,7 +131,7 @@ void main() {
 	Atomic<i64> calls = Atomic<i64>(0);
 	StreamProgress progress = StreamProgress();
 	AtomicSlot<CoreAudioRun> slot = AtomicSlot<CoreAudioRun>();
-	slot.tryPut(CoreAudioRun(unitWithoutDevice(), format, 0, 0, Atomic<i64>(0), Halves(calls, progress)));
+	slot.tryPut(CoreAudioRun(unitWithoutDevice(), format, 0, 0, Halves(calls, progress)));
 	runSlice(slot, no_flags(), no_time(), 2, two_buffers());
 	Console.print(f"{sample_of(0, 0)} {sample_of(0, 1)} {sample_of(0, 2)} {sample_of(1, 0)} {sample_of(1, 1)} {sample_of(1, 2)}");
 	runSlice(slot, no_flags(), no_time(), 2, one_buffer());
