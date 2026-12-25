@@ -439,9 +439,11 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
             scopes[-1].update(pending_vars)
             pending_vars.clear()
         if lvalue and child[0] == NODE:
-            found.setdefault("AssignedAnywhere", set()).update(  # in a constructor too, unlike `Assigned` of fields.py
-                child[4][at][2] for at, kind, _ in language.mentioned[child[1]]
-                if kind == "Member" and child[4][at][0] == LEAF)
+            empty = any(each[0] == NODE and not each[4] for each in node[4])  # `Cleared` are those that get a `null`
+            for each in ("AssignedAnywhere", "Cleared")[:1 + empty]:  # in a constructor too, unlike `Assigned`
+                found.setdefault(each, set()).update(
+                    child[4][at][2] for at, kind, _ in language.mentioned[child[1]]
+                    if kind == "Member" and child[4][at][0] == LEAF)
         if inner_scope:
             scopes.append(set())
         for each in nodes(child):

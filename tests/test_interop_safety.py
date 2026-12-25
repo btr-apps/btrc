@@ -88,7 +88,6 @@ class ReleaseOnce(Interop):
             '\t\tConsole.print("closed by hand");\n\t}\n\tBoxHandle? kept = box_open(8);\n}\n')
 
 
-
 TICK = '[[native.bindings.callbacks]]\nname = "Tick"\nsig-type = "tick_fn"\nclosed-value = -7\n'
 LATE = (
     "#include <stdint.h>\ntypedef int32_t (*tick_fn)(void *ctx, int32_t n);\n"
@@ -266,10 +265,10 @@ class LateCallbacks(Interop):
 
     HOLDER = "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
 
-    def holds(self, program: str, thread: str = "realtime = true") -> build.Result:
+    def holds(self, program: str, thread: str = "realtime = true", rules: str = "") -> build.Result:
         """Builds a program that keeps a callback for realtime code, and a handle, in a Box."""
         return self.package(
-            'symbols = ["box_close", "box_open", "fire"]\n' + TICK + thread + "\n" + self.CALL,
+            'symbols = ["box_close", "box_open", "fire"]\n' + rules + TICK + thread + "\n" + self.CALL,
             LATE + BOX.replace("#include <stdint.h>\n", ""), self.HOLDER + program)
 
     def let_go(self, field: str, effect: str, *thread: str) -> str:
@@ -290,9 +289,12 @@ class LateCallbacks(Interop):
             with self.subTest(thread):
                 self.assertEqual("", self.let_go("tick", "@ui", f'thread = "{thread}"'))
 
-    @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
-    def test_code_that_never_blocks_cannot_let_go_of_a_handle(self):
-        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", self.let_go("handle", "@ui"))
+    def test_code_that_never_blocks_lets_go_of_a_handle_only_if_its_end_is_quick(self):
+        """The function that ends a handle does what the convention or the manifest says of it, as each function does."""
+        self.assertEqual("", self.let_go("handle", "@ui"))
+        slow = "[native.bindings.overrides]\nbox_close = { blocking = \"io\" }\n"
+        self.assertIn("'drop' forbids 'blocks', reached 'blocks:io' via drop > ",
+                      self.let_go("handle", "@ui", "realtime = true", slow))
 
     def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
         made = "\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n"

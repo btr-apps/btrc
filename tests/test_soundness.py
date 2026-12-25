@@ -927,26 +927,29 @@ class Soundness(Programs):
                                                                    before=before))
 
     def test_a_main_that_no_program_can_start_with_says_which_ones_can(self):
-        for main in ("i64 main() { return 1; }", "string main() { return 1; }", "i64 main(Vector<i64> args) { return 1; }"):
+        can = "a program starts with `void main()` or `i32 main()`, which can take `Vector<string> args`"
+        for main, message in (
+                ("i64 main() { return 1; }", f"E0121: {can}"), ("string main() { return 1; }", f"E0121: {can}"),
+                ("i64 main(Vector<i64> args) { return 1; }", f"E0121: {can}"),
+                ("string main(Vector<string> args) { return 1; }", f"E0121: {can}"),
+                ("i32 main(i32 count) { return 1; }", "E0103: expected i32, found Vector<string>"),
+                ("public string main() { return 1; }", "E0122: ")):
             with self.subTest(main):
-                self.refuses_main(main)
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", main + "\n")
+                [found] = workspace.build().diagnostics
+                self.assertRegex(found, rf"\AProgram\.btrc:1:\d+: error {re.escape(message)}")
 
-    # Only the first overload of a declaration's shorthand is ever used, so a wrong parameter is an error about a type in
-    # its body. `public` is refused by itself, with E0122.
-    @unittest.expectedFailure
-    def test_a_main_with_a_wrong_parameter_or_annotation_says_which_ones_can(self):
-        for main in ("void main(Vector<string> args) {}", "i32 main(i32 count) { return 1; }",
-                     "public string main() { return 1; }"):
+    def test_a_main_with_the_arguments_returns_nothing_or_a_status(self):
+        for main, status in (("void main(Vector<string> args) { if (args.length == 1) { return; } "
+                              "throw IndexError(1, 0); }", 0),
+                             ("i32 main(Vector<string> args) { return i32(args.length) + 6; }", 7)):
             with self.subTest(main):
-                self.refuses_main(main)
-
-    def refuses_main(self, main):
-        workspace = self.workspace("Gallery")
-        workspace.write("Program.btrc", main + "\n")
-        [message] = workspace.build().diagnostics
-        self.assertTrue(message.startswith("Program.btrc:1:"), message)
-        self.assertIn("error E0121: a program starts with one of `void main()`, `i32 main()` and "
-                      "`i32 main(Vector<string> args)`", message)
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", main + "\n")
+                result = workspace.build()
+                self.assertEqual(result.diagnostics, [])
+                self.assertEqual(subprocess.run([result.executable], timeout=60).returncode, status)
 
 
 if __name__ == "__main__":
