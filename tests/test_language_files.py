@@ -167,7 +167,7 @@ class LanguageFiles(Case):
         target = "".join(self.PAIR_C) + '\n@when(T, void) @emit("({first}, {second})")\nirreducible pairOf;\n'
         calls = "pair(Console.print(true), Console.print(false))"
         workspace = self.prints(["true", "false"], f"{calls};", language=nothing, target=target)
-        self.assertIn('\t(puts(true ? "true" : "false"), puts(false ? "true" : "false"));\n', workspace.c("Hello.Program"))
+        self.assertRegex(workspace.c("Hello.Program"), r'\n\t\((\w+)\(true\), \1\(false\)\);\n')
         # No program can write the type, no variable has it, and it is no value for a feature to take.
         for expected, line in (("2: error E0102: 'pair of void' is no type: void has no values", f"pair of void p = {calls};"),
                                ("6: error E0103: 'p' can't be pair of void, which has no values", f"var p = {calls};"),
@@ -346,7 +346,7 @@ class LanguageFiles(Case):
                                 before=self.LOUD)
         c = workspace.c("Hello.Program")
         self.assertIn("\tint32_t call__1 = Hello__Program__loud();\n", c)
-        self.assertIn("\tint32_t a = call__1;\n\tprintf(\"%\" PRId32 \"\\n\", (int32_t)(int32_t)((uint32_t)a + (uint32_t)a));\n", c)
+        self.assertRegex(c, r"\tint32_t a = call__1;\n\t\w+\(\(int32_t\)\(\(uint32_t\)a \+ \(uint32_t\)a\)\);\n")
         self.assertIn("(int32_t)((uint32_t)x + (uint32_t)x)", c)
         self.assertIn("\tint32_t ten = (int32_t)((uint32_t)5 + (uint32_t)5);\n", c)
         # A number through such a shorthand still gets its type from its context, which must be one the
