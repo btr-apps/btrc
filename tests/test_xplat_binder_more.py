@@ -151,7 +151,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 'conventions-file = "bad.btrd"\nheader = ["sec.h"]\nsymbols = ["id_re"]\n'
             )
             r1, _ = _run_pkg(pkg, store)
-            self.assertTrue(_has_diag(r1, "E0144", "requires `foreign` and valid `to`"), r1.diagnostics)
+            self.assertTrue(_has_diag(r1, "E0144", "bad.btrd:3: typeMap 'inj' can't have the `to` 'i32; abort()'"), r1.diagnostics)
 
             # 2. A1: tagged enum does not fall back to unit.types.
             tables(pkg,
