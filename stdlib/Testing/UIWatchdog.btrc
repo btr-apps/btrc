@@ -475,9 +475,10 @@ public class UIWatchdog implements IUIWatchdog {
 	private Vector<StallEvent> named(Vector<StallEvent> stalls) {
 		SymbolResolver? symbols = self.symbolResolver;
 		return stalls.map((stall) => {
+			StallEvent named = stall;
 			u64? address = stall.instructionAddress;
-			stall.symbolName = address != null ? symbols?.resolve(address) || "" : "";
-			return stall;
+			named.symbolName = address != null ? symbols?.resolve(address) || "" : "";
+			return named;
 		});
 	}
 
