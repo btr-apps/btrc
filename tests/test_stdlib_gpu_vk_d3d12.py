@@ -825,7 +825,7 @@ def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
     app = make_gpu_app(tmp, name, source)
     tables(app, HLSL_TOML.replace("LiveD3d12", name))
     (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
-    add_debug_layer(app, name, STDLIB_GPU / "d3d12_gpu.btrd")
+    add_debug_layer(app, name)
     exe = tmp / f"{name}.exe"
     with cross_target_sdkroot("windows", tmp) as inc:
         res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
