@@ -18,6 +18,16 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # the vector lets the callback clear the element under its method
+    def test_a_list_cannot_clear_an_element_during_a_call_on_it(self):
+        self.prints(["held", "1"], "Vector<Slot> list = [Slot(1)];",
+                    'try { list[0].run(() => { list.clear(); }); } catch (RangeOpenError e) { Console.print("held"); }',
+                    "Console.print(list.length);", before="""struct Slot {
+    public i64 n;
+    @mut public void run(Function<void()> code) { code(); }
+}
+""", corpus="Gallery")
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
