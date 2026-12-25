@@ -32,7 +32,7 @@ import json
 import os
 
 from . import captures, effect_graph, interface as decls, jobs, manifest, ownership, packages, reader, releases
-from .annotations import Annotations, settle
+from .annotations import Annotations
 from .build import ENGINE
 from .constant_rules import Constants
 from .fields import harmless, imported, mark
@@ -67,6 +67,7 @@ class Stages(Annotations, Constants, Run):
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
+                "replaces": self.replaces, "replaced": self.replaced,
                 "annotations": self.annotations, "annotation": self.annotation,
                 "rule names": self.rule_names,
                 "exported types": self.exported_types, "module variables": self.module_variables,
@@ -156,9 +157,9 @@ class Stages(Annotations, Constants, Run):
         [parsed] = yield [("parse", path)]
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
-                known = yield from self.meant(path, [each])
+                known, [declares] = yield from self.interfaces(path, [each])
                 return {"hash": each["hash"], "mentions": each["mentions"], **({"annotations": known} if known else {}),
-                        "declares": settle(each["declares"], known), "owner": each["owner"],
+                        "declares": declares, "owner": each["owner"],
                         **({"contracts": each["contracts"]} if "contracts" in each else {})}
         return None
 
@@ -172,16 +173,16 @@ class Stages(Annotations, Constants, Run):
         [parsed] = yield [("parse", path)]
         functions, types, variables, aliases = {}, {}, {}, {}
         declared = (parsed or {}).get("declarations", [])
-        known = yield from self.meant(path, declared)
-        for each in declared:
-            interface, owner = settle(each["declares"], known), split(each["owner"] or "")[0]
+        _, interfaces = yield from self.interfaces(path, declared)
+        for each, interface in zip(declared, interfaces):
+            owner = split(each["owner"] or "")[0]
             if (name := interface["name"]) is None or interface["kind"] == "Annotation":
                 continue
             arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
             existing = types[owner]["functions"].get(name, []) if owner in types else []
             distinct_op = each["n"] and arity is not None and owner in types and all(
                 len(old["parameters"]) != arity for old in existing)
-            distinct_acc = (each["n"] and acc and owner in types and existing
+            distinct_acc = (each["n"] and acc and owner in types and (existing or interface.get("derived"))
                             and all(old.get("accessor") and old.get("accessor") != acc for old in existing))
             if each["n"] and not (distinct_op or distinct_acc):
                 continue
@@ -214,7 +215,8 @@ class Stages(Annotations, Constants, Run):
                                                       "accessor", "effects", "forbids", "promises", "constructor",
                                                       "closes", "closes_params", "exclusive", "exclusive_params", "lazy",
                                                       "placed", "constraints", "param_ranges",
-                                                      "result_range", "proven", "mutating", "memberwise", "derived")
+                                                      "result_range", "proven", "mutating", "memberwise", "derived",
+                                                      "stored")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -344,9 +346,11 @@ class Stages(Annotations, Constants, Run):
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
         constants = {word: ("const value", table["names"][info["module"]], word) for word, info in variables.items()}
         values = dict(zip(constants, (yield Untracked(constants.values()))))  # what a proof reads is recorded below
-        # What is stored in the program before it runs: static fields, and a constant array. Another
-        # constant array that it reads is stored too, so only the others are asked about.
-        stored = interface.get("kind") == "Variable" and self.stored(interface["result"])
+        # What is stored in the program before it runs: static fields, and a constant array, or every constant of a
+        # target that defines them as data. Another constant array that it reads is stored too, so only the others are
+        # asked about.
+        stored = interface.get("kind") == "Variable" and (self.stored(interface["result"]) or any(
+            each.template.slots for each in self.target.emits.get(interface["feature"], ())))
         asked = [(*self.on, "const init", table["names"][info["module"]], word) for word, info in variables.items()
                  if interface.get("static_fields") or (stored and not self.stored(info["type"]))]
         found = yield asked
@@ -476,7 +480,8 @@ class Stages(Annotations, Constants, Run):
             arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
             acc = declaration["declares"].get("accessor", "")
             prev = seen.get(declaration["label"])
-            ok_pair = (acc and prev is not None and all(p and p != acc for p in prev)
+            ok_pair = (acc and (prev or declaration["declares"].get("derived"))
+                       and all(p and p != acc for p in prev or ())
                        ) or (arity is not None and prev is not None and arity not in prev)
             if name is not None and (prev is not None or declaration["n"]) and not ok_pair:
                 again = f"'{declaration['label']}' is already declared in {module}"

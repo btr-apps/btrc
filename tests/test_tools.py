@@ -4,11 +4,13 @@
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +27,32 @@ import Words.Greeting;
 i32 main(Vector<string> args) {
 	File.writeText(args[2], greeting(File.readText(args[1])));
 	return 0;
+}
+"""
+
+ANSWER = """import ToolRequests.Requests;
+
+class Answers {
+	private i64 asked = 0;
+
+	Answers() {}
+
+	Vector<MemoryRange<u8>> to(Vector<MemoryRange<u8>> parts) {
+		self.asked += 1;
+		string what = string.fromBytes(parts[0]);
+		if (what == "refuse") {
+			throw Refusal(["Main", "it can't"]);
+		}
+		if (what == "fail") {
+			throw Error("it's broken");
+		}
+		return [f"{self.asked}".toBytes(), parts[parts.length - 1]];
+	}
+}
+
+void main() {
+	Answers answers = Answers();
+	answerRequests((Vector<MemoryRange<u8>> parts) => answers.to(parts));
 }
 """
 
@@ -99,6 +127,32 @@ class Tools(unittest.TestCase):
         store.swept = 0
         self.assertGreater(store.sweep(30 * day, set()), 0)
         self.assertEqual((os.path.exists(used), os.path.exists(newer)), (False, True))
+
+    def test_a_tool_that_stays_open_answers_one_request_after_another(self):
+        shutil.copytree(ROOT / "tools" / "tool-requests", self.tools / "tool-requests")
+        self.write("answers/btrc.toml", '[package]\nname = "Answers"\nstdlib = ["Library.Core"]\n\n'
+                                        '[dependencies]\nToolRequests = { path = "../tool-requests" }\n')
+        self.write("answers/Main.btrc", ANSWER)
+
+        def ask(*parts: bytes) -> list[bytes]:
+            return tools.ask(self.store, "answers", *parts)
+
+        self.addCleanup(lambda: [each.communicate() for each in tools.OPEN.values()] and tools.OPEN.clear())
+        every = bytes(range(256)) * 4096
+        self.assertEqual(ask(b"", every), [b"1", every])
+        self.assertEqual(ask(b""), [b"2", b""])
+        for what, words in (b"refuse", ("Main", "it can't")), (b"fail", ("it's broken",)):
+            with self.assertRaises(tools.Refused) as refused:
+                ask(what)
+            self.assertEqual(refused.exception.args, words)
+        with ThreadPoolExecutor(8) as threads:
+            made = list(threads.map(lambda n: ask(b"", str(n).encode()), range(64)))
+        self.assertEqual([each[1] for each in made], [str(n).encode() for n in range(64)])
+        self.assertEqual(sorted(int(each[0]) for each in made), list(range(5, 69)))
+        next(iter(tools.OPEN.values())).kill()
+        with self.assertRaisesRegex(BuildError, "tools/answers ended before it answered"):
+            ask(b"")
+        self.assertEqual(ask(b""), [b"1", b""])
 
 
 if __name__ == "__main__":

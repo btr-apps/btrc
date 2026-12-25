@@ -287,7 +287,8 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if not overrides and inherited is not None:
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         who = "a member" if is_prop else "a function"
-        can_replace = replaced and replaced.get("virtual") and replaced.get("accessor", "") == own.get("accessor", "")
+        can_replace = replaced and (replaced.get("virtual") or replaced.get("stored")) and (
+            replaced.get("accessor", "") == own.get("accessor", ""))
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
             f": {who} that replaces it says '{said}'" if can_replace and said else ""))
     if overrides and (replaced is None or replaced.get("inline")
@@ -304,10 +305,16 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
                   else "the same parameters, the same result and the same access")
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
-        checker.replaced.append(((inherited, replaced), (type, own)))
-        effects.check_override(checker.language, word, own, replaced, inherited.word)
-        ownership.check_override(checker.language, word, own, replaced, inherited.word)
-        check_range_override(word, own, replaced, inherited.word)
+        keeps(checker, word, (type, own), (inherited, replaced))
+
+
+def keeps(checker: Checker, word: Word, own: tuple, base: tuple) -> None:
+    """Checks that a method promises what the one that it replaces does. Each has the type that declares it first."""
+    checker.replaced.append((base, own))
+    both = word, own[1], base[1], base[0].word
+    effects.check_override(checker.language, *both)
+    ownership.check_override(checker.language, *both)
+    check_range_override(*both)
 
 
 def set_virtual(node: Core, word: Word, place: Callable[[Parameter], int]) -> None:
@@ -435,11 +442,7 @@ def inherits(checker: Checker, core: Core) -> None:
                                                 f"'{declaring.word}': the same parameters, the same result and the "
                                                 f"same access")
             if declaring not in chain:
-                checker.replaced.append(((declaring, function), used))
-                w = Word(word, name.token, name.expansion)
-                effects.check_override(checker.language, w, used[1], function, declaring.word)
-                ownership.check_override(checker.language, w, used[1], function, declaring.word)
-                check_range_override(w, used[1], function, declaring.word)
+                keeps(checker, Word(word, name.token, name.expansion), used, (declaring, function))
             if slot is not None and emit_vt:
                 slots.append(Core(slot, [used[1]], name))
                 slots[-1].types, slots[-1].generics = dict(used[0].arguments), used[1]["generics"]

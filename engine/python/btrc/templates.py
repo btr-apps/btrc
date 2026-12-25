@@ -150,8 +150,8 @@ class Emit:
         # virtual table is written from the lines for a function that the program doesn't use.
         declares = (any(each.has("declares") and each.takes in ("Function", "TypeName", "Field")
                         for each in feature.parameters)
-                    or (isinstance(feature, Feature) and (feature.annotation("inline") is not None
-                        or any(feature.annotation(a) is not None for a in ACCESS))))
+                    or (isinstance(feature, Feature) and (any(feature.annotation(a) is not None for a in ACCESS)
+                        or feature.kind in ("Declaration", "Member") and "declarations" in self.named)))
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
 
@@ -176,7 +176,7 @@ class Target:
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
         # Whether its programs can be for another system than this computer's, so that `cc` may not make them.
-        self.foreign = bool(self.extends) and default_of(file) != meta.system()
+        self.foreign = bool(self.extends) and meta.default_of(file.target) != meta.system()
         self.stages, self.line_profiles = parse_flags(declaration)
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
@@ -498,12 +498,6 @@ class Target:
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
-def default_of(file: TargetFile) -> str | None:
-    """The system that the target's @default names, "" if it names none, and None without @default."""
-    said = optional_only(file.target, "default")
-    return None if said is None else str(said.named.get("system", ""))
-
-
 def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
     """Selects and compiles one target of `language`: `name` if given, the sole target, or the unique @default target
     for this computer."""
@@ -511,7 +505,7 @@ def load(language: Language, name: str = "", lazy: bool = False, identifiers: se
         raise LanguageError(f"{language.name}: no target declared")
     if name and name not in language.targets:
         raise LanguageError(f"{language.name}: unknown target '{name}'")
-    defaults = meta.defaults({each: default_of(file) for each, file in language.targets.items()})
+    defaults = meta.defaults({each: meta.default_of(file.target) for each, file in language.targets.items()})
     if not name and len(defaults) > 1:
         raise LanguageError(f"{language.name}: more than one target has @default for this computer")
     if not name and not defaults and len(language.targets) > 1:

@@ -1,0 +1,107 @@
+//! JSONRPC: the messages of JSON-RPC 2.0, which MCP and the language server protocol consist of.
+
+import Library.Core.Data.JSON;
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Map;
+import Library.Core.String;
+
+/// The numbers of errors. `Cancelled` and `Outdated` are those of the language server protocol, for a request that the client
+/// took back and for one about a text that has changed since. `Conflict` is our own: something changed since the client looked.
+public enum RPCError : i32 {
+	Conflict = -32001, InvalidRequest = -32600, UnknownMethod = -32601, InvalidArguments = -32602, Internal = -32603, Parse = -32700,
+	Cancelled = -32800, Outdated = -32801
+}
+
+/// Why a request gets no result.
+public class RPCFailure extends Error {
+	public const RPCError number;
+	/// The `id` of a request that `RPCRequest.parse` refused, if it has one.
+	public const JSONValue? id;
+
+	public RPCFailure(RPCError number, string message, JSONValue? id = null) {
+		super(message);
+		self.number = number;
+		self.id = id;
+	}
+}
+
+/// A request, or a notification, which is a request that wants no answer.
+///
+/// ```btrc
+/// import Library.Core.Data.{JSON, JSONRPC};
+///
+/// void main() {
+/// 	RPCRequest request = RPCRequest.parse("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"add\",\"params\":{\"a\":1}}");
+/// 	Console.print(request.method); // => add
+/// 	Console.print(JSONRPC.result(request.id || JSONValue.Null, JSONValue.Int(3))); // => {"id": 7, "jsonrpc": "2.0", "result": 3}
+/// }
+/// ```
+public struct RPCRequest {
+	/// What the answer has to repeat, a number or a text. Null for a notification.
+	public const JSONValue? id;
+	public const string method;
+	public const Map<string, JSONValue> parameters;
+
+	public RPCRequest(JSONValue? id, string method, Map<string, JSONValue> parameters) {
+		self.id = id;
+		self.method = method;
+		self.parameters = parameters;
+	}
+
+	/// Reads one message. Throws an `RPCFailure` for one that isn't a request, with the number of the error that answers it.
+	public static RPCRequest parse(string message) {
+		JSONValue parsed = JSONValue.Null;
+		try {
+			parsed = JSON.parse(message);
+		} catch (IError error) {
+			throw RPCFailure(RPCError.Parse, error.message());
+		}
+		Map<string, JSONValue>? fields = JSON.asObject(parsed);
+		if (fields == null) {
+			throw RPCFailure(RPCError.InvalidRequest, "a request must be a JSON object");
+		}
+		JSONValue? id = fields["id"];
+		string? method = JSON.asString(fields["method"]);
+		if (method == null || fields.has("jsonrpc") && JSON.asString(fields["jsonrpc"]) != "2.0") {
+			throw RPCFailure(RPCError.InvalidRequest, "a request must have a 'method' and be of JSON-RPC 2.0", id);
+		}
+		Map<string, JSONValue>? parameters = JSON.asObject(fields["params"]);
+		if (parameters == null && fields.has("params") && !JSON.isNull(fields["params"])) {
+			throw RPCFailure(RPCError.InvalidArguments, "'params' must be a JSON object", id);
+		}
+		return RPCRequest(id, method, parameters || Map<string, JSONValue>());
+	}
+}
+
+/// Writes messages, each as one line without its end.
+public class JSONRPC {
+	private static string message(Map<string, JSONValue> fields) {
+		fields["jsonrpc"] = JSONValue.Text("2.0");
+		return JSON.stringify(JSONValue.Object(fields), sortKeys = true);
+	}
+
+	/// The answer to the request with this `id`.
+	public static string result(JSONValue id, JSONValue result) {
+		return JSONRPC.message({"id": id, "result": result});
+	}
+
+	/// The answer that says why the request with this `id` got no result. `id` is null when the request couldn't be read.
+	public static string error(JSONValue id, RPCError number, string message, JSONValue? data = null) {
+		Map<string, JSONValue> error = {"code": JSONValue.Int(i64(number)), "message": JSONValue.Text(message)};
+		if (data != null) {
+			error["data"] = data;
+		}
+		return JSONRPC.message({"id": id, "error": JSONValue.Object(error)});
+	}
+
+	/// A request, whose answer has the same `id`.
+	public static string request(JSONValue id, string method, Map<string, JSONValue> parameters) {
+		return JSONRPC.message({"id": id, "method": JSONValue.Text(method), "params": JSONValue.Object(parameters)});
+	}
+
+	/// A message that wants no answer.
+	public static string notification(string method, Map<string, JSONValue> parameters) {
+		return JSONRPC.message({"method": JSONValue.Text(method), "params": JSONValue.Object(parameters)});
+	}
+}

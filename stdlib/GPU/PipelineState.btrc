@@ -548,7 +548,7 @@ public enum GpuPresentMode : u8 { Fifo = 0, Immediate = 1, Mailbox = 2 }
 	}
 }
 
-@inline @realtime public u32 metalPresentMode(GpuPresentMode value) {
+@inline @realtime u32 metalPresentMode(GpuPresentMode value) {
 	return presentModeNumbers(value).metal;
 }
 
@@ -556,7 +556,7 @@ public enum GpuPresentMode : u8 { Fifo = 0, Immediate = 1, Mailbox = 2 }
 	return presentModeNumbers(value).vulkan;
 }
 
-@inline @realtime public u32 d3d12PresentMode(GpuPresentMode value) {
+@inline @realtime u32 d3d12PresentMode(GpuPresentMode value) {
 	return presentModeNumbers(value).d3d12;
 }
 
@@ -621,21 +621,21 @@ struct GpuBackendFacts {
 }
 
 /// The target that `btrc` compiles the shaders of `kind` to.
-@inline @noThrow public string backendShaderTarget(GpuBackendKind kind) {
+@inline @noThrow string backendShaderTarget(GpuBackendKind kind) {
 	return backendFacts(kind).shaderTarget;
 }
 
 /// Whether `kind` runs compute shaders.
-@inline @realtime public bool backendSupportsCompute(GpuBackendKind kind) {
+@inline @realtime bool backendSupportsCompute(GpuBackendKind kind) {
 	return backendFacts(kind).compute;
 }
 
 /// Whether `kind` draws.
-@inline @realtime public bool backendSupportsGraphics(GpuBackendKind kind) {
+@inline @realtime bool backendSupportsGraphics(GpuBackendKind kind) {
 	return backendFacts(kind).graphics;
 }
 
 /// Whether the CPU can read what `kind` wrote.
-@inline @realtime public bool backendSupportsReadback(GpuBackendKind kind) {
+@inline @realtime bool backendSupportsReadback(GpuBackendKind kind) {
 	return backendFacts(kind).readback;
 }

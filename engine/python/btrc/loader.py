@@ -321,6 +321,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.produced_kinds = language.effect_kinds - {f.kind for f in language.features if f.forbids}
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
+    language.field_accessors = {next(iter(found.words())): feature.name for feature in language.features
+                                if (found := feature.annotation("fieldAccessor")) is not None}
     for feature in language.features:
         for name in (feature.otherwise, feature.part, feature.part_call, *(each[3] for each in feature.derives)):
             if name and (name not in by_name or by_name[name].body is None):

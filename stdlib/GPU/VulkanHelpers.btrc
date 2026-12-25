@@ -150,7 +150,6 @@ const u32 VK_COMMAND_POOL_CREATE_TRANSIENT_BIT = 1;
 const u32 VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
 const u32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 1;
 const u32 VK_RESOLVE_MODE_NONE = 0;
-const u32 VK_RESOLVE_MODE_SAMPLE_ZERO_BIT = 1;
 const u32 VK_RESOLVE_MODE_AVERAGE_BIT = 2;
 const u32 VK_POLYGON_MODE_FILL = 0;
 const u32 VK_DYNAMIC_STATE_VIEWPORT = 0;
@@ -164,7 +163,6 @@ const u32 VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR = 1;
 const u32 VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR = 1;
 const u32 VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR = 2;
 const u32 VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR = 8;
-const u32 VK_PRESENT_MODE_FIFO_KHR = 2;
 const i32 VK_FILTER_LINEAR = 1;
 
 // Disjoint descriptor binding layout inside set 0 (`0..15` buffers, `16..31` sampled images, `32..47` samplers).
@@ -198,7 +196,6 @@ const u32 VK_STAGE_BOTTOM_OF_PIPE_BIT = 8192;
 const u32 VK_STAGE_HOST_BIT = 16384;
 const u32 VK_STAGE_ALL_COMMANDS_BIT = 65536;
 // Stages a render pass and a compute pass read shader resources in.
-const u32 VK_STAGES_GRAPHICS_SHADERS = 136;
 const u32 VK_STAGES_ALL_SHADERS = 2184;
 
 /// One way a command uses a resource: the image layout it needs, its access and stages, and whether it writes.
