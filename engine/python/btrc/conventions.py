@@ -303,7 +303,9 @@ class Convention:
         given = [macro for name, own, macros in tables if name == system and own in ("", processor) for macro in macros]
         given += [flag[2:] for flag in flags if flag.startswith("-D")]
         names = {MACRO_RE.match(macro)[1] for macro in given}
-        other = sorted({MACRO_RE.match(macro)[1] for *_, macros in tables for macro in macros} - names)
+        # A build can load just the target and its parents. The host compiler still defines its own processor.
+        known = {MACRO_RE.match(macro)[1] for *_, macros in tables for macro in macros}
+        other = sorted((known | self.syntax_set("processors")) - names)
         sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names else "-fsigned-char"
         folders = tuple(each.format(processor=processor) for each in self.syntax.get("sdk_folders", ()))
         return replace(self, syntax={**self.syntax, "predefined": tuple(given), "sdk_folders": folders},
