@@ -13,7 +13,7 @@ from .conventions import ANON_TAG, BoundParam, Convention, HandleSpec, RawParam,
 def value_rule(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
     key = f"{ref.c_tag} {ref.base}" if ref.c_tag else ref.base
     tm = conv.type_maps.get(key)
-    return tm if tm and tm.get("struct") else None
+    return tm if tm and tm.get("value") else None
 
 
 def type_map_for(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
@@ -50,7 +50,7 @@ def classify_out_value(cls, ref: RawTypeRef, p: RawParam, pname: str, tier: str,
         return BoundParam(pname, "out_scalar", to_t, cls._mp("addrType").format(elem=to_t),
                           tm["foreign"], ref.raw, tier, elem_type=to_t, check="out_struct", orig_idx=orig_idx)
     if (not ref.c_tag and (tm := cls.conv.type_maps.get(ref.base))
-            and not tm.get("struct") and (sc := tm["to"]) != cls._mp("rawVoid")):
+            and not tm.get("value") and (sc := tm["to"]) != cls._mp("rawVoid")):
         inner_c = cls._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))
         return BoundParam(pname, "out_scalar", sc, cls._mp("addrType").format(elem=sc),
                           inner_c, ref.raw, tier, elem_type=sc, orig_idx=orig_idx)
@@ -80,7 +80,7 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
     if to_t == raw_void or (po and po != "nullable") or (is_null and fn_kind in ("c_fn", "objc_msg")):
         raise cls._err(f"invalid scalar parameter '{p.name or pname}' of '{sym_key}'")
     bt = cls._opt(to_t, is_null)
-    c_abi = tm["foreign"] if (tm and tm.get("struct")) else cls._c_abi(ref)
+    c_abi = tm["foreign"] if (tm and tm.get("value")) else cls._c_abi(ref)
     return BoundParam(pname, "scalar", bt, bt if fn_kind in ("jvm_fn", "idl_fn") else to_t,
                       c_abi, ref.raw, "manifest" if po else "convention", is_null, check=chk_s, orig_idx=idx)
 
@@ -112,7 +112,7 @@ def register_values(conv: Convention, structs: list[dict], unit: RawUnit) -> dic
     """The C types that are numbers to the conventions, and those of the structs that are values."""
     known = dict(conv.type_maps)
     for c_type, name in [(each["c-type"], each["name"]) for each in structs if each.get("value")]:
-        entry = known[c_type] = {"foreign": c_type, "to": name, "struct": "t"}
+        entry = known[c_type] = {"foreign": c_type, "to": name, "value": "t"}
         names, tag = tag_aliases(c_type, conv, unit)
         for alias in (*names[1:], *((" ".join(tag),) if tag else ())):
             known.setdefault(alias, entry)
@@ -189,7 +189,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
             raise cls._err(f"inout override on incompatible '{p.name or pname}' of '{sym_key}'")
         tm = {} if ref.c_tag else cls.conv.type_maps.get(ref.base, {})
-        sc = "" if tm.get("struct") else tm.get("to", "")
+        sc = "" if tm.get("value") else tm.get("to", "")
         chk_s = tm.get("check", "") if sc else ""
         if not sc:
             es = br.enum_scalar(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag), cls.conv, cls.unit)
