@@ -6,28 +6,19 @@
 
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.RenderPassDesc;
 
 /// What a device can do with textures of one format.
 public struct GpuFormatSupport {
 	/// The `TEXTURE_USAGE_` flags that such a texture can have.
-	public u32 usages;
+	public const u32 usages;
 	/// The sample counts that such a texture can have when it's drawn on, added up: 5 means 1 and 4.
-	public u32 sampleCounts;
+	public const u32 sampleCounts;
 	/// Whether a sampler can mix neighboring texels. Linear filters and `generateMipmaps` need it.
-	public bool canFilter;
+	public const bool canFilter;
 	/// Whether a render pipeline can blend with what the texture has.
-	public bool canBlend;
+	public const bool canBlend;
 	/// Whether a pass can resolve several samples to one.
-	public bool canResolve;
-
-	@inline @noThrow GpuFormatSupport(u32 usages, u32 sampleCounts, bool canFilter, bool canBlend, bool canResolve) {
-		self.usages = usages;
-		self.sampleCounts = sampleCounts;
-		self.canFilter = canFilter;
-		self.canBlend = canBlend;
-		self.canResolve = canResolve;
-	}
+	public const bool canResolve;
 
 	/// Whether a texture of this format can have `count` samples.
 	@inline @realtime public bool hasSamples(i32 count) {

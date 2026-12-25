@@ -3,7 +3,6 @@
 //! Linux opens a device's usbfs node; Android hands an app a descriptor of the same node through `UsbManager`.
 
 import Library.Core.Bytes.Bytes;
-import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.KernelDevices;
 import Library.Hardware.Backends.RawKernelHw;
 import Library.Hardware.Backends.UsbfsBulk;
