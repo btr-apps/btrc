@@ -75,10 +75,4 @@ public class ByteArena {
 	@inline @realtime public void reset() {
 		self.used = 0;
 	}
-
-	/// Resets the bump cursor to zero and zeroes all previously used bytes.
-	public void resetZeroed() {
-		self.backing.fillRange(0, 0, self.used);
-		self.used = 0;
-	}
 }

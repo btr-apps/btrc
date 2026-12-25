@@ -72,27 +72,26 @@ public class ChannelStream {
 	}
 
 	private static ChannelStream open(@closes ITransport transport, bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted, i32 timeoutMs) {
-		ITransport? holder = transport;
+		SecureChannel? channel = null;
 		try {
-			i64? deadlineNs = SocketDeadline.after(timeoutMs);
-			if (holder == null) {
-				throw StateError("ChannelStream needs a connection");
-			}
-			ChannelHandshake handshake = ChannelStream.begin(starts, attempt, identity, trusted);
-			if (starts) {
-				holder.writeAllBefore(handshake.start(), deadlineNs);
-			}
-			while (!handshake.isDone) {
-				MemoryRange<u8> message = ChannelStream.readExact(holder, handshake.nextLength, deadlineNs);
-				holder.writeAllBefore(handshake.receive(message), deadlineNs);
-			}
-			SecureChannel channel = handshake.finish();
-			ITransport connection = holder;
-			holder = null;
-			return ChannelStream(connection, channel);
-		} finally {
-			holder?.close();
+			channel = ChannelStream.shakeHands(transport, starts, attempt, identity, trusted, SocketDeadline.after(timeoutMs));
+		} catch (IError e) {
+			transport.close();
+			throw e;
 		}
+		return ChannelStream(transport, channel);
+	}
+
+	private static SecureChannel shakeHands(ITransport transport, bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted, i64? deadlineNs) {
+		ChannelHandshake handshake = ChannelStream.begin(starts, attempt, identity, trusted);
+		if (starts) {
+			transport.writeAllBefore(handshake.start(), deadlineNs);
+		}
+		while (!handshake.isDone) {
+			MemoryRange<u8> message = ChannelStream.readExact(transport, handshake.nextLength, deadlineNs);
+			transport.writeAllBefore(handshake.receive(message), deadlineNs);
+		}
+		return handshake.finish();
 	}
 
 	private static MemoryRange<u8> readExact(ITransport transport, i64 count, i64? deadlineNs) {

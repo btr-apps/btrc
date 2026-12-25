@@ -543,7 +543,7 @@ class TLSRecordEngine {
 		while (true) {
 			MemoryRange<u8>? popped = self.tryPopHandshakeMessage();
 			if (popped != null) {
-				return (popped[0], popped, popped.slice(TLS_HANDSHAKE_HDR_LEN, popped.length - TLS_HANDSHAKE_HDR_LEN));
+				return (popped[0], popped, popped.sliceFrom(TLS_HANDSHAKE_HDR_LEN));
 			}
 			var (recType, content) = self.nextRecord(deadlineNs);
 			if (recType == u8(TLSContentType.Alert)) {
@@ -624,7 +624,7 @@ class TLSRecordEngine {
 				break;
 			}
 			u8 msgType = popped[0];
-			MemoryRange<u8> body = popped.slice(TLS_HANDSHAKE_HDR_LEN, popped.length - TLS_HANDSHAKE_HDR_LEN);
+			MemoryRange<u8> body = popped.sliceFrom(TLS_HANDSHAKE_HDR_LEN);
 			if (msgType == u8(TLSHandshakeType.NewSessionTicket)) {
 				if (self.isServer) {
 					throw TLSError("TLS 1.3 server rejected unexpected client NewSessionTicket", TLSAlertDescription.UnexpectedMessage);

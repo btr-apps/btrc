@@ -423,9 +423,7 @@ public class SecureChannel {
 		try {
 			var (payload, tag) = self.receiver.pull(frame, MemoryRange.allocate<u8>(0));
 			switch (tag) {
-				case SecretStreamTag.Message:
-					return ChannelReceive.Message(payload);
-				case SecretStreamTag.Push:
+				case SecretStreamTag.Message, SecretStreamTag.Push:
 					return ChannelReceive.Message(payload);
 				case SecretStreamTag.Rekey:
 					return ChannelReceive.Rekeyed;

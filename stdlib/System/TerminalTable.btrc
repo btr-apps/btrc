@@ -33,9 +33,7 @@ enum CsiCommand : u8 { AltScreenEnter = 0, AltScreenExit = 1, ClearLine = 2, Cle
 			return "B";
 		case CsiCommand.CursorForward:
 			return "C";
-		case CsiCommand.CursorHome:
-			return "H";
-		case CsiCommand.CursorPos:
+		case CsiCommand.CursorHome, CsiCommand.CursorPos:
 			return "H";
 		case CsiCommand.CursorUp:
 			return "A";

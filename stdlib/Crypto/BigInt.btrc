@@ -488,6 +488,8 @@ public class MontgomeryContext {
 	const MemoryRange<u64> modulus;
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
 	private MemoryRange<u64> plainOne;
+	/// 1 in Montgomery form.
+	const MemoryRange<u64> one;
 	private MemoryRange<u64> r2Arr;
 	private MemoryRange<u64> r3Arr;
 	private MemoryRange<u64> scratch;
@@ -549,9 +551,6 @@ public class MontgomeryContext {
 		i64 count = self.limbCount;
 		return count >= 1 ? count : 1;
 	} }
-
-	/// 1 in Montgomery form.
-	@realtime MemoryRange<u64> one { get; private set; }
 
 	~MontgomeryContext() {
 		self.modulus.wipe();
@@ -618,8 +617,7 @@ public class MontgomeryContext {
 
 	/// `out = base^exp mod m` in Montgomery form for a public exponent, whose bits decide the work; `out` may be `base`.
 	void powPublicInto(MemoryRange<u64> base, BigInt exp, MemoryRange<u64> out) {
-		MemoryRange<u64> acc = MemoryRange.allocate<u64>(self.n);
-		acc.copyFrom(self.one);
+		MemoryRange<u64> acc = self.one.clone();
 		for (i64 i = exp.bitLength - 1; i >= 0; i -= 1) {
 			self.mulInto(acc, acc, acc);
 			if (exp.getBit(i) != 0) {
