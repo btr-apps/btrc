@@ -1,0 +1,96 @@
+//! ClassPath: the class files and the archives of them that a binding names. The path of a file in an archive is the name of its
+//! class, so only the classes that the binding wants are opened, and those that these mention.
+
+import DeclarationReaders.{ClassFile, Declarations};
+import Library.Core.Compression.Zip;
+
+/// Where a class is: an entry of an archive, or a file of its own.
+struct ClassPlace {
+	const string origin;
+	const ZipReader? archive;
+	const MemoryRange<u8> data;
+
+	ClassPlace(string origin, ZipReader? archive, MemoryRange<u8> data) {
+		self.origin = origin;
+		self.archive = archive;
+		self.data = data;
+	}
+
+	ClassFile open(Wanted wanted) {
+		ZipReader? archive = self.archive;
+		if (archive == null) {
+			return ClassFile(self.data, self.origin, wanted);
+		}
+		return ClassFile(archive.readEntry(self.origin.slice(self.origin.indexOf("!") + 1, self.origin.length)), self.origin, wanted);
+	}
+}
+
+public class ClassPath {
+	const Wanted wanted;
+	const Found found;
+	/// The places of the classes with a name, both `android/os/PowerManager` and the short `PowerManager`.
+	Map<string, Vector<ClassPlace>> places = {};
+
+	public ClassPath(Wanted wanted, Found found) {
+		self.wanted = wanted;
+		self.found = found;
+	}
+
+	/// Adds a class file, or an archive of them. Of two classes with one name the first counts.
+	public void add(string path, MemoryRange<u8> data) {
+		string origin = fileName(path);
+		i64 dot = origin.lastIndexOf(".");
+		if (dot < 0 || !self.wanted.words("java_jar_ext").has(origin.slice(dot, origin.length))) {
+			ClassPlace place = ClassPlace(origin, null, data);
+			self.place(place.open(self.wanted).name, place);
+			return;
+		}
+		ZipReader archive = ZipReader.open(data, true); // the names are never paths on this computer
+		Vector<string> names = archive.entries().map((ZipEntry entry) => entry.name);
+		names.sort();
+		for name in names {
+			string? type = self.classIn(name);
+			if (type != null) {
+				self.place(type, ClassPlace(f"{origin}!{name}", archive, data));
+			}
+		}
+	}
+
+	/// The name of the class in an entry of an archive, if it's one that a program can name.
+	string? classIn(string entry) {
+		for ending in self.wanted.words("java_class_ext") {
+			if (entry.endsWith(ending) && !entry.startsWith("META-INF/")) {
+				string name = entry.slice(0, entry.length - ending.length);
+				string last = fileName(name);
+				return last == "package-info" || last == "module-info" ? null : name;
+			}
+		}
+		return null;
+	}
+
+	void place(string type, ClassPlace place) {
+		for name in [type, shortName(type)] {
+			Vector<ClassPlace> all = self.places.getOr(name, []);
+			all.push(place);
+			self.places[name] = all;
+		}
+	}
+
+	/// Finds what the binding wants, and says which of the classes that this mentions can be closed.
+	public void read() {
+		Set<string> mentioned = Set<string>();
+		for owner in self.wanted.owners {
+			for place in self.places.getOr(owner, []) {
+				ClassFile file = place.open(self.wanted);
+				file.typeInto(self.found);
+				file.membersInto(self.found, mentioned);
+			}
+		}
+		for name in mentioned {
+			Vector<ClassPlace> all = self.places.getOr(name, []);
+			if (all.length > 0) {
+				all[0].open(self.wanted).typeInto(self.found);
+			}
+		}
+	}
+}

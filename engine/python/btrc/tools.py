@@ -22,6 +22,12 @@ class Refused(Exception):
     """What a tool can't do, in its own words."""
 
 
+def tool_files() -> list[str]:
+    """The files that the tools are built from. What a job makes of a tool's answer depends on them."""
+    return [path for folder in sorted(each.path for each in os.scandir(FOLDER) if each.is_dir())
+            for path in sources(folder, folder, ("",))]
+
+
 def tool(store, name: str) -> str:
     """The program of tools/<name>, for this computer. The store has a copy of tools/ in which it's built: btrc's own
     folder can be one where nobody writes, and a tool can use the packages beside it. The build finds out whether there
@@ -30,10 +36,9 @@ def tool(store, name: str) -> str:
     if wants:
         raise BuildError("E0900", f"tools/{wants} can't be built from a package that needs tools/{name}")
     files = {}
-    for folder in sorted(each.path for each in os.scandir(FOLDER) if each.is_dir()):
-        for path in sources(folder, folder, ("",)):
-            with open(path, "rb") as file:
-                files[os.path.relpath(path, FOLDER).replace(os.sep, "/")] = file.read()
+    for path in tool_files():
+        with open(path, "rb") as file:
+            files[os.path.relpath(path, FOLDER).replace(os.sep, "/")] = file.read()
     home = os.path.join(store, "tools", key("tools", sorted((path, digest(data)) for path, data in files.items())))
     if not os.path.isdir(home):
         keep(home, files)
