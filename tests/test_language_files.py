@@ -242,7 +242,8 @@ class LanguageFiles(Case):
                  unless.replace('then")', 'then") @logic(conjunction)')),
                 ("'both': @logic(negation) goes on a feature whose parameters are one expression",
                  '\n@irreducible("both(a, b)") @logic(negation)\nbool both(bool a, bool b);\n'),
-                ("'isnt': @compileError goes on a @coercion(narrowed) feature, or on a @reducible in place of its body",
+                ("'isnt': @compileError goes on a feature with @forbids or @coercion(narrowed), or on a @reducible in place of its "
+                 "body",
                  '\n@irreducible("isnt(a)") @compileError("no")\nbool isnt(bool a);\n'),
                 ("'isnt' is a @reducible with a body, or an @irreducible, a @coercion, an @assignTarget or a @synthesized feature "
                  "without one",

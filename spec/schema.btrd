@@ -227,6 +227,8 @@ annotation coercion;
 /// two things. The first message is for a variable in the feature's first parameter, and the
 /// second, if there is one, for any other expression there.
 ///
+/// On a feature with @forbids: what to do in place of what it forbids, as the end of the message for that.
+///
 /// Of the overloads that fit, the one that converts the fewest expressions is used, and of those
 /// the one with the fewest type parameters. So such an overload is written for the types that
 /// are an error, and a plainer overload still takes the rest.

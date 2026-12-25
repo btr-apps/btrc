@@ -148,9 +148,9 @@ def resolve(language, feature: Feature, split, a) -> None:
         }[generated]
         if not ok:
             raise LanguageError(f"{where}: a @synthesized({generated}) feature is {desc}")
-    if error and not (shorthand or (implicit and "narrowed" in implicit.words())):
-        raise LanguageError(f"{where}: @compileError goes on a @coercion(narrowed) feature, or on a @reducible in "
-                            f"place of its body")
+    if error and not (shorthand or ann("forbids") or (implicit and "narrowed" in implicit.words())):
+        raise LanguageError(f"{where}: @compileError goes on a feature with @forbids or @coercion(narrowed), or on a "
+                            f"@reducible in place of its body")
     feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
     parse_pattern(feature, syntax, names, where)
     if (contextual := feature.annotation("contextual")) is not None:
