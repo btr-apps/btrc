@@ -550,8 +550,8 @@ void main() {
 			Map<string, JSONValue> togFail = Expect.notNull(JSON.asObject(called(drv, "toggleSwitch", "{\\"checked\\":true}")));
 			Expect.isTrue(JSON.asBool(togFail["dispatched"]) == false && !togFail.has("checked"));
 			target.rejectToggle = false;
-			// Several inputs in one call, by the short names of a journey too
-			Map<string, JSONValue> both = Expect.notNull(JSON.asObject(called(drv, "events", "{\\"events\\":[{\\"type\\":\\"theme\\",\\"mode\\":\\"dark\\"},{\\"type\\":\\"setScale\\",\\"scale\\":2}]}")));
+			// Several inputs in one call
+			Map<string, JSONValue> both = Expect.notNull(JSON.asObject(called(drv, "events", "{\\"events\\":[{\\"type\\":\\"setTheme\\",\\"mode\\":\\"dark\\"},{\\"type\\":\\"setScale\\",\\"scale\\":2}]}")));
 			Expect.isTrue(JSON.asInt(both["dispatched"]) == 2 && target.activeTheme == ThemeMode.Dark && target.activeScale == 2.0);
 			Expect.equal(refusalOf(answerOf(drv, "events", "{\\"events\\":[{\\"type\\":\\"inspect\\"}]}")), i64(RPCError.InvalidArguments));
 			Expect.equal(refusalOf(answerOf(drv, "setTheme", "{\\"mode\\":\\"sepia\\"}")), i64(RPCError.InvalidArguments));
@@ -785,7 +785,7 @@ i32 main(Vector<string> args) {
                 self.assertTrue(json.loads(drive("undo").stdout))
                 self.assertEqual(s_before["sha256"], json.loads(drive("screenshot", str(undone_png)).stdout)["sha256"])
                 # events, click, text (`-- --help`), drag, scroll (+/-), set-theme/scale/slider/toggle-switch, resize, key, crop2x, filmstrip
-                self.assertEqual(json.loads(drive("events", '[{"type":"click","tag":"accent_btn"},{"type":"text","tag":"note_field","text":"via-events"}]').stdout)["dispatched"], 2)
+                self.assertEqual(json.loads(drive("events", '[{"type":"click","tag":"accent_btn"},{"type":"textInput","tag":"note_field","text":"via-events"}]').stdout)["dispatched"], 2)
                 self.assertTrue(json.loads(drive("text", "--tag", "note_field", "--", "--help").stdout)["dispatched"])
                 self.assertEqual(json.loads(drive("inspect", "--tag", "note_field").stdout)["node"]["text"], "--help")
                 self.assertTrue(json.loads(drive("drag", "300", "32", "340", "32", "4").stdout)["dispatched"])

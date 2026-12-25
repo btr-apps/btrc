@@ -319,11 +319,11 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CUJScript? script
 					result = answers;
 					passed = all;
 				} else {
-					Map<string, JSONValue> info = {"ping": client.ping(), "inspect": client.inspect()};
+					Map<string, JSONValue> info = {"ping": client.call("ping"), "inspect": client.call("inspect")};
 					result = JSONValue.Object(info);
 				}
 				try {
-					client.quit();
+					client.call("quit");
 				} catch (IError ignored) {}
 			} finally {
 				client.close();

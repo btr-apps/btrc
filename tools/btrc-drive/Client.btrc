@@ -12,23 +12,18 @@ public const i32 CLIENT_MAX_TIMEOUT_MS = 600000;
 
 /// A connection to an app's `UIDriver`.
 public class DriverClient {
-	private UnixStream stream;
-	private i32 timeoutMsVal;
-	private i64 maxLineBytesVal;
+	@closes private const UnixStream stream;
+	private const i32 timeoutMs;
+	private const i64 maxLineBytes;
 	private i64 nextReqId = 1;
-	private bool closedFlag = false;
 
 	DriverClient(@closes UnixStream stream, i32 timeoutMs, i64 maxLineBytes) {
 		self.stream = stream;
-		self.timeoutMsVal = timeoutMs;
-		self.maxLineBytesVal = maxLineBytes;
+		self.timeoutMs = timeoutMs;
+		self.maxLineBytes = maxLineBytes;
 	}
 
-	~DriverClient() {
-		self.closeInternal();
-	}
-
-	/// Connects to a `UIDriver` socket at `sockPath` with bounded `timeoutMs` and `maxLineBytes`.
+	/// Connects to the app whose driver listens at `sockPath`. An answer may take `timeoutMs` and have `maxLineBytes`.
 	public static DriverClient connect(string sockPath, i32 timeoutMs = CLIENT_DEFAULT_TIMEOUT_MS, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
 		if (timeoutMs <= 0 || timeoutMs > CLIENT_MAX_TIMEOUT_MS) {
 			throw InvalidArgumentError(f"DriverClient timeoutMs must be in 1..{CLIENT_MAX_TIMEOUT_MS}");
@@ -40,38 +35,17 @@ public class DriverClient {
 		return DriverClient(s, timeoutMs, maxLineBytes);
 	}
 
-	/// Whether this client stream has been closed.
-	@inline @realtime public bool isClosed { get => self.closedFlag || self.stream.isClosed; }
-
-	/// Configured per-call RPC timeout in milliseconds.
-	@inline @realtime @range(min = 1) public i32 timeoutMs { get {
-		i32 v = self.timeoutMsVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	@noThrow private void closeInternal() {
-		if (!self.closedFlag) {
-			self.closedFlag = true;
-			self.stream.close();
-		}
-	}
-
-	/// Closes the underlying `UnixStream` cleanly (idempotent, `@closes`).
 	@closes @noThrow public void close() {
-		self.closeInternal();
-	}
-
-	private void ensureOpen() {
-		if (self.closedFlag || self.stream.isClosed) {
-			throw StateError("DriverClient is closed");
-		}
+		self.stream.close();
 	}
 
 	/// Sends one request of a client in the app's language, JSON-RPC 2.0 on one line, and returns the line that answers it.
 	public string forward(string request) {
-		self.ensureOpen();
+		if (self.stream.isClosed) {
+			throw StateError("DriverClient is closed");
+		}
 		self.stream.sendLine(request);
-		string? line = self.stream.recvLine(self.maxLineBytesVal, self.timeoutMsVal);
+		string? line = self.stream.recvLine(self.maxLineBytes, self.timeoutMs);
 		if (line == null) {
 			throw StateError("the app closed the connection without an answer");
 		}
@@ -114,8 +88,9 @@ public class DriverClient {
 		throw FormatError("what the app sent isn't an answer to the request");
 	}
 
-	/// Runs a tool of the app, which is one of the driver or a command of the app, and returns what it answers. Throws a
-	/// `StateError` with the app's reason when the app refused or failed.
+	/// Runs a tool of the app, which is one of the driver or a command of the app, and returns what it answers. Throws an
+	/// `InvalidArgumentError` when the app has no such tool or the tool doesn't take these arguments, and a `StateError` with the
+	/// app's reason when it failed.
 	public JSONValue call(string tool, Map<string, JSONValue>? arguments = null) {
 		i64 id = self.nextReqId;
 		self.nextReqId += 1;
@@ -123,7 +98,12 @@ public class DriverClient {
 		Map<string, JSONValue> answer = DriverClient.answerTo(JSONValue.Int(id), line);
 		Map<string, JSONValue>? refused = JSON.asObject(answer["error"]);
 		if (refused != null) {
-			throw StateError(f"'{tool}' failed ({JSON.asInt(refused["code"]) || 0}): {JSON.asString(refused["message"]) || "no reason given"}");
+			i64 number = JSON.asInt(refused["code"]) || 0;
+			string reason = f"'{tool}' failed ({number}): {JSON.asString(refused["message"]) || "no reason given"}";
+			if (number == i64(RPCError.InvalidArguments)) {
+				throw InvalidArgumentError(reason);
+			}
+			throw StateError(reason);
 		}
 		Map<string, JSONValue>? result = JSON.asObject(answer["result"]);
 		Vector<JSONValue>? content = result != null ? JSON.asArray(result["content"]) : null;
@@ -135,196 +115,5 @@ public class DriverClient {
 			throw StateError(f"'{tool}' failed: {text}");
 		}
 		return JSON.parse(text);
-	}
-
-	/// Pings the connected `UIDriver` and returns its live status object.
-	public JSONValue ping() {
-		return self.call("ping");
-	}
-
-	/// Inspects the full UI tree or a single node selected by `handle` or `tag`.
-	public JSONValue inspect(u64? handle = null, string? tag = null) {
-		Map<string, JSONValue> p = Map<string, JSONValue>();
-		if (handle != null) {
-			p["handle"] = JSONValue.Int(i64(handle));
-		}
-		if (tag != null) {
-			p["tag"] = JSONValue.Text(tag);
-		}
-		return self.call("inspect", p);
-	}
-
-	/// Dispatches a batch of synthetic UI event objects to the connected driver.
-	public JSONValue events(Vector<JSONValue> eventList) {
-		Map<string, JSONValue> p = {"events": JSONValue.Array(eventList)};
-		return self.call("events", p);
-	}
-
-	/// Captures the target framebuffer PNG, optionally writing it to `outPath`.
-	public JSONValue screenshot(string? outPath = null) {
-		Map<string, JSONValue> p = Map<string, JSONValue>();
-		if (outPath != null) {
-			p["path"] = JSONValue.Text(outPath);
-		}
-		return self.call("screenshot", p);
-	}
-
-	/// Synthesizes a pointer click at logical coordinates `(x, y)`.
-	public JSONValue click(f64 x, f64 y) {
-		if (!Math.isFinite(x) || !Math.isFinite(y)) {
-			throw InvalidArgumentError("click coordinates must be finite");
-		}
-		Map<string, JSONValue> p = {"x": JSONValue.Number(x), "y": JSONValue.Number(y)};
-		return self.call("click", p);
-	}
-
-	/// Synthesizes a pointer click at the center of node `handle`.
-	public JSONValue clickHandle(u64 handle) {
-		Map<string, JSONValue> p = {"handle": JSONValue.Int(i64(handle))};
-		return self.call("click", p);
-	}
-
-	/// Synthesizes a pointer click at the center of the node matching `tag`.
-	public JSONValue clickTag(string tag) {
-		Map<string, JSONValue> p = {"tag": JSONValue.Text(tag)};
-		return self.call("click", p);
-	}
-
-	/// Synthesizes a pointer drag from `(x0, y0)` to `(x1, y1)` across `steps` interpolated moves.
-	public JSONValue drag(f64 x0, f64 y0, f64 x1, f64 y1, i64 steps = DRIVER_DEFAULT_DRAG_STEPS) {
-		if (!Math.isFinite(x0) || !Math.isFinite(y0) || !Math.isFinite(x1) || !Math.isFinite(y1)) {
-			throw InvalidArgumentError("drag coordinates must be finite");
-		}
-		if (steps < 1 || steps > DRIVER_MAX_DRAG_STEPS) {
-			throw InvalidArgumentError(f"drag steps must be in 1..{DRIVER_MAX_DRAG_STEPS}");
-		}
-		Map<string, JSONValue> p = {"x0": JSONValue.Number(x0), "y0": JSONValue.Number(y0), "x1": JSONValue.Number(x1), "y1": JSONValue.Number(y1), "steps": JSONValue.Int(steps)};
-		return self.call("drag", p);
-	}
-
-	/// Sends a `TextInput` event with `text` to `handle`, `tag`, or the resolved text target.
-	public JSONValue textInput(string text, u64? handle = null, string? tag = null) {
-		Map<string, JSONValue> p = {"text": JSONValue.Text(text)};
-		if (handle != null) {
-			p["handle"] = JSONValue.Int(i64(handle));
-		}
-		if (tag != null) {
-			p["tag"] = JSONValue.Text(tag);
-		}
-		return self.call("textInput", p);
-	}
-
-	/// Dispatches a `KeyPress` shortcut chord such as `"Primary+Z"` or `"Tab"`.
-	public JSONValue keyPress(string chord) {
-		Map<string, JSONValue> p = {"chord": JSONValue.Text(chord)};
-		return self.call("keyPress", p);
-	}
-
-	/// Resizes the target logical viewport to `(width, height)`.
-	public JSONValue resize(f64 width, f64 height) {
-		if (!Math.isFinite(width) || !Math.isFinite(height)) {
-			throw InvalidArgumentError("resize dimensions must be finite");
-		}
-		Map<string, JSONValue> p = {"width": JSONValue.Number(width), "height": JSONValue.Number(height)};
-		return self.call("resize", p);
-	}
-
-	/// Sends a `Scroll` event by `(deltaX, deltaY)` to `handle`, `tag`, or the resolved viewport.
-	public JSONValue scroll(f64 deltaY, u64? handle = null, string? tag = null, f64 deltaX = 0.0) {
-		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY)) {
-			throw InvalidArgumentError("scroll deltas must be finite");
-		}
-		Map<string, JSONValue> p = {"deltaX": JSONValue.Number(deltaX), "deltaY": JSONValue.Number(deltaY)};
-		if (handle != null) {
-			p["handle"] = JSONValue.Int(i64(handle));
-		}
-		if (tag != null) {
-			p["tag"] = JSONValue.Text(tag);
-		}
-		return self.call("scroll", p);
-	}
-
-	/// Switches the target appearance theme (`"light"`, `"dark"`, or `"high_contrast"`).
-	public JSONValue setTheme(string mode) {
-		Map<string, JSONValue> p = {"mode": JSONValue.Text(mode)};
-		return self.call("setTheme", p);
-	}
-
-	/// Updates the target display backing scale factor (e.g. `1.0`, `2.0`).
-	public JSONValue setScale(f64 scale) {
-		if (!Math.isFinite(scale) || scale <= 0.0) {
-			throw InvalidArgumentError("backing scale must be finite and positive");
-		}
-		Map<string, JSONValue> p = {"scale": JSONValue.Number(scale)};
-		return self.call("setScale", p);
-	}
-
-	/// Sends a `SetSlider` event setting `value` on `handle`, `tag`, or the resolved slider target.
-	public JSONValue setSlider(f64 value, u64? handle = null, string? tag = null, bool commit = true) {
-		if (!Math.isFinite(value)) {
-			throw InvalidArgumentError("slider value must be finite");
-		}
-		Map<string, JSONValue> p = {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)};
-		if (handle != null) {
-			p["handle"] = JSONValue.Int(i64(handle));
-		}
-		if (tag != null) {
-			p["tag"] = JSONValue.Text(tag);
-		}
-		return self.call("setSlider", p);
-	}
-
-	/// Sends a `ToggleSwitch` event to `handle`, `tag`, or the resolved switch target (optionally targeting `checked`).
-	public JSONValue toggleSwitch(u64? handle = null, string? tag = null, bool? checked = null) {
-		Map<string, JSONValue> p = Map<string, JSONValue>();
-		if (handle != null) {
-			p["handle"] = JSONValue.Int(i64(handle));
-		}
-		if (tag != null) {
-			p["tag"] = JSONValue.Text(tag);
-		}
-		if (checked != null) {
-			p["checked"] = JSONValue.Bool(checked);
-		}
-		return self.call("toggleSwitch", p);
-	}
-
-	/// Runs the app's command `id`.
-	public JSONValue command(string id, JSONValue? arguments = null) {
-		Map<string, JSONValue>? values = JSON.asObject(arguments);
-		if (values == null && arguments != null && !JSON.isNull(arguments)) {
-			throw InvalidArgumentError("the arguments of a command must be a JSON object");
-		}
-		return self.call(id, values);
-	}
-
-	/// Undoes the latest command in the target application's command history.
-	public JSONValue undo() {
-		return self.call("undo");
-	}
-
-	/// Redoes the most recently undone command in the target application's command history.
-	public JSONValue redo() {
-		return self.call("redo");
-	}
-
-	/// Fetches live process metrics, frame telemetry, and watchdog status from the driver.
-	public JSONValue telemetry() {
-		return self.call("telemetry");
-	}
-
-	/// Runs a live `LayoutAudit` pass against the connected UI tree.
-	public JSONValue layoutAudit() {
-		return self.call("layoutAudit");
-	}
-
-	/// Evaluates registered application goals against live metrics.
-	public JSONValue goals() {
-		return self.call("goals");
-	}
-
-	/// Requests clean shutdown of the connected driver and application.
-	public JSONValue quit() {
-		return self.call("quit");
 	}
 }

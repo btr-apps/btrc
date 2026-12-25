@@ -87,9 +87,11 @@ void main() {
 		Command count = session.commands.action("note.count", "Count", () => { counting = notes.count(); });
 		View button = UI.button(open);
 		View second = UI.button(count);
+		State<bool> hasPrinter = State(false);
+		View print = UI.button(session.commands.action("note.print", "Print", () => { Console.print("prints"); }, isEnabled = () => hasPrinter.value));
 		View text = UI.label(notes.text.value);
 		View list = UI.items<i64>(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
-		UI.window("Notes", 300, 200).body(UI.column([button, second, text, list.grow()])).mount(session.host);
+		UI.window("Notes", 300, 200).body(UI.column([button, second, print, text, list.grow()])).mount(session.host);
 		session.sync();
 		session.host.dispatchClick(button.handle);
 		Console.print(f"at once: {notes.most} '{notes.text.peek()}' {notes.text.isRunning}");
@@ -98,6 +100,13 @@ void main() {
 		Console.print(f"then: {session.tree.textOf(text.handle)} {notes.text.error}");
 		session.host.dispatchClick(second.handle);
 		while (!counting.isDone) { MainThread.waitForValues(1000000000); }
+		// A button can be used while its command can run.
+		for isReady in [false, true] {
+			hasPrinter.value = isReady;
+			session.sync();
+			Console.print(f"enabled {session.tree.isEnabled(print.handle)}");
+			session.host.dispatchClick(print.handle);
+		}
 	} finally { session.close(); }
 }
 """
@@ -148,7 +157,8 @@ class Handlers(test_stdlib_ui.UiProgram):
 
     def test_a_click_changes_states_and_begins_work(self):
         self.assertEqual(self._run_ui_prog(SCREEN), [
-            "opens lakes.txt, [6, 4]", "at once: 6 '' true", "then: Lakes and rivers ", "counts a folder"])
+            "opens lakes.txt, [6, 4]", "at once: 6 '' true", "then: Lakes and rivers ", "counts a folder",
+            "enabled false", "enabled true", "prints"])
 
     def test_a_command_of_a_program_without_a_window_may_wait(self):
         self.assertEqual(self._run_ui_prog(TOOL), ["from a tool"])
