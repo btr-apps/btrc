@@ -163,9 +163,8 @@ class Groups:
             if other := self.group(has) - self.own:
                 raise CheckError(word, exclusive.CODE, f"{exclusive.MARK} says that only the caller has the result, "
                                                        f"and {self.named(other)} leads to it too")
-        if self.handed or self.lent:
-            flow = exclusive.Handover(self.checker, self)
-            flow.stmts(code, {}, nodes[0].word) if isinstance(code, list) else flow.run(code)
+        for read in [None] * bool(self.handed or self.lent) + exclusive.taken(self.checker, nodes):
+            exclusive.Handover(self, read).follow(code, nodes[0].word)
 
     def present(self, type: str | None) -> str:
         return present(self.language, type)

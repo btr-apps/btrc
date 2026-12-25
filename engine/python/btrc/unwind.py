@@ -445,6 +445,7 @@ class Control(TypeWriter):
             lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
                      else [self.release(local) for local in reversed(self.scopes[-1])])
             if feature.annotation("constructor") is not None:
+                self.scopes = self.scopes[:-1]  # what comes next, as a default value, is a function of its own
                 for p, old in self.saved_emitted.items():
                     p.emitted = old
                     self.boxed_active.discard(p)

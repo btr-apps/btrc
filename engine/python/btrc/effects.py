@@ -139,7 +139,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     weak_effs = checker.language.weak_effects
     ends, results, moved = releases.lasts(checker, declaration)
     alone = own["exclusive_params"] and [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]]
-    checker.owned = [each for each in alone if types[each.type].reference_counted]
+    checker.owned, checker.taken = [each for each in alone if types[each.type].reference_counted], set()
     ends.setdefault(inner, []).extend(one for each in checker.owned for one in releases.objects(types, each.type))
 
     def target(module: str, label: str, n: int, arguments: Iterable[str], caught: bool = False) -> tuple:

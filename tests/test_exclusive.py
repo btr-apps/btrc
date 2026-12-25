@@ -49,6 +49,18 @@ class Made {
 }
 i64 sum(i64 a, i64 b) { return a + b; }
 i64 fail() { throw InvalidArgumentError("failed"); }
+void end(@exclusive Sealed sealed) { Console.print(sealed.length()); }
+void leave(AtomicSlot<Sealed> back, Slot<Sealed> left, @exclusive Sealed plan) {
+	if (back.isEmpty) {
+		back.tryPut(plan);
+		back.tryTake();
+		Console.print("taken");
+	} else {
+		left.put(plan);
+		left.take();
+		Console.print("left");
+	}
+}
 void drop(AtomicSlot<Item> slot) {
 	VoidTask task = spawn(() => {
 		Console.print("other takes it");
@@ -149,6 +161,14 @@ class Shelf {
 		AtomicSlot<Page> other = AtomicSlot<Page>();
 		Page page = Page();
 		self.lengthOf(() => page.text.length, other.tryPut(page));
+	}
+	void wrongInCode() {
+		Function<void(AtomicSlot<Page>)> code = (AtomicSlot<Page> slot) => {
+			Page page = Page();
+			slot.tryPut(page);
+			page.fill();
+		};
+		code(AtomicSlot<Page>());
 	}
 	@exclusive Page wrongKept() { return self.last; }
 	@exclusive Page wrongBoth() {
@@ -531,6 +551,31 @@ class Exclusive(Programs):
             if (slot.take() == null) { slot.put(last); } else { slot.put(last); }
             slot.take();
             Console.print("branch");
+            Console.print("end");""", before=ENDING)
+
+    def test_an_object_ends_on_every_way_through_a_function(self):
+        self.prints(["ended", "taken", "ended", "left", "4", "ended", "round", "4", "ended", "round", "4", "ended", "caught",
+                     "4", "ended", "closure", "4", "used", "4", "end", "ended", "ended"], """
+            AtomicSlot<Sealed> back = AtomicSlot<Sealed>();
+            Slot<Sealed> left = Slot<Sealed>();
+            leave(back, left, Sealed());
+            back.tryPut(Sealed());
+            leave(back, left, Sealed());
+            for (i64 at = 0; at < 2; at += 1) {
+                Sealed one = Sealed();
+                end(one);
+                Console.print("round");
+            }
+            Sealed thrown = Sealed();
+            try { end(thrown); throw InvalidArgumentError("late"); } catch (IError error) { Console.print("caught"); }
+            Function<void(bool)> code = (bool yes) => {
+                Sealed own = Sealed();
+                if (yes) { end(own); Console.print("closure"); } else { end(own); }
+            };
+            code(true);
+            Sealed used = Sealed();
+            if (left.isEmpty) { end(used); Console.print("used"); }
+            Console.print(used.length());
             Console.print("end");""", before=ENDING)
 
     def test_a_field_and_what_a_postcondition_reads_stay(self):

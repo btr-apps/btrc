@@ -271,8 +271,7 @@ class Writer(Control):
                 return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
             if core.feature.kind != VALUE:
                 self.defer_locals = not core.feature.scoped and any(p.takes == "value" for p in core.feature.parameters)
-            if core.feature.scoped and self.scopes or core.feature.annotation("constructor") is not None and any(
-                    p.boxed or p in self.owned for p in self.fn_params):
+            if core.feature.scoped and self.scopes or core.feature.annotation("constructor") is not None:
                 self.scopes = [*self.scopes, []]
             gave, text = len(self.gave), template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
             given = exclusive.let_go(self, core, gave)

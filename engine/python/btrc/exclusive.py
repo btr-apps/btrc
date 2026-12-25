@@ -65,20 +65,17 @@ def handed(node: Core) -> list[Core]:
     return [each for at, each in enumerate(given) if at in places]
 
 
-def taken(checker, declaration: Core) -> set[Core]:
-    """The reads that take the object out of a variable: an argument that a call takes over, and what stores a parameter
-    that the function took over itself. Nothing uses the variable after that: E0148 sees to it for an object that other
-    code could change, and otherwise it's the last use. What a postcondition reads stays."""
-    nodes = every(declaration)
-    after = every([each for node in nodes if node.feature.contract == "postcondition" for _, each in operands(node)])
-    last = {each: node for node in nodes + after for each in node.values if isinstance(each, Local)}
-    kept = {each for node in nodes for each in (
-        every(node) if node.feature.loops else (node.closure or {}).get("captures", ()))}  # used again, or by a closure
+def taken(checker, nodes: list[Core]) -> list[Core]:
+    """The reads that take the object out of a variable, if nothing reads it again on any way from there: an argument
+    that a call takes over, and what stores a parameter that the function took over itself. What a postcondition reads
+    stays, and what a closure has too, unless E0148 sees to it that the closure isn't used any more."""
+    stay = {each for node in nodes if node.feature.contract == "postcondition" for one in every(node)
+            for each in one.values if isinstance(each, Local)}
+    held = {each.source or each for node in nodes for each in (node.closure or {}).get("captures", ())}
     given = [(read(each), True) for node in nodes for each in handed(node)] + [
         (read(node.values[at]), False) for node in nodes for _, at in node.feature.assigns if at is not None]
-    return {each for each, over in given if (local := variable(each)) and last[local] not in after and (
-        over and sharing.shares(checker, local.type)
-        or (over or local in checker.owned) and last[local] is each and kept.isdisjoint([local, each]))}
+    return [each for each, over in given if (local := variable(each)) and local not in stay and (
+        over or local in checker.owned) and (local not in held or over and sharing.shares(checker, local.type))]
 
 
 def let_go(writer, core: Core, first: int) -> bool:
@@ -97,16 +94,24 @@ def let_go(writer, core: Core, first: int) -> bool:
 class Handover(ClosesFlow):
     """Where a variable leads to an object that was handed over, or that belongs to a guard which was used for something
     else since, or has ended. A variable is CLOSED from there on until it is assigned again, and a guard is from where
-    other code can have it: what it gives then lasts for one expression."""
+    other code can have it: what it gives then lasts for one expression. For one `read`, which takes the object out of
+    its variable, it finds whether something can read that `again`, and is None if the code doesn't get to it."""
 
-    def __init__(self, checker, groups):
-        super().__init__(checker, [], lambda _, name: (groups.shares(name) or self.is_guard(name), False), "")
-        self.groups, self.handed = groups, set().union(*groups.handed.values())
+    def __init__(self, groups, read: Core | None):
+        super().__init__(groups.checker, [], lambda _, name: (
+            read is not None or groups.shares(name) or self.is_guard(name), False), "")
+        self.groups, self.handed, self.read, self.again = groups, set().union(*groups.handed.values()), read, None
         self.why: dict[Local, str] = {}
         self.lent: dict[Local, set[Local]] = {}  # what each guard gave
         self.brief: dict[Local, str] = {}  # what is over with the expression that runs, and why
         self.over: dict[Local, str] = {}  # the same for the expression before
         self.depth = 0
+
+    def follow(self, code: Core | list, word: Word) -> None:
+        if isinstance(code, list) or not self.run(code):
+            self.stmts(code if isinstance(code, list) else [code], {}, word)
+        if self.again is False:
+            self.checker.taken.add(self.read)
 
     def is_guard(self, name: str | None) -> bool:
         return bool(name) and any(each.get("exclusive") == "self" for each in functions(
@@ -120,7 +125,9 @@ class Handover(ClosesFlow):
 
     def check_alive(self, env: dict[Local, int], loc: Local, word: Word) -> None:
         if env.get(loc) == CLOSED and not self.is_guard(loc.type):
-            raise CheckError(word, CODE, f"{f"'{loc.text}'" if loc.token >= 0 else 'this'} {self.why[loc]}")
+            self.again = True
+            if self.read is None:
+                raise CheckError(word, CODE, f"{f"'{loc.text}'" if loc.token >= 0 else 'this'} {self.why[loc]}")
 
     def end(self, env: dict[Local, int], gone: set[Local], why: str) -> None:
         for each in self.groups.group(gone):
@@ -189,6 +196,8 @@ class Handover(ClosesFlow):
             for each, why in self.brief.items():
                 self.end(env, {each}, why)
             self.over, self.brief = self.brief, {}
+        if node is self.read:
+            env[variable(node)], self.again = CLOSED, bool(self.again)
         return ABSENT if absent else STORED
 
     def eval_init(self, init: Core, env: dict[Local, int]) -> int:
@@ -198,6 +207,15 @@ class Handover(ClosesFlow):
             self.used(env, guard, True)
             return CLOSED
         return STORED
+
+    def stmts(self, items: list, env: dict[Local, int] | None, word: Word) -> dict[Local, int] | None:
+        """What the caller gives, or a pattern or a handler before a block, is there from the start of the block."""
+        inside = every(items)
+        new = {each for node in inside for each in node.values if isinstance(each, Local)} - {
+            *(env or ()), *(each for node in inside for each in declared(node))}
+        after = None if env is None else super().stmts(items, env | {
+            each: STORED for each in new if not self.is_guard(each.type)}, word)
+        return after and self.within(after, env)
 
     def stmt(self, node: Core, env: dict[Local, int], owned: list[Local]) -> dict[Local, int] | None:
         self.over = {}
