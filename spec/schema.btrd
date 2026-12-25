@@ -23,6 +23,7 @@
 //! type-parameterized helper used across variadic type arguments) carries code of the target's own
 //! that its templates share: see @emit. This file declares every `annotation` and the built-in
 //! `node`s, except the annotations of a target's file, which are in spec/schema/targets.btrd.
+//! spec/schema/features.toml says what a feature has to have for each annotation.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
 //!
@@ -121,8 +122,8 @@ annotation extern;
 annotation surface;
 
 /// On a `convention` declaration: selects the foreign declaration reader (`c` for C/ObjC/SAL
-/// headers, `java` for JVM class/jar archives, `webidl` for Web IDL). Inherited via `@extends`.
-@on(convention) @takes(1) @words(c, java, webidl)
+/// headers, `java` for JVM class/jar archives, `idl` for Web IDL). Inherited via `@extends`.
+@on(convention) @takes(1) @words(c, java, idl)
 annotation reader;
 
 /// On a `syntax` declaration inside a convention file: lexical keywords, attributes, or tokens
