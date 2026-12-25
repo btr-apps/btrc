@@ -292,6 +292,26 @@ class SubPipe extends Pipe {
                           "Console.print(a.tag());", before=FENCE)
         self.reports_code("E0141", "var a = openFence(1);", "var b = a;", "b.close();", "a.close();", before=FENCE)
 
+    def test_a_destructor_closes_its_own_object_once(self):
+        port = """
+class Port {
+	private bool isOpen = true;
+	public Port() {}
+	~Port() { BODY }
+	@noThrow public void check() { Console.print("check"); }
+	@closes @noThrow public void close() {
+		if (self.isOpen) { Console.print("closed"); }
+		self.isOpen = false;
+	}
+}
+"""
+        lines = "Port port = Port();", "port.close();", 'Console.print("end");'
+        self.prints(["closed", "end", "check"], *lines, before=port.replace("BODY", "self.check(); self.close();"))
+        for body in ("self.close(); self.check();", "self.close(); self.isOpen = true;", "self.close(); self.close();",
+                     "if (self.isOpen) { self.close(); } self.close();"):
+            with self.subTest(body):
+                self.reports_code("E0141", *lines, before=port.replace("BODY", body), contains="'self' was already closed")
+
     def test_a_class_closes_the_file_in_its_field(self):
         log = """import Library.System.File;
 
