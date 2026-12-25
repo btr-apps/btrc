@@ -1,4 +1,4 @@
-//! Locale: portable BCP-47 locale tag normalization.
+//! Locale: writes the name of a language and region in its usual form: `EN_us` becomes `en-US`.
 
 import Library.Core.Bytes.ASCII;
 import Library.Core.MemoryRange;

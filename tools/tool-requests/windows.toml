@@ -1,0 +1,3 @@
+_read = "int _read(int fd, void *buffer, unsigned int count);"
+_write = "int _write(int fd, const void *buffer, unsigned int count);"
+_setmode = "int _setmode(int fd, int mode);"

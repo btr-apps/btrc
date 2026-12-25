@@ -69,24 +69,24 @@ class JpegTransform {
 		return out;
 	}
 
-	/// Transforms the 64 coefficients from `at` on into the samples from `to` on, in rows that are `stride` apart. If it `isFlat`,
-	/// all but the first are 0.
-	@send void inverse(MemoryRange<i16> coeffs, i64 at, bool isFlat, MemoryRange<u8> out, i64 to, i64 stride) {
+	/// Transforms the 64 coefficients of a block into the samples at the start of `out`, in rows that are `stride` apart. If it
+	/// `isFlat`, all but the first are 0.
+	@send void inverse(MemoryRange<i16> coeffs, bool isFlat, MemoryRange<u8> out, i64 stride) {
 		i64 width = self.width;
 		i64 height = self.height;
-		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || width < 0 || width > JPEG_BLOCK_DIM || height < 1 || height > JPEG_BLOCK_DIM || stride < width || stride > JPEG_MAX_SIDE * 2 || to < 0 || to > out.length - (height - 1) * stride - width) {
-			throw IndexError(at, coeffs.length);
+		if (width < 0 || width > JPEG_BLOCK_DIM || height < 1 || height > JPEG_BLOCK_DIM || stride < width || stride > JPEG_MAX_SIDE * 2 || (height - 1) * stride + width > out.length) {
+			throw IndexError((height - 1) * stride + width - 1, out.length);
 		}
 		if (isFlat) {
-			u8 flat = jpegClamp(((i32(coeffs[at]) * self.quant[0] + 4) >> 3) + JPEG_SAMPLE_CENTER);
+			u8 flat = jpegClamp(((i32(coeffs[0]) * self.quant[0] + 4) >> 3) + JPEG_SAMPLE_CENTER);
 			for (i64 y = 0; y < height; y += 1) {
 				for (i64 x = 0; x < width; x += 1) {
-					out[to + y * stride + x] = flat;
+					out[y * stride + x] = flat;
 				}
 			}
 			return;
 		}
-		self.dequantize(coeffs, at);
+		self.dequantize(coeffs);
 		if (width == JPEG_BLOCK_DIM && height == JPEG_BLOCK_DIM) {
 			JpegTransform.pass(self.work, JPEG_FIRST_SHIFT);
 			JpegTransform.turn(self.work, self.turned);
@@ -105,19 +105,19 @@ class JpegTransform {
 		}
 		for (i64 y = 0; y < height; y += 1) {
 			for (i64 x = 0; x < width; x += 1) {
-				out[to + y * stride + x] = u8(work[y * JPEG_BLOCK_DIM + x]);
+				out[y * stride + x] = u8(work[y * JPEG_BLOCK_DIM + x]);
 			}
 		}
 	}
 
-	@send private void dequantize(MemoryRange<i16> coeffs, i64 at) {
+	@send private void dequantize(MemoryRange<i16> coeffs) {
 		MemoryRange<i32> quant = self.quant;
 		MemoryRange<i32> work = self.work;
-		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || quant.length < JPEG_BLOCK_SIZE || work.length < JPEG_BLOCK_SIZE) {
-			throw IndexError(at, coeffs.length);
+		if (coeffs.length < JPEG_BLOCK_SIZE || quant.length < JPEG_BLOCK_SIZE || work.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(JPEG_BLOCK_SIZE - 1, coeffs.length);
 		}
 		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-			work[i] = i32(coeffs[at + i]) * quant[i];
+			work[i] = i32(coeffs[i]) * quant[i];
 		}
 	}
 

@@ -296,6 +296,35 @@ i64 moved(i64 a, i64 b) {
 """)
 
 
+    def test_a_remainder_a_part_and_a_mask(self):
+        self.proves(["2", "5", "3", "3", "3"],
+                    ["ring(range(5), 7)", "after(range(5), 6)", "masked(range(4), 7)", "middle(range(6), 1, 5)",
+                     "unsigned(range(8), 11)"], """
+i32 ring(MemoryRange<i32> r, i64 i) {
+    if (r.length < 1 || i < 0) { return -1; }
+    return r[i % r.length];
+}
+i32 after(MemoryRange<i32> r, i64 i) {
+    i64 n = r.length;
+    if (n < 1 || i < 0) { return -1; }
+    i64 at = i % n;
+    return at + 1 < n ? r[at] + r[(at + 3) % n] : r[at];
+}
+i32 masked(MemoryRange<i32> r, i64 i) {
+    i64 n = r.length;
+    if (n < 1) { return -1; }
+    return r[i & (n - 1)];
+}
+i32 middle(MemoryRange<i32> r, i64 low, i64 high) {
+    if (low < 0 || high >= r.length || low > high) { return -1; }
+    return r[low + (high - low) / 2];
+}
+i32 unsigned(MemoryRange<i32> r, u64 hash) {
+    if (r.length < 8) { return -1; }
+    return r[i64(hash % 8)];
+}
+""")
+
     def test_a_named_constant(self):
         self.proves(["2016", "2016", "1953"], ["named(range(64))", "renamed(range(64))", "fromConstant(range(64))"], """
 const i64 SIZE = 64;
@@ -363,6 +392,45 @@ i32 joined(MemoryRange<i32> r, i64 i) {
     if (i > 7) { at = i; } else { at = 7; }
     if (at < 7) { return -1; }
     return r[at];
+}
+""")
+
+    def test_a_remainder_a_part_and_a_mask(self):
+        self.keeps(["negative(range(4), -3)", "larger(range(4), 4)", "changed(range(4), 9)", "empty(range(0), 3)",
+                    "part(range(4), 9)", "own(7, 0)", "attempted(7, 0)"], """
+i32 negative(MemoryRange<i32> r, i64 i) {
+    if (r.length < 4) { return -1; }
+    return r[i % 4];
+}
+i32 larger(MemoryRange<i32> r, i64 i) {
+    if (r.length < 4 || i < 0) { return -1; }
+    return r[i % 5];
+}
+i32 changed(MemoryRange<i32> r, i64 i) {
+    i64 n = r.length;
+    if (n < 1 || i < 0) { return -1; }
+    n += 1;
+    return r[i % n];
+}
+i32 empty(MemoryRange<i32> r, i64 i) {
+    i64 n = r.length;
+    return r[i & (n - 1)];
+}
+i32 part(MemoryRange<i32> r, i64 i) {
+    if (i < 0) { return -1; }
+    return r[i / 2];
+}
+i64 own(i64 a, i64 n) {
+    if (a < 0 || n < 0) { return 0; }
+    i64 sum = 0;
+    for (i64 i = 0; i < 3; i += 1) { sum += a % n; }
+    return sum;
+}
+i64 attempted(i64 a, i64 n) {
+    if (a < 0 || n < 0) { return 0; }
+    i64 rest = 0;
+    try { rest = a % n; } catch (IError e) { rest = 1; }
+    return rest + a / n;
 }
 """)
 
