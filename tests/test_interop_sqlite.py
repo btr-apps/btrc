@@ -42,6 +42,7 @@ static inline void lib_log(void (*said)(void *ctx, int code, const char *text), 
 }
 """
 FACTS = (
+    'symbols = ["lib_open", "lib_forget", "lib_length"]\n'
     'error-text = ["lib_message", "lib_text"]\ninfallible = ["lib_length"]\n'
     '[native.bindings.errors]\nint = "nonZero"\n'
     '[native.bindings.resources]\nDatabase = { types = ["lib_db"], release = "lib_close" }\n'
@@ -65,28 +66,24 @@ PRINT_ROW = (
 class LikeSqlite(Interop):
     """The same shapes in a header of the test, so that it runs on each system."""
 
-    @staticmethod
-    def symbols(names: str) -> str:
-        return f"symbols = [{', '.join(f'{chr(34)}{name}{chr(34)}' for name in names.split())}]\n"
-
     def test_a_callback_takes_rows_of_text(self):
         self.prints(["2: name note one null", "2: name note zwei é note", "2: name note", "close"],
-                    self.symbols("lib_open") + FACTS, HEADER,
+                    FACTS, HEADER,
                     f'void main() {{\n\tDatabase? db = lib_open("notes");\n{PRINT_ROW}'
                     '\tif (db != null) {\n\t\tlib_exec(row, db, "select");\n\t}\n}\n')
 
     def test_a_callback_takes_a_text(self):
-        self.prints(["7 seven", "8 none"], self.symbols("") + FACTS, HEADER,
+        self.prints(["7 seven", "8 none"], FACTS, HEADER,
                     'void main() {\n\tlib_log(Log((i32 code, string? text) => Console.print(f"{code} {text || "none"}")));\n}\n')
 
     def test_the_length_of_a_text_is_its_own(self):
-        self.prints(["7", "0"], self.symbols("lib_length") + FACTS, HEADER,
+        self.prints(["7", "0"], FACTS, HEADER,
                     'void main() {\n\tConsole.print(lib_length("zwei é"));\n\tConsole.print(lib_length(""));\n}\n')
 
     def test_an_error_has_the_text_of_the_library(self):
         self.prints(["lib_exec: no such table: notes (code 1)", "lib_exec: an error of the library (code 1)", "close",
                      "lib_open: unable to open the file (code 14)"],
-                    self.symbols("lib_open lib_forget") + FACTS, HEADER,
+                    FACTS, HEADER,
                     f'void run(Database db) {{\n{PRINT_ROW}'
                     '\ttry {\n\t\tlib_exec(row, db, "bad");\n\t} catch (PlatformError error) {\n'
                     '\t\tConsole.print(error.message());\n\t}\n}\n\n'
@@ -99,11 +96,13 @@ class LikeSqlite(Interop):
         for message, facts in (
                 ("'values' needs a 'length', the parameter with the number of texts", FACTS.replace(
                     'c-type = "char **", length = "count" },\n\t{ name = "names"', 'c-type = "char **" },\n\t{ name = "names"')),
-                ("'values' with role = 'texts' has the C type 'char *'", FACTS.replace(
-                    '"values", role = "texts", c-type = "char **"', '"values", role = "texts", c-type = "char *"')),
+                ("'values' with role = 'text' has the C type 'char **'", FACTS.replace(
+                    '"values", role = "texts"', '"values", role = "text"')),
+                ("'row' of 'lib_exec' takes (void *, int, char **, char **), not (void *, int, char *, char **)",
+                 FACTS.replace('"values", role = "texts", c-type = "char **"', '"values", role = "texts", c-type = "char *"')),
                 ("'lib_length' in 'error-text' gives no text", FACTS.replace('["lib_message"', '["lib_length"'))):
             with self.subTest(message=message):
-                self.refuses(message, self.symbols("lib_open lib_length") + facts, HEADER)
+                self.refuses(message, facts, HEADER)
 
 
 class Sqlite(Interop):
