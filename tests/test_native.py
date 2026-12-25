@@ -80,7 +80,8 @@ class Native(Case):
         # Storage shortens by calling the one instance of Memory.destroy for this element type.
         storage = workspace.c("Library.Core.Memory.Storage", instances=True)
         destroy = "Library__Core__Memory__Memory__Memory__destroy__1__Gallery__Program__Note__0"
-        self.assertRegex(storage, rf"{destroy}\(self->start \+ length(?:__\d+)?, ending\);")
+        self.assertRegex(storage, rf"{destroy}\(\(\(Gallery__Program__Note \* \*\)btrc__offset__\(self->start, "
+                                  r"length(?:__\d+)?, sizeof\(Gallery__Program__Note \*\)\)\), ending\);")
         self.assertEqual(sum(line.startswith(f"void {destroy}(") and line.endswith(" {")
                              for line in memory.splitlines()), 1)
 

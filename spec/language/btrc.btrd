@@ -218,6 +218,7 @@ T omittedArgument<T>(Function<T> owner, Number index);
 /// ```
 ///
 /// Arrays and structs of numbers and texts can be constants too. All of it is in the program, so reading one makes nothing.
+/// The value can have other constants in it, in any order, but not the constant itself.
 @irreducible("const type name = value;")
 Declaration constant<T>(Type<T> type, @declares @immutable Variable<T> name, T value);
 
