@@ -88,13 +88,12 @@ class ClosesFlow:
             each for each in reversed(self.loops) if each["loop"])
         outer = next((each for each in reversed(self.handlers) if kind == "err" or each["fin"] and (
             loop is None or each["loops"] > loop["depth"])), None)
-        if outer is not None:
-            outer[kind].append((dict(env), word))
-        elif loop is not None:
-            self.ensure_closed(env, [each for each in env if each not in loop["outer"]], word, " before leaving")
-            loop[kind].append(self.within(env, loop["outer"]))
-        else:
-            self.ensure_closed(env, [*env], word, " if an error occurs" if kind == "err" else " before exiting")
+        env, frame = dict(env), outer or loop or {"outer": ()}  # what ends on this way out goes on where the code does
+        self.ensure_closed(env, [each for each in env if each not in frame["outer"]], word, " if an error occurs" if (
+            kind == "err") else " before exiting" if loop is None else " before leaving")
+        if frame is outer or loop:
+            env = self.within(env, frame["outer"])
+            frame[kind].append((env, word) if frame is outer else env)
 
     def apply_truth(self, env: dict[Local, int], cond: Core, truth: bool) -> dict[Local, int]:
         null = self.checker.facts(cond, truth, True)
@@ -205,16 +204,11 @@ class ClosesFlow:
     def handles(self, node: Core, env: dict[Local, int]) -> dict[Local, int] | None:
         _, g_idx, h_idx, c_idx = node.feature.handles
         handlers, cleanup = node.values[h_idx], node.values[c_idx] or []
-        outer = set(env)
         frame = {"err": [], "ret": [], "brk": [], "cont": [], "fin": bool(cleanup), "loops": len(self.loops),
-                 "outer": outer}
+                 "outer": set(env)}
         self.handlers.append(frame)
         norm = self.stmt(node.values[g_idx], dict(env), [])
-        caught = []
-        for e, w in frame["err"]:
-            self.ensure_closed(e, [k for k in e if k not in outer], w, " if an error occurs")
-            caught.append((self.within(e, outer), w))
-        frame["err"].clear()
+        caught, frame["err"] = frame["err"], []
         outs = [norm]
         if handlers:
             c_in = self.join([e for e, _ in caught]) if caught else dict(env)

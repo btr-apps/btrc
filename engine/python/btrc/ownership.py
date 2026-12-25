@@ -23,15 +23,15 @@ def closes_label(language) -> str:
 
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
-    """Verifies `@closes` function and parameter agreement on overrides and interface impls (`E0141`)."""
-    tag = closes_label(language)
-    if bool(own.get("closes")) != bool(base.get("closes")):
-        msg = (f"'{word.text}' must keep '{tag}' from '{base_word}'" if base.get("closes")
-               else f"'{word.text}' adds '{tag}', which '{base_word}' doesn't have")
-        raise CheckError(word, "E0141", msg)
-    if list(own.get("closes_params", ())) != list(base.get("closes_params", ())):
-        raise CheckError(word, "E0141", f"'{word.text}' must match '{tag}' parameters of '{base_word}'")
-    exclusive.check_override(word, own, base, base_word)
+    """A method that replaces another one says `@closes` (`E0141`) where that one does. It gives what that one gives with
+    `@exclusive` (`E0148`), and takes nothing over that it doesn't."""
+    for key, code, tag in ("closes", "E0141", f"'{closes_label(language)}'"), ("exclusive", exclusive.CODE, exclusive.MARK):
+        for name, where in (key, ""), (f"{key}_params", " on a parameter"):
+            mine, theirs = ({*has} if isinstance(has := each.get(name) or [], list) else {has} for each in (own, base))
+            if theirs - mine and (key == "closes" or not where):
+                raise CheckError(word, code, f"'{word.text}' must keep {tag}{where}, from '{base_word}'")
+            if mine - theirs and (key == "closes" or where):
+                raise CheckError(word, code, f"'{word.text}' adds {tag}{where}, which '{base_word}' doesn't have")
 
 
 def unwrap_opt(checker, type_name: str, word: Word) -> str | None:

@@ -53,9 +53,6 @@ class Tasks(ClosesFlow):
             after.update((local, state) for local, state in (each or {}).items() if local in self.left.values())
         return after
 
-    def emit_exit(self, kind: str, env: dict[Local, int], word: Word) -> None:
-        super().emit_exit(kind, dict(env), word)  # what is left on this way out isn't left where the code goes on
-
     def closes(self, function: dict, receiver) -> bool:
         return isinstance(receiver, Core | Local) and self.has(receiver.type) and bool(function.get("effects"))
 
