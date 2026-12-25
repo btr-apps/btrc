@@ -62,7 +62,6 @@ import Library.System.ProcessMetrics;
 import Library.System.Signal;
 import Library.Core.Concurrency.BlockingQueue;
 import Library.System.Terminal;
-import Library.System.TerminalTable;
 
 void main() {
 	i64 mono = Clock.monotonicNanos();
@@ -86,7 +85,7 @@ void main() {
 	Env.unset("BTRC_WIN_TEST");
 	string host = Env.hostName();
 	i64 page = Env.pageSize();
-	PlatformInfo plat = Env.platform();
+	PlatformInfo plat = PlatformInfo.current();
 	string cfg = ApplicationDirectories.configDir("btrc", TargetOS.Windows, {"APPDATA": "C:\\\\App"});
 
 	File f = File.create("C:\\\\temp\\\\demo.txt");
@@ -112,7 +111,7 @@ void main() {
 	Directory.setCurrent(cwd);
 	Directory.remove("C:\\\\temp\\\\sub\\\\leaf");
 
-	MappedFile mf = MappedFile.openReadOnly("C:\\\\temp\\\\demo.txt");
+	MappedFile mf = MappedFile.openRead("C:\\\\temp\\\\demo.txt");
 	try {
 		MemoryRange<u8> sl = mf.readSlice(0, 0);
 		Console.print(sl.length);
@@ -251,7 +250,6 @@ import Library.System.ProcessMetrics;
 import Library.Core.Concurrency.BlockingQueue;
 import Library.System.ShellWords;
 import Library.System.Terminal;
-import Library.System.TerminalTable;
 
 bool isUnsupported(Function<void()> action) {
 	try {
@@ -295,7 +293,7 @@ void main() {
 	bool batteryOk = batteryPercent(0.0) == 0 && batteryPercent(0.505) == 51 && batteryPercent(1.0) == 100
 		&& batteryPercent(Math.nan()) == null && batteryPercent(-0.5) == null && batteryPercent(1.5) == null;
 
-	PlatformInfo plat = Env.platform();
+	PlatformInfo plat = PlatformInfo.current();
 	i64 page = Env.pageSize();
 	string? ua = Env.get("USER_AGENT") || Env.get("LANG") || Env.get("HARDWARE_CONCURRENCY");
 	bool envSetUnsupported = false;
@@ -343,7 +341,7 @@ void main() {
 
 	bool mmapUnsupported = false;
 	try {
-		MappedFile mf = MappedFile.openReadOnly("demo.bin");
+		MappedFile mf = MappedFile.openRead("demo.bin");
 		mf.close();
 	} catch (PlatformError e) {
 		mmapUnsupported = e.kind == ErrorKind.Unsupported;
@@ -428,7 +426,7 @@ void main() {
 		File.writeText(dataPath, "0123456789abcdef");
 		File.writeText(emptyPath, "");
 
-		MappedFile mf = MappedFile.openReadOnly(dataPath);
+		MappedFile mf = MappedFile.openRead(dataPath);
 		bool lenOk = false;
 		bool byteOk = false;
 		bool sliceOk = false;
@@ -461,7 +459,7 @@ void main() {
 			mf.close();
 		}
 
-		MappedFile emptyMf = MappedFile.openReadOnly(emptyPath);
+		MappedFile emptyMf = MappedFile.openRead(emptyPath);
 		bool emptyOk = false;
 		try {
 			emptyOk = emptyMf.length == 0 && emptyMf.readSlice(0, 0).length == 0;
@@ -471,7 +469,7 @@ void main() {
 
 		bool dirErrOk = false;
 		try {
-			MappedFile bad = MappedFile.openReadOnly(dir);
+			MappedFile bad = MappedFile.openRead(dir);
 			bad.close();
 		} catch (PlatformError e) {
 			dirErrOk = e.kind == ErrorKind.IsDirectory;

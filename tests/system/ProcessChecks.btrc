@@ -195,7 +195,7 @@ void checkStream(Checks check, string own) {
 		bool same = true;
 		string first = "";
 		for (i64 i = 0; i < sent.length; i += 1) {
-			echo.input.writeAll(sent.slice(i, 1));
+			echo.input.writeAll(sent.subrange(i, 1));
 			if (i == 0) {
 				first = readFrom(echo.output, 7);
 			}

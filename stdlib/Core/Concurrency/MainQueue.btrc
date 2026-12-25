@@ -35,7 +35,7 @@ class MainValues<T> {
 			return false;
 		}
 		if (self.isEnded.get(MemoryOrder.SequentiallyConsistent)) {
-			self.waiting.tryClear();
+			self.waiting.dropAtOnce();
 			return false;
 		}
 		return true;
@@ -48,7 +48,7 @@ class MainValues<T> {
 
 	@noThrow void end() {
 		self.isEnded.set(true, MemoryOrder.SequentiallyConsistent);
-		self.waiting.tryClear();
+		self.waiting.dropAtOnce();
 	}
 }
 

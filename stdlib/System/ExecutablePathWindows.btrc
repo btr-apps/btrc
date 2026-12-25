@@ -1,0 +1,15 @@
+//! The path of the running program on Windows.
+
+import Library.Interop.Windows.WideString;
+import Library.System.RawWinFs;
+
+string currentExecutablePath() {
+	// A path that doesn't fit is cut off, and the call returns the length of the whole buffer.
+	return readWideText((room) => {
+		u32 length = GetModuleFileNameW(null, room);
+		if (length == 0) {
+			throw PlatformError("GetModuleFileNameW", i32(GetLastError()));
+		}
+		return length;
+	});
+}

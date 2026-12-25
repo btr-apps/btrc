@@ -98,7 +98,7 @@ class Layout {
 		if (next.kind == TokenKind.String) {
 			return self.words[before.word].startsText;
 		}
-		return before.kind == TokenKind.Symbol && (next.kind == TokenKind.Name || next.kind == TokenKind.Symbol) && growsWith(self.words, before.word, self.source.slice(next.start, next.end - next.start));
+		return before.kind == TokenKind.Symbol && (next.kind == TokenKind.Name || next.kind == TokenKind.Symbol) && growsWith(self.words, before.word, self.source.subrange(next.start, next.end - next.start));
 	}
 
 	/// Whether the source text has some byte between two tokens, twice in a row if it is a slash.

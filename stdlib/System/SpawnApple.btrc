@@ -1,11 +1,11 @@
-//! What starting a child takes on macOS.
+//! What starting a child takes on Apple's systems. iOS and iPadOS allow it only in the simulator.
 
 import Library.Interop.Posix.Raw;
 import Library.System.RawPosix;
 import Library.System.RawSpawn;
 
-/// The child gets no descriptor but the ones that it's given by name. macOS has no call that opens a pipe and marks it at once, so
-/// a child that another thread starts in between would otherwise hold its end.
+/// The child gets no descriptor but the ones that it's given by name. These systems have no call that opens a pipe
+/// and marks it at once, so a child that another thread starts in between would otherwise hold its end.
 i16 spawnFlags() {
 	return i16(POSIX_SPAWN_CLOEXEC_DEFAULT());
 }
@@ -18,10 +18,6 @@ void shareDescriptor(posix_spawn_file_actions_t actions, i32 fd) {
 		return;
 	}
 	posix_spawn_file_actions_addinherit_np(actions, fd);
-}
-
-void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
-	posix_spawn_file_actions_addchdir_np(actions, cwd);
 }
 
 /// Nothing to do: `spawnFlags` leaves them out.

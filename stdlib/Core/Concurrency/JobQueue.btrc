@@ -498,16 +498,10 @@ class JobSlots<T> implements IJobSource {
 		return slot;
 	}
 
-	/// Takes the job in a slot for the calling thread, unless it was taken already.
+	/// Takes the job in a slot for the calling thread, unless it was moved or taken just now.
 	@noThrow @realtime @send private bool tryTake(i64 slot) {
 		i64 now = self.cellOf(slot, STATE);
-		@proven("some thread always gets ahead") while ((now & WAITS) != 0) {
-			if (self.trySetCell(slot, STATE, now, now & ~WAITS)) {
-				return true;
-			}
-			now = self.cellOf(slot, STATE);
-		}
-		return false;
+		return (now & WAITS) != 0 && self.trySetCell(slot, STATE, now, now & ~WAITS);
 	}
 
 	/// Takes the most urgent job for the calling thread, and returns its slot, or `NO_SLOT`.
@@ -591,9 +585,11 @@ class JobSlots<T> implements IJobSource {
 	@noThrow @send private void dropAll() {
 		i64 used = Math.min(self.ends.get(FRESH, MemoryOrder.Acquire), self.capacity);
 		for (i64 slot = 0; slot < used; slot += 1) {
-			if (self.tryTake(slot)) {
-				self.countWaiting(-1);
-				self.drop(slot);
+			while ((self.cellOf(slot, STATE) & WAITS) != 0) {
+				if (self.tryTake(slot)) {
+					self.countWaiting(-1);
+					self.drop(slot);
+				}
 			}
 		}
 	}
