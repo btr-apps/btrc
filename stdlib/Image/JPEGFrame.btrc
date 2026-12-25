@@ -121,6 +121,33 @@ class JPEGBlocks {
 	}
 }
 
+/// The first row of MCUs that something is wrong with, and what.
+class JPEGDamage {
+	/// `I64_MAX` if nothing is wrong.
+	i64 row = I64_MAX;
+	string? problem = null;
+	/// Whether the rows from there on may be right all the same, because nothing says where in their data the damage is.
+	bool isUnsure = false;
+
+	/// Notes what is wrong from the row `row` on. The first row counts, and the first problem in it.
+	@send void note(i64 row, string? problem, bool isUnsure = false) {
+		if (row < self.row) {
+			self.row = row;
+			self.problem = problem;
+			self.isUnsure = isUnsure;
+		} else if (row == self.row) {
+			self.isUnsure = self.isUnsure && isUnsure;
+		}
+	}
+
+	void add(JPEGDamage other) {
+		self.note(other.row, other.problem, other.isUnsure);
+	}
+}
+
+/// Stands for a coefficient that no scan has given yet.
+const u8 JPEG_NOTHING_YET = 255;
+
 /// Which coefficients of an image all of its scans so far have given, and how exactly.
 struct JPEGProgress {
 	const JPEGFrame frame;
@@ -130,7 +157,7 @@ struct JPEGProgress {
 	JPEGProgress(JPEGFrame frame) {
 		self.frame = frame;
 		self.missing = MemoryRange.allocate<u8>(frame.components.length * JPEG_BLOCK_SIZE);
-		self.missing.fill(255);
+		self.missing.fill(JPEG_NOTHING_YET);
 	}
 
 	/// Notes what a scan of `component` gives: the coefficients `first` to `last` up to the `shift` lowest bits.
@@ -138,13 +165,24 @@ struct JPEGProgress {
 		self.missing.fillRange(shift, component.index * JPEG_BLOCK_SIZE + first, last - first + 1);
 	}
 
-	/// Whether nothing is missing of the first `count` coefficients of `component`.
-	bool isComplete(JPEGComponent component, i64 count) {
-		for (i64 i = 0; i < count; i += 1) {
-			if (self.missing[component.index * JPEG_BLOCK_SIZE + i] != 0) {
+	/// Whether everything is there that a scan of the coefficients `first` to `last` goes on from: their bits up to the `before`
+	/// lowest ones if that isn't 0, and any scan of the first coefficient.
+	bool isReadyFor(JPEGComponent component, i64 first, i64 last, i64 before) {
+		bool hasStart = first == 0 || self.missing[component.index * JPEG_BLOCK_SIZE] != JPEG_NOTHING_YET;
+		return hasStart && (before == 0 || self.isUpTo(component, first, last, before));
+	}
+
+	private bool isUpTo(JPEGComponent component, i64 first, i64 last, i64 shift) {
+		for (i64 i = first; i <= last; i += 1) {
+			if (i64(self.missing[component.index * JPEG_BLOCK_SIZE + i]) != shift) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	/// Whether nothing is missing of the first `count` coefficients of `component`.
+	bool isComplete(JPEGComponent component, i64 count) {
+		return self.isUpTo(component, 0, count - 1, 0);
 	}
 }

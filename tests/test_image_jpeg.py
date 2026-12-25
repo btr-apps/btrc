@@ -150,7 +150,8 @@ void main() {
         files, wanted = {}, {}
 
         def add(name: str, restart: int, first: int, lost: range | list, change, problem="mismatched restart marker sequence", progressive=False):
-            """Interval `first` is the first one that can't be told to be right, and `lost` ones have other pixels."""
+            """Interval `first` is the first one that can't be told to be right, and `lost` ones have other pixels. If a marker is
+            missing, that is the interval before it: some of its data can be gone too."""
             whole = dct_jpeg([light], [(1, 1)], restart=restart, progressive=progressive)
             starts = [0] + [i + 2 for i in range(len(whole)) if whole[i] == 0xFF and 0xD0 <= whole[i + 1] <= 0xD7]
             files[name] = whole, change(whole, starts)
@@ -162,16 +163,16 @@ void main() {
             return lambda file, starts: b"".join(file[a:b - 2 if n + 1 in markers else b] for n, (a, b) in enumerate(zip(starts, starts[1:] + [len(file)])))
 
         early = "expected restart marker"
-        add("one", 6, 5, [5], without(5), early)
-        add("short", 4, 7, [7], without(7), early)
-        add("long", 9, 3, [3], without(3), early)
-        add("first", 6, 1, [1], without(1), early)
-        add("two", 6, 5, [5, 6], without(5, 6), early)
-        add("apart", 6, 2, [2, 9], without(2, 9), early)
-        add("last", 4, 17, [17], without(17), early)
-        add("end", 6, 11, [11], without(11), early)
+        add("one", 6, 4, [5], without(5), early)
+        add("short", 4, 6, [7], without(7), early)
+        add("long", 9, 2, [3], without(3), early)
+        add("first", 6, 0, [1], without(1), early)
+        add("two", 6, 4, [5, 6], without(5, 6), early)
+        add("apart", 6, 1, [2, 9], without(2, 9), early)
+        add("last", 4, 16, [17], without(17), early)
+        add("end", 6, 10, [11], without(11), early)
         add("number", 6, 5, [], lambda file, starts: file[:starts[5] - 1] + b"\xd1" + file[starts[5]:])
-        add("fine", 6, 5, [5], without(5), early, True)
+        add("fine", 6, 4, [5], without(5), early, True)
         got = self.wrong_blocks(files)
         self.assertEqual(got, wanted)
         # An interval whose own data is damaged costs no other one.
@@ -182,6 +183,47 @@ void main() {
             said, blocks = self.wrong_blocks({f"inside{number}": (whole, damaged)})[f"inside{number}"]
             self.assertRegex(said, "^24 rows, JPEG: .*, so only 24 of 96 rows are whole$")
             self.assertTrue(blocks and set(blocks) <= set(range(18, 24)), blocks)
+
+    def test_damage_counts_from_where_it_can_have_begun(self):
+        light = [[round(128 + 40 * math.sin(x / 5) + 30 * math.cos(y / 7)) for x in range(self.WIDTH)] for y in range(self.HEIGHT)]
+        plain = dct_jpeg([light], [(1, 1)])
+        marked = dct_jpeg([light], [(1, 1)], restart=6)
+        fine = dct_jpeg([light], [(1, 1)], progressive=True)
+        begin = plain.index(b"\xff\xda") + 10
+        middle = (begin + len(plain)) // 2
+        starts = [0] + [i + 2 for i in range(len(marked)) if marked[i] == 0xFF and 0xD0 <= marked[i + 1] <= 0xD7]
+        scans = [i for i in range(len(fine)) if fine[i:i + 2] == b"\xff\xda"]
+        end = b"\xff\xd9"
+        more = "JPEG: a scan has more data than the image"
+        unsure = lambda problem, shown: f"0 rows, {problem}, so only 0 of 96 rows are whole, and no checksum confirms {shown} others that are shown"
+        got = self.wrong_blocks({
+            # A few bytes are missing in the middle: they can be missing anywhere before the place where the data ends.
+            "gone": (plain, plain[:middle] + plain[middle + 9:]),
+            "more": (plain, plain[:-2] + bytes(9) + end),
+            "more-marked": (marked, marked[:-2] + bytes(9) + end),
+            "again": (marked, marked[:-2] + marked[starts[-1] - 2:]),
+            "no-end": (plain, plain[:-2]),
+            "no-end-marked": (marked, marked[:-2]),
+            "no-end-fine": (fine, fine[:-2]),
+            "no-scan": (fine, fine[:scans[-2]] + fine[scans[-1]:]),
+        })
+        self.assertRegex(got["gone"][0], "^0 rows, JPEG: .*, so only 0 of 96 rows are whole, and no checksum confirms [1-9][0-9]* others that are shown$")
+        self.assertTrue(got["gone"][1], got["gone"])
+        whole = lambda problem: (f"96 rows, {problem}", [])
+        self.assertEqual({name: said for name, said in got.items() if name not in ("gone", "no-scan")}, {
+            "more": (unsure(more, 96), []),
+            "more-marked": (f"88 rows, {more}, so only 88 of 96 rows are whole", []),
+            "again": (f"88 rows, {more}, so only 88 of 96 rows are whole", []),
+            **dict.fromkeys(["no-end", "no-end-marked", "no-end-fine"], whole("JPEG: the file ends without an end marker (EOI)")),
+        })
+        self.assertEqual(got["no-scan"][0], "0 rows, JPEG: a scan is missing, so only 0 of 96 rows are whole")
+        # The sixth scan has the last bits of the coefficients whose bits before these are in the fourth.
+        file = next(base64.b64decode(data) for name, _, _, _, data in FILES if name == "progressive gray")
+        scans = [i for i in range(len(file)) if file[i:i + 2] == b"\xff\xda"]
+        self.path("no-bits.jpg", file[:scans[3]] + file[scans[4]:])
+        self.assertEqual(self.run_media("""
+void main() { Image image = JPEGCodec.decode(File.readBytes("DIR/no-bits.jpg")); Console.print(image.problem || "whole"); }
+""".replace("DIR", self._tmp.name)), ["JPEG: a scan is missing, so only 0 of 27 rows are whole"])
 
 
 class JpegThreads(_ImageTestCase):

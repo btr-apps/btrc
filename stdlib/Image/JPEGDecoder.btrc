@@ -9,6 +9,8 @@ const u8 JPEG_TABLE_SLOTS = 4;
 const i64 JPEG_MAX_MCU_BLOCKS = 10;
 const i64 JPEG_MAX_SAMPLING_FACTOR = 4;
 const i64 JPEG_HUFF_MAX_DECODED = 256;
+/// What is said of a file that ends after the data of a scan.
+const string JPEG_NO_END = "JPEG: the file ends without an end marker (EOI)";
 /// The scans of a file may go over each block of the image this many times on average, or over this many blocks in all if that
 /// is more. A progressive file for the web goes over each about 6 times.
 const i64 JPEG_MAX_VISITS = 64;
@@ -30,11 +32,11 @@ class JPEGDecoder {
 	string? iccDamage = null;
 	/// Why the profile of a CMYK image isn't used, or `null` if it is or there is none.
 	string? inkProblem = null;
-	/// What is wrong with the data of several scans, or `null` if nothing is, the first row of MCUs that lacks any of its detail, and
-	/// the first that has none.
-	string? damage = null;
-	i64 damagedRow = I64_MAX;
+	/// The first row of MCUs that lacks any of its detail after several scans, the first that has none, and what is wrong with the
+	/// file after the image, or `null` if nothing is.
+	JPEGDamage damage = JPEGDamage();
 	i64 stopRow = I64_MAX;
+	string? remark = null;
 	bool isJFIF = false;
 	/// How the colors were changed before they were stored, if Adobe's segment says it: 0 for not at all.
 	u8? adobeTransform = null;
@@ -460,30 +462,31 @@ class JPEGDecoder {
 		JPEGBands bands = JPEGBands(frame, self.storedColors(frame), inks, dim, image.bytes);
 		if (isOneScan) {
 			bands.decode(self.startScan(frame));
+			self.remark = JPEGBitReader.isCutAfter(self.bytes, self.segments.pos) ? JPEG_NO_END : null;
 		} else {
 			JPEGBlocks blocks = JPEGBlocks(frame, frame.mcuRows);
 			self.collect(frame, dim, blocks);
-			bands.draw(blocks, self.damagedRow, self.stopRow);
+			bands.draw(blocks, self.damage, self.stopRow);
 		}
 		DecodedRows known = DecodedRows(height);
-		string? problem = bands.problem || self.damage;
+		string? problem = bands.problem;
 		if (problem != null) {
 			known.noteDamage(problem);
 		}
-		string? around = self.inkProblem;
+		string? around = self.inkProblem || self.remark;
 		if (around != null) {
 			known.noteAround(around);
 		}
 		known.add(bands.wholeLines, RowCheck.Unchecked);
-		known.add(bands.shownLines - bands.wholeLines, RowCheck.Unchecked, false);
+		known.add(bands.shownLines - bands.wholeLines, bands.damage.isUnsure ? RowCheck.Unconfirmed : RowCheck.Unchecked, false);
 		known.finish(image);
 		ColorProfile? colors = self.colors(frame);
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 
-	/// Collects the coefficients of an image from all of its scans. What is wrong with them goes into `damage`, `damagedRow` and
-	/// `stopRow`. Throws only if not even the first scan has any.
+	/// Collects the coefficients of an image from all of its scans. What is wrong with them goes into `damage` and `stopRow`, and with
+	/// what follows them into `remark`. Throws only if not even the first scan has any.
 	private void collect(JPEGFrame frame, i64 dim, JPEGBlocks blocks) {
 		JPEGProgress progress = JPEGProgress(frame);
 		try {
@@ -491,54 +494,43 @@ class JPEGDecoder {
 			while (self.goOn()) {
 				self.readScan(frame, dim, blocks, progress);
 			}
-			return;
 		} catch (FormatError error) {
 			JPEGScan? open = self.openScan;
 			if (self.visitedBlocks > JPEGDecoder.mostVisits(frame) || (!self.hasReadScan && (open == null || open.mcuRowsBegun == 0))) {
 				throw error;
 			}
-			self.goWithout(error.message(), frame, dim, progress);
+			self.remark = error.message();
+			if (open != null) {
+				self.stopRow = self.hasReadScan ? I64_MAX : open.mcuRowsBegun;
+				self.note(open, progress);
+				if (open.mcuRowsRead < frame.mcuRows) {
+					self.damage.note(open.mcuRowsRead, self.remark);
+				}
+			}
+		}
+		// A file needn't have all of the detail that there could be. If it is damaged, what is missing was in it.
+		if (self.damage.problem != null || self.remark != null) {
+			self.goWithout(self.damage.problem || self.remark, frame, dim, progress);
 		}
 	}
 
-	/// Notes what the image lacks if nothing more of the file can be read because of `problem`.
-	private void goWithout(string problem, JPEGFrame frame, i64 dim, JPEGProgress progress) {
-		i64 complete = frame.mcuRows;
-		JPEGScan? open = self.openScan;
-		if (open != null) {
-			complete = open.mcuRowsRead;
-			self.noteDamage(open);
-			self.stopRow = self.hasReadScan ? I64_MAX : open.mcuRowsBegun;
-			self.note(open, progress);
-		}
+	/// Notes what the image lacks because of `problem`.
+	private void goWithout(string? problem, JPEGFrame frame, i64 dim, JPEGProgress progress) {
 		for component in frame.components {
 			if (component.quant == null) {
 				// No scan gave it any coefficients, so this is only there to stand in the place of its table.
 				component.quant = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 			}
 			if (!progress.isComplete(component, JPEGPixels.needsOnlyFirst(frame, dim, component) ? 1 : JPEG_BLOCK_SIZE)) {
-				complete = 0;
+				self.damage.note(0, problem);
 			}
-		}
-		// Otherwise only what follows the image is damaged or missing.
-		if (complete < Math.min(self.damagedRow, frame.mcuRows)) {
-			self.damagedRow = complete;
-			self.damage = problem;
-		}
-	}
-
-	/// Notes what a scan found damaged and went on after.
-	private void noteDamage(JPEGScan scan) {
-		if (scan.damagedRow < self.damagedRow) {
-			self.damagedRow = scan.damagedRow;
-			self.damage = scan.problem;
 		}
 	}
 
 	/// Goes on to the next scan. Returns false at the end of the image.
 	private bool goOn() {
 		if (self.segments.pos >= self.bytes.length) {
-			throw FormatError("JPEG: the file ends without an end marker (EOI)");
+			throw FormatError(JPEG_NO_END);
 		}
 		return self.nextScan();
 	}
@@ -559,14 +551,18 @@ class JPEGDecoder {
 		}
 		self.segments.pos = JPEGBitReader.nextSegment(self.bytes, scan.reader.window.pos);
 		self.note(scan, progress);
-		self.noteDamage(scan);
 		self.openScan = null;
 		self.hasReadScan = true;
 	}
 
-	/// Notes what a scan gives to the coefficients.
+	/// Notes what a scan gives to the coefficients, and what it found damaged and went on after.
 	private void note(JPEGScan scan, JPEGProgress progress) {
+		self.damage.add(scan.damage);
+		i64 before = scan.header.approximation >> 4;
 		for part in scan.parts {
+			if (!progress.isReadyFor(part.component, scan.header.first, scan.header.last, before)) {
+				self.damage.note(0, "JPEG: a scan is missing");
+			}
 			progress.add(part.component, scan.header.first, scan.header.last, u8(scan.shift));
 		}
 	}

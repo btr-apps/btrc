@@ -392,10 +392,10 @@ void main() {
             "color.jpg": f"47 rows, then nothing: {ends(47)}",
             "swapped.jpg": "48 rows, then 48 more: JPEG: mismatched restart marker sequence, so only 48 of 96 rows are whole",
             "start.jpg": "JPEG: the data of a scan ends too early",
-            "end.jpg": "96 rows, then nothing: whole",
+            "end.jpg": "96 rows, then nothing: JPEG: the file ends without an end marker (EOI)",
             "fine.jpg": f"40 rows, then less detail: {ends(40)}",
             "fine-start.jpg": f"0 rows, then less detail: {ends(0)}",
-            "fine-end.jpg": "96 rows, then nothing: whole",
+            "fine-end.jpg": "96 rows, then nothing: JPEG: the file ends without an end marker (EOI)",
             "fine-header.jpg": "0 rows, then less detail: JPEG: truncated SOS header, so only 0 of 96 rows are whole",
             "soft.jpg": f"0 rows, then less detail: {ends(0)}",
         })
