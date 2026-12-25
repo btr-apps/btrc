@@ -15,6 +15,7 @@ from test_language import Case
 
 from btrc import effect_graph
 from manifests import manifest
+from shared_tools import own_store
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -1045,6 +1046,9 @@ class Soundness(Programs):
 
 class AStore(unittest.TestCase):
     """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
+
+    def setUp(self):
+        own_store(self)
 
     def test_two_checkouts_of_the_compiler_build_the_same_package(self):
         workspace = Workspace(self)

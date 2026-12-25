@@ -21,6 +21,7 @@ from btrc.build import Result, build, kept, state_path  # noqa: E402
 from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
+from shared_tools import own_store  # noqa: E402
 
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
 
@@ -337,6 +338,9 @@ class Scale(unittest.TestCase):
 
 
 class Cache(unittest.TestCase):
+    def setUp(self):
+        own_store(self)
+
     def test_a_clean_checkout_finds_everything_in_the_cache(self):
         first = Workspace(self)
         self.assertEqual(first.build().diagnostics, [])
@@ -370,6 +374,9 @@ class Cache(unittest.TestCase):
 
 
 class Parallel(unittest.TestCase):
+    def setUp(self):
+        own_store(self)
+
     def test_any_number_of_jobs_writes_the_same_c(self):
         serial, parallel = Workspace(self), Workspace(self)
         first, second = serial.build(jobs=1), parallel.build(jobs=4)

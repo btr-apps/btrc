@@ -31,6 +31,7 @@ from btrc.build import build  # noqa: E402
 from dxil_container import verify_dxil  # noqa: E402
 from ptx_text import verify_ptx_files  # noqa: E402
 from manifests import manifest  # noqa: E402
+from shared_tools import own_store  # noqa: E402
 
 
 SHADER_ALL_STAGES = """
@@ -416,6 +417,7 @@ class GpuTargets(unittest.TestCase):
     def test_prelude_package_and_unsupported_e0143_checks(self):
         # Shaders depending on Library.Core can use constant-divisor `/` and `%` on all 5 GPU targets
         # without unused prelude modules (`Atomic.btrc`) triggering E0143.
+        own_store(self)  # what a build checks of Core is among the steps that ran
         core = ROOT / "stdlib" / "Core"
         src = (
             "@gpu(compute)\npublic void halfIdx(ReadBuffer<i32> src, ReadWriteBuffer<i32> dst) {\n"
