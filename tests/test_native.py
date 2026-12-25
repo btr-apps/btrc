@@ -9,6 +9,7 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import re
 import unittest
 
 from manifests import here, manifest
@@ -165,6 +166,13 @@ public class Gate {
             result = self.gallery("Console.print(true);", Gate=f"{gate}\t{method}\n}}\n").build()
             self.assertEqual(len(result.diagnostics), 1, (method, result.diagnostics))
             self.assertRegex(result.diagnostics[0], rf"Gate.btrc:({line}|{line + 1}):\d+: error E0108: {copied}")
+        # A generic function that copies its `T` can't have one either, and the error is where it gets it.
+        two = f"{gate}\tstatic T same<T>(Storage<T> all) {{ return Memory.read(all.start, 0); }}\n\tMETHOD\n}}\n"
+        for method, errors in (("i32 given(Storage<i32> all) { return Gate.same(all); }", []),
+                               ("void given() { Gate.same(self.many); }", [
+                                   f"E0108: 'Gate.same' can't be used with 'AtomicCell<i32>': {copied}: use it where it is"])):
+            result = self.gallery("Console.print(true);", Gate=two.replace("METHOD", method)).build()
+            self.assertEqual([re.sub(r".*?error (.*?)( \(.*)?$", r"\1", each) for each in result.diagnostics], errors)
 
     def test_a_function_that_the_target_supplies_has_no_body(self):
         workspace = self.gallery("Console.print(1 < 2);", Clock="public @native i64 ticks() {\n\treturn 1;\n}\n")

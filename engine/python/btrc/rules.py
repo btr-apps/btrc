@@ -20,7 +20,7 @@ from .intervals import branch_value, check_range_override, constant
 from .flow_analysis import ends, every, marked, member, returns, steps, within
 from .inference import Core
 from .loader import TYPE
-from .reader import Parameter
+from .reader import PLACE, Parameter
 from .releases import called
 from .symbol_table import CheckError, Local, TypeParameter, Word
 from .types import Checker
@@ -40,7 +40,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         checker.lasting = taken.lasting(declaration)
     elements.change(checker, declaration)
     elements.read_in_place(checker, declaration)
-    if checker.has_places:
+    if checker.has_places or any(PLACE in checker.types[each].categories for each in checker.table.own["types"]):
         elements.check_copied(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
