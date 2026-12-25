@@ -8,27 +8,31 @@ const i64 TILE_STAGES = 3;
 
 /// One slot of a stage's pool: which tile is in it, and its neighbours in the order in which they were last used.
 struct TileSlot {
-	// The tile's `packedKey`, or -1 if the slot is free.
-	public i64 key = -1;
-	// The last view that showed it.
-	public i64 shownIn = 0;
-	// How many tiles it has had.
-	public i64 generation = 0;
-	public i64 newer = -1;
-	// The next free slot, if this one is free.
-	public i64 older = -1;
+	/// The tile's `packedKey`, or null if the slot is free.
+	i64? key = null;
+	/// The last view that showed it.
+	i64 shownIn = 0;
+	/// How many tiles it has had.
+	i64 generation = 0;
+	i64? newer = null;
+	/// The next free slot, if this one is free.
+	i64? older = null;
+}
+
+/// The ends of the lists of a stage's pool: the tiles that were used last and first, and the first free slot.
+struct TilePool {
+	i64? newest = null;
+	i64? oldest = null;
+	i64? free = null;
 }
 
 /// The slots of all stages. Each stage is a pool of its own, in which the tile that wasn't used for the longest time
 /// makes room for a new one. A tile is in one slot at most, that of its finest stage.
 class TileSlots {
-	MemoryRange<TileSlot> slots;
-	FlatIntMap places;
+	Vector<TileSlot> slots;
+	Vector<TilePool> pools = [];
+	FlatIntMap places = FlatIntMap();
 	const i64 perStage;
-	// The ends of each stage's lists.
-	MemoryRange<i64> newest;
-	MemoryRange<i64> oldest;
-	MemoryRange<i64> free;
 	i64 count = 0;
 	i64 evictions = 0;
 	// The view whose tiles stay: those that it shows, and those that arrive in it. So a tile that finds no slot waits for
@@ -36,33 +40,20 @@ class TileSlots {
 	i64 view = 1;
 
 	TileSlots(i64 perStage) {
-		FlatIntMap keys = FlatIntMap();
-		keys.reserve(perStage * TILE_STAGES + 1);
-		MemoryRange<TileSlot> all = MemoryRange.allocate<TileSlot>(perStage * TILE_STAGES);
-		MemoryRange<i64> ends = MemoryRange.allocate<i64>(TILE_STAGES);
-		ends.fill(-1);
-		MemoryRange<i64> otherEnds = MemoryRange.allocate<i64>(TILE_STAGES);
-		otherEnds.fill(-1);
-		MemoryRange<i64> firstFree = MemoryRange.allocate<i64>(TILE_STAGES);
-		for (i64 i = 0; i < all.length; i += 1) {
-			TileSlot slot = TileSlot();
-			slot.older = (i + 1) % perStage == 0 ? -1 : i + 1;
-			all[i] = slot;
+		self.perStage = perStage;
+		self.slots = Vector<TileSlot>(perStage * TILE_STAGES);
+		self.places.reserve(perStage * TILE_STAGES + 1);
+		for (i64 i = 0; i < perStage * TILE_STAGES; i += 1) {
+			self.slots.push(TileSlot(older = (i + 1) % perStage == 0 ? null : i + 1));
 		}
 		for (i64 stage = 0; stage < TILE_STAGES; stage += 1) {
-			firstFree[stage] = stage * perStage;
+			self.pools.push(TilePool(free = stage * perStage));
 		}
-		self.perStage = perStage;
-		self.slots = all;
-		self.places = keys;
-		self.newest = ends;
-		self.oldest = otherEnds;
-		self.free = firstFree;
 	}
 
-	/// The place of the tile with this `packedKey`, or -1.
-	@inline i64 find(i64 key) {
-		return self.places[key] || -1;
+	/// The place of the tile with this `packedKey`, or null.
+	@inline i64? find(i64 key) {
+		return self.places[key];
 	}
 
 	/// The stage whose pool `place` is in.
@@ -70,40 +61,30 @@ class TileSlots {
 		return place < self.perStage ? TileLodState.LowRes : (place < self.perStage * 2 ? TileLodState.MidRes : TileLodState.FullRes);
 	}
 
+	/// Makes two places neighbours in the list of a stage's pool. Null is the end of the list.
+	private void join(i64 stage, i64? newer, i64? older) {
+		if (newer == null) {
+			self.pools[stage].newest = older;
+		} else {
+			i64 place = newer;
+			self.slots[place].older = older;
+		}
+		if (older == null) {
+			self.pools[stage].oldest = newer;
+		} else {
+			i64 place = older;
+			self.slots[place].newer = newer;
+		}
+	}
+
 	private void unlink(i64 place) {
-		i64 stage = place / self.perStage;
-		TileSlot slot = self.slots[place];
-		if (slot.newer >= 0) {
-			TileSlot other = self.slots[slot.newer];
-			other.older = slot.older;
-			self.slots[slot.newer] = other;
-		} else {
-			self.newest[stage] = slot.older;
-		}
-		if (slot.older >= 0) {
-			TileSlot other = self.slots[slot.older];
-			other.newer = slot.newer;
-			self.slots[slot.older] = other;
-		} else {
-			self.oldest[stage] = slot.newer;
-		}
+		self.join(place / self.perStage, self.slots[place].newer, self.slots[place].older);
 	}
 
 	private void linkNewest(i64 place) {
 		i64 stage = place / self.perStage;
-		i64 before = self.newest[stage];
-		TileSlot slot = self.slots[place];
-		slot.newer = -1;
-		slot.older = before;
-		self.slots[place] = slot;
-		if (before >= 0) {
-			TileSlot other = self.slots[before];
-			other.newer = place;
-			self.slots[before] = other;
-		} else {
-			self.oldest[stage] = place;
-		}
-		self.newest[stage] = place;
+		self.join(stage, place, self.pools[stage].newest);
+		self.join(stage, null, place);
 	}
 
 	/// Makes the tile at `place` the last of its pool to be replaced.
@@ -115,68 +96,57 @@ class TileSlots {
 	/// Keeps the tile at `place` for as long as the view stays the same.
 	void show(i64 place) {
 		self.touch(place);
-		TileSlot slot = self.slots[place];
-		slot.shownIn = self.view;
-		self.slots[place] = slot;
+		self.slots[place].shownIn = self.view;
 	}
 
-	/// The tile of a pool that may go and wasn't used for the longest time, or -1. Those that must stay become the newest,
+	/// The tile of a pool that may go and wasn't used for the longest time, or null. Those that must stay become the newest,
 	/// so that they are passed over once and not every time.
-	private i64 oldestToGo(i64 stage) {
+	private i64? oldestToGo(i64 stage) {
 		for (i64 i = 0; i < self.perStage; i += 1) {
-			i64 place = self.oldest[stage];
-			if (place < 0) {
-				return -1;
-			}
-			if (self.slots[place].shownIn != self.view) {
+			i64? place = self.pools[stage].oldest;
+			if (place == null || self.slots[place].shownIn != self.view) {
 				return place;
 			}
-			if (self.newest[stage] == place) {
-				return -1;
+			if (self.pools[stage].newest == place) {
+				return null;
 			}
 			self.touch(place);
 		}
-		return -1;
+		return null;
 	}
 
 	/// Empties the slot at `place`.
 	void release(i64 place) {
 		i64 stage = place / self.perStage;
 		self.unlink(place);
-		TileSlot slot = self.slots[place];
-		self.places.remove(slot.key);
+		i64? key = self.slots[place].key;
+		if (key != null) {
+			self.places.remove(key);
+		}
 		self.count -= 1;
-		slot.key = -1;
-		slot.shownIn = 0;
-		slot.newer = -1;
-		slot.older = self.free[stage];
-		self.slots[place] = slot;
-		self.free[stage] = place;
+		self.slots[place] = TileSlot(generation = self.slots[place].generation, older = self.pools[stage].free);
+		self.pools[stage].free = place;
 	}
 
-	/// Takes a slot of `stage` for a tile, in place of the coarser one that it may have. Returns -1, and changes nothing, if
-	/// every tile in the pool must stay.
-	i64 claim(i64 key, TileLodState stage) {
+	/// Takes a slot of `stage` for a tile, in place of the coarser one that it may have. Returns null, and changes nothing,
+	/// if every tile in the pool must stay.
+	i64? claim(i64 key, TileLodState stage) {
 		i64 pool = i64(tileLodRank(stage)) - 1;
-		if (self.free[pool] < 0) {
-			i64 gone = self.oldestToGo(pool);
-			if (gone < 0) {
-				return -1;
+		i64? place = self.pools[pool].free;
+		if (place == null) {
+			place = self.oldestToGo(pool);
+			if (place == null) {
+				return null;
 			}
-			self.release(gone);
+			self.release(place);
 			self.evictions += 1;
 		}
-		i64 coarser = self.find(key);
-		if (coarser >= 0) {
+		self.pools[pool].free = self.slots[place].older;
+		i64? coarser = self.find(key);
+		if (coarser != null) {
 			self.release(coarser);
 		}
-		i64 place = self.free[pool];
-		TileSlot slot = self.slots[place];
-		self.free[pool] = slot.older;
-		slot.key = key;
-		slot.shownIn = self.view;
-		slot.generation += 1;
-		self.slots[place] = slot;
+		self.slots[place] = TileSlot(key, self.view, self.slots[place].generation + 1);
 		self.linkNewest(place);
 		self.places[key] = place;
 		self.count += 1;
@@ -196,7 +166,7 @@ class TileSlots {
 	/// Empties the slot of the tile with this number of `uploadAt`, if it is still there.
 	bool releaseUpload(i64 upload) {
 		i64 place = self.placeOf(upload);
-		if (self.slots[place].key < 0 || self.uploadAt(place) != upload) {
+		if (self.slots[place].key == null || self.uploadAt(place) != upload) {
 			return false;
 		}
 		self.release(place);
@@ -206,7 +176,7 @@ class TileSlots {
 	/// Empties every slot.
 	void clear() {
 		for (i64 place = 0; place < self.slots.length; place += 1) {
-			if (self.slots[place].key >= 0) {
+			if (self.slots[place].key != null) {
 				self.release(place);
 			}
 		}

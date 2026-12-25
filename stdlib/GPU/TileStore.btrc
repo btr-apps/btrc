@@ -60,8 +60,8 @@ public class TileStore extends TransientMemory {
 	const i64 frameBudget;
 	i64 openBytes = 0;
 	// The last of these uploads, by its number in `slots`, and the note of it in the list of its commands.
-	i64 lastUpload = -1;
-	i64 note = -1;
+	i64 lastUpload = 0;
+	i64? note = null;
 	// How many frames a tile takes to arrive on average.
 	f64 framesToArrive = 6.0;
 	// Counts what a view has to look at again though it stands still: tiles that were lost, or may be asked for again.
@@ -140,14 +140,14 @@ public class TileStore extends TransientMemory {
 
 	/// The finest stage of `key` that is there, `Empty` if there is none.
 	public TileLodState lodOf(TileKey key) {
-		i64 place = self.slots.find(key.packedKey);
-		return place < 0 ? TileLodState.Empty : self.slots.stageAt(place);
+		i64? place = self.slots.find(key.packedKey);
+		return place == null ? TileLodState.Empty : self.slots.stageAt(place);
 	}
 
 	/// The tile `key` if it is there. It stays in its slot until the next `beginView`.
 	public TileEntry? tile(TileKey key) {
-		i64 place = self.slots.find(key.packedKey);
-		if (place < 0) {
+		i64? place = self.slots.find(key.packedKey);
+		if (place == null) {
 			return null;
 		}
 		self.slots.show(place);
@@ -203,8 +203,8 @@ public class TileStore extends TransientMemory {
 		CommandList commands = enc.openList("the upload of a tile");
 		// One for the slot, and one for the upload memory.
 		commands.reserveParts(2);
-		i64 place = self.slots.claim(key.packedKey, lod);
-		if (place < 0) {
+		i64? place = self.slots.claim(key.packedKey, lod);
+		if (place == null) {
 			return TileCommit.Later;
 		}
 		i32 mip = tileMipLevel(lod);
@@ -236,8 +236,8 @@ public class TileStore extends TransientMemory {
 		if (self.canPlace(enc, key, lod) != TileCommit.Done) {
 			return false;
 		}
-		UploadPart part = self.requests.uploads.take();
-		if (part.isNone) {
+		UploadPart? part = self.requests.uploads.take();
+		if (part == null) {
 			return false;
 		}
 		try {
@@ -265,16 +265,18 @@ public class TileStore extends TransientMemory {
 		self.requests.dropStale();
 		TileRequests pool = self.requests.pool;
 		i64 placed = 0;
-		i64 score = 0;
-		for (i64 at = self.requests.nextArrival(-1, 0); at >= 0; at = self.requests.nextArrival(at, score)) {
-			score = pool.scoreOf(at);
+		i64? next = self.requests.nextArrival();
+		while (next != null) {
+			i64 at = next;
+			next = self.requests.nextArrival(at, pool.scoreOf(at));
 			IError? error = pool.errorOf(at);
+			UploadPart? part = self.requests.parts[at];
 			if (!self.requests.isGivenUp(at) && error != null) {
 				self.noteFailure(pool.keyOf(at), error.message());
-			} else if (!self.requests.isWanted(at)) {
+			} else if (part == null || !self.requests.isWanted(at)) {
 				self.requests.dropped += 1;
 			} else {
-				TileCommit result = self.place(enc, pool.keyOf(at), pool.stageOf(at), self.requests.parts[at]);
+				TileCommit result = self.place(enc, pool.keyOf(at), pool.stageOf(at), part);
 				if (result == TileCommit.Later) {
 					continue;
 				}

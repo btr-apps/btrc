@@ -170,7 +170,7 @@ class TileQueue {
 	// written to.
 	Vector<Handle<TileJob>> given;
 	MemoryRange<i64> placedIn;
-	Vector<UploadPart> parts;
+	Vector<UploadPart?> parts;
 	// Counts frames.
 	i64 frame = 0;
 	// How many requests were dropped because no view wanted them any more.
@@ -184,8 +184,8 @@ class TileQueue {
 		keys.reserve(count + 1);
 		Vector<Handle<TileJob>> given = Vector<Handle<TileJob>>(count);
 		given.resize(count, Handle<TileJob>());
-		Vector<UploadPart> parts = Vector<UploadPart>(count);
-		parts.resize(count, UploadPart());
+		Vector<UploadPart?> parts = Vector<UploadPart?>(count);
+		parts.resize(count, null);
 		self.pool = requests;
 		self.slots = slots;
 		self.uploads = UploadPool(device, inFlight + count, shape.uploadBytes(0));
@@ -211,16 +211,16 @@ class TileQueue {
 
 	/// If a worker makes this tile already, notes that the current view wants it.
 	void keepStarted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked[TileQueue.requestKey(key, stage)] || -1;
-		if (at >= 0 && !self.pool.isIn(at, TileRequestState.Queued)) {
+		i64? at = self.asked[TileQueue.requestKey(key, stage)];
+		if (at != null && !self.pool.isIn(at, TileRequestState.Queued)) {
 			self.stillWanted(key, stage, score);
 		}
 	}
 
 	/// If this tile was asked for already, notes that the current view wants it too, and returns true.
 	bool stillWanted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked[TileQueue.requestKey(key, stage)] || -1;
-		if (at < 0) {
+		i64? at = self.asked[TileQueue.requestKey(key, stage)];
+		if (at == null) {
 			return false;
 		}
 		if (!self.place(at, score) && self.drop(at)) {
@@ -262,7 +262,7 @@ class TileQueue {
 	/// waits: one that the current view hasn't asked for, or the one with the highest score, if that is higher than `score`.
 	/// Returns false if there is no place.
 	bool ask(TileKey key, TileLodState stage, @send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> fill, i64 score) {
-		i64 at = -1;
+		i64? at = null;
 		i64 worst = score;
 		for (i64 i = 0; i < self.pool.count; i += 1) {
 			if (self.pool.isIn(i, TileRequestState.Free)) {
@@ -275,15 +275,15 @@ class TileQueue {
 				at = i;
 			}
 		}
-		if (at < 0) {
+		if (at == null) {
 			return false;
 		}
 		if (!self.pool.isIn(at, TileRequestState.Free) && !self.drop(at)) {
 			// A worker has just started it.
 			return false;
 		}
-		UploadPart part = self.uploads.take();
-		if (part.isNone) {
+		UploadPart? part = self.uploads.take();
+		if (part == null) {
 			return false;
 		}
 		self.parts[at] = part;
@@ -313,11 +313,14 @@ class TileQueue {
 	/// recorded, it comes back when the GPU is done.
 	private void forget(i64 at, TileKey key, TileLodState stage) {
 		i64 name = TileQueue.requestKey(key, stage);
-		if ((self.asked[name] || -1) == at) {
+		if (self.asked[name] == at) {
 			self.asked.remove(name);
 		}
-		self.uploads.giveBack(self.parts[at]);
-		self.parts[at] = UploadPart();
+		UploadPart? part = self.parts[at];
+		if (part != null) {
+			self.uploads.giveBack(part);
+			self.parts[at] = null;
+		}
 	}
 
 	/// Frees a request whose result was taken.
@@ -360,14 +363,15 @@ class TileQueue {
 		return false;
 	}
 
-	/// The finished request with the lowest score that is above `after`, or that has the same score and comes later.
-	i64 nextArrival(i64 after, i64 afterScore) {
-		i64 best = -1;
+	/// The finished request with the lowest score, or null. With `after` it's the next one behind that, whose score is
+	/// `afterScore`: one with the same score that comes later, or one with a higher score.
+	i64? nextArrival(i64? after = null, i64 afterScore = 0) {
+		i64? best = null;
 		i64 bestScore = 0;
 		for (i64 i = 0; i < self.pool.count; i += 1) {
 			i64 score = self.pool.scoreOf(i);
-			bool later = after < 0 || score > afterScore || (score == afterScore && i > after);
-			if (later && (best < 0 || score < bestScore) && self.pool.isDone(i)) {
+			bool later = after == null || score > afterScore || (score == afterScore && i > after);
+			if (later && (best == null || score < bestScore) && self.pool.isDone(i)) {
 				best = i;
 				bestScore = score;
 			}
