@@ -26,8 +26,7 @@ def check(surf: Surface, unit: RawUnit, fn: BoundFunc, outs: list, floats: froze
         name=fn.safe_name, symbol=symbol(unit, fn.sym_key or fn.name))
     if not fn.realtime:
         return part("check").format(absent=absent, op=fn.name, why=part("noFunction" if fn.table else "noLibrary"))
-    return part("checkRealtime").format(absent=absent, ret_zero=rt_zero_return(
-        surf, fn.ret_role, fn.ret_type, fn.ret_handle, outs, floats, records))
+    return part("checkRealtime").format(absent=absent, ret_zero=rt_zero_return(surf, fn, outs, floats, records))
 
 
 def cases(surf: Surface, name: str, tests: dict[str, str]) -> dict[str, str]:

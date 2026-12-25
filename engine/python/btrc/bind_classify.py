@@ -356,7 +356,8 @@ class Classifier:
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
         outs = [p for p in params if p.role in br.OUT_ROLES]
-        if outs and brep.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
+        back = brep.given_back(ret_role, ret_type, ret_h, status, outs)
+        if len(back) > 1 and any(role.endswith("handle") and self.handles[h].closes for role, _, h in back):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)
         sname = self._alloc_top_name(name or fn_disp, "fn", True)
@@ -371,8 +372,7 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking,
                          ov.get("availability", fn.availability), fn.header, sname,
-                         brep.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length,
-                         fn.method)
+                         brep.together(self.surf, [kind for _, kind, _ in back], raw_void), is_rt, length, fn.method)
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
