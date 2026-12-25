@@ -37,6 +37,22 @@ def _make_pkg(tmp: Path, name: str, deps: list[str], main_code: str) -> Path:
 
 
 class TestStdlibNetCrossPlatform(unittest.TestCase):
+    def _dependency_outputs(self) -> dict[Path, int]:
+        """An app build must leave its dependencies alone, including any previous builds of their own."""
+        outputs = {}
+        for package in ("Net", "System", "Crypto"):
+            folder = STDLIB / package / "build"
+            if folder.exists():
+                for path in (folder, *folder.rglob("*")):
+                    outputs[path] = path.lstat().st_mtime_ns
+        return outputs
+
+    def setUp(self):
+        self.before = self._dependency_outputs()
+
+    def tearDown(self):
+        self.assertEqual(self._dependency_outputs(), self.before)
+
     def test_web_target_sends_over_a_transport_and_says_that_it_cannot_connect(self):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
@@ -93,7 +109,6 @@ void main() {
             res = build_pkg(pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertTrue(res.outputs)
-            self.assertFalse((STDLIB / "Net" / "build").exists())
             with real_headers.system("web", self) as web:
                 program = web.link(res.outputs, tmp, "net.wasm")
             with self.subTest(run="WASI"):
@@ -253,8 +268,6 @@ void main() {
             for target in ("macos", "ios", "ipados"):
                 res = build_pkg(pkg, tmp / f"store_{target}", jobs=2, language=SPEC, target=target, check_only=True)
                 self.assertEqual(res.diagnostics, [], f"target={target}: {res.diagnostics}")
-        for package in ("Net", "Crypto"):
-            self.assertFalse((STDLIB / package / "build").exists())
 
     def test_windows_builds_against_mingw_w64_headers(self):
         with real_headers.system("windows", self) as windows:
