@@ -8,13 +8,14 @@ which field counts what a pointer goes to, stands in `[native.bindings.fields]` 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from functools import partial, reduce
 
 from .bind_checks import in_c
 from .bind_com import find_method
 from .bind_report import check_bind, zero_literal
 from .bind_rules import enum_scalar, fields_of, format_c_abi, function_named, resolve_alias, safe_ident
-from .bind_valrec import buffer_elem
+from .bind_valrec import buffer_elem, named_handle
 from .conventions import ANON_TAG, RawParam, RawTypeRef, RawUnit
 
 # What a manifest may say of a parameter whose struct comes from the header.
@@ -40,6 +41,9 @@ class Facts:
             kind, _, count = said.partition(":")
             wanted = count.replace("*", hit[1] if hit.groups() else "").lower()
             found = next((each for each in others if each.lower() == wanted), "")
+            if kind == "handle":
+                self.unused.discard(key)
+                return said, ""
             check_bind(bool(where and count and not found), f"'{key}' names '{count}', which '{owner}' doesn't have")
             if found or not count:
                 self.unused.discard(key)
@@ -116,7 +120,7 @@ class Structs:
             if known.kind == "union_agg":  # a value only if the manifest says which member is all of it
                 member = self.cls.facts.of("", c_type.rpartition(" ")[2], [each.name for each in kept if each.name])[1]
                 kept = [each for each in kept if each.name == member] or [None]
-            fields = [each and self._field(each) for each in kept]
+            fields = [None] if self.said("memory", ref, kept) else [each and self._field(each) for each in kept]
             if all(fields) and self.name(c_type) not in self.objects:
                 del self.made[c_type]  # a struct comes after those that it has as fields
                 self.made[c_type] = {"name": self.name(c_type), "c-type": c_type,
@@ -127,8 +131,14 @@ class Structs:
         """Makes a struct for a program, with all that its fields need: a value, or a class."""
         if self.struct(ref) is None and (c_type := self.c_type(ref)) and c_type not in self.classes:
             self.classes[c_type] = self.name(c_type)
-            for each in fields_of(ref, self.unit):
+            fields = fields_of(ref, self.unit)
+            for each in [each for each in fields if each.name not in self.said("memory", ref, fields)]:
                 self.reach(each.type)
+
+    def said(self, what: str, ref: RawTypeRef, fields: list[RawParam | None]) -> set[str]:
+        """The names of the fields of a struct of which the manifest says this."""
+        names, owner = [each.name for each in fields if each and each.name], self.c_type(ref).rpartition(" ")[2]
+        return {name for name in names if self.cls.facts.of(owner, name, names)[0] == what}
 
     def _field(self, field: RawParam) -> dict | None:
         ref = self._leaf(field.type)
@@ -160,7 +170,8 @@ class Structs:
             return
         known = c_type in self.lent
         self.lent[c_type] = self.lent.get(c_type, True) and not ref.is_const
-        for each in () if known else fields_of(ref, self.unit):
+        fields = [] if known else fields_of(ref, self.unit)
+        for each in [each for each in fields if each.name not in self.said("bytes", ref, fields)]:
             inner = self._leaf(each.type)
             if inner.pointers or self._field(each) is None:
                 self.lend(each.type, min(inner.pointers, 1))
@@ -210,7 +221,9 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
         fn = find_method(cls, of, True) or cls.unit.functions.get(of) or (
             None if found.names(of) or of in cls.unit.consts else find_method(cls, of))
         if fn is not None:
+            fn = replace(fn, params=[replace(each, name=each.name or f"arg{at}") for at, each in enumerate(fn.params)])
             given = said.get("parameters", {})
+            given = {each.name: given.get(each.name, given.get(f"arg{at}", "")) for at, each in enumerate(fn.params)}
             functions.append((fn, {**given, **cls.facts.of_params(fn, given, cls)}))
         if fn is not None or not found.names(of):
             others.append(name)
@@ -264,18 +277,20 @@ class ClassWriter:
 
     def pointer(self, ref: RawTypeRef, kind: str, count: str) -> dict[str, str] | None:
         """What the property of a pointer or of a library's object keeps, and how it gets the address in it."""
-        goes = lambda name, raw, address: {"type": name, "raw": raw, "address": self.part(address),
-                                           "zero": zero_literal(self.surf, raw, self.floats)}
+        goes = lambda name, raw, address, given="": {"type": name, "raw": raw, "address": self.part(address),
+                                                     "zero": zero_literal(self.surf, raw, self.floats), "given": given}
         if kind == "any":
             return goes(self.part("anyStruct"), self.module("rawPtr"), "ofStruct")
         if ref.pointers == 1 and not count and (own := self.classes.get(self.structs.c_type(ref))):
             return goes(own, self.module("rawPtr"), "ofHandle")  # and not its view, which keeps nothing alive
-        if (h := None if ref.dims else self.cls._match_handle(ref.raw, ref.c_tag)) is not None:
-            return goes(h.name, h.raw_type, "ofHandle")
+        if (h := None if ref.dims else named_handle(self.cls, kind, ref, self.name, "") or self.cls._match_handle(
+                ref.raw, ref.c_tag)) is not None:
+            given = "given" * (h.ownership == "borrowed" and not h.memory)  # C can have written it as well
+            return goes(h.name, h.raw_type, "ofHandle", given)
         element = count and ref.pointers == 1 and not ref.dims and (
             self.module("rawByte") if kind == "bytes" else buffer_elem(self.cls, ref))
         return {"type": self.module("rangeType").format(elem=element), "address": self.part("ofRange"),
-                "raw": self.module("addrType").format(elem=element),
+                "raw": self.module("addrType").format(elem=element), "given": "",
                 "zero": self.part("nowhere").format(elem=element)} if element else None
 
     def field(self, each: RawParam, btrc: str) -> bool:
@@ -294,7 +309,12 @@ class ClassWriter:
                    "counted": write("counted", count=self.name_of(count))}
         else:
             at |= {"limit": "", "counted": ""}
-        if kind == "own name":
+        if kind == "memory":
+            element = buffer_elem(self.cls, RawTypeRef(f"{ref.base} *", ref.base, 1)) if len(ref.dims) == 1 else ""
+            element = element or self.module("rawByte")
+            self.members.append(write("memory", type=self.module("rangeType").format(elem=element),
+                                      seen="" if element == self.module("rawByte") else write("seen", type=element)))
+        elif kind == "own name":
             check_bind(self.base not in self.tags, f"no value of '{ref.base}' has the name of '{self.base}'")
             self.made.append(write("set", type=value["type"], value=self.tags[self.base][1]))
         elif kind == "size":
@@ -316,6 +336,9 @@ class ClassWriter:
             self.made.append(write("make", type=inner, count=reduce(lambda a, b: a * b, ref.dims, 1)))
         elif goes := self.pointer(ref, kind, count):
             self.kept.append(write("kept", type=goes["type"]))
+            if goes["given"]:
+                null = self.surf.part("cb", "recNullPtr" if goes["raw"] == self.module("rawPtr") else "recNullScalar")
+                goes["given"] = write("given", none=null, **{key: goes[key] for key in ("type", "raw")})
             self.members.append(write("pointer", **goes))
             if count:
                 self.counts[count].append(write("least", type=goes["type"]))

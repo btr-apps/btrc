@@ -45,12 +45,12 @@ class ViewWriter:
             return write("number", type=made, set="" if self.entry["read-only"] else write("set", type=made))
         if self.cls._has_rule("text", ref, "inp"):
             return write("text")
-        if ref.pointers < 2 and (view := self.views.get(self.structs.c_type(ref))):
-            return write("there" if ref.pointers else "inside", type=view, length=length)
         if kind == "bytes" and ref.pointers == 1:
             view = self.cls.surf.part("cb", "readViewName" if ref.is_const else "writeViewName")
             self.cls.used_views.add(view)
             return write("memory", type=view, length=length)
+        if ref.pointers < 2 and (view := self.views.get(self.structs.c_type(ref))):
+            return write("there" if ref.pointers else "inside", type=view, length=length)
         return ""
 
     def text(self) -> str:

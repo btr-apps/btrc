@@ -199,7 +199,7 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
         m_lines.append(surf.part("cb", "valRecMapField").format(
             c_field=fname, c_field_type=fct, owner=name, field=btrc))
         rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "c_type": fct})
-    return ([surf.part("cb", "valRecStruct").format(name=name, fields="\n".join(f_lines)),
+    return ([surf.part("cb", "valRecStruct").format(name=name, c_type=ct, fields="\n".join(f_lines)),
              surf.part("cb", "structMap" if rec.get("whole") else "valRecMap").format(
                  c_type=ct, name=name, fields="\n".join(m_lines))],
             {"name": name, "c_type": ct, "by_value": True, "fields": rep_fields})

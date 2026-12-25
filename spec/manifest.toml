@@ -155,7 +155,7 @@ text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw
 # the size of the struct in bytes, `bytes` a count that is one of bytes, and `null` a pointer that is never given.
 # `LARGE_INTEGER = "as:QuadPart"` says which member of a union is all of it, which makes the union a value.
 [native.bindings.fields]
-"*" = "count:{text}|bytes:{text}|as:{text}|any|own name|size|null"
+"*" = "count:{text}|bytes:{text}|as:{text}|handle:{name}|any|own name|size|memory|null"
 
 [[native.bindings.records]]
 "name!" = "{name}"

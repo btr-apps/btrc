@@ -149,7 +149,8 @@ class Classifier:
 
     def _classify_out(self, pname: str, ref: RawTypeRef, tier: str, orig_idx: int,
                       p: RawParam, sym_key: str, nxt: RawParam | None) -> BoundParam | None:
-        if ref.pointers < 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
+        written = not (ref.mid_const if ref.pointers > 1 else ref.is_const)
+        if ref.pointers < 1 or not written or ref.array_len is not None or ref.fn_ptr is not None:
             return None
         inner = ref.base if ref.pointers == 1 else f"{ref.base} {'*' * (ref.pointers - 1)}"
         if (bh := self._match_handle(inner, ref.c_tag)) is not None and bh.ownership != "rec_alloc" and not (

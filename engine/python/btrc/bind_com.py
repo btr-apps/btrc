@@ -92,7 +92,8 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
 def starts_with(cls, own: RawTypeRef, ref: RawTypeRef) -> bool:
     """Whether C code can have the address of an `own` as a `ref`: that goes to numbers, or to the struct that is the
     first field, or that has the same fields up to its last one, as a `sockaddr` and a `sockaddr_in` do."""
-    here, there = ([_c_name(cls, each) for name, each in _fields_of(cls, one).items() if "." not in name]
+    place = lambda each: cls.conv.type_maps.get(c := _c_name(cls, each), {}).get("to", c).lstrip("iu")
+    here, there = ([place(each) for name, each in _fields_of(cls, one).items() if "." not in name]
                    for one in (own, ref))
     first = next(iter(_fields_of(cls, own).values()), None)
     return ref.pointers == 1 and here != [] and (
