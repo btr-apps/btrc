@@ -363,14 +363,10 @@ class Flow(Members):
             return (over,)
         fast, rest = [], []
         for item, h in zip(over, heads):
-            ok = True
-            for p, pf, cats in h:
-                g = given[p]
-                if isinstance(g, Core) and ((g.type and not g.type.startswith(pf)) or (
-                        g.type is None and g.category is not None and g.category not in cats)):
-                    ok = False
-                    break
-            (fast if ok else rest).append(item)
+            other = any(isinstance(g := given[p], Core) and (
+                not g.type.startswith(pf) if g.type else g.category is not None and g.category not in cats)
+                for p, pf, cats in h)
+            (rest if other else fast).append(item)
         return (fast, rest) if fast and rest else (over,)
 
 
