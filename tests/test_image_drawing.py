@@ -123,7 +123,7 @@ void main() {
 		Color color = again.colorAt(9, 5);
 		bool near = Math.abs(i64(color.r) - 200) <= 3 && Math.abs(i64(color.g) - 40) <= 3 && Math.abs(i64(color.b) - 90) <= 3;
 		string limit = "no limit";
-		try { Image.decode(file, 100); } catch (OutOfMemory e) { limit = "limited"; } catch (FormatError e) { limit = "an error of the file"; }
+		try { Image.decode(file, 100); } catch (OutOfMemory e) { limit = "limited"; }
 		Console.print(f"{again.width} x {again.height}, {near}, {limit}");
 	}
 	for bytes in [MemoryRange.allocate<u8>(0), "G".toBytes(), "GIF89a....".toBytes()] {
@@ -131,7 +131,7 @@ void main() {
 	}
 }
 """)
-        self.assertEqual(lines, ["16 x 8, true, an error of the file"] + ["16 x 8, true, limited"] * 3
+        self.assertEqual(lines, ["16 x 8, true, limited"] * 4
                          + ["this is no picture that can be read: PNG, JPEG, QOI and TIFF files can"] * 3)
 
 
