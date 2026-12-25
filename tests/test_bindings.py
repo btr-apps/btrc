@@ -34,6 +34,12 @@ def make_package(tmp: Path, pkg_name: str, files: dict[str, str], use_core: bool
     return pkg
 
 
+def main_source(package: Path) -> str:
+    """The C of the package's Main module, excluding dependencies and generic instances."""
+    source, = (package / "build").glob(f"*/{package.name}.Main.c")
+    return source.read_text()
+
+
 class BindingGeneratorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

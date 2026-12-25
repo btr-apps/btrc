@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_bindings import make_package
+from test_bindings import main_source, make_package
 from test_build import ROOT
 from ptx_text import verify_ptx_files
 from test_gpu import find_oracle, in_sandbox, verify_dxil_files, verify_metal_live, verify_spirv
@@ -95,7 +95,7 @@ class Programs(unittest.TestCase):
 
     def code(self, name: str) -> str:
         """The C of the main module of a package that `prints` built."""
-        return "".join(path.read_text() for path in (self.folder / name / "build").rglob("*Main*.c"))
+        return "".join(path.read_text() for path in (self.folder / name / "build").rglob(f"{name}.Main.c"))
 
     def reports(self, source: str, expected: list[str]) -> None:
         result = build(self.package(source), self.folder / "store", check_only=True)
@@ -336,7 +336,7 @@ void main() {
         result = build(package, self.folder / "store")
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(subprocess.check_output([result.executable], text=True, timeout=30), "160 16 64 24 4 0\n")
-        source = next(package.rglob("*Main*.c")).read_text() + "\n#include <stddef.h>\n"
+        source = main_source(package) + "\n#include <stddef.h>\n"
         for field, offset in (("weights", 0), ("lights", 16), ("points", 80), ("rows", 128), ("count", 152)):
             source += f'_Static_assert(offsetof({package.name}__Main__Scene, {field}) == {offset}, "{field}");\n'
         done = subprocess.run(["cc", "-std=c11", "-pedantic-errors", "-fsyntax-only", "-x", "c", "-"], input=source,
@@ -358,9 +358,13 @@ void main() {
         if (naga := find_oracle("/nix/store/*naga*/bin/naga")) and not in_sandbox():
             done = subprocess.run([naga, made["wgsl"]], capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
-        [made] = verify_ptx_files(build(kernels, self.folder / "store", target="ptx").outputs).values()
+        result = build(kernels, self.folder / "store", target="ptx")
+        self.assertEqual(result.diagnostics, [], "ptx")
+        [made] = verify_ptx_files(result.outputs).values()
         self.assertRegex(made["text"], r"\n\.global \.align 4 \.b32 %\w+\[6\] = \{0, 1, 8, 16, 9, 2\};\n")  # and here
-        [made] = verify_dxil_files(build(kernels, self.folder / "store", target="dxil").outputs).values()
+        result = build(kernels, self.folder / "store", target="dxil")
+        self.assertEqual(result.diagnostics, [], "dxil")
+        [made] = verify_dxil_files(result.outputs).values()
         if made["ir"]:  # a constant is stored once here too
             self.assertIn(" constant [6 x i32] [i32 0, i32 1, i32 8, i32 16, i32 9, i32 2]", made["ir"])
         made = build(kernels, self.folder / "store", target="spirv")

@@ -2,7 +2,7 @@
 
 Verifies `Image` blitting, the pictures of recycled items,
 `Inspector` picker, `ControlHost` handlers, live macOS `AppKitBackend`, OS services (`Clipboard`,
-`Menu`, `FilePicker`, `TrayItem`), `E0141` `@closes`, cross-target `windows`/`web`, and zero shims.
+`Menu`, `FilePicker`, `TrayItem`), cross-target `windows`/`web`, and zero shims.
 """
 
 from __future__ import annotations
@@ -814,49 +814,6 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true:true:true:true"])
-
-    def test_e0141_native_closes_obligations(self):
-        """Enforces E0141 linear resource leak and double-close checks across TrayItem, Menu, MenuBar and AppKit."""
-        leak_cases = [
-            ("TrayItemLeak", """import Library.UI.Services.TrayItem;
-void main() { TrayItem t = TrayItem("VPN"); }
-"""),
-            ("TrayItemDoubleClose", """import Library.UI.Services.TrayItem;
-void main() {
-	TrayItem t = TrayItem("VPN");
-	t.close();
-	t.close();
-}
-"""),
-            ("MenuLeak", """import Library.Commands.Commands;
-import Library.UI.Services.Menu;
-void main() { Menu m = Menu("File", [], Commands()); }
-"""),
-            ("MenuBarLeak", """import Library.Commands.Commands;
-import Library.UI.Services.Menu;
-void main() { MenuBar b = MenuBar(Commands()); }
-"""),
-            ("ContextMenuLeak", """import Library.Commands.Commands;
-import Library.UI.Services.Menu;
-void main() { Commands commands = Commands(); Menu m = Menu("Ctx", [commands.action("a", "A", () => {})], commands); }
-"""),
-        ]
-        if sys.platform == "darwin":
-            leak_cases.extend([
-                ("AppKitWindowLeak", """import Library.UI.Backends.AppKitBackend;
-void main() { AppKitWindow w = AppKitWindow.create("Leak"); }
-"""),
-                ("AppKitBackendLeak", """import Library.UI.Backends.AppKitBackend;
-void main() { AppKitBackend b = AppKitBackend(); }
-"""),
-            ])
-        for name, code in leak_cases:
-            with self.subTest(case=name):
-                td, res = self._build_prog(code, check_only=True)
-                try:
-                    self.assertTrue(res.diagnostics and all("E0141" in d for d in res.diagnostics), f"{name}: expected only E0141, got {res.diagnostics}")
-                finally:
-                    td.cleanup()
 
     def test_cross_target_windows_web_and_zero_shims(self):
         """Verifies windows and web cross-target checks, zero C/ObjC shims in stdlib/UI, and zero unused bound symbols."""

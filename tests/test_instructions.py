@@ -309,7 +309,7 @@ void main() { Console.print(@hasInstructions(aes) ? i64(four(u32x4(1), u32x4(2))
 """
         result = self.built(source, "Four")
         self.assertEqual(result.diagnostics, [])
-        written = "".join(path.read_text() for path in (self.folder / "Four" / "build").rglob("*Main*.c"))
+        written = "".join(path.read_text() for path in (self.folder / "Four" / "build").rglob("Four.Main.c"))
         self.assertIn('target("aes,sse4.1")', written)
         self.assertRegex(written, r"btrc__with_aes__ [A-Za-z0-9_]+ Four__Main__four\(")
         self.assertRegex(written, r"& 1U\) != 0U\)\)\) {\n\t\tbtrc__contract__")

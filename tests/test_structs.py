@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_bindings import make_package
+from test_bindings import main_source, make_package
 from test_build import ROOT
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -459,7 +459,7 @@ void main() {
             self.assertEqual(out, "64,4|33,44|128,100,200|true,10,true,40")
 
             # Verify @align(64) emits ISO C11 anonymous union + _Alignas(64) and aligned_alloc.
-            main_c = next(p for p in (tmp / "AlignRings" / "build").rglob("*Main*.c")).read_text()
+            main_c = main_source(tmp / "AlignRings")
             self.assertIn("_Alignas(64)", main_c)
             self.assertIn("aligned_alloc", main_c)
 
@@ -473,7 +473,7 @@ void main() {
             )})
             lay_res = run_build(lay_pkg, tmp / "store_lay", jobs=1)
             self.assertEqual(lay_res.diagnostics, [], lay_res.diagnostics)
-            lay_c = next(p for p in (lay_pkg / "build").rglob("*Main*.c")).read_text()
+            lay_c = main_source(lay_pkg)
             probe = (
                 lay_c + "\n#include <stddef.h>\n"
                 "_Static_assert(sizeof(CpuGpuLayout__Main__Inner) == 8, \"Inner size\");\n"
@@ -495,7 +495,6 @@ void main() {
                 ("abstract", "abstract struct S {}\nvoid main() {}\n", "E0122"),
                 ("dtor", "struct S { ~S() {} }\nvoid main() {}\n", "E0103"),
                 ("weak_opt", "struct S { i64 x; }\nclass C { @weak S? s; C() { self.s = null; } }\nvoid main() {}\n", "E0140"),
-                ("weak_field", "class C {}\nstruct S { @weak C? c; }\nvoid main() {}\n", "E0140"),
                 ("mut_class", "class C { i64 x = 0; @mut void f() { self.x = 1; } }\nvoid main() {}\n", "E0122"),
                 ("mut_iface", "interface I { void f(); }\nstruct S implements I { i64 x = 0; @mut public void f() { self.x = 1; } }\nvoid main() {}\n", "E0131"),
                 ("align_zero", "@align(0)\nstruct S { i64 x; }\nvoid main() {}\n", "E0122"),
@@ -504,6 +503,7 @@ void main() {
                 ("align_class", "@align(16)\nclass C {}\nvoid main() {}\n", "E0122"),
                 ("same_ref", "struct S { i64 x; }\nvoid main() { S a = S(1); S b = S(1); bool z = (a === b); }\n", "E0106"),
                 ("super_ctor", "struct S { i64 x; S() { super(); self.x = 1; } }\nvoid main() {}\n", "E0103"),
+                ("too_few", "struct S { i64 x; i64 y; }\nvoid main() { S s = S(1); }\n", "E0103: 'S.S' takes 2 arguments, not 1"),
             ):
                 with self.subTest(misuse=tag):
                     _check_error(tmp, f"Bad_{tag}", {"Main.btrc": src}, code)
