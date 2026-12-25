@@ -31,10 +31,10 @@ Vector<i32> share(MemoryRange<i32> values, i64 size, Vector<i32> kept) {
 			key.append(" ");
 		}
 		string text = key.toString();
-		i32? place = seen.get(text);
+		i32? place = seen[text];
 		if (place == null) {
 			i32 next = i32(kept.length / size);
-			seen.set(text, next);
+			seen[text] = next;
 			places.push(next);
 			for (i64 i = start; i < start + size; i += 1) {
 				kept.push(values[i]);
@@ -54,7 +54,7 @@ public class Numbered {
 
 	public Numbered(MemoryRange<u64> each, u64 first) {
 		Map<u64, i64> counts = Map<u64, i64>();
-		counts.set(first, I64_MAX);
+		counts[first] = I64_MAX;
 		for (i64 start = 0; start < each.length; start += BLOCK) {
 			bool same = true;
 			for (i64 i = start; i < start + BLOCK; i += 1) {
@@ -62,7 +62,7 @@ public class Numbered {
 			}
 			for (i64 i = start; i < start + BLOCK; i += 1) {
 				i64 count = counts[each[i]] || 0;
-				counts.set(each[i], count == I64_MAX || same && count > 0 ? count : count + 1);
+				counts[each[i]] = count == I64_MAX || same && count > 0 ? count : count + 1;
 			}
 		}
 		self.values = counts.keys();
@@ -73,7 +73,7 @@ public class Numbered {
 		});
 		Map<u64, i32> places = Map<u64, i32>();
 		for (i64 i = 0; i < self.values.length; i += 1) {
-			places.set(self.values[i], i32(i));
+			places[self.values[i]] = i32(i);
 		}
 		for (i64 i = 0; i < each.length; i += 1) {
 			self.numbers[i] = places[each[i]] || 0;

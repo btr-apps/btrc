@@ -128,7 +128,7 @@ class Expansion extends Flow {
 	// What the file has: definitions and records.
 
 	private Vector<Node> list(string name) {
-		Vector<Node>? found = self.lists.get(name);
+		Vector<Node>? found = self.lists[name];
 		if (found != null) {
 			return found;
 		}
@@ -142,7 +142,7 @@ class Expansion extends Flow {
 		Vector<Node> out = [];
 		for form in forms {
 			string head = form.head;
-			Macro? macro = self.module.macros.get(head);
+			Macro? macro = self.module.macros[head];
 			if (macro != null) {
 				out.extend(self.plan(self.formsOf(macro, form)));
 				continue;
@@ -151,7 +151,7 @@ class Expansion extends Flow {
 				case "each":
 					out.push(Node(NodeKind.List, [], self.list(form.word(1))));
 				case "given":
-					bool isGiven = (self.flags.get(form.word(1)) || 0) != 0 || self.count(form.word(1)) != 0;
+					bool isGiven = (self.flags[form.word(1)] || 0) != 0 || self.count(form.word(1)) != 0;
 					out.extend(self.plan(form.item(isGiven ? 2 : 3).items));
 				case "rec":
 					out.push(self.node(NodeKind.Record, form, 1));
@@ -189,7 +189,7 @@ class Expansion extends Flow {
 	/// Defines the symbol in an operand.
 	private string needed(string atom) {
 		string symbol = atom.startsWith("%") ? atom : atom.sliceFrom(atom.indexOf(":") + 1);
-		Vector<Form> forms = self.definitions.get(symbol) || [];
+		Vector<Form> forms = self.definitions[symbol] || [];
 		if (!forms.isEmpty) {
 			self.definitions[symbol] = [];
 			Vector<Node> planned = self.plan(forms.sliceFrom(2));
@@ -210,7 +210,7 @@ class Expansion extends Flow {
 			Block block = next.removeAt(next.length - 1);
 			seen.add(block.label);
 			for each in block.code[block.code.length - 1].operands {
-				Block? target = labels.get(each);
+				Block? target = labels[each];
 				if (target != null && !seen.has(each)) {
 					next.push(target);
 				}
@@ -235,7 +235,7 @@ class Expansion extends Flow {
 			}
 		}
 		for (i64 n = 0; n < symbols.length; n += 1) {
-			string? note = self.notes.get(symbols[n]);
+			string? note = self.notes[symbols[n]];
 			if (note != null) {
 				self.plan([Form.words([note, f"{n}"])]);
 			}
@@ -308,7 +308,7 @@ class Expansion extends Flow {
 		if (found != null) {
 			return found;
 		}
-		Form? lazy = self.lazies.get(form.text);
+		Form? lazy = self.lazies[form.text];
 		if (lazy == null) {
 			return form;
 		}
@@ -353,7 +353,7 @@ class Expansion extends Flow {
 			return self.named(form);
 		}
 		string head = form.head;
-		Macro? macro = self.module.macros.get(head);
+		Macro? macro = self.module.macros[head];
 		if (macro != null) {
 			return self.steps(self.formsOf(macro, form));
 		}
@@ -444,7 +444,7 @@ class Expansion extends Flow {
 				return Form.atom(f"{sum}");
 			case "flags":
 				i64 by = rest.length > 1 ? i64(integer(rest[1].text)) : 0;
-				i64 flags = (self.flags.get(first) || 0) | (rest.isEmpty ? 0 : i64(integer(rest[0].text)) << by);
+				i64 flags = (self.flags[first] || 0) | (rest.isEmpty ? 0 : i64(integer(rest[0].text)) << by);
 				self.flags[first] = flags;
 				return rest.isEmpty ? Form.atom(f"{flags}") : Form.none();
 			case "fold":
@@ -465,7 +465,7 @@ class Expansion extends Flow {
 	}
 
 	private i64 count(string list) {
-		return self.lists.get(list).length || 0;
+		return self.lists[list].length || 0;
 	}
 
 	private Form instruction(string code, Vector<Form> operands) {
@@ -498,7 +498,7 @@ class Expansion extends Flow {
 	/// `(expand %name arguments...)`
 	private Form expand(Form form) {
 		string name = form.word(1);
-		Form? function = self.module.functions.get(name);
+		Form? function = self.module.functions[name];
 		if (function == null) {
 			throw FormatError(f"there's no function '{name}'");
 		}
@@ -537,7 +537,7 @@ class Expansion extends Flow {
 			if (!self.free.has(each.kind)) {
 				self.free[each.kind] = [];
 			}
-			self.free.get(each.kind)?.push(each.symbol);
+			self.free[each.kind]?.push(each.symbol);
 		}
 		self.names = names;
 		self.loops = loops;
@@ -553,7 +553,7 @@ class Expansion extends Flow {
 		if (!self.module.sizes.has(type)) {
 			return self.fresh(); // a buffer has none, since nothing is stored for it
 		}
-		string? symbol = self.free.get(Slot(type, size, "").kind)?.pop();
+		string? symbol = self.free[Slot(type, size, "").kind]?.pop();
 		if (symbol == null) {
 			Vector<Block> blocks = self.blocks;
 			self.blocks = [Block("", self.slots)];
@@ -576,7 +576,7 @@ class Expansion extends Flow {
 
 	/// The slots of a variable of a type, or the rows of an array that the macro `kind` declares, which can hold `data`.
 	private Form storage(string type, string kind = "", Vector<Form> data = []) {
-		Vector<Part>? parts = self.module.types.get(type);
+		Vector<Part>? parts = self.module.types[type];
 		if (parts == null) {
 			return Form.atom(self.slot(type));
 		}
@@ -590,7 +590,7 @@ class Expansion extends Flow {
 			if (!rows.has(leaves[i].type)) {
 				rows[leaves[i].type] = [];
 			}
-			Vector<string> row = rows.get(leaves[i].type) || [];
+			Vector<string> row = rows[leaves[i].type] || [];
 			places.push(row.length);
 			row.push(data.isEmpty ? "" : data[i].text);
 		}
@@ -609,7 +609,7 @@ class Expansion extends Flow {
 		Vector<Form> cells = [];
 		for (i64 i = 0; i < places.length; i += 1) {
 			string scalar = leaves[i].type;
-			cells.push(Form.cell(Cell(made.get(scalar) || "", scalar, rows.get(scalar).length || 0, places[i])));
+			cells.push(Form.cell(Cell(made[scalar] || "", scalar, rows[scalar].length || 0, places[i])));
 		}
 		return self.shaped(type, cells);
 	}
@@ -638,12 +638,12 @@ class Expansion extends Flow {
 		if (cell != null) {
 			return (cell.key, cell.type);
 		}
-		return (slot.text, self.slotTypes.get(slot.text) || "");
+		return (slot.text, self.slotTypes[slot.text] || "");
 	}
 
 	private Form read(Form slot) {
 		var (key, type) = self.identity(slot);
-		Memory? memory = self.held.get(key);
+		Memory? memory = self.held[key];
 		if (memory != null) {
 			return Form.memory(memory);
 		}
@@ -652,7 +652,7 @@ class Expansion extends Flow {
 
 	/// The place of an array's element.
 	private Form item(string type, Form array, string index) {
-		ArrayType? found = self.module.arrays.get(type);
+		ArrayType? found = self.module.arrays[type];
 		if (found == null) {
 			throw FormatError(f"'{type}' isn't an array");
 		}
@@ -674,9 +674,9 @@ class Expansion extends Flow {
 			throw FormatError("an array's element has no cells");
 		}
 		i64 step = (second.asCell.n || cell.n) - cell.n;
-		string? times = places.get(f"{step}");
+		string? times = places[f"{step}"];
 		string key = f"{cell.at} {step}";
-		string? at = places.get(key);
+		string? at = places[key];
 		if (at == null) {
 			if (times == null) {
 				times = self.times(index, step);
@@ -704,13 +704,13 @@ class Expansion extends Flow {
 		if (memory == null) {
 			throw FormatError(f"'{whole.text}' has no parts");
 		}
-		Part part = (self.module.types.get(memory.type) || [])[n];
+		Part part = (self.module.types[memory.type] || [])[n];
 		return Form.memory(Memory(memory.kind, part.type, memory.handle, memory.base, memory.offset + part.offset));
 	}
 
 	/// The scalars of a type, each with its offset.
 	private Vector<Part> leaves(string type, i64 offset = 0) {
-		Vector<Part>? parts = self.module.types.get(type);
+		Vector<Part>? parts = self.module.types[type];
 		if (parts == null) {
 			return [Part(type, offset)];
 		}
@@ -729,7 +729,7 @@ class Expansion extends Flow {
 
 	/// The same from the scalar with the number `at` on, and the number of the one after it.
 	private (Form, i64) shapedFrom(string type, Vector<Form> scalars, i64 at) {
-		Vector<Part>? parts = self.module.types.get(type);
+		Vector<Part>? parts = self.module.types[type];
 		if (parts == null) {
 			return (scalars[at], at + 1);
 		}
@@ -744,7 +744,7 @@ class Expansion extends Flow {
 	}
 
 	private Size sizeOf(string type) {
-		Size? size = self.module.sizes.get(type);
+		Size? size = self.module.sizes[type];
 		if (size == null) {
 			throw FormatError(f"'{type}' has no size");
 		}
@@ -816,7 +816,7 @@ class Expansion extends Flow {
 				self.value(Form.list([Form.atom(store), Form.atom(self.pointer(slots[i])), values[i], Form.atom(type)]));
 				continue;
 			}
-			Memory? before = self.held.get(key);
+			Memory? before = self.held[key];
 			if (before == null) {
 				self.held[key] = buffer;
 			} else if (!before.isAt(buffer)) {

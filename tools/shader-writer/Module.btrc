@@ -49,7 +49,7 @@ class Module {
 	}
 
 	private void read(Form form) {
-		Macro? macro = self.macros.get(form.head);
+		Macro? macro = self.macros[form.head];
 		if (macro != null) {
 			for each in macro.filled(form, (Form argument) => argument) {
 				self.read(each);

@@ -125,7 +125,7 @@ class WordWriter extends Flow {
 		if (!self.sections.has(section)) {
 			self.sections[section] = [];
 		}
-		self.sections.get(section)?.push(Instruction(code, operands));
+		self.sections[section]?.push(Instruction(code, operands));
 	}
 
 	// A function.
@@ -135,7 +135,7 @@ class WordWriter extends Flow {
 		string symbol = form.word(3);
 		self.functions += 1;
 		self.prefix = f"%f{self.functions}_";
-		self.own = self.references.get(symbol) || References();
+		self.own = self.references[symbol] || References();
 		self.references[symbol] = self.own;
 		self.givesValue = false;
 		self.names = Names<string>();
@@ -292,7 +292,7 @@ class WordWriter extends Flow {
 	private string atom(string text) {
 		string? named = self.names.get(text);
 		if (named == null) {
-			Form? constant = self.constants.get(text);
+			Form? constant = self.constants[text];
 			if (constant != null) {
 				return self.value(constant);
 			}
@@ -312,7 +312,7 @@ class WordWriter extends Flow {
 		if (form.head != "ld" || !form.item(2).isAtom || self.names.has(form.word(2))) {
 			return null;
 		}
-		return self.constants.get(form.word(2));
+		return self.constants[form.word(2)];
 	}
 
 	/// `(res code type arguments ...)`: the value that an instruction makes.
@@ -437,7 +437,7 @@ class WordWriter extends Flow {
 	/// A variable that holds a value. A constant's is filled once, where the function starts.
 	private string variable(string pointer, Form value) {
 		bool isConstant = self.constant(value) != null;
-		string? known = isConstant ? self.tables.get(value.word(2)) : null;
+		string? known = isConstant ? self.tables[value.word(2)] : null;
 		if (known != null) {
 			return known;
 		}
@@ -526,7 +526,7 @@ class WordWriter extends Flow {
 			functions.add(entry.function);
 			Set<string> variables = Set<string>();
 			for (i64 i = 0; i < functions.length; i += 1) {
-				References own = self.references.get(functions.get(i)) || References();
+				References own = self.references[functions.get(i)] || References();
 				for each in own.functions {
 					functions.add(each);
 				}
@@ -552,7 +552,7 @@ class WordWriter extends Flow {
 		Vector<i64> sections = self.sections.keys();
 		sections.sortBy((i64 a, i64 b) => a - b);
 		for section in sections {
-			for each in self.sections.get(section) || [] {
+			for each in self.sections[section] || [] {
 				u32 length = u32(each.operands.length) + more;
 				body.writeU32LE(length << shift | u32(integer(each.code)) & ((u32(1) << shift) - 1));
 				for operand in each.operands {
@@ -583,7 +583,7 @@ class Numbers {
 		if (!operand.startsWith("%")) {
 			return u32(integer(operand) & 0xFFFFFFFF);
 		}
-		u32? number = self.known.get(operand);
+		u32? number = self.known[operand];
 		if (number != null) {
 			return number;
 		}

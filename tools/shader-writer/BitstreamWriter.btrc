@@ -120,7 +120,7 @@ class BitstreamWriter {
 			if (node.kind == NodeKind.List || node.kind == NodeKind.Block) {
 				self.number(node.nodes);
 			} else if ((node.kind == NodeKind.Definition || node.kind == NodeKind.Instruction) && !node.words[0].isEmpty) {
-				i64 count = self.counts.get(node.words[1]) || 0;
+				i64 count = self.counts[node.words[1]] || 0;
 				self.symbols[node.words[0]] = Numbered(node.words[1], count);
 				self.counts[node.words[1]] = count + 1;
 			}
@@ -205,9 +205,9 @@ class BitstreamWriter {
 		i64 colon = atom.startsWith("%") ? -1 : atom.indexOf(":");
 		string tag = colon < 0 ? "" : atom.slice(0, colon);
 		if (tag == "count") {
-			return self.counts.get(atom.sliceFrom(colon + 1)) || 0;
+			return self.counts[atom.sliceFrom(colon + 1)] || 0;
 		}
-		Numbered? found = self.symbols.get(atom.sliceFrom(colon + 1));
+		Numbered? found = self.symbols[atom.sliceFrom(colon + 1)];
 		if (found == null) {
 			throw FormatError(f"undefined symbol '{atom}'");
 		}
@@ -258,7 +258,7 @@ class BitstreamWriter {
 	}
 
 	private i64 mark(string name) {
-		i64? found = self.marks.get(name);
+		i64? found = self.marks[name];
 		if (found == null) {
 			throw FormatError(f"there's no mark '{name}'");
 		}

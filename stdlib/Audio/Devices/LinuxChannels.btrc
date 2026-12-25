@@ -10,5 +10,5 @@ Map<string, AudioChannelPosition> linuxChannelNames() {
 /// The positions of channels with these names. ALSA adds `[INV]` to a channel that plays upside down.
 Vector<AudioChannelPosition> positionsOfNames(Vector<string> names) {
 	Map<string, AudioChannelPosition> known = linuxChannelNames();
-	return names.map((name) => known.get(name.endsWith("[INV]") ? name.slice(0, name.length - 5) : name) || AudioChannelPosition.Unknown);
+	return names.map((name) => known[name.endsWith("[INV]") ? name.slice(0, name.length - 5) : name] || AudioChannelPosition.Unknown);
 }

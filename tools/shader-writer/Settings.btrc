@@ -27,11 +27,11 @@ class Settings {
 
 	/// The instructions of a template, or none.
 	Vector<Form> template(string name) {
-		return self.templates.get(name) || [];
+		return self.templates[name] || [];
 	}
 
 	Vector<string> all(string name) {
-		return self.words.get(name) || [];
+		return self.words[name] || [];
 	}
 
 	/// The one word of a setting, or nothing.

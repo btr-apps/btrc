@@ -454,7 +454,7 @@ class PipeWireObjects {
 	/// The first of these settings that has a value above zero, or zero.
 	i64 firstOf(Vector<string> keys) {
 		for key in keys {
-			for number in numbersIn(self.settings.get(key) || "") {
+			for number in numbersIn(self.settings[key] || "") {
 				if (number > 0) {
 					return number;
 				}
@@ -655,7 +655,7 @@ class PipeWireGraph {
 		}
 		i64 rate = seen.firstOf(["clock.force-rate", "clock.rate"]);
 		Vector<f64> rates = [];
-		for number in numbersIn(seen.settings.get("clock.allowed-rates") || "") {
+		for number in numbersIn(seen.settings["clock.allowed-rates"] || "") {
 			rates.push(f64(number));
 		}
 		i64 frames = seen.firstOf(["clock.force-quantum", "clock.quantum"]);
