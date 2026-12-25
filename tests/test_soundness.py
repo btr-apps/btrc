@@ -877,7 +877,6 @@ class Soundness(Programs):
         void each(Function<void(i64)> work) { work(3); }
         """)
 
-    @unittest.expectedFailure  # E0900: maximum recursion depth exceeded
     def test_a_list_can_have_more_items_than_python_can_nest(self):
         items = ", ".join(map(str, range(1200)))
         self.prints(["1200", "1199"], f"Vector<i64> numbers = [{items}];", "Console.print(numbers.length);", "Console.print(numbers[1199]);")
