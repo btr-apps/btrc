@@ -32,6 +32,7 @@ alone = ["import", "main", "in", "null", "case", "operator", "field", "private",
 annotations = ["emit", "include", "file", "header", "probe", "format"]
 files = [
     "spec/targets/c.btrd",
+    "spec/targets/c/classes.btrd",
     "spec/targets/c/runtime.btrd",
     "spec/targets/c/shaders.btrd",
     "spec/targets/c/structs.btrd",
