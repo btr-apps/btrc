@@ -76,6 +76,10 @@ public class GpuQueue implements IGpuClock {
 	GpuCommandCheck rules;
 	// An error of earlier work that came up while new work was submitted.
 	IError? earlier = null;
+	// What `drawFrame` records into. A backend is done with a command buffer when `submit` returns, so one is enough.
+	GpuCommandEncoder encoder = GpuCommandEncoder("frame");
+	GpuCommandBuffer frameCommands = GpuCommandBuffer.empty("frame");
+	bool isDrawing = false;
 
 	GpuQueue(IGpuBackend backend, GpuLimits limits) {
 		self.gpuImpl = backend;
@@ -176,21 +180,31 @@ public class GpuQueue implements IGpuClock {
 		return ticket;
 	}
 
-	/// Draws and presents the next frame of `swapchain`: `record` gets the frame and returns the commands that draw it.
-	/// Returns the ticket, or null if the device still works on every frame.
+	/// Draws and presents the next frame of `swapchain`: `record` records the commands that draw it into an encoder that
+	/// the queue keeps. Returns the ticket, or null if the device still works on every frame.
 	///
-	/// If `record` or anything after it throws, the frame is given back and the error goes on. To allocate nothing in a
-	/// frame, keep `record`, its encoder and its command buffer from one frame to the next.
-	public i64? drawFrame(IGpuSwapchain swapchain, Function<GpuCommandBuffer(SwapchainFrame)> record) {
+	/// If `record` or anything after it throws, the frame is given back and the error goes on. A program that keeps
+	/// `record` from one frame to the next allocates nothing here.
+	public i64? drawFrame(IGpuSwapchain swapchain, Function<void(GpuCommandEncoder, SwapchainFrame)> record) {
+		if (self.isDrawing) {
+			throw StateError("drawFrame was called while it records another frame: draw one after the other");
+		}
 		SwapchainFrame? frame = swapchain.acquireNextDrawable(self.poll());
 		if (frame == null) {
 			return null;
 		}
+		GpuCommandEncoder encoder = self.encoder;
+		self.isDrawing = true;
 		try {
-			return self.submitAndPresent(record(frame), swapchain, frame);
+			record(encoder, frame);
+			encoder.finishInto(self.frameCommands);
+			return self.submitAndPresent(self.frameCommands, swapchain, frame);
 		} catch (IError err) {
 			swapchain.cancel(frame);
 			throw err;
+		} finally {
+			encoder.reset();
+			self.isDrawing = false;
 		}
 	}
 

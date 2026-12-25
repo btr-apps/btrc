@@ -614,7 +614,7 @@ void main() {
 	GpuBuffer places = dev.createBuffer(1000 * 256, BUFFER_USAGE_UNIFORM); try {
 	GpuTexture image = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
 	GpuSampler sampler = dev.createSampler(); try {
-	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(SIDE, SIDE, 60.0)); try {
+	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(SIDE, SIDE)); try {
 		countDraws(dev, chain, 1, pipe, corners, order, places, image, sampler);
 		countDraws(dev, chain, 1000, pipe, corners, order, places, image, sampler);
 	} finally { chain.close(); } } finally { sampler.close(); } } finally { image.close(); } } finally { places.close(); }

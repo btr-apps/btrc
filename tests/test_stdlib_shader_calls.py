@@ -32,11 +32,13 @@ public struct Look { public f32 gain; public f32x2 lift; }
 """
 
 MAIN = """
-import Library.GPU.{CommandEncoder, Device, NativeDevice, PipelineDesc, Queue, RenderPassDesc, ShaderCalls};
+import Library.GPU.{CommandEncoder, Device, Kernels, NativeDevice, PipelineDesc, Queue, RenderPassDesc, ShaderCalls};
 import Library.GPU.PipelineState;
 import Library.GPU.Formats;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Handle;
 import Library.Core.MemoryRange;
+import Library.Image.{Color, Image, PixelFormat};
 import Calls.Kernels;
 
 const i32 SIDE = 8;
@@ -104,11 +106,61 @@ bool draws(GpuDevice device, ShaderCalls shaders) {
 	} finally { corners.close(); }
 }
 
+/// Shows a picture of four colors in the right half of two frames, and then in a texture that can be read. The image has a
+/// format that no GPU has.
+bool showsPicture(GpuDevice device, ShaderCalls shaders) {
+	Image image = Image.allocate(4, 4, PixelFormat.RGB8);
+	image.fillRect(0, 0, 2, 2, Color(255, 0, 0));
+	image.fillRect(2, 0, 2, 2, Color(0, 255, 0));
+	image.fillRect(0, 2, 2, 2, Color(0, 0, 255));
+	image.fillRect(2, 2, 2, 2, Color(255, 255, 255));
+	GpuTexture picture = device.createTextureFromImage(image); try {
+	GpuSampler smooth = device.createSampler(); try {
+	IGpuSwapchain chain = device.createSwapchain(SwapchainDesc(2 * SIDE, SIDE)); try {
+		GpuCall corner = Gpu.call(pictureCorner, f32x4(0.5, 0.0, 1.0, 1.0));
+		GpuCall color = Gpu.call(pictureColor, picture.argument(), smooth.argument());
+		bool right = picture.mipLevels == 3;
+		for (i64 n = 0; n < 2; n += 1) {
+			Handle<GpuTexture> shown = Handle<GpuTexture>();
+			i64? ticket = device.queue.drawFrame(chain, (encoder, frame) => {
+				shown = frame.textureId;
+				encoder.beginRenderPass(ColorAttachmentDesc(frame.textureId));
+				shaders.draw(encoder, corner, color, 6);
+				encoder.endRenderPass();
+			});
+			right = right && ticket != null && !shown.isNone;
+			device.queue.waitIdle();
+		}
+		return right && showsColors(device, shaders, corner, color);
+	} finally { chain.close(); } } finally { smooth.close(); } } finally { picture.close(); }
+}
+
+/// Draws the picture into a texture, and compares a pixel of each quarter and two beside the picture.
+bool showsColors(GpuDevice device, ShaderCalls shaders, GpuCall corner, GpuCall color) {
+	GpuTexture target = device.createTexture(2 * SIDE, SIDE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+		GpuCommandEncoder encoder = device.createCommandEncoder();
+		encoder.beginRenderPass(ColorAttachmentDesc(target.id));
+		shaders.draw(encoder, corner, color, 6);
+		encoder.endRenderPass();
+		device.queue.submit(encoder.finish());
+		MemoryRange<u8> seen = target.readMipBytes();
+		i64 pitch = target.mipRowPitch(0);
+		Vector<string> found = [];
+		for (i64 y = 1; y < SIDE; y += SIDE - 3) {
+			for x in [1, SIDE + 1, 2 * SIDE - 2] {
+				i64 at = y * pitch + i64(x) * 4;
+				found.push(f"{seen[at]},{seen[at + 1]},{seen[at + 2]}");
+			}
+		}
+		return string.join(found, " ") == "0,0,0 255,0,0 0,255,0 0,0,0 0,0,255 255,255,255";
+	} finally { target.close(); }
+}
+
 void main() {
 	GpuDevice device = openNativeDevice();
 	try {
 		ShaderCalls shaders = ShaderCalls(device);
-		Console.print(f"{device.adapterInfo.name}: {computes(device, shaders)} {draws(device, shaders)}");
+		Console.print(f"{device.adapterInfo.name}: {computes(device, shaders)} {draws(device, shaders)} {showsPicture(device, shaders)}");
 		shaders.clear();
 	} finally { device.close(); }
 }
@@ -133,7 +185,7 @@ class ShaderCalls(unittest.TestCase):
         if "found no GPU" in ran.stderr:
             self.skipTest(ran.stderr.strip())
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
-        self.assertRegex(ran.stdout, r"^.+: true true\n$")
+        self.assertRegex(ran.stdout, r"^.+: true true true\n$")
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal_gets_what_the_calls_pass(self):
