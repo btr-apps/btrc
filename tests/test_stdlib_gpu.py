@@ -106,9 +106,7 @@ void main() {
 		&& webgpuFormatName(GpuFormat.BGRA8UnormSrgb) == "bgra8unorm-srgb"
 		&& webgpuFormatName(GpuFormat.D24PlusStencil8) == "depth24plus-stencil8";
 
-	// All 11 PipelineState enums + declarative GpuBackendKind profiles.
-	GpuBackend cudaBe = GpuBackend.forKind(GpuBackendKind.Cuda);
-	GpuBackend metalBe = GpuBackend.forKind(GpuBackendKind.Metal);
+	// All 11 PipelineState enums, and what each backend's shaders are compiled to.
 	bool pipeOk = metalBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 5
 		&& vulkanBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 7
 		&& d3d12BlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 6
@@ -124,8 +122,7 @@ void main() {
 		&& metalResourceState(GpuResourceState.RenderTarget) == 3
 		&& vulkanResourceState(GpuResourceState.CopySrc) == 6
 		&& d3d12ResourceState(GpuResourceState.CopyDst) == 1024
-		&& cudaBe.shaderTarget == "ptx" && cudaBe.supportsCompute && !cudaBe.supportsGraphics
-		&& metalBe.shaderTarget == "metal" && metalBe.supportsGraphics && metalBe.supportsReadback;
+		&& shaderTarget(GpuBackendKind.Cuda) == "ptx" && shaderTarget(GpuBackendKind.Metal) == "metal";
 
 	Console.print(fmtOk && pitchOk && backendOk);
 	Console.print(pipeOk);
@@ -154,7 +151,7 @@ void main() {
             ("GpuBuffer", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuBuffer b = d.createBuffer(64, BUFFER_USAGE_STORAGE); } finally { d.close(); } }\n"),
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
             ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nimport Library.GPU.PipelineState;\nimport Library.GPU.ShaderModule;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(\"v\", GpuShaderStage.Vertex), ShaderModule.fromSoftware(\"p\", GpuShaderStage.Pixel))); } finally { d.close(); } }\n"),
-            ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
+            ("GpuComputePipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineState;\nimport Library.GPU.ShaderModule;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(ShaderModule.fromSoftware(\"mipDownsample2x2\", GpuShaderStage.Compute)); } finally { d.close(); } }\n"),
             ("TileStore", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.Device;\nimport Library.GPU.Formats;\nimport Library.GPU.TileStore;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { TileStore s = TileStore(d, 8, 8, GpuFormat.R8Unorm, 4, 65536, JobGroup(1)); } finally { d.close(); } }\n"),
         )
         for label, src in cases:
@@ -275,14 +272,14 @@ void main() {
 
 	// 3. GpuLimits validation + software reference device execution.
 	bool limErrs = true;
-	try { GpuLimits(0); limErrs = false; } catch (InvalidArgumentError e) {}
-	try { GpuLimits(1024, 16, 1, 300); limErrs = false; } catch (InvalidArgumentError e) {}
+	try { GpuDevice.createSoftware(GpuLimits(0)).close(); limErrs = false; } catch (InvalidArgumentError e) {}
+	try { GpuDevice.createSoftware(GpuLimits(1024, 16, 1, 300)).close(); limErrs = false; } catch (InvalidArgumentError e) {}
 
 	SoftwareGpuBackend cpu = SoftwareGpuBackend();
 	cpu.registerVertexShader("outsideVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = f32x4(2.0, 2.0, 0.0, 1.0); });
 	cpu.registerPixelShader("whiteFrag", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 1.0, 1.0, 1.0)); });
 	cpu.registerComputeShader("mipDownsample2x2", (SoftwareComputeContext ctx) => {});
-	GpuDevice dev = GpuDevice.create(cpu, GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(cpu, GpuLimits());
 	bool execOk = false;
 	bool guardsOk = true;
 	GpuBuffer? leakedRef = null;
@@ -321,7 +318,7 @@ void main() {
 				try {
 					GpuTexture r8Tex = dev.createTexture(4, 4, GpuFormat.R8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "r8");
 					try {
-					GpuDevice dev2 = GpuDevice.createSoftware("other");
+					GpuDevice dev2 = GpuDevice.createSoftware();
 					bool idOk = false;
 					try {
 						GpuTexture otherTex = dev2.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt");
@@ -342,7 +339,7 @@ void main() {
 					GpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("outsideVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("whiteFrag", GpuShaderStage.Pixel), label = "ui"));
 					try {
 					closedRpId = rp.id;
-					GpuComputePipeline cp = dev.createComputePipeline("mipDownsample2x2", 64, 1, 1, "mip");
+					GpuComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("mipDownsample2x2", GpuShaderStage.Compute), "mip");
 					try {
 					closedCpId = cp.id;
 
@@ -447,17 +444,9 @@ void main() {
 		try { try { leakedRef.readBytes(0, 4); } catch (StateError e) { closedChildOk = leakedRef.isClosed; } } finally { leakedRef.close(); }
 	}
 
-	// Custom IGpuBackend polymorphism via GpuDevice.create + mismatch & post-close submit guards.
-	SoftwareGpuBackend customImpl = SoftwareGpuBackend(GpuBackendKind.Metal);
-	GpuAdapterInfo customInfo = GpuAdapterInfo("Custom Metal Backend", "Apple", GpuBackendKind.Metal, false, true, GpuLimits());
-	bool mismatchRejected = false;
-	try {
-		GpuDevice badDev = GpuDevice.create(SoftwareGpuBackend(GpuBackendKind.Vulkan), customInfo);
-		badDev.close();
-	} catch (InvalidArgumentError e) {
-		mismatchRejected = true;
-	}
-	GpuDevice customDev = GpuDevice.create(customImpl, customInfo);
+	// A backend of another kind, and what its queue does after the device was closed. The device takes the GPU's name from it.
+	SoftwareGpuBackend customImpl = SoftwareGpuBackend(GpuAdapterInfo("Custom Metal Backend", "Apple", GpuBackendKind.Metal, isSoftware = false, unifiedMemory = true));
+	GpuDevice customDev = GpuDevice.create(customImpl);
 	GpuQueue? closedQueue = null;
 	GpuCommandBuffer? postCloseCmd = null;
 	bool customBackendOk = false;
@@ -473,7 +462,7 @@ void main() {
 			payload[3] = 0xEF;
 			cb.writeBytes(0, payload);
 			MemoryRange<u8> got = cb.readBytes(0, 4);
-			customBackendOk = customDev.backend.kind == GpuBackendKind.Metal && customDev.adapterInfo.backend == GpuBackendKind.Metal
+			customBackendOk = customDev.adapterInfo.kind == GpuBackendKind.Metal && customDev.adapterInfo.name == "Custom Metal Backend" && !customDev.adapterInfo.isSoftware
 				&& !customImpl.isClosed && got[0] == 0xDE && got[3] == 0xEF;
 		} finally { cb.close(); }
 	} finally { customDev.close(); }
@@ -481,7 +470,7 @@ void main() {
 	if (closedQueue != null && postCloseCmd != null) {
 		try { closedQueue.submit(postCloseCmd); } catch (StateError e) { closedSubmitRejected = true; }
 	}
-	customBackendOk = customBackendOk && customImpl.isClosed && mismatchRejected && closedSubmitRejected;
+	customBackendOk = customBackendOk && customImpl.isClosed && closedSubmitRejected;
 
 	Console.print(placeOk && encErrs && sealed.length == 4 && limErrs);
 	Console.print(execOk && guardsOk && closedChildOk && customBackendOk);
@@ -521,7 +510,7 @@ class LateGpu extends SoftwareGpuBackend {
 	public override i64 pollCompletedFence() { return self.done; }
 
 	GpuDevice open() {
-		return GpuDevice.create(self, GpuAdapterInfo("late", "test", GpuBackendKind.Software, true, true, GpuLimits()));
+		return GpuDevice.create(self, GpuLimits());
 	}
 }
 

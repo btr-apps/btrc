@@ -5,6 +5,7 @@ import Library.Core.Collections.FlatIntMap;
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.JobQueue;
+import Library.GPU.Device;
 import Library.GPU.Tile;
 import Library.GPU.TileSlots;
 import Library.GPU.UploadPool;
@@ -175,8 +176,9 @@ class TileQueue {
 	// How many requests were dropped because no view wanted them any more.
 	i64 dropped = 0;
 
-	/// Up to `count` tiles are asked for at a time, by jobs in `lane` of `group`.
-	TileQueue(TileSlots slots, UploadPool uploads, TileShape shape, i64 count, JobGroup group, i64 lane) {
+	/// Up to `count` tiles are asked for at a time, by jobs in `lane` of `group`. There is upload memory for them and for
+	/// `inFlight` other tiles.
+	TileQueue(TileSlots slots, GpuDevice device, TileShape shape, i64 inFlight, i64 count, JobGroup group, i64 lane) {
 		TileRequests requests = TileRequests(count);
 		FlatIntMap keys = FlatIntMap();
 		keys.reserve(count + 1);
@@ -186,7 +188,7 @@ class TileQueue {
 		parts.resize(count, UploadPart());
 		self.pool = requests;
 		self.slots = slots;
-		self.uploads = uploads;
+		self.uploads = UploadPool(device, inFlight + count, shape.uploadBytes(0));
 		self.shape = shape;
 		self.asked = keys;
 		self.views = MemoryRange.allocate<i64>(count);

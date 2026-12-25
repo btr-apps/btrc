@@ -62,9 +62,9 @@ import Library.GPU.VulkanBackend;
 import Library.GPU.VulkanHeadless;
 
 void main() {
-\tVulkanGpuBackend vulkan = VulkanGpuBackend.create();
+\tVulkanGpuBackend vulkan = VulkanGpuBackend.open();
 \tVkSurfaceKHR surface = createHeadlessSurface(vulkan);
-\tGpuDevice gpu = GpuDevice.create(vulkan, GpuAdapterInfo(vulkan.deviceName, vulkan.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits())); try {
+\tGpuDevice gpu = GpuDevice.create(vulkan, GpuLimits()); try {
 \t\ttry {
 \t\t\tgpu.createSwapchain(SwapchainDesc(16, 16, 60.0), GpuWindow(GpuWindowKind.Wayland, surface.rawAddress())).close();
 \t\t} catch (InvalidArgumentError e) { Console.print(e.message()); }

@@ -24,7 +24,7 @@ class ReadbackSlot {
 	i64 byteLength = 0;
 	i64 tag = 0;
 
-	ReadbackSlot(GpuBuffer memory) {
+	ReadbackSlot(@closes GpuBuffer memory) {
 		self.memory = memory;
 	}
 }

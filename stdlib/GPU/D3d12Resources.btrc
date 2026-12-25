@@ -144,7 +144,7 @@ class D3d12BufferEntry {
 		if (self.heap == D3D12_HEAP_TYPE_DEFAULT) {
 			rec.useBuffer(cl, self.sync, self.resource, want);
 		} else {
-			rec.touch(self.sync);
+			rec.track(self.sync);
 		}
 	}
 }
@@ -152,11 +152,11 @@ class D3d12BufferEntry {
 /// The kind of memory for a buffer: what the CPU only writes or only reads, and otherwise GPU memory,
 /// which the CPU reaches through copies.
 @realtime u32 chooseD3d12Heap(u32 usage) {
-	bool gpuWrites = (usage & (GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_COPY_DST)) != 0;
-	if (!gpuWrites && ((usage & GPU_BUFFER_USAGE_MAP_WRITE) != 0 || usage == GPU_BUFFER_USAGE_COPY_SRC)) {
+	bool gpuWrites = (usage & (BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST)) != 0;
+	if (!gpuWrites && ((usage & BUFFER_USAGE_MAP_WRITE) != 0 || usage == BUFFER_USAGE_COPY_SRC)) {
 		return D3D12_HEAP_TYPE_UPLOAD;
 	}
-	return usage == (GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ) ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
+	return usage == (BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ) ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
 }
 
 /// Makes a buffer. Its bytes are zeros only if `placed.isZero`.
@@ -170,7 +170,7 @@ D3d12BufferEntry createD3d12Buffer(D3d12Memory memory, u32 heap, i64 byteLength,
 	rd.setMipLevels(1);
 	rd.setSampleCount(1);
 	rd.setLayout(D3D12_TEXTURE_LAYOUT_ROW_MAJOR);
-	rd.setFlags(heap == D3D12_HEAP_TYPE_DEFAULT && (usage & GPU_BUFFER_USAGE_STORAGE) != 0 ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : 0);
+	rd.setFlags(heap == D3D12_HEAP_TYPE_DEFAULT && (usage & BUFFER_USAGE_STORAGE) != 0 ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : 0);
 	u32 state = D3D12_RESOURCE_STATE_COMMON;
 	if (heap != D3D12_HEAP_TYPE_DEFAULT) {
 		state = heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
@@ -369,7 +369,7 @@ bool isSmallD3d12Texture(GpuTextureDesc desc) {
 /// Creates a texture in GPU memory.
 D3d12TextureEntry createD3d12Texture(D3d12Memory memory, D3d12CpuHeaps heaps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
 	ID3D12Device dev = memory.device;
-	bool sampled = (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0;
+	bool sampled = (desc.usage & TEXTURE_USAGE_SAMPLED) != 0;
 	D3d12ResourceDesc rd = D3d12ResourceDesc();
 	rd.setDimension(toD3d12ResourceDim(desc.dimension));
 	rd.setWidth(u64(desc.width));
@@ -390,7 +390,7 @@ D3d12TextureEntry createD3d12Texture(D3d12Memory memory, D3d12CpuHeaps heaps, Gp
 			entry.sampledView = heaps.views.take();
 			createD3d12SampledView(dev, made, desc, heaps.views.at(entry.sampledView));
 		}
-		if ((desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+		if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 			// Without a description it has the texture's format, its first mip level and all of its layers.
 			entry.storageView = heaps.views.take();
 			ID3D12Device_CreateUnorderedAccessView(dev, made, null, heaps.views.at(entry.storageView));

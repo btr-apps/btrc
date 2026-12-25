@@ -50,7 +50,6 @@ public class TileStore {
 	const TileShape shape;
 	TileSlots slots;
 	TileQueue requests;
-	UploadPool uploads;
 	// The tiles that couldn't be made.
 	FlatIntMap failed;
 	// What a frame can upload, and what the open one has so far.
@@ -101,16 +100,14 @@ public class TileStore {
 		if (whole > frameUploadBytes) {
 			throw InvalidArgumentError("TileStore frameUploadBytes is smaller than one full tile");
 		}
-		// Room for what the GPU can be reading, and for what workers write at the same time.
-		UploadPool uploads = UploadPool(device, (frameUploadBytes * framesInFlight + whole - 1) / whole + maxRequests, whole);
 		TileSlots slots = TileSlots(i64(slotCount));
 		FlatIntMap failed = FlatIntMap();
 		failed.reserve(MAX_FAILED_TILES + 1);
 		self.slotCount = slotCount;
 		self.shape = shape;
-		self.uploads = uploads;
 		self.slots = slots;
-		self.requests = TileQueue(slots, uploads, shape, maxRequests, group, lane);
+		// Upload memory for what the GPU can be reading, besides what workers write at the same time.
+		self.requests = TileQueue(slots, device, shape, (frameUploadBytes * framesInFlight + whole - 1) / whole, maxRequests, group, lane);
 		self.failed = failed;
 		self.frameBudget = frameUploadBytes;
 		self.texture = device.createTextureWithDesc(GpuTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GpuTextureDimension.D2Array, i32(TILE_STAGES), slotCount, 1, "tiles"));
@@ -121,7 +118,7 @@ public class TileStore {
 		return self.shape.rowBytes(mipLevel) * i64(self.shape.heightAt(mipLevel));
 	}
 
-	private void requireOwn() {
+	void requireOwn() {
 		if (self.closedFlag) {
 			throw StateError("the TileStore is closed");
 		}
@@ -201,7 +198,7 @@ public class TileStore {
 		i32 mip = tileMipLevel(lod);
 		bool isRecorded = false;
 		try {
-			self.uploads.copyToTexture(enc, part, self.shape.rowPitch(mip), self.texture, mip, i32(place % self.slots.perStage), self.shape.widthAt(mip), self.shape.heightAt(mip));
+			self.requests.uploads.copyToTexture(enc, part, self.shape.rowPitch(mip), self.texture, mip, i32(place % self.slots.perStage), self.shape.widthAt(mip), self.shape.heightAt(mip));
 			isRecorded = true;
 		} finally {
 			// The encoder can run out of memory. Then the slot has no pixels, and the tile can be asked for again.
@@ -226,12 +223,12 @@ public class TileStore {
 		if (self.canPlace(enc, key, lod) != TileCommit.Done) {
 			return false;
 		}
-		UploadPart part = self.uploads.take();
+		UploadPart part = self.requests.uploads.take();
 		if (part.isNone) {
 			return false;
 		}
 		try {
-			MemoryRange<u8> into = self.uploads.bytesOf(part);
+			MemoryRange<u8> into = self.requests.uploads.bytesOf(part);
 			i64 rowBytes = self.shape.rowBytes(mip);
 			for (i64 row = 0; row < i64(self.shape.heightAt(mip)); row += 1) {
 				into.copyRange(row * self.shape.rowPitch(mip), pixels, row * rowBytes, rowBytes);
@@ -239,7 +236,7 @@ public class TileStore {
 			return self.place(enc, key, lod, part) == TileCommit.Done;
 		} finally {
 			// If the copy was recorded, this does nothing.
-			self.uploads.giveBack(part);
+			self.requests.uploads.giveBack(part);
 		}
 	}
 
@@ -297,7 +294,7 @@ public class TileStore {
 	/// harm.
 	public void endFrame(i64 ticket) {
 		if (self.encoder != null) {
-			self.uploads.endFrame(ticket);
+			self.requests.uploads.endFrame(ticket);
 			self.closeFrame();
 		}
 	}
@@ -307,7 +304,7 @@ public class TileStore {
 	public void cancelFrame() {
 		if (self.encoder != null) {
 			self.slots.releaseUploadedIn(self.frame);
-			self.uploads.cancelFrame();
+			self.requests.uploads.cancelFrame();
 			self.closeFrame();
 			self.changes += 1;
 		}
@@ -334,7 +331,7 @@ public class TileStore {
 			self.closedFlag = true;
 			self.clear();
 			self.texture.close();
-			self.uploads.close();
+			self.requests.uploads.close();
 		}
 	}
 

@@ -59,7 +59,7 @@ class UploadPool {
 	// What a thread writes into: the buffer's own memory, or if the device can't map it, memory of the CPU that is copied
 	// to the buffer when a part is recorded. It is null once the pool is closed.
 	MemoryRange<u8>? bytes = null;
-	const bool isMapped;
+	bool isMapped = false;
 	Vector<UploadPartRecord> parts;
 	i64 firstFree = 0;
 	// The slots that the open frame has recorded, and the parts that the GPU may still read, the oldest first.
@@ -149,7 +149,7 @@ class UploadPool {
 		if (!self.isMapped) {
 			self.memory.writeBytes(part.slot * self.partBytes, made, 0, byteCount);
 		}
-		enc.copyBufferToTextureLayer(self.memory.id, part.slot * self.partBytes, rowPitch, dst.id, mipLevel, layer, 0, 0, width, height);
+		enc.copyBufferToTexture(BufferRows(self.memory.id, part.slot * self.partBytes, rowPitch), TextureRegion(dst.id, 0, 0, width, height, mipLevel, layer));
 		self.copies.add(enc);
 		UploadPartRecord record = self.parts[part.slot];
 		record.state = UploadPartState.Recorded;

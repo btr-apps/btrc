@@ -282,7 +282,7 @@ public struct UploadSlice {
 		if (self.width == 0 || self.format != dst.format) {
 			throw InvalidArgumentError("copyToTexture needs an UploadSlice from textureSlice, with the format of the texture");
 		}
-		enc.copyBufferToTextureLayer(self.ring.buffer.id, self.offset, self.rowPitch, dst.id, mipLevel, layer, x, y, self.width, self.height);
+		enc.copyBufferToTexture(BufferRows(self.ring.buffer.id, self.offset, self.rowPitch), TextureRegion(dst.id, x, y, self.width, self.height, mipLevel, layer));
 		self.ring.copies.add(enc);
 	}
 }

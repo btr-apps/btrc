@@ -53,7 +53,7 @@ class SlowGpu extends SoftwareGpuBackend {
 	}
 
 	GpuDevice open() {
-		return GpuDevice.create(self, GpuAdapterInfo("slow", "test", GpuBackendKind.Software, true, true, GpuLimits()));
+		return GpuDevice.create(self, GpuLimits());
 	}
 }
 
