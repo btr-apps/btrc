@@ -27,6 +27,8 @@ class PlatformUnixStream {
 		throw unixSocketUnsupported("");
 	}
 
+	@noThrow @send void disconnect() {}
+
 	@closes @noThrow @send void close() {}
 }
 
@@ -41,13 +43,15 @@ class PlatformUnixListener {
 		throw unixSocketUnsupported(path);
 	}
 
-	bool isReadable(i64? deadlineNs) {
+	@send bool isReadable(i64? deadlineNs) {
 		return false;
 	}
 
-	PlatformUnixStream? accept(i64? deadlineNs) {
+	@send PlatformUnixStream? accept(i64? deadlineNs) {
 		return null;
 	}
 
-	@closes @noThrow void close() {}
+	@noThrow @send void stop() {}
+
+	@closes @noThrow @send void close() {}
 }
