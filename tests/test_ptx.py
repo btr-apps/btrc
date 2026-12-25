@@ -114,6 +114,16 @@ class PtxText(GpuCase):
         self.assertLessEqual({"ld.param.u8", "st.global.b8", "st.global.b64"}, made["used"])
         self.assertIn("[p1+24]", made["text"])
 
+    def test_a_struct_can_have_both_constant_and_mutable_fields(self):
+        source = """public struct Pair { public const f32 first; public f32 second; }
+@gpu(compute) public void k(WriteBuffer<f32> out, Pair pair) {
+	out[GPU.globalId().x] = pair.first + pair.second;
+}
+"""
+        made = self.ptx(source)
+        self.assertEqual(made["parameters"], [".param .u64 p0", ".param .align 4 .b8 p1[8]"])
+        self.assertIn("[p1+4]", made["text"])
+
     def test_a_kernel_can_choose_a_buffer_as_it_runs(self):
         made = self.ptx("@gpu(compute) public void k(ReadBuffer<f32> a, ReadBuffer<f32> c, WriteBuffer<f32> b) { u32 i = GPU.globalId().x; var from = (i & 1) == 0 ? a : c; b[i] = from[i]; }")
         self.assertRegex(made["text"], r"(selp|mov)\.b64 %\w+, ")

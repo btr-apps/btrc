@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_bindings import make_package
+from test_bindings import main_source, make_package
 from test_build import ROOT
 from ptx_text import verify_ptx_files
 from test_gpu import (
@@ -57,7 +57,7 @@ class StructsRound1(unittest.TestCase):
             r_o2 = run_build(pkg_o2, tmp / "store_RcO2", jobs=1, profile="release")
             self.assertEqual(r_o2.diagnostics, [], r_o2.diagnostics)
             self.assertEqual(subprocess.check_output([r_o2.executable], text=True, timeout=20).strip(), "bad|ok:done")
-            o2_c = next(p for p in (pkg_o2 / "build").rglob("*Main*.c")).read_text()
+            o2_c = main_source(pkg_o2)
             pair_layout = o2_c.split("struct RcO2__Main__PairRc {")[1].split("\n};")[0]
             self.assertLess(pair_layout.index("struct {"), pair_layout.index("_Alignas("))
 
@@ -98,7 +98,7 @@ class StructsRound1(unittest.TestCase):
             })
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out, "L:5|L:5|next:8|42:0:10:1|1.5,9,4.5|L:7|16,64")
-            main_c = next(p for p in (tmp / "R1Core" / "build").rglob("*Main*.c")).read_text()
+            main_c = main_source(tmp / "R1Core")
             fn_body = main_c.split("fmtDirect(")[1].split("\n}\n")[0]
             self.assertNotIn("Label__box__new__", fn_body)
 
@@ -110,9 +110,17 @@ class StructsRound1(unittest.TestCase):
                 "\tpublic Rect rectProp {\n\t\tget { return self._r; }\n\t\tset { self._r = value; }\n\t}\n"
                 "\tpublic Rect readonlyProp { get { return self._r; } }\n}\n"
             )
+            res, out = _build_and_run(tmp, "MutVector", {"Main.btrc": common + """
+void main() {
+	Vector<Rect> values = [Rect(1.0)];
+	values[0].width = 5.0;
+	values[0].scale(2.0);
+	Console.print(values[0].width);
+}
+"""})
+            self.assertEqual(res.diagnostics, [])
+            self.assertEqual(out, "10")
             for tag, body in (
-                ("vec_mut", "void main() { Vector<Rect> v = [Rect(1.0)]; v[0].scale(2.0); }\n"),
-                ("vec_field", "void main() { Vector<Rect> v = [Rect(1.0)]; v[0].width = 5.0; }\n"),
                 ("prop_mut", "void main() { Holder h = Holder(); h.rectProp.scale(2.0); }\n"),
                 ("ro_prop_mut", "void main() { Holder h = Holder(); h.readonlyProp.scale(2.0); }\n"),
                 ("pod_param_field", "void bad(Rect r) { r.width = 9.0; }\nvoid main() {}\n"),
@@ -172,7 +180,7 @@ class StructsRound1(unittest.TestCase):
             self.assertEqual(out_a, "30|8|13|9|3,4")
             win_pkg = make_package(tmp, "AlignWin", {"Main.btrc": align_src})
             run_build(win_pkg, tmp / "store_AlignWin", jobs=1, target="windows")
-            win_c = next(p for p in (win_pkg / "build").rglob("*Main*.c")).read_text()
+            win_c = main_source(win_pkg)
             self.assertIn("_aligned_malloc", win_c)
             self.assertIn("_aligned_free", win_c)
             self.assertNotIn("aligned_alloc", win_c)
@@ -230,7 +238,7 @@ class StructsRound1(unittest.TestCase):
             self.assertTrue(all(ln.startswith("HashEqUnbox__Main__FastKey__box__ *") and ln.endswith(";")
                                 for ln in box_lines), box_lines)
             self.assertIn("FastKey__hash__(", map_c)
-            main_eq_c = next(p for p in (tmp / "HashEqUnbox" / "build").rglob("*Main*.c")).read_text()
+            main_eq_c = main_source(tmp / "HashEqUnbox")
             self.assertNotIn("FastKey__box__new__", main_eq_c.split("static void main__(void)")[1])
             # Non-POD struct (holding an object) does NOT auto-derive IEquatable.
             _check_error(tmp, "ObjStructNoEq", {
@@ -452,7 +460,7 @@ class StructsRound1(unittest.TestCase):
             res, out = _build_and_run(tmp, "R2Core", {"Main.btrc": main}, native=True)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out, "true|1.5,2.5|0,10,3,4,ok|42|100,200,300,true")
-            c_text = next((tmp / "R2Core" / "build").rglob("*Main*.c")).read_text()
+            c_text = main_source(tmp / "R2Core")
             self.assertIn("static inline R2Core__Main__InlPt R2Core__Main__InlPt__InlPt", c_text)
 
             # Soundness #1: OuterAuto wrapping CustomId (custom `operator ==`) must NOT bypass it.
@@ -786,7 +794,7 @@ class StructsRound1(unittest.TestCase):
             res, out = _build_and_run(tmp, "R3RecRc", {"Main.btrc": rec_rc})
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out, "42|7|true")
-            c_rec = next((tmp / "R3RecRc" / "build").rglob("*Main*.c")).read_text()
+            c_rec = main_source(tmp / "R3RecRc")
             self.assertIn("Node__1__i64__0__retain__", c_rec)
             self.assertIn("Node__1__i64__0__release__", c_rec)
 
