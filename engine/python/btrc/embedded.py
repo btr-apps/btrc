@@ -76,7 +76,7 @@ class Embedded:
             seen.update(batch)
             found.update(zip(batch, (yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch])))
             wanted = [use for each in map(found.get, batch) if each for use in (
-                *each["uses"], *(entry[1] for entry in each.get("entries", ())))]
+                *each.get("uses", ()), *(entry[1] for entry in each.get("entries", ())))]
         return found
 
     def in_use(self):
