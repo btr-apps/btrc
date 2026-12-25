@@ -7,6 +7,7 @@ cache keys.
 
 import json
 import os
+import re
 from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
@@ -25,6 +26,10 @@ from .run import BuildError
 from .scheduler import Job, Pool
 from .store import digest, key
 from .types import Checker
+
+
+def last_word(text: str) -> str:
+    return re.search(r"\w*\Z", text)[0]
 
 
 def library_profile(kind: str, language: str, target: str) -> str:
@@ -341,10 +346,7 @@ class IdeWorkspace:
         source = self.prog.read(real)
         off = offset_of(source, line, column)
         prefix_s = source[source.rfind("\n", 0, off) + 1:off]
-        dot_pos, word_start = prefix_s.rfind("."), off
-        while word_start > 0 and (source[word_start - 1].isalnum() or source[word_start - 1] == "_"):
-            word_start -= 1
-        typed = source[word_start:off]
+        dot_pos, typed = prefix_s.rfind("."), last_word(prefix_s)
         decl, tokens = self.enclosing_decl(real, off)
         facts = self.decl_facts(real, decl) if decl is not None else {"locals": [], "hovers": [], "table": None}
         loc_list = [(sp[0], ln, ty, rt) for tok, ln, ty, rt in facts["locals"]
@@ -361,11 +363,7 @@ class IdeWorkspace:
                                            self.labels(function)))
 
         if dot_pos >= 0 and prefix_s[dot_pos + 1:] == typed:
-            recv_s = prefix_s[:dot_pos].rstrip()
-            r_start = len(recv_s)
-            while r_start > 0 and (recv_s[r_start - 1].isalnum() or recv_s[r_start - 1] == "_"):
-                r_start -= 1
-            rname = recv_s[r_start:]
+            rname = last_word(prefix_s[:dot_pos].rstrip())
             tname = next((lt for lo, ln, _, lt in reversed(loc_list) if ln == rname and lo <= off), None)
             if tname is None and facts["table"] is not None:
                 v = facts["table"].variables.get(rname)
