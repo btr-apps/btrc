@@ -358,7 +358,7 @@ void main() {
 
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
-import Library.System.ProcessMetrics;
+import Library.System.{Env, ProcessMetrics};
 import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
@@ -413,13 +413,18 @@ void main() {
 	jobs.close();
 	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && jobs.add(false).isNone);
 
-	// 5. ProcessMetrics live sampling, diff, normalizeRssBytes, JSON serialization
+	// Resident memory is reported in bytes, a whole number of pages.
 	ProcessSnapshot s0 = ProcessMetrics.sample(10);
 	i64 burn = 0;
 	for (i64 i = 0; i < 50000; i += 1) { burn += i; }
 	ProcessSnapshot s1 = ProcessMetrics.sample(25);
 	ProcessDelta d = ProcessMetrics.diff(s0, s1);
-	Console.print(burn > 0 && s0.rssBytes > 0 && s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && ProcessMetrics.normalizeRssBytes(10, false) == 10240 && s1.toJSON().contains("rss_bytes"));
+	i64 page = Env.pageSize();
+	ProcessSnapshot unknown = ProcessSnapshot(null, null, s0.wallNanos);
+	Console.print(burn > 0 && s0.hasUsage && s1.hasUsage && !unknown.hasUsage
+		&& page > 0 && s0.rssBytes > 0 && s0.rssBytes % page == 0
+		&& s0.peakRSSBytes >= s0.rssBytes && s1.peakRSSBytes >= s0.peakRSSBytes
+		&& s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && s1.toJSON().contains("rss_bytes"));
 }
 """)
         self.assertEqual(lines, ["true"] * 5)
