@@ -20,7 +20,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
-STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509Certificate.btrc").read_text())[1].split(", ")
+STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509Chain.btrc").read_text())[1].split(", ")
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Crypto.{ASN1, X509Certificate, X509Chain, X509Identity};
 import Library.Net.{TLSKeySchedule, TrustStore};
@@ -367,16 +367,13 @@ class TestTrust(LimitsTestCase):
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_settings_of_macos_are_read(self) -> None:
         net = self.net_with("NetMac", READ_SETTINGS)
-        for name, old, new in (
-            ("btrc.toml", '\t"kSecPolicyOid",\n', """\t"kSecPolicyOid", "SecPolicyCreateSSL", "SecPolicyCreateBasicX509", "NSNumber.numberWithUnsignedInt:",
+        manifest, policy = net / "btrc.toml", '\t"kSecPolicyOid",\n'
+        text = manifest.read_text()
+        self.assertEqual(text.count(policy), 1)
+        manifest.write_text(text.replace(policy, policy + """\t"SecPolicyCreateSSL", "SecPolicyCreateBasicX509", "NSNumber.numberWithUnsignedInt:",
 	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKey:", "NSMutableArray.arrayWithCapacity:",
-	"NSMutableArray.addObject:",\n"""),
-            ("apple_sec.btrd", "NSDictionary|NSNumber", "NSDictionary|NSMutableDictionary|NSNumber"),
-            ("apple_sec.btrd", "KeyType|id)", r"KeyType|id|id\\s*<\\s*NSCopying\\s*>)"),
-        ):
-            text = (net / name).read_text()
-            self.assertEqual(text.count(old), 1, old)
-            (net / name).write_text(text.replace(old, new))
+	"NSMutableArray.addObject:",
+"""))
         executable = self.build("ReadSettings", "import Library.Net.Probe;\nvoid main() { Probe.show(); }\n", {"Library.Net": net})
         done = subprocess.run([executable], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
         self.assertEqual(done.stdout.splitlines(), ["1.2.840.113635.100.1.3 all 3", "1.2.840.113635.100.1.2 limited 2",

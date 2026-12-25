@@ -235,6 +235,21 @@ class StructsOfAHeader(Interop):
             '{made.type} sum {mark_sum(made)}");\n'
             '\tConsole.print(f"{mark_moved(made, 5.0).at.x} {made.at.x} {mark().type}");\n}\n')
 
+    def test_an_unnamed_zero_width_field_can_leave_the_layout_unchanged(self):
+        self.prints(
+            ["7 11"], 'symbols = ["get_pair"]\n[native.bindings.overrides.get_pair.parameters]\narg0 = "out"\n',
+            """typedef long Word;
+struct Pair { Word a; int : 8 * (sizeof(Word) - sizeof(long)); long b; int : 0; };
+static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
+""", 'void main() { Pair pair = get_pair(); Console.print(f"{pair.a} {pair.b}"); }\n')
+
+    def test_a_bit_field_that_changes_the_layout_is_not_an_ordinary_field(self):
+        for fields in ("int a; int : 1; int b;", "char a; int : 0; char b;", "int a; int : sizeof(void *); int b;"):
+            with self.subTest(fields=fields):
+                self.refuses("out override on incompatible",
+                             'symbols = ["get_pair"]\n[native.bindings.overrides.get_pair.parameters]\narg0 = "out"\n',
+                             f"struct Pair {{ {fields} }};\nvoid get_pair(struct Pair *);\n")
+
     def test_a_struct_with_pointers_keeps_what_they_go_to(self):
         self.prints(
             ["2 2 true", "7202 14", "too many", "24", "10", "4"], LINKED_MANIFEST, LINKED,

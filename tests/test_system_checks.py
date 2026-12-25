@@ -15,10 +15,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from btrc import build
 from test_build import run_program
-from tests import real_headers
+from tests import native_sdks, real_headers
 
 PROGRAM = Path(__file__).parent / "system"
 # What Wine does otherwise than Windows, where these pass.
@@ -36,16 +37,27 @@ class TestSystemChecks(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(prefix="btrc-checks-", ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
-
-    def build(self, target: str = "") -> build.Result:
         shutil.copytree(PROGRAM, self.dir / "SystemChecks", ignore=shutil.ignore_patterns("build"))
-        result = build.build(self.dir / "SystemChecks", self.dir / "store", target=target, jobs=4)
+
+    def build(self, target: str = "", processor: str = "") -> build.Result:
+        result = build.build(self.dir / "SystemChecks", self.dir / "store", target=target, processor=processor, jobs=4)
         self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
         return result
 
-    def sources(self, target: str) -> list[str]:
-        """The C files of the program for `target`. The ones for this machine's own system are in the package."""
-        return self.build(target).outputs or sorted(map(str, (self.dir / "SystemChecks" / "build").rglob("*.c")))
+    def programs(self, target: str, name: str) -> dict[str, Path]:
+        """Read the headers and emit C for each processor before passing it to the matching compiler."""
+        programs = {}
+        for processor in real_headers.PROCESSORS:
+            with real_headers.system(target, self, processor) as sdk:
+                # Use the same compiler to read the headers and compile the program. This also selects
+                # musl on a glibc host and the right sysroot for each Android ABI.
+                cc = native_sdks._script(self.dir / f"cc-{processor}", sdk.compiler)
+                with mock.patch.dict(os.environ, {"BTRC_CC": cc}):
+                    result = self.build(target, processor if target != "android" else "")
+                folder = self.dir / "SystemChecks" / "build" / (target if target == "android" else f"{target}-{processor}")
+                sources = result.outputs or sorted(map(str, folder.rglob("*.c")))
+                programs[processor] = sdk.link(sources, self.dir, name)
+        return programs
 
     def passes(self, executable) -> None:
         self.check(run_program(executable, cwd=self.dir, encoding="utf-8", errors="replace"))
@@ -64,16 +76,14 @@ class TestSystemChecks(unittest.TestCase):
         self.passes(self.build().executable)
 
     def test_on_linux_with_musl(self):
-        with real_headers.system("linux", self) as linux:
-            programs = linux.link(self.sources("linux"), self.dir, "checks")
+        programs = self.programs("linux", "checks")
         if sys.platform == "linux" and platform.machine() in programs:
             self.passes(programs[platform.machine()])
         else:
             real_headers.not_tested(f"{self.id()}: built, but only Linux can run it")
 
     def test_on_windows(self):
-        with real_headers.system("windows", self) as windows:
-            programs = windows.link(self.sources("windows"), self.dir, "checks.exe")
+        programs = self.programs("windows", "checks.exe")
         real_headers.not_tested(f"{self.id()}: real Windows, and Windows on Arm")
         wine = real_headers.wine()
         if wine is None:
@@ -90,8 +100,7 @@ class TestSystemChecks(unittest.TestCase):
                                   errors="replace", timeout=WINE_SECONDS), known=ONLY_WINE)
 
     def test_on_android(self):
-        with real_headers.system("android", self) as android:
-            android.link(self.sources("android"), self.dir, "checks")
+        self.programs("android", "checks")
         real_headers.not_tested(f"{self.id()}: built, but only Android can run it")
 
 

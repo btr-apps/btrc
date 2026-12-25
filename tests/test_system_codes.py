@@ -34,8 +34,9 @@ class TestSystemCodes(unittest.TestCase):
                                       capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
             else:
-                with real_headers.system(system, self) as headers:
-                    headers.compile([str(source)], Path(folder))
+                for processor in real_headers.PROCESSORS:
+                    with real_headers.system(system, self, processor) as headers:
+                        headers.compile([str(source)], Path(folder))
 
     def test_an_errno_has_the_number_that_the_headers_give_it(self):
         *rows, last = _run_prog("""import Library.Core.Errors.ErrorCodes;

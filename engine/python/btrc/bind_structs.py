@@ -143,7 +143,8 @@ class Structs:
             if all(fields) and self.name(c_type) not in self.objects and self.as_in_c(
                     self.name(c_type), fields, known.pack):
                 del self.made[c_type]  # a struct comes after those that it has as fields
-                self.made[c_type] = {"name": self.name(c_type), "c-type": c_type, "value": True, "fields": fields}
+                self.made[c_type] = {"name": self.name(c_type), "c-type": c_type, "value": True,
+                                     "fields": [each for each in fields if each["name"]]}
         return self.made.get(c_type)
 
     def as_in_c(self, name: str, fields: list[dict], pack: int) -> bool:
@@ -152,6 +153,10 @@ class Structs:
         end, most, c_most = 0, 1, 1
         for each in fields:
             size, align, c_align = self.layouts[each["type"]]
+            if not each["name"]:  # a zero-width bit field may force the next member to another boundary
+                if end % c_align:
+                    return False
+                continue
             c_align = min(c_align, pack or c_align)
             start = -(-end // align) * align
             if start != -(-end // c_align) * c_align:
@@ -159,7 +164,7 @@ class Structs:
             end, most, c_most = start + size * elements(each["dims"]), max(most, align), max(c_most, c_align)
         size = -(-end // most) * most
         self.layouts[name] = size, most, c_most
-        return size == -(-end // c_most) * c_most
+        return end > 0 and size == -(-end // c_most) * c_most
 
     def make(self, ref: RawTypeRef) -> None:
         """Makes a struct for a program, with all that its fields need: a value, or a class."""
@@ -176,6 +181,8 @@ class Structs:
 
     def _field(self, field: RawParam) -> dict | None:
         ref = self._leaf(field.type)
+        if not field.name and field.bits == 0 and (number := self._known(ref).get("to")) in self.cls.int_types:
+            return {"name": "", "type": number}
         if not field.name or field.bits is not None or ref.pointers or ref.fn_ptr is not None or 0 in ref.dims:
             return None
         known = self._known(ref)
