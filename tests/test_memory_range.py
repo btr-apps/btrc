@@ -91,7 +91,7 @@ class Ranges(Case):
         return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
 
     def test_a_list_gives_a_range_of_values_whose_destructor_writes_a_static(self):
-        self.prints(["2 3 0", "2"], """
+        self.prints(["clear", "reserve", "pop", "2 3 0", "2"], """
         look();
         Console.print(Item.ended);
         """, before="""
@@ -101,9 +101,20 @@ class Ranges(Case):
             public Item(i64 id) { self.id = id; }
             ~Item() { Item.ended += 1; }
         }
-        void look() {
+        class Source {
             Vector<Item> items = [Item(1), Item(2)];
-            MemoryRange<Item> range = items.memoryRange();
+            public MemoryRange<Item> view() { return self.items.memoryRange(); }
+            ~Source() {
+                try {
+                    try { self.items.clear(); } catch (RangeOpenError e) { Console.print("clear"); }
+                    try { self.items.reserve(self.items.capacity + 1); } catch (RangeOpenError e) { Console.print("reserve"); }
+                    try { self.items.pop(); } catch (RangeOpenError e) { Console.print("pop"); }
+                } catch (IError e) { Console.print("unexpected error"); }
+            }
+        }
+        void look() {
+            // The range must already hold the items when the temporary source ends.
+            MemoryRange<Item> range = Source().view();
             i64 sum = 0;
             for each in range { sum += each.id; }
             Console.print(f"{range.length} {sum} {Item.ended}");

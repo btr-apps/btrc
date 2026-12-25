@@ -182,8 +182,11 @@ class StructEquality(Case):
                 self.reports(f"Program.btrc:20:2: error E0102: 'Set<{type}>' is no type: it takes an IKey, "
                              f"not {type}: {why}",
                              f"Set<{type}> all = Set<{type}>();", before=KEYS, corpus="Gallery")
-        self.reports(f"Program.btrc:20:2: error E0102: 'Map<Place, i64>' is no type: it takes an IKey, not Place: 'Place' {own}",
-                     "Map<Place, i64> all = {};", before=KEYS, corpus="Gallery")
+        for key, value in (("Place", "{}"), ("Track", "Map<Track, i64>()")):
+            with self.subTest(key):
+                self.reports(f"Program.btrc:20:2: error E0102: 'Map<{key}, i64>' is no type: it takes an IKey, "
+                             f"not {key}: '{key}' {own}",
+                             f"Map<{key}, i64> all = {value};", before=KEYS, corpus="Gallery")
         self.reports("Program.btrc:19:27: error E0102: 'Set<T>' is no type: it takes an IKey, not T",
                      "Console.print(true);", before=KEYS + "void fill<T : IEquatable>(Set<T> all) { }\n",
                      corpus="Gallery")
