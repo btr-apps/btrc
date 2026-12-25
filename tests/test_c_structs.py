@@ -230,7 +230,7 @@ class StructsOfAHeader(Interop):
             "\tLkOpenInfo many = LkOpenInfo(2);\n\tmany[0].whole = 10;\n"
             "\tmany[1].clears[1].color.f = [f32(0.0), 0.0, 2.0, 0.0];\n"
             "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n"
-            "\tconst MemoryRange<u8> code = words;\n\tmany[1].code.pWords = code;\n"
+            "\tconst MemoryRange<u8> given = words;\n\tmany[1].code.pWords = given;\n"
             '\tConsole.print(f"{lk_total(many)}");\n\tmany.length = 1;\n\tConsole.print(f"{lk_total(many)}");\n'
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
