@@ -168,7 +168,7 @@ struct MipLevelLayout {
 	i64 byteSize;
 }
 
-/// Computes the aligned mip layouts and the total bytes across `mipLevels` and `depthOrArrayLayers`.
+/// Computes the aligned mip layouts and bytes for one sample across every mip level and layer.
 (Vector<MipLevelLayout>, i64) buildMipChain(i32 width, i32 height, i32 depthOrArrayLayers, i32 mipLevels, GPUFormat format, i64 rowPitchAlignment, GPUTextureDimension dimension) {
 	i32 maxMips = calculateTextureMipLevels(width, height, dimension == GPUTextureDimension.D3 ? depthOrArrayLayers : 1);
 	if (mipLevels > maxMips) {
@@ -194,6 +194,15 @@ struct MipLevelLayout {
 		total += mipTotal;
 	}
 	return (mips, total);
+}
+
+/// Counts all samples against the texture limit before the backend allocates memory.
+i64 checkedTextureBytes(i64 sampleBytes, i32 sampleCount, i64 maxMemoryBytes) {
+	i64 total = checkedMulPositive(sampleBytes, i64(sampleCount), "texture samples");
+	if (total > maxMemoryBytes) {
+		throw InvalidArgumentError(f"the texture needs {total} bytes, and the device allows {maxMemoryBytes}");
+	}
+	return total;
 }
 
 /// Whether the elements from 0 to `last` fit in `length` bytes: element 0 is at `offset`, each other one `stride` bytes

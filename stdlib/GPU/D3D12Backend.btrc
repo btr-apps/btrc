@@ -176,10 +176,8 @@ public class D3D12Backend implements IGPUBackend {
 
 	public (Handle<GPUTexture>, i64) createTexture(GPUTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
 		D3D12Objects d3d = self.live();
-		var (mips, totalBytes) = buildMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
-		if (totalBytes > maxMemoryBytes) {
-			throw InvalidArgumentError(f"the texture needs {totalBytes} bytes, and the device allows {maxMemoryBytes}");
-		}
+		var (mips, sampleBytes) = buildMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
+		i64 totalBytes = checkedTextureBytes(sampleBytes, desc.sampleCount, maxMemoryBytes);
 		D3D12TextureEntry entry = createD3D12Texture(d3d.gpu.memory, d3d.heaps, desc, mips);
 		Handle<GPUTexture> id = self.resources.addTexture(desc);
 		d3d.entries.textures[id] = entry;
