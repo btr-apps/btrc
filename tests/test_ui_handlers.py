@@ -88,10 +88,10 @@ void main() {
 		View button = UI.button(open);
 		View second = UI.button(count);
 		State<bool> hasPrinter = State(false);
-		View print = UI.button(session.commands.action("note.print", "Print", () => { Console.print("prints"); }, isEnabled = () => hasPrinter.value));
+		View printer = UI.button(session.commands.action("note.print", "Print", () => { Console.print("prints"); }, isEnabled = () => hasPrinter.value));
 		View text = UI.label(notes.text.value);
 		View list = UI.items<i64>(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
-		UI.window("Notes", 300, 200).body(UI.column([button, second, print, text, list.grow()])).mount(session.host);
+		UI.window("Notes", 300, 200).body(UI.column([button, second, printer, text, list.grow()])).mount(session.host);
 		session.sync();
 		session.host.dispatchClick(button.handle);
 		Console.print(f"at once: {notes.most} '{notes.text.peek()}' {notes.text.isRunning}");
@@ -104,8 +104,8 @@ void main() {
 		for isReady in [false, true] {
 			hasPrinter.value = isReady;
 			session.sync();
-			Console.print(f"enabled {session.tree.isEnabled(print.handle)}");
-			session.host.dispatchClick(print.handle);
+			Console.print(f"enabled {session.tree.isEnabled(printer.handle)}");
+			session.host.dispatchClick(printer.handle);
 		}
 	} finally { session.close(); }
 }
