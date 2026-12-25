@@ -10,7 +10,7 @@ import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareTexOps;
 
 /// Copies a rectangle between a buffer and one mip level and layer of a texture.
-void copySoftwareRows(bool bufToTex, SoftwareBufferData buf, BufferRows rows, SoftwareTextureData td, TextureRegion at) {
+void copySoftwareRows(bool bufToTex, MemoryRange<u8> buf, BufferRows rows, SoftwareTextureData td, TextureRegion at) {
 	i64 bpp = bytesPerPixel(td.format);
 	i64 rowBytes = i64(at.width) * bpp;
 	i64 pitch = td.mips[i64(at.mipLevel)].rowPitch;
@@ -19,9 +19,9 @@ void copySoftwareRows(bool bufToTex, SoftwareBufferData buf, BufferRows rows, So
 		i64 bOff = rows.offset + row * rows.rowPitch;
 		i64 tOff = first + row * pitch;
 		if (bufToTex) {
-			td.bytes.copyRange(tOff, buf.bytes, bOff, rowBytes);
+			td.bytes.copyRange(tOff, buf, bOff, rowBytes);
 		} else {
-			buf.bytes.copyRange(bOff, td.bytes, tOff, rowBytes);
+			buf.copyRange(bOff, td.bytes, tOff, rowBytes);
 		}
 	}
 }
