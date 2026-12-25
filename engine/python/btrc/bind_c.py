@@ -31,6 +31,7 @@ class CReader(Grammar):
             raise (MissingHeader if MISSING.search(source.error) else BindingError)("E0144", source.error)
         self.source, self.unit.c_included_paths = source, source.files | {None} if logical else source.files
         self.toks, self.pos, self.header, end = [*source.toks, "", "", ""], 0, logical, len(source.toks)
+        self.packs = source.packs
         marks, outer = source.marks[::-1], []
         while self.pos < end or marks:
             if marks and (marks[-1][0] <= self.pos or self.pos >= end):
