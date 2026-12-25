@@ -101,7 +101,7 @@ void insert(i64 kind, i64 more, bool throws) {
 void leave(i64 kind, bool atEnd) {
 	Shown shown = made(kind);
 	shown.set(40);
-	Function<void()> gone = () => { shown.host.destroySubtree(shown.view); };
+	@ui Function<void()> gone = () => { shown.host.destroySubtree(shown.view); };
 	if (atEnd) {
 		shown.source.peek().get(2).end = gone;
 	} else {
