@@ -40,6 +40,8 @@ class Layout {
 	private i64 lastBreak = 0;
 	/// Nodes whose first child comes before the rest of them.
 	private Vector<Node> waiting = [];
+	/// The tokens with an `Edge` in the braces that are open here, but for the last ones.
+	private Vector<i64> edges = [];
 	/// The gaps while those of a program with lists are put in their places.
 	private Vector<Gap> moved = [];
 
@@ -56,6 +58,7 @@ class Layout {
 		self.taken = 0;
 		self.gaps.clear();
 		self.gaps.resize(tokens.length, Gap());
+		self.edges.clear();
 		bool wasLong = false;
 		for (i64 index = 0; index < self.parser.declarations.length; index += 1) {
 			i64 start = self.parser.starts[index];
@@ -153,6 +156,7 @@ class Layout {
 		PatternRange range = self.grammar.patternAt(node.pattern);
 		i64 child = isWhole ? node.first : node.first + 1;
 		i64 opener = NONE;
+		i64 firstEdge = self.edges.length;
 		bool isFirst = isWhole;
 		bool isEmptyBlock = false;
 		for (i64 index = isWhole ? range.first : range.first + 1; index < range.end; index += 1) {
@@ -163,6 +167,11 @@ class Layout {
 				case PartKind.Literal:
 					opener = part.startsBlock ? self.at : opener;
 					self.space(isFirst, isApart);
+					if (part.edge == Edge.Last) {
+						self.endAccessors(firstEdge, part.endsBlocks);
+					} else if (part.edge != Edge.None) {
+						self.edges.push(self.at);
+					}
 					self.stepOver(part.word);
 				case PartKind.Child:
 					self.space(isFirst, isApart);
@@ -233,6 +242,24 @@ class Layout {
 			self.gaps[self.at - 1].deeperAfter -= 1;
 		}
 		return true;
+	}
+
+	/// Puts each accessor of a property on a line of its own if one of them has a block or a comment. `first` is the place of the
+	/// first brace in `edges`, and the next token is the last brace.
+	private void endAccessors(i64 first, bool hasBlock) {
+		bool hasLines = hasBlock || self.hasBetween(self.at - 1, self.at, '/');
+		for (i64 index = first + 1; index < self.edges.length; index += 1) {
+			hasLines = hasLines || self.hasBetween(self.edges[index] - 1, self.edges[index], '/');
+		}
+		if (hasLines) {
+			for (i64 index = first + 1; index < self.edges.length; index += 1) {
+				self.setBreak(self.edges[index]);
+			}
+			self.setBreak(self.at);
+			self.gaps[self.edges[first]].deeperAfter += 1;
+			self.gaps[self.at].deeper -= 1;
+		}
+		self.edges.resize(first, 0);
 	}
 
 	/// Items one after another. A list keeps the lines of its items if the first one starts a line of its own.

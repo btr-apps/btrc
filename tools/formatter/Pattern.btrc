@@ -9,6 +9,10 @@ import Formatter.Words;
 /// or any number of a group of words and parameters.
 enum PartKind : u8 { Literal = 0, Child = 1, Several = 2, Group = 3 }
 
+/// What a word of a pattern is for braces that have a word of the pattern after the first one, as those of `{ get; set; }`: the
+/// first brace, the start of one of the accessors between them, or the last brace.
+enum Edge : u8 { None, First, Start, Last }
+
 /// A part of a pattern, or of an item in what repeats.
 struct Part {
 	const PartKind kind;
@@ -18,6 +22,9 @@ struct Part {
 	const bool isApart;
 	/// Of a literal: whether the items of the next block are one level deeper than this.
 	const bool startsBlock;
+	const Edge edge;
+	/// Of the last brace: whether an accessor has a block, so that each one is on a line of its own.
+	const bool endsBlocks;
 
 	/// Of what repeats: the word between two items, or `NO_WORD`, and whether two items without one have a space between them.
 	const i64 separator;
@@ -29,7 +36,7 @@ struct Part {
 	/// Whether each item is on a line of its own.
 	const bool isBlock;
 
-	Part(PartKind kind, i64 word, bool isApart, bool startsBlock = false, i64 separator = NO_WORD, bool itemsApart = false, i64 firstStep = 0, i64 stepCount = 0, i64 childCount = 0, bool isBlock = false) {
+	Part(PartKind kind, i64 word, bool isApart, bool startsBlock = false, i64 separator = NO_WORD, bool itemsApart = false, i64 firstStep = 0, i64 stepCount = 0, i64 childCount = 0, bool isBlock = false, Edge edge = Edge.None, bool endsBlocks = false) {
 		self.kind = kind;
 		self.word = word;
 		self.isApart = isApart;
@@ -40,6 +47,8 @@ struct Part {
 		self.stepCount = stepCount;
 		self.childCount = childCount;
 		self.isBlock = isBlock;
+		self.edge = edge;
+		self.endsBlocks = endsBlocks;
 	}
 }
 
@@ -89,9 +98,10 @@ class PatternReader {
 				openers.add(opener);
 			}
 		}
+		Vector<Edge> edges = self.edges();
 		Vector<Part> own = [];
 		for (i64 index = 0; index < self.all.length; index += 1) {
-			Part part = self.readPart(self.all[index], openers.has(index), self.openerOf(index) >= 0);
+			Part part = self.readPart(self.all[index], openers.has(index), self.openerOf(index) >= 0, edges[index], edges[index] == Edge.Last && !openers.isEmpty);
 			if (isThere[index]) {
 				own.push(part);
 			}
@@ -166,12 +176,34 @@ class PatternReader {
 		return before > 0 && PatternReader.kindOf(self.all[before - 1]) == PartKind.Literal ? before - 1 : -1;
 	}
 
-	private Part readPart(JSONNode part, bool startsBlock, bool isBlock) {
+	/// The word at a place in the pattern, or an empty text if there's none.
+	private string wordAt(i64 index) {
+		return index < self.all.length && PatternReader.kindOf(self.all[index]) == PartKind.Literal ? self.all[index].items[1].text : "";
+	}
+
+	/// What each part is for the braces around accessors. One of these ends with a semicolon or with the brace of its block.
+	private Vector<Edge> edges() {
+		Vector<Edge> edges = [];
+		i64 depth = 0;
+		bool isStart = false;
+		for (i64 index = 0; index < self.all.length; index += 1) {
+			string word = self.wordAt(index);
+			bool isFirst = depth == 0 && word == "{" && !self.wordAt(index + 1).isEmpty;
+			bool isInside = depth > 0;
+			depth += isFirst || isInside && word == "{" ? 1 : isInside && word == "}" ? -1 : 0;
+			bool isLast = isInside && depth == 0;
+			edges.push(isFirst ? Edge.First : isLast ? Edge.Last : isStart ? Edge.Start : Edge.None);
+			isStart = isFirst || depth == 1 && (word == ";" || word == "}");
+		}
+		return edges;
+	}
+
+	private Part readPart(JSONNode part, bool startsBlock = false, bool isBlock = false, Edge edge = Edge.None, bool endsBlocks = false) {
 		PartKind kind = PatternReader.kindOf(part);
 		switch (kind) {
 			case PartKind.Literal:
 				string literal = part.items[1].text;
-				return Part(kind, self.words.add(literal), self.stepOver(literal), startsBlock);
+				return Part(kind, self.words.add(literal), self.stepOver(literal), startsBlock, edge = edge, endsBlocks = endsBlocks);
 			case PartKind.Child:
 				return Part(kind, NO_WORD, self.stepOver(self.nameOf(part.items[1])));
 			case PartKind.Several, PartKind.Group:
@@ -180,7 +212,7 @@ class PatternReader {
 					steps.push(Part(PartKind.Child, NO_WORD, self.stepOver(self.nameOf(part.items[1]))));
 				} else {
 					for step in part.items[1].items {
-						steps.push(self.readPart(step, false, false));
+						steps.push(self.readPart(step));
 					}
 				}
 				i64 separator = NO_WORD;
