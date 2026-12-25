@@ -152,13 +152,6 @@ public struct ProcessOutput {
 	public MemoryRange<u8> stdoutBytes;
 	public MemoryRange<u8> stderrBytes;
 
-	public ProcessOutput(i32 exitCode, i32 signal, MemoryRange<u8> stdoutBytes, MemoryRange<u8> stderrBytes) {
-		self.exitCode = exitCode;
-		self.signal = signal;
-		self.stdoutBytes = stdoutBytes;
-		self.stderrBytes = stderrBytes;
-	}
-
 	/// The standard output as text. Each call reads the bytes again, and those that aren't UTF-8 become U+FFFD.
 	public string stdout { get => UTF8.decodeLossy(self.stdoutBytes); }
 

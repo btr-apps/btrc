@@ -43,12 +43,6 @@ public struct RPCRequest {
 	public const string method;
 	public const Map<string, JSONValue> parameters;
 
-	public RPCRequest(JSONValue? id, string method, Map<string, JSONValue> parameters) {
-		self.id = id;
-		self.method = method;
-		self.parameters = parameters;
-	}
-
 	/// Reads one message. Throws an `RPCFailure` for one that isn't a request, with the number of the error that answers it.
 	public static RPCRequest parse(string message) {
 		JSONValue parsed = JSONValue.Null;

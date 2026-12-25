@@ -18,18 +18,7 @@ public struct URL implements IFormattable {
 	public const string path;
 	public const string? query;
 	public const string? fragment;
-	public const bool hasAuthority;
-
-	public URL(string scheme, string userInfo, string host, u16? port, string path, string? query, string? fragment, bool hasAuthority = true) {
-		self.scheme = scheme;
-		self.userInfo = userInfo;
-		self.host = host;
-		self.port = port;
-		self.path = path;
-		self.query = query;
-		self.fragment = fragment;
-		self.hasAuthority = hasAuthority;
-	}
+	public const bool hasAuthority = true;
 
 	static bool isUnreserved(u8 ch) {
 		return ASCII.isAlphaNum(ch) || ch == '-' || ch == '.' || ch == '_' || ch == '~';

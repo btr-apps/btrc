@@ -228,12 +228,6 @@ struct WasapiOpened {
 	const i64 period;
 	const i64 block;
 
-	@send WasapiOpened(IAudioClient client, i64 period, i64 block) {
-		self.client = client;
-		self.period = period;
-		self.block = block;
-	}
-
 	@send static WasapiOpened open(WasapiRequest request) {
 		IMMDevice device = request.factory.device(request.deviceId);
 		if (request.exclusive) {
