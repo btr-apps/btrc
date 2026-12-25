@@ -293,6 +293,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.forbids = tuple(str(v) for v in ann("forbids").values) if ann("forbids") else ()
     feature.scoped = ann("scope") is not None
     feature.owns_result = ann("retains") is not None
+    feature.counted = next((index for index, each in enumerate(feature.parameters) if each.has("counted")), None)
     if (handles := ann("handles")) is not None:
         slots = [handles.named.get(k) for k in ("guarded", "handlers", "cleanup")]
         if (len(handles.words()) != 1 or any(not isinstance(s, Bare) or str(s) not in names for s in slots)

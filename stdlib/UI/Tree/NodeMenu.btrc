@@ -1,0 +1,39 @@
+//! NodeMenu: what the menu of a view shows, in the same way for every backend.
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+
+class NodeMenu {
+	/// What a menu on `node` shows when it opens now. The items around `node` are selected before `shown` is asked, so its
+	/// commands act on them.
+	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, Function<Vector<Command>()> shown) {
+		if (!host.isInteractable(node)) {
+			return [];
+		}
+		if (NodeMenu.selectAround(host, node)) {
+			// The system draws no frame of the window while the menu is open, so the new selection has to be on screen before.
+			host.syncFrame(host.viewportWidth, host.viewportHeight);
+			if (!host.isInteractable(node)) {
+				return [];
+			}
+		}
+		return shown();
+	}
+
+	/// Selects the items that show `node`, and returns whether one of them wasn't selected.
+	private static bool selectAround(ControlHost host, Handle<View> node) {
+		bool isNew = false;
+		Handle<View> at = node;
+		while (host.tree.isValid(at)) {
+			Function<bool()>? select = host.handlers[at].selectItem;
+			if (select != null && select()) {
+				isNew = true;
+			}
+			// What `select` does can take the node away.
+			at = host.tree.isValid(at) ? host.tree.parentOf(at) : Handle();
+		}
+		return isNew;
+	}
+}

@@ -6,7 +6,7 @@ named templates on the language's `@handles`, `@contract`, and hoisted expressio
 
 from collections.abc import Callable, Iterable
 
-from . import closure_emit, effect_graph, effects, flow_analysis, intervals, layout, ownership, releases, workgroups
+from . import closure_emit, flow_analysis, intervals, layout, ownership, releases, replaced, workgroups
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .reader import Feature
@@ -81,13 +81,17 @@ class Control(TypeWriter):
         found: set[tuple] = set()
         if self.reached is None or not intervals.lasts(self, place, intervals.assigned_locals(core, self.types), set()):
             return ""
-        names = effects.path(self.types, place)
+        names = replaced.path(self.types, place)
         for node in flow_analysis.every(core):
-            made = effects.sets(self, node)
+            made = replaced.sets(self, node)
             if made is None or made & names:
                 return ""
             found |= self.reached.get(node, set())
-        self.asks.add(text := effect_graph.asking(names, found))
+        return self.asked(names, found) if names else "1"
+
+    def asked(self, names: Iterable[str], calls: Iterable[tuple]) -> str:
+        """The text that is 1 or 0 once the whole program is known: replaced.asking."""
+        self.asks.add(text := replaced.asking(names, calls))
         return f"\1{text}\1"
 
     def hold_temp(self, type_name: str, text: str, retain: bool, stays: str = "") -> str:

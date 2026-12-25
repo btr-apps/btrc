@@ -169,7 +169,6 @@ class ALSAPump {
 	private const i64 bufferFrames;
 	private const DeviceCallback callback;
 	private const ALSARun wish;
-	private const LinuxAudioClock clock = LinuxAudioClock();
 
 	@noThrow ALSAPump(ALSADevice? output, ALSADevice? input, DeviceFormat format, i64 bufferFrames, DeviceCallback callback, ALSARun wish) {
 		self.output = output;
@@ -257,7 +256,7 @@ class ALSAPump {
 			return true;
 		}
 		i64 frames = self.format.bufferFrames;
-		i64 now = self.clock.nanoseconds();
+		i64 now = audioNanoseconds();
 		i64 inputTime = 0;
 		if (input != null) {
 			i64 read = snd_pcm_readi(input, callback.inputBytes, u64(frames));
@@ -265,7 +264,7 @@ class ALSAPump {
 				return self.recover(input, read);
 			}
 			frames = read;
-			now = self.clock.nanoseconds();
+			now = audioNanoseconds();
 			inputTime = now - self.lengthOf(input, read);
 		}
 		i64 outputTime = output == null ? 0 : now + self.lengthOf(output, 0);

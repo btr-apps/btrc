@@ -18,6 +18,7 @@ since nothing waits for it.
 """
 
 import heapq
+import os
 import queue
 import sys
 import threading
@@ -199,6 +200,10 @@ class Pool:
         for stage in ("bind", "parse", "check"):
             if self.spent[stage][1]:
                 self.store.costs[stage] = self.cost(stage)
+        if log := os.environ.get("BTRC_JOB_TIMES"):  # a file to which each build adds what its jobs took, by stage
+            with open(log, "a") as file:
+                file.write("".join(f"{stage}\t{seconds:.4f}\t{count}\n" for stage, (seconds, count) in (
+                    *self.spent.items(), ("worker", (sum(self.warmups), len(self.warmups)))) if count))
 
     def stop(self) -> None:
         self.begin_stop()
