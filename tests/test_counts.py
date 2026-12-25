@@ -212,8 +212,9 @@ def program() -> str:
 
 class Counts(Case):
     def test_a_variable_has_its_object_for_as_long_as_it_can_be_read(self):
-        workspace = self.program((HOLDS,), HELD, "Hello", {})
-        result = workspace.build()
+        workspace = self.workspace("Gallery")
+        workspace.write("Program.btrc", f"{HELD}void main() {{\n{HOLDS}}}\n")
+        result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertEqual([line for line in workspace.output(result) if not line.startswith(("ends", "box ends"))], [
             "assigned 10", "called 20", "hooked 21", "before 23", "paired 12", "pairOf 24", "pairAll 25", "element 14",
