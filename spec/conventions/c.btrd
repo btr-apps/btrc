@@ -36,10 +36,11 @@ syntax attribute_mode;
 syntax attribute_type;
 @syntax("extern", "static", "inline", "__inline", "__inline__", "__forceinline", "_Noreturn")
 syntax storage;
-// Words of C compilers that aren't part of a type: with something in parentheses after them, and alone. What a reader
-// needs of the first, the roles for attributes say.
-@syntax("__attribute__", "__attribute", "__asm", "__asm__", "__declspec", "_Alignas", "alignas", "_Static_assert",
-	"static_assert")
+// Only these words introduce a list of GNU attributes.
+@syntax("__attribute__", "__attribute")
+syntax attribute_list;
+// Other words outside the type, with something in parentheses after them or alone.
+@syntax("__asm", "__asm__", "__declspec", "_Alignas", "alignas", "_Static_assert", "static_assert")
 syntax ignored;
 @syntax("__extension__", "__stdcall", "__cdecl", "__fastcall")
 syntax bare_ignored;

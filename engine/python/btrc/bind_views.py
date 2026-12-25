@@ -4,8 +4,6 @@ A view is a btrc struct with the address, so that realtime code can use it. It h
 class of a struct that a program makes has (bind_structs.py), but it keeps nothing alive: C says how long the memory is
 there."""
 
-from __future__ import annotations
-
 from functools import partial, reduce
 
 from .bind_rules import fields_of, safe_ident

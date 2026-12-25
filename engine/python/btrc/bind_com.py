@@ -1,7 +1,5 @@
 """The methods of C objects by their names in the headers, and the C functions that take a declared callback."""
 
-from __future__ import annotations
-
 import re
 from dataclasses import replace
 

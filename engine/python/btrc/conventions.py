@@ -5,8 +5,6 @@ merges syntax/typeMap/handle/rule tables from parent to child, and supports pack
 convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 """
 
-from __future__ import annotations
-
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path

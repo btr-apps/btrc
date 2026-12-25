@@ -4,8 +4,6 @@ Split from `conventions.py` and `bind_rules.py` to keep every module compact. Th
 callback, COM-call, and override capability.
 """
 
-from __future__ import annotations
-
 import json
 import re
 

@@ -123,7 +123,8 @@ class XplatBinderTests(unittest.TestCase):
                 'header = ["dep_ok.h"]\nsymbols = ["dep_add"]\n'
             )
             res4, _ = _run_pkg(app, store)
-            self.assertTrue(_has_diag(res4, "E0144", "invalid binding module name"), res4.diagnostics)
+            self.assertTrue(_has_diag(res4, "E0144", "'DepLib..Bad' in 'native.bindings.module' isn't the name of a module"),
+                            res4.diagnostics)
 
     def test_sdk_jar_android_and_traversal_rejections(self):
         """Addendum #1: `sdk-jar` resolves under `$SDKROOT`, tracks `$SDKROOT`, rejects escapes/unset/C."""
@@ -290,18 +291,20 @@ class XplatBinderTests(unittest.TestCase):
                 "    return 0;\n"
                 "}\n"
             )
-            # Extract the Android JNI block from generated entry C into a standalone TU so it links cleanly on host.
+            # JNI_OnLoad records the owning thread. Take its storage from the emitted runtime too.
+            own_thread = next(line for source in res.outputs for line in Path(source).read_text().splitlines(keepends=True)
+                              if line.startswith("_Thread_local bool btrc__own_thread__ ="))
             idx = ctext.index("static _Atomic(JavaVM *) btrc__jni_vm__")
             end = ctext.index("#endif", idx)
             jni_tu = tmp / "jni_rt.c"
             jni_tu.write_text(
                 "#include <jni.h>\n#include <pthread.h>\n#include <stdatomic.h>\n#include <stddef.h>\n"
-                + ctext[idx:end] + "\n"
+                + own_thread + ctext[idx:end] + "\n"
             )
             exe = tmp / "jni_test"
             cp = subprocess.run(
                 [cc, "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-D__ANDROID__",
-                 "-I", str(inc), str(jni_tu), str(driver), "-pthread", "-o", str(exe)],
+                 "-include", "stdbool.h", "-I", str(inc), str(jni_tu), str(driver), "-pthread", "-o", str(exe)],
                 capture_output=True, text=True,
             )
             self.assertEqual(cp.returncode, 0, cp.stderr)

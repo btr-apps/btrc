@@ -1,7 +1,5 @@
 """C structs that btrc has as values: their declarations, and the parameters and results of their types."""
 
-from __future__ import annotations
-
 from dataclasses import replace
 
 from . import bind_handles as bhand, bind_memory as bmem, bind_report as brep, bind_rules as br
