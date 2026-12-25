@@ -380,6 +380,24 @@ def mentioned(language: Language) -> list[list[tuple]]:
     return found
 
 
+def asked(language: Language, pattern: int) -> tuple:
+    """What `mentions` asks about a pattern, the same at each of its nodes: the names it uses by itself, for each
+    kind, whether it begins a scope, the names of its `self`, and what each of its children is."""
+    first = language.grammar.patterns[pattern][0]
+    call = language.grammar.word_calls.get(pattern)
+    names = (("Prelude", language.pattern_prelude[pattern]), ("Library", pattern in language.pattern_library and ("",)),
+             ("Member", language.pattern_members[pattern]), ("Arguments", pattern in language.pattern_named and ("1",)),
+             ("Function", call and (call,)),
+             ("Forbids", (first.forbids or any(each.has("forbids") for each in first.parameters)) and ("1",)),
+             ("Tests", any(each.has("tests") for each in first.parameters) and ("1",)))
+    pushed = (first.scoped or first.loops or "Function" in first.declares
+              or first.callable in ("expression", "statements"))
+    return ([each for each in names if each[1]], pushed, [each.name for each in first.parameters if each.has("self")], [
+        (each.has("declares") and each.takes == "Variable", each.has("binds"), each.takes == "code", each.has("lvalue"),
+         each.has("scope") or each.has("body"), each.has("constant"))
+        for each in (first.parameters[index] for index in first.order)])
+
+
 def mentions(language: Language, node: list, found: dict[str, set], modules: list[list],
              scopes: list[set[str]] | None = None) -> None:
     """The functions and types a declaration uses without declaring them, and the modules it names,
@@ -387,21 +405,12 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     if scopes is None:
         scopes = [set()]
         fields.uses(language, node, found)
-    if language.pattern_prelude[node[1]]:
-        found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
-    if node[1] in language.pattern_library:
-        found.setdefault("Library", set()).add("")
-    if language.pattern_members[node[1]]:
-        found.setdefault("Member", set()).update(language.pattern_members[node[1]])
-    if node[1] in language.pattern_named:
-        found.setdefault("Arguments", set()).add("1")
+    if node[1] not in language.asks:
+        language.asks[node[1]] = asked(language, node[1])
+    names, pushed, own, children = language.asks[node[1]]
+    for kind, each in names:
+        found.setdefault(kind, set()).update(each)
     first = language.grammar.patterns[node[1]][0]
-    if node[1] in language.grammar.word_calls:
-        found.setdefault("Function", set()).add(language.grammar.word_calls[node[1]])
-    if first.forbids or any(p.has("forbids") for p in first.parameters):
-        found.setdefault("Forbids", set()).add("1")
-    if any(p.has("tests") for p in first.parameters):
-        found.setdefault("Tests", set()).add("1")
     skip_read = (first is language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF
                  and any(node[4][0][2] in s for s in scopes))
     if not skip_read:
@@ -412,37 +421,33 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
                     found.setdefault(kind, set()).add(each[2])
                 elif each[0] == LEAF and [prefix + each[2], each[1]] not in modules:
                     modules.append([prefix + each[2], each[1]])
-    pushed = (first.scoped or first.loops or "Function" in first.declares
-              or first.callable in ("expression", "statements"))
     if pushed:
-        scopes.append({each.name for each in first.parameters if each.has("self")})
+        scopes.append({*own})
     pending_vars: list[str] = []
-    for index, child in zip(first.order, node[4]):
-        param = first.parameters[index]
-        if param.has("declares") and param.takes == "Variable" and child[0] == LEAF:
+    for (declares, binds, code, lvalue, inner_scope, is_constant), child in zip(children, node[4]):
+        if declares and child[0] == LEAF:
             pending_vars.append(child[2])
             continue
-        if param.has("binds"):
+        if binds:
             bind_scope = [set()]
             for each in nodes(child):
                 if each[0] == NODE:
                     mentions(language, each, found, modules, bind_scope)
             pending_vars.extend(bind_scope[0])
             continue
-        if pending_vars and param.takes == "code":
+        if pending_vars and code:
             scopes[-1].update(pending_vars)
             pending_vars.clear()
-        if param.has("lvalue") and child[0] == NODE:
+        if lvalue and child[0] == NODE:
             found.setdefault("AssignedAnywhere", set()).update(  # in a constructor too, unlike `Assigned` of fields.py
                 child[4][at][2] for at, kind, _ in language.mentioned[child[1]]
                 if kind == "Member" and child[4][at][0] == LEAF)
-        inner_scope = param.has("scope") or param.has("body")
         if inner_scope:
             scopes.append(set())
         for each in nodes(child):
             if each[0] == NODE:
                 mentions(language, each, found, modules, scopes)
-            if param.has("constant"):
+            if is_constant:
                 for kind in ("TypeName", TYPE):
                     found.setdefault(kind, set()).update(TYPE_NAME.findall(constant(language, each)))
         if inner_scope:
