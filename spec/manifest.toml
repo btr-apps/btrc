@@ -149,7 +149,8 @@ text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw
 |consumed|nullable_consumed|borrowed|nonnull|nullable|{leftOut}|out|inout|out_array|in_array|as:{name}|constant:{name}\
 |view:{name}|out_view:{name}|handle:{name}|nullable_handle:{name}|out_handle:{name}|nullable_out_handle:{name}\
 |callback_ctx:{name}\
-|nullable_callback_ctx:{name}|callback_fn:{name}|buffer:{name}|inout_buffer:{name}|nullable_inout_buffer:{name}"""
+|nullable_callback_ctx:{name}|callback_fn:{name}|buffer:{name}|text:{name}|inout_buffer:{name}\
+|nullable_inout_buffer:{name}"""
 
 [[native.bindings.records]]
 "name!" = "{name}"
@@ -210,7 +211,7 @@ calls = []
 
 [[native.bindings.callbacks.params]]
 name = "{name}"
-role = "value|context|view|handle"
+role = "value|context|view|handle|text|texts"
 c-type = "{text}"
 type = "{text}"
 view = "{name}"
@@ -236,7 +237,7 @@ encoding = "{text}"
 
 [[native.bindings.delegates.methods.params]]
 name = "{name}"
-role = "value|context|view|handle"
+role = "value|context|view|handle|text|texts"
 c-type = "{text}"
 type = "{text}"
 view = "{name}"

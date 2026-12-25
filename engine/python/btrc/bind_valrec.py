@@ -6,6 +6,8 @@ templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvo
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
 from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
@@ -210,14 +212,14 @@ def inout_len_type(cls, p: RawParam) -> str:
 
 def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_name: dict[str, int],
                       p_ov: dict[str, str], skip: set[int], sym_key: str) -> dict[int, tuple[str, int]]:
-    """Pre-pass pairing non-adjacent `buffer:<len>` and `[nullable_]inout_buffer:<len>` overrides."""
+    """Pre-pass pairing non-adjacent `buffer:<len>`, `text:<len>` and `[nullable_]inout_buffer:<len>` overrides."""
     pairs: dict[int, tuple[str, int]] = {}
     for i, p in enumerate(raw_params):
         if i in skip:
             continue
         okey = next((k for k in (p.name, pnames[i], f"arg{i}") if k in p_ov), "")
         po = p_ov.get(okey, "")
-        if not po.startswith(("buffer:", "inout_buffer:", "nullable_inout_buffer:")):
+        if not po.startswith(("buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:")):
             continue
         if p.type.sal_count:
             raise cls._err(f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
@@ -227,7 +229,7 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
         lidx = by_name[lname]
         if lidx == i or lidx in skip:
             raise cls._err(f"invalid paired length parameter '{lname}' in '{sym_key}'")
-        if mode == "buffer":
+        if mode in ("buffer", "text"):
             if not cls._int_len_type(raw_params[lidx]):
                 raise cls._err(f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
         elif not inout_len_type(cls, raw_params[lidx]):
@@ -240,10 +242,14 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
 def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str, idx: int,
                          raw_void: str, ov_buf_pairs: dict[int, tuple[str, int]],
                          raw_params: list[RawParam]) -> BoundParam | None:
-    """Classifies `buffer:`, `inout_buffer:`, `as:`, `inout`, `view:`, `out_view:`, `callback_ctx:`, `raw_buffer`."""
+    """Classifies the overrides `buffer:`, `text:`, `inout_buffer:`, `as:`, `inout`, `view:`, `out_view:`,
+    `callback_ctx:` and `raw_buffer`."""
     if idx in ov_buf_pairs:
         mode, lidx = ov_buf_pairs[idx]
         len_p = raw_params[lidx]
+        if mode == "text":
+            return replace(classify_text_like(cls, pname, ref, p, mode, sym_key, idx), paired_idx=lidx,
+                           len_type=cls._int_len_type(len_p), len_c_type=cls._c_abi(len_p.type))
         elem = cls._buf_elem(ref) if (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None) else None
         if elem is None or (mode != "buffer" and ref.is_const):
             raise cls._err(f"{mode} override on incompatible '{p.name or pname}' of '{sym_key}'")

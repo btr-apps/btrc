@@ -75,6 +75,10 @@ def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, 
             args.append(f"{p['name']}_h")
             wraps.append(wrap_opt_handle(surf, p["type"], p["is_ptr"], p["retain"], p["name"], args[-1],
                                          bool(p["retain"]), p.get("length", "")) + "\n")
+        elif p["role"] in ("text", "texts"):
+            types.append(p["type"])
+            args.append(f"{p['name']}_text")
+            wraps.append(surf.part("cb", f"{p['role']}Copy").format(name=p["name"], length=p["length"]))
         else:
             types.append(p["type"])
             args.append(surf.part("wrapper", "wrapHandle").format(type=p["type"], expr=p["name"] + p.get("length", ""))

@@ -67,9 +67,10 @@ def lend_lengths(surf: Surface, conv: Convention, params: list[dict], int_types)
     numbers = {p["name"] for p in params if p["role"] == "value" and p["type"] in int_types}
     for p in params:
         if name := p["length"]:
-            check_bind(name not in numbers or not (p["role"] == "view" or p.get("memory")),
+            check_bind(name not in numbers or not (p["role"] in ("view", "texts") or p.get("memory")),
                        f"length '{name}' of '{p['name']}' is no integer parameter, or '{p['name']}' is no memory")
-            p["length"] = length_args(surf, conv, name, p["c_type"], p["type"] if p["role"] == "view" else "")
+            if p["role"] != "texts":
+                p["length"] = length_args(surf, conv, name, p["c_type"], p["type"] if p["role"] == "view" else "")
 
 
 def field_length(surf: Surface, conv: Convention, unit: RawUnit, fields: list[dict], field: dict, c_type: str,

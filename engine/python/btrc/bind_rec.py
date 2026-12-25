@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .bind_memory import field_length, lend_lengths
-from .bind_report import c_ptr_info, check_bind, hlp_name, zero_literal
+from .bind_report import c_base_type, c_ptr_info, check_bind, hlp_name, zero_literal
 from .conventions import C_ABI_RE, BindingError, Convention, HandleSpec, RawUnit, Surface
 
 C_FIELD_RE = re.compile(
@@ -113,6 +113,14 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
             out.append({"name": pname, "role": "handle", "c_type": ct, "type": hn, "raw_type": hm.raw_type,
                         "is_ptr": hm.is_ptr, "retain": hm.retain if hm.ownership == "rc" else "",
                         "memory": hm.memory})
+        elif role in ("text", "texts") and allow_vh:
+            ct, stars = norm_c_abi(p.get("c-type", ""), "type"), 1 + (role == "texts")
+            made = conv.type_maps.get(c_base_type(ct, c_tok), {})
+            check_bind(ct.count("*") != stars or made.get("element", made.get("to")) != surf.part("module", "rawByte"),
+                       f"'{pname}' with role = '{role}' has the C type '{ct}'")
+            check_bind(stars > 1 and not p.get("length"), f"'{pname}' needs a 'length', the parameter with their number")
+            out.append({"name": pname, "role": role, "c_type": ct, "type": surf.part("cb", f"{role}Type"),
+                        "raw_type": raw_ptr})
         elif role == "value":
             ct = norm_c_abi(p.get("c-type", ""), "type")
             check_bind("*" in ct or ct == raw_void, f"invalid C type '{ct}' for scalar parameter '{pname}'")
