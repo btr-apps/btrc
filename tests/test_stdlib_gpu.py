@@ -38,7 +38,7 @@ from manifests import manifest
 GPU_STDLIB = ROOT / "stdlib" / "GPU"
 
 
-def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = (), profile: str = ""):
+def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = (), profile: str = "", *, check_only: bool = False):
     td = tempfile.TemporaryDirectory(prefix="btrc-gpu-std-")
     root = Path(td.name)
     pkg = root / "GpuTestApp"
@@ -46,7 +46,7 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = (), profile: str = 
     deps = ("Library.Core", "Library.Geometry", "Library.System", "Library.GPU", *extra_deps)
     (pkg / "btrc.toml").write_text(manifest("GpuTestApp", *deps))
     (pkg / "Main.btrc").write_text(code)
-    return td, build(pkg, root / "store", jobs=2, profile=profile)
+    return td, build(pkg, root / "store", jobs=2, profile=profile, check_only=check_only)
 
 
 def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = (), profile: str = "") -> list[str]:
@@ -109,23 +109,36 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
     def test_closes_resources_require_closing_e0141(self):
-        cases = (
-            ("GPUDevice", "import Library.GPU.Device;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); }\n"),
-            ("GPUBuffer", "import Library.GPU.Device;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUBuffer b = d.createBuffer(64, BUFFER_USAGE_STORAGE); } finally { d.close(); } }\n"),
-            ("GPUTexture", "import Library.GPU.Device;\nimport Library.GPU.Format;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUTexture t = d.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
-            ("GPURenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nimport Library.GPU.Settings;\nimport Library.GPU.ShaderModule;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPURenderPipeline p = d.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(\"v\", GPUShaderStage.Vertex), ShaderModule.fromSoftware(\"p\", GPUShaderStage.Pixel))); } finally { d.close(); } }\n"),
-            ("GPUComputePipeline", "import Library.GPU.Device;\nimport Library.GPU.Settings;\nimport Library.GPU.ShaderModule;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUComputePipeline p = d.createComputePipeline(ShaderModule.fromSoftware(\"mipDownsample2x2\", GPUShaderStage.Compute)); } finally { d.close(); } }\n"),
-            ("GPUSampler", "import Library.GPU.Device;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUSampler s = d.createSampler(); } finally { d.close(); } }\n"),
-            ("IGPUSwapchain", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { IGPUSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16)); } finally { d.close(); } }\n"),
-            ("TileStore", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.Device;\nimport Library.GPU.Format;\nimport Library.GPU.TileStore;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { TileStore s = TileStore(d, 8, 8, GPUFormat.R8Unorm, 4, 65536, JobGroup(1)); } finally { d.close(); } }\n"),
-        )
-        for label, src in cases:
-            with self.subTest(closes=label):
-                td, res = _build_gpu_prog(src)
-                try:
-                    self.assertTrue(any("E0141" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
-                finally:
-                    td.cleanup()
+        # Each function leaves one resource open. The diagnostic must name that resource.
+        cases = {
+            "GPUDevice": "GPUDevice.createSoftware()",
+            "GPUBuffer": "d.createBuffer(64, BUFFER_USAGE_STORAGE)",
+            "GPUTexture": "d.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)",
+            "GPURenderPipeline": 'd.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), '
+                                 'ShaderModule.fromSoftware("p", GPUShaderStage.Pixel)))',
+            "GPUComputePipeline": 'd.createComputePipeline(ShaderModule.fromSoftware("mipDownsample2x2", GPUShaderStage.Compute))',
+            "GPUSampler": "d.createSampler()",
+            "IGPUSwapchain": "d.createSwapchain(SwapchainDesc(16, 16))",
+            "TileStore": "TileStore(d, 8, 8, GPUFormat.R8Unorm, 4, 65536, JobGroup(1))",
+        }
+        source = """import Library.Core.Concurrency.JobQueue;
+import Library.GPU.{Device, Format, PipelineDesc, Settings, ShaderModule, TileStore};
+
+void main() {}
+"""
+        for kind, create in cases.items():
+            body = f"{kind} open{kind} = {create};"
+            if kind != "GPUDevice":
+                body = f"GPUDevice d = GPUDevice.createSoftware(); try {{ {body} }} finally {{ d.close(); }}"
+            source += f"void leak{kind}() {{ {body} }}\n"
+        td, res = _build_gpu_prog(source, check_only=True)
+        try:
+            self.assertEqual(len(res.diagnostics), len(cases), res.diagnostics)
+            for kind in cases:
+                with self.subTest(closes=kind):
+                    self.assertTrue(any(f"error E0141: 'open{kind}'" in d for d in res.diagnostics), res.diagnostics)
+        finally:
+            td.cleanup()
 
     def test_container_headers_binary_codecs_and_errors(self):
         lines = _run_gpu_prog("""import Library.Core.Bytes.Bytes;
