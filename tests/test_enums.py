@@ -484,6 +484,51 @@ class Enums(Case):
             before=before,
         )
 
+    def test_a_branch_for_several_values_that_have_values(self):
+        before = """enum Edit {
+	Trim(i64 start, i64 end), Cut(i64 end), Undo, Name(string text), Label(i64 at, string text), Mark(string text)
+}
+
+i64 endOf(Edit edit) {
+	switch (edit) {
+		case Edit.Trim(_, end), Edit.Cut(end):
+			end += 1;
+			return end;
+		case Edit.Name(_), Edit.Undo, Edit.Label(_, _), Edit.Mark(_): return 0;
+	}
+}
+
+string textOf(Edit edit) {
+	switch (edit) {
+		case Edit.Label(_, text), Edit.Name(text), Edit.Mark(text):
+			Function<void()> add = () => { text += "!"; };
+			add();
+			return text;
+		default: return "none";
+	}
+}
+
+"""
+        self.prints(
+            ["6", "4", "0", "0", "0", "a!", "b!", "c!", "none"],
+            *(f"Console.print(endOf(Edit.{each}));" for each in (
+                "Trim(2, 5)", "Cut(3)", "Undo", 'Name("a")', 'Label(1, "b")')),
+            *(f"Console.print(textOf(Edit.{each}));" for each in ('Name("a")', 'Label(1, "b")', 'Mark("c")', "Undo")),
+            before=before, corpus="Gallery")
+        has = "has no '{}' here, and a variable of a case is in each of its values"
+        for labels, message in (
+                ("Edit.Cut(end), Edit.Undo", "'Edit.Undo' " + has.format("end")),
+                ("Edit.Cut(_), Edit.Trim(start, _)", "'Edit.Cut' " + has.format("start")),
+                ("Edit.Name(at), Edit.Label(at, _)",
+                 "'at' is string in 'Edit.Name' and i64 in 'Edit.Label', and a variable has one type"),
+                ("Edit.Cut(_), Edit.Cut(_)", "duplicate 'Edit.Cut'"),
+                ("Edit.Label(text, text), Edit.Name(text)", "'text' is already declared in this scope")):
+            with self.subTest(labels):
+                found = self.program(["switch (Edit.Undo) {", f"\tcase {labels}: return;", "\tdefault: return;", "}"],
+                                     before, "Gallery", {}).build().diagnostics
+                self.assertEqual([each.partition(": ")[2] for each in found],
+                                 [f"error {'E0111' if 'declared' in message else 'E0135'}: {message}"])
+
     def test_a_switch_over_a_string(self):
         before = """string kindOf(string name) {
 	switch (name) {
