@@ -106,23 +106,49 @@ class CallbackCounts(unittest.TestCase):
             self.assertEqual(out.splitlines(), wanted)
 
     def test_two_threads_that_count_the_same_object_lose_no_reference(self):
-        self.prints(["0", "1"], """
+        # C keeps one object alive. Pairs unrelated to it end even during a callback on another thread.
+        self.prints(["held 2", "called 4", "closed 6", "inside 8", "after 8", "0", "1"], """
         import Library.Core.Concurrency.Atomic;
         class Counted {
             const Atomic<i64> ended;
-            Counted(Atomic<i64> ended) { self.ended = ended; }
+            const Counted? child;
+            Counted(Atomic<i64> ended, Counted? child = null) { self.ended = ended; self.child = child; }
             ~Counted() { self.ended.add(1); }
         }
+        void losePair(Atomic<i64> ended) { Counted pair = Counted(ended, Counted(ended)); }
         class Keeper { public const Counted one; public Keeper(Counted one) { self.one = one; } }
         void main() {
+            Atomic<i64> others = Atomic<i64>(0);
+            Tick here = Tick((i32 n) => { losePair(others); });
+            try {
+                losePair(others);
+                Console.print(f"held {others.get()}");
+                tick_here(here);
+                Console.print(f"called {others.get()}");
+            } finally { here.close(); }
+            losePair(others);
+            Console.print(f"closed {others.get()}");
             Atomic<i64> ended = Atomic<i64>(0);
+            Atomic<i64> step = Atomic<i64>(0);
             {
                 Counted one = Counted(ended);
-                WorkerTick tick = WorkerTick((i32 n) => { Keeper made = Keeper(one); });
+                WorkerTick tick = WorkerTick((i32 n) => {
+                    if (n == 0) { step.set(1); while (step.get() == 1) {} }
+                    Keeper made = Keeper(one);
+                });
                 try {
                     tick_there(tick, 20000);
-                    for (i64 k = 0; k < 20000; k += 1) { Keeper made = Keeper(one); }
-                    ticks_end();
+                    try {
+                        while (step.get() == 0) {}
+                        losePair(others);
+                        Console.print(f"inside {others.get()}");
+                        step.set(2);
+                        for (i64 k = 0; k < 20000; k += 1) { Keeper made = Keeper(one); }
+                    } finally {
+                        step.set(2);
+                        ticks_end();
+                    }
+                    Console.print(f"after {others.get()}");
                 } finally { tick.close(); }
                 Console.print(ended.get());
             }
