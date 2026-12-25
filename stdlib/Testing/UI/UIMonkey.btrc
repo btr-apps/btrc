@@ -47,11 +47,6 @@ public struct ResizeSweepReport {
 			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// What `UIMonkey.benchmarkPlayback` measured.
@@ -70,11 +65,6 @@ public struct PlaybackReport {
 			"telemetry": self.stats.toJSONValue(),
 			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
-	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -104,11 +94,6 @@ public struct MonkeyRunReport {
 			"telemetry": self.stats.toJSONValue(),
 			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
-	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 

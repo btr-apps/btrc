@@ -61,11 +61,6 @@ public struct FilmstripJourneyResult {
 			"frame_sha256s": JSONValue.Array(self.frameSha256s.map((digest) => JSONValue.Text(digest))),
 		});
 	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// Everything that `AutoQAHarness.runHeadlessSuite` found.
@@ -117,11 +112,6 @@ public class AutoQAReport {
 			fields["goals"] = goals.toJSONValue();
 		}
 		return JSONValue.Object(fields);
-	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 

@@ -53,6 +53,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	public ThemeMode themeMode { get; private set; }
 	public const bool isAppleShortcuts;
 	public bool isClosed { get; private set; } = false;
+	/// How long `close` waits at most for the commands that work in the background, such as one that saves a file.
+	public i64 closingNanos = CLOSING_NANOS;
+	/// Whether it closes or is closed, so that no dialog can tell of an error any more.
+	private bool isClosing = false;
 	bool hasThreads = Runtime.hasThreads();
 	/// How long a job is expected to run on this thread.
 	i64 jobNanos = 0;
@@ -123,6 +127,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 
 	/// Tells in a dialog why `command` failed, in place of a question or another error that is still there.
 	private void tell(Command command, string error) {
+		if (self.isClosing) {
+			Console.printError(f"'{command.label}' failed while its window closed: {error}");
+			return;
+		}
 		if (self.host.tree.isValid(self.question)) {
 			self.host.destroySubtree(self.question);
 		}
@@ -514,6 +522,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 			return;
 		}
 		self.isClosed = true;
+		self.isClosing = true;
 		self.host.commands = null;
 		self.commands.askFirst = null;
 		self.commands.showError = null;
@@ -531,12 +540,18 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		} catch (IError ignored) {}
 	}
 
-	/// Waits until the commands that work in the background are done, but not longer than five seconds, and closes the window.
-	/// A session that nobody closes ends without waiting.
+	/// Waits until the commands that work in the background are done, but not longer than `closingNanos`, and closes the window.
+	/// The standard error says which ones failed then, or weren't done. A session that nobody closes ends without waiting.
 	@closes @noThrow public void close() {
 		if (!self.isClosed) {
+			self.isClosing = true;
 			try {
-				self.commands.waitForRuns(CLOSING_NANOS);
+				self.commands.waitForRuns(self.closingNanos);
+			} catch (IError ignored) {}
+			try {
+				for command in self.commands.working {
+					Console.printError(f"the window closed while '{command.label}' still worked");
+				}
 			} catch (IError ignored) {}
 		}
 		self.closeInternal();

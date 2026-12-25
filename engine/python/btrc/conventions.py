@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
-from .bind_shared import C_ABI_RE, STATUS, BindingError, MissingHeader, check_bind, finalize_flags  # noqa: F401
+from .bind_shared import C_ABI_RE, BindingError, MissingHeader, check_bind, finalize_flags  # noqa: F401
 from .meta import extended, optional_only
 from .reader import Annotation, Declaration, LanguageError, read
 

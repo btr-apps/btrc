@@ -240,7 +240,7 @@ void main() {
 	bool zHUDInvariant = stBefore != null && stAfter != null && Math.abs(stBefore.width - 1000.0) < 0.01 && Math.abs(stAfter.width - stBefore.width) < 0.01 && Math.abs(stAfter.height - stBefore.height) < 0.01;
 	Handle<View> split = host.createNode(ControlKind.Grid, "split");
 	Vector<GridTrack> spCols = Vector<GridTrack>(2);
-	spCols.push(GridTrack.fr(0.3, 100.0, 900.0, true)); spCols.push(GridTrack.fr(0.7, 100.0, 900.0, true));
+	spCols.push(GridTrack.fr(0.3, 100.0, 900.0)); spCols.push(GridTrack.fr(0.7, 100.0, 900.0));
 	tree.setGridTrackColumns(split, spCols, 0.0); tree.setGridTrackRows(split, single, 0.0);
 	Handle<View> left = host.createNode(ControlKind.Surface, "left");
 	Handle<View> right = host.createNode(ControlKind.Surface, "right");
@@ -248,9 +248,9 @@ void main() {
 	host.appendChild(split, left); host.appendChild(split, right);
 	host.root = split; host.syncFrame(1000.0, 400.0);
 	f64 leftW0 = host.layout.frame.rectOf(tree, left).width || 0.0;
-	tree.dragGridDivider(split, false, 0, 100.0, 1000.0); host.syncFrame(1000.0, 400.0);
+	tree.setTrackFraction(split, false, 0, 0.7); host.syncFrame(1000.0, 400.0);
 	f64 leftW1 = host.layout.frame.rectOf(tree, left).width || 0.0;
-	bool splitOk = Math.abs(leftW0 - 300.0) < 1.0 && Math.abs(leftW1 - 400.0) < 1.0 && host.viewRebuilds == 0;
+	bool splitOk = Math.abs(leftW0 - 300.0) < 1.0 && Math.abs(leftW1 - 500.0) < 1.0 && host.viewRebuilds == 0;
 	Handle<View> resp = host.createNode(ControlKind.Grid, "resp");
 	Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
 	bps.push(GridBreakpoint(0.0, 4, 0.0)); bps.push(GridBreakpoint(640.0, 8, 0.0)); bps.push(GridBreakpoint(1024.0, 12, 0.0));

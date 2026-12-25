@@ -57,7 +57,7 @@ void main() {
 	Expect.equal(roiQuiet.changedPixels, 0);
 	Expect.throws(() => { ImageDiff.compare(fA, fB, Rect(6.0, 6.0, 4.0, 4.0)); }, "exceeds image bounds");
 	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
-	Expect.isTrue(JSON.asObject(JSON.parse(diff.toJSON())) != null);
+	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
 	Console.print(true);
 
 	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
@@ -155,7 +155,7 @@ void main() {
 		Expect.equal(clean.violations.length, 0);
 		Expect.isTrue(clean.contentRatio > 0.75 && clean.chromeRatio < 0.25);
 		Expect.isTrue(JSON.asObject(clean.toJSONValue()) != null);
-		Expect.isTrue(JSON.asObject(JSON.parse(clean.toJSON())) != null);
+		Expect.isTrue(JSON.asObject(clean.toJSONValue()) != null);
 		Console.print(true);
 	} finally {
 		ses.close();

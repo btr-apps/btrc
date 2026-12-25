@@ -110,6 +110,44 @@ void main() {{
 """
 
 
+CLOSING = """
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.Background;
+import Library.Core.Time.Clock;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+
+/// Closes a window whose command still works for `millis`, and waits for it for `patience` milliseconds.
+void closeWhile(i64 millis, string error, i64 patience) {
+	string saved = "nothing";
+	Background<i64> file = Background(0);
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		UI.window("Note", 320, 200).body(UI.label("Note")).mount(session.host);
+		session.closingNanos = patience * 1000000;
+		session.commands.registerBackground(Command("file.save", "Save"), (_args) => file.run(() => {
+			Clock.sleepMillis(millis);
+			if (error != "") {
+				throw StateError(error);
+			}
+			return 1;
+		}, (_made) => { saved = "the file"; }));
+		session.commands.press("file.save");
+		session.frame(0.008, () => {});
+	} finally {
+		session.close();
+	}
+	Console.print(f"saved {saved}");
+}
+
+void main() {
+	closeWhile(50, "", 30000);
+	closeWhile(50, "the disk is full", 30000);
+	closeWhile(2000, "", 50);
+}
+"""
+
+
 class BackgroundWork(test_stdlib_ui.UiProgram):
     def test_results_come_back_in_order_and_newer_work_replaces_older(self):
         self.assertEqual(self._run_ui_prog(RESULTS), [
@@ -140,6 +178,16 @@ class BackgroundWork(test_stdlib_ui.UiProgram):
 
     def test_a_window_shows_a_result_at_the_start_of_a_frame(self):
         self.assertEqual(self._run_ui_prog(IN_A_WINDOW), ["4 4 30", " true", " true", "read true"])
+
+    def test_a_window_that_closes_says_which_commands_failed_or_were_not_done(self):
+        folder, made = self._build_ui_prog(CLOSING)
+        self.addCleanup(folder.cleanup)
+        self.assertEqual([], made.diagnostics)
+        done = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=60)
+        self.assertEqual((0, ["saved the file", "saved nothing", "saved nothing"],
+                          ["'Save' failed while its window closed: the disk is full",
+                           "the window closed while 'Save' still worked"]),
+                         (done.returncode, done.stdout.splitlines(), done.stderr.splitlines()))
 
 
 if __name__ == "__main__":

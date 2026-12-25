@@ -72,11 +72,13 @@ void platformClipboardClear(string? boardName) {
 	}
 }
 
-/// What AppKit asks and calls for a menu item. Whoever keeps it closes it.
+/// A menu item that can be chosen, and what AppKit asks and calls for it. Whoever keeps it closes the target.
 struct MenuTarget {
+	const NSMenuItem item;
 	const UIMenuItemTarget target;
 
-	@noThrow MenuTarget(@closes UIMenuItemTarget target) {
+	@noThrow MenuTarget(NSMenuItem item, @closes UIMenuItemTarget target) {
+		self.item = item;
 		self.target = target;
 	}
 }
@@ -88,9 +90,9 @@ class PlatformMenuItems {
 	/// Whether an item can be chosen now, and whether it has a mark.
 	@ui Function<(bool, bool)(string)>? stateOf;
 	Vector<NSMenuItem> objs;
-	/// Where an item with an id is in its menu.
-	Map<string, i64> places;
 	Vector<MenuTarget> targets = [];
+	/// Which of the `targets` is the item with an id.
+	Map<string, i64> places;
 
 	PlatformMenuItems(@ui Function<void(string)>? onInvoke, @ui Function<(bool, bool)(string)>? stateOf) {
 		self.invokeCb = onInvoke;
@@ -125,7 +127,7 @@ class PlatformMenuItems {
 		@ui Function<void(string)>? cb = self.invokeCb;
 		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
 		// AppKit asks before it shows the item, and before it takes the item's keys.
-		MenuTarget chosen = MenuTarget(UIMenuItemTarget((u64 _sender) => {
+		MenuTarget chosen = MenuTarget(item, UIMenuItemTarget((u64 _sender) => {
 			try {
 				if (cb != null) {
 					cb(id);
@@ -141,12 +143,12 @@ class PlatformMenuItems {
 			} catch (IError ignored) {}
 			return false;
 		}));
+		if (!id.isEmpty) {
+			self.places[id] = self.targets.length;
+		}
 		self.targets.push(chosen);
 		NSMenuItem_setTarget(item, chosen.target);
 		NSMenuItem_setAction(item, actionSelector());
-		if (!id.isEmpty) {
-			self.places[id] = self.objs.length;
-		}
 		self.objs.push(item);
 	}
 
@@ -240,14 +242,16 @@ class PlatformMenuPeer {
 		return item != null && NSMenuItem_isSeparatorItem(item);
 	}
 
+	/// Has AppKit look whether the item can be chosen, and send its action to its target, as a click on the row does.
+	/// `performActionForItemAtIndex:` also lights the menu up, and sleeps for about 100 ms in that.
 	bool triggerNativeItem(string id) {
 		i64? place = self.isClosed ? null : self.shown.places[id];
 		if (place == null) {
 			return false;
 		}
 		NSMenu_update(self.nativeMenu);
-		NSMenu_performActionForItemAtIndex(self.nativeMenu, place);
-		return true;
+		MenuTarget chosen = self.shown.targets[place];
+		return NSMenuItem_isEnabled(chosen.item) && NSApplication_sendAction_to_from(ensureAppKitApplication(), actionSelector(), chosen.target, chosen.item);
 	}
 
 	void installAsMainMenu() {

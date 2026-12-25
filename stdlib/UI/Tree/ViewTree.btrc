@@ -50,6 +50,8 @@ public class ViewTree {
 	const NodeStorage storage;
 	public i64 nodeCount { get; private set; } = 0;
 	public i64 dirtyNodeCount { get; private set; } = 0;
+	/// Counts what can move or resize a node, so that a layout is solved again only after such a change.
+	i64 layoutChanges = 0;
 	bool reconciling = false;
 	Map<string, Handle<View>> tagIndex;
 
@@ -82,9 +84,8 @@ public class ViewTree {
 
 	/// The slot of the live node `handle`, or -1.
 	@inline @realtime private i64 slotAt(Handle<View> handle) {
-		MemoryRange<Handle<View>> live = self.storage.slotHandles;
 		i64 slot = handle.slot;
-		return !handle.isNone && slot < live.length && live[slot] == handle ? slot : -1;
+		return !handle.isNone && slot < self.storage.slotHandles.length && self.storage.slotHandles[slot] == handle ? slot : -1;
 	}
 
 	/// The live node with the unique `tag`, or none.
@@ -128,6 +129,7 @@ public class ViewTree {
 
 	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
+		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
 		if (self.storage.inDirty[slot] == 0) {
 			self.storage.inDirty[slot] = 1;
 			self.storage.dirtyQueue[self.dirtyNodeCount] = slot;
@@ -150,11 +152,6 @@ public class ViewTree {
 			binding.close();
 			throw error;
 		}
-	}
-
-	/// Closes the bindings of `node`, which stays.
-	public void closeBindings(Handle<View> node) {
-		NodeBinding.closeAll(self.storage.takeBindings(self.requireSlot(node), null));
 	}
 
 	/// Closes the bindings of all nodes. What a function kept ends with its binding, and its destructor can use this tree. So
@@ -549,9 +546,11 @@ public class ViewTree {
 		ViewTree.requireNonNeg(w, whatW);
 		ViewTree.requireNonNeg(h, whatH);
 		i64 s = self.requireSlot(handle);
-		arrW[s] = w;
-		arrH[s] = h;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		if (arrW[s] != w || arrH[s] != h) {
+			arrW[s] = w;
+			arrH[s] = h;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
 	}
 
 	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u32 flagBit, u64 dirtyBit) {
@@ -866,20 +865,6 @@ public class ViewTree {
 		return false;
 	}
 
-	/// Resizes two adjacent Grid split tracks around `dividerIndex` by `deltaPx` inside `containerExtent`.
-	public bool dragGridDivider(Handle<View> handle, bool isRow, i64 dividerIndex, f64 deltaPx, f64 containerExtent) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig? cfg = self.storage.gridConfigs[s];
-		if (cfg == null) {
-			return false;
-		}
-		if (cfg.dragDivider(isRow, dividerIndex, deltaPx, containerExtent)) {
-			self.markDirtySlot(s, PROP_BIT_LAYOUT);
-			return true;
-		}
-		return false;
-	}
-
 	/// Reads the current value (`Fr` weight or `Fixed`/`Virtual` px) of Grid track `trackIndex`, or `null`.
 	public f64? trackValueOf(Handle<View> handle, bool isRow, i64 trackIndex) {
 		i64 s = self.requireSlot(handle);
@@ -905,20 +890,17 @@ public class ViewTree {
 			throw InvalidArgumentError("Viewport zoom must be positive");
 		}
 		i64 s = self.requireSlot(handle);
-		self.storage.scrollX[s] = x;
-		self.storage.scrollY[s] = y;
-		self.storage.zoomVals[s] = zoom;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		if (self.storage.scrollX[s] != x || self.storage.scrollY[s] != y || self.storage.zoomVals[s] != zoom) {
+			self.storage.scrollX[s] = x;
+			self.storage.scrollY[s] = y;
+			self.storage.zoomVals[s] = zoom;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
 	}
 
 	/// Sets logical content dimensions on a `Viewport` node for native scrollbars.
 	public void setViewportContentSize(Handle<View> handle, f64 width, f64 height) {
-		ViewTree.requireNonNeg(width, "contentWidth");
-		ViewTree.requireNonNeg(height, "contentHeight");
-		i64 s = self.requireSlot(handle);
-		self.storage.contentW[s] = width;
-		self.storage.contentH[s] = height;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		self.setNonNegPair(handle, self.storage.contentW, self.storage.contentH, width, height, "contentWidth", "contentHeight");
 	}
 
 	/// Pins `handle` to an explicit parent-relative offset `(x, y)` (used by virtualized `Viewport` slots and canvas handles).

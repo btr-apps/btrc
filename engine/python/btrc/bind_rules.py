@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_shared import STATUS, check_bind, listed
+from .bind_shared import check_bind, listed
 from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
@@ -215,7 +215,6 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
     rules = conv.rules_of("status")
     if "status" in ov:
         st = ov["status"]
-        check_bind(st not in STATUS, f"override for '{fn.name}' has unknown status '{st}'")
         fval = next((r.get("fail", "-1") for r in rules if r.get("check") == st and not fn.result.c_tag
                      and not {fn.result.base, fn.result.raw}.isdisjoint(listed(r, "types"))), "-1")
         return checked(st, fval)

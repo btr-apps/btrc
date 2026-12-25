@@ -8,24 +8,6 @@ public enum GoalComparator : u8 { LessOrEqual = 0, GreaterOrEqual = 1, Equal = 2
 /// Evaluation status of a single declared goal.
 public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 
-/// Parses comparator identifier (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`, operators, or PascalCase names), or returns `null`.
-@noThrow public GoalComparator? parseGoalComparator(string token) {
-	switch (token) {
-		case "lte", "<=", "LessOrEqual":
-			return GoalComparator.LessOrEqual;
-		case "gte", ">=", "GreaterOrEqual":
-			return GoalComparator.GreaterOrEqual;
-		case "eq", "==", "Equal":
-			return GoalComparator.Equal;
-		case "lt", "<", "LessThan":
-			return GoalComparator.LessThan;
-		case "gt", ">", "GreaterThan":
-			return GoalComparator.GreaterThan;
-		default:
-			return null;
-	}
-}
-
 /// Canonical wire name for `cmp` (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`).
 @inline @noThrow public string goalComparatorName(GoalComparator cmp) {
 	switch (cmp) {
@@ -98,11 +80,6 @@ public struct MilestoneSpec {
 			"order": JSONValue.Int(self.order),
 		});
 	}
-
-	/// Serializes this milestone to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// A goal: a metric, and the target that it has to reach.
@@ -167,11 +144,6 @@ public class GoalSpec {
 			"weight": JSONValue.Int(self.weight),
 		});
 	}
-
-	/// Serializes this goal specification to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// What a measurement says about one goal.
@@ -196,11 +168,6 @@ public struct GoalEvaluation {
 			"weight": JSONValue.Int(self.spec.weight),
 			"observed": observed != null ? JSONValue.Number(observed) : JSONValue.Null,
 		});
-	}
-
-	/// Serializes this evaluation to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -259,11 +226,6 @@ public struct GoalReport {
 			"evaluations": JSONValue.Array(self.items.map((evaluation) => evaluation.toJSONValue())),
 		});
 	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// Runtime registry of milestones and goals supporting category/milestone queries, evaluation, and JSON export. Lists, reports
@@ -292,12 +254,6 @@ public class GoalRegistry {
 
 	/// Creates an empty `GoalRegistry`.
 	public GoalRegistry() {}
-
-	/// Number of registered goals.
-	@inline @realtime public i64 goalCount { get => self.goalList.length; }
-
-	/// Number of registered milestones.
-	@inline @realtime public i64 milestoneCount { get => self.milestoneList.length; }
 
 	/// Registers a `MilestoneSpec` (rejects duplicate IDs).
 	public GoalRegistry addMilestone(MilestoneSpec milestone) {
@@ -352,10 +308,5 @@ public class GoalRegistry {
 			"milestones": JSONValue.Array(self.milestoneList.map((milestone) => milestone.toJSONValue())),
 			"goals": JSONValue.Array(self.goalList.map((goal) => goal.toJSONValue())),
 		});
-	}
-
-	/// Serializes all milestones and goals to JSON text.
-	public string toCatalogJSON(bool pretty = false) {
-		return JSON.stringify(self.toCatalogJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }

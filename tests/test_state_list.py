@@ -168,8 +168,144 @@ void main() {
 """
 
 
+RANDOM = """
+import Library.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Core.Math.Random;
+import Library.Core.Reactive.{Selection, StateList};
+
+/// The same list as a plain one, which every change copies whole.
+Vector<string> without(Vector<string> items, Vector<string> gone) {
+	return items.filter((item) => !gone.contains(item));
+}
+
+void compare(string what, StateList<string> list, Vector<string> expected, Map<string, Handle<string>> keys) {
+	bool isSame = list.length == expected.length;
+	for (i64 i = 0; i < expected.length && isSame; i += 1) {
+		Handle<string> key = keys[expected[i]] || Handle<string>();
+		isSame = list[i] == expected[i] && list.keyAt(i) == key && list.placeOf(key) == i;
+	}
+	if (!isSame) {
+		throw StateError(f"{what}: another list than expected");
+	}
+}
+
+void main() {
+	Random random = Random(7);
+	Commands commands = Commands();
+	StateList<string> list = commands.list<string>();
+	Map<string, Handle<string>> keys = {};
+	Vector<Vector<string>> steps = [[]];
+	i64 made = 0;
+	for (i64 round = 0; round < 400; round += 1) {
+		Vector<string> now = steps[steps.length - 1];
+		Selection some = Selection();
+		Vector<string> chosen = [];
+		for item in now {
+			if (random.nextRange(0, 3) == 0) {
+				chosen.push(item);
+				some.add(keys[item] || Handle<string>());
+			}
+		}
+		i64 at = random.nextRange(0, now.length + 1);
+		Vector<string> next = [];
+		i64 kind = random.nextRange(0, 5);
+		if (kind <= 1 || chosen.isEmpty) {
+			Vector<string> added = [];
+			for (i64 i = random.nextRange(1, 9); i > 0; i -= 1) {
+				made += 1;
+				added.push(f"item {made}");
+			}
+			next = now.clone();
+			next.extend(added);
+			commands.transaction("add", () => { list.addAll(added); });
+			for (i64 i = now.length; i < next.length; i += 1) {
+				keys[next[i]] = list.keyAt(i);
+			}
+		} else if (kind == 2) {
+			made += 1;
+			string one = f"item {made}";
+			next = now.slice(0, at);
+			next.push(one);
+			next.extend(now.sliceFrom(at));
+			commands.transaction("insert", () => { keys[one] = list.insert(at, one); });
+		} else if (kind == 3) {
+			next = without(now, chosen);
+			commands.transaction("remove", () => { list.remove(some); });
+		} else {
+			next = without(now.slice(0, at), chosen);
+			next.extend(chosen);
+			next.extend(without(now.sliceFrom(at), chosen));
+			commands.transaction("move", () => { list.move(some, at); });
+		}
+		steps.push(next);
+		compare(f"round {round}", list, next, keys);
+		// Some steps back, and as many on again.
+		i64 back = Math.min(random.nextRange(0, 6), steps.length - 1);
+		for (i64 i = 1; i <= back; i += 1) {
+			commands.undo();
+			compare(f"round {round}, undo {i}", list, steps[steps.length - 1 - i], keys);
+		}
+		for (i64 i = back - 1; i >= 0; i -= 1) {
+			commands.redo();
+			compare(f"round {round}, redo {i}", list, steps[steps.length - 1 - i], keys);
+		}
+	}
+	while (commands.undo()) {}
+	Console.print(f"{made > 400} {list.length}");
+
+	// A long list, whose keys lie in blocks: many keys at one place, at both ends and anywhere, and then almost all of them go.
+	Vector<string> plain = [];
+	for (i64 i = 0; i < 2500; i += 1) { plain.push(f"row {i}"); }
+	StateList<string> rows = StateList<string>(plain);
+	keys.clear();
+	for (i64 i = 0; i < plain.length; i += 1) { keys[plain[i]] = rows.keyAt(i); }
+	for (i64 round = 0; round < 6000; round += 1) {
+		i64 kind = random.nextRange(0, round < 3000 ? 6 : 12);
+		if (kind < 5) {
+			i64 at = kind == 0 ? 0 : (kind == 1 ? plain.length : (kind < 4 ? Math.min(700, plain.length) : random.nextRange(0, plain.length + 1)));
+			string one = f"new {round}";
+			plain.insert(at, one);
+			keys[one] = rows.insert(at, one);
+		} else if (!plain.isEmpty) {
+			i64 at = random.nextRange(0, plain.length);
+			rows.removeItem(rows.keyAt(at));
+			plain.removeAt(at);
+		}
+		if (round % 1000 == 999) {
+			// Some that lie apart, few for the length of the list, go to another place.
+			Selection some = Selection();
+			Vector<string> chosen = [];
+			for (i64 at = 100; at < plain.length; at += 900) {
+				some.add(rows.keyAt(at));
+				chosen.push(plain[at]);
+			}
+			rows.move(some, 50);
+			Vector<string> next = without(plain.slice(0, 50), chosen);
+			next.extend(chosen);
+			next.extend(without(plain.sliceFrom(50), chosen));
+			plain = next;
+			compare(f"long list, round {round}", rows, plain, keys);
+		}
+	}
+	i64 most = rows.length;
+	while (rows.length > 3) {
+		i64 at = random.nextRange(0, plain.length);
+		rows.removeItem(rows.keyAt(at));
+		plain.removeAt(at);
+		if (plain.length % 500 == 3) { compare(f"{plain.length} rows are left", rows, plain, keys); }
+	}
+	rows.setAll([]);
+	Console.print(f"{most > 2500} {rows.length} {rows.placeOf(keys["row 1"] || Handle<string>())}");
+}
+"""
+
+
 class StateLists(test_stdlib_ui.UiProgram):
     packages = ("Library.Core", "Library.Commands")
+
+    def test_random_changes_agree_with_a_plain_list(self):
+        self.assertEqual(self._run_ui_prog(RANDOM), ["true 0", "true 0 -1"])
 
     def test_items_keep_their_keys_and_changes_are_undone(self):
         self.assertEqual(self._run_ui_prog(LISTS), [
