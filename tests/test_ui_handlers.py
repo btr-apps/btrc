@@ -24,10 +24,11 @@ import Library.UI.View.{Canvas, UI, View, Window};
 
 WAITS = {
     "a click": """UISession session = UISession.headless(300, 200, 120.0);
-    View view = UI.label("Open");
-    UI.window("Notes", 300, 200).body(view).mount(session.host);
-    session.host.onClick(view.handle, (_at) => { note.value = File.readText(path); });
-    session.close();""",
+    try {
+        View view = UI.label("Open");
+        UI.window("Notes", 300, 200).body(view).mount(session.host);
+        session.host.onClick(view.handle, (_at) => { note.value = File.readText(path); });
+    } finally { session.close(); }""",
     "a value in a view": "View view = UI.label(File.readText(path));",
     "a cell": "View view = UI.items<string>(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24.0));",
     "a drawing": "View view = UI.canvas((_canvas) => { note.value = File.readText(path); });",
@@ -37,6 +38,7 @@ WAITS = {
 COMMANDS = {
     "a command": 'commands.register(Command("note.open"), (_args) => JSONValue.Text(File.readText(path)));',
     "whether a command is enabled": 'commands.action("open", "Open", () => {}, isEnabled = () => File.exists(path));',
+    "an event loop wake": "MainThread.wakeWith(() => { Clock.sleepMillis(1); });",
     "an undo": "commands.record(() => { File.remove(path); }, () => {});",
     "a value of a document": 'commands.text("note.text", "Text", read = () => File.readText(path));',
 }
@@ -77,25 +79,26 @@ public class Notes {
 
 void main() {
 	UISession session = UISession.headless(300, 200, 120.0);
-	Notes notes = Notes();
-	@ui Function<bool()> isIdle = () => !notes.text.isRunning;
-	Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = isIdle);
-	Run? counting = null;
-	Command count = session.commands.action("note.count", "Count", () => { counting = notes.count(); });
-	View button = UI.button(open);
-	View second = UI.button(count);
-	View text = UI.label(notes.text.value);
-	View list = UI.items<i64>(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
-	UI.window("Notes", 300, 200).body(UI.column([button, second, text, list.grow()])).mount(session.host);
-	session.sync();
-	session.host.dispatchClick(button.handle);
-	Console.print(f"at once: {notes.most} '{notes.text.peek()}' {notes.text.isRunning}");
-	while (notes.text.isRunning) { MainThread.waitForValues(1000000000); }
-	session.sync();
-	Console.print(f"then: {session.tree.textOf(text.handle)} {notes.text.error}");
-	session.host.dispatchClick(second.handle);
-	while (counting?.isDone != true) { MainThread.waitForValues(1000000000); }
-	session.close();
+	try {
+		Notes notes = Notes();
+		@ui Function<bool()> isIdle = () => !notes.text.isRunning;
+		Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = isIdle);
+		Run counting = Run();
+		Command count = session.commands.action("note.count", "Count", () => { counting = notes.count(); });
+		View button = UI.button(open);
+		View second = UI.button(count);
+		View text = UI.label(notes.text.value);
+		View list = UI.items<i64>(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
+		UI.window("Notes", 300, 200).body(UI.column([button, second, text, list.grow()])).mount(session.host);
+		session.sync();
+		session.host.dispatchClick(button.handle);
+		Console.print(f"at once: {notes.most} '{notes.text.peek()}' {notes.text.isRunning}");
+		while (notes.text.isRunning) { MainThread.waitForValues(1000000000); }
+		session.sync();
+		Console.print(f"then: {session.tree.textOf(text.handle)} {notes.text.error}");
+		session.host.dispatchClick(second.handle);
+		while (!counting.isDone) { MainThread.waitForValues(1000000000); }
+	} finally { session.close(); }
 }
 """
 
