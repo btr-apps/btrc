@@ -18,23 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "win32", "needs Vulkan or D3D12")
-    @unittest.expectedFailure  # Vulkan and D3D12 count only the first sample.
-    def test_the_size_of_a_texture_counts_all_its_samples(self):
-        workspace = self.workspace()
-        workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core", "Library.GPU"]\n')
-        workspace.write("Program.btrc", """import Library.GPU.{Device, Format, NativeDevice, RenderPassDesc};
-void main() {
-    GPUDevice dev = openNativeDevice(); try {
-    GPUTexture texture = dev.createTextureWithDesc(GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
-        Console.print(texture.totalBytes == 4 * texture.mipByteSize(0));
-    } finally { texture.close(); } } finally { dev.close(); }
-}
-""")
-        result = workspace.build(jobs=4)
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["true"])
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

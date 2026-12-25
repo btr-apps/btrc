@@ -11,7 +11,11 @@ void makeWith(GPUDevice dev, GPUTextureDesc desc) {
 void wrongTextureValues(GPUDevice dev, GPUDevice other) {
 	wrong("texture without a width", () => makeWith(dev, GPUTextureDesc(0, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
 	wrong("texture over the program's limit", () => makeWith(other, GPUTextureDesc(65, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
-	wrong("samples over the program's limit", () => makeWith(other, GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)));
+	GPUTextureDesc samples = GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4);
+	GPUTexture texture = dev.createTextureWithDesc(samples); try {
+		Console.print(f"size includes all samples: {texture.totalBytes == texture.mipByteSize(0) * 4}");
+	} finally { texture.close(); }
+	wrong("samples over the program's limit", () => makeWith(other, samples));
 	wrong("six mip levels of 16 pixels", () => makeWith(dev, GPUTextureDesc(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, mipLevels = 6)));
 	wrong("mip levels with samples", () => makeWith(dev, GPUTextureDesc(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, mipLevels = 2, sampleCount = 4)));
 	wrong("samples that a shader stores", () => makeWith(dev, GPUTextureDesc(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_STORAGE, sampleCount = 4)));
@@ -211,6 +215,7 @@ void runValues(GPUDevice dev, GPUDevice other, Kernels k) {
 VALUES_EXPECTED = [
     "texture without a width: InvalidArgumentError",
     "texture over the program's limit: InvalidArgumentError",
+    "size includes all samples: true",
     "samples over the program's limit: InvalidArgumentError",
     "six mip levels of 16 pixels: InvalidArgumentError",
     "mip levels with samples: InvalidArgumentError",

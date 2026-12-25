@@ -117,10 +117,7 @@ SoftwareTextureData makeSoftwareTexture(GPUTextureDesc desc, i64 rowPitchAlignme
 	// One layer after the other, each with all its mip levels. A 3D texture has one layer.
 	var (mips, layerBytes) = buildMipChain(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
 	i64 sampleBytes = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
-	i64 total = checkedMulPositive(sampleBytes, i64(desc.sampleCount), "texture samples");
-	if (total > maxMemoryBytes) {
-		throw InvalidArgumentError(f"the texture needs {total} bytes, and the device allows {maxMemoryBytes}");
-	}
+	i64 total = checkedTextureBytes(sampleBytes, desc.sampleCount, maxMemoryBytes);
 	return SoftwareTextureData(desc, mips, is3d ? 0 : layerBytes, sampleBytes, MemoryRange.allocate<u8>(total));
 }
 
