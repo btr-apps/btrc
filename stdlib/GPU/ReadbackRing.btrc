@@ -75,18 +75,31 @@ public class ReadbackRing extends TransientMemory {
 		self.slots = ring;
 	}
 
-	/// The next slot that is free, or null.
+	/// Try the cached fence first. If every slot is busy, only a cancelled copy can give one back.
 	private i64? freeSlot() {
+		if (self.activeCount == self.capacity) {
+			return null;
+		}
 		i64 passed = self.queue.completedFence;
+		i64 slot = self.cursor;
+		i64? waiting = null;
 		for (i64 i = 0; i < self.capacity; i += 1) {
-			i64 slot = self.cursor;
-			self.cursor = slot + 1 == self.capacity ? 0 : slot + 1;
 			ReadbackSlot one = self.slots[slot];
-			if (one.state == ReadbackSlotState.Free || (one.ticket == 0 && one.state == ReadbackSlotState.Pending && one.fence <= passed)) {
+			if (one.state == ReadbackSlotState.Free) {
 				return slot;
 			}
+			if (one.ticket == 0 && one.state == ReadbackSlotState.Pending) {
+				if (one.fence <= passed) {
+					return slot;
+				}
+				// The encoders can submit in a different order from the requests.
+				if (waiting == null || one.fence < self.slots[waiting].fence) {
+					waiting = slot;
+				}
+			}
+			slot = slot + 1 == self.capacity ? 0 : slot + 1;
 		}
-		return null;
+		return waiting != null && self.isThere(self.slots[waiting]) ? waiting : null;
 	}
 
 	/// The slot that a ticket is for, or null.
@@ -113,6 +126,7 @@ public class ReadbackRing extends TransientMemory {
 		commands.reserveParts(1);
 		enc.copyBufferToBuffer(src.id, srcOffset, one.memory.id, 0, byteCount);
 		commands.usePart(self, slot);
+		self.cursor = slot + 1 == self.capacity ? 0 : slot + 1;
 		self.ticketCount += 1;
 		one.state = ReadbackSlotState.Recorded;
 		one.ticket = self.ticketCount * MAX_SLOTS + slot;

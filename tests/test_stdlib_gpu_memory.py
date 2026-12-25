@@ -256,6 +256,24 @@ void readbacks() {
 		gpu.follow(dev, 0);
 		var (arrived, tag, count) = ring.pollNextReady(got) || (0, 0, 0);
 		Console.print(f"{arrived == later} {tag} {count}, {got[0]} {got[7]} {got[8]}, empty {ring.pollNextReady(got) == null}, {ring.activeCount} active");
+		// Cancel both copies. The second was submitted first, and only its fence passes.
+		one.reset();
+		two.reset();
+		i64 a = ring.requestCopy(one, src, 0, 4) || 0;
+		i64 b = ring.requestCopy(two, src, 4, 4) || 0;
+		i64 fence = dev.queue.submit(two.finish());
+		dev.queue.submit(one.finish());
+		bool cancelled = ring.cancel(a) && ring.cancel(b);
+		i64 before = Runtime.allocationCount();
+		bool busy = ring.requestCopy(next, src, 0, 4) == null;
+		gpu.done = fence;
+		// Nothing else polls the queue. The next request must find the finished slot on its own.
+		i64 replacement = ring.requestCopy(next, src, 0, 4) || 0;
+		bool reused = replacement != 0 && replacement != b && ring.requestCopy(next, src, 0, 4) == null;
+		i64 allocations = Runtime.allocationCount() - before;
+		Console.print(f"{cancelled} {busy} {reused}, {polled(ring, b, got)}, {ring.activeCount} active, {allocations} allocations");
+		next.reset();
+		gpu.follow(dev, 0);
 	} finally { src.close(); } } finally { dev.close(); }
 }
 
@@ -433,6 +451,7 @@ RING_LINES = [
     "pending, 2 active, untouched true",
     "8 ready, unknown, 10 17 61, next pending true, 1 active",
     "true 102 8, 40 47 61, empty true, 0 active",
+    "true true true, unknown, 1 active, 0 allocations",
 ]
 ROW_LINES = [
     "outside: index 8448 out of range for length 8192",
