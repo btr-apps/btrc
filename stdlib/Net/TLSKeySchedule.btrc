@@ -552,7 +552,7 @@ public class TLSRecordCipher {
 
 	/// Encrypts a record in place and returns it, the first part of `buffer`. That has `length` bytes of content behind the room for the
 	/// header, and behind them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
-	public MemoryRange<u8> seal(TLSContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
+	@dataIndependentTiming public MemoryRange<u8> seal(TLSContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
 		if (self.isClosed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
@@ -592,7 +592,7 @@ public class TLSRecordCipher {
 
 	/// Decrypts `record`, header included, in place, and returns the type of its content and the content, which is a part of `record`.
 	/// A record that was changed throws `AuthenticationError`; the next one may still be the one expected here. Allocates nothing.
-	public (u8, MemoryRange<u8>) open(MemoryRange<u8> record) {
+	@dataIndependentTiming public (u8, MemoryRange<u8>) open(MemoryRange<u8> record) {
 		if (self.isClosed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
