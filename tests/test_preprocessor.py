@@ -251,12 +251,16 @@ class WhatCAgreesWith(Interop):
             self.refuses(f"{message}, and this C file has something else. It includes stdint.h",
                          f'symbols = ["zero", "{symbol}"]\n', header)
 
+    def changed_sign(self, declaration: str, symbol: str, expected: str) -> None:
+        self.differs("typedef unsigned char count;\n" + declaration, "typedef signed char count;\n" + declaration,
+                     symbol, f"btrc read {symbol} as {expected}")
+
     def test_another_type(self):
         give = "static inline {} give(void) {{ return 1; }}".format
         self.differs(give("unsigned char"), give("unsigned long"), "give", "btrc read give as unsigned long (void)")
-        self.differs("typedef unsigned char count;\n" + give("count"), "typedef signed char count;\n" + give("count"), "give",
-                     "btrc read give as signed char (void)")
         take = "static inline int take({}) {{ return 1; }}".format
+        self.changed_sign(give("count"), "give", "signed char (void)")
+        self.changed_sign(take("count of"), "take", "int (signed char)")
         self.differs(take("float of"), take("int of"), "take", "btrc read take as int (int)")
         self.differs(take("int of, int more"), take("int of"), "take", "btrc read take as int (int)")
         self.differs(take("char *of"), take("const char *of"), "take", "btrc read take as int (const char *)")
@@ -271,8 +275,9 @@ class WhatCAgreesWith(Interop):
                              "NUMBER", f"btrc read NUMBER as {said}")
 
     def test_another_variable(self):
-        self.differs("static const unsigned long limit = 1;", "static const int limit = 1;", "limit",
-                     "btrc read limit as a variable of the type int")
+        limit = "static const {} limit = 1;".format
+        self.differs(limit("unsigned long"), limit("int"), "limit", "btrc read limit as a variable of the type int")
+        self.changed_sign(limit("count"), "limit", "a variable of the type signed char")
 
     def test_the_same(self):
         self.prints(
