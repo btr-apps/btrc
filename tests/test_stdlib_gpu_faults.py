@@ -125,7 +125,7 @@ class GpuFaultTests(unittest.TestCase):
             tmp = Path(td)
             with mock.patch.object(gpu_apps, "STDLIB_GPU", library_with_headless_surfaces(tmp)):
                 app = make_gpu_app(tmp, name, source)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(self.loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "VK_DRIVER_FILES": self.driver, "LD_LIBRARY_PATH": str(self.loader)}

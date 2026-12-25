@@ -53,9 +53,6 @@ class Tasks(ClosesFlow):
             after.update((local, state) for local, state in (each or {}).items() if local in self.left.values())
         return after
 
-    def emit_exit(self, kind: str, env: dict[Local, int], word: Word) -> None:
-        super().emit_exit(kind, dict(env), word)  # what is left on this way out isn't left where the code goes on
-
     def closes(self, function: dict, receiver) -> bool:
         return isinstance(receiver, Core | Local) and self.has(receiver.type) and bool(function.get("effects"))
 
@@ -362,7 +359,9 @@ class Groups:
     def mark(self, node: Core, reached: set[Local]) -> None:
         """Puts what a node has in one group, and says what that means for the node."""
         group = self.group(reached)
-        self.groups.update(dict.fromkeys(group, group))
+        given = [*(each for each in node.values if isinstance(each, Local)), *(each for _, each in in_order(node))]
+        if exclusive.joins(self.types, node, [each.type for each in given if each.type and self.shares(each.type)]):
+            self.groups.update(dict.fromkeys(group, group))
         places = [each for at, each in enumerate(node.values) if isinstance(each, Core) and (
             node.feature.annotation("lvalue") or at in changed(node))]
         for found in (self.at_risk, self.busy):

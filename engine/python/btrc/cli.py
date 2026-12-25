@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import docs, formatter, ide, jobs, live, manifest, packages
-from .build import LANGUAGE, Inputs, alone, build, executable_on_path
+from .build import LANGUAGE, ROOT, Inputs, alone, build, executable_on_path
 from .reader import LanguageError
 from .run import BuildError
 from .store import digest
@@ -26,7 +26,7 @@ Commands:
                     program are left that keep each other, which a debug build lists when it ends
   fmt <path...>     Format source files in place (or verify with --check)
   docs <path...>    Generate Markdown documentation into --out DIR
-  docs-test <path>  Compile and run fenced doc samples
+  docs-test <path>  Compile and run fenced doc samples, which can use Library.Core
   bind <pkg>        Write the C declarations that its bindings keep, from the library's headers
   queries <pkg>     Answer an editor's questions, a line of JSON each
   add <pkg> <where> [version]     Depend on the package in a folder, or in a git repository: the version is a tag or
@@ -271,7 +271,8 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
         docs.write_docs(rest, vals["--out"] or "docs", vals["--language"])
         return 0
     if cmd == "docs-test" and rest:
-        return int(not all(each["ok"] for each in run_samples(rest, vals, named)))
+        core = {"Library.Core": Path(ROOT, "stdlib", "Core")} if vals["--language"] == LANGUAGE else {}
+        return int(not all(each["ok"] for each in run_samples(rest, vals, core | named)))
     if cmd == "bind" and len(rest) == 1:
         return cmd_bind(rest[0], vals)
     if cmd == "queries" and len(rest) == 1:
