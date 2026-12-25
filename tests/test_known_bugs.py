@@ -18,6 +18,20 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # E0136 treats the vector protected by the mutex as shared without a lock
+    def test_a_queue_can_keep_a_mutex_of_a_list(self):
+        self.prints(["7"], """
+            Mutex<Vector<i64>> values = Mutex<Vector<i64>>([]);
+            JobGroup group = JobGroup();
+            JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 n, RunningJob job) => {
+                values.lock().value.push(n);
+            });
+            jobs.add(7);
+            while (group.doneCount == 0) { runNextJob(); }
+            jobs.close();
+            Console.print(values.lock().value[0]);""",
+                    before="import Library.Core.Concurrency.{JobQueue, Mutex};", corpus="Gallery")
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
