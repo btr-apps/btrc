@@ -58,5 +58,5 @@ string decodeWideText(MemoryRange<u8> raw) {
 	while (end + 1 < raw.length && (raw[end] != 0 || raw[end + 1] != 0)) {
 		end += 2;
 	}
-	return end == 0 ? "" : UTF8.decodeUTF16LE(raw.slice(0, end), true);
+	return end == 0 ? "" : UTF8.decodeUTF16LE(raw.subrange(0, end), true);
 }

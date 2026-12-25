@@ -1,0 +1,8 @@
+//! Starting a child in a folder of its own.
+
+import Library.System.RawSpawn;
+
+/// The child starts in the folder `cwd`.
+void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
+	posix_spawn_file_actions_addchdir_np(actions, cwd);
+}
