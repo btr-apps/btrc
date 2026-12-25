@@ -57,7 +57,7 @@ class FileCopier {
 
 /// An open file. It is an `IByteStream`, as pipes and connections are.
 public class File implements IByteStream {
-	private const PlatformFileHandle inner;
+	@closes private const PlatformFileHandle inner;
 	private const string filePath;
 	private const bool appends;
 

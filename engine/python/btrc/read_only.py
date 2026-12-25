@@ -36,6 +36,11 @@ def read_only(types, name: str) -> str:
         f"{head}<{','.join(read_only(types, each) for each in arguments)}>")
 
 
+def writable(types, name: str) -> bool:
+    """Whether code can write to memory with a value of a type: it isn't read-only, though it could be."""
+    return read_only(types, name) != name
+
+
 def stored(types, name: str) -> str:
     """The type that a target has for a type: the type itself for a read-only one, also in a value like an optional."""
     forbids, base = qualifiers(name)
@@ -109,3 +114,18 @@ def given(types, type: Type, declaring: Type, function: dict) -> dict:
     result = declaring.of(function["result"])
     kept = read_only(types, result)
     return function if kept == result else {**function, "result": kept}
+
+
+def preserves(types, source: Type, target: Type) -> bool:
+    """Whether a conversion keeps the source's restrictions on all members of the target. A method that only
+    reads can still give back a writable view, depending on the type arguments of the declaring type."""
+    if types.language.restrictions.isdisjoint(source.forbids):
+        return True
+    for base in [target, *types.inherited(target.name)]:
+        if writers(types, base.name) or any(writable(types, field_type(types, target, base, name, field))
+                                           for name, field in base.fields.items()):
+            return False
+        for methods in base.functions.values():
+            if any(fn["object"] and given(types, source, base, fn) != fn for fn in methods):
+                return False
+    return True

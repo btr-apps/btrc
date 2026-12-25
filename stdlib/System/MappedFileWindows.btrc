@@ -6,7 +6,7 @@ import Library.System.RawWinFs;
 import Library.System.RawWinMapping;
 
 class WinMapping implements MappedMemory {
-	private WinMappedView view;
+	@closes private WinMappedView view;
 
 	WinMapping(@closes WinMappedView view) {
 		self.view = view;
@@ -20,7 +20,7 @@ class WinMapping implements MappedMemory {
 		return self.view.readByteAt(index);
 	}
 
-	@noThrow public void close() {
+	@closes @noThrow public void close() {
 		self.view.close();
 	}
 }

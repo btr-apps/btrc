@@ -5,7 +5,7 @@ import Library.System.WinChildPipe;
 
 /// A pipe on which this program waits.
 class PlatformChildPipe {
-	private const WinChildPipe pipe;
+	@closes private const WinChildPipe pipe;
 
 	/// `isInput` is for a pipe that the child reads.
 	PlatformChildPipe(bool isInput) {

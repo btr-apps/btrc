@@ -1,5 +1,6 @@
 //! RawImage: data-driven Bayer Malvar-He-Cutler and X-Trans CFA sensor demosaicing.
 
+import Library.Core.Concurrency.Parallel;
 import Library.Image.{CFAPattern, ColorSpace, Image, PixelFormat};
 
 /// Data-driven sensor calibration profile mapping normalized camera RGB into CIE `XYZ_D65`.
@@ -154,24 +155,23 @@ public struct RawImage {
 		Image out = Image.allocate(self.width, self.height, PixelFormat.RGBA32F, outputSpace, maxBytes);
 		MemoryRange<f32> light = MemoryRange.allocate<f32>(self.width * self.height);
 		Vector<RowBand> bands = RowBand.of(self.width, self.height);
-		parallel for band in bands {
-			self.normalize(band, light);
-		}
+		i64 rows = (self.height - 1) / bands.length + 1;
+		Parallel.forParts(light, rows * self.width, (i64 first, MemoryRange<f32> part) => self.normalize(first / self.width, part));
 		parallel for band in bands {
 			self.mix(band, light, out);
 		}
 		return out;
 	}
 
-	/// Works out how much light each photosite of some rows got, with the gain of its color.
-	@send private void normalize(RowBand band, MemoryRange<f32> light) {
+	/// Works out how much light each photosite of some rows from `row` on got, with the gain of its color.
+	@send private void normalize(i64 row, MemoryRange<f32> light) {
 		f32 black = self.profile.blackLevel;
 		f32 scale = 1.0 / (self.profile.whiteLevel - black);
-		for (i64 y = band.from; y < band.end; y += 1) {
+		for (i64 y = 0; y < light.length / self.width; y += 1) {
 			for (i64 x = 0; x < self.width; x += 1) {
 				i64 at = y * self.width + x;
 				f32 gain = 1.0;
-				switch (cfaChannelAt(self.cfa, x, y)) {
+				switch (cfaChannelAt(self.cfa, x, row + y)) {
 					case CFAChannel.Red:
 						gain = self.whiteBalanceGains.x;
 					case CFAChannel.Green:
@@ -179,7 +179,7 @@ public struct RawImage {
 					case CFAChannel.Blue:
 						gain = self.whiteBalanceGains.z;
 				}
-				light[at] = Math.max((f32(self.samples[at]) - black) * scale, 0.0) * gain;
+				light[at] = Math.max((f32(self.samples[row * self.width + at]) - black) * scale, 0.0) * gain;
 			}
 		}
 	}
