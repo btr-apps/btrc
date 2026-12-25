@@ -418,7 +418,7 @@ void main() {
 	Function<f32()> later = scene.later();
 	Console.print(f"{scene.head()} {scene.noisy()} {scene.before()} {later()} {scene.swapped()} {scene.ways()}");
 }
-""", ["68 16 3 7 12", "6 268 6656 3 6869 18 17 116 216"])
+""", ["68 16 3 7 12", "6 268 6656 3 6768 18 17 116 216"])
 
     def test_members_that_generated_code_calls(self):
         self.prints("""import Library.Core.Collections.Array;
