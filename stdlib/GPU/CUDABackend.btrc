@@ -430,23 +430,7 @@ public class CUDABackend implements IGPUBackend {
 				case GPUCommand.BufferBarrier(_, _, _):
 					// Work in a stream runs in order, and sees what the work before it wrote.
 					self.executed += GPUCounts(barriers = 1);
-				case GPUCommand.BeginRenderPass(_):
-					throw computeOnly("render passes");
-				case GPUCommand.SetViewport(_, _, _, _, _, _):
-					throw computeOnly("render passes");
-				case GPUCommand.SetScissor(_, _, _, _):
-					throw computeOnly("render passes");
-				case GPUCommand.SetBlendColor(_):
-					throw computeOnly("render passes");
-				case GPUCommand.SetStencilReference(_, _):
-					throw computeOnly("render passes");
-				case GPUCommand.SetDepthBias(_):
-					throw computeOnly("render passes");
-				case GPUCommand.Draw(_, _, _, _):
-					throw computeOnly("render passes");
-				case GPUCommand.DrawIndexed(_, _, _, _, _):
-					throw computeOnly("render passes");
-				case GPUCommand.EndRenderPass:
+				case GPUCommand.BeginRenderPass(_), GPUCommand.SetViewport(_, _, _, _, _, _), GPUCommand.SetScissor(_, _, _, _), GPUCommand.SetBlendColor(_), GPUCommand.SetStencilReference(_, _), GPUCommand.SetDepthBias(_), GPUCommand.Draw(_, _, _, _), GPUCommand.DrawIndexed(_, _, _, _, _), GPUCommand.EndRenderPass:
 					throw computeOnly("render passes");
 				case GPUCommand.SetRenderPipeline(_):
 					throw computeOnly("render pipelines");
@@ -454,17 +438,7 @@ public class CUDABackend implements IGPUBackend {
 					throw computeOnly("vertex buffers");
 				case GPUCommand.SetIndexBuffer(_, _, _):
 					throw computeOnly("index buffers");
-				case GPUCommand.BindTexture(_, _, _):
-					throw computeOnly("textures");
-				case GPUCommand.CopyBufferToTexture(_, _):
-					throw computeOnly("textures");
-				case GPUCommand.CopyTextureToBuffer(_, _):
-					throw computeOnly("textures");
-				case GPUCommand.CopyTextureToTexture(_, _):
-					throw computeOnly("textures");
-				case GPUCommand.GenerateMipmaps(_):
-					throw computeOnly("textures");
-				case GPUCommand.TextureBarrier(_, _, _):
+				case GPUCommand.BindTexture(_, _, _), GPUCommand.CopyBufferToTexture(_, _), GPUCommand.CopyTextureToBuffer(_, _), GPUCommand.CopyTextureToTexture(_, _), GPUCommand.GenerateMipmaps(_), GPUCommand.TextureBarrier(_, _, _):
 					throw computeOnly("textures");
 				case GPUCommand.BindSampler(_, _, _):
 					throw computeOnly("samplers");

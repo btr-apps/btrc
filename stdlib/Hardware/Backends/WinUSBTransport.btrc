@@ -244,7 +244,7 @@ class WinUSBProvider implements IUSBProvider {
 	public USBDevice openDevice(USBDeviceInfo info) {
 		WinUSBTransport transport = WinUSBTransport(info.path);
 		try {
-			return USBDevice.open(info, transport.readConfigurations(), transport);
+			return USBDevice(info, transport.readConfigurations(), transport);
 		} catch (IError e) {
 			transport.closeTransport();
 			throw e;

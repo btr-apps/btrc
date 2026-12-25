@@ -46,6 +46,7 @@ class Failing implements IUIBackend {
 	public void destroyNativeNode(Handle<View> handle) { self.nodes.remove(handle); }
 	public void attachChild(Handle<View> _parent, Handle<View> _child) { self.count(); }
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.count(); }
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
@@ -197,6 +198,7 @@ class Quiet implements IUIBackend {
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) {}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
