@@ -635,6 +635,10 @@ irreducible externCbFn;
 @include("stdint.h")
 irreducible externCbRecord;
 
+@emit("((uint8_t *)(uintptr_t)&(const {cType}){{ .{fieldName} = {trampoline}__tramp__, .{ownName} = ({slot}){rest} }})")
+@include("stdint.h")
+irreducible externCbStruct;
+
 @emit("((void)sizeof({helper.cbBlock}), btrc__cb_block_new__((void (*)(void)){trampoline}__tramp__, ({slot})))")
 irreducible externCbBlockNew;
 
