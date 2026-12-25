@@ -334,7 +334,7 @@ public class ColorProfile {
 	}
 
 	private static f32x3 colorant(IccProfile icc, u32 signature) {
-		MemoryRange<u8>? tag = icc.tagBytes(signature);
+		const MemoryRange<u8>? tag = icc.tagBytes(signature);
 		if (tag == null || tag.length < 20 || Bytes.readU32BE(tag, 0) != ICC_TYPE_XYZ) {
 			throw FormatError("an RGB profile has neither a matrix nor a table");
 		}
@@ -342,7 +342,7 @@ public class ColorProfile {
 	}
 
 	private static ToneCurve curve(IccProfile icc, u32 signature) {
-		MemoryRange<u8>? tag = icc.tagBytes(signature);
+		const MemoryRange<u8>? tag = icc.tagBytes(signature);
 		if (tag == null) {
 			throw FormatError("a tone curve is missing");
 		}
@@ -350,7 +350,7 @@ public class ColorProfile {
 	}
 
 	private static ColorProfile fromParsed(IccProfile icc, const MemoryRange<u8> bytes) {
-		MemoryRange<u8>? codes = icc.tagBytes(ICC_TYPE_CODES);
+		const MemoryRange<u8>? codes = icc.tagBytes(ICC_TYPE_CODES);
 		if (codes != null && codes.length >= 12) {
 			ColorProfile? coded = ColorProfile.fromCodePoints(codes[8], codes[9]);
 			if (coded != null && coded.colorSpace != null) {

@@ -29,7 +29,7 @@ class TLSReader extends ByteReader {
 
 	/// The 16-bit numbers of a block with at least one of them.
 	Vector<u16> readNumbers(i64 prefix) {
-		MemoryRange<u8> block = self.readBlock(prefix, 2);
+		const MemoryRange<u8> block = self.readBlock(prefix, 2);
 		if ((block.length & 1) != 0) {
 			throw TLSReader.malformed("half a number at the end of a list");
 		}

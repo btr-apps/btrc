@@ -26,7 +26,7 @@ struct TiffField {
 
 /// The first image of a TIFF being read.
 class TiffDecoder {
-	MemoryRange<u8> bytes;
+	const MemoryRange<u8> bytes;
 	bool isBigEndian;
 	Map<u16, TiffField> fields = Map<u16, TiffField>();
 	i64 width = 0;

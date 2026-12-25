@@ -409,7 +409,7 @@ public class TLSKeySchedule {
 	}
 
 	/// RFC 8446 §7.5 `TLS-Exporter(label, context, key_length)`.
-	public static MemoryRange<u8> exportKeyingMaterial(HashAlgorithm algo, const MemoryRange<u8> exporterMasterSecret, string label, const MemoryRange<u8> context, i64 length) {
+	public static MemoryRange<u8> exportKeyingMaterial(HashAlgorithm algo, const MemoryRange<u8> exporterMasterSecret, string label, MemoryRange<u8> context, i64 length) {
 		if (length < 0 || length > TLS_HKDF_MAX_OUTPUT_BYTES) {
 			throw InvalidArgumentError("TLS exporter output length must be in 0..65535");
 		}
@@ -628,7 +628,7 @@ public class TLSRecordCipher {
 			throw TLSError("TLS receive sequence number overflow", TLSAlertDescription.InternalError);
 		}
 		const MemoryRange<u8> header = record.sliceTo(TLS_RECORD_HEADER_BYTES);
-		MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
+		const MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
 		self.prepareNonce();
 		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
 		AESGCMKey? ak = self.aesKey;

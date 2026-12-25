@@ -38,7 +38,7 @@ class JpegTransform {
 	i64 width;
 	i64 height;
 	/// The quantization table in natural order.
-	MemoryRange<i32> quant;
+	const MemoryRange<i32> quant;
 	MemoryRange<i32> work = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 	MemoryRange<i32> turned = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 	/// For a reduced size, what each of the 8 frequencies adds to each sample, a row for a sample.

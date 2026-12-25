@@ -22,7 +22,7 @@ const i64 JPEG_MIN_VISITED_BLOCKS = 4096;
 
 /// One JPEG being read. `nextScan` reads up to the start of the next scan's data, and `decode` all of the image.
 class JpegDecoder {
-	MemoryRange<u8> bytes;
+	const MemoryRange<u8> bytes;
 	i64 pos = 2;
 	Map<i32, MemoryRange<i32>> quantTables = Map<i32, MemoryRange<i32>>();
 	Map<i32, JpegHuffDecTable> dcTables = Map<i32, JpegHuffDecTable>();

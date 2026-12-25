@@ -305,7 +305,7 @@ class IccTable {
 	/// colors as they measure. That is the order in which ICC.1:2010, 8.10, uses them. `null` if there is no table to use. The
 	/// memory for the grid counts against `limit`.
 	static IccTable? of(IccProfile icc, i64 inputs, bool hasCurves, DecodeLimit? limit = null) {
-		MemoryRange<u8>? perceptual = icc.tagBytes(ICC_TAG_PERCEPTUAL);
+		const MemoryRange<u8>? perceptual = icc.tagBytes(ICC_TAG_PERCEPTUAL);
 		MemoryRange<u8>? tag = perceptual == null && !hasCurves ? icc.tagBytes(ICC_TAG_COLORIMETRIC) : perceptual;
 		if (tag == null) {
 			return null;

@@ -138,7 +138,7 @@ struct JpegBitWindow {
 
 /// Reads the data of one scan.
 class JpegBitReader {
-	MemoryRange<u8> data;
+	const MemoryRange<u8> data;
 	JpegBitWindow window;
 	/// How many restart markers it has passed.
 	i64 restarts = 0;

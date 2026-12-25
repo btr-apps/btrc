@@ -41,7 +41,7 @@ const PngPass PNG_WHOLE = PngPass(0, 0, 1, 1);
 
 /// One PNG being read. `readHeader` reads up to the image data, and `decode` all of the image.
 class PngDecoder {
-	MemoryRange<u8> bytes;
+	const MemoryRange<u8> bytes;
 	i64 pos;
 	i64 width = 0;
 	i64 height = 0;

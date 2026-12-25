@@ -553,7 +553,7 @@ public class Image {
 
 	/// The ICC profile that says what the values mean in a file of the format `kind`, or `null` if they aren't known. It has one
 	/// curve and no colors if `isGray`. Throws if no profile can say it.
-	MemoryRange<u8>? profileFor(string kind, bool isGray) {
+	const MemoryRange<u8>? profileFor(string kind, bool isGray) {
 		ColorSpace? space = self.colorSpace;
 		ColorProfile? own = self.profile;
 		ColorProfile? profile = own != null || space == null ? own : ColorProfile.of(space);

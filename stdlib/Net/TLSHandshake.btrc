@@ -135,7 +135,7 @@ class TLSHandshake {
 				throw TLSError("rsaEncryption certificate requires rsa_pss_rsae_* scheme in CertificateVerify", TLSAlertDescription.IllegalParameter);
 			}
 		}
-		MemoryRange<u8> signature = reader.readBlock(2);
+		const MemoryRange<u8> signature = reader.readBlock(2);
 		reader.expectEnd();
 		MemoryRange<u8> cvContent = TLSKeySchedule.buildCertificateVerifyContent(peerIsServer, preCvHash);
 		if (!pubKey.verifySignature(tlsSignatureSchemeToX509(sigScheme), cvContent, signature, -1, true)) {

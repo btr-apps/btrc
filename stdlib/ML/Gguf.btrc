@@ -578,7 +578,7 @@ class HeaderReader {
 /// proportion to its bytes.
 public class GgufCodec {
 	/// Reads a GGUF file whose bytes are in memory. The tensors are slices of `bytes`.
-	public static GgufFile decode(const MemoryRange<u8> bytes, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
+	public static GgufFile decode(MemoryRange<u8> bytes, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
 		return GgufCodec.decodeSource(ModelBytes.inMemory(bytes), maxHeaderBytes);
 	}
 

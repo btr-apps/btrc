@@ -61,12 +61,12 @@ public class ConstantTime {
 	}
 
 	/// `buf.wipe()`. The fence isn't needed any more.
-	@realtime public static void wipeWithFence<T : unsigned>(const MemoryRange<T> buf, Atomic<u64> fence) {
+	@realtime public static void wipeWithFence<T : unsigned>(MemoryRange<T> buf, Atomic<u64> fence) {
 		buf.wipe();
 	}
 
 	/// `buf.wipe()`.
-	@realtime public static void wipe<T : unsigned>(const MemoryRange<T> buf) {
+	@realtime public static void wipe<T : unsigned>(MemoryRange<T> buf) {
 		buf.wipe();
 	}
 

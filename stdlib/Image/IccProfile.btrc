@@ -25,7 +25,7 @@ public class IccProfile {
 		self.tags = tags;
 		self.fileBytes = bytes;
 		self.description = "";
-		MemoryRange<u8>? text = self.tagBytes(ICC_TAG_DESC);
+		const MemoryRange<u8>? text = self.tagBytes(ICC_TAG_DESC);
 		if (text != null && text.length >= 12) {
 			self.description = IccProfile.descriptionOf(text);
 		}

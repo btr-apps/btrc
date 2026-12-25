@@ -342,7 +342,7 @@ struct ExifRecord {
 
 /// Reads the directories of an EXIF block, each of which can name others.
 class ExifDirectories {
-	MemoryRange<u8> tiff;
+	const MemoryRange<u8> tiff;
 	bool isBigEndian;
 	Vector<ExifEntry> entries = Vector<ExifEntry>();
 	/// What was left out.

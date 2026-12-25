@@ -153,7 +153,7 @@ struct TransferTable {
 	}
 
 	/// Replaces the light in the red, green and blue of pixels with its stored values.
-	@send void apply(const MemoryRange<f32x4> pixels) {
+	@send void apply(MemoryRange<f32x4> pixels) {
 		const MemoryRange<f32> values = self.values;
 		for (i64 i = 0; i < pixels.length; i += 1) {
 			f32x4 light = pixels[i];

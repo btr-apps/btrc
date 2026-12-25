@@ -245,7 +245,7 @@ public X509PublicKey parsePublicKeyInfo(ASN1Element spki) {
 		throw FormatError("malformed SPKI AlgorithmIdentifier");
 	}
 	string algOIDStr = algParts[0].asOIDString();
-	MemoryRange<u8> pubBits = parts[1].asBitStringBytes();
+	const MemoryRange<u8> pubBits = parts[1].asBitStringBytes();
 	if (algOIDStr == oidRSAEncryption()) {
 		if (algParts.length != 2) {
 			throw FormatError("rsaEncryption SPKI must include NULL parameter");
