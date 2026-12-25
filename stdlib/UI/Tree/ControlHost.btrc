@@ -2,6 +2,7 @@
 //! the bindings that show states in its nodes,
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
+import Library.Commands.Commands;
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
@@ -109,8 +110,8 @@ public class ControlHost {
 	/// The field whose text was changed, until the change has ended.
 	Handle<View> editedNode = Handle();
 	string textBefore = "";
-	/// Runs the command of a name. The window sets it, so the tree doesn't know the commands.
-	public Function<void(string)>? runCommand = null;
+	/// The commands that the buttons press, or none. The window sets them before its views are mounted.
+	public Commands? commands = null;
 
 	bool sliderActive = false;
 	Handle<View> sliderNode = Handle();

@@ -34,7 +34,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	public const IUiBackend backend;
 	IFrameCapture? frameCapture;
 	public const ControlHost host;
-	public Commands commands { get; private set; }
+	public const Commands commands;
 	public const Keymap keymap;
 	public const GestureRecognizer gestures;
 	/// The view that a press was on or in and that takes a drag, and where the press was.
@@ -78,8 +78,10 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.backingScale = backingScale;
 		self.themeMode = theme;
 		self.isAppleShortcuts = isApple;
-		host.runCommand = (name) => {
-			@weak(self)?.run(name);
+		host.commands = self.commands;
+		self.keymap.bindShortcuts(self.commands);
+		self.commands.askFirst = (command, run) => {
+			@weak(self)?.ask(command, run);
 		};
 	}
 
@@ -104,23 +106,12 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		}
 	}
 
-	/// Runs the command `name`. One that needs a confirmation runs after a person has given it, in a dialog.
-	private void run(string name) {
-		try {
-			self.commands.execute(name);
-		} catch (ConfirmationError needed) {
-			self.ask(needed.command);
-		}
-	}
-
-	private void ask(Command command) {
+	/// Asks in a dialog whether `command` should run, in place of a question that is still there.
+	private void ask(Command command, Function<void()> run) {
 		if (self.host.tree.isValid(self.question)) {
 			self.host.destroySubtree(self.question);
 		}
-		Commands commands = self.commands;
-		self.question = askBefore(self.host, command, () => {
-			commands.execute(command.name, confirmed = true);
-		});
+		self.question = askBefore(self.host, command, run);
 	}
 
 	/// Does one frame, and returns how many nodes were arranged: moves the animations by `dtSeconds`, shows what has changed,
@@ -426,12 +417,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				if (pressed == null || self.typesInField(pressed)) {
 					return false;
 				}
-				KeyDispatchOutcome res = KeyDispatchOutcome.Command;
-				try {
-					res = self.keymap.press(pressed, self.commands, self.isAppleShortcuts);
-				} catch (ConfirmationError needed) {
-					self.ask(needed.command);
-				}
+				KeyDispatchOutcome res = self.keymap.press(pressed, self.commands, self.isAppleShortcuts);
 				switch (res) {
 					case KeyDispatchOutcome.FocusNext:
 						return !self.host.focusNext().isNone;
@@ -508,7 +494,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			return;
 		}
 		self.isClosed = true;
-		self.host.runCommand = null;
+		self.host.commands = null;
+		self.commands.askFirst = null;
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {
