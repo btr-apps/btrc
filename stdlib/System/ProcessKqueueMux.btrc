@@ -40,7 +40,12 @@ class ProcessMux {
 
 	ProcessMux() {
 		self.queue = FileDescriptor(kqueue());
-		fcntl(self.queue.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
+		try {
+			fcntl(self.queue.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
+		} catch (IError error) {
+			self.queue.close();
+			throw error;
+		}
 	}
 
 	private void apply(i64 what, i16 filter, u16 flags, u32 details) {
