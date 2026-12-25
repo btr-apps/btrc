@@ -21,7 +21,8 @@ class KnownBugs(Case):
     @unittest.expectedFailure  # E0103 on the parameter of an equality operator that the program never calls
     def test_a_large_struct_in_a_field(self):
         self.prints(["7"], "Console.print(Book().page.words[0]);", before="""struct Page {
-    public i32[4097] words = [7; 4097];
+    public i32[4096] words = [7; 4096];
+    public i32 number = 1;
 }
 class Book { public Page page = Page(); }
 """, corpus="Gallery")
