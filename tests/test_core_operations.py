@@ -116,6 +116,18 @@ void run() {
 		sum.update(a.sliceFrom(a.length / 3));
 		check("CRC16", u32(CRC16.compute(a)) == plainCRC(a, 16, 0x8005) && sum.finish() == CRC16.compute(a));
 	}
+	// Short texts of few bytes, some of them above 127, so that many begin alike and some are the same.
+	Vector<u8> few = [0, 1, 255];
+	for (i64 round = 0; round < 5000; round += 1) {
+		MemoryRange<u8> a = MemoryRange.allocate<u8>(random.nextRange(0, 10));
+		MemoryRange<u8> b = MemoryRange.allocate<u8>(random.nextRange(0, 10));
+		for (i64 i = 0; i < a.length; i += 1) { a[i] = few[random.nextRange(0, 3) * (round >> i & 1)]; }
+		for (i64 i = 0; i < b.length; i += 1) { b[i] = random.nextRange(0, 5) > 0 && i < a.length ? a[i] : few[random.nextRange(0, 3)]; }
+		string text = string.fromSystemBytes(a);
+		string its = string.fromSystemBytes(b);
+		check("short", (text < its) == (plainCompare(a, b) < 0) && (its < text) == (plainCompare(b, a) < 0) && (text == its) == (a == b));
+		check("short start", its.startsWith(text) == (b.length >= a.length && b.sliceTo(a.length) == a));
+	}
 	MemoryRange<u8> zeros = MemoryRange.allocate<u8>(40);
 	zeros[37] = 9;
 	Console.print(f"{zeros.indexOf(9)} {zeros.indexOf(9, 38)} {zeros.indexOf(0, 37)} {zeros.indexOf(3)}");

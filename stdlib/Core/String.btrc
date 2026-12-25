@@ -493,8 +493,7 @@ public class string implements IFormattable, IHashable {
 
 	/// Lexicographic ordering by UTF-8 bytes.
 	@noThrow public bool operator <(string other) {
-		i64 common = Math.min(self.bytes, other.bytes);
-		i64 same = TextSearch.sameBytes(self.start, other.start, common);
-		return same < common ? Memory.read(self.start, same) < Memory.read(other.start, same) : self.bytes < other.bytes;
+		i64 order = TextSearch.order(self.start, other.start, Math.min(self.bytes, other.bytes));
+		return order == 0 ? self.bytes < other.bytes : order < 0;
 	}
 }
