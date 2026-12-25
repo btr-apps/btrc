@@ -4,6 +4,8 @@ import Library.Scripting.{Error, Opcode, Value};
 
 const i64 MAX_FUNCTION_LOCALS = 1024;
 const i64 MAX_FUNCTION_CAPTURES = 256;
+const i64 MAX_FUNCTION_CODE = 0x3FFFFF;
+const i64 MAX_FUNCTION_CONSTANTS = 0xFFFFFF;
 
 /// One typed VM bytecode instruction with up to two operands and source line metadata (32B `plain` POD).
 public struct ScriptInstruction {
@@ -152,6 +154,12 @@ public struct CompiledScript {
 			if (fn.captures.length > MAX_FUNCTION_CAPTURES) {
 				throw ScriptRuntimeError(f"invalid bytecode: invalid capture metadata in '{fn.name}'");
 			}
+			if (fn.chunk.code.length > MAX_FUNCTION_CODE) {
+				throw ScriptRuntimeError(f"invalid bytecode: code length exceeds limit in '{fn.name}'");
+			}
+			if (fn.chunk.constants.length > MAX_FUNCTION_CONSTANTS) {
+				throw ScriptRuntimeError(f"invalid bytecode: constant pool exceeds limit in '{fn.name}'");
+			}
 			for constant in fn.chunk.constants {
 				if (!(constant.isNull || constant.isBool || constant.isNumber || constant.isText)) {
 					throw ScriptRuntimeError(f"invalid bytecode: forbidden runtime value in constant pool of '{fn.name}'");
@@ -185,7 +193,7 @@ public struct CompiledScript {
 				CompiledScript.requireBelow(codeEnd, instruction.a, instruction);
 				CompiledScript.requireBelow(fn.localCount, instruction.b, instruction);
 			case ScriptOpcode.MakeList, ScriptOpcode.MakeMap, ScriptOpcode.Call:
-				CompiledScript.requireBelow(I64_MAX, instruction.a, instruction);
+				CompiledScript.requireBelow(I32_MAX, instruction.a, instruction);
 			case ScriptOpcode.MakeClosure:
 				CompiledScript.requireBelow(self.functions.length, instruction.a, instruction);
 				for capture in self.functions[instruction.a].captures {

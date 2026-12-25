@@ -120,6 +120,9 @@ class TOMLParser {
 				for key in keyPath {
 					self.enter(key);
 				}
+				if (depth + keyPath.length > self.maxDepth + 1) {
+					throw self.error("TOML nesting depth exceeded", start);
+				}
 				TOMLValue val = self.parseValue(0);
 				self.expectLineEnd();
 				self.mark = start;
@@ -223,6 +226,9 @@ class TOMLParser {
 		while (true) {
 			self.skipInlineWs();
 			if (self.pos < self.src.length && self.src.byteAt(self.pos) == '.') {
+				if (parts.length > self.maxDepth) {
+					throw self.error("TOML key path depth exceeded");
+				}
 				self.pos += 1;
 				self.skipInlineWs();
 				parts.push(self.parseSingleKey());
@@ -361,12 +367,15 @@ class TOMLParser {
 		}
 	}
 
-	private void markValueOrigins(string valPath, TOMLValue val) {
+	private void markValueOrigins(string valPath, TOMLValue val, i64 depth) {
+		if (depth > self.maxDepth) {
+			throw self.error("TOML nesting depth exceeded", self.mark);
+		}
 		switch (val) {
 			case TOMLValue.Table(fields):
 				self.origins[valPath] = TOMLOrigin.InlineClosed;
 				for k, v in fields {
-					self.markValueOrigins(TOMLParser.joinKey(valPath, k), v);
+					self.markValueOrigins(TOMLParser.joinKey(valPath, k), v, depth + 1);
 				}
 			case TOMLValue.Array(items):
 				self.origins[valPath] = TOMLOrigin.StaticArray;
@@ -424,7 +433,7 @@ class TOMLParser {
 			throw self.error(f"duplicate TOML key '{leaf}'", self.mark);
 		}
 		cur[leaf] = val;
-		self.markValueOrigins(TOMLParser.joinKey(curPath, leaf), val);
+		self.markValueOrigins(TOMLParser.joinKey(curPath, leaf), val, path.length - 1);
 	}
 
 	private i32 parseHexDigits(i64 count) {
@@ -674,7 +683,10 @@ class TOMLParser {
 			for key in path {
 				self.enter(key);
 			}
-			TOMLValue value = self.parseValue(depth);
+			if (depth + path.length - 1 > self.maxDepth) {
+				throw self.error("TOML nesting depth exceeded", start);
+			}
+			TOMLValue value = self.parseValue(depth + path.length - 1);
 			self.mark = start;
 			self.assignPath(tbl, inlineBase, path, value);
 			self.leaveTo(outside);

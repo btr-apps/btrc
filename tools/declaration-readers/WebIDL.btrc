@@ -197,15 +197,15 @@ public class WebIDL {
 	}
 
 	/// The type that some tokens are: `DOMString?`, `sequence<octet>`, or the one inside of a `Promise`.
-	TypeName typeOf(Vector<string> tokens) {
+	TypeName typeOf(Vector<string> tokens, i64 depth = 0) {
 		bool canBeNull = tokens.length > 0 && tokens[tokens.length - 1] == "?";
 		Vector<string> type = canBeNull ? tokens.slice(0, tokens.length - 1) : tokens;
 		string raw = string.join(type, " ");
 		TypeName made = TypeName(raw);
-		if (type.length > 3 && type[1] == "<" && type[type.length - 1] == ">") {
+		if (depth < 64 && type.length > 3 && type[1] == "<" && type[type.length - 1] == ">") {
 			Vector<string> inner = type.slice(2, type.length - 1);
 			if (self.isA("idl_promise", type[0])) {
-				made = self.typeOf(inner);
+				made = self.typeOf(inner, depth + 1);
 				made.isPromise = true;
 			} else if (self.isA("idl_sequence", type[0])) {
 				string element = string.join(inner, " ");

@@ -11,8 +11,8 @@ import Library.System.{Directory, Env, Process};
 /// The user's own ways to log in, which are all that git gets of the variables that begin with `GIT_`.
 const string SETTINGS = "^GIT_(SSH|ASKPASS|CONFIG|SSL|PROXY)";
 const i32 TEN_MINUTES = 600000;
-/// A repository can be as large as it wants.
-const i64 ANY_LENGTH = I64_MAX;
+/// Cap on output read from a single git invocation (256 MiB).
+const i64 MAX_GIT_OUTPUT_BYTES = 268435456;
 /// A tag that says how new it is.
 const string NUMBERS = "^v?[0-9]+(\\.[0-9]+)*$";
 
@@ -35,9 +35,9 @@ class Repository {
 
 	/// What git writes when it runs with `words`, and reads `given`.
 	MemoryRange<u8> run(Vector<string> words, const MemoryRange<u8>? given = null) {
-		Vector<string> all = ["-C", self.folder];
+		Vector<string> all = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "transfer.fsckObjects=true", "-C", self.folder];
 		all.extend(words);
-		ProcessOutput done = Process.run(self.git, all, self.variables, stdinData = given, timeoutMs = TEN_MINUTES, maxOutputBytes = ANY_LENGTH, inheritEnv = false);
+		ProcessOutput done = Process.run(self.git, all, self.variables, stdinData = given, timeoutMs = TEN_MINUTES, maxOutputBytes = MAX_GIT_OUTPUT_BYTES, inheritEnv = false);
 		if (!done.isSuccess) {
 			throw Error(f"{self.name} can't be fetched: {done.stderr.trim()}");
 		}
@@ -102,7 +102,7 @@ Vector<MemoryRange<u8>> fetch(string git, string name, string address, string ve
 		for (i64 i = 0; i < paths.length; i += 1) {
 			i64 end = lineEnd(left);
 			i64? size = string.fromBytes(left, end).replace(f"{objects[i]} blob ", "").parseI64();
-			if (size == null) {
+			if (size == null || size < 0 || end + 2 > left.length || size > left.length - end - 2 || left[end + 1 + size] != '\n') {
 				throw Error(f"{name} can't be fetched: git doesn't have {paths[i]}");
 			}
 			made.push(paths[i].toBytes());
