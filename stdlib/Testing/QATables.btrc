@@ -28,26 +28,6 @@ public string qaPhaseName(QAPhase phase) {
 	return QA_PHASES[i64(phase)].name;
 }
 
-/// The phase that a report calls `name`, or `null`.
-@noThrow public QAPhase? qaPhaseFromName(string name) {
-	for row in QA_PHASES {
-		if (row.name == name) {
-			return row.phase;
-		}
-	}
-	return null;
-}
-
-/// Whether `phase` can't wait: input, presenting and audio.
-@inline @realtime public bool qaPhaseIsRealtimeCritical(QAPhase phase) {
-	return phase == QAPhase.Input || phase == QAPhase.Present || phase == QAPhase.Audio;
-}
-
-/// How many phases there are.
-@inline @realtime @range(min = 0) public i64 qaPhaseCount() {
-	return QA_PHASES.length;
-}
-
 /// Wire name for `severity`.
 @noThrow public string qaSeverityName(QASeverity severity) {
 	switch (severity) {
@@ -65,9 +45,4 @@ public string qaPhaseName(QAPhase phase) {
 /// Whether `severity` fails a QA gate.
 @inline @realtime public bool qaSeverityFailsGate(QASeverity severity) {
 	return severity == QASeverity.Error || severity == QASeverity.Critical;
-}
-
-/// Number of severity levels.
-@inline @realtime @range(min = 0) public i64 qaSeverityCount() {
-	return 4;
 }

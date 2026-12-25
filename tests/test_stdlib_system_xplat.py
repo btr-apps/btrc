@@ -215,6 +215,7 @@ void main() {
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
+import Library.Core.Data.JSON;
 import Library.System.ApplicationDirectories;
 import Library.Core.Time.Clock;
 import Library.System.Directory;
@@ -326,7 +327,7 @@ void main() {
 	}
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
-	bool usageUnknown = !snap.hasUsage && snap.toJSON().contains("\\"rss_bytes\\": null");
+	bool usageUnknown = !snap.hasUsage && JSON.stringify(snap.toJSONValue(), sortKeys = true).contains("\\"rss_bytes\\": null");
 	bool ttyFalse = !Terminal.isTTY();
 	string styled = Terminal.style("web", SGRStyle.Bold);
 	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOS.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");

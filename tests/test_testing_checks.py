@@ -333,7 +333,7 @@ void main() {
 			QASuite? steps = what == "slow click" ? null : suite(budget, what == "slow suite");
 			AutoQAReport report = AutoQAHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 12, null, budget, steps);
 			Console.print(f"{what}: {report.passed} {codes(report.violations)} {report.telemetryStats.sampleCount}");
-			Console.print(report.toJSON().contains("\\"watchdog_stalls\\": \\"not measured\\""));
+			Console.print(JSON.stringify(report.toJSONValue()).contains("\\"watchdog_stalls\\": \\"not measured\\""));
 		});
 	}
 }
@@ -371,7 +371,7 @@ class Picture implements IUIDriverTarget {
 }
 
 void show(QACoverageReport report) {
-	Console.print(f"{report.passed} {codes(report.violations)} {report.executedSteps} {report.toJSON().contains("\\"edge_coverage_pct\\": \\"not measured\\"")}");
+	Console.print(f"{report.passed} {codes(report.violations)} {report.executedSteps} {JSON.stringify(report.toJSONValue()).contains("\\"edge_coverage_pct\\": \\"not measured\\"")}");
 }
 
 void main() {
@@ -420,7 +420,8 @@ void main() {
 """)[-1:], ["12 true true"])
 
     def test_a_stall_says_when_nobody_gave_its_address(self):
-        self.assertEqual(self.lines("""import Library.Testing.QATables;
+        self.assertEqual(self.lines("""import Library.Core.Data.JSON;
+import Library.Testing.QATables;
 import Library.Testing.UIWatchdog;
 
 void main() {
@@ -430,7 +431,7 @@ void main() {
 		try {
 			dog.beatAt(1, 0, QAPhase.Present, address);
 			dog.beatAt(60000001, 1);
-			string shown = dog.toJSON();
+			string shown = JSON.stringify(dog.toJSONValue(), sortKeys = true);
 			Console.print(f"{dog.stallCount > 0} {shown.contains("\\"address\\": 0")} {shown.contains("\\"address\\": \\"not measured\\"")}");
 		} finally {
 			dog.close();

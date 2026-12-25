@@ -54,11 +54,6 @@ public struct StallEvent {
 		}
 		return JSONValue.Object(fields);
 	}
-
-	/// Serializes this stall event to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// A heartbeat of the app, and what the app was doing then.
@@ -427,9 +422,6 @@ public interface IUIWatchdog {
 
 	/// What `toJSONValue` gives, with these stalls.
 	JSONValue report(Vector<StallEvent> stalls);
-
-	/// Serializes watchdog counters and stall events to JSON text.
-	string toJSON(bool pretty = false);
 }
 
 /// Finds when the UI stalls, on a thread of its own that `close` ends. On a system without threads, `pollOnce` looks.
@@ -456,10 +448,9 @@ public class UIWatchdog implements IUIWatchdog {
 	public const i64 stallThresholdNanos;
 	public const i64 pollIntervalMs;
 	/// Names the function at a stall's address. Without it, stalls have no `symbolName`.
-	public SymbolResolver? symbolResolver {
-		get => self.readings.symbolResolver;
-		set { self.readings.symbolResolver = value; }
-	}
+	public SymbolResolver? symbolResolver { get => self.readings.symbolResolver; set {
+		self.readings.symbolResolver = value;
+	} }
 	private const WatchdogStatus readings;
 	private WatchdogShared shared;
 	private VoidTask? worker = null;
@@ -561,11 +552,6 @@ public class UIWatchdog implements IUIWatchdog {
 	/// What `toJSONValue` gives, with these stalls.
 	public JSONValue report(Vector<StallEvent> stalls) {
 		return self.readings.report(stalls);
-	}
-
-	/// Serializes watchdog counters and stall events to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 
 	/// Signals the background watchdog thread to exit and joins it deterministically. Safe to call more than once.

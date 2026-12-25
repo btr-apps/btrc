@@ -334,7 +334,7 @@ class Generator {
 
 	/// The limits for a script. Every third one has a small budget, and every fifth one little memory.
 	ScriptPermissions limits(i64 seed) {
-		ScriptPermissions made = ScriptPermissions.standard();
+		ScriptPermissions made = ScriptPermissions();
 		if (seed % 3 == 0) {
 			made.maxInstructions = 1 + self.next(400);
 		}
@@ -368,7 +368,7 @@ EVERY_LIMIT = r"""
 void main() {
 	i64 wrong = 0;
 	for (i64 limit = 1; limit <= 400; limit += 1) {
-		ScriptPermissions permissions = ScriptPermissions.standard();
+		ScriptPermissions permissions = ScriptPermissions();
 		permissions.maxInstructions = limit;
 		ScriptEngine engine = ScriptEngine(permissions);
 		Vector<ScriptValue> seen = [ScriptValue.ofInt(0)];

@@ -175,7 +175,7 @@ void main() {
         lines = self.program("""
 /// How far a script gets with `budget` instructions, and what the engine can do after it.
 (string, i64) stopped(string source, i64 budget) {
-	ScriptPermissions permissions = ScriptPermissions.standard();
+	ScriptPermissions permissions = ScriptPermissions();
 	permissions.maxInstructions = budget;
 	ScriptEngine engine = ScriptEngine(permissions);
 	engine.eval("let n = 0; let list = [0]; fn count() { for (let i = 0; i < 100000; i += 1) { n += 1; } } fn fail() { for (let i = 0; i < 100000; i += 1) { n += 1; if (i == 9) { let x = list[i]; } } }");

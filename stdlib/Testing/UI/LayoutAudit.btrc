@@ -98,11 +98,6 @@ public struct LayoutViolation {
 		}
 		return JSONValue.Object(fields);
 	}
-
-	/// Serializes this finding to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// What `LayoutAudit` found in one look at an app. Lengths are in logical pixels.
@@ -137,11 +132,6 @@ public struct LayoutAuditReport {
 			"content_ratio": JSONValue.Number(self.contentRatio),
 			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
-	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 

@@ -165,30 +165,6 @@ public class CUJRunner {
 		return s;
 	}
 
-	private static f64 reqNum(Map<string, JSONValue> obj, string key) {
-		JSONValue? v = obj[key];
-		if (v == null) {
-			throw InvalidArgumentError(f"CUJ step missing required number '{key}'");
-		}
-		f64? n = JSON.asNumber(v);
-		if (n == null || !Math.isFinite(n)) {
-			throw InvalidArgumentError(f"CUJ step field '{key}' must be a finite number");
-		}
-		return n;
-	}
-
-	private static f64? optNum(Map<string, JSONValue> obj, string key) {
-		JSONValue? v = obj[key];
-		if (v == null) {
-			return null;
-		}
-		f64? n = JSON.asNumber(v);
-		if (n == null || !Math.isFinite(n)) {
-			throw InvalidArgumentError(f"CUJ step field '{key}' must be a finite number");
-		}
-		return n;
-	}
-
 	private static i64 reqInt(Map<string, JSONValue> obj, string key) {
 		JSONValue? v = obj[key];
 		if (v == null) {
@@ -223,17 +199,6 @@ public class CUJRunner {
 			throw InvalidArgumentError(f"CUJ step field '{key}' must be a string");
 		}
 		return s;
-	}
-
-	private static u64? optHandle(Map<string, JSONValue> obj, string key) {
-		i64? h = CUJRunner.optInt(obj, key);
-		if (h == null) {
-			return null;
-		}
-		if (h < 0) {
-			throw InvalidArgumentError(f"CUJ step field '{key}' must be non-negative");
-		}
-		return u64(h);
 	}
 
 	private static bool? optBool(Map<string, JSONValue> obj, string key) {
@@ -290,18 +255,16 @@ public class CUJRunner {
 
 	/// The node that a step names by `handle`, `tag` or `title`, or `null` when the app doesn't have it.
 	private static JSONValue? namedNode(DriverClient client, Map<string, JSONValue> step) {
-		u64? handle = CUJRunner.optHandle(step, "handle");
-		string? tag = CUJRunner.optStr(step, "tag");
 		string? title = CUJRunner.optStr(step, "title");
-		if (handle != null || tag != null) {
-			Map<string, JSONValue> found = JSON.asObject(client.inspect(handle, tag)) || Map<string, JSONValue>();
+		if (step.has("handle") || step.has("tag")) {
+			Map<string, JSONValue> found = JSON.asObject(client.call("inspect", CUJRunner.fieldsOf(step, ["handle", "tag"]))) || Map<string, JSONValue>();
 			JSONValue node = found["node"] || JSONValue.Null;
 			return JSON.isNull(node) ? null : node;
 		}
 		if (title == null) {
 			throw InvalidArgumentError("CUJ step needs a 'handle', 'tag' or 'title' to name a node");
 		}
-		Map<string, JSONValue> tree = JSON.asObject(client.inspect()) || Map<string, JSONValue>();
+		Map<string, JSONValue> tree = JSON.asObject(client.call("inspect")) || Map<string, JSONValue>();
 		for node in JSON.asArray(tree["nodes"]) || Vector<JSONValue>() {
 			Map<string, JSONValue>? fields = JSON.asObject(node);
 			if (fields != null && (JSON.asString(fields["title"]) == title || JSON.asString(fields["text"]) == title)) {
@@ -323,7 +286,7 @@ public class CUJRunner {
 			if (wanted == null) {
 				throw InvalidArgumentError("CUJ query step missing required object 'expect'");
 			}
-			JSONValue answer = client.command(id, step["arguments"]);
+			JSONValue answer = CUJRunner.runCommand(client, id, step["arguments"]);
 			string? wrong = Expected.difference(wanted, answer);
 			return wrong == null ? (answer, true) : (CUJRunner.withStepFailure(answer, wrong), false);
 		}
@@ -373,7 +336,7 @@ public class CUJRunner {
 			throw InvalidArgumentError("CUJ audit 'maxViolations' must be non-negative");
 		}
 		bool assertPassed = explicitAssert != null ? explicitAssert : (maxViol == null);
-		JSONValue raw = client.layoutAudit();
+		JSONValue raw = client.call("layoutAudit");
 		Map<string, JSONValue>? obj = JSON.asObject(raw);
 		bool auditPassed = false;
 		i64 violCount = 0;
@@ -406,7 +369,7 @@ public class CUJRunner {
 			throw InvalidArgumentError("CUJ goals 'maxViolations' must be non-negative");
 		}
 		bool assertPassed = explicitAssert != null ? explicitAssert : (maxViol == null);
-		JSONValue raw = client.goals();
+		JSONValue raw = client.call("goals");
 		Map<string, JSONValue>? obj = JSON.asObject(raw);
 		bool attached = false;
 		if (obj != null) {
@@ -521,18 +484,81 @@ public class CUJRunner {
 		return JSONValue.Object({"width": JSONValue.Int(sw), "height": JSONValue.Int(sh), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(outPath)});
 	}
 
+	/// The fields of `step` that are in `names`.
+	private static Map<string, JSONValue> fieldsOf(Map<string, JSONValue> step, Vector<string> names) {
+		Map<string, JSONValue> found = Map<string, JSONValue>();
+		for name in names {
+			JSONValue? value = step[name];
+			if (value != null) {
+				found[name] = value;
+			}
+		}
+		return found;
+	}
+
+	/// The tool of the app that does the input `op`, or `null` when that isn't an input.
+	private static string? inputTool(string op) {
+		switch (op) {
+			case "click", "drag", "events", "resize", "scroll":
+				return op;
+			case "text":
+				return "textInput";
+			case "key":
+				return "keyPress";
+			case "set-theme":
+				return "setTheme";
+			case "set-scale":
+				return "setScale";
+			case "set-slider":
+				return "setSlider";
+			case "toggle-switch":
+				return "toggleSwitch";
+			default:
+				return null;
+		}
+	}
+
+	private static JSONValue runCommand(DriverClient client, string id, JSONValue? arguments) {
+		Map<string, JSONValue>? values = JSON.asObject(arguments);
+		if (values == null && arguments != null && !JSON.isNull(arguments)) {
+			throw InvalidArgumentError("the arguments of a command must be a JSON object");
+		}
+		return client.call(id, values);
+	}
+
 	/// Does one step of a journey, and returns the app's answer and whether the step passed. A failed step's answer says
 	/// why in `assertion_error`.
 	public static (JSONValue, bool) executeStep(DriverClient client, Map<string, JSONValue> step) {
 		string op = CUJRunner.reqStr(step, "op");
-		if (op == "ping") {
-			return (client.ping(), true);
+		string? tool = CUJRunner.inputTool(op);
+		if (tool != null) {
+			i64 moves = JSON.asInt(step["steps"]) || 1;
+			if (op == "drag" && (moves < 1 || moves > DRIVER_MAX_DRAG_STEPS)) {
+				throw InvalidArgumentError(f"the steps of a drag must be in 1..{DRIVER_MAX_DRAG_STEPS}");
+			}
+			// The app checks the rest, so a field that this input doesn't have is an error.
+			Map<string, JSONValue> arguments = {};
+			for (i64 i = 0; i < step.length; i += 1) {
+				string name = step.keyAt(i);
+				if (name != "op" && name != "dispatched") {
+					arguments[name] = step.valueAt(i);
+				}
+			}
+			return CUJRunner.inputResult(client.call(tool, arguments), step);
+		} else if (op == "ping" || op == "telemetry" || op == "quit") {
+			return (client.call(op), true);
+		} else if (op == "undo" || op == "redo") {
+			return CUJRunner.historyResult(client.call(op), op);
+		} else if (op == "command") {
+			return (CUJRunner.runCommand(client, CUJRunner.reqStr(step, "id"), step["arguments"]), true);
+		} else if (op == "screenshot") {
+			return (client.call(op, CUJRunner.fieldsOf(step, ["path"])), true);
 		} else if (op == "inspect") {
 			if (step.has("handle") || step.has("tag")) {
 				JSONValue? node = CUJRunner.namedNode(client, step);
 				return node != null ? (JSONValue.Object({"node": node}), true) : (CUJRunner.withStepFailure(JSONValue.Object({"node": JSONValue.Null}), "the app has no such node"), false);
 			}
-			return (client.inspect(), true);
+			return (client.call(op), true);
 		} else if (op == "expect" || op == "query") {
 			if ((op == "query") != step.has("id")) {
 				throw InvalidArgumentError("a CUJ query step needs the 'id' of a command, and an expect step names a node instead");
@@ -540,58 +566,6 @@ public class CUJRunner {
 			return CUJRunner.lookOnce(client, step);
 		} else if (op == "wait") {
 			return CUJRunner.executeWaitStep(client, step);
-		} else if (op == "events") {
-			JSONValue? rawEvs = step["events"];
-			if (rawEvs == null) {
-				throw InvalidArgumentError("CUJ events step missing required 'events' array");
-			}
-			Vector<JSONValue>? evArr = JSON.asArray(rawEvs);
-			if (evArr == null) {
-				throw InvalidArgumentError("CUJ events 'events' field must be an array");
-			}
-			return CUJRunner.inputResult(client.events(evArr), step);
-		} else if (op == "screenshot") {
-			return (client.screenshot(CUJRunner.optStr(step, "path")), true);
-		} else if (op == "click") {
-			u64? uh = CUJRunner.optHandle(step, "handle");
-			if (uh != null) {
-				return CUJRunner.inputResult(client.clickHandle(uh), step);
-			}
-			string? tag = CUJRunner.optStr(step, "tag");
-			if (tag != null) {
-				return CUJRunner.inputResult(client.clickTag(tag), step);
-			}
-			return CUJRunner.inputResult(client.click(CUJRunner.reqNum(step, "x"), CUJRunner.reqNum(step, "y")), step);
-		} else if (op == "drag") {
-			i64 steps = CUJRunner.optInt(step, "steps") || DRIVER_DEFAULT_DRAG_STEPS;
-			return CUJRunner.inputResult(client.drag(CUJRunner.reqNum(step, "x0"), CUJRunner.reqNum(step, "y0"), CUJRunner.reqNum(step, "x1"), CUJRunner.reqNum(step, "y1"), steps), step);
-		} else if (op == "text") {
-			return CUJRunner.inputResult(client.textInput(CUJRunner.reqStr(step, "text"), CUJRunner.optHandle(step, "handle"), CUJRunner.optStr(step, "tag")), step);
-		} else if (op == "key") {
-			return CUJRunner.inputResult(client.keyPress(CUJRunner.reqStr(step, "chord")), step);
-		} else if (op == "resize") {
-			return CUJRunner.inputResult(client.resize(CUJRunner.reqNum(step, "width"), CUJRunner.reqNum(step, "height")), step);
-		} else if (op == "scroll") {
-			f64 dx = CUJRunner.optNum(step, "deltaX") || 0.0;
-			return CUJRunner.inputResult(client.scroll(CUJRunner.reqNum(step, "deltaY"), CUJRunner.optHandle(step, "handle"), CUJRunner.optStr(step, "tag"), dx), step);
-		} else if (op == "setTheme" || op == "set-theme" || op == "theme") {
-			return CUJRunner.inputResult(client.setTheme(CUJRunner.reqStr(step, "mode")), step);
-		} else if (op == "setScale" || op == "set-scale" || op == "scale") {
-			return CUJRunner.inputResult(client.setScale(CUJRunner.reqNum(step, "scale")), step);
-		} else if (op == "setSlider" || op == "set-slider" || op == "slider") {
-			bool? commitOpt = CUJRunner.optBool(step, "commit");
-			bool commit = commitOpt != null ? commitOpt : true;
-			return CUJRunner.inputResult(client.setSlider(CUJRunner.reqNum(step, "value"), CUJRunner.optHandle(step, "handle"), CUJRunner.optStr(step, "tag"), commit), step);
-		} else if (op == "toggleSwitch" || op == "toggle-switch" || op == "toggle") {
-			return CUJRunner.inputResult(client.toggleSwitch(CUJRunner.optHandle(step, "handle"), CUJRunner.optStr(step, "tag"), CUJRunner.optBool(step, "checked")), step);
-		} else if (op == "command") {
-			return (client.command(CUJRunner.reqStr(step, "id"), step["arguments"]), true);
-		} else if (op == "undo") {
-			return CUJRunner.historyResult(client.undo(), op);
-		} else if (op == "redo") {
-			return CUJRunner.historyResult(client.redo(), op);
-		} else if (op == "telemetry") {
-			return (client.telemetry(), true);
 		} else if (op == "audit") {
 			return CUJRunner.executeAuditStep(client, step);
 		} else if (op == "goals") {
@@ -626,8 +600,6 @@ public class CUJRunner {
 			return (JSONValue.Object({"width": JSONValue.Int(ow), "height": JSONValue.Int(oh)}), true);
 		} else if (op == "filmstrip") {
 			return (CUJRunner.executeFilmstripStep(step), true);
-		} else if (op == "quit") {
-			return (client.quit(), true);
 		}
 		throw InvalidArgumentError(f"unsupported CUJ step op '{op}'");
 	}
@@ -667,7 +639,8 @@ public class CUJRunner {
 	/// Does the steps of a journey one after another. Returns what each of them answered, and whether all passed.
 	///
 	/// A step is an object with an `op`. An input step (`click`, `drag`, `text`, `key`, `scroll`, `events` and so on)
-	/// fails when the app doesn't take the input, unless it says `"dispatched": false`. Three steps check the app:
+	/// fails when the app doesn't take the input, unless it says `"dispatched": false`. `btrc-drive --help` lists them with their
+	/// arguments. Three steps check the app:
 	///
 	/// - `{"op": "query", "id": "library.view", "arguments": {...}, "expect": {"shown": 2}}` runs a command and
 	///   compares its answer.

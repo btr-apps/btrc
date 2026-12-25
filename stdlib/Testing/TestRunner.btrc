@@ -54,11 +54,6 @@ public struct TestResult {
 		}
 		return JSONValue.Object(fields);
 	}
-
-	/// Serializes this test result to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// What came of a run of `TestSuite.run` or `TestRunner.runAll`.
@@ -108,11 +103,6 @@ public struct TestSummary {
 			"total_duration_ns": Measure.json(self.totalDurationNanos),
 			"results": JSONValue.Array(self.items.map((result) => result.toJSONValue())),
 		});
-	}
-
-	/// Serializes this summary to structured JSON.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 
 	private static string durationText(i64? nanos) {
