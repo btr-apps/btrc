@@ -128,32 +128,24 @@ def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) 
 def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> int:
     """Scans text of an interpolated string from `offset` up to `{` or the closing `"`."""
     start = offset
-    while offset < len(source):
+    while offset < len(source) and source[offset] != "\n":
         character = source[offset]
-        if character == "\n":
-            raise LexError(offset, "a string is in double quotes on one line")
-        if character == "\\":
-            if offset + 1 >= len(source) or source[offset + 1] == "\n":
-                raise LexError(offset, "a string is in double quotes on one line")
-            end = ESCAPED.match(source, offset).end()
-            check_escapes(source, offset, end)
-            offset = end
-        elif character == '"':
+        if character in '"{':
             if offset > start:
                 tokens.add(STRING, start, offset)
             tokens.add(SYMBOL, offset, offset + 1)
+            braces += [0] if character == "{" else []
             return offset + 1
-        elif character == "{":
-            if offset > start:
-                tokens.add(STRING, start, offset)
-            tokens.add(SYMBOL, offset, offset + 1)
-            braces.append(0)
-            return offset + 1
-        elif character == "}":
+        if character == "}":
             raise LexError(offset, "a '}' in a string is written '\\}'")
-        else:
+        if character != "\\":
             offset += 1
-    raise LexError(start, "a string is in double quotes on one line")
+        elif (found := ESCAPED.match(source, offset)) is None:  # nothing comes after it on this line
+            break
+        else:
+            check_escapes(source, offset, found.end())
+            offset = found.end()
+    raise LexError(offset if offset < len(source) else start, "a string is in double quotes on one line")
 
 
 def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
@@ -183,26 +175,23 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
             kind = found.lastindex - 2
             if kind in (STRING, CHARACTER):
                 check_escapes(source, offset, end, "\x7f" if kind == CHARACTER else LAST)
-            if (kind == NAME and name_openers and end < size and source[end] == '"'
-                    and source[offset:end] in name_openers):
-                tokens.add(SYMBOL, offset, end + 1)
-                offset = scan_text(source, end + 1, tokens, braces)
-                continue
+            opens = (kind == NAME and name_openers and end < size and source[end] == '"'
+                     and source[offset:end] in name_openers)  # the text of a string comes next
+            if opens:
+                kind, end = SYMBOL, end + 1
             tokens.add(kind, offset, end)
             if kind == SYMBOL and (other_openers or braces):
                 text = source[offset:end]
-                if text in other_openers:
-                    offset = scan_text(source, end, tokens, braces)
-                    continue
+                opens = opens or text in other_openers
                 if braces and text == "{":
                     braces[-1] += 1
                 elif braces and text == "}":
-                    if braces[-1]:
-                        braces[-1] -= 1
-                    else:
+                    braces[-1] -= 1
+                    if braces[-1] < 0:  # it ends an expression in a string
                         braces.pop()
-                        offset = scan_text(source, end, tokens, braces)
-                        continue
+                        opens = True
+            if opens:
+                end = scan_text(source, end, tokens, braces)
         offset = end
     if braces:
         raise LexError(offset, "a string is in double quotes on one line")

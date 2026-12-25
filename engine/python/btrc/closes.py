@@ -104,11 +104,12 @@ class ClosesFlow:
         if env.get(loc) in (*UNCLOSED, LENT):
             self.refuse(word, f"'{loc.text}' must be closed here, not captured while open")
 
-    def run(self, declaration: Core) -> None:
+    def run(self, declaration: Core) -> bool:
+        """Follows the code of a function. Whether this is one: what a closure runs isn't."""
         self.declaration = declaration
         body_node = flow_analysis.within(declaration, lambda each: each.has("body") and each.takes == "code")
         if body_node is None:
-            return
+            return False
         own, type, env = self.checker.table.own, self.checker.table.owner, dict.fromkeys(self.closes_params, OPEN)
         destroys = self.checker.object is not None and not body_node.feature.declares  # not a program's start
         self.ends = destroys or bool(own.get("closes"))
@@ -120,6 +121,7 @@ class ClosesFlow:
         after = self.stmts(marked(body_node, "body"), env, body_node.word)
         if after is not None:
             self.ensure_closed(after, list(after), body_node.word, " before leaving this function")
+        return True
 
     def may_throw(self, node: Core) -> bool:
         return self.checker.language.handler is not None and releases.throws(self.checker.types, node)
