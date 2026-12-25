@@ -165,6 +165,7 @@ public class StreamProgress {
 
 	public StreamProgress() {}
 
+	// A getter, since only one thread could use an object with a field that other code sees.
 	@inline @dsp @send DeviceTime clock { get => self.time; }
 
 	/// Nanoseconds from the microphone to the callback, and from the callback to the speaker. A callback that starts a
