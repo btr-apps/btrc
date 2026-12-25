@@ -686,6 +686,36 @@ void main() {
 }
 """, UI), ["0 0", "3 944x400 1510400", "320x240 0"])
 
+    def test_the_first_key_after_a_change_of_commands_allocates_nothing(self):
+        self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Testing.Measure;
+import Library.UI.Input.Keymap;
+
+void check(Keymap keys, Commands commands) {
+	i64 before = Measure.allocations();
+	KeyDispatchOutcome outcome = keys.dispatch("Space", commands, false);
+	i64 made = Measure.allocations() - before;
+	Console.print(f"{outcome == KeyDispatchOutcome.Activate} {made} {keys.lookupCommand("Ctrl+K", false) || "none"} {keys.lookupCommand("Ctrl+L", false) || "none"}");
+}
+
+void main() {
+	Commands commands = Commands();
+	Keymap keys = Keymap();
+	keys.bindShortcuts(commands);
+	check(keys, commands);
+	commands.action("clear", "Clear", () => {}, shortcut = "Primary+K");
+	check(keys, commands);
+	commands.action("later", "Later", () => {}, shortcut = "Primary+L");
+	commands.action("clear", "Clear", () => {}, shortcut = "Primary+L");
+	check(keys, commands);
+	commands.unregister("clear");
+	check(keys, commands);
+	// A disabled command leaves Space to the focused button.
+	commands.action("play", "Play", () => {}, shortcut = "Space", isEnabled = () => false);
+	check(keys, commands);
+}
+""", UI), ["true 0 none none", "true 0 clear none", "true 0 none clear", "true 0 none later", "true 0 none later"])
+
     def test_a_key_press_is_compared_as_numbers(self):
         self.assertEqual(self.lines("""import Library.Commands.Commands;
 import Library.Testing.Measure;

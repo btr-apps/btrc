@@ -3,7 +3,6 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Bytes.ASCII;
-import Library.Core.Reactive.State;
 
 const u8 MODIFIER_PRIMARY = 1;
 const u8 MODIFIER_CTRL = 2;
@@ -194,6 +193,22 @@ struct KeyBinding {
 	const string commandName;
 }
 
+/// Parse a shortcut when the command is registered so the first press costs no more than the next one.
+class CommandShortcuts implements ICommandIndex {
+	Vector<KeyBinding> bindings = [];
+
+	@ui public void clear() {
+		self.bindings.clear();
+	}
+
+	@ui public void add(Command command) {
+		KeyChord? chord = KeyChord.parse(command.shortcut);
+		if (chord != null) {
+			self.bindings.push(KeyBinding(chord, command.name));
+		}
+	}
+}
+
 /// Action kind returned when resolving a keyboard chord against `Keymap`.
 public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo = 3, FocusNext = 4, FocusPrev = 5, Cancel = 6, Activate = 7 }
 
@@ -205,8 +220,7 @@ public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo
 /// keeps a character that is typed into a field from all of them.
 public class Keymap {
 	Vector<KeyBinding> bindings;
-	/// Those of the commands that `bindShortcuts` was given. They are found again after commands have come or gone.
-	private Computed<Vector<KeyBinding>> shortcuts = Computed(() => Vector<KeyBinding>());
+	private CommandShortcuts shortcuts = CommandShortcuts();
 	KeyChord undoChord;
 	KeyChord redoChord;
 	KeyChord tabChord;
@@ -265,18 +279,9 @@ public class Keymap {
 	/// Lets the shortcut of each command press it, also of one that is registered later. A chord that `bind` gave to another
 	/// command stays with that one.
 	public void bindShortcuts(Commands commands) {
-		self.shortcuts = Computed(() => Keymap.shortcutsOf(commands.all()));
-	}
-
-	private static Vector<KeyBinding> shortcutsOf(Vector<Command> commands) {
-		Vector<KeyBinding> found = [];
-		for command in commands {
-			KeyChord? chord = KeyChord.parse(command.shortcut);
-			if (chord != null) {
-				found.push(KeyBinding(chord, command.name));
-			}
-		}
-		return found;
+		CommandShortcuts shortcuts = CommandShortcuts();
+		commands.keepIndex(shortcuts);
+		self.shortcuts = shortcuts;
 	}
 
 	/// Presses the command of the first of `bindings` that is for `incoming` and can run now. False if there is none.
@@ -295,12 +300,13 @@ public class Keymap {
 		if (incoming == null) {
 			return null;
 		}
-		Vector<Vector<KeyBinding>> all = [self.bindings, self.shortcuts.value];
-		for bindings in all {
-			for binding in bindings {
-				if (binding.chord.matches(incoming, isApple)) {
-					return binding.commandName;
-				}
+		return Keymap.lookup(self.bindings, incoming, isApple) || Keymap.lookup(self.shortcuts.bindings, incoming, isApple);
+	}
+
+	private static string? lookup(Vector<KeyBinding> bindings, KeyChord incoming, bool isApple) {
+		for binding in bindings {
+			if (binding.chord.matches(incoming, isApple)) {
+				return binding.commandName;
 			}
 		}
 		return null;
@@ -324,7 +330,7 @@ public class Keymap {
 			return KeyDispatchOutcome.FocusPrev;
 		}
 		// The app's own bindings come first.
-		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple) || Keymap.pressOneOf(self.shortcuts.value, incoming, commands, isApple)) {
+		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple)) {
 			return KeyDispatchOutcome.Command;
 		}
 		if (incoming.matches(self.redoChord, isApple)) {
