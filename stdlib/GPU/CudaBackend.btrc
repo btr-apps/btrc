@@ -151,8 +151,12 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.retired = Vector<CudaRetired>();
 	}
 
-	/// Opens the first CUDA GPU of this machine.
+	/// Opens the first CUDA GPU of this computer. It throws a `StateError` on a computer without one or without NVIDIA's
+	/// driver.
 	public static CudaGpuBackend open() {
+		if (!RawCudaLibrary.isLoaded()) {
+			throw StateError("this computer has no CUDA: install NVIDIA's driver, or open the GPU with openNativeDevice()");
+		}
 		try {
 			cuInit(0);
 		} catch (PlatformError e) {

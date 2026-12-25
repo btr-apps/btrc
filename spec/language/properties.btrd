@@ -159,8 +159,15 @@ Signature interfacePropertyWrite<T>(Type<T> type, Name name) {
 
 /// The getter that a public field gives the type, for an interface that wants a property of that name:
 ///
-///     interface INamed { string name { get; } }
-///     class Track implements INamed { public const string name; ... }
+/// ```btrc
+/// interface INamed { string name { get; } }
+/// class Track implements INamed { public const string name; public Track(string name) { self.name = name; } }
+///
+/// void main() {
+/// 	INamed named = Track("Lakes");
+/// 	Console.print(named.name); // => Lakes
+/// }
+/// ```
 ///
 /// `track.name` still reads the field. Only code that has the track as an `INamed` calls the getter. A restriction of
 /// the property, such as `@realtime`, holds for the field too. For a `@send` one the field has to be `const`.

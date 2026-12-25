@@ -9,11 +9,6 @@ import Library.GPU.PipelineState;
 	return GpuBackendKind.Vulkan;
 }
 
-/// Whether btrc can open it.
-@inline @realtime bool hasNativeBackend() {
-	return true;
-}
-
 IGpuBackend openNativeBackend() {
 	return VulkanGpuBackend.open();
 }
