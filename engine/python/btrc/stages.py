@@ -290,7 +290,8 @@ class Stages(Annotations, Constants, Run):
         for other, mod_vars, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
             for word, variable in mod_vars.items():
                 if usable(table, path, other, variable):
-                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
+                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"]),
+                                   "settable": variable["whole"] is None}
         return found
 
     def private_members(self, path: str, word: str):
@@ -347,15 +348,6 @@ class Stages(Annotations, Constants, Run):
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
         constants = {word: ("const value", table["names"][info["module"]], word) for word, info in variables.items()}
         values = dict(zip(constants, (yield Untracked(constants.values()))))  # what a proof reads is recorded below
-        # What is stored in the program before it runs: static fields, and a constant array, or every constant of a
-        # target that defines them as data. Another constant array that it reads is stored too, so only the others are
-        # asked about.
-        stored = interface.get("kind") == "Variable" and (self.stored(interface["result"]) or any(
-            each.template.slots for each in self.target.emits.get(interface["feature"], ())))
-        asked = [(*self.on, "const init", table["names"][info["module"]], word) for word, info in variables.items()
-                 if interface.get("static_fields") or (stored and not self.stored(info["type"]))]
-        found = yield asked
-        variables |= {word: {**variables[word], "static_ok": False} for (*_, word), ok in zip(asked, found) if not ok}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible

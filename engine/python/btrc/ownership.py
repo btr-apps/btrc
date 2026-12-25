@@ -201,7 +201,7 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
     if not checker.table.has_rc:
         return frozenset()
     nodes, types = every(declaration), checker.types
-    assigned = layout.mutated_locals(types, declaration, every, variable)
+    assigned = layout.mutated_locals(types, declaration, every)
     captured = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
     after = {id(each): block[at + 1:] for node in nodes for block in node.values if isinstance(block, list)
              for at, each in enumerate(block) if isinstance(each, Core) and each.values
@@ -309,7 +309,7 @@ def owner_slot(writer, core: Core, slot: Slot) -> str:
     if core.feature.assigns:
         return place_owner(writer, core.values[core.feature.assigns[0][0]])
     declares = "Function" in core.feature.declares
-    place = marked(core, "self") if declares else core.values[layout._mut_recv_idx(core)]
+    place = marked(core, "self") if declares else core.values[layout.receiver(core)]
     if not releases.counted(writer.types, place.type):
         return ""
     return slot.separator + (beside(writer, "inside" if slot.named else "insideParameter") if declares
@@ -368,7 +368,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     def runs(code) -> bool:  # a method that changes only its own structure is no other code, but it changes that
         return any(runs_other_code(types, node) or layout.is_mutating(node) for node in every(code))
 
-    changed = [layout._mut_recv_idx(core)] if itself or feature.setter_for is not None else ()
+    changed = [layout.receiver(core)] if itself or feature.setter_for is not None else ()
     owners = [releases.owner(types, core, place) for place in changed if place is not None] or [
         releases.owner(types, core, place, False) for place, _ in feature.assigns]
     kept = next((each for each in owners if each and each[1] not in writer.held), None)
@@ -383,7 +383,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
-    mutated = layout.mutated_locals(types, [each for _, each in written], every, variable) if any(ran) else ()
+    mutated = layout.mutated_locals(types, [each for _, each in written], every) if any(ran) else ()
     reads = [any(ran) and changeable(writer, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]

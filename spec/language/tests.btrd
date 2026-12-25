@@ -8,13 +8,13 @@ type TestCase;
 ///
 /// ```btrc
 /// @test void addsNumbers() {
-/// 	if (2 + 3 != 5) { throw StateError("2 + 3 isn't 5"); }
+/// 	i64 sum = 2 + 3;
+/// 	if (sum != 5) { throw StateError(f"2 + 3 is {sum}"); }
 /// }
 /// ```
 ///
-/// `Expect` in the package Library.Testing has the usual checks, with a message that shows both values:
-/// `Expect.equal(2 + 3, 5);`. A test is checked with the rest of the code, but only a program with `@tests()` has it. No
-/// code can call it.
+/// `Expect` in the package Library.Testing has the usual checks, and its messages show both values: `Expect.equal(sum, 5);`.
+/// A test is checked with the rest of the code, but only a program with `@tests()` has it. No code can call it.
 @irreducible("@test declaration") @test
 Declaration testFunction(Declaration declaration);
 
@@ -48,7 +48,8 @@ Member limitedTestMethod(Number<i64> limit, Member member);
 ///
 /// ```btrc
 /// @test void addsNumbers() {
-/// 	if (2 + 3 != 5) { throw StateError("2 + 3 isn't 5"); }
+/// 	i64 sum = 2 + 3;
+/// 	if (sum != 5) { throw StateError(f"2 + 3 is {sum}"); }
 /// }
 ///
 /// void main() {

@@ -93,8 +93,7 @@ def ran(node: Core, cur: Env, checker) -> None:
         forget(cur, None if other else assigned_fields(checker.types, node))
     for p_i, v_i in node.feature.assigns:
         place, rhs = node.values[p_i], node.values[v_i] if v_i is not None else None
-        loc = place if isinstance(place, Local) else (
-            variable(place, True) or layout.root_value_local(checker.types, place))
+        loc = layout.root(checker.types, place)
         view = settled(cur, node.values, checker)
         key, concrete = expr_key(place, checker), None
         if not view.settled and isinstance(key, tuple) and isinstance(key[1], tuple):
@@ -233,8 +232,7 @@ def check(checker, declaration: Core) -> None:
         elif (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
             fn = devirtualize_inline(node, fn_idx, fn, recv, cur, checker)
-            ml = recv if isinstance(recv, Local) else layout.root_value_local(checker.types, recv)
-            if fn.get("mutating") and ml is not None:
+            if fn.get("mutating") and (ml := layout.root(checker.types, recv)) is not None:
                 cur.drop(rooted(ml))
             view = settled(cur, node.values, checker)
             for r_idx, lo, hi in fn.get("param_ranges", ()):

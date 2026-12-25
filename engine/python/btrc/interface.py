@@ -131,7 +131,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found["exported"] = [next(c[2] for p, c in parameters if p.takes == "String")[1:-1], str(exported.values[0])]
     before, before_params, fields = len(found["errors"]), len(found["parameters"]), len(found["fields"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
-    value = next((constant(language, c) for p, c in parameters if p.takes == "value" and c[0] == NODE), "")
+    value = next((constant(language, c) for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
     found["object"] = found["object"] or any(p.has("self") for p in feature.parameters)

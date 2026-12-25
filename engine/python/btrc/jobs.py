@@ -407,7 +407,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         checked = checker.declaration(tree)
         if own.get("test"):
             parts.confirm(checker)
-        const_static = rules.check(checker, checked)
+        rules.check(checker, checked)
         if "exported" in own and (why := unfit(loaded, target, own, job["type_names"])):
             raise symbol_table.CheckError(checker.declared, "E0122", why)
         if checker.relied.keys() & checker.mutated - mutated:
@@ -418,8 +418,6 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         changes.confirm(checker, checked)
         extra = {"effects": eff} if eff else {}
         extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
-        if const_static is not None:
-            extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
