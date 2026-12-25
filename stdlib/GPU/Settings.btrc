@@ -49,8 +49,8 @@ public enum GPUBlendFactor : u8 { Zero = 0, One = 1, SrcColor = 2, OneMinusSrcCo
 	return blendFactorNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanBlendFactor(GPUBlendFactor value) {
-	return blendFactorNumbers(value).vulkan;
+@inline @realtime public i32 vulkanBlendFactor(GPUBlendFactor value) {
+	return i32(blendFactorNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12BlendFactor(GPUBlendFactor value) {
@@ -80,8 +80,8 @@ public enum GPUBlendOp : u8 { Add = 0, Subtract = 1, ReverseSubtract = 2, Min = 
 	return blendOpNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanBlendOp(GPUBlendOp value) {
-	return blendOpNumbers(value).vulkan;
+@inline @realtime public i32 vulkanBlendOp(GPUBlendOp value) {
+	return i32(blendOpNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12BlendOp(GPUBlendOp value) {
@@ -117,8 +117,8 @@ public enum GPUCompareOp : u8 { Never = 0, Less = 1, Equal = 2, LessEqual = 3, G
 	return compareOpNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanCompareOp(GPUCompareOp value) {
-	return compareOpNumbers(value).vulkan;
+@inline @realtime public i32 vulkanCompareOp(GPUCompareOp value) {
+	return i32(compareOpNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12CompareOp(GPUCompareOp value) {
@@ -175,8 +175,8 @@ public enum GPUTopology : u8 { PointList = 0, LineList = 1, LineStrip = 2, Trian
 	return topologyNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanTopology(GPUTopology value) {
-	return topologyNumbers(value).vulkan;
+@inline @realtime public i32 vulkanTopology(GPUTopology value) {
+	return i32(topologyNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12Topology(GPUTopology value) {
@@ -199,7 +199,7 @@ public enum GPULoadOp : u8 { DontCare = 0, Load = 1, Clear = 2 }
 }
 
 /// `VkAttachmentLoadOp`.
-@inline @realtime public u32 vulkanLoadOp(GPULoadOp value) {
+@inline @realtime public i32 vulkanLoadOp(GPULoadOp value) {
 	switch (value) {
 		case GPULoadOp.DontCare:
 			return 2;
@@ -224,7 +224,7 @@ public enum GPUStoreOp : u8 { DontCare = 0, Store = 1 }
 }
 
 /// `VkAttachmentStoreOp`.
-@inline @realtime public u32 vulkanStoreOp(GPUStoreOp value) {
+@inline @realtime public i32 vulkanStoreOp(GPUStoreOp value) {
 	switch (value) {
 		case GPUStoreOp.DontCare:
 			return 1;
@@ -250,8 +250,8 @@ public enum GPUFilterMode : u8 { Nearest = 0, Linear = 1 }
 	return filterModeNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanFilterMode(GPUFilterMode value) {
-	return filterModeNumbers(value).vulkan;
+@inline @realtime public i32 vulkanFilterMode(GPUFilterMode value) {
+	return i32(filterModeNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12FilterMode(GPUFilterMode value) {
@@ -279,8 +279,8 @@ public enum GPUAddressMode : u8 { ClampToEdge = 0, Repeat = 1, MirrorRepeat = 2,
 	return addressModeNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanAddressMode(GPUAddressMode value) {
-	return addressModeNumbers(value).vulkan;
+@inline @realtime public i32 vulkanAddressMode(GPUAddressMode value) {
+	return i32(addressModeNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12AddressMode(GPUAddressMode value) {
@@ -384,8 +384,8 @@ const VertexFormatFacts[19] VERTEX_FORMATS = [
 	return vertexFormatFacts(format).metal;
 }
 
-@inline public u32 vulkanVertexFormat(VertexFormat format) {
-	return vertexFormatFacts(format).vulkan;
+@inline public i32 vulkanVertexFormat(VertexFormat format) {
+	return i32(vertexFormatFacts(format).vulkan);
 }
 
 @inline public u32 d3d12VertexFormat(VertexFormat format) {
@@ -406,7 +406,7 @@ public enum VertexStepMode : u8 { PerVertex = 0, PerInstance = 1 }
 }
 
 /// `VkVertexInputRate`.
-@inline @realtime public u32 vulkanVertexStepFunction(VertexStepMode value) {
+@inline @realtime public i32 vulkanVertexStepFunction(VertexStepMode value) {
 	switch (value) {
 		case VertexStepMode.PerVertex:
 			return 0;
@@ -429,7 +429,7 @@ public enum FrontFaceWinding : u8 { CounterClockwise = 0, Clockwise = 1 }
 }
 
 /// `VkFrontFace`.
-@inline @realtime public u32 vulkanFrontFaceWinding(FrontFaceWinding value) {
+@inline @realtime public i32 vulkanFrontFaceWinding(FrontFaceWinding value) {
 	switch (value) {
 		case FrontFaceWinding.CounterClockwise:
 			return 0;
@@ -467,8 +467,8 @@ public enum GPUStencilOp : u8 { Keep = 0, Zero = 1, Replace = 2, IncrementClamp 
 	return stencilOpNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanStencilOp(GPUStencilOp value) {
-	return stencilOpNumbers(value).vulkan;
+@inline @realtime public i32 vulkanStencilOp(GPUStencilOp value) {
+	return i32(stencilOpNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12StencilOp(GPUStencilOp value) {
@@ -491,7 +491,7 @@ public enum GPUBorderColor : u8 { TransparentBlack = 0, OpaqueBlack = 1, OpaqueW
 }
 
 /// `VkBorderColor`.
-@inline @realtime public u32 vulkanBorderColor(GPUBorderColor value) {
+@inline @realtime public i32 vulkanBorderColor(GPUBorderColor value) {
 	switch (value) {
 		case GPUBorderColor.TransparentBlack:
 			return 0;
@@ -525,8 +525,8 @@ public enum GPUTextureDimension : u8 { D1 = 0, D2 = 1, D2Array = 2, D3 = 3, Cube
 	return textureDimensionNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanTextureDimension(GPUTextureDimension value) {
-	return textureDimensionNumbers(value).vulkan;
+@inline @realtime public i32 vulkanTextureDimension(GPUTextureDimension value) {
+	return i32(textureDimensionNumbers(value).vulkan);
 }
 
 @inline @realtime public u32 d3d12TextureDimension(GPUTextureDimension value) {
@@ -552,8 +552,8 @@ public enum GPUPresentMode : u8 { FIFO = 0, Immediate = 1, Mailbox = 2 }
 	return presentModeNumbers(value).metal;
 }
 
-@inline @realtime public u32 vulkanPresentMode(GPUPresentMode value) {
-	return presentModeNumbers(value).vulkan;
+@inline @realtime public i32 vulkanPresentMode(GPUPresentMode value) {
+	return i32(presentModeNumbers(value).vulkan);
 }
 
 @inline @realtime u32 d3d12PresentMode(GPUPresentMode value) {
@@ -564,7 +564,7 @@ public enum GPUPresentMode : u8 { FIFO = 0, Immediate = 1, Mailbox = 2 }
 public enum GPUColorSpace : u8 { SRGB = 0, DisplayP3 = 1, Rec2020 = 2, ExtendedLinearFloat16 = 3 }
 
 /// `VkColorSpaceKHR`.
-@inline @realtime public u32 vulkanColorSpace(GPUColorSpace value) {
+@inline @realtime public i32 vulkanColorSpace(GPUColorSpace value) {
 	switch (value) {
 		case GPUColorSpace.SRGB:
 			return 0;
