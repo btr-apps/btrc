@@ -38,21 +38,6 @@ class KnownBugs(Case):
 }
 """, corpus="Gallery")
 
-    @unittest.expectedFailure  # E0900: 'list' object has no attribute 'text'
-    def test_a_value_computed_from_several_fields_can_be_stored(self):
-        workspace = self.workspace("Objects")
-        spec = workspace.own_language()
-        with (spec / "language/btrc.btrd").open("a") as f:
-            f.write('\n@irreducible("howMany(obj, fields, ...)")\n'
-                    'i32 howMany<O : object>(O obj, @memberOf(obj) Field<i32> fields, @count(fields) Number n);\n')
-        with (spec / "targets/c.btrd").open("a") as f:
-            f.write('\n@emit("{n}")\nirreducible howMany;\n')
-        workspace.main("Counter c = Counter(4);", "i32 n = howMany(c, step, step);", "Console.print(n);",
-                       before="import Objects.Counters;\n\n")
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["2", "4"])
-
 
 if __name__ == "__main__":
     unittest.main()

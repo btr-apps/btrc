@@ -385,7 +385,7 @@ class Members(Inference):
             if p.takes == "Function" and isinstance(val, dict) and "tag" in val:
                 core.values[index] = Word(str(val["tag"]), core.word.token, core.word.expansion)
                 return
-            if p.takes == "Field" and self.matched is not None:
+            if p.takes == "Field" and isinstance(val, Word) and self.matched is not None:
                 variants = (self.types[self.matched].shape or {}).get("variants") or {}
                 if val.text in variants:
                     core.values[index] = Word(str(variants[val.text]), core.word.token, core.word.expansion)

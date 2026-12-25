@@ -286,8 +286,7 @@ class LanguageFiles(Case):
         self.prints(["2"], "i32 x = 1;", "++ x;", "Console.print(x);", language=raised)
 
     def test_an_expression_after_code_can_use_what_the_code_declares(self):
-        # `after` takes a statement and then a condition, and here the condition uses the
-        # statement's variable.
+        # The condition can read the variable that the statement just declared.
         workspace = self.prints(["2", "3"], "after i32 startValue = 2; when (startValue < 3) {",
                                 "\tConsole.print(startValue);", "}", "Console.print(startValue + 1);",
                                 language=self.AFTER[0], target=self.AFTER[1])
@@ -617,6 +616,12 @@ class LanguageFiles(Case):
         self.refused(f"language/btrc.btrd:{ADDED}: 'apply': its body must use 'types' once, and uses it 0 times",
                      '\n@reducible("apply function<types, ...>(arguments, ...)")\nR apply<R>(Function<R> function, '
                      'TypeArguments types, Arguments arguments) {\n\tfunction(arguments)\n}\n')
+
+    def test_a_value_computed_from_several_fields_can_be_stored(self):
+        self.prints(["2", "4"], "Counter c = Counter(4);", "i32 n = howMany(c, step, step);", "Console.print(n);",
+                    language='\n@irreducible("howMany(obj, fields, ...)")\n'
+                             'i32 howMany<O : object>(O obj, @memberOf(obj) Field<i32> fields, @count(fields) Number n);\n',
+                    target='\n@emit("{n}")\nirreducible howMany;\n', before=COUNTERS, corpus="Objects")
 
     def test_a_type_or_a_name_can_repeat_or_be_left_out(self):
         # Each of several is checked the way one is: here every type is T, and every field is a field of the object.

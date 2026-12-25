@@ -40,14 +40,14 @@ class Flow(Members):
             return local
         if core.feature.cast or core.feature in self.language.narrowed:
             return self.tested(core.values[0])
-        name, object = marked(core, "memberOf", "Field"), core.values[0]
+        name, object = member(core, "Field"), core.values[0]
         if name is None or not isinstance(object, Core) or object.type is None:
             return None
         kind, base = self.types[object.type], self.tested(object)
         if base is None or isinstance(base, Local) and base.by_ref or (
-                name.text not in fixed_fields(self.types, kind)) or not (kind.heap or kind.shape.get("immutable")):
+                name not in fixed_fields(self.types, kind)) or not (kind.heap or kind.shape.get("immutable")):
             return None
-        return base, name.text
+        return base, name
 
     def is_closure_mutated(self, local: Local) -> bool:
         """Whether a closure assigns a variable, so a test of it can stop holding at any call. Only checked code
@@ -395,10 +395,12 @@ def marked(node: Core, mark: str, takes: str = ""):
                  if parameter.has(mark) and parameter.takes == (takes or parameter.takes)), None)
 
 
-def member(label: Core) -> str | None:
-    """The variant that a label of a branch is for."""
-    found = marked(label, "memberOf")
-    return found["name"].rpartition(".")[2] if isinstance(found, dict) else found and found.text
+def member(node: Core, takes: str = "") -> str | None:
+    """The member that a node names. A list of field names does not identify a single field."""
+    found = marked(node, "memberOf", takes)
+    if isinstance(found, dict):
+        return found["name"].rpartition(".")[2]
+    return found.text if isinstance(found, Word) else None
 
 
 def steps(node: Core) -> list:

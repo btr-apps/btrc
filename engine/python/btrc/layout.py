@@ -259,8 +259,10 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)):
-            name = next((v.text for p, v in zip(ps, target.values) if p.takes == "Field"), "")
-            if name in ((bt.shape or {}) if isinstance(bt, UserType) else {}).get("consts", ()) and not (
+            consts = (bt.shape or {}).get("consts", ()) if isinstance(bt, UserType) else ()
+            name = next((f.text for p, v in zip(ps, target.values) if p.takes == "Field"
+                         for f in (v if isinstance(v, list) else [v]) if f.text in consts), None)
+            if name and not (
                     checker.table.own.get("constructor") and base.values[0] is checker.object
                     and checker.declared.text == checker.table.own["name"].rpartition(".")[2]):  # not in a closure
                 raise CheckError(target.word, "E0108", f"'{name}' is const: only the constructors of '{bt.word}' "
