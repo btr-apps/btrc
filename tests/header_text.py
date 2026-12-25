@@ -26,6 +26,7 @@ MACROS = {
     "CF_SWIFT_NAME(_name)": "__attribute__((swift_name(#_name)))",
     "CFSTR(cStr)": '((CFStringRef) __builtin___CFStringMakeConstantString("" cStr ""))',
     "CONST": "const",
+    "DECLARE_HANDLE(name)": "struct name##__ { int unused; }; typedef struct name##__ *name",
     "DISPATCH_DECL(name)": "typedef struct name##_s *name##_t",
     "DISPATCH_NOESCAPE": "__attribute__((__noescape__))",
     "DISPATCH_TRANSPARENT_UNION": "__attribute__((__transparent_union__))",
@@ -38,11 +39,16 @@ MACROS = {
     "NS_RETURNS_NOT_RETAINED": "__attribute__((ns_returns_not_retained))",
     "NS_RETURNS_RETAINED": "__attribute__((ns_returns_retained))",
     "NS_SWIFT_NAME(_name)": "__attribute__((swift_name(#_name)))",
+    "STDMETHODCALLTYPE": "",
     "WINAPI": "",
     "__LONG32": "long",
+    "__MINGW_EXTENSION": "__extension__",
     "__deprecated": "__attribute__((__deprecated__))",
+    "__forceinline": "__inline__ __attribute__((__always_inline__))",
+    "__int64": "long long",
     "__null_terminated": "",
     "__unused": "__attribute__((__unused__))",
+    "interface": "struct",
 }
 KNOWN = "".join(f"typedef __{name.upper()}_TYPE__ {name}_t;\n" for name in (
     "size", *(f"{sign}int{bits}" for sign in ("", "u") for bits in (8, 16, 32, 64))))
@@ -54,7 +60,7 @@ DEFINED = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.MULTILINE)
 
 def with_macros(text: str) -> str:
     """The header with a line in front for each macro of a system, or of OWN, that it uses and doesn't define."""
-    words = set(re.findall(r"\w+", text)).difference(DEFINED.findall(text))
+    words = set(re.findall(r"@?\w+", text)).difference(DEFINED.findall(text))
     return "".join(f"#define {macro} {to}\n" for macro, to in (MACROS | OWN).items() if macro.partition("(")[0] in words) + text
 
 

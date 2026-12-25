@@ -357,7 +357,7 @@ class ValuesOfMacros(unittest.TestCase):
         reader = self.readers()()
         reader.read_text("typedef int word_t __attribute__ ((__mode__ (__word__)));\ntypedef unsigned int __attribute__((mode(HI))) half_t;\n"
                          "typedef float quarter_t __attribute__((mode(HF)));\nint next(int mode);\n")
-        self.assertEqual({"word_t": "long", "half_t": "unsigned short", "quarter_t": "unbindable"},
+        self.assertEqual({"word_t": "long", "half_t": "unsigned short", "quarter_t": "HF float"},
                          {name: each.target.raw if each.target else each.kind for name, each in reader.unit.types.items()})
 
     def test_a_value_lasts_until_a_macro_that_it_uses_changes(self):

@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from header_text import HeaderReader  # noqa: E402
+from header_text import HeaderReader, with_macros  # noqa: E402
 from btrc import bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -29,7 +29,7 @@ def make_package(tmp: Path, pkg_name: str, files: dict[str, str], use_core: bool
     for rel, content in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content)
+        p.write_text(with_macros(content) if p.suffix == ".h" else content)
     return pkg
 
 

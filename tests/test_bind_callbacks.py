@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_classify, bind_emit, build, conventions, loader  # noqa: E402
-from header_text import HeaderReader  # noqa: E402
+from header_text import HeaderReader, with_macros  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
 
@@ -31,7 +31,7 @@ def _make_pkg(tmp: Path, name: str, files: dict[str, str]) -> Path:
     for rel, text in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_text(with_macros(text) if p.suffix == ".h" else text)
     return pkg
 
 
