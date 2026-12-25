@@ -313,8 +313,8 @@ void main() {
 	Console.print(isNear(around.min, low) && isNear(around.max, high));
 }
 """)
-        self.assertEqual(lines, ["true", "true", "Bounds2D((1.0, 2.0)..(3.0, 5.0))", "Bounds2D((-1.0, 2.0)..(3.0, 9.0))",
-                                 "Bounds2D((-1.0, 2.0)..(3.0, 9.0))", "true"])
+        self.assertEqual(lines, ["true", "true", "Bounds2D((1, 2)..(3, 5))", "Bounds2D((-1, 2)..(3, 9))",
+                                 "Bounds2D((-1, 2)..(3, 9))", "true"])
 
     def test_two_cameras_are_the_same_with_the_same_view_and_limits(self):
         lines = _run_game_prog("""import Library.Geometry.{Bounds, Camera2D};
