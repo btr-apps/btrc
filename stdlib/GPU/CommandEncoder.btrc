@@ -131,6 +131,7 @@ public class GPUCommandBuffer implements IIterable<GPUCommand> {
 	/// Takes the list that an encoder has recorded, and returns the one that it had.
 	CommandList replace(CommandList recorded, string label) {
 		CommandList old = self.list;
+		old.reserveLike(recorded);
 		self.list = recorded;
 		self.label = label;
 		self.submittedTicket = 0;
@@ -581,8 +582,10 @@ public class GPUCommandEncoder {
 
 	/// Returns what was recorded as a new command buffer. The encoder needs `reset` to record again.
 	public GPUCommandBuffer finish() {
-		GPUCommandBuffer out = GPUCommandBuffer.empty(self.label);
-		self.finishInto(out);
+		self.requireOutside("finish");
+		GPUCommandBuffer out = GPUCommandBuffer(self.list, self.label);
+		self.list = CommandList();
+		self.state = EncoderPassState.Finished;
 		return out;
 	}
 }
