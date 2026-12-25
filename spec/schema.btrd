@@ -745,11 +745,13 @@ annotation endsLater;
 annotation constraint;
 
 /// Declares a feature's role for static interval and bounds proofs: comparison (`lt`, `le`, `gt`,
-/// `ge`, `eq`, `ne`), integer arithmetic (`plus`, `minus`, `times`, `bitAnd`, `rightShift`), or range wrapper
-/// (`min`, `range`). What a @constant number can be made of is `plus`, `minus`, `times`, `dividedBy`, `leftShift`
-/// and `rightShift`, and an expression that is the `same` as its operand, which parentheses are.
+/// `ge`, `eq`, `ne`), integer arithmetic (`plus`, `minus`, `times`, `dividedBy`, `remainder`, `bitAnd`,
+/// `rightShift`), or range wrapper (`min`, `range`). What a @constant number can be made of is `plus`, `minus`,
+/// `times`, `dividedBy`, `remainder`, `leftShift` and `rightShift`, and an expression that is the `same` as its
+/// operand, which parentheses are.
 @on(feature) @takes(1)
-@words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, leftShift, rightShift, same, bitAnd, min, range)
+@words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, remainder, leftShift, rightShift, same, bitAnd, min,
+	range)
 annotation bounds;
 
 /// On a statement around a loop, `loop`: the program says that the loop ends. Else it marks a member

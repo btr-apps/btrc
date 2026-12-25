@@ -225,7 +225,7 @@ def check_static(type: UserType, word: Word, name: str) -> None:
     """A static field is one value for the whole program, so its class has no type parameters (`E0118`)."""
     if type.shape["generics"]:
         raise CheckError(word, "E0118", f"'{name}' is one value for the whole program, and '{type.word}' has type "
-                                        f"parameters: put it in a class without them")
+                                        f"parameters: put it in a type without them")
 
 
 def static_field(types, node: Core) -> Static | None:
