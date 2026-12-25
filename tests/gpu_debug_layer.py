@@ -16,23 +16,30 @@ module = "@APP@.RawDebugLayer"
 conventions = "debug_layer"
 conventions-file = "debug_layer.btrd"
 sdk-header = ["unknwnbase.h", "d3d12.h", "d3d12sdklayers.h"]
-symbols = ["D3D12CreateDevice", "D3D12GetDebugInterface"]
-com-calls = [
-	{ name = "Debug_enable", handle = "ID3D12Debug", slot = 3, c-result = "void", params = [] },
-	{ name = "Device_queryMessages", handle = "ID3D12Device", slot = 0, c-result = "HRESULT", status = "negative", params = [{ name = "riid", role = "handle", handle = "LayerGuid", c-type = "const GUID *" }, { name = "messages", role = "out_handle", handle = "ID3D12InfoQueue", c-type = "void **" }] },
-	{ name = "Messages_read", handle = "ID3D12InfoQueue", slot = 5, c-result = "HRESULT", status = "negative", params = [{ name = "index", role = "value", c-type = "UINT64", type = "u64" }, { name = "message", role = "buffer", elem = "u8", nullable = true, c-type = "D3D12_MESSAGE *" }, { name = "length", role = "buffer", elem = "u64", c-type = "SIZE_T *" }] },
-	{ name = "Messages_count", handle = "ID3D12InfoQueue", slot = 8, c-result = "UINT64", result = "u64", params = [] },
+symbols = [
+	"D3D12CreateDevice", "D3D12GetDebugInterface", "ID3D12Debug_EnableDebugLayer", "ID3D12Device_QueryInterface",
+	"messageLength", "ID3D12InfoQueue_GetMessage", "ID3D12InfoQueue_GetNumStoredMessages",
 ]
 
 [native.bindings.overrides]
 D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12GetDebugInterface = { parameters = { debug = "out_handle:ID3D12Debug" } }
+ID3D12Device_QueryInterface = { parameters = { arg2 = "out_handle:ID3D12InfoQueue" } }
+messageLength = { of = "ID3D12InfoQueue_GetMessage", parameters = { arg2 = "null", arg3 = "out" } }
+ID3D12InfoQueue_GetMessage = { parameters = { arg3 = "inout" } }
 
 [[native.bindings.records]]
 name = "LayerGuid"
 c-type = "GUID"
 handle-pattern = "^REFIID$"
 fields = [{ name = "Data1", type = "u32", c-type = "unsigned __LONG32" }, { name = "Data2", type = "u16", c-type = "unsigned short" }, { name = "Data3", type = "u16", c-type = "unsigned short" }, { name = "Data4", kind = "bytes", max-len = 8 }]
+
+[[native.bindings.records]]
+name = "LayerMessage"
+c-type = "D3D12_MESSAGE"
+array = true
+array-handle-pattern = "^D3D12_MESSAGE \\\\*$"
+fields = [{ name = "Severity", btrc = "severity", type = "i32", read-only = true }, { name = "ID", btrc = "number", type = "i32", read-only = true }, { name = "pDescription", btrc = "text", kind = "cstr_ptr", c-type = "const char *", read-only = true }]
 """
 
 LAYER_SRC = """import @APP@.RawDebugLayer;
@@ -62,9 +69,9 @@ public class DebugLayer {
 	/// Turns the layer on. Call it before the program opens a device.
 	public static DebugLayer start() {
 		try {
-			Debug_enable(D3D12GetDebugInterface(guid(0x344488b7, 0x6846, 0x474b, [0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0])));
+			ID3D12Debug_EnableDebugLayer(D3D12GetDebugInterface(guid(0x344488b7, 0x6846, 0x474b, [0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0])));
 			ID3D12Device dev = D3D12CreateDevice(null, 0xB000, guid(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7]));
-			return DebugLayer(Device_queryMessages(dev, guid(0x0742a90b, 0xc387, 0x483f, [0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58])));
+			return DebugLayer(ID3D12Device_QueryInterface(dev, guid(0x0742a90b, 0xc387, 0x483f, [0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58])));
 		} catch (IError e) {
 			return DebugLayer(null);
 		}
@@ -77,21 +84,20 @@ public class DebugLayer {
 			Console.print("@TOLD@not on this system");
 			return;
 		}
-		u64 count = Messages_count(told);
+		u64 count = ID3D12InfoQueue_GetNumStoredMessages(told);
 		Map<i32, i32> times = Map<i32, i32>();
 		Map<i32, string> texts = Map<i32, string>();
-		MemoryRange<u64> length = MemoryRange.allocate<u64>(1);
 		for (u64 at = 0; at < count; at += 1) {
-			Messages_read(told, at, null, length);
-			MemoryRange<u8> message = MemoryRange.allocate<u8>(i64(length[0]));
-			Messages_read(told, at, message, length);
-			// D3D12_MESSAGE is the category, the severity, the number, the address of the text and its length. The text
-			// follows it, with a 0 at its end.
-			i32 severity = i32(message[4]);
-			i32 number = i32(message[8]) | (i32(message[9]) << 8);
+			// Direct3D puts the text into the same memory, after the message, so there have to be bytes for both.
+			u64 length = messageLength(told, at);
+			LayerMessageArray memory = LayerMessageArray(i64(length) / 16);
+			ID3D12InfoQueue_GetMessage(told, at, memory, length);
+			LayerMessage message = memory.at(0);
+			i32 severity = message.severity();
+			i32 number = message.number();
 			if (severity <= 2) {
 				times[number] = (times[number] || 0) + 1;
-				texts[number] = (severity == 2 ? "warning" : "error") + " " + string.fromBytes(message.slice(32, message.length - 33));
+				texts[number] = (severity == 2 ? "warning" : "error") + " " + (message.text() || "");
 			}
 		}
 		Console.print(f"@TOLD@{count} messages");
