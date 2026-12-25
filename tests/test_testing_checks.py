@@ -470,12 +470,11 @@ void main() {
 """, UI), ["nothing_to_audit", "only a window: nothing_to_audit", "a button: passes"])
 
     def test_every_control_needs_a_name(self):
-        self.assertEqual(self.lines(AUDIT + """import Library.Core.Reactive.State;
+        self.assertEqual(self.lines(AUDIT + """import Library.Commands.Commands;
+import Library.Core.Reactive.State;
 import Library.Core.Collections.Handle;
 import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.Knob;
 
 void main() {
 	Vector<ControlKind> kinds = [ControlKind.Slider, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker];
@@ -497,15 +496,14 @@ void main() {
 		}
 	}
 	opened((UiSession session, Handle<View> root) => { // what the prefabs make has names
-		Knob knob = Knob(session.host, root, "gain", "Gain");
-		LabeledSlider slider = LabeledSlider(session.host, root, "pan", "Pan");
 		State<string> query = State("");
 		UI.searchField(query, "Find in the log").mount(session.host, root);
 		UI.commandPalette(session.commands, State(true)).mount(session.host, root);
-		Inspector panel = Inspector(session.host, root, "track");
-		panel.addSwitch(session.host, "Mute", false);
-		panel.addPicker(session.host, "Input", "Line 1");
-		panel.addTextField(session.host, "Name", "Drums");
+		Commands commands = session.commands;
+		UI.form([
+			UI.slider(commands.number("gain", "Gain", 0.5)), UI.toggle(commands.flag("mute", "Mute")),
+			UI.picker(commands.choice("input", "Input", ["Line 1", "Line 2"])), UI.textField(commands.text("name", "Name", "Drums"))
+		]).mount(session.host, root);
 		session.sync();
 		for found in LayoutAudit.audit(session).violations {
 			if (found.code == "unnamed_control") {
@@ -589,8 +587,8 @@ void main() {
         self.assertEqual(self.lines(NODES + """import Library.UI.Backends.AppKitBackend;
 import Library.Core.Collections.Handle;
 import Library.UI.ThemeCatalog;
+import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Widgets.Knob;
 
 void main() {
 	AppKitBackend native = AppKitBackend(ThemeMode.Dark);
@@ -599,7 +597,7 @@ void main() {
 		try {
 			native.attachHost(session.host);
 			Handle<View> root = window(session, 640.0, 400.0);
-			Knob knob = Knob(session.host, root, "gain", "Gain");
+			Handle<View> gain = UI.slider(session.commands.number("gain", "Gain", 0.5)).size(120.0, 24.0).mount(session.host, root);
 			Handle<View> loop = node(session, root, ControlKind.Switch, "loop", 60.0, 24.0);
 			Handle<View> search = node(session, root, ControlKind.SearchField, "search", 200.0, 28.0);
 			Handle<View> open = button(session, root, "open");
@@ -607,7 +605,7 @@ void main() {
 			session.tree.setAriaLabel(search, "Search tracks");
 			session.tree.setAriaLabel(open, "Open a song");
 			session.sync();
-			Vector<Handle<View>> shown = [knob.dialHandle, loop, search, open];
+			Vector<Handle<View>> shown = [gain, loop, search, open];
 			for each in shown {
 				Console.print(native.nativeAccessibilityLabelOf(each) || "nothing");
 			}
@@ -691,14 +689,17 @@ void main() {
 class Overlay(Programs):
     def test_the_overlay_shows_what_was_measured(self):
         self.assertEqual(self.lines(NODES + """import Library.Image.Color;
-import Library.Testing.UI.DevOverlays;
+import Library.Core.Reactive.State;
+import Library.Testing.UI.TelemetryView;
+import Library.Testing.UiTelemetry;
 import Library.Core.Collections.Handle;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
 void main() {
 	opened((UiSession session, Handle<View> root) => {
-		TelemetryOverlay overlay = TelemetryOverlay(session.host, root, "hud");
+		State<TelemetryStats?> stats = State<TelemetryStats?>(null);
+		telemetryView(stats.value).mount(session.host, root);
 		Color good = themeColor(ThemeMode.Dark, Ink.Success);
 		Vector<i64> times = [-1, 0, 1000000];
 		for nanos in times {
@@ -706,9 +707,10 @@ void main() {
 			if (nanos >= 0) {
 				telemetry.recordFrame(0, 0, nanos, 0, 0, 0, 0);
 			}
-			overlay.updateFromTelemetry(session.host, telemetry, false);
-			Handle<View> hitches = overlay.hitchesLabelHandle;
-			Console.print(f"{session.tree.textOf(overlay.meanLabelHandle)}, {session.tree.textOf(overlay.frameTimeLabelHandle)}, "
+			stats.value = telemetry.summarize();
+			session.sync();
+			Handle<View> hitches = session.tree.findByTag("telemetry.hitches");
+			Console.print(f"{session.tree.textOf(session.tree.findByTag("telemetry.mean"))}, {session.tree.textOf(session.tree.findByTag("telemetry.slowest"))}, "
 				+ f"{session.tree.textOf(hitches)} {session.tree.foregroundOf(hitches) == good}");
 		}
 	});

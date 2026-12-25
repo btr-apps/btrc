@@ -109,7 +109,6 @@ class NodeStorage {
 	MemoryRange<f64> padR;
 	MemoryRange<f64> padB;
 	MemoryRange<f64> gaps;
-	MemoryRange<i64> gridCols;
 	MemoryRange<i64> gridCol;
 	MemoryRange<i64> gridRow;
 	MemoryRange<i64> gridColSpan;
@@ -185,7 +184,6 @@ class NodeStorage {
 		self.padR = MemoryRange.allocate<f64>(capacity);
 		self.padB = MemoryRange.allocate<f64>(capacity);
 		self.gaps = MemoryRange.allocate<f64>(capacity);
-		self.gridCols = MemoryRange.allocate<i64>(capacity);
 		self.gridCol = MemoryRange.allocate<i64>(capacity);
 		self.gridRow = MemoryRange.allocate<i64>(capacity);
 		self.gridColSpan = MemoryRange.allocate<i64>(capacity);
@@ -215,7 +213,6 @@ class NodeStorage {
 		self.lastChildren.fill(-1);
 		self.prevSiblings.fill(-1);
 		self.nextSiblings.fill(-1);
-		self.gridCols.fill(1);
 		self.gridCol.fill(-1);
 		self.gridRow.fill(-1);
 		self.gridColSpan.fill(1);
@@ -299,7 +296,6 @@ class NodeStorage {
 		self.padR = NodeStorage.moved(self.padR, larger.padR);
 		self.padB = NodeStorage.moved(self.padB, larger.padB);
 		self.gaps = NodeStorage.moved(self.gaps, larger.gaps);
-		self.gridCols = NodeStorage.moved(self.gridCols, larger.gridCols);
 		self.gridCol = NodeStorage.moved(self.gridCol, larger.gridCol);
 		self.gridRow = NodeStorage.moved(self.gridRow, larger.gridRow);
 		self.gridColSpan = NodeStorage.moved(self.gridColSpan, larger.gridColSpan);
@@ -364,7 +360,6 @@ class NodeStorage {
 		self.padR[s] = 0.0;
 		self.padB[s] = 0.0;
 		self.gaps[s] = 0.0;
-		self.gridCols[s] = 1;
 		self.gridCol[s] = -1;
 		self.gridRow[s] = -1;
 		self.gridColSpan[s] = 1;
