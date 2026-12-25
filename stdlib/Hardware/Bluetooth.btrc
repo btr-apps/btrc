@@ -323,7 +323,7 @@ public struct BleAdvPacket {
 				break;
 			}
 			u8 adType = reader.readU8();
-			MemoryRange<u8> data = reader.readBytes(length - 1);
+			const MemoryRange<u8> data = reader.readBytes(length - 1);
 			self.structures.push(BleAdStructure(adType, data));
 			BleAdType? kind = BleAdType.of(adType);
 			if (kind != null) {
