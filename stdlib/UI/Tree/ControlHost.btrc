@@ -111,8 +111,6 @@ public class ControlHost {
 	i64 toArrange = 0;
 	public i64 totalReconciledNodes { get; private set; } = 0;
 	SizeHandlers sizeHandlers = SizeHandlers();
-	/// The first error of a size handler, or of a binding after one, in the frame that is being made.
-	IError? failedInFrame = null;
 	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
 	public const Bindings bindings = Bindings();
 	/// The field whose text was changed, until the change has ended.
@@ -499,9 +497,8 @@ public class ControlHost {
 		} catch (IError error) {
 			failed = error;
 		}
-		i64 arranged = self.arrangeFrame(viewportW, viewportH);
-		failed = failed || self.failedInFrame;
-		self.failedInFrame = null;
+		var (arranged, layoutError) = self.arrangeFrame(viewportW, viewportH);
+		failed = failed || layoutError;
 		if (failed != null) {
 			throw failed;
 		}
@@ -510,8 +507,10 @@ public class ControlHost {
 
 	/// Solves the layout, and tells the nodes that have another size now. What they and the bindings change then is solved
 	/// again, so it's in this frame. A handler that never comes to rest goes on in the next one.
-	private i64 solveFrame(f64 viewportW, f64 viewportH) {
+	/// A handler can start another frame. Each frame reports only its own error.
+	private (i64, IError?) solveFrame(f64 viewportW, f64 viewportH) {
 		LayoutFrame fr = self.layout.frame;
+		IError? failed = null;
 		i64 changed = 0;
 		for (i64 pass = 0; pass < MOST_LAYOUT_PASSES; pass += 1) {
 			i64 flushed = self.tree.reconcile(self.sink);
@@ -533,7 +532,7 @@ public class ControlHost {
 				}
 				self.bindings.settle(MOST_LAYOUT_PASSES);
 			} catch (IError error) {
-				self.failedInFrame = self.failedInFrame || error;
+				failed = failed || error;
 			}
 			// A handler may have synced a newer frame, or removed the window.
 			if (self.frames != frame || !self.tree.isValid(self.rootNode)) {
@@ -541,17 +540,17 @@ public class ControlHost {
 				break;
 			}
 		}
-		return changed;
+		return (changed, failed);
 	}
 
-	private i64 arrangeFrame(f64 viewportW, f64 viewportH) {
+	private (i64, IError?) arrangeFrame(f64 viewportW, f64 viewportH) {
 		if (!self.tree.isValid(self.rootNode)) {
 			if (!self.focusedHandle.isNone) {
 				self.setFocus(Handle());
 			}
 			self.capturedNode = Handle();
 			self.sliderActive = false;
-			return 0;
+			return (0, null);
 		}
 		Handle<View> foc = self.focusedHandle;
 		if (!foc.isNone && !self.isInteractable(foc)) {
@@ -564,7 +563,7 @@ public class ControlHost {
 		if (self.sliderActive && !self.isInteractable(self.sliderNode)) {
 			self.sliderActive = false;
 		}
-		i64 changed = self.solveFrame(viewportW, viewportH);
+		var (changed, failed) = self.solveFrame(viewportW, viewportH);
 		LayoutFrame fr = self.layout.frame;
 		i64 frame = self.frames;
 		self.viewportWidth = viewportW;
@@ -583,7 +582,7 @@ public class ControlHost {
 			self.batchArrangeTransactions += 1;
 			self.totalArrangedNodes += changed;
 		}
-		return changed;
+		return (changed, failed);
 	}
 
 	/// Gives the backend the place of the node in `slot`, unless the node is gone. The backend can run code that syncs a

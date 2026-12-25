@@ -355,6 +355,27 @@ void main() {
            "back at the end: line 102 to line 111", "in a smaller window: line 108 to line 112",
            "not to follow: line 108 to line 112", "to follow: line 109 to line 113"])
 
+    def test_a_resize_error_belongs_to_the_frame_that_ran_the_handler(self):
+        self.assertEqual(self.lines(WINDOW + """
+void main() {
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		ControlHost host = session.host;
+		Handle<View> root = window(session, 320.0, 200.0);
+		Handle<View> child = button(session, root, "child");
+		host.onResized(root, (_node, _size) => { throw StateError("window resized"); });
+		host.onResized(child, (_node, _size) => {
+			@weak(host)?.syncFrame(320.0, 200.0);
+			Console.print("nested frame finished");
+		});
+		try { session.sync(); } catch (StateError error) { Console.print(error.message()); }
+		session.sync();
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["nested frame finished", "window resized"])
+
     def test_a_node_has_no_rect_before_it_is_laid_out(self):
         self.assertEqual(self.lines(WINDOW + """
 void main() {
