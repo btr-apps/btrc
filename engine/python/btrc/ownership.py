@@ -11,7 +11,7 @@ from .changes import changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
 from .intervals import lasts
-from .loader import HELPER, VALUE
+from .loader import VALUE
 from .lowering import repeatable
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Types, UserType, Word
@@ -448,16 +448,8 @@ def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str
         raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support '{label}'")
     emit = writer.target.emits[feat.name][-1]
     writer.includes.update(emit.includes)
-    tpl = emit.named[named]
-
-    def sub(slot: Slot) -> str:
-        if slot.name == HELPER:
-            return writer.helper(slot.named)
-        if slot.name in vals:
-            return vals[slot.name]
-        return writer.type(type_name, slot.named)
-
-    return tpl.fill(sub), tpl.precedence, tpl.operator
+    tpl, types = emit.named[named], dict.fromkeys(feat.generics, type_name)
+    return writer.fill(tpl, types=types, **vals), tpl.precedence, tpl.operator
 
 
 def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[str, int, str]:
