@@ -38,6 +38,40 @@ class KnownBugs(Case):
 }
 """, corpus="Gallery")
 
+    @unittest.expectedFailure  # The second replaced plan stays with the reader until a later block.
+    def test_a_publish_between_taking_a_plan_and_leaving_the_previous_one(self):
+        from tests.test_audio_graph import _run
+
+        lines = _run("""
+import Library.Audio.Realtime.PlanSwitch;
+
+class Plan {
+	private const Atomic<i64> ended;
+	Plan(Atomic<i64> ended) { self.ended = ended; }
+	~Plan() { self.ended.add(1); }
+}
+
+void main() {
+	Atomic<i64> ended = Atomic<i64>(0);
+	PlanSwitch<Plan> plans = PlanSwitch<Plan>();
+	PlanReader<Plan> reader = plans.takeReader();
+	plans.publish(Plan(ended));
+	Plan? first = reader.take();
+	if (first != null) { reader.put(first); }
+	plans.publish(Plan(ended));
+	Plan? next = reader.tryTakeNext();
+	Plan? before = reader.takeKept();
+	plans.publish(Plan(ended));
+	if (before != null) { reader.leave(before); }
+	if (next != null) { reader.put(next); }
+	Plan? latest = reader.take();
+	Console.print(ended.get());
+	plans.freeReplaced();
+	Console.print(ended.get());
+}
+""")
+        self.assertEqual(lines, ["0", "2"])
+
 
 if __name__ == "__main__":
     unittest.main()
