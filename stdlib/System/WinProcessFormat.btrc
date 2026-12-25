@@ -4,34 +4,17 @@ import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 import Library.Core.Text.Unicode;
 import Library.Interop.Windows.WideString;
+import Library.System.ProcessRun;
 
 const i32 ASCII_LIMIT = 0x80;
-
-/// Returns `true` when `text` contains an embedded NUL byte (`0x00`).
-bool stringContainsNul(string text) {
-	for (i64 i = 0; i < text.length; i += 1) {
-		if (text.byteAt(i) == 0) {
-			return true;
-		}
-	}
-	return false;
-}
 
 /// Quotes one argument using standard Windows `CommandLineToArgvW` / MSVCRT rules, rejecting embedded NUL bytes.
 /// `always` puts quotes even around an argument that needs none.
 public string quoteWinArg(string arg, bool always = false) {
-	if (stringContainsNul(arg)) {
+	if (arg.contains("\0")) {
 		throw InvalidArgumentError("Windows command-line arguments must not contain NUL bytes");
 	}
-	bool needsQuote = always || arg.isEmpty;
-	for (i64 i = 0; i < arg.length; i += 1) {
-		u8 ch = arg.byteAt(i);
-		if (ch == ' ' || ch == '\t' || ch == '"') {
-			needsQuote = true;
-			break;
-		}
-	}
-	if (!needsQuote) {
+	if (!always && !arg.isEmpty && !arg.contains(" ") && !arg.contains("\t") && !arg.contains("\"")) {
 		return arg;
 	}
 	StringBuilder sb = StringBuilder(arg.length + 4);
@@ -75,11 +58,8 @@ public bool isWinBatchFile(string program) {
 /// Quotes one batch file argument. Inside quotes `cmd.exe` still expands `%` and ends the string at `"` or a line
 /// break, so an argument with one of those could run another command: it is an error instead.
 string quoteWinBatchArg(string arg) {
-	for (i64 i = 0; i < arg.length; i += 1) {
-		u8 ch = arg.byteAt(i);
-		if (ch == '"' || ch == '%' || ch == '\r' || ch == '\n') {
-			throw InvalidArgumentError("Windows batch file arguments must not contain '\"', '%' or line breaks");
-		}
+	if (arg.contains("\"") || arg.contains("%") || arg.contains("\r") || arg.contains("\n")) {
+		throw InvalidArgumentError("Windows batch file arguments must not contain '\"', '%' or line breaks");
 	}
 	return quoteWinArg(arg, always = true);
 }
@@ -92,7 +72,7 @@ string quoteWinBatchArg(string arg) {
 /// (`/v:off`), and has the whole command between quotes. `cmd.exe` takes the first and the last quote away when it finds an `&` or
 /// one of its other signs between them, and would then run what follows that sign.
 public string buildWinCommandLine(string program, Vector<string> args) {
-	if (program.isEmpty || program.contains("\"") || stringContainsNul(program)) {
+	if (program.isEmpty || program.contains("\"") || program.contains("\0")) {
 		throw InvalidArgumentError("Windows executable program name must be non-empty and must not contain '\"' or NUL bytes");
 	}
 	bool isBatch = isWinBatchFile(program);
@@ -108,15 +88,9 @@ public string buildWinCommandLine(string program, Vector<string> args) {
 	return isBatch ? f"cmd.exe /e:on /v:off /d /c \"{line}\"" : line;
 }
 
-/// Validates a `KEY=VALUE` environment entry (non-empty key before `'='`, zero embedded NUL bytes).
-void validateWinEnvEntry(string entry) {
-	if (stringContainsNul(entry)) {
-		throw InvalidArgumentError("Windows environment entry must not contain NUL bytes");
-	}
-	i64 eq = entry.indexOf("=");
-	if (eq <= 0) {
-		throw InvalidArgumentError("Windows environment entry must be non-empty 'KEY=VALUE'");
-	}
+/// Whether `entry` is `NAME=value` and has no NUL byte.
+bool isWinEnvEntry(string entry) {
+	return entry.indexOf("=") > 0 && !entry.contains("\0");
 }
 
 /// Uppercases an environment variable name to sort and compare it the way Windows does: one code point at a time, and
@@ -160,38 +134,31 @@ Vector<string> sortWinEnvEntries(Vector<string> entries) {
 public Vector<string> mergeWinEnvList(Vector<string> base, Map<string, string>? overrides) {
 	Vector<string> entries = Vector<string>(base.length);
 	for entry in base {
-		if (entry.indexOf("=") > 0 && !stringContainsNul(entry)) {
+		if (isWinEnvEntry(entry)) {
 			entries.push(entry);
 		}
 	}
 	if (overrides != null) {
-		for name in overrides.keys() {
-			if (name.isEmpty || name.contains("=") || stringContainsNul(name)) {
-				throw InvalidArgumentError("Process environment variable names must be non-empty and must not contain '=' or NUL bytes");
-			}
-			string? value = overrides[name];
-			if (value == null) {
-				continue;
-			}
-			if (stringContainsNul(value)) {
-				throw InvalidArgumentError("Process environment variable values must not contain NUL bytes");
-			}
+		checkChildEnv(overrides);
+		for name, value in overrides {
 			entries.push(f"{name}={value}");
 		}
 	}
 	return sortWinEnvEntries(entries);
 }
 
-/// Validates `KEY=VALUE` entries, sorts them by name without case duplicates, and encodes them as a double-NUL-terminated UTF-16LE `CREATE_UNICODE_ENVIRONMENT` block.
+/// The entries, each of them `NAME=value`, as the block of UTF-16 that `CREATE_UNICODE_ENVIRONMENT` stands for: sorted by name, each
+/// with a NUL after it, and one more NUL at the end.
 public MemoryRange<u8> encodeWinEnvBlock(Vector<string> entries) {
 	for entry in entries {
-		validateWinEnvEntry(entry);
+		if (!isWinEnvEntry(entry)) {
+			throw InvalidArgumentError("an environment entry for Windows must be 'NAME=value' and must not contain a NUL byte");
+		}
 	}
 	ByteWriter buf = ByteWriter();
 	for entry in sortWinEnvEntries(entries) {
-		MemoryRange<u16> wide = utf8ToWideNullTerminated(entry);
-		for (i64 i = 0; i < wide.length; i += 1) {
-			buf.writeU16LE(wide[i]);
+		for unit in utf8ToWideNullTerminated(entry) {
+			buf.writeU16LE(unit);
 		}
 	}
 	if (entries.isEmpty) {
