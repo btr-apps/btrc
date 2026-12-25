@@ -35,18 +35,27 @@ public class RandomSourceError extends CryptoError {
 /// How many bytes a digest of `algo` has.
 @realtime @noThrow public i64 hashDigestSize(HashAlgorithm algo) {
 	switch (algo) {
-		case HashAlgorithm.SHA256, HashAlgorithm.BLAKE2b256:
+		case HashAlgorithm.SHA256, HashAlgorithm.BLAKE2b256, HashAlgorithm.SHA3_256:
 			return 32;
 		case HashAlgorithm.SHA384:
 			return 48;
-		case HashAlgorithm.SHA512, HashAlgorithm.BLAKE2b512:
+		case HashAlgorithm.SHA512, HashAlgorithm.BLAKE2b512, HashAlgorithm.SHA3_512:
 			return 64;
 	}
 }
 
 /// How many bytes `algo` takes in at once, which is what HMAC pads a key to.
 @realtime @noThrow public i64 hashBlockSize(HashAlgorithm algo) {
-	return algo == HashAlgorithm.SHA256 ? 64 : 128;
+	switch (algo) {
+		case HashAlgorithm.SHA256:
+			return 64;
+		case HashAlgorithm.SHA3_256:
+			return 136;
+		case HashAlgorithm.SHA3_512:
+			return 72;
+		default:
+			return 128;
+	}
 }
 
 /// The object identifier of `curve` as text.

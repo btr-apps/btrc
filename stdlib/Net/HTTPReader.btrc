@@ -137,8 +137,18 @@ class HTTPReader {
 	MemoryRange<u8> readChunked(i64 maxBodyBytes, i64 maxTrailerBytes) {
 		ByteWriter body = ByteWriter(HTTP_BODY_INIT_CAPACITY);
 		MemoryRange<u8> lineEnd = MemoryRange.allocate<u8>(2);
+		i64 metaLeft = maxTrailerBytes;
 		while (true) {
-			i64 size = HTTPReader.chunkSize(self.readLine(maxTrailerBytes), maxBodyBytes);
+			string line = self.readLine(maxTrailerBytes);
+			validateHeaderValue(line);
+			i64 extensions = line.indexOf(";");
+			string sizeText = extensions < 0 ? line : HTTPReader.trimEnd(line.slice(0, extensions));
+			i64 extra = (extensions >= 0 ? line.length - extensions : 0) + (sizeText.length > 16 ? sizeText.length - 16 : 0);
+			if (extra > metaLeft) {
+				throw FormatError(f"HTTP chunk extensions exceed {maxTrailerBytes} bytes");
+			}
+			metaLeft -= extra;
+			i64 size = HTTPCodec.parseHexSize(sizeText, maxBodyBytes);
 			if (size == 0) {
 				break;
 			}
@@ -158,17 +168,10 @@ class HTTPReader {
 			if (line.isEmpty) {
 				return body.toMemoryRange();
 			}
-			left = Math.max(left - line.length, 0);
+			left = Math.max(left - line.length - 2, 0);
 			HTTPReader.addHeaderLine(line, trailer);
 		}
 		throw FormatError("unreachable");
-	}
-
-	/// RFC 9112, 7.1: a hexadecimal size, then extensions after a `;`. Blanks may come only before that.
-	private static i64 chunkSize(string line, i64 maxBytes) {
-		validateHeaderValue(line);
-		i64 extensions = line.indexOf(";");
-		return HTTPCodec.parseHexSize(extensions < 0 ? line : HTTPReader.trimEnd(line.slice(0, extensions)), maxBytes);
 	}
 
 	private static bool isBlank(u8 ch) {

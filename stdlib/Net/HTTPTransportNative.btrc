@@ -38,10 +38,11 @@ class PlatformHTTPTransportSession {
 	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
 		var (wireRequest, addedAcceptEncoding) = HTTPFraming.buildWireRequest(method, url, port, body, headers, config);
 		// Whatever can't work with this configuration fails before anything is sent.
+		HTTPLimits limits = config.limits();
 		TLSConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;
 		TCPStream tcp = PlatformHTTPTransportSession.connect(url.host, port, config, deadlineNs);
 		HTTPResponse response = tlsConfig == null ? PlatformHTTPTransportSession.overTCP(tcp, method, wireRequest, config, deadlineNs) : PlatformHTTPTransportSession.overTLS(tcp, tlsConfig, url.host, method, wireRequest, config, deadlineNs);
-		return addedAcceptEncoding ? HTTPFraming.decompressIfEncoded(response, config.maxBodyBytes) : response;
+		return addedAcceptEncoding ? HTTPFraming.decompressIfEncoded(response, limits.maxBodyBytes) : response;
 	}
 
 	private static TCPStream connect(string host, u16 port, HTTPClientConfig config, i64? deadlineNs) {
