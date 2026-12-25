@@ -10,12 +10,24 @@ import sys
 import unittest
 
 from test_build import ROOT, Workspace
+from test_interop_safety import Interop
 from test_language import Case
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
         "i64 grow<U>(U a, i64 left) {\n\tif (left == 0) {\n\t\treturn 0;\n\t}\n"
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
+
+class StructPadding(Interop):
+    @unittest.expectedFailure  # E0144 on the out parameter, as for musl's struct timespec
+    def test_an_unnamed_zero_width_field_can_leave_the_layout_unchanged(self):
+        self.prints(
+            ["7 11"], 'symbols = ["get_pair"]\n[native.bindings.overrides.get_pair.parameters]\narg0 = "out"\n',
+            """typedef long Word;
+struct Pair { Word a; int : 8 * (sizeof(Word) - sizeof(long)); long b; int : 0; };
+static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
+""", 'void main() { Pair pair = get_pair(); Console.print(f"{pair.a} {pair.b}"); }\n')
+
 
 class KnownBugs(Case):
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
