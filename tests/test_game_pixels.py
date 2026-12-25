@@ -19,12 +19,12 @@ IMPORTS = """import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
-import Library.GPU.Commands;
+import Library.GPU.Command;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
@@ -46,7 +46,7 @@ struct Red {
 	public f64 y = 0.0;
 }
 
-Red redOf(GpuTexture t) {
+Red redOf(GPUTexture t) {
 	MemoryRange<u8> px = t.readMipBytes(0, 0);
 	i64 pitch = t.mipRowPitch(0);
 	Red r = Red();
@@ -66,7 +66,7 @@ Red redOf(GpuTexture t) {
 	return r;
 }
 
-bool isRed(GpuTexture t, f32x3? at) {
+bool isRed(GPUTexture t, f32x3? at) {
 	if (at == null || at.x < 0.0 || at.y < 0.0 || at.x >= f32(t.width) || at.y >= f32(t.height)) {
 		return false;
 	}
@@ -81,19 +81,19 @@ f32x2 corner(i32 id) {
 
 /// Draws one red square through `matrix`: `center` plus or minus `half` in x and y.
 Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
-	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
 	try {
 		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			f32x2 c = corner(inp.vertexId) * half;
 			out.position = matrix * f32x4(center.x + c.x, center.y + c.y, center.z, 1.0);
 		});
 		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
-		GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), label = "p"));
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), ShaderModule.fromSoftware("p", GPUShaderStage.Pixel), label = "p"));
 		try {
-			GpuTexture rt = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			GPUTexture rt = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 			try {
-				GpuCommandEncoder enc = dev.createCommandEncoder("square");
+				GPUCommandEncoder enc = dev.createCommandEncoder("square");
 				enc.beginRenderPass(ColorAttachmentDesc(rt.id));
 				enc.setRenderPipeline(pipe.id);
 				enc.draw(6);
@@ -200,19 +200,19 @@ void main() {
 SCENE = IMPORTS + """
 /// A target to draw scenes on, and the pipeline that `place` gives every square.
 class Stage {
-	public GpuDevice dev;
-	public GpuRenderPipeline pipe;
-	public GpuTexture target;
+	public GPUDevice dev;
+	public GPURenderPipeline pipe;
+	public GPUTexture target;
 	public SceneRenderer renderer = SceneRenderer();
 
-	public Stage(GpuDevice dev, GpuRenderPipeline pipe, GpuTexture target) {
+	public Stage(GPUDevice dev, GPURenderPipeline pipe, GPUTexture target) {
 		self.dev = dev;
 		self.pipe = pipe;
 		self.target = target;
 	}
 
-	public GpuCommandBuffer draw(Scene scene, Camera3D cam) {
-		GpuCommandBuffer cmd = self.renderer.buildCommandBuffer(scene, cam, self.dev, self.target);
+	public GPUCommandBuffer draw(Scene scene, Camera3D cam) {
+		GPUCommandBuffer cmd = self.renderer.buildCommandBuffer(scene, cam, self.dev, self.target);
 		self.dev.queue.submit(cmd);
 		return cmd;
 	}
@@ -224,12 +224,12 @@ class Stage {
 
 /// Runs `body` with a software device whose vertex shader places a square with the entity's matrix and the camera's.
 void onStage(Function<void(Stage)> body) {
-	SoftwareGpuBackend sw = SoftwareGpuBackend();
+	SoftwareBackend sw = SoftwareBackend();
 	onDevice(sw, body);
 }
 
-void onDevice(SoftwareGpuBackend sw, Function<void(Stage)> body) {
-	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
+void onDevice(SoftwareBackend sw, Function<void(Stage)> body) {
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
 	try {
 		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			f32x4x4 world = f32x4x4(inp.attribute(0), inp.attribute(1), inp.attribute(2), inp.attribute(3));
@@ -240,9 +240,9 @@ void onDevice(SoftwareGpuBackend sw, Function<void(Stage)> body) {
 		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
 		Vector<VertexBufferLayoutDesc> layouts = [SceneRenderer.instanceLayout()];
 		Vector<VertexAttributeDesc> attributes = SceneRenderer.instanceAttributes(0);
-		GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), vertexLayouts = layouts, vertexAttributes = attributes, label = "p"));
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), ShaderModule.fromSoftware("p", GPUShaderStage.Pixel), vertexLayouts = layouts, vertexAttributes = attributes, label = "p"));
 		try {
-			GpuTexture target = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			GPUTexture target = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 			try {
 				body(Stage(dev, pipe, target));
 			} finally { target.close(); }
@@ -283,7 +283,7 @@ bool showsFar(Stage stage, Camera3D far) { return stage.redAt(far, f32x3(100.0, 
 
 LATE_DEVICE = """
 /// A software device that has finished only the work up to the ticket `done`.
-class LateBackend extends SoftwareGpuBackend {
+class LateBackend extends SoftwareBackend {
 	public i64 done = 0;
 
 	public LateBackend() { super(); }
@@ -303,7 +303,7 @@ void check(Stage stage) {
 	Handle<Entity> middle = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Handle<Entity> right = place(scene, stage, f32x3(2.0, 0.0, 0.0));
 
-	GpuCommandBuffer cmd = stage.draw(scene, cam);
+	GPUCommandBuffer cmd = stage.draw(scene, cam);
 	Console.print(f"three apart: {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))} gap {stage.redAt(cam, f32x3(1.0, 0.0, 0.0))} draws {cmd.counts.draws}");
 
 	scene.setVisible(middle, false);
@@ -342,7 +342,7 @@ void check(Stage stage) {
 	scene.setParent(child, parent);
 	place(scene, stage, f32x3(2.0, -2.0, 0.0), 3, 5);
 
-	GpuCommandBuffer cmd = stage.draw(scene, cam);
+	GPUCommandBuffer cmd = stage.draw(scene, cam);
 	Console.print(f"bar stands up: {stage.redAt(cam, f32x3(-2.0, 1.3, 0.0))} {stage.redAt(cam, f32x3(-2.0, -1.3, 0.0))} not across {stage.redAt(cam, f32x3(-1.0, 0.0, 0.0))}");
 	Console.print(f"child follows: {stage.redAt(cam, f32x3(2.0, 2.0, 0.0))} not at its own place {stage.redAt(cam, f32x3(0.0, 1.0, 0.0))}");
 	Console.print(f"triangle: {stage.redAt(cam, f32x3(2.3, -2.3, 0.0))} its missing half {stage.redAt(cam, f32x3(1.7, -1.7, 0.0))} draws {cmd.counts.draws}");
@@ -366,8 +366,8 @@ void check(Stage stage) {
 	Camera3D far = front();
 	far.lookAt(f32x3(100.0, 2.0, 8.0), f32x3(100.0, 2.0, 0.0));
 	for (i64 frame = 0; frame < 6; frame += 1) {
-		GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
-		GpuCommandBuffer second = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+		GPUCommandBuffer first = stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
+		GPUCommandBuffer second = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
 		stage.dev.queue.submit(first);
 		bool nearSquare = stage.redAt(near, f32x3(0.0, 0.0, 0.0)) && !stage.redAt(near, f32x3(0.0, -2.0, 0.0));
 		stage.dev.queue.submit(second);
@@ -406,7 +406,7 @@ void check(Stage stage) {
 	Console.print(f"finished frames share buffers: {stage.renderer.instanceBufferCount}");
 
 	// Views that nobody has submitted yet keep their buffers, as those do that the GPU is still drawing.
-	Vector<GpuCommandBuffer> waiting = Vector<GpuCommandBuffer>();
+	Vector<GPUCommandBuffer> waiting = Vector<GPUCommandBuffer>();
 	for (i64 i = 0; i < 3; i += 1) {
 		scene.setPosition(moving, f32x3(f32(i) * 0.1, 3.0, 0.0));
 		waiting.push(stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target));
@@ -432,19 +432,19 @@ void check(Stage stage) {
 	place(scene, stage, f32x3(100.0, 0.0, 0.0));
 	Camera3D near = nearView();
 	Camera3D far = farView();
-	GpuCommandBuffer other = stage.dev.createCommandEncoder("unrelated").finish();
+	GPUCommandBuffer other = stage.dev.createCommandEncoder("unrelated").finish();
 
-	GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
+	GPUCommandBuffer first = stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
 	stage.dev.queue.submit(other);
-	GpuCommandBuffer second = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+	GPUCommandBuffer second = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
 	stage.dev.queue.submit(first);
 	Console.print(f"something else submitted: {first !== second} {showsNear(stage, near)}");
 	stage.dev.queue.submit(second);
 	Console.print(f"then the second view: {showsFar(stage, far)}");
 
 	// The same view again is the same command buffer, which has been submitted before.
-	GpuCommandBuffer again = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
-	GpuCommandBuffer twice = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+	GPUCommandBuffer again = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+	GPUCommandBuffer twice = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
 	stage.dev.queue.submit(again);
 	stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
 	stage.dev.queue.submit(twice);
@@ -471,14 +471,14 @@ void check(LateBackend late, Stage stage) {
 		views.push(view);
 	}
 	SceneRenderer renderer = stage.renderer;
-	Vector<GpuCommandBuffer> kept = Vector<GpuCommandBuffer>();
+	Vector<GPUCommandBuffer> kept = Vector<GPUCommandBuffer>();
 	kept.push(renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target));
 	kept.push(renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target));
 	i64 one = stage.dev.queue.submit(kept[0]);
 	i64 two = stage.dev.queue.submit(kept[1]);
 	Console.print(f"an unchanged view is one command buffer {kept[0] === kept[1]}, with the tickets {one} and {two}");
 	late.done = two;
-	Vector<GpuCommandBuffer> others = Vector<GpuCommandBuffer>();
+	Vector<GPUCommandBuffer> others = Vector<GPUCommandBuffer>();
 	others.push(renderer.buildCommandBuffer(scene, views[1], stage.dev, stage.target));
 	bool whileKept = renderer.commandBufferCount == 1;
 
@@ -516,7 +516,7 @@ void check(Stage stage) {
 		view.lookAt(f32x3(x, f32(i % 3), 8.0), f32x3(x, f32(i % 3), 0.0));
 		views.push(view);
 	}
-	Vector<GpuCommandBuffer> built = Vector<GpuCommandBuffer>();
+	Vector<GPUCommandBuffer> built = Vector<GPUCommandBuffer>();
 	for view in views {
 		built.push(stage.renderer.buildCommandBuffer(scene, view, stage.dev, stage.target));
 	}
@@ -532,7 +532,7 @@ void check(Stage stage) {
 
 	built.clear();
 	Camera3D cam = views[0];
-	Vector<GpuCommandBuffer> kept = Vector<GpuCommandBuffer>();
+	Vector<GPUCommandBuffer> kept = Vector<GPUCommandBuffer>();
 	try {
 		while (true) {
 			cam.lookAt(f32x3(0.0, 0.0, f32(8.0) + f32(kept.length) * f32(0.01)), f32x3(0.0, 0.0, 0.0));
@@ -566,10 +566,10 @@ void check(Stage stage) {
 	Scene scene = Scene();
 	place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
-	GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
-	GpuDevice other = GpuDevice.createSoftware();
+	GPUCommandBuffer first = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+	GPUDevice other = GPUDevice.createSoftware();
 	try {
-		GpuTexture target = other.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+		GPUTexture target = other.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
 		try {
 			stage.renderer.buildCommandBuffer(scene, cam, other, target);
 		} finally { target.close(); }
@@ -593,7 +593,7 @@ i64 allocations(Stage stage, Scene scene, Camera3D cam, Handle<Entity> moving, i
 		cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(f32(i % 24) * f32(0.4) - f32(4.0), 0.0, 0.0));
 		scene.setPosition(moving, f32x3(f32(i % 7), 3.0, 0.0));
 		i64 before = Runtime.allocationCount();
-		GpuCommandBuffer cmd = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+		GPUCommandBuffer cmd = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
 		most = Math.max(most, Runtime.allocationCount() - before);
 		if (submits) {
 			stage.dev.queue.submit(cmd);

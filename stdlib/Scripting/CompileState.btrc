@@ -1,6 +1,6 @@
 //! CompileState: where the compiler is in a script, and the functions that it is making.
 
-import Library.Scripting.{Bytecode, Error, Lexer, OpcodeTable, TokenTable, Usage, Value};
+import Library.Scripting.{Bytecode, Error, Lexer, Opcode, TokenTable, Usage, Value};
 
 const i64 MAX_COMPILER_NESTING = 64;
 
@@ -72,7 +72,7 @@ class ScriptCompileState {
 
 	// Tokens.
 
-	/// The token `offset` after the next one, or the last one, which is `Eof`.
+	/// The token `offset` after the next one, or the last one, which is `EOF`.
 	ScriptToken peek(i64 offset = 0) {
 		return self.tokens[Math.min(self.pos + offset, self.tokens.length - 1)];
 	}

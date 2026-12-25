@@ -2,7 +2,7 @@
 
 import Library.Net.HostLookup;
 import Library.Net.RawWinNet;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
 
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
@@ -115,7 +115,7 @@ class PlatformRawSocket {
 		self.wsaActive = wsaActive;
 	}
 
-	private @noThrow void releaseWsa() {
+	private @noThrow void releaseWSA() {
 		if (self.wsaActive) {
 			self.wsaActive = false;
 			try {
@@ -128,7 +128,7 @@ class PlatformRawSocket {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.sock.close();
-			self.releaseWsa();
+			self.releaseWSA();
 		}
 	}
 
@@ -451,7 +451,7 @@ class PlatformRawSocket {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.sock.close();
-			self.releaseWsa();
+			self.releaseWSA();
 		}
 	}
 }

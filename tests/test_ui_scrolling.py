@@ -22,9 +22,9 @@ import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
 /// The first and the last line that are shown whole.
-string seen(UiSession session, View log) {
+string seen(UISession session, View log) {
 	session.sync();
-	UiInspectNode? view = session.inspectNode(log.handle);
+	UIInspectNode? view = session.inspectNode(log.handle);
 	if (view == null) {
 		return "no view";
 	}
@@ -56,7 +56,7 @@ void write(StateRing<string> lines, i64 first, i64 end) {
 }
 
 void main() {
-	UiSession session = UiSession.headless(640, 200, 120.0);
+	UISession session = UISession.headless(640, 200, 120.0);
 	try {
 		StateRing<string> lines = StateRing<string>(64);
 		State<bool> follows = State(true);
@@ -65,7 +65,7 @@ void main() {
 		session.sync();
 		write(lines, 0, 50);
 		Console.print(f"at the end: {seen(session, log)}");
-		session.dispatchEvent(UiSyntheticEvent.Scroll(log.handle, 0.0, -400.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(log.handle, 0.0, -400.0));
 		Console.print(f"scrolled back: {seen(session, log)}");
 		write(lines, 50, 51);
 		Console.print(f"one more line: {seen(session, log)}");
@@ -73,10 +73,10 @@ void main() {
 		Console.print(f"after the oldest are gone: {seen(session, log)}");
 		write(lines, 81, 111);
 		Console.print(f"after these are gone too: {seen(session, log)}");
-		session.dispatchEvent(UiSyntheticEvent.Scroll(log.handle, 0.0, 100000.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(log.handle, 0.0, 100000.0));
 		write(lines, 111, 112);
 		Console.print(f"back at the end: {seen(session, log)}");
-		session.dispatchEvent(UiSyntheticEvent.Resize(640.0, 100.0));
+		session.dispatchEvent(UISyntheticEvent.Resize(640.0, 100.0));
 		session.sync();
 		write(lines, 112, 113);
 		Console.print(f"in a smaller window: {seen(session, log)}");
@@ -96,21 +96,21 @@ import Library.Core.Reactive.{Filtered, Outline, Selection, StateList, StateRing
 import Library.Testing.Measure;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
 /// Scrolls a view from its start to its end and back in `frames` frames each way, and prints how many of them allocated.
 /// The first `uncounted` of them may allocate.
-void scrollThrough(string name, UiSession session, View shown, bool sideways, f64 length, i64 frames, i64 uncounted = 0) {
+void scrollThrough(string name, UISession session, View shown, bool sideways, f64 length, i64 frames, i64 uncounted = 0) {
 	UI.window("Songs", 320, 200).body(shown).mount(session.host);
 	FrameBuffer frame = FrameBuffer();
 	session.sync();
 	session.captureFrame(frame);
 	Handle<View> view = shown.handle;
 	f64 step = length / f64(frames);
-	UiSyntheticEvent on = UiSyntheticEvent.Scroll(view, sideways ? step : 0.0, sideways ? 0.0 : step);
-	UiSyntheticEvent back = UiSyntheticEvent.Scroll(view, sideways ? -step : 0.0, sideways ? 0.0 : -step);
+	UISyntheticEvent on = UISyntheticEvent.Scroll(view, sideways ? step : 0.0, sideways ? 0.0 : step);
+	UISyntheticEvent back = UISyntheticEvent.Scroll(view, sideways ? -step : 0.0, sideways ? 0.0 : -step);
 	i64 moved = 0;
 	i64 allocating = 0;
 	i64 most = 0;
@@ -134,7 +134,7 @@ i32 main(Vector<string> args) {
 	for (i64 i = 0; i < rows; i += 1) {
 		songs.push(f"Song {i}");
 	}
-	UiSession session = UiSession.headless(320, 200, 120.0);
+	UISession session = UISession.headless(320, 200, 120.0);
 	try {
 		StateList<string> list = StateList<string>(songs);
 		Function<View(Item<string>)> cell = (song) => UI.label(song.value);
@@ -186,14 +186,14 @@ class Scrolling(Programs):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
 
-Handle<View> inside(UiSession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
+Handle<View> inside(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(kind, tag);
 	session.tree.setPreferredSize(made, width, height);
 	session.host.appendChild(parent, made);
 	return made;
 }
 
-Handle<View> scroller(UiSession session, Handle<View> parent, string tag, ViewportMode mode, f64 content) {
+Handle<View> scroller(UISession session, Handle<View> parent, string tag, ViewportMode mode, f64 content) {
 	Handle<View> made = inside(session, parent, ControlKind.Viewport, tag, 200.0, 100.0);
 	bool sideways = mode == ViewportMode.ScrollX;
 	session.tree.setMaxSize(made, 200.0, 100.0);
@@ -203,12 +203,12 @@ Handle<View> scroller(UiSession session, Handle<View> parent, string tag, Viewpo
 	return made;
 }
 
-void scroll(UiSession session, string name, Handle<View> node, f64 x, f64 y) {
-	Console.print(f"{name}: {session.dispatchEvent(UiSyntheticEvent.Scroll(node, x, y))}");
+void scroll(UISession session, string name, Handle<View> node, f64 x, f64 y) {
+	Console.print(f"{name}: {session.dispatchEvent(UISyntheticEvent.Scroll(node, x, y))}");
 }
 
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		Handle<View> page = scroller(session, root, "page", ViewportMode.ScrollY, 1000.0);
@@ -248,7 +248,7 @@ void main() {
 import Library.UI.Virtual.ViewportMode;
 
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		Handle<View> view = session.host.createNode(ControlKind.Viewport, "view");
 		session.tree.setPreferredSize(view, 200.0, 100.0);
@@ -263,7 +263,7 @@ void main() {
 		for zoom in zooms {
 			session.tree.setViewportCamera(view, 0.0, 0.0, zoom);
 			for y in ways {
-				bool taken = session.dispatchEvent(UiSyntheticEvent.Scroll(view, 0.0, y));
+				bool taken = session.dispatchEvent(UISyntheticEvent.Scroll(view, 0.0, y));
 				Console.print(f"zoom {zoom}, by {y}: {taken}, at {session.tree.viewportScrollYOf(view)}");
 			}
 		}
@@ -315,7 +315,7 @@ string seen(ControlHost host, View list) {
 
 void main() {
 	for (i64 way = 0; way < 4; way += 1) {
-		UiSession session = UiSession.headless(200, 100, 120.0);
+		UISession session = UISession.headless(200, 100, 120.0);
 		try {
 			ControlHost host = session.host;
 			Rows rows = Rows();
@@ -358,7 +358,7 @@ void main() {
     def test_a_node_has_no_rect_before_it_is_laid_out(self):
         self.assertEqual(self.lines(WINDOW + """
 void main() {
-	UiSession session = UiSession.headless(320, 200, 120.0);
+	UISession session = UISession.headless(320, 200, 120.0);
 	try {
 		Handle<View> root = window(session, 320.0, 200.0);
 		Handle<View> gone = button(session, root, "gone");
@@ -408,8 +408,8 @@ import Library.UI.View.UI;
 import Library.UI.View.View;
 
 /// The most that one of `frames` scrolls by `step` allocates.
-i64 most(UiSession session, Handle<View> view, f64 step, i64 frames) {
-	UiSyntheticEvent on = UiSyntheticEvent.Scroll(view, 0.0, step);
+i64 most(UISession session, Handle<View> view, f64 step, i64 frames) {
+	UISyntheticEvent on = UISyntheticEvent.Scroll(view, 0.0, step);
 	i64 found = 0;
 	for (i64 i = 0; i < frames; i += 1) {
 		i64 before = Measure.allocations();
@@ -427,7 +427,7 @@ void main() {
 		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
 		try {
 			backend.attachWindow(win);
-			UiSession session = UiSession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
+			UISession session = UISession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
 			try {
 				backend.attachHost(session.host);
 				Handle<View> root = session.host.createNode(ControlKind.Window, "window");

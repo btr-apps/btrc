@@ -2,16 +2,16 @@
 //!
 //! A description is a plain value. It's made in one call that names what differs from the defaults:
 //!
-//!     RenderPipelineDesc(vertexShader, pixelShader, depthStencil = DepthStencilState(GpuFormat.D32Float), sampleCount = 4)
+//!     RenderPipelineDesc(vertexShader, pixelShader, depthStencil = DepthStencilState(GPUFormat.D32Float), sampleCount = 4)
 //!
 //! Its rules are checked once, when the device makes something from it: those of a pipeline in PipelineCheck, and the
 //! others in DescriptionCheck.
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameStream;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
@@ -50,8 +50,8 @@ public struct RenderPipelineDesc {
 	public const DepthStencilState? depthStencil = null;
 	public const Vector<VertexBufferLayoutDesc> vertexLayouts = [];
 	public const Vector<VertexAttributeDesc> vertexAttributes = [];
-	public const GpuTopology topology = GpuTopology.TriangleList;
-	public const GpuCullMode cullMode = GpuCullMode.None;
+	public const GPUTopology topology = GPUTopology.TriangleList;
+	public const GPUCullMode cullMode = GPUCullMode.None;
 	public const FrontFaceWinding frontFace = FrontFaceWinding.CounterClockwise;
 	/// 1, 2, 4 or 8, as in the attachments of the pass.
 	public const i32 sampleCount = 1;
@@ -63,29 +63,29 @@ public struct RenderPipelineDesc {
 /// How a shader reads a texture between its texels, outside of it, and between its mip levels. An anisotropy above 1
 /// needs linear filters, and the largest is 16. With `compareOp` the shader compares depths.
 public struct SamplerDesc {
-	public const GpuFilterMode minFilter = GpuFilterMode.Linear;
-	public const GpuFilterMode magFilter = GpuFilterMode.Linear;
-	public const GpuFilterMode mipFilter = GpuFilterMode.Linear;
-	public const GpuAddressMode addressU = GpuAddressMode.ClampToEdge;
-	public const GpuAddressMode addressV = GpuAddressMode.ClampToEdge;
-	public const GpuAddressMode addressW = GpuAddressMode.ClampToEdge;
+	public const GPUFilterMode minFilter = GPUFilterMode.Linear;
+	public const GPUFilterMode magFilter = GPUFilterMode.Linear;
+	public const GPUFilterMode mipFilter = GPUFilterMode.Linear;
+	public const GPUAddressMode addressU = GPUAddressMode.ClampToEdge;
+	public const GPUAddressMode addressV = GPUAddressMode.ClampToEdge;
+	public const GPUAddressMode addressW = GPUAddressMode.ClampToEdge;
 	public const i32 maxAnisotropy = 1;
-	public const GpuCompareOp? compareOp = null;
+	public const GPUCompareOp? compareOp = null;
 	public const string label = "";
 	public const f32 lodMinClamp = 0.0;
 	public const f32 lodMaxClamp = DEFAULT_SAMPLER_LOD_MAX;
-	public const GpuBorderColor borderColor = GpuBorderColor.TransparentBlack;
+	public const GPUBorderColor borderColor = GPUBorderColor.TransparentBlack;
 }
 
-/// What an `IGpuSwapchain` should be like. The rate of its frames is that of the window's display.
+/// What an `IGPUSwapchain` should be like. The rate of its frames is that of the window's display.
 public struct SwapchainDesc {
 	public const i32 width;
 	public const i32 height;
-	public const GpuFormat format = GpuFormat.BGRA8Unorm;
+	public const GPUFormat format = GPUFormat.BGRA8Unorm;
 	/// 2 or 3.
 	public const i32 bufferCount = 3;
-	public const GpuPresentMode presentMode = GpuPresentMode.Fifo;
-	public const GpuColorSpace colorSpace = GpuColorSpace.Srgb;
+	public const GPUPresentMode presentMode = GPUPresentMode.FIFO;
+	public const GPUColorSpace colorSpace = GPUColorSpace.SRGB;
 	/// Whether the images are only drawn to, and never read or copied.
 	public const bool framebufferOnly = false;
 	public const bool opaque = true;
@@ -97,29 +97,29 @@ public struct SwapchainFrame {
 	public const i64 frameIndex;
 	/// Which of the swapchain's images it is.
 	public const i32 slotIndex;
-	public const Handle<GpuTexture> textureId;
+	public const Handle<GPUTexture> textureId;
 	public const i32 width;
 	public const i32 height;
-	public const GpuFormat format;
+	public const GPUFormat format;
 	public const i64 acquireNs;
 }
 
 /// The images that a window shows, one after the other, at the pace of its display.
-public interface IGpuSwapchain {
+public interface IGPUSwapchain {
 	@realtime @range(min = 1) i32 width { get; }
 	@realtime @range(min = 1) i32 height { get; }
-	@realtime GpuFormat format { get; }
+	@realtime GPUFormat format { get; }
 	/// How often the window's display refreshes per second, such as 59.94 or 120. It is null without a window, and with
 	/// Vulkan, which can't tell. A program that knows better sets `frameStream.displayRateHz`.
 	@realtime f64? refreshRateHz { get; }
 	@realtime @range(min = 2) i32 bufferCount { get; }
-	@realtime GpuPresentMode presentMode { get; }
-	@realtime GpuColorSpace colorSpace { get; }
+	@realtime GPUPresentMode presentMode { get; }
+	@realtime GPUColorSpace colorSpace { get; }
 	@realtime bool isClosed { get; }
 	@realtime FrameStream frameStream { get; }
 
 	/// Acquires the next frame without allocating, or `null` if all of them are busy. `completedFence` is what
-	/// `GpuQueue.poll` returned. Whoever acquires a frame presents it or gives it back with `cancel`: `GpuQueue.drawFrame`
+	/// `GPUQueue.poll` returned. Whoever acquires a frame presents it or gives it back with `cancel`: `GPUQueue.drawFrame`
 	/// does all of it, also when the drawing throws.
 	SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null);
 

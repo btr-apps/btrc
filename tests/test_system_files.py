@@ -66,7 +66,7 @@ void run(string command, string a, string b) {
 	} else if (command == "readPeak") {
 		i64 before = ProcessMetrics.sample().rssBytes;
 		i64 length = File.readBytes(a).length;
-		Console.print(f"{length} {ProcessMetrics.sample().peakRssBytes - before}");
+		Console.print(f"{length} {ProcessMetrics.sample().peakRSSBytes - before}");
 	} else if (command == "hardLink") {
 		File.hardLink(a, b);
 	} else if (command == "createAll") {

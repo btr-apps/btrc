@@ -72,17 +72,17 @@ class HardwareCodeTests(unittest.TestCase):
         axes = _numbers("RawInput", "1 2 3 4 5 6", " ".join(generic + name for name in "X Y RX RY Z RZ".split()))
         pages = {"GENERIC": "GenericDesktop", "SIMULATION": "Simulation", "KEYBOARD": "Keyboard", "LED": "Led", "BUTTON": "Button",
                  "CONSUMER": "Consumer", "DIGITIZER": "Digitizer"}
-        out = _run_prog("import Library.Hardware.HidTables;\nvoid main() {\n" + "".join(
-            f"\tConsole.print(u16(HidUsagePage.{name}));\n" for name in pages.values()) + "}\n")
+        out = _run_prog("import Library.Hardware.HIDTables;\nimport Library.Hardware.HID;\nvoid main() {\n" + "".join(
+            f"\tConsole.print(u16(HIDUsagePage.{name}));\n" for name in pages.values()) + "}\n")
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(native_sdks.wrong_numbers(
                 native_sdks.windows(self), ["windows.h", "hidusage.h"],
                 axes + list(zip((page + name for name in pages), map(int, out), strict=True)), Path(td)), "")
 
     def test_usb_classes(self):
-        classes = {"AUDIO": "Audio", "COMM": "Cdc", "HID": "Hid", "MASS_STORAGE": "MassStorage", "VIDEO": "Video", "VENDOR_SPEC": "VendorSpecific"}
-        out = _run_prog("import Library.Hardware.UsbTables;\nvoid main() {\n" + "".join(
-            f"\tConsole.print(u8(UsbClassCode.{name}));\n" for name in classes.values()) + "}\n")
+        classes = {"AUDIO": "Audio", "COMM": "CDC", "HID": "HID", "MASS_STORAGE": "MassStorage", "VIDEO": "Video", "VENDOR_SPEC": "VendorSpecific"}
+        out = _run_prog("import Library.Hardware.USB;\nvoid main() {\n" + "".join(
+            f"\tConsole.print(u8(USBClassCode.{name}));\n" for name in classes.values()) + "}\n")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             self.assertEqual(native_sdks.wrong_numbers(

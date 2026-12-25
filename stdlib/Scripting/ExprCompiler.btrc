@@ -1,7 +1,7 @@
 //! ExprCompiler: the expressions of a script.
 
 import Library.Core.Bytes.ASCII;
-import Library.Scripting.{Bytecode, CompileState, Lexer, OpcodeTable, TokenTable, Usage, Value};
+import Library.Scripting.{Bytecode, CompileState, Lexer, Opcode, TokenTable, Usage, Value};
 
 /// Compiles expressions by how strongly their operators bind, which `operatorOf` says.
 abstract class ScriptExprCompiler extends ScriptCompileState {

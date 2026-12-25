@@ -1,7 +1,7 @@
 //! AudioDevice: a sound card, a pair of headphones or a microphone, and what it offers.
 
 /// The system library a backend talks to. `Virtual` devices exist only in memory.
-public enum AudioBackendKind : u8 { CoreAudio = 0, PipeWire = 1, Alsa = 2, Wasapi = 3, AAudio = 4, WebAudio = 5, Virtual = 6 }
+public enum AudioBackendKind : u8 { CoreAudio = 0, PipeWire = 1, ALSA = 2, Wasapi = 3, AAudio = 4, WebAudio = 5, Virtual = 6 }
 
 /// Thrown when this system can't do what was asked of its audio devices.
 public class AudioUnsupportedError extends StateError {

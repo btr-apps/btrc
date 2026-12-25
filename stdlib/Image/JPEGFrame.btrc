@@ -1,0 +1,150 @@
+//! JPEGFrame: the size of a JPEG's image, its components, and the coefficients of their blocks.
+
+import Library.Image.JPEGMarkers;
+
+/// One component of the image, such as its luminance.
+class JPEGComponent {
+	u8 id;
+	/// Its place among the components.
+	i64 index = 0;
+	/// How many blocks an MCU (minimum coded unit) has of it on each side.
+	i64 hSamp;
+	i64 vSamp;
+	u8 quantId;
+	/// The quantization table that was there when the first scan of the component began.
+	MemoryRange<i32>? quant = null;
+	/// How many blocks a row of MCUs has of it, and how many it needs itself on each side.
+	i64 blocksPerRow = 0;
+	i64 ownBlocksPerRow = 0;
+	i64 ownBlockRows = 0;
+
+	JPEGComponent(u8 id, i64 hSamp, i64 vSamp, u8 quantId) {
+		self.id = id;
+		self.hSamp = hSamp;
+		self.vSamp = vSamp;
+		self.quantId = quantId;
+	}
+}
+
+/// The image of a JPEG, as its frame header describes it.
+class JPEGFrame {
+	i64 width;
+	i64 height;
+	/// The most blocks that an MCU has of a component on each side.
+	i64 maxH = 1;
+	i64 maxV = 1;
+	i64 mcuColumns = 0;
+	i64 mcuRows = 0;
+	i64 blockCount = 0;
+	Vector<JPEGComponent> components;
+
+	JPEGFrame(i64 width, i64 height, Vector<JPEGComponent> components) {
+		self.width = width;
+		self.height = height;
+		self.components = components;
+		for (i64 i = 0; i < components.length; i += 1) {
+			JPEGComponent component = components[i];
+			component.index = i;
+			self.maxH = Math.max(self.maxH, component.hSamp);
+			self.maxV = Math.max(self.maxV, component.vSamp);
+		}
+		self.mcuColumns = JPEGFrame.unitsFor(width, self.maxH * JPEG_BLOCK_DIM);
+		self.mcuRows = JPEGFrame.unitsFor(height, self.maxV * JPEG_BLOCK_DIM);
+		for component in components {
+			component.blocksPerRow = self.mcuColumns * component.hSamp;
+			component.ownBlocksPerRow = JPEGFrame.unitsFor(width * component.hSamp, self.maxH * JPEG_BLOCK_DIM);
+			component.ownBlockRows = JPEGFrame.unitsFor(height * component.vSamp, self.maxV * JPEG_BLOCK_DIM);
+			self.blockCount += component.blocksPerRow * component.vSamp * self.mcuRows;
+		}
+	}
+
+	/// How many units of `size` it takes to cover `length`.
+	@inline @noThrow static i64 unitsFor(i64 length, i64 size) {
+		return size <= 0 ? 0 : ((length + size - 1) / size);
+	}
+}
+
+/// The coefficients of the blocks in some rows of MCUs, 64 of each block in natural order.
+class JPEGBlocks {
+	/// Those of each component.
+	Vector<MemoryRange<i16>> coeffs = Vector<MemoryRange<i16>>();
+	/// Which of them aren't 0, for each block of each component: bit `n` stands for the one at place `n` in zigzag order. The
+	/// first one isn't in there.
+	Vector<MemoryRange<u64>> used = Vector<MemoryRange<u64>>();
+	/// The first of the rows.
+	i64 firstRow = 0;
+
+	/// Room for `rows` rows.
+	JPEGBlocks(JPEGFrame frame, i64 rows) {
+		for component in frame.components {
+			i64 count = component.blocksPerRow * component.vSamp * rows;
+			self.coeffs.push(MemoryRange.allocate<i16>(count * JPEG_BLOCK_SIZE));
+			self.used.push(MemoryRange.allocate<u64>(count));
+		}
+	}
+
+	/// How many bytes the coefficients of a whole image take.
+	static i64 bytesFor(JPEGFrame frame) {
+		return frame.blockCount * (JPEG_BLOCK_SIZE * 2 + 8);
+	}
+
+	/// Makes the room that of the rows from `row` on, without coefficients.
+	@send void clearFor(i64 row) {
+		self.firstRow = row;
+		for part in self.coeffs {
+			part.fill(0);
+		}
+		for part in self.used {
+			part.fill(0);
+		}
+	}
+
+	/// Makes the room that of the row before `row`, which `before` has the coefficients of, and of the rows from `row` on,
+	/// without coefficients. `before` can be this object.
+	@send void goOn(JPEGFrame frame, i64 row, JPEGBlocks? before) {
+		if (before == null) {
+			self.clearFor(row);
+			return;
+		}
+		i64 place = row - 1 - before.firstRow;
+		for component in frame.components {
+			i64 count = component.blocksPerRow * component.vSamp;
+			i64 size = count * JPEG_BLOCK_SIZE;
+			MemoryRange<i16> part = self.coeffs[component.index];
+			part.copyRange(0, before.coeffs[component.index], place * size, size);
+			part.sliceFrom(size).fill(0);
+			MemoryRange<u64> used = self.used[component.index];
+			used.copyRange(0, before.used[component.index], place * count, count);
+			used.sliceFrom(count).fill(0);
+		}
+		self.firstRow = row - 1;
+	}
+}
+
+/// Which coefficients of an image all of its scans so far have given, and how exactly.
+struct JPEGProgress {
+	const JPEGFrame frame;
+	/// For each coefficient of each component in zigzag order, how many of its low bits are missing.
+	const MemoryRange<u8> missing;
+
+	JPEGProgress(JPEGFrame frame) {
+		self.frame = frame;
+		self.missing = MemoryRange.allocate<u8>(frame.components.length * JPEG_BLOCK_SIZE);
+		self.missing.fill(255);
+	}
+
+	/// Notes what a scan of `component` gives: the coefficients `first` to `last` up to the `shift` lowest bits.
+	void add(JPEGComponent component, i64 first, i64 last, u8 shift) {
+		self.missing.fillRange(shift, component.index * JPEG_BLOCK_SIZE + first, last - first + 1);
+	}
+
+	/// Whether nothing is missing of the first `count` coefficients of `component`.
+	bool isComplete(JPEGComponent component, i64 count) {
+		for (i64 i = 0; i < count; i += 1) {
+			if (self.missing[component.index * JPEG_BLOCK_SIZE + i] != 0) {
+				return false;
+			}
+		}
+		return true;
+	}
+}

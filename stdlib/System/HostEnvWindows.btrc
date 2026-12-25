@@ -29,7 +29,7 @@ string? lookupHostEnv(string name) {
 			throw PlatformError("GetEnvironmentVariableW", err, name);
 		}
 		if (written < cap) {
-			return wideToUtf8(buf.sliceTo(written));
+			return wideToUTF8(buf.sliceTo(written));
 		}
 		// The value did not fit: `written` is the size it needs, and another thread may change it before the next call.
 		cap = written + 1;
@@ -54,7 +54,7 @@ Vector<string> readHostEnvironment() {
 		MemoryRange<u16> entry = block.readWideStringAt(0, I32_MAX);
 		i64 next = 0;
 		while (!entry.isEmpty) {
-			string text = wideToUtf8(entry);
+			string text = wideToUTF8(entry);
 			// Windows keeps the current folder of each drive there too, as `=C:=C:\Users`.
 			if (text.indexOf("=") > 0) {
 				found.push(text);
@@ -74,7 +74,7 @@ string hostMachineName() {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
 		try {
 			u32 written = GetComputerNameW(buf);
-			return wideToUtf8(buf.sliceTo(Math.min(i64(written), buf.length)));
+			return wideToUTF8(buf.sliceTo(Math.min(i64(written), buf.length)));
 		} catch (PlatformError e) {
 			if (e.code == i32(ERROR_BUFFER_OVERFLOW())) {
 				cap *= 2;

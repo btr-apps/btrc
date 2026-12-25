@@ -22,36 +22,36 @@ public struct Look {
 }
 
 @gpu(compute) public void brighten(ReadBuffer<f32x4> input, WriteBuffer<f32x4> output, u32 count, Look look) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	if (i < count) {
 		output[i] = input[i] * look.gain + f32x4(look.lift.x, look.lift.y, 0.0, 0.0);
 	}
 }
 
 u32 place(u32 width) {
-	return Gpu.globalId().y * width + Gpu.globalId().x;
+	return GPU.globalId().y * width + GPU.globalId().x;
 }
 
 const u32 TILE = 8;
 
 /// Where each place is, in a grid of `width` by `height`.
 @gpu(compute, workgroup = [TILE * 2, TILE, 1]) public void grid(ReadWriteBuffer<u32x4> output, u32 width, u32 height) {
-	u32x3 at = Gpu.globalId();
+	u32x3 at = GPU.globalId();
 	if (at.x >= width || at.y >= height) {
 		return;
 	}
-	output[place(width)] = u32x4(at.x, at.y, Gpu.localId().x, Gpu.workgroupId().x);
+	output[place(width)] = u32x4(at.x, at.y, GPU.localId().x, GPU.workgroupId().x);
 	output[place(width)].x = at.x + 1;
 }
 
 @gpu(compute) public void past(ReadBuffer<f32> input, ReadWriteBuffer<f32> output) {
-	output[Gpu.globalId().x] = input[Gpu.globalId().x + 1];
+	output[GPU.globalId().x] = input[GPU.globalId().x + 1];
 }
 
 /// Four numbers of a picture: a texel, a filtered place between two, the size of level 1, and a texel of a layer.
 @gpu(compute) public void looks(Texture2D<f32> picture, Sampler smooth, Texture2DArray<u32> numbers,
 	WriteBuffer<f32x4> output) {
-	if (Gpu.globalId().x > 0) {
+	if (GPU.globalId().x > 0) {
 		return;
 	}
 	output[0] = load(picture, u32x2(1, 0), 0);
@@ -66,15 +66,15 @@ const u32 TILE = 8;
 MAIN = """
 import Library.GPU.ComputeKernels;
 @NATIVE@import Library.GPU.{CommandEncoder, Device, Queue, ShaderCalls, SoftwareBackend};
-import Library.GPU.{Formats, PipelineState, Resources};
+import Library.GPU.{Format, ResourceTable, Settings};
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
 import Cpu.Kernels;
 
 const u32 USAGE = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
 
-void run(GpuDevice device, ShaderCalls shaders, GpuCall call, i32 width, i32 height = 1) {
-	GpuCommandEncoder encoder = device.createCommandEncoder();
+void run(GPUDevice device, ShaderCalls shaders, GPUCall call, i32 width, i32 height = 1) {
+	GPUCommandEncoder encoder = device.createCommandEncoder();
 	encoder.beginComputePass();
 	shaders.dispatch(encoder, call, width, height);
 	encoder.endComputePass();
@@ -82,17 +82,17 @@ void run(GpuDevice device, ShaderCalls shaders, GpuCall call, i32 width, i32 hei
 	device.queue.waitIdle();
 }
 
-bool brightens(GpuDevice device, ShaderCalls shaders) {
-	GpuBuffer input = device.createBuffer(1024, USAGE);
+bool brightens(GPUDevice device, ShaderCalls shaders) {
+	GPUBuffer input = device.createBuffer(1024, USAGE);
 	try {
-		GpuBuffer output = device.createBuffer(1024, USAGE);
+		GPUBuffer output = device.createBuffer(1024, USAGE);
 		try {
 			MemoryRange<u8> given = MemoryRange.allocate<u8>(1024);
 			for (i64 n = 0; n < 256; n += 1) {
 				Bytes.writeF32LE(given, n * 4, f32(n));
 			}
 			input.writeBytes(0, given);
-			run(device, shaders, Gpu.call(brighten, input.argument(), output.argument(), 64, Look(2.0, f32x2(1.0, 0.5))), 64);
+			run(device, shaders, GPU.call(brighten, input.argument(), output.argument(), 64, Look(2.0, f32x2(1.0, 0.5))), 64);
 			MemoryRange<u8> made = output.readBytes(0, 1024);
 			bool right = true;
 			for (i64 n = 0; n < 256; n += 1) {
@@ -108,10 +108,10 @@ bool brightens(GpuDevice device, ShaderCalls shaders) {
 	}
 }
 
-bool grids(GpuDevice device, ShaderCalls shaders, i64 width, i64 height) {
-	GpuBuffer output = device.createBuffer(width * height * 16 + 256, USAGE);
+bool grids(GPUDevice device, ShaderCalls shaders, i64 width, i64 height) {
+	GPUBuffer output = device.createBuffer(width * height * 16 + 256, USAGE);
 	try {
-		run(device, shaders, Gpu.call(grid, output.argument(256), u32(width), u32(height)), i32(width), i32(height));
+		run(device, shaders, GPU.call(grid, output.argument(256), u32(width), u32(height)), i32(width), i32(height));
 		MemoryRange<u8> made = output.readBytes(256, width * height * 16);
 		bool right = true;
 		for (i64 n = 0; n < width * height; n += 1) {
@@ -127,8 +127,8 @@ bool grids(GpuDevice device, ShaderCalls shaders, i64 width, i64 height) {
 }
 
 /// What `looks` sees in a picture of 2 by 2 texels, whose first row is black and white, and in two layers of numbers.
-void look(GpuDevice device, ShaderCalls shaders, GpuTexture picture, GpuTexture numbers, GpuSampler smooth,
-	GpuBuffer output) {
+void look(GPUDevice device, ShaderCalls shaders, GPUTexture picture, GPUTexture numbers, GPUSampler smooth,
+	GPUBuffer output) {
 	MemoryRange<u8> rows = MemoryRange.allocate<u8>(1024);
 	for (i64 n = 4; n < 8; n += 1) {
 		rows[n] = 255;
@@ -138,11 +138,11 @@ void look(GpuDevice device, ShaderCalls shaders, GpuTexture picture, GpuTexture 
 		Bytes.writeU32LE(rows, 768 + n * 4, u32(n + 8));
 	}
 	output.writeBytes(0, rows);
-	GpuCommandEncoder encoder = device.createCommandEncoder();
+	GPUCommandEncoder encoder = device.createCommandEncoder();
 	encoder.copyBufferToTexture(BufferRows(output.id, 0, 256), TextureRegion(picture.id, 0, 0, 2, 2));
 	encoder.copyBufferToTexture(BufferRows(output.id, 512, 256), TextureRegion(numbers.id, 0, 0, 2, 2, 0, 1));
 	device.queue.submit(encoder.finish());
-	run(device, shaders, Gpu.call(looks, picture.argument(), smooth.argument(), numbers.argument(), output.argument()), 1);
+	run(device, shaders, GPU.call(looks, picture.argument(), smooth.argument(), numbers.argument(), output.argument()), 1);
 	MemoryRange<u8> made = output.readBytes(0, 64);
 	for (i64 n = 0; n < 4; n += 1) {
 		f32x2 left = f32x2(Bytes.readF32LE(made, n * 16), Bytes.readF32LE(made, n * 16 + 4));
@@ -152,15 +152,15 @@ void look(GpuDevice device, ShaderCalls shaders, GpuTexture picture, GpuTexture 
 }
 
 /// Makes what `look` needs, and runs it. A picture of floats in place of the numbers is a fault.
-void see(GpuDevice device, ShaderCalls shaders, GpuFormat numberFormat) {
+void see(GPUDevice device, ShaderCalls shaders, GPUFormat numberFormat) {
 	u32 usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST;
-	GpuTexture picture = device.createTexture(2, 2, GpuFormat.RGBA8Unorm, usage, 2);
+	GPUTexture picture = device.createTexture(2, 2, GPUFormat.RGBA8Unorm, usage, 2);
 	try {
-		GpuTexture numbers = device.createTexture(2, 2, numberFormat, usage, 1, 2);
+		GPUTexture numbers = device.createTexture(2, 2, numberFormat, usage, 1, 2);
 		try {
-			GpuSampler smooth = device.createSampler();
+			GPUSampler smooth = device.createSampler();
 			try {
-				GpuBuffer output = device.createBuffer(1024, USAGE);
+				GPUBuffer output = device.createBuffer(1024, USAGE);
 				try {
 					look(device, shaders, picture, numbers, smooth, output);
 				} catch (IError e) {
@@ -179,7 +179,7 @@ void see(GpuDevice device, ShaderCalls shaders, GpuFormat numberFormat) {
 	}
 }
 
-string fault(GpuDevice device, ShaderCalls shaders, GpuCall call) {
+string fault(GPUDevice device, ShaderCalls shaders, GPUCall call) {
 	try {
 		run(device, shaders, call, 64);
 	} catch (IError e) {
@@ -189,17 +189,17 @@ string fault(GpuDevice device, ShaderCalls shaders, GpuCall call) {
 }
 
 /// The bits that tone mapping gives for 4096 colors.
-MemoryRange<u8> tones(GpuDevice device, ShaderCalls shaders) {
-	GpuBuffer input = device.createBuffer(65536, USAGE);
+MemoryRange<u8> tones(GPUDevice device, ShaderCalls shaders) {
+	GPUBuffer input = device.createBuffer(65536, USAGE);
 	try {
-		GpuBuffer output = device.createBuffer(65536, USAGE);
+		GPUBuffer output = device.createBuffer(65536, USAGE);
 		try {
 			MemoryRange<u8> given = MemoryRange.allocate<u8>(65536);
 			for (i64 n = 0; n < 16384; n += 1) {
 				Bytes.writeF32LE(given, n * 4, f32(n) * 0.0013);
 			}
 			input.writeBytes(0, given);
-			run(device, shaders, Gpu.call(acesToneMapCompute, input.argument(), output.argument(), 4096, 1.25), 4096);
+			run(device, shaders, GPU.call(acesToneMapCompute, input.argument(), output.argument(), 4096, 1.25), 4096);
 			return output.readBytes(0, 65536);
 		} finally {
 			output.close();
@@ -209,42 +209,42 @@ MemoryRange<u8> tones(GpuDevice device, ShaderCalls shaders) {
 	}
 }
 
-void all(GpuDevice device) {
+void all(GPUDevice device) {
 	ShaderCalls shaders = ShaderCalls(device);
 	Console.print(brightens(device, shaders));
 	Console.print(f"{grids(device, shaders, 100, 7)} {grids(device, shaders, 1920, 1080)}");
-	GpuBuffer small = device.createBuffer(256, USAGE);
+	GPUBuffer small = device.createBuffer(256, USAGE);
 	try {
-		GpuBuffer other = device.createBuffer(256, USAGE);
+		GPUBuffer other = device.createBuffer(256, USAGE);
 		try {
-			Console.print(fault(device, shaders, Gpu.call(past, small.argument(), other.argument())));
+			Console.print(fault(device, shaders, GPU.call(past, small.argument(), other.argument())));
 		} finally {
 			other.close();
 		}
 	} finally {
 		small.close();
 	}
-	see(device, shaders, GpuFormat.RGBA32Uint);
-	see(device, shaders, GpuFormat.RGBA32Float);
+	see(device, shaders, GPUFormat.RGBA32Uint);
+	see(device, shaders, GPUFormat.RGBA32Float);
 	shaders.clear();
 }
 
 void main() {
-	GpuDevice cpu = GpuDevice.createSoftware();
+	GPUDevice cpu = GPUDevice.createSoftware();
 	try {
 		all(cpu);
 @GPU@	} finally { cpu.close(); }
 }
 """
 
-GPU = """		GpuDevice gpu = openNativeDevice();
+GPU = """		GPUDevice gpu = openNativeDevice();
 		try {
-			ShaderCalls onCpu = ShaderCalls(cpu);
-			ShaderCalls onGpu = ShaderCalls(gpu);
-			Console.print(f"{tones(cpu, onCpu) == tones(gpu, onGpu)} {brightens(gpu, onGpu)} {grids(gpu, onGpu, 100, 7)}");
-			see(gpu, onGpu, GpuFormat.RGBA32Uint);
-			onCpu.clear();
-			onGpu.clear();
+			ShaderCalls onCPU = ShaderCalls(cpu);
+			ShaderCalls onGPU = ShaderCalls(gpu);
+			Console.print(f"{tones(cpu, onCPU) == tones(gpu, onGPU)} {brightens(gpu, onGPU)} {grids(gpu, onGPU, 100, 7)}");
+			see(gpu, onGPU, GPUFormat.RGBA32Uint);
+			onCPU.clear();
+			onGPU.clear();
 		} finally { gpu.close(); }
 """
 

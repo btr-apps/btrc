@@ -49,7 +49,7 @@ string platformCurrentDirectory() {
 			throw PlatformError("GetCurrentDirectoryW", i32(GetLastError()));
 		}
 		if (i64(written) < cap) {
-			return wideToUtf8(buf.sliceTo(i64(written)));
+			return wideToUTF8(buf.sliceTo(i64(written)));
 		}
 		i64 nextCap = i64(written) + 1;
 		cap = nextCap > cap ? nextCap : cap * 2;

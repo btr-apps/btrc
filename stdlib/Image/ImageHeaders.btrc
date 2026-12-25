@@ -4,8 +4,8 @@
 //!
 //! void main() {
 //! 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(14);
-//! 	bytes.write(0, QoiHeader(width = 640, height = 480));
-//! 	QoiHeader header = bytes.read<QoiHeader>();
+//! 	bytes.write(0, QOIHeader(width = 640, height = 480));
+//! 	QOIHeader header = bytes.read<QOIHeader>();
 //! 	Console.print(f"{header.width} {header.height}"); // => 640 480
 //! }
 //! ```
@@ -30,20 +30,20 @@ const u32 QOI_START = 0x716F6966;
 const u16 JPEG_START = 0xFFD8;
 
 /// What a PNG file starts with: a byte that isn't ASCII, `PNG`, and line ends that a transfer as text would change.
-@layout(big) public struct PngSignature {
+@layout(big) public struct PNGSignature {
 	public u64 value = 0x89504E470D0A1A0A;
 
 	public bool isValid { get => self.value == 0x89504E470D0A1A0A; }
 }
 
 /// What stands in front of each chunk of a PNG file: the size of its data, and its name as a number.
-@layout(big) public struct PngChunkHeader {
+@layout(big) public struct PNGChunkHeader {
 	public u32 length = 0;
 	public u32 chunkType = 0;
 }
 
 /// The first chunk of a PNG file.
-@layout(big) public struct PngIhdr {
+@layout(big) public struct PNGHeader {
 	public u32 width = 0;
 	public u32 height = 0;
 	public u8 bitDepth = 8;
@@ -58,7 +58,7 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// The start of a QOI file.
-@layout(big) public struct QoiHeader {
+@layout(big) public struct QOIHeader {
 	/// `qoif`.
 	public u32 magic = QOI_START;
 	public u32 width = 0;
@@ -71,14 +71,14 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// Three numbers of an ICC profile, each in units of 1/65536.
-@layout(big) public struct IccXYZ {
+@layout(big) public struct XYZNumber {
 	public i32 x = 0;
 	public i32 y = 0;
 	public i32 z = 0;
 
 	/// The numbers closest to those of `value`.
-	static IccXYZ of(f32x3 value) {
-		return IccXYZ(iccFixed(f64(value.x)), iccFixed(f64(value.y)), iccFixed(f64(value.z)));
+	static XYZNumber of(f32x3 value) {
+		return XYZNumber(iccFixed(f64(value.x)), iccFixed(f64(value.y)), iccFixed(f64(value.z)));
 	}
 
 	/// The three as fractions.
@@ -86,7 +86,7 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// The header of an ICC profile (ICC.1:2022, 7.2), and the number of its tags, which comes next.
-@layout(big) public struct IccProfileHeader {
+@layout(big) public struct ICCProfileHeader {
 	public u32 profileSize = 0;
 	public u32 cmmType = 0;
 	/// The version of the format, `0x04300000` for 4.3.
@@ -113,7 +113,7 @@ const u16 JPEG_START = 0xFFD8;
 	public u64 attributes = 0;
 	public u32 intent = 0;
 	/// The white of the space that the profile connects through.
-	public IccXYZ white = IccXYZ();
+	public XYZNumber white = XYZNumber();
 	public u32 creator = 0;
 	public u8[16] id = [0; 16];
 	public u8[28] reserved = [0; 28];
@@ -123,28 +123,28 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// One entry of an ICC profile's list of tags: its name as a number, and where its data is.
-@layout(big) public struct IccTagRecord {
+@layout(big) public struct ICCTagRecord {
 	public u32 signature = 0;
 	public u32 offset = 0;
 	public u32 size = 0;
 }
 
 /// A tag of an ICC profile with a color.
-@layout(big) struct IccXYZTag {
+@layout(big) struct XYZNumberTag {
 	u32 type = ICC_TYPE_XYZ;
 	u32 reserved = 0;
-	IccXYZ color = IccXYZ();
+	XYZNumber color = XYZNumber();
 }
 
 /// The start of a tag with a curve that is a table, whose `count` values of 16 bits come next.
-@layout(big) struct IccCurveHeader {
+@layout(big) struct ICCCurveHeader {
 	u32 type = ICC_TYPE_CURVE;
 	u32 reserved = 0;
 	u32 count = 0;
 }
 
 /// The start of a tag with a curve that is a formula, whose numbers come next.
-@layout(big) struct IccFormulaHeader {
+@layout(big) struct ICCFormulaHeader {
 	u32 type = ICC_TYPE_FORMULA;
 	u32 reserved = 0;
 	u16 kind = 0;
@@ -152,7 +152,7 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// The start of a tag with a text in several languages. `count` records follow it.
-@layout(big) struct IccTextsHeader {
+@layout(big) struct ICCTextsHeader {
 	u32 type = ICC_TYPE_TEXTS;
 	u32 reserved = 0;
 	u32 count = 1;
@@ -160,7 +160,7 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// One text of such a tag: its language and its country, as `en` and `US`, and where its UTF-16 is in the tag.
-@layout(big) struct IccTextRecord {
+@layout(big) struct ICCTextRecord {
 	u16 language = 0x656E;
 	u16 country = 0x5553;
 	u32 length = 0;
@@ -168,7 +168,7 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// The start of a `mft1` or `mft2` tag, which has a table of colors between two curves for each value.
-@layout(big) struct IccTableHeader {
+@layout(big) struct ICCTableHeader {
 	u32 type = 0;
 	u32 reserved = 0;
 	u8 inputs = 0;
@@ -180,13 +180,13 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// What comes next in a `mft2` tag: how many values each curve has.
-@layout(big) struct IccCurveSizes {
+@layout(big) struct ICCCurveSizes {
 	u16 first = 256;
 	u16 last = 256;
 }
 
 /// The start of a `mAB ` tag, which says where its parts are, and 0 for one that it doesn't have.
-@layout(big) struct IccPartsHeader {
+@layout(big) struct ICCPartsHeader {
 	u32 type = 0;
 	u32 reserved = 0;
 	u8 inputs = 0;
@@ -200,20 +200,20 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// The matrix of such a tag, row by row, and what is added after it.
-@layout(big) struct IccMatrix {
-	IccXYZ[3] rows = [IccXYZ(); 3];
-	IccXYZ offset = IccXYZ();
+@layout(big) struct ICCMatrix {
+	XYZNumber[3] rows = [XYZNumber(); 3];
+	XYZNumber offset = XYZNumber();
 }
 
 /// What stands in front of the table of such a tag: how many places it has for each input, and how many bytes a value.
-@layout(big) struct IccGridHeader {
+@layout(big) struct ICCGridHeader {
 	u8[16] places = [0; 16];
 	u8 bytesPerValue = 0;
 	u8[3] padding = [0; 3];
 }
 
 /// The JFIF segment of a JPEG file, after its marker. Without other values it says that the pixels are square.
-@layout(big) public struct JpegJfifHeader {
+@layout(big) public struct JFIFHeader {
 	public u16 segmentLength = 16;
 	/// `JFIF` and a zero.
 	public u32 identifier = 0x4A464946;
@@ -230,13 +230,13 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// The start of a JPEG file's EXIF segment, after its marker.
-@layout(big) struct JpegExifHeader {
+@layout(big) struct JPEGExifHeader {
 	u16 segmentLength = 0;
 	u8[6] name = JPEG_EXIF_NAME;
 }
 
 /// The start of a JPEG segment with a piece of a color profile, after its marker. The pieces count from 1.
-@layout(big) struct JpegIccHeader {
+@layout(big) struct JPEGProfileHeader {
 	u16 segmentLength = 0;
 	u8[12] name = JPEG_ICC_NAME;
 	u8 piece = 1;
@@ -245,7 +245,7 @@ const u16 JPEG_START = 0xFFD8;
 
 /// Adobe's segment of a JPEG file, after its marker, which says how the colors were changed before they were stored: 0 for not at
 /// all, 1 for YCbCr, and 2 for the same of three inks, with black as it is.
-@layout(big) struct JpegAdobeHeader {
+@layout(big) struct JPEGAdobeHeader {
 	u16 segmentLength = 14;
 	u8[5] name = JPEG_ADOBE_NAME;
 	u16 version = 100;
@@ -254,8 +254,8 @@ const u16 JPEG_START = 0xFFD8;
 	u8 transform = 0;
 }
 
-/// The start of a JPEG frame's header, after its marker. One `JpegFrameComponent` per component is next.
-@layout(big) struct JpegFrameHeader {
+/// The start of a JPEG frame's header, after its marker. One `JPEGFrameComponent` per component is next.
+@layout(big) struct JPEGFrameHeader {
 	u16 segmentLength = 0;
 	u8 precision = 8;
 	u16 height = 0;
@@ -264,7 +264,7 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// How a JPEG frame stores one component.
-@layout(big) struct JpegFrameComponent {
+@layout(big) struct JPEGFrameComponent {
 	u8 componentId = 0;
 	/// The horizontal factor in the upper four bits, the vertical one in the lower.
 	u8 samplingFactors = 0x11;
@@ -272,13 +272,13 @@ const u16 JPEG_START = 0xFFD8;
 }
 
 /// Which component a JPEG scan has, and its Huffman tables: that of the first coefficients in the upper four bits.
-@layout(big) struct JpegScanComponent {
+@layout(big) struct JPEGScanComponent {
 	u8 componentId = 0;
 	u8 tables = 0;
 }
 
 /// The end of a JPEG scan's header: which coefficients the scan has, and which of their bits.
-@layout(big) struct JpegScanRange {
+@layout(big) struct JPEGScanRange {
 	u8 first = 0;
 	u8 last = 63;
 	u8 approximation = 0;

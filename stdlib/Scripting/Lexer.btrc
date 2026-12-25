@@ -69,7 +69,7 @@ class ScriptLexer {
 	}
 
 	/// A token without text that is here, for the place of an error or of the token that starts.
-	private ScriptToken here { get => ScriptToken(ScriptTokenKind.Eof, "", self.line, self.column); }
+	private ScriptToken here { get => ScriptToken(ScriptTokenKind.EOF, "", self.line, self.column); }
 
 	private ScriptCompileError error(string message, ScriptToken place) {
 		return ScriptCompileError(message, place.line, place.column);
@@ -174,7 +174,7 @@ class ScriptLexer {
 		return kind;
 	}
 
-	/// The next token, or `Eof`.
+	/// The next token, or `EOF`.
 	private ScriptToken scan() {
 		self.skipTrivia();
 		ScriptToken start = self.here;
@@ -210,7 +210,7 @@ class ScriptLexer {
 		return ScriptToken(symbol, text, start.line, start.column);
 	}
 
-	/// All tokens of the script. The last one is `Eof`.
+	/// All tokens of the script. The last one is `EOF`.
 	Vector<ScriptToken> scanAll() {
 		Vector<ScriptToken> tokens = [];
 		bool isDone = false;
@@ -220,7 +220,7 @@ class ScriptLexer {
 			}
 			ScriptToken token = self.scan();
 			tokens.push(token);
-			isDone = token.kind == ScriptTokenKind.Eof;
+			isDone = token.kind == ScriptTokenKind.EOF;
 		}
 		return tokens;
 	}

@@ -133,7 +133,9 @@ class LineWriter {
 		}
 		LineWriter writer = LineWriter();
 		Ending ending = Ending();
-		if (!Thread.start(() => { writer.run(); }, ending, ending.isOver)) {
+		if (!Thread.start(() => {
+			writer.run();
+		}, ending, ending.isOver)) {
 			return false;
 		}
 		LineTaker take = (Address<u8> start, i64 length, bool toError) => {

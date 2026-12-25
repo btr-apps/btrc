@@ -10,6 +10,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
 import Library.UI.View.View;
@@ -19,7 +20,7 @@ import Library.UI.Virtual.ViewportMode;
 public const i64 MAX_GRID_PLACEMENT_INDEX = 1000000;
 
 /// Receiver notified once per dirty node during `ViewTree.reconcile()`.
-public interface IUiReconcileSink {
+public interface IUIReconcileSink {
 	/// Applies the `dirtyMask` properties of `handle` from `tree`.
 	void onNodeDirty(ViewTree tree, Handle<View> handle, u64 dirtyMask);
 }
@@ -328,7 +329,7 @@ public class ViewTree {
 	}
 
 	/// Flushes only dirty nodes in `O(dirty_nodes)` with zero heap allocations, returning the flushed count.
-	public i64 reconcile(IUiReconcileSink sink) {
+	public i64 reconcile(IUIReconcileSink sink) {
 		if (self.reconciling) {
 			throw StateError("re-entrant ViewTree.reconcile is not allowed");
 		}
@@ -568,7 +569,7 @@ public class ViewTree {
 	public void setPlaceholder(Handle<View> handle, string text) {
 		self.setStringProp(handle, self.storage.placeholders, text, PROP_BIT_PLACEHOLDER);
 	}
-	public void setAriaLabel(Handle<View> handle, string label) {
+	public void setARIALabel(Handle<View> handle, string label) {
 		self.setStringProp(handle, self.storage.ariaLabels, label, PROP_BIT_ARIA_LABEL);
 	}
 

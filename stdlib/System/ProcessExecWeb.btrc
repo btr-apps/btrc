@@ -1,6 +1,5 @@
 //! WebAssembly executable path provider honestly reporting unsupported filesystem path lookup.
 
-
 /// Throws `PlatformError(kind = ErrorKind.Unsupported)` because WebAssembly modules have no OS executable path.
 string currentExecutablePath() {
 	throw PlatformError("Process.executablePath", kind = ErrorKind.Unsupported, detail = "executablePath is not supported on WebAssembly");

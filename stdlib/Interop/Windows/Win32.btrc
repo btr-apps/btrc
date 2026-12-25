@@ -75,7 +75,7 @@ public void fillRandomBytes(MemoryRange<u8> out) {
 
 /// Snapshot of Windows AC/battery power status (2B plain value struct).
 public struct PowerSnapshot {
-	public bool onAcPower;
+	public bool onACPower;
 	public u8 batteryPercent;
 }
 

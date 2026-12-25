@@ -621,7 +621,7 @@ const Parts[2081] PARTS = [
 	Parts(0x2FA10, 0x2A0CE, 0), Parts(0x2FA11, 0x4CF8, 0), Parts(0x2FA12, 0x2A105, 0), Parts(0x2FA13, 0x2A20E, 0),
 	Parts(0x2FA14, 0x2A291, 0), Parts(0x2FA15, 0x9EBB, 0), Parts(0x2FA16, 0x4D56, 0), Parts(0x2FA17, 0x9EF9, 0),
 	Parts(0x2FA18, 0x9EFE, 0), Parts(0x2FA19, 0x9F05, 0), Parts(0x2FA1A, 0x9F0F, 0), Parts(0x2FA1B, 0x9F16, 0),
-	Parts(0x2FA1C, 0x9F3B, 0), Parts(0x2FA1D, 0x2A600, 0)
+	Parts(0x2FA1C, 0x9F3B, 0), Parts(0x2FA1D, 0x2A600, 0),
 ];
 
 /// The places in `PARTS` of those that are put together again, ordered by the start and then by the mark.
@@ -667,5 +667,5 @@ const u16[961] BY_PARTS = [
 	967, 993, 968, 969, 970, 971, 972, 973, 974, 975, 976, 977, 978, 979, 980, 981, 982, 983, 984, 985, 986, 987, 988,
 	989, 990, 991, 992, 994, 995, 996, 997, 998, 1493, 1494, 1495, 1496, 1497, 1498, 1499, 1500, 1501, 1502, 1503, 1504,
 	1505, 1507, 1506, 1508, 1510, 1509, 1511, 1512, 1513, 1514, 1515, 1517, 1519, 1516, 1520, 1522, 1521, 1518, 1524,
-	1523, 1525
+	1523, 1525,
 ];
