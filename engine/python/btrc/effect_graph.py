@@ -43,7 +43,7 @@ def graph(modules: list[tuple[str, str, dict]]):
     def known(row: list) -> tuple[tuple, bool, bool]:
         """The node that a call reaches, whether what it throws is caught, and whether the code that calls
         it made all that it gets. A generic declaration's own node stands for an instance that the program
-        has no code of."""
+        has no code of, which only a generic declaration that nothing uses can call."""
         key = (*row[:3], *row[5:])
         if key not in nodes and key[1].endswith("'"):  # a function that is made a closure
             nodes[key] = {}
@@ -52,6 +52,10 @@ def graph(modules: list[tuple[str, str, dict]]):
             nodes[key] = {}
             rows.append((key, [key[0], key[1].replace("#", ""), key[2], False, 0, *key[3:]] if "." in key[1]
                          else [*key[:3], False, 0]))
+        elif key not in nodes and key[3:] and key[:3] in nodes:
+            own = nodes[key[:3]]  # but for what it does with a value of a type parameter's type, which nobody knows
+            nodes[key] = {**own, "vcalls": [each for each in own.get("vcalls", ()) if each[0].endswith("'")]}
+            rows.extend((key, [*each[:5], *(each[5:] or key[3:])]) for each in own.get("calls", ()))
         return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN)
 
     rows += [(known(base)[0], end) for base, end in pairs]
@@ -317,7 +321,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             if not ways:
                 continue
             _, token, at = min(ways)
-            chain, why = [lbl], "" if at[1] is OWNED else who[1]
+            chain, why = [lbl], who[1] if forbid in shared and at[1] is not OWNED else ""
             while at is not None:
                 last, at = at, ahead[at]
                 key = last[0]

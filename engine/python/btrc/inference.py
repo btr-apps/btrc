@@ -233,8 +233,8 @@ class Inference(TypeCode):
         if value.pending is not None:
             deferred.append((wanted, value))
             return
-        if value.closure and value.closure.get("no_box") and type:
-            add, (vf, vb) = qualifiers(type)[0] & self.language.box_effects, qualifiers(value.type)
+        if value.closure and "fn" in value.closure and type:
+            add, (vf, vb) = self.closures.judged(self.language, value, qualifiers(type)[0]), qualifiers(value.type)
             if not add <= vf:
                 value.type = qualify_type(vf | add, vb)
         if not known and wanted not in core.feature.generics and self.types[value.type].void:
