@@ -1,4 +1,5 @@
-//! CRC32: incremental IEEE CRC-32 and Castagnoli CRC-32C.
+//! CRC32: the checksum of ZIP, PNG and Ethernet, and CRC-32C. It finds bytes that changed by accident. Against people use
+//! `SHA256`, for a hash table `Hash`.
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CRC32Tables;
@@ -126,31 +127,10 @@ public struct CRC32 {
 		return self.state ^ 0xFFFFFFFF;
 	}
 
-	/// One-shot IEEE CRC-32 over `data`.
-	@realtime public static u32 compute(MemoryRange<u8> data) {
-		CRC32 h = CRC32(false);
+	/// The checksum of `data`, all at once. `castagnoli` gives CRC-32C.
+	@realtime public static u32 compute(MemoryRange<u8> data, bool castagnoli = false) {
+		CRC32 h = CRC32(castagnoli);
 		h.update(data);
-		return h.finish();
-	}
-
-	/// One-shot IEEE CRC-32 over UTF-8 `text`.
-	public static u32 computeString(string text) {
-		CRC32 h = CRC32(false);
-		h.updateString(text);
-		return h.finish();
-	}
-
-	/// One-shot Castagnoli CRC-32C over `data`.
-	@realtime public static u32 computeC(MemoryRange<u8> data) {
-		CRC32 h = CRC32(true);
-		h.update(data);
-		return h.finish();
-	}
-
-	/// One-shot Castagnoli CRC-32C over UTF-8 `text`.
-	public static u32 computeCString(string text) {
-		CRC32 h = CRC32(true);
-		h.updateString(text);
 		return h.finish();
 	}
 }

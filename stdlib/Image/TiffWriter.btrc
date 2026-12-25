@@ -110,7 +110,7 @@ public class TiffWriter {
 	}
 
 	private void writeStrip() {
-		MemoryRange<u8> pixels = self.strip.slice(0, self.stripRows * self.rowBytes);
+		MemoryRange<u8> pixels = self.strip.sliceTo(self.stripRows * self.rowBytes);
 		self.stripRows = 0;
 		MemoryRange<u8> packed = self.compression == TiffCompression.None ? pixels : Zlib.compress(self.differences(pixels));
 		self.offsets.push(self.position);
@@ -171,7 +171,7 @@ public class TiffWriter {
 		directory.add(TiffTag.ImageLength, 4, [self.height]);
 		directory.add(TiffTag.BitsPerSample, 3, TiffDirectory.forEach(channels, self.format.bitDepth));
 		directory.add(TiffTag.Compression, 3, [i64(u16(self.compression))]);
-		directory.add(TiffTag.Photometric, 3, [channels == 1 ? TIFF_BLACK_IS_ZERO : TIFF_RGB]);
+		directory.add(TiffTag.Photometric, 3, [i64(channels == 1 ? TiffColors.BlackIsZero : TiffColors.RGB)]);
 		directory.add(TiffTag.StripOffsets, 4, self.offsets);
 		if (self.orientation != 1) {
 			directory.add(TiffTag.Orientation, 3, [self.orientation]);
@@ -185,7 +185,7 @@ public class TiffWriter {
 		directory.add(TiffTag.PlanarConfiguration, 3, [1]);
 		directory.add(TiffTag.ResolutionUnit, 3, [2]);
 		if (packed) {
-			directory.add(TiffTag.Predictor, 3, [isFloat ? TIFF_FLOAT_DIFFERENCE : TIFF_DIFFERENCE]);
+			directory.add(TiffTag.Predictor, 3, [i64(isFloat ? TiffPredictor.FloatDifference : TiffPredictor.Difference)]);
 		}
 		if (channels == 4) {
 			directory.add(TiffTag.ExtraSamples, 3, [TIFF_ALPHA]);

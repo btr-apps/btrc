@@ -29,7 +29,7 @@ class Key implements IHashable {
 /// Adds, removes and finds keys, which are the numbers below `range`, and does the same to two lists in the order in
 /// which the keys were added.
 i64 compare<K : IKey, V : IEquatable>(Function<K(i64)> keyOf, Function<V(i64)> valueOf, i64 range, i64 steps) {
-	SplitMix64 random = SplitMix64(u64(range));
+	Random random = Random(u64(range));
 	Map<K, V> map = Map<K, V>();
 	Set<K> set = Set<K>();
 	Vector<i64> keys = [];
@@ -311,7 +311,7 @@ void run() {
 	string text = "8yn0iYCKYHlIj4-BwPqk";
 	string same = "GReLUrM4wMqfg9yzV3KQ";
 	Map<string, i64> numbers = {text: 1, same: 2};
-	Console.print(f"{text.hashCode() == same.hashCode()} {"foobar".hashCode()} {numbers.getOr(text, 0)} {numbers.getOr(same, 0)}");
+	Console.print(f"{text.hashCode() == same.hashCode()} {"foobar".hashCode()} {numbers[text] || 0} {numbers[same] || 0}");
 	Set<string> words = Set<string>();
 	for word in ["first", "second", "third", "first", "fourth"] { words.add(word); }
 	string order = "";
@@ -531,7 +531,7 @@ void run() {
         # `onEvict`, `==` and the destructor of a value put, remove and clear while `put` makes room.
         self.prints(["over 0, whole true, inside true"], "Collections.WeightedCache Math.Random", KEY + """
 void run() {
-	SplitMix64 random = SplitMix64(7);
+	Random random = Random(7);
 	WeightedCache<Key, Item> cache = WeightedCache<Key, Item>(20);
 	i64 depth = 0;
 	i64 over = 0;
@@ -631,7 +631,7 @@ void run() {
 	i64 wrong = 0;
 	Vector<i64> budgets = [3, 30, 200];
 	for budget in budgets {
-		SplitMix64 random = SplitMix64(u64(budget));
+		Random random = Random(u64(budget));
 		WeightedCache<i64, i64> cache = WeightedCache<i64, i64>(budget);
 		StringBuilder evicted = StringBuilder();
 		cache.onEvict = (key, value) => { evicted.append(f"{key}={value} "); };
@@ -703,7 +703,7 @@ class Cell {
 		self.table.map[self.id] = Item(self.id);
 		self.table.set.add(f"{self.id}");
 		self.table.cache.put(self.id, Item(self.id));
-		self.table.flat.put(self.id, self.id);
+		self.table.flat[self.id] = self.id;
 	}
 	bool isWrong(Item? item) { return item != null && item.id != self.id; }
 	~Cell() {

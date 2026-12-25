@@ -111,10 +111,7 @@ struct WasapiSamples {
 			return;
 		}
 		for (i64 i = 0; i < count && i < packed.length; i += 1) {
-			f32 value = f32(f64(self.valueAt(source, i)) / I32_SCALE);
-			if (i < packed.length) {
-				packed[i] = value;
-			}
+			packed[i] = f32(f64(self.valueAt(source, i)) / I32_SCALE);
 		}
 	}
 
