@@ -10,7 +10,6 @@ class ScriptOperations {
 	ScriptHeap heap;
 	EngineUsage usage;
 	ScriptPermissions permissions;
-	ScriptNatives natives;
 
 	/// Where `print` adds its lines.
 	ScriptOutput output;
@@ -22,20 +21,20 @@ class ScriptOperations {
 	/// Memory items that no entry has yet.
 	private i64 taken = 0;
 	private i64 firstTaken = 0;
-	private Vector<i64> outer = [];
+
+	/// `firstPinned` and `firstTaken` of the operations around this one.
+	private Vector<(i64, i64)> outer = [];
 
 	ScriptOperations(ScriptHeap heap, EngineUsage usage, ScriptPermissions permissions) {
 		self.heap = heap;
 		self.usage = usage;
 		self.permissions = permissions;
-		self.natives = heap.natives;
 		self.output = ScriptOutput(usage);
 	}
 
 	/// Starts a run inside an operation, which keeps what it has.
 	void enter() {
-		self.outer.push(self.firstPinned);
-		self.outer.push(self.firstTaken);
+		self.outer.push((self.firstPinned, self.firstTaken));
 		self.firstPinned = self.pinned.length;
 		self.firstTaken = self.taken;
 	}
@@ -43,8 +42,9 @@ class ScriptOperations {
 	/// Ends a run.
 	void leave() {
 		self.finish();
-		self.firstTaken = self.outer.pop() || 0;
-		self.firstPinned = self.outer.pop() || 0;
+		var (pinned, taken) = self.outer.pop() || (0, 0);
+		self.firstPinned = pinned;
+		self.firstTaken = taken;
 	}
 
 	/// Ends an operation: gives back the memory that it still has, and lets go of what it pinned.
@@ -67,7 +67,7 @@ class ScriptOperations {
 
 	/// Takes memory for text of `bytes`.
 	void takeText(i64 bytes) {
-		i64 items = Math.satAdd(bytes, LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+		i64 items = textItems(bytes);
 		if (items > 0) {
 			self.take(items);
 			self.usage.work(items);
@@ -117,7 +117,7 @@ class ScriptOperations {
 			case SlotKind.Closure:
 				text = f"<fn#{self.heap.function(value).number}>";
 			case SlotKind.Native:
-				text = f"<native:{self.natives.get(value.bits).name}>";
+				text = f"<native:{self.heap.natives.get(value.bits).name}>";
 			case SlotKind.List:
 				return self.formatAll(value, depth, budget, "[", "]");
 			case SlotKind.Map:
@@ -132,7 +132,7 @@ class ScriptOperations {
 	private string formatAll(Slot value, i64 depth, FormatBudget budget, string open, string close) {
 		if (depth >= MAX_FORMAT_DEPTH || budget.steps > TRAVERSE_FORMAT_BUDGET) {
 			budget.add(self, 5);
-			return open + "..." + close;
+			return f"{open}...{close}";
 		}
 		budget.add(self, 2);
 		StringBuilder text = StringBuilder();
@@ -195,9 +195,7 @@ class ScriptOperations {
 			if (x.kind == y.kind) {
 				return x.kind == SlotKind.Int ? x.bits == y.bits : x.float == y.float;
 			}
-			i64 whole = x.kind == SlotKind.Int ? x.bits : y.bits;
-			f64 number = x.kind == SlotKind.Int ? y.float : x.float;
-			return Math.isFinite(number) && Math.trunc(number) == number && number >= I64_MIN_EXACT_F64 && number < I64_UPPER_BOUND_F64 && i64(number) == whole;
+			return x.kind == SlotKind.Int ? ScriptValue.intEqualsFloat(x.bits, y.float) : ScriptValue.intEqualsFloat(y.bits, x.float);
 		}
 		if (x.kind != y.kind) {
 			return false;
@@ -606,9 +604,9 @@ class FormatBudget {
 
 	/// Takes memory for `count` more bytes before the text grows: one item for each 64 of all bytes so far.
 	void add(ScriptOperations operations, i64 count) {
-		i64 before = (self.bytes + LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+		i64 before = textItems(self.bytes);
 		self.bytes = Math.satAdd(self.bytes, count);
-		i64 items = (Math.satAdd(self.bytes, LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM) - before;
+		i64 items = textItems(self.bytes) - before;
 		if (items > 0) {
 			operations.take(items);
 			operations.usage.work(items);

@@ -10,7 +10,6 @@ From the repository root:
 from __future__ import annotations
 
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +17,7 @@ from pathlib import Path
 from btrc.build import build
 from test_game_pixels import SCENE
 from manifests import manifest
+from test_build import run_program
 
 ROOT = Path(__file__).resolve().parents[1]
 

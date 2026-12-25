@@ -143,38 +143,6 @@ abstract class SharedContents {
 	}
 }
 
-/// All contents of one engine that are outside of the tables, by number. A number without any is used again.
-class SharedTable {
-	Vector<SharedContents?> all = [];
-	private Vector<i64> free = [];
-
-	/// Adds contents and returns their number.
-	i64 add(SharedContents contents) {
-		i64? number = self.free.pop();
-		if (number == null) {
-			self.all.push(contents);
-			return self.all.length - 1;
-		}
-		self.all[number] = contents;
-		return number;
-	}
-
-	void drop(i64 number) {
-		// This ends after the number is free: a list of the host can end with it, and what that has may need numbers.
-		SharedContents? last = self.all[number];
-		self.all[number] = null;
-		self.free.push(number);
-	}
-
-	SharedContents get(i64 number) {
-		SharedContents? contents = self.all[number];
-		if (contents == null) {
-			throw StateError("the script engine lost the contents of a value, which is an error in the engine");
-		}
-		return contents;
-	}
-}
-
 /// Contents that there was no memory for when the host let go of them. To use them is an error.
 class LostContents extends SharedContents {
 	override i64 length(ScriptHeap heap) {
