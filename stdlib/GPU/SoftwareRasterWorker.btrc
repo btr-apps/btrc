@@ -62,10 +62,11 @@ class SoftwareColorSlot {
 
 	void prepare(SoftwareTextureData? texture, i32 mip, i32 layer, ColorTargetState? state, f32x4 constant) {
 		self.texture = texture;
-		self.active = texture != null && state != null && (state || ColorTargetState()).writeMask != COLOR_WRITE_NONE;
+		self.active = false;
 		if (texture == null || state == null) {
 			return;
 		}
+		self.active = state.writeMask != COLOR_WRITE_NONE;
 		self.state = state;
 		self.first = texture.sliceBaseOffset(mip, layer);
 		self.pitch = texture.mips[i64(mip)].rowPitch;
@@ -222,6 +223,11 @@ class SoftwareDraw {
 			self.sampleX[i64(s)] = x;
 			self.sampleY[i64(s)] = y;
 		}
+	}
+
+	/// How far a sample is to the right of the center of its pixel and below it, in pixels.
+	@inline @send (f64, f64) fromCenter(i64 sample) {
+		return (f64(self.sampleX[sample] - SW_HALF_PIXEL) / 256.0, f64(self.sampleY[sample] - SW_HALF_PIXEL) / 256.0);
 	}
 }
 
@@ -393,9 +399,8 @@ class SoftwareRasterWorker {
 		for (i64 s = 0; s < i64(draw.samples); s += 1) {
 			u32 bit = u32(1) << u32(s);
 			if ((cover & bit) != 0) {
-				f64 sampleX = f64(x) + f64(draw.sampleX[s] - SW_HALF_PIXEL) / 256.0;
-				f64 sampleY = f64(y) + f64(draw.sampleY[s] - SW_HALF_PIXEL) / 256.0;
-				SoftwareDepthResult found = depth.test(at, depthToStored(self.depthAt(shape, sampleX, sampleY), tex.format), shape.front, stores);
+				var (right, down) = draw.fromCenter(s);
+				SoftwareDepthResult found = depth.test(at, depthToStored(self.depthAt(shape, f64(x) + right, f64(y) + down), tex.format), shape.front, stores);
 				if (found == SoftwareDepthResult.Passed || (!stores && found == SoftwareDepthResult.StencilOnly)) {
 					kept |= bit;
 				}
@@ -416,8 +421,9 @@ class SoftwareRasterWorker {
 			while ((cover & (u32(1) << u32(s))) == 0) {
 				s += 1;
 			}
-			atX += f64(self.draw.sampleX[s] - SW_HALF_PIXEL) / 256.0;
-			atY += f64(self.draw.sampleY[s] - SW_HALF_PIXEL) / 256.0;
+			var (right, down) = self.draw.fromCenter(s);
+			atX += right;
+			atY += down;
 			overW = shape.overW.value(atX, atY);
 		}
 		SoftwareFragmentInput input = self.input;

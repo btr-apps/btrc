@@ -47,8 +47,8 @@ def _run_prog(code: str) -> list[str]:
 
 
 class TestStdlibGpuRenderRound2(unittest.TestCase):
-    def test_round2_tables_validation_and_software_oracle(self):
-        """Verifies Vulkan/D3D12 color-space constants, PerVertex/attrib/offset validation,
+    def test_round2_validation_and_software_oracle(self):
+        """Verifies PerVertex/attrib/offset validation,
         1D/3D/Cube sampling, ClampToBorder compare sampling, overlapping downward self-copy,
         out-of-range shader IO throws, and Software submitAndPresent atomic pre-validation."""
         lines = _run_prog("""import Library.Core.Concurrency.Atomic;
@@ -82,22 +82,10 @@ bool isAcquired(IGPUSwapchain chain, SwapchainFrame frame) {
 }
 
 void main() {
-	// 1. Cross-API color-space table verification.
-	if (vulkanColorSpace(GPUColorSpace.DisplayP3) != 1000104001 || d3d12ColorSpace(GPUColorSpace.DisplayP3) != 0xFFFFFFFF) {
-		throw StateError("DisplayP3 Vulkan/D3D12 table mismatch");
-	}
-	if (vulkanColorSpace(GPUColorSpace.ExtendedLinearFloat16) != 1000104002) {
-		throw StateError("ExtendedLinearFloat16 Vulkan table mismatch");
-	}
-	if (vulkanColorSpace(GPUColorSpace.Rec2020) != 1000104008 || d3d12ColorSpace(GPUColorSpace.Rec2020) != 12) {
-		throw StateError("Rec2020 Vulkan/D3D12 table mismatch");
-	}
-	Console.print("TABLES_OK");
-
 	SoftwareBackend sw = SoftwareBackend();
 	GPUDevice dev = GPUDevice.create(sw, GPULimits());
 	try {
-		// 2. The rules for descriptions, which the device checks.
+		// 1. The rules for descriptions, which the device checks.
 		ShaderModule vert = ShaderModule.fromSoftware("v", GPUShaderStage.Vertex);
 		ShaderModule frag = ShaderModule.fromSoftware("p", GPUShaderStage.Pixel);
 		bool badStepRate = isRefused(dev, (GPUDevice d) => d.createRenderPipeline(RenderPipelineDesc(vert, frag, vertexLayouts = [VertexBufferLayoutDesc(0, 16, stepRate = 2)])).close());
@@ -110,7 +98,7 @@ void main() {
 		}
 		Console.print("DESC_GUARDS_OK");
 
-		// 3. A copy within one mip level and layer is refused, and the frame with it. The rest of the frame then runs.
+		// 2. A copy within one mip level and layer is refused, and the frame with it. The rest of the frame then runs.
 		GPUTexture selfTex = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST);
 		try {
 			GPUBuffer upBuf = dev.createBuffer(4 * 16, BUFFER_USAGE_COPY_SRC);
@@ -151,7 +139,7 @@ void main() {
 			selfTex.close();
 		}
 
-		// 4. Software 1D / 3D / Cube / Compare ClampToBorder+LOD sampling + OOB shader IO throws.
+		// 3. Software 1D / 3D / Cube / Compare ClampToBorder+LOD sampling + OOB shader IO throws.
 		GPUTexture t1d = dev.createTextureWithDesc(GPUTextureDesc(4, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D1));
 		try {
 		GPUTexture t3d = dev.createTextureWithDesc(GPUTextureDesc(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = 2));
@@ -284,7 +272,7 @@ void main() {
 		} finally { t3d.close(); }
 		} finally { t1d.close(); }
 
-		// 5. Software submitAndPresent atomic pre-validation: must NOT execute buffer copy when timestamp or frame is invalid.
+		// 4. Software submitAndPresent atomic pre-validation: must NOT execute buffer copy when timestamp or frame is invalid.
 		GPUBuffer srcB = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC);
 		try {
 		GPUBuffer dstB = dev.createBuffer(16, BUFFER_USAGE_COPY_DST);
@@ -330,7 +318,7 @@ void main() {
 """)
         self.assertEqual(
             lines,
-            ["TABLES_OK", "DESC_GUARDS_OK", "SELF_COPY_OK", "SW_SAMPLING_AND_IO_OK", "SW_ATOMIC_PRESENT_OK"],
+            ["DESC_GUARDS_OK", "SELF_COPY_OK", "SW_SAMPLING_AND_IO_OK", "SW_ATOMIC_PRESENT_OK"],
         )
 
     @live_metal

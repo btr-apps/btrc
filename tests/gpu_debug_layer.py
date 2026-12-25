@@ -13,8 +13,6 @@ TOLD = "Direct3D's debug layer: "
 LAYER_TOML = """
 [[native.bindings]]
 module = "@APP@.RawDebugLayer"
-conventions = "debug_layer"
-conventions-file = "debug_layer.btrd"
 sdk-header = ["unknwnbase.h", "d3d12.h", "d3d12sdklayers.h"]
 symbols = [
 	"D3D12CreateDevice", "D3D12GetDebugInterface", "ID3D12Debug_EnableDebugLayer", "ID3D12Device_QueryInterface",
@@ -27,35 +25,9 @@ D3D12GetDebugInterface = { parameters = { debug = "out_handle:ID3D12Debug" } }
 ID3D12Device_QueryInterface = { parameters = { arg2 = "out_handle:ID3D12InfoQueue" } }
 messageLength = { of = "ID3D12InfoQueue_GetMessage", parameters = { arg2 = "null", arg3 = "out" } }
 ID3D12InfoQueue_GetMessage = { parameters = { arg3 = "inout" } }
-
-[[native.bindings.records]]
-name = "LayerGuid"
-c-type = "GUID"
-handle-pattern = "^REFIID$"
-fields = [{ name = "Data1", type = "u32", c-type = "unsigned long" }, { name = "Data2", type = "u16", c-type = "unsigned short" }, { name = "Data3", type = "u16", c-type = "unsigned short" }, { name = "Data4", kind = "bytes", max-len = 8 }]
-
-[[native.bindings.records]]
-name = "LayerMessage"
-c-type = "D3D12_MESSAGE"
-array = true
-array-handle-pattern = "^D3D12_MESSAGE \\\\*$"
-fields = [{ name = "Severity", btrc = "severity", type = "i32", read-only = true }, { name = "ID", btrc = "number", type = "i32", read-only = true }, { name = "pDescription", btrc = "text", kind = "cstr_ptr", c-type = "const char *", read-only = true }]
 """
 
 LAYER_SRC = """import @APP@.RawDebugLayer;
-
-LayerGuid guid(u32 a, u16 b, u16 c, Vector<u8> rest) {
-	LayerGuid made = LayerGuid();
-	made.setData1(a);
-	made.setData2(b);
-	made.setData3(c);
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
-	for (i64 i = 0; i < 8; i += 1) {
-		bytes[i] = rest[i];
-	}
-	made.setData4(bytes);
-	return made;
-}
 
 /// What the debug layer says about the device that a program uses. Direct3D has one device for each adapter in a
 /// process, so these are the messages about the backend's calls.
@@ -69,9 +41,9 @@ public class DebugLayer {
 	/// Turns the layer on. Call it before the program opens a device.
 	public static DebugLayer start() {
 		try {
-			ID3D12Debug_EnableDebugLayer(D3D12GetDebugInterface(guid(0x344488b7, 0x6846, 0x474b, [0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0])));
-			ID3D12Device dev = D3D12CreateDevice(null, 0xB000, guid(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7]));
-			return DebugLayer(ID3D12Device_QueryInterface(dev, guid(0x0742a90b, 0xc387, 0x483f, [0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58])));
+			ID3D12Debug_EnableDebugLayer(D3D12GetDebugInterface(GUID(0x344488b7, 0x6846, 0x474b, [0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0])));
+			ID3D12Device dev = D3D12CreateDevice(null, 0xB000, GUID(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7]));
+			return DebugLayer(ID3D12Device_QueryInterface(dev, GUID(0x0742a90b, 0xc387, 0x483f, [0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58])));
 		} catch (IError e) {
 			return DebugLayer(null);
 		}
@@ -89,15 +61,14 @@ public class DebugLayer {
 		Map<i32, string> texts = Map<i32, string>();
 		for (u64 at = 0; at < count; at += 1) {
 			// Direct3D puts the text into the same memory, after the message, so there have to be bytes for both.
-			u64 length = messageLength(told, at);
-			LayerMessageArray memory = LayerMessageArray(i64(length) / 16);
-			ID3D12InfoQueue_GetMessage(told, at, memory, length);
-			LayerMessage message = memory.at(0);
-			i32 severity = message.severity();
-			i32 number = message.number();
+			i64 length = messageLength(told, at);
+			D3D12_MESSAGE message = D3D12_MESSAGE(length / D3D12_MESSAGE.byteSize() + 1);
+			ID3D12InfoQueue_GetMessage(told, at, message, length);
+			i32 severity = message.Severity;
+			i32 number = message.ID;
 			if (severity <= 2) {
 				times[number] = (times[number] || 0) + 1;
-				texts[number] = (severity == 2 ? "warning" : "error") + " " + (message.text() || "");
+				texts[number] = (severity == 2 ? "warning" : "error") + " " + (message.pDescription || "");
 			}
 		}
 		Console.print(f"@TOLD@{count} messages");
@@ -109,10 +80,9 @@ public class DebugLayer {
 """
 
 
-def add_debug_layer(app: Path, name: str, convention: Path) -> None:
-    """Gives the program `name` in `app` the module `<name>.DebugLayer`. `convention` is the library's for Direct3D 12."""
+def add_debug_layer(app: Path, name: str) -> None:
+    """Gives the program `name` in `app` the module `<name>.DebugLayer`."""
     (app / "DebugLayer.btrc").write_text(LAYER_SRC.replace("@APP@", name).replace("@TOLD@", TOLD))
-    (app / "debug_layer.btrd").write_text(convention.read_text().replace("convention d3d12_gpu;", "convention debug_layer;"))
     with (app / "btrc.toml").open("a") as manifest:
         manifest.write(LAYER_TOML.replace("@APP@", name))
 
