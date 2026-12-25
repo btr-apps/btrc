@@ -68,15 +68,21 @@ class Embedded:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 
+    def called_entries(self, entries, seen):
+        """A virtual table needs an instance only if a call can reach its slot."""
+        return [function for calls, function, *_ in entries if any(tuple(call) in seen for call in calls)]
+
     def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple]):
         """The answers to a query for all that some code uses, and for what that uses in turn, by use. `seen` is what
         to leave out, and gets what is found."""
-        [table], found = (yield [("table",)]), {}
+        [table], found, entries = (yield [("table",)]), {}, []
         while batch := sorted({tuple(each) for each in wanted} - seen):
             seen.update(batch)
-            found.update(zip(batch, (yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch])))
-            wanted = [use for each in map(found.get, batch) if each for use in (
-                *each.get("uses", ()), *(entry[1] for entry in each.get("entries", ())))]
+            made = yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch]
+            found.update(zip(batch, made))
+            entries += [entry for each in made if each for entry in each.get("entries", ())]
+            direct = {tuple(use) for each in made if each for use in each.get("uses", ())} - seen
+            wanted = direct or self.called_entries(entries, seen)
         return found
 
     def in_use(self):
