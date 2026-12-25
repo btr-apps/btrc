@@ -28,6 +28,8 @@ const u32 FLAC_MAGIC = 0x664C6143;
 const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
 /// How many frames go into the MD5 sum at a time.
 const i64 FLAC_MD5_FRAMES = 1024;
+/// Default safety cap on decoded i32 PCM output bytes (256 MiB).
+const i64 FLAC_DEFAULT_MAX_OUTPUT_BYTES = 268435456;
 
 /// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
 enum FLACMetaBlockType : u8 { StreamInfo = 0 }
@@ -182,9 +184,9 @@ public class FLACCodec {
 		return out.toMemoryRange();
 	}
 
-	/// Reads a FLAC file and checks every checksum in it. A stream that doesn't give its length or its MD5 sum,
-	/// as an encoder writes it into a pipe, is read to the end of `bytes`.
-	public static FLACAudio decode(const MemoryRange<u8> bytes) {
+	/// Reads a FLAC file and checks every checksum in it, enforcing `maxOutputBytes` on the decoded PCM buffers.
+	/// A stream that doesn't give its length or its MD5 sum, as an encoder writes it into a pipe, is read to the end of `bytes`.
+	public static FLACAudio decode(const MemoryRange<u8> bytes, i64 maxOutputBytes = FLAC_DEFAULT_MAX_OUTPUT_BYTES) {
 		i64 magicLen = 4;
 		i64 metaHdrLen = 4;
 		if (bytes.length < magicLen + metaHdrLen + Bytes.sizeOf<FLACStreamInfoHeader>() + FLAC_MD5_SIZE) {
@@ -219,6 +221,10 @@ public class FLACCodec {
 		}
 		i64 channels = info.channels;
 		i64 totalSamples = info.sampleCount;
+		i64 maxFrames = maxOutputBytes < 0 ? 0 : maxOutputBytes / (channels * 4);
+		if (totalSamples > maxFrames) {
+			throw FormatError("FLAC decoded PCM exceeds output byte limit");
+		}
 		// The shortest frame has eight bytes for itself and one constant sample for each channel.
 		i64 minFrameBytes = 8 + channels * (8 + info.bitsPerSample) / 8;
 		if (totalSamples / info.maxBlock > (bytes.length - pos) / minFrameBytes) {
@@ -226,7 +232,7 @@ public class FLACCodec {
 		}
 
 		// Most files hold more bytes than samples for a channel. What a header promises beyond that is taken as frames arrive.
-		i64 capacity = Math.min(totalSamples, bytes.length);
+		i64 capacity = Math.min(totalSamples, Math.min(bytes.length, maxFrames));
 		Vector<MemoryRange<i32>> pcm = Vector<MemoryRange<i32>>(channels);
 		for (i64 ch = 0; ch < channels; ch += 1) {
 			pcm.push(MemoryRange.allocate<i32>(capacity));
@@ -238,8 +244,11 @@ public class FLACCodec {
 			if (totalSamples > 0 && count > totalSamples - written) {
 				throw FormatError("FLAC frame sample count exceeds STREAMINFO total");
 			}
+			if (count > maxFrames - written) {
+				throw FormatError("FLAC decoded PCM exceeds output byte limit");
+			}
 			if (count > capacity - written) {
-				capacity = 2 * (written + count);
+				capacity = Math.min(2 * (written + count), maxFrames);
 				capacity = totalSamples > 0 ? Math.min(capacity, totalSamples) : capacity;
 				FLACCodec.resize(pcm, written, capacity);
 			}

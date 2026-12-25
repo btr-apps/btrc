@@ -1,10 +1,17 @@
 //! Other programs that read a file while it is replaced.
 
+import Library.Core.Time.Clock;
 import Library.System.{File, Path, Process};
 import SystemChecks.Checks;
 
 const i32 READERS = 3;
 const i32 ROUNDS = 200;
+const i64 LONGEST_START_MILLIS = 20000;
+
+/// The file that reader `number` writes after its first read.
+string startOf(string stop, i32 number) {
+	return f"{stop} {number}";
+}
 
 /// Works in the empty folder `top`. `own` is the path of this program, which is also the readers.
 public void checkReplacing(Checks check, string own, string top) {
@@ -18,19 +25,25 @@ public void checkReplacing(Checks check, string own, string top) {
 	}
 }
 
-/// Starts `readers` readers, then replaces the file at `path` many times. Returns how many readers saw something wrong.
+/// Starts `readers` readers, then replaces the file at `path` many times, and goes on until each of them has read it. Returns
+/// how many readers saw something wrong.
 i32 replaceWhileRead(string own, string path, string stop, i32 readers) {
 	if (readers == 0) {
 		try {
-			for (i32 i = 0; i < ROUNDS; i += 1) {
+			i64 end = Clock.monotonicMillis() + LONGEST_START_MILLIS;
+			i32 waitsFor = READERS;
+			for (i32 i = 0; i < ROUNDS || waitsFor > 0 && Clock.monotonicMillis() < end; i += 1) {
 				File.atomicWriteText(path, (i % 2 == 0 ? "2" : "1").repeat(100000));
+				if (waitsFor > 0 && File.exists(startOf(stop, waitsFor))) {
+					waitsFor -= 1;
+				}
 			}
 		} finally {
 			File.writeText(stop, "");
 		}
 		return 0;
 	}
-	ChildProcess reader = Process.spawn(own, ["readUntil", path, stop]);
+	ChildProcess reader = Process.spawn(own, ["readUntil", path, stop, startOf(stop, readers)]);
 	try {
 		i32 bad = replaceWhileRead(own, path, stop, readers - 1);
 		return bad + (reader.wait() == 0 ? 0 : 1);

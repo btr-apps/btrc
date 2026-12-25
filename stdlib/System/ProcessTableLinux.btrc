@@ -2,7 +2,6 @@
 
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.FileSystem;
-import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.System.File;
 import Library.System.FolderBackend;
@@ -27,7 +26,7 @@ const i64 STAT_STARTED = 19;
 /// Whether `/proc` is there and counts processes as this program does. In a container it can be that of the system outside.
 bool canSeeProcesses() {
 	try {
-		return File.readLink("/proc/self") == f"{processId()}";
+		return File.readLink("/proc/self") == f"{getpid()}";
 	} catch (PlatformError none) {
 		return false;
 	}
@@ -106,7 +105,7 @@ Vector<i32> processNumbers() {
 bool adoptsProcesses() {
 	try {
 		var (_, asked) = prctl(i32(PR_GET_CHILD_SUBREAPER()));
-		return asked != 0 || processId() == 1;
+		return asked != 0 || getpid() == 1;
 	} catch (PlatformError refused) {
 		// It may, so each process has to be asked.
 		return true;
@@ -183,7 +182,7 @@ bool endProcess(ProcessFacts seen) {
 		if (process != null) {
 			syscall(i64(SYS_pidfd_send_signal()), i64(process.raw()), i64(SIGKILL()), 0, 0);
 		} else {
-			sendSignal(seen.pid, i32(SIGKILL()));
+			kill(seen.pid, i32(SIGKILL()));
 		}
 		return true;
 	} catch (PlatformError e) {

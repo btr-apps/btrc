@@ -22,19 +22,6 @@ public class Hex {
 		return u8('0' + n + gt9 * ('A' - '0' - 10));
 	}
 
-	/// Decodes one ASCII hex byte branchlessly, returning `(nibble, validFlag)` where `validFlag` is `1` or `0`.
-	@inline @realtime private static (u8, u8) decodeNibble(u8 ch) {
-		u8 isDigit = ASCII.inRangeU8(ch, '0', '9');
-		u8 isLower = ASCII.inRangeU8(ch, 'a', 'f');
-		u8 isUpper = ASCII.inRangeU8(ch, 'A', 'F');
-		u8 mDigit = 0 - isDigit;
-		u8 mLower = 0 - isLower;
-		u8 mUpper = 0 - isUpper;
-		u8 val = (mDigit & u8(ch - '0')) | (mLower & u8(ch - 'a' + 10)) | (mUpper & u8(ch - 'A' + 10));
-		u8 valid = isDigit | isLower | isUpper;
-		return (val, valid);
-	}
-
 	/// Encodes `data` into lowercase (or uppercase when `upper == true`) hexadecimal text.
 	public static string encode(const MemoryRange<u8> data, bool upper = false) {
 		if (data.length > I64_MAX / 2) {
@@ -71,14 +58,14 @@ public class Hex {
 		}
 		i64 outLen = hex.length >> 1;
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(outLen);
-		u8 allValid = 1;
+		i32 all = 0;
 		for (i64 i = 0; i < outLen; i += 1) {
-			var (hi, okHi) = Hex.decodeNibble(hex.byteAt(i * 2));
-			var (lo, okLo) = Hex.decodeNibble(hex.byteAt(i * 2 + 1));
-			out[i] = u8((hi << 4) | lo);
-			allValid &= okHi & okLo;
+			// It's negative if one of the two is no digit.
+			i32 pair = ASCII.hexNibble(hex.byteAt(i * 2)) * 16 | ASCII.hexNibble(hex.byteAt(i * 2 + 1));
+			out[i] = u8(pair & 0xFF);
+			all |= pair;
 		}
-		if (allValid == 0) {
+		if (all < 0) {
 			out.wipe();
 			throw FormatError("invalid hexadecimal character");
 		}

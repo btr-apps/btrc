@@ -11,6 +11,13 @@ const i64 MAX_TRANSFER = 0x7FFFFFFF;
 	return Math.min(length, MAX_TRANSFER);
 }
 
+/// Throws `error` unless a signal interrupted the call that it is from, which can be made again then.
+@inline @send public void passInterrupted(PlatformError error) {
+	if (error.code != i32(EINTR())) {
+		throw error;
+	}
+}
+
 /// An owned POSIX file descriptor closed deterministically via `close()` or on destruction.
 public class FileDescriptor {
 	private const i32 fd;
@@ -39,29 +46,36 @@ public class FileDescriptor {
 	/// Whether this descriptor has already been closed.
 	@inline @realtime @send public bool isClosed { get => self.closed.get(MemoryOrder.Acquire); }
 
-	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
+	/// Reads up to `buffer.length` bytes and returns how many, or 0 at the end. A signal that interrupts this or one of the three
+	/// below doesn't end it: the system is asked again.
 	@send public i64 readBytes(MemoryRange<u8> buffer) {
-		return read(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)));
+		while (true) {
+			try {
+				return read(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)));
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+		return 0;
 	}
 
-	/// Writes up to `data.length` bytes, returning the byte count written.
+	/// Writes up to `data.length` bytes and returns how many.
 	@send public i64 writeBytes(const MemoryRange<u8> data) {
-		return write(self.raw(), data.sliceTo(oneTransfer(data.length)));
+		while (true) {
+			try {
+				return write(self.raw(), data.sliceTo(oneTransfer(data.length)));
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+		return 0;
 	}
 
-	/// Writes every byte in `data`, looping on short writes and on writes that a signal interrupts.
+	/// Writes every byte in `data`.
 	public void writeAll(const MemoryRange<u8> data) {
 		i64 offset = 0;
 		while (offset < data.length) {
-			i64 wrote = 0;
-			try {
-				wrote = self.writeBytes(data.sliceFrom(offset));
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
-				}
-				throw e;
-			}
+			i64 wrote = self.writeBytes(data.sliceFrom(offset));
 			if (wrote <= 0) {
 				throw PlatformError("writeAll", 0);
 			}
@@ -71,12 +85,26 @@ public class FileDescriptor {
 
 	/// Reads at an explicit byte offset without moving the file cursor.
 	public i64 preadBytes(MemoryRange<u8> buffer, i64 offset) {
-		return pread(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)), offset);
+		while (true) {
+			try {
+				return pread(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)), offset);
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+		return 0;
 	}
 
 	/// Writes at an explicit byte offset without moving the file cursor.
 	public i64 pwriteBytes(const MemoryRange<u8> data, i64 offset) {
-		return pwrite(self.raw(), data.sliceTo(oneTransfer(data.length)), offset);
+		while (true) {
+			try {
+				return pwrite(self.raw(), data.sliceTo(oneTransfer(data.length)), offset);
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+		return 0;
 	}
 
 	/// Moves the descriptor offset relative to `whence` (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).
@@ -98,9 +126,6 @@ public class FileDescriptor {
 	public FileDescriptor duplicate() {
 		return FileDescriptor(dup(self.raw()));
 	}
-
-	/// Whether this descriptor refers to a terminal device.
-	@inline public bool isTerminal { get => isatty(self.raw()) != 0; }
 
 	/// Closes the underlying descriptor. Safe to call more than once.
 	@closes @noThrow @send public void close() {

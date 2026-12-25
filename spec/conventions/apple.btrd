@@ -150,9 +150,12 @@ rule apple_cf_ownership;
 @map(kind = "ownership_name", target = "objc_msg", match = "prefix", owned = "alloc,new,copy,mutableCopy,init", borrowed = "get", consumesSelf = "init")
 rule apple_objc_ownership;
 
-// Apple status codes (`IOReturn`, `kern_return_t`, `OSStatus` != 0 -> PlatformError).
-@map(kind = "status", types = "IOReturn,kern_return_t,OSStatus", check = "nonZero", ok = "0", consumes = "true")
+// Apple status codes (`OSStatus`, `IOReturn`, `kern_return_t` != 0 -> PlatformError). The numbers of the kernel have a meaning of
+// their own: 5 is `KERN_FAILURE` there and `EIO` as an `errno`. `own` keeps them from being read as an `errno`.
+@map(kind = "status", types = "OSStatus", check = "nonZero", ok = "0", consumes = "true")
 rule apple_status_nonzero;
+@map(kind = "status", types = "IOReturn,kern_return_t", check = "nonZero", ok = "0", consumes = "true", own = "true")
+rule apple_status_kernel;
 
 // Objective-C runtime prelude when `objc_retain`/`objc_release` helpers are emitted without `@externObjcMsg`.
 @map(kind = "runtime_prelude", symbols = "objc_retain,objc_release", role = "objcRuntime")

@@ -1,5 +1,6 @@
 //! The program as a child of itself.
 
+import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.System.{Directory, Env, File, Path, Process, StdioStream, Terminal};
 import SystemChecks.ConsoleWindow;
@@ -7,8 +8,9 @@ import SystemChecks.ConsoleWindow;
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
 const i64 LONGEST_READ_MILLIS = 300000;
 
-/// Reads `path` until a file `stop` appears. Returns 0 if each read found one whole content: 100,000 times the same letter.
-i32 readUntil(string path, string stop) {
+/// Reads `path` until a file `stop` appears, and writes a file `started` after the first time. Returns 0 if each read found one
+/// whole content: 100,000 times the same letter.
+i32 readUntil(string path, string stop, string started) {
 	i32 reads = 0;
 	i32 failed = 0;
 	i64 end = Clock.monotonicMillis() + LONGEST_READ_MILLIS;
@@ -23,6 +25,9 @@ i32 readUntil(string path, string stop) {
 		} catch (PlatformError e) {
 			Console.print(e.message());
 			failed += 1;
+		}
+		if (reads == 1) {
+			File.writeText(started, "");
 		}
 	}
 	return reads == 0 || failed > 0 ? 1 : 0;
@@ -45,6 +50,21 @@ public i32 child(string mode, Vector<string> args, string own) {
 	} else if (mode == "args") {
 		for arg in args {
 			Console.print(f"[{arg}]");
+		}
+	} else if (mode == "ordered") {
+		if (args[0] == "thread") {
+			ConsoleOutput.useThread();
+		}
+		for (i64 i = 0; i < (args[1].parseI64() || 0); i += 1) {
+			Console.print(i);
+		}
+		Stdio.writeStdout("written\n");
+		Console.print("printed");
+		ChildProcess last = Process.spawn(own, ["args", "child"]);
+		try {
+			return last.wait();
+		} finally {
+			last.close();
 		}
 	} else if (mode == "eof") {
 		return Stdio.readStdin(1).isEmpty ? 0 : 1;
@@ -92,6 +112,8 @@ public i32 child(string mode, Vector<string> args, string own) {
 		} catch (PlatformError e) {
 			Console.print(e.kind == ErrorKind.NotFound ? "NotFound" : e.message());
 		}
+	} else if (mode == "own") {
+		Console.print(own);
 	} else if (mode == "place") {
 		string folder = Path.parent(Path.normalize(Process.executablePath()));
 		Console.print(f"{Path.fileName(folder)} in {Path.fileName(Directory.current())}");
@@ -109,7 +131,7 @@ public i32 child(string mode, Vector<string> args, string own) {
 			one.close();
 		}
 	} else if (mode == "readUntil") {
-		return readUntil(args[0], args[1]);
+		return readUntil(args[0], args[1], args[2]);
 	} else if (mode == "bytes") {
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(3);
 		bytes[0] = 0xFF;

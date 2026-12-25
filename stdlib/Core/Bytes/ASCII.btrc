@@ -5,16 +5,14 @@ const u8 ASCII_CASE_DIFF = u8('a') - u8('A');
 
 /// Pure `@realtime` ASCII character predicates and hex decoding helpers.
 public class ASCII {
-	/// Decodes one ASCII hex digit byte (`'0'..'9'`, `'A'..'F'`, `'a'..'f'`) to `0..15`, or `-1` if invalid.
+	/// The value of a hexadecimal digit (`0` to `9`, `A` to `F`, `a` to `f`), or -1 for any other byte. It has no branch, so the
+	/// time it takes says nothing about the byte: `Hex` reads keys with it.
 	@inline @realtime public static i32 hexNibble(u8 ch) {
-		if (ch >= '0' && ch <= '9') {
-			return i32(ch - '0');
-		} else if (ch >= 'A' && ch <= 'F') {
-			return i32(ch - 'A') + 10;
-		} else if (ch >= 'a' && ch <= 'f') {
-			return i32(ch - 'a') + 10;
-		}
-		return -1;
+		i32 digit = i32(ASCII.inRangeU8(ch, '0', '9'));
+		i32 upper = i32(ASCII.inRangeU8(ch, 'A', 'F'));
+		i32 lower = i32(ASCII.inRangeU8(ch, 'a', 'f'));
+		i32 code = i32(ch);
+		return digit * (code - '0' + 1) + upper * (code - 'A' + 11) + lower * (code - 'a' + 11) - 1;
 	}
 
 	/// Whether `ch` is an ASCII whitespace byte (`' '`, `'\t'`, `'\n'`, `'\r'`).

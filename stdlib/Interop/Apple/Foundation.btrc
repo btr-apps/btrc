@@ -1,4 +1,4 @@
-//! Safe Foundation (`NSString`, `NSProcessInfo`) wrappers over generated ObjC bindings.
+//! The text of Foundation, and the Low Power Mode.
 
 import Library.Core.Text.UTF8;
 import Library.Interop.Apple.RawCore;
@@ -14,11 +14,6 @@ public NSString createNSString(string text) {
 	return created;
 }
 
-/// Returns the UTF-16 code-unit length of an `NSString`.
-public u64 nsStringLength(NSString value) {
-	return NSString_length(value);
-}
-
 /// Copies all of an `NSString` into an owned UTF-8 `string`, with any NUL in it.
 public string nsStringToUTF8(NSString value) {
 	NSData? data = NSString_dataUsingEncoding_allowLossyConversion(value, NS_UTF8, true);
@@ -28,32 +23,6 @@ public string nsStringToUTF8(NSString value) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
 	NSData_getBytes_length(data, bytes);
 	return string.fromBytes(bytes);
-}
-
-/// Returns the current process name reported by `NSProcessInfo`.
-public string nsProcessName() {
-	NSProcessInfo? info = NSProcessInfo_processInfo();
-	if (info == null) {
-		return "";
-	}
-	NSString? name = NSProcessInfo_processName(info);
-	if (name == null) {
-		return "";
-	}
-	return nsStringToUTF8(name);
-}
-
-/// Returns the system host name reported by `NSProcessInfo`.
-public string nsHostName() {
-	NSProcessInfo? info = NSProcessInfo_processInfo();
-	if (info == null) {
-		return "";
-	}
-	NSString? name = NSProcessInfo_hostName(info);
-	if (name == null) {
-		return "";
-	}
-	return nsStringToUTF8(name);
 }
 
 /// Returns whether Low Power Mode is currently enabled via `NSProcessInfo.lowPowerModeEnabled`.

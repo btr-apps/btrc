@@ -1,5 +1,5 @@
-//! Web host environment provider. A page has no environment variables. What the browser says about itself is in
-//! `Library.Interop.Web.WebSystem`, and what a page stores is in its `readStorageItem` and `writeStorageItem`.
+//! Web host environment provider. A page has no environment variables. What a page stores is in `readStorageItem` and
+//! `writeStorageItem` of `Library.Interop.Web.WebSystem`.
 
 const i64 WASM_LINEAR_PAGE_BYTES = 65536;
 
