@@ -1,4 +1,5 @@
-//! RangeMaximum: iterative segment tree for `@realtime` O(log n) range-max queries and updates.
+//! RangeMaximum: the largest of any part of a list of numbers, without a look at each, while the numbers change. Realtime code
+//! can use it.
 
 import Library.Core.Error;
 import Library.Core.IIterable;

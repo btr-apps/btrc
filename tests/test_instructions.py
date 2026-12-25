@@ -131,9 +131,9 @@ class Check {
 	public void say(string what) { Console.print(f"{what}: {self.count} compared, {self.wrong} wrong"); }
 }
 
-u32x4 any(PCG32 random) { return u32x4(random.nextU32(), random.nextU32(), random.nextU32(), random.nextU32()); }
+u32x4 any(Random random) { return u32x4(random.nextU32(), random.nextU32(), random.nextU32(), random.nextU32()); }
 
-@instructions(aes) void rounds(PCG32 random, Check check) {
+@instructions(aes) void rounds(Random random, Check check) {
 	for (i64 i = 0; i < 20; i += 1) {
 		u32x4 state = any(random);
 		u32x4 key = any(random);
@@ -145,7 +145,7 @@ u32x4 any(PCG32 random) { return u32x4(random.nextU32(), random.nextU32(), rando
 	}
 }
 
-@instructions(carryless) void products(PCG32 random, Check check) {
+@instructions(carryless) void products(Random random, Check check) {
 	for (i64 i = 0; i < 200; i += 1) {
 		u32x4 a = any(random);
 		u32x4 b = any(random);
@@ -155,7 +155,7 @@ u32x4 any(PCG32 random) { return u32x4(random.nextU32(), random.nextU32(), rando
 }
 
 class Hashes {
-	@instructions(sha256) public static void compare(PCG32 random, Check check) {
+	@instructions(sha256) public static void compare(Random random, Check check) {
 		for (i64 i = 0; i < 200; i += 1) {
 			u32x4 a = any(random);
 			u32x4 b = any(random);
@@ -170,7 +170,7 @@ class Hashes {
 }
 
 void main() {
-	PCG32 random = PCG32(7);
+	Random random = Random(7);
 	Check aes = Check();
 	if (@hasInstructions(aes)) { rounds(random, aes); }
 	aes.say("AES");
