@@ -243,6 +243,12 @@ class SubPipe extends Pipe {
             with self.subTest(line):
                 self.reports_code("E0141", *start, line, *end, before=asks, contains=text)
 
+    def test_a_list_can_not_drop_an_object_that_has_to_be_closed(self):
+        # Only the check of `Vector.clear` for a type with @closes finds it, and the error is where the program calls it.
+        empty = "void empty(Vector<GPUFence> all) {\n\tall.clear();\n}\n"
+        self.reports_code("E0141", "Vector<GPUFence> all = [];", "empty(all);", before=FENCE + empty,
+                          contains="error E0141: 'Vector.clear' can't be used with 'GPUFence': 'ended' must be closed")
+
     def test_soundness_compound_conditions_try_scope_loops_callables_and_moves(self):
         # Valid closure factory returning @closes resource when closed, and valid move transfer.
         self.prints(

@@ -447,8 +447,8 @@ void main() {
 
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
-        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.ThemeCatalog
-                        UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
+        self.none_wrong("Commands Geometry UI", """Commands.Command Commands.Commands Core.Collections.Handle Geometry.Rect
+                        UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
 class Recorder implements IUIBackend {
 	public Map<Handle<View>, Rect> places = Map<Handle<View>, Rect>();
@@ -483,6 +483,7 @@ class Recorder implements IUIBackend {
 		self.parents.remove(child);
 		self.count();
 	}
+	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
