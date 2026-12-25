@@ -10,12 +10,12 @@ public class ConsoleOutput {
 
 	/// Prints text on a line of its own.
 	public static void writeLine(string value) {
-		Memory.printLine(value.start, value.bytes, false);
+		Memory.writeLine(value.start, value.bytes, false, false);
 	}
 
 	/// Prints text to standard error on a line of its own.
 	public static void writeError(string value) {
-		Memory.printLine(value.start, value.bytes, true);
+		Memory.writeLine(value.start, value.bytes, true, false);
 	}
 
 	/// From now on a thread writes what the program prints, so that the calling thread never waits for a terminal or a pipe.
