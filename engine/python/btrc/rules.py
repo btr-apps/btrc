@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from . import captures, elements, layout, ownership, promises, workgroups
 from .intervals import branch_value, check_range_override, constant
-from .flow_analysis import ends, every, marked, returns, steps, within
+from .flow_analysis import ends, every, marked, member, returns, steps, within
 from .inference import Core
 from .loader import TYPE
 from .reader import Parameter
@@ -192,12 +192,10 @@ def check_exhaustive(checker: Checker, body) -> None:
                 continue
             labels = [each for parameter, value in zip(arm.feature.parameters, arm.values) if parameter.has("matches")
                       and parameter.takes == "code" for each in (value if isinstance(value, list) else [value])]
-            for label in labels or [arm]:
+            for label in labels:
                 if variants is not None:
-                    vparam = marked(label, "memberOf")
-                    if vparam is None:
+                    if (name := member(label)) is None:
                         raise CheckError(label.word, "E0135", f"expected a variant of '{scrut_type.word}'")
-                    name = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
                     if name in seen_vars:
                         raise CheckError(label.word, "E0135", f"duplicate '{scrut_type.word}.{name}'")
                     seen_vars.add(name)
