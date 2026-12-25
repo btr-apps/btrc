@@ -80,49 +80,49 @@ helper sqrtF64;
 
 @when(T, f32, f64)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(2 * sizeof({T})) {T} lane[2];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec2;
 @when(T, f16)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(2 * sizeof({T})) {T} lane[2];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[0]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[1])));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {helper.f16ToF32}(a__.lane[0]) == {helper.f16ToF32}(b__.lane[0]) && {helper.f16ToF32}(a__.lane[1]) == {helper.f16ToF32}(b__.lane[1]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[0]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[1])));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec2;
 @when(T, bf16)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(2 * sizeof({T})) {T} lane[2];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[0]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[1])));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {helper.bf16ToF32}(a__.lane[0]) == {helper.bf16ToF32}(b__.lane[0]) && {helper.bf16ToF32}(a__.lane[1]) == {helper.bf16ToF32}(b__.lane[1]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[0]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[1])));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec2;
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(2 * sizeof({T})) {T} lane[2];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec2;
 
 @when(T, f32, f64)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec3;
 @when(T, f16)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[1])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[2])));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {helper.f16ToF32}(a__.lane[0]) == {helper.f16ToF32}(b__.lane[0]) && {helper.f16ToF32}(a__.lane[1]) == {helper.f16ToF32}(b__.lane[1]) && {helper.f16ToF32}(a__.lane[2]) == {helper.f16ToF32}(b__.lane[2]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[1])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[2])));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec3;
 @when(T, bf16)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[1])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[2])));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {helper.bf16ToF32}(a__.lane[0]) == {helper.bf16ToF32}(b__.lane[0]) && {helper.bf16ToF32}(a__.lane[1]) == {helper.bf16ToF32}(b__.lane[1]) && {helper.bf16ToF32}(a__.lane[2]) == {helper.bf16ToF32}(b__.lane[2]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[1])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[2])));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec3;
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec3;
 
@@ -130,49 +130,49 @@ type Vec3;
 // `__math__` is the same vector for arithmetic that wraps.
 @when(T, f32)
 @emit("{name}", layouts = "typedef {T} {name}__lanes__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef {T} {name}__math__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef struct {name} {{\n\t{name}__lanes__ lane;\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[3]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec4;
 @when(T, i32, u32)
 @emit("{name}", layouts = "typedef {T} {name}__lanes__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef {T.math} {name}__math__ __attribute__((vector_size(4 * sizeof({T.math}))));\ntypedef struct {name} {{\n\t{name}__lanes__ lane;\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[3]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec4;
 @when(T, f32, f64)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[3]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec4;
 @when(T, f16)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[1])));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[2])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[3])));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {helper.f16ToF32}(a__.lane[0]) == {helper.f16ToF32}(b__.lane[0]) && {helper.f16ToF32}(a__.lane[1]) == {helper.f16ToF32}(b__.lane[1]) && {helper.f16ToF32}(a__.lane[2]) == {helper.f16ToF32}(b__.lane[2]) && {helper.f16ToF32}(a__.lane[3]) == {helper.f16ToF32}(b__.lane[3]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[1])));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[2])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.f16ToF32}(v__.lane[3])));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec4;
 @when(T, bf16)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[1])));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[2])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[3])));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {helper.bf16ToF32}(a__.lane[0]) == {helper.bf16ToF32}(b__.lane[0]) && {helper.bf16ToF32}(a__.lane[1]) == {helper.bf16ToF32}(b__.lane[1]) && {helper.bf16ToF32}(a__.lane[2]) == {helper.bf16ToF32}(b__.lane[2]) && {helper.bf16ToF32}(a__.lane[3]) == {helper.bf16ToF32}(b__.lane[3]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[0]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[1])));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[2])));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double){helper.bf16ToF32}(v__.lane[3])));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec4;
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[3]));\n}}")
 @include("stdbool.h", "stdint.h")
 type Vec4;
 
 @emit("{name}", layouts = "typedef struct {name} {{\n\t{Vec3<T>} col[3];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} m__, const void *h_id__) {{\n\tuint64_t h__ = {Vec3<T>.hash}(m__.col[0], h_id__);\n\th__ = {helper.hashCombine}(h__, {Vec3<T>.hash}(m__.col[1], h_id__));\n\treturn {helper.hashCombine}(h__, {Vec3<T>.hash}(m__.col[2], h_id__));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {Vec3<T>.eq}(a__.col[0], b__.col[0]) && {Vec3<T>.eq}(a__.col[1], b__.col[1]) && {Vec3<T>.eq}(a__.col[2], b__.col[2]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} m__, const void *h_id__) {{\n\tuint64_t h__ = {Vec3<T>.hash}(m__.col[0], h_id__);\n\th__ = {helper.hashCombine}(h__, {Vec3<T>.hash}(m__.col[1], h_id__));\n\treturn {helper.hashCombine}(h__, {Vec3<T>.hash}(m__.col[2], h_id__));\n}}")
 @include("stdbool.h", "stdint.h")
 type Mat3;
 
 @emit("{name}", layouts = "typedef struct {name} {{\n\t{Vec4<T>} col[4];\n}} {name};",
-	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
-	helpers = "static inline uint64_t btrc__hash_{name}__({name} m__, const void *h_id__) {{\n\tuint64_t h__ = {Vec4<T>.hash}(m__.col[0], h_id__);\n\th__ = {helper.hashCombine}(h__, {Vec4<T>.hash}(m__.col[1], h_id__));\n\th__ = {helper.hashCombine}(h__, {Vec4<T>.hash}(m__.col[2], h_id__));\n\treturn {helper.hashCombine}(h__, {Vec4<T>.hash}(m__.col[3], h_id__));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn {Vec4<T>.eq}(a__.col[0], b__.col[0]) && {Vec4<T>.eq}(a__.col[1], b__.col[1]) && {Vec4<T>.eq}(a__.col[2], b__.col[2]) && {Vec4<T>.eq}(a__.col[3], b__.col[3]);\n}}")
+	hash = "btrc__hash_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} m__, const void *h_id__) {{\n\tuint64_t h__ = {Vec4<T>.hash}(m__.col[0], h_id__);\n\th__ = {helper.hashCombine}(h__, {Vec4<T>.hash}(m__.col[1], h_id__));\n\th__ = {helper.hashCombine}(h__, {Vec4<T>.hash}(m__.col[2], h_id__));\n\treturn {helper.hashCombine}(h__, {Vec4<T>.hash}(m__.col[3], h_id__));\n}}")
 @include("stdbool.h", "stdint.h")
 type Mat4;
 
@@ -781,15 +781,6 @@ irreducible dspEffect;
 
 // Fixed arrays: a struct around a C array, so that assigning one, passing it and returning it copy it.
 
-@when(T, struct, vector, matrix, array) @emit("{T.eq}(a__.items[i__], b__.items[i__])")
-helper equalItem<T>;
-@when(T, f16) @emit("{helper.f16ToF32}(a__.items[i__]) == {helper.f16ToF32}(b__.items[i__])")
-helper equalItem<T>;
-@when(T, bf16) @emit("{helper.bf16ToF32}(a__.items[i__]) == {helper.bf16ToF32}(b__.items[i__])")
-helper equalItem<T>;
-@emit("a__.items[i__] == b__.items[i__]")
-helper equalItem<T>;
-
 @when(T, referenceCounted)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
 	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tvalue.items[i__] = {T.keep}(value.items[i__]);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.drop}(value.items[i__]);\n\t}}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.visit}(value.items[i__], cb__, ctx__);\n\t}}\n}}\n\nstatic inline {name} {name}__into__(const void *owner__, {name} value) {{\n\tif (owner__ != NULL && {helper.isShared}(owner__)) {{\n\t\t{name}__visit__(value, {helper.share}, NULL);\n\t}}\n\treturn value;\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
@@ -801,25 +792,11 @@ helper equalItem<T>;
 @include("stddef.h", "stdint.h")
 type FixedArray;
 
-@when(T, structuralEq)
-@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
-	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}\n\nstatic inline bool {name}__eq__({name} a__, {name} b__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}",
-	hash = "{name}__hash__", eq = "{name}__eq__")
-@include("stdbool.h", "stdint.h")
-type FixedArray;
-
 @emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
 	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
 	hash = "{name}__hash__")
 @include("stdint.h")
 type FixedArray;
-
-@when(T, array)
-@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
-irreducible field;
-@when(T, array)
-@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
-irreducible uninitializedField;
 
 // A module's constant is defined once in the program, in the module's own file.
 @when(T, array)
@@ -858,8 +835,6 @@ helper wipe;
 irreducible wipe;
 @emit("{helper.wipe}({start}, (size_t)({length}))")
 irreducible wipeBytes;
-@emit("{FixedArray<T,N>.eq}({a}, {b})")
-irreducible arrayEqual;
 @emit("({helper.raise}({value}, btrc__report__{fn}__), ({T}){{ 0 }})",
 	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
 irreducible raised;

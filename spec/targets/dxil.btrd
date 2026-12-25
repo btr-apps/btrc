@@ -169,10 +169,7 @@ type Mat3;
 @emit("%t_{name}", stride = "{T.m4stride}", align = "{T.stride4}", eqOp = "{T.eqOp}",
 	layouts = "(type %t_{name} ({Vec4<T>} 0) ({Vec4<T>} {T.stride4}) ({Vec4<T>} {T.column2}) ({Vec4<T>} {T.column3}))")
 type Mat4;
-@when(T, struct, array) @emit("(expand {T.eq} %a %b)") helper equalItem<T>;
-@when(T, scalar, vector, matrix) @emit("(fold and (op 28 %a %b {T.eqOp}))") helper equalItem<T>;
-@emit("%t_{name}", stride = "{stride}", align = "{align}", eq = "%fn_eq_{name}", layouts = "(array %t_{name} {T} {N} {stride})",
-	helpers = "(fn %fn_eq_{name} ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (int %t_i1 1))\n\t(variable %n %t_i32 (i 0))\n\t(rep () (op 28 %n (i {N}) 36) ((st %n (plus %n (i 1))))\n\t\t((variable %a {T} (item %t_{name} %v_a %n))\n\t\t(variable %b {T} (item %t_{name} %v_b %n))\n\t\t(sel {T.equalItem} () ((st %r (int %t_i1 0)) (exit_loop))))))")
+@emit("%t_{name}", stride = "{stride}", align = "{align}", layouts = "(array %t_{name} {T} {N} {stride})")
 type FixedArray;
 @when(T, i32, u32) @emit("{T}", stride = "4") type GpuAtomic;
 @emit("%t_{name}", layouts = "(array %t_{name} {T} {N} {T.stride})") type SharedArray;
@@ -221,45 +218,31 @@ type FixedArray;
 
 // A field, and what it is between a vertex and a pixel shader: `output` declares its row, `give` writes it and `take` reads it.
 @when(T, gpuVarying)
-@emit("{next}", place = "{next}", start = "{next}", eq = "{next}", output = "(gives {name} {T.varying})",
-	give = "(give {name} {T.over} (part %v_made {fieldIndex}) {T.varying})", take = "(takes {T.over} {T.varying})")
+@emit("", output = "(gives {name} {T.varying})", give = "(give {name} {T.over} (part %v_made {fieldIndex}) {T.varying})",
+	take = "(takes {T.over} {T.varying})")
 irreducible field;
-@when(T, struct, array)
-@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})", eq = "(expand {T.eq} (part %v_a {fieldIndex}) (part %v_b {fieldIndex}))")
-irreducible field;
-@when(T, scalar, vector, matrix)
-@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})",
-	eq = "(fold and (op 28 (part %v_a {fieldIndex}) (part %v_b {fieldIndex}) {T.eqOp}))")
-irreducible field;
-@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})", eq = "") irreducible field;
+@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})") irreducible field;
 @when(T, gpuVarying)
-@emit("{next}", place = "{next}", start = "{next}", eq = "{next}", output = "(gives {name} {T.varying})",
-	give = "(give {name} {T.over} (part %v_made {fieldIndex}) {T.varying})", take = "(takes {T.over} {T.varying})")
+@emit("", output = "(gives {name} {T.varying})", give = "(give {name} {T.over} (part %v_made {fieldIndex}) {T.varying})",
+	take = "(takes {T.over} {T.varying})")
 irreducible uninitializedField;
-@when(T, struct, array)
-@emit("", place = "({type} {fieldOffset})", start = "", eq = "(expand {T.eq} (part %v_a {fieldIndex}) (part %v_b {fieldIndex}))")
-irreducible uninitializedField;
-@when(T, scalar, vector, matrix)
-@emit("", place = "({type} {fieldOffset})", start = "",
-	eq = "(fold and (op 28 (part %v_a {fieldIndex}) (part %v_b {fieldIndex}) {T.eqOp}))")
-irreducible uninitializedField;
-@emit("", place = "({type} {fieldOffset})", start = "", eq = "") irreducible uninitializedField;
-@emit("", place = "({type} {fieldOffset})", start = "", eq = "(fold and (op 28 (part %v_a {fieldIndex}) (part %v_b {fieldIndex}) 1))",
-	position = "(result SV_Position 3 1 9 3 4 4 15 0)", give = "(out4 f32 (part %v_made {fieldIndex}))", take = "%pixel")
+@emit("", place = "({type} {fieldOffset})", start = "") irreducible uninitializedField;
+@emit("", place = "({type} {fieldOffset})", start = "", position = "(result SV_Position 3 1 9 3 4 4 15 0)",
+	give = "(out4 f32 (part %v_made {fieldIndex}))", take = "%pixel")
 irreducible positionField;
-@emit("", place = "({type} {fieldOffset})", start = "", eq = "(fold and (op 28 (part %v_a {fieldIndex}) (part %v_b {fieldIndex}) {T.eqOp}))",
-	output = "(givesFlat {name} {T.varying})", give = "(give {name} {T.over} (part %v_made {fieldIndex}) {T.varying})", take = "(takesFlat {T.over} {T.varying})")
+@emit("", place = "({type} {fieldOffset})", start = "", output = "(givesFlat {name} {T.varying})",
+	give = "(give {name} {T.over} (part %v_made {fieldIndex}) {T.varying})", take = "(takesFlat {T.over} {T.varying})")
 irreducible flatField;
 
 @when(T, gpuVertexOutput)
 @emit("{next}\n(fn %fn_{name}_qrows () (%r %t_void)\n\t{members.position:\n}\n\t{members.output:\n})\n(fn %fn_{name}_qgive ((%v_made %t_{name})) (%r %t_void)\n\t{members.give:\n})\n(fn %fn_{name}_qtake () (%r %t_{name})\n\t(st %r (seq %pixel (parts {members.take: }))))",
 	layouts = "{next}", declarations = "{next}", type = "{next}", symbol = "{next}", stride = "{next}", align = "{next}", braceInit = "{next}",
-	start = "{next}", eq = "{next}", rows = "(expand %fn_{name}_qrows)", give = "%fn_{name}_qgive", take = "(expand %fn_{name}_qtake)")
+	start = "{next}", rows = "(expand %fn_{name}_qrows)", give = "%fn_{name}_qgive", take = "(expand %fn_{name}_qtake)")
 irreducible structDeclaration;
 
-@emit("(fn %fn_{name}_qstart ((%v_made ref)) (%r %t_void)\n\t{members.start:\n})\n(fn %fn_{name}_qeq ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (fold and (int %t_i1 1) {members.eq: })))",
+@emit("(fn %fn_{name}_qstart ((%v_made ref)) (%r %t_void)\n\t{members.start:\n})",
 	layouts = "(type %t_{name} {members.place: })", declarations = "{members.staticDecls:\n}",
-	type = "%t_{name}", symbol = "{name}", stride = "{stride}", align = "{align}", braceInit = "(parts {args: })", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
+	type = "%t_{name}", symbol = "{name}", stride = "{stride}", align = "{align}", braceInit = "(parts {args: })", start = "%fn_{name}_qstart")
 irreducible structDeclaration;
 
 @emit("(%v_{name} {type})") irreducible parameter;
@@ -515,7 +498,6 @@ irreducible conditional;
 @emit("(column4 {m} {index})") irreducible mat4Col;
 
 @emit("(part {object} {fieldIndex})") irreducible member;
-@emit("(expand {T.eq} {a} {b})") irreducible structEqual;
 
 // Fixed arrays.
 
@@ -526,7 +508,6 @@ irreducible conditional;
 @when(I, i16) @emit("(item {FixedArray<T,N>} {values} (op 3 {index} %t_i32 2))") irreducible arrayElementI;
 @when(I, u16) @emit("(item {FixedArray<T,N>} {values} (op 3 {index} %t_i32 1))") irreducible arrayElementI;
 @emit("(item {FixedArray<T,N>} {values} {index})") irreducible arrayElementI;
-@emit("(expand {FixedArray<T,N>.eq} {a} {b})") irreducible arrayEqual;
 @emit("(expand %fn_{method} {object} {arguments: })") irreducible callMethod;
 @emit("(expand %fn_{method} %v_{variable} {arguments: })") irreducible callOn;
 @emit("(expand %fn_{field} {object})") irreducible readProperty;

@@ -1,9 +1,6 @@
-//! Natives: the functions that scripts can call without a script having made them, those of the engine and of the host.
+//! Natives: the names of the functions that no script has made, those of the engine and of the host, and what `print` writes.
 
-import Library.Scripting.{Error, Heap, Layouts, Limits, Operations, Permissions, Program, Slot, Usage, Value};
-
-/// How many bytes `find` compares between two counts of its work.
-const i64 NATIVE_FIND_BYTES = 4096;
+import Library.Scripting.{Heap, Operations, Program, Slot, Usage, Value};
 
 /// The functions that every script can call unless the policy denies them. `None` is a name that has no such function.
 enum BuiltinKind : u8 { None, Len, Type, Str, Int, Float, Abs, Min, Max, Push, Pop, Keys, Values, Contains, Split, Join, Slice, Range, Print }
@@ -25,17 +22,6 @@ class NativeFunction {
 	}
 }
 
-/// The arguments of a call: the `count` registers from `first` on.
-struct NativeArguments {
-	MemoryRange<Slot> registers;
-	i64 first;
-	i64 count;
-
-	Slot operator [](i64 index) {
-		return self.registers[self.first + index];
-	}
-}
-
 /// The lines that scripts printed, which count as memory of the engine that they print to.
 class ScriptOutput {
 	private EngineUsage usage;
@@ -48,11 +34,11 @@ class ScriptOutput {
 	}
 
 	/// Adds a line with the texts of the arguments.
-	void printLine(ScriptOperations operations, NativeArguments arguments) {
+	void printLine(ScriptOperations operations, MemoryRange<Slot> arguments) {
 		StringBuilder line = StringBuilder();
 		FormatBudget budget = self.printed;
 		budget.steps = 0;
-		for (i64 i = 0; i < arguments.count; i += 1) {
+		for (i64 i = 0; i < arguments.length; i += 1) {
 			operations.usage.work(1);
 			if (i > 0) {
 				budget.add(operations, 1);
@@ -138,12 +124,6 @@ class ScriptNatives {
 		}
 	}
 
-	/// The number of the function `name`, or -1 if nothing has named it.
-	i64 knownNumber(string name) {
-		i64? known = self.numbers[name];
-		return known == null ? -1 : known;
-	}
-
 	/// Forgets the functions of the host. Names that only they had mean nothing any more in `globals`.
 	void forgetCallbacks(ScriptGlobals globals) {
 		for function in self.functions {
@@ -154,106 +134,8 @@ class ScriptNatives {
 		}
 	}
 
-	/// Calls the function of the engine `function`. What the policy denies, and a limit that is reached, are errors that the
-	/// script can't catch.
-	Slot call(NativeFunction function, ScriptOperations operations, NativeArguments arguments) {
-		if (!operations.permissions.isBuiltinAllowed(function.name)) {
-			throw ScriptSandboxError(f"builtin '{function.name}' is disallowed by sandbox policy", operations.usage.counts.line);
-		}
-		if (function.arity >= 0 && arguments.count != function.arity) {
-			throw ScriptRuntimeError(f"builtin '{function.name}' expects {function.arity} arguments, got {arguments.count}");
-		}
-		ScriptHeap heap = operations.heap;
-		switch (function.builtin) {
-			case BuiltinKind.Len:
-				return ScriptNatives.lengthOf(heap, arguments[0]);
-			case BuiltinKind.Type:
-				return self.typeOf(heap, arguments[0]);
-			case BuiltinKind.Str:
-				if (arguments[0].kind == SlotKind.Text) {
-					return arguments[0];
-				}
-				string text = operations.textOf(arguments[0]);
-				return heap.makeText(text, operations.ownItems());
-			case BuiltinKind.Int:
-				return ScriptNatives.intOf(operations, arguments[0]);
-			case BuiltinKind.Float:
-				return ScriptNatives.floatOf(operations, arguments[0]);
-			case BuiltinKind.Abs:
-				return ScriptNatives.absOf(arguments[0]);
-			case BuiltinKind.Min:
-				return ScriptNatives.lesser(arguments[0], arguments[1], true);
-			case BuiltinKind.Max:
-				return ScriptNatives.lesser(arguments[0], arguments[1], false);
-			case BuiltinKind.Push:
-				return ScriptNatives.push(operations, arguments[0], arguments[1]);
-			case BuiltinKind.Pop:
-				ScriptNatives.requireMutation(operations, "pop");
-				ScriptNatives.expect(arguments[0], SlotKind.List);
-				return heap.removeLast(arguments[0]);
-			case BuiltinKind.Keys:
-				return ScriptNatives.entriesOf(operations, arguments[0], true);
-			case BuiltinKind.Values:
-				return ScriptNatives.entriesOf(operations, arguments[0], false);
-			case BuiltinKind.Contains:
-				return Slot.ofBool(ScriptNatives.contains(operations, arguments[0], arguments[1]));
-			case BuiltinKind.Split:
-				ScriptNatives.expect(arguments[1], SlotKind.Text);
-				ScriptNatives.expect(arguments[0], SlotKind.Text);
-				return ScriptNatives.split(operations, arguments[0], heap.textOf(arguments[1]));
-			case BuiltinKind.Join:
-				ScriptNatives.expect(arguments[0], SlotKind.List);
-				ScriptNatives.expect(arguments[1], SlotKind.Text);
-				string joined = ScriptNatives.join(operations, arguments[0], heap.textOf(arguments[1]));
-				return heap.makeText(joined, operations.ownItems());
-			case BuiltinKind.Slice:
-				return ScriptNatives.slice(operations, arguments);
-			case BuiltinKind.Range:
-				return ScriptNatives.range(operations, arguments);
-			case BuiltinKind.Print:
-				operations.output.printLine(operations, arguments);
-				return Slot.ofNull();
-			case BuiltinKind.None:
-				throw ScriptRuntimeError(f"unknown native function '{function.name}'");
-		}
-	}
-
-	/// Refuses a value of another type, with the words that the host gets for one.
-	private static void expect(Slot value, SlotKind kind) {
-		if (value.kind != kind) {
-			throw ScriptRuntimeError(f"expected {Slot(kind, 0).typeName}, got {value.typeName}");
-		}
-	}
-
-	private static i64 intIn(Slot value) {
-		ScriptNatives.expect(value, SlotKind.Int);
-		return value.bits;
-	}
-
-	private static f64 numberIn(Slot value) {
-		if (!value.isNumber) {
-			throw ScriptRuntimeError(f"expected number, got {value.typeName}");
-		}
-		return value.number;
-	}
-
-	private static void requireMutation(ScriptOperations operations, string name) {
-		if (!operations.permissions.allowMutation) {
-			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox", operations.usage.counts.line);
-		}
-	}
-
-	private static Slot lengthOf(ScriptHeap heap, Slot value) {
-		if (value.kind == SlotKind.Text) {
-			return Slot.ofInt(heap.textOf(value).length);
-		}
-		if (value.kind != SlotKind.List && value.kind != SlotKind.Map) {
-			throw ScriptRuntimeError(f"len() unsupported on {value.typeName}");
-		}
-		return Slot.ofInt(heap.lengthOf(value));
-	}
-
-	private Slot typeOf(ScriptHeap heap, Slot value) {
+	/// The text of a type's name, which there is one of.
+	Slot typeName(ScriptHeap heap, Slot value) {
 		string name = value.typeName;
 		Slot? known = self.typeNames[name];
 		if (known != null) {
@@ -261,247 +143,6 @@ class ScriptNatives {
 		}
 		Slot made = heap.makeText(name, 0, TEXT_FREE);
 		self.typeNames[name] = made;
-		return made;
-	}
-
-	private static Slot intOf(ScriptOperations operations, Slot value) {
-		switch (value.kind) {
-			case SlotKind.Int:
-				return value;
-			case SlotKind.Float:
-				f64 number = value.float;
-				if (!Math.isFinite(number) || number < I64_MIN_EXACT_F64 || number >= I64_UPPER_BOUND_F64) {
-					throw ScriptRuntimeError("float value is outside 64-bit integer range");
-				}
-				return Slot.ofInt(i64(number));
-			case SlotKind.Bool:
-				return Slot.ofInt(value.bits);
-			case SlotKind.Text:
-				string text = operations.heap.textOf(value);
-				operations.usage.workOnText(text.length);
-				i64? parsed = text.trim().parseI64();
-				if (parsed == null) {
-					throw ScriptRuntimeError(f"cannot parse '{text}' as int");
-				}
-				return Slot.ofInt(parsed);
-			default:
-				throw ScriptRuntimeError(f"cannot convert {value.typeName} to int");
-		}
-	}
-
-	private static Slot floatOf(ScriptOperations operations, Slot value) {
-		switch (value.kind) {
-			case SlotKind.Int:
-				return Slot.ofFloat(f64(value.bits));
-			case SlotKind.Float:
-				return value;
-			case SlotKind.Text:
-				string text = operations.heap.textOf(value);
-				operations.usage.workOnText(text.length);
-				f64? parsed = text.trim().parseF64();
-				if (parsed == null) {
-					throw ScriptRuntimeError(f"cannot parse '{text}' as float");
-				}
-				return Slot.ofFloat(parsed);
-			default:
-				throw ScriptRuntimeError(f"cannot convert {value.typeName} to float");
-		}
-	}
-
-	private static Slot absOf(Slot value) {
-		if (!value.isNumber) {
-			throw ScriptRuntimeError("abs() expects a number");
-		}
-		if (value.kind == SlotKind.Float) {
-			return Slot.ofFloat(Math.absFloat(value.float));
-		}
-		if (value.bits == I64_MIN) {
-			throw ScriptRuntimeError("integer overflow in abs()");
-		}
-		return Slot.ofInt(Math.abs(value.bits));
-	}
-
-	/// The lesser of two numbers, or the greater one.
-	private static Slot lesser(Slot a, Slot b, bool wantsLesser) {
-		if (a.kind == SlotKind.Int && b.kind == SlotKind.Int) {
-			return Slot.ofInt(wantsLesser ? Math.min(a.bits, b.bits) : Math.max(a.bits, b.bits));
-		}
-		f64 x = ScriptNatives.numberIn(a);
-		f64 y = ScriptNatives.numberIn(b);
-		return Slot.ofFloat(wantsLesser ? Math.min(x, y) : Math.max(x, y));
-	}
-
-	private static Slot push(ScriptOperations operations, Slot list, Slot value) {
-		ScriptNatives.requireMutation(operations, "push");
-		ScriptNatives.expect(list, SlotKind.List);
-		ScriptHeap heap = operations.heap;
-		i64 length = heap.lengthOf(list) + 1;
-		i64 more = length + 1 - heap.itemsOf(list);
-		if (more > 0) {
-			operations.usage.take(more);
-			heap.addItems(list, more);
-		}
-		heap.append(list, value);
-		return Slot.ofInt(length);
-	}
-
-	/// The keys of a map, or its values.
-	private static Slot entriesOf(ScriptOperations operations, Slot map, bool wantsKeys) {
-		ScriptNatives.expect(map, SlotKind.Map);
-		ScriptHeap heap = operations.heap;
-		i64 length = heap.lengthOf(map);
-		operations.take(length + 1);
-		operations.usage.work(length);
-		Slot made = heap.makeList(0, operations.ownItems());
-		operations.pin(made);
-		for (i64 i = 0; i < heap.lengthOf(map); i += 1) {
-			heap.append(made, wantsKeys ? operations.newText(heap.keyOf(map, i)) : heap.itemOf(map, i));
-		}
-		return made;
-	}
-
-	private static bool contains(ScriptOperations operations, Slot container, Slot wanted) {
-		ScriptHeap heap = operations.heap;
-		switch (container.kind) {
-			case SlotKind.Text:
-				ScriptNatives.expect(wanted, SlotKind.Text);
-				return ScriptNatives.find(operations, heap.textOf(container), heap.textOf(wanted), 0) >= 0;
-			case SlotKind.Map:
-				ScriptNatives.expect(wanted, SlotKind.Text);
-				operations.usage.workOnText(heap.textOf(wanted).length);
-				return heap.read(container, heap.textOf(wanted)).kind != SlotKind.Undefined;
-			case SlotKind.List:
-				for (i64 i = 0; i < heap.lengthOf(container); i += 1) {
-					operations.usage.work(1);
-					if (operations.equal(heap.itemOf(container, i), wanted)) {
-						return true;
-					}
-				}
-				return false;
-			default:
-				throw ScriptRuntimeError(f"contains() unsupported on {container.typeName}");
-		}
-	}
-
-	/// Where `part` starts in `text` from `from` on, or -1. It counts each byte that it compares.
-	private static i64 find(ScriptOperations operations, string text, string part, i64 from) {
-		i64 compared = 0;
-		for (i64 i = from; i <= text.length - part.length; i += 1) {
-			i64 same = 0;
-			while (same < part.length && text.byteAt(i + same) == part.byteAt(same)) {
-				same += 1;
-				compared += 1;
-				if (compared >= NATIVE_FIND_BYTES) {
-					operations.usage.workOnText(compared);
-					compared = 0;
-				}
-			}
-			if (same == part.length) {
-				operations.usage.workOnText(compared);
-				return i;
-			}
-			compared += 1;
-			if (compared >= NATIVE_FIND_BYTES) {
-				operations.usage.workOnText(compared);
-				compared = 0;
-			}
-		}
-		operations.usage.workOnText(compared);
-		return -1;
-	}
-
-	/// Counts one more value of a list that an operation is making.
-	private static void countOne(ScriptOperations operations, Slot list) {
-		operations.usage.take(1);
-		operations.heap.addItems(list, 1);
-		operations.usage.work(1);
-	}
-
-	/// An empty list that an operation is going to fill.
-	private static Slot newList(ScriptOperations operations) {
-		operations.take(1);
-		Slot made = operations.heap.makeList(0, operations.ownItems());
-		operations.pin(made);
-		return made;
-	}
-
-	/// The parts of a text, which each keep the whole text in memory. An empty separator gives single bytes.
-	private static Slot split(ScriptOperations operations, Slot text, string separator) {
-		string source = operations.heap.textOf(text);
-		Slot made = ScriptNatives.newList(operations);
-		i64 start = 0;
-		bool more = !separator.isEmpty || !source.isEmpty;
-		while (more) {
-			i64 end = separator.isEmpty ? (start + 1) : ScriptNatives.find(operations, source, separator, start);
-			more = separator.isEmpty ? end < source.length : end >= 0;
-			ScriptNatives.countOne(operations, made);
-			operations.heap.append(made, operations.heap.makePart(text, source.slice(start, end < 0 ? source.length : end)));
-			start = end + separator.length;
-		}
-		return made;
-	}
-
-	/// The texts of all values of a list, with `separator` between them.
-	private static string join(ScriptOperations operations, Slot list, string separator) {
-		FormatBudget budget = FormatBudget();
-		StringBuilder text = StringBuilder();
-		for (i64 i = 0; i < operations.heap.lengthOf(list); i += 1) {
-			operations.usage.work(1);
-			if (i > 0) {
-				budget.add(operations, separator.length);
-				text.append(separator);
-			}
-			text.append(operations.format(operations.heap.itemOf(list, i), 0, budget));
-		}
-		return text.toString();
-	}
-
-	private static Slot slice(ScriptOperations operations, NativeArguments arguments) {
-		if (arguments.count != 2 && arguments.count != 3) {
-			throw ScriptRuntimeError("slice() expects 2 or 3 arguments");
-		}
-		ScriptHeap heap = operations.heap;
-		Slot whole = arguments[0];
-		if (whole.kind != SlotKind.Text && whole.kind != SlotKind.List) {
-			throw ScriptRuntimeError(f"slice() unsupported on {whole.typeName}");
-		}
-		i64 length = whole.kind == SlotKind.Text ? heap.textOf(whole).length : heap.lengthOf(whole);
-		i64 start = Math.clamp(ScriptNatives.intIn(arguments[1]), 0, length);
-		i64 end = arguments.count == 3 ? Math.clamp(ScriptNatives.intIn(arguments[2]), start, length) : length;
-		if (whole.kind == SlotKind.Text) {
-			return heap.makePart(whole, heap.textOf(whole).slice(start, end));
-		}
-		operations.take(end - start + 1);
-		operations.usage.work(end - start);
-		Slot made = heap.makeList(0, operations.ownItems());
-		for (i64 i = start; i < end; i += 1) {
-			heap.append(made, heap.itemOf(whole, i));
-		}
-		return made;
-	}
-
-	private static Slot range(ScriptOperations operations, NativeArguments arguments) {
-		if (arguments.count < 1 || arguments.count > 3) {
-			throw ScriptRuntimeError("range() expects 1 to 3 arguments");
-		}
-		i64 start = arguments.count == 1 ? 0 : ScriptNatives.intIn(arguments[0]);
-		i64 stop = arguments.count == 1 ? ScriptNatives.intIn(arguments[0]) : ScriptNatives.intIn(arguments[1]);
-		i64 step = arguments.count == 3 ? ScriptNatives.intIn(arguments[2]) : 1;
-		if (step == 0) {
-			throw ScriptRuntimeError("range() step cannot be 0");
-		}
-		Slot made = ScriptNatives.newList(operations);
-		u64 size = step > 0 ? u64(step) : 0 - u64(step);
-		bool more = step > 0 ? start < stop : start > stop;
-		i64 next = start;
-		while (more) {
-			ScriptNatives.countOne(operations, made);
-			operations.heap.append(made, Slot.ofInt(next));
-			more = (step > 0 ? u64(stop) - u64(next) : u64(next) - u64(stop)) > size;
-			if (more) {
-				next += step;
-			}
-		}
 		return made;
 	}
 }

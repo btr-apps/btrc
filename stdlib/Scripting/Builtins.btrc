@@ -1,0 +1,352 @@
+//! Builtins: what the functions do that every script can call.
+
+import Library.Scripting.{Error, Heap, Limits, Natives, Operations, Permissions, Slot, Usage, Value};
+
+/// How many bytes `find` compares between two counts of its work.
+const i64 BUILTIN_FIND_BYTES = 4096;
+
+/// Runs the engine's own functions.
+class ScriptBuiltins {
+	private ScriptOperations operations;
+	private ScriptHeap heap;
+
+	ScriptBuiltins(ScriptOperations operations) {
+		self.operations = operations;
+		self.heap = operations.heap;
+	}
+
+	/// Calls the function of the engine `function`. What the policy denies, and a limit that is reached, are errors that the
+	/// script can't catch.
+	Slot call(NativeFunction function, MemoryRange<Slot> arguments) {
+		if (!self.operations.permissions.isBuiltinAllowed(function.name)) {
+			throw ScriptSandboxError(f"builtin '{function.name}' is disallowed by sandbox policy", self.operations.usage.counts.line);
+		}
+		if (function.arity >= 0 && arguments.length != function.arity) {
+			throw ScriptRuntimeError(f"builtin '{function.name}' expects {function.arity} arguments, got {arguments.length}");
+		}
+		switch (function.builtin) {
+			case BuiltinKind.Len:
+				return self.lengthOf(arguments[0]);
+			case BuiltinKind.Type:
+				return self.heap.natives.typeName(self.heap, arguments[0]);
+			case BuiltinKind.Str:
+				if (arguments[0].kind == SlotKind.Text) {
+					return arguments[0];
+				}
+				string text = self.operations.textOf(arguments[0]);
+				return self.heap.makeText(text, self.operations.ownItems());
+			case BuiltinKind.Int:
+				return self.intOf(arguments[0]);
+			case BuiltinKind.Float:
+				return self.floatOf(arguments[0]);
+			case BuiltinKind.Abs:
+				return self.absOf(arguments[0]);
+			case BuiltinKind.Min:
+				return self.lesser(arguments[0], arguments[1], true);
+			case BuiltinKind.Max:
+				return self.lesser(arguments[0], arguments[1], false);
+			case BuiltinKind.Push:
+				return self.push(arguments[0], arguments[1]);
+			case BuiltinKind.Pop:
+				self.requireMutation("pop");
+				self.expect(arguments[0], SlotKind.List);
+				return self.heap.removeLast(arguments[0]);
+			case BuiltinKind.Keys:
+				return self.entriesOf(arguments[0], true);
+			case BuiltinKind.Values:
+				return self.entriesOf(arguments[0], false);
+			case BuiltinKind.Contains:
+				return Slot.ofBool(self.contains(arguments[0], arguments[1]));
+			case BuiltinKind.Split:
+				self.expect(arguments[1], SlotKind.Text);
+				self.expect(arguments[0], SlotKind.Text);
+				return self.split(arguments[0], self.heap.textOf(arguments[1]));
+			case BuiltinKind.Join:
+				self.expect(arguments[0], SlotKind.List);
+				self.expect(arguments[1], SlotKind.Text);
+				string joined = self.join(arguments[0], self.heap.textOf(arguments[1]));
+				return self.heap.makeText(joined, self.operations.ownItems());
+			case BuiltinKind.Slice:
+				return self.slice(arguments);
+			case BuiltinKind.Range:
+				return self.range(arguments);
+			case BuiltinKind.Print:
+				self.operations.output.printLine(self.operations, arguments);
+				return Slot.ofNull();
+			case BuiltinKind.None:
+				throw ScriptRuntimeError(f"unknown native function '{function.name}'");
+		}
+	}
+
+	/// Refuses a value of another type, with the words that the host gets for one.
+	private void expect(Slot value, SlotKind kind) {
+		if (value.kind != kind) {
+			throw ScriptRuntimeError(f"expected {Slot(kind, 0).typeName}, got {value.typeName}");
+		}
+	}
+
+	private i64 intIn(Slot value) {
+		self.expect(value, SlotKind.Int);
+		return value.bits;
+	}
+
+	private f64 numberIn(Slot value) {
+		if (!value.isNumber) {
+			throw ScriptRuntimeError(f"expected number, got {value.typeName}");
+		}
+		return value.number;
+	}
+
+	private void requireMutation(string name) {
+		if (!self.operations.permissions.allowMutation) {
+			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox", self.operations.usage.counts.line);
+		}
+	}
+
+	private Slot lengthOf(Slot value) {
+		if (value.kind == SlotKind.Text) {
+			return Slot.ofInt(self.heap.textOf(value).length);
+		}
+		if (value.kind != SlotKind.List && value.kind != SlotKind.Map) {
+			throw ScriptRuntimeError(f"len() unsupported on {value.typeName}");
+		}
+		return Slot.ofInt(self.heap.lengthOf(value));
+	}
+
+	private Slot intOf(Slot value) {
+		switch (value.kind) {
+			case SlotKind.Int:
+				return value;
+			case SlotKind.Float:
+				f64 number = value.float;
+				if (!Math.isFinite(number) || number < I64_MIN_EXACT_F64 || number >= I64_UPPER_BOUND_F64) {
+					throw ScriptRuntimeError("float value is outside 64-bit integer range");
+				}
+				return Slot.ofInt(i64(number));
+			case SlotKind.Bool:
+				return Slot.ofInt(value.bits);
+			case SlotKind.Text:
+				string text = self.heap.textOf(value);
+				self.operations.usage.workOnText(text.length);
+				i64? parsed = text.trim().parseI64();
+				if (parsed == null) {
+					throw ScriptRuntimeError(f"cannot parse '{text}' as int");
+				}
+				return Slot.ofInt(parsed);
+			default:
+				throw ScriptRuntimeError(f"cannot convert {value.typeName} to int");
+		}
+	}
+
+	private Slot floatOf(Slot value) {
+		switch (value.kind) {
+			case SlotKind.Int:
+				return Slot.ofFloat(f64(value.bits));
+			case SlotKind.Float:
+				return value;
+			case SlotKind.Text:
+				string text = self.heap.textOf(value);
+				self.operations.usage.workOnText(text.length);
+				f64? parsed = text.trim().parseF64();
+				if (parsed == null) {
+					throw ScriptRuntimeError(f"cannot parse '{text}' as float");
+				}
+				return Slot.ofFloat(parsed);
+			default:
+				throw ScriptRuntimeError(f"cannot convert {value.typeName} to float");
+		}
+	}
+
+	private Slot absOf(Slot value) {
+		if (!value.isNumber) {
+			throw ScriptRuntimeError("abs() expects a number");
+		}
+		if (value.kind == SlotKind.Float) {
+			return Slot.ofFloat(Math.absFloat(value.float));
+		}
+		if (value.bits == I64_MIN) {
+			throw ScriptRuntimeError("integer overflow in abs()");
+		}
+		return Slot.ofInt(Math.abs(value.bits));
+	}
+
+	/// The lesser of two numbers, or the greater one.
+	private Slot lesser(Slot a, Slot b, bool wantsLesser) {
+		if (a.kind == SlotKind.Int && b.kind == SlotKind.Int) {
+			return Slot.ofInt(wantsLesser ? Math.min(a.bits, b.bits) : Math.max(a.bits, b.bits));
+		}
+		f64 x = self.numberIn(a);
+		f64 y = self.numberIn(b);
+		return Slot.ofFloat(wantsLesser ? Math.min(x, y) : Math.max(x, y));
+	}
+
+	private Slot push(Slot list, Slot value) {
+		self.requireMutation("push");
+		self.expect(list, SlotKind.List);
+		i64 length = self.heap.lengthOf(list) + 1;
+		i64 more = length + 1 - self.heap.itemsOf(list);
+		if (more > 0) {
+			self.operations.usage.take(more);
+			self.heap.addItems(list, more);
+		}
+		self.heap.append(list, value);
+		return Slot.ofInt(length);
+	}
+
+	/// The keys of a map, or its values.
+	private Slot entriesOf(Slot map, bool wantsKeys) {
+		self.expect(map, SlotKind.Map);
+		i64 length = self.heap.lengthOf(map);
+		self.operations.take(length + 1);
+		self.operations.usage.work(length);
+		Slot made = self.heap.makeList(0, self.operations.ownItems());
+		self.operations.pin(made);
+		for (i64 i = 0; i < self.heap.lengthOf(map); i += 1) {
+			self.heap.append(made, wantsKeys ? self.operations.newText(self.heap.keyOf(map, i)) : self.heap.itemOf(map, i));
+		}
+		return made;
+	}
+
+	private bool contains(Slot container, Slot wanted) {
+		switch (container.kind) {
+			case SlotKind.Text:
+				self.expect(wanted, SlotKind.Text);
+				return self.find(self.heap.textOf(container), self.heap.textOf(wanted), 0) >= 0;
+			case SlotKind.Map:
+				self.expect(wanted, SlotKind.Text);
+				self.operations.usage.workOnText(self.heap.textOf(wanted).length);
+				return self.heap.read(container, self.heap.textOf(wanted)).kind != SlotKind.Undefined;
+			case SlotKind.List:
+				for (i64 i = 0; i < self.heap.lengthOf(container); i += 1) {
+					self.operations.usage.work(1);
+					if (self.operations.equal(self.heap.itemOf(container, i), wanted)) {
+						return true;
+					}
+				}
+				return false;
+			default:
+				throw ScriptRuntimeError(f"contains() unsupported on {container.typeName}");
+		}
+	}
+
+	/// Where `part` starts in `text` from `from` on, or -1. It counts each byte that it compares.
+	private i64 find(string text, string part, i64 from) {
+		i64 compared = 0;
+		for (i64 i = from; i <= text.length - part.length; i += 1) {
+			i64 same = 0;
+			while (same < part.length && text.byteAt(i + same) == part.byteAt(same)) {
+				same += 1;
+				compared += 1;
+				if (compared >= BUILTIN_FIND_BYTES) {
+					self.operations.usage.workOnText(compared);
+					compared = 0;
+				}
+			}
+			if (same == part.length) {
+				self.operations.usage.workOnText(compared);
+				return i;
+			}
+			compared += 1;
+			if (compared >= BUILTIN_FIND_BYTES) {
+				self.operations.usage.workOnText(compared);
+				compared = 0;
+			}
+		}
+		self.operations.usage.workOnText(compared);
+		return -1;
+	}
+
+	/// Counts one more value of a list that an operation is making.
+	private void countOne(Slot list) {
+		self.operations.usage.take(1);
+		self.heap.addItems(list, 1);
+		self.operations.usage.work(1);
+	}
+
+	/// An empty list that an operation is going to fill.
+	private Slot newList() {
+		self.operations.take(1);
+		Slot made = self.heap.makeList(0, self.operations.ownItems());
+		self.operations.pin(made);
+		return made;
+	}
+
+	/// The parts of a text, which each keep the whole text in memory. An empty separator gives single bytes.
+	private Slot split(Slot text, string separator) {
+		string source = self.heap.textOf(text);
+		Slot made = self.newList();
+		i64 start = 0;
+		bool more = !separator.isEmpty || !source.isEmpty;
+		while (more) {
+			i64 end = separator.isEmpty ? (start + 1) : self.find(source, separator, start);
+			more = separator.isEmpty ? end < source.length : end >= 0;
+			self.countOne(made);
+			self.heap.append(made, self.heap.makePart(text, source.slice(start, end < 0 ? source.length : end)));
+			start = end + separator.length;
+		}
+		return made;
+	}
+
+	/// The texts of all values of a list, with `separator` between them.
+	private string join(Slot list, string separator) {
+		FormatBudget budget = FormatBudget();
+		StringBuilder text = StringBuilder();
+		for (i64 i = 0; i < self.heap.lengthOf(list); i += 1) {
+			self.operations.usage.work(1);
+			if (i > 0) {
+				budget.add(self.operations, separator.length);
+				text.append(separator);
+			}
+			text.append(self.operations.format(self.heap.itemOf(list, i), 0, budget));
+		}
+		return text.toString();
+	}
+
+	private Slot slice(MemoryRange<Slot> arguments) {
+		if (arguments.length != 2 && arguments.length != 3) {
+			throw ScriptRuntimeError("slice() expects 2 or 3 arguments");
+		}
+		Slot whole = arguments[0];
+		if (whole.kind != SlotKind.Text && whole.kind != SlotKind.List) {
+			throw ScriptRuntimeError(f"slice() unsupported on {whole.typeName}");
+		}
+		i64 length = whole.kind == SlotKind.Text ? self.heap.textOf(whole).length : self.heap.lengthOf(whole);
+		i64 start = Math.clamp(self.intIn(arguments[1]), 0, length);
+		i64 end = arguments.length == 3 ? Math.clamp(self.intIn(arguments[2]), start, length) : length;
+		if (whole.kind == SlotKind.Text) {
+			return self.heap.makePart(whole, self.heap.textOf(whole).slice(start, end));
+		}
+		self.operations.take(end - start + 1);
+		self.operations.usage.work(end - start);
+		Slot made = self.heap.makeList(0, self.operations.ownItems());
+		for (i64 i = start; i < end; i += 1) {
+			self.heap.append(made, self.heap.itemOf(whole, i));
+		}
+		return made;
+	}
+
+	private Slot range(MemoryRange<Slot> arguments) {
+		if (arguments.length < 1 || arguments.length > 3) {
+			throw ScriptRuntimeError("range() expects 1 to 3 arguments");
+		}
+		i64 start = arguments.length == 1 ? 0 : self.intIn(arguments[0]);
+		i64 stop = arguments.length == 1 ? self.intIn(arguments[0]) : self.intIn(arguments[1]);
+		i64 step = arguments.length == 3 ? self.intIn(arguments[2]) : 1;
+		if (step == 0) {
+			throw ScriptRuntimeError("range() step cannot be 0");
+		}
+		Slot made = self.newList();
+		u64 size = step > 0 ? u64(step) : 0 - u64(step);
+		bool more = step > 0 ? start < stop : start > stop;
+		i64 next = start;
+		while (more) {
+			self.countOne(made);
+			self.heap.append(made, Slot.ofInt(next));
+			more = (step > 0 ? u64(stop) - u64(next) : u64(next) - u64(stop)) > size;
+			if (more) {
+				next += step;
+			}
+		}
+		return made;
+	}
+}

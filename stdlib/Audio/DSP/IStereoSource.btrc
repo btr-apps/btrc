@@ -1,4 +1,4 @@
-//! IStereoSource: anything that makes stereo sound a block at a time, such as a `SignalGraph`.
+//! IStereoSource: anything that makes stereo sound a block at a time, such as the player of a `SignalGraph`.
 
 /// Makes stereo sound for an audio thread.
 public interface IStereoSource {
