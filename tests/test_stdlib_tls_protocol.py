@@ -295,9 +295,8 @@ class ScriptedServer extends Peer implements IScript {
 		try {
 			var (group, share) = hello.keyShares[0];
 			MemoryRange<u8> sharedSecret = kex.decapsulate(share);
-			MemoryRange<u8> sid = hello.legacySessionId;
+			MemoryRange<u8> sid = hello.legacySessionId.clone();
 			if (self.twist == "other session id") {
-				sid = joined(sid, sid.subrange(0, 0));
 				sid[0] ^= 1;
 			}
 			Extensions parts = Extensions.ofServerHello(TLSWireCodec.buildServerHello(SystemRandom.bytes(32), sid, self.suite, group, kex.publicKey(), null));
@@ -387,7 +386,7 @@ class ScriptedServer extends Peer implements IScript {
 		} else if (self.twist == "40 tickets with data between them") {
 			for (i64 i = 0; i < 40; i += 1) {
 				self.ticket();
-				self.stream.writeText(".");
+				self.stream.writeAll(".".toBytes());
 			}
 		} else if (self.twist == "changed record") {
 			self.sendChanged(secret, "hello");
@@ -410,7 +409,7 @@ class ScriptedServer extends Peer implements IScript {
 			self.stream.sendProtectedRecord(TLSContentType.Alert, Hex.decode("0230"));
 			return;
 		}
-		self.stream.writeText("hello");
+		self.stream.writeAll("hello".toBytes());
 	}
 }
 
@@ -558,7 +557,7 @@ class ScriptedClient extends Peer implements IScript {
 			}
 			self.finishedWith(clientSecret);
 			self.stream.changeWriteKey(clientAppSecret);
-			self.stream.writeText("hello");
+			self.stream.writeAll("hello".toBytes());
 		} finally {
 			ks.close();
 		}
@@ -652,7 +651,7 @@ void readInParts(TLSConfig config, X509Identity identity) {
 		TLSStream stream = TLSStream.clientOverTransport(Turns(mine, peer, pace), config, "localhost");
 		try {
 			outcomeOf(stream);
-			peer.stream.writeText("in parts");
+			peer.stream.writeAll("in parts".toBytes());
 			pace.dribbles = true;
 			i64 timeOuts = 0;
 			MemoryRange<u8> data = MemoryRange.allocate<u8>(64);
