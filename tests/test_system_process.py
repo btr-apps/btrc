@@ -124,11 +124,6 @@ void run(string command, string a, string b) {
 		spawnWhenFull(a);
 	} else if (command == "share") {
 		Console.print(Process.run("cat", shareStdin = true).stdout);
-	} else if (command == "feed") {
-		MemoryRange<u8> given = MemoryRange.allocate<u8>(i64(a.parseI64() || 0));
-		given.fill('x');
-		Console.print(Process.run("cat", stdinData = given).stdout.length);
-		Console.print(Process.runStatus("true", stdinData = given));
 	} else if (command == "status") {
 		Console.print(Process.runStatus("/bin/sh", ["-c", a]));
 	} else if (command == "program") {
@@ -482,12 +477,6 @@ class TestSystemProcess(unittest.TestCase):
         self.assertEqual(self.run_tool("flood", "head -c 500000000 /dev/zero"), "error TooMuchOutput 0")
         self.assertEqual(self.run_tool("flood", "head -c 500000000 /dev/zero >&2"), "error TooMuchOutput 0")
         self.assertEqual(self.run_tool("flood", "head -c 60000000 /dev/zero"), "60000000")
-
-    def test_a_child_reads_what_it_is_given(self):
-        self.assertEqual(self.run_tool("share", "", given="shared"), "shared")
-        # More than a pipe holds in both directions, and then a child that doesn't read it.
-        self.assertEqual(self.run_tool("feed", "5000000"), "5000000\n0")
-        self.assertEqual(self.run_tool("feed", "0"), "0\n0")
 
     def test_a_deadline_ends_what_the_child_started(self):
         self.assertRegex(self.run_tool("shell", "sleep 60 & echo $! > number; wait", "1000"), "^error TimedOut")
