@@ -605,6 +605,8 @@ class JobSlots<T> implements IJobSource {
 /// urgent first.
 ///
 /// ```btrc
+/// import Library.Core.Concurrency.{Atomic, JobQueue};
+///
 /// void main() {
 /// 	JobGroup group = JobGroup();
 /// 	Atomic<i64> sum = Atomic<i64>(0);
@@ -658,6 +660,7 @@ public class JobQueue<T> {
 	/// come into view overtakes the others, in all queues. Returns false if the job has started, was dropped or was taken back.
 	///
 	/// ```btrc
+	/// import Library.Core.Collections.Handle;
 	/// import Library.Core.Concurrency.JobQueue;
 	///
 	/// void main() {
