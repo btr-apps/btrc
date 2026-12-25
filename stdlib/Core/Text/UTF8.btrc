@@ -1,4 +1,5 @@
-//! UTF8: strict RFC 3629 UTF-8 validation/encoding/decoding and UTF-16LE interop with Unicode maximal-subpart U+FFFD replacement.
+//! UTF8: converts between text, its bytes, its code points and the UTF-16 of Windows and Java. `string.fromBytes` is enough for
+//! bytes that are text.
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;

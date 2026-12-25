@@ -38,7 +38,7 @@ public class AudioBus {
 	Handle<SignalNode> gateNode;
 	Handle<SignalNode> sumNode;
 	Handle<SignalNode> faderNode;
-	Vector<Handle<SignalNode>> processorNodes;
+	const Vector<Handle<SignalNode>> processorNodes = [];
 
 	/// Adds the nodes of a bus to `graph`: voices, gate, sum and fader, in a row. The fader isn't connected yet.
 	AudioBus(SignalGraph graph, string name, f32 defaultGainDb, i64 maxBlockFrames) {
@@ -49,7 +49,6 @@ public class AudioBus {
 		self.busName = name;
 		self.gateNode = gate.handle;
 		self.faderNode = fader.handle;
-		self.processorNodes = Vector<Handle<SignalNode>>();
 		self.sourceNode = graph.addBufferInput(signal.stageL, signal.stageR);
 		self.sumNode = graph.addMixer(1.0);
 		graph.connect(self.sourceNode, self.gateNode);
@@ -59,7 +58,7 @@ public class AudioBus {
 
 	/// The node whose output reaches the fader.
 	Handle<SignalNode> lastNode() {
-		return self.processorNodes.isEmpty ? self.sumNode : self.processorNodes[self.processorNodes.length - 1];
+		return self.processorNodes.last() || self.sumNode;
 	}
 }
 
@@ -72,10 +71,10 @@ public class AudioBusMixer implements IStereoSource {
 	i64 blockCap;
 	SignalGraph graph;
 	Handle<SignalNode> outputNode;
-	HandleTable<AudioBus> busTable;
-	Vector<AudioBus> buses;
-	Vector<SidechainDuckRule> duckRules;
-	PlanSwitch<MixerPlan> plans;
+	const HandleTable<AudioBus> busTable = HandleTable<AudioBus>(8);
+	const Vector<AudioBus> buses = [];
+	const Vector<SidechainDuckRule> duckRules = [];
+	const PlanSwitch<MixerPlan> plans = PlanSwitch<MixerPlan>();
 
 	/// Creates an empty hierarchical audio bus mixer at dynamic `sampleRate` Hz with `maxBlockFrames` preallocated per bus.
 	public AudioBusMixer(f64 sampleRate, i64 maxBlockFrames = 256) {
@@ -89,10 +88,6 @@ public class AudioBusMixer implements IStereoSource {
 		self.blockCap = maxBlockFrames;
 		self.graph = graph;
 		self.outputNode = graph.addOutput();
-		self.busTable = HandleTable<AudioBus>(8);
-		self.buses = Vector<AudioBus>();
-		self.duckRules = Vector<SidechainDuckRule>();
-		self.plans = PlanSwitch<MixerPlan>();
 		self.publish();
 	}
 

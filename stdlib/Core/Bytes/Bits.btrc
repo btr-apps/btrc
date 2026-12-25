@@ -1,4 +1,4 @@
-//! Bits: branchless Hacker's Delight bit manipulation utilities.
+//! Bits: what a processor does with the bits of a number: count them, turn them, reverse them, and convert `f16` and `bf16`.
 
 import Library.Core.Math;
 

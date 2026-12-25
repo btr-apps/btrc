@@ -1,0 +1,30 @@
+//! Pipes: standard input and output as bytes, on macOS and Linux.
+
+import ToolRequests.Raw;
+
+/// macOS refuses to read or write 2 GiB at once.
+const i64 AT_ONCE = 0x40000000;
+
+/// Reads up to `bytes.length` bytes, and waits until there is one. Returns how many, or 0 at the end.
+i64 readInput(MemoryRange<u8> bytes) {
+	return uninterrupted(() => read(0, bytes.sliceTo(Math.min(bytes.length, AT_ONCE))));
+}
+
+/// Writes a part of `bytes`, and returns how many.
+i64 writeOutput(MemoryRange<u8> bytes) {
+	return uninterrupted(() => write(1, bytes.sliceTo(Math.min(bytes.length, AT_ONCE))));
+}
+
+/// What `call` gives, which begins again where a signal ends it.
+i64 uninterrupted(Function<i64()> call) {
+	while (true) {
+		try {
+			return call();
+		} catch (PlatformError error) {
+			if (error.kind != ErrorKind.Interrupted) {
+				throw error;
+			}
+		}
+	}
+	return 0;
+}

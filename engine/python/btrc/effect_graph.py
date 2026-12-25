@@ -1,7 +1,9 @@
 """The search for what a function with a restriction reaches that breaks it, across the whole program, and
 for what a function reaches in its file that makes it throw."""
 
+import json
 import re
+from collections.abc import Iterable
 from functools import cache
 
 from . import sharing
@@ -20,6 +22,86 @@ def forward(path: str, made: dict):
         fails = {tuple(each) for one in found if one for each in one.get("fails", ())} - seen
     return {**made["forward"], "sections": {name: re.sub("\0(.*?)\0(.*?)\0", r"\1" if fails else r"\2", text)
                                             for name, text in made["forward"]["sections"].items()}}
+
+
+LEFT = ("", "what was left#", 0)  # the release of any object that waits for a place where objects end
+
+
+def graph(modules: list[tuple[str, str, dict]]):
+    """Each function, closure and release of the program with its summary, every call, and what finds one by a call."""
+    nodes: dict[tuple, dict] = {VALUE: {}}
+    rows: list[tuple] = []  # each node, with something that it calls
+    pairs: list[tuple] = []
+    for _, mod, summary in modules:
+        for lbl, n, ctypes, info in summary["items"]:
+            for label, i, one in ((lbl, n, info), *info.get("nodes", ())):
+                key = (mod, label, i, *ctypes)
+                nodes[key] = one
+                rows += [(key, row) for row in one.get("calls", ())]
+            pairs += info.get("under", ())
+
+    def known(row: list) -> tuple[tuple, bool, bool]:
+        """The node that a call reaches, whether what it throws is caught, and whether the code that calls
+        it made all that it gets. A generic declaration's own node stands for an instance that the program
+        has no code of."""
+        key = (*row[:3], *row[5:])
+        if key not in nodes and key[1].endswith("'"):  # a function that is made a closure
+            nodes[key] = {}
+            rows.append((key, [key[0], key[1][:-1], key[2], False, 0, *key[3:]]))
+        elif key not in nodes and "#" in key[1]:  # a method itself, or the instances of a class without one
+            nodes[key] = {}
+            rows.append((key, [key[0], key[1].replace("#", ""), key[2], False, 0, *key[3:]] if "." in key[1]
+                         else [*key[:3], False, 0]))
+        return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN)
+
+    rows += [(known(base)[0], end) for base, end in pairs]
+    return nodes, rows, pairs, known
+
+
+def ends(key: tuple) -> bool:
+    """Whether a node is the release of an object, and not the methods that a call can run."""
+    return key[1].endswith("#") and not (key[0] and "." in key[1])
+
+
+def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) -> list[str]:
+    """Which of the questions that `asking` wrote have the answer yes: nothing that the calls reach assigns one of the
+    fields, in any object. What code with @endsLater lets go of, on any thread, can end wherever an object ends."""
+    nodes, rows, _, known = graph(modules)
+    asks = {text: json.loads(text) for text in asked}
+    bits = {name: 1 << at for at, name in enumerate(sorted({name for names, _ in asks.values() for name in names}))}
+    starts = {text: (sum(bits[name] for name in {*names}), [known([*call[:3], 0, 0, *call[3:]])[0] for call in calls])
+              for text, (names, calls) in asks.items()}
+    late = {known(row)[0]: None for *_, summary in modules for *_, info in summary["items"] for calls in (
+        info.get("calls", ()) if info.get("late") else (),
+        *(calls for forbids, calls, *_ in info.get("inner", ()) if ends_later(language, forbids))) for row in calls}
+    callers: dict[tuple, list[tuple]] = {}
+    calling: dict[tuple, list[tuple]] = {}
+    for key, row in rows:
+        callers.setdefault(known(row)[0], []).append(key)
+        calling.setdefault(key, []).append(known(row)[0])
+    reached = [*late]
+    for key in reached:
+        more = [each for each in calling.get(key, ()) if each not in late]
+        late.update(dict.fromkeys(more))
+        reached += dict.fromkeys(more)
+    for key in filter(ends, reached):
+        callers.setdefault(key, []).append(LEFT)
+    callers[LEFT] = [*filter(ends, nodes)]
+    found = {key: -1 if "" in (named := info.get("sets", ())) else sum(bits.get(name, 0) for name in named)
+             for key, info in nodes.items()}
+    todo = sorted((key for key, mask in found.items() if mask), key=lambda key: found[key] > 0)
+    for key in todo:  # what can assign any field comes first, so that no caller of it is looked at again
+        for caller in callers.get(key, ()):
+            if (more := found.get(caller, 0) | found[key]) != found.get(caller, 0):
+                found[caller] = more
+                todo.append(caller)
+    return sorted(text for text, (mask, calls) in starts.items()
+                  if not any(found.get(each, 0) & mask for each in calls))
+
+
+def asking(names: Iterable[str], calls: Iterable[tuple]) -> str:
+    """The question whether some fields keep what they have while some calls run."""
+    return json.dumps([sorted(names), sorted(map(list, calls), key=str)], separators=(",", ":"))
 
 
 def plainly(row: list, token: int = 0) -> tuple:
@@ -47,9 +129,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     In code of an effect with @endsLater (LATER) no object ends. What such a function lets go of counts for the code
     that calls it, and for code that calls any function value of the kind, all such values together (VALUE)."""
     err_eff, shared = language.error_effect, language.box_effects
-    nodes: dict[tuple, dict] = {VALUE: {}}
-    rows: list[tuple] = []  # each node, with something that it calls
-    pairs: list[tuple] = []
+    nodes, rows, pairs, known = graph(modules)
     roots: list[tuple] = []
     facts: list[list] = []
     found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
@@ -59,11 +139,6 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     later: list[tuple] = []  # what is an error only if something is so of a type or a call
     for path, mod, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
-            for label, i, one in ((lbl, n, info), *info.get("nodes", ())):
-                key = (mod, label, i, *ctypes)
-                nodes[key] = one
-                rows += [(key, row) for row in one.get("calls", ())]
-            pairs += info.get("under", ())
             facts += info.get("fields", ())
             statics += [((*row[:2], 0), lbl, row[2:]) for row in info.get("statics", ())]
             asked = [(what, row) for what, *row in info.get("when", ())]
@@ -87,21 +162,6 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                         state = GIVEN if risk else SENT if risk is None else PLAIN
                     roots.append((what, forbid, state, (path, lbl, n), (opening, risk or ""), calls))
 
-    def known(row: list) -> tuple[tuple, bool, bool]:
-        """The node that a call reaches, whether what it throws is caught, and whether the code that calls
-        it made all that it gets. A generic declaration's own node stands for an instance that the program
-        has no code of."""
-        key = (*row[:3], *row[5:])
-        if key not in nodes and key[1].endswith("'"):  # a function that is made a closure
-            nodes[key] = {}
-            rows.append((key, [key[0], key[1][:-1], key[2], False, 0, *key[3:]]))
-        elif key not in nodes and "#" in key[1]:  # a method itself, or the instances of a class without one
-            nodes[key] = {}
-            rows.append((key, [key[0], key[1].replace("#", ""), key[2], False, 0, *key[3:]] if "." in key[1]
-                         else [*key[:3], False, 0]))
-        return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN)
-
-    rows += [(known(base)[0], end) for base, end in pairs]
     below: dict[tuple, set[tuple]] = {}  # each type and method, with those that extend or replace it
     for base, end in pairs:
         below.setdefault(plainly(base, 1), set()).add(plainly(end, 1))
@@ -110,10 +170,6 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     for key, row in rows:
         to, caught, made = known(row)
         back.setdefault(to, []).append((key, caught, made))
-
-    def ends(key: tuple) -> bool:
-        """Whether a node is the release of an object, and not the methods that a call can run."""
-        return key[1].endswith("#") and not (key[0] and "." in key[1])
 
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls")]
 

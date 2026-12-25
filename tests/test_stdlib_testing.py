@@ -282,7 +282,7 @@ void main() {
 	Expect.isTrue(JSON.asObject(JSON.parse(rep.toJSON())) != null);
 	Console.print(true);
 
-	// 2. Deterministic PCG32 seeded monkey reproducibility
+	// 2. Deterministic seeded monkey reproducibility
 	QaCoverageReport mk1 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk2 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk3 = suite.runMonkey(9001, 30);

@@ -9,11 +9,12 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
-from . import exclusive, groups, layout, releases, sharing
+from . import changes, exclusive, groups, layout, releases, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin, variable
 from .inference import Core
+from .loader import split
 from .reader import PLACE, covers, ends_later
-from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
+from .symbol_table import CheckError, Local, TypeParameter, Types, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
 STATIC = "~"  # what a function does that reaches a static field whose object the program changes
@@ -119,6 +120,51 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
             todo += [(*what, each) for each in made["asked"] if each not in asked and each not in what]
 
 
+def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
+    """The fields that a place is read through, each with its type, and "[]" for an element of a list or an array, or
+    only those of the object that has the place. A number is left out, since what is asked about here is an object or
+    what has one in it."""
+    names: set[str] = set()
+    last = place
+    while isinstance(place, Core) and place.values:
+        value, name = releases.field(place)
+        if name and (place is not last or not place.type or not changes.number(types, place.type)):
+            owner = next((each.name for each in (types.chain(value.type) if isinstance(value, Core) else ())
+                          if name in each.fields), "")
+            names.add(f"{split(owner)[0]}.{name}")
+        elif not name and layout.projected(types, place) is not None or place.feature.otherwise:
+            names.add("[]")
+        place = through and value or layout.projected(types, place)
+    return names
+
+
+def sets(checker, node: Core) -> set[str] | None:
+    """The fields that a node itself assigns or gives the address of, as `path` names them. None if it runs code that
+    its function's summary has no call for: C, a function value, or a function of the target that is given one."""
+    types, feature, language, fn = checker.types, node.feature, node.feature.language, releases.called(node)
+    makes = {*(language.cell.effects if language.cell else ()), language.error_effect}
+    declares = {"Function", "TypeName"} & {*feature.declares}
+    if feature.callable == "apply" or feature.annotation("extern") is not None or not (
+            declares or feature.kind in language.effect_kinds or {*feature.effects} <= makes):
+        return None
+    names: set[str] = set()
+    if "names" in fn:
+        given = [types[each.type] for value in node.values for each in (value if isinstance(value, list) else [value])
+                 if isinstance(each, (Core, Local)) and each.type]
+        if not {*fn.get("effects", ())} <= makes or any(language.closure_category in each.categories for each in given):
+            return None
+        if any(each.native and not all(changes.number(types, one) for one in releases.arguments(each)) for each in given
+               ) and (not node.type or types[node.type].void or not types[node.type].native and not releases.written(
+                checker, node, "keep")):  # what it reads and leaves there is a new reference
+            names.add("[]")
+    for parameter, value in zip(feature.parameters, node.values):
+        if isinstance(value, Core) and not declares and (
+                parameter.has("lvalue") or layout.is_mut_receiver(node, parameter)):
+            root = layout.root(types, value)
+            names |= path(types, value, False) if root is None or root.by_ref else set()
+    return names
+
+
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
     """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
 
@@ -130,8 +176,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     with a text that says what it takes that other threads could change, and `under` pairs of one of
     those labels and one of the methods or types that it is. `fields` are the facts of sharing.py, and
     `when` what is an error only if other code can change what a type's @send methods use, or if a
-    function changes what it's given: groups.py says which types and calls to `suppose` that of. Each
-    begins with a list of all that has to be so."""
+    function changes what it's given: groups.py says which types and calls to `suppose` that of. Each begins with a
+    list of all that has to be so. `sets` are the fields that it assigns, or [""] for code that nobody can see, and
+    the checker's `reached` gets what each node calls: effect_graph.keeps."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
@@ -209,6 +256,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
         vcalls: list[list] = []
+        assigned: set[str] = set()
         new = sharing.alone(checker, declaration) if node is declaration else None
         limited = risk != "" and set(box_effs) & set(enforced)
         known = limited or checker.has_lambdas or checker.has_exclusive or checker.has_statics or own.get(
@@ -245,6 +293,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             used, last = (next(filter(None, each), "") for each in zip(("", ""), *(
                 reach.ends.get(each, ("", "")) for each in (item, on) if ends)))
             calls.setdefault((*key[:3], key[3] | OWN * (at(on) == "" and not last), *key[4:]), origin(item.word))
+            checker.reached.setdefault(item, set()).add((*key[:3], *key[4:]))
             statics.update((*each, (*key[:4], 0, *key[4:])) for each in reach.statics.get(on, ()))
             beside(item, key)
             if (why := danger(on) or used or limited and last) and (
@@ -327,6 +376,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 itself = f"{WRITE}{checker.table.module}.{label}"  # what its value can't reach
                 nodes.append([label, 0, {**made, "direct": [*made["direct"], [itself, 0]]}])
                 inners.append([[itself], made.get("calls", ()), "", label])
+                assigned.add("")
                 return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and isinstance(v, dict))
@@ -362,9 +412,11 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(box_effs, item.word, feat.label, is_caught, (
                     "what this cast finds can be changed by other threads, so give the closure a "
                     f"'{checker.language.spell(groups.present(checker.language, item.type))}'"))
+            assigned.update({""} if (found := sets(checker, item)) is None else found)
             if (named := layout.static_field(types, item)) and named.made:
                 key = target(named.owner.module, f"{named.owner.word}.{named.name}", 0, (), is_caught + OWN)
                 calls[key] = origin(item.word)
+                checker.reached.setdefault(item, set()).add(key[:3])
                 beside(item, key)
             elif named and not named.constant and (
                     PLACE not in types[named.type].categories):  # any thread can change it, and not only as one step
@@ -383,6 +435,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     and item.values[0].type and isinstance(tp := types[item.values[0].type], TypeParameter)
                     and tp.reference_counted and not op_cats.isdisjoint(tp.categories)):
                 unsure(feat.label, (), item, is_caught)
+                assigned.add("")
             is_raise = feat.annotation("terminates") is not None and err_eff and err_eff in feat.effects
             for param, val in zip(params, item.values):
                 if (is_raise or param.takes != "Function" or param.has("declares") or param.has("defaultValue")
@@ -429,7 +482,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         inners.extend([box_effs, sorted(map(list, uses)), why, bool(risk)] for why, uses in waiting.items())
         return {k: v for k, v in (
             ("direct", sorted([e, t * tokens] for e, t in direct.items())),
-            ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls)) if v}
+            ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls),
+            ("sets", [""] if "" in assigned else sorted(assigned))) if v}
 
     def rows(calls: dict[tuple, int]) -> list[list]:
         return sorted(([*key[:4], token, *key[4:]] for key, token in calls.items()), key=lambda row: (len(row), row))

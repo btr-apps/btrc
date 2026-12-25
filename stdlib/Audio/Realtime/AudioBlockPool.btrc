@@ -18,34 +18,35 @@
 //! }
 //! ```
 
-/// Sentinel low-32 index for an empty Treiber free-list head.
 import Library.Core.Concurrency.Atomic;
 
+/// What the lower half of `head` is when no block is free.
 const u64 EMPTY_HEAD_INDEX = 0xFFFFFFFF;
-/// Sentinel next-slot index terminating the free list.
+/// What the last free block has as the next one.
 const i64 NO_NEXT_BLOCK = -1;
 
 /// Per-block atomic free-list link and ownership state.
 class BlockSlot {
-	public Atomic<i64> nextIndex;
-	public Atomic<bool> inUse;
+	const Atomic<i64> nextIndex;
+	const Atomic<bool> inUse = Atomic<bool>(false);
 
-	public BlockSlot(i64 nextIndex) {
+	BlockSlot(i64 nextIndex) {
 		self.nextIndex = Atomic<i64>(nextIndex);
-		self.inUse = Atomic<bool>(false);
 	}
 }
 
 /// Preallocated fixed-size multi-channel audio block pool with O(1) lock-free reuse.
 public class AudioBlockPool {
-	MemoryRange<f32> slab;
-	Vector<MemoryRange<f32>> channelViews;
-	Vector<BlockSlot> slots;
-	Atomic<u64> head;
-	Atomic<i64> freeCount;
-	i64 numBlocks;
-	i64 numChannels;
-	i64 numFrames;
+	/// The channels of the first block, then those of the next. All are slices of one allocation.
+	const Vector<MemoryRange<f32>> channelViews;
+	const Vector<BlockSlot> slots;
+	/// The first free block, and in the upper half a number that every change of `head` counts up, so that a thread sees
+	/// that others took a block and gave it back meanwhile.
+	const Atomic<u64> head = Atomic<u64>(0);
+	const Atomic<i64> freeCount;
+	const i64 numBlocks;
+	const i64 numChannels;
+	const i64 numFrames;
 
 	/// Preallocates `blockCount` audio blocks, each with `channelCount` channels of `blockFrames` samples.
 	public AudioBlockPool(i64 blockCount, i64 channelCount, i64 blockFrames) {
@@ -65,17 +66,15 @@ public class AudioBlockPool {
 		for (i64 b = 0; b < blockCount; b += 1) {
 			for (i64 ch = 0; ch < channelCount; ch += 1) {
 				i64 offset = (b * channelCount + ch) * blockFrames;
-				views.push(slab.slice(offset, blockFrames));
+				views.push(slab.subrange(offset, blockFrames));
 			}
 		}
 		Vector<BlockSlot> slots = Vector<BlockSlot>(blockCount);
 		for (i64 b = 0; b < blockCount; b += 1) {
 			slots.push(BlockSlot(b + 1 < blockCount ? (b + 1) : NO_NEXT_BLOCK));
 		}
-		self.slab = slab;
 		self.channelViews = views;
 		self.slots = slots;
-		self.head = Atomic<u64>(0);
 		self.freeCount = Atomic<i64>(blockCount);
 		self.numBlocks = blockCount;
 		self.numChannels = channelCount;

@@ -168,7 +168,7 @@ public interface IAudioDeviceBackend {
 
 /// Backend of a system on which this library can't play or record: every operation throws `AudioUnsupportedError`.
 public class UnsupportedAudioBackend implements IAudioDeviceBackend {
-	@realtime public AudioBackendKind kind { get; private set; }
+	public const AudioBackendKind kind;
 	string reason;
 
 	public UnsupportedAudioBackend(AudioBackendKind system, string reason) {
