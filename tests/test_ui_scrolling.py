@@ -275,6 +275,33 @@ void main() {
            "moved 0 10", "zoom 2, by 10: true, at 5", "moved 0 290", "zoom 2, by 1000: true, at 150",
            "zoom 0.5, by 10: false, at 0", "zoom 0.5, by 1000: false, at 0"])
 
+    def test_a_quiet_scroll_moves_the_content_without_calling_the_app(self):
+        self.assertEqual(self.lines("""import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main() {
+	UISession session = UISession.headless(200, 100, 120.0);
+	try {
+		ControlHost host = session.host;
+		View page = UI.scroll(UI.column([UI.label("first").height(100), UI.label("second").height(100)], gap = 0.0));
+		UI.window("Pages", 200, 100).body(page).mount(host);
+		session.sync();
+		host.onScroll(page.handle, (_node, _x, _y) => { Console.print("notified"); });
+		host.withQuiet(() => {
+			host.tree.setViewportCamera(page.handle, 0.0, 100.0);
+			host.dispatchScroll(page.handle, 0.0, 100.0);
+		});
+		session.sync();
+		Console.print(host.tree.textOf(host.hitTest(20.0, 50.0)));
+		session.dispatchEvent(UISyntheticEvent.Scroll(page.handle, 0.0, -100.0));
+		Console.print(host.tree.textOf(host.hitTest(20.0, 50.0)));
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["second", "notified", "first"])
+
     def test_a_row_that_changes_the_rows_ends_with_the_newer_text(self):
         """While the first text of a row is read, all texts change and the rows may be scrolled. After an error the next change shows them."""
         self.assertEqual(self.lines("""import Library.Core.Collections.Handle;

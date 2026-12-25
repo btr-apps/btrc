@@ -106,11 +106,7 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 		host.tree.setViewportMode(node, scrollMode(axis));
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		placeOnResize(host, node, place);
-		host.onScroll(node, (moved, _deltaX, _deltaY) => {
-			ControlHost? live = @weak(host);
-			if (live == null) {
-				return;
-			}
+		host.placeOnScroll(node, (live, moved) => {
 			scrolled.follow(live.tree.viewportScrollXOf(moved), live.tree.viewportScrollYOf(moved));
 			scrolled.place(live);
 		});

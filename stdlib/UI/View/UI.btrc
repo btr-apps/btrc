@@ -15,7 +15,6 @@ import Library.UI.Items.{Item, ItemLayout, ItemsView};
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
@@ -340,12 +339,9 @@ public class UI {
 			host.onResized(node, (_node, size) => {
 				shown.size.value = size;
 			});
-			host.onScroll(node, (_node, _x, _y) => {
-				ControlHost? live = @weak(host);
-				if (live != null) {
-					bool isSideways = live.tree.viewportModeOf(node) == ViewportMode.ScrollX;
-					shown.scrolled.value = isSideways ? live.tree.viewportScrollXOf(node) : live.tree.viewportScrollYOf(node);
-				}
+			host.placeOnScroll(node, (live, moved) => {
+				bool isSideways = live.tree.viewportModeOf(moved) == ViewportMode.ScrollX;
+				shown.scrolled.value = isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved);
 			});
 			host.bind(node, (live) => {
 				shown.show(live);

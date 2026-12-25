@@ -93,7 +93,7 @@ public class ControlHost {
 	public f64 viewportHeight { get; private set; } = 0.0;
 	f64 scaleFactor = 1.0;
 	State<ThemeMode> activeTheme;
-	/// How many calls of `withQuiet` are running. While there is one, no handler is called.
+	/// How many calls of `withQuiet` are running. While there is one, no input handler of the app is called.
 	public i64 quietDepth { get; private set; } = 0;
 	public Handle<View> focusedHandle { get; private set; } = Handle();
 	Handle<View> capturedNode = Handle();
@@ -447,6 +447,10 @@ public class ControlHost {
 	public void onSelected(Handle<View> handle, @ui Function<void(Handle<View>, i64)> handler) {
 		self.handlersFor(handle).select = handler;
 	}
+	/// Keeps a viewport's content at its camera even during a quiet update.
+	void placeOnScroll(Handle<View> handle, @ui Function<void(ControlHost, Handle<View>)> place) {
+		self.handlersFor(handle).placeOnScroll = place;
+	}
 	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
 	public void onScroll(Handle<View> handle, @ui Function<void(Handle<View>, f64, f64)> handler) {
 		self.handlersFor(handle).scroll = handler;
@@ -771,11 +775,13 @@ public class ControlHost {
 		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.isInteractable(target)) {
 			return false;
 		}
-		if (self.quietDepth > 0) {
-			return true;
+		NodeHandlers? handlers = self.handlers[target];
+		@ui Function<void(ControlHost, Handle<View>)>? place = handlers.placeOnScroll;
+		if (place != null) {
+			place(self, target);
 		}
-		@ui Function<void(Handle<View>, f64, f64)>? cb = self.handlers[target].scroll;
-		if (cb != null) {
+		@ui Function<void(Handle<View>, f64, f64)>? cb = handlers.scroll;
+		if (cb != null && self.quietDepth == 0) {
 			cb(target, deltaX, deltaY);
 		}
 		return true;

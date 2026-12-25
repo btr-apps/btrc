@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.UI.Input.Drag;
+import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 
 /// The handlers of one node. `ControlHost` has one for each node with a handler, so a node without any costs nothing.
@@ -14,6 +15,7 @@ class NodeHandlers {
 	@ui Function<void(Handle<View>, f64, DragPhase)>? slider = null;
 	@ui Function<void(Handle<View>, bool)>? toggle = null;
 	@ui Function<void(Handle<View>, i64)>? select = null;
+	@ui Function<void(ControlHost, Handle<View>)>? placeOnScroll = null;
 	@ui Function<void(Handle<View>, f64, f64)>? scroll = null;
 	/// Selects the item that the node shows, and returns whether it wasn't selected yet. A menu does it before it opens.
 	@ui Function<bool()>? selectItem = null;
