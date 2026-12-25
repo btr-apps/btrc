@@ -13,7 +13,7 @@ import test_stdlib_ui
 HEAD = """import Library.Commands.{Command, CommandLine, Commands};
 import Library.Core.Concurrency.{MainQueue, Mutex};
 import Library.Core.Data.JSON;
-import Library.Core.Reactive.{Background, State, StateList};
+import Library.Core.Reactive.{Background, Run, State, StateList};
 import Library.Core.Time.Clock;
 import Library.System.File;
 import Library.UI.Items.{Item, ItemLayout};
@@ -62,6 +62,13 @@ public class Notes {
 			return read;
 		});
 	}
+
+	/// A click can also make what works in the background, and a command can answer with it.
+	public Run count() {
+		Background<i64> pages = Background<i64>(0);
+		pages.run(() => i64(File.exists("lakes.txt") ? 1 : 0));
+		return Run.start<string>(() => File.exists("/") ? "a folder" : "nothing", (found) => { Console.print(f"counts {found}"); });
+	}
 }
 
 void main() {
@@ -69,16 +76,21 @@ void main() {
 	Notes notes = Notes();
 	@ui Function<bool()> isIdle = () => !notes.text.isRunning;
 	Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = isIdle);
+	Run? counting = null;
+	Command count = session.commands.action("note.count", "Count", () => { counting = notes.count(); });
 	View button = UI.button(open);
+	View second = UI.button(count);
 	View text = UI.label(notes.text.value);
 	View list = UI.items(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
-	UI.window("Notes", 300, 200).body(UI.column([button, text, list.grow()])).mount(session.host);
+	UI.window("Notes", 300, 200).body(UI.column([button, second, text, list.grow()])).mount(session.host);
 	session.sync();
 	session.host.dispatchClick(button.handle);
 	Console.print(f"at once: {notes.most} '{notes.text.peek()}' {notes.text.isRunning}");
 	while (notes.text.isRunning) { MainThread.waitForValues(1000000000); }
 	session.sync();
 	Console.print(f"then: {session.tree.textOf(text.handle)} {notes.text.error}");
+	session.host.dispatchClick(second.handle);
+	while (counting?.isDone != true) { MainThread.waitForValues(1000000000); }
 	session.close();
 }
 """
@@ -129,7 +141,7 @@ class Handlers(test_stdlib_ui.UiProgram):
 
     def test_a_click_changes_states_and_begins_work(self):
         self.assertEqual(self._run_ui_prog(SCREEN), [
-            "opens lakes.txt, [6, 4]", "at once: 6 '' true", "then: Lakes and rivers "])
+            "opens lakes.txt, [6, 4]", "at once: 6 '' true", "then: Lakes and rivers ", "counts a folder"])
 
     def test_a_command_of_a_program_without_a_window_may_wait(self):
         self.assertEqual(self._run_ui_prog(TOOL), ["from a tool"])
