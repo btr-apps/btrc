@@ -319,7 +319,7 @@ class Parser:
             self.position += 1
             node = [PARAMETER, passed[0], first - self.base]
         else:
-            if word in start.literals and word[-1].isalnum() and first > self.base and (
+            if kind == TYPE and first > self.base and word in start.literals and word[-1].isalnum() and (
                     self.tokens.text(first - 1) == word):  # `const const`: such a word is there once
                 self.fail(self.expected(start))
             children: list = []
