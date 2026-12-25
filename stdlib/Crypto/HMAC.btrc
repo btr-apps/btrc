@@ -17,21 +17,20 @@ public class HMAC {
 		IDigest innerDigest = createDigest(algo);
 		IDigest outerDigest = createDigest(algo);
 		i64 blockLen = innerDigest.blockSize;
-		MemoryRange<u8> keyBlock = MemoryRange.allocate<u8>(blockLen);
-		if (key.length > blockLen) {
-			MemoryRange<u8> hashed = hashWith(algo, key);
-			keyBlock.copyFrom(hashed);
-			hashed.wipe();
-		} else {
-			keyBlock.copyFrom(key);
-		}
+		// Allocate both pads before copying the key. The inner pad holds the padded key until both masks are applied.
 		MemoryRange<u8> ipadBuf = MemoryRange.allocate<u8>(blockLen);
 		MemoryRange<u8> opadBuf = MemoryRange.allocate<u8>(blockLen);
-		for (i64 i = 0; i < blockLen; i += 1) {
-			ipadBuf[i] = keyBlock[i] ^ 0x36;
-			opadBuf[i] = keyBlock[i] ^ 0x5c;
+		if (key.length > blockLen) {
+			MemoryRange<u8> hashed = hashWith(algo, key);
+			ipadBuf.copyFrom(hashed);
+			hashed.wipe();
+		} else {
+			ipadBuf.copyFrom(key);
 		}
-		keyBlock.wipe();
+		for (i64 i = 0; i < blockLen; i += 1) {
+			opadBuf[i] = ipadBuf[i] ^ 0x5c;
+			ipadBuf[i] = ipadBuf[i] ^ 0x36;
+		}
 		self.inner = innerDigest;
 		self.outer = outerDigest;
 		self.ipad = ipadBuf;
@@ -68,8 +67,11 @@ public class HMAC {
 	@dataIndependentTiming public MemoryRange<u8> finish() {
 		self.begin();
 		MemoryRange<u8> innerDigest = self.inner.finish();
-		self.outer.update(innerDigest);
-		innerDigest.wipe();
+		try {
+			self.outer.update(innerDigest);
+		} finally {
+			innerDigest.wipe();
+		}
 		MemoryRange<u8> tag = self.outer.finish();
 		self.reset();
 		return tag;
