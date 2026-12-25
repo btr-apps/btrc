@@ -28,7 +28,7 @@ from .type_text import plural
 
 
 class Checker(Flow):
-    closures = closures
+    closures, lowering = closures, lowering
 
     def __init__(self, language: Language, table: SymbolTable, target=None):
         self.language, self.table, self.types, self.target = language, table, table.types, target
@@ -63,7 +63,7 @@ class Checker(Flow):
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
 
-    measure, expand_deferred = lengths.measure, lowering.expand_deferred
+    measure = lengths.measure
 
     def declaration(self, tree: list) -> Core:
         self.root_tree, self.root_exp = tree, Expansion(0, None, [], None, {})
@@ -129,7 +129,7 @@ class Checker(Flow):
             made = self.commit(fits[0])
             if (head := makes.get(fits[0].feature)) is not None:
                 made.narrowed, again = self.narrowed, made.type and any(isinstance(each, list) for each in given)
-                made.others = [(f, o, given) for f, o in zip(overloads, orders)  # and `again`, for a list literal, itself
+                made.others = [(f, o, given) for f, o in zip(overloads, orders)  # `again`: a list literal, itself
                                if (f, o) not in over or f is fits[0].feature and again or makes.get(f, head) != head]
                 if made.type and (first, orders[0]) not in over:  # only a context that expects this type gives it
                     made.pending, made.category, made.type = made.type, self.types.generic[head].category, None

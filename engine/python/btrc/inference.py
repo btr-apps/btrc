@@ -490,7 +490,7 @@ class Inference(TypeCode):
         value.type, value.pending = type, None
         self.propagate(value)
         if value.feature.body is not None:
-            self.expand_deferred(value)
+            self.lowering.expand_deferred(self, value)
 
     def unexpected(self, value: Core, type: str) -> CheckError:
         """The error for a deferred expression that can't have the type its context expects."""
