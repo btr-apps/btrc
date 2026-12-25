@@ -172,7 +172,7 @@ def assigned_locals(node, types=None) -> set[Local]:
            if (loc := n.values[p_i] if isinstance(n.values[p_i], Local)
                else variable(n.values[p_i], True)) is not None}
     if types is not None:
-        out |= layout.mutated_locals(types, node, every, variable)
+        out |= layout.mutated_locals(types, node, every)
     return out
 
 
@@ -313,7 +313,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
             raise CheckError(core.word, code, f"this value is stored in the program, and "
                                               f"'{types.language.spell(core.type)}' can't be")
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
-    if has_type and types is not None and (named := layout.static_field(types, core)) and not named[2]:
+    if has_type and types is not None and (named := layout.static_field(types, core)) and not named.constant:
         raise CheckError(core.word, code, msg)
     ok_ctor = (allow_ctor and types is not None and bool(core.type)
                and (rt := types.get(core.type)) is not None and not rt.heap

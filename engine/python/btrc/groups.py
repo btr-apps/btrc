@@ -229,10 +229,10 @@ class Groups:
                 operands = [(other, has) for other, has in operands if other is not each]
             reached = {each for each in made if self.shares(each.type)}.union(
                 matched, self.reach(values), *(has for _, has in operands))
-            if layout.made_field(self.types, node) and self.shares(node.type):
-                name = layout.static_name(self.types, node)[1]
-                reached.add(self.fixed.setdefault(name, Local(name, "", False)))
-            elif (field := layout.static_field(self.types, node)) and not field[2] and self.shares(node.type) or (
+            shared = (field := layout.static_field(self.types, node)) and self.shares(node.type)
+            if shared and field.made:
+                reached.add(self.fixed.setdefault(field.name, Local(field.name, "", False)))
+            elif shared and not field.constant or (
                     node.feature.exits and reached and not any(self.tasks.has(each.type) for each in given)):
                 if self.results is not None and marked(node, "result") is not None:
                     self.results.append((node.word, reached))
