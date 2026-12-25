@@ -397,9 +397,9 @@ class CallbacksInStructs(Interop):
 
     def test_a_field_that_does_not_fit_is_refused(self):
         for old, new, message in (
-                ("events.added", "events.moved", "'struct object_events' has no field 'moved'"),
-                ("events.added", "events.version", "'version' of 'struct object_events' is no function"),
-                ("events.added", "events.removed", "'removed' of 'struct object_events' takes (void *, unsigned), not "
+                ('"events.added"', '"events.moved"', "'struct object_events' has no field 'moved'"),
+                ('"events.added"', '"events.version"', "'version' of 'struct object_events' is no function"),
+                ('"events.added"', '"events.removed"', "'removed' of 'struct object_events' takes (void *, unsigned), not "
                                                    "(void *, unsigned, const struct names *)"),
                 ("events.removed", "events.count", "'count' of 'struct object_events' gives int, not void"),
                 ("size = 8", "length = 8", "'struct object_events' has no field 'length'"),
@@ -414,7 +414,7 @@ class CallbacksInStructs(Interop):
                 ('values = { added = "null", count = "null" }', "values = 8", "'values' are for the other fields"),
                 ('fn = "events.removed"', 'fn = "events"', "'values' are for the other fields"),
                 (', c-type = "uint32_t"', "", "takes (void *, unsigned), not (void *, "),
-                ('"struct object_events"', '"struct object_event"', "in no record 'struct object_event'"),
+                ('"struct object_events"', '"struct object_event"', "in no struct 'struct object_event'"),
                 ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
                 ('ctx = "data"\nfn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
             with self.subTest(new=new):
