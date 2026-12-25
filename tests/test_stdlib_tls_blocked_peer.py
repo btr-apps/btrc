@@ -35,7 +35,7 @@ class Line {
 	(i64, bool) writePart(MemoryRange<u8> data) {
 		i64 count = self.stopsAfter;
 		self.stopsAfter = -1;
-		self.tcp?.writeAll(data.slice(0, count));
+		self.tcp?.writeAll(data.subrange(0, count));
 		Function<void()>? then = self.meanwhile;
 		if (then != null) {
 			then();
@@ -145,7 +145,7 @@ string reads(TLSRecordEngine from, i64 count, i64 most = 64) {
 		MemoryRange<u8> data = MemoryRange.allocate<u8>(most);
 		try {
 			i64 n = from.read(data);
-			said.push(n == 0 ? "end" : string.fromBytes(data.slice(0, n)));
+			said.push(n == 0 ? "end" : string.fromBytes(data.subrange(0, n)));
 		} catch (IError e) {
 			said.push(nameOf(e));
 		}

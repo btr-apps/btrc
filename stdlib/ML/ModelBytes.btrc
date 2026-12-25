@@ -36,7 +36,7 @@ struct ModelBytes {
 	/// `count` bytes from `offset`: a slice of the bytes in memory, or a copy of that part of the file.
 	MemoryRange<u8> read(i64 offset, i64 count) {
 		MappedFile? source = self.file;
-		return source == null ? self.memory.slice(offset, count) : source.readSlice(offset, count);
+		return source == null ? self.memory.subrange(offset, count) : source.readSlice(offset, count);
 	}
 
 	/// Fills `out` with the scalars stored as `dtype` from `offset` on. Each one fits an `f32` exactly.
@@ -44,7 +44,7 @@ struct ModelBytes {
 		i64 width = dtypeBlockBytes(dtype);
 		MappedFile? source = self.file;
 		i64 piece = source == null ? out.length : Math.min(out.length, VALUES_PER_PIECE);
-		MemoryRange<u8> raw = source == null ? self.memory.slice(offset, out.length * width) : MemoryRange.allocate<u8>(piece * width);
+		MemoryRange<u8> raw = source == null ? self.memory.subrange(offset, out.length * width) : MemoryRange.allocate<u8>(piece * width);
 		for (i64 done = 0; done < out.length; done += piece) {
 			i64 count = Math.min(piece, out.length - done);
 			if (source != null) {

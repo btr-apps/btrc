@@ -172,7 +172,7 @@ public class ByteReader {
 	/// The next `count` bytes, without a copy.
 	public MemoryRange<u8> readBytes(i64 count) {
 		i64 start = self.pass(count);
-		return self.data.slice(start, count);
+		return self.data.subrange(start, count);
 	}
 
 	/// The next `count` bytes as text. Bytes that are no UTF-8 are an `EncodingError`.

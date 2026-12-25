@@ -48,7 +48,7 @@ public class Deflate {
 			u16 ulen = u16(chunk);
 			out.writeU16LE(ulen);
 			out.writeU16LE(u16(~ulen));
-			out.writeBytes(input.slice(off, chunk));
+			out.writeBytes(input.subrange(off, chunk));
 			off += chunk;
 		}
 		return out.toMemoryRange();

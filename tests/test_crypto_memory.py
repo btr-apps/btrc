@@ -86,7 +86,7 @@ void ciphers(bool aes, i64 keyBytes, i64 nonceBytes) {
 		MemoryRange<u8> buffer = filled(length + 21);
 		MemoryRange<u8> sealed = filled(length + 16);
 		MemoryRange<u8> opened = filled(length);
-		MemoryRange<u8> inside = buffer.slice(5, length + 16);
+		MemoryRange<u8> inside = buffer.subrange(5, length + 16);
 		inPlace.start();
 		if (aes) {
 			AESGCM.sealInPlace(aesKey, nonce, inside, aad, aesScratch);
@@ -380,7 +380,7 @@ u64 variable(i64 seed) {
 Poly1305 authenticator(i64 seed) {
 	MemoryRange<u8> key = made(seed);
 	Poly1305 mac = Poly1305(key);
-	mac.update(key.slice(0, 5));
+	mac.update(key.subrange(0, 5));
 	key.wipe();
 	return mac;
 }

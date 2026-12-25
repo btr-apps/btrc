@@ -175,7 +175,7 @@ public class Inflater {
 		while (true) {
 			i64 start = end;
 			end = self.decode(out, 0, start, out.length);
-			self.check(out.slice(start, end - start));
+			self.check(out.subrange(start, end - start));
 			if (self.isFinished) {
 				break;
 			}
@@ -187,7 +187,7 @@ public class Inflater {
 			out = larger;
 		}
 		if (end >= out.length - out.length / 8) {
-			return out.slice(0, end);
+			return out.subrange(0, end);
 		}
 		MemoryRange<u8> exact = MemoryRange.allocate<u8>(end);
 		exact.copyRange(0, out, 0, end);
@@ -338,7 +338,7 @@ public class Inflater {
 		}
 		self.lengths.fillRange(5, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
 		self.literals.set(self.lengths.sliceTo(INFLATE_FIXED_LITERALS));
-		self.distances.set(self.lengths.slice(INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES));
+		self.distances.set(self.lengths.subrange(INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES));
 		self.findRuns();
 		self.hasFixedCodes = true;
 	}
@@ -399,7 +399,7 @@ public class Inflater {
 		}
 		self.hasFixedCodes = false;
 		self.literals.set(lengths.sliceTo(literalCount));
-		self.distances.set(lengths.slice(literalCount, distanceCount));
+		self.distances.set(lengths.subrange(literalCount, distanceCount));
 		self.findRuns();
 		Inflater.requireWhole(self.literals);
 		Inflater.requireWhole(self.distances);

@@ -593,8 +593,8 @@ public class MontgomeryContext {
 	void powInto(MemoryRange<u64> base, MemoryRange<u64> exp, i64 bits, MemoryRange<u64> out) {
 		i64 n = self.n;
 		MemoryRange<u64> work = MemoryRange.allocate<u64>(n * (LIMB_CHOICES + 2));
-		MemoryRange<u64> power = work.slice(LIMB_CHOICES * n, n);
-		MemoryRange<u64> acc = work.slice((LIMB_CHOICES + 1) * n, n);
+		MemoryRange<u64> power = work.subrange(LIMB_CHOICES * n, n);
+		MemoryRange<u64> acc = work.subrange((LIMB_CHOICES + 1) * n, n);
 		try {
 			power.copyFrom(self.one);
 			for (i64 i = 0; i < LIMB_CHOICES; i += 1) {

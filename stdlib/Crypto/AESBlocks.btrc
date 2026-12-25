@@ -445,7 +445,7 @@ class AESBlocks {
 		while (pos < text.length) {
 			i64 lane = self.laneOf(key, next);
 			i64 take = Math.min(text.length - pos, (AES_LANES - lane) * AES_BLOCK_BYTES);
-			self.xorBlocks(text.slice(pos, take), lane);
+			self.xorBlocks(text.subrange(pos, take), lane);
 			pos += take;
 			next += u32(AES_LANES - lane);
 		}

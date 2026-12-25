@@ -18,7 +18,7 @@ import Library.System.TerminalBackend;
 /// 	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(65536);
 /// 	i64 got = stream.read(buffer);
 /// 	while (got > 0) {
-/// 		stream.writeAll(buffer.slice(0, got));
+/// 		stream.writeAll(buffer.subrange(0, got));
 /// 		got = stream.read(buffer);
 /// 	}
 /// }

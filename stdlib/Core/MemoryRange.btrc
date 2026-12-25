@@ -87,11 +87,6 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length);
 	}
 
-	/// Alias for `subrange(offset, length)`: returns a sub-range starting at `offset` with `length` elements.
-	@inline @send public MemoryRange<T> slice(i64 offset, i64 length) {
-		return self.subrange(offset, length);
-	}
-
 	/// Returns a sub-range from `offset` through the end of this range.
 	@inline @send public MemoryRange<T> sliceFrom(i64 offset) {
 		if (offset < 0 || offset > self.length) {

@@ -81,7 +81,7 @@ class HidrawTransport implements IHIDTransport {
 		MemoryRange<u8> framed = MemoryRange.allocate<u8>(HIDRAW_MAX_FEATURE_BYTES);
 		framed[0] = reportId;
 		i64 got = i64(ioctl(fd, hidrawFeatureRequest(HIDRAW_GET_FEATURE, framed.length), framed));
-		return got > 1 ? framed.slice(1, got - 1).clone() : null;
+		return got > 1 ? framed.subrange(1, got - 1).clone() : null;
 	}
 
 	@noThrow public void closeTransport() {

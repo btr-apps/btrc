@@ -276,7 +276,7 @@ void main() {
 	MemoryRange<u8> large = MemoryRange.allocate<u8>(16);
 	Console.print(fault(cpu, GPU.call(outside, some), large));
 	Console.print(fault(cpu, GPU.call(apart, some), large));
-	Console.print(fault(cpu, GPU.call(between, some), large.slice(1, 9)));
+	Console.print(fault(cpu, GPU.call(between, some), large.subrange(1, 9)));
 }
 """
 

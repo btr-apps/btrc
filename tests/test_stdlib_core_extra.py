@@ -909,7 +909,7 @@ void main() {
 	}
 	BufferPool bp = BufferPool(1024); MemoryRange<u8> b1 = bp.acquire(64); bool dblRel = false; bp.release(b1);
 	try { bp.release(b1); } catch (StateError e) { dblRel = true; }
-	bool subRel = !bp.release(MemoryRange.allocate<u8>(128).slice(0, 64));
+	bool subRel = !bp.release(MemoryRange.allocate<u8>(128).subrange(0, 64));
 	Console.print(f"misc_strict:{jsonEmptyDepth && reNeg && i128Div0 && i128Min == \"-170141183460469231731687303715884105728\" && dtBad && u16Bad && UTF8.codePointCount(u16Odd) == 2 && u8Trunc && misc && reBomb && j0Ok && jInfErr && jUTF8Err && tUTF8Err && tmQOk && dblRel && subRel}");
 }
 """, args=[z_slip.hex(), z_abs.hex(), bytes(z_trunc).hex(), bytes(z_zip64).hex(),

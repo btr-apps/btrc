@@ -753,7 +753,7 @@ void main() {
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(wav16.length); badMagic.copyFrom(wav16); badMagic[0] = u8(0x58);
 	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); Bytes.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
 	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); Bytes.writeU16LE(badCh, 22, u16(0));
-	Console.print(expectWAVFail(badMagic) && expectWAVFail(wav16.slice(0, 20)) && expectWAVFail(hugeChunk) && expectWAVFail(badCh));
+	Console.print(expectWAVFail(badMagic) && expectWAVFail(wav16.subrange(0, 20)) && expectWAVFail(hugeChunk) && expectWAVFail(badCh));
 
 	// 2. FLAC 16-bit & 24-bit round-trip + CRC/MD5/DoS validation.
 	MemoryRange<i32> pcmL = MemoryRange.allocate<i32>(2560);

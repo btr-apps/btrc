@@ -155,7 +155,7 @@ class Ranges(Case):
 
     def test_a_map_finds_a_range_by_one_with_the_same_values_in_other_memory(self):
         self.prints(["true 7 -1", "true false"], 'MemoryRange<u8> key = "abc".toBytes();',
-                    'MemoryRange<u8> same = "xabc".toBytes().slice(1, 3);', "Map<MemoryRange<u8>, i64> map = {key: 7};",
+                    'MemoryRange<u8> same = "xabc".toBytes().subrange(1, 3);', "Map<MemoryRange<u8>, i64> map = {key: 7};",
                     'Console.print(f"{key == same} {map[same] || -1} {map[same.sliceTo(2)] || -1}");',
                     'Vector<string> names = ["one", "two"];', 'Vector<string> more = ["zero", "one", "two"];',
                     "Set<MemoryRange<string>> set = Set<MemoryRange<string>>();", "set.add(names.memoryRange());",
@@ -165,8 +165,8 @@ class Ranges(Case):
     def test_a_wipe_zeroes_the_part_alone_and_a_clone_has_memory_of_its_own(self):
         self.prints(["7 0 0 0 7", "7 7 false 0", "0 0"],
                     "MemoryRange<u32> words = MemoryRange.allocate<u32>(5);", "words.fill(7);", "MemoryRange<u32> other = words.clone();",
-                    "words.slice(1, 3).wipe();", 'Console.print(f"{words[0]} {words[1]} {words[2]} {words[3]} {words[4]}");',
-                    'Console.print(f"{other[1]} {other[3]} {other == words} {words.slice(0, 0).clone().length}");',
+                    "words.subrange(1, 3).wipe();", 'Console.print(f"{words[0]} {words[1]} {words[2]} {words[3]} {words[4]}");',
+                    'Console.print(f"{other[1]} {other[3]} {other == words} {words.subrange(0, 0).clone().length}");',
                     "Vector<u16> list = [1, 2];", "list.memoryRange().wipe();", "MemoryRange.allocate<u8>(0).wipe();",
                     'Console.print(f"{list[0]} {list[1]}");')
 
@@ -186,8 +186,8 @@ class Ranges(Case):
         Console.print(value);
         MemoryRange<u16> words = MemoryRange.allocate<u16>(6);
         words.fill(3);
-        words.slice(1, 3).wipe();
-        words.slice(0, 0).wipe();
+        words.subrange(1, 3).wipe();
+        words.subrange(0, 0).wipe();
         Console.print(f"{words[0]} {words[1]} {words[3]} {words[4]}");
         """, before=ENDING)
 
@@ -231,7 +231,7 @@ class Ranges(Case):
             Console.print(state(list));
         }
         {
-            Holder holder = Holder(list.memoryRange().slice(1, 2));
+            Holder holder = Holder(list.memoryRange().subrange(1, 2));
             Console.print(f"field {state(list)} {holder.part[0]}");
             holder.maybe = holder.part;
             holder.part = one();
@@ -292,13 +292,13 @@ class Ranges(Case):
 
     def test_only_new_memory_and_a_range_of_a_list_allocate(self):
         lines = []
-        for made in ("MemoryRange.allocate<u8>(64)", "all.slice(8, 16)", "all.sliceFrom(8).sliceTo(4)", "all",
+        for made in ("MemoryRange.allocate<u8>(64)", "all.subrange(8, 16)", "all.sliceFrom(8).sliceTo(4)", "all",
                      "all.asBytes()", "all.reinterpret<u8>()", "fixed.memoryRange()", "empty.memoryRange()",
-                     "list.memoryRange()", "list.memoryRange().slice(1, 2)", "buffer.take()", "text.toBytes()"):
+                     "list.memoryRange()", "list.memoryRange().subrange(1, 2)", "buffer.take()", "text.toBytes()"):
             lines.append(f"{{ i64 before = Runtime.allocationCount(); MemoryRange<u8> made = {made}; "
                          "i64 after = Runtime.allocationCount(); Console.print(after - before); }")
         lines.append("{ i64 before = Runtime.allocationCount(); i64 sum = 0; "
-                     "for (i64 i = 0; i < 64; i += 4) { sum += total(all.slice(i, 4)); } "
+                     "for (i64 i = 0; i < 64; i += 4) { sum += total(all.subrange(i, 4)); } "
                      "for each in all { sum += each; } "
                      "i64 after = Runtime.allocationCount(); Console.print(after - before); }")
         self.prints(["1", *"0000000", "1", "1", "0", "1", "0"], "MemoryRange<u8> all = MemoryRange.allocate<u8>(64);",
@@ -363,7 +363,7 @@ class Ranges(Case):
             MemoryRange<i64> all = list.memoryRange();
             Vector<Task<i64>> tasks = [];
             for (i64 i = 0; i < 4; i += 1) {
-                MemoryRange<i64> part = all.slice(i * 250, 250);
+                MemoryRange<i64> part = all.subrange(i * 250, 250);
                 tasks.push(spawn(() => {
                     i64 sum = 0;
                     for (i64 n = 0; n < 100; n += 1) { sum += total(part.sliceFrom(n)); }
@@ -408,7 +408,7 @@ class RangesInC(test_interop_safety.Interop):
                 try { list.push(9); } catch (IError error) { count.refused += 1; }
             });
             try {
-                i32 total = each_byte(seen, "ok", list.memoryRange().slice(1, 2), null);
+                i32 total = each_byte(seen, "ok", list.memoryRange().subrange(1, 2), null);
                 Console.print(f"{total} {count.seen} {count.refused}");
             } finally {
                 seen.close();

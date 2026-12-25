@@ -59,7 +59,7 @@ class Turns implements ITransport {
 			if (self.pauses) {
 				throw PlatformError("Turns.read", kind = ErrorKind.TimedOut, detail = "nothing yet");
 			}
-			return self.wire.read(buffer.slice(0, Math.min(buffer.length, 3)));
+			return self.wire.read(buffer.subrange(0, Math.min(buffer.length, 3)));
 		}
 		if (self.wire.inboundAvailable == 0) {
 			self.script.turn();
@@ -118,12 +118,12 @@ class Extensions {
 
 	Extensions(MemoryRange<u8> message, i64 offset) {
 		self.kind = message[0];
-		self.head = message.slice(4, offset - 4);
+		self.head = message.subrange(4, offset - 4);
 		self.entries = Vector<(u16, MemoryRange<u8>)>();
 		i64 at = offset + 2;
 		while (at < message.length) {
 			i64 length = i64(Bytes.readU16BE(message, at + 2));
-			self.entries.push((Bytes.readU16BE(message, at), message.slice(at + 4, length)));
+			self.entries.push((Bytes.readU16BE(message, at), message.subrange(at + 4, length)));
 			at += 4 + length;
 		}
 	}
@@ -297,7 +297,7 @@ class ScriptedServer extends Peer implements IScript {
 			MemoryRange<u8> sharedSecret = kex.decapsulate(share);
 			MemoryRange<u8> sid = hello.legacySessionId;
 			if (self.twist == "other session id") {
-				sid = joined(sid, sid.slice(0, 0));
+				sid = joined(sid, sid.subrange(0, 0));
 				sid[0] ^= 1;
 			}
 			Extensions parts = Extensions.ofServerHello(TLSWireCodec.buildServerHello(SystemRandom.bytes(32), sid, self.suite, group, kex.publicKey(), null));
@@ -344,13 +344,13 @@ class ScriptedServer extends Peer implements IScript {
 		}
 		MemoryRange<u8> extensions = parts.message();
 		if (self.twist == "ChangeCipherSpec inside a message") {
-			self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.slice(0, 3));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.subrange(0, 3));
 			self.rawHex("140303000101");
 			self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.sliceFrom(3));
 			self.transcript.update(extensions);
 		} else if (self.twist == "message in small records") {
 			for (i64 i = 0; i < extensions.length; i += 1) {
-				self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.slice(i, 1));
+				self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.subrange(i, 1));
 			}
 			self.transcript.update(extensions);
 		} else {
@@ -502,7 +502,7 @@ class ScriptedClient extends Peer implements IScript {
 		} else if (t == "SSL 3.0") {
 			message[5] = 0;
 		} else if (t == "no extensions") {
-			message = built.slice(0, 4 + 2 + 32 + 33 + 4 + 2);
+			message = built.subrange(0, 4 + 2 + 32 + 33 + 4 + 2);
 			message[3] = u8(message.length - 4);
 			message[2] = 0;
 		}
@@ -573,7 +573,7 @@ string outcomeOf(TLSStream stream) {
 		if (n == 0) {
 			return text + "end";
 		}
-		string part = string.fromBytes(data.slice(0, n));
+		string part = string.fromBytes(data.subrange(0, n));
 		if (part != ".") {
 			text += part;
 		}
@@ -659,7 +659,7 @@ void readInParts(TLSConfig config, X509Identity identity) {
 			while (true) {
 				try {
 					i64 n = stream.read(data);
-					Console.print(f"read in parts: {string.fromBytes(data.slice(0, n))} after {timeOuts} time-outs");
+					Console.print(f"read in parts: {string.fromBytes(data.subrange(0, n))} after {timeOuts} time-outs");
 					break;
 				} catch (PlatformError e) {
 					timeOuts += 1;

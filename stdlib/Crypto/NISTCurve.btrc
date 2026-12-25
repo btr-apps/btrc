@@ -169,8 +169,8 @@ class NISTCurveOf<N : Number> extends NISTCurve {
 		if (encoded.length != self.publicKeyBytes || encoded[0] != SEC1_UNCOMPRESSED) {
 			return null;
 		}
-		LimbArray<N> x = LimbArray.fromBigEndian<N>(encoded.slice(1, self.bytes));
-		LimbArray<N> y = LimbArray.fromBigEndian<N>(encoded.slice(1 + self.bytes, self.bytes));
+		LimbArray<N> x = LimbArray.fromBigEndian<N>(encoded.subrange(1, self.bytes));
+		LimbArray<N> y = LimbArray.fromBigEndian<N>(encoded.subrange(1 + self.bytes, self.bytes));
 		return self.points.pointAt(x, y);
 	}
 
@@ -253,10 +253,10 @@ class NISTCurveOf<N : Number> extends NISTCurve {
 		MontgomeryContext m = self.moduloOrder();
 		// d, z, r and s modulo the order, in Montgomery form unless a line says otherwise.
 		MemoryRange<u64> numbers = MemoryRange.allocate<u64>(4 * m.n);
-		MemoryRange<u64> d = numbers.slice(0, m.n);
-		MemoryRange<u64> z = numbers.slice(m.n, m.n);
-		MemoryRange<u64> r = numbers.slice(2 * m.n, m.n);
-		MemoryRange<u64> s = numbers.slice(3 * m.n, m.n);
+		MemoryRange<u64> d = numbers.subrange(0, m.n);
+		MemoryRange<u64> z = numbers.subrange(m.n, m.n);
+		MemoryRange<u64> r = numbers.subrange(2 * m.n, m.n);
+		MemoryRange<u64> s = numbers.subrange(3 * m.n, m.n);
 		m.reduceInto(plainD, d);
 		plainD.wipe();
 		m.reduceInto(self.scalar(hash), z);
@@ -305,8 +305,8 @@ class NISTCurveOf<N : Number> extends NISTCurve {
 		if (key == null) {
 			return false;
 		}
-		MemoryRange<u64> r = self.scalar(signature.slice(0, self.bytes));
-		MemoryRange<u64> s = self.scalar(signature.slice(self.bytes, self.bytes));
+		MemoryRange<u64> r = self.scalar(signature.subrange(0, self.bytes));
+		MemoryRange<u64> s = self.scalar(signature.subrange(self.bytes, self.bytes));
 		if (!Limbs.isScalar(r, self.order) || !Limbs.isScalar(s, self.order)) {
 			return false;
 		}
@@ -315,7 +315,7 @@ class NISTCurveOf<N : Number> extends NISTCurve {
 		MemoryRange<u64> inverse = MemoryRange.allocate<u64>(m.n);
 		m.reduceInto(s, inverse);
 		m.invertInto(inverse, inverse);
-		MemoryRange<u64> u1 = self.scalar(digest.slice(0, Math.min(digest.length, self.bytes)));
+		MemoryRange<u64> u1 = self.scalar(digest.subrange(0, Math.min(digest.length, self.bytes)));
 		MemoryRange<u64> u2 = MemoryRange.allocate<u64>(m.n);
 		m.mulInto(u1, inverse, u1);
 		m.mulInto(r, inverse, u2);

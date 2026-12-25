@@ -113,10 +113,10 @@ class RSAPrimes {
 		MontgomeryContext moduloP = MontgomeryContext(self.p);
 		MontgomeryContext moduloQ = MontgomeryContext(self.q);
 		MemoryRange<u64> work = MemoryRange.allocate<u64>(4 * width);
-		MemoryRange<u64> byP = work.slice(0, width);
-		MemoryRange<u64> byQ = work.slice(width, width);
-		MemoryRange<u64> signature = work.slice(2 * width, 2 * width);
-		MemoryRange<u64> other = signature.slice(0, width);
+		MemoryRange<u64> byP = work.subrange(0, width);
+		MemoryRange<u64> byQ = work.subrange(width, width);
+		MemoryRange<u64> signature = work.subrange(2 * width, 2 * width);
+		MemoryRange<u64> other = signature.subrange(0, width);
 		MemoryRange<u64> wide = message.toLimbs(2 * width);
 		try {
 			moduloP.reduceInto(wide, byP);
@@ -385,8 +385,8 @@ public class RSA {
 			}
 		}
 		i64 dbLen = emLen - hLen - 1;
-		MemoryRange<u8> maskedDb = em.slice(0, dbLen);
-		MemoryRange<u8> h = em.slice(dbLen, hLen);
+		MemoryRange<u8> maskedDb = em.subrange(0, dbLen);
+		MemoryRange<u8> h = em.subrange(dbLen, hLen);
 		MemoryRange<u8> dbMask = RSA.mgf1(algo, h, dbLen);
 		MemoryRange<u8> db = MemoryRange.allocate<u8>(dbLen);
 		for (i64 i = 0; i < dbLen; i += 1) {

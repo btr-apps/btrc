@@ -213,18 +213,18 @@ public class ChannelHandshake {
 
 	private MemoryRange<u8> receiveAsResponder(MemoryRange<u8> message) {
 		if (self.step == 0) {
-			if (!ConstantTime.equals(message.slice(0, CHANNEL_NAME_BYTES), ChannelHandshake.name())) {
+			if (!ConstantTime.equals(message.subrange(0, CHANNEL_NAME_BYTES), ChannelHandshake.name())) {
 				throw AuthenticationError("the peer speaks another protocol");
 			}
-			self.commitment = ChannelHandshake.join([message.slice(CHANNEL_NAME_BYTES, CHANNEL_KEY_BYTES)]);
+			self.commitment = ChannelHandshake.join([message.subrange(CHANNEL_NAME_BYTES, CHANNEL_KEY_BYTES)]);
 			return self.exchange.publicKey;
 		}
-		MemoryRange<u8> remoteKey = message.slice(0, CHANNEL_KEY_BYTES);
+		MemoryRange<u8> remoteKey = message.subrange(0, CHANNEL_KEY_BYTES);
 		if (!ConstantTime.equals(ChannelHandshake.commit(remoteKey), self.commitment)) {
 			throw AuthenticationError("the peer sent another key than the one it committed to");
 		}
 		self.agree(remoteKey, self.exchange.publicKey, remoteKey);
-		MemoryRange<u8> proof = self.check(message.slice(CHANNEL_KEY_BYTES, CHANNEL_SEALED_PROOF_BYTES), MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> proof = self.check(message.subrange(CHANNEL_KEY_BYTES, CHANNEL_SEALED_PROOF_BYTES), MemoryRange.allocate<u8>(0));
 		return self.seal(self.prove(proof));
 	}
 
@@ -246,8 +246,8 @@ public class ChannelHandshake {
 			shared = X25519.scalarMult(secret, remoteKey);
 			own = self.directionKey(shared, self.isInitiator);
 			theirs = self.directionKey(shared, !self.isInitiator);
-			self.sender = SecretStreamPush.initWithHeader(own.slice(0, SECRETSTREAM_KEY_BYTES), own.slice(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
-			self.receiver = SecretStreamPull.init(theirs.slice(0, SECRETSTREAM_KEY_BYTES), theirs.slice(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
+			self.sender = SecretStreamPush.initWithHeader(own.subrange(0, SECRETSTREAM_KEY_BYTES), own.subrange(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
+			self.receiver = SecretStreamPull.init(theirs.subrange(0, SECRETSTREAM_KEY_BYTES), theirs.subrange(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
 		} finally {
 			secret.wipe();
 			shared.wipe();
@@ -295,8 +295,8 @@ public class ChannelHandshake {
 		if (tag != SecretStreamTag.Message || proof.length != CHANNEL_PROOF_BYTES) {
 			throw AuthenticationError("the peer's proof is malformed");
 		}
-		Ed25519PublicKey key = Ed25519PublicKey(proof.slice(0, CHANNEL_KEY_BYTES));
-		if (!key.verify(self.statement(!self.isInitiator, key.bytes(), earlierProof), proof.slice(CHANNEL_KEY_BYTES, CHANNEL_SIGNATURE_BYTES))) {
+		Ed25519PublicKey key = Ed25519PublicKey(proof.subrange(0, CHANNEL_KEY_BYTES));
+		if (!key.verify(self.statement(!self.isInitiator, key.bytes(), earlierProof), proof.subrange(CHANNEL_KEY_BYTES, CHANNEL_SIGNATURE_BYTES))) {
 			throw AuthenticationError("the peer didn't prove its identity");
 		}
 		TrustedKeys? allowed = self.trusted;

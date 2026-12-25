@@ -165,7 +165,7 @@ class ChaCha20Blocks {
 		while (pos < text.length) {
 			i64 lane = self.laneOf(block);
 			i64 take = Math.min(text.length - pos, (CHACHA_LANES - lane) * CHACHA_BLOCK_BYTES);
-			self.xorBlocks(text.slice(pos, take), lane);
+			self.xorBlocks(text.subrange(pos, take), lane);
 			pos += take;
 			block += CHACHA_LANES - lane;
 		}

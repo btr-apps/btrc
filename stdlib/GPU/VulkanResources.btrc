@@ -51,7 +51,7 @@ class VkBufferEntry {
 	MemoryRange<u8> bytes() {
 		OpenRanges owner = self.ranges || OpenRanges();
 		self.ranges = owner;
-		return self.mapped.asRange(owner).slice(self.place.offset, self.byteLength);
+		return self.mapped.asRange(owner).subrange(self.place.offset, self.byteLength);
 	}
 
 	/// Copies `count` bytes of `src`, from `srcOffset` on, to `offset`.

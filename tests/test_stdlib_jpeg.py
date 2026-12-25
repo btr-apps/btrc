@@ -284,7 +284,7 @@ void main() {
 	MemoryRange<u8> valid = JPEGCodec.encode(img, 85);
 	bool truncRejected = false;
 	try {
-		JPEGCodec.decode(valid.slice(0, valid.length - 6));
+		JPEGCodec.decode(valid.subrange(0, valid.length - 6));
 	} catch (FormatError e) {
 		truncRejected = true;
 	}
@@ -322,7 +322,7 @@ void main() {
 	bool badApp0Null = !corruptApp0.read<JFIFHeader>().isValid;
 	MemoryRange<u8> corruptIHDR = PNGCodec.encode(Image.allocate(4, 4));
 	corruptIHDR[26] = 1;
-	Bytes.writeU32BE(corruptIHDR, 29, CRC32.compute(corruptIHDR.slice(12, 17)));
+	Bytes.writeU32BE(corruptIHDR, 29, CRC32.compute(corruptIHDR.subrange(12, 17)));
 	bool badIHDRComp = false;
 	try {
 		PNGCodec.decode(corruptIHDR);

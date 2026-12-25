@@ -211,13 +211,13 @@ public class X509NameConstraints {
 				dnsOut.push(gn.asIA5Text().toLowerASCII());
 			} else if (gn.tag == X509_GN_IP_TAG) {
 				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
-					MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
+					MemoryRange<u8> mask4 = gn.content.subrange(X509_IPV4_BYTES, X509_IPV4_BYTES);
 					X509NameConstraints.validateContiguousCIDRMask(mask4);
-					ipOut.push((gn.content.slice(0, X509_IPV4_BYTES), mask4));
+					ipOut.push((gn.content.subrange(0, X509_IPV4_BYTES), mask4));
 				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
-					MemoryRange<u8> mask6 = gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES);
+					MemoryRange<u8> mask6 = gn.content.subrange(X509_IPV6_BYTES, X509_IPV6_BYTES);
 					X509NameConstraints.validateContiguousCIDRMask(mask6);
-					ipOut.push((gn.content.slice(0, X509_IPV6_BYTES), mask6));
+					ipOut.push((gn.content.subrange(0, X509_IPV6_BYTES), mask6));
 				} else {
 					throw FormatError("invalid IP CIDR length in NameConstraints");
 				}

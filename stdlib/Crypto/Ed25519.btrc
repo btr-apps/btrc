@@ -73,21 +73,21 @@ public class Ed25519 {
 		if (seedOrSecretKey.length != 32 && seedOrSecretKey.length != 64) {
 			throw InvalidKeyError("Ed25519 signing key must be 32-byte seed or 64-byte secret key");
 		}
-		MemoryRange<u8> seed = seedOrSecretKey.slice(0, 32);
+		MemoryRange<u8> seed = seedOrSecretKey.subrange(0, 32);
 		MemoryRange<u8> h = SHA512.hash(seed);
 		MemoryRange<u8> aBytes = Ed25519.clampScalar(h);
-		MemoryRange<u8> prefix = h.slice(32, 32);
+		MemoryRange<u8> prefix = h.subrange(32, 32);
 		MemoryRange<u8> nonceHash = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> nonce = MemoryRange.allocate<u8>(0);
 		// r, a, k and s modulo the group order
 		MemoryRange<u64> numbers = MemoryRange.allocate<u64>(4 * ED25519_SCALAR_LIMBS);
-		MemoryRange<u64> r = numbers.slice(0, ED25519_SCALAR_LIMBS);
-		MemoryRange<u64> a = numbers.slice(ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
-		MemoryRange<u64> k = numbers.slice(2 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
-		MemoryRange<u64> s = numbers.slice(3 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> r = numbers.subrange(0, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> a = numbers.subrange(ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> k = numbers.subrange(2 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
+		MemoryRange<u64> s = numbers.subrange(3 * ED25519_SCALAR_LIMBS, ED25519_SCALAR_LIMBS);
 		MontgomeryContext order = Ed25519.groupOrder();
 		try {
-			MemoryRange<u8> pub = seedOrSecretKey.length == 64 ? seedOrSecretKey.slice(32, 32) : Ed25519.multiplyBase(aBytes);
+			MemoryRange<u8> pub = seedOrSecretKey.length == 64 ? seedOrSecretKey.subrange(32, 32) : Ed25519.multiplyBase(aBytes);
 			SHA512 rHash = SHA512();
 			rHash.update(prefix);
 			rHash.update(message);
@@ -144,8 +144,8 @@ public class Ed25519 {
 		if (publicKey.length != 32 || signature.length != 64) {
 			return false;
 		}
-		MemoryRange<u8> rEnc = signature.slice(0, 32);
-		MemoryRange<u8> sEnc = signature.slice(32, 32);
+		MemoryRange<u8> rEnc = signature.subrange(0, 32);
+		MemoryRange<u8> sEnc = signature.subrange(32, 32);
 		MontgomeryContext order = Ed25519.groupOrder();
 		if (Limbs.isLess(Limbs.fromLittleEndian(sEnc, ED25519_SCALAR_LIMBS), order.modulus) == 0) {
 			return false;

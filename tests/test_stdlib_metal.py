@@ -197,8 +197,8 @@ void main() {{
 				}}
 				bufA.writeBytes(0, aBytes);
 				// Exercise offset write on bufB (first half + second half)
-				bufB.writeBytes(0, bBytes.slice(0, byteLen / 2));
-				bufB.writeBytes(byteLen / 2, bBytes.slice(byteLen / 2, byteLen / 2));
+				bufB.writeBytes(0, bBytes.subrange(0, byteLen / 2));
+				bufB.writeBytes(byteLen / 2, bBytes.subrange(byteLen / 2, byteLen / 2));
 
 				// Batched submit: 2 consecutive compute dispatches (chained bufA/bufB -> bufOut -> bufCopy -> bufOut)
 				// + 2 buffer blits must execute in ONE single MTLCommandBuffer!

@@ -227,7 +227,7 @@ void main() {
 	for (i64 i = 0; i < data.length; i += 1) {
 		data[i] = u8((i * 7) & 0xFF);
 	}
-	MemoryRange<u8> short = data.slice(0, 100);
+	MemoryRange<u8> short = data.subrange(0, 100);
 	for suite in [TLSCipherSuite.ChaCha20Poly1305Sha256, TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.Aes256GcmSha384] {
 		Console.print(f"records {RecordProbe.records(suite, 300)}, full {RecordProbe.inMemory(suite, data, 5)}, short {RecordProbe.inMemory(suite, short, 20)}, TCP {RecordProbe.overTCP(suite, data, 5)} and {RecordProbe.overTCP(suite, short, 20)}");
 		Console.print(f"in pieces {RecordProbe.overTCP(suite, data, 5, relay)}");

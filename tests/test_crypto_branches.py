@@ -45,7 +45,7 @@ MemoryRange<u8> seal(bool aes, MemoryRange<u8> key, MemoryRange<u8> text) {
 MemoryRange<u8> push(MemoryRange<u8> key, MemoryRange<u8> text) {
 	SecretStreamPush stream = SecretStreamPush.initWithHeader(key, MemoryRange.allocate<u8>(24));
 	try {
-		return stream.push(text, text.slice(0, 0));
+		return stream.push(text, text.subrange(0, 0));
 	} finally {
 		stream.close();
 	}
@@ -87,7 +87,7 @@ MemoryRange<u8> run(string operation) {
 		return NISTCurve.p256().sharedSecret(secret(2), secret(3));
 	}
 	if (operation == "p256-sign") {
-		return NISTCurve.p256().signHash(secret(2), digest.slice(0, 32));
+		return NISTCurve.p256().signHash(secret(2), digest.subrange(0, 32));
 	}
 	if (operation == "p384-key") {
 		return NISTCurve.p384().publicKey(secret(2));
@@ -100,7 +100,7 @@ MemoryRange<u8> run(string operation) {
 	}
 	if (operation == "aes" || operation == "chacha" || operation == "stream") {
 		for length in lengths() {
-			Console.print(Hex.encode(operation == "stream" ? push(secret(2), secret(3).slice(0, length)) : seal(operation == "aes", secret(2), secret(3).slice(0, length))));
+			Console.print(Hex.encode(operation == "stream" ? push(secret(2), secret(3).subrange(0, length)) : seal(operation == "aes", secret(2), secret(3).subrange(0, length))));
 		}
 		return message;
 	}
@@ -110,10 +110,10 @@ MemoryRange<u8> run(string operation) {
 	if (operation == "macs") {
 		for algorithm in [HashAlgorithm.SHA256, HashAlgorithm.SHA384, HashAlgorithm.SHA512] {
 			for length in lengths() {
-				MemoryRange<u8> key = secret(2).slice(0, length);
+				MemoryRange<u8> key = secret(2).subrange(0, length);
 				Console.print(Hex.encode(hashWith(algorithm, key)));
 				Console.print(Hex.encode(HMAC.compute(algorithm, key, secret(3))));
-				Console.print(Hex.encode(HMAC.compute(algorithm, secret(2), secret(3).slice(0, length))));
+				Console.print(Hex.encode(HMAC.compute(algorithm, secret(2), secret(3).subrange(0, length))));
 				Console.print(Hex.encode(HKDF.deriveKey(algorithm, key, digest, message, 100)));
 			}
 		}

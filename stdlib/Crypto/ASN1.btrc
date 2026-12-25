@@ -175,9 +175,9 @@ public struct ASN1Element {
 			if (unused != 0) {
 				throw FormatError("empty DER BIT STRING must have 0 unused bits");
 			}
-			return (0, self.content.slice(1, 0));
+			return (0, self.content.subrange(1, 0));
 		}
-		MemoryRange<u8> payload = self.content.slice(1, payloadLen);
+		MemoryRange<u8> payload = self.content.subrange(1, payloadLen);
 		if (unused > 0) {
 			u8 padMask = u8((1 << u32(unused)) - 1);
 			if ((payload[payloadLen - 1] & padMask) != 0) {
@@ -467,8 +467,8 @@ public class ASN1 {
 		if (scalarBytes <= 0 || rawRS.length != scalarBytes * 2) {
 			throw InvalidArgumentError("raw ECDSA signature length must equal 2 * scalarBytes");
 		}
-		MemoryRange<u8> rDER = ASN1.encodeUnsignedInteger(rawRS.slice(0, scalarBytes));
-		MemoryRange<u8> sDER = ASN1.encodeUnsignedInteger(rawRS.slice(scalarBytes, scalarBytes));
+		MemoryRange<u8> rDER = ASN1.encodeUnsignedInteger(rawRS.subrange(0, scalarBytes));
+		MemoryRange<u8> sDER = ASN1.encodeUnsignedInteger(rawRS.subrange(scalarBytes, scalarBytes));
 		return ASN1.encodeSequence([rDER, sDER]);
 	}
 
@@ -538,7 +538,7 @@ public class ASN1 {
 					bodyStart = lineEnd;
 				} else if (label != null && label == open) {
 					if (expectedLabel.isEmpty || open == expectedLabel) {
-						blocks.push(PEMBlock(open, ASN1.decodePEMBody(pem.slice(bodyStart, lineStart - bodyStart))));
+						blocks.push(PEMBlock(open, ASN1.decodePEMBody(pem.subrange(bodyStart, lineStart - bodyStart))));
 					}
 					open = null;
 				}
@@ -580,7 +580,7 @@ public class ASN1 {
 				return null;
 			}
 		}
-		MemoryRange<u8> label = pem.slice(from + opening.length, labelLength);
+		MemoryRange<u8> label = pem.subrange(from + opening.length, labelLength);
 		for (i64 i = 0; i < labelLength; i += 1) {
 			if (label[i] < ' ' || label[i] >= ASN1_ASCII_MAX) {
 				return null;
@@ -621,6 +621,6 @@ public class ASN1 {
 			out.wipe();
 			throw FormatError("invalid Base64 in a PEM block");
 		}
-		return out.slice(0, written);
+		return out.subrange(0, written);
 	}
 }

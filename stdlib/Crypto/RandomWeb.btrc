@@ -9,7 +9,7 @@ void fillPlatformRandom(MemoryRange<u8> out) {
 	i64 offset = 0;
 	while (offset < out.length) {
 		i64 chunk = Math.min(out.length - offset, WEB_CRYPTO_MAX_CHUNK_BYTES);
-		WebCrypto_getRandomValues(out.slice(offset, chunk));
+		WebCrypto_getRandomValues(out.subrange(offset, chunk));
 		offset += chunk;
 	}
 }

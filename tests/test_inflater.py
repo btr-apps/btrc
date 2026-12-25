@@ -29,7 +29,7 @@ string readBy(MemoryRange<u8> packed, bool isZlib, i64 step, Vector<i64> cuts) {
 	Vector<MemoryRange<u8>> parts = [];
 	i64 from = 0;
 	for cut in cuts {
-		parts.push(packed.slice(from, cut - from));
+		parts.push(packed.subrange(from, cut - from));
 		from = cut;
 	}
 	parts.push(packed.sliceFrom(from));
@@ -102,8 +102,8 @@ i32 main(Vector<string> args) {
 			Console.print(readBy(packed, isZlib, 1000, everywhere));
 		} else if (what == "short") {
 			for (i64 length = 0; length < packed.length; length += 1) {
-				Console.print(readBy(packed.slice(0, length), isZlib, 7, []));
-				Console.print(whole(packed.slice(0, length), isZlib, null));
+				Console.print(readBy(packed.subrange(0, length), isZlib, 7, []));
+				Console.print(whole(packed.subrange(0, length), isZlib, null));
 			}
 		} else {
 			Inflater stream = Inflater.zlib([packed]);

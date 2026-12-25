@@ -432,7 +432,7 @@ public class SceneRenderer {
 		MemoryRange<f32x4x4> matrices = MemoryRange.allocate<f32x4x4>(parts * MATRICES_PER_PART);
 		Vector<MemoryRange<u8>> matrixParts = Vector<MemoryRange<u8>>(parts);
 		for (i64 part = 0; part < parts; part += 1) {
-			matrixParts.push(matrices.slice(part * MATRICES_PER_PART, MATRICES_PER_PART).asBytes());
+			matrixParts.push(matrices.subrange(part * MATRICES_PER_PART, MATRICES_PER_PART).asBytes());
 		}
 		self.matrices = matrices;
 		self.matrixParts = matrixParts;

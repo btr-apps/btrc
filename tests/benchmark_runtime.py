@@ -132,7 +132,7 @@ i64 run(string name, i64 items, i64 rounds) {
 			sum += i64(others[round % items]);
 		} else if (name == "slice a range") {
 			for (i64 i = 0; i < items; i += 1) {
-				MemoryRange<u8> part = others.slice(i * 64, 64);
+				MemoryRange<u8> part = others.subrange(i * 64, 64);
 				sum += i64(part[round & 63]);
 			}
 		} else if (name == "multiply 128 bits") {

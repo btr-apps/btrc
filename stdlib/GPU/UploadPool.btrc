@@ -132,7 +132,7 @@ class UploadPool extends TransientMemory {
 		if (!self.isWritable(part)) {
 			throw StateError("this part of the UploadPool was recorded or given back, and is somebody else's now");
 		}
-		return all.slice(part.slot * self.partBytes, self.partBytes);
+		return all.subrange(part.slot * self.partBytes, self.partBytes);
 	}
 
 	/// Records in `enc` that the GPU copies the picture in a part, whose rows are `rowPitch` bytes apart, to one mip level

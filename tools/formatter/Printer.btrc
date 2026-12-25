@@ -48,7 +48,7 @@ class Printer {
 	}
 
 	private void writeSource(i64 start, i64 end) {
-		self.out.appendBytes(self.source.slice(start, end - start));
+		self.out.appendBytes(self.source.subrange(start, end - start));
 	}
 
 	private void writeLine(bool isBlank) {

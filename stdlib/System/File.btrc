@@ -51,7 +51,7 @@ class FileCopier {
 	MemoryRange<u8>? next() {
 		i64 got = self.source.read(self.buffer);
 		self.total += got;
-		return got > 0 ? self.buffer.slice(0, got) : null;
+		return got > 0 ? self.buffer.subrange(0, got) : null;
 	}
 }
 

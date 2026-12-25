@@ -279,7 +279,7 @@ void main() {
 		}
 		MemoryRange<u8> wireBuf = MemoryRange.allocate<u8>(4096);
 		i64 wireN = peer1.read(wireBuf);
-		string wireHex = Hex.encode(wireBuf.slice(0, wireN));
+		string wireHex = Hex.encode(wireBuf.subrange(0, wireN));
 		dgAlertSent = wireHex.contains("1503030002022f");
 	} finally {
 		peer1.close();
@@ -562,7 +562,7 @@ class RetryingServer implements ITransport {
 	public i64 read(MemoryRange<u8> buffer) {
 		if (self.reply == null) {
 			// Record header 5, handshake header 4, version 2, random 32, then the session id the server must echo.
-			MemoryRange<u8> sid = self.received.memoryRange().slice(43, 33);
+			MemoryRange<u8> sid = self.received.memoryRange().subrange(43, 33);
 			ByteWriter body = ByteWriter(128);
 			body.writeBytes(Hex.decode("0303CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C"));
 			body.writeBytes(sid);
@@ -583,7 +583,7 @@ class RetryingServer implements ITransport {
 		}
 		i64 n = Math.min(left.length, buffer.length);
 		buffer.copyRange(0, left, 0, n);
-		self.reply = left.slice(n, left.length - n);
+		self.reply = left.subrange(n, left.length - n);
 		return n;
 	}
 
@@ -631,7 +631,7 @@ Vector<MemoryRange<u8>> hellos(MemoryRange<u8> wire) {
 	while (pos + 5 <= wire.length) {
 		i64 len = i64(Bytes.readU16BE(wire, pos + 3));
 		if (wire[pos] == 22) {
-			out.push(wire.slice(pos + 5, len));
+			out.push(wire.subrange(pos + 5, len));
 		}
 		pos += 5 + len;
 	}
@@ -652,7 +652,7 @@ string extension(MemoryRange<u8> hello, u16 id) {
 	while (pos + 4 <= hello.length) {
 		i64 len = i64(Bytes.readU16BE(hello, pos + 2));
 		if (Bytes.readU16BE(hello, pos) == id) {
-			return Hex.encode(hello.slice(pos + 4, len));
+			return Hex.encode(hello.subrange(pos + 4, len));
 		}
 		pos += 4 + len;
 	}
@@ -683,7 +683,7 @@ void serve(string name, TLSServerConfig cfg) {
 		TLSStream s = TLSStream.clientOverTransport(RetryingServer(received, "002b00020304"), TLSConfig("localhost"));
 		s.close();
 	} catch (TLSError ignored) {}
-	MemoryRange<u8> firstHello = received.memoryRange().slice(0, 5 + i64(Bytes.readU16BE(received.memoryRange(), 3)));
+	MemoryRange<u8> firstHello = received.memoryRange().subrange(0, 5 + i64(Bytes.readU16BE(received.memoryRange(), 3)));
 	MemoryTransport peer = MemoryTransport.create();
 	try {
 		peer.writeAll(firstHello);
@@ -692,7 +692,7 @@ void serve(string name, TLSServerConfig cfg) {
 			s.close();
 		} catch (TLSError ignored) {}
 		MemoryRange<u8> wire = MemoryRange.allocate<u8>(4096);
-		MemoryRange<u8> request = hellos(wire.slice(0, peer.read(wire)))[0];
+		MemoryRange<u8> request = hellos(wire.subrange(0, peer.read(wire)))[0];
 		Console.print(f"{name}: keyShare={extension(request, 51)} cookie={extension(request, 44) != "none"}");
 	} finally {
 		peer.close();

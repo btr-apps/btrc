@@ -47,7 +47,7 @@ public class ByteArena {
 			return null;
 		}
 		self.used = aligned + bytes;
-		return self.backing.slice(aligned, bytes);
+		return self.backing.subrange(aligned, bytes);
 	}
 
 	/// Allocates a slice of `bytes` aligned to `align`, throwing `OutOfMemory` if exhausted.

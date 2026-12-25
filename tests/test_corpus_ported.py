@@ -465,9 +465,9 @@ void main() {
 	// 1. BufferPool rejects sliced asBytes() and sliced reinterpret<u8>(), accepts full allocation.
 	BufferPool pool = BufferPool(4096);
 	MemoryRange<u32> big = MemoryRange.allocate<u32>(64);
-	bool rejSliceBytes = !pool.release(big.asBytes().slice(0, 64));
-	bool rejSliceReint = !pool.release(big.slice(16, 16).reinterpret<u8>());
-	bool rejReintFullOfSlice = !pool.release(big.slice(0, 16).asBytes());
+	bool rejSliceBytes = !pool.release(big.asBytes().subrange(0, 64));
+	bool rejSliceReint = !pool.release(big.subrange(16, 16).reinterpret<u8>());
+	bool rejReintFullOfSlice = !pool.release(big.subrange(0, 16).asBytes());
 	MemoryRange<u8> full = MemoryRange.allocate<u8>(64);
 	bool accFull = pool.release(full);
 	bool poolOk = rejSliceBytes && rejSliceReint && rejReintFullOfSlice && accFull && pool.length == 1;

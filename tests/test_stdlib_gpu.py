@@ -196,9 +196,9 @@ void main() {
 	try { GPUShaderBundleHeader.decode(bunRaw); badMagic = false; } catch (FormatError e) {}
 
 	bool badTrunc = true;
-	try { SPIRVHeader.decode(spvRaw.slice(0, 16)); badTrunc = false; } catch (FormatError e) {}
-	try { DXBCHeader.decode(dxRaw.slice(0, 28)); badTrunc = false; } catch (FormatError e) {}
-	try { GPUShaderBundleHeader.decode(bunRaw.slice(0, 20)); badTrunc = false; } catch (FormatError e) {}
+	try { SPIRVHeader.decode(spvRaw.subrange(0, 16)); badTrunc = false; } catch (FormatError e) {}
+	try { DXBCHeader.decode(dxRaw.subrange(0, 28)); badTrunc = false; } catch (FormatError e) {}
+	try { GPUShaderBundleHeader.decode(bunRaw.subrange(0, 20)); badTrunc = false; } catch (FormatError e) {}
 
 	Console.print(spvOk && dxOk && bunOk);
 	Console.print(badMagic && badTrunc);

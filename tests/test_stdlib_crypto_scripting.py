@@ -270,8 +270,8 @@ void main() {
 	MemoryRange<u8> cAad = Hex.decode("50515253c0c1c2c3c4c5c6c7");
 	MemoryRange<u8> cPt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".toBytes();
 	MemoryRange<u8> cSealed = ChaCha20Poly1305.seal(cKey, cNonce, cPt, cAad);
-	Console.print(Hex.encode(cSealed.slice(0, 16)));
-	Console.print(Hex.encode(cSealed.slice(cSealed.length - 16, 16)));
+	Console.print(Hex.encode(cSealed.subrange(0, 16)));
+	Console.print(Hex.encode(cSealed.subrange(cSealed.length - 16, 16)));
 	Console.print(ConstantTime.equals(ChaCha20Poly1305.open(cKey, cNonce, cSealed, cAad), cPt));
 	// Tamper with ciphertext -> must fail auth with zero plaintext leak!
 	cSealed[0] = cSealed[0] ^ 0x80;
@@ -310,15 +310,15 @@ void main() {
 	MemoryRange<u8> pt128 = Hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
 	MemoryRange<u8> aad128 = Hex.decode("feedfacedeadbeeffeedfacedeadbeefabaddad2");
 	MemoryRange<u8> gcm4 = AESGCM.seal(k128, iv128, pt128, aad128);
-	Console.print(Hex.encode(gcm4.slice(0, 16)));
-	Console.print(Hex.encode(gcm4.slice(gcm4.length - 16, 16)));
+	Console.print(Hex.encode(gcm4.subrange(0, 16)));
+	Console.print(Hex.encode(gcm4.subrange(gcm4.length - 16, 16)));
 	Console.print(ConstantTime.equals(AESGCM.open(k128, iv128, gcm4, aad128), pt128));
 
 	// 5. NIST SP 800-38D AES-256-GCM Test Case 16 (with AAD) + tampered tag & AAD rejection
 	MemoryRange<u8> k256 = Hex.decode("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
 	MemoryRange<u8> gcm16 = AESGCM.seal(k256, iv128, pt128, aad128);
-	Console.print(Hex.encode(gcm16.slice(0, 16)));
-	Console.print(Hex.encode(gcm16.slice(gcm16.length - 16, 16)));
+	Console.print(Hex.encode(gcm16.subrange(0, 16)));
+	Console.print(Hex.encode(gcm16.subrange(gcm16.length - 16, 16)));
 	Console.print(ConstantTime.equals(AESGCM.open(k256, iv128, gcm16, aad128), pt128));
 	bool gcmAadFail = false;
 	try {
@@ -472,7 +472,7 @@ void main() {{
 
 	// Malleability test: S' = S + L (strictly >= L) MUST be rejected!
 	BigInt orderL = BigInt.fromHex("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed");
-	BigInt sBad = BigInt.fromLittleEndian(sig1.slice(32, 32)).add(orderL);
+	BigInt sBad = BigInt.fromLittleEndian(sig1.subrange(32, 32)).add(orderL);
 	MemoryRange<u8> malleated = MemoryRange.allocate<u8>(64);
 	malleated.copyFrom(sig1);
 	MemoryRange<u8> sBadBytes = sBad.toLittleEndian(32);
@@ -593,8 +593,8 @@ void main() {{
 	MemoryRange<u8> xAad = Hex.decode("50515253c0c1c2c3c4c5c6c7");
 	MemoryRange<u8> xPt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".toBytes();
 	MemoryRange<u8> xSealed = XChaCha20Poly1305.seal(xKey, xNonce, xPt, xAad);
-	Console.print(Hex.encode(xSealed.slice(0, xPt.length)));
-	Console.print(Hex.encode(xSealed.slice(xPt.length, 16)));
+	Console.print(Hex.encode(xSealed.subrange(0, xPt.length)));
+	Console.print(Hex.encode(xSealed.subrange(xPt.length, 16)));
 
 	// 2. Authoritative RFC 6979 §A.2.5 P-256 SHA-256 "sample" vector + negative ECDSA verify
 	MemoryRange<u8> rfcPriv = Hex.decode("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");

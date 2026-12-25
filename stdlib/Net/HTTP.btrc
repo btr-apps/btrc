@@ -334,7 +334,7 @@ public class HTTPCodec {
 			i64 take = Math.min(rem, step);
 			out.writeString(Hex.encodeNumber(u64(take)));
 			out.writeString("\r\n");
-			out.writeBytes(body.slice(offset, take));
+			out.writeBytes(body.subrange(offset, take));
 			out.writeString("\r\n");
 			offset += take;
 		}

@@ -951,7 +951,7 @@ void main() {
 	Console.print(f"{Live.count}");
 	MemoryRange<u8>[2] parts = [@memoryRange(block), @memoryRange(block)];
 	parts[1][2] = 33;
-	Console.print(f"{block[2]} {parts[0].slice(1, 2)[1]}");
+	Console.print(f"{block[2]} {parts[0].subrange(1, 2)[1]}");
 }
 """, ["209 1", "9", "9 4 2", "1 2 4", "2 1", "0", "33 33"])
 

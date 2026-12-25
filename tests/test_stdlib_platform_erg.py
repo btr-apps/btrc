@@ -93,10 +93,10 @@ void main() {
 	Console.print(bigOneShot);
 
 	BLAKE2s st = BLAKE2s(32);
-	st.update(big.slice(0, 17));
-	st.update(big.slice(17, 64));
-	st.update(big.slice(81, 63));
-	st.update(big.slice(144, 56));
+	st.update(big.subrange(0, 17));
+	st.update(big.subrange(17, 64));
+	st.update(big.subrange(81, 63));
+	st.update(big.subrange(144, 56));
 	MemoryRange<u8> outBuf = MemoryRange.allocate<u8>(32);
 	st.finishInto(outBuf);
 	Console.print(Hex.encode(outBuf) == bigOneShot);

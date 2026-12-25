@@ -103,21 +103,21 @@ void seal(string cipher, i64 length, i64 aadLength, MemoryRange<u8> key, MemoryR
 	if (cipher == "chacha") {
 		ChaCha20Poly1305Scratch scratch = ChaCha20Poly1305Scratch();
 		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, plain, aad, apart, scratch);
-		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, work.slice(0, length), aad, work, scratch);
+		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, work.subrange(0, length), aad, work, scratch);
 		ChaCha20Poly1305.openIntoWithScratch(key, nonce, apart, aad, back, scratch);
 		bool alike = ConstantTime.equals(work, apart);
-		ChaCha20Poly1305.openIntoWithScratch(key, nonce, work, aad, work.slice(0, length), scratch);
-		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.slice(0, length), plain);
+		ChaCha20Poly1305.openIntoWithScratch(key, nonce, work, aad, work.subrange(0, length), scratch);
+		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
 		Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
 	} else {
 		AESGCMKey aes = AESGCMKey(key);
 		AESGCMScratch scratch = AESGCMScratch();
 		AESGCM.sealIntoWithScratch(aes, nonce, plain, aad, apart, scratch);
-		AESGCM.sealIntoWithScratch(aes, nonce, work.slice(0, length), aad, work, scratch);
+		AESGCM.sealIntoWithScratch(aes, nonce, work.subrange(0, length), aad, work, scratch);
 		AESGCM.openIntoWithScratch(aes, nonce, apart, aad, back, scratch);
 		bool alike = ConstantTime.equals(work, apart);
-		AESGCM.openIntoWithScratch(aes, nonce, work, aad, work.slice(0, length), scratch);
-		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.slice(0, length), plain);
+		AESGCM.openIntoWithScratch(aes, nonce, work, aad, work.subrange(0, length), scratch);
+		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
 		Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
 	}
 }
@@ -137,8 +137,8 @@ void digest(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> text) {
 		i64 at = 0;
 		for (i64 piece = 1; at < n; piece += 1) {
 			i64 length = Math.min(piece, n - at);
-			hash.update(text.slice(at, length));
-			mac.update(text.slice(at, length));
+			hash.update(text.subrange(at, length));
+			mac.update(text.subrange(at, length));
 			at += length;
 		}
 		Console.print(f"{Hex.encode(hash.finish())} {Hex.encode(mac.finish())}");

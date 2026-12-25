@@ -332,7 +332,7 @@ void main() {
 	Console.print(Hex.encode(TLSKeySchedule.exportKeyingMaterial(HashAlgorithm.SHA384, sec384, "EXPORTER-btrc-test", "ctx-data".toBytes(), 32)));
 	bool hkdfBoundsOk = false;
 	try {
-		TLSKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA256, sec384.slice(0, 32), "key", MemoryRange.allocate<u8>(0), 65536);
+		TLSKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA256, sec384.subrange(0, 32), "key", MemoryRange.allocate<u8>(0), 65536);
 	} catch (InvalidArgumentError e) {
 		hkdfBoundsOk = true;
 	}

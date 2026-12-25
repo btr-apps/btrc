@@ -63,7 +63,7 @@ public class MappedFile {
 			throw IndexError(dstOffset, dst.length);
 		}
 		self.requireInside(srcOffset, count);
-		self.memory?.copyBytesAt(srcOffset, dst.slice(dstOffset, count));
+		self.memory?.copyBytesAt(srcOffset, dst.subrange(dstOffset, count));
 	}
 
 	/// The byte at `index`.

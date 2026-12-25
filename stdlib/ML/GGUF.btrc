@@ -119,7 +119,7 @@ public struct GGUFTexts {
 	public string operator [](i64 index) {
 		i64 start = self.starts[index];
 		i64 count = i64(Bytes.readU64LE(self.bytes, start));
-		return string.fromBytes(self.bytes.slice(start + 8, count), count);
+		return string.fromBytes(self.bytes.subrange(start + 8, count), count);
 	}
 }
 

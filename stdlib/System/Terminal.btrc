@@ -130,7 +130,7 @@ public class Stdio {
 		while (true) {
 			MemoryRange<u8> room = MemoryRange.allocate<u8>(platformStdinRoom(Math.max(1, maxBytes - read.length)));
 			i64 got = platformStdioRead(room);
-			read.writeBytes(room.slice(0, got));
+			read.writeBytes(room.subrange(0, got));
 			MemoryRange<u8> bytes = read.toMemoryRange();
 			i64 cutLength = got == 0 ? 0 : cutCharacterLength(bytes);
 			if (got == 0 || cutLength < bytes.length) {
@@ -139,7 +139,7 @@ public class Stdio {
 					rest = (rest << 8) | i64(bytes[i]);
 				}
 				Stdio.cut = rest;
-				return UTF8.decodeLossy(bytes.slice(0, bytes.length - cutLength));
+				return UTF8.decodeLossy(bytes.subrange(0, bytes.length - cutLength));
 			}
 		}
 		return "";
