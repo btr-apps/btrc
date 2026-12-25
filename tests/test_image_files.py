@@ -66,7 +66,7 @@ void main() {
 	MemoryRange<u8> many = File.readBytes("DIR/400.icc");
 	Console.print(allocations(many) - allocations(File.readBytes("DIR/2.icc")));
 	ICCProfile profile = ICCProfile.parse(many);
-	Console.print(f"{profile.tagCount} tags, {profile.description}");
+	Console.print(f"{profile.header.tagCount} tags, {profile.description}");
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["0", f"{count + 400} tags, Wide"])
