@@ -10,7 +10,7 @@ import Library.GPU.{ReadbackRing, Tile, TilePyramid, TileStore, UploadRing};
 
 class SlowGPU extends SoftwareBackend {
 	public i64 done = 0;
-	public i64 submitAllocations = 0;
+	public i64 refusalAllocations = 0;
 	public bool refuses = false;
 
 	public SlowGPU() { super(); }
@@ -27,15 +27,13 @@ class SlowGPU extends SoftwareBackend {
 		dev.queue.poll();
 	}
 
-	/// Submits what `enc` has, and returns the ticket, or 0 if the GPU refuses it. The queue allocates for that, which is
-	/// counted here.
+	/// Submits what `enc` has, and returns the ticket, or 0 if the GPU refuses it. What the error then takes is counted.
 	i64 submit(GPUDevice dev, GPUCommandEncoder enc, GPUCommandBuffer cmd) {
 		enc.finishInto(cmd);
 		i64 before = Runtime.allocationCount();
-		i64 ticket = 0;
-		try { ticket = dev.queue.submit(cmd); } catch (IError refused) {}
-		self.submitAllocations += Runtime.allocationCount() - before;
-		return ticket;
+		try { return dev.queue.submit(cmd); } catch (IError refused) {}
+		self.refusalAllocations += Runtime.allocationCount() - before;
+		return 0;
 	}
 
 	GPUDevice open() {

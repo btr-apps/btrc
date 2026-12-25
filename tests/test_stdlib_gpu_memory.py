@@ -38,7 +38,7 @@ void main() {
 		i64 before = 0;
 		for (i64 f = 0; f < 4000; f += 1) {
 			if (f == 500) {
-				before = Runtime.allocationCount() - gpu.submitAllocations;
+				before = Runtime.allocationCount() - gpu.refusalAllocations;
 			}
 			// The GPU is up to six submissions behind.
 			gpu.follow(dev, random.nextRange(0, 7));
@@ -84,7 +84,7 @@ void main() {
 			}
 			gpu.refuses = false;
 		}
-		i64 allocations = Runtime.allocationCount() - gpu.submitAllocations - before;
+		i64 allocations = Runtime.allocationCount() - gpu.refusalAllocations - before;
 		Console.print(f"{handedOutEarly} handed out early, {misaligned} misaligned, {allocations} allocations, {slices > 3000} {full > 100} {dropped > 200} {refused > 200}");
 		// When the GPU has caught up, a whole frame fits.
 		gpu.follow(dev, 0);
