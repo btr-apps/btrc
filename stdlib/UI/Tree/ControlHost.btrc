@@ -10,7 +10,7 @@ import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, HeldKeys};
+import Library.UI.Input.{Drag, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.ThemeCatalog;
@@ -253,7 +253,7 @@ public class ControlHost {
 	/// Forgets the functions that a node which ends has been given.
 	private void clearNodeHandlers(Handle<View> handle) {
 		self.handlers.remove(handle);
-		self.sizeHandlers.byNode.remove(handle);
+		self.sizeHandlers.remove(handle);
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
 	}
 
@@ -430,6 +430,19 @@ public class ControlHost {
 		self.handlersFor(handle).scroll = handler;
 	}
 
+	/// Calls `press` with each key that is pressed while `handle` has the focus and that no command took. It returns whether
+	/// the key did something. A press of the pointer in `handle` gives it the focus then.
+	public void onKey(Handle<View> handle, @ui Function<bool(KeyChord)> press) {
+		self.handlersFor(handle).key = press;
+	}
+
+	/// Calls `measure` after each solve of the layout, so that `handle` can follow the sizes of what is in it. It returns
+	/// whether it has changed something, and then the frame is solved again.
+	void onSolved(Handle<View> handle, @ui Function<bool()> measure) {
+		self.requireValidHandle(handle);
+		self.sizeHandlers.setMeasurer(handle, measure);
+	}
+
 	/// Calls `leave` when a person leaves the dialog or the popover `handle` with Escape.
 	public void onDismissed(Handle<View> handle, @ui Function<void()> leave) {
 		self.handlersFor(handle).dismiss = leave;
@@ -464,7 +477,7 @@ public class ControlHost {
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
 	public void clearAllHandlers() {
 		self.handlers.clear();
-		self.sizeHandlers.byNode.clear();
+		self.sizeHandlers.clear();
 	}
 
 	/// Runs the bindings whose states have changed, reconciles dirty props, solves the layout at `backingScale`, and arranges
@@ -609,6 +622,28 @@ public class ControlHost {
 		return true;
 	}
 
+	/// Gives the focus to `target`, or to the nearest view around it that takes keys, as a press on it does.
+	void focusAt(Handle<View> target) {
+		if (self.setFocus(target)) {
+			return;
+		}
+		Handle<View> node = target;
+		while (self.tree.isValid(node)) {
+			if (self.handlers[node].key != null) {
+				self.setFocus(node);
+				return;
+			}
+			ControlKind kind = self.tree.kindOf(node);
+			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : self.tree.parentOf(node);
+		}
+	}
+
+	/// Gives a key to the node that has the focus, and returns whether it did something with it.
+	bool dispatchKey(KeyChord pressed) {
+		@ui Function<bool(KeyChord)>? press = self.isInteractable(self.focusedHandle) ? self.handlers[self.focusedHandle].key : null;
+		return press != null && press(pressed);
+	}
+
 	/// Moves the focus to the next node that can take it, or to the first one.
 	public Handle<View> focusNext() {
 		return self.focus.move(self, 1);
@@ -684,7 +719,7 @@ public class ControlHost {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
-		self.setFocus(target);
+		self.focusAt(target);
 		ControlKind kind = self.tree.kindOf(target);
 		if (kind == ControlKind.Switch) {
 			return self.dispatchToggle(target);
@@ -697,7 +732,7 @@ public class ControlHost {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
-		self.setFocus(target);
+		self.focusAt(target);
 		return self.callClickHandler(target, true);
 	}
 

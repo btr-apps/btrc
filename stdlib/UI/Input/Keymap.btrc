@@ -3,6 +3,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Bytes.ASCII;
+import Library.UI.Input.HeldKeys;
 
 const u8 MODIFIER_PRIMARY = 1;
 const u8 MODIFIER_CTRL = 2;
@@ -91,6 +92,9 @@ public struct KeyName {
 	}
 }
 
+/// A key that moves in a list or in a text.
+public enum MoveKey : u8 { None = 0, Up = 1, Down = 2, Left = 3, Right = 4, PageUp = 5, PageDown = 6, Home = 7, End = 8 }
+
 /// A keyboard shortcut: a key and the modifiers held with it, kept as numbers. It is read from text once, when it is
 /// bound, and a press is compared with it without reading or making any text. `Primary+` is Command on Apple and Control
 /// elsewhere.
@@ -112,6 +116,38 @@ public struct KeyChord {
 
 	/// The key's name in lower case.
 	public string key { get => self.name.toString(); }
+
+	/// Where the key moves to, with or without modifiers. Each case is a key's name as `KeyName` keeps it.
+	@realtime public MoveKey move {
+		get {
+			switch (self.name.high == 0 ? self.name.low : 0) {
+				case 0x7570: // up
+					return MoveKey.Up;
+				case 0x646F776E: // down
+					return MoveKey.Down;
+				case 0x6C656674: // left
+					return MoveKey.Left;
+				case 0x7269676874: // right
+					return MoveKey.Right;
+				case 0x706167657570: // pageup
+					return MoveKey.PageUp;
+				case 0x70616765646F776E: // pagedown
+					return MoveKey.PageDown;
+				case 0x686F6D65: // home
+					return MoveKey.Home;
+				case 0x656E64: // end
+					return MoveKey.End;
+				default:
+					return MoveKey.None;
+			}
+		}
+	}
+
+	/// The modifiers that are held with the key, on a system of Apple's or another one.
+	public HeldKeys held(bool isApple) {
+		u8 held = self.heldOn(isApple);
+		return HeldKeys((held & MODIFIER_SHIFT) != 0, (held & MODIFIER_CTRL) != 0, (held & MODIFIER_ALT) != 0, (held & MODIFIER_META) != 0);
+	}
 
 	/// Whether the key types a character: it has a name of one character, or is the space bar, and no modifier but Shift is
 	/// held with it.

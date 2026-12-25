@@ -11,11 +11,12 @@ import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
-import Library.UI.Items.{Item, ItemLayout, ItemsView};
+import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition};
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.ControlHost;
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -330,18 +331,30 @@ public class UI {
 
 	/// Shows a list of any length: `UI.items(library.photos, photoCell, ItemLayout.Grid(160))`. `cell` builds the view of an
 	/// item. It runs once for each slot that can be seen, and not for each item. A click selects an item in `selection`.
+	/// With Shift it selects all from the last selected one, and with Command, or Control on other systems than Apple's, that one
+	/// too. The arrow keys, the page keys, Home and End select the item that they go to, or with Shift all up to it, and
+	/// Command+A selects all. Return does what a double click on the selected item does.
+	///
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
-	/// the end when there are more items, as for a log.
-	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false) {
-		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd);
+	/// the end when there are more items, as for a log. The app scrolls to an item with `position`.
+	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null) {
+		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
 		return View(ControlKind.Viewport).grow().with((host, node) => {
 			shown.node = node;
+			host.onKey(node, (pressed) => {
+				ControlHost? live = @weak(host);
+				return live != null && shown.press(live, pressed);
+			});
+			host.onSolved(node, () => {
+				ControlHost? live = @weak(host);
+				return live != null && shown.measure(live);
+			});
 			host.onResized(node, (_node, size) => {
 				shown.size.value = size;
 			});
 			host.placeOnScroll(node, (live, moved) => {
 				bool isSideways = live.tree.viewportModeOf(moved) == ViewportMode.ScrollX;
-				shown.scrolled.value = isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved);
+				shown.scrollTo(isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved));
 			});
 			host.bind(node, (live) => {
 				shown.show(live);

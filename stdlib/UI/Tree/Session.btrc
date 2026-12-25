@@ -25,6 +25,8 @@ import Library.UI.Virtual.ViewportMode;
 
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
+/// How far an arrow key scrolls.
+const f64 KEY_SCROLL = 40.0;
 const f64 NANOS_PER_SECOND = 1.0e9;
 /// How long a window that closes waits for the commands that still work in the background.
 const i64 CLOSING_NANOS = 5000000000;
@@ -273,7 +275,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		if (hit.isNone || !host.isInteractable(hit)) {
 			return false;
 		}
-		host.setFocus(hit);
+		host.focusAt(hit);
+		if (!host.isInteractable(hit)) {
+			// The change of a text has ended, and its handler took the node away.
+			return false;
+		}
 		self.draggedNode = self.dragTakerOf(hit);
 		self.dragStart = Point(x, y);
 		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
@@ -431,11 +437,43 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 			case KeyDispatchOutcome.Cancel:
 				return self.cancel();
 			case KeyDispatchOutcome.Activate:
-				return self.activateFocused();
+				return self.activateFocused() || self.host.dispatchKey(pressed);
 			case KeyDispatchOutcome.Unhandled:
-				return false;
+				return self.host.dispatchKey(pressed) || self.scrollByKey(pressed);
 			default:
 				return true;
+		}
+	}
+
+	/// Scrolls the view that has the focus with an arrow key, a page key, Home or End.
+	private bool scrollByKey(KeyChord pressed) {
+		Handle<View> node = self.host.focusedHandle;
+		Rect? shown = self.host.layout.frame.rectOf(self.host.tree, node);
+		if (shown == null || self.host.tree.kindOf(node) != ControlKind.Viewport || pressed.held(self.isAppleShortcuts) != HeldKeys()) {
+			return false;
+		}
+		bool isSideways = self.host.tree.viewportModeOf(node) == ViewportMode.ScrollX;
+		f64 page = Math.max(KEY_SCROLL, (isSideways ? shown.width : shown.height) - KEY_SCROLL);
+		f64 all = isSideways ? self.host.tree.viewportContentWidthOf(node) : self.host.tree.viewportContentHeightOf(node);
+		switch (pressed.move) {
+			case MoveKey.Up:
+				return self.scrollFrom(node, 0.0, -KEY_SCROLL);
+			case MoveKey.Down:
+				return self.scrollFrom(node, 0.0, KEY_SCROLL);
+			case MoveKey.Left:
+				return self.scrollFrom(node, -KEY_SCROLL, 0.0);
+			case MoveKey.Right:
+				return self.scrollFrom(node, KEY_SCROLL, 0.0);
+			case MoveKey.PageUp:
+				return self.scrollFrom(node, isSideways ? -page : 0.0, isSideways ? 0.0 : -page);
+			case MoveKey.PageDown:
+				return self.scrollFrom(node, isSideways ? page : 0.0, isSideways ? 0.0 : page);
+			case MoveKey.Home:
+				return self.scrollFrom(node, isSideways ? -all : 0.0, isSideways ? 0.0 : -all);
+			case MoveKey.End:
+				return self.scrollFrom(node, isSideways ? all : 0.0, isSideways ? 0.0 : all);
+			case MoveKey.None:
+				return false;
 		}
 	}
 

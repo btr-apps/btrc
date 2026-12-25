@@ -1,12 +1,26 @@
 //! VirtualIndex: where each item of a list is, when the items have different heights.
 
-import Library.Core.Bytes.Bits;
-
+/// How many items an index has at most.
 const i64 MAX_VARIABLE_ITEMS = 16777216;
+const f64 MAX_ITEM_HEIGHT = 1000000000000.0;
 const f64 VISIBLE_BOTTOM_EPS = 0.0001;
+/// How many items a page has room for.
+const i64 PAGE_ROOM = 256;
 
-/// Finds the place of an item, and the item at a place, in O(log n), and takes 16 bytes for each item. Only making it
-/// allocates. For items of one height a multiplication is enough, so `UI.items` has no index.
+/// Items that follow each other, with the number and the place of the first one. Without a page, which is -1, all of them have
+/// the usual height.
+struct HeightRun {
+	i64 count;
+	i64 page;
+	i64 first = 0;
+	f64 top = 0.0;
+}
+
+/// Finds the place of an item and the item at a place, and lets items come and go.
+///
+/// Only an item that got another height than the usual one takes memory, in a page with those beside it. A change moves at most the
+/// others of its page, and then the pages are added up again. So a list of 100,000 items in which a person has looked at 1,000
+/// has about four pages, and each call takes less than a microsecond.
 ///
 /// ```btrc
 /// import Library.UI.Virtual.VirtualIndex;
@@ -16,180 +30,363 @@ const f64 VISIBLE_BOTTOM_EPS = 0.0001;
 /// 	index.updateHeight(0, 64.0);
 /// 	var (first, end) = index.visibleRange(32032.0, 320.0, 2);
 /// 	Console.print(f"{index.itemAtOffset(32032.0)}:{first}:{end}"); // => 1000:998:1012
+/// 	index.insert(0, 10);
+/// 	Console.print(index.offsetOf(11)); // => 384
 /// }
 /// ```
 public class VirtualIndex {
-	/// Number of indexed items.
-	public const i64 itemCount;
+	private const f64 usual;
+	private Vector<HeightRun> runs = [];
+	/// The heights of page number `p`, from `p * PAGE_ROOM` on, and how far each item is from the start of its run.
+	private Vector<f64> heights = [];
+	private Vector<f64> starts = [];
+	private Vector<i64> freePages = [];
+	/// How many items there are.
+	public i64 itemCount { get; private set; } = 0;
 	/// How high all items are together.
-	public f64 totalHeight { get; private set; }
-	private i64 maxBit;
-	private MemoryRange<f64> heights;
-	/// The sums of a Fenwick tree over the heights, from place 1 on.
-	private MemoryRange<f64> fenwick;
+	public f64 totalHeight { get; private set; } = 0.0;
 
-	private VirtualIndex(i64 count, f64 sumHeight, MemoryRange<f64> heights, MemoryRange<f64> fenwick) {
-		self.itemCount = count;
-		self.totalHeight = sumHeight;
-		self.maxBit = VirtualIndex.highestPow2Le(count);
-		self.heights = heights;
-		self.fenwick = fenwick;
+	private VirtualIndex(f64 usual) {
+		self.usual = usual;
 	}
 
-	private static i64 highestPow2Le(i64 n) {
-		if (n <= 0) {
-			return 0;
+	private static f64 checked(f64 height) {
+		if (!(height > 0.0 && height <= MAX_ITEM_HEIGHT)) {
+			throw InvalidArgumentError(f"an item can't be {height} high");
 		}
-		u64 p = Bits.nextPow2(u64(n));
-		if (i64(p) > n) {
-			return i64(p >> 1);
-		}
-		return i64(p);
+		return height;
 	}
 
 	/// An index of `itemCount` items that are `defaultHeight` high at first.
 	public static VirtualIndex variable(i64 itemCount, f64 defaultHeight) {
-		if (itemCount < 0 || itemCount > MAX_VARIABLE_ITEMS) {
-			throw InvalidArgumentError("VirtualIndex variable itemCount out of range");
-		}
-		if (!Math.isFinite(defaultHeight) || defaultHeight <= 0.0) {
-			throw InvalidArgumentError("VirtualIndex defaultHeight must be finite and positive");
-		}
-		f64 total = f64(itemCount) * defaultHeight;
-		if (!Math.isFinite(total)) {
-			throw InvalidArgumentError("VirtualIndex totalHeight overflow");
-		}
-		MemoryRange<f64> h = MemoryRange.allocate<f64>(itemCount);
-		MemoryRange<f64> bit = MemoryRange.allocate<f64>(itemCount + 1);
-		h.fill(defaultHeight);
-		for (i64 i = 1; i <= itemCount; i += 1) {
-			bit[i] = bit[i] + defaultHeight;
-			i64 parent = i + (i & (-i));
-			if (parent <= itemCount) {
-				bit[parent] = bit[parent] + bit[i];
-			}
-		}
-		return VirtualIndex(itemCount, total, h, bit);
+		VirtualIndex made = VirtualIndex(VirtualIndex.checked(defaultHeight));
+		made.insert(0, itemCount);
+		return made;
 	}
 
 	/// An index of items that are as high as `itemHeights` says.
 	public static VirtualIndex fromHeights(const MemoryRange<f64> itemHeights) {
-		i64 n = itemHeights.length;
-		if (n > MAX_VARIABLE_ITEMS) {
-			throw InvalidArgumentError("VirtualIndex itemCount exceeds limit");
+		VirtualIndex made = VirtualIndex.variable(itemHeights.length, 1.0);
+		made.runs.clear();
+		for (i64 from = 0; from < itemHeights.length; from += PAGE_ROOM) {
+			i64 count = Math.min(PAGE_ROOM, itemHeights.length - from);
+			i64 page = made.takePage();
+			for (i64 i = 0; i < count; i += 1) {
+				made.heights[page * PAGE_ROOM + i] = VirtualIndex.checked(itemHeights[from + i]);
+			}
+			made.runs.push(HeightRun(count, page));
+			made.addUpPage(page, 0, count);
 		}
-		MemoryRange<f64> h = MemoryRange.allocate<f64>(n);
-		MemoryRange<f64> bit = MemoryRange.allocate<f64>(n + 1);
-		f64 total = 0.0;
-		for (i64 i = 0; i < n; i += 1) {
-			f64 v = itemHeights[i];
-			if (!Math.isFinite(v) || v <= 0.0) {
-				throw InvalidArgumentError("VirtualIndex height must be finite and positive");
-			}
-			total += v;
-			if (!Math.isFinite(total)) {
-				throw InvalidArgumentError("VirtualIndex totalHeight overflow");
-			}
-			h[i] = v;
-			i64 idx = i + 1;
-			bit[idx] = bit[idx] + v;
-			i64 parent = idx + (idx & (-idx));
-			if (parent <= n) {
-				bit[parent] = bit[parent] + bit[idx];
-			}
-		}
-		return VirtualIndex(n, total, h, bit);
+		made.addUp(0);
+		return made;
 	}
 
-	/// Height of item `index` in O(1) without allocating.
+	private i64 takePage() {
+		i64? freed = self.freePages.pop();
+		if (freed != null) {
+			return freed;
+		}
+		i64 page = self.heights.length / PAGE_ROOM;
+		self.heights.resize(self.heights.length + PAGE_ROOM, self.usual);
+		self.starts.resize(self.starts.length + PAGE_ROOM, 0.0);
+		return page;
+	}
+
+	private void freePage(i64 page) {
+		if (page >= 0) {
+			self.freePages.push(page);
+		}
+	}
+
+	/// Notes where the items of a page start, from number `from` on.
+	private void addUpPage(i64 page, i64 from, i64 count) {
+		i64 base = page * PAGE_ROOM;
+		f64 at = from == 0 ? 0.0 : self.starts[base + from - 1] + self.heights[base + from - 1];
+		for (i64 i = base + from; i < base + count; i += 1) {
+			self.starts[i] = at;
+			at += self.heights[i];
+		}
+	}
+
+	/// Notes the places of the runs from number `rank` on, and how much all of them have.
+	private void addUp(i64 rank) {
+		i64 first = 0;
+		f64 top = 0.0;
+		if (rank > 0) {
+			HeightRun before = self.runs[rank - 1];
+			first = before.first + before.count;
+			top = before.top + self.extentOf(before);
+		}
+		for (i64 at = rank; at < self.runs.length; at += 1) {
+			HeightRun run = self.runs[at];
+			run.first = first;
+			run.top = top;
+			self.runs[at] = run;
+			first += run.count;
+			top += self.extentOf(run);
+		}
+		self.itemCount = first;
+		self.totalHeight = top;
+	}
+
+	/// How high all items of a run are together.
+	private f64 extentOf(HeightRun run) {
+		if (run.page < 0) {
+			return f64(run.count) * self.usual;
+		}
+		i64 last = run.page * PAGE_ROOM + run.count - 1;
+		return self.starts[last] + self.heights[last];
+	}
+
+	/// The number of the run that has the item at `index`.
+	private i64 runAt(i64 index) {
+		i64 low = 0;
+		i64 high = self.runs.length - 1;
+		while (low < high) {
+			i64 middle = (low + high + 1) / 2;
+			if (self.runs[middle].first <= index) {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
+		}
+		return low;
+	}
+
+	private void check(i64 index, i64 end) {
+		if (index < 0 || index >= end) {
+			throw IndexError(index, end);
+		}
+	}
+
+	/// How high the item at `index` is.
 	@ui public f64 heightOf(i64 index) {
-		if (index < 0 || index >= self.itemCount) {
-			throw IndexError(index, self.itemCount);
-		}
-		return self.heights[index];
+		self.check(index, self.itemCount);
+		HeightRun run = self.runs[self.runAt(index)];
+		return run.page < 0 ? self.usual : self.heights[run.page * PAGE_ROOM + index - run.first];
 	}
 
-	/// Updates item `index` to `newHeight` in O(log n) without allocating.
+	/// Gives the item at `index` another height.
 	@ui public void updateHeight(i64 index, f64 newHeight) {
-		if (index < 0 || index >= self.itemCount) {
-			throw IndexError(index, self.itemCount);
-		}
-		if (!Math.isFinite(newHeight) || newHeight <= 0.0) {
-			throw InvalidArgumentError("VirtualIndex newHeight must be finite and positive");
-		}
-		f64 oldH = self.heights[index];
-		f64 delta = newHeight - oldH;
-		if (delta == 0.0) {
+		self.check(index, self.itemCount);
+		f64 height = VirtualIndex.checked(newHeight);
+		if (self.heightOf(index) == height) {
 			return;
 		}
-		f64 nextSum = self.totalHeight + delta;
-		if (!Math.isFinite(nextSum) || nextSum < 0.0) {
-			throw InvalidArgumentError("VirtualIndex totalHeight overflow");
+		i64 rank = self.runAt(index);
+		if (self.runs[rank].page < 0) {
+			rank = self.openPage(rank, index - self.runs[rank].first);
 		}
-		self.heights[index] = newHeight;
-		self.totalHeight = nextSum;
-		i64 k = index + 1;
-		while (k <= self.itemCount) {
-			self.fenwick[k] = self.fenwick[k] + delta;
-			k += k & (-k);
-		}
+		HeightRun run = self.runs[rank];
+		self.heights[run.page * PAGE_ROOM + index - run.first] = height;
+		self.addUpPage(run.page, index - run.first, run.count);
+		self.addUp(rank);
 	}
 
-	/// Top scroll offset of item `index` (`0 .. itemCount`), in O(log n).
+	/// Gives a page to the item number `at` of a run that has none, and to those around it. Returns the number of their run.
+	private i64 openPage(i64 rank, i64 at) {
+		HeightRun run = self.runs[rank];
+		i64 before = at - at % PAGE_ROOM;
+		i64 count = Math.min(PAGE_ROOM, run.count - before);
+		i64 page = self.takePage();
+		for (i64 i = page * PAGE_ROOM; i < page * PAGE_ROOM + count; i += 1) {
+			self.heights[i] = self.usual;
+		}
+		self.addUpPage(page, 0, count);
+		self.runs[rank] = HeightRun(count, page);
+		if (before + count < run.count) {
+			self.runs.insert(rank + 1, HeightRun(run.count - before - count, -1));
+		}
+		if (before > 0) {
+			self.runs.insert(rank, HeightRun(before, -1));
+		}
+		self.addUp(rank);
+		return before > 0 ? rank + 1 : rank;
+	}
+
+	/// Puts `count` items of the usual height before the one at `index`, or at the end.
+	public void insert(i64 index, i64 count) {
+		self.check(index, self.itemCount + 1);
+		if (count < 0 || count > MAX_VARIABLE_ITEMS - self.itemCount) {
+			throw InvalidArgumentError(f"{count} more items don't fit in an index of {self.itemCount}");
+		}
+		if (count == 0) {
+			return;
+		}
+		i64 rank = self.runs.isEmpty ? 0 : self.runAt(Math.min(index, self.itemCount - 1));
+		i64 at = self.runs.isEmpty ? 0 : index - self.runs[rank].first;
+		HeightRun run = self.runs.isEmpty ? HeightRun(0, -1) : self.runs[rank];
+		if (run.page < 0 && run.count > 0) {
+			self.runs[rank] = HeightRun(run.count + count, -1);
+		} else if (run.count > 0 && run.count + count <= PAGE_ROOM) {
+			i64 base = run.page * PAGE_ROOM;
+			for (i64 i = run.count - 1; i >= at; i -= 1) {
+				self.heights[base + i + count] = self.heights[base + i];
+			}
+			for (i64 i = at; i < at + count; i += 1) {
+				self.heights[base + i] = self.usual;
+			}
+			self.runs[rank] = HeightRun(run.count + count, run.page);
+			self.addUpPage(run.page, at, run.count + count);
+		} else if (at == 0 || at == run.count) {
+			rank += at == 0 ? 0 : 1;
+			self.runs.insert(rank, HeightRun(count, -1));
+		} else {
+			self.split(rank, at);
+			rank += 1;
+			self.runs.insert(rank, HeightRun(count, -1));
+		}
+		self.tidy(rank);
+	}
+
+	/// Moves the items of a run with a page from number `at` on into a run and a page of their own.
+	private void split(i64 rank, i64 at) {
+		HeightRun run = self.runs[rank];
+		i64 page = self.takePage();
+		for (i64 i = at; i < run.count; i += 1) {
+			self.heights[page * PAGE_ROOM + i - at] = self.heights[run.page * PAGE_ROOM + i];
+		}
+		self.runs[rank] = HeightRun(at, run.page);
+		self.runs.insert(rank + 1, HeightRun(run.count - at, page));
+		self.addUpPage(page, 0, run.count - at);
+	}
+
+	/// Takes `count` items out, from the one at `index` on.
+	public void remove(i64 index, i64 count) {
+		if (count < 0 || index < 0 || index > self.itemCount - count) {
+			throw InvalidArgumentError(f"there are no {count} items from {index} on in an index of {self.itemCount}");
+		}
+		i64 left = count;
+		if (left == self.itemCount) {
+			for run in self.runs {
+				self.freePage(run.page);
+			}
+			self.runs.clear();
+			self.addUp(0);
+			return;
+		}
+		while (left > 0) {
+			i64 rank = self.runAt(index);
+			HeightRun run = self.runs[rank];
+			i64 at = index - run.first;
+			i64 gone = Math.min(left, run.count - at);
+			left -= gone;
+			if (gone == run.count) {
+				self.freePage(run.page);
+				self.runs.removeAt(rank);
+			} else {
+				if (run.page >= 0) {
+					i64 base = run.page * PAGE_ROOM;
+					for (i64 i = at + gone; i < run.count; i += 1) {
+						self.heights[base + i - gone] = self.heights[base + i];
+					}
+					self.addUpPage(run.page, at, run.count - gone);
+				}
+				self.runs[rank] = HeightRun(run.count - gone, run.page);
+			}
+			self.addUp(rank);
+		}
+		self.tidy(self.runAt(Math.min(index, self.itemCount - 1)));
+	}
+
+	/// Joins small runs beside number `rank`, so there are never many of them, and adds up again.
+	private void tidy(i64 rank) {
+		self.join(rank);
+		self.join(rank - 1);
+		self.addUp(Math.max(0, rank - 1));
+	}
+
+	/// Makes one run of the one at number `rank` and the next one, if neither has a page or if they are small.
+	private void join(i64 rank) {
+		if (rank < 0 || rank + 1 >= self.runs.length) {
+			return;
+		}
+		HeightRun run = self.runs[rank];
+		HeightRun next = self.runs[rank + 1];
+		i64 count = run.count + next.count;
+		if (run.page >= 0 || next.page >= 0) {
+			if (count > PAGE_ROOM / 2) {
+				return;
+			}
+			i64 page = self.takePage();
+			for (i64 i = 0; i < count; i += 1) {
+				i64 from = i < run.count ? run.page : next.page;
+				i64 number = i < run.count ? i : i - run.count;
+				self.heights[page * PAGE_ROOM + i] = from < 0 ? self.usual : self.heights[from * PAGE_ROOM + number];
+			}
+			self.freePage(run.page);
+			self.freePage(next.page);
+			self.addUpPage(page, 0, count);
+			self.runs[rank] = HeightRun(count, page);
+		} else {
+			self.runs[rank] = HeightRun(count, -1);
+		}
+		self.runs.removeAt(rank + 1);
+	}
+
+	/// Where the item at `index` starts, or for `itemCount` where all of them end.
 	@ui public f64 offsetOf(i64 index) {
-		if (index < 0 || index > self.itemCount) {
-			throw IndexError(index, self.itemCount);
-		}
-		if (index == 0) {
-			return 0.0;
-		}
+		self.check(index, self.itemCount + 1);
 		if (index == self.itemCount) {
 			return self.totalHeight;
 		}
-		f64 acc = 0.0;
-		i64 k = index;
-		while (k > 0) {
-			acc += self.fenwick[k];
-			k -= k & (-k);
-		}
-		return acc;
+		HeightRun run = self.runs[self.runAt(index)];
+		return run.top + self.startIn(run, index - run.first);
 	}
 
-	/// Item index containing `scrollY` in O(log n).
+	/// How far item number `at` of a run is from the start of the run.
+	private f64 startIn(HeightRun run, i64 at) {
+		return run.page < 0 ? f64(at) * self.usual : self.starts[run.page * PAGE_ROOM + at];
+	}
+
+	/// The index of the item that is at `scrollY`, or of the first or the last one for a place before or behind all of them.
 	@ui public i64 itemAtOffset(f64 scrollY) {
-		if (self.itemCount == 0 || !Math.isFinite(scrollY) || scrollY <= 0.0) {
+		if (self.itemCount == 0 || !(scrollY > 0.0)) {
 			return 0;
 		}
 		if (scrollY >= self.totalHeight) {
 			return self.itemCount - 1;
 		}
-		i64 idx = 0;
-		f64 acc = 0.0;
-		i64 bit = self.maxBit;
-		while (bit > 0) {
-			i64 next = idx + bit;
-			if (next <= self.itemCount && acc + self.fenwick[next] <= scrollY) {
-				acc += self.fenwick[next];
-				idx = next;
+		i64 low = 0;
+		i64 high = self.runs.length - 1;
+		while (low < high) {
+			i64 middle = (low + high + 1) / 2;
+			if (self.runs[middle].top <= scrollY) {
+				low = middle;
+			} else {
+				high = middle - 1;
 			}
-			bit = bit >> 1;
 		}
-		return Math.clamp(idx, 0, self.itemCount - 1);
+		HeightRun run = self.runs[low];
+		low = 0;
+		high = run.count - 1;
+		if (run.page < 0) {
+			// The division can be off by one item, because it's rounded.
+			i64 near = i64((scrollY - run.top) / self.usual);
+			low = Math.clamp(near - 1, 0, high);
+			high = Math.clamp(near + 1, 0, high);
+		}
+		while (low < high) {
+			i64 middle = (low + high + 1) / 2;
+			if (run.top + self.startIn(run, middle) <= scrollY) {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
+		}
+		return run.first + low;
 	}
 
-	/// Computes `[first, end)` item indices intersecting `[scrollY, scrollY + viewportHeight)` plus `overscan`.
+	/// The items that are seen in `viewportHeight` from `scrollY` on, with `overscan` more at each end: the first one, and the one
+	/// after the last.
 	@ui public (i64, i64) visibleRange(f64 scrollY, f64 viewportHeight, i64 overscan = 2) {
 		if (self.itemCount == 0 || !Math.isFinite(scrollY) || !Math.isFinite(viewportHeight) || viewportHeight <= 0.0) {
 			return (0, 0);
 		}
 		i64 pad = Math.clamp(overscan, 0, self.itemCount);
 		f64 top = Math.max(0.0, scrollY);
-		f64 bot = top + viewportHeight - VISIBLE_BOTTOM_EPS;
-		i64 firstVis = self.itemAtOffset(top);
-		i64 lastVis = (Math.isFinite(bot) && bot < self.totalHeight) ? self.itemAtOffset(Math.max(top, bot)) : (self.itemCount - 1);
-		i64 first = Math.max(0, firstVis - pad);
-		i64 nextEnd = lastVis + 1;
-		i64 end = (self.itemCount - nextEnd <= pad) ? self.itemCount : (nextEnd + pad);
-		return (first, end);
+		i64 first = self.itemAtOffset(top);
+		i64 last = self.itemAtOffset(Math.max(top, top + viewportHeight - VISIBLE_BOTTOM_EPS));
+		return (Math.max(0, first - pad), Math.min(self.itemCount, last + 1 + pad));
 	}
 }

@@ -168,6 +168,18 @@ public class View {
 		});
 	}
 
+	/// Runs `command` when a person double clicks the view, unless it's disabled.
+	///
+	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has
+	/// selected the item already, so the command acts on the selection.
+	public View opens(Command command) {
+		return self.with((host, node) => {
+			host.onDoubleClick(node, (_node) => {
+				@weak(host).commands?.press(command.name);
+			});
+		});
+	}
+
 	/// The size and weight of the view's text.
 	public View font(Font font) {
 		return self.with((host, node) => {
