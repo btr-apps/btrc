@@ -299,6 +299,7 @@ void main() {
         lines = _run_prog("""import Library.System.Env;
 import Library.System.Power;
 import Library.System.Process;
+import Library.System.ShellWords;
 import Library.System.SignalTable;
 import Library.System.Terminal;
 import Library.System.TerminalTable;

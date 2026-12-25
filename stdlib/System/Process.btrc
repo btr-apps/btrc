@@ -1,6 +1,5 @@
-//! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and cross-platform captured execution.
+//! Programs: running one to its end, starting one and talking to it, and signals.
 
-import Library.Core.Bytes.ASCII;
 import Library.Core.Text.UTF8;
 import Library.System.ChildPipe;
 import Library.System.ChildPipeBackend;
@@ -10,139 +9,6 @@ import Library.System.PlatformTable;
 import Library.System.ProcessBackend;
 import Library.System.ProcessRun;
 import Library.System.SignalTable;
-
-/// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
-public class ShellWords {
-	static bool isSafeChar(u8 ch) {
-		if (ASCII.isAlphaNum(ch)) {
-			return true;
-		}
-		return ch == '_' || ch == '@' || ch == '%' || ch == '+' || ch == '=' || ch == ':' || ch == ',' || ch == '.' || ch == '/' || ch == '-';
-	}
-
-	/// Quotes a single argument safely for POSIX `/bin/sh`.
-	public static string quote(string arg) {
-		if (arg.isEmpty) {
-			return "''";
-		}
-		bool needsQuote = false;
-		for (i64 i = 0; i < arg.length; i += 1) {
-			if (!ShellWords.isSafeChar(arg.byteAt(i))) {
-				needsQuote = true;
-				break;
-			}
-		}
-		if (!needsQuote) {
-			return arg;
-		}
-		StringBuilder sb = StringBuilder(arg.length + 4);
-		sb.appendByte('\'');
-		for (i64 i = 0; i < arg.length; i += 1) {
-			u8 ch = arg.byteAt(i);
-			if (ch == '\'') {
-				sb.append("'\\''");
-			} else {
-				sb.appendByte(ch);
-			}
-		}
-		sb.appendByte('\'');
-		return sb.toString();
-	}
-
-	/// Quotes and joins `args` with spaces into a POSIX shell command string.
-	public static string join(Vector<string> args) {
-		Vector<string> quoted = Vector<string>(args.length);
-		for arg in args {
-			quoted.push(ShellWords.quote(arg));
-		}
-		return string.join(quoted, " ");
-	}
-
-	/// Splits a POSIX shell command line into words, honoring single quotes, double quotes, and escapes.
-	public static Vector<string> split(string line) {
-		Vector<string> out = Vector<string>();
-		StringBuilder cur = StringBuilder();
-		bool inToken = false;
-		i64 i = 0;
-		i64 n = line.length;
-		while (i < n) {
-			u8 ch = line.byteAt(i);
-			if (ASCII.isSpace(ch)) {
-				if (inToken) {
-					out.push(cur.toString());
-					cur.clear();
-					inToken = false;
-				}
-				i += 1;
-				continue;
-			}
-			inToken = true;
-			if (ch == '\'') {
-				i += 1;
-				bool closed = false;
-				while (i < n) {
-					u8 c = line.byteAt(i);
-					i += 1;
-					if (c == '\'') {
-						closed = true;
-						break;
-					}
-					cur.appendByte(c);
-				}
-				if (!closed) {
-					throw FormatError("unterminated single-quoted string");
-				}
-				continue;
-			}
-			if (ch == '"') {
-				i += 1;
-				bool closed = false;
-				while (i < n) {
-					u8 c = line.byteAt(i);
-					i += 1;
-					if (c == '"') {
-						closed = true;
-						break;
-					}
-					if (c == '\\' && i < n) {
-						u8 nxt = line.byteAt(i);
-						if (nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`') {
-							cur.appendByte(nxt);
-							i += 1;
-							continue;
-						}
-						if (nxt == '\n') {
-							i += 1;
-							continue;
-						}
-					}
-					cur.appendByte(c);
-				}
-				if (!closed) {
-					throw FormatError("unterminated double-quoted string");
-				}
-				continue;
-			}
-			if (ch == '\\') {
-				if (i + 1 >= n) {
-					throw FormatError("trailing backslash in shell command");
-				}
-				u8 nxt = line.byteAt(i + 1);
-				if (nxt != '\n') {
-					cur.appendByte(nxt);
-				}
-				i += 2;
-				continue;
-			}
-			cur.appendByte(ch);
-			i += 1;
-		}
-		if (inToken) {
-			out.push(cur.toString());
-		}
-		return out;
-	}
-}
 
 /// How a child ended, and what it wrote.
 public struct ProcessOutput {
@@ -162,7 +28,7 @@ public struct ProcessOutput {
 	@inline @realtime public bool isSuccess { get => self.exitCode == 0 && self.signal == 0; }
 }
 
-/// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
+/// A child that `Process.spawn` started.
 public class ChildProcess {
 	private const PlatformChildProcess inner;
 	private const ChildPipe? pipeIn;
@@ -285,7 +151,7 @@ public class Process {
 		return currentExecutablePath();
 	}
 
-	/// Returns the live host OS `<signal.h>` number for `sig`.
+	/// The number of `sig` on this system, or 0 if it has no signals.
 	@inline public static i32 signalNumber(Signal sig) {
 		return hostSignalNumber(sig);
 	}

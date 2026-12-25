@@ -1,4 +1,4 @@
-//! ProcessMetrics: cross-platform live process RSS, CPU time and wall time, with the allocations the caller counted.
+//! The memory, CPU time and wall time that this process uses, with the allocations that the caller counted.
 
 import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
