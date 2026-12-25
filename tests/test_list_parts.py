@@ -249,6 +249,8 @@ void main() {
 	Bindings view = Bindings();
 	i64 rows = 0;
 	view.add(() => { rows = slow.soFar.length; });
+	// New bindings run once more for what was written before they were there.
+	view.runChanged();
 	i64 part = rows;
 	bool wasRunning = slow.isRunning;
 	isSlow = false;
