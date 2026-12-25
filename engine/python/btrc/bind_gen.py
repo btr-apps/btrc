@@ -119,7 +119,7 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
             wrong.append(f"unknown convention '{entry['conventions']}'")
     except reader.LanguageError as err:
         wrong.append(str(err))
-    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "webidl": ("idl",)}
+    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",)}
     wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
               if conv and entry.get(key) and key not in takes[conv.reader]]
     if not wrong and conv.reader == "c":  # the C compiler finds the headers
@@ -272,7 +272,8 @@ def run_bind_job(job: dict) -> bytes:
         tables = extras_cfg.get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
                                  *extras_cfg.get("error-text", ())])
-        facts = bind_structs.Facts(extras_cfg.get("fields", {}))
+        facts = bind_structs.Facts(extras_cfg.get("fields", {}), [each["handle"] for each in extras_cfg.get(
+            "handle-arrays", ())], symbols)
         while True:  # the structs of the header, once the first classifier has said which types are known without them
             extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
@@ -302,12 +303,14 @@ def run_bind_job(job: dict) -> bytes:
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
         skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
-        if conv.reader == "c":
+        classes = {}
+        if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
+            classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
+                       for h in classified.handles.values()}
             extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
                                                     extras_cfg.get("records", ()))
         made = {"report": classified.report_json, "diagnostics": [], "link_flags": classified.link_flags,
-                "classes": {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
-                            for h in classified.handles.values()},
+                "classes": classes,
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
                                                 extra_blocks)}
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
@@ -329,7 +332,7 @@ def class_facts(clf: Classifier, h: conventions.HandleSpec, spec: dict) -> dict:
 def disagreements(name: str, own: tuple[str, dict], other: tuple[str, dict | None]) -> list[str]:
     """What is wrong with a class that a binding takes from another one, each with its module and what it says."""
     if other[1] is None:
-        return [f"{other[0]} has no class '{name}', which {own[0]} takes from it"]
+        return [f"{other[0]} has no resource '{name}', which {own[0]} takes from it"]
     return [f"'{name}' has the {fact} '{said}' in {own[0]}, and '{other[1][fact]}' in {other[0]}"
             for fact, said in own[1].items() if other[1].get(fact, said) != said]
 
@@ -425,8 +428,8 @@ def shared_classes(run, root: str, entries: dict, entry: dict):
         if other is None or len(spec) > 1 or "module" in said:
             wrong.append(f"'{name}' of '{entry['module']}': " + (
                 f"no binding above and no package in 'uses' has the module '{module}'" if other is None else
-                f"it is a class of '{said['module']}', not of '{module}'" if "module" in said else
-                f"what holds for the class stands with '{module}', and here only 'module'"))
+                f"it is a resource of '{said['module']}', not of '{module}'" if "module" in said else
+                f"what holds for the resource stands with '{module}', and here only 'module'"))
             continue
         found[module] = [at, *other]
         entry["resources"] = {**entry["resources"], name: {**said, "module": module}}

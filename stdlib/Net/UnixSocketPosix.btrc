@@ -1,6 +1,6 @@
 //! UnixSocketPosix: `AF_UNIX` streams and listeners on macOS, iOS, Linux and Android.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Net.NetSocketBackend;
 import Library.Net.RawNet;
 import Library.Net.RawUnixSock;

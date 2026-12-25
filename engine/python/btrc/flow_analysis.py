@@ -212,11 +212,34 @@ class Flow(Members):
         """Checks @matches branch arms against the enclosing scrutinee and joins narrowing."""
         child, expansion = resolved(*value)
         before, items = self.narrowed, child[1] if child[0] == MANY else [child]
+        if core.feature.scrutinee is None and index != core.feature.order[0]:
+            core.values[index] = [self.label(core.values[core.feature.order[0]], each, expansion) for each in items]
+            return
         made, afters = self.arms(items, expansion, before, "loop")
         afters = [self.unassigned(before, each, expansion) if escapes(arm, continues=False) else after
                   for each, arm, after in zip(items, made, afters)]
         core.values[index] = made if child[0] == MANY else made[0]
         self.narrowed = meet(afters, before)
+
+    def label(self, first: Core, node: list, expansion: Expansion) -> Core:
+        """Checks a further label of a branch. It declares the variables that the first one does, and gets those."""
+        scopes, type = self.table.scopes, self.types[self.matched].word
+        shared, scopes[-1] = scopes[-1], {}
+        made = self.node(node, expansion)
+        own, scopes[-1] = scopes[-1], shared
+        for lacking, names in ((made, shared.keys() - own.keys()), (first, own.keys() - shared.keys())):
+            if names:
+                raise CheckError(lacking.word, "E0135", f"'{type}.{member(lacking)}' has no '{min(names)[0]}' here, and "
+                                                        f"a variable of a case is in each of its values")
+        for name, local in own.items():
+            if local.type != shared[name].type:
+                one, other = map(self.language.spell, (shared[name].type, local.type))
+                raise CheckError(made.word, "E0135", f"'{name[0]}' is {one} in '{type}.{member(first)}' and {other} in "
+                                                     f"'{type}.{member(made)}', and a variable has one type")
+        same = {id(local): shared[name] for name, local in own.items()}
+        for each in every(made):
+            each.values[:] = [same.get(id(value), value) for value in each.values]
+        return made
 
     def arms(self, items: list, expansion: Expansion, before: frozenset, leaves: str) -> tuple[list[Core], list]:
         """Checks arms of which one runs, and the variables narrowed after each, or None if it `leaves`."""
@@ -376,6 +399,12 @@ def marked(node: Core, mark: str, takes: str = ""):
                  if parameter.has(mark) and parameter.takes == (takes or parameter.takes)), None)
 
 
+def member(label: Core) -> str | None:
+    """The variant that a label of a branch is for."""
+    found = marked(label, "memberOf")
+    return found["name"].rpartition(".")[2] if isinstance(found, dict) else found and found.text
+
+
 def steps(node: Core) -> list:
     """The statements inside a node, such as those of an arm of a switch."""
     return next((value for parameter, value in zip(node.feature.parameters, node.values)
@@ -501,6 +530,12 @@ def ends(code: Core | list, leaves: str = "") -> bool:
         inner = "loop" if leaves == "any" else leaves
         return bool(items) and all(ends(item, inner) for item in items)
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
+
+
+def returns(core: Core) -> bool:
+    """Whether a node always leaves the function, and not with an error."""
+    feature, left = core.feature, core.feature.annotation("terminates")
+    return left is not None and not (left.values or left.named or feature.language.error_effect in feature.effects)
 
 
 def catches_all(node: Core) -> bool:

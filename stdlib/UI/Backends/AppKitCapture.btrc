@@ -5,7 +5,7 @@
 
 import Library.Image.Color;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
 

@@ -46,7 +46,7 @@ import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.MappedFile;
-import Library.System.Power;
+import Library.System.PowerState;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
 import Library.Core.Concurrency.BlockingQueue;
@@ -97,7 +97,7 @@ void main() {
 	} finally {
 		ch.close();
 	}
-	bool tty = Terminal.isTty();
+	bool tty = Terminal.isTTY();
 	Console.print(f"{mono}:{wall}:{ps.lowPowerMode}:{v != null}:{host}:{page}:{target}:{statInfo.isSymlink}:{lstatInfo.isSymlink}:{ents.length}:{cwd}:{snap.rssBytes}:{out.exitCode}:{tty}");
 }
 """)
@@ -155,7 +155,7 @@ void main() {
 import Library.System.Path;
 import Library.System.WinProcessFormat;
 
-string makeNulString(string prefix, string suffix) {
+string makeNULString(string prefix, string suffix) {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(prefix.length + 1 + suffix.length);
 	for (i64 i = 0; i < prefix.length; i += 1) {
 		raw[i] = prefix.byteAt(i);
@@ -191,17 +191,17 @@ void main() {
 		&& buildWinCommandLine("a.bat", ["x&y", "z"]) == "cmd.exe /e:on /v:off /d /c \\"\\"a.bat\\" \\"x&y\\" \\"z\\"\\"";
 	bool unsafeRejected = rejects("a.bat", "q\\"&calc") && rejects("a.cmd", "%PATH%") && rejects("a.bat ", "x\\ny") && rejects("a\\"b.exe", "x") && !rejects("a.exe", "%q\\"");
 
-	bool qNulRejected = false;
+	bool qNULRejected = false;
 	try {
-		quoteWinArg(makeNulString("ab", "cd"));
+		quoteWinArg(makeNULString("ab", "cd"));
 	} catch (InvalidArgumentError ignored) {
-		qNulRejected = true;
+		qNULRejected = true;
 	}
-	bool cmdNulRejected = false;
+	bool cmdNULRejected = false;
 	try {
-		buildWinCommandLine(makeNulString("cmd", ".exe"), []);
+		buildWinCommandLine(makeNULString("cmd", ".exe"), []);
 	} catch (InvalidArgumentError ignored) {
-		cmdNulRejected = true;
+		cmdNULRejected = true;
 	}
 
 	// 2. encodeWinEnvBlock empty -> 4 zero bytes (double-NUL UTF-16LE)
@@ -224,11 +224,11 @@ void main() {
 		&& mergeWinEnvList(["\u00e9a=1", "\u00c9A=2"], null).length == 1 && mergeWinEnvList(["\u0131=1", "I=2"], null).length == 2;
 
 	// 5. Env validation rejects NUL in values, NUL in keys, missing '=', empty key
-	bool valNulRejected = false;
+	bool valNULRejected = false;
 	try {
-		mergeWinEnvList([], {"OK": makeNulString("bad", "val")});
+		mergeWinEnvList([], {"OK": makeNULString("bad", "val")});
 	} catch (InvalidArgumentError ignored) {
-		valNulRejected = true;
+		valNULRejected = true;
 	}
 	bool badEntryRejected = false;
 	try {
@@ -242,11 +242,11 @@ void main() {
 	} catch (InvalidArgumentError ignored) {
 		emptyKeyRejected = true;
 	}
-	bool entryNulRejected = false;
+	bool entryNULRejected = false;
 	try {
-		encodeWinEnvBlock([makeNulString("K=v1", "v2")]);
+		encodeWinEnvBlock([makeNULString("K=v1", "v2")]);
 	} catch (InvalidArgumentError ignored) {
-		entryNulRejected = true;
+		entryNULRejected = true;
 	}
 
 	// 6. Path.isRootOnly across POSIX, Windows drive roots, and UNC roots
@@ -261,7 +261,7 @@ void main() {
 		&& !Path.isRootOnly(".", PathStyle.Windows)
 		&& !Path.isRootOnly("rel", PathStyle.Windows);
 
-	Console.print(f"{qEmpty}:{qPlain}:{qSpace}:{qTab}:{qQuotes}:{qTrailBs}:{qBsQuote}:{cmdLineOk}:{qNulRejected}:{cmdNulRejected}:{emptyBlockOk}:{mergeOk}:{blockOk}:{valNulRejected}:{badEntryRejected}:{emptyKeyRejected}:{entryNulRejected}:{rootsOk}:{dirSlashOk}:{batchOk}:{unsafeRejected}:{caseOk}");
+	Console.print(f"{qEmpty}:{qPlain}:{qSpace}:{qTab}:{qQuotes}:{qTrailBs}:{qBsQuote}:{cmdLineOk}:{qNULRejected}:{cmdNULRejected}:{emptyBlockOk}:{mergeOk}:{blockOk}:{valNULRejected}:{badEntryRejected}:{emptyKeyRejected}:{entryNULRejected}:{rootsOk}:{dirSlashOk}:{batchOk}:{unsafeRejected}:{caseOk}");
 }
 """)
             res = build.build(app, td / "store", jobs=2)

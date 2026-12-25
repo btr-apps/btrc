@@ -469,7 +469,7 @@ class AlsaTests(Program):
                 f'  capture.pcm {{ type file slave.pcm nothing file "/dev/null" infile "{raw}/in" format raw }} }}\n')
             with unittest.mock.patch.dict(os.environ, {"ALSA_CONFIG_PATH": f"{raw}/asound.conf"}):
                 lines = self.run_lines("""import Library.Core.Concurrency.Atomic;
-import Library.Audio.Devices.AlsaBackend;
+import Library.Audio.Devices.ALSABackend;
 
 /// Plays what it records, the two channels exchanged.
 class Swap implements IAudioCallback {
@@ -493,9 +493,9 @@ class Swap implements IAudioCallback {
 
 /// ALSA with one device, which no sound card has.
 class FileBackend implements IAudioDeviceBackend {
-	AlsaBackend alsa = AlsaBackend();
+	ALSABackend alsa = ALSABackend();
 
-	@realtime public AudioBackendKind kind { get => AudioBackendKind.Alsa; }
+	@realtime public AudioBackendKind kind { get => AudioBackendKind.ALSA; }
 	public string name { get => self.alsa.name; }
 
 	public Vector<AudioDevice> devices() {

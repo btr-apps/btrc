@@ -148,8 +148,9 @@ class Groups:
                                                        f"{self.named(shown)} too: join the task here, or have it make "
                                                        f"the value")
             used = self.group(self.used.get(thread, ()))
-            why = f"another thread still uses {self.named(used)} when this function has ended, and a static field can "
-            self.later += [(call, word, f"{why}lead to it") for call, got in self.calls.items() if got & used]
+            why = (f"another thread still uses {self.named(used)} when this function has ended, and a field that all "
+                   f"threads share can lead to it")
+            self.later += [(call, word, why) for call, got in self.calls.items() if got & used]
             if any(each is OUTSIDE or self.unsafe(each.type) for each in used - self.own) or (
                     self.group(self.single.get(thread, ())) - self.own):
                 way = ("join the task on every way out of the function, as a 'finally' does" if thread in self.dropped
@@ -439,7 +440,8 @@ class Groups:
             calls = [] if used - self.own else [call for call, got in self.calls.items() if got & used]
             if used - self.own or calls:
                 self.beside.setdefault(node, []).append((calls, f"another thread uses {self.named(used)}{until}, and "
-                                                                f"this can change that through a static field"))
+                                                                f"this can change that through a field that all "
+                                                                f"threads share"))
         names = {each for each in (node.closure or {}).get("captures", node.values) if isinstance(each, Local)}
         if one := self.group({each for each in names if self.shares(each.type) and not self.tasks.has(each.type)}) & {
                 each for thread in self.threads.values() for each in self.group(self.single.get(thread, ()))}:

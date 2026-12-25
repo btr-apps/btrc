@@ -1,7 +1,8 @@
 //! ChainVerifierWindows: asks Windows whether it trusts a certificate chain.
 
 import Library.Core.Bytes.Hex;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
+import Library.Crypto.X509Chain;
 import Library.Crypto.X509OIDs;
 import Library.Net.RawWinCrypt;
 import Library.Net.SystemTrust;
@@ -86,10 +87,10 @@ class WindowsChainVerifier implements ICertificateVerifier {
 		X509Certificate leaf = checkedPeerLeaf(certChainDER, serverName, now, requireServerAuth, requireClientAuth);
 		Vector<string> usages = [];
 		if (requireServerAuth) {
-			usages.push(oidEkuServerAuth());
+			usages.push(oidEKUServerAuth());
 		}
 		if (requireClientAuth) {
-			usages.push(oidEkuClientAuth());
+			usages.push(oidEKUClientAuth());
 		}
 		u32 errors = 0;
 		try {

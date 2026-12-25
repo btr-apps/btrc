@@ -1,7 +1,7 @@
 //! Linux and Android: the pipes of a child, and one wait for all of them and for its end.
 
 import Library.Core.Time.Duration;
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawLinux;
 import Library.System.PidFd;

@@ -238,7 +238,7 @@ symbols = [
 ]
 
 [native.bindings.overrides]
-posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
+posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable_handle:posix_spawnattr_t" } }
 posix_spawn_file_actions_init.status = "nonZero"
 posix_spawn_file_actions_adddup2.status = "nonZero"
 posix_spawn_file_actions_addopen.status = "nonZero"

@@ -10,9 +10,9 @@
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareTexOps;
@@ -24,67 +24,67 @@ const u32 SW_RESTART_U32 = 0xFFFFFFFF;
 const i32 SW_STENCIL_BYTE_MAX = 255;
 
 /// Compares a stencil reference with the stored value. Both have the read mask applied.
-@inline @realtime bool evalStencilCompare(GpuCompareOp op, u32 reference, u32 stored) {
+@inline @realtime bool evalStencilCompare(GPUCompareOp op, u32 reference, u32 stored) {
 	return evalCompareOp(op, f32(reference), f32(stored));
 }
 
-/// Evaluates one `GpuStencilOp` producing the updated 8-bit stencil byte.
-@inline @realtime u8 evalStencilOp(GpuStencilOp op, u8 current, u8 refVal) {
+/// Evaluates one `GPUStencilOp` producing the updated 8-bit stencil byte.
+@inline @realtime u8 evalStencilOp(GPUStencilOp op, u8 current, u8 refVal) {
 	switch (op) {
-		case GpuStencilOp.Keep:
+		case GPUStencilOp.Keep:
 			return current;
-		case GpuStencilOp.Zero:
+		case GPUStencilOp.Zero:
 			return 0;
-		case GpuStencilOp.Replace:
+		case GPUStencilOp.Replace:
 			return refVal;
-		case GpuStencilOp.IncrementClamp:
+		case GPUStencilOp.IncrementClamp:
 			return i32(current) < SW_STENCIL_BYTE_MAX ? u8(i32(current) + 1) : u8(SW_STENCIL_BYTE_MAX);
-		case GpuStencilOp.DecrementClamp:
+		case GPUStencilOp.DecrementClamp:
 			return current > 0 ? u8(i32(current) - 1) : 0;
-		case GpuStencilOp.Invert:
+		case GPUStencilOp.Invert:
 			return u8(SW_STENCIL_BYTE_MAX - i32(current));
-		case GpuStencilOp.IncrementWrap:
+		case GPUStencilOp.IncrementWrap:
 			return u8((i32(current) + 1) & i32(STENCIL_MASK_ALL));
-		case GpuStencilOp.DecrementWrap:
+		case GPUStencilOp.DecrementWrap:
 			return u8((i32(current) - 1) & i32(STENCIL_MASK_ALL));
 	}
 }
 
 /// One blend factor for red, green and blue.
-@inline @realtime f32x4 evalBlendFactorRgb(GpuBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
+@inline @realtime f32x4 evalBlendFactorRGB(GPUBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
 	switch (factor) {
-		case GpuBlendFactor.Zero:
+		case GPUBlendFactor.Zero:
 			return f32x4(0.0);
-		case GpuBlendFactor.One:
+		case GPUBlendFactor.One:
 			return f32x4(1.0);
-		case GpuBlendFactor.SrcColor:
+		case GPUBlendFactor.SrcColor:
 			return src;
-		case GpuBlendFactor.OneMinusSrcColor:
+		case GPUBlendFactor.OneMinusSrcColor:
 			return f32x4(1.0) - src;
-		case GpuBlendFactor.SrcAlpha:
+		case GPUBlendFactor.SrcAlpha:
 			return f32x4(src.w);
-		case GpuBlendFactor.OneMinusSrcAlpha:
+		case GPUBlendFactor.OneMinusSrcAlpha:
 			return f32x4(1.0 - src.w);
-		case GpuBlendFactor.DstColor:
+		case GPUBlendFactor.DstColor:
 			return dst;
-		case GpuBlendFactor.OneMinusDstColor:
+		case GPUBlendFactor.OneMinusDstColor:
 			return f32x4(1.0) - dst;
-		case GpuBlendFactor.DstAlpha:
+		case GPUBlendFactor.DstAlpha:
 			return f32x4(dst.w);
-		case GpuBlendFactor.OneMinusDstAlpha:
+		case GPUBlendFactor.OneMinusDstAlpha:
 			return f32x4(1.0 - dst.w);
-		case GpuBlendFactor.SrcAlphaSaturated:
+		case GPUBlendFactor.SrcAlphaSaturated:
 			return f32x4(Math.min(src.w, 1.0 - dst.w));
-		case GpuBlendFactor.ConstantColor:
+		case GPUBlendFactor.ConstantColor:
 			return blendColor;
-		case GpuBlendFactor.OneMinusConstantColor:
+		case GPUBlendFactor.OneMinusConstantColor:
 			return f32x4(1.0) - blendColor;
 	}
 }
 
 /// One blend factor for alpha: the fourth channel of the factor for the colors, but 1 for `SrcAlphaSaturated`.
-@inline @realtime f32 evalBlendFactorAlpha(GpuBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
-	return factor == GpuBlendFactor.SrcAlphaSaturated ? 1.0 : evalBlendFactorRgb(factor, src, dst, blendColor).w;
+@inline @realtime f32 evalBlendFactorAlpha(GPUBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
+	return factor == GPUBlendFactor.SrcAlphaSaturated ? 1.0 : evalBlendFactorRGB(factor, src, dst, blendColor).w;
 }
 
 /// The smaller number, or the only number if the other is NaN.
@@ -97,17 +97,17 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 }
 
 /// Combines a source and a target. `Min` and `Max` don't use the factors.
-@inline @realtime f32x4 applyBlendOp(GpuBlendOp op, f32x4 src, f32x4 dst, f32x4 srcFactor, f32x4 dstFactor) {
+@inline @realtime f32x4 applyBlendOp(GPUBlendOp op, f32x4 src, f32x4 dst, f32x4 srcFactor, f32x4 dstFactor) {
 	switch (op) {
-		case GpuBlendOp.Add:
+		case GPUBlendOp.Add:
 			return src * srcFactor + dst * dstFactor;
-		case GpuBlendOp.Subtract:
+		case GPUBlendOp.Subtract:
 			return src * srcFactor - dst * dstFactor;
-		case GpuBlendOp.ReverseSubtract:
+		case GPUBlendOp.ReverseSubtract:
 			return dst * dstFactor - src * srcFactor;
-		case GpuBlendOp.Min:
+		case GPUBlendOp.Min:
 			return f32x4(numberMin(src.x, dst.x), numberMin(src.y, dst.y), numberMin(src.z, dst.z), numberMin(src.w, dst.w));
-		case GpuBlendOp.Max:
+		case GPUBlendOp.Max:
 			return f32x4(numberMax(src.x, dst.x), numberMax(src.y, dst.y), numberMax(src.z, dst.z), numberMax(src.w, dst.w));
 	}
 }
@@ -117,13 +117,13 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 }
 
 /// Whether a format's colors go from 0 to 1.
-@realtime bool holdsUnitColors(GpuFormat format) {
-	return hasPlainBytes(format) || isSrgb(format) || format == GpuFormat.RGB10A2Unorm || format == GpuFormat.R16Unorm || format == GpuFormat.RGBA16Unorm;
+@realtime bool holdsUnitColors(GPUFormat format) {
+	return hasPlainBytes(format) || isSRGB(format) || format == GPUFormat.RGB10A2Unorm || format == GPUFormat.R16Unorm || format == GPUFormat.RGBA16Unorm;
 }
 
 /// Blends a color over the one in the target. The caller has brought `src` and `blendColor` into the format's range.
 @inline @realtime f32x4 applyColorTargetBlend(ColorTargetState target, f32x4 src, f32x4 dst, f32x4 blendColor) {
-	f32x4 rgb = applyBlendOp(target.colorBlendOp, src, dst, evalBlendFactorRgb(target.srcColorBlend, src, dst, blendColor), evalBlendFactorRgb(target.dstColorBlend, src, dst, blendColor));
+	f32x4 rgb = applyBlendOp(target.colorBlendOp, src, dst, evalBlendFactorRGB(target.srcColorBlend, src, dst, blendColor), evalBlendFactorRGB(target.dstColorBlend, src, dst, blendColor));
 	f32x4 alpha = applyBlendOp(target.alphaBlendOp, src, dst, f32x4(evalBlendFactorAlpha(target.srcAlphaBlend, src, dst, blendColor)), f32x4(evalBlendFactorAlpha(target.dstAlphaBlend, src, dst, blendColor)));
 	return f32x4(rgb.x, rgb.y, rgb.z, alpha.w);
 }

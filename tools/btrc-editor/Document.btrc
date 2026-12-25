@@ -183,7 +183,7 @@ class Document {
 			same -= 1;
 		}
 		return JSONValue.Array([JSONValue.Object({
-			"range": self.range(start, self.text.length - same), "newText": JSONValue.Text(text.slice(start, text.length - same))
+			"range": self.range(start, self.text.length - same), "newText": JSONValue.Text(text.slice(start, text.length - same)),
 		})]);
 	}
 }

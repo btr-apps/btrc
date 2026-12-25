@@ -129,7 +129,7 @@ struct Node { int32_t number; };
 static struct Node only = { 5 };
 struct base { uint16_t family; char room[14]; };
 struct address { int16_t family; uint16_t port; union { uint8_t hidden[4]; uint32_t whole; } where; uint16_t name[3]; };
-struct holder { void *owner; void *made; };
+struct holder { void *owner; void *made; int32_t _used, memory, each, raw; };
 static inline Node *node_open(void) { return &only; }
 static inline int32_t address_read(const struct base *at) {
 	const struct address *a = (const struct address *)at;
@@ -140,6 +140,45 @@ static inline int32_t hold(struct holder *held) {
 	held->made = &only;
 	return given;
 }
+"""
+
+GIVEN = """
+#include <stddef.h>
+#include <stdint.h>
+typedef struct tFormat { uint16_t tag; uint16_t channels; uint32_t rate; } Format;
+typedef struct { Format format; uint32_t mask; } FormatMore;
+typedef struct { uint32_t kind; const uint16_t *text; } Property;
+struct pod { uint32_t size, type; };
+typedef struct { uint32_t all[2]; } __bits_t;
+typedef __bits_t bits_t;
+static FormatMore more = { { 65534, 2, 48000 }, 3 };
+static const uint16_t letters[4] = { 'a', 0xE9, 'c', 0 };
+static int32_t ended;
+static inline void format_get(Format **out) { *out = &more.format; }
+static inline void format_end(void *given) { ended = given == &more; }
+static inline int32_t format_ended(void) { return ended; }
+static inline void property_get(Property *out) { *out = (Property){ 31, letters }; }
+static inline int32_t pods_sum(const struct pod **pods, uint32_t count) {
+	int32_t all = 0;
+	for (uint32_t i = 0; i < count; i++) all += (int32_t)(pods[i]->size * pods[i]->type);
+	return all;
+}
+static inline void bits_add(bits_t *bits, int32_t at) { bits->all[at / 32] |= 1u << at % 32; }
+static inline int32_t bits_first(const bits_t *bits) { return bits ? (int32_t)bits->all[0] : -1; }
+"""
+GIVEN_MANIFEST = """symbols = [
+	"format_get", "format_end", "format_ended", "property_get", "pods_sum", "bits_add", "bits_first",
+]
+handle-arrays = [{ name = "Pods", handle = "pod", handle-pattern = "^const\\\\s+pod\\\\s*\\\\*\\\\*$" }]
+[native.bindings.fields]
+"Property.text" = "text"
+[native.bindings.overrides]
+format_get.parameters = { out = "out_handle:FormatMoreView" }
+format_end.parameters = { given = "handle:FormatMoreView" }
+format_ended.status = "none"
+pods_sum.status = "none"
+bits_add.parameters = { bits = "handle:bits_t" }
+bits_first = { status = "none", parameters = { bits = "nullable_handle:bits_t" } }
 """
 
 
@@ -204,7 +243,7 @@ class StructsOfAHeader(Interop):
         """`memory` gives a field in place, `handle` the object that a `void *` goes to, and a function that takes one
         struct can take another that begins the same way."""
         self.prints(
-            ["7042", "4 3 16", "1 true true"],
+            ["7042", "4 3 16", "1 true true 15"],
             'symbols = ["node_open", "address_read", "hold"]\n[native.bindings.resources]\n'
             'NodeHandle = { types = ["Node *"], ownership = "borrowed" }\n[native.bindings.fields]\n'
             '"address.where" = "memory"\n"address.name" = "memory"\n"holder.*" = "handle:NodeHandle"\n'
@@ -214,7 +253,25 @@ class StructsOfAHeader(Interop):
             '\tConsole.print(f"{address_read(at)}");\n'
             '\tConsole.print(f"{at.where.length} {at.name.length} {address.byteSize()}");\n'
             "\tholder held = holder();\n\theld.owner = node_open();\n\tbool before = held.made == null;\n"
-            '\ti32 given = hold(held);\n\tConsole.print(f"{given} {before} {held.made != null}");\n}\n')
+            "\theld.used = 1;\n\theld.memory = 2;\n\theld.each = 4;\n\theld.raw = 8;\n"
+            "\ti32 given = hold(held);\n\ti32 sum = held.used + held.memory + held.each + held.raw;\n"
+            '\tConsole.print(f"{given} {before} {held.made != null} {sum}");\n}\n')
+
+    def test_a_manifest_names_the_struct_that_c_means(self):
+        """A `Format **` that gives a longer struct, an array of pointers to structs, a struct that can be missing, and
+        a UTF-16 text."""
+        self.prints(
+            ["65534 2 48000 3", "1", "31 3 233", "26", "5 -1"], GIVEN_MANIFEST, GIVEN,
+            "void main() {\n\tFormatMoreView given = format_get();\n"
+            '\tConsole.print(f"{given.format.tag} {given.format.channels} {given.format.rate} {given.mask}");\n'
+            '\tformat_end(given);\n\tConsole.print(f"{format_ended()}");\n'
+            "\tProperty property = Property();\n\tproperty_get(property);\n\tMemoryRange<u16>? text = property.text;\n"
+            '\tif (text != null) {\n\t\tConsole.print(f"{property.kind} {text.length} {text[1]}");\n\t}\n'
+            "\tPods pods = Pods(2);\n\tpod first = pod();\n\tfirst.size = 2;\n\tfirst.type = 3;\n"
+            "\tpod second = pod();\n\tsecond.size = 4;\n\tsecond.type = 5;\n\tpods.set(0, first);\n"
+            '\tpods.set(1, second);\n\tConsole.print(f"{pods_sum(pods, 2)}");\n'
+            "\tbits_t bits = bits_t();\n\tbits_add(bits, 0);\n\tbits_add(bits, 2);\n"
+            '\tConsole.print(f"{bits_first(bits)} {bits_first(null)}");\n}\n')
 
     def test_a_struct_that_btrc_lays_out_in_another_way_is_refused(self):
         self.refuses(

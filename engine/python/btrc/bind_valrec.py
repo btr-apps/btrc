@@ -29,7 +29,8 @@ def _check_valrec_ptr(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sy
                       nxt: RawParam | None) -> None:
     """Rejects `_Nullable` and `(T*, count)` array-pair patterns on by-value foreign record pointers."""
     if po == "nullable" or (po != "out" and (ref.nullable is True or p.optional)):
-        raise cls._err(f"nullable by-value pointer '{p.name or pname}' of '{sym_key}' is not supported")
+        raise cls._err(f"'{p.name or pname}' of '{sym_key}' can be null, and '{ref.base}' is a value: with "
+                       f"'nullable_handle:{ref.base}' it's an object")
     if nxt is not None and cls._int_len_type(nxt):
         unnamed = {x.strip() for r in cls.conv.rules_of("buffer_unnamed")
                    for x in r.get("lenTypes", "").split(",") if x.strip()}
@@ -217,8 +218,10 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", handle=vn, elem_type=rp, orig_idx=idx)
     if po.startswith(("out_handle:", "nullable_out_handle:")):
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
-        bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 else (
-            cls._match_handle(f"{ref.base} *", ref.c_tag) if ref.pointers == 2 else None)
+        inner = RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)
+        bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) or (
+            ref.pointers == 2 and cls.stands_for(hn, inner)) else (
+            cls._match_handle(inner.raw, ref.c_tag) if ref.pointers == 2 else None)
         if bh is None or bh.name != hn or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)

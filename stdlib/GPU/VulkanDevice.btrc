@@ -5,9 +5,9 @@ import Library.GPU.BindingSets;
 import Library.GPU.Backend;
 import Library.GPU.Device;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
-import Library.GPU.SpirvReflect;
+import Library.GPU.SPIRVReflect;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanMemory;
 
@@ -76,14 +76,14 @@ u32 vkFloatModes(VkPhysicalDeviceVulkan12Properties p) {
 }
 
 /// What the device promises to every program.
-GpuLimits describeVkLimits(VkPhysicalDeviceLimits told, VkDeviceLimits limits) {
+GPULimits describeVkLimits(VkPhysicalDeviceLimits told, VkDeviceLimits limits) {
 	u32[3] groups = told.maxComputeWorkGroupCount;
 	u32[3] sizes = told.maxComputeWorkGroupSize;
 	i32 workgroups = Math.min(clampVkLimit(groups[0]), Math.min(clampVkLimit(groups[1]), clampVkLimit(groups[2])));
-	return GpuLimits(limits.maxBufferBytes, clampVkLimit(told.maxImageDimension2D), clampVkLimit(told.maxImageArrayLayers), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, i32(GPU_BIND_SLOTS), Math.min(clampVkLimit(told.maxVertexInputBindings), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(sizes[0]), clampVkLimit(sizes[1]), clampVkLimit(sizes[2]), clampVkLimit(told.maxComputeWorkGroupInvocations), workgroups, Math.min(clampVkLimit(told.maxColorAttachments), MAX_COLOR_ATTACHMENTS), clampVkLimit(told.maxImageDimension3D), clampVkLimit(told.maxPerStageDescriptorStorageBuffers), clampVkLimit(told.maxPerStageDescriptorStorageImages), limits.maxUniformRange, 128, limits.maxStorageRange);
+	return GPULimits(limits.maxBufferBytes, clampVkLimit(told.maxImageDimension2D), clampVkLimit(told.maxImageArrayLayers), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, i32(GPU_BIND_SLOTS), Math.min(clampVkLimit(told.maxVertexInputBindings), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(sizes[0]), clampVkLimit(sizes[1]), clampVkLimit(sizes[2]), clampVkLimit(told.maxComputeWorkGroupInvocations), workgroups, Math.min(clampVkLimit(told.maxColorAttachments), MAX_COLOR_ATTACHMENTS), clampVkLimit(told.maxImageDimension3D), clampVkLimit(told.maxPerStageDescriptorStorageBuffers), clampVkLimit(told.maxPerStageDescriptorStorageImages), limits.maxUniformRange, 128, limits.maxStorageRange);
 }
 
-/// Everything `openVkDevice` created or found; `VulkanGpuBackend` owns it from then on.
+/// Everything `openVkDevice` created or found; `VulkanBackend` owns it from then on.
 class VkOpenDevice {
 	VkInstance instance;
 	VkPhysicalDevice physical;
@@ -94,11 +94,11 @@ class VkOpenDevice {
 	i64 timestampBits;
 	VkMemory memory;
 	VkDeviceLimits limits;
-	GpuLimits promised;
-	GpuAdapterInfo info;
+	GPULimits promised;
+	GPUAdapterInfo info;
 	bool canPresent;
 
-	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkMemory memory, VkDeviceLimits limits, GpuLimits promised, GpuAdapterInfo info, bool canPresent) {
+	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkMemory memory, VkDeviceLimits limits, GPULimits promised, GPUAdapterInfo info, bool canPresent) {
 		self.instance = instance;
 		self.physical = physical;
 		self.device = device;
@@ -276,7 +276,7 @@ VkInstance createVkInstance(Vector<string> extensions) {
 /// create a `VkSurfaceKHR` from it. Without one, the device still renders offscreen.
 VkOpenDevice openVkDevice() {
 	if (!RawVulkanLibrary.isLoaded()) {
-		throw StateError("this computer has no Vulkan: install the driver of its GPU, or use GpuDevice.createSoftware()");
+		throw StateError("this computer has no Vulkan: install the driver of its GPU, or use GPUDevice.createSoftware()");
 	}
 	Vector<string> surfaces = availableVkSurfaceExtensions(["VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface", "VK_KHR_win32_surface", "VK_KHR_android_surface", "VK_EXT_headless_surface", "VK_EXT_swapchain_colorspace"]);
 	VkInstance inst = createVkInstance(surfaces);
@@ -366,7 +366,7 @@ VkOpenDevice openVkDevice() {
 		VkDeviceLimits limits = VkDeviceLimits(chosenProps.limits, chosenProps12, chosenProps13, chosenDivisor, enabled.core.features);
 		bool isSoftware = chosenProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
 		bool unified = isSoftware || chosenProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		GpuAdapterInfo info = GpuAdapterInfo(vkText(chosenProps.deviceName), gpuVendorName(chosenProps.vendorID), GpuBackendKind.Vulkan, isSoftware, unified);
+		GPUAdapterInfo info = GPUAdapterInfo(vkText(chosenProps.deviceName), gpuVendorName(chosenProps.vendorID), GPUBackendKind.Vulkan, isSoftware, unified);
 		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, VkMemory(dev, vkGetPhysicalDeviceMemoryProperties(chosen), chosenProps.limits), limits, describeVkLimits(chosenProps.limits, limits), info, canPresent);
 	} catch (IError err) {
 		if (dev != null) {

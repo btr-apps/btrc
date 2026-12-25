@@ -15,5 +15,5 @@ ProcessUsage? platformProcessUsage() {
 	} finally {
 		mach_port_deallocate(task, task);
 	}
-	return ProcessUsage(i64(info.resident_size), i64(info.resident_size_max), posixCpuNanos());
+	return ProcessUsage(i64(info.resident_size), i64(info.resident_size_max), posixCPUNanos());
 }

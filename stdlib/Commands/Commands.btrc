@@ -6,13 +6,18 @@ import Library.Commands.CommandHistory;
 import Library.Commands.CommandJournal;
 import Library.Commands.Field;
 import Library.Commands.Parameter;
+import Library.Core.Concurrency.MainQueue;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.Background;
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
+import Library.Core.Time.Clock;
 
 const i64 UNDO_LIMIT = 512;
 const i64 JOURNAL_LIMIT = 4096;
+/// How long `waitForRuns` sleeps at most before it looks again.
+const i64 RUN_WAIT_NANOS = 1000000000;
 
 /// Thrown for a command that somebody has to agree to, when nobody has. Ask, and run it again with `confirmed = true`.
 public class ConfirmationError extends Error {
@@ -24,10 +29,12 @@ public class ConfirmationError extends Error {
 	}
 }
 
-/// A command, the function that does it, and those that tell what a menu shows of it.
+/// A command, the function that does it or the one that begins it, and those that tell what a menu shows of it.
 struct RegisteredCommand {
 	const Command command;
-	const Function<JSONValue(CommandArguments)> handler;
+	const Function<JSONValue(CommandArguments)>? handler;
+	/// Begins the work, for a command that works in the background. Such a command has no `handler`.
+	const Function<Run(CommandArguments)>? starter;
 	/// Whether it can run now. It always can without this function.
 	const Function<bool()>? isEnabled;
 	/// The value that it sets, if it sets one.
@@ -42,6 +49,40 @@ struct RegisteredCommand {
 	bool? isOn() {
 		Function<JSONValue()>? value = self.value;
 		return value != null ? JSON.asBool(value()) : null;
+	}
+}
+
+/// A command that was started. It has ended when the command is done, with its error if it failed.
+public class CommandRun extends Run {
+	/// What the command answers. It's Null until the command is done.
+	public JSONValue answer { get; private set; } = JSONValue.Null;
+
+	CommandRun() {
+		super();
+	}
+
+	void give(JSONValue answer) {
+		self.answer = answer;
+	}
+
+	/// The run of a command that is done, and answers `answer`.
+	static CommandRun done(JSONValue answer) {
+		CommandRun run = CommandRun();
+		run.give(answer);
+		run.end();
+		return run;
+	}
+}
+
+/// A command whose work is in the background, and whether its result was used, which keeps it in the journal.
+class StartedCommand {
+	const Command command;
+	const string arguments;
+	bool isKept = false;
+
+	StartedCommand(Command command, string arguments) {
+		self.command = command;
+		self.arguments = arguments;
 	}
 }
 
@@ -76,6 +117,9 @@ struct LoggedCommand {
 /// A function that changes something says how to take it back, with `args.commands.record`. All that a command records, and all that the
 /// commands record that it runs itself, is one step of undo. When it throws, that is taken back at once.
 ///
+/// The function of a command runs on the thread of the window, so it can't wait. A command that reads a file, asks a server
+/// or takes long is registered with `registerBackground`, and gives its work to a `Background`.
+///
 /// While something is dragged, `preview` changes it again and again, `keepPreview` makes one step of it all, and
 /// `dropPreview` takes it back.
 public class Commands implements IUndoLog {
@@ -84,6 +128,8 @@ public class Commands implements IUndoLog {
 	public i64 listRevision { get; private set; } = 0;
 	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so. The UI sets it, for `press`.
 	public Function<void(Command, Function<void()>)>? askFirst = null;
+	/// Tells a person why a command failed that `press` has run. The UI sets it. Without it, the error is thrown.
+	public Function<void(Command, string)>? showError = null;
 	private const CommandHistory history;
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;
@@ -99,6 +145,10 @@ public class Commands implements IUndoLog {
 	private i64 depth = 0;
 	/// Whether the command that opened the run can't be undone, so that it may run others like it.
 	private bool destroys = false;
+	/// How many run numbers were given out.
+	private i64 numbered = 0;
+	/// How many commands work in the background now.
+	private i64 unfinished = 0;
 
 	/// Keeps the last `undoLimit` steps, and the last `journalLimit` entries of the journal.
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
@@ -111,7 +161,38 @@ public class Commands implements IUndoLog {
 	///
 	/// The command can run only while `isEnabled` gives true. `value` gives the value that a command sets, as a call of it has it.
 	public void register(Command command, Function<JSONValue(CommandArguments)> handler, Function<bool()>? isEnabled = null, Function<JSONValue()>? value = null) {
-		if (value == null && !(command.menu.isEmpty && command.shortcut.isEmpty)) {
+		self.add(RegisteredCommand(command, handler, null, isEnabled, value));
+	}
+
+	/// Adds a command that works in the background. `start` begins the work and returns its `Run`, as `Background.run` does,
+	/// and the command is done when that ends. The function that `Background.run` calls with the result is a part of the
+	/// command: what it records is the step of undo, and `args.answer` gives what the command answers.
+	///
+	/// ```btrc
+	/// import Library.Commands.{Command, Commands};
+	/// import Library.Core.Data.JSON;
+	/// import Library.Core.Reactive.Background;
+	///
+	/// void main() {
+	/// 	Commands commands = Commands();
+	/// 	Background<i64> sum = Background(0);
+	/// 	Command add = Command("sum.make", "Add Them", parameters = [CommandParameter("last", ParameterKind.Integer)]);
+	/// 	commands.registerBackground(add, (args) => {
+	/// 		i64 last = args.integer("last");
+	/// 		return sum.run(() => last * (last + 1) / 2, (made) => { args.answer(JSONValue.Int(made)); });
+	/// 	});
+	/// 	commands.execute("sum.make", {"last": JSONValue.Int(100)});
+	/// 	commands.waitForRuns();
+	/// 	Console.print(sum.value); // => 5050
+	/// }
+	/// ```
+	public void registerBackground(Command command, Function<Run(CommandArguments)> start, Function<bool()>? isEnabled = null) {
+		self.add(RegisteredCommand(command, null, start, isEnabled, null));
+	}
+
+	private void add(RegisteredCommand added) {
+		Command command = added.command;
+		if (added.value == null && !(command.menu.isEmpty && command.shortcut.isEmpty)) {
 			for parameter in command.parameters {
 				if (parameter.required) {
 					throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}', which a menu and a shortcut can't give");
@@ -119,7 +200,7 @@ public class Commands implements IUndoLog {
 			}
 		}
 		Map<string, RegisteredCommand> registered = self.registered.peek();
-		registered[command.name] = RegisteredCommand(command, handler, isEnabled, value);
+		registered[command.name] = added;
 		self.showList(registered);
 	}
 
@@ -174,7 +255,8 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Does what a click on a button or in a menu and a shortcut do: runs the command, or switches the value that it sets on or
-	/// off. False when it can't run now. Before a command that `needsConfirmation`, `askFirst` asks a person.
+	/// off. False when it can't run now. Before a command that `needsConfirmation`, `askFirst` asks a person. If the command
+	/// fails, also later in the background, `showError` tells the person.
 	public bool press(string name) {
 		RegisteredCommand found = self.registeredAs(name);
 		if (!found.canRun()) {
@@ -187,13 +269,35 @@ public class Commands implements IUndoLog {
 			askFirst(found.command, () => {
 				Commands? commands = @weak(self);
 				if (commands != null) {
-					commands.execute(name, arguments, confirmed = true);
+					commands.startFor(found.command, arguments, true);
 				}
 			});
 			return true;
 		}
-		self.execute(name, arguments);
+		self.startFor(found.command, arguments, false);
 		return true;
+	}
+
+	/// Runs a command for a person who waits for no answer, but hears of an error.
+	private void startFor(Command command, Map<string, JSONValue>? arguments, bool confirmed) {
+		Function<void(Command, string)>? showError = self.showError;
+		if (showError == null) {
+			self.start(command.name, arguments, confirmed).whenDone((ended) => {
+				if (ended.error != "" && !ended.isCanceled) {
+					throw StateError(ended.error);
+				}
+			});
+			return;
+		}
+		try {
+			self.start(command.name, arguments, confirmed).whenDone((ended) => {
+				if (ended.error != "" && !ended.isCanceled) {
+					showError(command, ended.error);
+				}
+			});
+		} catch (IError error) {
+			showError(command, error.message());
+		}
 	}
 
 	private RegisteredCommand registeredAs(string name) {
@@ -205,29 +309,153 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Runs a command and returns what it answers. Its arguments are checked first. Inside another command, it's a part of that
-	/// one.
+	/// one. A command that works in the background is only begun, and what this returns is Null: `start` says when it's done.
 	public JSONValue execute(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
+		return self.start(name, arguments, confirmed).answer;
+	}
+
+	/// Runs a command as `execute` does, and returns a run that ends when the command is done, with what it answers. Only one
+	/// that works in the background isn't done yet. What goes wrong before that work begins is thrown.
+	public CommandRun start(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
 		RegisteredCommand found = self.registeredAs(name);
 		Command command = found.command;
-		CommandArguments values = CommandArguments.check(command, arguments, self);
+		Function<JSONValue(CommandArguments)>? handler = found.handler;
+		CommandRun run = CommandRun();
+		CommandArguments values = CommandArguments.check(command, arguments, self, handler == null ? run : null);
 		if (!found.canRun()) {
 			throw StateError(f"'{name}' can't run now");
 		}
 		if (command.needsConfirmation && !confirmed) {
 			throw ConfirmationError(command);
 		}
-		if (self.running) {
-			return self.executeInside(found, values);
+		if (self.running && handler != null) {
+			return CommandRun.done(self.executeInside(command, handler, values));
 		}
 		string given = JSON.stringify(JSONValue.Object(values.values), sortKeys = true);
+		if (handler == null) {
+			self.startBackground(found, values, given, run);
+			return run;
+		}
 		UndoEntry entry = self.begin(command.name, command.label, command.destructive);
-		JSONValue result = JSONValue.Null;
 		try {
-			result = found.handler(values);
+			run.give(handler(values));
 		} catch (IError error) {
 			throw self.cancel(entry, error);
 		}
 		self.end();
+		self.keep(command, given, entry);
+		run.end();
+		return run;
+	}
+
+	/// Begins a command that works in the background. `run` ends when the work has ended and its result is used.
+	private void startBackground(RegisteredCommand each, CommandArguments values, string given, CommandRun run) {
+		Command command = each.command;
+		Function<Run(CommandArguments)>? starter = each.starter;
+		if (starter == null) {
+			return;
+		}
+		if (self.running) {
+			throw StateError(f"'{command.name}' works in the background, so it can't run inside another command");
+		}
+		UndoEntry entry = self.begin(command.name, command.label, command.destructive);
+		Run work = Run();
+		try {
+			work = starter(values);
+			if (work.isDone && work.error != "") {
+				throw StateError(work.error);
+			}
+			if (!work.isDone && !entry.steps.isEmpty) {
+				throw StateError(f"'{command.name}' isn't done yet: the function that gets the result records its steps");
+			}
+		} catch (IError error) {
+			throw self.cancel(entry, error);
+		}
+		self.end();
+		if (work.isDone) {
+			self.keep(command, given, entry);
+			run.end();
+			return;
+		}
+		// The work can last longer than the commands, so it doesn't keep them.
+		StartedCommand started = StartedCommand(command, given);
+		self.unfinished += 1;
+		work.wrap((change) => {
+			Commands? commands = @weak(self);
+			if (commands == null) {
+				throw StateError(f"the commands of '{started.command.name}' are gone");
+			}
+			commands.use(started, change);
+		});
+		work.whenDone((ended) => {
+			string error = ended.error;
+			Commands? commands = @weak(self);
+			if (commands != null) {
+				commands.unfinished -= 1;
+				if (error == "" && !started.isKept) {
+					try {
+						commands.use(started, () => {});
+					} catch (IError failed) {
+						error = failed.message();
+					}
+				}
+			}
+			run.end(error, ended.isCanceled);
+		});
+	}
+
+	/// Calls `change`, which uses the result of a command that worked in the background, as that command. A preview that is open
+	/// stays open.
+	private void use(StartedCommand started, Function<void()> change) {
+		Command command = started.command;
+		if (self.running || self.undoing) {
+			throw StateError(f"the result of '{command.name}' came while another command was running");
+		}
+		UndoEntry? open = self.open;
+		string? previewed = self.previewed;
+		i64 number = self.runNumber;
+		bool destroys = self.destroys;
+		self.open = null;
+		self.previewed = null;
+		try {
+			UndoEntry entry = self.begin(command.name, command.label, command.destructive);
+			try {
+				change();
+			} catch (IError error) {
+				throw self.cancel(entry, error);
+			}
+			self.end();
+			self.keep(command, started.arguments, entry);
+			started.isKept = true;
+		} finally {
+			if (open != null) {
+				self.open = open;
+				self.previewed = previewed;
+				self.runNumber = number;
+				self.destroys = destroys;
+			}
+		}
+	}
+
+	/// Waits until every command that works in the background is done, but not longer than `nanos`, and returns whether they
+	/// are. A program calls it before it ends, so that a file is saved. `UiSession.close` and `CommandLine.run` do.
+	public bool waitForRuns(i64 nanos = I64_MAX) {
+		if (self.running || self.undoing) {
+			throw StateError("a command can't wait for those that work in the background");
+		}
+		i64 end = Math.satAdd(Clock.monotonicNanos(), nanos);
+		while (self.unfinished > 0) {
+			i64 left = end - Clock.monotonicNanos();
+			if (left <= 0) {
+				return false;
+			}
+			MainThread.waitForValues(Math.min(left, RUN_WAIT_NANOS));
+		}
+		return true;
+	}
+
+	/// Keeps what a command did: its line in the journal and its step of undo.
+	private void keep(Command command, string given, UndoEntry entry) {
 		self.journal.add(command.destructive ? JournalKind.Destroy : JournalKind.Run, command.name, given);
 		self.revision += 1;
 		if (command.destructive) {
@@ -235,12 +463,10 @@ public class Commands implements IUndoLog {
 		} else if (!entry.steps.isEmpty) {
 			self.history.add(entry);
 		}
-		return result;
 	}
 
-	private JSONValue executeInside(RegisteredCommand each, CommandArguments values) {
+	private JSONValue executeInside(Command command, Function<JSONValue(CommandArguments)> handler, CommandArguments values) {
 		UndoEntry entry = self.openRun();
-		Command command = each.command;
 		if (command.destructive && !self.destroys) {
 			throw StateError(f"'{command.name}' can't be undone, so it can't run inside something that can");
 		}
@@ -249,7 +475,7 @@ public class Commands implements IUndoLog {
 		LoggedCommand? line = log != null ? LoggedCommand(command.name, JSON.stringify(JSONValue.Object(values.values), sortKeys = true)) : null;
 		self.depth += 1;
 		try {
-			JSONValue result = each.handler(values);
+			JSONValue result = handler(values);
 			if (log != null && line != null) {
 				log.push(line);
 			}
@@ -454,7 +680,8 @@ public class Commands implements IUndoLog {
 		self.open = entry;
 		self.destroys = destroys;
 		self.depth = 0;
-		self.runNumber += 1;
+		self.numbered += 1;
+		self.runNumber = self.numbered;
 		self.running = true;
 		return entry;
 	}

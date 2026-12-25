@@ -15,9 +15,9 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
+from . import captures, elements, layout, ownership, promises, workgroups
 from .intervals import branch_value, check_range_override, constant
-from .flow_analysis import ends, every, marked, steps, within
+from .flow_analysis import ends, every, marked, member, returns, steps, within
 from .inference import Core
 from .loader import TYPE
 from .reader import Parameter
@@ -45,7 +45,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
-        effects.check_handles(checker, declaration)
+        promises.check_handles(checker, declaration)
     for n in every(declaration):
         if (st := checker.language.setters.get(n.feature.name)) is not None and not any(
                 p.takes == "Function" for p in st.parameters):
@@ -190,14 +190,12 @@ def check_exhaustive(checker: Checker, body) -> None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm
                 continue
-            labels = [value for parameter, value in zip(arm.feature.parameters, arm.values)
-                      if parameter.has("matches") and parameter.takes == "code"]
-            for label in [each for value in labels for each in (value if isinstance(value, list) else [value])] or [arm]:
+            labels = [each for parameter, value in zip(arm.feature.parameters, arm.values) if parameter.has("matches")
+                      and parameter.takes == "code" for each in (value if isinstance(value, list) else [value])]
+            for label in labels:
                 if variants is not None:
-                    vparam = marked(label, "memberOf")
-                    if vparam is None:
+                    if (name := member(label)) is None:
                         raise CheckError(label.word, "E0135", f"expected a variant of '{scrut_type.word}'")
-                    name = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
                     if name in seen_vars:
                         raise CheckError(label.word, "E0135", f"duplicate '{scrut_type.word}.{name}'")
                     seen_vars.add(name)
@@ -229,14 +227,6 @@ def check_exhaustive(checker: Checker, body) -> None:
                                  f"default branch is unreachable: all values of {scrut_type.word} are handled")
         if wildcard is None and checker.language.unreachable is not None:
             marked(node, "matches", "code").append(Core(checker.language.unreachable, [], node.word))
-
-
-def returns(core: Core) -> bool:
-    """Whether a node always leaves the function normally (excluding error raises)."""
-    annotation = core.feature.annotation("terminates")
-    err = core.feature.language.error_effect
-    return annotation is not None and not annotation.values and not annotation.named and not (
-        err and err in core.feature.effects)
 
 
 def default_parameters(checker: Checker, declaration: Core, own: dict | None = None, word: Word | None = None) -> None:
@@ -328,7 +318,7 @@ def keeps(checker: Checker, word: Word, own: tuple, base: tuple) -> None:
     """Checks that a method promises what the one that it replaces does. Each has the type that declares it first."""
     checker.replaced.append((base, own))
     both = word, own[1], base[1], base[0].word
-    effects.check_override(checker.language, *both)
+    promises.check_override(checker.language, *both)
     ownership.check_override(checker.language, *both)
     check_range_override(*both)
 

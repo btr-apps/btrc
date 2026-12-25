@@ -74,9 +74,9 @@ void platformClipboardClear(string? boardName) {
 
 /// What AppKit asks and calls for a menu item. Whoever keeps it closes it.
 struct MenuTarget {
-	const UiMenuItemTarget target;
+	const UIMenuItemTarget target;
 
-	@noThrow MenuTarget(@closes UiMenuItemTarget target) {
+	@noThrow MenuTarget(@closes UIMenuItemTarget target) {
 		self.target = target;
 	}
 }
@@ -125,7 +125,7 @@ class PlatformMenuItems {
 		Function<void(string)>? cb = self.invokeCb;
 		Function<(bool, bool)(string)>? stateOf = self.stateOf;
 		// AppKit asks before it shows the item, and before it takes the item's keys.
-		MenuTarget chosen = MenuTarget(UiMenuItemTarget((u64 _sender) => {
+		MenuTarget chosen = MenuTarget(UIMenuItemTarget((u64 _sender) => {
 			try {
 				if (cb != null) {
 					cb(id);
@@ -173,13 +173,12 @@ class PlatformMenuItems {
 
 /// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuItemTarget`.
 class PlatformMenuPeer {
-	const bool isNative = true;
 	NSMenu nativeMenu;
 	Function<void(string)>? invokeCb;
 	Function<(bool, bool)(string)>? stateOf;
 	/// What runs before the menu opens, to give it other items.
 	Function<void()>? onUpdate = null;
-	private const UiMenuOpening opening;
+	private const UIMenuOpening opening;
 	PlatformMenuItems shown;
 	bool isClosed = false;
 
@@ -195,7 +194,7 @@ class PlatformMenuPeer {
 		self.invokeCb = onInvoke;
 		self.stateOf = stateOf;
 		self.shown = PlatformMenuItems(null, null);
-		self.opening = UiMenuOpening((u64 _menu) => {
+		self.opening = UIMenuOpening((u64 _menu) => {
 			try {
 				@weak(self)?.needsUpdate();
 			} catch (IError ignored) {}
@@ -306,9 +305,9 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 		}
 	}
 	if (!initialDir.isEmpty) {
-		NSURL? dirUrl = NSURL_fileURLWithPath(makeAppKitString(initialDir));
-		if (dirUrl != null) {
-			NSSavePanel_setDirectoryURL(panel, dirUrl);
+		NSURL? dirURL = NSURL_fileURLWithPath(makeAppKitString(initialDir));
+		if (dirURL != null) {
+			NSSavePanel_setDirectoryURL(panel, dirURL);
 		}
 	}
 }
@@ -343,7 +342,7 @@ class PanelQuestion {
 	const bool opens;
 	private Function<void(Vector<string>)>? answer;
 	/// AppKit keeps a copy of the block, which does nothing any more once this is closed.
-	private UiPanelAnswer? block = null;
+	private UIPanelAnswer? block = null;
 
 	PanelQuestion(NSSavePanel panel, bool opens, Function<void(Vector<string>)> answer) {
 		self.panel = panel;
@@ -354,7 +353,7 @@ class PanelQuestion {
 	/// Shows the panel and returns: as a sheet of the front window, or by itself if there is none. The block keeps this until
 	/// the user answers.
 	void ask() {
-		UiPanelAnswer block = UiPanelAnswer((i64 response) => {
+		UIPanelAnswer block = UIPanelAnswer((i64 response) => {
 			try {
 				self.end(response == MODAL_RESPONSE_OK);
 			} catch (IError ignored) {}
@@ -372,7 +371,7 @@ class PanelQuestion {
 	void end(bool accepted) {
 		Function<void(Vector<string>)>? answer = self.answer;
 		self.answer = null;
-		UiPanelAnswer? block = self.block;
+		UIPanelAnswer? block = self.block;
 		self.block = null;
 		Vector<string> paths = accepted ? self.paths() : Vector<string>();
 		block?.close();
@@ -430,7 +429,6 @@ void platformAskSave(string title, Vector<string> allowedExtensions, string defa
 
 /// Live macOS `NSStatusBar` / `NSStatusItem` peer (`@closes`, removing item on close).
 class PlatformTrayPeer {
-	const bool isNative = true;
 	NSStatusBar? statusBar;
 	NSStatusItem? item;
 	bool isClosed = false;
