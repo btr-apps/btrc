@@ -11,7 +11,7 @@ import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.LinuxChannels;
 import Library.Audio.Devices.LinuxPriorities;
 import Library.Audio.Devices.Linux.RawAlsa;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, AtomicSlot};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
 
@@ -105,7 +105,7 @@ class AlsaDevices {
 
 	AlsaDevices() {}
 
-	/// Opens the devices of `request`. When it throws, `close` closes the ones that are open.
+	/// Opens the devices of `request`.
 	void open(DeviceRequest request) {
 		f64 rate = request.sampleRate;
 		i64 frames = request.bufferFrames > 0 ? request.bufferFrames : i64(rate) / ALSA_USUAL_BLOCKS_PER_SECOND;
@@ -144,51 +144,44 @@ class AlsaDevices {
 		self.bufferFrames = plays.bufferFrames;
 	}
 
-	/// Closes the PCMs. The thread that used them must have ended.
+	/// Lets go of the PCMs, which close once no thread uses them.
 	@noThrow void close() {
-		AlsaPcm? output = self.output;
-		AlsaPcm? input = self.input;
 		self.output = null;
 		self.input = null;
-		if (output != null) {
-			output.close();
-		}
-		if (input != null) {
-			input.close();
-		}
 	}
 }
 
-/// What the worker thread works on from a start to the next stop.
-class AlsaPump {
-	const AlsaPcm? output;
-	const AlsaPcm? input;
-	const DeviceFormat format;
-	const i64 bufferFrames;
-	const DeviceCallback callback;
-	/// What a short write left over.
-	const MemoryRange<u8> unsent;
-	const LinuxPriorities priorities = LinuxPriorities();
-	const LinuxAudioClock clock = LinuxAudioClock();
-	const Atomic<bool> running = Atomic<bool>(true);
+/// What the thread of a stream and the one that starts and stops it tell each other.
+struct AlsaRun {
+	const Atomic<bool> isWanted = Atomic<bool>(true);
 	const Atomic<bool> hasBegun = Atomic<bool>(false);
 	const Atomic<bool> hasPriority = Atomic<bool>(false);
-	/// Set once the device is gone. The stream has it too.
-	const Atomic<bool> isGone;
 
-	AlsaPump(AlsaDevices devices, DeviceCallback callback, Atomic<bool> isGone) {
-		self.output = devices.output;
-		self.input = devices.input;
-		self.format = devices.format;
-		self.bufferFrames = devices.bufferFrames;
+	AlsaRun() {}
+}
+
+/// Drives a device. The thread of the stream makes it and has it alone.
+class AlsaPump {
+	private const AlsaPcm? output;
+	private const AlsaPcm? input;
+	private const DeviceFormat format;
+	private const i64 bufferFrames;
+	private const DeviceCallback callback;
+	private const AlsaRun wish;
+	private const LinuxAudioClock clock = LinuxAudioClock();
+
+	@noThrow AlsaPump(AlsaPcm? output, AlsaPcm? input, DeviceFormat format, i64 bufferFrames, DeviceCallback callback, AlsaRun wish) {
+		self.output = output;
+		self.input = input;
+		self.format = format;
+		self.bufferFrames = bufferFrames;
 		self.callback = callback;
-		self.unsent = MemoryRange.allocate<u8>(devices.format.bufferFrames * devices.format.outputChannels * 4);
-		self.isGone = isGone;
+		self.wish = wish;
 	}
 
 	/// Starts the PCMs, or starts them again. A duplex stream first queues silence, so that the output has something to
 	/// play while the first block is recorded.
-	@send private bool begin() {
+	private bool begin() {
 		DeviceCallback callback = self.callback;
 		AlsaPcm? output = self.output;
 		AlsaPcm? input = self.input;
@@ -220,25 +213,24 @@ class AlsaPump {
 	}
 
 	/// Counts a gap and starts again, or returns `false` when the device is gone.
-	@send private bool recover(AlsaPcm pcm, i64 error) {
+	private bool recover(AlsaPcm pcm, i64 error) {
 		self.callback.miss();
 		return snd_pcm_recover(pcm, i32(error), 1) >= 0 && self.begin();
 	}
 
 	/// How long the frames take that `pcm` holds, in nanoseconds, and `more` frames.
-	@send private i64 lengthOf(AlsaPcm pcm, i64 more) {
+	private i64 lengthOf(AlsaPcm pcm, i64 more) {
 		var (status, held) = snd_pcm_delay(pcm);
 		return i64(f64((status < 0 ? 0 : Math.max(held, 0)) + more) * 1000000000.0 / self.format.sampleRate);
 	}
 
 	/// Queues the first `frames` frames of `samples`. It returns a negative error when ALSA does.
-	@send private i64 write(AlsaPcm pcm, MemoryRange<u8> samples, i64 frames) {
+	private i64 write(AlsaPcm pcm, MemoryRange<u8> samples, i64 frames) {
 		i64 stride = self.format.outputChannels * 4;
 		i64 done = snd_pcm_writei(pcm, samples, u64(frames));
 		// A signal can cut a write short.
-		while (done >= 0 && done < frames && self.running.get(MemoryOrder.Acquire)) {
-			self.unsent.tryCopyRange(0, samples, done * stride, (frames - done) * stride);
-			i64 more = snd_pcm_writei(pcm, self.unsent, u64(frames - done));
+		while (done >= 0 && done < frames && self.wish.isWanted.get(MemoryOrder.Acquire)) {
+			i64 more = snd_pcm_writei(pcm, samples.subrange(done * stride, (frames - done) * stride), u64(frames - done));
 			if (more < 0) {
 				return more;
 			}
@@ -247,13 +239,8 @@ class AlsaPump {
 		return done;
 	}
 
-	/// Now, by the clock that the blocks are timed with.
-	@realtime @send @noThrow private i64 nanoseconds() {
-		return self.clock.nanoseconds();
-	}
-
 	/// Handles one block, or returns `false` when the device is gone.
-	@send private bool runBlock() {
+	private bool runBlock() {
 		DeviceCallback callback = self.callback;
 		AlsaPcm? output = self.output;
 		AlsaPcm? input = self.input;
@@ -265,11 +252,11 @@ class AlsaPump {
 		if (ready < 0) {
 			return self.recover(paced, i64(ready));
 		}
-		if (ready == 0 || !self.running.get(MemoryOrder.Acquire)) {
+		if (ready == 0 || !self.wish.isWanted.get(MemoryOrder.Acquire)) {
 			return true;
 		}
 		i64 frames = self.format.bufferFrames;
-		i64 now = self.nanoseconds();
+		i64 now = self.clock.nanoseconds();
 		i64 inputTime = 0;
 		if (input != null) {
 			i64 read = snd_pcm_readi(input, callback.inputBytes, u64(frames));
@@ -277,7 +264,7 @@ class AlsaPump {
 				return self.recover(input, read);
 			}
 			frames = read;
-			now = self.nanoseconds();
+			now = self.clock.nanoseconds();
 			inputTime = now - self.lengthOf(input, read);
 		}
 		i64 outputTime = output == null ? 0 : now + self.lengthOf(output, 0);
@@ -291,35 +278,53 @@ class AlsaPump {
 		return true;
 	}
 
-	/// Body of the worker thread.
-	@send @noThrow void run() {
-		self.hasPriority.set(self.priorities.raise(), MemoryOrder.Release);
-		self.hasBegun.set(true, MemoryOrder.Release);
-		bool alive = false;
+	/// Moves blocks until the stream is stopped, or returns `false` when the device is gone.
+	private bool runBlocks() {
+		bool alive = self.begin();
+		while (alive && self.wish.isWanted.get(MemoryOrder.Acquire)) {
+			alive = self.runBlock();
+		}
+		AlsaPcm? output = self.output;
+		if (output != null) {
+			snd_pcm_drop(output);
+		}
+		AlsaPcm? input = self.input;
+		if (input != null) {
+			snd_pcm_drop(input);
+		}
+		return alive;
+	}
+
+	/// Does the same, and an error means that the device is gone as well.
+	@noThrow bool run() {
 		try {
-			alive = self.begin();
-			while (alive && self.running.get(MemoryOrder.Acquire)) {
-				alive = self.runBlock();
-			}
-			AlsaPcm? output = self.output;
-			if (output != null) {
-				snd_pcm_drop(output);
-			}
-			AlsaPcm? input = self.input;
-			if (input != null) {
-				snd_pcm_drop(input);
-			}
-		} catch (IError closed) {}
-		if (!alive) {
-			self.isGone.set(true, MemoryOrder.Release);
+			return self.runBlocks();
+		} catch (IError closed) {
+			return false;
 		}
 	}
 }
 
+/// Body of a stream's thread. It takes the callback out of `slot` and puts it back at the end, also when the device is gone.
+@noThrow void runAlsa(AlsaPcm? output, AlsaPcm? input, DeviceFormat format, i64 bufferFrames, AtomicSlot<DeviceCallback> slot, AlsaRun wish, Atomic<bool> isGone) {
+	wish.hasPriority.set(runBeforeOthers(), MemoryOrder.Release);
+	wish.hasBegun.set(true, MemoryOrder.Release);
+	DeviceCallback? callback = slot.tryTake();
+	if (callback == null) {
+		return;
+	}
+	if (!AlsaPump(output, input, format, bufferFrames, callback, wish).run()) {
+		isGone.set(true, MemoryOrder.Release);
+	}
+	slot.tryPut(callback);
+}
+
 /// An open sound card and the worker thread that drives it.
 class AlsaStream extends DeviceStream {
-	AlsaDevices devices;
-	AlsaPump? pump = null;
+	const AlsaDevices devices;
+	/// The callback, while the thread doesn't run.
+	const AtomicSlot<DeviceCallback> callback = AtomicSlot<DeviceCallback>();
+	AlsaRun wish = AlsaRun();
 	VoidTask? worker = null;
 
 	AlsaStream(AlsaDevices devices) {
@@ -331,38 +336,38 @@ class AlsaStream extends DeviceStream {
 		self.dispose();
 	}
 
-	public override void start(DeviceCallback callback) {
-		AlsaPump driven = AlsaPump(self.devices, callback, self.gone);
-		self.pump = driven;
+	public override void start(@exclusive DeviceCallback callback) {
+		AlsaPcm? output = self.devices.output;
+		AlsaPcm? input = self.devices.input;
+		DeviceFormat format = self.format;
+		i64 bufferFrames = self.devices.bufferFrames;
+		AtomicSlot<DeviceCallback> slot = self.callback;
+		Atomic<bool> isGone = self.gone;
+		slot.tryPut(callback);
+		AlsaRun wish = AlsaRun();
+		self.wish = wish;
 		self.worker = spawn(() => {
-			driven.run();
+			runAlsa(output, input, format, bufferFrames, slot, wish, isGone);
 		});
-		while (!driven.hasBegun.get(MemoryOrder.Acquire)) {
+		while (!wish.hasBegun.get(MemoryOrder.Acquire)) {
 			Clock.sleepMillis(1);
 		}
-		self.urgent.set(driven.hasPriority.get(MemoryOrder.Acquire), MemoryOrder.Release);
+		self.urgent.set(wish.hasPriority.get(MemoryOrder.Acquire), MemoryOrder.Release);
 	}
 
-	@noThrow private void joinWorker() {
-		AlsaPump? driven = self.pump;
-		if (driven != null) {
-			driven.running.set(false, MemoryOrder.Release);
-		}
+	@exclusive @noThrow public override DeviceCallback? stop() {
+		self.wish.isWanted.set(false, MemoryOrder.Release);
 		VoidTask? ending = self.worker;
-		self.pump = null;
 		self.worker = null;
 		try {
 			ending?.join();
 		} catch (IError deviceLost) {}
-	}
-
-	public override void stop() {
-		self.joinWorker();
+		return self.callback.tryTake();
 	}
 
 	/// The worker holds the cards until it ends.
 	@noThrow private void dispose() {
-		self.joinWorker();
+		self.stop();
 		self.devices.close();
 	}
 
@@ -401,9 +406,8 @@ public class AlsaBackend implements IAudioDeviceBackend {
 
 	/// What one direction of the PCM `id` offers, or `null` when another stream has it now.
 	private static AudioDeviceChannels? probe(string id, bool isInput) {
-		AlsaPcm? pcm = null;
 		try {
-			pcm = snd_pcm_open(id, isInput ? i32(SND_PCM_STREAM_CAPTURE()) : i32(SND_PCM_STREAM_PLAYBACK()), i32(SND_PCM_NONBLOCK()));
+			AlsaPcm? pcm = snd_pcm_open(id, isInput ? i32(SND_PCM_STREAM_CAPTURE()) : i32(SND_PCM_STREAM_PLAYBACK()), i32(SND_PCM_NONBLOCK()));
 			AlsaHwParams? hw = snd_pcm_hw_params_malloc();
 			if (pcm == null || hw == null) {
 				return null;
@@ -425,10 +429,6 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			return AudioDeviceChannels(AudioDeviceChannels.numbered(i64(channels)), rates, f64(rate), usual, shortest, longest, id == alsaDefault(), AlsaBackend.positions(pcm, hw, i64(channels)));
 		} catch (IError unavailable) {
 			return null;
-		} finally {
-			if (pcm != null) {
-				pcm.close();
-			}
 		}
 	}
 
@@ -526,7 +526,7 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			throw AudioUnsupportedError("ALSA's default device may be shared with other programs, so an exclusive stream needs one of the cards");
 		}
 		if (!channels.offers(sampleRate)) {
-			throw DeviceRequest.wrongRate(device, channels, sampleRate);
+			throw DeviceRequest.wrongRate(device.name, channels.rateList, sampleRate);
 		}
 	}
 
@@ -543,10 +543,8 @@ public class AlsaBackend implements IAudioDeviceBackend {
 		try {
 			devices.open(request);
 		} catch (AudioUnsupportedError e) {
-			devices.close();
 			throw e;
 		} catch (IError e) {
-			devices.close();
 			AudioDevice? device = request.output || request.input;
 			throw StateError(f"ALSA can't open the audio device '{device == null ? "" : device.name}': {e.message()}");
 		}

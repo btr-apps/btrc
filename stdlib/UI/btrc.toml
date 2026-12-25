@@ -118,9 +118,9 @@ symbols = [
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
 	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
-	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.setAutoenablesItems:", "NSMenu.setDelegate:", "NSMenu.performActionForItemAtIndex:",
+	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.update", "NSMenu.setDelegate:", "NSMenu.performActionForItemAtIndex:",
 	"NSMenuItem.alloc", "NSMenuItem.initWithTitle:action:keyEquivalent:", "NSMenuItem.separatorItem",
-	"NSMenuItem.isSeparatorItem", "NSMenuItem.setTarget:", "NSMenuItem.setAction:", "NSMenuItem.setEnabled:",
+	"NSMenuItem.isSeparatorItem", "NSMenuItem.setTarget:", "NSMenuItem.setAction:",
 	"NSMenuItem.setState:", "NSMenuItem.setSubmenu:", "NSMenuItem.setKeyEquivalentModifierMask:",
 	"NSOpenPanel.openPanel", "NSOpenPanel.setCanChooseFiles:", "NSOpenPanel.canChooseFiles",
 	"NSOpenPanel.setCanChooseDirectories:", "NSOpenPanel.canChooseDirectories",
@@ -155,7 +155,7 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }
 "NSControl.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
 "NSControl.sendAction:to:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
-"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
+"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UiMenuItemTarget" } }
 "NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UiMenuOpening" } }
@@ -235,7 +235,24 @@ c-result = "void"
 result = "void"
 params = [{ name = "response", c-type = "long", type = "i64" }]
 
-# AppKit calls it on the main thread before a menu opens. The program's own functions say there what its commands can do.
+# AppKit calls both on the main thread. It asks whether an item can be chosen before it shows the item, and before it takes
+# the item's keys. The program's own functions answer that.
+[[native.bindings.delegates]]
+name = "UiMenuItemTarget"
+objc-name = "BtrcUiMenuItemTarget"
+thread = "caller"
+super = "NSObject"
+protocols = ["NSMenuItemValidation"]
+methods = [
+	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "sender", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onValidate", selector = "validateMenuItem:", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:@", params = [
+		{ name = "item", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# AppKit calls it on the main thread before a menu opens. The menu bar shows new commands then.
 [[native.bindings.delegates]]
 name = "UiMenuOpening"
 objc-name = "BtrcUiMenuOpening"

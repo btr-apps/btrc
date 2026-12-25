@@ -1,6 +1,6 @@
 //! AppKitServices: live macOS AppKit implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
 //!
-//! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiActionTarget`,
+//! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiMenuItemTarget`,
 //! `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/`NSStatusItem` with zero native C/ObjC shims.
 
 import Library.UI.Backends.AppKitControls;
@@ -72,24 +72,31 @@ void platformClipboardClear(string? boardName) {
 	}
 }
 
-/// Where an item with an id is in its menu.
-struct MenuPlace {
-	i64 index;
-	bool enabled;
+/// What AppKit asks and calls for a menu item. Whoever keeps it closes it.
+struct MenuTarget {
+	const UiMenuItemTarget target;
+
+	@noThrow MenuTarget(@closes UiMenuItemTarget target) {
+		self.target = target;
+	}
 }
 
 /// The native items for a menu. They are made before the menu shows them, and those that no menu shows any more, or
 /// never did, do nothing when they are chosen.
 class PlatformMenuItems {
 	Function<void(string)>? invokeCb;
+	/// Whether an item can be chosen now, and whether it has a mark.
+	Function<(bool, bool)(string)>? stateOf;
 	Vector<NSMenuItem> objs;
-	Map<string, MenuPlace> places;
-	Vector<ActionTarget> targets = [];
+	/// Where an item with an id is in its menu.
+	Map<string, i64> places;
+	Vector<MenuTarget> targets = [];
 
-	PlatformMenuItems(Function<void(string)>? onInvoke) {
+	PlatformMenuItems(Function<void(string)>? onInvoke, Function<(bool, bool)(string)>? stateOf) {
 		self.invokeCb = onInvoke;
+		self.stateOf = stateOf;
 		self.objs = Vector<NSMenuItem>();
-		self.places = Map<string, MenuPlace>();
+		self.places = Map<string, i64>();
 	}
 
 	void addSeparator() {
@@ -116,24 +123,36 @@ class PlatformMenuItems {
 			return;
 		}
 		Function<void(string)>? cb = self.invokeCb;
-		ActionTarget chosen = ActionTarget(UiActionTarget((u64 _sender) => {
+		Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		// AppKit asks before it shows the item, and before it takes the item's keys.
+		MenuTarget chosen = MenuTarget(UiMenuItemTarget((u64 _sender) => {
 			try {
 				if (cb != null) {
 					cb(id);
 				}
 			} catch (IError ignored) {}
+		}, (u64 _item) => {
+			try {
+				if (stateOf != null) {
+					var (canRun, isOn) = stateOf(id);
+					NSMenuItem_setState(item, isOn ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
+					return canRun;
+				}
+			} catch (IError ignored) {}
+			return false;
 		}));
 		self.targets.push(chosen);
 		NSMenuItem_setTarget(item, chosen.target);
 		NSMenuItem_setAction(item, actionSelector());
 		if (!id.isEmpty) {
-			self.places[id] = MenuPlace(self.objs.length, true);
+			self.places[id] = self.objs.length;
 		}
 		self.objs.push(item);
 	}
 
 	@noThrow void letGo() {
 		self.invokeCb = null;
+		self.stateOf = null;
 		try {
 			for item in self.objs {
 				NSMenuItem_setTarget(item, null);
@@ -152,54 +171,43 @@ class PlatformMenuItems {
 	}
 }
 
-/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiActionTarget`.
+/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuItemTarget`.
 class PlatformMenuPeer {
 	const bool isNative = true;
 	NSMenu nativeMenu;
 	Function<void(string)>? invokeCb;
-	/// What runs before the menu opens.
-	Function<void()>? onOpen = null;
+	Function<(bool, bool)(string)>? stateOf;
+	/// What runs before the menu opens, to give it other items.
+	Function<void()>? onUpdate = null;
 	private const UiMenuOpening opening;
 	PlatformMenuItems shown;
 	bool isClosed = false;
 
-	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
+	/// `onInvoke` runs what a person chooses. `stateOf` says whether an item can be chosen now, and whether it has a mark.
+	PlatformMenuPeer(string title, Function<void(string)> onInvoke, Function<(bool, bool)(string)> stateOf) {
 		ensureAppKitApplication();
 		NSMenu? made = NSMenu_alloc();
 		NSMenu? created = made != null ? NSMenu_initWithTitle(made, makeAppKitString(title)) : null;
 		if (created == null) {
 			throw PlatformError("NSMenu.initWithTitle:", -1);
 		}
-		NSMenu_setAutoenablesItems(created, false);
 		self.nativeMenu = created;
 		self.invokeCb = onInvoke;
-		self.shown = PlatformMenuItems(null);
+		self.stateOf = stateOf;
+		self.shown = PlatformMenuItems(null, null);
 		self.opening = UiMenuOpening((u64 _menu) => {
 			try {
-				@weak(self)?.willOpen();
+				@weak(self)?.needsUpdate();
 			} catch (IError ignored) {}
 		});
 		NSMenu_setDelegate(created, self.opening);
 	}
 
-	/// AppKit asks for this before the menu opens, and when it looks for the item of a shortcut.
-	private void willOpen() {
-		Function<void()>? onOpen = self.onOpen;
-		if (!self.isClosed && onOpen != null) {
-			onOpen();
+	private void needsUpdate() {
+		Function<void()>? onUpdate = self.onUpdate;
+		if (!self.isClosed && onUpdate != null) {
+			onUpdate();
 		}
-	}
-
-	/// Shows whether the item `id` can be chosen, and whether it has a mark.
-	void setState(string id, bool enabled, bool isOn) {
-		MenuPlace? place = self.isClosed ? null : self.shown.places[id];
-		if (place == null) {
-			return;
-		}
-		NSMenuItem item = self.shown.objs[place.index];
-		NSMenuItem_setEnabled(item, enabled);
-		NSMenuItem_setState(item, isOn ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
-		self.shown.places[id] = MenuPlace(place.index, enabled);
 	}
 
 	i64 nativeItemCount { get => self.isClosed ? 0 : NSMenu_numberOfItems(self.nativeMenu); }
@@ -208,7 +216,7 @@ class PlatformMenuPeer {
 
 	/// Items for this menu, with none in them yet.
 	PlatformMenuItems newItems() {
-		return PlatformMenuItems(self.invokeCb);
+		return PlatformMenuItems(self.invokeCb, self.stateOf);
 	}
 
 	/// Shows `items` in place of the ones that are in the menu.
@@ -234,11 +242,12 @@ class PlatformMenuPeer {
 	}
 
 	bool triggerNativeItem(string id) {
-		MenuPlace? place = self.isClosed ? null : self.shown.places[id];
-		if (place == null || !place.enabled) {
+		i64? place = self.isClosed ? null : self.shown.places[id];
+		if (place == null) {
 			return false;
 		}
-		NSMenu_performActionForItemAtIndex(self.nativeMenu, place.index);
+		NSMenu_update(self.nativeMenu);
+		NSMenu_performActionForItemAtIndex(self.nativeMenu, place);
 		return true;
 	}
 
@@ -255,7 +264,8 @@ class PlatformMenuPeer {
 		}
 		self.isClosed = true;
 		self.invokeCb = null;
-		self.onOpen = null;
+		self.stateOf = null;
+		self.onUpdate = null;
 		// An `NSMenu` holds its delegate weakly, so that one can end first.
 		self.opening.close();
 		self.shown.letGo();

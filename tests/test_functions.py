@@ -91,6 +91,24 @@ class FunctionTypesAndLambdas(FunctionCase):
             corpus="Gallery",
         )
 
+    def test_an_arrow_lambda_gives_an_optional_what_a_return_statement_gives_it(self):
+        self.prints(
+            ["0", "5", "null"],
+            "Function<Vector<i64>?()> list = () => [];",
+            "var made = list();",
+            "if (made != null) { Console.print(made.length); }",
+            "Function<Function<i64(i64)>?()> next = () => (x) => x + 1;",
+            "var add = next();",
+            "if (add != null) { Console.print(add(4)); }",
+            "Function<Vector<i64>?()> none = () => null;",
+            'Console.print(none() == null ? "null" : "a list");',
+            corpus="Gallery",
+        )
+        self.reports("Program.btrc:2:45: error E0103: expected string, found a number",
+                     "Function<Vector<string>?()> names = () => [1];", corpus="Gallery")
+        self.reports("Program.btrc:2:40: error E0103: expected Vector<i64>?, found a closure",
+                     "Function<Vector<i64>?()> list = () => (i64 x) => x;", corpus="Gallery")
+
 
 class FunctionValues(FunctionCase):
     def test_top_level_static_enum_bound_field_and_property_callables(self):

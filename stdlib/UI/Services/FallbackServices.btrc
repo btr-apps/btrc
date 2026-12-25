@@ -16,12 +16,10 @@ void platformClipboardClear(string? boardName) {}
 class PlatformMenuItems {
 	Vector<string> ids;
 	Vector<bool> isSep;
-	Map<string, bool> enabledMap;
 
 	PlatformMenuItems() {
 		self.ids = Vector<string>();
 		self.isSep = Vector<bool>();
-		self.enabledMap = Map<string, bool>();
 	}
 
 	void addSeparator() {
@@ -32,23 +30,20 @@ class PlatformMenuItems {
 	void addItem(string id, string label, string shortcut, PlatformMenuPeer? submenu) {
 		self.ids.push(id);
 		self.isSep.push(false);
-		if (submenu == null && !id.isEmpty) {
-			self.enabledMap[id] = true;
-		}
 	}
 }
 
-/// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
+/// Portable non-macOS menu peer tracking separators and action callbacks.
 class PlatformMenuPeer {
 	const bool isNative = false;
 	string title;
 	Function<void(string)>? invokeCb;
 	/// What runs before the menu opens, which only a system's menu does.
-	Function<void()>? onOpen = null;
+	Function<void()>? onUpdate = null;
 	PlatformMenuItems shown;
 	bool closedFlag = false;
 
-	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
+	PlatformMenuPeer(string title, Function<void(string)> onInvoke, Function<(bool, bool)(string)> _stateOf) {
 		self.title = title;
 		self.invokeCb = onInvoke;
 		self.shown = PlatformMenuItems();
@@ -65,19 +60,12 @@ class PlatformMenuPeer {
 		self.shown = items;
 	}
 
-	/// Notes whether the item `id` can be chosen.
-	void setState(string id, bool enabled, bool _isOn) {
-		if (self.shown.enabledMap.has(id)) {
-			self.shown.enabledMap[id] = enabled;
-		}
-	}
-
 	bool isSeparatorAt(i64 index) {
 		return index >= 0 && index < self.shown.isSep.length && self.shown.isSep[index];
 	}
 
 	bool triggerNativeItem(string id) {
-		if (self.closedFlag || self.shown.enabledMap[id] != true) {
+		if (self.closedFlag || id.isEmpty || !self.shown.ids.contains(id)) {
 			return false;
 		}
 		Function<void(string)>? cb = self.invokeCb;
@@ -92,7 +80,7 @@ class PlatformMenuPeer {
 	@closes @noThrow void close() {
 		self.closedFlag = true;
 		self.invokeCb = null;
-		self.onOpen = null;
+		self.onUpdate = null;
 	}
 }
 

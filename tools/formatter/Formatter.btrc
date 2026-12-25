@@ -1,0 +1,101 @@
+//! Formatter: formats one source text after another.
+
+import Library.Core.Text.UTF8;
+import Formatter.Grammar;
+import Formatter.Layout;
+import Formatter.Lexer;
+import Formatter.Lists;
+import Formatter.Parser;
+import Formatter.Printer;
+
+/// Formats source texts. It keeps its memory for the next one, so each thread has one of its own.
+class Formatter {
+	private Lexer lexer;
+	private Lists lists;
+	private Parser parser;
+	private Layout layout;
+	private Printer printer;
+
+	Formatter(Grammar grammar) {
+		self.lexer = Lexer(grammar.words);
+		self.lists = Lists(grammar.words);
+		Parser parser = Parser(grammar);
+		Layout layout = Layout(grammar, parser);
+		self.parser = parser;
+		self.layout = layout;
+		self.printer = Printer(grammar.words, layout);
+	}
+
+	/// The formatted text of a program whose lines end in `\n`. Throws an error, with the line and the column in it, if the
+	/// text isn't a program, so code with a mistake in it is never changed.
+	string format(MemoryRange<u8> source) {
+		try {
+			return self.formatWhole(source);
+		} catch (SourceError error) {
+			throw FormatError(f"{Formatter.placeOf(source, error.offset)}: {error.message()}");
+		}
+	}
+
+	private string formatWhole(MemoryRange<u8> source) {
+		self.lexer.read(source);
+		Vector<Token> written = self.lexer.tokens;
+		bool hasLists = self.lists.isIn(written);
+		Vector<Token> tokens = written;
+		if (hasLists) {
+			self.lists.writeOut(written, self.lexer);
+			tokens = self.lists.tokens;
+		}
+		self.parser.read(tokens, self.lexer);
+		self.layout.read(source, tokens);
+		if (hasLists) {
+			self.layout.putBack(self.lists, written);
+		}
+		return self.printer.write(source, written);
+	}
+
+	/// The line and column of a place, both from 1. A column is a character.
+	private static string placeOf(MemoryRange<u8> source, i64 offset) {
+		i64 line = 1;
+		i64 column = 1;
+		for (i64 at = 0; at < offset; at += 1) {
+			if (source[at] == '\n') {
+				line += 1;
+				column = 1;
+			} else if (source[at] < 0x80 || source[at] >= 0xC0) {
+				column += 1;
+			}
+		}
+		return f"{line}:{column}";
+	}
+
+	/// A text whose lines all end in `\n`, and not in `\r\n` or `\r`. Throws if it isn't UTF-8.
+	static MemoryRange<u8> withPlainLines(MemoryRange<u8> text) {
+		if (!UTF8.isValid(text)) {
+			throw FormatError("1:1: the text isn't UTF-8");
+		}
+		bool isPlain = true;
+		for letter in text {
+			isPlain = isPlain && letter != '\r';
+		}
+		if (isPlain) {
+			return text;
+		}
+		MemoryRange<u8> plain = MemoryRange.allocate<u8>(text.length);
+		i64 length = 0;
+		for (i64 at = 0; at < text.length; at += 1) {
+			if (text[at] == '\r' && at + 1 < text.length && text[at + 1] == '\n') {
+				continue;
+			}
+			plain[length] = text[at] == '\r' ? u8('\n') : text[at];
+			length += 1;
+		}
+		return plain.slice(0, length);
+	}
+}
+
+/// Why a text can't be formatted, with its line and column.
+class FormatError extends Error {
+	FormatError(string message) {
+		super(message);
+	}
+}

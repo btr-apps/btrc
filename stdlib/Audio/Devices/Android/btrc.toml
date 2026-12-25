@@ -42,8 +42,8 @@ infallible = [
 [native.bindings.resources]
 AAudioBuilder = { types = ["AAudioStreamBuilder"], release = "AAudioStreamBuilder_delete" }
 # "These calls are also thread safe: [...] `AAudioStream_get*()` except for `AAudioStream_getTimestamp()`" (Android NDK
-# guide, "AAudio", "Thread safety"). Only the data callback asks for the timestamp, and the stream is closed after it.
-AAudioStreamHandle = { types = ["AAudioStream"], release = "AAudioStream_close", closes = true, send = true }
+# guide, "AAudio", "Thread safety"). Only the data callback asks for the timestamp. The control thread lets go of the stream last.
+AAudioStreamHandle = { types = ["AAudioStream"], release = "AAudioStream_close", send = true }
 
 [native.bindings.overrides]
 AAudio_createStreamBuilder = { parameters = { arg0 = "out" } }
