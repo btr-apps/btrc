@@ -18,6 +18,20 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # E0136 through Box.~ even though no box is given as an IShape
+    def test_an_unused_generic_cast_contributes_no_destructor_to_an_interface(self):
+        code = """
+        interface IShape { void draw(); }
+        @blocking(io) void write() {}
+        class Box<T> implements IShape {
+            public void draw() {}
+            public ~Box() { write(); }
+        }
+        IShape asShape<T>(Box<T> item) { return item; }
+        class Scene { public IShape? shape = null; @ui public void clear() { self.shape = null; } }
+        """
+        self.prints([], "Scene().clear();", before=code, corpus="Gallery")
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
