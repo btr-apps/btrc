@@ -32,7 +32,7 @@ class Line {
 	Function<void()>? meanwhile = null;
 
 	/// Takes only a part of `data`, and lets the peer say something.
-	(i64, bool) writePart(MemoryRange<u8> data) {
+	(i64, bool) writePart(const MemoryRange<u8> data) {
 		i64 count = self.stopsAfter;
 		self.stopsAfter = -1;
 		self.tcp?.writeAll(data.subrange(0, count));
@@ -181,7 +181,7 @@ string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line 
 		near.stopsAfter = 3;
 		near.meanwhile = () => {
 			peer.requestKeyUpdate();
-			peer.writeText("nine bytes");
+			peer.writeAll("nine bytes".toBytes());
 		};
 		string taken = watch(stream, "abc");
 		string got = reads(stream.engine, 1);
@@ -205,7 +205,7 @@ string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line 
 		peer.requestKeyUpdate();
 		string before = poll(stream, 100);
 		string first = watch(stream, "a");
-		peer.writeText("nine bytes");
+		peer.writeAll("nine bytes".toBytes());
 		string after = poll(stream, 1000);
 		string second = watch(stream, "b");
 		string got = reads(stream.engine, 1);
@@ -216,7 +216,7 @@ string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line 
 		// Each would be answered with 27 bytes, and nobody reads them.
 		i64 good = 0;
 		for (i64 i = 0; i < 100; i += 1) {
-			peer.writeText(".");
+			peer.writeAll(".".toBytes());
 			peer.requestKeyUpdate();
 			if ((i % 2 == 0 || poll(stream, 100) == "ready") && reads(stream.engine, 1) == ".") {
 				good += 1;
@@ -227,14 +227,14 @@ string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line 
 	if (what == "one reply") {
 		for text in ["a", "b", "c"] {
 			peer.requestKeyUpdate();
-			peer.writeText(text);
+			peer.writeAll(text.toBytes());
 		}
 		string got = reads(stream.engine, 3);
 		i64 before = stream.keyUpdates;
 		stream.writeText("x");
 		stream.writeText("y");
 		string there = reads(peer, 2);
-		peer.writeText("d");
+		peer.writeAll("d".toBytes());
 		stream.writeText("z");
 		return f"{got}; {there}; {reads(stream.engine, 1)}; {reads(peer, 1)}; {stream.keyUpdates - before} for {before}";
 	}
@@ -242,40 +242,40 @@ string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line 
 		// Two records of the stream's own business come before the data.
 		peer.requestKeyUpdate(false);
 		peer.requestKeyUpdate(false);
-		peer.writeText("nine bytes");
+		peer.writeAll("nine bytes".toBytes());
 		string first = poll(stream, 0);
 		peer.requestKeyUpdate(false);
 		peer.requestKeyUpdate(false);
-		peer.writeText("more");
+		peer.writeAll("more".toBytes());
 		string old = reads(stream.engine, 1);
 		stream.setReadTimeout(0);
 		return f"{first}; {old}, {reads(stream.engine, 2)}";
 	}
 	if (what == "reply before the end") {
 		peer.requestKeyUpdate();
-		peer.writeText("a");
+		peer.writeAll("a".toBytes());
 		string got = reads(stream.engine, 1);
 		stream.closeWrite();
 		return f"{got}; {reads(peer, 1)}; {peer.keyUpdates}";
 	}
 	if (what == "reply and request") {
 		peer.requestKeyUpdate();
-		peer.writeText("a");
+		peer.writeAll("a".toBytes());
 		string got = reads(stream.engine, 1);
 		stream.requestKeyUpdate();
 		stream.writeText("x");
 		string there = reads(peer, 1);
-		peer.writeText("b");
+		peer.writeAll("b".toBytes());
 		return f"{got}; {there}; {reads(stream.engine, 1)}; {stream.keyUpdates} and {peer.keyUpdates}";
 	}
 	if (what.startsWith("request")) {
 		peer.requestKeyUpdate();
 		if (what.endsWith("alone")) {
 			string first = poll(stream, 300);
-			peer.writeText("nine bytes");
+			peer.writeAll("nine bytes".toBytes());
 			return f"{first}; {reads(stream.engine, 1)}";
 		}
-		peer.writeText("nine bytes");
+		peer.writeAll("nine bytes".toBytes());
 		peer.closeWrite();
 		return what.contains("poll") ? f"{poll(stream, 1000)}; {reads(stream.engine, 2)}" : reads(stream.engine, 2);
 	}
@@ -286,7 +286,7 @@ string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line 
 		return got;
 	}
 	if (what != "alert alone") {
-		peer.writeText("nine bytes");
+		peer.writeAll("nine bytes".toBytes());
 	}
 	if (what.startsWith("alert")) {
 		peer.sendProtectedRecord(TLSContentType.Alert, Hex.decode("0230"));
@@ -298,7 +298,7 @@ string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line 
 	string first = what == "half read" ? reads(stream.engine, 1, 5) + "; " : "";
 	string second = write(stream);
 	if (what == "goes on") {
-		peer.writeText("more");
+		peer.writeAll("more".toBytes());
 		peer.closeWrite();
 		return f"{second}; {reads(stream.engine, 4)}; {write(stream)}";
 	}
@@ -310,7 +310,7 @@ string run(string what, bool full, i32 writeTimeoutMs) {
 	try {
 		Line near = Line();
 		Line far = Line();
-		TLSStream stream = TLSStream(Wire(TCPStream.connect(listener.localAddr()), near));
+		TLSStream stream = TLSStream(Wire(TCPStream.connect(listener.localAddr()), near), null, false);
 		try {
 			TLSRecordEngine peer = TLSRecordEngine(Wire(listener.accept(), far), true);
 			try {
