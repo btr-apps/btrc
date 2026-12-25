@@ -209,7 +209,8 @@ class Tuples(Case):
             corpus="Gallery",
         )
         self.reports(
-            "Program.btrc:6:15: error E0104: can't infer which type this is",
+            "Program.btrc:6:15: error E0104: can't infer which type this is: write out its type, such as (i64, string), "
+            "or a number's, such as i64(1)",
             "var (a, b) = (1, \"a\");",
             before=before,
             corpus="Gallery",

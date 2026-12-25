@@ -569,6 +569,13 @@ class Threads(Programs):
             with self.subTest(code):
                 self.assertIn(text, self.reports_code("E0136", "", before=before + code))
 
+    def test_a_number_changes_under_a_lock_for_one_statement(self):
+        """`+=` locks once, holds the lock for the read and the write, and lets it go at the end of the statement."""
+        self.prints(["40010"], "Mutex<i64> total = Mutex<i64>(1);", "total.lock().value *= 10;",
+                    "Parallel.forRange(0, 40000, (i64 i) => { total.lock().value += 1; });",
+                    "Console.print(total.lock().value);",
+                    before="import Library.Core.Concurrency.{Mutex, Parallel};\n")
+
     def test_a_guard_protects_what_a_thread_keeps(self):
         """A method without `@send` can change the list too, because it has the lock while it does."""
         self.prints(["true"], "Names names = Names();", "spawn(() => names.count());", "names.add();", "Console.print(names.count() == 3);",

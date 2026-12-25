@@ -48,12 +48,11 @@ public class Window {
 		Vector<View> parts = [];
 		if (!self.tools.isEmpty) {
 			parts.push(View(ControlKind.Toolbar, self.tools).with((live, node) => {
-				f64 room = STANDARD_GAP;
 				live.tree.setHorizontal(node, true);
 				live.tree.setAlign(node, LayoutAlign.Center);
 				live.tree.setMaterial(node, MaterialKind.Toolbar);
-				live.tree.setGap(node, room);
-				live.tree.setPaddingUniform(node, room);
+				live.tree.setGap(node, STANDARD_GAP);
+				live.tree.setPaddingUniform(node, STANDARD_GAP);
 			}));
 		}
 		View? content = self.content;

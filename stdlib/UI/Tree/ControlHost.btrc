@@ -2,6 +2,7 @@
 //! the bindings that show states in its nodes,
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
+import Library.Commands.Commands;
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
@@ -109,8 +110,8 @@ public class ControlHost {
 	/// The field whose text was changed, until the change has ended.
 	Handle<View> editedNode = Handle();
 	string textBefore = "";
-	/// Runs the command of a name. The window sets it, so the tree doesn't know the commands.
-	public Function<void(string)>? runCommand = null;
+	/// The commands that the buttons press, or none. The window sets them before its views are mounted.
+	public Commands? commands = null;
 
 	bool sliderActive = false;
 	Handle<View> sliderNode = Handle();
@@ -133,25 +134,19 @@ public class ControlHost {
 		self.activeTheme = State(theme);
 	}
 
-	@get @inline @realtime public Handle<View> root() {
-		return self.rootNode;
-	}
-	@set public void root(Handle<View> handle) {
-		if (!self.tree.isValid(handle)) {
+	public Handle<View> root { get => self.rootNode; set {
+		if (!self.tree.isValid(value)) {
 			throw InvalidArgumentError("root handle is not valid");
 		}
-		self.rootNode = handle;
-	}
+		self.rootNode = value;
+	} }
 
-	@get @inline @realtime public f64 backingScale() {
-		return self.scaleFactor;
-	}
-	@set public void backingScale(f64 value) {
+	public f64 backingScale { get => self.scaleFactor; set {
 		if (!Math.isFinite(value) || value <= 0.0) {
 			throw InvalidArgumentError("backingScale must be finite and positive");
 		}
 		self.scaleFactor = value;
-	}
+	} }
 
 	/// The theme. A binding that reads it runs again when it changes.
 	public ThemeMode themeMode { get => self.activeTheme.value; set {
@@ -159,15 +154,12 @@ public class ControlHost {
 	} }
 
 	@inline @realtime public bool isQuiet { get => self.quietDepth > 0; }
-	@get @inline @realtime public Handle<View> capturedHandle() {
-		return self.capturedNode;
-	}
-	@set public void capturedHandle(Handle<View> handle) {
-		if (!handle.isNone && !self.tree.isValid(handle)) {
+	public Handle<View> capturedHandle { get => self.capturedNode; set {
+		if (!value.isNone && !self.tree.isValid(value)) {
 			throw InvalidArgumentError("cannot capture invalid node handle");
 		}
-		self.capturedNode = handle;
-	}
+		self.capturedNode = value;
+	} }
 
 	/// Runs `action` with `quietDepth` incremented so programmatic sync cannot re-enter event handlers.
 	public void withQuiet(Function<void()> action) {
