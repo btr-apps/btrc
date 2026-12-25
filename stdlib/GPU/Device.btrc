@@ -167,19 +167,15 @@ public class GPUBuffer {
 		return out;
 	}
 
-	@noThrow private void release() {
+	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.ownerBackend.destroyBuffer(self.id);
 		}
 	}
 
-	@closes @noThrow public void close() {
-		self.release();
-	}
-
 	~GPUBuffer() {
-		self.release();
+		self.close();
 	}
 }
 
@@ -257,19 +253,15 @@ public class GPUTexture {
 		return self.ownerBackend.readTextureMipBytes(self.id, mipLevel, layer);
 	}
 
-	@noThrow private void release() {
+	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.ownerBackend.destroyTexture(self.id);
 		}
 	}
 
-	@closes @noThrow public void close() {
-		self.release();
-	}
-
 	~GPUTexture() {
-		self.release();
+		self.close();
 	}
 }
 
@@ -293,19 +285,15 @@ public class GPUSampler {
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
-	@noThrow private void release() {
+	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.ownerBackend.destroySampler(self.id);
 		}
 	}
 
-	@closes @noThrow public void close() {
-		self.release();
-	}
-
 	~GPUSampler() {
-		self.release();
+		self.close();
 	}
 }
 
@@ -322,19 +310,15 @@ public class GPURenderPipeline {
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
-	@noThrow private void release() {
+	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.ownerBackend.destroyRenderPipeline(self.id);
 		}
 	}
 
-	@closes @noThrow public void close() {
-		self.release();
-	}
-
 	~GPURenderPipeline() {
-		self.release();
+		self.close();
 	}
 }
 
@@ -362,19 +346,15 @@ public class GPUComputePipeline {
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
-	@noThrow private void release() {
+	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.ownerBackend.destroyComputePipeline(self.id);
 		}
 	}
 
-	@closes @noThrow public void close() {
-		self.release();
-	}
-
 	~GPUComputePipeline() {
-		self.release();
+		self.close();
 	}
 }
 
@@ -630,19 +610,15 @@ public class GPUDevice {
 		return self.gpuImpl.resources.textureState(id);
 	}
 
-	@noThrow private void release() {
+	/// Closes the device, and with it all that it made.
+	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.gpuImpl.closeBackend();
 		}
 	}
 
-	/// Closes the device, and with it all that it made.
-	@closes @noThrow public void close() {
-		self.release();
-	}
-
 	~GPUDevice() {
-		self.release();
+		self.close();
 	}
 }
