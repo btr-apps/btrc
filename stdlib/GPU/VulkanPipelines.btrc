@@ -133,13 +133,9 @@ u32 vkDescriptorType(ShaderBindingKind kind) {
 	switch (kind) {
 		case ShaderBindingKind.UniformBuffer:
 			return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-		case ShaderBindingKind.StorageBuffer:
+		case ShaderBindingKind.StorageBuffer, ShaderBindingKind.Buffer:
 			return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-		case ShaderBindingKind.Buffer:
-			return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-		case ShaderBindingKind.SampledTexture:
-			return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-		case ShaderBindingKind.Texture:
+		case ShaderBindingKind.SampledTexture, ShaderBindingKind.Texture:
 			return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 		case ShaderBindingKind.StorageTexture:
 			return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;

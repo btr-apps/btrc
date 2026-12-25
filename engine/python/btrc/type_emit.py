@@ -80,8 +80,7 @@ class TypeWriter:
             arg = type.arguments[slot.name]
             if isinstance(arg, tuple):
                 items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
-                joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
-                return joined or slot.empty
+                return slot.joined(items)
             return self.type_helper(slot.named, arg)
         if "<" in slot.name:
             flat = self.target.language.flat(renamed(slot.name, type.arguments))

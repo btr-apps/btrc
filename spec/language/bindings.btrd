@@ -16,7 +16,7 @@ type MemoryRange<T>;
 @native @is(foreignFn)
 type ForeignFn;
 
-/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, `@externWasm`, or `@externComCall` declaration.
+/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, or `@externWasm` declaration.
 node ExternParam;
 
 /// One foreign-to-btrc parameter of an `@externCbTrampoline` declaration.
@@ -345,7 +345,8 @@ Statement externWriteBytesRangeAt(Address<u8> dst, i64 byteOffset, Address<u8> s
 @extern @irreducible("@externCstrLenAt(src, byteOffset, maxBytes)")
 i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 
-/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners. The result names
+/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners, for the object `owner`,
+/// which closes it. A debug build goes this way when it lists the objects that keep each other. The result names
 /// the slot and its turn, and is never an address: C may keep it for good, and once the callback is dropped it names
 /// nothing, also when a later callback has the slot. A thread that calls a `realtime` callback never releases its
 /// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
@@ -355,12 +356,8 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 /// `realtime = true`, and the closure is `@send`: it can't change an object that other code reads. It can set an `Atomic`
 /// or hand its work to the program's own thread. A loop reads a length once and leaves out the checks that it proves, so a
 /// list that gets shorter meanwhile would be read outside its memory.
-///
-/// A call from C to one that isn't `realtime` can wait on a thread that the program didn't start: while the program looks
-/// for cycles, until it has found them. That takes up to 25 milliseconds for 100,000 objects that it reaches. So where C
-/// says that a callback must not block, the callback should only pass on that something happened.
-@extern @effect(allocates) @irreducible("@externCbNew(closure, extRefs, realtime)")
-Address<u8> externCbNew<T>(T closure, i64 extRefs, bool realtime);
+@extern @effect(allocates) @irreducible("@externCbNew(owner, closure, extRefs, realtime)")
+Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
 
 /// Closes a callback slot, draining concurrent in-flight callers (self-close safe) and dropping its closure;
 /// returns `true` to at most one caller to claim single release of any associated foreign object.
@@ -468,10 +465,16 @@ Declaration externComVtbl(ExternComIid iids, @count(iids) Number iidCount,
 @extern @irreducible("@externComRelease(ptr);")
 Statement externComRelease(Address<u8> ptr);
 
-/// Declares a pure-C11 COM vtable method call dispatching slot `slotIndex` on `selfObj->lpVtbl`.
-@extern @forbids(throws) @irreducible("@externComCall(slotIndex, cResult) result name(selfObj[[, parameters, ...]]);")
-Declaration externComCall<R>(Number<i64> slotIndex, String cResult, Type<R> result, @declares Function<R> name,
-	ExternParam selfObj, ExternParam parameters);
+/// Declares a private bridge to a function that an object leads to: `table` goes from the object, of the C type `object`,
+/// to a record of the C type `functions`, whose field `method` it is. C gets what `first` finds from the object, or the
+/// object itself, and then the parameters.
+@extern @forbids(throws) @irreducible("@externMethodFn(object, table, functions, method, first, cResult) result name(self[[, parameters, ...]]);")
+Declaration externMethodFn<R>(String object, String table, String functions, String method, String first, String cResult,
+	Type<R> result, @declares Function<R> name, ExternParam self, ExternParam parameters);
+
+/// Whether the object `of` has the function behind such a bridge.
+@extern @irreducible("@externMethodFound(object, table, functions, method, of)")
+bool externMethodFound(String object, String table, String functions, String method, Address<u8> of);
 
 /// Allocates a zero-initialized C record of type `cType`.
 @extern @effect(allocates) @irreducible("@externRecordAlloc(cType)")
@@ -552,7 +555,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	objcRuntime = "@externObjcRuntime;",
 	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
-	comBridge = "@externComCall({sig}, \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	methodBridge = "@externMethodFn(\"{object}\", \"{table}\", \"{functions}\", \"{method}\", \"{first}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	jniCtorBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"ctor\") {raw_result} {raw_name}({raw_params});",
 	jniClsBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"static\") {raw_result} {raw_name}({raw_params});",
@@ -565,8 +568,8 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	pointerBridge = "@externPointerFn(\"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	declared = "@externDeclaration(\"{text}\");",
 	cConstant = "#define {name} {value}",
-	cHeader = "/* The library {name}, which btrc-build wrote. The linker needs: {flags} */\n#ifndef {guard}\n#define {guard}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{functions}\n\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n",
-	cHeaderWithout = "/* {name} isn't here: {why} */",
+	cHeader = "/* The library {name}, which btrc-build wrote. The linker needs: {flags} */\n#ifndef {guard}\n#define {guard}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{functions}\n\n/* The text of the last error in this thread, until it calls the library again. */\nconst char *{c_name}_error(void);\n\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n",
+	cErrorText = "BTRC_EXPORT const char *{c_name}_error(void) {{\n\treturn btrc__text__;\n}}",
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",
@@ -729,7 +732,10 @@ surface handle;
 	attrRealtime = "@realtime @noThrow ",
 	handleValRt = "\t{name}_raw = {name}.rawHandleRt();",
 	optHandleValRt = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandleRt();\n\t}}",
-	rtNullGuard = "\tif (@externIsNull({name}_raw)) {{\n\t\t{ret_zero}\n\t}}",
+	rtGuard = "\tif ({missing}) {{\n\t\t{ret_zero}\n\t}}",
+	mustHave = "\tif ({missing}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	nullArg = "@externIsNull({name}_raw)",
+	noMethod = "!@externMethodFound(\"{object}\", \"{table}\", \"{functions}\", \"{method}\", {of})",
 	retVoid = "return;",
 	viewArg = "{name}.rawHandleRt()",
 	cbCtxVal = "\t{name}_raw = {name}.slotRaw();",
@@ -813,9 +819,9 @@ surface thread;
 	dispFn = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{ret_pfx}{callee}({args});\n}}",
 	castExpr = "{type}({expr})",
 	dispRetPfx = "return ",
-	cbClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(cb_handler, 0, {rt_flag});\n\t}}\n\n\t~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
-	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
-	blkClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\tprivate Address<u8> raw;\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(cb_handler, 0, {rt_flag});\n\t\tAddress<u8> b = @externCbBlockNew({tramp}, s);\n\t\tif (@externIsNull(b)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = b;\n\t}}\n\n\t~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	cbClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t}}\n\n\t~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
+	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
+	blkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tAddress<u8> b = @externCbBlockNew({tramp}, s);\n\t\tif (@externIsNull(b)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = b;\n\t}}\n\n\t~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
 	holdClass = "class {name} {{\n{fields}\n\n\t{name}({params}) {{\n{assigns}\n\t}}\n}}",
 	holdField = "\t{type} {name};",
 	holdAssign = "\t\tself.{name} = {name};",
@@ -825,7 +831,7 @@ surface thread;
 	comIid = "@comIid(\"{bytes}\")",
 	comMethod = "@comMethod({tramp})",
 	comDecl = "@externComVtbl({iids}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
-	sinkClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\tprivate Address<u8> raw;\n\n\tpublic {name}({params}) {{\n\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = obj;\n\t}}\n\n\t~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	sinkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = obj;\n\t}}\n\n\t~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
 	objcRelease = "@externObjcRelease(self.raw);",
 	comRelease = "@externComRelease(self.raw);",
 	viewStruct = "/// Memory that C owns, as long as the manifest says. Outside of it a read gives 0, a write changes nothing,\n/// and a copy copies nothing and gives `false`: nothing here throws, so that realtime code can use it.\npublic struct {name} {{\n\tprivate Address<u8> raw = @externNull<u8>();\n{memory}\n\t@realtime @noThrow {name}(Address<u8> raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t@realtime @noThrow public bool isNull() {{\n\t\treturn @externIsNull(self.raw);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
@@ -895,3 +901,28 @@ surface thread;
 	harrAtRaw = "\t\t{raw_type} v = @externHandleArrayGet(\"{c_type}\", {raw_type}, self.raw, index);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n",
 	harrAtPin = "\t\treturn self.pins[index];\n")
 surface cb;
+
+// What a map in a convention needs, and what the whole text of its fields can be. The kinds of rules without such a
+// list are in `ruleKinds`, and there are no others.
+@surface("foreign to", to = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?", unsigned = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?", element = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?")
+surface typeMapFields;
+@surface("pattern ownership", ownership = "rc|unique|borrowed", name = "[A-Za-z_]\\w*", rawType = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?",
+	retain = "([A-Za-z_]\\w*)?", release = "([A-Za-z_]\\w*)?", memory = "(readOnly|readWrite)?",
+	cType = "([A-Za-z_]\\w*(( +| *\\*+ *)[A-Za-z_]\\w*)*( *\\*)*)?", abiType = "([A-Za-z_]\\w*(( +| *\\*+ *)[A-Za-z_]\\w*)*( *\\*)*)?")
+surface handleFields;
+@surface("symbols", symbols = " *[A-Za-z_]\\w* *(, *[A-Za-z_]\\w* *)*,? *")
+surface runtime_preludeFields;
+@surface("macros alias tag", macros = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", alias = "([A-Za-z_]\\w*)?\\{name\\}\\w*",
+	tag = "([A-Za-z_]\\w*)?\\{name\\}\\w*")
+surface handle_macroFields;
+@surface("words word", words = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", word = "[A-Za-z_]\\w*")
+surface spellingFields;
+@surface("flags", flags = "(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*)(,(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*))*")
+surface link_flagsFields;
+@surface("", check = "(errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno)?",
+	ok = "-?(0|[1-9][0-9]*)", fail = "-?(0|[1-9][0-9]*)")
+surface statusFields;
+@surface("foreign to", to = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?")
+surface enum_scalarFields;
+@surface("blocking buffer_pair buffer_unnamed const_macro infallible jni_bytes mode out_array out_name ownership_name sdk_of str_array text thread wide_text")
+surface ruleKinds;

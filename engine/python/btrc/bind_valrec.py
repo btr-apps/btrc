@@ -266,6 +266,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     if po.startswith("as:"):
         tm, new, ranges = type_map_for(cls.conv, ref) or {}, po[3:], cls.type_ranges
         old = tm.get("to") or ("" if ref.pointers else br.enum_scalar(ref, cls.conv, cls.unit))
+        if (h := cls._match_handle(ref.raw, ref.c_tag)) and h.ownership == "borrowed" and ranges.get(new) == (
+                0, (1 << 64) - 1):
+            old = new  # the number of a window or a module, which the program has as a number only
         if not {old, new} <= cls.int_types or ranges[new][1] - ranges[new][0] > ranges[old][1] - ranges[old][0]:
             raise cls._err(f"override '{po}' needs an integer type that fits in '{p.name or pname}' of '{sym_key}' "
                            f"(type '{ref.raw}')")
@@ -304,8 +307,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", handle=vn, elem_type=rp, orig_idx=idx)
     if po.startswith(("out_handle:", "nullable_out_handle:")):
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
-        bh = bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 and not ref.is_const else None
-        if bh is None or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
+        bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 else (
+            cls._match_handle(f"{ref.base} *", ref.c_tag) if ref.pointers == 2 else None)
+        if bh is None or bh.name != hn or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)
         return BoundParam(pname, "out_handle", cls._opt(bh.name, is_null), at, cls._c_abi(ref), ref.raw,
@@ -325,13 +329,14 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     if po in ("raw_buffer", "nullable_raw_buffer"):
         if ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
             raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
-        elem = cls._buf_elem(ref)
+        rec = _valrec_lookup(cls.conv, ref)
+        elem = rec["to"] if rec else cls._buf_elem(ref)
         if elem is None:
             raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
         is_null = po.startswith("nullable_")
         return BoundParam(pname, "raw_buffer", cls._opt(cls._mp("rangeType").format(elem=elem), is_null),
                           cls._mp("addrType").format(elem=elem), cls._c_abi(ref), ref.raw, "manifest",
-                          is_null, elem_type=elem, check=cls._buf_elem_check(ref), orig_idx=idx)
+                          is_null, elem_type=elem, check="" if rec else cls._buf_elem_check(ref), orig_idx=idx)
     return None
 
 
@@ -361,7 +366,8 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
                       idx: int, constant: str) -> BoundParam:
     """Classifies a pointer that the btrc function doesn't have. C gets null or a constant, whatever it points to."""
     name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
-    if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or ref.array_len is not None):
+    if fn.kind not in ("c_fn", "objc_msg") or not (
+            ref.pointers or takes_fn or ref.array_len is not None or _void_stars(cls, ref)):
         raise cls._err(f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
     if constant:
         check_bind(constant not in cls.unit.macros,
@@ -390,7 +396,8 @@ def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, what: str = "res
     """The class that the manifest names for a handle that is a `void *` or an `id` in C, or that its type has anyway."""
     if not (name := said.partition("handle:")[2]):
         return None
-    any_object = ref.raw == cls.conv.first_token("objc_id") or _void_stars(cls, ref) == 1 and not ref.is_const
+    any_object = ref.raw == cls.conv.first_token("objc_id") or (
+        _void_stars(cls, ref) == 1 and not ref.is_const or cls.stands_for(name, ref))
     h = bhand.materialize_in_classifier(cls, name) if any_object else cls._match_handle(ref.raw, ref.c_tag)
     if h is None or h.name != name or h.raw_type != cls._mp("rawPtr") or (
             h.ownership == "rec_alloc" and what.startswith("result")):

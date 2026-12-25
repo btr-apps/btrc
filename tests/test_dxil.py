@@ -24,9 +24,9 @@ import direct3d
 import dxil_llvm
 import dxil_shaders as shaders
 import test_gpu_math as shared
-from dxil_container import Element, verify_dxil, word
+from dxil_container import Element, digest, verify_dxil, word
 from test_build import ROOT
-from test_gpu import bitstream, build, find_oracle, in_sandbox, verify_dxil_files
+from test_gpu import build, find_oracle, in_sandbox, verify_dxil_files
 from manifests import manifest
 
 PIXELS = 256  # of a picture of 16 by 16
@@ -271,7 +271,7 @@ class Containers(unittest.TestCase):
             with self.subTest(tag):
                 changed = bytearray(data)
                 changed[word(data, 32 + 4 * part) + 8 + at] ^= 1 if tag != "SFI0" else 0x80
-                changed[4:20] = bitstream.md5_digest(bytes(changed[20:]), "framed")
+                changed[4:20] = digest(bytes(changed[20:]))
                 with self.assertRaises(AssertionError):
                     verify_dxil(bytes(changed))
 
