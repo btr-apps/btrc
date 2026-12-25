@@ -10,7 +10,7 @@ import re
 from dataclasses import replace
 
 from . import bind_handles as bhand
-from .bind_com import emit_com_calls
+from .bind_com import method_rules
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context
 from .bind_resources import with_resources
@@ -100,6 +100,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                               "unify": t_b, "_synthetic": t_b, "_sink": t_b})
     handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
     rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
+    rules += method_rules(entry)
     if "infallible" in entry:
         rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
     if not extra_handles and handles is conv.handles and not has_valrec and not skip and not rules:
@@ -315,7 +316,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                 for x in entry.get("records", ()) if x.get("by-value")}
     cb_names = {c["name"] for c in entry.get("callbacks", ()) if c.get("mode", "c") == "c"}
     cb_ctx_names = {c["name"] for c in entry.get("callbacks", ()) if takes_context(c)}
-    rep = {"records": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": [], "com_calls": []}
+    rep = {"records": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": []}
     for key in ("callbacks", "handle-arrays", "records", "delegates", "com-sinks"):
         items = order_records(list(entry.get(key, ()))) if key == "records" else entry.get(key, ())
         for it in items:
@@ -341,10 +342,6 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                              type_ranges, used_top, views, handle_meta, mod.used_views, mat_h))
             blocks.extend(bs)
             rep[key.replace("-", "_")].append(r)
-    bs, rep["com_calls"] = emit_com_calls(
-        surf, conv, entry.get("com-calls", ()), scalar_types, reserved, handle_meta, views, mod.used_views,
-        signed_types, int_types, float_types, used_top, unit, mat_h)
-    blocks.extend(bs)
     rv, wv = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName")
     for vn in (rv, wv):
         check_bind(vn in used_top and bool(mod.used_views & {vn, wv}),

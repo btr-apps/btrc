@@ -131,7 +131,7 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
                 signature(spec, hname, cand, c_tag, c_tok))
 
     for spec in conv.handles:
-        if spec.get("name") != hname or spec.get("_synthetic") and not spec.get("_sink"):
+        if spec.get("name") != hname or "_synthetic" in spec and not {"_sink", "recTag"} & set(spec):
             continue
         rx = re.compile(spec["pattern"])
         for cand, c_tag in [*((cand, "") for tname in sorted(unit.types) for cand in (f"{tname} *", tname)),

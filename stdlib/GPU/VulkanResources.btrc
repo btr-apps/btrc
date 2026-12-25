@@ -2,7 +2,6 @@
 //! chosen and bound, and the queue that destroys them after the last submission that used them.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.Core.Memory.WeakRef;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -78,7 +77,7 @@ class VkBufferEntry {
 }
 
 // The usages of a buffer that only the CPU writes, for the GPU to copy from.
-const u32 VK_UPLOAD_USAGES = GPU_BUFFER_USAGE_COPY_SRC | GPU_BUFFER_USAGE_MAP_WRITE;
+const u32 VK_UPLOAD_USAGES = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE;
 
 /// Creates a buffer that the CPU can reach. One that the CPU reads back lies in cached memory. Any other one lies in the
 /// GPU's memory, where the device has such, unless the GPU only copies from it: a card has little that the CPU can reach.
@@ -96,7 +95,7 @@ VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLen
 	try {
 		u32 host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 		u32 preferred = host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-		if ((usage & GPU_BUFFER_USAGE_MAP_READ) != 0) {
+		if ((usage & BUFFER_USAGE_MAP_READ) != 0) {
 			preferred = host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 		} else if ((usage & ~VK_UPLOAD_USAGES) == 0) {
 			preferred = host;
@@ -243,13 +242,13 @@ GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
 	vkGetPhysicalDeviceFormatProperties(physical, vkFormat, told);
 	u32 features = told.optimalTilingFeatures();
 	bool deep = isDepth(format);
-	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_SRC : 0;
-	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_DST : 0;
-	usages |= (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_SAMPLED : 0;
-	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_STORAGE : 0;
+	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? TEXTURE_USAGE_COPY_SRC : 0;
+	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? TEXTURE_USAGE_COPY_DST : 0;
+	usages |= (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? TEXTURE_USAGE_SAMPLED : 0;
+	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 ? TEXTURE_USAGE_STORAGE : 0;
 	u32 samples = 0;
 	if ((features & (deep ? VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) != 0) {
-		usages |= GPU_TEXTURE_USAGE_RENDER_TARGET;
+		usages |= TEXTURE_USAGE_RENDER_TARGET;
 		VkImageFormatProperties drawn = VkImageFormatProperties();
 		u32 attachment = deep ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, i32(toVkImageType(GpuTextureDimension.D2)), i32(VK_IMAGE_TILING_OPTIMAL), attachment, 0, drawn) == VK_SUCCESS) {
@@ -268,7 +267,7 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GpuTe
 	VkDevice dev = memory.device;
 	bool is3d = desc.dimension == GpuTextureDimension.D3;
 	u32 flags = desc.dimension == GpuTextureDimension.Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-	if (is3d && (desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+	if (is3d && (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 		flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
 	}
 	u32 usage = toVkImageUsage(desc.usage, desc.format, desc.sampleCount);
@@ -479,7 +478,7 @@ class VkObjects {
 /// Handles of one closed resource, destroyed once submission `serial` has finished and no range over it is open.
 struct VkRetired {
 	i64 serial;
-	WeakRef<OpenRanges>? ranges = null;
+	@weak OpenRanges? ranges = null;
 	VkBuffer? buffer = null;
 	VkImage? image = null;
 	VkPlace? place = null;
@@ -494,8 +493,7 @@ struct VkRetired {
 
 	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
 	bool isMapped() {
-		WeakRef<OpenRanges>? open = self.ranges;
-		return open != null && open.isAlive;
+		return self.ranges != null;
 	}
 
 	void destroy(VkMemory memory) {
@@ -533,8 +531,7 @@ struct VkRetired {
 		if (at == null) {
 			return;
 		}
-		WeakRef<OpenRanges>? ranges = self.ranges;
-		OpenRanges? open = ranges == null ? null : ranges.value;
+		OpenRanges? open = self.ranges;
 		if (open != null) {
 			// Only a backend that closes comes here with an open range.
 			memory.leaveTo(open, at);
@@ -547,10 +544,7 @@ struct VkRetired {
 		VkRetired r = VkRetired(serial);
 		r.buffer = entry.buffer;
 		r.place = entry.place;
-		OpenRanges? open = entry.ranges;
-		if (open != null) {
-			r.ranges = WeakRef<OpenRanges>(open);
-		}
+		r.ranges = entry.ranges;
 		return r;
 	}
 

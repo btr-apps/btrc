@@ -4,7 +4,6 @@
 //! have memory of their own. A large resource has that, and so does every render target and depth texture: in a heap
 //! they would have to be cleared before anything else, and there are few of them.
 
-import Library.Core.Memory.WeakRef;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.OpenRanges;
@@ -54,7 +53,7 @@ class D3d12Heaps implements IGpuBlockSource {
 		self.desc.setHeapType(d3d12HeapOf(kind));
 		self.desc.setFlags(kind == D3D12_KIND_TEXTURES ? D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS);
 		try {
-			self.heaps[i64(block)] = D3D12Device_createHeap(self.device, self.desc, iidID3D12Heap());
+			self.heaps[i64(block)] = ID3D12Device_CreateHeap(self.device, self.desc, iidID3D12Heap());
 		} catch (PlatformError err) {
 			if (err.code != E_OUTOFMEMORY) {
 				throw err;
@@ -101,40 +100,16 @@ class D3d12Placed {
 	}
 }
 
-/// The buffers over which a range is open when their device closes, the last one first. Nothing changes it, so that a task
-/// can keep it. They end with this object, and Direct3D counts who uses the device.
-class D3d12LeftBuffers {
-	// The buffer goes before the heap that it lies in.
-	private ID3D12Resource resource;
-	private ID3D12Heap? heap;
-	private D3d12LeftBuffers? before;
-	private LeftRanges ranges;
+/// A buffer of a device that has closed, and the heap that it lies in. Direct3D counts who uses the device.
+class D3d12LeftMemory extends LeftMemory {
+	// The buffer goes before the heap.
+	ID3D12Resource? buffer;
+	ID3D12Heap? heap;
 
-	D3d12LeftBuffers(ID3D12Resource resource, ID3D12Heap? heap, OpenRanges ranges, D3d12LeftBuffers? before) {
-		self.resource = resource;
-		self.heap = heap;
-		self.before = before;
-		self.ranges = LeftRanges(ranges, before == null ? null : before.ranges);
-	}
-
-	/// Keeps the buffers until the last range over them has ended.
-	void keep() {
-		D3d12LeftBuffers all = self;
-		freeAfter(self.ranges, () => all.end());
-	}
-
-	/// What the task calls at the end, so that it holds this until then.
-	@send private void end() {}
-
-	/// Adds a buffer to those `before`, if one of the `ranges` over it is open.
-	static D3d12LeftBuffers? add(D3d12LeftBuffers? before, D3d12Placed placed, WeakRef<OpenRanges>? ranges) {
-		ID3D12Resource? resource = placed.resource;
-		OpenRanges? open = ranges == null ? null : ranges.value;
-		if (open == null || resource == null) {
-			return before;
-		}
-		ID3D12Heap? heap = placed.place.isAlone ? null : placed.memory.heaps.heaps[i64(placed.place.block)];
-		return D3d12LeftBuffers(resource, heap, open, before);
+	D3d12LeftMemory(D3d12Placed placed) {
+		super();
+		self.buffer = placed.resource;
+		self.heap = placed.place.isAlone ? null : placed.memory.heaps.heaps[i64(placed.place.block)];
 	}
 }
 
@@ -165,10 +140,10 @@ class D3d12Memory {
 	D3d12Placed makeTexture(D3d12ResourceDesc desc, bool small, bool target) {
 		bool close = small && !target;
 		desc.setAlignment(close ? u64(D3D12_SMALL_PLACE_BYTES) : 0);
-		var (_, needs) = D3D12Device_getResourceAllocationInfo(self.device, 0, 1, desc);
+		D3d12AllocationInfo needs = ID3D12Device_GetResourceAllocationInfo(self.device, 0, 1, desc);
 		if (close && needs.alignment != D3D12_SMALL_PLACE_BYTES) {
 			desc.setAlignment(0);
-			var (_, usual) = D3D12Device_getResourceAllocationInfo(self.device, 0, 1, desc);
+			D3d12AllocationInfo usual = ID3D12Device_GetResourceAllocationInfo(self.device, 0, 1, desc);
 			needs = usual;
 		}
 		return self.make(desc, D3D12_KIND_TEXTURES, needs.sizeInBytes, needs.alignment, D3D12_RESOURCE_STATE_COMMON, target);
@@ -183,13 +158,13 @@ class D3d12Memory {
 			if (at.isAlone) {
 				D3d12HeapProperties own = D3d12HeapProperties();
 				own.setType(d3d12HeapOf(kind));
-				return D3d12Placed(D3D12Device_createCommittedResource(self.device, own, 0, desc, state, null, iidID3D12Resource()), at, self, true);
+				return D3d12Placed(ID3D12Device_CreateCommittedResource(self.device, own, 0, desc, state, iidID3D12Resource()), at, self, true);
 			}
 			ID3D12Heap? heap = self.heaps.heaps[i64(at.block)];
 			if (heap == null) {
 				throw StateError("a Direct3D 12 heap is closed");
 			}
-			ID3D12Resource made = D3D12Device_createPlacedResource(self.device, heap, u64(at.offset), desc, state, null, iidID3D12Resource());
+			ID3D12Resource made = ID3D12Device_CreatePlacedResource(self.device, heap, u64(at.offset), desc, state, iidID3D12Resource());
 			return D3d12Placed(made, at, self, self.heaps.use(at.block, at.offset, at.size));
 		} catch (PlatformError err) {
 			self.allocator.free(at);
