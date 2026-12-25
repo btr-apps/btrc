@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import real_headers
 from btrc import cli
 from btrc.build import build
 from manifests import manifest
@@ -138,10 +139,10 @@ class LibraryOutput(unittest.TestCase):
         self.assertIn("-lm", needs)
         self.runs(made, str(made / "libDsp.a"), *needs)
 
-    @unittest.skipUnless(shutil.which("zig"), "needs zig, as a C compiler for Windows")
+    @unittest.skipUnless(real_headers.zig(), "needs zig, as a C compiler for Windows")
     def test_libraries_for_windows(self):
         compiler, source = self.root / "cc", self.root / "uses.c"
-        compiler.write_text('#!/bin/sh\nexec zig cc -target x86_64-windows-gnu "$@"\n')
+        compiler.write_text(f'#!/bin/sh\nexec {real_headers.zig()[0]} cc -target x86_64-windows-gnu "$@"\n')
         compiler.chmod(0o755)
         source.write_text(USES)
         for kind, name in (("static", "libDsp.a"), ("shared", "Dsp.dll")):

@@ -3,13 +3,13 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import real_headers
 from test_interop_safety import BOX_RULES, IN_ORDER, ONE, PRINTED, Interop
 from test_bindings_tags import Bindings
 
@@ -119,8 +119,10 @@ class Output(Interop):
             self.assertIn(told, then)
 
 
-@unittest.skipUnless(shutil.which("wine") and shutil.which("zig") and sys.platform == "linux",
-                     "needs Wine and zig, as a C compiler for Windows")
+WINE = real_headers.wine() or ""
+
+
+@unittest.skipUnless(WINE and real_headers.zig(), "needs Wine and zig, as a C compiler for Windows")
 class OnWindows(Interop):
     """What a program for Windows gets from the system, and what it writes to a console, under Wine."""
 
@@ -128,11 +130,13 @@ class OnWindows(Interop):
         super().setUp()
         compiler = self.folder / "cc"
         compiler.write_text(  # zig waits for its input when it is asked for -###
-            '#!/bin/sh\ncase " $* " in *" -### "*) exit 1;; esac\nexec zig cc -target x86_64-windows-gnu "$@"\n')
+            '#!/bin/sh\ncase " $* " in *" -### "*) exit 1;; esac\n'
+            f'exec {real_headers.zig()[0]} cc -target x86_64-windows-gnu "$@"\n')
         compiler.chmod(0o755)
         self.wine = {**os.environ, "WINEPREFIX": str(self.folder / "wine"), "WINEDEBUG": "-all", "DISPLAY": "",
                      "WINEDLLOVERRIDES": "mscoree,mshtml=", "LC_ALL": "C.UTF-8", "TERM": "xterm"}
-        self.addCleanup(subprocess.run, ["wineserver", "-k"], env=self.wine, timeout=60, check=False)
+        self.addCleanup(subprocess.run, [Path(WINE).with_name("wineserver"), "-k"], env=self.wine, timeout=60,
+                        check=False)
         with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
             result = self.package('symbols = ["one"]\n', ONE, (
                 "import Library.Core.Memory.Runtime;\n\n" + IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
@@ -140,18 +144,18 @@ class OnWindows(Interop):
                 target="windows")
         self.assertEqual([], result.diagnostics)
         self.program = str(result.executable)
-        subprocess.run(["wine", "cmd", "/c", "exit"], capture_output=True, env=self.wine, timeout=300)  # sets Wine up
+        subprocess.run([WINE, "cmd", "/c", "exit"], capture_output=True, env=self.wine, timeout=300)  # sets Wine up
 
     def test_arguments_are_utf8(self):
         given = ["é", "日", "😀", "two words", "", "a\"b"]
-        ran = subprocess.run(["wine", self.program, *given], capture_output=True, env=self.wine, timeout=300)
+        ran = subprocess.run([WINE, self.program, *given], capture_output=True, env=self.wine, timeout=300)
         self.assertEqual([f"{len(text.encode())} {text}" for text in given], ran.stdout.decode().splitlines()[4:])
 
     def test_a_pipe_and_a_file_get_the_bytes_in_order(self):
         program = Path(self.program)
-        piped = subprocess.run(["wine", program], capture_output=True, env=self.wine, timeout=300)
+        piped = subprocess.run([WINE, program], capture_output=True, env=self.wine, timeout=300)
         self.assertEqual(PRINTED.replace("fehler ü\n", ""), piped.stdout.decode())
-        subprocess.run(["wine", "cmd", "/c", f"{program.name} > both.txt 2>&1"], capture_output=True, env=self.wine,
+        subprocess.run([WINE, "cmd", "/c", f"{program.name} > both.txt 2>&1"], capture_output=True, env=self.wine,
                        timeout=300, cwd=program.parent)
         self.assertEqual(PRINTED, (program.parent / "both.txt").read_bytes().decode())
 
@@ -164,7 +168,7 @@ class OnWindows(Interop):
                 "void main() {\n\ttry {\n\t\tfails();\n\t} catch (PlatformError error) {\n\t\tConsole.print(error.code);\n\t}\n}\n",
                 BOX_RULES.replace("@extends(c)", "@extends(windows)"), "windows")
         self.assertEqual([], result.diagnostics)
-        ran = subprocess.run(["wine", str(result.executable)], capture_output=True, env=self.wine, timeout=300)
+        ran = subprocess.run([WINE, str(result.executable)], capture_output=True, env=self.wine, timeout=300)
         self.assertEqual("5", ran.stdout.decode().strip())
 
     def test_a_console_shows_text_in_any_code_page(self):
@@ -172,7 +176,7 @@ class OnWindows(Interop):
 
         shown, (reader, writer) = b"", pty.openpty()
         long = "日" * 1000
-        with subprocess.Popen(["wine", "cmd", "/c", f"chcp 437 && {Path(self.program).name} é日 {long}"], stdin=writer,
+        with subprocess.Popen([WINE, "cmd", "/c", f"chcp 437 && {Path(self.program).name} é日 {long}"], stdin=writer,
                               stdout=writer, stderr=writer, env=self.wine, start_new_session=True,
                               cwd=Path(self.program).parent) as ran:
             os.close(writer)
