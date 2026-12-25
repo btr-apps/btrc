@@ -361,11 +361,12 @@ class SymbolTable:
 
     def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
         """The error for a use of something that this declaration can't use: what is private is for its type and
-        that type's members, and what isn't exported is for its package, for a binding that shares the class, and for the
-        bodies of the language."""
+        that type's members, and what isn't exported is for its package, for a binding that shares the class, and for
+        the bodies of the language."""
         if access == "private" and split(type)[0] != split(self.owner or f"{self.module}.{self.own['name']}")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
-        if not access and package != self.own["package"] and split(type)[0].rpartition(".")[0] not in self.generated and not (
+        shared = split(type)[0].rpartition(".")[0] in self.generated
+        if not access and package != self.own["package"] and not shared and not (
                 word and word.expansion and word.expansion.feature):
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
