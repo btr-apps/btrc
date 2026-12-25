@@ -260,6 +260,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "- (NSString *)mutableCopy;\n"
             "- (instancetype)initWithUTF8String:(const char *)s;\n"
             "- (void)initCache;\n"
+            "- (void)hand __attribute__((ns_consumes_self));\n"
             "- (CFStringRef)initCFName;\n"
             "- (IOPMAssertionID)initAssertion;\n"
             "- (BOOL)saveLead:(nonnull NSError **)error;\n"
@@ -346,7 +347,7 @@ class BindingGeneratorTests(unittest.TestCase):
              "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
              "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping", "MyU64Flags", "kNullCF",
              "scan_enc", "get_note_name", "NSScanner.scanInteger:", "open_file_out", "bad_cf_scalar",
-             "take_cf_enum"],
+             "take_cf_enum", "NSString.hand"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
              "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
@@ -410,6 +411,8 @@ class BindingGeneratorTests(unittest.TestCase):
         # ObjC ARC `init...` MUST retain `self` before `objc_msgSend`!
         fn_init = s_a[s_a.index("public NSString NSString_initWithUTF8String"):]
         self.assertIn("hlp_objc_retain(target_raw);", fn_init[:fn_init.index("\n}\n")])
+        fn_hand = s_a[s_a.index("public void NSString_hand"):]  # and so does a method whose header says that it consumes it
+        self.assertIn("hlp_objc_retain(target_raw);", fn_hand[:fn_hand.index("\n}\n")])
         # Forward `@protocol` must NOT hijack `NSString`; `getter=isCompiled` must emit `isCompiled` selector!
         self.assertIn('@externObjcMsg("isCompiled", "BOOL") bool raw_NSString_isCompiled(', s_a)
         # Colliding ObjC selectors `dup` and `dup:` MUST emit distinct extern bridges & wrappers!

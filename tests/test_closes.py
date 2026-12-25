@@ -241,8 +241,8 @@ class SubPipe extends Pipe {
                            ("later(to, () => f.tag());", "'later' can keep the closure that has it"),
                            ("IRun some = Now(); some.run(() => f.tag());", "'IRun.run' can keep the closure that has it"),
                            ("ask(() => { to.work = () => f.tag(); return 1; });", "'f' must be closed here, not captured"),
-                           ("ask(() => { f.close(); return 1; });", "'f' is closed by the code that this closure is in"),
-                           ("ask(() => { f.finish(); return 1; });", "'f' is closed by the code that this closure is in")):
+                           ("ask(() => { f.close(); return 1; });", "only the code that has to close this object can"),
+                           ("ask(() => { f.finish(); return 1; });", "only the code that has to close this object can")):
             with self.subTest(line):
                 self.reports_code("E0141", *start, line, *end, before=asks, contains=text)
 

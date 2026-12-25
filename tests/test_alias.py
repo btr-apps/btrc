@@ -71,8 +71,8 @@ class Aliases(Case):
         workspace.write("Kinds.btrc", "import Gallery.Program;\n\npublic alias Far = Vector<Near>;\n")
         for declared, body, expected in (
                 ("alias Missing = Nowhere;", "", "3:17: error E0102: unknown type 'Nowhere'"),
-                ("alias Self = Self;", "", "3:14: error E0102: unknown type 'Self'"),
-                ("public alias Near = Vector<Far>;", "", "3:28: error E0102: unknown type 'Far'"),
+                ("alias Self = Self;", "", "3:14: error E0102: 'Self' stands for itself"),
+                ("public alias Near = Vector<Far>;", "", "3:28: error E0102: 'Far' stands for itself"),
                 ("alias Open = Vector;", "", "3:14: error E0102: 'Vector' takes 1 type argument, not 0"),
                 ("alias Twice = i64;", "var value = Twice;", "6:14: error E0101: 'Twice' is a type, not a variable"),
                 ("alias Twice = i64;\nalias Twice = f32;", "",

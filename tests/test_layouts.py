@@ -46,6 +46,39 @@ void main() {
 """
 
 
+# Where an array can be, with what comes before it, and how one of its elements is written.
+PLACES = {
+    "own": "", "given": "", "board.own": "", "Board.all": "Board.all[1] = 0;", "board.old": "", "board.large": "",
+    "board.cell.at": "", "board.grid.rows[i - 1]": "", "board.grid.cells[i].at": "", "board.list[i - 1].at": "",
+    "grid.cells[i].at": "Grid grid = Grid();", "grid.rows[i - 1]": "Grid grid = Grid();",
+    "all[i - 1].at": "MemoryRange<Cell> all = board.list.memoryRange();",
+    "guard.value.at": "MutexGuard<Cell> guard = board.locked.lock();",
+    "maybe.own": "Board? maybe = board; if (maybe == null) { return; }"}
+WAYS = ("AT[i] = 7;", "AT[i] += 7;", "AT[i] -= -7;", "AT[i] |= 7;", "AT[i] = AT[i] + 7;", "AT[index(i)] = i32(index(7));",
+        "Function<void()> way = () => { AT[i] = 7; }; way();")
+RANGES = ("@memoryRange(AT)[i] = 7;", "write(@memoryRange(AT), i);", "@memoryRange(AT).subrange(1, 3)[i - 1] = 7;")
+BOARD = """import Library.Core.MemoryRange;
+import Library.Core.Concurrency.Mutex;
+struct Cell { public i32[4] at = [0; 4]; public f32 other = 0.5; }
+struct Grid { public Cell[3] cells = [Cell(); 3]; public i32[2][4] rows = [[0; 4]; 2]; }
+class Old { public i32[4] old = [0; 4]; }
+class Board extends Old {
+	public static i32[4] all = [0; 4];
+	public i32[4] own = [0; 4];
+	public i32[4096] large = [0; 4096];
+	public Cell cell = Cell();
+	public Grid grid = Grid();
+	public Vector<Cell> list = [Cell(), Cell()];
+	public Mutex<Cell> locked = Mutex<Cell>(Cell());
+}
+void write(MemoryRange<i32> range, i64 i) { range[i] = 7; }
+i64 index(i64 i) { return i; }
+void outside(string way, Function<void()> call) {
+	try { call(); Console.print(f"{way}: no error"); } catch (IndexError error) {}
+}
+"""
+
+
 class Records(Programs):
     def test_a_record_is_read_and_written_with_nothing_between_its_fields(self):
         self.prints("""import Library.Core.Bytes.Bytes;
@@ -205,6 +238,39 @@ void main() {}
         language = load(ROOT / "spec")
         for system in ("c", "linux", "android", "macos", "ios"):
             self.assertIn("-fstack-clash-protection", templates.load(language, system).flags_for(""))
+
+
+class Addresses(Programs):
+    def test_a_field_with_the_address_of_a_value_that_nothing_else_names(self):
+        # C has to know the name of each such type before the field, and `Node` leads to itself without having itself.
+        self.prints({"Rows.btrc": """public class Pixels { public MemoryRange<u32x4> cells; public Pixels(MemoryRange<u32x4> cells) { self.cells = cells; } }
+public struct Node { public i64 n = 0; public MemoryRange<Node?>? children = null; }
+public class Pairs { public i64 n = 0; public MemoryRange<(i32, Node)>? pairs = null; }
+public struct Rows { public MemoryRange<f32[4]> rows; public MemoryRange<f64x2> twos; public MemoryRange<i64?> some; }
+""", "Main.btrc": """import Arrays1.Rows;
+class Run { public Pixels? pixels = null; public Node? node = null; public Pairs? pairs = null; public Rows? rows = null; }
+void main() {
+	Run run = Run();
+	Console.print(run.pixels == null && run.rows == null && run.pairs == null);
+	Vector<Node?> all = [Node(1, null), null];
+	MemoryRange<Node?>? children = Node(7, all.memoryRange()).children;
+	if (children != null) { Console.print(children.length); }
+}
+"""}, ["true", "2"])
+
+
+class Elements(Programs):
+    def test_every_way_to_write_an_element_at_an_index_that_is_not_proven(self):
+        functions, calls = [], []
+        for place, before in PLACES.items():
+            whole = "[" not in place and place not in ("Board.all", "guard.value.at", "board.cell.at", "maybe.own")
+            for way in WAYS + RANGES * whole:
+                name, way = f"way{len(functions)}", way.replace("AT", place)
+                functions.append(f"void {name}(Board board, i32[4] given, i64 i) {{ i32[4] own = [0; 4]; {before} {way} "
+                                 f"if ({place}[i] != 7 || {place}[i + 1] != 0) {{ Console.print(\"{way}: another\"); }} }}\n")
+                calls.append(f"\t{name}(Board(), [0; 4], index(1));\n"
+                             f"\toutside(\"{way}\", () => {name}(Board(), [0; 4], index(5000)));\n")
+        self.prints(f"{BOARD}{''.join(functions)}void main() {{\n{''.join(calls)}\tConsole.print(\"all\");\n}}\n", ["all"])
 
 
 class Offsets(Programs):

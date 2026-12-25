@@ -53,7 +53,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     parameters and whether what it throws is caught, and `given` a closure that a call gives, as the call, the place
     there and what the closure is: effect_graph.run. `sets` are the fields that it assigns, or [""] for code that nobody
     can see, and the checker's `reached` gets what each node calls: effect_graph.keeps. `needs`
-    is what the constants that it makes read of others: constant_rules.needs."""
+    is what the constants that it makes read of others: constant_rules.needs.
+    `out` says that other code gets its object."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
@@ -459,7 +460,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
-        ("entry", entry), ("lends", lends), ("vouches", sharing.vouches(checker.language, own)),
+        ("entry", entry), ("lends", lends), ("out", releases.lets_out(checker, declaration)),
+        ("vouches", sharing.vouches(checker.language, own)),
         ("late", any(ends_later(checker.language, checker.language.by_name[each].forbids)
                      for each in own.get("promises", ()))),
         ("statics", sorted(map(list, statics), key=str)), ("needs", constant_rules.needs(checker, declaration)),

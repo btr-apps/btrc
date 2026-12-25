@@ -223,5 +223,7 @@ class TypeCode:
             raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
         found = self.types.get(word.text)
         if found is None or (found.void and found.instance_of is not None):
-            raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
+            loop = next((each for each in TYPE_NAME.findall(word.text) if each in self.table.type_names), None)
+            raise CheckError(word, "E0102", f"'{loop}' stands for itself" if loop and found is None else
+                             self.types.instance(word.text, True), False)
         return word

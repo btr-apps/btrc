@@ -210,9 +210,9 @@ def ends_one(types: Types, node: Core, declares: bool = False) -> bool:
 
 
 def named(types: Types, name: str) -> set[str]:
-    """The names of the fields of a structure, and of those in it."""
+    """The names of the fields of a structure, and of those in it. What an address leads to is not in it."""
     type = types[name]
-    return set() if type.heap else {*(type.fields if isinstance(type, UserType) else ())}.union(
+    return set() if type.heap or type.native else {*(type.fields if isinstance(type, UserType) else ())}.union(
         *(named(types, each) for each in releases.inside(type)))
 
 

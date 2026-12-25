@@ -173,6 +173,16 @@ class StructEquality(Case):
                 self.reports(f"Program.btrc:{expected}", "Holder holder = Holder(1, Thing());",
                              "Pair<i64, Thing> pair = Pair<i64, Thing>(1, Thing());", line, before=TYPES, corpus="Gallery")
 
+    def test_a_struct_can_have_ranges_whose_elements_have_no_equality(self):
+        types = ("import Library.Core.MemoryRange;\nstruct Rows { public MemoryRange<(i32, i64)>? rows = null; "
+                 "public MemoryRange<i32>? line = null; }\nstruct Line { public MemoryRange<i32> line; }\n")
+        self.prints(["false", "true"], "MemoryRange<i32> a = MemoryRange.allocate<i32>(1);", "Rows rows = Rows();",
+                    "MemoryRange<i32> b = MemoryRange.allocate<i32>(1);", "b[0] = 2;",
+                    "Console.print(Line(a) == Line(b));", "a[0] = 2;", "Console.print(Line(a) == Line(b));", before=types,
+                    corpus="Gallery")
+        self.reports("Program.btrc:6:21: error E0106: no '==' takes (Rows, Rows)", "Rows rows = Rows();",
+                     "Console.print(rows == rows);", before=types, corpus="Gallery")
+
     def test_a_key_says_which_type_in_it_lacks_what(self):
         own, none = "has an '==' of its own, but no 'IHashable.hashCode'", "has no '=='"
         for type, why in (("Place", f"'Place' {own}"), ("Song", f"'Song' {own}"), ("Cue", f"'Place' {own}"),

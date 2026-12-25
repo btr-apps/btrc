@@ -78,7 +78,7 @@ public class Mutex<T> {
 			return null;
 		}
 		MutexGuard<T> guard = MutexGuard<T>(self);
-		guard.isHeld = self.change(FREE, HELD);
+		guard.isHeld = self.tryAcquire();
 		return guard.isHeld ? guard : null;
 	}
 
@@ -86,14 +86,24 @@ public class Mutex<T> {
 		return Memory.atomicCompareExchange(self.state, from, to, i32(MemoryOrder.Acquire));
 	}
 
+	/// Counts the mutexes that the calling thread has locked: see `OWN_HELD`.
+	@inline @noThrow @realtime @send private static void count(i64 more) {
+		Address<i64> held = Memory.own<i64>(OWN_HELD);
+		Memory.initialize(held, 0, Memory.read(held, 0) + more);
+	}
+
 	/// Locks the mutex if it's free, and returns whether it was.
 	@inline @noThrow @realtime @send bool tryAcquire() {
-		return self.change(FREE, HELD);
+		bool isLocked = self.change(FREE, HELD);
+		Mutex.count<T>(isLocked ? 1 : 0);
+		return isLocked;
 	}
 
 	/// Locks the mutex, however long that takes, and returns how much of `nanos` is left then.
 	@inline @noThrow @blocking(threadWait) @send i64 acquire(i64 nanos = I64_MAX) {
-		return self.change(FREE, HELD) ? nanos : self.wait(nanos);
+		i64 left = self.change(FREE, HELD) ? nanos : self.wait(nanos);
+		Mutex.count<T>(1);
+		return left;
 	}
 
 	/// A thread that had to wait can't know whether others still do, so it leaves the mutex marked as awaited.
@@ -113,6 +123,7 @@ public class Mutex<T> {
 	@requires(hasOtherThreads) @noThrow @send private static void sleepUntilUnlocked(bool hasOtherThreads) {}
 
 	@inline @noThrow @realtime @send void release() {
+		Mutex.count<T>(-1);
 		if (Memory.atomicFetchAdd(self.state, -1, i32(MemoryOrder.Release)) == AWAITED) {
 			Memory.atomicStore(self.state, FREE, i32(MemoryOrder.Release));
 			Thread.wake(self.state, false);

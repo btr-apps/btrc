@@ -161,6 +161,14 @@ class ConstFields(Case):
         [found] = workspace.build().diagnostics
         self.assertTrue(found.endswith(error), found)
 
+    def test_const_is_there_once(self):
+        for type in ("i64 n = 3", "MemoryRange<i64>? all = null"):
+            with self.subTest(type):
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", f"class Track {{ public const const {type}; }}\n\nvoid main() {{}}\n")
+                self.assertEqual(workspace.build().diagnostics[0],
+                                 "Program.btrc:1:28: error E0001: expected a type, found 'const'")
+
     def test_a_constructor_sets_them_and_other_code_reads_them(self):
         self.shows(["a 3 9", "4 5 2", "5 x"], 'Track first = Track("a");', 'Track second = Track("b", 9);',
                     'Console.print(f"{first.name} {first.plays} {second.plays}");',

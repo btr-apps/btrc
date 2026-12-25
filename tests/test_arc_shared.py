@@ -1,18 +1,22 @@
 """Objects that other threads can reach, and what realtime code lets go of last. That waits until the realtime code is over
-or, if other threads could reach the object, until `main`'s thread ends an object that has a destructor, or a call from C."""
+or, if other threads could reach the object, until `main`'s thread ends an object that has a destructor, sleeps, or ends a
+call from C, and has no mutex locked."""
 
 import unittest
 
 from test_language import Case
 
-# Only the thread that took the guard can set a bit in it. A part that ends on any other thread
-# records its bit separately, even if it ends before the worker returns from realtime code.
+# The guard's error tells whether the thread is the one that took it: `main`, which has unlocked it since, because it ends
+# nothing while it has a mutex. A part that ends on any other thread records its bit separately, even if it ends before the
+# worker returns from realtime code.
 PARTS = """
 import Library.Core.Collections.{Array, Deque};
 
 class Ended {
-	public MutexGuard<i64> onMain = Mutex<i64>(0).lock();
+	public MutexGuard<i64> guard = Mutex<i64>(0).lock();
+	public Atomic<i64> onMain = Atomic<i64>(0);
 	public Atomic<i64> elsewhere = Atomic<i64>(0);
+	public Ended() { self.guard.unlock(); }
 }
 class Part {
 	Ended ended;
@@ -20,9 +24,11 @@ class Part {
 	public Part(Ended ended, i64 number) { self.ended = ended; self.bit = 1 << number; }
 	~Part() {
 		try {
-			self.ended.onMain.value |= self.bit;
-		} catch (IError wrongThread) {
-			self.ended.elsewhere.add(self.bit);
+			self.ended.guard.value = 0;
+		} catch (IError error) {
+			bool isMain = false;
+			try { isMain = !error.message().contains("another thread"); } catch (IError never) {}
+			(isMain ? self.ended.onMain : self.ended.elsewhere).add(self.bit);
 		}
 	}
 	public void touch() {}
@@ -178,14 +184,54 @@ class Slots {
             with self.subTest(before=before):
                 self.prints(["0", str((1 << 18) - 1), "0"], "Mutex<Box> box = Mutex<Box>(Box());",
                             "MutexGuard<Box> writing = box.lock();", before,
-                            "Atomic<bool> started = Atomic<bool>(false);", "VoidTask other = spawn(() => {",
-                            "    started.set(true);", "    box.lock().value.clear();", "});",
-                            "while (!started.get()) {}", after, "writing.unlock();", "other.join();",
-                            "MutexGuard<Box> reading = box.lock();", "Ended ended = reading.value.ended;",
-                            "i64 early = ended.onMain.value;", "{ Part own = Part(Ended(), 0); }",
-                            "i64 finished = ended.onMain.value;", "Console.print(early);", "Console.print(finished);",
-                            "Console.print(ended.elsewhere.get());",
+                            "Atomic<bool> started = Atomic<bool>(false);",
+                            "Atomic<bool> over = Atomic<bool>(false);", "VoidTask other = spawn(() => {",
+                            "    started.set(true);", "    box.lock().value.clear();", "    over.set(true);", "});",
+                            "while (!started.get()) {}", after, "writing.unlock();", "while (!over.get()) {}",
+                            "i64 early = box.lock().value.ended.onMain.get();", "{ Part own = Part(Ended(), 0); }",
+                            "Console.print(early);", "Console.print(box.lock().value.ended.onMain.get());",
+                            "Console.print(box.lock().value.ended.elsewhere.get());",
                             before=PARTS, corpus="Gallery")
+
+    def test_a_destructor_that_locks_what_main_has_locked(self):
+        # `main` ends no object that realtime code let go of while it has a mutex, but it does when it unlocks that.
+        self.prints(["0", "1"], "Holder holder = Holder();", "VoidTask other = spawn(() => holder.clear());",
+                    "other.join();", "{", "    MutexGuard<i64> guard = Log.gone.lock();", "    { Other ended = Other(); }",
+                    "    Console.print(guard.value);", "}", "Console.print(Log.gone.lock().value);",
+                    before="""class Log { public static Mutex<i64> gone = Mutex<i64>(0); }
+class Note { public Note() {} ~Note() { try { Log.gone.lock().value += 1; } catch (IError never) {} } }
+class Other { public i64 n = 0; public Other() {} ~Other() { self.n = 1; } }
+class Holder { public Note? held = Note(); @send @realtime public void clear() { self.held = null; } }
+""", corpus="Gallery")
+
+    def test_main_ends_what_realtime_code_let_go_of_when_it_sleeps(self):
+        self.prints(["gone"], "Holder holder = Holder();", "VoidTask other = spawn(() => holder.clear());",
+                    "while (Log.gone.get() == 0) { Clock.sleepMillis(1); }", 'Console.print("gone");',
+                    before="""import Library.Core.Time.Clock;
+class Log { public static Atomic<i64> gone = Atomic<i64>(0); }
+class Note { public Note() {} ~Note() { Log.gone.add(1); } }
+class Holder { public Note? held = Note(); @send @realtime public void clear() { self.held = null; } }
+""", corpus="Gallery")
+
+    def test_an_object_that_its_parent_shared_before_its_fields_had_values(self):
+        # An object that isn't marked as shared would end on the other thread, at once, and count its references wrongly.
+        self.prints(["0", "5"], "Mutex<Box> box = Mutex<Box>(Box());", "Atomic<bool> filled = Atomic<bool>(false);",
+                    "VoidTask other = spawn(() => {", "    while (!filled.get()) {}",
+                    "    Base? base = box.lock().value.base;", "    if (base != null) { base.clear(); }", "});",
+                    "{ MutexGuard<Box> writing = box.lock(); Kid(writing.value); }", "filled.set(true);", "other.join();",
+                    "Console.print(Ends.all.get());", "{ Part own = Part(); }", "Console.print(Ends.all.get());",
+                    before="""class Ends { public static Atomic<i64> all = Atomic<i64>(0); }
+class Part { public Part() {} ~Part() { Ends.all.add(1); } }
+class Box { public Base? base = null; }
+class Base { public Base(Box box) { box.base = self; } @send @realtime public void clear() {} }
+class Kid extends Base {
+    public Part? one = Part();
+    public Part?[2] two = [Part(), Part()];
+    public Vector<Part>? three = [Part()];
+    public Kid(Box box) { super(box); }
+    @send @realtime public override void clear() { self.one = null; self.two = [null, null]; self.three = null; }
+}
+""", corpus="Gallery")
 
 
 if __name__ == "__main__":

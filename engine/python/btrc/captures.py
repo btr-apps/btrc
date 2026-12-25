@@ -7,8 +7,8 @@ variable of the outer one, unless the outer one keeps the source itself.
 
 An object that keeps a lambda that keeps the object ends only when a field on the way is assigned. That is an error
 where one assignment makes the whole cycle, as in `self.button.onClick = () => self.count()`, and nothing else in the
-function, in its file, or in the file of a class that has such a field, assigns one of the fields. Another file still
-can, and a cycle that takes more than one assignment isn't found.
+function, in its file, or in the file of a class that has such a field, assigns one of the fields, and no other file
+sets a field of that name to `null`. A cycle that takes more than one assignment isn't found.
 """
 
 from collections import Counter
@@ -153,10 +153,13 @@ def report(run, path: str, own: dict, made: dict):
     found = []
     for *error, fields in made.get("lasting", ()):
         [table] = yield [("table",)]
-        files = yield [("parse", each) for each in sorted(
-            {path, *(table["names"][field.rsplit(".", 2)[0]] for field in fields)})]
+        near = {path, *(table["names"][field.rsplit(".", 2)[0]] for field in fields)}
         names = {field.rpartition(".")[2] for field in fields}
-        if not any(names.intersection(each["mentions"].get("AssignedAnywhere", ())) for file in files
+        for files, kind in (near, "AssignedAnywhere"), ({*table["names"].values()} - near, "Cleared"):
+            parsed = yield [("parse", each) for each in sorted(files)]
+            if any(names.intersection(each["mentions"].get(kind, ())) for file in parsed
                    for each in file["declarations"] if each["hash"] != own["hash"]):
+                break
+        else:
             found.append(error)
     return found
