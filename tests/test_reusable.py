@@ -42,6 +42,12 @@ class Printer {
 }
 
 i64 numberOf(Page page) { return page.number; }
+
+/// Asks while the caller's argument is still used.
+string asked(Page page, Reusable<Page> kept) {
+    bool isUnused = kept.isUnused;
+    return f"{isUnused} {page.number}";
+}
 """
 
 
@@ -51,15 +57,18 @@ class ReusableObjects(Case):
 
     def test_it_is_used_as_long_as_somebody_has_it(self):
         self.lines(
-            ["new true", "variable false", "after it true", "field false true", "list false true", "structure false true",
-             "lambda false true", "call 7 true"],
+            ["new true", "variable false 8", "argument false 8", "after it true", "field false true", "list false true", "structure false true",
+             "lambda false true", "call 8 true"],
             "Reusable<Page> kept = Reusable(Page());",
             'Console.print(f"new {kept.isUnused}");',
             "{",
             "    Page page = kept.value;",
             "    page.number = 7;",
-            '    Console.print(f"variable {kept.isUnused}");',
+            "    bool whileUsed = kept.isUnused;",
+            "    page.number += 1;",
+            '    Console.print(f"variable {whileUsed} {page.number}");',
             "}",
+            'Console.print(f"argument {asked(kept.value, kept)}");',
             'Console.print(f"after it {kept.isUnused}");',
             "Reader reader = Reader();",
             "reader.page = kept.value;",

@@ -17,14 +17,17 @@
 ///
 /// An object that another thread can reach, or that has a weak reference to it, always counts as used.
 public class Reusable<T : object> {
-	/// The object. Whoever keeps it in a variable or a field has it.
-	public const T value;
+	// No `const` field: the compiler keeps no count for a variable that it reads from one, so `isUnused` would miss it.
+	T held;
 
 	/// Keeps `value`, which its owner lets go of.
 	public Reusable(T value) {
-		self.value = value;
+		self.held = value;
 	}
 
+	/// The object. Whoever keeps it in a variable or a field has it.
+	public T value { get { return self.held; } }
+
 	/// Whether nobody else has the object.
-	public bool isUnused { get => @isUnique(self.value); }
+	public bool isUnused { get => @isUnique(self.held); }
 }
