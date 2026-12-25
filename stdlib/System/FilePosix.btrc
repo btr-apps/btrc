@@ -10,10 +10,6 @@ import Library.System.FolderBackend;
 import Library.System.RawFolder;
 import Library.System.RawPosix;
 
-const i32 POSIX_SEEK_START = 0;
-const i32 POSIX_SEEK_CURRENT = 1;
-const i32 POSIX_SEEK_END = 2;
-
 @inline FileInfo posixInfo(FileStat info) {
 	u32 mode = info.mode;
 	u32 kind = mode & u32(S_IFMT());
@@ -138,19 +134,10 @@ class PlatformFileHandle {
 		return 0;
 	}
 
-	i64 seek(i64 offset, i32 origin) {
-		i32 whence = i32(SEEK_SET());
-		if (origin == POSIX_SEEK_START) {
-			whence = i32(SEEK_SET());
-		} else if (origin == POSIX_SEEK_CURRENT) {
-			whence = i32(SEEK_CUR());
-		} else if (origin == POSIX_SEEK_END) {
-			whence = i32(SEEK_END());
-		} else {
-			throw InvalidArgumentError("invalid seek origin");
-		}
+	i64 seek(i64 offset, SeekFrom from) {
+		i64 whence = from == SeekFrom.Start ? SEEK_SET() : from == SeekFrom.Current ? SEEK_CUR() : SEEK_END();
 		try {
-			return self.fd.seek(offset, whence);
+			return self.fd.seek(offset, i32(whence));
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}

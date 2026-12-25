@@ -8,16 +8,10 @@ const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
 
 /// A received UDP datagram paired with its sender's `SocketAddr`.
 public struct UDPDatagram {
-	public SocketAddr sender;
-	public MemoryRange<u8> data;
+	public const MemoryRange<u8> data;
+	public const SocketAddr sender;
 	/// Whether the datagram was longer than the receiver allowed: `data` is its start, and the rest is lost.
-	public bool truncated;
-
-	@inline @noThrow public UDPDatagram(MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
-		self.sender = sender;
-		self.data = data;
-		self.truncated = truncated;
-	}
+	public const bool truncated = false;
 
 	/// The payload as text. What isn't UTF-8 becomes U+FFFD, since anyone can send anything.
 	public string bodyText() {
@@ -66,9 +60,7 @@ public class UDPSocket {
 		i64 wanted = Math.min(maxBytes, MAX_UDP_DATAGRAM_BYTES);
 		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(wanted + 1);
 		var (length, sender) = self.sock.recvFrom(buffer);
-		MemoryRange<u8> data = MemoryRange.allocate<u8>(Math.min(length, wanted));
-		data.copyFrom(buffer);
-		return UDPDatagram(data, sender, length > wanted);
+		return UDPDatagram(buffer.sliceTo(Math.min(length, wanted)).clone(), sender, length > wanted);
 	}
 
 	/// Polls for an incoming datagram up to `timeoutMs` milliseconds.

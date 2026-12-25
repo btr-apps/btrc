@@ -169,7 +169,8 @@ Signature interfacePropertyWrite<T>(Type<T> type, Name name) {
 /// }
 /// ```
 ///
-/// `track.name` still reads the field. Only code that has the track as an `INamed` calls the getter.
+/// `track.name` still reads the field. Only code that has the track as an `INamed` calls the getter. A restriction of
+/// the property, such as `@realtime`, holds for the field too. For a `@send` one the field has to be `const`.
 @reducible("@fieldGetter(type, name)") @fieldAccessor(get)
 Member fieldGetter<T>(Type<T> type, Name name) {
 	@get public type name() { return self.name; }

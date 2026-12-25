@@ -72,8 +72,6 @@ public class Resampler {
 	/// The last `taps` input samples of each channel, twice in a row, so that they are always in one piece.
 	MemoryRange<f32> history;
 	i64 newest = 0;
-	/// Input frames from the middle of `history` to the next output frame, in [0, 1) once `needed` is 0.
-	f64 position = 1.0;
 	/// Input frames for each output frame, as the two rates say.
 	public const f64 nominalRatio;
 	f64 step;
@@ -130,11 +128,11 @@ public class Resampler {
 	}
 
 	/// Input frames to `push` before the next `pull`.
-	@inline @dsp public i64 needed { get => i64(self.position); }
+	@inline @dsp public i64 needed { get => i64(self.offset); }
 
 	/// Input frames that `count` calls of `pull` need in all.
 	@dsp public i64 neededFor(i64 count) {
-		return count <= 0 ? 0 : i64(self.position + f64(count - 1) * self.step);
+		return count <= 0 ? 0 : i64(self.offset + f64(count - 1) * self.step);
 	}
 
 	/// Takes input frame `index` of `packed`, which has one sample for each channel in each frame.
@@ -156,13 +154,13 @@ public class Resampler {
 			}
 		}
 		self.newest = at;
-		self.position -= 1.0;
+		self.offset -= 1.0;
 	}
 
 	/// Writes output frame `index` of `packed`.
 	@dsp public void pull(MemoryRange<f32> packed, i64 index) {
 		i64 taps = self.taps;
-		f64 exact = Math.clamp(self.position, 0.0, 1.0) * f64(self.phases);
+		f64 exact = Math.clamp(self.offset, 0.0, 1.0) * f64(self.phases);
 		i64 phase = i64(exact);
 		phase = phase >= self.phases ? self.phases - 1 : phase;
 		f32 mix = f32(exact - f64(phase));
@@ -176,7 +174,7 @@ public class Resampler {
 				packed[target] = sample;
 			}
 		}
-		self.position += self.step;
+		self.offset += self.step;
 	}
 
 	/// The sum of `taps` samples from `start` on, weighted by the row at `row` and the next one.
@@ -196,18 +194,18 @@ public class Resampler {
 	}
 
 	/// Where the next output frame lies, in input frames after frame `latencyFrames + 1` from the end of those pushed.
-	@inline @dsp public f64 offset { get => self.position; }
+	@dsp public f64 offset { get; private set; } = 1.0;
 
 	/// Moves the next output frame to `position` input frames after that frame.
 	@dsp public void seek(f64 position) {
-		self.position = position;
+		self.offset = position;
 	}
 
 	/// Forgets the sound so far.
 	@dsp public void reset() {
 		self.history.fill(0.0);
 		self.newest = 0;
-		self.position = 1.0;
+		self.offset = 1.0;
 		self.step = self.nominalRatio;
 	}
 

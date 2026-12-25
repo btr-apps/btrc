@@ -2,20 +2,20 @@
 
 import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
-import Library.System.PowerTypes;
+import Library.System.Power;
 
 const u8 WEB_BATTERY_FULL_PERCENT = 100;
 
 /// Queries live browser battery state when exposed by the user agent; reports `isSupported = false` otherwise.
-(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
+PowerState platformPowerState() {
 	WebPowerState? snap = queryBattery();
 	if (snap == null) {
-		return (BatteryStatus.Unknown, null, false, false, false);
+		return PowerState(BatteryStatus.Unknown, null, false, false);
 	}
 	u8? pct = snap.levelPercent;
 	if (!snap.charging) {
-		return (BatteryStatus.Discharging, pct, false, false, true);
+		return PowerState(BatteryStatus.Discharging, pct, false, false, true);
 	}
 	bool full = pct != null && pct >= WEB_BATTERY_FULL_PERCENT;
-	return (full ? BatteryStatus.Full : BatteryStatus.Charging, pct, true, false, true);
+	return PowerState(full ? BatteryStatus.Full : BatteryStatus.Charging, pct, true, false, true);
 }

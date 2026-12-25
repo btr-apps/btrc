@@ -35,36 +35,15 @@ public class Tensor implements IFormattable {
 	/// The numbers. The last index of `at` is the one that goes from one to the next.
 	public const MemoryRange<f32> data;
 
-	/// A tensor with these numbers, which it doesn't copy. `strides` and `elementCount` have to be those of `checkedLayout`.
-	public Tensor(Vector<i64> shape, Vector<i64> strides, MemoryRange<f32> data, i64 elementCount) {
-		var (n, expectedStrides) = Tensor.checkedLayout(shape);
-		if (elementCount != n) {
-			throw InvalidArgumentError("Tensor elementCount does not match shape product");
-		}
-		if (data.length != n) {
-			throw InvalidArgumentError("Tensor backing data length does not match shape product");
-		}
-		if (strides.length != expectedStrides.length) {
-			throw InvalidArgumentError("Tensor strides rank does not match shape rank");
-		}
-		for (i64 i = 0; i < expectedStrides.length; i += 1) {
-			if (strides[i] != expectedStrides[i]) {
-				throw InvalidArgumentError("Tensor strides must match contiguous row-major layout");
-			}
+	/// A tensor with these numbers, which it doesn't copy. There have to be as many as `shape` takes.
+	public Tensor(Vector<i64> shape, MemoryRange<f32> data) {
+		var (count, strides) = Tensor.checkedLayout(shape);
+		if (data.length != count) {
+			throw InvalidArgumentError(f"a tensor of this shape has {count} numbers, not {data.length}");
 		}
 		self.dimensions = shape.clone();
-		self.steps = expectedStrides;
+		self.steps = strides;
 		self.data = data;
-	}
-
-	/// Convenience helper building a 1D shape `[n]`.
-	@inline public static Vector<i64> shape1D(i64 n) {
-		return [n];
-	}
-
-	/// Convenience helper building a 2D shape `[rows, cols]`.
-	@inline public static Vector<i64> shape2D(i64 rows, i64 cols) {
-		return [rows, cols];
 	}
 
 	/// Computes overflow-checked element count and row-major strides for `shape`.
@@ -95,8 +74,8 @@ public class Tensor implements IFormattable {
 
 	/// Allocates a zero-filled tensor with `shape`.
 	public static Tensor zeros(Vector<i64> shape) {
-		var (n, st) = Tensor.checkedLayout(shape);
-		return Tensor(shape, st, MemoryRange.allocate<f32>(n), n);
+		var (n, _) = Tensor.checkedLayout(shape);
+		return Tensor(shape, MemoryRange.allocate<f32>(n));
 	}
 
 	/// Allocates a ones-filled tensor with `shape`.
@@ -106,21 +85,15 @@ public class Tensor implements IFormattable {
 
 	/// Allocates a tensor of `shape` filled with `value`.
 	public static Tensor full(Vector<i64> shape, f32 value) {
-		var (n, st) = Tensor.checkedLayout(shape);
+		var (n, _) = Tensor.checkedLayout(shape);
 		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
 		buf.fill(value);
-		return Tensor(shape, st, buf, n);
+		return Tensor(shape, buf);
 	}
 
 	/// Creates a tensor of `shape` copying elements from `src`.
 	public static Tensor fromData(Vector<i64> shape, MemoryRange<f32> src) {
-		var (n, st) = Tensor.checkedLayout(shape);
-		if (src.length != n) {
-			throw InvalidArgumentError("fromData buffer length does not match shape product");
-		}
-		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
-		buf.copyFrom(src);
-		return Tensor(shape, st, buf, n);
+		return Tensor(shape, src.clone());
 	}
 
 	/// Creates a tensor of `shape` initialized with deterministic Gaussian noise `N(0, std^2)`.
@@ -128,7 +101,7 @@ public class Tensor implements IFormattable {
 		if (!Math.isFinite(f64(std)) || std < 0.0) {
 			throw InvalidArgumentError("randn std must be finite and non-negative");
 		}
-		var (n, st) = Tensor.checkedLayout(shape);
+		var (n, _) = Tensor.checkedLayout(shape);
 		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
 		SplitMix64 rng = SplitMix64(seed);
 		i64 i = 0;
@@ -146,7 +119,7 @@ public class Tensor implements IFormattable {
 			}
 			i += 2;
 		}
-		return Tensor(shape, st, buf, n);
+		return Tensor(shape, buf);
 	}
 
 	/// A new list of the dimensions.
@@ -279,20 +252,12 @@ public class Tensor implements IFormattable {
 
 	/// Deep copies this tensor.
 	public Tensor clone() {
-		MemoryRange<f32> copy = MemoryRange.allocate<f32>(self.elementCount);
-		copy.copyFrom(self.data);
-		return Tensor(self.dimensions, self.steps, copy, self.elementCount);
+		return Tensor(self.dimensions, self.data.clone());
 	}
 
 	/// Reshapes to `newShape` (total element count must match).
 	public Tensor reshape(Vector<i64> newShape) {
-		var (n, st) = Tensor.checkedLayout(newShape);
-		if (n != self.elementCount) {
-			throw InvalidArgumentError("reshape element count mismatch");
-		}
-		MemoryRange<f32> copy = MemoryRange.allocate<f32>(n);
-		copy.copyFrom(self.data);
-		return Tensor(newShape, st, copy, n);
+		return Tensor(newShape, self.data.clone());
 	}
 
 	/// Transposes a 2D tensor `[M, N]` -> `[N, M]`.
