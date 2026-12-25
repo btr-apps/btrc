@@ -25,7 +25,7 @@ public class TIFFWriter {
 	i64 rowsTaken = 0;
 	bool isFinished = false;
 	PixelFormat format = PixelFormat.RGBA8;
-	MemoryRange<u8>? profileBytes = null;
+	Optional<const MemoryRange<u8>> profileBytes = null;
 	/// How the rows are to be turned to show the image, as `Image.orientation` has it.
 	i64 orientation = 1;
 	i64 rowBytes = 0;
@@ -50,7 +50,7 @@ public class TIFFWriter {
 		self.compression = compression;
 	}
 
-	private void put(MemoryRange<u8> part) {
+	private void put(const MemoryRange<u8> part) {
 		if (part.length > i64(U32_MAX) - self.position) {
 			throw InvalidArgumentError("TIFF: the file would be larger than 4 GiB, which its 32-bit positions can't reach");
 		}
@@ -80,7 +80,7 @@ public class TIFFWriter {
 			throw InvalidArgumentError("TIFF: BGRA8 isn't a TIFF format: convert the image with toRGBA8");
 		}
 		Image img = rows.forFile();
-		MemoryRange<u8>? icc = img.profileFor("TIFF", img.format.channels == 1);
+		const MemoryRange<u8>? icc = img.profileFor("TIFF", img.format.channels == 1);
 		if (self.rowsTaken == 0) {
 			self.format = img.format;
 			self.profileBytes = icc;
@@ -90,7 +90,7 @@ public class TIFFWriter {
 			self.strip = MemoryRange.allocate<u8>(self.rowBytes * self.rowsPerStrip);
 			self.put(self.header);
 		} else {
-			MemoryRange<u8>? first = self.profileBytes;
+			const MemoryRange<u8>? first = self.profileBytes;
 			bool sameColors = first == null || icc == null ? (first == null && icc == null) : first == icc;
 			if (img.format != self.format || !sameColors || rows.orientation != self.orientation) {
 				throw InvalidArgumentError("TIFF: these rows don't have the format, the colors and the orientation of the first ones");
@@ -123,7 +123,7 @@ public class TIFFWriter {
 	}
 
 	/// Each sample less the one before it in its row, which compresses better. Floats are split into high to low bytes first.
-	private MemoryRange<u8> differences(MemoryRange<u8> pixels) {
+	private MemoryRange<u8> differences(const MemoryRange<u8> pixels) {
 		i64 channels = self.format.channels;
 		i64 size = self.format.bitDepth / 8;
 		bool isFloat = self.format.isFloat;
@@ -191,7 +191,7 @@ public class TIFFWriter {
 			directory.add(TIFFTag.ExtraSamples, 3, [TIFF_ALPHA]);
 		}
 		directory.add(TIFFTag.SampleFormat, 3, TIFFDirectory.forEach(channels, isFloat ? TIFF_FLOAT : TIFF_UNSIGNED));
-		MemoryRange<u8>? icc = self.profileBytes;
+		const MemoryRange<u8>? icc = self.profileBytes;
 		if (icc != null) {
 			directory.addBytes(TIFFTag.ICCProfile, icc);
 		}
@@ -229,11 +229,11 @@ class TIFFDirectory {
 		self.put(tag, type, type == 5 ? (values.length / 2) : values.length, content.toMemoryRange());
 	}
 
-	void addBytes(TIFFTag tag, MemoryRange<u8> content) {
+	void addBytes(TIFFTag tag, const MemoryRange<u8> content) {
 		self.put(tag, 7, content.length, content);
 	}
 
-	private void put(TIFFTag tag, u16 type, i64 length, MemoryRange<u8> content) {
+	private void put(TIFFTag tag, u16 type, i64 length, const MemoryRange<u8> content) {
 		TIFFEntry entry = TIFFEntry(u16(tag), type, u32(length), 0);
 		if (content.length <= 4) {
 			for (i64 i = 0; i < content.length; i += 1) {
