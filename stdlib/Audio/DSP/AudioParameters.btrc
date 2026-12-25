@@ -27,9 +27,9 @@ public struct AudioParameter {
 ///
 /// Any thread may read and set the values. What plays them looks at `version` to see that one of them changed.
 public class AudioParameters {
-	Vector<AudioParameter> list;
-	Vector<Atomic<f32>> values;
-	Atomic<i64> changes;
+	private const Vector<AudioParameter> list;
+	private const Vector<Atomic<f32>> values;
+	private const Atomic<i64> changes = Atomic<i64>(0);
 
 	public AudioParameters(Vector<AudioParameter> list) {
 		Vector<Atomic<f32>> values = Vector<Atomic<f32>>(list.length);
@@ -38,25 +38,24 @@ public class AudioParameters {
 		}
 		self.list = list.clone();
 		self.values = values;
-		self.changes = Atomic<i64>(0);
 	}
 
 	/// How many settings there are.
-	@inline @dsp @range(min = 0) public i64 length { get => self.values.length; }
+	@inline @dsp @send @range(min = 0) public i64 length { get => self.values.length; }
 
 	/// What setting `index` is, or `null` when there is none.
-	public AudioParameter? parameter(i64 index) {
+	@send public AudioParameter? parameter(i64 index) {
 		return index >= 0 && index < self.list.length ? self.list[index] : null;
 	}
 
 	/// The value of setting `index`, or 0 when there is none.
-	@dsp public f32 operator [](i64 index) {
+	@dsp @send public f32 operator [](i64 index) {
 		Vector<Atomic<f32>> all = self.values;
 		return index >= 0 && index < all.length ? all[index].get() : 0.0;
 	}
 
 	/// Sets setting `index` to `value`, moved into its range. A processor that is playing takes it up with its next block.
-	@dsp public void operator []=(i64 index, f32 value) {
+	@dsp @send public void operator []=(i64 index, f32 value) {
 		Vector<AudioParameter> known = self.list;
 		Vector<Atomic<f32>> all = self.values;
 		if (index >= 0 && index < known.length && index < all.length) {
@@ -67,10 +66,10 @@ public class AudioParameters {
 	}
 
 	/// Differs from the last one that was read when a value has been set since. Read it before the values.
-	@inline @dsp public i64 version { get => self.changes.get(MemoryOrder.Acquire); }
+	@inline @dsp @send public i64 version { get => self.changes.get(MemoryOrder.Acquire); }
 
 	/// Makes `version` differ, for a setting that isn't in the list.
-	@inline @dsp public void noteChange() {
+	@inline @dsp @send public void noteChange() {
 		self.changes.add(1, MemoryOrder.Release);
 	}
 }

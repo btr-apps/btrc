@@ -1,85 +1,51 @@
 //! ISO C11 companion templates for value `struct`s (POD and RC), `@align(N)` anonymous-union
 //! alignment, `@mut` by-reference receivers, static constants and fields, interface boxing
-//! wrappers, deterministic field-wise hashing, structural equality, and `@alignOf<T>()`.
-
-// Structural equality for value struct fields (`hash` is inherited uniformly from `c.btrd`).
-
-@when(T, struct)
-@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
-irreducible field;
-@when(T, vector, matrix)
-@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
-irreducible field;
-@when(T, f16)
-@emit("{type} {name};", eq = "&& ({helper.f16ToF32}(a__.{name}) == {helper.f16ToF32}(b__.{name}))")
-irreducible field;
-@when(T, bf16)
-@emit("{type} {name};", eq = "&& ({helper.bf16ToF32}(a__.{name}) == {helper.bf16ToF32}(b__.{name}))")
-irreducible field;
-@when(T, f32, f64, integer, discrete, bool)
-@emit("{type} {name};", eq = "&& (a__.{name} == b__.{name})")
-irreducible field;
-
-@when(T, struct)
-@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
-irreducible uninitializedField;
-@when(T, vector, matrix)
-@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
-irreducible uninitializedField;
-@when(T, f16)
-@emit("{type} {name};", eq = "&& ({helper.f16ToF32}(a__.{name}) == {helper.f16ToF32}(b__.{name}))")
-irreducible uninitializedField;
-@when(T, bf16)
-@emit("{type} {name};", eq = "&& ({helper.bf16ToF32}(a__.{name}) == {helper.bf16ToF32}(b__.{name}))")
-irreducible uninitializedField;
-@when(T, f32, f64, integer, discrete, bool)
-@emit("{type} {name};", eq = "&& (a__.{name} == b__.{name})")
-irreducible uninitializedField;
+//! wrappers, deterministic field-wise hashing, and `@alignOf<T>()`.
 
 // The fields of a vertex function's output. The rasterizer has 16 places of 16 bytes for the floats of a vertex and 16 for
 // its integers, and a field uses the one with its number.
 @when(T, vector) @when(T, gpuInterpolated)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "{helper.gpuInterpolate}(stage__, {fieldIndex}U, &vertex__->{name}, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible field;
 @when(T, vector) @when(T, gpuVarying)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[2] + 4U * {fieldIndex}U, sizeof vertex__->{name});", integerBit = "| 1U << {fieldIndex}", flatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible field;
 @when(T, f32)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "{helper.gpuInterpolate}(stage__, {fieldIndex}U, &vertex__->{name}, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible field;
 @when(T, i32, u32)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[2] + 4U * {fieldIndex}U, sizeof vertex__->{name});", integerBit = "| 1U << {fieldIndex}", flatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible field;
 @when(T, vector) @when(T, gpuInterpolated)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "{helper.gpuInterpolate}(stage__, {fieldIndex}U, &vertex__->{name}, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible uninitializedField;
 @when(T, vector) @when(T, gpuVarying)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[2] + 4U * {fieldIndex}U, sizeof vertex__->{name});", integerBit = "| 1U << {fieldIndex}", flatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible uninitializedField;
 @when(T, f32)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "{helper.gpuInterpolate}(stage__, {fieldIndex}U, &vertex__->{name}, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible uninitializedField;
 @when(T, i32, u32)
-@emit("{next}", eq = "{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
+@emit("{next}", give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
 	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[2] + 4U * {fieldIndex}U, sizeof vertex__->{name});", integerBit = "| 1U << {fieldIndex}", flatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible uninitializedField;
 @emit("{type} {name};", keep = "", last = "", visit = "",
-	hash = "h__ = {helper.hashCombine}(h__, {Vec4<f32>.hash}(object->{name}, h_id__));", eq = "&& {Vec4<f32>.eq}(a__.{name}, b__.{name})",
+	hash = "h__ = {helper.hashCombine}(h__, {Vec4<f32>.hash}(object->{name}, h_id__));",
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);",
 	give = "memcpy((float *)(uintptr_t)stage__[0] + 4U * at__, &vertex__->{name}, sizeof vertex__->{name});",
@@ -88,7 +54,7 @@ irreducible uninitializedField;
 irreducible positionField;
 @when(T, vector) @when(T, gpuInterpolated)
 @emit("{type} {name};", keep = "", last = "", visit = "",
-	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "&& {T.eq}(a__.{name}, b__.{name})",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));",
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);",
 	give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
@@ -97,7 +63,7 @@ irreducible positionField;
 irreducible flatField;
 @when(T, vector)
 @emit("{type} {name};", keep = "", last = "", visit = "",
-	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "&& {T.eq}(a__.{name}, b__.{name})",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));",
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);",
 	give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
@@ -106,7 +72,7 @@ irreducible flatField;
 irreducible flatField;
 @when(T, f32)
 @emit("{type} {name};", keep = "", last = "", visit = "",
-	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "&& (a__.{name} == b__.{name})",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));",
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);",
 	give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
@@ -114,7 +80,7 @@ irreducible flatField;
 @include("stdint.h", "string.h")
 irreducible flatField;
 @emit("{type} {name};", keep = "", last = "", visit = "",
-	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "&& (a__.{name} == b__.{name})",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));",
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);",
 	give = "memcpy((float *)(uintptr_t)stage__[2] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
@@ -153,12 +119,12 @@ irreducible structDeclaration;
 @include("stdatomic.h", "stddef.h", "stdint.h")
 irreducible structDeclaration;
 
-@emit("{members.statics:\n}\n\nvoid {name}__start__({name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\n\nstatic void {name}__box__drop__(void *dropped) {{\n\t(void)dropped;\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){name}__box__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = NULL }},\n\t{members.slot:\n}\n}};\n\n{name}__box__ *{name}__box__new__({name} value) {{\n\t{name}__box__ *b__ = {helper.named}({helper.alloc}(sizeof({name}__box__), _Alignof({name}__box__), {name}__class__), \"{name}\");\n\tb__->value__ = value;\n\treturn b__;\n}}\n\nuint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tif (h_id__ != NULL && {helper.error} == NULL && {helper.isClass}({name}__class__, h_id__)) {{\n\t\t{name}__box__ box__ = {{ {{ 0 }}, value }};\n\t\tatomic_init(&box__.object__.references__, -1);\n\t\tbox__.object__.class__ = {name}__class__;\n\t\treturn ((uint64_t (*)(void *)){name}__class__[4 + {helper.first}({name}__class__, h_id__)].function)(&box__);\n\t}}\n\tconst {name} *object = &value;\n\t(void)object;\n\t(void)h_id__;\n\tuint64_t h__ = UINT64_C(0);\n\t{members.hash:\n}\n\treturn h__;\n}}\n\nbool {name}__eq__({name} a__, {name} b__) {{\n\t(void)a__;\n\t(void)b__;\n\treturn true {members.eq: };\n}}",
+@emit("{members.statics:\n}\n\nvoid {name}__start__({name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\n\nstatic void {name}__box__drop__(void *dropped) {{\n\t(void)dropped;\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){name}__box__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = NULL }},\n\t{members.slot:\n}\n}};\n\n{name}__box__ *{name}__box__new__({name} value) {{\n\t{name}__box__ *b__ = {helper.named}({helper.alloc}(sizeof({name}__box__), _Alignof({name}__box__), {name}__class__), \"{name}\");\n\tb__->value__ = value;\n\treturn b__;\n}}\n\nuint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tif (h_id__ != NULL && {helper.error} == NULL && {helper.isClass}({name}__class__, h_id__)) {{\n\t\t{name}__box__ box__ = {{ {{ 0 }}, value }};\n\t\tatomic_init(&box__.object__.references__, -1);\n\t\tbox__.object__.class__ = {name}__class__;\n\t\treturn ((uint64_t (*)(void *)){name}__class__[4 + {helper.first}({name}__class__, h_id__)].function)(&box__);\n\t}}\n\tconst {name} *object = &value;\n\t(void)object;\n\t(void)h_id__;\n\tuint64_t h__ = UINT64_C(0);\n\t{members.hash:\n}\n\treturn h__;\n}}",
 	types = "typedef struct {name} {name};\ntypedef struct {name}__box__ {name}__box__;",
 	layouts = "struct {name} {{\n\tunion {{\n\t\tstruct {{\n\t\t\t{members:\n|uint8_t empty__;}\n\t\t}};\n\t\t_Alignas({align}) uint8_t btrc__align__;\n\t}};\n}};",
-	declarations = "struct {name}__box__ {{\n\t{helper.object} object__;\n\t{name} value__;\n}};\nextern const {helper.slot} {name}__class__[];\nvoid {name}__start__({name} *made);\n{name}__box__ *{name}__box__new__({name} value);\nuint64_t {name}__hash__({name} value, const void *h_id__);\nbool {name}__eq__({name} a__, {name} b__);\n{members.staticDecls:\n}",
+	declarations = "struct {name}__box__ {{\n\t{helper.object} object__;\n\t{name} value__;\n}};\nextern const {helper.slot} {name}__class__[];\nvoid {name}__start__({name} *made);\n{name}__box__ *{name}__box__new__({name} value);\nuint64_t {name}__hash__({name} value, const void *h_id__);\n{members.staticDecls:\n}",
 	type = "{name}", start = "{name}__start__", id = "{name}__class__",
-	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__", eq = "{name}__eq__",
+	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__",
 	constInit = "({name}){{ {{ {{ {args:, |0} }} }} }}", braceInit = "{{ {{ {{ {args:, |0} }} }} }}",
 	copy = "{name} fixed__{n} = {value};", copyRead = "fixed__{n}",
 	visitSlot = "NULL", noVisitSlot = "NULL")
@@ -425,9 +391,6 @@ irreducible tryCastOptional;
 	helpers = "static inline {Optional<To>} btrc__unbox__{To}__(void *raw__) {{\n\tif ({helper.isType}(raw__, {To.id})) {{\n\t\treturn ({Optional<To>}){{ .value = (({To.boxType} *)raw__)->value__, .present = true }};\n\t}}\n\treturn ({Optional<To>}){{ .present = false }};\n}}")
 @include("stdbool.h", "stddef.h")
 irreducible tryCastOptional;
-
-@emit("{T.eq}({a}, {b})")
-irreducible structEqual;
 
 @emit("((int64_t)_Alignof({T}))")
 @include("stdint.h")

@@ -96,10 +96,7 @@ type Mat3;
 @emit("%t_{name}", stride = "{T.m4stride}", align = "{T.stride4}", is = "{T.is}",
 	layouts = "(type %t_{name} ({Vec4<T>} 0) ({Vec4<T>} {T.stride4}) ({Vec4<T>} {T.column2}) ({Vec4<T>} {T.column3}))")
 type Mat4;
-@when(T, struct, array) @emit("(expand {T.eq} %a %b)") helper equalItem<T>;
-@when(T, scalar, vector, matrix) @emit("(fold and ({T.is} %a %b))") helper equalItem<T>;
-@emit("%t_{name}", stride = "{stride}", align = "{align}", eq = "%fn_eq_{name}", layouts = "(array %t_{name} {T} {N} {stride})",
-	helpers = "(fn %fn_eq_{name} ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r 1)\n\t(variable %n %t_i32 0)\n\t(rep () (compare:%t_i32 lt %n {N}) ((st %n (add:%t_i32 %n 1)))\n\t\t((variable %a {T} (item %t_{name} %v_a (long %n)))\n\t\t(variable %b {T} (item %t_{name} %v_b (long %n)))\n\t\t(sel {T.equalItem} () ((st %r 0) (exit_loop))))))")
+@emit("%t_{name}", stride = "{stride}", align = "{align}", layouts = "(array %t_{name} {T} {N} {stride})")
 type FixedArray;
 @when(T, i64, u64) @emit("{T}", reg = "b64", sum = "add.u64") type GpuAtomic;
 @when(T, i32, u32) @emit("{T}", reg = "b32", sum = "add.u32") type GpuAtomic;
@@ -146,26 +143,12 @@ type FixedArray;
 @partial irreducible staticField;
 @emit("%v_{type.symbol}_q{field}") irreducible readStatic;
 
-@when(T, struct, array)
-@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})", eq = "(expand {T.eq} (part %v_a {fieldIndex}) (part %v_b {fieldIndex}))")
-irreducible field;
-@when(T, scalar, vector, matrix)
-@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})",
-	eq = "(fold and ({T.is} (part %v_a {fieldIndex}) (part %v_b {fieldIndex})))")
-irreducible field;
-@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})", eq = "") irreducible field;
-@when(T, struct, array)
-@emit("", place = "({type} {fieldOffset})", start = "", eq = "(expand {T.eq} (part %v_a {fieldIndex}) (part %v_b {fieldIndex}))")
-irreducible uninitializedField;
-@when(T, scalar, vector, matrix)
-@emit("", place = "({type} {fieldOffset})", start = "",
-	eq = "(fold and ({T.is} (part %v_a {fieldIndex}) (part %v_b {fieldIndex})))")
-irreducible uninitializedField;
-@emit("", place = "({type} {fieldOffset})", start = "", eq = "") irreducible uninitializedField;
+@emit("", place = "({type} {fieldOffset})", start = "(st (part %v_made {fieldIndex}) {value})") irreducible field;
+@emit("", place = "({type} {fieldOffset})", start = "") irreducible uninitializedField;
 
-@emit("(fn %fn_{name}_qstart ((%v_made ref)) (%r %t_void)\n\t{members.start:\n})\n(fn %fn_{name}_qeq ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (fold and 1 {members.eq: })))",
+@emit("(fn %fn_{name}_qstart ((%v_made ref)) (%r %t_void)\n\t{members.start:\n})",
 	layouts = "(type %t_{name} {members.place: })", declarations = "{members.staticDecls:\n}",
-	type = "%t_{name}", symbol = "{name}", stride = "{stride}", align = "{align}", braceInit = "(parts {args: })", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
+	type = "%t_{name}", symbol = "{name}", stride = "{stride}", align = "{align}", braceInit = "(parts {args: })", start = "%fn_{name}_qstart")
 irreducible structDeclaration;
 
 @emit("(%v_{name} {type})") irreducible parameter;
@@ -402,7 +385,6 @@ irreducible conditional;
 @emit("(column4 {T} {m} {index})") irreducible mat4Col;
 
 @emit("(part {object} {fieldIndex})") irreducible member;
-@emit("(expand {T.eq} {a} {b})") irreducible structEqual;
 
 // Fixed arrays. An index is one of the array, so it is not negative.
 
@@ -411,7 +393,6 @@ irreducible conditional;
 @emit("(item {FixedArray<T,N>} {values} (long {index}))") irreducible arrayElement;
 @when(I, i64, u64) @emit("(item {FixedArray<T,N>} {values} {index})") irreducible arrayElementI;
 @emit("(item {FixedArray<T,N>} {values} (long {index}))") irreducible arrayElementI;
-@emit("(expand {FixedArray<T,N>.eq} {a} {b})") irreducible arrayEqual;
 @emit("(expand %fn_{method} {object} {arguments: })") irreducible callMethod;
 @emit("(expand %fn_{method} %v_{variable} {arguments: })") irreducible callOn;
 @emit("(expand %fn_{field} {object})") irreducible readProperty;

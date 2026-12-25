@@ -89,7 +89,8 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
     return HandleSpec(hname, spec["ownership"], raw_t, spec.get("cType", br.format_c_abi(raw, c_tag, const)),
                       spec.get("retain", ""), spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
                       spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""), mem, sig,
-                      "_synthetic" in spec, spec.get("send", "").startswith("t"), raw_t == raw_ptr)
+                      "_synthetic" in spec, spec.get("send", "").startswith("t"), raw_t == raw_ptr,
+                      spec.get("module", ""))
 
 
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:

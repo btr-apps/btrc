@@ -132,14 +132,14 @@ class JpegBatch {
 }
 
 /// One of the things that are done at the same time: to read a batch, or to draw a band of the one before.
-class JpegStep {
-	JpegBatch drawn;
+struct JpegStep {
+	const JpegBatch drawn;
 	/// The number of the band, and what draws it.
-	i64 band;
-	JpegPixels? pixels;
+	const i64 band;
+	const JpegPixels? pixels;
 	/// The scan and the batch to read.
-	JpegScan? scan;
-	JpegBatch read;
+	const JpegScan? scan;
+	const JpegBatch read;
 
 	JpegStep(JpegBatch drawn, i64 band, JpegPixels? pixels, JpegScan? scan, JpegBatch read) {
 		self.drawn = drawn;

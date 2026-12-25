@@ -85,7 +85,7 @@ class Collections(Case):
                      "i64 x = [1, 2];", before="", corpus="Gallery")
         # A package with no prelude reports E0133.
         self.reports("Program.btrc:4:11: error E0133: 'Vector' is needed here, and no prelude of this package "
-                     "declares it", "var xs = [i64(1)];")
+                     "declares it: Library.Core does", "var xs = [i64(1)];")
 
     def test_for_in_iterates_vectors_custom_iterables_and_generics(self):
         before = (
@@ -178,7 +178,7 @@ class Collections(Case):
                      "Vector<i64>? xs = null;", "for x in xs {", "\tConsole.print(x);", "}", before="",
                      corpus="Gallery")
         self.reports("Program.btrc:5:2: error E0133: 'IIterable' is needed here, and no prelude of this package "
-                     "declares it", "i64 n = 5;", "for x in n {", "}")
+                     "declares it: Library.Core does", "i64 n = 5;", "for x in n {", "}")
         self.reports("Program.btrc:5:18: error E0119: this may have no value: check it with `!= null` first",
                      "i64? a = 5;", "if (a != null) {", "\tfor x in [i64(1), 2] {", "\t\tConsole.print(a);",
                      "\t\ta = null;", "\t}", "}", before="", corpus="Gallery")
@@ -265,9 +265,9 @@ class Collections(Case):
         self.reports("Program.btrc:3:14: error E0119: this may have no value: check it with `!= null` first",
                      "Map<string, i64>? m = null;", "for k, v in m {", "}", before="", corpus="Gallery")
         self.reports("Program.btrc:4:10: error E0133: 'Map' is needed here, and no prelude of this package "
-                     "declares it", "var m = {i64(1): i64(2)};")
+                     "declares it: Library.Core does", "var m = {i64(1): i64(2)};")
         self.reports("Program.btrc:5:2: error E0133: 'Map' is needed here, and no prelude of this package "
-                     "declares it", "i64 n = 5;", "for k, v in n {", "}")
+                     "declares it: Library.Core does", "i64 n = 5;", "for k, v in n {", "}")
 
 
 if __name__ == "__main__":

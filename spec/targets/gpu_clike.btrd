@@ -231,7 +231,6 @@ irreducible writeProperty;
 	before = "auto *mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{op}(&mut_q{n}, {index}, {value});\n*mptr_q{n} = mut_q{n};")
 irreducible indexSet;
 @emit("{op}({object}, {index}, {value})") irreducible indexSet;
-@emit("{T.eq}({a}, {b})") irreducible structEqual;
 @emit("{buffer}[{index}]") irreducible readBufferGet;
 @emit("{buffer}[{index}]") irreducible rwBufferGet;
 @emit("{buffer}[{index}]") irreducible writeBufferSlot;
@@ -243,4 +242,3 @@ irreducible indexSet;
 @emit("{FixedArray<T,N>}{{ {{ {items:, } }} }}") irreducible arrayLiteral;
 @emit("{values}.items[{index}]") irreducible arrayElement;
 @emit("{values}.items[{index}]") irreducible arrayElementI;
-@emit("{FixedArray<T,N>.eq}({a}, {b})") irreducible arrayEqual;

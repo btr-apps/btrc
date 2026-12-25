@@ -38,20 +38,20 @@ static inline double sample_of_both(int index) { return samples_of_both[index]; 
 IMPORTS = """import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.CoreAudioBackend;
 import Library.Audio.Devices.AppleAudioClock;
-import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, AtomicSlot};
 import Library.Core.Time.Clock;
 
 /// Plays 0.25 on the left and 0.5 on the right.
 class Halves extends DeviceCallback {
-	public Atomic<i64> calls = Atomic<i64>(0);
+	private const Atomic<i64> calls;
 
-	Halves(i64 inputs = 0) {
-		super(MemoryRange.allocate<f32>(inputs * 4), MemoryRange.allocate<f32>(8), StreamProgress());
+	Halves(Atomic<i64> calls, StreamProgress progress, i64 inputs = 0) {
+		super(MemoryRange.allocate<f32>(inputs * 4), MemoryRange.allocate<f32>(8), progress);
+		self.calls = calls;
 	}
 
 	@dsp public override void process(i64 frames, i64 now, i64 inputTime, i64 outputTime) {
@@ -134,20 +134,21 @@ class AudioUnitTests(unittest.TestCase):
         shown = self.run_inside("""
 void main() {
 	DeviceFormat format = DeviceFormat(48000.0, 48000.0, 0, 2, 4, 4, 0, 0);
-	CallbackGate<CoreAudioRun> gate = CallbackGate<CoreAudioRun>();
-	Halves halves = Halves();
-	gate.open(CoreAudioRun(unitWithoutDevice(), CoreAudioEndpoint(0, 0, format, 0, 0), AppleAudioClock(), halves));
-	runSlice(gate, no_flags(), no_time(), 2, two_buffers());
+	Atomic<i64> calls = Atomic<i64>(0);
+	StreamProgress progress = StreamProgress();
+	AtomicSlot<CoreAudioRun> slot = AtomicSlot<CoreAudioRun>();
+	slot.tryPut(CoreAudioRun(unitWithoutDevice(), format, 0, 0, Atomic<i64>(0), Halves(calls, progress)));
+	runSlice(slot, no_flags(), no_time(), 2, two_buffers());
 	Console.print(f"{sample_of(0, 0)} {sample_of(0, 1)} {sample_of(0, 2)} {sample_of(1, 0)} {sample_of(1, 1)} {sample_of(1, 2)}");
-	runSlice(gate, no_flags(), no_time(), 2, one_buffer());
+	runSlice(slot, no_flags(), no_time(), 2, one_buffer());
 	Console.print(f"{sample_of_both(0)} {sample_of_both(1)} {sample_of_both(2)} {sample_of_both(3)} {sample_of_both(4)} {sample_of_both(5)}");
 	// More frames than announced don't fit: the slice is silent, and it counts as a gap.
-	runSlice(gate, no_flags(), no_time(), 5, one_buffer());
-	Console.print(f"{halves.calls.get()} {halves.progress.missCount} {sample_of_both(0)} {sample_of_both(1)}");
+	runSlice(slot, no_flags(), no_time(), 5, one_buffer());
+	Console.print(f"{calls.get()} {progress.missCount} {sample_of_both(0)} {sample_of_both(1)}");
 	// A slice that comes when the stream doesn't run is silent as well, and counts as nothing.
-	gate.shut();
-	runSlice(gate, no_flags(), no_time(), 2, two_buffers());
-	Console.print(f"{halves.calls.get()} {halves.progress.missCount} {sample_of(0, 0)} {sample_of(1, 1)}");
+	slot.tryTake();
+	runSlice(slot, no_flags(), no_time(), 2, two_buffers());
+	Console.print(f"{calls.get()} {progress.missCount} {sample_of(0, 0)} {sample_of(1, 1)}");
 }
 """)
         # Each buffer has room for three frames and gets two; the third is silent.
@@ -157,9 +158,10 @@ void main() {
         # A thread of the test stands for the system's, and never stops asking for slices. The unit leads to no device and
         # has no input, so it refuses each one: what counts is when the slice still uses it.
         shown = self.run_inside("""
-import Library.Core.Concurrency.{Atomic, Task};
-CoreAudioStream open(CallbackGate<CoreAudioRun> gate, CoreAudioEndpoint endpoint) {
-	AuRenderCallback unused = AuRenderCallback((ForeignWriteView flags, AudioTimeStampRecView time, u32 bus, u32 frames, AudioBufferListRecView data) => i32(0));
+import Library.Core.Concurrency.Task;
+CoreAudioStream open(AtomicSlot<CoreAudioRun> slot, CoreAudioEndpoint endpoint) {
+	AuRenderCallback unused = AuRenderCallback(
+		(ForeignWriteView flags, AudioTimeStampRecView time, u32 bus, u32 frames, AudioBufferListRecView data) => i32(0));
 	AudioUnitHandle? unit = null;
 	try {
 		unit = unitWithoutDevice();
@@ -167,7 +169,7 @@ CoreAudioStream open(CallbackGate<CoreAudioRun> gate, CoreAudioEndpoint endpoint
 		unused.close();
 		throw e;
 	}
-	return CoreAudioStream(unit, unused, gate, endpoint);
+	return CoreAudioStream(unit, unused, slot, endpoint);
 }
 
 /// Waits until `count` has grown by twenty.
@@ -179,24 +181,27 @@ void awaitMore(Atomic<i64> count) {
 }
 
 /// How many blocks were called after a stop or the end.
-i64 lateBlocks(@closes CoreAudioStream stream, Halves halves, Atomic<i64> slices) {
+i64 lateBlocks(@closes CoreAudioStream stream, @exclusive DeviceCallback halves, Atomic<i64> calls, Atomic<i64> slices) {
 	i64 late = 0;
 	try {
-		for (i64 start = 0; start < 3; start += 1) {
-			stream.start(halves);
-			awaitMore(halves.calls);
-			stream.stop();
-			i64 after = halves.calls.get();
-			awaitMore(slices);
-			late += halves.calls.get() - after;
-		}
 		stream.start(halves);
+		for (i64 stops = 0; stops < 3; stops += 1) {
+			awaitMore(calls);
+			DeviceCallback? back = stream.stop();
+			i64 after = calls.get();
+			awaitMore(slices);
+			late += calls.get() - after;
+			if (back == null) {
+				throw StateError("the stream gave no callback back");
+			}
+			stream.start(back);
+		}
 	} finally {
 		stream.close();
 	}
-	i64 last = halves.calls.get();
+	i64 last = calls.get();
 	awaitMore(slices);
-	return late + halves.calls.get() - last;
+	return late + calls.get() - last;
 }
 
 void main() {
@@ -205,8 +210,9 @@ void main() {
 	for (i64 round = 0; round < 50; round += 1) {
 		// Number 1 is the system itself, which tells of late blocks to whoever listens.
 		CoreAudioEndpoint endpoint = CoreAudioEndpoint(0, 1, DeviceFormat(48000.0, 48000.0, 1, 2, 4, 4, 0, 0), 0, 0);
-		CallbackGate<CoreAudioRun> gate = CallbackGate<CoreAudioRun>();
-		Halves halves = Halves(1);
+		AtomicSlot<CoreAudioRun> slot = AtomicSlot<CoreAudioRun>();
+		Atomic<i64> calls = Atomic<i64>(0);
+		StreamProgress progress = StreamProgress();
 		Atomic<bool> ended = Atomic<bool>(false);
 		Atomic<i64> slices = Atomic<i64>(0);
 		ForeignWriteView flags = no_flags();
@@ -214,17 +220,17 @@ void main() {
 		AudioBufferListRecView list = two_buffers();
 		VoidTask system = spawn(() => {
 			while (!ended.get(MemoryOrder.Acquire)) {
-				runSlice(gate, flags, time, 4, list);
+				runSlice(slot, flags, time, 4, list);
 				slices.add(1);
 			}
 		});
 		try {
-			late += lateBlocks(open(gate, endpoint), halves, slices);
+			late += lateBlocks(open(slot, endpoint), Halves(calls, progress, 1), calls, slices);
 		} finally {
 			ended.set(true, MemoryOrder.Release);
 			system.join();
 		}
-		silentRounds += halves.progress.missCount == halves.calls.get() ? 1 : 0;
+		silentRounds += progress.missCount == calls.get() ? 1 : 0;
 	}
 	Console.print(f"{late} {silentRounds}");
 }
@@ -261,17 +267,18 @@ void main() {
 	i64 late = 0;
 	i64 played = 0;
 	for (i64 round = 0; round < 10; round += 1) {
-		Silence silence = Silence();
-		AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), bufferFrames = 128), silence);
+		Counts silence = Counts();
+		AudioStreamConfig config = AudioStreamConfig(output = AudioEndpoint(), bufferFrames = 128);
+		AudioStream stream = host.open(config, Silence(silence));
 		try {
 			for (i64 start = 0; start < 3; start += 1) {
-				i64 before = silence.frames.get();
+				i64 before = silence.frames;
 				stream.start();
 				Clock.sleepMillis(30);
 				stream.stop();
-				i64 after = silence.frames.get();
+				i64 after = silence.frames;
 				Clock.sleepMillis(20);
-				late += silence.frames.get() - after;
+				late += silence.frames - after;
 				played += after > before ? 1 : 0;
 			}
 			stream.start();
@@ -279,9 +286,9 @@ void main() {
 		} finally {
 			stream.close();
 		}
-		i64 last = silence.frames.get();
+		i64 last = silence.frames;
 		Clock.sleepMillis(20);
-		late += silence.frames.get() - last;
+		late += silence.frames - last;
 	}
 	Console.print(f"{late} {played}");
 }

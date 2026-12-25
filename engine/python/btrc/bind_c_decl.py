@@ -313,8 +313,8 @@ class Grammar:
         return name in self.kinds or name in self.conv.type_maps or name in self.unit.types or name in self.objc_types
 
     def _nests(self, needed: bool) -> bool:
-        """Whether the parenthesis at `pos` is around a name, and not around parameters. Where a name is `needed`, that of
-        a type is declared again."""
+        """Whether the parenthesis at `pos` is around a name, and not around parameters. Where a name is `needed`,
+        that of a type is declared again."""
         at = self.pos + 1
         while self.toks[at] in self.facts:
             at += 1
