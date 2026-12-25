@@ -43,6 +43,11 @@ def check_names(loaded: loader.Language, tree: list, target: templates.Target) -
     return found
 
 
+def bind(job: dict) -> bytes:
+    from .bind_gen import run_bind_job  # only a package with bindings loads the binder
+    return run_bind_job(job)
+
+
 def parse(job: dict) -> bytes:
     """Parses one file into its declarations, and never reads another file. For each declaration
     the result has the tree, as one string so that the build's saved graph loads fast, the tree's

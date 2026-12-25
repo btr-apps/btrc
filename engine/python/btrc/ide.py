@@ -162,7 +162,6 @@ class IdeWorkspace:
     def shutdown(self) -> bool:
         if "prog" in self.__dict__:
             self.prog.pool.stop()
-            self.prog.store.flush()
         return True
 
     def files(self) -> list[str]:

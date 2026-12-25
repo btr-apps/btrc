@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from .build import packed, stamp_of
@@ -25,7 +26,14 @@ OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its o
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
-def ask(cc: str, store: Store) -> tuple[list, list]:
+def asked(cc: str) -> subprocess.Popen:
+    """Starts to ask `cc` what it would run."""
+    return subprocess.Popen([cc, "-###", "-save-temps", "-x", "c", "-", "-o", "program"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=os.sep, text=True,
+                            close_fds=False)
+
+
+def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, list]:
     """What `cc` says it would run to compile and link a program (`-###`), with what is in `cc` and in each file and
     folder that it names in place of the path, and those paths. So a `cc` that runs another compiler now, or has
     another SDK, is another compiler, and the same one in another folder isn't. With `-save-temps`, the files between
@@ -44,7 +52,7 @@ def ask(cc: str, store: Store) -> tuple[list, list]:
                 now[path] = [stamp, hashlib.file_digest(file, "sha256").hexdigest()]
         return [os.path.basename(path), now[path][1]]
 
-    lines = start([cc, "-###", "-save-temps", "-x", "c", "-", "-o", "program"], cwd=os.sep).stderr.splitlines()
+    lines = (process or asked(cc)).communicate(timeout=120)[1].splitlines()
     names, paths = [line for line in lines if " version " in line], []
     for word in dict.fromkeys([cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
         if not os.path.isabs(word):
@@ -65,7 +73,7 @@ def probe(job: dict) -> bytes:
     cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
     ext = job.get("ext") or ""
     sfx = f".{ext}" if ext else ""
-    found = {"compile": None, "link": None, "ok": False, "why": ""}
+    found = {"compile": None, "several": False, "link": None, "ok": False, "why": ""}
     said: list[str] = []
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
@@ -87,6 +95,9 @@ def probe(job: dict) -> bytes:
         compile = compile and [argument.replace(os.path.realpath(first), DIRECTORY) for argument in compile]
         if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
             found["compile"] = compile
+            with suppress(OSError, RuntimeError):
+                both = compile_several([{"command": compile, "text": program}] * 2)
+                found["several"] = both == [wrapped.read_bytes()] * 2
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
@@ -101,7 +112,7 @@ def probe(job: dict) -> bytes:
 
 
 class Background:
-    """A probe step running on its own thread: most of its time is spent waiting on a program."""
+    """A step on its own thread: most of its time is spent waiting on a program."""
 
     def __init__(self, step):
         self.value = None
@@ -129,11 +140,28 @@ def compile_c(job: dict) -> bytes:
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         output = Path(directory) / "module.o"
         command = fill(job["command"] or [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", OUTPUT], output)
-        text = job["text"] if job["text"] is not None else Path(*job["digests"]).read_text()
-        process = start(command, text, cwd=directory)
+        process = start(command, source_of(job), cwd=directory)
         if process.returncode != 0:
             raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
         return output.read_bytes()
+
+
+def compile_several(jobs: list[dict]) -> list[bytes]:
+    """The same for several files with one start of the compiler, which takes as long as the C of four modules."""
+    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
+        for number, job in enumerate(jobs):
+            Path(directory, f"{number}.c").write_text(source_of(job))
+        command = fill(jobs[0]["command"], Path(directory, "none"))
+        output = command.index("-o")  # without one, each object is named after its source
+        process = start([*command[:output], *command[output + 2:-1], *(f"{number}.c" for number in range(len(jobs)))],
+                        cwd=directory)
+        if process.returncode != 0:
+            raise RuntimeError(process.stderr)
+        return [Path(directory, f"{number}.o").read_bytes() for number in range(len(jobs))]
+
+
+def source_of(job: dict) -> str:
+    return job["text"] if job["text"] is not None else Path(*job["digests"]).read_text()
 
 
 def compile_shared(job: dict) -> str | None:

@@ -24,12 +24,13 @@ import json
 import marshal
 import os
 import time
+from contextlib import suppress
 from pathlib import Path
 
-from . import languages, reader, toolchain
+from . import languages, reader, toolchain, workers
 from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
-from .queries import Engine, Peek
+from .queries import Engine, Peek, Untracked
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
 
@@ -59,16 +60,17 @@ class Run:
         self.store, self.jobs, self.inputs = Store(Path(store)), jobs, inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
-        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}], False
+        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
-        self.reads, self.loaded, self.generated, self.asked, self.compiler = 0, {}, {}, None, ""
+        self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
         self.others, self.outputs = {}, {}
 
     def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value = [], 0, {}
         try:
             if not self.check_only and self.inputs.cc and (self.last is None or self.last["compiles"]):
-                self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
+                with suppress(OSError):
+                    self.asked = toolchain.asked(self.inputs.cc)
             self.identify()
             in_a_worker = self.setup()
             languages.share(self.base)
@@ -97,10 +99,9 @@ class Run:
                 same = self.last and self.last["environment"] == self.inputs.environment and not turn
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
-                self.tools = self.last["tools"] if self.unsure else self.answer()
-                _, self.said, self.compiler = self.tools
+                self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
             graph, stale = self.prepare()
-            pool = Pool(self.store, self.jobs, in_a_worker)
+            pool = Pool(self.store, self.jobs, in_a_worker, workers.copies(self.jobs, self.runs, self.store))
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
@@ -115,7 +116,6 @@ class Run:
                 in_workers = pool.in_workers
             diagnostics, executable = value["diagnostics"], value["executable"]
         except Again as changed:
-            self.store.save()
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
@@ -129,7 +129,8 @@ class Run:
                                 self.inputs.processor)
                 check = type(self)(self.package, str(self.store.root), self.jobs, inputs, self.keep_seconds, None)
                 diagnostics = check.run(started).diagnostics or diagnostics
-        self.store.save()
+        if self.asked:
+            self.asked.communicate()  # what stopped this build came before the question
         return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
                       time.perf_counter() - started, in_workers, value.get("outputs", ()),
                       value.get("why", ""))
@@ -147,7 +148,7 @@ class Run:
     def rules(self) -> dict:
         return {"file": self.file, "files": lambda root: leaf(self.listing.get(root, [])),
                 # With links resolved: another checkout of the compiler has the standard library somewhere else.
-                "uses": lambda root: leaf(self.uses.get(root, [])), "compiler": lambda: leaf(self.compiler),
+                "uses": lambda root: leaf(self.uses.get(root, [])), "compiler": self.compiler_leaf,
                 "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), "toolchain": self.toolchain,
                 **dict.fromkeys(("bindings", "bind entry", "link flags"), self.bindings_rule),
                 "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
@@ -205,9 +206,10 @@ class Run:
             engine.change(("uses", root), self.uses.get(root, []))
         for path in set(self.record["inputs"]) | set(self.record.get("absent_inputs", ())) | set(self.digests):
             engine.change(("file", path), self.digests.get(path))
-        engine.change(("compiler",), self.compiler)
+        if self.tools:
+            engine.change(("compiler",), self.tools[2])
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
-        if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.said:
+        if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.tools[1]:
             engine.force(("toolchain",))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
@@ -417,25 +419,35 @@ class Run:
     def answer(self) -> list:
         """Which C compiler `cc` is by what it says now: the stamps of the files and folders that are part of it, a
         key with their paths, for commands that name them, and one without, for what the commands make."""
-        asked = self.asked or toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
-        names, paths = asked.result() or ([digest(Path(self.inputs.cc).read_bytes())], [self.inputs.cc])
+        (process, self.asked), cc = (self.asked, None), self.inputs.cc
+        names, paths = toolchain.Background(lambda: toolchain.ask(cc, self.store, process)).result() or (
+            [digest(Path(cc).read_bytes())], [cc])
         compiler = key("cc", self.inputs.environment, names)
         return [{path: stamp_of(path) for path in paths}, key("cc", paths, compiler), compiler]
 
     def settle(self) -> None:
         """Before a job that runs `cc` itself, and at the end: until then the compiler is the last build's, if that is
         still as it was, so nothing waits for the answer."""
-        if self.unsure and self.answer() != self.tools:
-            raise Again(self.inputs.cc)
+        if self.unsure or self.tools is None:
+            last, self.tools = self.tools, self.answer()
+            if last not in (None, self.tools):
+                raise Again(self.inputs.cc)
         self.unsure = False
 
+    def compiler_leaf(self):
+        """A first build has no last one's compiler. It parses and checks while `cc` answers."""
+        if self.tools is None:
+            yield Job("probe", "", lambda _: self.settle(), {}, process=True)
+        return self.tools[2]
+
     def toolchain(self):
+        yield Untracked([("compiler",)])
         self.settle()
         ext = self.target.probe_ext
         job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
                "program": self.probe, "ext": ext}
-        known = key("toolchain", self.code("toolchain.py"), self.said, self.flags, self.link_flags, self.probe, ext)
-        return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": self.said}
+        known = key("toolchain", self.code("toolchain.py"), self.tools[1], self.flags, self.link_flags, self.probe, ext)
+        return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": self.tools[1]}
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
@@ -445,7 +457,8 @@ class Run:
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
             inc_dirs, inc_digs, headers = (yield from self.bound(source[1])).get("local_inc") or ((), (), ())
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
-        [tools] = yield ([("toolchain",)] if self.foreign else Peek([("toolchain",)]))
+        busy = self.engine.pool.python >= self.jobs  # then waiting for a faster way to compile costs nothing
+        [tools] = yield [("toolchain",)] if self.foreign else (Untracked if busy else Peek)([("toolchain",)])
         if self.foreign and not tools.get("ok", True):
             return {"path": made["path"], "cross": tools["why"] or "it can't"}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
@@ -457,7 +470,8 @@ class Run:
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
                                [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs),
-                           process=True, reads=reads)
+                           process=True, reads=reads,
+                           several=toolchain.compile_several if job["command"] and tools["several"] else None)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
         out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)
