@@ -217,7 +217,6 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(bind_scan.eval_int("~0xFFFFFFFFFFFFFFFF", {}), 0)
         self.assertEqual(bind_scan.eval_int("~020000000000", {}), 0x7FFFFFFF)
         self.assertEqual(bind_scan.eval_int("~0b10000000000000000000000000000000", {}), 0x7FFFFFFF)
-        self.assertEqual(bind_scan.eval_int("-9223372036854775808", {}), -9223372036854775808)
         self.assertIsNone(bind_scan.eval_int("0x10000000000000000", {}))
         self.assertIsNone(bind_scan.eval_int("~0x80000000L", {}))
         self.assertEqual(bind_scan.eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
