@@ -82,6 +82,7 @@ class BoundFunc:
     emitted_result: str = ""
     realtime: bool = False
     length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
+    method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
     table: str = ""  # the class that has this function as a method and calls it through a pointer
 
     @property
@@ -170,6 +171,7 @@ class RawFunc:
     never_null: frozenset[int] = frozenset()
     symbol: str = ""  # its name in the library, where a macro gives it another one
     returns_own: bool = False  # `instancetype`: its result is of the class that gets the message
+    method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
 
 
 @dataclass
