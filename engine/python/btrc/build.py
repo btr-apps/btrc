@@ -47,7 +47,7 @@ class Result:
         self.seconds: float = seconds
         self.in_workers: int = in_workers  # jobs run in subinterpreter workers
         self.outputs: tuple[str, ...] = tuple(outputs)  # emitted target output files, or what goes with the program
-        self.why: str = why  # why the C compiler can't make a program for the target
+        self.why: str = why  # why there's no program, if nothing is wrong with the package
 
     def ran(self) -> list[str]:
         return [f"{step.stage} {step.name}" for step in self.steps if step.ran]

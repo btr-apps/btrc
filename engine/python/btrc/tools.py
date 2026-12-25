@@ -9,9 +9,8 @@ import sys
 import threading
 
 from .build import ENGINE, ROOT, build, executable_on_path, sources
-from .packages import keep
 from .run import BuildError
-from .store import digest, key
+from .store import digest, keep, key
 
 FOLDER = os.path.join(ROOT, "tools")
 OPEN: dict[tuple[str, str], subprocess.Popen] = {}  # the tools that answer requests, by their store and name

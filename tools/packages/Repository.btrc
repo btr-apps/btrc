@@ -1,0 +1,203 @@
+//! Repository: what btrc takes from a git repository.
+//!
+//! What comes from the network is only data here. git brings objects into an empty repository of its own, without a checkout, hooks,
+//! filters or submodules, and the files are read from these objects.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Data.JSON;
+import Library.Core.Text.{Regex, UTF8};
+import Library.System.{Directory, Env, Process};
+
+/// The user's own ways to log in, which are all that git gets of the variables that begin with `GIT_`.
+const string SETTINGS = "^GIT_(SSH|ASKPASS|CONFIG|SSL|PROXY)";
+const i32 TEN_MINUTES = 600000;
+/// A repository can be as large as it wants.
+const i64 ANY_LENGTH = I64_MAX;
+/// A tag that says how new it is.
+const string NUMBERS = "^v?[0-9]+(\\.[0-9]+)*$";
+
+/// git, in an empty folder that goes when this is closed. `name` is the package in the texts of its errors.
+class Repository {
+	private const string git;
+	private const string name;
+	private const string folder;
+	private const Map<string, string> variables;
+
+	Repository(string git, string name) {
+		if (git.isEmpty) {
+			throw Error(f"{name} comes from a repository, and there's no git on the PATH");
+		}
+		self.git = git;
+		self.name = name;
+		self.variables = gitVariables();
+		self.folder = Directory.makeTempDir("btrc-");
+	}
+
+	/// What git writes when it runs with `words`, and reads `given`.
+	MemoryRange<u8> run(Vector<string> words, MemoryRange<u8>? given = null) {
+		Vector<string> all = ["-C", self.folder];
+		all.extend(words);
+		ProcessOutput done = Process.run(self.git, all, self.variables, stdinData = given, timeoutMs = TEN_MINUTES, maxOutputBytes = ANY_LENGTH, inheritEnv = false);
+		if (!done.isSuccess) {
+			throw Error(f"{self.name} can't be fetched: {done.stderr.trim()}");
+		}
+		return done.stdoutBytes;
+	}
+
+	string say(Vector<string> words) {
+		return UTF8.decodeLossy(self.run(words));
+	}
+
+	@closes @noThrow void close() {
+		try {
+			Directory.removeAll(self.folder);
+		} catch (IError ignored) {} // a folder for temporary files, and the system empties those
+	}
+}
+
+/// This program's variables without a setting of a repository around the package. On macOS `DEVELOPER_DIR` says where `git` is, and
+/// the one for the C compiler can be a folder without it.
+Map<string, string> gitVariables() {
+	Map<string, string> all = Env.all();
+	Map<string, string> made = {"GIT_ALLOW_PROTOCOL": "https:ssh:file", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"};
+	Regex settings = Regex.compile(SETTINGS);
+	for name in all.keys() {
+		bool isKept = settings.isMatch(name) || !name.startsWith("GIT_") && !name.startsWith("DEVELOPER_DIR");
+		if (isKept && !made.has(name)) {
+			made[name] = all[name] || "";
+		}
+	}
+	return made;
+}
+
+/// The names that a file or a folder of a package can have, which are those that every system takes.
+class FileNames {
+	private const Regex allowed = Regex.compile("^[a-z0-9_+@.()=~#%&'!, -]*[a-z0-9_+@()=~#%&'!-]$");
+	/// What Windows keeps for devices, with any ending.
+	private const Regex devices = Regex.compile("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)");
+
+	bool has(string name) {
+		string lower = name.toLowerASCII();
+		return self.allowed.isMatch(lower) && lower != ".git" && !self.devices.isMatch(lower);
+	}
+}
+
+/// A text in quotes, as the messages of the engine show it.
+string quoted(string text) {
+	string inner = JSON.stringify(JSONValue.Text(text));
+	return f"'{inner.slice(1, inner.length - 1).replace("\\\"", "\"")}'";
+}
+
+/// The commit that a version stands for, and then the path and the bytes of each file.
+Vector<MemoryRange<u8>> fetch(string git, string name, string address, string version) {
+	Repository repository = Repository(git, name);
+	try {
+		string wanted = Regex.compile("^[0-9a-f]{40}$").isMatch(version) ? version : f"refs/tags/{version}";
+		repository.run(["init", "--quiet", "--bare", "--template="]);
+		repository.run(["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", address, f"{wanted}:refs/btrc"]);
+		string commit = repository.say(["rev-parse", "--verify", "refs/btrc^{commit}"]).trim();
+		var (paths, objects) = filesOf(repository.say(["ls-tree", "-r", "-z", commit]), f"{name} {version}");
+		Vector<MemoryRange<u8>> made = [commit.toBytes()];
+		MemoryRange<u8> left = repository.run(["cat-file", "--batch"], (string.join(objects, "\n") + "\n").toBytes());
+		for (i64 i = 0; i < paths.length; i += 1) {
+			i64 end = lineEnd(left);
+			i64? size = string.fromBytes(left, end).replace(f"{objects[i]} blob ", "").parseI64();
+			if (size == null) {
+				throw Error(f"{name} can't be fetched: git doesn't have {paths[i]}");
+			}
+			made.push(paths[i].toBytes());
+			made.push(left.slice(end + 1, size));
+			left = left.sliceFrom(end + 2 + size);
+		}
+		return made;
+	} finally {
+		repository.close();
+	}
+}
+
+i64 lineEnd(MemoryRange<u8> bytes) {
+	i64 end = 0;
+	while (end < bytes.length && bytes[end] != '\n') {
+		end += 1;
+	}
+	return end;
+}
+
+/// The path and the object of each file in a list of `git ls-tree`. It's an error if one can't be there on every system.
+(Vector<string>, Vector<string>) filesOf(string rows, string package) {
+	Vector<string> paths = [];
+	Vector<string> objects = [];
+	FileNames names = FileNames();
+	Map<string, string> seen = Map<string, string>(); // every folder and file as it's written, by its name in small letters
+	for row in rows.split("\0") {
+		i64 tab = row.indexOf("\t");
+		if (tab < 0) {
+			break; // nothing comes after the last one
+		}
+		Vector<string> about = row.slice(0, tab).split(" ");
+		string path = row.slice(tab + 1, row.length);
+		string wrong = about[0] == "100644" || about[0] == "100755" ? "" : "is a link or a submodule";
+		string whole = "";
+		for part in path.split("/") {
+			whole += f"/{part}";
+			// A file ends with its mark, so that it isn't a folder of the same name.
+			string own = whole == f"/{path}" ? f"{whole}\n" : whole;
+			string lower = whole.toLowerASCII();
+			if (!seen.has(lower)) {
+				seen[lower] = own;
+			}
+			if (!names.has(part) || seen[lower] != own) {
+				wrong = "has a name that isn't one, or isn't its own, on every system";
+			}
+		}
+		if (!wrong.isEmpty) {
+			throw Error(f"{package} can't be a package: {quoted(path)} {wrong}");
+		}
+		paths.push(path);
+		objects.push(about[2]);
+	}
+	return (paths, objects);
+}
+
+/// The version of a repository with the highest numbers, among the tags like v1.2.3 and 1.2.
+string newest(string git, string name, string address) {
+	Repository repository = Repository(git, name);
+	try {
+		string? best = null;
+		for line in repository.say(["ls-remote", "--tags", "--refs", "--", address]).split("\n") {
+			i64 start = line.indexOf("\trefs/tags/");
+			string tag = start < 0 ? "" : line.slice(start + "\trefs/tags/".length, line.length);
+			if (isNumbered(tag) && (best == null || isNewer(tag, best))) {
+				best = tag;
+			}
+		}
+		if (best == null) {
+			throw Error(f"{address} has no tag like v1.2.3, so say which tag or commit to use");
+		}
+		return best;
+	} finally {
+		repository.close();
+	}
+}
+
+bool isNumbered(string version) {
+	return Regex.compile(NUMBERS).isMatch(version);
+}
+
+/// Whether a version has higher numbers than another. Of 1.2 and 1.2.0 the second is higher.
+bool isNewer(string version, string than) {
+	Vector<string> numbers = numbersOf(version);
+	Vector<string> others = numbersOf(than);
+	for (i64 i = 0; i < numbers.length && i < others.length; i += 1) {
+		if (numbers[i] != others[i]) {
+			return numbers[i].length == others[i].length ? numbers[i] > others[i] : numbers[i].length > others[i].length;
+		}
+	}
+	return numbers.length > others.length;
+}
+
+/// The numbers of a version without zeros in front, so that a longer one is higher, whatever its length.
+Vector<string> numbersOf(string version) {
+	Regex zeros = Regex.compile("^0+");
+	return version.replace("v", "").split(".").map((string number) => zeros.replaceAll(number, ""));
+}
