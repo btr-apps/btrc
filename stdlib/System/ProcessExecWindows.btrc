@@ -15,7 +15,7 @@ string currentExecutablePath() {
 			throw PlatformError("Process.executablePath", kind = ErrorKind.NotFound, detail = "GetModuleFileNameW returned empty path");
 		}
 		if (i64(written) < cap) {
-			return wideToUtf8(buf.sliceTo(i64(written)));
+			return wideToUTF8(buf.sliceTo(i64(written)));
 		}
 		cap *= 2;
 	}

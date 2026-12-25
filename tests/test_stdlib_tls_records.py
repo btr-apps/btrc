@@ -22,7 +22,7 @@ PROBE = """//! Two ends of a TLS connection that is past its handshake, for test
 
 import Library.Core.Memory.Runtime;
 import Library.Crypto.ConstantTime;
-import Library.Net.{Socket, TCP, TLSKeySchedule, TLSRecord, TLSWireTable, TLSWireTypes, Transport};
+import Library.Net.{SocketAddr, TCP, TLSKeySchedule, TLSRecord, TLSWireTable, TLSWireTypes, Transport};
 
 /// One direction of a connection in memory that is set aside once.
 class Slots {

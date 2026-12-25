@@ -14,12 +14,12 @@ struct ProcessUsage {
 
 /// Immutable snapshot of current process memory, CPU, wall-clock time, and allocations if someone counted them.
 public struct ProcessSnapshot {
-	/// Whether the platform reported memory and CPU usage. `false` on Web, where `rssBytes`, `peakRssBytes` and `cpuNanos` are then 0.
+	/// Whether the platform reported memory and CPU usage. `false` on Web, where `rssBytes`, `peakRSSBytes` and `cpuNanos` are then 0.
 	public const bool hasUsage;
 	/// The memory of the process that is in RAM now, in bytes.
 	@range(min = 0) public const i64 rssBytes;
 	/// The most memory of the process that was in RAM at any time so far, in bytes.
-	@range(min = 0) public const i64 peakRssBytes;
+	@range(min = 0) public const i64 peakRSSBytes;
 	/// How long the process has used a CPU, in nanoseconds.
 	@range(min = 0) public const i64 cpuNanos;
 	/// When the snapshot was taken, in nanoseconds of the monotonic clock.
@@ -27,12 +27,12 @@ public struct ProcessSnapshot {
 	/// How many heap allocations whoever took this snapshot had counted, or null when nobody counted.
 	public const i64? heapAllocs;
 
-	/// Creates a snapshot. `rssBytes` and `cpuNanos` are `null` if nobody reports them, and a negative number counts as 0. `peakRssBytes`
+	/// Creates a snapshot. `rssBytes` and `cpuNanos` are `null` if nobody reports them, and a negative number counts as 0. `peakRSSBytes`
 	/// is at least `rssBytes`.
-	@inline @noThrow public ProcessSnapshot(i64? rssBytes, i64? cpuNanos, i64 wallNanos, i64? heapAllocs = null, i64 peakRssBytes = 0) {
+	@inline @noThrow public ProcessSnapshot(i64? rssBytes, i64? cpuNanos, i64 wallNanos, i64? heapAllocs = null, i64 peakRSSBytes = 0) {
 		self.hasUsage = rssBytes != null && cpuNanos != null;
 		self.rssBytes = Math.max(0, rssBytes || 0);
-		self.peakRssBytes = Math.max(Math.max(0, rssBytes || 0), peakRssBytes);
+		self.peakRSSBytes = Math.max(Math.max(0, rssBytes || 0), peakRSSBytes);
 		self.cpuNanos = Math.max(0, cpuNanos || 0);
 		self.wallNanos = Math.max(0, wallNanos);
 		self.heapAllocs = heapAllocs != null ? Math.max(0, heapAllocs) : null;
@@ -42,7 +42,7 @@ public struct ProcessSnapshot {
 	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["rss_bytes"] = self.hasUsage ? JSONValue.Int(self.rssBytes) : JSONValue.Null;
-		obj["peak_rss_bytes"] = self.hasUsage ? JSONValue.Int(self.peakRssBytes) : JSONValue.Null;
+		obj["peak_rss_bytes"] = self.hasUsage ? JSONValue.Int(self.peakRSSBytes) : JSONValue.Null;
 		obj["cpu_ns"] = self.hasUsage ? JSONValue.Int(self.cpuNanos) : JSONValue.Null;
 		obj["wall_ns"] = JSONValue.Int(self.wallNanos);
 		i64? counted = self.heapAllocs;

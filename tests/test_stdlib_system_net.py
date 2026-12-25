@@ -114,17 +114,17 @@ def _make_synthetic_pecoff() -> bytes:
 class TestLibrarySystem(unittest.TestCase):
     def test_tables_error_path_and_env_clock(self):
         lines = _run_prog("""import Library.Core.Memory.Runtime;
-import Library.Core.Time.{Duration, Timer};
+import Library.Core.Time.{Duration, Stopwatch};
 import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.Core.Errors.ErrorCodes;
 import Library.Core.Errors.HostErrors;
 import Library.System.File;
 import Library.System.Path;
-import Library.System.PlatformTable;
+import Library.System.TargetOS;
 import Library.System.Process;
 import Library.System.RawPosix;
-import Library.System.SignalTable;
+import Library.System.Signal;
 
 void main() {
 	// Typed ErrorPlatform + live host errno classification
@@ -297,10 +297,10 @@ void main() {
 
     def test_process_terminal_and_power(self):
         lines = _run_prog("""import Library.System.Env;
-import Library.System.Power;
+import Library.System.PowerState;
 import Library.System.Process;
 import Library.System.ShellWords;
-import Library.System.SignalTable;
+import Library.System.Signal;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
 
@@ -347,8 +347,8 @@ void main() {
 	}
 
 	// Typed Terminal VT100/ANSI output & honest PowerState
-	string styled = Terminal.style("hi", SgrStyle.Bold);
-	string colored = Terminal.color("ok", AnsiColor.Green, AnsiColor.Black);
+	string styled = Terminal.style("hi", SGRStyle.Bold);
+	string colored = Terminal.color("ok", ANSIColor.Green, ANSIColor.Black);
 	Console.print(styled.startsWith(Terminal.csiPrefix() + "1m") && styled.endsWith(Terminal.ansiReset()));
 	Console.print(colored.startsWith(Terminal.csiPrefix() + "32;40m") && Terminal.moveCursor(3, 7) == Terminal.csiPrefix() + "3;7H");
 	Console.print(Terminal.clearScreen() == Terminal.csiPrefix() + "2J" + Terminal.csiPrefix() + "H");
@@ -468,7 +468,7 @@ bool hasSym(Vector<SymbolEntry> syms, string name, u64 addr, bool exported) {
 void main() {
 	// 1. ELF64 + SymbolResolver
 	MemoryRange<u8> elf = File.readBytes(Runtime.arg(1));
-	Console.print(BinarySymbols.detectFormat(elf) == BinaryFormat.Elf64);
+	Console.print(BinarySymbols.detectFormat(elf) == BinaryFormat.ELF64);
 	Vector<SymbolEntry> elfSyms = BinarySymbols.parse(elf);
 	Console.print(elfSyms.length == 2 && hasSym(elfSyms, "exported_fn", 0x401000, true) && hasSym(elfSyms, "internal_fn", 0x401040, false));
 	SymbolResolver resolver = SymbolResolver.fromBinaryBytes(elf);
@@ -497,9 +497,9 @@ void main() {
 	Console.print(peSyms.length == 3 && hasSym(peSyms, "DllExportA", 0x1234, true) && hasSym(peSyms, "coff_fn", 0x500, true) && hasSym(peSyms, "very_long_coff_symbol", 0x600, false));
 
 	// 4. Malformed ELF64 overflow & PE/COFF BSS virtual tail must fail safely without IndexError
-	MemoryRange<u8> badElf = File.readBytes(Runtime.arg(4));
+	MemoryRange<u8> badELF = File.readBytes(Runtime.arg(4));
 	MemoryRange<u8> badPe = File.readBytes(Runtime.arg(5));
-	Console.print(BinarySymbols.parse(badElf).length == 0 && BinarySymbols.parse(badPe).length == 0);
+	Console.print(BinarySymbols.parse(badELF).length == 0 && BinarySymbols.parse(badPe).length == 0);
 
 	// 5. Live compiled btrc binary itself (argv[0])
 	MemoryRange<u8> selfBin = File.readBytes(Runtime.arg(0));
@@ -513,7 +513,7 @@ void main() {
 			break;
 		}
 	}
-	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.Elf64) && selfSyms.length > 0 && foundMain);
+	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.ELF64) && selfSyms.length > 0 && foundMain);
 }
 """, args=[str(elf_p), str(macho_p), str(pe_p), str(bad_elf_p), str(bad_pe_p)])
             self.assertEqual(lines, ["true"] * 9)
@@ -599,11 +599,11 @@ void main() {
 
 	// Security & negative tests: URL, IPv6, HTTP CRLF injection, chunked hex overflow, request smuggling
 	bool urlBad = true;
-	Vector<string> badUrls = ["http://example.com:+80/", "http://a:80:90/", "http://[bad]/", "http://[1.2.3.4::1]/"];
-	for (i64 i = 0; i < badUrls.length; i += 1) {
+	Vector<string> badURLs = ["http://example.com:+80/", "http://a:80:90/", "http://[bad]/", "http://[1.2.3.4::1]/"];
+	for (i64 i = 0; i < badURLs.length; i += 1) {
 		bool threw = false;
 		try {
-			URL.parse(badUrls[i]);
+			URL.parse(badURLs[i]);
 		} catch (FormatError e) {
 			threw = true;
 		}
@@ -693,7 +693,7 @@ void main() {
 import Library.Net.DNS;
 import Library.Net.HTTP;
 import Library.Net.IPAddr;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.UDP;
 import Library.Net.UnixSocket;
@@ -823,23 +823,23 @@ void main() {
 	} finally { listener.close(); }
 
 	// 3. Real localhost loopback UDPSocket datagram exchange + bodyText() + isClosed
-	UDPSocket uSrv = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	UDPSocket uSRV = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		UDPSocket uCli = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 		try {
-			SocketAddr srvAddr = uSrv.localAddr();
+			SocketAddr srvAddr = uSRV.localAddr();
 			SocketAddr cliAddr = uCli.localAddr();
-			Console.print(!uSrv.isClosed && !uCli.isClosed && srvAddr.port > 0 && cliAddr.port > 0 && srvAddr.port != cliAddr.port);
+			Console.print(!uSRV.isClosed && !uCli.isClosed && srvAddr.port > 0 && cliAddr.port > 0 && srvAddr.port != cliAddr.port);
 			i64 sent = uCli.sendTextTo("hello-udp-123", srvAddr);
-			Console.print(sent == 13 && uSrv.pollReadable(2000));
-			UDPDatagram d1 = uSrv.recvFrom(1024);
+			Console.print(sent == 13 && uSRV.pollReadable(2000));
+			UDPDatagram d1 = uSRV.recvFrom(1024);
 			Console.print(d1.bodyText() == "hello-udp-123" && d1.sender == cliAddr);
-			uSrv.sendTextTo("reply:" + d1.bodyText(), d1.sender);
+			uSRV.sendTextTo("reply:" + d1.bodyText(), d1.sender);
 			Console.print(uCli.pollReadable(2000));
 			UDPDatagram d2 = uCli.recvFrom(1024);
 			Console.print(d2.bodyText() == "reply:hello-udp-123" && d2.sender == srvAddr);
 		} finally { uCli.close(); }
-	} finally { uSrv.close(); }
+	} finally { uSRV.close(); }
 
 	// 4. Relocated Library.Net.UnixSocket live AF_UNIX line + binary frame round-trip + auto-unlink
 	string sockPath = "btrc_net_unix.sock";
@@ -886,7 +886,7 @@ void main() {
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{HTTP, HTTPStatus, IPAddr, MIMEType, UnixSocket, URL};\n"
                 "import Library.Core.Errors.ErrorCodes;\nimport Library.Core.Errors.HostErrors;\n"
-                "import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
+                "import Library.System.{CLI, Path, ProcessMetrics, Signal, Symbols, TargetOS, Terminal, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tURL u = URL.parse(\"https://example.com/\" + p);\n"
@@ -898,10 +898,10 @@ void main() {
                 "\tTargetOS osTag = TargetOS.Windows;\n"
                 "\tErrorPlatform ep = ErrorPlatform.Windows;\n"
                 "\tSignal sig = Signal.SIGTERM;\n"
-                "\tSgrStyle st = SgrStyle.Bold;\n"
+                "\tSGRStyle st = SGRStyle.Bold;\n"
                 "\tvalidateUnixSocketPath(\"/tmp/a.sock\");\n"
                 "\tHTTPRequest req = HTTPRequest.withText(HTTPMethod.Get, u.path, m + r);\n"
-                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOS.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
+                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOS.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SGRStyle.Bold}\");\n"
                 "}\n"
             )
             sys_copy = td / "SystemCopy"

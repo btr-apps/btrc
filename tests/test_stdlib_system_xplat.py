@@ -48,18 +48,18 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             (app / "Main.btrc").write_text("""import Library.Core.Concurrency.{JobQueue, Mutex};
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
-import Library.System.AppDirs;
+import Library.System.ApplicationDirectories;
 import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.Path;
-import Library.System.PlatformTable;
-import Library.System.Power;
+import Library.System.TargetOS;
+import Library.System.PowerState;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
-import Library.System.SignalTable;
+import Library.System.Signal;
 import Library.Core.Concurrency.BlockingQueue;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
@@ -133,11 +133,11 @@ void main() {
 	}
 	ProcessOutput out = Process.run("cmd.exe", ["/c", "echo hi"], {"A": "1"}, null, "in".toBytes(), 1000);
 
-	bool tty = Terminal.isTty();
-	Stdio.writeStdout(Terminal.style("ok", SgrStyle.Bold));
+	bool tty = Terminal.isTTY();
+	Stdio.writeStdout(Terminal.style("ok", SGRStyle.Bold));
 	u32 cpus = processorCount();
 	PowerSnapshot pws = powerStatus();
-	bool pwEq = pws == PowerSnapshot(pws.onAcPower, pws.batteryPercent);
+	bool pwEq = pws == PowerSnapshot(pws.onACPower, pws.batteryPercent);
 	Console.print(f"{mono}:{wall}:{ps.isSupported}:{hasVar}:{host}:{page}:{plat.target == TargetOS.Windows}:{cfg}:{ex}:{linked}:{entries.length}:{snap.rssBytes}:{exe}:{found != null}:{out.isSuccess}:{tty}:{cpus}:{pwEq}");
 }
 """)
@@ -238,14 +238,14 @@ void main() {
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
-import Library.System.AppDirs;
+import Library.System.ApplicationDirectories;
 import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.MappedFile;
-import Library.System.PlatformTable;
-import Library.System.Power;
+import Library.System.TargetOS;
+import Library.System.PowerState;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
 import Library.Core.Concurrency.BlockingQueue;
@@ -351,8 +351,8 @@ void main() {
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
 	bool usageUnknown = !snap.hasUsage && snap.toJSON().contains("\\"rss_bytes\\": null");
-	bool ttyFalse = !Terminal.isTty();
-	string styled = Terminal.style("web", SgrStyle.Bold);
+	bool ttyFalse = !Terminal.isTTY();
+	string styled = Terminal.style("web", SGRStyle.Bold);
 	bool sec = isSecureOrigin("https://btr.dev");
 	u32 cores = hardwareConcurrency();
 	f64 pnow = performanceNowMillis();

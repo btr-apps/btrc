@@ -52,13 +52,13 @@ class _ModelFileTestCase(_FormatTestCase):
         for name, content in (files | {"names": " ".join(files).encode()}).items():
             self.write(name, content)
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Gguf, Safetensors};
+import Library.ML.{GGUF, Safetensors};
 import Library.System.File;
 
 string sizes(string path) {
 	StringBuilder out = StringBuilder();
 	if (path.endsWith(".gguf")) {
-		GgufFile file = GgufCodec.decode(File.readBytes(path));
+		GGUFFile file = GGUFCodec.decode(File.readBytes(path));
 		for t in file.tensors { out.append(f" {t.name} {file.tensorBytes(t.name).length}"); }
 	} else {
 		SafetensorsFile file = SafetensorsCodec.decode(File.readBytes(path));
@@ -80,12 +80,12 @@ void main() {
         """Reads file `name`, and looks for its tensors by name, in at most 200 times the time that going over its bytes once
         takes. Then why each of the others is refused."""
         return self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Gguf, Safetensors};
+import Library.ML.{GGUF, Safetensors};
 import Library.System.{File, ProcessMetrics};
 
 i64 read(MemoryRange<u8> bytes, bool gguf) {
 	if (gguf) {
-		GgufFile file = GgufCodec.decode(bytes);
+		GGUFFile file = GGUFCodec.decode(bytes);
 		for (i64 i = 0; i < file.length; i += 1) { if (file.findTensor(f"layers.{i}.weight") == null) { return -1; } }
 		return file.length;
 	}
@@ -229,9 +229,9 @@ class GgufRules(_ModelFileTestCase):
 
     def test_the_numbers_of_an_array_cannot_be_changed(self):
         source = """
-import Library.ML.Gguf;
+import Library.ML.GGUF;
 
-void change(GgufNumbers numbers) {
+void change(GGUFNumbers numbers) {
 	numbers.length = 100;
 }
 

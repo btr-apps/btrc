@@ -262,7 +262,7 @@ void checkReading(Checks check, string path) {
 	}
 	i64 before = ProcessMetrics.sample().rssBytes;
 	MemoryRange<u8> all = File.readBytes(path);
-	i64 taken = (ProcessMetrics.sample().peakRssBytes - before) / 1048576;
+	i64 taken = (ProcessMetrics.sample().peakRSSBytes - before) / 1048576;
 	check.that(all.length == 64 * 1048576 && all[0] == 7 && all[all.length - 1] == 7, "readBytes");
 	check.that(taken < 80, f"64 MB are read into 64 MB: {taken} MB");
 	File.remove(path);

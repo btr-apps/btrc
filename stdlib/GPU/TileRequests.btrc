@@ -25,9 +25,9 @@ class TileRequest {
 	// Lower ones run first.
 	Atomic<i64> score = Atomic<i64>(0);
 	TileKey key = TileKey(0, 0, 0);
-	TileLodState stage = TileLodState.LowRes;
+	TileLODState stage = TileLODState.LowRes;
 	// Writes the pixels to `into`, with rows `rowPitch` bytes apart.
-	@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)>? fill = null;
+	@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)>? fill = null;
 	MemoryRange<u8> into;
 	i64 rowPitch = 0;
 	IError? error = null;
@@ -39,7 +39,7 @@ class TileRequest {
 	/// Makes the pixels, on a worker.
 	@send void run() {
 		try {
-			@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)>? fill = self.fill;
+			@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)>? fill = self.fill;
 			if (fill != null) {
 				fill(self.key, self.stage, self.into, self.rowPitch);
 			}
@@ -92,7 +92,7 @@ class TileRequests {
 		return self.all[at].key;
 	}
 
-	@inline @send TileLodState stageOf(i64 at) {
+	@inline @send TileLODState stageOf(i64 at) {
 		return self.all[at].stage;
 	}
 
@@ -102,7 +102,7 @@ class TileRequests {
 	}
 
 	/// Fills in a request that is `Free`, for a worker to run.
-	@send void queue(i64 at, TileKey key, TileLodState stage, @send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> fill, MemoryRange<u8> into, i64 rowPitch, i64 score) {
+	@send void queue(i64 at, TileKey key, TileLODState stage, @send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> fill, MemoryRange<u8> into, i64 rowPitch, i64 score) {
 		TileRequest one = self.all[at];
 		one.key = key;
 		one.stage = stage;
@@ -178,7 +178,7 @@ class TileQueue {
 
 	/// Up to `count` tiles are asked for at a time, by jobs in `lane` of `group`. There is upload memory for them and for
 	/// `inFlight` other tiles.
-	TileQueue(TileSlots slots, GpuDevice device, TileShape shape, i64 inFlight, i64 count, JobGroup group, i64 lane) {
+	TileQueue(TileSlots slots, GPUDevice device, TileShape shape, i64 inFlight, i64 count, JobGroup group, i64 lane) {
 		TileRequests requests = TileRequests(count);
 		FlatIntMap keys = FlatIntMap();
 		keys.reserve(count + 1);
@@ -205,12 +205,12 @@ class TileQueue {
 		});
 	}
 
-	@inline private static i64 requestKey(TileKey key, TileLodState stage) {
-		return key.packedKey * 4 + i64(tileLodRank(stage));
+	@inline private static i64 requestKey(TileKey key, TileLODState stage) {
+		return key.packedKey * 4 + i64(tileLODRank(stage));
 	}
 
 	/// If a worker makes this tile already, notes that the current view wants it.
-	void keepStarted(TileKey key, TileLodState stage, i64 score) {
+	void keepStarted(TileKey key, TileLODState stage, i64 score) {
 		i64 at = self.asked[TileQueue.requestKey(key, stage)] || -1;
 		if (at >= 0 && !self.pool.isIn(at, TileRequestState.Queued)) {
 			self.stillWanted(key, stage, score);
@@ -218,7 +218,7 @@ class TileQueue {
 	}
 
 	/// If this tile was asked for already, notes that the current view wants it too, and returns true.
-	bool stillWanted(TileKey key, TileLodState stage, i64 score) {
+	bool stillWanted(TileKey key, TileLODState stage, i64 score) {
 		i64 at = self.asked[TileQueue.requestKey(key, stage)] || -1;
 		if (at < 0) {
 			return false;
@@ -261,7 +261,7 @@ class TileQueue {
 	/// Asks for a tile that isn't asked for yet, which `fill` makes. If all requests are taken, it takes the place of one that
 	/// waits: one that the current view hasn't asked for, or the one with the highest score, if that is higher than `score`.
 	/// Returns false if there is no place.
-	bool ask(TileKey key, TileLodState stage, @send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> fill, i64 score) {
+	bool ask(TileKey key, TileLODState stage, @send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> fill, i64 score) {
 		i64 at = -1;
 		i64 worst = score;
 		for (i64 i = 0; i < self.pool.count; i += 1) {
@@ -299,7 +299,7 @@ class TileQueue {
 	/// Drops a request that no worker has started. Returns false if one has.
 	private bool drop(i64 at) {
 		TileKey key = self.pool.keyOf(at);
-		TileLodState stage = self.pool.stageOf(at);
+		TileLODState stage = self.pool.stageOf(at);
 		if (!self.pool.isIn(at, TileRequestState.Queued) || !self.pool.unqueue(at)) {
 			return false;
 		}
@@ -311,7 +311,7 @@ class TileQueue {
 
 	/// Returns the upload memory of a request, and lets its tile be asked for again. If a copy out of that memory was
 	/// recorded, it comes back when the GPU is done.
-	private void forget(i64 at, TileKey key, TileLodState stage) {
+	private void forget(i64 at, TileKey key, TileLODState stage) {
 		i64 name = TileQueue.requestKey(key, stage);
 		if ((self.asked[name] || -1) == at) {
 			self.asked.remove(name);

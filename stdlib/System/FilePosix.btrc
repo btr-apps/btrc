@@ -1,6 +1,6 @@
 //! Files on POSIX systems.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.FileSystem;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawStat;

@@ -1,7 +1,7 @@
 //! The battery on Linux and Android, from the files that the kernel makes up under `/sys/class/power_supply`.
 
 import Library.System.File;
-import Library.System.Power;
+import Library.System.PowerState;
 
 const i64 POWER_MAX_BATTERY_PERCENT = 100;
 

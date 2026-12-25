@@ -1,17 +1,17 @@
 //! HID and USB providers of Windows.
 
-import Library.Hardware.Backends.HardwareTypes;
-import Library.Hardware.Backends.WinHidTransport;
-import Library.Hardware.Backends.WinUsbTransport;
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.Backends.WinHIDTransport;
+import Library.Hardware.Backends.WinUSBTransport;
 
 @inline @realtime HardwareBackendKind platformHardwareBackendKind() {
 	return HardwareBackendKind.Win32Native;
 }
 
-IHidProvider createPlatformHidProvider() {
-	return WinHidProvider();
+IHIDProvider createPlatformHIDProvider() {
+	return WinHIDProvider();
 }
 
-IUsbProvider createPlatformUsbProvider() {
-	return WinUsbProvider();
+IUSBProvider createPlatformUSBProvider() {
+	return WinUSBProvider();
 }

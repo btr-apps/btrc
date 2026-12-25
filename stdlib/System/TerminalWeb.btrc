@@ -1,6 +1,6 @@
 //! The standard streams on the web, where a program has none. `Console` prints there without them.
 
-@inline @realtime bool platformTerminalIsTty(i32 fd) {
+@inline @realtime bool platformTerminalIsTTY(i32 fd) {
 	return false;
 }
 

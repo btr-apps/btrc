@@ -8,7 +8,7 @@ from test_stdlib_media_ml import ROOT, _SharedStoreTestCase
 class TestStdlibML(_SharedStoreTestCase):
     def test_tensor_ops_norms_rope_and_quantization(self):
         lines = self._run(["Library.Core", "Library.ML"], """
-import Library.ML.{DTypeTables, OpTables, Quantization, Tensor};
+import Library.ML.{Autograd, DType, GGUF, OpTables, Quantization, Tensor};
 
 bool near(f64 a, f64 b, f64 tol) {
 	return Math.absFloat(a - b) < tol;
@@ -35,7 +35,7 @@ void main() {
 	try { m2.setAt2D(0, 3, 1.0); } catch (IndexError e) { oobSet2D = true; }
 	bool badRank2D = false;
 	try { x1.at2D(0, 0); } catch (InvalidArgumentError e) { badRank2D = true; }
-	Console.print(shapeEncapOk && badTCtor1 && badTCtor2 && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeStorageBytes(DType.Q8_0, 64) == 68 && dtypeFromGgufType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32 && tapeOpArity(TapeOp.MatMul) == 2 && tapeOpIsDifferentiable(TapeOp.Silu));
+	Console.print(shapeEncapOk && badTCtor1 && badTCtor2 && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeStorageBytes(DType.Q8_0, 64) == 68 && dtypeFromGGUFType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32 && tapeOpArity(TapeOp.MatMul) == 2 && tapeOpIsDifferentiable(TapeOp.SiLU));
 
 	// Multi-tile matMul (35x34 @ 34x33) & transpose verified against reference dot product
 	Tensor a = Tensor.randn([35, 34], 101, 0.5);
@@ -61,7 +61,7 @@ void main() {
 	Tensor siluOut = siluExt.silu();
 	Console.print(near(f64(p1.sum()), 1.0, 1e-5) && near(f64(p1[3]), f64(p2[3]), 1e-5) && p1.argmax() == 3 && near(f64(bigRow[0]), 0.5, 1e-5) && near(f64(negInf[0]), 0.5, 1e-5) && posInfOut[0] == 1.0 && posInfOut[1] == 0.0 && siluOut[0] == 0.0 && siluOut[1] == 100.0);
 
-	// LayerNorm, RmsNorm, RoPE + invalid eps/theta rejection
+	// LayerNorm, RMSNorm, RoPE + invalid eps/theta rejection
 	Tensor v = Tensor.zeros([1, 4]);
 	v.setAt2D(0, 0, 1.0); v.setAt2D(0, 1, 2.0); v.setAt2D(0, 2, 3.0); v.setAt2D(0, 3, 4.0);
 	Tensor ln = v.layerNorm();
@@ -112,7 +112,7 @@ void main() {
 
     def test_autograd_tied_weights_ilayer_mha_and_identity_optimizers(self):
         lines = self._run(["Library.Core", "Library.ML"], """
-import Library.ML.{Autograd, Layers, Tensor};
+import Library.ML.{Autograd, Layers, Optimizers, Tensor};
 
 f64 evalFullGraph(Tensor x, Tensor w, Tensor b, Tensor target) {
 	AutogradTape t = AutogradTape();
@@ -196,7 +196,7 @@ void main() {
 	Tensor xorX = Tensor.zeros([4, 2]);
 	xorX.setAt2D(1, 1, 1.0); xorX.setAt2D(2, 0, 1.0); xorX.setAt2D(3, 0, 1.0); xorX.setAt2D(3, 1, 1.0);
 	Tensor xorY = Tensor.zeros([4, 1]); xorY.setAt2D(1, 0, 1.0); xorY.setAt2D(2, 0, 1.0);
-	ILayer mlpLayer = MlpBlock(2, 8, 1, 1337); IOptimizer opt = AdamW(0.05, 0.9, 0.999, 1e-8, 0.0);
+	ILayer mlpLayer = MLPBlock(2, 8, 1, 1337); IOptimizer opt = AdamW(0.05, 0.9, 0.999, 1e-8, 0.0);
 	f32 firstLoss = 0.0; f32 lastLoss = 0.0;
 	for (i64 step = 0; step < 200; step += 1) {
 		AutogradTape tr = AutogradTape();
@@ -209,10 +209,10 @@ void main() {
 	Tensor fp = mlpLayer.forward(xorX);
 	Console.print(lastLoss < firstLoss * 0.05 && lastLoss < 0.01 && fp.at2D(0, 0) < 0.2 && fp.at2D(1, 0) > 0.8 && fp.at2D(2, 0) > 0.8 && fp.at2D(3, 0) < 0.2);
 
-	// Reordered parameter vectors produce identical AdamW and Sgd updates because state is keyed by Tensor identity (===).
+	// Reordered parameter vectors produce identical AdamW and SGD updates because state is keyed by Tensor identity (===).
 	Tensor pa1 = Tensor.full([2], 1.0); Tensor pb1 = Tensor.full([2], -2.0); Tensor pa2 = pa1.clone(); Tensor pb2 = pb1.clone();
 	AdamW oa1 = AdamW(0.1, 0.9, 0.999, 1e-8, 0.01); AdamW oa2 = AdamW(0.1, 0.9, 0.999, 1e-8, 0.01);
-	Sgd os1 = Sgd(0.1, 0.8, 0.01); Sgd os2 = Sgd(0.1, 0.8, 0.01);
+	SGD os1 = SGD(0.1, 0.8, 0.01); SGD os2 = SGD(0.1, 0.8, 0.01);
 	Tensor sa1 = Tensor.full([2], 1.0); Tensor sb1 = Tensor.full([2], -2.0); Tensor sa2 = sa1.clone(); Tensor sb2 = sb1.clone();
 	for (i64 step = 0; step < 3; step += 1) {
 		AutogradTape ta1 = AutogradTape(); VarNode va1 = ta1.param(pa1); VarNode vb1 = ta1.param(pb1);
@@ -226,12 +226,12 @@ void main() {
 	}
 	Console.print(pa1 == pa2 && pb1 == pb2 && sa1 == sa2 && sb1 == sb2);
 
-	// 4. RmsNormLayer & MultiHeadAttention implement ILayer with exact forwardTape gradients & causal zero-leakage
+	// 4. RMSNormLayer & MultiHeadAttention implement ILayer with exact forwardTape gradients & causal zero-leakage
 	bool cAdamB1 = false; try { AdamW(0.01, 1.0, 0.999, 1e-8, 0.0); } catch (InvalidArgumentError e) { cAdamB1 = true; }
 	bool cAdamEps = false; try { AdamW(0.01, 0.9, 0.999, 0.0, 0.0); } catch (InvalidArgumentError e) { cAdamEps = true; }
 	bool cLinShape = false; try { Linear(2, 3, Tensor.zeros([3, 2]), Tensor.zeros([3])); } catch (InvalidArgumentError e) { cLinShape = true; }
-	bool cRmsEps = false; try { RmsNormLayer(4, 0.0); } catch (InvalidArgumentError e) { cRmsEps = true; }
-	RmsNormLayer norm = RmsNormLayer(4); MultiHeadAttention mha = MultiHeadAttention(4, 2, 99, true);
+	bool cRMSEps = false; try { RMSNormLayer(4, 0.0); } catch (InvalidArgumentError e) { cRMSEps = true; }
+	RMSNormLayer norm = RMSNormLayer(4); MultiHeadAttention mha = MultiHeadAttention(4, 2, 99, true);
 	Tensor seq1 = Tensor.randn([3, 4], 501, 0.5); Tensor seq2 = seq1.clone();
 	for (i64 d = 0; d < 4; d += 1) { seq2.setAt2D(2, d, 1e12); }
 	Tensor out1 = mha.forward(norm.forward(seq1)); Tensor out2 = mha.forward(norm.forward(seq2));
@@ -283,7 +283,7 @@ void main() {
 			if (Math.absFloat(f64(seq3N.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { rank3Ok = false; }
 		}
 	}
-	Console.print(cAdamB1 && cAdamEps && cLinShape && cRmsEps && causalAndParityOk && layerGradOk && rank3Ok);
+	Console.print(cAdamB1 && cAdamEps && cLinShape && cRMSEps && causalAndParityOk && layerGradOk && rank3Ok);
 }
 """)
         self.assertEqual(lines, ["true"] * 5)
@@ -294,7 +294,7 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;
-import Library.ML.{DTypeTables, Gguf, ModelHeaders, Safetensors, Tensor};
+import Library.ML.{DType, GGUF, ModelHeaders, Safetensors, Tensor};
 
 const u32 TEST_GGUF_MAGIC = 0x46554747;
 
@@ -314,49 +314,49 @@ void main() {
 	Console.print(st.length == 2 && st.tensors.length == 2 && stW != null && stW.shape.length == 2 && stW.byteSize == 24 && st.tensorBytes("weight").length == 24 && st.metadataValue("format") == "pt" && st.metadata["format"] == "pt" && wRead == w && bRead == b);
 
 	// Malformed Safetensors: overlapping, OOB, duplicate tensor name, shape overflow -> FormatError
-	string overlapJson = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[0,8]},\\"b\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[4,12]}}";
+	string overlapJSON = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[0,8]},\\"b\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[4,12]}}";
 	ByteWriter badOv = ByteWriter();
-	badOv.writeBytes(SafetensorsHeaderLen(u64(overlapJson.length)).encode()); badOv.writeString(overlapJson);
+	badOv.writeBytes(SafetensorsHeaderLen(u64(overlapJSON.length)).encode()); badOv.writeString(overlapJSON);
 	for (i64 k = 0; k < 12; k += 1) { badOv.writeU8(0); }
 	bool cOv = false; try { SafetensorsCodec.decode(badOv.toMemoryRange()); } catch (FormatError e) { cOv = true; }
 
-	string oobJson = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[0,8]}}";
+	string oobJSON = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[0,8]}}";
 	ByteWriter badOob = ByteWriter();
-	badOob.writeBytes(SafetensorsHeaderLen(u64(oobJson.length)).encode()); badOob.writeString(oobJson); badOob.writeU32LE(0);
+	badOob.writeBytes(SafetensorsHeaderLen(u64(oobJSON.length)).encode()); badOob.writeString(oobJSON); badOob.writeU32LE(0);
 	bool cOob = false; try { SafetensorsCodec.decode(badOob.toMemoryRange()); } catch (FormatError e) { cOob = true; }
 
-	string dupJson = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[1],\\"data_offsets\\":[0,4]},\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[1],\\"data_offsets\\":[4,8]}}";
+	string dupJSON = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[1],\\"data_offsets\\":[0,4]},\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[1],\\"data_offsets\\":[4,8]}}";
 	ByteWriter badDup = ByteWriter();
-	badDup.writeBytes(SafetensorsHeaderLen(u64(dupJson.length)).encode()); badDup.writeString(dupJson); badDup.writeU64LE(0);
+	badDup.writeBytes(SafetensorsHeaderLen(u64(dupJSON.length)).encode()); badDup.writeString(dupJSON); badDup.writeU64LE(0);
 	bool cStDup = false; try { SafetensorsCodec.decode(badDup.toMemoryRange()); } catch (FormatError e) { cStDup = true; }
 
-	string bigShapeJson = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[1000000,1000000],\\"data_offsets\\":[0,4]}}";
+	string bigShapeJSON = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[1000000,1000000],\\"data_offsets\\":[0,4]}}";
 	ByteWriter badBig = ByteWriter();
-	badBig.writeBytes(SafetensorsHeaderLen(u64(bigShapeJson.length)).encode()); badBig.writeString(bigShapeJson); badBig.writeU32LE(0);
+	badBig.writeBytes(SafetensorsHeaderLen(u64(bigShapeJSON.length)).encode()); badBig.writeString(bigShapeJSON); badBig.writeU32LE(0);
 	bool cStBig = false; try { SafetensorsCodec.decode(badBig.toMemoryRange()); } catch (FormatError e) { cStBig = true; }
 	Map<string, Tensor> badMetaName = Map<string, Tensor>(); badMetaName["__metadata__"] = b;
 	bool cReservedMeta = false; try { SafetensorsCodec.encode(badMetaName); } catch (InvalidArgumentError e) { cReservedMeta = true; }
 	Console.print(cOv && cOob && cStDup && cStBig && cReservedMeta);
 
-	// 2. GgufCodec v3 round-trip (consistent (tensors, metadata, alignment) arg order + tensorF32 + shape)
+	// 2. GGUFCodec v3 round-trip (consistent (tensors, metadata, alignment) arg order + tensorF32 + shape)
 	Map<string, string> gMeta = Map<string, string>();
 	gMeta["general.architecture"] = "llama";
 	gMeta["general.name"] = "tiny-test";
-	MemoryRange<u8> gguf32 = GgufCodec.encode(tensors, gMeta, 32);
-	GgufFile gf32 = GgufCodec.decode(gguf32);
-	MemoryRange<u8> gguf64 = GgufCodec.encode(tensors, gMeta, 64);
-	GgufFile gf64 = GgufCodec.decode(gguf64);
-	bool cAlign0 = false; try { GgufCodec.encode(tensors, gMeta, 0); } catch (InvalidArgumentError e) { cAlign0 = true; }
-	bool cAlign48 = false; try { GgufCodec.encode(tensors, gMeta, 48); } catch (InvalidArgumentError e) { cAlign48 = true; }
+	MemoryRange<u8> gguf32 = GGUFCodec.encode(tensors, gMeta, 32);
+	GGUFFile gf32 = GGUFCodec.decode(gguf32);
+	MemoryRange<u8> gguf64 = GGUFCodec.encode(tensors, gMeta, 64);
+	GGUFFile gf64 = GGUFCodec.decode(gguf64);
+	bool cAlign0 = false; try { GGUFCodec.encode(tensors, gMeta, 0); } catch (InvalidArgumentError e) { cAlign0 = true; }
+	bool cAlign48 = false; try { GGUFCodec.encode(tensors, gMeta, 48); } catch (InvalidArgumentError e) { cAlign48 = true; }
 	bool metaArchOk = false;
-	GgufValue? archVal = gf32.metadataValue("general.architecture");
+	GGUFValue? archVal = gf32.metadataValue("general.architecture");
 	if (archVal != null) {
 		switch (archVal) {
-			case GgufValue.String(s): metaArchOk = s == "llama";
+			case GGUFValue.String(s): metaArchOk = s == "llama";
 			default: metaArchOk = false;
 		}
 	}
-	GgufTensorInfo? gfWInfo = gf32.findTensor("weight");
+	GGUFTensorInfo? gfWInfo = gf32.findTensor("weight");
 	MemoryRange<u8> rawW32 = gf32.tensorBytes("weight");
 	MemoryRange<u8> rawW64 = gf64.tensorBytes("weight");
 	Tensor gfW = gf32.tensorF32("weight");
@@ -365,28 +365,28 @@ void main() {
 	// 3. GGUF malformed rejections: bad magic, truncated, invalid general.alignment, dup name, unaligned & overlapping offsets
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(gguf32.length);
 	badMagic.copyFrom(gguf32); badMagic[0] = 0;
-	bool cMagic = false; try { GgufCodec.decode(badMagic); } catch (FormatError e) { cMagic = true; }
-	bool cTrunc = false; try { GgufCodec.decode(gguf32.slice(0, gguf32.length - 4)); } catch (FormatError e) { cTrunc = true; }
+	bool cMagic = false; try { GGUFCodec.decode(badMagic); } catch (FormatError e) { cMagic = true; }
+	bool cTrunc = false; try { GGUFCodec.decode(gguf32.slice(0, gguf32.length - 4)); } catch (FormatError e) { cTrunc = true; }
 
-	ByteWriter badAl = ByteWriter(); badAl.writeBytes(GgufHeader(TEST_GGUF_MAGIC, 3, 0, 1).encode());
-	badAl.writeU64LE(17); badAl.writeString("general.alignment"); badAl.writeU32LE(u32(GgufValueType.UInt32)); badAl.writeU32LE(30);
-	bool cBadAl = false; try { GgufCodec.decode(badAl.toMemoryRange()); } catch (FormatError e) { cBadAl = true; }
+	ByteWriter badAl = ByteWriter(); badAl.writeBytes(GGUFHeader(TEST_GGUF_MAGIC, 3, 0, 1).encode());
+	badAl.writeU64LE(17); badAl.writeString("general.alignment"); badAl.writeU32LE(u32(GGUFValueType.UInt32)); badAl.writeU32LE(30);
+	bool cBadAl = false; try { GGUFCodec.decode(badAl.toMemoryRange()); } catch (FormatError e) { cBadAl = true; }
 
-	ByteWriter gDup = ByteWriter(); gDup.writeBytes(GgufHeader(TEST_GGUF_MAGIC, 3, 2, 0).encode());
+	ByteWriter gDup = ByteWriter(); gDup.writeBytes(GGUFHeader(TEST_GGUF_MAGIC, 3, 2, 0).encode());
 	for (i64 k = 0; k < 2; k += 1) { gDup.writeU64LE(1); gDup.writeString("t"); gDup.writeU32LE(1); gDup.writeU64LE(1); gDup.writeU32LE(0); gDup.writeU64LE(u64(k * 32)); }
 	while (gDup.length < 128) { gDup.writeU8(0); }
-	bool cGDup = false; try { GgufCodec.decode(gDup.toMemoryRange()); } catch (FormatError e) { cGDup = true; }
+	bool cGDup = false; try { GGUFCodec.decode(gDup.toMemoryRange()); } catch (FormatError e) { cGDup = true; }
 
-	ByteWriter gUnal = ByteWriter(); gUnal.writeBytes(GgufHeader(TEST_GGUF_MAGIC, 3, 1, 0).encode());
+	ByteWriter gUnal = ByteWriter(); gUnal.writeBytes(GGUFHeader(TEST_GGUF_MAGIC, 3, 1, 0).encode());
 	gUnal.writeU64LE(1); gUnal.writeString("t"); gUnal.writeU32LE(1); gUnal.writeU64LE(1); gUnal.writeU32LE(0); gUnal.writeU64LE(4);
 	while (gUnal.length < 128) { gUnal.writeU8(0); }
-	bool cGUnal = false; try { GgufCodec.decode(gUnal.toMemoryRange()); } catch (FormatError e) { cGUnal = true; }
+	bool cGUnal = false; try { GGUFCodec.decode(gUnal.toMemoryRange()); } catch (FormatError e) { cGUnal = true; }
 
-	ByteWriter gOv = ByteWriter(); gOv.writeBytes(GgufHeader(TEST_GGUF_MAGIC, 3, 2, 0).encode());
+	ByteWriter gOv = ByteWriter(); gOv.writeBytes(GGUFHeader(TEST_GGUF_MAGIC, 3, 2, 0).encode());
 	gOv.writeU64LE(1); gOv.writeString("a"); gOv.writeU32LE(1); gOv.writeU64LE(2); gOv.writeU32LE(0); gOv.writeU64LE(0);
 	gOv.writeU64LE(1); gOv.writeString("b"); gOv.writeU32LE(1); gOv.writeU64LE(2); gOv.writeU32LE(0); gOv.writeU64LE(0);
 	while (gOv.length < 128) { gOv.writeU8(0); }
-	bool cGOv = false; try { GgufCodec.decode(gOv.toMemoryRange()); } catch (FormatError e) { cGOv = true; }
+	bool cGOv = false; try { GGUFCodec.decode(gOv.toMemoryRange()); } catch (FormatError e) { cGOv = true; }
 	Console.print(cMagic && cTrunc && cBadAl && cGDup && cGUnal && cGOv);
 }
 """)
@@ -394,8 +394,8 @@ void main() {
 
     def test_ml_gpu_kernels_compile_across_targets(self):
         self._verify_gpu_kernel_file(
-            ROOT / "stdlib" / "ML" / "MlKernels.btrc",
-            ("mlMatMul", "mlReluCompute", "mlSaxpyCompute"),
+            ROOT / "stdlib" / "ML" / "Kernels.btrc",
+            ("mlMatMul", "mlReLUCompute", "mlSaxpyCompute"),
         )
 
 

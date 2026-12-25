@@ -15,23 +15,23 @@ KERNELS = """
 const u32 TILE = 4;
 
 @gpu(compute, workgroup = [TILE * 2, TILE, 2]) public void tiles(ReadWriteBuffer<u32> output) {
-	output[Gpu.localId().y] = 1;
+	output[GPU.localId().y] = 1;
 }
 
-@gpu(compute) public void row(ReadWriteBuffer<u32> output) { output[Gpu.localId().x] = 1; }
+@gpu(compute) public void row(ReadWriteBuffer<u32> output) { output[GPU.localId().x] = 1; }
 """
 
 HOST = """
 import Host.Kernels;
 import Library.Core.Collections.Handle;
-import Library.Core.Gpu.GpuArguments;
+import Library.Core.GPU.GPUArguments;
 
 public class Stored { public Stored() {} }
 
 void main() {
-	ReadWriteBuffer<u32> output = GpuArguments.buffer(Handle<Stored>());
-	u32x3 small = GpuArguments.workgroup(Gpu.call(tiles, output));
-	u32x3 usual = GpuArguments.workgroup(Gpu.call(row, output));
+	ReadWriteBuffer<u32> output = GPUArguments.buffer(Handle<Stored>());
+	u32x3 small = GPUArguments.workgroup(GPU.call(tiles, output));
+	u32x3 usual = GPUArguments.workgroup(GPU.call(row, output));
 	Console.print(f"{small.x} {small.y} {small.z}, {usual.x} {usual.y} {usual.z}");
 }
 """

@@ -1,6 +1,6 @@
 //! The battery and the battery saver of Windows.
 
-import Library.System.Power;
+import Library.System.PowerState;
 import Library.System.RawWinFs;
 
 const u8 WIN_AC_OFFLINE = 0;

@@ -6,18 +6,18 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
-import Library.Image.{Image, PngCodec};
+import Library.Image.{Image, PNGCodec};
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
 import Library.Testing.UI.LayoutAudit;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -88,9 +88,9 @@ public void validateDriverOutputPath(string path) {
 
 /// The commands that look at an app's window, act on it as a person does, and measure it.
 class DriverTools {
-	private const IUiDriverTarget target;
-	private const UiTelemetry? telemetry;
-	private const IUiWatchdog? watchdog;
+	private const IUIDriverTarget target;
+	private const UITelemetry? telemetry;
+	private const IUIWatchdog? watchdog;
 	private const GoalRegistry? goals;
 	private const string socketPath;
 	private const bool background;
@@ -98,7 +98,7 @@ class DriverTools {
 	/// Whether a client asked the app to end.
 	bool quitRequested = false;
 
-	DriverTools(IUiDriverTarget target, UiTelemetry? telemetry, IUiWatchdog? watchdog, GoalRegistry? goals, string socketPath, bool background) {
+	DriverTools(IUIDriverTarget target, UITelemetry? telemetry, IUIWatchdog? watchdog, GoalRegistry? goals, string socketPath, bool background) {
 		self.target = target;
 		self.telemetry = telemetry;
 		self.watchdog = watchdog;
@@ -120,9 +120,9 @@ class DriverTools {
 			CommandParameter("x", ParameterKind.Number, false, "In logical pixels"),
 			CommandParameter("y", ParameterKind.Number, false, "In logical pixels"),
 		]), (args) => tools.click(args));
-		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos())));
-		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos())));
-		made.register(Command("pointerUp", description = "Releases the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerUp(args.number("x"), args.number("y"), Clock.monotonicNanos())));
+		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y]), (args) => tools.send(UISyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos())));
+		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y]), (args) => tools.send(UISyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos())));
+		made.register(Command("pointerUp", description = "Releases the pointer", parameters = [x, y]), (args) => tools.send(UISyntheticEvent.PointerUp(args.number("x"), args.number("y"), Clock.monotonicNanos())));
 		made.register(Command("drag", description = "Drags from (x0, y0) to (x1, y1)", parameters = [
 			CommandParameter("x0", ParameterKind.Number), CommandParameter("y0", ParameterKind.Number),
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
@@ -130,21 +130,21 @@ class DriverTools {
 		]), (args) => tools.drag(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.TextField, ControlKind.SearchField);
-			return tools.sendTo(node, UiSyntheticEvent.TextInput(node, args.text("text")));
+			return tools.sendTo(node, UISyntheticEvent.TextInput(node, args.text("text")));
 		});
 		made.register(Command("keyPress", description = "Presses keys such as Primary+Z or Tab", parameters = [CommandParameter("chord")]), (args) => {
 			string chord = args.text("chord");
 			if (chord.isEmpty) {
 				throw InvalidArgumentError("'chord' is empty");
 			}
-			return tools.send(UiSyntheticEvent.KeyPress(chord), {"chord": JSONValue.Text(chord)});
+			return tools.send(UISyntheticEvent.KeyPress(chord), {"chord": JSONValue.Text(chord)});
 		});
 		made.register(Command("resize", description = "Resizes the window's content", parameters = [CommandParameter("width", ParameterKind.Number), CommandParameter("height", ParameterKind.Number)]), (args) => tools.resize(args));
 		made.register(Command("scroll", description = "Scrolls the view that is named, or the only one", parameters = [
 			CommandParameter("deltaY", ParameterKind.Number), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag,
 		]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.Viewport);
-			return tools.sendTo(node, UiSyntheticEvent.Scroll(node, args.number("deltaX"), args.number("deltaY")));
+			return tools.sendTo(node, UISyntheticEvent.Scroll(node, args.number("deltaX"), args.number("deltaY")));
 		});
 		made.register(Command("setTheme", description = "Switches the appearance", parameters = [CommandParameter("mode", description = "light, dark or high_contrast")]), (args) => tools.setTheme(args.text("mode")));
 		made.register(Command("setScale", description = "Sets how many pixels of the display a logical pixel has", parameters = [CommandParameter("scale", ParameterKind.Number, description = f"Above 0, up to {UI_MAX_BACKING_SCALE}")]), (args) => tools.setScale(args.number("scale")));
@@ -155,7 +155,7 @@ class DriverTools {
 			Handle<View> node = tools.inputNode(args, ControlKind.Slider);
 			f64 value = args.number("value");
 			bool commit = args.flag("commit");
-			return tools.sendTo(node, UiSyntheticEvent.SetSlider(node, value, commit), {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)});
+			return tools.sendTo(node, UISyntheticEvent.SetSlider(node, value, commit), {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)});
 		});
 		made.register(Command("toggleSwitch", description = "Toggles a switch, or sets it", parameters = [CommandParameter("checked", ParameterKind.Flag, false, "What it should be"), handle, tag]), (args) => tools.toggle(args));
 		// By its own name, or by the shorter one that journeys use.
@@ -187,13 +187,13 @@ class DriverTools {
 	}
 
 	/// Sends an event to the app, and adds to `answer` whether something took it.
-	private JSONValue send(UiSyntheticEvent event, Map<string, JSONValue>? answer = null) {
+	private JSONValue send(UISyntheticEvent event, Map<string, JSONValue>? answer = null) {
 		Map<string, JSONValue> made = answer || Map<string, JSONValue>();
 		made["dispatched"] = JSONValue.Bool(self.target.dispatchEvent(event));
 		return JSONValue.Object(made);
 	}
 
-	private JSONValue sendTo(Handle<View> node, UiSyntheticEvent event, Map<string, JSONValue>? answer = null) {
+	private JSONValue sendTo(Handle<View> node, UISyntheticEvent event, Map<string, JSONValue>? answer = null) {
 		Map<string, JSONValue> made = answer || Map<string, JSONValue>();
 		made["handle"] = JSONValue.Int(i64(node.bits));
 		return self.send(event, made);
@@ -251,7 +251,7 @@ class DriverTools {
 	/// Releases a press at `(x, y)`, and adds to `answer` whether the app took both, and if only the press, why.
 	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, Map<string, JSONValue> answer) {
 		bool held = !self.target.pressedNode.isNone;
-		bool released = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, timestampNanos));
+		bool released = self.target.dispatchEvent(UISyntheticEvent.PointerUp(x, y, timestampNanos));
 		answer["dispatched"] = JSONValue.Bool(released);
 		if (pressed && !released) {
 			string wentAway = "the target went away before the release: it was removed, disabled or hidden";
@@ -263,12 +263,12 @@ class DriverTools {
 	private JSONValue click(CommandArguments args) {
 		Handle<View> named = self.namedNode(args);
 		if (!named.isNone) {
-			return self.sendTo(named, UiSyntheticEvent.Click(named));
+			return self.sendTo(named, UISyntheticEvent.Click(named));
 		}
 		f64 x = args.number("x");
 		f64 y = args.number("y");
 		i64 now = Clock.monotonicNanos();
-		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, now));
+		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x, y, now));
 		return self.release(pressed, x, y, now + 1, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
 	}
 
@@ -282,11 +282,11 @@ class DriverTools {
 			throw InvalidArgumentError(f"'steps' must be in 1..{DRIVER_MAX_DRAG_STEPS}");
 		}
 		i64 now = Clock.monotonicNanos();
-		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, now));
+		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x0, y0, now));
 		for (i64 i = 1; i <= steps; i += 1) {
 			f64 part = f64(i) / f64(steps);
 			f64 left = 1.0 - part;
-			self.target.dispatchEvent(UiSyntheticEvent.PointerMove(left * x0 + part * x1, left * y0 + part * y1, now + i));
+			self.target.dispatchEvent(UISyntheticEvent.PointerMove(left * x0 + part * x1, left * y0 + part * y1, now + i));
 		}
 		return self.release(pressed, x1, y1, now + steps + 1, {"steps": JSONValue.Int(steps)});
 	}
@@ -297,7 +297,7 @@ class DriverTools {
 		if (width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 			throw InvalidArgumentError(f"'width' and 'height' must be in 1..{UI_MAX_SURFACE_DIM}");
 		}
-		bool taken = self.target.dispatchEvent(UiSyntheticEvent.Resize(width, height));
+		bool taken = self.target.dispatchEvent(UISyntheticEvent.Resize(width, height));
 		return JSONValue.Object({"dispatched": JSONValue.Bool(taken), "width": JSONValue.Number(width), "height": JSONValue.Number(height), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount)});
 	}
 
@@ -306,14 +306,14 @@ class DriverTools {
 		if (mode == null) {
 			throw InvalidArgumentError(f"there is no theme '{name}': 'light', 'dark' and 'high_contrast' are the ones");
 		}
-		return self.send(UiSyntheticEvent.SetTheme(mode), {"mode": JSONValue.Text(themeModeWireName(mode))});
+		return self.send(UISyntheticEvent.SetTheme(mode), {"mode": JSONValue.Text(themeModeWireName(mode))});
 	}
 
 	private JSONValue setScale(f64 scale) {
 		if (scale <= 0.0 || scale > UI_MAX_BACKING_SCALE) {
 			throw InvalidArgumentError(f"'scale' must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
-		bool taken = self.target.dispatchEvent(UiSyntheticEvent.SetScale(scale));
+		bool taken = self.target.dispatchEvent(UISyntheticEvent.SetScale(scale));
 		return JSONValue.Object({"dispatched": JSONValue.Bool(taken), "scale": JSONValue.Number(scale), "backing_scale": JSONValue.Number(self.target.backingScale)});
 	}
 
@@ -324,17 +324,17 @@ class DriverTools {
 		if (args.has("checked")) {
 			bool wanted = args.flag("checked");
 			answer["checked"] = JSONValue.Bool(wanted);
-			UiInspectNode? now = self.target.inspectNode(node);
+			UIInspectNode? now = self.target.inspectNode(node);
 			if (now != null && now.kind == ControlKind.Switch && now.visible && now.enabled && now.checked == wanted) {
 				answer["dispatched"] = JSONValue.Bool(true);
 				answer["toggled"] = JSONValue.Bool(false);
 				return JSONValue.Object(answer);
 			}
 		}
-		bool taken = self.target.dispatchEvent(UiSyntheticEvent.ToggleSwitch(node));
+		bool taken = self.target.dispatchEvent(UISyntheticEvent.ToggleSwitch(node));
 		answer["dispatched"] = JSONValue.Bool(taken);
 		answer["toggled"] = JSONValue.Bool(taken);
-		UiInspectNode? after = self.target.inspectNode(node);
+		UIInspectNode? after = self.target.inspectNode(node);
 		if (after != null) {
 			answer["checked"] = JSONValue.Bool(after.checked);
 		} else if (!taken) {
@@ -369,10 +369,10 @@ class DriverTools {
 
 	private JSONValue inspect(CommandArguments args) {
 		if (args.has("handle")) {
-			UiInspectNode? node = self.target.inspectNode(self.namedNode(args));
+			UIInspectNode? node = self.target.inspectNode(self.namedNode(args));
 			return JSONValue.Object({"node": node?.toJSON() || JSONValue.Null});
 		}
-		Vector<UiInspectNode> nodes = self.target.inspectTree();
+		Vector<UIInspectNode> nodes = self.target.inspectTree();
 		if (args.has("tag")) {
 			for node in nodes {
 				if (node.tag == args.text("tag")) {
@@ -391,7 +391,7 @@ class DriverTools {
 		}
 		self.target.captureFrame(self.captured);
 		Image frame = self.captured.copy();
-		MemoryRange<u8> png = PngCodec.encode(frame);
+		MemoryRange<u8> png = PNGCodec.encode(frame);
 		Map<string, JSONValue> answer = {"width": JSONValue.Int(frame.width), "height": JSONValue.Int(frame.height), "bytes": JSONValue.Int(png.length), "sha256": JSONValue.Text(SHA256.hashHex(frame.bytes)), "png_sha256": JSONValue.Text(SHA256.hashHex(png))};
 		if (path != null) {
 			File.writeBytes(path, png);
@@ -403,7 +403,7 @@ class DriverTools {
 	private JSONValue measured() {
 		Map<string, JSONValue> process = JSON.asObject(ProcessMetrics.sample().toJSONValue()) || Map<string, JSONValue>();
 		process.remove("heap_allocs"); // nothing counts them for the whole process
-		UiTelemetry? tel = self.telemetry;
+		UITelemetry? tel = self.telemetry;
 		Map<string, JSONValue> res = {
 			"view_rebuilds": JSONValue.Int(self.target.viewRebuildCount),
 			"display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz),
@@ -415,7 +415,7 @@ class DriverTools {
 		if (tel != null) {
 			res["summary"] = tel.summarize().toJSONValue();
 		}
-		IUiWatchdog? wd = self.watchdog;
+		IUIWatchdog? wd = self.watchdog;
 		if (wd != null) {
 			res["watchdog"] = wd.toJSONValue();
 		}
@@ -424,7 +424,7 @@ class DriverTools {
 
 	/// What goals can ask about a running app. A metric that nobody measured isn't in the map, so a goal that asks
 	/// for it stays pending.
-	public static Map<string, f64> measurements(IUiDriverTarget target, TelemetryStats? stats, IUiWatchdog? watchdog) {
+	public static Map<string, f64> measurements(IUIDriverTarget target, TelemetryStats? stats, IUIWatchdog? watchdog) {
 		Map<string, f64> found = Map<string, f64>();
 		if (stats != null) {
 			i64? frame = stats.timedP99Ns;

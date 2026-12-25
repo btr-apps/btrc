@@ -20,7 +20,7 @@ public u64 nsStringLength(NSString value) {
 }
 
 /// Copies all of an `NSString` into an owned UTF-8 `string`, with any NUL in it.
-public string nsStringToUtf8(NSString value) {
+public string nsStringToUTF8(NSString value) {
 	NSData? data = NSString_dataUsingEncoding_allowLossyConversion(value, NS_UTF8, true);
 	if (data == null || NSData_length(data) == 0) {
 		return "";
@@ -40,7 +40,7 @@ public string nsProcessName() {
 	if (name == null) {
 		return "";
 	}
-	return nsStringToUtf8(name);
+	return nsStringToUTF8(name);
 }
 
 /// Returns the system host name reported by `NSProcessInfo`.
@@ -53,7 +53,7 @@ public string nsHostName() {
 	if (name == null) {
 		return "";
 	}
-	return nsStringToUtf8(name);
+	return nsStringToUTF8(name);
 }
 
 /// Returns whether Low Power Mode is currently enabled via `NSProcessInfo.lowPowerModeEnabled`.

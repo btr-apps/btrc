@@ -1,8 +1,8 @@
 //! The battery and the Low Power Mode of macOS.
 
 import Library.Interop.Apple.Foundation;
-import Library.Interop.Apple.MacPowerSources;
-import Library.System.Power;
+import Library.Interop.Apple.MacPowerSnapshot;
+import Library.System.PowerState;
 
 PowerState platformPowerState() {
 	bool lowPower = nsLowPowerModeEnabled();
@@ -14,12 +14,12 @@ PowerState platformPowerState() {
 		return PowerState(BatteryStatus.NotPresent, null, false, lowPower, true);
 	}
 	if (snap.isCharged) {
-		return PowerState(BatteryStatus.Full, snap.batteryPercent, snap.isCharging || snap.onAcPower, lowPower, true);
+		return PowerState(BatteryStatus.Full, snap.batteryPercent, snap.isCharging || snap.onACPower, lowPower, true);
 	}
 	if (snap.isCharging) {
 		return PowerState(BatteryStatus.Charging, snap.batteryPercent, true, lowPower, true);
 	}
-	if (!snap.onAcPower) {
+	if (!snap.onACPower) {
 		return PowerState(BatteryStatus.Discharging, snap.batteryPercent, false, lowPower, true);
 	}
 	return PowerState(BatteryStatus.Unknown, snap.batteryPercent, false, lowPower, true);

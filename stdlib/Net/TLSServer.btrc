@@ -1,6 +1,6 @@
 //! TLSServer: pure-btrc RFC 8446 TLS 1.3 server listener and server-side handshake (including HRR, ALPN, and mTLS).
 
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.TLS;
 import Library.Net.TLSConfig;

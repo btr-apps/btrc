@@ -1,10 +1,10 @@
 //! The standard streams on POSIX systems.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.System.RawStdio;
 
-bool platformTerminalIsTty(i32 fd) {
+bool platformTerminalIsTTY(i32 fd) {
 	return isatty(fd) != 0;
 }
 

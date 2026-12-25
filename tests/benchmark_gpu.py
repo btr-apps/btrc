@@ -28,11 +28,11 @@ LOOPS = ("draw", "offset and draw", "texture and draw", "dispatch")
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.Core.Time.Clock;
@@ -47,10 +47,10 @@ i64 counted(i64 number) {
 }
 
 class Picture {
-	GpuTexture texture;
+	GPUTexture texture;
 
-	Picture(GpuDevice dev) {
-		self.texture = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+	Picture(GPUDevice dev) {
+		self.texture = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
 	}
 }
 
@@ -63,30 +63,30 @@ i64 clockAllocations() {
 
 /// What the loops draw with, open for the whole run.
 class Rig {
-	GpuDevice dev;
+	GPUDevice dev;
 	i32 calls;
 	i64 step;
-	GpuTexture target;
-	GpuBuffer places;
-	GpuBuffer words;
+	GPUTexture target;
+	GPUBuffer places;
+	GPUBuffer words;
 	Vector<Picture> pictures;
-	Vector<Handle<GpuTexture>> pictureIds;
-	GpuRenderPipeline pipe;
-	GpuComputePipeline fill;
+	Vector<Handle<GPUTexture>> pictureIds;
+	GPURenderPipeline pipe;
+	GPUComputePipeline fill;
 	// Every frame uses these again, as an app does.
-	GpuCommandEncoder encoder;
-	GpuCommandBuffer frame;
+	GPUCommandEncoder encoder;
+	GPUCommandBuffer frame;
 
-	Rig(GpuDevice dev, i32 calls, i32 pictures) {
+	Rig(GPUDevice dev, i32 calls, i32 pictures) {
 		self.dev = dev;
 		self.calls = calls;
 		i64 step = dev.limits.minUniformBufferOffsetAlignment;
 		self.step = step;
-		self.target = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+		self.target = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
 		self.places = dev.createBuffer(step * i64(calls), BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
 		self.words = dev.createBuffer(256, BUFFER_USAGE_STORAGE);
 		Vector<Picture> made = Vector<Picture>(i64(pictures));
-		Vector<Handle<GpuTexture>> ids = Vector<Handle<GpuTexture>>(i64(pictures));
+		Vector<Handle<GPUTexture>> ids = Vector<Handle<GPUTexture>>(i64(pictures));
 		for (i32 i = 0; i < pictures; i += 1) {
 			Picture picture = Picture(dev);
 			ids.push(picture.texture.id);
@@ -94,9 +94,9 @@ class Rig {
 		}
 		self.pictures = made;
 		self.pictureIds = ids;
-		self.pipe = dev.createRenderPipeline(RenderPipelineDesc(spirv("placed", GpuShaderStage.Vertex), spirv("shown", GpuShaderStage.Pixel), label = "placed"));
-		self.fill = dev.createComputePipeline(spirv("fill", GpuShaderStage.Compute));
-		GpuCommandEncoder encoder = dev.createCommandEncoder();
+		self.pipe = dev.createRenderPipeline(RenderPipelineDesc(spirv("placed", GPUShaderStage.Vertex), spirv("shown", GPUShaderStage.Pixel), label = "placed"));
+		self.fill = dev.createComputePipeline(spirv("fill", GPUShaderStage.Compute));
+		GPUCommandEncoder encoder = dev.createCommandEncoder();
 		self.frame = encoder.finish();
 		self.encoder = encoder;
 	}
@@ -108,7 +108,7 @@ class Rig {
 		self.encoder.finishInto(self.frame);
 	}
 
-	private void commands(GpuCommandEncoder enc, string loop) {
+	private void commands(GPUCommandEncoder enc, string loop) {
 		if (loop == "dispatch") {
 			enc.beginComputePass();
 			enc.setComputePipeline(self.fill.id);
@@ -182,9 +182,9 @@ class Rig {
 	}
 }
 
-ShaderModule spirv(string name, GpuShaderStage stage) {
+ShaderModule spirv(string name, GPUShaderStage stage) {
 	string folder = Env.get("BENCHMARK_SPIRV") || "";
-	return ShaderModule.fromSpirv("main", stage, File.readBytes(f"{folder}/{name}.spv"));
+	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"{folder}/{name}.spv"));
 }
 
 /// Arguments: calls in a frame, textures, frames, counters (0 for times), and the loops.
@@ -192,7 +192,7 @@ void main() {
 	Vector<string> args = Runtime.args();
 	i64 frames = args[3].parseI64() || 1;
 	i64 counters = args[4].parseI64() || 0;
-	GpuDevice dev = createForBackend(GpuBackendKind.Vulkan); try {
+	GPUDevice dev = createForBackend(GPUBackendKind.Vulkan); try {
 	Console.print(dev.adapterInfo.name);
 	Rig rig = Rig(dev, i32(args[1].parseI64() || 1), i32(args[2].parseI64() || 1)); try {
 		for (i64 at = 5; at < args.length; at += 1) {

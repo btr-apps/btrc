@@ -23,7 +23,7 @@ struct ShownError {
 			i64 line = each["line"].integer;
 			made.push(ShownError(line - 1, JSONValue.Object({
 				"range": document.rangeOfWord(document.offsetOf(line, each["column"].integer)), "severity": JSONValue.Int(1),
-				"code": JSONValue.Text(each["code"].textOr("")), "source": JSONValue.Text("btrc"), "message": JSONValue.Text(each["message"].text)
+				"code": JSONValue.Text(each["code"].textOr("")), "source": JSONValue.Text("btrc"), "message": JSONValue.Text(each["message"].text),
 			})));
 		}
 		return made;

@@ -1,0 +1,226 @@
+//! QOICodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
+
+import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Image.{Color, ColorSpace, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelFormat};
+
+/// QOI v1.0 wire constants.
+const i64 QOI_MAX_RUN = 62;
+const i64 QOI_TABLE_COLORS = 64;
+const u64 QOI_END_MARKER = 1;
+const i64 QOI_END_BYTES = 8;
+const u8 QOI_TAG_MASK = 0xC0;
+
+/// Package-private QOI v1.0 wire chunk opcodes and tag prefixes.
+enum QOIOp : u8 { Index = 0x00, Diff = 0x40, Luma = 0x80, Run = 0xC0, RGB = 0xFE, RGBA = 0xFF }
+
+/// Pure-btrc QOI lossless image encoder and decoder.
+public class QOICodec {
+	/// Where a color is in the table of the last ones.
+	@inline @realtime private static i64 placeOf(Color color) {
+		return (i64(color.r) * 3 + i64(color.g) * 5 + i64(color.b) * 7 + i64(color.a) * 11) & 63;
+	}
+
+	/// The operation for up to 62 pixels that are like the one before them.
+	@inline private static u8 runOf(i64 count) {
+		return u8(QOIOp.Run) | u8(count - 1);
+	}
+
+	/// Encodes an `RGB8` or `RGBA8` image into a QOI v1.0 byte stream. The format has sRGB and linear sRGB: other colors are
+	/// converted to sRGB, and an image with colors that can't be converted is refused. An image that is stored sideways is
+	/// turned.
+	public static MemoryRange<u8> encode(Image image) {
+		Image img = image.upright();
+		bool known = image.colorSpace != null || image.profile != null;
+		if (known && image.colorSpace != ColorSpace.SRGB && image.colorSpace != ColorSpace.LinearSRGB) {
+			Image converted = Image.allocate(img.width, img.height, img.format, ColorSpace.SRGB, I64_MAX);
+			img.convertInto(converted);
+			img = converted;
+		}
+		if (img.format != PixelFormat.RGBA8 && img.format != PixelFormat.RGB8) {
+			throw InvalidArgumentError("QOICodec.encode supports RGB8 and RGBA8");
+		}
+		i64 ch = img.format.channels;
+		i64 pixelBytes = Image.checkedByteSize(img.width, img.height, ch, I64_MAX);
+		u8 csFlag = img.colorSpace == ColorSpace.LinearSRGB ? u8(1) : u8(0);
+		i64 totalPixels = img.width * img.height;
+		ByteWriter out = ByteWriter(Bytes.sizeOf<QOIHeader>() + pixelBytes + QOI_END_BYTES);
+		out.write(QOIHeader(width = u32(img.width), height = u32(img.height), channels = u8(ch), colorspace = csFlag));
+
+		// The last color for each place, which starts as `Color.transparent`.
+		MemoryRange<Color> table = MemoryRange.allocate<Color>(QOI_TABLE_COLORS);
+		Color last = Color.black;
+		i64 run = 0;
+		for (i64 i = 0; i < totalPixels; i += 1) {
+			i64 at = i * ch;
+			Color color = Color(img.bytes[at], img.bytes[at + 1], img.bytes[at + 2], ch == 4 ? img.bytes[at + 3] : u8(255));
+			if (color == last) {
+				run += 1;
+				if (run == QOI_MAX_RUN) {
+					out.writeU8(QOICodec.runOf(run));
+					run = 0;
+				}
+				continue;
+			}
+			if (run > 0) {
+				out.writeU8(QOICodec.runOf(run));
+				run = 0;
+			}
+			i64 place = QOICodec.placeOf(color);
+			if (table[place] == color) {
+				out.writeU8(u8(place));
+			} else {
+				table[place] = color;
+				QOICodec.writeColor(out, color, last);
+			}
+			last = color;
+		}
+		if (run > 0) {
+			out.writeU8(QOICodec.runOf(run));
+		}
+		out.writeU64BE(QOI_END_MARKER);
+		return out.toMemoryRange();
+	}
+
+	/// Writes a color that isn't in the table: how it differs from the one before it if that is little, or else all of it.
+	private static void writeColor(ByteWriter out, Color color, Color last) {
+		if (color.a != last.a) {
+			out.writeU8(u8(QOIOp.RGBA));
+			out.writeU32BE(color.rgba);
+			return;
+		}
+		i32 red = i32(i8(u8(color.r - last.r)));
+		i32 green = i32(i8(u8(color.g - last.g)));
+		i32 blue = i32(i8(u8(color.b - last.b)));
+		i32 redOfGreen = red - green;
+		i32 blueOfGreen = blue - green;
+		if (red > -3 && red < 2 && green > -3 && green < 2 && blue > -3 && blue < 2) {
+			out.writeU8(u8(i32(u8(QOIOp.Diff)) | ((red + 2) << 4) | ((green + 2) << 2) | (blue + 2)));
+		} else if (redOfGreen > -9 && redOfGreen < 8 && green > -33 && green < 32 && blueOfGreen > -9 && blueOfGreen < 8) {
+			out.writeU8(u8(i32(u8(QOIOp.Luma)) | (green + 32)));
+			out.writeU8(u8(((redOfGreen + 8) << 4) | (blueOfGreen + 8)));
+		} else {
+			out.writeU8(u8(QOIOp.RGB));
+			out.writeU8(color.r);
+			out.writeU8(color.g);
+			out.writeU8(color.b);
+		}
+	}
+
+	/// Where the end marker of a file is, or `null` if it has none. Bytes after it don't matter.
+	private static i64? endOf(MemoryRange<u8> bytes) {
+		for (i64 at = bytes.length - QOI_END_BYTES; at >= Bytes.sizeOf<QOIHeader>(); at -= 1) {
+			if (bytes[at + 7] == 1 && Bytes.readU64BE(bytes, at) == QOI_END_MARKER) {
+				return at;
+			}
+		}
+		return null;
+	}
+
+	/// Whether `bytes` start like a QOI file.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU32BE(bytes, 0) == QOI_START;
+	}
+
+	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `Image` of at most `maxBytes` bytes. If the file was cut
+	/// off, the image has what was there: its `problem` says so, its first `completeRows` rows are whole, and those after them
+	/// are empty. QOI has no checksum, but a file with an end marker and too few or too many bytes before it is damaged, and then
+	/// no row counts as whole.
+	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		DecodeLimit limit = DecodeLimit("QOI", maxBytes);
+		i64 minLen = Bytes.sizeOf<QOIHeader>() + QOI_END_BYTES;
+		if (bytes.length < minLen) {
+			throw FormatError("QOI: buffer shorter than minimum 22 bytes");
+		}
+		QOIHeader hdr = bytes.read<QOIHeader>();
+		if (!hdr.isValid) {
+			throw FormatError("QOI: invalid header fields");
+		}
+		i64 w = i64(hdr.width);
+		i64 h = i64(hdr.height);
+		i64 ch = i64(hdr.channels);
+		if (w > IMAGE_MAX_DIM || h > IMAGE_MAX_DIM) {
+			throw FormatError(f"QOI: the image has {w} x {h} pixels, and at most {IMAGE_MAX_DIM} are read in each direction");
+		}
+		PixelFormat fmt = ch == 4 ? PixelFormat.RGBA8 : PixelFormat.RGB8;
+		ColorSpace cs = hdr.colorspace == 1 ? ColorSpace.LinearSRGB : ColorSpace.SRGB;
+		limit.requireImage(w, h, fmt);
+		Image img = Image.allocate(w, h, fmt, cs, maxBytes);
+
+		i64? marker = QOICodec.endOf(bytes);
+		i64 end = marker || bytes.length;
+
+		MemoryRange<Color> table = MemoryRange.allocate<Color>(QOI_TABLE_COLORS);
+		Color color = Color.black;
+		i64 run = 0;
+		i64 pos = Bytes.sizeOf<QOIHeader>();
+		i64 totalPixels = w * h;
+		i64 done = 0;
+
+		while (done < totalPixels) {
+			if (run > 0) {
+				run -= 1;
+			} else {
+				if (pos >= end || pos > end - QOICodec.opBytes(bytes[pos])) {
+					break;
+				}
+				u8 b1 = bytes[pos];
+				pos += 1;
+				if (b1 == u8(QOIOp.RGB)) {
+					color = Color(bytes[pos], bytes[pos + 1], bytes[pos + 2], color.a);
+					pos += 3;
+				} else if (b1 == u8(QOIOp.RGBA)) {
+					color = Color.hex(Bytes.readU32BE(bytes, pos));
+					pos += 4;
+				} else {
+					u8 tag = b1 & QOI_TAG_MASK;
+					if (tag == u8(QOIOp.Index)) {
+						color = table[i64(b1)];
+					} else if (tag == u8(QOIOp.Diff)) {
+						color.r = u8(i32(color.r) + i32((b1 >> 4) & 3) - 2);
+						color.g = u8(i32(color.g) + i32((b1 >> 2) & 3) - 2);
+						color.b = u8(i32(color.b) + i32(b1 & 3) - 2);
+					} else if (tag == u8(QOIOp.Luma)) {
+						u8 b2 = bytes[pos];
+						pos += 1;
+						i32 vg = i32(b1 & 0x3F) - 32;
+						color.r = u8(i32(color.r) + vg - 8 + i32((b2 >> 4) & 0x0F));
+						color.g = u8(i32(color.g) + vg);
+						color.b = u8(i32(color.b) + vg - 8 + i32(b2 & 0x0F));
+					} else {
+						run = i64(b1 & 0x3F);
+					}
+				}
+				// Per QOI v1.0 spec, every decoded chunk updates the 64-entry running pixel index.
+				table[QOICodec.placeOf(color)] = color;
+			}
+			i64 at = done * ch;
+			img.bytes[at] = color.r;
+			img.bytes[at + 1] = color.g;
+			img.bytes[at + 2] = color.b;
+			if (ch == 4) {
+				img.bytes[at + 3] = color.a;
+			}
+			done += 1;
+		}
+		DecodedRows known = DecodedRows(h);
+		RowCheck check = RowCheck.Unchecked;
+		if (marker == null) {
+			known.noteDamage("QOI: the file ends without its end marker");
+		} else if (run != 0) {
+			throw FormatError("QOI: a run goes past the end of the image");
+		} else if (done < totalPixels || pos != end) {
+			known.noteDamage(done < totalPixels ? "QOI: its data ends before the image does" : "QOI: its data has more bytes than the image");
+			check = RowCheck.Unconfirmed;
+		}
+		known.add(done / w, check);
+		return known.finish(img);
+	}
+
+	/// How many bytes the operation takes that begins with `first`.
+	@inline @realtime private static i64 opBytes(u8 first) {
+		if (first >= u8(QOIOp.RGB)) {
+			return first == u8(QOIOp.RGB) ? 4 : 5;
+		}
+		return (first & QOI_TAG_MASK) == u8(QOIOp.Luma) ? 2 : 1;
+	}
+}

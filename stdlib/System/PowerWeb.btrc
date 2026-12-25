@@ -2,7 +2,7 @@
 
 import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
-import Library.System.Power;
+import Library.System.PowerState;
 
 const u8 WEB_BATTERY_FULL_PERCENT = 100;
 

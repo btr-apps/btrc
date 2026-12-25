@@ -109,7 +109,7 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;
-import Library.Image.{Color, ColorSpace, IccProfile, Image, ImageHeaders, PixelFormat, TransferFunction};
+import Library.Image.{Color, ColorSpace, ICCProfile, Image, ImageHeaders, PixelFormat, TransferFunction};
 
 bool near(f64 a, f64 b, f64 tol) {
 	return Math.absFloat(a - b) < tol;
@@ -140,17 +140,17 @@ void main() {
 	f32x3 backP3 = ColorSpace.DisplayP3.convert(ColorSpace.SRGB.convert(sample, ColorSpace.DisplayP3), ColorSpace.SRGB);
 	f32x3 back2020 = ColorSpace.Rec2020.convert(ColorSpace.SRGB.convert(sample, ColorSpace.Rec2020), ColorSpace.SRGB);
 	f32x3 backPro = ColorSpace.ProPhotoRGB.convert(ColorSpace.SRGB.convert(sample, ColorSpace.ProPhotoRGB), ColorSpace.SRGB);
-	f32x3 backPq = ColorSpace.Rec2020PQ.convert(ColorSpace.SRGB.convert(sample, ColorSpace.Rec2020PQ), ColorSpace.SRGB);
+	f32x3 backPQ = ColorSpace.Rec2020PQ.convert(ColorSpace.SRGB.convert(sample, ColorSpace.Rec2020PQ), ColorSpace.SRGB);
 	f32x3x3 idM = f32x3x3(1.0);
 	f32x3x3 p3Mat = ColorSpace.LinearSRGB.matrixTo(ColorSpace.LinearDisplayP3);
 	f32x3x3 invP3 = ColorSpace.LinearDisplayP3.matrixTo(ColorSpace.LinearSRGB);
 	f32x3 rtVec = (invP3 * p3Mat) * sample;
 	bool matOpsOk = (idM * idM) == idM && near(f64(rtVec.x), f64(sample.x), 1e-4) && near(f64(rtVec.y), f64(sample.y), 1e-4);
 	Console.print(matOpsOk && near(f64(backP3.x), f64(sample.x), 1e-4) && near(f64(backP3.y), f64(sample.y), 1e-4) && near(f64(backP3.z), f64(sample.z), 1e-4));
-	Console.print(near(f64(back2020.x), f64(sample.x), 1e-4) && near(f64(backPro.y), f64(sample.y), 1e-4) && near(f64(backPq.z), f64(sample.z), 1e-4));
+	Console.print(near(f64(back2020.x), f64(sample.x), 1e-4) && near(f64(backPro.y), f64(sample.y), 1e-4) && near(f64(backPQ.z), f64(sample.z), 1e-4));
 
 	// Bradford D50->D65 + degenerate/NaN rejection
-	f32x3 d65w = ColorSpace.ProPhotoRGB.gamut.toXyz * f32x3(1.0, 1.0, 1.0);
+	f32x3 d65w = ColorSpace.ProPhotoRGB.gamut.toXYZ * f32x3(1.0, 1.0, 1.0);
 	f32x3x3 adaptId = ColorSpace.adaptation(d65w, d65w);
 	f32x3 adapted = adaptId * d65w;
 	bool badBradZero = false;
@@ -175,25 +175,25 @@ void main() {
 	string descTxt = "Display P3";
 	i64 descOff = 144;
 	i64 descSize = 12 + descTxt.length + 1;
-	i64 totalIcc = descOff + descSize;
-	ByteWriter icc = ByteWriter(totalIcc);
-	icc.write(IccProfileHeader(profileSize = u32(totalIcc), cmmType = 0x6170706C, tagCount = 1));
-	icc.write(IccTagRecord(0x64657363, u32(descOff), u32(descSize)));
+	i64 totalICC = descOff + descSize;
+	ByteWriter icc = ByteWriter(totalICC);
+	icc.write(ICCProfileHeader(profileSize = u32(totalICC), cmmType = 0x6170706C, tagCount = 1));
+	icc.write(ICCTagRecord(0x64657363, u32(descOff), u32(descSize)));
 	icc.writeU32BE(0x64657363); icc.writeU32BE(0); icc.writeU32BE(u32(descTxt.length + 1));
 	icc.writeString(descTxt); icc.writeU8(0);
 	MemoryRange<u8> iccBytes = icc.toMemoryRange();
-	IccProfile parsedIcc = IccProfile.parse(iccBytes);
-	ColorSpace? inferred = parsedIcc.inferColorSpace();
-	Console.print(parsedIcc.tagCount == 1 && parsedIcc.tagAt(0).signature == 0x64657363 && parsedIcc.colorSpaceTag == "RGB " && parsedIcc.description == "Display P3" && inferred != null && inferred == ColorSpace.DisplayP3);
+	ICCProfile parsedICC = ICCProfile.parse(iccBytes);
+	ColorSpace? inferred = parsedICC.inferColorSpace();
+	Console.print(parsedICC.tagCount == 1 && parsedICC.tagAt(0).signature == 0x64657363 && parsedICC.colorSpaceTag == "RGB " && parsedICC.description == "Display P3" && inferred != null && inferred == ColorSpace.DisplayP3);
 
-	MemoryRange<u8> overlapIcc = MemoryRange.allocate<u8>(iccBytes.length);
-	overlapIcc.copyFrom(iccBytes);
-	overlapIcc[139] = 136;
+	MemoryRange<u8> overlapICC = MemoryRange.allocate<u8>(iccBytes.length);
+	overlapICC.copyFrom(iccBytes);
+	overlapICC[139] = 136;
 	bool badTagOff = false;
-	try { IccProfile.parse(overlapIcc); } catch (FormatError e) { badTagOff = true; }
+	try { ICCProfile.parse(overlapICC); } catch (FormatError e) { badTagOff = true; }
 	bool badAcsp = false;
 	iccBytes[36] = 0;
-	try { IccProfile.parse(iccBytes); } catch (FormatError e) { badAcsp = true; }
+	try { ICCProfile.parse(iccBytes); } catch (FormatError e) { badAcsp = true; }
 	Console.print(badTagOff && badAcsp);
 }
 """)
@@ -282,7 +282,7 @@ void main() {
         lines = self._run(["Library.Core", "Library.Image"], """
 import Library.Core.Bytes.{Bits, Bytes, ByteWriter, CRC32, Hex};
 import Library.Core.Compression.Zlib;
-import Library.Image.{Color, ColorSpace, Image, ImageHeaders, PixelFormat, PngCodec};
+import Library.Image.{Color, ColorSpace, Image, ImageHeaders, PixelFormat, PNGCodec};
 
 const u32 CHUNK_IHDR = 0x49484452;
 const u32 CHUNK_PLTE = 0x504C5445;
@@ -291,7 +291,7 @@ const u32 CHUNK_IEND = 0x49454E44;
 const u32 CHUNK_SRGB = 0x73524742;
 
 void appendChunk(ByteWriter out, u32 ctype, MemoryRange<u8> payload) {
-	out.write(PngChunkHeader(u32(payload.length), ctype));
+	out.write(PNGChunkHeader(u32(payload.length), ctype));
 	out.writeBytes(payload);
 	CRC32 c = CRC32(false);
 	ByteWriter tb = ByteWriter(4);
@@ -308,13 +308,13 @@ void main() {
 			rgba.setColorAt(x, y, Color(u8((x * 23 + y * 17) & 0xFF), u8((x * 7 + y * 41 + 33) & 0xFF), u8(((x ^ y) * 29 + 11) & 0xFF), u8(200 + ((x + y) % 56))));
 		}
 	}
-	Vector<PngFilterMode> filters = [PngFilterMode.None, PngFilterMode.Sub, PngFilterMode.Up, PngFilterMode.Average, PngFilterMode.Paeth, PngFilterMode.Adaptive];
+	Vector<PNGFilterMode> filters = [PNGFilterMode.None, PNGFilterMode.Sub, PNGFilterMode.Up, PNGFilterMode.Average, PNGFilterMode.Paeth, PNGFilterMode.Adaptive];
 	bool allFiltersOk = true;
-	MemoryRange<u8> adaptivePng = MemoryRange.allocate<u8>(0);
+	MemoryRange<u8> adaptivePNG = MemoryRange.allocate<u8>(0);
 	for fm in filters {
-		MemoryRange<u8> enc = PngCodec.encode(rgba, fm);
-		if (fm == PngFilterMode.Adaptive) { adaptivePng = enc; }
-		Image dec = PngCodec.decode(enc);
+		MemoryRange<u8> enc = PNGCodec.encode(rgba, fm);
+		if (fm == PNGFilterMode.Adaptive) { adaptivePNG = enc; }
+		Image dec = PNGCodec.decode(enc);
 		if (dec.width != 11 || dec.height != 9 || dec.format != PixelFormat.RGBA8 || dec.bytes != rgba.bytes) {
 			allFiltersOk = false;
 		}
@@ -329,75 +329,75 @@ void main() {
 			gray.setColorAt(x, y, Color(u8((x * 19 + y * 37) & 0xFF), 0, 0));
 		}
 	}
-	Image rgbDec = PngCodec.decode(PngCodec.encode(rgb, PngFilterMode.Paeth));
-	Image grayDec = PngCodec.decode(PngCodec.encode(gray, PngFilterMode.Average));
+	Image rgbDec = PNGCodec.decode(PNGCodec.encode(rgb, PNGFilterMode.Paeth));
+	Image grayDec = PNGCodec.decode(PNGCodec.encode(gray, PNGFilterMode.Average));
 	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.bytes == rgb.bytes && grayDec.format == PixelFormat.Gray8 && grayDec.bytes == gray.bytes);
 
 	// Security checks: bad CRC, truncation, bad Adler-32, zip-bomb
-	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(adaptivePng.length);
-	badCrc.copyFrom(adaptivePng);
+	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(adaptivePNG.length);
+	badCrc.copyFrom(adaptivePNG);
 	badCrc[16] = badCrc[16] ^ 0xFF;
 	bool caughtCrc = false;
-	try { PngCodec.decode(badCrc); } catch (FormatError e) { caughtCrc = true; }
-	Image truncated = PngCodec.decode(adaptivePng.slice(0, adaptivePng.length - 10));
+	try { PNGCodec.decode(badCrc); } catch (FormatError e) { caughtCrc = true; }
+	Image truncated = PNGCodec.decode(adaptivePNG.slice(0, adaptivePNG.length - 10));
 	bool toldTrunc = truncated.problem != null && truncated.completeRows == truncated.height;
-	MemoryRange<u8> bigPng = PngCodec.encode(Image.allocate(64, 64), PngFilterMode.None);
+	MemoryRange<u8> bigPNG = PNGCodec.encode(Image.allocate(64, 64), PNGFilterMode.None);
 	bool caughtBomb = false;
-	try { PngCodec.decode(bigPng, 1024); } catch (FormatError e) { caughtBomb = true; }
-	MemoryRange<u8> badAdler = MemoryRange.allocate<u8>(adaptivePng.length);
-	badAdler.copyFrom(adaptivePng);
+	try { PNGCodec.decode(bigPNG, 1024); } catch (FormatError e) { caughtBomb = true; }
+	MemoryRange<u8> badAdler = MemoryRange.allocate<u8>(adaptivePNG.length);
+	badAdler.copyFrom(adaptivePNG);
 	i64 idatCrcOff = badAdler.length - 16;
 	badAdler[idatCrcOff - 1] = badAdler[idatCrcOff - 1] ^ 1;
 	i64 idatStart = 8 + 25 + 13;
 	Bytes.writeU32BE(badAdler, idatCrcOff, CRC32.compute(badAdler.slice(idatStart + 4, idatCrcOff - (idatStart + 4))));
-	Image unsure = PngCodec.decode(badAdler);
+	Image unsure = PNGCodec.decode(badAdler);
 	bool toldAdler = unsure.problem != null && unsure.completeRows == 0;
 	Console.print(caughtCrc && toldTrunc && caughtBomb && toldAdler);
 
 	// Indexed 16x16 PNG raw=272B <= 512B cap, decoded RGBA8=1024B > 512B cap MUST throw FormatError
-	ByteWriter idxPng = ByteWriter();
-	idxPng.write(PngSignature());
-	MemoryRange<u8> idxHeader = MemoryRange.allocate<u8>(13); idxHeader.write(0, PngIhdr(16, 16, 8, 3));
-	appendChunk(idxPng, CHUNK_IHDR, idxHeader);
+	ByteWriter idxPNG = ByteWriter();
+	idxPNG.write(PNGSignature());
+	MemoryRange<u8> idxHeader = MemoryRange.allocate<u8>(13); idxHeader.write(0, PNGHeader(16, 16, 8, 3));
+	appendChunk(idxPNG, CHUNK_IHDR, idxHeader);
 	MemoryRange<u8> pal = MemoryRange.allocate<u8>(3);
 	pal[0] = 255;
-	appendChunk(idxPng, CHUNK_PLTE, pal);
+	appendChunk(idxPNG, CHUNK_PLTE, pal);
 	MemoryRange<u8> idxRaw = MemoryRange.allocate<u8>(16 * 17);
-	appendChunk(idxPng, CHUNK_IDAT, Zlib.compress(idxRaw));
-	appendChunk(idxPng, CHUNK_IEND, MemoryRange.allocate<u8>(0));
+	appendChunk(idxPNG, CHUNK_IDAT, Zlib.compress(idxRaw));
+	appendChunk(idxPNG, CHUNK_IEND, MemoryRange.allocate<u8>(0));
 	bool caughtIdxCap = false;
-	try { PngCodec.decode(idxPng.toMemoryRange(), 512); } catch (FormatError e) { caughtIdxCap = true; }
+	try { PNGCodec.decode(idxPNG.toMemoryRange(), 512); } catch (FormatError e) { caughtIdxCap = true; }
 
 	// Duplicate IHDR, non-contiguous IDAT, post-IDAT PLTE, invalid sRGB intent
 	MemoryRange<u8> onePxIdat = Zlib.compress(MemoryRange.allocate<u8>(5));
-	MemoryRange<u8> ihdr1 = MemoryRange.allocate<u8>(13); ihdr1.write(0, PngIhdr(1, 1, 8, 6));
-	MemoryRange<u8> pngSig = MemoryRange.allocate<u8>(8); pngSig.write(0, PngSignature());
+	MemoryRange<u8> ihdr1 = MemoryRange.allocate<u8>(13); ihdr1.write(0, PNGHeader(1, 1, 8, 6));
+	MemoryRange<u8> pngSig = MemoryRange.allocate<u8>(8); pngSig.write(0, PNGSignature());
 	MemoryRange<u8> emptyBuf = MemoryRange.allocate<u8>(0);
-	ByteWriter dupIhdr = ByteWriter(); dupIhdr.writeBytes(pngSig);
-	appendChunk(dupIhdr, CHUNK_IHDR, ihdr1); appendChunk(dupIhdr, CHUNK_IHDR, ihdr1);
-	appendChunk(dupIhdr, CHUNK_IDAT, onePxIdat); appendChunk(dupIhdr, CHUNK_IEND, emptyBuf);
-	bool cDupIhdr = false; try { PngCodec.decode(dupIhdr.toMemoryRange()); } catch (FormatError e) { cDupIhdr = true; }
+	ByteWriter dupIHDR = ByteWriter(); dupIHDR.writeBytes(pngSig);
+	appendChunk(dupIHDR, CHUNK_IHDR, ihdr1); appendChunk(dupIHDR, CHUNK_IHDR, ihdr1);
+	appendChunk(dupIHDR, CHUNK_IDAT, onePxIdat); appendChunk(dupIHDR, CHUNK_IEND, emptyBuf);
+	bool cDupIHDR = false; try { PNGCodec.decode(dupIHDR.toMemoryRange()); } catch (FormatError e) { cDupIHDR = true; }
 
 	ByteWriter splitIdat = ByteWriter(); splitIdat.writeBytes(pngSig);
 	appendChunk(splitIdat, CHUNK_IHDR, ihdr1); appendChunk(splitIdat, CHUNK_IDAT, onePxIdat.slice(0, 2));
 	appendChunk(splitIdat, 0x74455874, emptyBuf); appendChunk(splitIdat, CHUNK_IDAT, onePxIdat.slice(2, onePxIdat.length - 2));
 	appendChunk(splitIdat, CHUNK_IEND, emptyBuf);
-	bool cSplitIdat = false; try { PngCodec.decode(splitIdat.toMemoryRange()); } catch (FormatError e) { cSplitIdat = true; }
+	bool cSplitIdat = false; try { PNGCodec.decode(splitIdat.toMemoryRange()); } catch (FormatError e) { cSplitIdat = true; }
 
 	ByteWriter postPlte = ByteWriter(); postPlte.writeBytes(pngSig);
 	appendChunk(postPlte, CHUNK_IHDR, ihdr1); appendChunk(postPlte, CHUNK_IDAT, onePxIdat);
 	appendChunk(postPlte, CHUNK_PLTE, pal); appendChunk(postPlte, CHUNK_IEND, emptyBuf);
-	bool cPostPlte = false; try { PngCodec.decode(postPlte.toMemoryRange()); } catch (FormatError e) { cPostPlte = true; }
+	bool cPostPlte = false; try { PNGCodec.decode(postPlte.toMemoryRange()); } catch (FormatError e) { cPostPlte = true; }
 
-	ByteWriter badSrgb = ByteWriter(); badSrgb.writeBytes(pngSig);
-	appendChunk(badSrgb, CHUNK_IHDR, ihdr1);
+	ByteWriter badSRGB = ByteWriter(); badSRGB.writeBytes(pngSig);
+	appendChunk(badSRGB, CHUNK_IHDR, ihdr1);
 	MemoryRange<u8> srgbPayload = MemoryRange.allocate<u8>(1); srgbPayload[0] = 9;
-	appendChunk(badSrgb, CHUNK_SRGB, srgbPayload);
-	appendChunk(badSrgb, CHUNK_IDAT, onePxIdat); appendChunk(badSrgb, CHUNK_IEND, emptyBuf);
-	bool cBadSrgb = false; try { PngCodec.decode(badSrgb.toMemoryRange()); } catch (FormatError e) { cBadSrgb = true; }
-	Console.print(caughtIdxCap && cDupIhdr && cSplitIdat && cPostPlte && cBadSrgb);
+	appendChunk(badSRGB, CHUNK_SRGB, srgbPayload);
+	appendChunk(badSRGB, CHUNK_IDAT, onePxIdat); appendChunk(badSRGB, CHUNK_IEND, emptyBuf);
+	bool cBadSRGB = false; try { PNGCodec.decode(badSRGB.toMemoryRange()); } catch (FormatError e) { cBadSRGB = true; }
+	Console.print(caughtIdxCap && cDupIHDR && cSplitIdat && cPostPlte && cBadSRGB);
 
-	Console.print(Hex.encode(adaptivePng));
+	Console.print(Hex.encode(adaptivePNG));
 }
 """)
         self.assertEqual(lines[:4], ["true", "true", "true", "true"])
@@ -423,7 +423,7 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;
-import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, ImageHeaders, PixelFormat, QoiCodec};
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, ImageHeaders, PixelFormat, QOICodec};
 
 MemoryRange<u8> buildTestExif(bool bigEndian) {
 	ByteWriter b = ByteWriter(160);
@@ -488,8 +488,8 @@ void main() {
 			}
 		}
 	}
-	MemoryRange<u8> qoiBytes = QoiCodec.encode(img);
-	Image qoiDec = QoiCodec.decode(qoiBytes);
+	MemoryRange<u8> qoiBytes = QOICodec.encode(img);
+	Image qoiDec = QOICodec.decode(qoiBytes);
 	Console.print(qoiDec.width == 16 && qoiDec.height == 12 && qoiDec.bytes == img.bytes);
 
 	Image rgb = Image.allocate(8, 6, PixelFormat.RGB8, ColorSpace.LinearSRGB);
@@ -498,25 +498,25 @@ void main() {
 			rgb.setColorAt(x, y, Color(u8(x * 31), u8(y * 41), u8((x + y) * 19)));
 		}
 	}
-	Image rgbDec = QoiCodec.decode(QoiCodec.encode(rgb));
+	Image rgbDec = QOICodec.decode(QOICodec.encode(rgb));
 	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.colorSpace == ColorSpace.LinearSRGB && rgbDec.bytes == rgb.bytes);
 
 	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); trailing bytes are a problem; reject overrun, bad magic
-	ByteWriter runIdx = ByteWriter(); runIdx.write(QoiHeader(width = 2, height = 1));
+	ByteWriter runIdx = ByteWriter(); runIdx.write(QOIHeader(width = 2, height = 1));
 	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeU64BE(1);
-	Color atQr1 = QoiCodec.decode(runIdx.toMemoryRange()).colorAt(1, 0); u8 qr1 = atQr1.r; u8 qg1 = atQr1.g; u8 qb1 = atQr1.b; u8 qa1 = atQr1.a;
+	Color atQr1 = QOICodec.decode(runIdx.toMemoryRange()).colorAt(1, 0); u8 qr1 = atQr1.r; u8 qg1 = atQr1.g; u8 qb1 = atQr1.b; u8 qa1 = atQr1.a;
 
-	ByteWriter trailing = ByteWriter(); trailing.write(QoiHeader(width = 1, height = 1));
+	ByteWriter trailing = ByteWriter(); trailing.write(QOIHeader(width = 1, height = 1));
 	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeU64BE(1);
-	bool caughtTrail = QoiCodec.decode(trailing.toMemoryRange()).problem != null;
+	bool caughtTrail = QOICodec.decode(trailing.toMemoryRange()).problem != null;
 
-	ByteWriter overRun = ByteWriter(); overRun.write(QoiHeader(width = 1, height = 1));
+	ByteWriter overRun = ByteWriter(); overRun.write(QOIHeader(width = 1, height = 1));
 	overRun.writeU8(0xC2); overRun.writeU64BE(1);
-	bool caughtOverRun = false; try { QoiCodec.decode(overRun.toMemoryRange()); } catch (FormatError e) { caughtOverRun = true; }
+	bool caughtOverRun = false; try { QOICodec.decode(overRun.toMemoryRange()); } catch (FormatError e) { caughtOverRun = true; }
 
-	bool badQoi = false; qoiBytes[0] = 0;
-	try { QoiCodec.decode(qoiBytes); } catch (FormatError e) { badQoi = true; }
-	Console.print(qr1 == 0 && qg1 == 0 && qb1 == 0 && qa1 == 255 && caughtTrail && caughtOverRun && badQoi);
+	bool badQOI = false; qoiBytes[0] = 0;
+	try { QOICodec.decode(qoiBytes); } catch (FormatError e) { badQOI = true; }
+	Console.print(qr1 == 0 && qg1 == 0 && qb1 == 0 && qa1 == 255 && caughtTrail && caughtOverRun && badQOI);
 
 	// Typed ExifTag & ExifFieldType lookups on LE and BE documents
 	ExifDocument leDoc = ExifReader.parse(buildTestExif(false));
@@ -553,23 +553,23 @@ void main() {
 
     def test_data_driven_raw_demosaic(self):
         lines = self._run(["Library.Core", "Library.Image"], """
-import Library.Image.{ColorSpace, Image, PixelFormat, RawPipeline, RawTables};
+import Library.Image.{CFAPattern, ColorSpace, Image, PixelFormat, RawImage};
 
 void main() {
 	// CameraColorProfile & RawImage validation: overflow dims, NaN black/white levels, white<=black, negative WB gains
-	CameraColorProfile linProf = CameraColorProfile.linearSrgb(0.0, 65535.0);
+	CameraColorProfile linProf = CameraColorProfile.linearSRGB(0.0, 65535.0);
 	MemoryRange<u16> tiny = MemoryRange.allocate<u16>(16);
-	bool rOom = false; try { RawImage(65536, 65536, CfaPattern.RGGB, tiny, linProf); } catch (OutOfMemory e) { rOom = true; }
+	bool rOom = false; try { RawImage(65536, 65536, CFAPattern.RGGB, tiny, linProf); } catch (OutOfMemory e) { rOom = true; }
 	bool rNan = false; try { CameraColorProfile(f32(Math.nan()), 65535.0, f32x3x3(1.0)); } catch (InvalidArgumentError e) { rNan = true; }
-	bool rWb = false; try { RawImage(4, 4, CfaPattern.RGGB, tiny, linProf, f32x3(-1.0, 1.0, 1.0)); } catch (InvalidArgumentError e) { rWb = true; }
-	Console.print(rOom && rNan && rWb && cfaTileWidth(CfaPattern.RGGB) == 2 && cfaTileWidth(CfaPattern.XTrans6x6) == 6);
+	bool rWb = false; try { RawImage(4, 4, CFAPattern.RGGB, tiny, linProf, f32x3(-1.0, 1.0, 1.0)); } catch (InvalidArgumentError e) { rWb = true; }
+	Console.print(rOom && rNan && rWb && cfaTileWidth(CFAPattern.RGGB) == 2 && cfaTileWidth(CFAPattern.XTrans6x6) == 6);
 
 	// Bayer RGGB 12x12 synthetic gray sensor -> Malvar-He-Cutler demosaic (LinearSRGB & LinearDisplayP3)
 	i64 w = 12;
 	i64 h = 12;
 	MemoryRange<u16> samples = MemoryRange.allocate<u16>(w * h);
 	samples.fill(32768);
-	RawImage rawGray = RawImage(w, h, CfaPattern.RGGB, samples, linProf);
+	RawImage rawGray = RawImage(w, h, CFAPattern.RGGB, samples, linProf);
 	Image demGray = rawGray.demosaic();
 	f32x4 mid = demGray.pixelAt(6, 6);
 	Image demP3 = rawGray.demosaic(ColorSpace.LinearDisplayP3);
@@ -581,17 +581,17 @@ void main() {
 	MemoryRange<u16> redRaw = MemoryRange.allocate<u16>(w * h);
 	for (i64 y = 0; y < h; y += 1) {
 		for (i64 x = 0; x < w; x += 1) {
-			redRaw[y * w + x] = cfaChannelAt(CfaPattern.RGGB, x, y) == CfaChannel.Red ? u16(52428) : u16(0);
+			redRaw[y * w + x] = cfaChannelAt(CFAPattern.RGGB, x, y) == CFAChannel.Red ? u16(52428) : u16(0);
 		}
 	}
-	CameraColorProfile customProf = CameraColorProfile.fromCameraToLinearSrgb(0.0, 65535.0, f32x3x3(1.0));
-	f32x4 redPx = RawImage(w, h, CfaPattern.RGGB, redRaw, customProf).demosaic().pixelAt(6, 6);
-	f32x4 xtPx = RawImage(w, h, CfaPattern.XTrans6x6, samples, linProf).demosaic().pixelAt(6, 6);
-	bool bayerCellsOk = cfaChannelAt(CfaPattern.RGGB, 0, 0) == CfaChannel.Red && cfaChannelAt(CfaPattern.RGGB, 1, 1) == CfaChannel.Blue
-		&& cfaChannelAt(CfaPattern.BGGR, 0, 0) == CfaChannel.Blue && cfaChannelAt(CfaPattern.BGGR, 1, 1) == CfaChannel.Red
-		&& cfaChannelAt(CfaPattern.GRBG, 1, 0) == CfaChannel.Red && cfaChannelAt(CfaPattern.GRBG, 0, 1) == CfaChannel.Blue
-		&& cfaChannelAt(CfaPattern.GBRG, 1, 0) == CfaChannel.Blue && cfaChannelAt(CfaPattern.GBRG, 0, 1) == CfaChannel.Red
-		&& cfaChannelAt(CfaPattern.RGGB, -1, -1) == CfaChannel.Blue;
+	CameraColorProfile customProf = CameraColorProfile.fromCameraToLinearSRGB(0.0, 65535.0, f32x3x3(1.0));
+	f32x4 redPx = RawImage(w, h, CFAPattern.RGGB, redRaw, customProf).demosaic().pixelAt(6, 6);
+	f32x4 xtPx = RawImage(w, h, CFAPattern.XTrans6x6, samples, linProf).demosaic().pixelAt(6, 6);
+	bool bayerCellsOk = cfaChannelAt(CFAPattern.RGGB, 0, 0) == CFAChannel.Red && cfaChannelAt(CFAPattern.RGGB, 1, 1) == CFAChannel.Blue
+		&& cfaChannelAt(CFAPattern.BGGR, 0, 0) == CFAChannel.Blue && cfaChannelAt(CFAPattern.BGGR, 1, 1) == CFAChannel.Red
+		&& cfaChannelAt(CFAPattern.GRBG, 1, 0) == CFAChannel.Red && cfaChannelAt(CFAPattern.GRBG, 0, 1) == CFAChannel.Blue
+		&& cfaChannelAt(CFAPattern.GBRG, 1, 0) == CFAChannel.Blue && cfaChannelAt(CFAPattern.GBRG, 0, 1) == CFAChannel.Red
+		&& cfaChannelAt(CFAPattern.RGGB, -1, -1) == CFAChannel.Blue;
 	Console.print(bayerCellsOk && redPx.r > 0.75 && redPx.g < 0.05 && redPx.b < 0.05 && Math.absFloat(f64(xtPx.g) - 0.5) < 1e-3);
 }
 """)
@@ -600,5 +600,5 @@ void main() {
     def test_image_gpu_kernels_compile_across_targets(self):
         self._verify_gpu_kernel_file(
             ROOT / "stdlib" / "Image" / "ImageKernels.btrc",
-            ("imageColorMatrix3x3", "imageLinearToSrgb"),
+            ("imageColorMatrix3x3", "imageLinearToSRGB"),
         )

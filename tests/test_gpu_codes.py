@@ -26,89 +26,89 @@ VERTEX_C = ("R32_{f} R32G32_{f} R32G32B32_{f} R32G32B32A32_{f} R32_SINT R32G32_S
 
 # For each function: the enum, what its names in the header start with, and the rest of each name in the order of the enum.
 METAL = {
-    "metalPixelFormat": ("GpuFormat", "MTLPixelFormat", "R8Unorm RG8Unorm RGBA8Unorm RGBA8Unorm_sRGB BGRA8Unorm BGRA8Unorm_sRGB R16Float "
+    "metalPixelFormat": ("GPUFormat", "MTLPixelFormat", "R8Unorm RG8Unorm RGBA8Unorm RGBA8Unorm_sRGB BGRA8Unorm BGRA8Unorm_sRGB R16Float "
                          "RG16Float RGBA16Float R32Float RG32Float RGBA32Float R32Uint RG32Uint RGBA32Uint RGB10A2Unorm Depth32Float "
                          "Depth32Float_Stencil8 Depth32Float_Stencil8 R16Unorm RGBA16Unorm R16Uint R32Sint"),
-    "metalBlendFactor": ("GpuBlendFactor", "MTLBlendFactor", "Zero One SourceColor OneMinusSourceColor SourceAlpha OneMinusSourceAlpha "
+    "metalBlendFactor": ("GPUBlendFactor", "MTLBlendFactor", "Zero One SourceColor OneMinusSourceColor SourceAlpha OneMinusSourceAlpha "
                          "DestinationColor OneMinusDestinationColor DestinationAlpha OneMinusDestinationAlpha SourceAlphaSaturated "
                          "BlendColor OneMinusBlendColor"),
-    "metalBlendOp": ("GpuBlendOp", "MTLBlendOperation", "Add Subtract ReverseSubtract Min Max"),
-    "metalCompareOp": ("GpuCompareOp", "MTLCompareFunction", COMPARE),
-    "metalCullMode": ("GpuCullMode", "MTLCullMode", "None Front Back"),
-    "metalTopology": ("GpuTopology", "MTLPrimitiveType", "Point Line LineStrip Triangle TriangleStrip"),
-    "metalLoadOp": ("GpuLoadOp", "MTLLoadAction", "DontCare Load Clear"),
-    "metalStoreOp": ("GpuStoreOp", "MTLStoreAction", "DontCare Store"),
-    "metalFilterMode": ("GpuFilterMode", "MTLSamplerMinMagFilter", "Nearest Linear"),
-    "metalAddressMode": ("GpuAddressMode", "MTLSamplerAddressMode", "ClampToEdge Repeat MirrorRepeat ClampToBorderColor"),
+    "metalBlendOp": ("GPUBlendOp", "MTLBlendOperation", "Add Subtract ReverseSubtract Min Max"),
+    "metalCompareOp": ("GPUCompareOp", "MTLCompareFunction", COMPARE),
+    "metalCullMode": ("GPUCullMode", "MTLCullMode", "None Front Back"),
+    "metalTopology": ("GPUTopology", "MTLPrimitiveType", "Point Line LineStrip Triangle TriangleStrip"),
+    "metalLoadOp": ("GPULoadOp", "MTLLoadAction", "DontCare Load Clear"),
+    "metalStoreOp": ("GPUStoreOp", "MTLStoreAction", "DontCare Store"),
+    "metalFilterMode": ("GPUFilterMode", "MTLSamplerMinMagFilter", "Nearest Linear"),
+    "metalAddressMode": ("GPUAddressMode", "MTLSamplerAddressMode", "ClampToEdge Repeat MirrorRepeat ClampToBorderColor"),
     "metalVertexFormat": ("VertexFormat", "MTLVertexFormat", "Float Float2 Float3 Float4 Int Int2 Int3 Int4 UInt UInt2 UInt3 UInt4 "
                           "UChar4Normalized Half2 Half4 UShort2Normalized UShort4Normalized Char4Normalized UInt1010102Normalized"),
     "metalVertexStepFunction": ("VertexStepMode", "MTLVertexStepFunction", "PerVertex PerInstance"),
     "metalFrontFaceWinding": ("FrontFaceWinding", "MTLWinding", "CounterClockwise Clockwise"),
-    "metalStencilOp": ("GpuStencilOp", "MTLStencilOperation",
+    "metalStencilOp": ("GPUStencilOp", "MTLStencilOperation",
                        "Keep Zero Replace IncrementClamp DecrementClamp Invert IncrementWrap DecrementWrap"),
-    "metalBorderColor": ("GpuBorderColor", "MTLSamplerBorderColor", "TransparentBlack OpaqueBlack OpaqueWhite"),
-    "metalTextureDimension": ("GpuTextureDimension", "MTLTextureType", "1D 2D 2DArray 3D Cube"),
+    "metalBorderColor": ("GPUBorderColor", "MTLSamplerBorderColor", "TransparentBlack OpaqueBlack OpaqueWhite"),
+    "metalTextureDimension": ("GPUTextureDimension", "MTLTextureType", "1D 2D 2DArray 3D Cube"),
 }
 VULKAN = {
-    "vulkanFormat": ("GpuFormat", "VK_FORMAT_", "R8_UNORM R8G8_UNORM R8G8B8A8_UNORM R8G8B8A8_SRGB B8G8R8A8_UNORM B8G8R8A8_SRGB R16_SFLOAT "
+    "vulkanFormat": ("GPUFormat", "VK_FORMAT_", "R8_UNORM R8G8_UNORM R8G8B8A8_UNORM R8G8B8A8_SRGB B8G8R8A8_UNORM B8G8R8A8_SRGB R16_SFLOAT "
                      "R16G16_SFLOAT R16G16B16A16_SFLOAT R32_SFLOAT R32G32_SFLOAT R32G32B32A32_SFLOAT R32_UINT R32G32_UINT R32G32B32A32_UINT "
                      "A2B10G10R10_UNORM_PACK32 D32_SFLOAT D24_UNORM_S8_UINT D32_SFLOAT_S8_UINT R16_UNORM R16G16B16A16_UNORM R16_UINT R32_SINT"),
-    "vulkanBlendFactor": ("GpuBlendFactor", "VK_BLEND_FACTOR_", "ZERO ONE SRC_COLOR ONE_MINUS_SRC_COLOR SRC_ALPHA ONE_MINUS_SRC_ALPHA DST_COLOR "
+    "vulkanBlendFactor": ("GPUBlendFactor", "VK_BLEND_FACTOR_", "ZERO ONE SRC_COLOR ONE_MINUS_SRC_COLOR SRC_ALPHA ONE_MINUS_SRC_ALPHA DST_COLOR "
                           "ONE_MINUS_DST_COLOR DST_ALPHA ONE_MINUS_DST_ALPHA SRC_ALPHA_SATURATE CONSTANT_COLOR ONE_MINUS_CONSTANT_COLOR"),
-    "vulkanBlendOp": ("GpuBlendOp", "VK_BLEND_OP_", "ADD SUBTRACT REVERSE_SUBTRACT MIN MAX"),
-    "vulkanCompareOp": ("GpuCompareOp", "VK_COMPARE_OP_", COMPARE_C),
-    "vulkanCullMode": ("GpuCullMode", "VK_CULL_MODE_", "NONE FRONT_BIT BACK_BIT"),
-    "vulkanTopology": ("GpuTopology", "VK_PRIMITIVE_TOPOLOGY_", "POINT_LIST LINE_LIST LINE_STRIP TRIANGLE_LIST TRIANGLE_STRIP"),
-    "vulkanLoadOp": ("GpuLoadOp", "VK_ATTACHMENT_LOAD_OP_", "DONT_CARE LOAD CLEAR"),
-    "vulkanStoreOp": ("GpuStoreOp", "VK_ATTACHMENT_STORE_OP_", "DONT_CARE STORE"),
-    "vulkanFilterMode": ("GpuFilterMode", "VK_FILTER_", "NEAREST LINEAR"),
-    "vulkanAddressMode": ("GpuAddressMode", "VK_SAMPLER_ADDRESS_MODE_", "CLAMP_TO_EDGE REPEAT MIRRORED_REPEAT CLAMP_TO_BORDER"),
-    "vulkanShaderStage": ("GpuShaderStage", "VK_SHADER_STAGE_", "VERTEX_BIT FRAGMENT_BIT COMPUTE_BIT"),
-    "vulkanResourceState": ("GpuResourceState", "VK_IMAGE_LAYOUT_", "UNDEFINED TRANSFER_SRC_OPTIMAL TRANSFER_DST_OPTIMAL "
+    "vulkanBlendOp": ("GPUBlendOp", "VK_BLEND_OP_", "ADD SUBTRACT REVERSE_SUBTRACT MIN MAX"),
+    "vulkanCompareOp": ("GPUCompareOp", "VK_COMPARE_OP_", COMPARE_C),
+    "vulkanCullMode": ("GPUCullMode", "VK_CULL_MODE_", "NONE FRONT_BIT BACK_BIT"),
+    "vulkanTopology": ("GPUTopology", "VK_PRIMITIVE_TOPOLOGY_", "POINT_LIST LINE_LIST LINE_STRIP TRIANGLE_LIST TRIANGLE_STRIP"),
+    "vulkanLoadOp": ("GPULoadOp", "VK_ATTACHMENT_LOAD_OP_", "DONT_CARE LOAD CLEAR"),
+    "vulkanStoreOp": ("GPUStoreOp", "VK_ATTACHMENT_STORE_OP_", "DONT_CARE STORE"),
+    "vulkanFilterMode": ("GPUFilterMode", "VK_FILTER_", "NEAREST LINEAR"),
+    "vulkanAddressMode": ("GPUAddressMode", "VK_SAMPLER_ADDRESS_MODE_", "CLAMP_TO_EDGE REPEAT MIRRORED_REPEAT CLAMP_TO_BORDER"),
+    "vulkanShaderStage": ("GPUShaderStage", "VK_SHADER_STAGE_", "VERTEX_BIT FRAGMENT_BIT COMPUTE_BIT"),
+    "vulkanResourceState": ("GPUResourceState", "VK_IMAGE_LAYOUT_", "UNDEFINED TRANSFER_SRC_OPTIMAL TRANSFER_DST_OPTIMAL "
                             "SHADER_READ_ONLY_OPTIMAL GENERAL COLOR_ATTACHMENT_OPTIMAL PRESENT_SRC_KHR"),
     "vulkanVertexFormat": ("VertexFormat", "VK_FORMAT_", VERTEX_C.format(f="SFLOAT") + "A2B10G10R10_UNORM_PACK32"),
     "vulkanVertexStepFunction": ("VertexStepMode", "VK_VERTEX_INPUT_RATE_", "VERTEX INSTANCE"),
     "vulkanFrontFaceWinding": ("FrontFaceWinding", "VK_FRONT_FACE_", "COUNTER_CLOCKWISE CLOCKWISE"),
-    "vulkanStencilOp": ("GpuStencilOp", "VK_STENCIL_OP_", "KEEP ZERO REPLACE INCREMENT_AND_CLAMP DECREMENT_AND_CLAMP INVERT "
+    "vulkanStencilOp": ("GPUStencilOp", "VK_STENCIL_OP_", "KEEP ZERO REPLACE INCREMENT_AND_CLAMP DECREMENT_AND_CLAMP INVERT "
                         "INCREMENT_AND_WRAP DECREMENT_AND_WRAP"),
-    "vulkanBorderColor": ("GpuBorderColor", "VK_BORDER_COLOR_FLOAT_", "TRANSPARENT_BLACK OPAQUE_BLACK OPAQUE_WHITE"),
-    "vulkanTextureDimension": ("GpuTextureDimension", "VK_IMAGE_VIEW_TYPE_", "1D 2D 2D_ARRAY 3D CUBE"),
-    "vulkanPresentMode": ("GpuPresentMode", "VK_PRESENT_MODE_", "FIFO_KHR IMMEDIATE_KHR MAILBOX_KHR"),
-    "vulkanColorSpace": ("GpuColorSpace", "VK_COLOR_SPACE_", "SRGB_NONLINEAR_KHR DISPLAY_P3_NONLINEAR_EXT HDR10_ST2084_EXT "
+    "vulkanBorderColor": ("GPUBorderColor", "VK_BORDER_COLOR_FLOAT_", "TRANSPARENT_BLACK OPAQUE_BLACK OPAQUE_WHITE"),
+    "vulkanTextureDimension": ("GPUTextureDimension", "VK_IMAGE_VIEW_TYPE_", "1D 2D 2D_ARRAY 3D CUBE"),
+    "vulkanPresentMode": ("GPUPresentMode", "VK_PRESENT_MODE_", "FIFO_KHR IMMEDIATE_KHR MAILBOX_KHR"),
+    "vulkanColorSpace": ("GPUColorSpace", "VK_COLOR_SPACE_", "SRGB_NONLINEAR_KHR DISPLAY_P3_NONLINEAR_EXT HDR10_ST2084_EXT "
                          "EXTENDED_SRGB_LINEAR_EXT"),
 }
 D3D12 = {
-    "dxgiFormat": ("GpuFormat", "DXGI_FORMAT_", "R8_UNORM R8G8_UNORM R8G8B8A8_UNORM R8G8B8A8_UNORM_SRGB B8G8R8A8_UNORM B8G8R8A8_UNORM_SRGB "
+    "dxgiFormat": ("GPUFormat", "DXGI_FORMAT_", "R8_UNORM R8G8_UNORM R8G8B8A8_UNORM R8G8B8A8_UNORM_SRGB B8G8R8A8_UNORM B8G8R8A8_UNORM_SRGB "
                    "R16_FLOAT R16G16_FLOAT R16G16B16A16_FLOAT R32_FLOAT R32G32_FLOAT R32G32B32A32_FLOAT R32_UINT R32G32_UINT R32G32B32A32_UINT "
                    "R10G10B10A2_UNORM D32_FLOAT D24_UNORM_S8_UINT D32_FLOAT_S8X24_UINT R16_UNORM R16G16B16A16_UNORM R16_UINT R32_SINT"),
-    "d3d12BlendFactor": ("GpuBlendFactor", "D3D12_BLEND_", "ZERO ONE SRC_COLOR INV_SRC_COLOR SRC_ALPHA INV_SRC_ALPHA DEST_COLOR INV_DEST_COLOR "
+    "d3d12BlendFactor": ("GPUBlendFactor", "D3D12_BLEND_", "ZERO ONE SRC_COLOR INV_SRC_COLOR SRC_ALPHA INV_SRC_ALPHA DEST_COLOR INV_DEST_COLOR "
                          "DEST_ALPHA INV_DEST_ALPHA SRC_ALPHA_SAT BLEND_FACTOR INV_BLEND_FACTOR"),
-    "d3d12BlendOp": ("GpuBlendOp", "D3D12_BLEND_OP_", "ADD SUBTRACT REV_SUBTRACT MIN MAX"),
-    "d3d12CompareOp": ("GpuCompareOp", "D3D12_COMPARISON_FUNC_", COMPARE_C.replace("_OR_", "_")),
-    "d3d12CullMode": ("GpuCullMode", "D3D12_CULL_MODE_", "NONE FRONT BACK"),
-    "d3d12Topology": ("GpuTopology", "D3D_PRIMITIVE_TOPOLOGY_", "POINTLIST LINELIST LINESTRIP TRIANGLELIST TRIANGLESTRIP"),
-    "d3d12FilterMode": ("GpuFilterMode", "D3D12_FILTER_TYPE_", "POINT LINEAR"),
-    "d3d12AddressMode": ("GpuAddressMode", "D3D12_TEXTURE_ADDRESS_MODE_", "CLAMP WRAP MIRROR BORDER"),
-    "d3d12ResourceState": ("GpuResourceState", "D3D12_RESOURCE_STATE_", "COMMON COPY_SOURCE COPY_DEST ALL_SHADER_RESOURCE UNORDERED_ACCESS "
+    "d3d12BlendOp": ("GPUBlendOp", "D3D12_BLEND_OP_", "ADD SUBTRACT REV_SUBTRACT MIN MAX"),
+    "d3d12CompareOp": ("GPUCompareOp", "D3D12_COMPARISON_FUNC_", COMPARE_C.replace("_OR_", "_")),
+    "d3d12CullMode": ("GPUCullMode", "D3D12_CULL_MODE_", "NONE FRONT BACK"),
+    "d3d12Topology": ("GPUTopology", "D3D_PRIMITIVE_TOPOLOGY_", "POINTLIST LINELIST LINESTRIP TRIANGLELIST TRIANGLESTRIP"),
+    "d3d12FilterMode": ("GPUFilterMode", "D3D12_FILTER_TYPE_", "POINT LINEAR"),
+    "d3d12AddressMode": ("GPUAddressMode", "D3D12_TEXTURE_ADDRESS_MODE_", "CLAMP WRAP MIRROR BORDER"),
+    "d3d12ResourceState": ("GPUResourceState", "D3D12_RESOURCE_STATE_", "COMMON COPY_SOURCE COPY_DEST ALL_SHADER_RESOURCE UNORDERED_ACCESS "
                            "RENDER_TARGET PRESENT"),
     "d3d12VertexFormat": ("VertexFormat", "DXGI_FORMAT_", VERTEX_C.format(f="FLOAT") + "R10G10B10A2_UNORM"),
-    "d3d12StencilOp": ("GpuStencilOp", "D3D12_STENCIL_OP_", "KEEP ZERO REPLACE INCR_SAT DECR_SAT INVERT INCR DECR"),
-    "d3d12TextureDimension": ("GpuTextureDimension", "D3D12_SRV_DIMENSION_", "TEXTURE1D TEXTURE2D TEXTURE2DARRAY TEXTURE3D TEXTURECUBE"),
-    "d3d12ColorSpace": ("GpuColorSpace", "DXGI_COLOR_SPACE_", "RGB_FULL_G22_NONE_P709 CUSTOM RGB_FULL_G2084_NONE_P2020 RGB_FULL_G10_NONE_P709"),
+    "d3d12StencilOp": ("GPUStencilOp", "D3D12_STENCIL_OP_", "KEEP ZERO REPLACE INCR_SAT DECR_SAT INVERT INCR DECR"),
+    "d3d12TextureDimension": ("GPUTextureDimension", "D3D12_SRV_DIMENSION_", "TEXTURE1D TEXTURE2D TEXTURE2DARRAY TEXTURE3D TEXTURECUBE"),
+    "d3d12ColorSpace": ("GPUColorSpace", "DXGI_COLOR_SPACE_", "RGB_FULL_G22_NONE_P709 CUSTOM RGB_FULL_G2084_NONE_P2020 RGB_FULL_G10_NONE_P709"),
 }
 
 
 class GpuCodeTests(unittest.TestCase):
     def _assert_numbers(self, functions: dict[str, tuple[str, str, str]], includes: str, compiler: list[str]) -> None:
         """Compiles a file that says that each name in the header has the number that btrc prints for it."""
-        source = (GPU_STDLIB / "Formats.btrc").read_text() + (GPU_STDLIB / "PipelineState.btrc").read_text()
+        source = (GPU_STDLIB / "Format.btrc").read_text() + (GPU_STDLIB / "Settings.btrc").read_text()
         calls, names = [], []
         for function, (enum, start, rest) in functions.items():
             values = re.findall(r"(\w+) = \d+", re.search(rf"public enum {enum} : u8 \{{(.*?)\}}", source)[1])
             calls += [f"\tConsole.print({function}({enum}.{value}));\n" for value in values]
             names += [start + name for name in rest.split()]
             self.assertEqual(len(calls), len(names), function)
-        printed = _run_gpu_prog("import Library.GPU.{Formats, PipelineState};\n\nvoid main() {\n" + "".join(calls) + "}\n")
+        printed = _run_gpu_prog("import Library.GPU.{Format, Settings};\n\nvoid main() {\n" + "".join(calls) + "}\n")
         with tempfile.TemporaryDirectory() as raw:
             check = Path(raw) / ("check.m" if "objective-c" in compiler else "check.c")
             check.write_text(includes + "".join(
@@ -144,9 +144,9 @@ class GpuCodeTests(unittest.TestCase):
         headers = sorted(glob.glob("/nix/store/*-wgpu-native-*/include/webgpu/webgpu.h"))
         if not headers:
             self.skipTest("found no webgpu.h in the Nix store")
-        source = (GPU_STDLIB / "Formats.btrc").read_text()
-        rows = re.findall(r'case GpuFormat\.\w+:\s+return FormatFacts\("([^"]+)"', source)
-        # The header writes RGBA8UnormSrgb for "rgba8unorm-srgb".
+        source = (GPU_STDLIB / "Format.btrc").read_text()
+        rows = re.findall(r'case GPUFormat\.\w+:\s+return FormatFacts\("([^"]+)"', source)
+        # The header writes RGBA8UnormSRGB for "rgba8unorm-srgb".
         there = {name.lower() for name in re.findall(r"\bWGPUTextureFormat_(\w+) =", Path(headers[-1]).read_text())}
         # The feature "texture-formats-tier1" brought these two, and the header is older.
         self.assertEqual([name for name in rows if name.replace("-", "") not in there], ["r16unorm", "rgba16unorm"])

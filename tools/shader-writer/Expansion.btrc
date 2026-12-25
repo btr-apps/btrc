@@ -558,7 +558,7 @@ class Expansion extends Flow {
 	/// A slot for a scalar, or for `size` of them. A new one is made before everything else.
 	private string slot(string type, i64 size = 0) {
 		if (!self.module.sizes.has(type)) {
-			return self.fresh();  // a buffer has none, since nothing is stored for it
+			return self.fresh(); // a buffer has none, since nothing is stored for it
 		}
 		string? symbol = self.free.get(Slot(type, size, "").kind)?.pop();
 		if (symbol == null) {

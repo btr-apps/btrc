@@ -4,7 +4,7 @@
 //! limit, and nothing here ever sleeps between two looks. The child stays in the process group of this program, so that a terminal
 //! treats both alike. Only when a limit is exceeded does the run look for the processes that the child started, to end them.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.Core.Time.Clock;
@@ -22,7 +22,7 @@ import Library.System.ProcessSpawn;
 import Library.System.ProcessTable;
 import Library.System.ProcessTree;
 import Library.System.RawPosix;
-import Library.System.SignalTable;
+import Library.System.Signal;
 
 const i64 PIPE_CHUNK = 65536;
 /// Reading fewer bytes than this at once isn't worth a call.

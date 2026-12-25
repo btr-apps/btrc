@@ -22,7 +22,7 @@ void check(string name, string wrong) {
 	}
 }
 Shown made(i64 kind) {
-	ControlHost host = ControlHost(GpuSdfBackend(200, 100, ThemeMode.Dark), 64);
+	ControlHost host = ControlHost(DrawnUIBackend(200, 100, ThemeMode.Dark), 64);
 	return makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
 }
 """

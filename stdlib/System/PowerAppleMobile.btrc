@@ -1,7 +1,7 @@
 //! The Low Power Mode of iOS and iPadOS.
 
 import Library.Interop.Apple.Foundation;
-import Library.System.Power;
+import Library.System.PowerState;
 
 /// Only the mode. This doesn't ask `UIDevice` for the battery, so the rest is unknown.
 PowerState platformPowerState() {

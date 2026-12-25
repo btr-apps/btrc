@@ -44,7 +44,7 @@ f32 power(Light light) { return light.power; }
 
 @gpu(compute)
 public void step(ReadBuffer<Scene> src, ReadWriteBuffer<Scene> state, WriteBuffer<Cell> out, Scene uniform, f32 dt) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	Scene s = src[i];
 	s.weights[1] = dt;
 	s.weights[i & 3] += total(uniform.weights);
