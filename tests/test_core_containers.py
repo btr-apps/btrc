@@ -307,7 +307,7 @@ void run() {
 	items.reserve(1000);
 	i64 room = items.capacity;
 	for (i64 i = 0; i < 1000; i += 1) { items.allocate(); }
-	Console.print(items.capacity == room ? 2 : 0);
+	Console.print(items.capacity == room ? i64(2) : 0);
 }
 """)
 
@@ -628,7 +628,8 @@ Round play() {{
 void run() {{
 	Round round = play();
 	// Three items end in the calls, and the last one when the list is cleared.
-	Console.print(f"wrong {{round.ended == 4 && round.seen == 3 ? 0 : 1}}, left {{round.left}}");
+	i64 wrong = round.ended == 4 && round.seen == 3 ? 0 : 1;
+	Console.print(f"wrong {{wrong}}, left {{round.left}}");
 }}
 """)
 
