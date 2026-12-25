@@ -24,9 +24,10 @@ def closes_label(language) -> str:
 
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
-    """A method that replaces another one says `@closes` (`E0141`) where that one does. It gives what that one gives with
-    `@exclusive` (`E0148`), and takes nothing over that it doesn't."""
-    for key, code, tag in ("closes", "E0141", f"'{closes_label(language)}'"), ("exclusive", exclusive.CODE, exclusive.MARK):
+    """A method that replaces another one says `@closes` (`E0141`) where that one does. It gives what that one gives
+    with `@exclusive` (`E0148`), and takes nothing over that it doesn't."""
+    for key, code, tag in (("closes", "E0141", f"'{closes_label(language)}'"),
+                           ("exclusive", exclusive.CODE, exclusive.MARK)):
         for name, where in (key, ""), (f"{key}_params", " on a parameter"):
             mine, theirs = ({*has} if isinstance(has := each.get(name) or [], list) else {has} for each in (own, base))
             if theirs - mine and (key == "closes" or not where):
