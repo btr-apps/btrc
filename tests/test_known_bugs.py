@@ -18,6 +18,22 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # a call through the interface loses the copy of the object's fixed fields
+    def test_a_loop_through_an_interface_reads_fixed_fields_once(self):
+        workspace = self.prints(["3"], "Console.print(items(Cells(3)));", before="""class Cells implements IIterable<i32> {
+    private i64 extent;
+    public Cells(i64 n) { self.extent = n; }
+    @inline @realtime public i64 length { get => self.extent; }
+    @inline public i32 get(i64 i) { return i32(i); }
+}
+i32 items(Cells r) {
+    i32 sum = 0;
+    for each in r { sum += each; }
+    return sum;
+}
+""", corpus="Gallery")
+        self.assertIn("(&fixed__", workspace.c("Gallery.Program"))
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
