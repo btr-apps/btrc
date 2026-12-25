@@ -44,7 +44,7 @@ def find_header(name: str, convention: conventions.Convention) -> Path:
     return next(place[1] for _, kind, place in source.marks if kind == "enter" and place[1])
 
 
-def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type_ranges=None) -> conventions.RawUnit:
+def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type_ranges=None, symbols=()) -> conventions.RawUnit:
     """What the binder's reader makes of headers, each with whether it is one of the SDK."""
     convention, files = in_folders(convention, folders), [(name, is_sdk, "") for name, is_sdk in headers]
     if "-nostdinc" in convention.command:  # it's for another system than this one
@@ -52,7 +52,7 @@ def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type
     known = bind_pp.Source(convention, bind_pp.includes(convention, files)).macros
     # Probe the macro values without asking to link any function that has the same name.
     macros = {name for name, (params, _, header, _) in known.items() if params is None and header}
-    return bind_c.read_files(convention, files, set(), macros, [], type_ranges, "bool").unit
+    return bind_c.read_files(convention, files, set(symbols), macros, [], type_ranges, "bool").unit
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,
@@ -221,7 +221,7 @@ class ThisSystem(unittest.TestCase):
             for owner, block in re.findall(r"@(?:interface|protocol)\s+(\w+)(?!\w|\s*[,;])(.*?)@end", text, re.DOTALL):
                 members = len(re.findall(r"@property\b|(?:^|[\s;])[-+]\s*\(", block))
                 found[owner] = found.get(owner, 0) + members
-            unit = read_c_headers(apple, [(header, True)])
+            unit = read_c_headers(apple, [(header, True)], symbols=found)
             self.assertEqual({owner for owner, members in found.items() if members},
                              {each.owner for each in unit.functions.values() if each.owner}, header)
         unit = read_c_headers(apple, [("AudioToolbox/AudioToolbox.h", True), ("CoreMIDI/CoreMIDI.h", True)])
