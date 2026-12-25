@@ -67,14 +67,7 @@ class PlatformChildPipe {
 		if (writer == null) {
 			throw PlatformError("ChildPipe.write", kind = ErrorKind.Unsupported);
 		}
-		while (true) {
-			try {
-				return writer.write(data.sliceTo(oneTransfer(data.length)));
-			} catch (PlatformError e) {
-				passInterrupted(e);
-			}
-		}
-		return 0;
+		return writer.write(data.sliceTo(oneTransfer(data.length)));
 	}
 
 	@closes @noThrow @send void close() {
