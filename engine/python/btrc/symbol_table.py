@@ -488,7 +488,8 @@ class SymbolTable:
 
     def allowed(self, type: Type, declaring: UserType, word: Word, found: list | dict) -> str | dict:
         """A field's type or a function, as code can use it on a value of a type. On a read-only one, a function that
-        writes is an error, and what the others and the fields give is read-only too. So is a `const` field."""
+        writes is an error, and what the others and the fields give is read-only too, except what the caller has alone,
+        such as a copy. So is a `const` field."""
         limits = self.types.language.restrictions
         if isinstance(found, list):
             kept = type.forbids or word.text in declaring.shape.get("consts", ()) or (
@@ -498,7 +499,7 @@ class SymbolTable:
             return found
         for effect in limits.intersection(found.get("effects", ())):
             raise CheckError(word, "E0108", f"'{word.text}' {effect}, and a '{type.word}' refuses that")
-        given = found["result"] and declaring.of(found["result"])
+        given = found.get("exclusive") != "result" and found["result"] and declaring.of(found["result"])
         kept = given and self.types.read_only(given)
         return found if kept == given else {**found, "result": kept}
 

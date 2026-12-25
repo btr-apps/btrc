@@ -44,7 +44,7 @@ public struct Ed25519PublicKey implements IHashable {
 	}
 
 	/// Verifies a 64-byte Ed25519 `signature` over `message`.
-	public bool verify(const MemoryRange<u8> message, MemoryRange<u8> signature) {
+	public bool verify(const MemoryRange<u8> message, const MemoryRange<u8> signature) {
 		return Ed25519.verify(self.raw, message, signature);
 	}
 
@@ -61,10 +61,10 @@ public struct Ed25519PublicKey implements IHashable {
 
 /// Owned Ed25519 signing key that wipes its private seed automatically on destruction.
 public class Ed25519SigningKey {
-	private MemoryRange<u8> secretKey;
+	private const MemoryRange<u8> secretKey;
 	private Ed25519PublicKey pub;
 
-	Ed25519SigningKey(MemoryRange<u8> sk64, Ed25519PublicKey pub) {
+	Ed25519SigningKey(const MemoryRange<u8> sk64, Ed25519PublicKey pub) {
 		self.secretKey = sk64;
 		self.pub = pub;
 	}
@@ -154,7 +154,7 @@ public class TrustedKeys {
 	}
 
 	/// Verifies `signature` over `message` against every trusted key, returning the matching label or `null`.
-	public string? verifyAny(const MemoryRange<u8> message, MemoryRange<u8> signature) {
+	public string? verifyAny(const MemoryRange<u8> message, const MemoryRange<u8> signature) {
 		for k, v in self.entries {
 			if (v.verify(message, signature)) {
 				return k;

@@ -149,7 +149,7 @@ public struct ASN1Element {
 
 	/// Decodes a canonical non-negative DER `INTEGER` fitting in signed `i64`.
 	public i64 asNonNegativeI64() {
-		MemoryRange<u8> mag = self.asUnsignedIntegerBytes();
+		const MemoryRange<u8> mag = self.asUnsignedIntegerBytes();
 		if (mag.length > 8 || (mag.length == 8 && (mag[0] & ASN1_SIGN_BIT) != 0)) {
 			throw FormatError("DER INTEGER exceeds signed i64 range");
 		}
@@ -298,7 +298,7 @@ public struct PEMBlock {
 	/// What its markers name, as in `-----BEGIN <label>-----`.
 	public const string label;
 	/// What its Base64 text stands for.
-	public const MemoryRange<u8> der;
+	public MemoryRange<u8> der { get; private set; }
 }
 
 /// Strict bounds-checked X.690 DER parser, DER encoder, and RFC 7468 PEM decoder.
@@ -388,7 +388,7 @@ public class ASN1 {
 		i64 length = ASN1.readLength(reader);
 		i64 header = reader.position - start;
 		reader.seek(start);
-		MemoryRange<u8> raw = reader.readBytes(header + length);
+		const MemoryRange<u8> raw = reader.readBytes(header + length);
 		return ASN1Element(tag, raw, raw.sliceFrom(header), depth);
 	}
 
@@ -523,7 +523,7 @@ public class ASN1 {
 
 	/// Decodes the RFC 7468 blocks of `pem`, or only those whose label is `expectedLabel`. What lies between them can be anything. The text
 	/// goes from `pem` straight into each block's own bytes, so whoever wipes both leaves no copy of a private key behind.
-	public static Vector<PEMBlock> decodePEM(MemoryRange<u8> pem, string expectedLabel = "") {
+	public static Vector<PEMBlock> decodePEM(const MemoryRange<u8> pem, string expectedLabel = "") {
 		Vector<PEMBlock> blocks = Vector<PEMBlock>();
 		try {
 			string? open = null;
@@ -559,7 +559,7 @@ public class ASN1 {
 	}
 
 	/// The label of the line of `pem` from `start` to `end` if that is `opening`, a label in ASCII and five dashes, else null.
-	private static string? pemLabel(MemoryRange<u8> pem, i64 start, i64 end, string opening) {
+	private static string? pemLabel(const MemoryRange<u8> pem, i64 start, i64 end, string opening) {
 		i64 from = start;
 		i64 to = end;
 		while (from < to && ASCII.isSpace(pem[from])) {
@@ -582,7 +582,7 @@ public class ASN1 {
 				return null;
 			}
 		}
-		MemoryRange<u8> label = pem.slice(from + opening.length, labelLength);
+		const MemoryRange<u8> label = pem.slice(from + opening.length, labelLength);
 		for (i64 i = 0; i < labelLength; i += 1) {
 			if (label[i] < ' ' || label[i] >= ASN1_ASCII_MAX) {
 				return null;

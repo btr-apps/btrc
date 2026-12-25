@@ -12,7 +12,7 @@ public struct BigInt implements IHashable {
 	private const MemoryRange<u32> limbs;
 
 	/// Takes `limbs` over: nothing may write to them any more.
-	BigInt(MemoryRange<u32> limbs) {
+	BigInt(const MemoryRange<u32> limbs) {
 		i64 count = limbs.length;
 		while (count > 0 && limbs[count - 1] == 0) {
 			count -= 1;
@@ -485,7 +485,7 @@ public class MontgomeryContext {
 	/// `-m^(-1) mod 2^64`.
 	private u64 inverse;
 	/// The modulus in `n` limbs.
-	const MemoryRange<u64> modulus;
+	MemoryRange<u64> modulus { get; private set; }
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
 	private MemoryRange<u64> plainOne;
 	private MemoryRange<u64> r1Arr;

@@ -216,7 +216,7 @@ public class RSA {
 		}
 	}
 
-	private static MemoryRange<u8> emsaPKCS1v15(HashAlgorithm algo, MemoryRange<u8> message, i64 emLen) {
+	private static MemoryRange<u8> emsaPKCS1v15(HashAlgorithm algo, const MemoryRange<u8> message, i64 emLen) {
 		MemoryRange<u8> prefix = RSA.pkcs1DigestInfoPrefix(algo);
 		const MemoryRange<u8> digest = hashWith(algo, message);
 		i64 tLen = prefix.length + digest.length;
@@ -236,7 +236,7 @@ public class RSA {
 	}
 
 	/// RFC 8017 §B.2.1 MGF1 mask generation function over `algo`.
-	private static MemoryRange<u8> mgf1(HashAlgorithm algo, MemoryRange<u8> seed, i64 maskLen) {
+	private static MemoryRange<u8> mgf1(HashAlgorithm algo, const MemoryRange<u8> seed, i64 maskLen) {
 		if (maskLen < 0) {
 			throw InvalidArgumentError("MGF1 mask length must be non-negative");
 		}
@@ -273,7 +273,7 @@ public class RSA {
 	}
 
 	/// Verifies an RSASSA-PKCS1-v1_5 signature using `algo` (`SHA256`, `SHA384`, or `SHA512`) in constant time.
-	public static bool verifyPKCS1v15WithHash(RSAPublicKey key, HashAlgorithm algo, MemoryRange<u8> message, const MemoryRange<u8> signature) {
+	public static bool verifyPKCS1v15WithHash(RSAPublicKey key, HashAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> signature) {
 		if (signature.length != key.modulusBytes) {
 			return false;
 		}
@@ -298,7 +298,7 @@ public class RSA {
 	}
 
 	/// Signs `message` with RSASSA-PSS using `algo` and explicit `salt`.
-	public static MemoryRange<u8> signPSSWithHashAndSalt(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message, const MemoryRange<u8> salt) {
+	public static MemoryRange<u8> signPSSWithHashAndSalt(RSAPrivateKey key, HashAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> salt) {
 		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
 		i64 hLen = hashDigestSize(algo);
@@ -353,7 +353,7 @@ public class RSA {
 	}
 
 	/// Verifies an RSASSA-PSS signature using `algo` and `saltLen` (`-1` selects `hLen`; `< -1` returns `false`) per RFC 8017 §9.1.2.
-	public static bool verifyPSSWithHash(RSAPublicKey key, HashAlgorithm algo, MemoryRange<u8> message, const MemoryRange<u8> signature, i64 saltLen = -1) {
+	public static bool verifyPSSWithHash(RSAPublicKey key, HashAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> signature, i64 saltLen = -1) {
 		if (saltLen < -1) {
 			return false;
 		}
@@ -415,7 +415,7 @@ public class RSA {
 	}
 
 	/// Verifies an RSASSA-PSS (SHA-256, MGF1-SHA256) signature per RFC 8017 §9.1.2.
-	public static bool verifyPSS(RSAPublicKey key, MemoryRange<u8> message, const MemoryRange<u8> signature, i64 saltLen = RSA_DEFAULT_PSS_SALT_BYTES) {
+	public static bool verifyPSS(RSAPublicKey key, const MemoryRange<u8> message, const MemoryRange<u8> signature, i64 saltLen = RSA_DEFAULT_PSS_SALT_BYTES) {
 		if (saltLen < 0) {
 			return false;
 		}

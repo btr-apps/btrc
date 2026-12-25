@@ -184,7 +184,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// A copy in memory of its own.
-	@when(T : plain) public MemoryRange<T> clone() {
+	@when(T : plain) @exclusive public MemoryRange<T> clone() {
 		MemoryRange<T> copy = MemoryRange.allocate<T>(self.size);
 		copy.copyFrom(self);
 		return copy;

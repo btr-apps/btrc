@@ -348,7 +348,7 @@ public struct X509PublicKey {
 	/// Verifies `signature` over `message` under `algo`.
 	/// When `strictCurveHash` is `true` (TLS 1.3 `CertificateVerify`), P-256 requires SHA-256 and P-384 requires SHA-384;
 	/// when `false` (X.509 certificates), ECDSA P-256 and P-384 accept SHA-256, SHA-384, or SHA-512 per RFC 5758.
-	public bool verifySignature(X509SignatureAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> signature, i64 pssSaltLen = -1, bool strictCurveHash = false) {
+	public bool verifySignature(X509SignatureAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> signature, i64 pssSaltLen = -1, bool strictCurveHash = false) {
 		try {
 			switch (algo) {
 				case X509SignatureAlgorithm.RsaPkcs1Sha256:
@@ -392,7 +392,7 @@ public struct X509PublicKey {
 		}
 	}
 
-	private bool verifyECDSA(HashAlgorithm hashAlgo, MemoryRange<u8> message, const MemoryRange<u8> derSig, bool strictCurveHash) {
+	private bool verifyECDSA(HashAlgorithm hashAlgo, const MemoryRange<u8> message, const MemoryRange<u8> derSig, bool strictCurveHash) {
 		NistCurve? curve = curveOf(self.kind);
 		if (curve == null || (strictCurveHash && hashAlgo != curve.hashAlgorithm)) {
 			return false;
@@ -407,10 +407,10 @@ public class X509PrivateKey {
 	public const X509PublicKeyKind kind;
 	/// Whether this RSA key was loaded with `id-RSASSA-PSS` OID.
 	public const bool isPSSOnly;
-	private MemoryRange<u8> rawSecret;
+	private const MemoryRange<u8> rawSecret;
 	private RSAPrivateKey? rsaKey;
 
-	X509PrivateKey(X509PublicKeyKind kind, MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false) {
+	X509PrivateKey(X509PublicKeyKind kind, const MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false) {
 		self.kind = kind;
 		self.isPSSOnly = isPSSOnly;
 		self.rawSecret = rawSecret;
@@ -599,7 +599,7 @@ public class X509PrivateKey {
 	}
 
 	/// Like `parsePEM`, for the bytes of the PEM text. They are the caller's to wipe; no other copy of them stays behind.
-	public static X509PrivateKey parsePEMBytes(MemoryRange<u8> pem) {
+	public static X509PrivateKey parsePEMBytes(const MemoryRange<u8> pem) {
 		Vector<PEMBlock> blocks = ASN1.decodePEM(pem);
 		try {
 			for blk in blocks {
