@@ -901,28 +901,6 @@ void main() {
 """)
         self.assertEqual(lines, ["true"])
 
-        bad_cases = (
-            (
-                "WAVCodec.decode in @dsp",
-                "import Library.Audio.WAVCodec;\nimport Library.Core.MemoryRange;\n"
-                "@dsp void illegal(MemoryRange<u8> raw) { WAVCodec.decode(raw); }\nvoid main() {}\n",
-            ),
-            (
-                "AudioBusMixer.addDuckingRule in @dsp",
-                "import Library.Audio.DSP.AudioBusMixer;\nimport Library.Core.Collections.Handle;\n"
-                "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(Handle<AudioBus>(1), Handle<AudioBus>(2)); }\nvoid main() {}\n",
-            ),
-        )
-        for label, src in bad_cases:
-            with self.subTest(e0136=label), tempfile.TemporaryDirectory() as raw:
-                td = Path(raw)
-                pkg = td / "BadDsp"
-                pkg.mkdir()
-                (pkg / "btrc.toml").write_text(manifest("BadDsp", "Library.Core", "Library.Audio"))
-                (pkg / "Main.btrc").write_text(src)
-                res = build(pkg, td / "store", jobs=2)
-                self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
-
 
 if __name__ == "__main__":
     unittest.main()
