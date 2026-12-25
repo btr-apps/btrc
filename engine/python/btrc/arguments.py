@@ -105,7 +105,8 @@ def lazy(checker, core: Core, wanted: str, value: Core) -> Core:
 
 
 def place_of(checker, core: Core, parameter: Parameter) -> Word:
-    """What a @place parameter has. Lines are counted when the file is put together."""
-    text = {"line": f"\x00N{origin(core.word)}\x00", "module": checker.table.module,
-            "function": checker.table.own["name"]}[str(parameter.annotation("place").values[0])]
+    """What a @place parameter has: a line, which is counted when the file is put together, a module, or else the name
+    of the function."""
+    text = {"line": f"\x00N{origin(core.word)}\x00", "module": checker.table.module}.get(
+        str(parameter.annotation("place").values[0]), checker.table.own["name"])
     return Word(text, core.word.token, core.word.expansion)
