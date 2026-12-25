@@ -66,6 +66,13 @@ def call_parts(node: Core) -> tuple[int, dict, Core | Local | None, list] | None
         (v for p, v in pairs if p.takes == "Arguments"), given[method:])
 
 
+def used_on(object: Local, code) -> list[tuple[Core, dict]]:
+    """The methods that some code calls on an object or makes function values of, each with the node that does."""
+    return [(node, function) for node in every(code) if (function := releases.called(node)).get("object") and next(
+        (value if isinstance(value, Local) else variable(value) for value in node.values
+         if isinstance(value, Core | Local)), None) is object]
+
+
 def owner(types: Types, fn: dict) -> UserType | None:
     """The type that a function is a member of."""
     name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""

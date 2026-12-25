@@ -23,6 +23,11 @@ def forward(path: str, made: dict):
                                             for name, text in made["forward"]["sections"].items()}}
 
 
+def plainly(row: list, token: int = 0) -> tuple:
+    """The key of a type or a function, as it is, from a row of a summary, which can have a `token` before the types."""
+    return (*row[:3], *row[4 + token:])
+
+
 PLAIN, OWNED, GIVEN, SENT = range(4)  # what a search knows of the objects that some code has: see verify()
 
 
@@ -46,6 +51,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     roots: list[tuple] = []
     facts: list[list] = []
     found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
+    makes: list[tuple] = []  # the type of the object that a constructor makes, and a method that it uses on it
+    places: dict[tuple, tuple] = {}  # where a type replaces a method, or says which one it extends
     later: list[tuple] = []  # what is an error only if something is so of a type or a call
     for path, mod, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
@@ -56,6 +63,9 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             pairs += info.get("under", ())
             facts += info.get("fields", ())
             asked = [(what, row) for what, *row in info.get("when", ())]
+            type = (mod, lbl.partition(".")[0] + "#", 0, *ctypes)
+            makes += [(type, lbl, plainly(row)) for row in info.get("makes", ())]
+            places.update((plainly(end, 1), (path, lbl, n)) for _, end in info.get("under", ()))
             later += [((path, lbl, n), what, *row) for what, row in asked if len(row) > 1]
             replaces = any(base[0] and "." in base[1] for base, _ in info.get("under", ()))
             own = info.get("forbids", ()) if replaces or not ctypes else ()
@@ -84,6 +94,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         return key if key in nodes else key[:3], bool(row[3] & 1), row[3] >= OWN
 
     rows += [(known(base)[0], end) for base, end in pairs]
+    plain_pairs = [(plainly(base, 1), plainly(end, 1)) for base, end in pairs]
     starts = [(*root, [(*known(row), row[4]) for row in calls]) for *root, calls in roots]
     back: dict[tuple, list[tuple]] = {}
     for key, row in rows:
@@ -136,22 +147,18 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                         todo.append((key, state))
         return ahead
 
-    def plainly(row: list) -> tuple:
-        """The key of a type or a function, as it is, from one of a summary's rows without the token."""
-        return (*row[:3], *row[4:])
-
     def writes(key: tuple) -> bool:
         """Whether a function can change an object that it's given."""
         return any((key, after(GIVEN, key, False, forbid)) in search(forbid) for forbid in shared)
 
     unsafe = cache(lambda: sharing.unsafe([(plainly(type), name, kind if isinstance(kind, str) else plainly(kind), [
-        *map(plainly, objects)]) for type, name, kind, objects in facts], [
-            ((*base[:3], *base[5:]), (*end[:3], *end[5:])) for base, end in pairs], writes))
+        *map(plainly, objects)]) for type, name, kind, objects in facts], plain_pairs, writes))
 
     def holds(what: list) -> bool:
         """Whether all that an error depends on is so: other code can change what any thread uses of a type or can run
         the closure in one of its fields, or a function changes what it's given."""
-        return all(unsafe()(plainly(key), *field) if ends(plainly(key)) else writes(plainly(key)) for key, *field in what)
+        keys = [(plainly(key), field) for key, *field in what]
+        return all(unsafe()(key, *field) if ends(key) else writes(key) for key, field in keys)
 
     for place, what, token, code, text in later:
         if holds(what):
@@ -177,7 +184,27 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(*last, forbid)[0]
-            text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if forbid[0] == WRITE and forbid not in shared
-                    else f"{who[0]} {what} via {' > '.join([*chain, *call])}")
+            text = f"{who[0]} {what} via {' > '.join([*chain, *call])}"
+            if forbid[0] == WRITE and forbid not in shared:
+                text = f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}"
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
+    below: dict[tuple, set[tuple]] = {}  # each type and method, with those that extend or replace it
+    for base, end in plain_pairs:
+        below.setdefault(base, set()).add(end)
+
+    def under(key: tuple) -> list[tuple]:
+        """What extends a type or replaces a method, and what does so to that."""
+        todo = [key]
+        for each in todo:
+            todo += [end for end in sorted(below.get(each, ()), key=str) if end not in todo]
+        return todo[1:]
+
+    for type, maker, method in makes:
+        for one in under(method) if below.get(type) and below.get(method) else ():
+            own = one[1].partition(".")[0]
+            if (one[0], f"{own}#", *one[2:]) in under(type):
+                found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
+                    f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker}', which makes the "
+                    f"object, uses '{method[1][:-1]}' on it: call it when the object is made, or let '{maker}' use a "
+                    f"private method")))
     return list(found.values())

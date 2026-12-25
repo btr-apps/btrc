@@ -345,6 +345,17 @@ class Inheritance(Case):
             with self.subTest(text):
                 self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
 
+    def test_a_constructor_uses_no_method_that_a_class_replaces(self):
+        base = ("class Base {\n\tpublic i64 n = 0;\n\n\tpublic Base() {\n\t\tself.start();\n\t}\n\n"
+                "\tpublic void start() {\n\t\tself.n += 1;\n\t}\n\n\tpublic void later() {\n\t\tself.n += 2;\n\t}\n}\n\n")
+        kid = "class Kid extends Base {{\n\tpublic string name = \"a\";\n\n\tpublic override void {}() {{\n\t\tself.n = self.name.length;\n\t}}\n}}\n\n"
+        self.prints(["1", "1"], "Kid kid = Kid();", "Console.print(kid.n);", "kid.later();", "Console.print(kid.n);",
+                    before=base + kid.format("later"))
+        # In the class that extends it, the fields aren't set yet when the constructor of the base class runs.
+        self.reports("Program.btrc:20:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
+                     "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
+                     "let 'Base.Base' use a private method", "Console.print(Kid().n);", before=base + kid.format("start"))
+
     def test_an_abstract_class_has_no_objects_of_its_own(self):
         self.prints(["5", "2", "4"], "Clip clip = B();", "Console.print(clip.seconds());", "Console.print(clip.plays);",
                     "Console.print(clip.twice());",

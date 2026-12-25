@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator
 from functools import cache, partial
 from itertools import product
 
-from . import exclusive, groups, layout, releases, sharing
+from . import changes, exclusive, groups, layout, releases, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin
 from .inference import Core
 from .reader import PLACE, covers
@@ -162,9 +162,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     are those that this declaration alone can describe, `inner` the closures with a restriction, each
     with a text that says what it takes that other threads could change, and `under` pairs of one of
     those labels and one of the methods or types that it is. `fields` are the facts of sharing.py, and
-    `when` what is an error only if other code can change what a type's @send methods use, or if a
-    function changes what it's given: groups.py says which types and calls to `suppose` that of. Each begins with a
-    list of all that has to be so."""
+    `makes` the methods that a constructor uses on the object that it makes, and `when` what is an
+    error only if other code can change what a type's @send methods use, or if a function changes what
+    it's given: groups.py says which types and calls to `suppose` that of. Each begins with a list of
+    all that has to be so."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
@@ -272,8 +273,12 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
 
         def call(item: Core, key: tuple, on: Core | None = None) -> None:
             on = on or item  # what gives the object that a node ends
-            calls.setdefault((*key[:3], key[3] + OWN * (at(on) == ""), *key[4:]), origin(item.word))
-            if (why := danger(on)) and (on in reach.busy or not single(on)):
+            # What only the end of the object can get to, and that is in use or at risk.
+            ends = key[1][-1] == "$" or key[1][-1] == "#" and not (key[0] and "." in key[1])
+            used, last = (next(filter(None, each), "") for each in zip(("", ""), *(
+                reach.ends.get(each, ("", "")) for each in (item, on) if ends)))
+            calls.setdefault((*key[:3], key[3] + OWN * (at(on) == "" and not last), *key[4:]), origin(item.word))
+            if (why := danger(on) or used or limited and last) and (on in reach.busy or not single(on)):
                 waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
 
         def record(found: Iterable[str], word: Word, label: str, is_caught: bool, hint: str = "") -> None:
@@ -332,7 +337,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
                     call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
                 return
-            if feat.effects and "Variable" in feat.declares and item is not node:  # a value that is made at its first use
+            if feat.effects and "Variable" in feat.declares and item is not node:  # a value made at its first use
                 label, made = f"{own['name']}.{marked(item, 'declares').text}", summary(item, [], True)
                 itself = f"{WRITE}{checker.table.module}.{label}"  # what its value can't reach
                 nodes.append([label, 0, {**made, "direct": [*made["direct"], [itself, 0]]}])
@@ -454,11 +459,11 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     asked = outer[0].asked if outer else {}
     if suppose:
         return {"inner": inners, "asked": asked}
-    fields = sharing.Fields(checker, declaration, release, callee,
-                            (outer[0].at_risk if outer else {}).__contains__)
+    fields = sharing.Fields(checker, declaration, release, callee, (outer[0].at_risk if outer else {}).__contains__)
     when = [[[list(each) for each in all], *row] for what, *row in supposed(checker, declaration, asked, inners)
             for all in product(*map(conditions, what))]
     under = {(release(to), release(each)) for to, each in moved}
+    used = [callee(*each) for each in changes.used_on(checker.object, declaration)] if own.get("constructor") else []
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
         nodes.append([own["name"] + "$", own["n"], {"calls": rows(ways)}])
@@ -471,6 +476,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
         ("vouches", sharing.vouches(checker.language, own)),
+        ("makes", sorted({each for each in used if each[1].endswith("#")})),
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("when", when),
         ("fields", sorted(map(list, fields.found), key=str)), ("under", sorted(
             [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}

@@ -305,6 +305,8 @@ class Box { public string s = "a"; public Vector<i64> v = [1]; public Box? next 
 """,
     "begin": "Box b = Box(); ", "end": ' Console.print("end");',
     "RACES": (
+        ("a base class starts it, the method is of the derived one", 'class Stream { Vector<VoidTask> tasks = []; public Stream() { self.tasks.push(spawn(() => self.tick())); } @send public void tick() { } } class Kid extends Stream { string s; Atomic<i64> n; public Kid() { super(); i64 x = 0; for (i64 i = 0; i < 100000; i += 1) { x += i; } self.s = f"a text {x}"; self.n = Atomic<i64>(1); } @send public override void tick() { self.n.add(self.s.length); } }',
+         "for (i64 k = 0; k < 200; k += 1) { Kid s = Kid(); }"),
         ("an object in an enum, by a switch", "enum Cell { None, Has(Box i) }",
          'Cell c = Cell.Has(b); VoidTask t = spawn(() => { for (i64 i = 0; i < 100000; i += 1) { switch (c) { case Cell.Has(x): x.s = f"a new text {i} that is long enough for the heap"; default: { } } } }); VoidTask u = spawn(() => { for (i64 i = 0; i < 100000; i += 1) { switch (c) { case Cell.Has(x): x.s = f"a new text {i} that is long enough for the heap"; default: { } } } }); t.join(); u.join();'),
         ("an enum in a list", "enum Cell { None, Has(Box i) }",
@@ -353,8 +355,6 @@ class Box { public string s = "a"; public Vector<i64> v = [1]; public Box? next 
          'Keep k = Keep(); VoidTask t = spawn(() => { for (i64 i = 0; i < 100000; i += 1) { k.name = f"a new text {i} that is long enough for the heap"; } }); for (i64 i = 0; i < 100000; i += 1) { k.name = f"a new text {i} that is long enough for the heap"; } t.join();'),
     ),
     "MISSED": (
-        ("a base class starts it, the method is of the derived one", 'class Stream { Vector<VoidTask> tasks = []; public Stream() { self.tasks.push(spawn(() => self.tick())); } @send public void tick() { } } class Kid extends Stream { string s; Atomic<i64> n; public Kid() { super(); i64 x = 0; for (i64 i = 0; i < 100000; i += 1) { x += i; } self.s = f"a text {x}"; self.n = Atomic<i64>(1); } @send public override void tick() { self.n.add(self.s.length); } }',
-         "for (i64 k = 0; k < 200; k += 1) { Kid s = Kid(); }"),
     ),
     "TOO_STRICT": (
     ),
@@ -438,6 +438,14 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
 """,
     "begin": "Counter counter = Counter();\nVector<i64> list = [1];\n", "end": "\nConsole.print(counter.n + list.length);",
     "RACES": (
+        ("a destructor of a field of a new object", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
+         "VoidTask t = spawn(() => { Outer e = Outer(Ends(counter)); }); i64 n = counter.n; t.join();"),
+        ("a destructor of a field that is set later", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends? e = null; }",
+         "VoidTask t = spawn(() => { Outer e = Outer(); e.e = Ends(counter); }); i64 n = counter.n; t.join();"),
+        ("a destructor of an object in a new list", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } }",
+         "VoidTask t = spawn(() => { Vector<Ends> all = [Ends(counter)]; }); i64 n = counter.n; t.join();"),
+        ("main ends the object while a task reads", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
+         "Outer? e = Outer(Ends(counter)); VoidTask t = spawn(() => { i64 n = counter.n; }); e = null; t.join();"),
         ("static read in a field's default, class", "class S { public static i64 t = 0; } class Mine { public i64 n = S.t; }",
          "spawn(() => { Mine m = Mine(); Atomic<i64> a = Atomic<i64>(m.n); }).join();"),
         ("static read in a field's default, struct", "class S { public static i64 t = 0; } struct Mine { public i64 n = S.t; }",
@@ -678,6 +686,10 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
          'Vector<string> v = [f"{counter.n} a long text that is not a literal"]; Atomic<i64> at = Atomic<i64>(0); VoidTask t = spawn(() => { at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { i64 n = v[0].length; } }); at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { v[0] = f"{i} a text of its own that is long"; } t.join();'),
     ),
     "RIGHT": (
+        ("a destructor that only reads what was given", "class Part { private Atomic<i64> ended; private Counter seen; public Part(Atomic<i64> ended, Counter seen) { self.ended = ended; self.seen = seen; } ~Part() { self.ended.add(self.seen.n); } } class Whole { private Part e; public Whole(Part e) { self.e = e; } }",
+         "Atomic<i64> ended = Atomic<i64>(0); VoidTask t = spawn(() => { Vector<Part> all = [Part(ended, counter)]; Whole o = Whole(all[0]); all.clear(); }); i64 n = counter.n; t.join();"),
+        ("a destructor that writes when the task has ended", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
+         "VoidTask t = spawn(() => { i64 n = counter.n; }); t.join(); Outer e = Outer(Ends(counter));"),
         ("iteration over a given list", "",
          "spawn(() => { i64 t = 0; for x in list { t += x; } }).join();"),
         ("MemoryRange.fill", "",
@@ -706,8 +718,6 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
     "MISSED": (
         ("memoryRange of a list of objects", "",
          "Vector<Counter> v = [Counter()]; VoidTask t = spawn(() => { for (i64 i = 0; i < 20000; i += 1) { v.memoryRange().fillRange(Counter(), 0, 1); } }); for (i64 i = 0; i < 20000; i += 1) { counter.n += v[0].n; } t.join();"),
-        ("a destructor of a field of a new object", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
-         "spawn(() => { Outer e = Outer(Ends(counter)); }).join();"),
     ),
     "TOO_STRICT": (
     ),
