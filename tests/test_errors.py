@@ -495,8 +495,8 @@ i64 pick(Vector<i64> numbers, i64 at) {
                      before="i64 f() {\n\ttry { return 1; } catch (IError e) { Console.print(e.message()); }\n}\n\n",
                      corpus="Gallery")
         # E0133: throw/try without prelude.
-        self.reports("Program.btrc:4:2: error E0133: 'IError' is needed here, and no prelude of this package declares it",
-                     "throw 1;")
+        self.reports("Program.btrc:4:2: error E0133: 'IError' is needed here, and no prelude of this package "
+                     "declares it: Library.Core does", "throw 1;")
         # C ABI: no setjmp/longjmp, uses _Thread_local btrc__error__, and @noThrow calls emit zero btrc__failed__().
         before = (
             "@noThrow\n"
