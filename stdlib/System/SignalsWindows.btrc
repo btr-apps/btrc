@@ -1,12 +1,9 @@
 //! What a console tells its programs on Windows, as signals.
 
-import Library.Core.Concurrency.Atomic;
-import Library.Core.Time.{Clock, Duration};
-import Library.System.ProcessBackend;
-import Library.System.RawWinProc;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Time.Clock;
 import Library.System.RawWinSignals;
 import Library.System.Signal;
-import Library.System.WinChildPipe;
 
 /// The signal that stands for `event`, or `null` for one that this doesn't know.
 @noThrow Signal? consoleSignal(u32 event) {
@@ -19,76 +16,72 @@ import Library.System.WinChildPipe;
 	return event == u32(CTRL_LOGOFF_EVENT()) || event == u32(CTRL_SHUTDOWN_EVENT()) ? Signal.SIGTERM : null;
 }
 
-/// The signals that have come and that nobody has taken yet. Windows starts a thread for each event, which notes it here.
-class ConsoleNotes {
-	private const Vector<Signal> signals;
-	private const Vector<Atomic<bool>> isWaiting = [];
-	@closes private const WinOwnedHandle arrived = ownedWinHandle(CreateEventW(null, 0, 0, null));
-	@closes private const WinOwnedHandle closed = ownedWinHandle(CreateEventW(null, 1, 0, null));
-
-	ConsoleNotes(Vector<Signal> signals) {
-		self.signals = signals;
-		for _signal in signals {
-			self.isWaiting.push(Atomic<bool>(false));
-		}
+/// A bit for each signal that the console can send, and 0 for any other.
+@noThrow u32 consoleBit(Signal? signal) {
+	if (signal == Signal.SIGINT) {
+		return 1;
 	}
+	return signal == Signal.SIGHUP ? 2 : (signal == Signal.SIGTERM ? 4 : 0);
+}
 
-	~ConsoleNotes() {
-		self.close();
+/// What the console has told a listener.
+class ConsoleState {
+	/// The bits of the signals that have come and that nobody has taken yet.
+	u32 waiting = 0;
+	bool isClosed = false;
+
+	ConsoleState() {}
+}
+
+/// Takes the console's events for a listener. Windows starts a thread for each of them.
+class ConsoleNotes {
+	/// The bits of the signals that the listener takes.
+	private const u32 wanted;
+	private const Mutex<ConsoleState> state = Mutex<ConsoleState>(ConsoleState());
+	private const CondVar changed = CondVar();
+
+	ConsoleNotes(u32 wanted) {
+		self.wanted = wanted;
 	}
 
 	/// Whether the listener takes the signal of `event`. Windows ends the program once this has returned for any event but Ctrl-C and
 	/// Ctrl-Break. So this waits until the listener is closed, or until Windows doesn't wait any longer.
 	@send @blocking(threadWait) bool note(u32 event) {
 		Signal? signal = consoleSignal(event);
-		for (i64 i = 0; i < self.signals.length; i += 1) {
-			if (self.signals[i] == signal) {
-				self.isWaiting[i].set(true);
-				ConsoleNotes.wake(self.arrived);
-				WinProcHandle? closed = self.closed.raw();
-				if (signal != Signal.SIGINT && closed != null) {
-					winWaitSingleChecked(closed, u32(INFINITE()));
-				}
-				return true;
+		u32 bit = consoleBit(signal);
+		if ((self.wanted & bit) == 0) {
+			return false;
+		}
+		MutexGuard<ConsoleState> guard = self.state.lock();
+		guard.value.waiting |= bit;
+		self.changed.wakeAll();
+		while (signal != Signal.SIGINT && !guard.value.isClosed) {
+			self.changed.wait(guard);
+		}
+		return true;
+	}
+
+	/// The bit of a signal that has come, or 0 if none comes until `deadline`, a time of `Clock.monotonicNanos`.
+	@send @blocking(threadWait) u32 next(i64? deadline) {
+		MutexGuard<ConsoleState> guard = self.state.lock();
+		while (guard.value.waiting == 0) {
+			i64 left = deadline == null ? I64_MAX : deadline - Clock.monotonicNanos();
+			if (left <= 0) {
+				return 0;
 			}
+			self.changed.wait(guard, left);
 		}
-		return false;
-	}
-
-	@send private static void wake(WinOwnedHandle event) {
-		WinProcHandle? handle = event.raw();
-		if (handle != null) {
-			SetEvent(handle);
-		}
-	}
-
-	Signal? take() {
-		for (i64 i = 0; i < self.signals.length; i += 1) {
-			if (self.isWaiting[i].trySet(true, false)) {
-				return self.signals[i];
-			}
-		}
-		return null;
-	}
-
-	/// Returns after `millis` milliseconds, or earlier if a signal has come.
-	@blocking(threadWait) void wait(u32 millis) {
-		WinProcHandle? arrived = self.arrived.raw();
-		if (arrived != null) {
-			winWaitSingleChecked(arrived, millis);
-		}
+		u32 waiting = guard.value.waiting;
+		guard.value.waiting = waiting & (waiting - 1);
+		return waiting & (0 - waiting);
 	}
 
 	/// Lets the threads go that Windows waits for.
-	@noThrow void letGo() {
+	@send @noThrow void close() {
 		try {
-			ConsoleNotes.wake(self.closed);
+			self.state.lock().value.isClosed = true;
 		} catch (IError ignored) {}
-	}
-
-	@closes @noThrow void close() {
-		self.arrived.close();
-		self.closed.close();
+		self.changed.wakeAll();
 	}
 }
 
@@ -99,12 +92,19 @@ class ConsoleNotes {
 
 /// The signals of one listener.
 class PlatformSignalListener {
-	@closes private const ConsoleNotes notes;
+	private const Vector<Signal> signals;
+	private const ConsoleNotes notes;
 	@closes private const ConsoleHandler handler;
 	private bool isClosed = false;
 
 	PlatformSignalListener(Vector<Signal> signals) {
-		ConsoleNotes notes = ConsoleNotes(signals);
+		self.signals = signals;
+		u32 wanted = 0;
+		for each in signals {
+			wanted |= consoleBit(each);
+		}
+		ConsoleNotes notes = ConsoleNotes(wanted);
+		self.notes = notes;
 		self.handler = ConsoleHandler((event) => {
 			try {
 				return notes.note(event) ? 1 : 0;
@@ -112,7 +112,6 @@ class PlatformSignalListener {
 				return 0;
 			}
 		});
-		self.notes = notes;
 		try {
 			takeConsoleEvents(self.handler, 1);
 		} catch (IError e) {
@@ -127,16 +126,11 @@ class PlatformSignalListener {
 
 	/// `deadline` is a time of `Clock.monotonicNanos`.
 	Signal? next(i64? deadline) {
-		while (true) {
-			Signal? signal = self.notes.take();
-			if (signal != null) {
-				return signal;
+		u32 bit = self.notes.next(deadline);
+		for each in self.signals {
+			if (bit != 0 && consoleBit(each) == bit) {
+				return each;
 			}
-			i64 left = deadline == null ? WIN_LONGEST_WAIT : Math.min(WIN_LONGEST_WAIT, (deadline - Clock.monotonicNanos() + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI);
-			if (left <= 0) {
-				return null;
-			}
-			self.notes.wait(u32(left));
 		}
 		return null;
 	}
@@ -147,9 +141,8 @@ class PlatformSignalListener {
 			try {
 				takeConsoleEvents(self.handler, 0);
 			} catch (IError ignored) {}
+			self.notes.close();
 		}
-		self.notes.letGo();
 		self.handler.close();
-		self.notes.close();
 	}
 }

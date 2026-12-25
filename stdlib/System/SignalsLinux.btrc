@@ -8,41 +8,7 @@ import Library.Interop.Posix.Raw;
 import Library.System.ProcFile;
 import Library.System.RawPosix;
 import Library.System.RawSignalMask;
-import Library.System.RawSpawn;
 import Library.System.Signal;
-
-/// The most signals that a listener can take.
-const i32 LAST_SIGNAL = 31;
-
-/// A set of the signals whose bits are set in `bits`.
-sigset_t signalSet(u32 bits) {
-	sigset_t set = sigset_t();
-	sigemptyset(set);
-	for (i32 number = 1; number <= LAST_SIGNAL; number += 1) {
-		if ((bits >> u32(number) & 1) != 0) {
-			sigaddset(set, number);
-		}
-	}
-	return set;
-}
-
-/// Gives a child its signals back: it would hold those back that this thread holds back for the listener. Returns the flag for
-/// `attributes`.
-i16 childSignals(posix_spawnattr_t attributes) {
-	u32 taken = ListenedSignals.bits();
-	if (taken == 0) {
-		return 0;
-	}
-	sigset_t held = sigset_t();
-	pthread_sigmask(i32(SIG_BLOCK()), signalSet(0), held);
-	for (i32 number = 1; number <= LAST_SIGNAL; number += 1) {
-		if ((taken >> u32(number) & 1) != 0) {
-			sigdelset(held, number);
-		}
-	}
-	posix_spawnattr_setsigmask(attributes, held);
-	return i16(POSIX_SPAWN_SETSIGMASK());
-}
 
 /// The bits of the signals that this program ignores already.
 u32 ignoredSignals() {
@@ -56,18 +22,17 @@ MemoryRange<u8> ownStatus() {
 /// The signals of one listener.
 class PlatformSignalListener {
 	private const Vector<Signal> signals;
-	private const sigset_t set;
+	private const sigset_t set = sigset_t();
 	/// What this thread held back before.
 	private const sigset_t before = sigset_t();
 	private bool isOpen = false;
 
 	PlatformSignalListener(Vector<Signal> signals) {
 		self.signals = signals;
-		u32 bits = 0;
+		sigemptyset(self.set);
 		for each in signals {
-			bits |= u32(1) << u32(hostSignalNumber(each));
+			sigaddset(self.set, hostSignalNumber(each));
 		}
-		self.set = signalSet(bits);
 		if (numberAfter(ownStatus(), "Threads:") > 1) {
 			throw StateError("make a SignalListener before the first thread: Linux gives a signal to any thread that doesn't hold it back");
 		}

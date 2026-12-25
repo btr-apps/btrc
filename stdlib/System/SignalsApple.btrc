@@ -9,21 +9,7 @@ import Library.Interop.Posix.Raw;
 import Library.System.RawAppleKqueue;
 import Library.System.RawAppleSignals;
 import Library.System.RawPosix;
-import Library.System.RawSpawn;
 import Library.System.Signal;
-
-/// Gives a child its signals back: it would ignore those that this program ignores for its listener. Returns the flag for `attributes`.
-i16 childSignals(posix_spawnattr_t attributes) {
-	u32 taken = ListenedSignals.bits();
-	if (taken == 0) {
-		return 0;
-	}
-	MemoryRange<u32> set = MemoryRange.allocate<u32>(1);
-	// The set of these systems is one number, in which the bits start with signal 1.
-	set[0] = taken >> 1;
-	posix_spawnattr_setsigdefault(attributes, set);
-	return i16(POSIX_SPAWN_SETSIGDEF());
-}
 
 /// The bits of the signals that this program ignores already.
 u32 ignoredSignals() {

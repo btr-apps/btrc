@@ -67,6 +67,8 @@ modules = [
 	{ module = "Library.System.SpawnTarget", os = ["android"], file = "SpawnAndroid.btrc" },
 	{ module = "Library.System.SpawnFolder", os = ["macos", "linux"], file = "SpawnFolder.btrc" },
 	{ module = "Library.System.SpawnFolder", os = ["ios", "ipados", "android"], file = "SpawnFolderMobile.btrc" },
+	{ module = "Library.System.SpawnSignals", os = ["macos", "ios", "ipados"], file = "SpawnSignalsApple.btrc" },
+	{ module = "Library.System.SpawnSignals", os = ["linux", "android"], file = "SpawnSignalsLinux.btrc" },
 	{ module = "Library.System.OpenDescriptors", os = ["linux", "android"], file = "OpenDescriptors.btrc" },
 	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
 	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessSpawn.btrc" },
@@ -247,11 +249,11 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["linux"]
 conventions = "posix"
-sdk-header = ["spawn.h", "fcntl.h"]
+sdk-header = ["spawn.h", "signal.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "posix_spawnattr_setflags", "AT_EACCESS",
-	"posix_spawn_file_actions_addchdir_np",
+	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addchdir_np", "posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "pthread_sigmask", "sigdelset", "SIG_BLOCK",
 ]
 
 [native.bindings.overrides]
@@ -263,6 +265,7 @@ posix_spawn_file_actions_addclose.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
 posix_spawnattr_setsigmask.status = "nonZero"
+pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
 posix_spawn_file_actions_addchdir_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
@@ -271,10 +274,11 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["spawn.h"]
+sdk-header = ["spawn.h", "signal.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "posix_spawnattr_setflags",
+	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "pthread_sigmask", "sigdelset", "SIG_BLOCK",
 ]
 
 [native.bindings.overrides]
@@ -286,6 +290,7 @@ posix_spawn_file_actions_addclose.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
 posix_spawnattr_setsigmask.status = "nonZero"
+pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
 
@@ -327,7 +332,7 @@ module = "Library.System.RawSignalMask"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["signal.h", "pthread.h"]
-symbols = ["NoTime", "sigemptyset", "sigaddset", "sigdelset", "sigismember", "sigpending", "pthread_sigmask", "sigtimedwait", "SIG_BLOCK", "SIG_SETMASK"]
+symbols = ["NoTime", "sigemptyset", "sigaddset", "sigismember", "sigpending", "pthread_sigmask", "sigtimedwait", "SIG_BLOCK", "SIG_SETMASK"]
 
 [native.bindings.overrides]
 NoTime.of = "timespec"
@@ -531,7 +536,7 @@ symbols = [
 	"CreateProcessW", "GetConsoleCP", "WaitForSingleObject", "WaitForMultipleObjects",
 	"InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "DeleteProcThreadAttributeList",
 	"PROC_THREAD_ATTRIBUTE_HANDLE_LIST", "PROC_THREAD_ATTRIBUTE_JOB_LIST", "EXTENDED_STARTUPINFO_PRESENT",
-	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject", "SetEvent",
+	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject",
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
 	"GetExitCodeProcess", "TerminateProcess", "CloseHandle", "GetLastError",
