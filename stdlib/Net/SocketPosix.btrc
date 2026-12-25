@@ -1,4 +1,4 @@
-//! SocketPosix: POSIX TCP/UDP socket backend (`macos`, `ios`, `ipados`, `linux`, `android`) with real `SO_ERROR` and `inout` `socklen_t`.
+//! SocketPosix: TCP and UDP sockets on every POSIX system.
 
 import Library.Interop.Posix.FileDescriptor;
 import Library.Net.RawNet;
@@ -9,47 +9,46 @@ import Library.Net.UnixSocketHooks;
 const u32 POSIX_SO_ERROR_BYTES = 4;
 
 /// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port.
-SockAddrInet encodePosixSockAddr(SocketAddr addr) {
-	SockAddrInet raw = SockAddrInet();
-	raw.setPort(addr.portBytes());
+sockaddr_in6 encodePosixSockAddr(SocketAddr addr) {
+	sockaddr_in6 raw = sockaddr_in6();
+	raw.sin6_port.copyFrom(addr.portBytes());
 	if (addr.ipv6 == null) {
-		raw.setFamily(u16(AF_INET()));
-		raw.setIpv4(addr.addressBytes());
+		raw.sin6_family = u8(AF_INET());
+		raw.sin6_flowinfo.copyFrom(addr.addressBytes());
 	} else {
-		raw.setFamily(u16(AF_INET6()));
-		raw.setIpv6(addr.addressBytes());
-		raw.setScopeId(addr.scopeId);
+		raw.sin6_family = u8(AF_INET6());
+		raw.sin6_addr.copyFrom(addr.addressBytes());
+		raw.sin6_scope_id = addr.scopeId;
 	}
 	return raw;
 }
 
 /// How many bytes of the record from `encodePosixSockAddr` belong to `addr`.
 u32 posixSockAddrLength(SocketAddr addr) {
-	return u32(addr.ipv6 == null ? SockAddrIn.byteSize() : SockAddrInet.byteSize());
+	return u32(addr.ipv6 == null ? sockaddr_in.byteSize() : sockaddr_in6.byteSize());
 }
 
 /// The address that the system wrote into the first `length` bytes of `raw`.
-SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
-	u16 family = raw.family();
-	if (family == u16(AF_INET()) && length >= u32(SockAddrIn.byteSize())) {
-		return SocketAddr.fromBytes(raw.ipv4(), raw.port());
+SocketAddr decodePosixSockAddr(sockaddr_in6 raw, u32 length) {
+	i64 family = i64(raw.sin6_family);
+	if (family == AF_INET() && length >= u32(sockaddr_in.byteSize())) {
+		return SocketAddr.fromBytes(raw.sin6_flowinfo, raw.sin6_port);
 	}
-	if (family == u16(AF_INET6()) && length >= u32(SockAddrInet.byteSize())) {
-		return SocketAddr.fromBytes(raw.ipv6(), raw.port(), raw.scopeId());
+	if (family == AF_INET6() && length >= u32(sockaddr_in6.byteSize())) {
+		return SocketAddr.fromBytes(raw.sin6_addr, raw.sin6_port, raw.sin6_scope_id);
 	}
 	throw PlatformError("sockaddr", kind = ErrorKind.Unsupported, detail = f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
 
-/// Waits for any of `events`, an error or a hang-up at `fd`, returning what happened or 0 once the deadline has passed. `awaited` is the
-/// one entry of `waiting`.
-@send i16 awaitSocket(NetPollFdArray waiting, NetPollFd awaited, FileDescriptor fd, i16 events, i64? deadlineNs) {
+/// Waits for any of `events`, an error or a hang-up at `fd`, returning what happened or 0 once the deadline has passed. `waiting` has
+/// room for one entry.
+@send i16 awaitSocket(MemoryRange<pollfd> waiting, FileDescriptor fd, i16 events, i64? deadlineNs) {
 	while (true) {
-		awaited.setFd(fd.raw());
-		awaited.setEvents(events);
+		waiting.fillRange(pollfd(fd.raw(), events, 0), 0, 1);
 		i32 waitMs = SocketDeadline.pollMs(deadlineNs);
 		try {
-			if (poll(waiting, 1, waitMs) > 0) {
-				return awaited.revents();
+			if (poll(waiting, waitMs) > 0) {
+				return waiting[0].revents;
 			}
 			if (waitMs == 0) {
 				return 0;
@@ -63,7 +62,7 @@ SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
 	return 0;
 }
 
-/// An owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
+/// A TCP or UDP socket of the system.
 ///
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
 class PlatformRawSocket {
@@ -72,15 +71,10 @@ class PlatformRawSocket {
 	private bool drained = false;
 	/// Whether the last write filled the room there was, so that the next one waits before it asks.
 	private bool full = false;
-	private NetPollFdArray waiting;
-	/// The one entry of `waiting`, kept because asking for it the first time allocates.
-	private NetPollFd awaited;
+	private const MemoryRange<pollfd> waiting = MemoryRange.allocate<pollfd>(1);
 
 	PlatformRawSocket(@closes FileDescriptor fd) {
 		self.fd = fd;
-		NetPollFdArray waiting = NetPollFdArray(1);
-		self.waiting = waiting;
-		self.awaited = waiting.at(0);
 	}
 
 	~PlatformRawSocket() {
@@ -135,7 +129,7 @@ class PlatformRawSocket {
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
-		return awaitSocket(self.waiting, self.awaited, self.fd, events, deadlineNs);
+		return awaitSocket(self.waiting, self.fd, events, deadlineNs);
 	}
 
 	/// After a failed system call: waits until it is worth trying again. Throws `e` if it never is, and a time-out once the deadline has passed.
@@ -240,7 +234,7 @@ class PlatformRawSocket {
 		while (true) {
 			i32 clientFd = -1;
 			try {
-				clientFd = accept(self.rawFd(), null, null);
+				clientFd = accept(self.rawFd());
 			} catch (PlatformError e) {
 				if (!PlatformRawSocket.lostBeforeAccept(e.code)) {
 					self.waitToRetry(e, i16(POLLIN()), null, "TCPListener.accept");
@@ -311,7 +305,7 @@ class PlatformRawSocket {
 
 	/// Sends a single UDP datagram to `dest`.
 	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
-		SockAddrInet raw = encodePosixSockAddr(dest);
+		sockaddr_in6 raw = encodePosixSockAddr(dest);
 		while (true) {
 			try {
 				return sendto(self.rawFd(), data, 0, raw, posixSockAddrLength(dest));
@@ -326,8 +320,8 @@ class PlatformRawSocket {
 	(i64, SocketAddr) recvFrom(MemoryRange<u8> buffer) {
 		while (true) {
 			try {
-				SockAddrInet raw = SockAddrInet();
-				var (length, rawLength) = recvfrom(self.rawFd(), buffer, 0, raw, u32(SockAddrInet.byteSize()));
+				sockaddr_in6 raw = sockaddr_in6();
+				var (length, rawLength) = recvfrom(self.rawFd(), buffer, 0, raw, u32(sockaddr_in6.byteSize()));
 				return (length, decodePosixSockAddr(raw, rawLength));
 			} catch (PlatformError e) {
 				self.waitToRetry(e, i16(POLLIN()), null, "UDPSocket.recvFrom");
@@ -352,14 +346,14 @@ class PlatformRawSocket {
 
 	/// Queries the local bound endpoint via `getsockname`.
 	SocketAddr localAddr() {
-		SockAddrInet raw = SockAddrInet();
-		return decodePosixSockAddr(raw, getsockname(self.rawFd(), raw, u32(SockAddrInet.byteSize())));
+		sockaddr_in6 raw = sockaddr_in6();
+		return decodePosixSockAddr(raw, getsockname(self.rawFd(), raw, u32(sockaddr_in6.byteSize())));
 	}
 
 	/// Queries the remote connected peer endpoint via `getpeername`.
 	SocketAddr peerAddr() {
-		SockAddrInet raw = SockAddrInet();
-		return decodePosixSockAddr(raw, getpeername(self.rawFd(), raw, u32(SockAddrInet.byteSize())));
+		sockaddr_in6 raw = sockaddr_in6();
+		return decodePosixSockAddr(raw, getpeername(self.rawFd(), raw, u32(sockaddr_in6.byteSize())));
 	}
 
 	/// Polls for readability up to `timeoutMs` milliseconds.
@@ -378,12 +372,12 @@ class PlatformRawSocket {
 
 /// Waits for several connections at once.
 class PlatformConnectPoll {
-	private NetPollFdArray all;
+	private const MemoryRange<pollfd> all;
 	private i64 count = 0;
 
 	/// For `most` connections at most.
 	PlatformConnectPoll(i64 most) {
-		self.all = NetPollFdArray(most);
+		self.all = MemoryRange.allocate<pollfd>(most);
 	}
 
 	void clear() {
@@ -391,16 +385,14 @@ class PlatformConnectPoll {
 	}
 
 	void add(PlatformRawSocket sock) {
-		NetPollFd next = self.all.at(self.count);
-		next.setFd(sock.rawFd());
-		next.setEvents(i16(POLLOUT()));
+		self.all[self.count] = pollfd(sock.rawFd(), i16(POLLOUT()), 0);
 		self.count += 1;
 	}
 
 	/// Waits until one of them is there or has failed, or until `deadlineNs`. It may return early, so the caller looks at each.
 	void wait(i64? deadlineNs) {
 		try {
-			poll(self.all, u32(self.count), SocketDeadline.pollMs(deadlineNs));
+			poll(self.all.sliceTo(self.count), SocketDeadline.pollMs(deadlineNs));
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.Interrupted) {
 				throw e;
