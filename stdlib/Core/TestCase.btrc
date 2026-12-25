@@ -8,8 +8,8 @@ public struct TestCase {
 	public const string suite;
 	public const string name;
 	public const Function<void()> body;
-	/// How long the test may take, in milliseconds, or 0 when it has no limit of its own. `TestSuite.run` ends no test.
-	public const i64 timeoutMs;
+	/// How long the test may take, in milliseconds, or null when it has no limit of its own. `TestSuite.run` ends no test.
+	public const i64? timeoutMs;
 	public const SourceLocation at;
 
 	/// The name that a filter and a report use: `StoreTest.addsANote`.
