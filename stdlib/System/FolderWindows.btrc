@@ -60,17 +60,15 @@ struct WinFolder {
 	/// Opens what `name` is in this folder. A link is not followed.
 	private WinHandle openEntry(string name, u32 access) {
 		MemoryRange<u16> units = utf8ToWideNullTerminated(name);
-		WinObjectName text = WinObjectName();
-		text.setName(units);
-		text.setNameBytes(u16((units.length - 1) * 2));
-		text.setRoomBytes(u16(units.length * 2));
-		WinObject entry = WinObject();
-		entry.setSize(u32(WinObject.byteSize()));
-		entry.setFolder(self.handle);
-		entry.setName(text.asView());
-		WinIOStatus status = WinIOStatus();
+		UNICODE_STRING text = UNICODE_STRING();
+		text.Buffer = units.asBytes();
+		text.Length = u16((units.length - 1) * 2);
+		text.MaximumLength = u16(units.length * 2);
+		OBJECT_ATTRIBUTES entry = OBJECT_ATTRIBUTES();
+		entry.RootDirectory = self.handle;
+		entry.ObjectName = text;
 		try {
-			WinHandle? handle = NtOpenFile(access, entry.asView(), status.asView(), winDefaultShareMode(), u32(FILE_OPEN_FOR_BACKUP_INTENT() | FILE_OPEN_REPARSE_POINT() | FILE_SYNCHRONOUS_IO_NONALERT()));
+			WinHandle? handle = NtOpenFile(access, entry, IO_STATUS_BLOCK(), winDefaultShareMode(), u32(FILE_OPEN_FOR_BACKUP_INTENT() | FILE_OPEN_REPARSE_POINT() | FILE_SYNCHRONOUS_IO_NONALERT()));
 			if (handle == null) {
 				throw StateError("NtOpenFile returned no handle");
 			}
@@ -238,14 +236,14 @@ void winDelete(WinHandle handle) {
 /// the name, which no record can describe.
 bool winTakeName(WinHandle handle, string to) {
 	MemoryRange<u16> name = widePath(to);
-	ByteWriter info = ByteWriter(WinRenameInfo.byteSize() + name.length * 2);
+	ByteWriter info = ByteWriter(FILE_RENAME_INFO.byteSize() + name.length * 2);
 	info.writeU64LE(u64(FILE_RENAME_FLAG_REPLACE_IF_EXISTS() | FILE_RENAME_FLAG_POSIX_SEMANTICS()));
 	info.writeU64LE(0);
 	info.writeU32LE(u32((name.length - 1) * 2));
 	for unit in name {
 		info.writeU16LE(unit);
 	}
-	while (info.length < WinRenameInfo.byteSize()) {
+	while (info.length < FILE_RENAME_INFO.byteSize()) {
 		info.writeU8(0);
 	}
 	try {
@@ -389,7 +387,7 @@ PlatformFileHandle? winCreateTempFile(string target, u32 mode, u32 attributes) {
 }
 
 /// What a file is that this program may write to. The error is "access denied" for one that is protected against writing.
-WinByHandleFileInfo winAskWritable(string path) {
+BY_HANDLE_FILE_INFORMATION winAskWritable(string path) {
 	WinHandle handle = CreateFileW(widePath(path), u32(FILE_WRITE_DATA() | FILE_READ_ATTRIBUTES()), winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 	try {
 		return GetFileInformationByHandle(handle);
@@ -434,12 +432,12 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 	}
 	string temp = "";
 	try {
-		WinByHandleFileInfo? old = isNew ? null : winAskWritable(target);
+		BY_HANDLE_FILE_INFORMATION? old = isNew ? null : winAskWritable(target);
 		u32 bits = mode || (isNew ? newMode : PRIVATE_FILE_MODE);
 		u32 attributes = u32(FILE_ATTRIBUTE_NORMAL());
 		WinSecurityDescriptor? rights = null;
 		if (old != null) {
-			u32 kept = old.fileAttributes & u32(FILE_ATTRIBUTE_HIDDEN() | FILE_ATTRIBUTE_SYSTEM() | FILE_ATTRIBUTE_ENCRYPTED() | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED());
+			u32 kept = old.dwFileAttributes & u32(FILE_ATTRIBUTE_HIDDEN() | FILE_ATTRIBUTE_SYSTEM() | FILE_ATTRIBUTE_ENCRYPTED() | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED());
 			attributes = kept == 0 ? attributes : kept;
 			rights = mode == null || (mode & GROUP_AND_OTHER_BITS) != 0 ? winRightsOf(target) : null;
 		} else if (original != null) {
@@ -456,7 +454,7 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 				SetFileSecurityW(widePath(temp), u32(DACL_SECURITY_INFORMATION()), rights);
 			}
 			if (old != null) {
-				file.setCreated(old.createdLow, old.createdHigh);
+				file.setCreated(old.ftCreationTime);
 			}
 			MemoryRange<u8>? chunk = next();
 			while (chunk != null) {

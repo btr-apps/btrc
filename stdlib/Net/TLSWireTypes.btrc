@@ -43,6 +43,7 @@ struct ParsedCertificateMsg {
 	MemoryRange<u8>? leafOCSPResponse = null;
 }
 
+/// A `CertificateRequest`, with the signature schemes that this library knows.
 struct ParsedCertificateRequest {
 	MemoryRange<u8> requestContext;
 	Vector<TLSSignatureScheme> sigSchemes = Vector<TLSSignatureScheme>();
