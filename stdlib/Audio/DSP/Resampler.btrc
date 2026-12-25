@@ -135,7 +135,8 @@ public class Resampler {
 		return count <= 0 ? 0 : i64(self.offset + f64(count - 1) * self.step);
 	}
 
-	/// Takes input frame `index` of `packed`, which has one sample for each channel in each frame.
+	/// Takes input frame `index` of `packed`, which has one sample for each channel in each frame. A frame before the first or after
+	/// the last is silent.
 	@dsp public void push(MemoryRange<f32> packed, i64 index) {
 		i64 taps = self.taps;
 		i64 at = self.newest + 1 >= taps ? 0 : self.newest + 1;

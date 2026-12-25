@@ -91,7 +91,7 @@ class CommandHistory {
 	@inline @realtime @range(min = 0) i64 undoCount { get => self.done.length; }
 	@inline @realtime @range(min = 0) i64 redoCount { get => self.undone.length; }
 
-	UndoEntry? lastDone { get => self.done.peekBack(); }
+	UndoEntry? lastDone { get => self.done.last(); }
 
 	UndoEntry? lastUndone { get => self.undone.isEmpty ? null : self.undone[self.undone.length - 1]; }
 

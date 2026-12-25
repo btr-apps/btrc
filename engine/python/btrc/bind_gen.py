@@ -230,7 +230,8 @@ def read_foreign(conv: conventions.Convention, store: str, names: list[str], pat
     wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
               "threads": conv.rules_of("thread")}
     try:
-        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *map(os.fsencode, paths))
+        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *(
+            part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
     except tools.Refused as error:
         raise BindingError("E0144", ": ".join(error.args)) from None
     found = json.loads(said, object_hook=declared)

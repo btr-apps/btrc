@@ -188,7 +188,7 @@ public class Tilemap {
 	}
 
 	@inline @realtime private i64? findChunkIndex(i32 cx, i32 cy) {
-		return self.chunkIndices.get(packChunkKey(cx, cy));
+		return self.chunkIndices[packChunkKey(cx, cy)];
 	}
 
 	/// Looks up chunk `(cx, cy)` in O(1) without allocating.
@@ -220,7 +220,7 @@ public class Tilemap {
 		TileChunk chunk = TileChunk(cx, cy);
 		chunk.setCell(tileX & TILE_CHUNK_MASK, tileY & TILE_CHUNK_MASK, cell);
 		self.chunkList.push(chunk);
-		self.chunkIndices.put(packChunkKey(cx, cy), newIdx);
+		self.chunkIndices[packChunkKey(cx, cy)] = newIdx;
 	}
 
 	/// The cell at `(tileX, tileY)`, which is an empty one where there is no chunk.

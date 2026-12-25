@@ -1,4 +1,5 @@
-//! Unicode: UCD general categories, case mapping, display width, NFC/NFD normalization, and grapheme segmentation.
+//! Unicode: what kind of character a code point is, upper and lower case in every script, how wide a text is in a terminal, and
+//! where the characters that a reader sees begin.
 
 import Library.Core.String;
 import Library.Core.StringBuilder;
