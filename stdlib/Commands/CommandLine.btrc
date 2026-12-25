@@ -86,7 +86,7 @@ public class CommandLine {
 
 	/// The command with this name, or null.
 	private Command? find(string name) {
-		return self.own[name]?.command || self.commands.find(name);
+		return self.own[name].command || self.commands.find(name);
 	}
 
 	/// Every command, those that only this command line has first.

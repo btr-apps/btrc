@@ -5,10 +5,10 @@ import Library.Core.Vector;
 /// Binary heap storing the minimum element according to `compare(a, b) < 0` at the root.
 public class Heap<T> {
 	Vector<T> items;
-	Function<i64(T, T)> compare;
+	@ui Function<i64(T, T)> compare;
 
 	/// Creates an empty heap ordered by `compare(a, b)` (`< 0` means `a` has higher priority than `b`).
-	public Heap(Function<i64(T, T)> compare, i64 capacity = 0) {
+	public Heap(@ui Function<i64(T, T)> compare, i64 capacity = 0) {
 		self.items = Vector<T>(capacity);
 		self.compare = compare;
 	}

@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Background;
-import Library.Image.{ColorSpace, Image, PixelFormat};
+import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat};
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
@@ -23,12 +23,20 @@ View pictureView(@ui Function<Image?()> picture, ImageFit fit) {
 	});
 }
 
-/// Converts `picture` on another thread, and shows it then. Throws in the frame after that if its colors can't be converted.
+/// Converts `picture` on another thread, and shows it then. That thread gets a copy, so the program can go on drawing in the
+/// picture. Throws in the frame after the conversion if the colors can't be converted.
 void convertPicture(Background<Image?> converted, ControlHost host, Handle<View> node, Image picture) {
+	i64 width = picture.width;
+	i64 height = picture.height;
+	PixelFormat format = picture.format;
+	ColorSpace? space = picture.colorSpace;
 	f64 scale = picture.backingScale;
+	MemoryRange<u8> pixels = picture.bytes.clone();
+	MemoryRange<u8>? profile = space == null ? picture.profile?.iccBytes(format.channels < 3)?.clone() : null;
 	converted.run(() => {
-		Image made = picture.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8);
-		return Image(made.width, made.height, made.format, made.bytes.clone()).forDisplay(scale);
+		Image copy = Image(width, height, format, pixels, space, profile == null ? null : ColorProfile.fromICC(profile));
+		Image made = copy.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8);
+		return Image(width, height, made.format, made.bytes.clone()).forDisplay(scale);
 	}, (shown) => {
 		ControlHost? live = @weak(host);
 		if (live != null && live.tree.isValid(node)) {

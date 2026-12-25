@@ -42,6 +42,12 @@ class QueueItems<T> {
 		self.count -= 1;
 		return oldest.take();
 	}
+
+	void clear() {
+		self.slots = [];
+		self.first = 0;
+		self.count = 0;
+	}
 }
 
 /// A queue that any thread can add to and take from, first in, first out. A thread that waits for it sleeps.
@@ -160,6 +166,20 @@ public class BlockingQueue<T> {
 		} catch (IError ignored) {}
 		self.notEmpty.wakeAll();
 		self.notFull.wakeAll();
+	}
+
+	/// Drops all items unless another thread uses the queue right now, and returns whether it did. It never waits.
+	@noThrow @send bool tryClear() {
+		MutexGuard<QueueItems<T>>? guard = self.items.tryLock();
+		if (guard == null) {
+			return false;
+		}
+		try {
+			guard.value.clear();
+		} catch (IError ignored) {}
+		self.count.set(0);
+		self.notFull.wakeAll();
+		return true;
 	}
 
 	/// Whether the queue has been closed.

@@ -16,7 +16,7 @@
 //!
 //! The main thread takes the values when it has time for them. A window does that at the start of each frame.
 
-import Library.Core.Concurrency.{BlockingQueue, JobQueue, MainPosts, Pool};
+import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainPosts, Pool};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
@@ -71,17 +71,48 @@ class MainReceivers {
 	}
 }
 
+/// The values that are on their way to a queue. A queue can end in the answer to a click, which waits for no other thread. So
+/// it only says that it has ended, and whoever uses the values last drops them: the queue, or a thread that sends one meanwhile.
+class MainValues<T> {
+	private BlockingQueue<T> waiting = BlockingQueue<T>();
+	private Atomic<bool> isEnded = Atomic<bool>(false);
+
+	MainValues() {}
+
+	/// Adds a value, or returns false if the queue has ended.
+	@send bool add(@exclusive T value) {
+		if (self.isEnded.get() || !self.waiting.push(value)) {
+			return false;
+		}
+		if (self.isEnded.get(MemoryOrder.SequentiallyConsistent)) {
+			self.waiting.tryClear();
+			return false;
+		}
+		return true;
+	}
+
+	/// The oldest value, or `null` if there is none or the queue has ended.
+	T? take() {
+		return self.isEnded.get() ? null : self.waiting.tryPop();
+	}
+
+	@noThrow void end() {
+		self.isEnded.set(true, MemoryOrder.SequentiallyConsistent);
+		self.waiting.tryClear();
+	}
+}
+
 class MainReceiver<T> implements IMainReceiver {
-	BlockingQueue<T> values;
+	MainValues<T> values;
 	Function<void(T)> take;
 
-	MainReceiver(BlockingQueue<T> values, Function<void(T)> take) {
+	MainReceiver(MainValues<T> values, Function<void(T)> take) {
 		self.values = values;
 		self.take = take;
 	}
 
 	public bool takeOne() {
-		T? value = self.values.tryPop();
+		T? value = self.values.take();
 		if (value == null) {
 			return false;
 		}
@@ -149,17 +180,17 @@ public class MainThread {
 
 /// The end of a `MainQueue` that other threads have. It can be used after the queue has ended: then nobody gets the value.
 public struct MainSender<T> {
-	private const BlockingQueue<T> values;
+	private const MainValues<T> values;
 	private const i64 number;
 
-	MainSender(BlockingQueue<T> values, i64 number) {
+	MainSender(MainValues<T> values, i64 number) {
 		self.values = values;
 		self.number = number;
 	}
 
 	/// Hands `value` to the main thread. Returns false if the queue has ended.
 	@send public bool send(@exclusive T value) {
-		bool sent = self.values.push(value);
+		bool sent = self.values.add(value);
 		if (sent) {
 			Pool.ready().posts.post(self.number);
 		}
@@ -173,11 +204,11 @@ public struct MainSender<T> {
 /// keep the queue itself on the main thread. When the queue ends, what is on its way goes nowhere.
 public class MainQueue<T> {
 	public const MainSender<T> sender;
-	private BlockingQueue<T> values;
+	private MainValues<T> values;
 	private MainReceiver<T> receiver;
 
 	public MainQueue(Function<void(T)> take) {
-		BlockingQueue<T> values = BlockingQueue<T>();
+		MainValues<T> values = MainValues<T>();
 		MainReceiver<T> receiver = MainReceiver<T>(values, take);
 		Pool.ofProgram(); // the threads that send find it there
 		i64 number = MainReceivers.add(receiver);
@@ -196,13 +227,8 @@ public class MainQueue<T> {
 		return self.receiver.takeOne();
 	}
 
-	/// Takes no more values, and drops those that nobody has taken.
+	/// Takes no more values, and drops those that nobody has taken. It never waits.
 	@noThrow public void close() {
-		self.values.close();
-		try {
-			while (self.values.length > 0) {
-				self.values.tryPop();
-			}
-		} catch (IError ignored) {}
+		self.values.end();
 	}
 }
