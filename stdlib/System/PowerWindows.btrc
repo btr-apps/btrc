@@ -1,4 +1,4 @@
-//! Windows live battery, AC line, and Battery Saver telemetry provider for `Library.System.Power` via by-value `GetSystemPowerStatus`.
+//! The battery and the battery saver of Windows.
 
 import Library.System.Power;
 import Library.System.RawWinFs;
@@ -12,7 +12,6 @@ const u8 WIN_BAT_UNKNOWN = 255;
 const u8 WIN_BAT_MAX_PERCENT = 100;
 const u8 WIN_BATTERY_SAVER_ON = 1;
 
-/// Queries live Windows AC, battery, and Battery Saver (`SystemStatusFlag`) status via `GetSystemPowerStatus`.
 PowerState platformPowerState() {
 	WinSystemPowerStatus st = WinSystemPowerStatus();
 	try {

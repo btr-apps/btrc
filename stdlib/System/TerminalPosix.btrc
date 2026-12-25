@@ -1,12 +1,8 @@
-//! POSIX terminal TTY and raw stdio provider backing `Library.System.Terminal`.
+//! The standard streams on POSIX systems.
 
 import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.Raw;
 import Library.System.RawStdio;
-
-const i32 POSIX_STDIN_FD = 0;
-const i32 POSIX_STDOUT_FD = 1;
-const i32 POSIX_STDERR_FD = 2;
 
 bool platformTerminalIsTty(i32 fd) {
 	return isatty(fd) != 0;
@@ -50,15 +46,15 @@ void writeAllPosixFd(i32 fd, string text) {
 
 /// Writes a part of `data`, which has at least one byte, to standard output, and returns how many.
 i64 platformStdioWrite(MemoryRange<u8> data) {
-	return writePosixFd(POSIX_STDOUT_FD, data);
+	return writePosixFd(i32(STDOUT_FILENO()), data);
 }
 
 void platformStdioWriteStdout(string text) {
-	writeAllPosixFd(POSIX_STDOUT_FD, text);
+	writeAllPosixFd(i32(STDOUT_FILENO()), text);
 }
 
 void platformStdioWriteStderr(string text) {
-	writeAllPosixFd(POSIX_STDERR_FD, text);
+	writeAllPosixFd(i32(STDERR_FILENO()), text);
 }
 
 /// How many bytes a read needs room for to get `wanted` of them.
@@ -71,7 +67,7 @@ i64 platformStdioRead(MemoryRange<u8> buffer) {
 	flushConsole();
 	while (true) {
 		try {
-			return read(POSIX_STDIN_FD, oneTransfer(buffer));
+			return read(i32(STDIN_FILENO()), oneTransfer(buffer));
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.Interrupted) {
 				throw e;

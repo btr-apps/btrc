@@ -1,4 +1,4 @@
-//! Windows current executable path lookup via `GetModuleFileNameW(NULL, ...)`.
+//! The path of the running program on Windows.
 
 import Library.Interop.Windows.WideString;
 import Library.System.RawWinFs;
@@ -6,7 +6,6 @@ import Library.System.RawWinFs;
 const i64 WIN_EXEC_PATH_INITIAL_CAP = 512;
 const i64 WIN_EXEC_PATH_MAX_CAP = 32768;
 
-/// Returns the current executable path on Windows via `GetModuleFileNameW`.
 string currentExecutablePath() {
 	i64 cap = WIN_EXEC_PATH_INITIAL_CAP;
 	while (cap <= WIN_EXEC_PATH_MAX_CAP) {
@@ -16,7 +15,7 @@ string currentExecutablePath() {
 			throw PlatformError("Process.executablePath", kind = ErrorKind.NotFound, detail = "GetModuleFileNameW returned empty path");
 		}
 		if (i64(written) < cap) {
-			return wideToUtf8(buf.slice(0, i64(written)));
+			return wideToUtf8(buf.sliceTo(i64(written)));
 		}
 		cap *= 2;
 	}

@@ -1,21 +1,17 @@
-//! WebAssembly terminal I/O provider (`isTty = false`; raw fd stdio unsupported).
+//! The standard streams on the web, where a program has none. `Console` prints there without them.
 
-/// WebAssembly has no POSIX/Win32 interactive TTY descriptor.
 @inline @realtime bool platformTerminalIsTty(i32 fd) {
 	return false;
 }
 
-/// Raw stdout descriptor writes are unsupported in WebAssembly.
 void platformStdioWriteStdout(string text) {
 	throw PlatformError("Stdio.writeStdout", kind = ErrorKind.Unsupported, detail = "raw stdout descriptor I/O is not supported on WebAssembly");
 }
 
-/// Raw stderr descriptor writes are unsupported in WebAssembly.
 void platformStdioWriteStderr(string text) {
 	throw PlatformError("Stdio.writeStderr", kind = ErrorKind.Unsupported, detail = "raw stderr descriptor I/O is not supported on WebAssembly");
 }
 
-/// Raw stdout descriptor writes are unsupported in WebAssembly.
 i64 platformStdioWrite(MemoryRange<u8> data) {
 	throw PlatformError("StdioStream.write", kind = ErrorKind.Unsupported, detail = "raw stdout descriptor I/O is not supported on WebAssembly");
 }
@@ -24,7 +20,6 @@ i64 platformStdioWrite(MemoryRange<u8> data) {
 	return wanted;
 }
 
-/// Raw stdin descriptor reads are unsupported in WebAssembly.
 i64 platformStdioRead(MemoryRange<u8> buffer) {
 	throw PlatformError("Stdio.readStdin", kind = ErrorKind.Unsupported, detail = "raw stdin descriptor I/O is not supported on WebAssembly");
 }

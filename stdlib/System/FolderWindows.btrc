@@ -54,8 +54,7 @@ struct WinFolder {
 
 	/// Opens the folder at `path`, or returns `null` if that is a file, or a link that is not to be followed.
 	static WinFolder? at(string path, bool followLink) {
-		u32 flags = u32(FILE_FLAG_BACKUP_SEMANTICS()) | (followLink ? 0 : u32(FILE_FLAG_OPEN_REPARSE_POINT()));
-		return WinFolder.of(CreateFileW(widePath(path), WinFolder.access(), winDefaultShareMode(), null, u32(OPEN_EXISTING()), flags, null));
+		return WinFolder.of(winOpen(path, WinFolder.access(), followLink));
 	}
 
 	/// Opens what `name` is in this folder. A link is not followed.
@@ -116,7 +115,7 @@ struct WinFolder {
 				u32 attrs = reader.readU32LE();
 				i64 length = i64(reader.readU32LE()) / 2;
 				u32 tag = reader.readU32LE();
-				string name = wideToUtf8(room.slice(reader.position / 2, length));
+				string name = wideToUtf8(room.subrange(reader.position / 2, length));
 				if (!name.isEmpty && name != "." && name != "..") {
 					// No link has the kind 0, but some file systems and Wine don't fill it in.
 					bool isLink = tag == 0 && (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0 ? self.hasLink(name) : winIsLink(attrs, tag);
@@ -190,11 +189,6 @@ Vector<WinEntry> winListFolder(string path, bool followLink) {
 	}
 }
 
-/// Opens what `path` names. A link at its end is not followed.
-WinHandle winOpenEntry(string path, u32 access, u32 share) {
-	return CreateFileW(widePath(path), access, share, null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS() | FILE_FLAG_OPEN_REPARSE_POINT()), null);
-}
-
 /// The right to remove something and to ask what it is.
 u32 winRemoveAccess() {
 	return u32(DELETE() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE());
@@ -215,7 +209,7 @@ void winRemoveOpen(@closes WinHandle handle, FileId? id, string name) {
 /// Removes the file, link or empty folder at `path`, if it's still there and, given an `id`, still the same one.
 void winRemoveEntry(string path, FileId? id = null) {
 	try {
-		winRemoveOpen(winOpenEntry(path, winRemoveAccess(), winDefaultShareMode()), id, path);
+		winRemoveOpen(winOpen(path, winRemoveAccess(), false), id, path);
 	} catch (PlatformError e) {
 		if (e.kind != ErrorKind.NotFound) {
 			throw e;
