@@ -41,15 +41,22 @@ class ReadyPipeline {
 ///     shaders.bind(encoder, Gpu.call(corner, corners.argument(), place));
 ///     shaders.bind(encoder, Gpu.call(shade, picture.argument(), smooth.argument(), 0.5));
 ///     encoder.draw(3);
+///
+/// `constants` are the values of `@specialize` constants, for all functions that this object runs. A variant of them needs
+/// an object of its own, and has its own pipelines. A render pipeline takes them in its description.
+///
+///     ShaderCalls fast = ShaderCalls(device, [ShaderSpecConstant.fromU32(0, 5)]);
 public class ShaderCalls {
 	GpuDevice device;
 	// By the number of the function.
 	Map<u64, ReadyPipeline> ready;
 	// The value of one parameter, on its way to the encoder.
 	MemoryRange<u8> value;
+	Vector<ShaderSpecConstant> constants;
 
-	public ShaderCalls(GpuDevice device) {
+	public ShaderCalls(GpuDevice device, Vector<ShaderSpecConstant> constants = []) {
 		self.device = device;
+		self.constants = constants;
 		self.ready = Map<u64, ReadyPipeline>();
 		self.value = MemoryRange.allocate<u8>(4096);
 	}
@@ -94,7 +101,7 @@ public class ShaderCalls {
 		if (found != null) {
 			return found;
 		}
-		ReadyPipeline made = ReadyPipeline(self.device.createComputePipelineFromShader(self.module(call)));
+		ReadyPipeline made = ReadyPipeline(self.device.createComputePipelineFromShader(self.module(call), specializationConstants = self.constants));
 		self.ready[key] = made;
 		return made;
 	}
