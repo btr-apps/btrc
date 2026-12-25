@@ -2,7 +2,7 @@
 
 from . import bind_report as brep, bind_rules as br
 from .bind_report import check_bind
-from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawUnit, Surface
+from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawTypeRef, RawUnit, Surface
 
 HANDLE_METHODS = {"readOnly": ("memoryRead", "asReadView"),
                   "readWrite": ("memoryRead", "asReadView", "memoryWrite", "asWriteView")}
@@ -81,10 +81,9 @@ def field_length(surf: Surface, conv: Convention, unit: RawUnit, fields: list[di
     check_bind(not any(f.get("name") == length and f.get("kind", "scalar") == "scalar" and f.get("type") in int_types
                        for f in fields), f"{what} is no integer field that 'fields' lists")
     if not pointer:
-        tag = c_type.split()[-1]
-        known = (unit.tags if " " in c_type else unit.types).get(tag)
+        tag, _, name = c_type.rpartition(" ")
         pointer = next((br.format_c_abi(p.type.raw, p.type.c_tag, conv.first_token("const_tok"))
-                        for p in (known.fields if known else ()) if p.name == field["name"]), "")
+                        for p in br.fields_of(RawTypeRef(name, name, c_tag=tag), unit) if p.name == field["name"]), "")
         check_bind(not pointer, f"{what} needs the field's 'c-type', which the header doesn't show")
     count = surf.part("cb", "recLength").format(c_type=c_type, field=length)
     return length_args(surf, conv, count, pointer, view)
@@ -109,7 +108,7 @@ def emit_handle_class(surf: Surface, h: HandleSpec, hlp_fn, float_types: frozens
     extra = (surf.part("handle", "rawGetter").format(send=send, raw_type=h.raw_type, name=h.name)
              + surf.part("handle", "rawRtGetter").format(send=send, raw_type=h.raw_type,
                                                          zero=brep.zero_literal(surf, h.raw_type, float_types))
-             + (surf.part("handle", "rawAddrMethod") if is_ptr else "")
+             + (surf.part("handle", "rawAddrMethod").format(send=send) if is_ptr else "")
              + "".join(surf.part("handle", k) for k in HANDLE_METHODS.get(h.memory, ())))
     if h.ownership == "unique":
         extra += surf.part("handle", "consumeClosesMethod" if h.closes else "consumeMethod").format(

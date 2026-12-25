@@ -18,6 +18,13 @@ class Structs:
     def __init__(self, cls):
         self.cls, self.conv, self.unit = cls, cls.conv, cls.unit
         self.made: dict[str, dict | None] = {}
+        self.typedefs: dict[str, str] = {}  # a name for each tag that has one, the tag's own if that's a typedef too
+        for name, each in cls.unit.types.items():
+            to = each.target
+            tag = each.c_tag if each.kind == "aggregate" else to.base if (
+                to and to.c_tag and not to.pointers and to.array_len is None and to.fn_ptr is None) else ""
+            if tag and (name == tag or tag not in self.typedefs):
+                self.typedefs[tag] = name
 
     def _leaf(self, ref: RawTypeRef) -> RawTypeRef:
         return resolve_alias(ref, self.unit, self.conv, lambda _raw, _tag="": False)
@@ -31,17 +38,14 @@ class Structs:
         known = (self.unit.tags if ref.c_tag else self.unit.types).get(ref.base)
         if known is None or known.kind != "aggregate" or not known.fields or ref.base.startswith(ANON_TAG):
             return None
-        named = self.unit.types.get(ref.base)  # C has a tag's own typedef in most headers, and `struct x` without one
-        ends = named and self._leaf(RawTypeRef(ref.base, ref.base))
-        tag = "" if named is known or ends and (ends.base, ends.c_tag, ends.pointers) == (
-            ref.base, ref.c_tag, 0) else ref.c_tag
-        c_type = format_c_abi(ref.base, tag, "")
+        typedef = self.typedefs.get(ref.base if ref.c_tag else known.c_tag)
+        c_type = typedef or format_c_abi(ref.base, ref.c_tag, "")
         if c_type not in self.made:
             self.made[c_type] = None
-            fields = [self._field(each.name, each.type) for each in known.fields]
+            fields = [each.bits is None and self._field(each.name, each.type) for each in known.fields]
             if all(fields):
                 del self.made[c_type]  # a struct comes after those that it has as fields
-                self.made[c_type] = {"name": safe_ident(ref.base, self.cls.reserved), "c-type": c_type,
+                self.made[c_type] = {"name": safe_ident(typedef or ref.base, self.cls.reserved), "c-type": c_type,
                                      "by-value": True, "whole": True, "fields": fields}
         return self.made[c_type]
 
