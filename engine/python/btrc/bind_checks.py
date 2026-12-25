@@ -27,7 +27,7 @@ def _functions(surf: Surface, conv: Convention, unit: RawUnit, symbols: set[str]
 
 
 def in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, str], part) -> str:
-    """The C for a type of an Objective-C header, which the C file can't include. `blocks` get the records it needs."""
+    """The C for a type of an Objective-C header, which the C file can't include. `blocks` get the structs it needs."""
     known = (unit.tags if ref.c_tag else unit.types).get(ref.base)
     if ref.pointers or ref.fn_ptr is not None:
         return conv.syntax["any_pointer"][0]
@@ -76,10 +76,10 @@ def _declared(conv: Convention, unit: RawUnit, mod: ClassifiedModule, blocks: di
                 symbol=const.symbol, c_type=check_lit(in_c(conv, unit, ref, blocks, part), "abi"))
 
 
-def _records(conv: Convention, unit: RawUnit, records: list[dict], blocks: dict[str, str], part) -> None:
-    """The records that only Objective-C headers declare, declared again for the C file."""
+def _structs(conv: Convention, unit: RawUnit, structs: list[dict], blocks: dict[str, str], part) -> None:
+    """The structs that only Objective-C headers declare, declared again for the C file."""
     tags = conv.syntax_union("struct_kw", "union_kw")
-    for each in records:
+    for each in structs:
         words = each.get("c-type", "").split()
         tag = words[0] if words and words[0] in tags else ""
         if words and words[-1] in unit.objc_types:
@@ -87,9 +87,9 @@ def _records(conv: Convention, unit: RawUnit, records: list[dict], blocks: dict[
 
 
 def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
-                type_ranges: dict[str, tuple[int, int]], records: list[dict]) -> list[str]:
+                type_ranges: dict[str, tuple[int, int]], structs: list[dict]) -> list[str]:
     part, c_types, again = partial(surf.part, "module"), set(), {}
-    _records(conv, unit, records, again, part)
+    _structs(conv, unit, structs, again, part)
     _declared(conv, unit, mod, again, part)
     called = {name for each in mod.handles.values() for name in (each.retain, each.release)}
     for fn in mod.functions:

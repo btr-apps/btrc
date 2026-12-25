@@ -3,7 +3,7 @@
 Covers:
 1. Security & soundness rejections (A1-A10): `typeMap` injection & strict `unit.tags`, `const` writable view
    rejection, SAL/buffer overlap, lengths that are no whole numbers, `ForeignReadView` collision with `readWrite`.
-2. Realtime COM handle guards, by-value struct COM params/results, `rt_zero_return` valrec, and
+2. Realtime COM handle guards, struct COM params/results, `rt_zero_return` of a struct, and
    on-demand convention handle materialization (A4, A5, A10, B1, B7).
 3. C-FFI `inout` scalar, `out_view`, `[nullable_]raw_buffer`, unnamed `getsockopt`-style `inout_buffer` +
    `@abiInout`, macro-aliased enum (`pw_direction -> spa_direction`) & enum buffer elements (A7, A10, B3, B5, B6).
@@ -240,8 +240,8 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 rb, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(rb, "E0144", expect), f"{expect}: {rb.diagnostics}")
 
-    def test_realtime_guards_valrec_com_and_materialization(self):
-        """A4, A5, A10, B1, B7: COM handle materialization, RT handle null guard, valrec in COM & RT zero return."""
+    def test_realtime_guards_struct_com_and_materialization(self):
+        """A4, A5, A10, B1, B7: COM handle materialization, RT handle null guard, structs in COM & RT zero return."""
         hdr = (
             "#include <stdint.h>\n#include <stdlib.h>\n"
             "typedef struct { int32_t x; int32_t y; } val_pair_t;\n"

@@ -271,7 +271,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                    char_unsigned: bool | None = None) -> tuple[int | None, int] | None:
     """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`.
 
-    Only the C compiler knows the size of a record or a pointer. What depends on one has a kind, and None for `val`.
+    Only the C compiler knows the size of a struct or a pointer. What depends on one has a kind, and None for `val`.
     """
     toks = C_TOKEN.findall(expr) if isinstance(expr, str) else expr
     if not toks or len(toks) > MAX_TOKENS:

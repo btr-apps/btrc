@@ -479,7 +479,7 @@ class CallbacksInStructs(Interop):
         for old, new, message in (
                 ('"value.own"', '"value.version"', "'version' of 'struct entry' has no room for the callback's own value"),
                 ('"value.own"', '"value.mine"', "'struct entry' has no field 'mine'"),
-                ('"value.own"', '"size.own"', "'ctx' is no field of the record that has 'fn'"),
+                ('"value.own"', '"size.own"', "'ctx' is no field of the struct that has 'fn'"),
                 ("version = 3", "own = 3", "'own' of 'struct entry' has no room for the callback's own value")):
             with self.subTest(new=new):
                 self.refuses(message, manifest.replace(old, new), header)

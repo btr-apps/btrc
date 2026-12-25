@@ -6,7 +6,7 @@
 3. Real JAR resilience (`META-INF/`, `module-info.class`, `package-info.class`, control-byte `ConstantValue`,
    `setdefault` simple-name stability) + Android JNI UTF-8<->UTF-16 emoji/NUL roundtrip, 0-arg static/ctor
    zero-UB compile & live C11 run, copy exception clearing, `finally` GlobalRef release, non-null handle guard.
-4. Soundness P0s: `emit_cb_call` erased `void *` rejection & collision check, `emit_com_call` ptr/const/valrec
+4. Soundness P0s: `emit_cb_call` erased `void *` rejection & collision check, `emit_com_call` ptr/const/struct
    strictness, `@abiInout` on C-FFI & COM `out_scalar`, `void const*` tokenization, untagged `enum` vs `struct` namespace
    isolation, and `_Static_assert` enum buffer element width guard.
 """
@@ -485,7 +485,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 os.environ["SDKROOT"] = old_sdk
 
     def test_round2_soundness_rejections_and_abi_inout_out_scalar(self):
-        """B5, B9, B10, B11: erased void*, COM ptr/const/valrec, @abiInout out_scalar, void const*, enum ns/width."""
+        """B5, B9, B10, B11: erased void*, COM ptr/const/struct, @abiInout out_scalar, void const*, enum ns/width."""
         hdr = (
             "#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n"
             "typedef struct { int32_t x; } pair_a_t;\n"
@@ -672,7 +672,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             self.assertIn('@abi("ID3D12CommandList * const *")', gen)
             self.assertNotIn("interface ", gen)
 
-            # Negative rejections: shadow HWND, ha.name == ha.handle, enum IBadTag, typo, rec_alloc out_handle, top const
+            # Negative rejections: shadow HWND, ha.name == ha.handle, enum IBadTag, typo, struct out_handle, top const
             (pkg / "Main.btrc").write_text("import Dx3App.Raw;\nvoid main() {}\n")
             base = '[[native.bindings]]\nmodule = "Dx3App.Raw"\nconventions = "windows"\nheader = ["dx3.h"]\n'
             neg = [

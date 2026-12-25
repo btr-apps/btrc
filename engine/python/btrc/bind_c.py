@@ -1,4 +1,4 @@
-"""Reads what C and Objective-C headers declare: functions, types, records, enums, variables and macros.
+"""Reads what C and Objective-C headers declare: functions, types, structs, enums, variables and macros.
 
 The text is what the C compiler of the program makes of the headers (bind_pp.py), and bind_c_decl.py has the grammar.
 """

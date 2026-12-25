@@ -7,9 +7,9 @@ from pathlib import Path
 from tests.test_structs import _build_and_run, _check_error
 
 
-class ValRecPointerTests(unittest.TestCase):
-    def test_valrec_array_pair_and_nullable_rejections(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-valrec-ptr-") as td:
+class StructPointerTests(unittest.TestCase):
+    def test_array_pair_and_nullable_rejections(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-struct-ptr-") as td:
             tmp = Path(td)
             ok_hdr = (
                 "#include <stddef.h>\n"
@@ -40,7 +40,7 @@ class ValRecPointerTests(unittest.TestCase):
             # Soundness #7: array-pair `(const T*, count)`, unnamed `(const T*, size_t)`, out array-pair,
             # and `_Nullable` on `const T *` or `T *` must ALL fail cleanly with `E0144`.
             for sym in ("pt_sum_named", "pt_sum_unnamed", "pt_fill_out", "pt_nullable_in", "pt_nullable_out"):
-                with self.subTest(bad_valrec_ptr=sym):
+                with self.subTest(pointer=sym):
                     bad_toml = (
                         f'[[native.bindings]]\nmodule = "Bad_{sym}.Geo"\nconventions = "c"\nheader = ["pt.h"]\n'
                         f'symbols = ["{sym}"]\n'

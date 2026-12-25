@@ -2,7 +2,7 @@
 
 import re
 
-from . import bind_rec as brec, bind_report as brep, bind_rules as br
+from . import bind_params as bparams, bind_report as brep, bind_rules as br
 from .bind_report import check_bind
 from .conventions import ClassifiedModule, Convention, HandleSpec, RawUnit, Surface
 
@@ -33,20 +33,20 @@ def prepare_handle_arrays(conv: Convention, entry: dict, surf: Surface, extra_ha
         skip.add(name)
         element = ha.get("c-type") or known.get(ha["handle"], "")
         check_bind(not element and not pattern, f"handle-array '{name}' requires 'c-type' or 'handle-pattern'")
-        rule = {"name": name, "ownership": "rec_alloc", "rawType": surf.part("module", "rawPtr"), "noAggregate": no,
-                "unify": yes, "_synthetic": yes, "recTag": "*", "cType": surf.part("cb", "cVoidPtr")}
+        rule = {"name": name, "ownership": "allocated", "rawType": surf.part("module", "rawPtr"), "noAggregate": no,
+                "unify": yes, "_synthetic": yes, "keyword": "*", "cType": surf.part("cb", "cVoidPtr")}
         if element:
-            element = brec.norm_c_abi(element, "handle-array c-type")
+            element = bparams.norm_c_abi(element, "handle-array c-type")
             stars, base_const, _, top_const = brep.c_ptr_info(element, const)
             check_bind(top_const or base_const and not stars,
                        f"handle-array '{name}' c-type '{element}' cannot be top-level const")
             (tag, of), deep = tag_of(conv, element), element.endswith("*")
             of = f"{re.escape(of[:-1].rstrip())}\\s*\\*(?:\\s+{re.escape(const)})?" if deep else re.escape(of)
             rule["cType"] = f"{element}*" if deep else f"{element} *"
-            extra_handles.append({**rule, "pattern": pointer_to(conv, of), "recTag": tag})
+            extra_handles.append({**rule, "pattern": pointer_to(conv, of), "keyword": tag})
         if pattern:
             compile_pat(pattern, name)
-            extra_handles.append({**rule, "pattern": pattern, "cType": brec.norm_c_abi(
+            extra_handles.append({**rule, "pattern": pattern, "cType": bparams.norm_c_abi(
                 ha.get("handle-c-type", rule["cType"]), "handle-c-type")})
 
 
@@ -58,12 +58,12 @@ def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface, conv: C
     for name, c_type, lent in [(each["name"], each["c-type"], "lent" in each) for each in entry.get("structs", ())
                                if not each.get("value")]:
         if can_set(name):
-            meta[name] = HandleSpec(name, "borrowed" if lent else "rec_alloc", raw_ptr, f"{c_type} *", lent=lent)
+            meta[name] = HandleSpec(name, "borrowed" if lent else "allocated", raw_ptr, f"{c_type} *", lent=lent)
     own = {each["name"]: each for key in ("handle-arrays", "delegates", "com-sinks") for each in entry.get(key, ())}
     for rule in conv.handles:
         if "_synthetic" in rule and (name := rule["name"]) in own and can_set(name):
-            c_type = brec.norm_c_abi(own[name].get("handle-c-type", rule["cType"]), "handle-c-type")
-            meta[name] = HandleSpec(name, "rec_alloc", raw_ptr, c_type, closes="_sink" in rule)
+            c_type = bparams.norm_c_abi(own[name].get("handle-c-type", rule["cType"]), "handle-c-type")
+            meta[name] = HandleSpec(name, "allocated", raw_ptr, c_type, closes="_sink" in rule)
     return meta
 
 
@@ -90,7 +90,7 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
     """Whether a type that the pattern of a handle's rule matches is one that the rule means."""
     raw_ptr, raw_void = surf.part("module", "rawPtr"), surf.part("module", "rawVoid")
-    rtag = spec.get("recTag", "")
+    rtag = spec.get("keyword", "")
     if rtag:
         return c_tag != conv.first_token("enum_kw") and (rtag == "*" or c_tag == rtag)
     return not br.is_non_handle_type(raw, c_tag, unit, conv, spec.get("rawType", raw_ptr), raw_ptr, raw_void,
@@ -103,7 +103,7 @@ def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
                     used_views: set[str]) -> HandleSpec | None:
     """The class `hname` as the conventions declare it, for the first type of the headers that it can hold. A rule says
     its name, or makes it from the name of the type."""
-    if not brec.is_id(hname):
+    if not bparams.is_id(hname):
         return None
     struct, any_c = conv.first_token("struct_kw"), surf.part("cb", "cVoidPtr")
 
@@ -113,7 +113,7 @@ def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
                      if fits(raw) and spec_ok(spec, raw, c_tag, conv, unit, surf)), None)
 
     for spec in conv.handles:
-        if spec.get("name") == hname and ("_synthetic" not in spec or "_sink" in spec or "recTag" in spec):
+        if spec.get("name") == hname and ("_synthetic" not in spec or "_sink" in spec or "keyword" in spec):
             if found := first(spec, [
                     *((each, "") for name in sorted(unit.types) for each in (f"{name} *", name)),
                     *((f"{name} *", struct) for name, known in sorted(unit.tags.items())
@@ -133,7 +133,7 @@ def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
 def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule, surf: Surface,
                             handle_meta: dict[str, HandleSpec], unit: RawUnit, used_top: set[str],
                             reserved: frozenset[str]) -> HandleSpec | None:
-    """The class that a record, a closure or an array names. The module gets it if it's one of the conventions."""
+    """The class that a struct, a closure or an array names. The module gets it if it's one of the conventions."""
     if hname not in handle_meta and (h := declared_handle(hname, conv, unit, surf, mod.used_views)) is not None:
         check_bind(hname in reserved or hname in used_top,
                    f"handle '{hname}' collides with reserved or existing symbol")
@@ -161,13 +161,13 @@ def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str], reserv
     hm = mat_h(hname)
     check_bind(hm is None, f"handle-array '{name}' references unknown handle '{hname}'")
     used_top.add(name)
-    ct = brec.norm_c_abi(ha.get("c-type", "") or hm.c_type, "handle-array c-type")
+    ct = bparams.norm_c_abi(ha.get("c-type", "") or hm.c_type, "handle-array c-type")
     check_bind(not ct or ct == raw_void or (not hm.is_ptr and "*" in ct),
                f"handle-array '{name}' has incompatible c-type '{ct}' for '{hname}'")
     zero = brep.zero_literal(surf, hm.raw_type, float_types)
     if hm.ownership == "borrowed" or (hm.ownership == "rc" and hm.retain):
-        nc = cp("recNullPtr" if hm.is_ptr else "recNullScalar")
-        ret = cp("recHandleRetain").format(retain_fn=brep.hlp_name(hm.retain)) if (
+        nc = cp("nullPointerCheck" if hm.is_ptr else "nullNumberCheck")
+        ret = cp("handleArrayRetain").format(retain_fn=brep.hlp_name(hm.retain)) if (
             hm.ownership == "rc" and hm.retain) else ""
         at_body = cp("harrAtRaw").format(raw_type=hm.raw_type, c_type=ct, null_cond=nc, retain=ret, handle=hname)
     else:

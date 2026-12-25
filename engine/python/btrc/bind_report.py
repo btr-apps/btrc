@@ -1,6 +1,6 @@
 """Binding decision-report serialization, override validation, and view emission helpers.
 
-Split from `conventions.py` and `bind_rules.py` to keep every module compact. The report names every handle, record,
+Split from `conventions.py` and `bind_rules.py` to keep every module compact. The report names every handle, struct,
 callback, COM-call, and override capability.
 """
 
@@ -145,14 +145,14 @@ def piece(surf: Surface, shape: str, flags: list[str], name: str) -> str:
     return next((surf.part("wrapper", each) for each in names if surf.has_part("wrapper", each)), "")
 
 
-def rt_zero_return(surf: Surface, fn, outs: list, float_types: frozenset[str], valrec_types: frozenset[str]) -> str:
+def rt_zero_return(surf: Surface, fn, outs: list, float_types: frozenset[str], struct_types: frozenset[str]) -> str:
     """What a `@realtime` function returns where it can't make the call: zero for each value that it gives back."""
     def zero(role: str, kind: str) -> str:
         if kind.endswith(surf.part("module", "optType").format(inner="")):
             return surf.part("host", "leftOut")
         if role.endswith("view"):
             return surf.part("wrapper", "wrapHandle").format(type=kind, expr=surf.part("wrapper", "zeroPtr"))
-        return (surf.part("cb", "valRecZeroStruct").format(type=kind) if kind in valrec_types
+        return (surf.part("cb", "valueZero").format(type=kind) if kind in struct_types
                 else zero_literal(surf, kind, float_types))
 
     given = given_back(fn.ret_role, fn.ret_type, fn.ret_handle, fn.status, outs)

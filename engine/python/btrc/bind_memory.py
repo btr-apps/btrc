@@ -20,7 +20,7 @@ def length_args(surf: Surface, conv: Convention, length: str, c_type: str, view:
         return args
     tm = conv.type_maps.get(brep.c_base_type(c_type, c_tok), {})
     raw_void = surf.part("module", "rawVoid")
-    number = tm.get("to", raw_void) != raw_void and not tm.get("valueRecord")
+    number = tm.get("to", raw_void) != raw_void and not tm.get("struct")
     if number or brep.c_ptr_info(c_type, c_tok)[0] > 1:
         args += cp("viewSize").format(c_type=brep.strip_one_ptr(c_type))
     return args
@@ -69,7 +69,7 @@ def inout_len_type(cls, p: RawParam) -> str:
     if lref.c_tag or lref.pointers != 1 or lref.is_const or lref.array_len is not None or lref.sal_count:
         return ""
     tm = cls.conv.type_maps.get(lref.base, {})
-    bt = "" if tm.get("valueRecord") else tm.get("to", "")
+    bt = "" if tm.get("struct") else tm.get("to", "")
     return bt if bt in cls.int_types else ""
 
 

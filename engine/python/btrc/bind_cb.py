@@ -12,11 +12,11 @@ from functools import partial
 
 from . import bind_handles as bhand
 from .bind_com import method_rules
-from .bind_rec import is_id, norm_c_abi, resolve_params, resolve_scalar_result
+from .bind_params import is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
 from .bind_rules import checked, enum_scalar, format_c_abi, function_named, resolve_alias
-from .bind_valrec import emit_value, rec_tag_aliases, register_values
+from .bind_values import emit_value, tag_aliases, register_values
 from .conventions import (BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawTypeRef, RawUnit,
                           Surface)
 
@@ -55,18 +55,18 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
     for name, ct, lent in [(each["name"], each["c-type"], "lent" in each) for each in structs if not each.get("value")]:
         skip.add(name)
         keyword, tag = bhand.tag_of(conv, ct)
-        base = {"name": name, "ownership": "borrowed" if lent else "rec_alloc", "rawType": ptr_t, "noAggregate": f_b,
+        base = {"name": name, "ownership": "borrowed" if lent else "allocated", "rawType": ptr_t, "noAggregate": f_b,
                 "cType": f"{ct} *", "unify": t_b, "_synthetic": t_b, **dict.fromkeys(("nullable", "_lent") * lent, t_b)}
-        names, c_tag = rec_tag_aliases(tag, conv, unit) if keyword == "*" else ([tag], None)
+        names, c_tag = tag_aliases(tag, conv, unit) if keyword == "*" else ([tag], None)
         for alt, tag_kw in [("|".join(map(re.escape, names)), keyword),
                             *([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])]:
-            extra_handles.append({**base, "pattern": bhand.pointer_to(conv, alt), "recTag": tag_kw})
+            extra_handles.append({**base, "pattern": bhand.pointer_to(conv, alt), "keyword": tag_kw})
     bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, skip, _compile_pat)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
         skip.add(it["name"])
         pat = it.get("handle-pattern", "(?!)")  # without one it's no type's class, and an override can name it
         _compile_pat(pat, it["name"])
-        extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
+        extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "allocated", "rawType": ptr_t,
                               "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
                               "unify": t_b, "_synthetic": t_b, "_sink": t_b})
     handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
@@ -118,7 +118,7 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
         if whole := enum_scalar(found, conv, unit):
             return format_c_abi(found.raw, found.c_tag, ""), whole
         known = conv.type_maps.get(found.raw)
-        check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "valueRecord" in known,
+        check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "struct" in known,
                    f"{what}: unbindable {place}")
         return found.raw, known["to"]
 

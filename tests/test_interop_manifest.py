@@ -694,7 +694,7 @@ class WhatHeadersSay(unittest.TestCase):
 
 
 class Records(unittest.TestCase):
-    """What the reader gives for the fields of a record: each one, with the type that C has for it."""
+    """What the reader gives for the fields of a struct: each one, with the type that C has for it."""
 
     def fields(self, body: str, before: str = "") -> list[tuple]:
         unit = read_text(f"{before}\nstruct all {{ {body} }};\n", ["all"])[0]

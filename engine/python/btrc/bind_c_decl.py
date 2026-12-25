@@ -22,7 +22,7 @@ class Unreadable(Exception):
 
 @dataclass
 class Base:
-    """The type that a declaration starts with. `made` is the record or enum whose body it has."""
+    """The type that a declaration starts with. `made` is the struct or enum whose body it has."""
 
     words: list[str] = field(default_factory=list)
     const: bool = False
@@ -430,7 +430,7 @@ class Grammar:
             mid_const=bool(middle))
 
     def _type_of_function(self, base: Base, named: Named, shape: list[tuple], dims: tuple) -> RawTypeRef:
-        """The type of a pointer to a function, or of what isn't that, a number, a record or a pointer to one. No
+        """The type of a pointer to a function, or of what isn't that, a number, a struct or a pointer to one. No
         binding can use the last ones: they have no `fn_ptr`, and no name of a type."""
         text, fn = self.text(base.at, named.at), None
         if len(shape) > 1 and shape[0][0] in self.pointers and shape[1][0] == "(" and all(

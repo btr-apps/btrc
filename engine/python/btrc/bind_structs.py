@@ -14,7 +14,7 @@ from functools import partial, reduce
 from .bind_com import find_method
 from .bind_report import check_bind, zero_literal
 from .bind_rules import enum_scalar, fields_of, format_c_abi, function_named, resolve_alias, safe_ident
-from .bind_valrec import buffer_elem, named_handle
+from .bind_values import buffer_elem, named_handle
 from .conventions import ANON_TAG, RawParam, RawTypeRef, RawUnit
 
 # What a manifest may say of a parameter whose struct comes from the header.
@@ -359,7 +359,8 @@ class ClassWriter:
         elif goes := self.pointer(ref, kind, count):
             self.kept.append(write("kept", type=goes["type"]))
             if goes["given"]:
-                null = self.surf.part("cb", "recNullPtr" if goes["raw"] == self.module("rawPtr") else "recNullScalar")
+                null = self.surf.part(
+                    "cb", "nullPointerCheck" if goes["raw"] == self.module("rawPtr") else "nullNumberCheck")
                 goes["given"] = write("given", none=null, **{key: goes[key] for key in ("type", "raw")})
             self.members.append(write("pointer", **goes))
             if count:
