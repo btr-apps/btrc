@@ -49,7 +49,7 @@ public class UploadRing extends TransientMemory {
 	/// How many bytes one frame can upload, so that no frame gets long: more can't wait to be submitted.
 	public const i64 perFrameBudgetBytes;
 	/// The mapped GPU buffer that the ring is.
-	public const GPUBuffer buffer;
+	@closes public const GPUBuffer buffer;
 	const GPUQueue queue;
 	const i64 rowAlignment;
 	// What was taken and that the GPU may still read, the oldest first. The first run has the number `firstRun`, and each
@@ -79,6 +79,10 @@ public class UploadRing extends TransientMemory {
 		self.rowAlignment = uploadRowAlignment(device);
 		self.runs = Deque<UploadRun>(MAX_RUNS);
 		self.buffer = device.createBuffer(capacityBytes, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload ring");
+	}
+
+	~UploadRing() {
+		self.buffer.close();
 	}
 
 	/// Takes `size` bytes at a multiple of `align`, a power of two, for the commands that `enc` records, to write into bit by
@@ -200,7 +204,7 @@ public class UploadRing extends TransientMemory {
 	/// Copies `src` through the ring to `dst` at `dstOffset`, recording the GPU's part in `enc`. The offset and
 	/// the length must be multiples of 4.
 	/// Returns false when the frame's budget or the ring is used up: try again in a later frame.
-	public bool uploadToBuffer(GPUCommandEncoder enc, GPUBuffer dst, i64 dstOffset, MemoryRange<u8> src) {
+	public bool uploadToBuffer(GPUCommandEncoder enc, GPUBuffer dst, i64 dstOffset, const MemoryRange<u8> src) {
 		if (((dstOffset | src.length) & 3) != 0) {
 			throw InvalidArgumentError("upload offset and length must be multiples of 4");
 		}
@@ -215,7 +219,7 @@ public class UploadRing extends TransientMemory {
 
 	/// Copies `pixels`, whose rows have no padding, through the ring to a rectangle of one mip level and layer of
 	/// `dst`, recording the GPU's part in `enc`. Returns false when the frame's budget or the ring is used up.
-	public bool uploadToTexture(GPUCommandEncoder enc, GPUTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height, MemoryRange<u8> pixels) {
+	public bool uploadToTexture(GPUCommandEncoder enc, GPUTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height, const MemoryRange<u8> pixels) {
 		i64 rowBytes = bytesPerPixel(dst.format) * i64(width);
 		if (pixels.length != rowBytes * i64(height)) {
 			throw InvalidArgumentError(f"texture upload of {width}x{height} texels needs {rowBytes * i64(height)} bytes, not {pixels.length}");
@@ -283,7 +287,7 @@ public struct UploadSlice {
 	}
 
 	/// Copies `src` to the byte `at` of this slice.
-	public void write(i64 at, MemoryRange<u8> src) {
+	public void write(i64 at, const MemoryRange<u8> src) {
 		self.requireOpen();
 		if (at < 0 || at > self.length - src.length) {
 			throw IndexError(at < 0 ? at : at + src.length, self.length);
@@ -292,7 +296,7 @@ public struct UploadSlice {
 	}
 
 	/// Copies `src` to the start of row `row`.
-	public void writeRow(i64 row, MemoryRange<u8> src) {
+	public void writeRow(i64 row, const MemoryRange<u8> src) {
 		self.write(row * self.rowPitch, src);
 	}
 

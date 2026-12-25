@@ -51,6 +51,28 @@ class ReadOnlyRanges(Case):
                     "Picture q = Picture(MemoryRange.allocate<u8>(4));", "q.clear();", "const Picture r = q;",
                     "Console.print(r.at(0));", "Console.print(a == b && b == a);", before=BEFORE, corpus="Gallery")
 
+    def test_an_interface_keeps_a_borrowed_result_read_only(self):
+        self.prints(["2"], *RANGE, "IIterable<f32> items = b;", "Console.print(items.get(0));",
+                    before="", corpus="Gallery")
+        source = """interface ISource<T> { T first(); }
+interface IRows extends ISource<MemoryRange<u8>> { }
+struct Rows implements IRows {
+    public Vector<u8> bytes;
+    @writes public void clear() { self.bytes[0] = 0; }
+    public MemoryRange<u8> first() { return self.bytes.memoryRange(); }
+}
+"""
+        for target in ("ISource<MemoryRange<u8>>", "IRows"):
+            with self.subTest(target):
+                before = source + f"""void write(const Rows rows) {{
+    {target} items = rows;
+    items.first().fill(1);
+}}
+"""
+                result = self.program(('Console.print("1");',), before, "Gallery", {}).build()
+                self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
+                self.assertIn(f"error E0103: expected {target}, found const Rows", result.diagnostics[0])
+
     def test_a_copy_of_a_read_only_range_can_be_written(self):
         self.prints(["2", "9"], *RANGE, "MemoryRange<f32> c = b.clone();", "c[0] = 9.0;", "Console.print(b[0]);",
                     "Console.print(c[0]);", before=BEFORE, corpus="Gallery")
@@ -65,7 +87,8 @@ class ReadOnlyRanges(Case):
 
     def test_a_list_literal_has_the_element_type_that_is_expected(self):
         self.prints(["8", "7", "8"], *RANGE, "Console.print(count([Square(), Square()]));",
-                    "Vector<IShape> some = [Square(), Triangle()];", "Console.print(count(some));",
+                    "IShape triangle = Triangle();", "Vector<IShape> some = [triangle, Square()];",
+                    "Console.print(count(some));",
                     "Console.print(total([a, b]));", before=BEFORE, corpus="Gallery")
 
     def test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked(self):
@@ -120,18 +143,18 @@ MemoryRange<f32>? nothing() { return null; }
             ("void f() { Function<void(const MemoryRange<f32>)> g = takes; }", given))
         for function, code in functions:
             with self.subTest(function):
-                result = self.program(("Console.print(1);",), BEFORE + function + "\n", "Gallery", {}).build()
+                result = self.program(('Console.print("1");',), BEFORE + function + "\n", "Gallery", {}).build()
                 self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], [code])
 
     def test_a_method_that_writes_says_so(self):
         for body in ("self.bytes.fill(0);", "self.clear();"):
             with self.subTest(body):
                 before = BEFORE.replace("    public u8 at(", f"    public void other() {{ {body} }}\n    public u8 at(")
-                result = self.program(("Console.print(1);",), before, "Gallery", {}).build()
+                result = self.program(('Console.print("1");',), before, "Gallery", {}).build()
                 self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
 
     def test_const_goes_on_types_that_have_a_method_that_writes(self):
-        result = self.program(("Console.print(1);",), "void f(const i64 n) { }\n", "Gallery", {}).build()
+        result = self.program(('Console.print("1");',), "void f(const i64 n) { }\n", "Gallery", {}).build()
         self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0102"], result.diagnostics)
 
 

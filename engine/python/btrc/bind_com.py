@@ -142,7 +142,7 @@ def _struct_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
     if "fn-c-type" in call:
         ref = cls._resolve_alias(parse_variadic_types([call["fn-c-type"]], cls.conv)[0].type)
     record, values, fields = br.format_c_abi(ref.base, ref.c_tag, ""), call.get("values", {}), _fields_of(cls, ref)
-    check_bind(not fields, f"'{call['fn']}' of '{call['symbol']}' is in no struct '{record}' that the headers show")
+    check_bind(not fields, f"'{call['fn']}' of '{call['symbol']}' is in no structure '{record}' that the headers show")
     check_bind(points.pointers != 1 or not points.is_const, f"C can write to '{param}' of '{call['symbol']}'")
     for each in filter(None, (field, own, *values)):
         check_bind(each not in fields, f"'{record}' has no field '{each}'")
@@ -211,10 +211,10 @@ def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
     param, _, field = str(call.get("fn", "")).partition(".")
     owner, _, own = str(ctx).partition(".")
     check_bind(bool(own) and (owner != param or not field),
-               f"callback '{name}' call '{sym}': 'ctx' is no field of the struct that has 'fn'")
+               f"callback '{name}' call '{sym}': 'ctx' is no field of the structure that has 'fn'")
     check_bind(not param or not (ctx or fn_only), f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
     check_bind(not isinstance(call.get("values", {}), dict) or not field and "values" in call,
-               f"callback '{name}' call '{sym}': 'values' are for the other fields of a struct that 'fn' names")
+               f"callback '{name}' call '{sym}': 'values' are for the other fields of a structure that 'fn' names")
     bparams.check_c_helper(sym, f"callback '{name}' call", cls.unit)
     out = call.get("name", sym)
     check_bind(not bparams.is_id(out) or out in cls.reserved or out in cls.used_fns,

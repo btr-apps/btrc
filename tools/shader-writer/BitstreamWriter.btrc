@@ -274,7 +274,7 @@ class BitstreamWriter {
 
 /// The MD5 digest of `data`: `rfc` pads it as RFC 1321 says, and `framed` has the number of its bits before the last block and
 /// after it, as a container of Direct3D wants it.
-MemoryRange<u8> digestOf(MemoryRange<u8> data, string mode) {
+MemoryRange<u8> digestOf(const MemoryRange<u8> data, string mode) {
 	MD5 digest = MD5();
 	if (mode == "rfc") {
 		digest.update(data);

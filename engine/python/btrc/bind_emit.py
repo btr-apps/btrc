@@ -333,7 +333,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         blocks.append(surf.main("choice_set").format(name=ename, underlying=under, variants=vlines))
     blocks.extend(emit_const(surf, "" if unit.declared and c.kind == "cstr" else mod.reader, c, mod.handles)
                   for c in mod.consts)
-    struct_types = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("struct"))
+    struct_types = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("value"))
     blocks.extend(emit_func(surf, fn, mod.handles, float_types, type_ranges, struct_types, unit if mod.load else None)
                   for fn in mod.functions)
     for entry, of in mod.tables:

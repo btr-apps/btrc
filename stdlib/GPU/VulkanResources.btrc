@@ -55,7 +55,7 @@ class VkBufferEntry {
 	}
 
 	/// Copies `src` into the buffer from `at` on.
-	void write(i64 at, MemoryRange<u8> src) {
+	void write(i64 at, const MemoryRange<u8> src) {
 		requireByteRange(at, src.length, self.alignedByteLength);
 		self.mapped.writeBytesAt(self.place.offset + at, src);
 	}

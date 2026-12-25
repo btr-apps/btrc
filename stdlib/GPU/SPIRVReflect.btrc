@@ -111,7 +111,7 @@ struct SPIRVInstruction {
 	const u32 op;
 	const i64 length;
 
-	SPIRVInstruction(MemoryRange<u8> code, i64 at) {
+	SPIRVInstruction(const MemoryRange<u8> code, i64 at) {
 		u32 head = Bytes.readU32LE(code, at);
 		self.code = code;
 		self.at = at;
@@ -169,7 +169,7 @@ class SPIRVInterface {
 	///
 	/// Its push constant block becomes a read-only storage buffer at `pushSlot`. All stages of a Vulkan pipeline
 	/// share the bytes of `vkCmdPushConstants`, while each stage has buffers of its own.
-	MemoryRange<u8> placeInSet(MemoryRange<u8> code, u32 number) {
+	MemoryRange<u8> placeInSet(const MemoryRange<u8> code, u32 number) {
 		// For each variable a binding, a descriptor set and `NonWritable`, which are 4, 4 and 3 words.
 		i32? slot = self.pushSlot;
 		i64 added = slot == null ? 0 : self.pushVariables.length * 44;
@@ -407,7 +407,7 @@ class SPIRVIds {
 	}
 
 	/// What the shader takes a texture of image type `type` for.
-	ShaderTextureShape shape(MemoryRange<u8> code, i64 type, string entryPoint) {
+	ShaderTextureShape shape(const MemoryRange<u8> code, i64 type, string entryPoint) {
 		SPIRVInstruction image = SPIRVInstruction(code, self.facts[type].image);
 		u32 dimension = image[3];
 		bool layered = image[5] != 0;
@@ -511,7 +511,7 @@ GPUFormat? spirvFormat(u32 code) {
 }
 
 /// The literal string at the start of `words`, which a zero ends.
-string readSPIRVString(MemoryRange<u8> words) {
+string readSPIRVString(const MemoryRange<u8> words) {
 	i64 length = 0;
 	while (length < words.length && words[length] != 0) {
 		length += 1;
@@ -546,7 +546,7 @@ void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
 ///
 /// A module can hold many entry points, and before SPIR-V 1.4 none of them lists its resources, so this
 /// follows the code of each function that the entry point reaches.
-SPIRVInterface reflectSPIRV(MemoryRange<u8> code, string entryPoint) {
+SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 	i64 headerBytes = Bytes.sizeOf<SPIRVHeader>();
 	SPIRVHeader header = code.length < headerBytes ? SPIRVHeader(magic = 0) : code.read<SPIRVHeader>();
 	if (header.magic != SPIRV_MAGIC || (code.length & 3) != 0) {

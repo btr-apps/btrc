@@ -29,7 +29,7 @@ import Library.System.File;
 
 /// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
 void check(ICertificateVerifier verifier, Vector<string> arguments) {
-	Vector<MemoryRange<u8>> chain = Vector<MemoryRange<u8>>();
+	Vector<const MemoryRange<u8>> chain = [];
 	for block in ASN1.decodePEMBlocks(File.readText(arguments[2])) {
 		chain.push(block.der);
 	}

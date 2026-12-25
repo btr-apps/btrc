@@ -3,6 +3,10 @@ that a manifest adds because no header says them."""
 
 from __future__ import annotations
 
+import os
+from unittest import mock
+
+from native_sdks import _script
 from test_interop_safety import Interop
 
 PLAIN = """
@@ -141,6 +145,24 @@ realtime = true
 calls = [{ name = "run", symbol = "ld_run", fn = "render", ctx = "context" }]
 """
 
+UNALIGNED = """
+#include <stdint.h>
+#include <string.h>
+typedef struct Odd { int64_t big; struct Odd *next; const char *name; double part; int16_t small; } Odd;
+static unsigned char odd_room[64];
+static inline Odd *odd_take(void) {
+	unsigned char *at = odd_room + ((uintptr_t)odd_room % 2 ? 2 : 1);
+	Odd made = { 7, (Odd *)(void *)at, "odd", 0.5, -3 };
+	memcpy(at, &made, sizeof made);
+	return (Odd *)(void *)at;
+}
+static inline double odd_sum(const Odd *odd) {
+	Odd given;
+	memcpy(&given, (const void *)odd, sizeof given);
+	return (double)given.big + given.part + given.small;
+}
+"""
+
 PLACES = """
 #include <stdint.h>
 typedef struct Node Node;
@@ -229,7 +251,8 @@ class StructsOfAHeader(Interop):
             '\t\tConsole.print("too many");\n\t}\n'
             "\tLkOpenInfo many = LkOpenInfo(2);\n\tmany[0].whole = 10;\n"
             "\tmany[1].clears[1].color.f = [f32(0.0), 0.0, 2.0, 0.0];\n"
-            "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n\tmany[1].code.pWords = words;\n"
+            "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n"
+            "\tconst MemoryRange<u8> given = words;\n\tmany[1].code.pWords = given;\n"
             '\tConsole.print(f"{lk_total(many)}");\n\tmany.length = 1;\n\tConsole.print(f"{lk_total(many)}");\n'
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
@@ -266,6 +289,19 @@ class StructsOfAHeader(Interop):
             "typedef struct Node { int number; } *NodeRef;\nstatic struct Node only = { 5 };\n"
             "static inline NodeRef node_open(void) { return &only; }\n",
             "void main() {\n\tNodeHandle? node = node_open();\n\tNodeView view = node;\n}\n")
+
+    def test_a_struct_can_be_at_any_address(self):
+        """C can lend a struct where its own code couldn't read one: Wine's `getaddrinfo` does. The program ends at the
+        first address that isn't aligned for what C reads there."""
+        strict = _script(self.folder / "strict", ["cc", "-fsanitize=alignment", "-fno-sanitize-recover=alignment"])
+        with mock.patch.dict(os.environ, {"BTRC_CC": strict}):
+            self.prints(
+                ["7 0.5 -3 odd 7", "4.5", "1000.25"], 'symbols = ["odd_take", "odd_sum"]\n', UNALIGNED,
+                "void main() {\n\tOddView? taken = odd_take();\n\tif (taken == null) {\n\t\treturn;\n\t}\n"
+                "\tOddView odd = taken;\n\tOddView next = odd.next || odd;\n"
+                '\tConsole.print(f"{odd.big} {odd.part} {odd.small} {odd.name || "none"} {next.big}");\n'
+                "\tConsole.print(odd_sum(odd));\n\todd.big = 1000;\n\todd.part = 0.75;\n\todd.small = -1;\n"
+                "\tConsole.print(odd_sum(odd) + 0.5);\n}\n")
 
     def test_what_a_manifest_adds_to_a_field(self):
         """`memory` gives a field in place, `handle` the object that a `void *` goes to, and a function that takes one

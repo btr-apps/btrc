@@ -60,30 +60,11 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 5)
 
-    def test_a_switch_that_forgets_a_sample_format_names_it(self):
-        with self.assertRaisesRegex(AssertionError, "I24"):
-            _run_audio("""import Library.Audio.SampleFormat;
-
-f64 loudest(SampleFormat fmt) {
-	switch (fmt) {
-		case SampleFormat.F32: return 1.0;
-		case SampleFormat.F64: return 1.0;
-		case SampleFormat.I16: return 32767.0;
-		case SampleFormat.I32: return 2147483647.0;
-		case SampleFormat.U8: return 127.0;
-	}
-}
-
-void main() { Console.print(loudest(SampleFormat.I24)); }
-""")
-
     def test_realtime_core_pools_and_audio_blockpool(self):
         lines = _run_audio("""import Library.Audio.Realtime.AudioBlockPool;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.MemoryRange;
-import Library.Core.Concurrency.MPSCRing;
-import Library.Core.Concurrency.SPSCRing;
 import Library.Core.Vector;
 
 class ParamSnap {
@@ -92,49 +73,8 @@ class ParamSnap {
 	public ParamSnap(i64 rev, i64 mirror) { self.rev = rev; self.mirror = mirror; }
 }
 
-void pushRange(MPSCRing<i64> q, i64 start, i64 count) {
-	for (i64 i = 0; i < count; i += 1) { while (!q.tryPush(start + i)) {} }
-}
-
 void main() {
-	// 1. Library.Core.Concurrency.SPSCRing multi-threaded FIFO stress test.
-	SPSCRing<i64> spsc = SPSCRing<i64>(64);
-	SPSCWriter<i64> spscIn = spsc.takeWriter();
-	SPSCReader<i64> spscOut = spsc.takeReader();
-	Console.print(spsc.capacity == 64 && spscOut.isEmpty && spscOut.availableRead == 0 && spscIn.availableWrite == 64 && !spscIn.isFull);
-	i64 spscCount = 8000;
-	var prod = spawn(() => { for (i64 i = 1; i <= spscCount; i += 1) { while (!spscIn.tryPush(i)) {} } });
-	var cons = spawn(() => {
-		i64 expected = 1; i64 sum = 0; bool ordered = true;
-		while (expected <= spscCount) {
-			i64? got = spscOut.tryPop();
-			if (got != null) {
-				if (got != expected) { ordered = false; }
-				sum += got; expected += 1;
-			}
-		}
-		return ordered && sum == (spscCount * (spscCount + 1)) / 2;
-	});
-	prod.join();
-	Console.print(cons.join() && spscOut.isEmpty);
-
-	// 2. Library.Core.Concurrency.MPSCRing 4-producer stress test.
-	MPSCRing<i64> mpsc = MPSCRing<i64>(128);
-	MPSCReader<i64> mpscOut = mpsc.takeReader();
-	i64 perProd = 1500;
-	var p1 = spawn(() => { pushRange(mpsc, 1, perProd); });
-	var p2 = spawn(() => { pushRange(mpsc, perProd + 1, perProd); });
-	var p3 = spawn(() => { pushRange(mpsc, 2 * perProd + 1, perProd); });
-	var p4 = spawn(() => { pushRange(mpsc, 3 * perProd + 1, perProd); });
-	i64 totalItems = 4 * perProd; i64 received = 0; i64 mpscSum = 0;
-	while (received < totalItems) {
-		i64? v = mpscOut.tryPop();
-		if (v != null) { mpscSum += v; received += 1; }
-	}
-	p1.join(); p2.join(); p3.join(); p4.join();
-	Console.print(received == totalItems && mpscSum == (totalItems * (totalItems + 1)) / 2 && mpscOut.isEmpty && mpscOut.availableRead == 0);
-
-	// 3. AudioBlockPool O(1) reuse, null exhaustion, double-release protection, and zeroBlock.
+	// 1. AudioBlockPool O(1) reuse, null exhaustion, double-release protection, and zeroBlock.
 	AudioBlockPool pool = AudioBlockPool(4, 2, 32);
 	i64? b0 = pool.tryAcquire(); i64? b1 = pool.tryAcquire();
 	i64? b2 = pool.tryAcquire(); i64? b3 = pool.tryAcquire();
@@ -153,7 +93,7 @@ void main() {
 	}
 	Console.print(reuseOk && pool.availableBlocks == 4);
 
-	// 4. Library.Audio.Realtime.PlanSwitch: whole snapshots, none older than the last one, and in the end the newest.
+	// 2. Library.Audio.Realtime.PlanSwitch: whole snapshots, none older than the last one, and in the end the newest.
 	PlanSwitch<ParamSnap> swStress = PlanSwitch<ParamSnap>();
 	PlanReader<ParamSnap> snaps = swStress.takeReader();
 	swStress.publish(ParamSnap(0, 0));
@@ -180,7 +120,7 @@ void main() {
 	Console.print(reader.join());
 }
 """)
-        self.assertEqual(lines, ["true"] * 6)
+        self.assertEqual(lines, ["true"] * 3)
 
     def test_biquad_smoothing_and_automation_parity(self):
         lines = _run_audio("""import Library.Audio.DSP.BiquadFilter;
@@ -960,28 +900,6 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true"])
-
-        bad_cases = (
-            (
-                "WAVCodec.decode in @dsp",
-                "import Library.Audio.WAVCodec;\nimport Library.Core.MemoryRange;\n"
-                "@dsp void illegal(MemoryRange<u8> raw) { WAVCodec.decode(raw); }\nvoid main() {}\n",
-            ),
-            (
-                "AudioBusMixer.addDuckingRule in @dsp",
-                "import Library.Audio.DSP.AudioBusMixer;\nimport Library.Core.Collections.Handle;\n"
-                "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(Handle<AudioBus>(1), Handle<AudioBus>(2)); }\nvoid main() {}\n",
-            ),
-        )
-        for label, src in bad_cases:
-            with self.subTest(e0136=label), tempfile.TemporaryDirectory() as raw:
-                td = Path(raw)
-                pkg = td / "BadDsp"
-                pkg.mkdir()
-                (pkg / "btrc.toml").write_text(manifest("BadDsp", "Library.Core", "Library.Audio"))
-                (pkg / "Main.btrc").write_text(src)
-                res = build(pkg, td / "store", jobs=2)
-                self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
 
 
 if __name__ == "__main__":

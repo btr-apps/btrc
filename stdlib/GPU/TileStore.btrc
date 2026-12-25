@@ -48,12 +48,12 @@ enum TileCommit : u8 { Done = 0, Refused = 1, Later = 2 }
 /// If the commands are dropped or the queue refuses them, their tiles aren't in the store.
 public class TileStore extends TransientMemory {
 	/// The array texture to bind for drawing, with one layer for each slot of a stage.
-	public const GPUTexture texture;
+	@closes public const GPUTexture texture;
 	/// The number of tiles that fit in each stage.
 	public const i32 slotCount;
 	const TileShape shape;
 	TileSlots slots;
-	TileQueue requests;
+	@closes TileQueue requests;
 	// The tiles that couldn't be made.
 	FlatIntMap failed;
 	// What a frame can upload, and the bytes of the uploads that weren't submitted yet.
@@ -111,10 +111,16 @@ public class TileStore extends TransientMemory {
 		self.shape = shape;
 		self.slots = slots;
 		// Upload memory for what the GPU can be reading, besides what workers write at the same time.
-		self.requests = TileQueue(slots, device, shape, (frameUploadBytes * framesInFlight + whole - 1) / whole, maxRequests, group, lane);
+		TileQueue requests = TileQueue(slots, device, shape, (frameUploadBytes * framesInFlight + whole - 1) / whole, maxRequests, group, lane);
 		self.failed = failed;
 		self.frameBudget = frameUploadBytes;
-		self.texture = device.createTextureWithDesc(GPUTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, i32(TILE_STAGES), slotCount, 1, "tiles"));
+		try {
+			self.texture = device.createTextureWithDesc(GPUTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, i32(TILE_STAGES), slotCount, 1, "tiles"));
+		} catch (IError e) {
+			requests.close();
+			throw e;
+		}
+		self.requests = requests;
 	}
 
 	/// The number of bytes that a tile has at `mipLevel`, without padding.
@@ -227,7 +233,7 @@ public class TileStore extends TransientMemory {
 	/// Puts a tile into a slot whose `pixels` are there already, and records its upload in `enc`, outside any pass. The rows
 	/// have no padding. Returns false if the tile is there in this stage or a finer one, or if this frame or this view has
 	/// no room for it.
-	public bool put(GPUCommandEncoder enc, TileKey key, TileLODState lod, MemoryRange<u8> pixels) {
+	public bool put(GPUCommandEncoder enc, TileKey key, TileLODState lod, const MemoryRange<u8> pixels) {
 		self.requireOwn();
 		i32 mip = tileMipLevel(lod);
 		if (lod == TileLODState.Empty || pixels.length != self.tileBytes(mip)) {
@@ -329,9 +335,9 @@ public class TileStore extends TransientMemory {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			self.clear();
-			self.texture.close();
-			self.requests.uploads.close();
 		}
+		self.texture.close();
+		self.requests.close();
 	}
 
 	~TileStore() {

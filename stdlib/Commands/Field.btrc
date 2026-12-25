@@ -31,13 +31,13 @@ public abstract class Field<T> implements IValue<T> {
 	/// The commands keep this object, so it can't keep them.
 	@weak Commands? commands;
 	const State<T> state;
-	const Function<T()>? read;
-	const Function<void(T)>? write;
+	const @ui Function<T()>? read;
+	const @ui Function<void(T)>? write;
 	/// The run of a command that has kept the old value already.
 	i64 recordedIn = -1;
 
 	/// `command` has one parameter, `value`. It can run only while `isEnabled` gives true.
-	Field(Commands commands, Command command, T initial, Function<T()>? read, Function<void(T)>? write, Function<bool()>? isEnabled = null) {
+	Field(Commands commands, Command command, T initial, @ui Function<T()>? read, @ui Function<void(T)>? write, @ui Function<bool()>? isEnabled = null) {
 		if ((read == null) != (write == null)) {
 			throw InvalidArgumentError(f"the field '{command.name}' needs both 'read' and 'write', or neither");
 		}
@@ -70,11 +70,11 @@ public abstract class Field<T> implements IValue<T> {
 
 	/// The value. Setting it outside a command throws `StateError`.
 	public T value { get {
-		Function<T()>? read = self.read;
+		@ui Function<T()>? read = self.read;
 		return read != null ? read() : self.state.value;
 	} set {
 		T next = self.accepted(value);
-		Function<void(T)>? write = self.write;
+		@ui Function<void(T)>? write = self.write;
 		if (write != null) {
 			write(next);
 			return;
@@ -85,7 +85,7 @@ public abstract class Field<T> implements IValue<T> {
 
 	/// The value, without running a binding again when it changes.
 	public T peek() {
-		Function<T()>? read = self.read;
+		@ui Function<T()>? read = self.read;
 		return read != null ? read() : self.state.peek();
 	}
 
@@ -155,7 +155,7 @@ public abstract class Field<T> implements IValue<T> {
 
 /// A field that is on or off. `commands.flag` makes one.
 public class Flag extends Field<bool> {
-	Flag(Commands commands, Command command, bool initial, Function<bool()>? read, Function<void(bool)>? write, Function<bool()>? isEnabled) {
+	Flag(Commands commands, Command command, bool initial, @ui Function<bool()>? read, @ui Function<void(bool)>? write, @ui Function<bool()>? isEnabled) {
 		super(commands, command, initial, read, write, isEnabled);
 	}
 
@@ -174,7 +174,7 @@ public class Flag extends Field<bool> {
 
 /// A field with text in it. `commands.text` makes one.
 public class Text extends Field<string> {
-	public Text(Commands commands, string name, string label, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
+	public Text(Commands commands, string name, string label, string initial = "", @ui Function<string()>? read = null, @ui Function<void(string)>? write = null) {
 		super(commands, Command(name, label, parameters = [CommandParameter("value")]), initial, read, write);
 	}
 

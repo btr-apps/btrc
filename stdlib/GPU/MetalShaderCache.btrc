@@ -66,7 +66,7 @@ class MetalShaderCache {
 	}
 
 	/// Loads a precompiled `.metallib` binary archive via a private `0o700` temp directory, once for the same bytes.
-	MTLObject loadBinaryLibrary(MTLObject dev, MemoryRange<u8> binaryBytes) {
+	MTLObject loadBinaryLibrary(MTLObject dev, const MemoryRange<u8> binaryBytes) {
 		if (binaryBytes.isEmpty) {
 			throw InvalidArgumentError("Metal binary library payload must not be empty");
 		}
@@ -132,7 +132,7 @@ class MetalShaderCache {
 		if (src != null) {
 			return self.lookupInLibrary(self.compileSourceLibrary(dev, src), entryPoint, constants);
 		}
-		MemoryRange<u8>? bin = shader.binaryBytes;
+		const MemoryRange<u8>? bin = shader.binaryBytes;
 		if (bin != null) {
 			return self.lookupInLibrary(self.loadBinaryLibrary(dev, bin), entryPoint, constants);
 		}

@@ -266,22 +266,29 @@ class LateCallbacks(Interop):
 
     HOLDER = "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
 
-    def holds(self, program: str) -> build.Result:
+    def holds(self, program: str, thread: str = "realtime = true") -> build.Result:
         """Builds a program that keeps a callback for realtime code, and a handle, in a Box."""
         return self.package(
-            'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
+            'symbols = ["box_close", "box_open", "fire"]\n' + TICK + thread + "\n" + self.CALL,
             LATE + BOX.replace("#include <stdint.h>\n", ""), self.HOLDER + program)
 
-    def let_go(self, field: str, effect: str) -> str:
+    def let_go(self, field: str, effect: str, *thread: str) -> str:
         return "\n".join(self.holds(
-            f"{effect} void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n").diagnostics)
+            f"{effect} void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n", *thread).diagnostics)
 
     def test_realtime_code_lets_go_of_what_other_code_ends(self):
         for field in ("tick", "handle"):
             self.assertEqual("", self.let_go(field, "@realtime"))
 
-    def test_code_that_never_blocks_cannot_let_go_of_a_callback(self):
-        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", self.let_go("tick", "@ui"))
+    def test_code_that_never_blocks_lets_go_of_a_callback_only_on_its_thread(self):
+        """The end waits for a call that is on another thread. If C calls only on this one, there is none."""
+        for thread in ("realtime = true", 'thread = "worker"'):
+            with self.subTest(thread):
+                self.assertIn("'drop' forbids 'blocks', reached 'blocks:threadWait' via drop > ",
+                              self.let_go("tick", "@ui", thread))
+        for thread in ("ui", "caller"):
+            with self.subTest(thread):
+                self.assertEqual("", self.let_go("tick", "@ui", f'thread = "{thread}"'))
 
     @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
     def test_code_that_never_blocks_cannot_let_go_of_a_handle(self):
@@ -479,7 +486,7 @@ class CallbacksInStructs(Interop):
         for old, new, message in (
                 ('"value.own"', '"value.version"', "'version' of 'struct entry' has no room for the callback's own value"),
                 ('"value.own"', '"value.mine"', "'struct entry' has no field 'mine'"),
-                ('"value.own"', '"size.own"', "'ctx' is no field of the struct that has 'fn'"),
+                ('"value.own"', '"size.own"', "'ctx' is no field of the structure that has 'fn'"),
                 ("version = 3", "own = 3", "'own' of 'struct entry' has no room for the callback's own value")):
             with self.subTest(new=new):
                 self.refuses(message, manifest.replace(old, new), header)

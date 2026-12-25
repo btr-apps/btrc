@@ -8,7 +8,7 @@ import Library.UI.View.View;
 class NodeMenu {
 	/// What a menu on `node` shows when it opens now. The items around `node` are selected before `shown` is asked, so its
 	/// commands act on them.
-	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, Function<Vector<Command>()> shown) {
+	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, @ui Function<Vector<Command>()> shown) {
 		if (!host.isInteractable(node)) {
 			return [];
 		}
@@ -27,7 +27,7 @@ class NodeMenu {
 		bool isNew = false;
 		Handle<View> at = node;
 		while (host.tree.isValid(at)) {
-			Function<bool()>? select = host.handlers[at].selectItem;
+			@ui Function<bool()>? select = host.handlers[at].selectItem;
 			if (select != null && select()) {
 				isNew = true;
 			}

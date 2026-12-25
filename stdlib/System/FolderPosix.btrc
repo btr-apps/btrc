@@ -241,7 +241,7 @@ class PosixTempFile {
 	private PosixFolder folder;
 	private string name;
 	private bool placed = false;
-	FileDescriptor file;
+	@closes FileDescriptor file;
 
 	PosixTempFile(PosixFolder folder, string name, @closes FileDescriptor file) {
 		self.folder = folder;

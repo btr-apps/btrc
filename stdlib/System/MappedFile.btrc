@@ -11,7 +11,7 @@ interface MappedMemory {
 	u8 readByteAt(i64 index);
 
 	/// Unmaps the bytes.
-	@noThrow void close();
+	@closes @noThrow void close();
 }
 
 /// A file that is open for reading as memory (`@closes`). An empty file works like any other.
@@ -20,12 +20,12 @@ interface MappedMemory {
 /// with the signal SIGBUS, which no code here can catch. Read such files with `File.readAt`. Windows doesn't let a mapped file be
 /// shortened.
 public class MappedFile {
-	private MappedMemory? memory;
+	@closes private MappedMemory? memory;
 	/// The length of the file in bytes when it was opened.
 	@range(min = 0) public const i64 length;
 	public bool isClosed { get; private set; } = false;
 
-	MappedFile(MappedMemory? memory, i64 length) {
+	MappedFile(@closes MappedMemory? memory, i64 length) {
 		self.memory = memory;
 		self.length = length >= 0 ? length : 0;
 	}
@@ -87,8 +87,8 @@ public class MappedFile {
 
 	/// Unmaps the file. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.isClosed = true;
 		self.memory?.close();
 		self.memory = null;
+		self.isClosed = true;
 	}
 }

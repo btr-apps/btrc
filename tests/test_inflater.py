@@ -26,7 +26,7 @@ import Library.System.File;
 
 /// Reads the whole stream, `step` bytes at a time.
 string readBy(MemoryRange<u8> packed, bool isZlib, i64 step, Vector<i64> cuts) {
-	Vector<MemoryRange<u8>> parts = [];
+	Vector<const MemoryRange<u8>> parts = [];
 	i64 from = 0;
 	for cut in cuts {
 		parts.push(packed.subrange(from, cut - from));

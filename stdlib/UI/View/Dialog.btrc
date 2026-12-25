@@ -29,7 +29,7 @@ View dialogView(View content) {
 	return UI.layers([raised(ControlKind.Dialog, MaterialKind.Sheet, content).align(LayoutAlign.Center)]);
 }
 
-View answerButton(string label, Ink background, Ink ink, Function<void()> choose) {
+View answerButton(string label, Ink background, Ink ink, @ui Function<void()> choose) {
 	return View(ControlKind.Button).background(background).color(ink).grow().with((host, node) => {
 		host.tree.setTitle(node, label);
 		host.onClick(node, (_node) => {
@@ -40,7 +40,7 @@ View answerButton(string label, Ink background, Ink ink, Function<void()> choose
 
 /// Asks in a dialog over the window whether `command` should run, and returns the dialog's node. The button with the command's
 /// label calls `run`. Both buttons take the dialog away.
-Handle<View> askBefore(ControlHost host, Command command, Function<void()> run) {
+Handle<View> askBefore(ControlHost host, Command command, @ui Function<void()> run) {
 	Handle<View> question = Handle();
 	View no = answerButton("Cancel", Ink.Elevated, Ink.TextPrimary, () => {
 		@weak(host)?.destroySubtree(question);

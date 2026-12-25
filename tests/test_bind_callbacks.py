@@ -434,7 +434,7 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(Path(out_file).read_text(), "ok")
 
     def test_windows_wide_text_and_wsa_status_emission(self):
-        """Verifies opt-in `wide_text` (`LPCWSTR` -> `MemoryRange<u16>` + NUL check) and `wsa`/`invalidWin`/`nullWin`."""
+        """Verifies opt-in `wide_text` (`LPCWSTR` -> `const MemoryRange<u16>` + NUL check) and `wsa`/`invalidWin`/`nullWin`."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
         surf = conventions.load_surface(lang)
@@ -468,15 +468,15 @@ class BindCallbackTests(unittest.TestCase):
         mod = clf.classify_all(["CreateFileW", "WinHttpOpen", "socket", "send"], [("winsock2.h", True), ("winhttp.h", True)])
         conventions.finalize_report(mod, convs["windows"], ovs)
         src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit, frozenset({"f32", "f64"}), tr)
-        self.assertIn("public WinHandle CreateFileW(MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
+        self.assertIn("public WinHandle CreateFileW(const MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
         self.assertIn("lpFileName[lpFileName.length - 1] != 0", src)
         self.assertIn("@externIsInvalidHandle(raw_res)", src)
-        self.assertIn("public WinHttpHandle WinHttpOpen(MemoryRange<u16>? agent, u32 access)", src)
+        self.assertIn("public WinHttpHandle WinHttpOpen(const MemoryRange<u16>? agent, u32 access)", src)
         self.assertIn("@externIsNull(raw_res)", src)
         self.assertIn("public Socket socket(i32 af, i32 type, i32 proto)", src)
         self.assertIn("raw_res == 18446744073709551615", src)
         self.assertIn("@externWsaError", src)
-        self.assertIn("public i32 send(Socket s, MemoryRange<u8> buf, i32 flags)", src)
+        self.assertIn("public i32 send(Socket s, const MemoryRange<u8> buf, i32 flags)", src)
         self.assertEqual(mod.link_flags, ["-lws2_32", "-lwinhttp"])
 
     def test_callback_hardening_and_lock_sensitivity(self):

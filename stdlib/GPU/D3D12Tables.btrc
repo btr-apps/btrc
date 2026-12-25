@@ -4,7 +4,9 @@
 import Library.GPU.BindingSets;
 import Library.GPU.D3D12Helpers;
 import Library.GPU.D3D12Resources;
+import Library.GPU.DXILReflect;
 import Library.GPU.RawD3D12;
+import Library.GPU.ResourceTable;
 
 // How many tables of one layout get room together.
 const i64 D3D12_TABLES_AT_ONCE = 8;
@@ -76,27 +78,34 @@ class D3D12ShaderHeap {
 
 /// The descriptor tables of one stage layout, either those for views or those for samplers.
 class D3D12TableSet {
-	// The binding number of each descriptor in a table, and one bit for each number.
-	Vector<i64> bindings;
-	u64 reads = 0;
+	// The registers in a table, in the order of its descriptors, with the binding number of each and one bit for each number.
+	const Vector<DXILBinding> registers;
+	const Vector<i64> bindings;
+	const u64 reads;
 	// The root parameter that points to the table.
-	u32 parameter = 0;
-	GPUSetTable table;
+	const u32 parameter;
+	const GPUSetTable table;
 	// Where each table begins in the heap, by its number in `table`.
-	Vector<i64> starts;
+	Vector<i64> starts = [];
 	i64 heapNumber = 0;
 
-	D3D12TableSet() {
-		self.bindings = Vector<i64>();
-		self.table = GPUSetTable(0);
-		self.starts = Vector<i64>();
+	D3D12TableSet(Vector<DXILBinding> registers, u32 parameter) {
+		Vector<i64> bindings = Vector<i64>(registers.length);
+		u64 reads = 0;
+		for b in registers {
+			i64 binding = bindingNumber(b.kind, b.slot);
+			bindings.push(binding);
+			reads |= bindingBit(binding);
+		}
+		self.registers = registers;
+		self.bindings = bindings;
+		self.reads = reads;
+		self.parameter = parameter;
+		self.table = GPUSetTable(bindings.length);
 	}
 
-	void addBinding(i64 binding) {
-		self.bindings.push(binding);
-		self.reads |= bindingBit(binding);
-		self.table = GPUSetTable(self.bindings.length);
-	}
+	/// How many descriptors a table has.
+	i64 length { get => self.registers.length; }
 
 	/// The number of the table with `key`, or null.
 	i64? find(D3D12ShaderHeap heap, Vector<u64> key) {
@@ -117,7 +126,7 @@ class D3D12TableSet {
 		}
 		for (i64 i = 0; i < D3D12_TABLES_AT_ONCE; i += 1) {
 			self.starts.push(heap.used);
-			heap.used += self.bindings.length;
+			heap.used += self.length;
 		}
 		return self.table.add(D3D12_TABLES_AT_ONCE);
 	}
