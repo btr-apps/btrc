@@ -142,10 +142,13 @@ public class BiquadProcessor extends AudioProcessorBase {
 	}
 
 	/// Biquad response shape. Like a parameter, a new one is taken up with the next block (`@dsp`).
-	@dsp public BiquadType kind { get => BiquadType.of(self.filterType.get()) || BiquadType.LowPass; set {
-		self.filterType.set(u8(value));
-		self.parameters.noteChange();
-	} }
+	@dsp public BiquadType kind {
+		get => BiquadType.of(self.filterType.get()) || BiquadType.LowPass;
+		set {
+			self.filterType.set(u8(value));
+			self.parameters.noteChange();
+		}
+	}
 
 	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return BiquadState(self.parameters, self.filterType, sampleRate);
@@ -447,9 +450,12 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 	}
 
 	/// Nonlinear transfer curve applied to input samples, from the next block on (`@dsp`).
-	@dsp public WaveshaperCurve curve { get => WaveshaperCurve.of(self.curveKind.get()) || WaveshaperCurve.SoftTanh; set {
-		self.curveKind.set(u8(value));
-	} }
+	@dsp public WaveshaperCurve curve {
+		get => WaveshaperCurve.of(self.curveKind.get()) || WaveshaperCurve.SoftTanh;
+		set {
+			self.curveKind.set(u8(value));
+		}
+	}
 
 	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return WaveshaperState(self.parameters, self.curveKind);

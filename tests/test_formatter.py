@@ -124,6 +124,30 @@ class FormatterTests(unittest.TestCase):
                 self.assertEqual(format_source(source, self.loaded), source)
                 self.assertEqual(format_source(source.replace(") public", " ) public"), self.loaded), source)
 
+    def test_an_accessor_with_a_block_or_a_comment_puts_each_one_on_a_line(self):
+        def wrapped(*lines):
+            return "\n".join(["class Row {", *(f"\t{line}" for line in lines), "}", ""])
+
+        written = ("public i64 a {", "\tget => self.b;", "\tset {", "\t\tself.b = value;", "\t}", "}")
+        for source, lines in (
+                ("public i64 a { get => self.b; set { self.b = value; } }", written),
+                ("public i64 a { get => self.b; set {\n\t\tself.b = value;\n\t} }", written),
+                ("\n".join(written), written),
+                ("public i64 a { get => self.b; private set {} }", (
+                    "public i64 a {", "\tget => self.b;", "\tprivate set {}", "}")),
+                ("public i64 a { get { return 1; } }", ("public i64 a {", "\tget {", "\t\treturn 1;", "\t}", "}")),
+                ("public override i64 a { get { return 1; } set { self.b = value; } }", (
+                    "public override i64 a {", "\tget {", "\t\treturn 1;", "\t}", *written[2:])),
+                ("public i64 a { get;\n/// Only this class sets it.\nprivate set; } = 5;", (
+                    "public i64 a {", "\tget;", "\t/// Only this class sets it.", "\tprivate set;", "} = 5;")),
+                ("public i64 a { get; // now\nset; }", ("public i64 a {", "\tget; // now", "\tset;", "}"))):
+            with self.subTest(source=source):
+                self.assertEqual(self.formatted(f"class Row {{\n{source}\n}}\n"), wrapped(*lines))
+        for short in ("public i64 a { get; private set; }", "public i64 a { get; set; } = 5;", "public i64 a { get => self.b; }",
+                      'public string a { get => "//"; } // short'):
+            with self.subTest(short=short):
+                self.assertEqual(self.formatted(wrapped(short)), wrapped(short))
+
     def test_invalid_syntax_raises_format_error(self):
         with self.assertRaises(Refused):
             format_source("public i64 broken( {", self.loaded)

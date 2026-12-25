@@ -44,8 +44,12 @@ METAL_FAILURES = {
     "MTLCommandBuffer_blitCommandEncoder": NO_OBJECT,
     "CAMetalLayer_nextDrawable": NO_OBJECT,
     "CAMetalDrawable_texture": NO_OBJECT,
-    # `new`.
-    "NSObject_valueForKey": NO_OBJECT,
+    "CAMetalLayer_new": NO_OBJECT,
+    "MTLCompileOptions_new": NO_OBJECT,
+    "MTLSamplerDescriptor_new": NO_OBJECT,
+    "MTLStencilDescriptor_new": NO_OBJECT,
+    "MTLDepthStencilDescriptor_new": NO_OBJECT,
+    "MTLRenderPipelineDescriptor_new": NO_OBJECT,
     # The commit itself can't fail. The GPU gives up the work, which the command buffer tells when it has ended.
     "MTLCommandBuffer_commit": "gpu_test_give_up(recv_obj);",
 }
@@ -101,13 +105,14 @@ int64_t gpu_test_bytes(void) {
 }
 """
 METAL_DECLARED = "extern uint8_t *gpu_test_device; uint8_t *gpu_test_error(void); void gpu_test_take(uint8_t *); void gpu_test_give_up(uint8_t *); int gpu_test_gave_up(uint8_t *);"
-# The program's objects that each hold one of Metal's.
-METAL_HANDLES = ["MTLObject", "MTLTextureDescriptor", "NSError", "NSInvocation", "NSMethodSignature", "NSString"]
 
 # What a program is told, by operation and by the function that failed.
 METAL_ERRORS = {
     ("open a device", "MTLDevice_newCommandQueue"): "Metal gave no command queue",
     ("make a buffer", "MTLDevice_newBufferWithLength_options"): "out of memory",
+    ("make textures", "MTLSamplerDescriptor_new"): "Metal made no sampler descriptor",
+    ("make a swapchain", "CAMetalLayer_new"): "MetalSwapchain failed to create or adopt CAMetalLayer",
+    ("compile shaders", "MTLCompileOptions_new"): "Metal made no compile options",
     ("compile shaders", "MTLDevice_newLibraryWithSource_options_error"): "Metal shader compilation failed: the test's reason",
     ("make pipelines", "MTLDevice_newRenderPipelineStateWithDescriptor_options_reflection_error"): "Metal render pipeline creation failed: the test's reason",
     ("show a frame", "CAMetalLayer_nextDrawable"): "the swapchain has no frame",
@@ -125,10 +130,7 @@ def metal_changes() -> Changed:
     lines["raw_MTLCommandBuffer_commit"] = "gpu_test_take(recv_obj); " + lines["raw_MTLCommandBuffer_commit"]
     lines["raw_MTLCommandBuffer_status"] = "if (gpu_test_gave_up(recv_obj)) { return 5; }"
     lines["raw_MTLCommandBuffer_error"] = "if (gpu_test_gave_up(recv_obj)) { return gpu_test_is_silent() ? NULL : gpu_test_error(); }"
-    for handle in METAL_HANDLES:
-        lines[f"{handle}__start__"] = "gpu_test_live(1);"
-        lines[f"{handle}__destroy__"] = "gpu_test_live(-1);"
-    return Changed("Library.GPU.RawMetal", lines, METAL_DECLARED)
+    return Changed("Library.GPU.RawMetal", lines, METAL_DECLARED, counts_objects=True)
 
 
 METAL_CC = [build.executable_on_path("cc") or "cc", "-D_DARWIN_C_SOURCE"]

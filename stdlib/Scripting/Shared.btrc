@@ -238,17 +238,19 @@ class ListContents extends HostContents {
 		self.list = list;
 	}
 
-	Vector<ScriptValue> items { get {
-		// `kept` is quicker to read than the weak reference, which is for a list that the engine has let go of.
-		Vector<ScriptValue>? list = self.kept;
-		if (list == null) {
-			list = self.list;
+	Vector<ScriptValue> items {
+		get {
+			// `kept` is quicker to read than the weak reference, which is for a list that the engine has let go of.
+			Vector<ScriptValue>? list = self.kept;
+			if (list == null) {
+				list = self.list;
+			}
+			if (list == null) {
+				throw StateError("the script engine lost a list, which is an error in the engine");
+			}
+			return list;
 		}
-		if (list == null) {
-			throw StateError("the script engine lost a list, which is an error in the engine");
-		}
-		return list;
-	} }
+	}
 
 	bool has(Vector<ScriptValue> other) {
 		return self.list === other;
@@ -351,17 +353,19 @@ class MapContents extends HostContents {
 		self.layout = layout;
 	}
 
-	Map<string, ScriptValue> entries { get {
-		// `kept` is quicker to read than the weak reference, which is for a map that the engine has let go of.
-		Map<string, ScriptValue>? map = self.kept;
-		if (map == null) {
-			map = self.map;
+	Map<string, ScriptValue> entries {
+		get {
+			// `kept` is quicker to read than the weak reference, which is for a map that the engine has let go of.
+			Map<string, ScriptValue>? map = self.kept;
+			if (map == null) {
+				map = self.map;
+			}
+			if (map == null) {
+				throw StateError("the script engine lost a map, which is an error in the engine");
+			}
+			return map;
 		}
-		if (map == null) {
-			throw StateError("the script engine lost a map, which is an error in the engine");
-		}
-		return map;
-	} }
+	}
 
 	bool has(Map<string, ScriptValue> other) {
 		return self.map === other;

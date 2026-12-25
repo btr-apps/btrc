@@ -33,21 +33,13 @@ MTLObject checkMade(MTLObject? made, string what) {
 }
 
 NSString makeNSString(string text) {
-	NSString? ns = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
-	if (ns == null) {
-		throw PlatformError("NSString.stringWithCharacters:length:", -1);
-	}
-	return ns;
+	return NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
 }
 
 string describeError(NSError? err, string fallback = "unknown error") {
 	if (err == null) {
 		return fallback;
 	}
-	NSString? desc = NSError_localizedDescription(err);
-	if (desc == null) {
-		return fallback;
-	}
-	string? utf8 = NSString_UTF8String(desc);
+	string? utf8 = NSString_UTF8String(NSError_localizedDescription(err));
 	return (utf8 != null && !utf8.isEmpty) ? utf8 : fallback;
 }

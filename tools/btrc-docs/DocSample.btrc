@@ -39,18 +39,20 @@ public class DocSample {
 	}
 
 	/// The mode as the comment has it.
-	public string modeName { get {
-		switch (self.mode) {
-			case SampleMode.Run:
-				return "run";
-			case SampleMode.CompileOnly:
-				return "compile-only";
-			case SampleMode.Error:
-				return "error";
-			case SampleMode.Ignore:
-				return "ignore";
+	public string modeName {
+		get {
+			switch (self.mode) {
+				case SampleMode.Run:
+					return "run";
+				case SampleMode.CompileOnly:
+					return "compile-only";
+				case SampleMode.Error:
+					return "error";
+				case SampleMode.Ignore:
+					return "ignore";
+			}
 		}
-	} }
+	}
 
 	/// The samples of `language` in a doc comment whose first line is line `first` of `file`.
 	public static Vector<DocSample> find(string doc, string file, i64 first, string language) {

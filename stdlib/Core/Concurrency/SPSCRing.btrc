@@ -104,10 +104,12 @@ public class SPSCWriter<T : plain> {
 	}
 
 	/// How many items have room. There can only be more by the time that they are put in.
-	@inline @dsp @range(min = 0) public i64 availableWrite { get {
-		LineCells cells = LineCells(self.cells.start);
-		return Math.max(0, self.capacity - (cells.get(TAIL, MemoryOrder.Relaxed) - cells.get(HEAD, MemoryOrder.Acquire)));
-	} }
+	@inline @dsp @range(min = 0) public i64 availableWrite {
+		get {
+			LineCells cells = LineCells(self.cells.start);
+			return Math.max(0, self.capacity - (cells.get(TAIL, MemoryOrder.Relaxed) - cells.get(HEAD, MemoryOrder.Acquire)));
+		}
+	}
 
 	/// Whether there is no room for another item.
 	@inline @dsp public bool isFull { get => self.availableWrite == 0; }
@@ -151,10 +153,12 @@ public class SPSCReader<T : plain> {
 	}
 
 	/// How many items there are. There can only be more by the time that they are taken out.
-	@inline @dsp @range(min = 0) public i64 availableRead { get {
-		LineCells cells = LineCells(self.cells.start);
-		return Math.max(0, cells.get(TAIL, MemoryOrder.Acquire) - cells.get(HEAD, MemoryOrder.Relaxed));
-	} }
+	@inline @dsp @range(min = 0) public i64 availableRead {
+		get {
+			LineCells cells = LineCells(self.cells.start);
+			return Math.max(0, cells.get(TAIL, MemoryOrder.Acquire) - cells.get(HEAD, MemoryOrder.Relaxed));
+		}
+	}
 
 	/// Whether there is no item.
 	@inline @dsp public bool isEmpty { get => self.availableRead == 0; }

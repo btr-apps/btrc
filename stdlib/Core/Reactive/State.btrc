@@ -158,18 +158,21 @@ public class State<T> implements IValue<T> {
 	}
 
 	/// The value. Writing it is a change also when the value is the same.
-	public T value { get {
-		if (Reads.recording > self.readIn) {
-			Reads.add(self.id);
-			self.readIn = Reads.recording;
+	public T value {
+		get {
+			if (Reads.recording > self.readIn) {
+				Reads.add(self.id);
+				self.readIn = Reads.recording;
+			}
+			return self.current;
 		}
-		return self.current;
-	} set {
-		self.current = value;
-		if (self.writtenAt <= Writes.looked) {
-			self.writtenAt = Writes.add(self.id);
+		set {
+			self.current = value;
+			if (self.writtenAt <= Writes.looked) {
+				self.writtenAt = Writes.add(self.id);
+			}
 		}
-	} }
+	}
 
 	/// The value, without following it.
 	public T peek() {
@@ -198,20 +201,22 @@ public class Computed<T> {
 	}
 
 	/// The value. Who follows it follows the states that it's worked out from.
-	public T value { get {
-		bool followed = Reads.recording != 0;
-		if (followed) {
-			Reads.refuseWhileBuilding();
-		}
-		T now = self.current(followed);
-		if (followed && Reads.recording != self.readIn) {
-			for state in self.states {
-				Reads.add(state);
+	public T value {
+		get {
+			bool followed = Reads.recording != 0;
+			if (followed) {
+				Reads.refuseWhileBuilding();
 			}
-			self.readIn = Reads.recording;
+			T now = self.current(followed);
+			if (followed && Reads.recording != self.readIn) {
+				for state in self.states {
+					Reads.add(state);
+				}
+				self.readIn = Reads.recording;
+			}
+			return now;
 		}
-		return now;
-	} }
+	}
 
 	/// The value, without following it.
 	public T peek() {

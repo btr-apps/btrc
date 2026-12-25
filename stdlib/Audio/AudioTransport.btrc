@@ -50,18 +50,24 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 	}
 
 	/// Current sample rate in Hz (setting ignores values outside finite `[1.0, 3072000.0]`, `@dsp`).
-	@inline @dsp public f64 sampleRate { get => self.rate; set {
-		if (Math.isFinite(value) && value >= AUDIO_MIN_SAMPLE_RATE && value <= AUDIO_MAX_SAMPLE_RATE) {
-			self.rate = value;
+	@inline @dsp public f64 sampleRate {
+		get => self.rate;
+		set {
+			if (Math.isFinite(value) && value >= AUDIO_MIN_SAMPLE_RATE && value <= AUDIO_MAX_SAMPLE_RATE) {
+				self.rate = value;
+			}
 		}
-	} }
+	}
 
 	/// Current tempo in beats (quarter notes) per minute (setting clamps finite values to `[1.0, 999.0]`, `@dsp`).
-	@inline @dsp public f64 bpm { get => self.tempoBPM; set {
-		if (Math.isFinite(value)) {
-			self.tempoBPM = Math.clamp(value, MIN_BPM, MAX_BPM);
+	@inline @dsp public f64 bpm {
+		get => self.tempoBPM;
+		set {
+			if (Math.isFinite(value)) {
+				self.tempoBPM = Math.clamp(value, MIN_BPM, MAX_BPM);
+			}
 		}
-	} }
+	}
 
 	/// Time signature numerator (beats per bar).
 	@dsp public i32 numerator { get; private set; }
@@ -70,16 +76,20 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 	@dsp public i32 denominator { get; private set; }
 
 	/// Pulses (ticks) per quarter note (`>= 1`).
-	@inline @dsp @range(min = 1) public i64 ppqn { get {
-		i64 v = self.ticksPerQuarter;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @dsp @range(min = 1) public i64 ppqn {
+		get {
+			i64 v = self.ticksPerQuarter;
+			return v >= 1 ? v : 1;
+		}
+	}
 
 	/// Current playhead position in samples (`>= 0`).
-	@inline @dsp @range(min = 0) public i64 samplePosition { get {
-		i64 v = self.position;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @dsp @range(min = 0) public i64 samplePosition {
+		get {
+			i64 v = self.position;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Current transport state (`Stopped`, `Playing`, or `Recording`).
 	@dsp public TransportState state { get; private set; } = TransportState.Stopped;
@@ -88,16 +98,20 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 	@dsp public bool loopEnabled { get; private set; } = false;
 
 	/// Inclusive loop start sample (`>= 0`).
-	@inline @dsp @range(min = 0) public i64 loopStartSample { get {
-		i64 v = self.loopStart;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @dsp @range(min = 0) public i64 loopStartSample {
+		get {
+			i64 v = self.loopStart;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Exclusive loop end sample (`>= 0`).
-	@inline @dsp @range(min = 0) public i64 loopEndSample { get {
-		i64 v = self.loopEnd;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @dsp @range(min = 0) public i64 loopEndSample {
+		get {
+			i64 v = self.loopEnd;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Number of samples per quarter-note beat (`@dsp`).
 	@inline @dsp public f64 samplesPerBeat { get => self.rate * 60.0 / self.tempoBPM; }

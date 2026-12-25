@@ -513,6 +513,16 @@ class Changed(NamedTuple):
     module: str
     lines: dict[str, str]
     declared: str = ""
+    # Whether each object of the module's classes counts as alive from its start to its end.
+    counts_objects: bool = False
+
+
+def object_lines(text: str, prefix: str) -> dict[str, str]:
+    """The lines that count the objects of every class in a generated file, whichever classes that are. One that ends has to start."""
+    classes = re.findall(rf"^[\w *]*\b{re.escape(prefix)}(\w+?)__destroy__\([^;{{}}]*\) \{{\n", text, re.MULTILINE)
+    if not classes:
+        raise AssertionError(f"the generated C has no class whose name begins with {prefix}")
+    return {f"{name}__{when}__": f"gpu_test_live({more});" for name in classes for when, more in (("start", 1), ("destroy", -1))}
 
 
 def with_lines(text: str, change: Changed) -> str:
@@ -527,7 +537,8 @@ def with_lines(text: str, change: Changed) -> str:
         return found[0] + "\t" + hook + "\n"
 
     prefix = change.module.replace(".", "__") + "__"
-    for function, line in change.lines.items():
+    lines = (object_lines(text, prefix) if change.counts_objects else {}) | change.lines
+    for function, line in lines.items():
         head = re.compile(rf"^[\w *]*\b{re.escape(prefix + function)}\([^;{{}}]*\) \{{\n", re.MULTILINE)
         text, count = head.subn(insert, text)
         if count != 1:

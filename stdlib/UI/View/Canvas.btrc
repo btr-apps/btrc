@@ -48,10 +48,12 @@ public class Canvas {
 	}
 
 	/// The view's area. A canvas that reads it is painted again when the view gets another size.
-	public Rect bounds { get {
-		Size now = self.size.value;
-		return Rect(0.0, 0.0, now.width, now.height);
-	} }
+	public Rect bounds {
+		get {
+			Size now = self.size.value;
+			return Rect(0.0, 0.0, now.width, now.height);
+		}
+	}
 
 	/// Takes all shapes away.
 	void clear() {

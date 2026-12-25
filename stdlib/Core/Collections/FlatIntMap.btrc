@@ -42,10 +42,12 @@ public class FlatIntMap {
 	@inline @realtime public bool isEmpty { get => self.length == 0; }
 
 	/// Current allocated bucket table capacity (always a power of two `>= 8`).
-	@inline @realtime @range(min = 1) public i64 capacity { get {
-		i64 c = self.cap;
-		return c >= 1 ? c : 1;
-	} }
+	@inline @realtime @range(min = 1) public i64 capacity {
+		get {
+			i64 c = self.cap;
+			return c >= 1 ? c : 1;
+		}
+	}
 
 	@inline @realtime private i64 probeIndex(i64 key) {
 		u64 mask = u64(self.cap - 1);

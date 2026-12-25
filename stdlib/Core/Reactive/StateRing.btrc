@@ -40,10 +40,12 @@ public class StateRing<T> implements IItems<T> {
 	}
 
 	/// How many items there are.
-	@range(min = 0) public i64 length { get {
-		self.follow();
-		return self.items.length;
-	} }
+	@range(min = 0) public i64 length {
+		get {
+			self.follow();
+			return self.items.length;
+		}
+	}
 
 	public bool isEmpty { get => self.length == 0; }
 

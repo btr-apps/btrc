@@ -24,12 +24,14 @@ public class KeyPair {
 	public MemoryRange<u8> publicKey { get => self.pubBytes.clone(); }
 
 	/// Defensive copy of the secret key bytes (throws `StateError` after `wipe()`).
-	public MemoryRange<u8> secretKey { get {
-		if (self.isWiped) {
-			throw StateError("KeyPair secret key has been wiped");
+	public MemoryRange<u8> secretKey {
+		get {
+			if (self.isWiped) {
+				throw StateError("KeyPair secret key has been wiped");
+			}
+			return self.secBytes.clone();
 		}
-		return self.secBytes.clone();
-	} }
+	}
 
 	/// Whether `wipe()` has already zeroed the secret key bytes.
 	@realtime public bool isWiped { get; private set; } = false;

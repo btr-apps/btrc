@@ -121,10 +121,12 @@ public class StateList<T> implements IItems<T> {
 	}
 
 	/// How many items there are.
-	@range(min = 0) public i64 length { get {
-		self.follow();
-		return self.order.length;
-	} }
+	@range(min = 0) public i64 length {
+		get {
+			self.follow();
+			return self.order.length;
+		}
+	}
 
 	public bool isEmpty { get => self.length == 0; }
 

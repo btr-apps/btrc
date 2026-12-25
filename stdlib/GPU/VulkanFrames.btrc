@@ -368,6 +368,24 @@ class VkSubmitQueue {
 		self.waitForSerial(self.lastSerial);
 	}
 
+	/// Blocks until the device has finished everything, presents included. A lost device has no work left. A wait that
+	/// fails for lack of memory says nothing about the work, so it's tried again for a second. Returns false if nobody can
+	/// tell, and then what the device may still use has to stay.
+	@noThrow bool waitForEnd() {
+		for (i32 attempt = 0; attempt < CLOSING_ATTEMPTS; attempt += 1) {
+			try {
+				i32 status = vkDeviceWaitIdle(self.gpu.device);
+				if (status == VK_SUCCESS || status == VK_ERROR_DEVICE_LOST) {
+					return true;
+				}
+				Clock.sleepMillis(1);
+			} catch (IError closed) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/// Destroys `item` now, or once the submission it names has finished.
 	void retire(VkRetired item) {
 		self.retired.retire(self.gpu.memory, item, self.finishedSerial);

@@ -131,25 +131,31 @@ public struct MIDIEvent {
 	@inline @dsp public i32 channel { get => i32(self.status & 0x0F); }
 
 	/// Decodes signed 14-bit pitch bend value in `[-8192, 8191]`.
-	@inline @dsp public i32 pitchBendValue { get {
-		i32 raw = i32(self.data1 & 0x7F) | (i32(self.data2 & 0x7F) << 7);
-		return raw - 8192;
-	} }
+	@inline @dsp public i32 pitchBendValue {
+		get {
+			i32 raw = i32(self.data1 & 0x7F) | (i32(self.data2 & 0x7F) << 7);
+			return raw - 8192;
+		}
+	}
 
 	/// Whether this event is an SMF Set Tempo meta event (`0xFF 0x51`).
-	@inline @dsp public bool isTempoEvent { get {
-		const MemoryRange<u8>? p = self.metaBytes;
-		return self.status == MIDI_STATUS_META && self.metaType == u8(MIDIMetaType.SetTempo) && p != null && p.length == 3;
-	} }
+	@inline @dsp public bool isTempoEvent {
+		get {
+			const MemoryRange<u8>? p = self.metaBytes;
+			return self.status == MIDI_STATUS_META && self.metaType == u8(MIDIMetaType.SetTempo) && p != null && p.length == 3;
+		}
+	}
 
 	/// The microseconds in a quarter note that a Set Tempo meta event asks for, or those of 120 beats a minute.
-	@dsp @range(min = 1) public i64 tempoMicros { get {
-		const MemoryRange<u8>? payload = self.metaBytes;
-		bool isTempo = self.status == MIDI_STATUS_META && self.metaType == u8(MIDIMetaType.SetTempo);
-		u32? found = isTempo && payload != null ? Bytes.tryReadU24BE(payload, 0) : null;
-		i64 micros = i64(found || 0);
-		return micros > 0 ? micros : DEFAULT_TEMPO_MICROS;
-	} }
+	@dsp @range(min = 1) public i64 tempoMicros {
+		get {
+			const MemoryRange<u8>? payload = self.metaBytes;
+			bool isTempo = self.status == MIDI_STATUS_META && self.metaType == u8(MIDIMetaType.SetTempo);
+			u32? found = isTempo && payload != null ? Bytes.tryReadU24BE(payload, 0) : null;
+			i64 micros = i64(found || 0);
+			return micros > 0 ? micros : DEFAULT_TEMPO_MICROS;
+		}
+	}
 
 	/// Chronological ordering by absolute `tick`.
 	@inline @dsp public bool operator <(MIDIEvent other) {
@@ -461,10 +467,12 @@ public class MPEZone {
 		}
 	}
 
-	@inline @dsp @range(min = 0) public i32 memberCount { get {
-		i32 v = self.memberTotal;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @dsp @range(min = 0) public i32 memberCount {
+		get {
+			i32 v = self.memberTotal;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Returns the read-only voice state for `channel` (`0..15`), or `null` if out of range (`@inline @dsp`).
 	@inline @dsp public MPEVoice? voiceAt(i32 channel) {

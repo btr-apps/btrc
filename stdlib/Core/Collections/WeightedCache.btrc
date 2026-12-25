@@ -63,9 +63,12 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 	}
 
 	/// Callback invoked whenever an LRU entry is evicted to stay within `maxWeight` (`null` disables notifications).
-	@inline @realtime public Function<void(K, V)>? onEvict { get => self.onEvictCallback; set {
-		self.onEvictCallback = value;
-	} }
+	@inline @realtime public Function<void(K, V)>? onEvict {
+		get => self.onEvictCallback;
+		set {
+			self.onEvictCallback = value;
+		}
+	}
 
 	/// Combined weight of all live entries.
 	@realtime @range(min = 0) public i64 totalWeight { get; private set; } = 0;

@@ -832,7 +832,7 @@ void main() {
 					} finally { devA.close(); }
 
 					bool nanClearErr = false;
-					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GPULoadOp.Clear, f32x4(f32(Math.nan()))); } catch (InvalidArgumentError e) { nanClearErr = true; }
+					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GPULoadOp.Clear, f64x4(Math.nan())); } catch (InvalidArgumentError e) { nanClearErr = true; }
 					// Verify all 3 FrameSlots remain acquirable (no leak on error).
 					FrameSlot? s0 = stream.acquireNextFrame(dev.queue.completedFence, 70000000);
 					FrameSlot? s1 = stream.acquireNextFrame(dev.queue.completedFence, 70000001);

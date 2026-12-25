@@ -84,19 +84,21 @@ public class UIInspectNode {
 	}
 
 	/// The text that the control draws, or empty when it draws none.
-	public string shownText { get {
-		if (self.kind == ControlKind.Button) {
-			return !self.title.isEmpty ? self.title : self.text;
+	public string shownText {
+		get {
+			if (self.kind == ControlKind.Button) {
+				return !self.title.isEmpty ? self.title : self.text;
+			}
+			if (!self.text.isEmpty || self.kind == ControlKind.Label) {
+				return !self.text.isEmpty ? self.text : self.title;
+			}
+			if (self.kind == ControlKind.TextField || self.kind == ControlKind.SearchField || self.kind == ControlKind.Picker || self.kind == ControlKind.SegmentedControl) {
+				string instead = !self.placeholder.isEmpty ? self.placeholder : self.choice;
+				return !self.title.isEmpty ? self.title : instead;
+			}
+			return "";
 		}
-		if (!self.text.isEmpty || self.kind == ControlKind.Label) {
-			return !self.text.isEmpty ? self.text : self.title;
-		}
-		if (self.kind == ControlKind.TextField || self.kind == ControlKind.SearchField || self.kind == ControlKind.Picker || self.kind == ControlKind.SegmentedControl) {
-			string instead = !self.placeholder.isEmpty ? self.placeholder : self.choice;
-			return !self.title.isEmpty ? self.title : instead;
-		}
-		return "";
-	} }
+	}
 
 	/// Serializes this node snapshot to a `JSONValue.Object` for driver inspection protocols.
 	public JSONValue toJSON() {

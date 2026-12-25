@@ -347,10 +347,8 @@ public class VulkanBackend implements IGPUBackend {
 		}
 		self.isClosed = true;
 		self.objects.closed = true;
-		try {
-			vkDeviceWaitIdle(self.gpu.device);
-		} catch (IError lost) {
-			// A lost device has no work left to wait for, and its objects still have to go.
+		if (!self.submits.waitForEnd()) {
+			return;
 		}
 		try {
 			self.submits.destroyAll();

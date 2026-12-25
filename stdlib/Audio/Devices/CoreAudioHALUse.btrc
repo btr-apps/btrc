@@ -53,13 +53,15 @@ class HALDeviceUse {
 		return wish;
 	}
 
-	private i64 smallestWish { get {
-		i64 smallest = self.wishes.length == 0 ? self.ownFrames : self.wishes[0];
-		for wish in self.wishes {
-			smallest = Math.min(smallest, wish);
+	private i64 smallestWish {
+		get {
+			i64 smallest = self.wishes.length == 0 ? self.ownFrames : self.wishes[0];
+			for wish in self.wishes {
+				smallest = Math.min(smallest, wish);
+			}
+			return smallest;
 		}
-		return smallest;
-	} }
+	}
 
 	/// Whether an open stream still needs the device as it is.
 	bool isNeeded { get => self.wishes.length > 0 || self.exclusives > 0; }

@@ -1,0 +1,126 @@
+//! PNGFilters: chooses the filter of each row of a PNG that is written.
+
+import Library.Image.PNGChunks;
+
+/// How many bytes are filtered at once.
+const i64 PNG_BLOCK_BYTES = 16;
+/// The format's filters: None, Sub, Up, Average and Paeth.
+const i64 PNG_FILTERS = 5;
+
+/// Filters rows of the same length with all five filters, in one pass over each.
+class PNGFilters {
+	/// How many bytes there are from a value to the same one of the next pixel.
+	private i64 step;
+	/// The length of a row.
+	private i64 count;
+	/// What each filter makes of the row, one after the other.
+	private MemoryRange<u8> tried;
+	/// How large the values of each are together, as signed bytes. A row with small ones is compressed better.
+	private i64[5] sizes = [0; 5];
+
+	PNGFilters(i64 count, i64 step) {
+		self.count = count;
+		self.step = step;
+		self.tried = MemoryRange.allocate<u8>(count * PNG_FILTERS);
+	}
+
+	/// Filters `row` into `out` with `wanted`, or with the filter that leaves the smallest values, and returns the one it used.
+	/// `above` is the row before it, or zeros for the first one.
+	PNGWireFilter write(const MemoryRange<u8> row, const MemoryRange<u8> above, PNGWireFilter? wanted, MemoryRange<u8> out) {
+		i64 count = self.count;
+		self.sizes = [0; 5];
+		i64 at = Math.min(self.step, count);
+		self.tryBytes(row, above, 0, at);
+		while (at <= count - PNG_BLOCK_BYTES) {
+			self.tryBlock(row, above, at);
+			at += PNG_BLOCK_BYTES;
+		}
+		self.tryBytes(row, above, at, count);
+		PNGWireFilter best = PNGWireFilter.None;
+		for filter in [PNGWireFilter.Sub, PNGWireFilter.Up, PNGWireFilter.Average, PNGWireFilter.Paeth] {
+			if (self.sizes[i64(filter)] < self.sizes[i64(best)]) {
+				best = filter;
+			}
+		}
+		PNGWireFilter used = wanted || best;
+		out.copyRange(0, self.tried, i64(used) * count, count);
+		return used;
+	}
+
+	/// Filters the bytes from `from` up to `to` one at a time.
+	private void tryBytes(const MemoryRange<u8> row, const MemoryRange<u8> above, i64 from, i64 to) {
+		for (i64 i = from; i < to; i += 1) {
+			u8 left = i >= self.step ? row[i - self.step] : u8(0);
+			u8 corner = i >= self.step ? above[i - self.step] : u8(0);
+			u8 mean = u8((i32(left) + i32(above[i])) >> 1);
+			u8[5] guesses = [u8(0), left, above[i], mean, pngPaeth(left, above[i], corner)];
+			for (i64 filter = 0; filter < PNG_FILTERS; filter += 1) {
+				u8 rest = row[i] - guesses[filter];
+				self.tried[filter * self.count + i] = rest;
+				self.sizes[filter] += rest < 128 ? i64(rest) : (256 - i64(rest));
+			}
+		}
+	}
+
+	/// Filters the block that begins at `at`, which is not in the first pixel.
+	private void tryBlock(const MemoryRange<u8> row, const MemoryRange<u8> above, i64 at) {
+		i64 before = at - self.step;
+		u8[16] values = PNGFilters.load(row, at);
+		u8[16] left = PNGFilters.load(row, before);
+		u8[16] up = PNGFilters.load(above, at);
+		u8[16] corner = PNGFilters.load(above, before);
+		u8[16] guess = [0; 16];
+		self.keep(0, at, values, guess);
+		self.keep(1, at, values, left);
+		self.keep(2, at, values, up);
+		for (i64 i = 0; i < PNG_BLOCK_BYTES; i += 1) {
+			guess[i] = (left[i] & up[i]) + ((left[i] ^ up[i]) >> 1);
+		}
+		self.keep(3, at, values, guess);
+		for (i64 i = 0; i < PNG_BLOCK_BYTES; i += 1) {
+			u8 a = left[i];
+			u8 b = up[i];
+			u8 c = corner[i];
+			// How far the gradient `a + b - c` is from each. If `c` is not between the others, it's the farthest.
+			u8 fromA = b > c ? b - c : c - b;
+			u8 fromB = a > c ? a - c : c - a;
+			u8 between = fromA > fromB ? fromA - fromB : fromB - fromA;
+			u8 fromC = (a > c) == (b > c) ? u8(255) : between;
+			u8 nearer = fromB <= fromC ? b : c;
+			u8 least = fromB <= fromC ? fromB : fromC;
+			guess[i] = fromA <= least ? a : nearer;
+		}
+		self.keep(4, at, values, guess);
+	}
+
+	@inline private static u8[16] load(const MemoryRange<u8> from, i64 at) {
+		if (at < 0 || at > from.length - PNG_BLOCK_BYTES) {
+			throw IndexError(at, from.length);
+		}
+		u8[16] block = [0; 16];
+		for (i64 i = 0; i < PNG_BLOCK_BYTES; i += 1) {
+			block[i] = from[at + i];
+		}
+		return block;
+	}
+
+	/// Stores what is left of `values` after `guess`, for the filter with the number `filter`, and adds its size.
+	@inline private void keep(i64 filter, i64 at, u8[16] values, u8[16] guess) {
+		MemoryRange<u8> tried = self.tried;
+		i64 start = filter * self.count + at;
+		if (start < 0 || start > tried.length - PNG_BLOCK_BYTES) {
+			throw IndexError(start, tried.length);
+		}
+		u8[16] rest = [0; 16];
+		u32 size = 0;
+		for (i64 i = 0; i < PNG_BLOCK_BYTES; i += 1) {
+			rest[i] = values[i] - guess[i];
+			u8 negative = 0 - rest[i];
+			size += u32(rest[i] < negative ? rest[i] : negative);
+		}
+		for (i64 i = 0; i < PNG_BLOCK_BYTES; i += 1) {
+			tried[start + i] = rest[i];
+		}
+		self.sizes[filter] += i64(size);
+	}
+}

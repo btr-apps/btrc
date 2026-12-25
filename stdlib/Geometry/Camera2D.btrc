@@ -93,10 +93,13 @@ public struct Camera2D {
 
 	/// The part of the world that the view stays in, or null for all of it. If the view shows more than that, its center stays
 	/// in the center of it.
-	@inline @realtime public Bounds2D? worldBounds { get => self.limits; set {
-		self.limits = value;
-		self.stayInside();
-	} }
+	@inline @realtime public Bounds2D? worldBounds {
+		get => self.limits;
+		set {
+			self.limits = value;
+			self.stayInside();
+		}
+	}
 
 	@mut @realtime private void stayInside() {
 		Bounds2D? limits = self.limits;
@@ -159,23 +162,27 @@ public struct Camera2D {
 	}
 
 	/// The box around everything that the view shows. With a turned camera its corners aren't shown.
-	@realtime public Bounds2D visibleWorld { get {
-		Bounds2D seen = self.box.moved(self.center);
-		seen.cover(self.screenToWorld(f32x2(0.0, 0.0)));
-		seen.cover(self.screenToWorld(f32x2(self.viewportSize.x, 0.0)));
-		seen.cover(self.screenToWorld(f32x2(0.0, self.viewportSize.y)));
-		seen.cover(self.screenToWorld(self.viewportSize));
-		return seen;
-	} }
+	@realtime public Bounds2D visibleWorld {
+		get {
+			Bounds2D seen = self.box.moved(self.center);
+			seen.cover(self.screenToWorld(f32x2(0.0, 0.0)));
+			seen.cover(self.screenToWorld(f32x2(self.viewportSize.x, 0.0)));
+			seen.cover(self.screenToWorld(f32x2(0.0, self.viewportSize.y)));
+			seen.cover(self.screenToWorld(self.viewportSize));
+			return seen;
+		}
+	}
 
 	/// The matrix that takes a place `(x, y, 0, 1)` of the world to the view, whose sides are at -1 and 1.
-	@realtime public f32x4x4 viewProjectionMatrix { get {
-		f32 sx = f32(2.0) * self.scale / self.viewportSize.x;
-		f32 sy = f32(2.0) * self.scale / self.viewportSize.y;
-		f32 c = f32(Math.cos(f64(self.angle)));
-		f32 s = f32(Math.sin(f64(self.angle)));
-		f32 tx = -(self.center.x * c + self.center.y * s) * sx;
-		f32 ty = -(self.center.y * c - self.center.x * s) * sy;
-		return f32x4x4(f32x4(c * sx, -s * sy, 0.0, 0.0), f32x4(s * sx, c * sy, 0.0, 0.0), f32x4(0.0, 0.0, 1.0, 0.0), f32x4(tx, ty, 0.0, 1.0));
-	} }
+	@realtime public f32x4x4 viewProjectionMatrix {
+		get {
+			f32 sx = f32(2.0) * self.scale / self.viewportSize.x;
+			f32 sy = f32(2.0) * self.scale / self.viewportSize.y;
+			f32 c = f32(Math.cos(f64(self.angle)));
+			f32 s = f32(Math.sin(f64(self.angle)));
+			f32 tx = -(self.center.x * c + self.center.y * s) * sx;
+			f32 ty = -(self.center.y * c - self.center.x * s) * sy;
+			return f32x4x4(f32x4(c * sx, -s * sy, 0.0, 0.0), f32x4(s * sx, c * sy, 0.0, 0.0), f32x4(0.0, 0.0, 1.0, 0.0), f32x4(tx, ty, 0.0, 1.0));
+		}
+	}
 }

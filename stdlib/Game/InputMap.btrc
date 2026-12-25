@@ -87,12 +87,15 @@ public class InputMap {
 	@inline @realtime @range(min = 0) public i64 bindingCount { get => self.bindings.length; }
 
 	/// Where the pointer is on the screen. A place that isn't finite is ignored.
-	@inline @realtime public f32x2 pointerPosition { get => self.ptrPos; set {
-		if (!isFiniteVec2(value)) {
-			return;
+	@inline @realtime public f32x2 pointerPosition {
+		get => self.ptrPos;
+		set {
+			if (!isFiniteVec2(value)) {
+				return;
+			}
+			self.ptrPos = value;
 		}
-		self.ptrPos = value;
-	} }
+	}
 
 	@inline @realtime private i64 findSlot(u32 actionId) {
 		return self.actionSlots[i64(actionId)] || -1;

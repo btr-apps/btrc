@@ -9,6 +9,7 @@ import random
 import struct
 import unittest
 import zlib
+from pathlib import Path
 
 from test_image_color import ADAM7, _ImageTestCase, chunk, dct_jpeg, icc, png, png_of_kind, png_profile, segment, solid_jpeg, tiff
 
@@ -603,6 +604,70 @@ void main() {
                     offset = struct.unpack("<I", out[place + 4 * i:place + 4 * i + 4])[0]
                     out[place + 4 * i:place + 4 * i + 4] = struct.pack("<I", offset + len(out))
         return file[:4] + struct.pack("<I", 8) + bytes(out) + file[8:kept]
+
+
+def filtered(raw: bytes, stride: int, step: int, mode: int | None) -> bytes:
+    """The rows of a PNG as its format defines them: with the filter `mode`, or for each row the one that leaves the least."""
+    out, above = b"", bytes(stride)
+    for at in range(0, len(raw), stride):
+        row = raw[at:at + stride]
+        guesses = [[], [], [], [], []]
+        for i, b in enumerate(above):
+            a, c = (row[i - step], above[i - step]) if i >= step else (0, 0)
+            nearest = min((a, b, c), key=lambda value: abs(a + b - c - value))
+            for into, guess in zip(guesses, (0, a, b, (a + b) // 2, nearest)):
+                into.append(guess)
+        tried = [bytes((x - guess) % 256 for x, guess in zip(row, each)) for each in guesses]
+        used = mode if mode is not None else min(range(5), key=lambda n: sum(min(x, 256 - x) for x in tried[n]))
+        out += bytes([used]) + tried[used]
+        above = row
+    return out
+
+
+class WrittenPictures(_ImageTestCase):
+    def test_each_row_of_a_png_has_the_filter_that_the_format_defines(self):
+        rng = random.Random(3)
+        cases = [(name, step, width) for name, step in (("Gray8", 1), ("RGB8", 3), ("RGBA8", 4), ("RGBA16", 8)) for width in (1, 5, 43)]
+        pictures = []
+        for n, (_, step, width) in enumerate(cases):
+            stride = step * width
+            across = bytes((i // step * 9 + i % step * 50) % 256 for i in range(stride))
+            noise = bytes(rng.randrange(256) for _ in range(stride))
+            slope = [bytes((i // step * 7 + y * 11 + rng.randrange(3)) % 256 for i in range(stride)) for y in range(4)]
+            soft = [bytes(128 + (above + rng.randrange(-40, 40)) // 2 % 100 for above in noise) for _ in range(3)]
+            pictures.append(b"".join([bytes(stride), across, across, noise, noise, *slope, *soft, bytes(rng.choice((0, 1, 255)) for _ in range(stride))]))
+            self.path(f"{n}.raw", pictures[-1])
+        calls = "\n".join(f'\tshow("DIR/{n}", {width}, PixelFormat.{name});' for n, (name, _, width) in enumerate(cases))
+        self.run_media(("""
+void show(string path, i64 width, PixelFormat format) {
+	MemoryRange<u8> raw = File.readBytes(f"{path}.raw");
+	Image image = Image.allocate(width, 13, format);
+	image.bytes.copyFrom(raw);
+	Vector<PNGFilterMode> modes = [PNGFilterMode.None, PNGFilterMode.Sub, PNGFilterMode.Up, PNGFilterMode.Average, PNGFilterMode.Paeth, PNGFilterMode.Adaptive];
+	for (i64 n = 0; n < modes.length; n += 1) {
+		File.writeBytes(f"{path}-{n}.png", PNGCodec.encode(image, modes[n]));
+	}
+}
+
+void main() {
+""" + calls + "\n}\n").replace("DIR", self._tmp.name))
+        chosen = set()
+        for n, ((name, step, width), raw) in enumerate(zip(cases, pictures)):
+            # A PNG has the high byte of a sample first.
+            raw = bytes(raw[i ^ 1] for i in range(len(raw))) if name == "RGBA16" else raw
+            for mode in range(6):
+                with self.subTest(format=name, width=width, mode=mode):
+                    file = Path(self._tmp.name, f"{n}-{mode}.png").read_bytes()
+                    data, at = b"", 8
+                    while at < len(file):
+                        size = struct.unpack(">I", file[at:at + 4])[0]
+                        data += file[at + 8:at + 8 + size] if file[at + 4:at + 8] == b"IDAT" else b""
+                        at += 12 + size
+                    rows = zlib.decompress(data)
+                    self.assertEqual(rows, filtered(raw, step * width, step, mode if mode < 5 else None))
+                    if mode == 5:
+                        chosen.update(rows[::step * width + 1])
+        self.assertEqual(chosen, {0, 1, 2, 3, 4})
 
 
 class Orientation(_ImageTestCase):

@@ -221,17 +221,19 @@ public struct Curve {
 	@inline @realtime @range(min = 0) public i64 length { get => self.segments.length; }
 
 	/// The points, in a list of their own.
-	public Vector<CurvePoint> points { get {
-		if (self.isBezier) {
-			return [CurvePoint(0.0, 0.0), CurvePoint(1.0, 1.0)];
+	public Vector<CurvePoint> points {
+		get {
+			if (self.isBezier) {
+				return [CurvePoint(0.0, 0.0), CurvePoint(1.0, 1.0)];
+			}
+			Vector<CurvePoint> all = Vector<CurvePoint>(self.segments.length);
+			for (i64 i = 0; i < self.segments.length; i += 1) {
+				CurveSegment segment = self.segments[i];
+				all.push(CurvePoint(segment.x, segment.a, segment.shape));
+			}
+			return all;
 		}
-		Vector<CurvePoint> all = Vector<CurvePoint>(self.segments.length);
-		for (i64 i = 0; i < self.segments.length; i += 1) {
-			CurveSegment segment = self.segments[i];
-			all.push(CurvePoint(segment.x, segment.a, segment.shape));
-		}
-		return all;
-	} }
+	}
 
 	/// This curve through `point` too, in place of the point that has the same x, if there is one.
 	public Curve with(CurvePoint point) {

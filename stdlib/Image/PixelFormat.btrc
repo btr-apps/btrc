@@ -26,10 +26,12 @@ public struct PixelFormat implements IFormattable {
 	public static const PixelFormat R32F = PixelFormat(1, 32, true, false);
 
 	/// Whether an image can have this format.
-	@noThrow @realtime public bool isValid { get {
-		bool isDepth = self.bitDepth == 16 || self.bitDepth == (self.isFloat ? 32 : 8);
-		return isDepth && self.channels >= 1 && self.channels <= 4 && (!self.isBlueFirst || self.channels >= 3);
-	} }
+	@noThrow @realtime public bool isValid {
+		get {
+			bool isDepth = self.bitDepth == 16 || self.bitDepth == (self.isFloat ? 32 : 8);
+			return isDepth && self.channels >= 1 && self.channels <= 4 && (!self.isBlueFirst || self.channels >= 3);
+		}
+	}
 
 	@inline @noThrow @realtime public i64 bytesPerPixel { get => self.channels * self.bitDepth / 8; }
 
@@ -116,17 +118,19 @@ public struct PixelFormat implements IFormattable {
 	}
 
 	/// What the format is called, such as `RGBA8` or `RGBA16F`.
-	public string name { get {
-		string order = "Gray";
-		if (self.channels == 1 && self.isFloat) {
-			order = "R";
-		} else if (self.channels == 2) {
-			order = "GrayA";
-		} else if (self.channels >= 3) {
-			order = f"{self.isBlueFirst ? "BGR" : "RGB"}{self.hasAlpha ? "A" : ""}";
+	public string name {
+		get {
+			string order = "Gray";
+			if (self.channels == 1 && self.isFloat) {
+				order = "R";
+			} else if (self.channels == 2) {
+				order = "GrayA";
+			} else if (self.channels >= 3) {
+				order = f"{self.isBlueFirst ? "BGR" : "RGB"}{self.hasAlpha ? "A" : ""}";
+			}
+			return f"{order}{self.bitDepth}{self.isFloat ? "F" : ""}";
 		}
-		return f"{order}{self.bitDepth}{self.isFloat ? "F" : ""}";
-	} }
+	}
 
 	public string toString() {
 		return self.name;

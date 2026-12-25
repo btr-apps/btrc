@@ -392,11 +392,7 @@ public class D3D12Backend implements IGPUBackend {
 		for (i64 slot = 0; slot < d3d.entries.swapchains.slotCount; slot += 1) {
 			d3d.entries.swapchains.valueAt(slot)?.close();
 		}
-		try {
-			d3d.submits.waitIdle();
-		} catch (IError lost) {
-			// A removed device has no work left to wait for.
-		}
+		d3d.submits.waitForEnd(presents = false);
 		try {
 			d3d.submits.leaveOpen();
 			for (i64 slot = 0; slot < d3d.entries.buffers.slotCount; slot += 1) {

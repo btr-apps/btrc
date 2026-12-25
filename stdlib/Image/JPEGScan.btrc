@@ -130,15 +130,17 @@ class JPEGScan {
 	}
 
 	/// How many blocks the scan goes over.
-	i64 blockCount { get {
-		i64 perMCU = self.parts.length == 1 ? 1 : 0;
-		if (perMCU == 0) {
-			for part in self.parts {
-				perMCU += part.component.hSamp * part.component.vSamp;
+	i64 blockCount {
+		get {
+			i64 perMCU = self.parts.length == 1 ? 1 : 0;
+			if (perMCU == 0) {
+				for part in self.parts {
+					perMCU += part.component.hSamp * part.component.vSamp;
+				}
 			}
+			return self.columns * self.rows * perMCU;
 		}
-		return self.columns * self.rows * perMCU;
-	} }
+	}
 
 	/// How many rows of the frame's MCUs the scan has read whole, and how many it has read any of.
 	i64 mcuRowsRead { get => self.nextRow >= self.rows ? self.frame.mcuRows : (self.nextRow / self.rowsPerMCU); }

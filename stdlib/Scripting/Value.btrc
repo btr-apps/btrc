@@ -62,20 +62,22 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	/// The value as one of the variants of `ScriptData`.
-	public ScriptData data { get {
-		HostReference? held = self.reference;
-		if (held == null) {
-			return self.own;
-		}
-		switch (held.slot.kind) {
-			case SlotKind.List:
-				return ScriptData.List(held.machine.heap.openList(held));
-			case SlotKind.Map:
-				return ScriptData.Map(held.machine.heap.openMap(held));
-			default:
+	public ScriptData data {
+		get {
+			HostReference? held = self.reference;
+			if (held == null) {
 				return self.own;
+			}
+			switch (held.slot.kind) {
+				case SlotKind.List:
+					return ScriptData.List(held.machine.heap.openList(held));
+				case SlotKind.Map:
+					return ScriptData.Map(held.machine.heap.openMap(held));
+				default:
+					return self.own;
+			}
 		}
-	} }
+	}
 
 	/// Creates a `null` script value.
 	@inline @noThrow public static ScriptValue ofNull() {
@@ -122,32 +124,34 @@ public struct ScriptValue implements IFormattable, IHashable {
 		return ScriptValue(ScriptData.Native(name));
 	}
 
-	@inline @noThrow private SlotKind kind { get {
-		HostReference? held = self.reference;
-		if (held != null) {
-			return held.slot.kind;
+	@inline @noThrow private SlotKind kind {
+		get {
+			HostReference? held = self.reference;
+			if (held != null) {
+				return held.slot.kind;
+			}
+			switch (self.own) {
+				case ScriptData.Null:
+					return SlotKind.Null;
+				case ScriptData.Bool(_):
+					return SlotKind.Bool;
+				case ScriptData.Int(_):
+					return SlotKind.Int;
+				case ScriptData.Float(_):
+					return SlotKind.Float;
+				case ScriptData.Text(_):
+					return SlotKind.Text;
+				case ScriptData.List(_):
+					return SlotKind.List;
+				case ScriptData.Map(_):
+					return SlotKind.Map;
+				case ScriptData.Func(_):
+					return SlotKind.Closure;
+				case ScriptData.Native(_):
+					return SlotKind.Native;
+			}
 		}
-		switch (self.own) {
-			case ScriptData.Null:
-				return SlotKind.Null;
-			case ScriptData.Bool(_):
-				return SlotKind.Bool;
-			case ScriptData.Int(_):
-				return SlotKind.Int;
-			case ScriptData.Float(_):
-				return SlotKind.Float;
-			case ScriptData.Text(_):
-				return SlotKind.Text;
-			case ScriptData.List(_):
-				return SlotKind.List;
-			case ScriptData.Map(_):
-				return SlotKind.Map;
-			case ScriptData.Func(_):
-				return SlotKind.Closure;
-			case ScriptData.Native(_):
-				return SlotKind.Native;
-		}
-	} }
+	}
 
 	/// Returns the script-visible type name (`"null"`, `"bool"`, `"int"`, `"float"`, `"string"`, `"list"`, `"map"`, `"function"`).
 	@noThrow public string typeName { get => Slot(self.kind, 0).typeName; }
@@ -309,20 +313,22 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	/// Script truthiness (`false`, `null`, `0`, `0.0`, `""`, empty list/map are falsy).
-	public bool isTruthy { get {
-		switch (self.own) {
-			case ScriptData.Bool(b):
-				return b;
-			case ScriptData.Int(i):
-				return i != 0;
-			case ScriptData.Float(f):
-				return f != 0.0 && !Math.isNaN(f);
-			case ScriptData.Text(s):
-				return !s.isEmpty;
-			default:
-				return self.isCallable || self.count() > 0;
+	public bool isTruthy {
+		get {
+			switch (self.own) {
+				case ScriptData.Bool(b):
+					return b;
+				case ScriptData.Int(i):
+					return i != 0;
+				case ScriptData.Float(f):
+					return f != 0.0 && !Math.isNaN(f);
+				case ScriptData.Text(s):
+					return !s.isEmpty;
+				default:
+					return self.isCallable || self.count() > 0;
+			}
 		}
-	} }
+	}
 
 	/// Formats this value as a script's `str` does. Lists and maps that are deep inside others show as `...`.
 	public string toString() {

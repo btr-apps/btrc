@@ -43,10 +43,12 @@ public struct DelayLine {
 	}
 
 	/// Preallocated ring buffer capacity in samples (`>= 4`).
-	@inline @dsp @range(min = 1) public i64 capacity { get {
-		i64 n = self.buf.length;
-		return n >= 1 ? n : 1;
-	} }
+	@inline @dsp @range(min = 1) public i64 capacity {
+		get {
+			i64 n = self.buf.length;
+			return n >= 1 ? n : 1;
+		}
+	}
 
 	/// Clears the delay buffer and resets the write cursor (`@dsp`).
 	@mut @dsp public void reset() {
@@ -153,10 +155,12 @@ public struct CombFilter {
 	}
 
 	/// Comb delay buffer length in samples (`>= 1`).
-	@inline @dsp @range(min = 1) public i64 length { get {
-		i64 n = self.buf.length;
-		return n >= 1 ? n : 1;
-	} }
+	@inline @dsp @range(min = 1) public i64 length {
+		get {
+			i64 n = self.buf.length;
+			return n >= 1 ? n : 1;
+		}
+	}
 
 	@mut @dsp public void reset() {
 		self.buf.fill(0.0);
@@ -209,10 +213,12 @@ public struct AllPassDiffuser {
 	}
 
 	/// Diffuser delay buffer length in samples (`>= 1`).
-	@inline @dsp @range(min = 1) public i64 length { get {
-		i64 n = self.buf.length;
-		return n >= 1 ? n : 1;
-	} }
+	@inline @dsp @range(min = 1) public i64 length {
+		get {
+			i64 n = self.buf.length;
+			return n >= 1 ? n : 1;
+		}
+	}
 
 	@mut @dsp public void reset() {
 		self.buf.fill(0.0);

@@ -148,14 +148,16 @@ class FrameRing {
 	}
 
 	/// Whether the program has a frame.
-	bool isHeld { get {
-		for slot in self.slots {
-			if (slot != null) {
-				return true;
+	bool isHeld {
+		get {
+			for slot in self.slots {
+				if (slot != null) {
+					return true;
+				}
 			}
+			return false;
 		}
-		return false;
-	} }
+	}
 
 	/// Takes back a frame that won't be presented. One that isn't acquired stays as it is.
 	void cancel(SwapchainFrame frame) {

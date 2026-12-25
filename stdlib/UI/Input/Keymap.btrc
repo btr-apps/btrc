@@ -51,13 +51,15 @@ public struct KeyName {
 	@inline @realtime bool isNone { get => (self.high | self.low) == 0; }
 
 	/// Whether the name is one character, such as `z` or `é`, and not a word such as `tab`.
-	@realtime bool isOneCharacter { get {
-		i64 characters = 0;
-		for (u64 rest = self.low; rest != 0; rest >>= 8) {
-			characters += (rest & 0xC0) != 0x80 ? 1 : 0; // the other bytes of a character in UTF-8 are 10xxxxxx
+	@realtime bool isOneCharacter {
+		get {
+			i64 characters = 0;
+			for (u64 rest = self.low; rest != 0; rest >>= 8) {
+				characters += (rest & 0xC0) != 0x80 ? 1 : 0; // the other bytes of a character in UTF-8 are 10xxxxxx
+			}
+			return self.high == 0 && characters == 1;
 		}
-		return self.high == 0 && characters == 1;
-	} }
+	}
 
 	/// The name as text.
 	public string toString() {

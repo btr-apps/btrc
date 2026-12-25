@@ -177,32 +177,38 @@ class TIFFDecoder {
 		}
 	}
 
-	private i64 orientation { get {
-		i64 stated = self.number(TIFFTag.Orientation) || 1;
-		return stated >= 1 && stated <= 8 ? stated : 1;
-	} }
+	private i64 orientation {
+		get {
+			i64 stated = self.number(TIFFTag.Orientation) || 1;
+			return stated >= 1 && stated <= 8 ? stated : 1;
+		}
+	}
 
-	private PixelFormat format { get {
-		if (self.isFloat && self.bits == 32) {
-			return self.colors == 1 && !self.hasAlpha ? PixelFormat.R32F : PixelFormat.RGBA32F;
+	private PixelFormat format {
+		get {
+			if (self.isFloat && self.bits == 32) {
+				return self.colors == 1 && !self.hasAlpha ? PixelFormat.R32F : PixelFormat.RGBA32F;
+			}
+			if (self.isFloat) {
+				return PixelFormat.RGBA16F;
+			}
+			if (self.bits == 16) {
+				return PixelFormat.RGBA16;
+			}
+			if (self.hasAlpha) {
+				return PixelFormat.RGBA8;
+			}
+			return self.photometric == TIFFColors.RGB || self.photometric == TIFFColors.Palette ? PixelFormat.RGB8 : PixelFormat.Gray8;
 		}
-		if (self.isFloat) {
-			return PixelFormat.RGBA16F;
-		}
-		if (self.bits == 16) {
-			return PixelFormat.RGBA16;
-		}
-		if (self.hasAlpha) {
-			return PixelFormat.RGBA8;
-		}
-		return self.photometric == TIFFColors.RGB || self.photometric == TIFFColors.Palette ? PixelFormat.RGB8 : PixelFormat.Gray8;
-	} }
+	}
 
 	/// Whether a row of the image has the same bytes as an unpacked one.
-	private bool isStoredAsShown { get {
-		bool isPlain = self.photometric == TIFFColors.RGB || self.photometric == TIFFColors.BlackIsZero;
-		return isPlain && self.bits == 8 && !self.isPlanar && self.samples == self.colors + (self.hasAlpha ? 1 : 0) && self.samples == self.format.channels;
-	} }
+	private bool isStoredAsShown {
+		get {
+			bool isPlain = self.photometric == TIFFColors.RGB || self.photometric == TIFFColors.BlackIsZero;
+			return isPlain && self.bits == 8 && !self.isPlanar && self.samples == self.colors + (self.hasAlpha ? 1 : 0) && self.samples == self.format.channels;
+		}
+	}
 
 	private ColorProfile? profile() {
 		TIFFField? field = self.fields[u16(TIFFTag.ICCProfile)];
