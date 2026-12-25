@@ -9,6 +9,7 @@ from .conventions import (C_ABI_RE, BoundFunc, BoundParam, ClassifiedModule, Con
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
+LENGTHS = ("copy", "str_array", "view", "scalar")  # results that can be null where they're empty, or are a plain address
 SHAPES = {"objc_self": "handle", "out_scalar": "out", "out_handle": "out", "out_view": "out"}
 ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_struct": "abiOutStructParam",
               "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
@@ -235,20 +236,20 @@ def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bo
 def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
                   force_local: bool = False) -> tuple[list[str], str]:
     wp = lambda k: surf.part("wrapper", k)
+    # The header or the manifest says that this is never null. A system that gives null all the same ends the call here.
+    guard = [wp("nullResGuard").format(op=fn.name)] * (fn.raw_result == surf.part("module", "rawPtr") and not (
+        fn.ret_nullable or fn.ret_role in LENGTHS or fn.status.get("check", "").startswith("null")))
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
         pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
-        if (not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr")
-                and (fn.kind == "jvm_fn" or fn.ret_named and not fn.status)):
-            pl = [wp("nullResGuard").format(op=fn.name), *pl]
-        return pl, pe
+        return guard + pl, pe
     listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
     given = {"type": fn.ret_handle, "length": fn.length, "op": fn.name, "list": listed,
              "out": "str_out", "expr": "raw_res"}
     flags = [flag for flag, on in (("Opt", fn.ret_nullable), ("Jvm", fn.kind == "jvm_fn")) if on]
     pre, expr = (bshare.piece(surf, f"{fn.ret_role}Result", flags, each).format(**given) for each in ("Pre", "Expr"))
-    return [pre] * bool(pre), expr or "raw_res"
+    return guard + [pre] * bool(pre), expr or "raw_res"
 
 
 def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],

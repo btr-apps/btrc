@@ -71,7 +71,6 @@ class BoundFunc:
     ret_nullable: bool
     ret_ownership: str
     ret_handle: str
-    ret_named: bool  # the manifest says what the result is
     status: dict[str, str]
     params: list[BoundParam] = field(default_factory=list)
     thread: str = ""

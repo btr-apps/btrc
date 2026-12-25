@@ -291,7 +291,8 @@ class Classifier:
             ret_null = not no_null_chk and (
                 rref.nullable is True or h.raw_type == self._mp("rawPtr") and rref.can_be_null)
             if "handle:" in ov_res:
-                ret_null = ov_res.startswith("nullable_") and not no_null_chk
+                ret_null = ov_res.startswith("nullable_") and not status.get("check", "").startswith("null")
+            ret_null = ret_null or bool(ov.get("realtime"))  # it can't throw where the system breaks its word
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
         else:
             raise BindingError(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")
@@ -313,7 +314,7 @@ class Classifier:
         if is_rt:
             bv.validate_realtime_func(self, fn, sym_key, ret_role, status, blocking, params)
         return BoundFunc(fn.name, sym_key, fn.kind, fn.owner, fn.is_static, fn.jni_sig, raw_res, c_res, ret_role,
-                         ret_type, ret_null, ret_own, ret_h, named, status, params,
+                         ret_type, ret_null, ret_own, ret_h, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking, fn.header, sname,
                          bshare.together(self.surf, [kind for _, kind, _ in back], raw_void), is_rt, length, fn.method)
 

@@ -207,6 +207,25 @@ void main() {}
             self.assertIn("-fstack-clash-protection", templates.load(language, system).flags_for(""))
 
 
+class Addresses(Programs):
+    def test_a_field_with_the_address_of_a_value_that_nothing_else_names(self):
+        # C has to know the name of each such type before the field, and `Node` leads to itself without having itself.
+        self.prints({"Rows.btrc": """public class Pixels { public MemoryRange<u32x4> cells; public Pixels(MemoryRange<u32x4> cells) { self.cells = cells; } }
+public struct Node { public i64 n = 0; public MemoryRange<Node?>? children = null; }
+public class Pairs { public i64 n = 0; public MemoryRange<(i32, Node)>? pairs = null; }
+public struct Rows { public MemoryRange<f32[4]> rows; public MemoryRange<f64x2> twos; public MemoryRange<i64?> some; }
+""", "Main.btrc": """import Arrays1.Rows;
+class Run { public Pixels? pixels = null; public Node? node = null; public Pairs? pairs = null; public Rows? rows = null; }
+void main() {
+	Run run = Run();
+	Console.print(run.pixels == null && run.rows == null && run.pairs == null);
+	Vector<Node?> all = [Node(1, null), null];
+	MemoryRange<Node?>? children = Node(7, all.memoryRange()).children;
+	if (children != null) { Console.print(children.length); }
+}
+"""}, ["true", "2"])
+
+
 class Offsets(Programs):
     def test_offset_of_a_field(self):
         self.prints("""struct Cell { public u8 kind; public f32[3] w; public u32 tag; public Pair<u8, i64> pair; }

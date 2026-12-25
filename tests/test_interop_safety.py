@@ -87,6 +87,28 @@ class ReleaseOnce(Interop):
             "void main() {\n\tBoxHandle? box = box_open(7);\n\tif (box != null) {\n\t\tbox_close(box);\n"
             '\t\tConsole.print("closed by hand");\n\t}\n\tBoxHandle? kept = box_open(8);\n}\n')
 
+    def test_a_null_from_a_function_that_never_gives_one_is_an_error(self):
+        # The header says so of the first two, and the manifest of the third. A null in an object would pass every check.
+        # `box_most` has another value for an error, and the manifest says that it can give null.
+        self.prints(
+            ["close 7", "7", "box_sure", "seven", "box_name", "close 7", "7", "box_told", "true", "true", "close 0"],
+            'symbols = ["box_sure", "box_name", "box_told", "box_most", "box_open", "box_value"]\n\n'
+            '[native.bindings.overrides]\nbox_told = { result = "handle:BoxHandle" }\n'
+            'box_most = { result = "nullable_handle:BoxHandle", status = "invalidErrno" }\n',
+            "#pragma GCC system_header\n#ifndef __clang__\n#define _Nonnull\n#endif\n" + BOX
+            + "static inline Box *_Nonnull box_sure(int32_t value) { return value ? box_open(value) : NULL; }\n"
+              'static inline const char *_Nonnull box_name(int32_t value) { return value ? "seven" : NULL; }\n'
+              "static inline Box *box_told(int32_t value) { return value ? box_open(value) : NULL; }\n"
+              "static inline Box *box_most(void) { return NULL; }\n"
+              "static inline int32_t box_value(Box *box) { return box->value; }\n",
+            "string fails(Function<string()> call) {\n\ttry {\n\t\treturn call();\n\t} catch (PlatformError error) {\n"
+            "\t\treturn error.operation;\n\t}\n}\n\n"
+            "void main() {\n\tfor (i32 value = 7; value >= 0; value -= 7) {\n"
+            '\t\tConsole.print(fails(() => f"{box_value(box_sure(value))}"));\n\t}\n'
+            "\tfor (i32 value = 7; value >= 0; value -= 7) {\n\t\tConsole.print(fails(() => box_name(value)));\n\t}\n"
+            "\tfor (i32 value = 7; value >= 0; value -= 7) {\n"
+            '\t\tConsole.print(fails(() => f"{box_value(box_told(value))}"));\n\t}\n'
+            "\tConsole.print(box_most() == null);\n\tConsole.print(box_open(0) != null);\n}\n")
 
 
 TICK = '[[native.bindings.callbacks]]\nname = "Tick"\nsig-type = "tick_fn"\nclosed-value = -7\n'
