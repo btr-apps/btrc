@@ -48,13 +48,13 @@ class Lists {
 				isItem = false;
 				string text = lexer.textBetween(token.start, token.end);
 				string before = opener.slice(0, opener.length - 1);
-				i64 symbol = self.words.symbolOf(before + text);
+				i64 symbol = symbolOf(self.words, before + text);
 				i64 from = start > 0 ? start : token.start;
 				if (symbol != NO_WORD) {
 					self.add(place, Token(TokenKind.Symbol, symbol, from, token.end));
-				} else if (token.kind == TokenKind.Name && self.words.symbolOf(before) != NO_WORD) {
+				} else if (token.kind == TokenKind.Name && symbolOf(self.words, before) != NO_WORD) {
 					// A name that the program declared, after the symbol.
-					self.add(place, Token(TokenKind.Symbol, self.words.symbolOf(before), from, token.start));
+					self.add(place, Token(TokenKind.Symbol, symbolOf(self.words, before), from, token.start));
 					self.add(place, token);
 				} else {
 					throw SourceError(token.start, token.kind == TokenKind.Name ? f"there's no '{before}{text}'" : f"expected a name, found '{text}'");

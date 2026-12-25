@@ -121,12 +121,6 @@ class Words {
 		return self.words[number];
 	}
 
-	/// The number of `text` if it is a symbol, or `NO_WORD`.
-	@send i64 symbolOf(string text) {
-		i64 number = self.find(text.toBytes(), 0, text.length);
-		return self.words[number].isSymbol ? number : NO_WORD;
-	}
-
 	/// The word that the first `size` characters of a word are, from 1 up to all but one, or `NO_WORD`.
 	@send i64 head(i64 number, i64 size) {
 		return self.heads[self.words[number].first + size - 1];
@@ -142,7 +136,7 @@ class Words {
 		self.slots.resize(size, NO_WORD);
 		for (i64 number = 1; number < self.words.length; number += 1) {
 			MemoryRange<u8> text = self.texts[number].toBytes();
-			i64 slot = i64(Words.hashOf(text, 0, text.length) & u64(size - 1));
+			i64 slot = i64(hashOf(text, 0, text.length) & u64(size - 1));
 			while (self.slots[slot] != NO_WORD) {
 				slot = (slot + 1) & (size - 1);
 			}
@@ -150,103 +144,115 @@ class Words {
 		}
 	}
 
-	private static u64 hashOf(MemoryRange<u8> source, i64 start, i64 end) {
-		u64 hash = 0;
-		for (i64 at = start; at < end; at += 1) {
-			hash = (hash ^ u64(source[at])) * 0x100000001B3;
-		}
-		return Hash.mix(hash);
+	/// For `findWord`: how many slots there are, always a power of 2, and the word in one of them.
+	@inline @send i64 slotCount { get => self.slots.length; }
+
+	@inline @send i64 slotAt(i64 slot) {
+		return self.slots[slot];
 	}
 
-	private bool isAt(i64 number, MemoryRange<u8> source, i64 start, i64 end) {
-		if (self.words[number].length != end - start) {
-			return false;
-		}
-		string text = self.texts[number];
-		for (i64 at = 0; at < text.length; at += 1) {
-			if (text.byteAt(at) != source[start + at]) {
-				return false;
-			}
-		}
-		return true;
-	}
+	/// How many symbols there are, and the word that one is.
+	@inline @send i64 symbolCount { get => self.symbols.length; }
 
-	/// The word between two places of a source text, or `NO_WORD`.
-	@send i64 find(MemoryRange<u8> source, i64 start, i64 end) {
-		i64 mask = self.slots.length - 1;
-		i64 slot = i64(Words.hashOf(source, start, end) & u64(mask));
-		while (self.slots[slot] != NO_WORD) {
-			if (self.isAt(self.slots[slot], source, start, end)) {
-				return self.slots[slot];
-			}
-			slot = (slot + 1) & mask;
-		}
-		return NO_WORD;
-	}
-
-	/// The longest symbol that starts at a place, or `NO_WORD`. One that ends in a letter is a whole word: `@ui` isn't at the
-	/// start of `@uiThread`. A text that starts with a name, as `f"` does, isn't looked for, nor is `"` alone.
-	@send i64 symbolAt(MemoryRange<u8> source, i64 start) {
-		i64 low = 0;
-		i64 high = self.symbols.length;
-		i64 best = NO_WORD;
-		for (i64 size = 1; low < high && start + size <= source.length; size += 1) {
-			i64 wanted = i64(source[start + size - 1]);
-			while (low < high && self.byteOf(low, size - 1) < wanted) {
-				low += 1;
-			}
-			i64 end = low;
-			while (end < high && self.byteOf(end, size - 1) == wanted) {
-				end += 1;
-			}
-			high = end;
-			if (low < high) {
-				string text = self.texts[self.symbols[low]];
-				bool isWhole = !isNamePart(text.byteAt(text.length - 1)) || start + size == source.length || !isNamePart(source[start + size]);
-				bool isText = text.endsWith("\"") && (size == 1 || isNameStart(text.byteAt(0)));
-				if (text.length == size && isWhole && !isText) {
-					best = self.symbols[low];
-				}
-			}
-		}
-		return best;
+	@inline @send i64 symbolAt(i64 index) {
+		return self.symbols[index];
 	}
 
 	/// A character of a symbol, or -1 after its end.
-	private i64 byteOf(i64 symbol, i64 at) {
-		string text = self.texts[self.symbols[symbol]];
+	@send i64 letterOf(i64 index, i64 at) {
+		string text = self.texts[self.symbols[index]];
 		return at < text.length ? i64(text.byteAt(at)) : -1;
 	}
+}
 
-	/// Whether a symbol and the token after it would be read as other tokens with no space between them.
-	@send bool growsWith(i64 symbol, MemoryRange<u8> next) {
-		string text = self.texts[symbol];
-		if (text == "/" && next[0] == '/') {
-			return true;
-		}
-		if (!self.words[symbol].canGrow) {
-			return false;
-		}
-		for number in self.symbols {
-			string longer = self.texts[number];
-			i64 added = longer.length - text.length;
-			if (added > 0 && added <= next.length && longer.startsWith(text) && Words.startsWith(next, longer, text.length)) {
-				bool isWhole = !isNamePart(longer.byteAt(longer.length - 1)) || (added < next.length && !isNamePart(next[added]));
-				if (isWhole) {
-					return true;
-				}
-			}
-		}
+u64 hashOf(MemoryRange<u8> source, i64 start, i64 end) {
+	u64 hash = 0;
+	for (i64 at = start; at < end; at += 1) {
+		hash = (hash ^ u64(source[at])) * 0x100000001B3;
+	}
+	return Hash.mix(hash);
+}
+
+/// Whether a text has `wanted`, from its character `from` on, at a place.
+bool isTextAt(MemoryRange<u8> source, i64 start, string wanted, i64 from = 0) {
+	if (start + wanted.length - from > source.length) {
 		return false;
 	}
+	for (i64 at = from; at < wanted.length; at += 1) {
+		if (wanted.byteAt(at) != source[start + at - from]) {
+			return false;
+		}
+	}
+	return true;
+}
 
-	/// Whether `text` starts with what `longer` has from `from` on.
-	private static bool startsWith(MemoryRange<u8> text, string longer, i64 from) {
-		for (i64 at = from; at < longer.length; at += 1) {
-			if (longer.byteAt(at) != text[at - from]) {
-				return false;
+/// The word between two places of a source text, or `NO_WORD`.
+i64 findWord(Words words, MemoryRange<u8> source, i64 start, i64 end) {
+	i64 mask = words.slotCount - 1;
+	i64 slot = i64(hashOf(source, start, end) & u64(mask));
+	i64 number = words.slotAt(slot);
+	while (number != NO_WORD) {
+		if (words[number].length == end - start && isTextAt(source, start, words.textOf(number))) {
+			return number;
+		}
+		slot = (slot + 1) & mask;
+		number = words.slotAt(slot);
+	}
+	return NO_WORD;
+}
+
+/// The longest symbol that starts at a place, or `NO_WORD`. One that ends in a letter is a whole word: `@ui` isn't at the start
+/// of `@uiThread`. A text that starts with a name, as `f"` does, isn't looked for, nor is `"` alone.
+i64 findSymbol(Words words, MemoryRange<u8> source, i64 start) {
+	i64 low = 0;
+	i64 high = words.symbolCount;
+	i64 best = NO_WORD;
+	for (i64 size = 1; low < high && start + size <= source.length; size += 1) {
+		i64 wanted = i64(source[start + size - 1]);
+		while (low < high && words.letterOf(low, size - 1) < wanted) {
+			low += 1;
+		}
+		i64 end = low;
+		while (end < high && words.letterOf(end, size - 1) == wanted) {
+			end += 1;
+		}
+		high = end;
+		if (low < high) {
+			string text = words.textOf(words.symbolAt(low));
+			bool isWhole = !isNamePart(text.byteAt(text.length - 1)) || start + size == source.length || !isNamePart(source[start + size]);
+			bool isText = text.endsWith("\"") && (size == 1 || isNameStart(text.byteAt(0)));
+			if (text.length == size && isWhole && !isText) {
+				best = words.symbolAt(low);
 			}
 		}
+	}
+	return best;
+}
+
+/// Whether a symbol and the token after it would be read as other tokens with no space between them.
+bool growsWith(Words words, i64 symbol, MemoryRange<u8> next) {
+	string text = words.textOf(symbol);
+	if (text == "/" && next[0] == '/') {
 		return true;
 	}
+	if (!words[symbol].canGrow) {
+		return false;
+	}
+	for (i64 index = 0; index < words.symbolCount; index += 1) {
+		string longer = words.textOf(words.symbolAt(index));
+		i64 added = longer.length - text.length;
+		if (added > 0 && longer.startsWith(text) && isTextAt(next, 0, longer, text.length)) {
+			bool isWhole = !isNamePart(longer.byteAt(longer.length - 1)) || (added < next.length && !isNamePart(next[added]));
+			if (isWhole) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/// The number of `text` if it is a symbol, or `NO_WORD`.
+i64 symbolOf(Words words, string text) {
+	i64 number = findWord(words, text.toBytes(), 0, text.length);
+	return words[number].isSymbol ? number : NO_WORD;
 }

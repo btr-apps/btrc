@@ -1,24 +1,20 @@
 //! Main: formats programs by the patterns of their language.
 //!
 //!     formatter <grammar> [--check] <file or folder>...
-//!     formatter <grammar>
 //!
-//! The first form formats files where they are, and those in folders that end in `.` and the language's name. With `--check` it
-//! only names the ones that aren't formatted. The second one formats what it reads, and prints it. `<grammar>` is the file that
-//! `engine/python/btrc/formatter.py` writes.
+//! This formats files where they are, and those in folders that end in `.` and the language's name. With `--check` it only names
+//! the ones that aren't formatted. `<grammar>` is the file that `engine/python/btrc/formatter.py` writes.
+//!
+//! Without arguments it answers requests: the path of a grammar and a text give the formatted text.
 
-import Library.Core.Bytes.ByteWriter;
 import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
 import Library.System.Directory;
 import Library.System.File;
-import Library.System.StdioStream;
-import Library.System.Terminal;
 import Formatter.Formatter;
 import Formatter.Grammar;
-
-const i64 READ_SIZE = 1 << 16;
+import ToolRequests.Requests;
 
 /// What a build writes is in a folder with this name, and isn't formatted.
 const string BUILD_FOLDER = "build";
@@ -126,39 +122,35 @@ bool formatFiles(string grammar, Vector<string> paths, bool isCheck) {
 	return isRight;
 }
 
-/// Everything that the standard input has.
-MemoryRange<u8> readAll(StdioStream stream) {
-	ByteWriter text = ByteWriter(READ_SIZE);
-	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(READ_SIZE);
-	i64 count = stream.read(buffer);
-	while (count > 0) {
-		text.writeBytes(buffer.slice(0, count));
-		count = stream.read(buffer);
-	}
-	return text.toMemoryRange();
+/// Formats each text that is asked for. It keeps the last grammar, because most requests have the same.
+void answerAll() {
+	string known = "";
+	Formatter? formatter = null;
+	answerRequests((Vector<MemoryRange<u8>> parts) => {
+		string path = string.fromBytes(parts[0]);
+		if (formatter == null || path != known) {
+			formatter = Formatter(Grammar(File.readText(path)));
+			known = path;
+		}
+		return [formatter.format(Formatter.withPlainLines(parts[1])).toBytes()];
+	});
 }
 
 i32 main(Vector<string> args) {
 	bool isCheck = args.contains("--check");
 	Vector<string> paths = args.filter((string each) => each != "--check");
-	if (paths.length < 2) {
-		Console.printError("formatter <grammar> [--check] [<file or folder>...]");
+	if (args.length > 1 && paths.length < 3) {
+		Console.printError("formatter <grammar> [--check] <file or folder>...");
 		return 2;
 	}
 	try {
-		string grammar = File.readText(paths[1]);
-		if (paths.length > 2) {
-			return formatFiles(grammar, paths.slice(2, paths.length), isCheck) ? 0 : 1;
+		if (args.length == 1) {
+			answerAll();
+			return 0;
 		}
-		StdioStream stream = Stdio.stream();
-		try {
-			stream.writeText(Formatter(Grammar(grammar)).format(Formatter.withPlainLines(readAll(stream))));
-		} finally {
-			stream.close();
-		}
+		return formatFiles(File.readText(paths[1]), paths.slice(2, paths.length), isCheck) ? 0 : 1;
 	} catch (Error error) {
 		Console.printError(error.message());
 		return 1;
 	}
-	return 0;
 }

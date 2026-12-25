@@ -2,3 +2,6 @@
 [package]
 name = "Formatter"
 stdlib = ["Library.Core", "Library.System"]
+
+[dependencies]
+ToolRequests = { path = "../tool-requests" }

@@ -4,7 +4,6 @@ into the store, for each version of the language's files once."""
 import functools
 import json
 import os
-import subprocess
 from pathlib import Path
 
 from . import jobs, parser
@@ -12,7 +11,7 @@ from .build import ENGINE, LANGUAGE, sources
 from .lexer import Tokens
 from .loader import Language
 from .store import digest, key
-from .tools import tool
+from .tools import Refused, ask, store_of, tool
 
 STORE = os.path.expanduser("~/.cache/btrc/store")
 
@@ -61,7 +60,7 @@ def syntax(loaded: Language) -> bytes:
 
 def keep(store: str, name: str, make) -> str:
     """The path of a grammar in the store, which `make` gives if it isn't there."""
-    path = os.path.join(store, "lang", f"{name}.syntax")
+    path = os.path.join(store_of(store), "lang", f"{name}.syntax")
     try:
         os.utime(path)  # so that the store keeps it
     except FileNotFoundError:
@@ -73,9 +72,9 @@ def keep(store: str, name: str, make) -> str:
 
 
 def command(store: str = STORE, language: str = LANGUAGE) -> list[str]:
-    """The program and its grammar, to which `--check`, files and folders can be added. It loads the language only if the
-    store has no grammar for its files."""
-    store, language = os.path.realpath(store), os.path.realpath(language)
+    """The program and its grammar, to which `--check`, files and folders are added. This loads the language only if the store
+    has no grammar for its files."""
+    language = os.path.realpath(language)
     files = sorted((*sources(language, language, (".btrd",)), *sources(ENGINE, ENGINE, (".py",))))
     name = key("syntax", [digest(Path(path).read_bytes()) for path in files])
     return [tool(store, "formatter"),
@@ -83,14 +82,14 @@ def command(store: str = STORE, language: str = LANGUAGE) -> list[str]:
 
 
 @functools.cache
-def command_for(loaded: Language, store: str) -> list[str]:
+def grammar_of(loaded: Language, store: str) -> str:
     data = syntax(loaded)
-    return [tool(store, "formatter"), keep(os.path.realpath(store), digest(data), lambda: data)]
+    return keep(store, digest(data), lambda: data)
 
 
 def format_source(source: str, loaded: Language, store: str = STORE) -> str:
     """The formatted text of a program."""
-    done = subprocess.run(command_for(loaded, store), input=source.encode(), capture_output=True)
-    if done.returncode:
-        raise FormatError(done.stderr.decode().strip())
-    return done.stdout.decode()
+    try:
+        return ask(store, "formatter", grammar_of(loaded, store).encode(), source.encode())[0].decode()
+    except Refused as error:
+        raise FormatError(str(error)) from None

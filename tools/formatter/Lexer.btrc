@@ -94,10 +94,10 @@ class Lexer {
 		u8 first = self.peek();
 		if (isNameStart(first)) {
 			self.at = self.endOfName(start);
-			i64 word = self.words.find(self.source, start, self.at);
+			i64 word = findWord(self.words, self.source, start, self.at);
 			if (word != NO_WORD && self.words[word].startsText && self.peek() == '"') {
 				self.at += 1;
-				self.tokens.push(Token(TokenKind.Symbol, self.words.find(self.source, start, self.at), start, self.at));
+				self.tokens.push(Token(TokenKind.Symbol, findWord(self.words, self.source, start, self.at), start, self.at));
 				self.readText();
 				return;
 			}
@@ -116,7 +116,7 @@ class Lexer {
 			self.tokens.push(Token(isString ? TokenKind.String : TokenKind.Character, NO_WORD, start, self.at));
 			return;
 		}
-		i64 symbol = self.words.symbolAt(self.source, start);
+		i64 symbol = findSymbol(self.words, self.source, start);
 		if (symbol == NO_WORD) {
 			throw SourceError(start, f"nothing here starts with {self.characterAt(start)}");
 		}
@@ -175,7 +175,7 @@ class Lexer {
 			self.tokens.push(Token(TokenKind.String, NO_WORD, start, self.at, true));
 		}
 		self.at += 1;
-		self.tokens.push(Token(TokenKind.Symbol, self.words.find(self.source, self.at - 1, self.at), self.at - 1, self.at, true));
+		self.tokens.push(Token(TokenKind.Symbol, findWord(self.words, self.source, self.at - 1, self.at), self.at - 1, self.at, true));
 		if (self.source[self.at - 1] == '{') {
 			self.braces.push(0);
 		}
