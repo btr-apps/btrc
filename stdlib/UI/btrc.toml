@@ -1,8 +1,8 @@
 # Mount-once reactive retained cross-platform native UI foundation:
 # catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
 # `ThemeCatalog`, `IconCatalog`), `UI.items` for lists of any length in cells that are used
-# again, unified Z-layered `Grid`, physical-pixel `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
-# screens made with the functions of `UI`, composed widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
+# again, unified Z-layered `Grid`, physical-pixel `LODRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
+# screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
 stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
@@ -153,12 +153,12 @@ CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
 class_createInstance = { result = "nullable_handle:NSView" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }
-"NSControl.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
-"NSControl.sendAction:to:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
-"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UiMenuItemTarget" } }
-"NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
-"NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
-"NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UiMenuOpening" } }
+"NSControl.setTarget:" = { parameters = { target = "nullable_handle:UIActionTarget" } }
+"NSControl.sendAction:to:" = { parameters = { target = "nullable_handle:UIActionTarget" } }
+"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UIMenuItemTarget" } }
+"NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
+"NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
+"NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 
 [[native.bindings.records]]
 name = "CgPoint"
@@ -188,7 +188,7 @@ fields = [
 ]
 
 [[native.bindings.delegates]]
-name = "UiViewController"
+name = "HostViewController"
 objc-name = "BtrcUiViewController"
 thread = "ui"
 super = "NSViewController"
@@ -200,7 +200,7 @@ methods = [
 ]
 
 [[native.bindings.delegates]]
-name = "UiFlippedView"
+name = "UIFlippedView"
 objc-name = "BtrcUiFlippedView"
 thread = "ui"
 super = "NSView"
@@ -209,7 +209,7 @@ methods = [
 ]
 
 [[native.bindings.delegates]]
-name = "UiFlippedVisualEffectView"
+name = "UIFlippedVisualEffectView"
 objc-name = "BtrcUiFlippedVisualEffectView"
 thread = "ui"
 super = "NSVisualEffectView"
@@ -218,7 +218,7 @@ methods = [
 ]
 
 [[native.bindings.delegates]]
-name = "UiLaunchMarker"
+name = "UILaunchMarker"
 objc-name = "BtrcUiAppLaunched"
 thread = "ui"
 super = "NSObject"
@@ -228,7 +228,7 @@ methods = [
 
 # AppKit calls it once, when the user has closed a panel. The program's own function runs in it, so it isn't "ui".
 [[native.bindings.callbacks]]
-name = "UiPanelAnswer"
+name = "UIPanelAnswer"
 thread = "caller"
 mode = "objcBlock"
 c-result = "void"
@@ -238,7 +238,7 @@ params = [{ name = "response", c-type = "long", type = "i64" }]
 # AppKit calls both on the main thread. It asks whether an item can be chosen before it shows the item, and before it takes
 # the item's keys. The program's own functions answer that.
 [[native.bindings.delegates]]
-name = "UiMenuItemTarget"
+name = "UIMenuItemTarget"
 objc-name = "BtrcUiMenuItemTarget"
 thread = "caller"
 super = "NSObject"
@@ -254,7 +254,7 @@ methods = [
 
 # AppKit calls it on the main thread before a menu opens. The menu bar shows new commands then.
 [[native.bindings.delegates]]
-name = "UiMenuOpening"
+name = "UIMenuOpening"
 objc-name = "BtrcUiMenuOpening"
 thread = "caller"
 super = "NSObject"
@@ -268,7 +268,7 @@ methods = [
 # AppKit calls it on the main thread, inside its run loop. It isn't "ui", because the program's own handler for
 # a control runs in it, and nothing keeps that from blocking.
 [[native.bindings.delegates]]
-name = "UiActionTarget"
+name = "UIActionTarget"
 objc-name = "BtrcUiActionTarget"
 thread = "caller"
 super = "NSObject"

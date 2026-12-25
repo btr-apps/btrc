@@ -17,7 +17,7 @@ from test_stdlib_gpu_xplat import make_gpu_app
 KERNELS = """
 /// The place of each texel, scaled. The groups reach over the edges, and those places write nothing.
 @gpu(compute, workgroup = [8, 8, 1]) public void places(WriteTexture2D<rgba16float> output, f32 scale) {
-	u32x2 at = Gpu.globalId().xy;
+	u32x2 at = GPU.globalId().xy;
 	u32x2 all = size(output);
 	if (at.x < all.x && at.y < all.y) {
 		store(output, at, f32x4(f32(at.x) * scale, f32(at.y), f32(all.x), -0.5));
@@ -25,7 +25,7 @@ KERNELS = """
 }
 
 @gpu(compute, workgroup = [4, 4, 1]) public void copies(Texture2D<f32> input, WriteTexture2D<rgba8unorm> bytes, WriteTexture2D<rgba32float> floats) {
-	u32x2 at = Gpu.globalId().xy;
+	u32x2 at = GPU.globalId().xy;
 	if (at.x < size(bytes).x && at.y < size(bytes).y) {
 		f32x4 color = load(input, at, 0);
 		store(bytes, at, color * 0.25);
@@ -35,7 +35,7 @@ KERNELS = """
 """
 
 MAIN = """
-@NATIVE@import Library.GPU.{CommandEncoder, Device, Formats, Queue, ShaderCalls, SoftwareBackend};
+@NATIVE@import Library.GPU.{CommandEncoder, Device, Format, Queue, ShaderCalls, SoftwareBackend};
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
 import Stored.Kernels;
@@ -43,19 +43,19 @@ import Stored.Kernels;
 const i32 WIDE = 13;
 const i32 HIGH = 5;
 
-GpuTexture target(GpuDevice device, GpuFormat format) {
+GPUTexture target(GPUDevice device, GPUFormat format) {
 	return device.createTexture(WIDE, HIGH, format, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC);
 }
 
-void fill(GpuDevice device, GpuTexture first, GpuTexture bytes, GpuTexture floats) {
+void fill(GPUDevice device, GPUTexture first, GPUTexture bytes, GPUTexture floats) {
 	ShaderCalls shaders = ShaderCalls(device);
 	try {
-		GpuCommandEncoder encoder = device.createCommandEncoder();
+		GPUCommandEncoder encoder = device.createCommandEncoder();
 		encoder.beginComputePass();
-		shaders.dispatch(encoder, Gpu.call(places, first.argument(), 0.25), WIDE, HIGH);
+		shaders.dispatch(encoder, GPU.call(places, first.argument(), 0.25), WIDE, HIGH);
 		encoder.endComputePass();
 		encoder.beginComputePass();
-		shaders.dispatch(encoder, Gpu.call(copies, first.argument(), bytes.argument(), floats.argument()), WIDE, HIGH);
+		shaders.dispatch(encoder, GPU.call(copies, first.argument(), bytes.argument(), floats.argument()), WIDE, HIGH);
 		encoder.endComputePass();
 		device.queue.submit(encoder.finish());
 		device.queue.waitIdle();
@@ -70,9 +70,9 @@ void fill(GpuDevice device, GpuTexture first, GpuTexture bytes, GpuTexture float
 			Console.print(f"{small[b]} {small[b + 1]} {small[b + 2]} {small[b + 3]}, {Bytes.readF32LE(large, f)} {Bytes.readF32LE(large, f + 4)} {Bytes.readF32LE(large, f + 8)} {Bytes.readF32LE(large, f + 12)}");
 		}
 		try {
-			GpuCommandEncoder wrong = device.createCommandEncoder();
+			GPUCommandEncoder wrong = device.createCommandEncoder();
 			wrong.beginComputePass();
-			shaders.dispatch(wrong, Gpu.call(places, bytes.argument(), 0.25), WIDE, HIGH);
+			shaders.dispatch(wrong, GPU.call(places, bytes.argument(), 0.25), WIDE, HIGH);
 			wrong.endComputePass();
 			device.queue.submit(wrong.finish());
 			Console.print("nothing said");
@@ -84,12 +84,12 @@ void fill(GpuDevice device, GpuTexture first, GpuTexture bytes, GpuTexture float
 	}
 }
 
-void show(GpuDevice device) {
-	GpuTexture first = target(device, GpuFormat.RGBA16Float);
+void show(GPUDevice device) {
+	GPUTexture first = target(device, GPUFormat.RGBA16Float);
 	try {
-		GpuTexture bytes = target(device, GpuFormat.RGBA8Unorm);
+		GPUTexture bytes = target(device, GPUFormat.RGBA8Unorm);
 		try {
-			GpuTexture floats = target(device, GpuFormat.RGBA32Float);
+			GPUTexture floats = target(device, GPUFormat.RGBA32Float);
 			try {
 				fill(device, first, bytes, floats);
 			} finally {
@@ -104,7 +104,7 @@ void show(GpuDevice device) {
 }
 
 void main() {
-	GpuDevice device = @DEVICE@;
+	GPUDevice device = @DEVICE@;
 	try {
 		show(device);
 	} finally {
@@ -143,7 +143,7 @@ class Stores(GpuCase):
                 self.assertEqual([each.partition(" error ")[2][:5] for each in found], [code], found)
 
     def lines(self, native: bool) -> list[str]:
-        main = MAIN.replace("@DEVICE@", "openNativeDevice()" if native else "GpuDevice.createSoftware()").replace(
+        main = MAIN.replace("@DEVICE@", "openNativeDevice()" if native else "GPUDevice.createSoftware()").replace(
             "@NATIVE@", "import Library.GPU.NativeDevice;\n" if native else "")
         package = make_gpu_app(self.package("Folder", {}).parent, "Stored", main)
         (package / "Kernels.btrc").write_text(KERNELS)

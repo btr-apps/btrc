@@ -27,7 +27,7 @@ public struct Vertex {
 }
 
 @gpu(pixel) public f32x4 paint(Vertex at, Texture2DArray<f32> pages, Sampler smooth) {
-	return sample(pages, smooth, at.uv, at.layer) * at.tint * (at.position.x + Gpu.pixelPosition().y);
+	return sample(pages, smooth, at.uv, at.layer) * at.tint * (at.position.x + GPU.pixelPosition().y);
 }
 
 @gpu(vertex) public f32x4 plain(@vertexInput f32x4 point) { return point; }
@@ -54,9 +54,9 @@ WRONG = {
 
 # What a call can't be. The function takes the vertex function's output, so the call has nothing for it.
 WRONG_CALLS = {
-    "Gpu.call(paint)": "E0103: 'paint' takes 1 argument, not 0",
-    "Gpu.call(paint, f32x4(1.0), 2)": "E0103: 'paint' takes 1 argument, not 2",
-    "Gpu.call(both)": "E0103: 'both' has more than one parameter that a call leaves out",
+    "GPU.call(paint)": "E0103: 'paint' takes 1 argument, not 0",
+    "GPU.call(paint, f32x4(1.0), 2)": "E0103: 'paint' takes 1 argument, not 2",
+    "GPU.call(both)": "E0103: 'both' has more than one parameter that a call leaves out",
 }
 
 
@@ -138,9 +138,9 @@ class Stages(GpuCase):
 @gpu(pixel) f32x4 paint(Vertex at, f32x4 tint) {{ return tint; }}
 @gpu(pixel) f32x4 both(Vertex a, Other b) {{ return a.position; }}
 """
-        for call, error in {**WRONG_CALLS, "Gpu.call(paint, f32x4(1.0))": None}.items():
+        for call, error in {**WRONG_CALLS, "GPU.call(paint, f32x4(1.0))": None}.items():
             with self.subTest(call):
-                main = f"{shaders}\nvoid main() {{\n\tGpuCall made = {call};\n\tConsole.print(\"made\");\n}}\n"
+                main = f"{shaders}\nvoid main() {{\n\tGPUCall made = {call};\n\tConsole.print(\"made\");\n}}\n"
                 found = build(self.package("Host", {"Main.btrc": main}), self.store)
                 self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics], [error] if error else [],
                                  found.diagnostics)

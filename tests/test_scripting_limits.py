@@ -13,8 +13,8 @@ from test_stdlib_scripting_structs import _SharedStoreTestCase
 DEPS = ["Library.Core", "Library.Scripting"]
 
 HEADER = """
-import Library.Core.Time.{Duration, Timer};
-import Library.Scripting.{Engine, Error, Limits, Permissions, Value};
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
 
 string attempt(ScriptEngine engine, string source) {
 	try {

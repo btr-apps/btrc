@@ -1,8 +1,8 @@
 //! SoftwareStages: `@gpu(vertex)` and `@gpu(pixel)` functions on the software device, from the body that a GPU runs.
 
-import Library.Core.Gpu.CpuShader;
+import Library.Core.GPU.CPUShader;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
@@ -10,7 +10,7 @@ import Library.GPU.SoftwareRasterSampler;
 import Library.GPU.SoftwareTexOps;
 
 /// Gives a run the buffers and values that are bound for its function, and the constants of its pipeline.
-@send void bindSoftwareMemory(CpuRun run, Vector<ShaderBindingInfo> bindings, SoftwareResourceTable resources) {
+@send void bindSoftwareMemory(CPURun run, Vector<ShaderBindingInfo> bindings, SoftwareResourceTable resources) {
 	for binding in bindings {
 		if (binding.kind == ShaderBindingKind.StorageBuffer || binding.kind == ShaderBindingKind.Buffer) {
 			MemoryRange<u8> bytes = resources.requireBound(binding.slot);
@@ -28,7 +28,7 @@ import Library.GPU.SoftwareTexOps;
 
 /// The vertex shader of a pipeline: its `@gpu` function, or null if it has none.
 @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? softwareVertexFunction(ShaderModule? shader) {
-	CpuShader? code = shader.cpu;
+	CPUShader? code = shader.cpu;
 	if (code == null) {
 		return null;
 	}
@@ -36,7 +36,7 @@ import Library.GPU.SoftwareTexOps;
 }
 
 @send Function<void(SoftwareFragmentInput)>? softwarePixelFunction(ShaderModule? shader) {
-	CpuShader? code = shader.cpu;
+	CPUShader? code = shader.cpu;
 	if (code == null) {
 		return null;
 	}
@@ -45,7 +45,7 @@ import Library.GPU.SoftwareTexOps;
 
 /// The textures of a pixel shader. It finds the level of detail for a sample from how far the coordinates move from pixel to
 /// pixel, in blocks of 2 by 2.
-class SoftwarePixelTextures implements ICpuTextures {
+class SoftwarePixelTextures implements ICPUTextures {
 	private SoftwareResourceTable resources;
 	/// The samples of this run that need a level of detail, those levels, and the coordinates that they come from, in
 	/// texels, for the four pixels of a block.
@@ -64,7 +64,7 @@ class SoftwarePixelTextures implements ICpuTextures {
 		self.levelW = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
 	}
 
-	@send public u32x4 texel(i32 slot, CpuTexel kind, u32x3 at, u32 level) {
+	@send public u32x4 texel(i32 slot, CPUTexel kind, u32x3 at, u32 level) {
 		return self.resources.texel(slot, kind, at, level);
 	}
 
@@ -103,7 +103,7 @@ class SoftwarePixelTextures implements ICpuTextures {
 		i64 place = call * 4 + self.blockPixel;
 		self.levelU[place] = f64(at.x) * f64(tex.width);
 		self.levelV[place] = f64(at.y) * f64(tex.height);
-		self.levelW[place] = tex.dimension == GpuTextureDimension.D3 ? f64(at.z) * f64(tex.sliceCountForMip(0)) : 0.0;
+		self.levelW[place] = tex.dimension == GPUTextureDimension.D3 ? f64(at.z) * f64(tex.sliceCountForMip(0)) : 0.0;
 		return self.levels[call];
 	}
 

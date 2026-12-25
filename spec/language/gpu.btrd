@@ -287,15 +287,15 @@ type WriteTexture2D<F : gpuFormat>;
 type Sampler;
 
 @irreducible("type name")
-GpuParameter gpuTexture2DParam<E : gpuTexel>(Type<Texture2D<E>> type, @declares Variable<Texture2D<E>> name);
+GPUParameter gpuTexture2DParam<E : gpuTexel>(Type<Texture2D<E>> type, @declares Variable<Texture2D<E>> name);
 @irreducible("type name")
-GpuParameter gpuTexture2DArrayParam<E : gpuTexel>(Type<Texture2DArray<E>> type, @declares Variable<Texture2DArray<E>> name);
+GPUParameter gpuTexture2DArrayParam<E : gpuTexel>(Type<Texture2DArray<E>> type, @declares Variable<Texture2DArray<E>> name);
 @irreducible("type name")
-GpuParameter gpuTexture3DParam<E : gpuTexel>(Type<Texture3D<E>> type, @declares Variable<Texture3D<E>> name);
+GPUParameter gpuTexture3DParam<E : gpuTexel>(Type<Texture3D<E>> type, @declares Variable<Texture3D<E>> name);
 @irreducible("type name") @effect(gpuComputeOnly)
-GpuParameter gpuWriteTexture2DParam<F : gpuFormat>(Type<WriteTexture2D<F>> type, @declares Variable<WriteTexture2D<F>> name);
+GPUParameter gpuWriteTexture2DParam<F : gpuFormat>(Type<WriteTexture2D<F>> type, @declares Variable<WriteTexture2D<F>> name);
 @irreducible("type name")
-GpuParameter gpuSamplerParam(Type<Sampler> type, @declares Variable<Sampler> name);
+GPUParameter gpuSamplerParam(Type<Sampler> type, @declares Variable<Sampler> name);
 
 /// The texel at a column, a row and a level, without a filter.
 @irreducible("load(texture, at, level)") @contextual("load")
@@ -343,14 +343,14 @@ u32 layers2DArray<T : gpuTexel>(Texture2DArray<T> texture);
 /// Which `@gpu` function to run, and what each of its parameters gets. The values of the parameters that are no buffers,
 /// textures or samplers take at most 1,024 bytes, each rounded up to 16. What doesn't fit belongs in a buffer.
 @is(value)
-type GpuCall;
+type GPUCall;
 
-/// Names a `@gpu` function in host code and gives its parameters: `Gpu.call(brighten, input, output, 1.5)`. An argument
+/// Names a `@gpu` function in host code and gives its parameters: `GPU.call(brighten, input, output, 1.5)`. An argument
 /// of the wrong type is an error of the build, as it is in every call. What a pixel function gets from the vertex
 /// function is left out. It runs nothing by itself: a GPU package reads
-/// the call with `Library.Core.Gpu.GpuArguments` and runs it.
-@irreducible("Gpu.call(function[[, arguments, ...]])") @contextual("Gpu", "call") @effect(gpuEntry)
-GpuCall gpuCall<R>(Function<R> function, @without(gpuVertexOutput) Arguments arguments);
+/// the call with `Library.Core.GPU.GPUArguments` and runs it.
+@irreducible("GPU.call(function[[, arguments, ...]])") @contextual("GPU", "call") @effect(gpuEntry)
+GPUCall gpuCall<R>(Function<R> function, @without(gpuVertexOutput) Arguments arguments);
 
 /// A buffer that a shader reads and writes, where it only reads or only writes.
 @coercion
@@ -360,45 +360,45 @@ WriteBuffer<E> writeOnlyBuffer<E : gpuElement>(ReadWriteBuffer<E> buffer);
 
 /// A buffer of numbers that host code gives to a shader for its atomic elements.
 @coercion
-ReadWriteBuffer<GpuAtomic<E>> atomicBuffer<E : gpuAtomic>(ReadWriteBuffer<E> buffer);
+ReadWriteBuffer<GPUAtomic<E>> atomicBuffer<E : gpuAtomic>(ReadWriteBuffer<E> buffer);
 
-// How `Library.Core.Gpu.GpuArguments` makes and reads them. Parameters count from 0.
+// How `Library.Core.GPU.GPUArguments` makes and reads them. Parameters count from 0.
 @native @irreducible("@gpuBuffer<type>(id, offset)")
 T gpuBufferOf<T : gpuBuffer>(Type<T> type, u64 id, u64 offset);
 @native @irreducible("@gpuTexture<type>(id)")
 T gpuTextureOf<T : gpuTexture>(Type<T> type, u64 id);
 @native @irreducible("@gpuName(call)")
-Address<u8> gpuCallName(GpuCall call);
+Address<u8> gpuCallName(GPUCall call);
 @native @irreducible("@gpuNameLength(call)")
-i64 gpuCallNameLength(GpuCall call);
+i64 gpuCallNameLength(GPUCall call);
 @native @irreducible("@gpuStage(call)")
-u32 gpuCallStage(GpuCall call);
+u32 gpuCallStage(GPUCall call);
 @native @irreducible("@gpuCount(call)")
-u32 gpuCallCount(GpuCall call);
+u32 gpuCallCount(GPUCall call);
 // The size of a compute function's group: how many columns, rows or layers, by an index of 0 to 2. For a vertex or a pixel
 // function, the fields between them as bits: those of floats, those of integers, and those that aren't interpolated.
 @native @irreducible("@gpuGroup(call, index)")
-u32 gpuCallGroup(GpuCall call, u32 index);
+u32 gpuCallGroup(GPUCall call, u32 index);
 @native @irreducible("@gpuKind(call, index)")
-u32 gpuCallKind(GpuCall call, u32 index);
+u32 gpuCallKind(GPUCall call, u32 index);
 @native @irreducible("@gpuId(call, index)")
-u64 gpuCallId(GpuCall call, u32 index);
+u64 gpuCallId(GPUCall call, u32 index);
 @native @irreducible("@gpuOffset(call, index)")
-u64 gpuCallOffset(GpuCall call, u32 index);
+u64 gpuCallOffset(GPUCall call, u32 index);
 @native @irreducible("@gpuSize(call, index)")
-u32 gpuCallSize(GpuCall call, u32 index);
+u32 gpuCallSize(GPUCall call, u32 index);
 @native @irreducible("@gpuByte(call, index, at)")
-u8 gpuCallByte(GpuCall call, u32 index, u32 at);
+u8 gpuCallByte(GPUCall call, u32 index, u32 at);
 // The place of the shader for the GPU target of that name, and of an empty one if there's none.
 @native @irreducible("@gpuShader(call, name, length)")
-u32 gpuCallShader(GpuCall call, Address<u8> name, i64 length);
+u32 gpuCallShader(GPUCall call, Address<u8> name, i64 length);
 @native @irreducible("@gpuShaderStart(call, index)")
-Address<u8> gpuCallShaderStart(GpuCall call, u32 index);
+Address<u8> gpuCallShaderStart(GPUCall call, u32 index);
 @native @irreducible("@gpuShaderSize(call, index)")
-i64 gpuCallShaderSize(GpuCall call, u32 index);
+i64 gpuCallShaderSize(GPUCall call, u32 index);
 // The code of a compute function for the CPU, or 0 if the build made none.
 @native @irreducible("@gpuCode(call)")
-u64 gpuCallCode(GpuCall call);
+u64 gpuCallCode(GPUCall call);
 // Runs the groups from `first` up to `end`, without `end` itself. `run` says how many groups there are in a row and in a
 // column, and the start and the length of each slot's memory. `textures` reads textures: it
 // gets eight words, and leaves its answer in the first four. If it throws, that ends the run. Returns -1. If the function

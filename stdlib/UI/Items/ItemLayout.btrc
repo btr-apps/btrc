@@ -7,12 +7,13 @@ const i64 SPARE_LINES = 2;
 
 /// How the items of a view are placed. All are equally large.
 public enum ItemLayout {
-/// Each on a line of its own, so many points high.
-Rows(f64 height),
-/// Square ones in as many columns as fit, each at least so many points wide. They get wider until the line is full.
-Grid(f64 least),
-/// Beside each other, so many points wide and as high as the view. The view scrolls sideways.
-Strip(f64 width) }
+	/// Each on a line of its own, so many points high.
+	Rows(f64 height),
+	/// Square ones in as many columns as fit, each at least so many points wide. They get wider until the line is full.
+	Grid(f64 least),
+	/// Beside each other, so many points wide and as high as the view. The view scrolls sideways.
+	Strip(f64 width),
+}
 
 /// Where each item is. It takes the same time for any number of items, and nothing is kept for one.
 struct ItemPlaces {

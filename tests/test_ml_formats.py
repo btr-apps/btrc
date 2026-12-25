@@ -71,11 +71,11 @@ class GgufFiles(_FormatTestCase):
         ])
         path = self.write("hand.gguf", content)
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Gguf, Tensor};
+import Library.ML.{GGUF, Tensor};
 import Library.System.File;
 
 void main() {
-	GgufFile file = GgufCodec.decode(File.readBytes("PATH"));
+	GGUFFile file = GGUFCodec.decode(File.readBytes("PATH"));
 	Tensor m = file.tensorF32("matrix");
 	Console.print(f"{m.shape[0]}x{m.shape[1]}: {m.at2D(0, 0)} {m.at2D(0, 2)} {m.at2D(1, 0)} {m.at2D(1, 2)}");
 	Tensor c = file.tensorF32("cube");
@@ -87,7 +87,7 @@ void main() {
     def test_the_encoder_writes_the_bytes_that_the_format_asks_for(self):
         lines = self._run(["Library.Core", "Library.ML"], """
 import Library.Core.Bytes.ByteWriter;
-import Library.ML.{Gguf, Tensor};
+import Library.ML.{GGUF, Tensor};
 
 void main() {
 	Tensor m = Tensor.zeros([2, 3]);
@@ -98,7 +98,7 @@ void main() {
 	Map<string, string> keys = Map<string, string>();
 	keys["general.architecture"] = "test";
 	Vector<string> out = Vector<string>();
-	for b in GgufCodec.encode(tensors, keys) { out.push(f"{b}"); }
+	for b in GGUFCodec.encode(tensors, keys) { out.push(f"{b}"); }
 	Console.print(string.join(out, " "));
 }
 """)
@@ -117,17 +117,17 @@ void main() {
         ])
         path = self.write("types.gguf", content)
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Gguf, Tensor};
+import Library.ML.{GGUF, Tensor};
 import Library.System.File;
 
 void main() {
-	GgufFile file = GgufCodec.decode(File.readBytes("PATH"));
+	GGUFFile file = GGUFCodec.decode(File.readBytes("PATH"));
 	Console.print(f"{file.length} tensors, plain {file.tensorF32("plain")[0]}");
 	Tensor half = file.tensorF32("half");
 	Console.print(f"half {half[0]} {half[1]} {half[2]} {half[3]}");
 	Tensor brain = file.tensorF32("brain");
 	Console.print(f"brain {brain[0]} {brain[1]}");
-	GgufTensorInfo? blocks = file.findTensor("blocks");
+	GGUFTensorInfo? blocks = file.findTensor("blocks");
 	if (blocks != null) { Console.print(f"blocks {blocks.shape[0]}x{blocks.shape[1]} type {blocks.ggufType}"); }
 	try { file.tensorF32("blocks"); } catch (FormatError e) { Console.print(e.message()); }
 }
@@ -151,21 +151,21 @@ void main() {
             file.seek(len(head) + half)
             file.write(struct.pack("<3f", 1, 2, 3) + bytes(20))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Gguf, Tensor};
+import Library.ML.{GGUF, Tensor};
 import Library.System.MappedFile;
 
 void main() {
 	MappedFile map = MappedFile.openReadOnly("PATH");
 	try {
-		GgufFile file = GgufCodec.decodeMapped(map);
-		GgufValue? tokens = file.metadataValue("tokenizer.ggml.tokens");
+		GGUFFile file = GGUFCodec.decodeMapped(map);
+		GGUFValue? tokens = file.metadataValue("tokenizer.ggml.tokens");
 		if (tokens != null) {
 			switch (tokens) {
-				case GgufValue.Texts(items): Console.print(items.length);
+				case GGUFValue.Texts(items): Console.print(items.length);
 				default: Console.print("no texts");
 			}
 		}
-		GgufTensorInfo? e = file.findTensor("embeddings");
+		GGUFTensorInfo? e = file.findTensor("embeddings");
 		if (e != null) { Console.print(f"{e.shape[0]}x{e.shape[1]}, {e.byteSize} bytes"); }
 		Console.print(file.tensorF32("norm")[2]);
 	} finally {
@@ -180,13 +180,13 @@ void main() {
         rows = [struct.pack("<e", scale) + bytes(16 * (i % 16) + (15 - i % 16) for i in range(16)) for scale in (0.5, 2)]
         path = self.write("quantized.gguf", gguf([], [("w", [32, 2], GGML_Q4_0, b"".join(rows))]))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Gguf, Tensor};
+import Library.ML.{GGUF, Tensor};
 import Library.System.MappedFile;
 
 void main() {
 	MappedFile map = MappedFile.openReadOnly("PATH");
 	try {
-		Tensor w = GgufCodec.decodeMapped(map).tensorF32("w");
+		Tensor w = GGUFCodec.decodeMapped(map).tensorF32("w");
 		Console.print(f"{w.shape[0]}x{w.shape[1]}: {w.at2D(0, 0)} {w.at2D(0, 31)} {w.at2D(1, 1)} {w.at2D(1, 16)}");
 	} finally {
 		map.close();
@@ -210,21 +210,21 @@ void main() {
         for name, content in files.items():
             (directory / f"{name}.gguf").write_bytes(content)
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Gguf, Tensor};
+import Library.ML.{GGUF, Tensor};
 import Library.System.File;
 
 void main() {
 	for name in ["twice", "count", "row", "past", "ends", "cut"] {
-		try { GgufCodec.decode(File.readBytes(f"DIR/{name}.gguf")); } catch (FormatError e) { Console.print(e.message()); }
+		try { GGUFCodec.decode(File.readBytes(f"DIR/{name}.gguf")); } catch (FormatError e) { Console.print(e.message()); }
 	}
-	try { GgufCodec.decode(File.readBytes("DIR/twice.gguf"), 32); } catch (FormatError e) { Console.print(e.message()); }
+	try { GGUFCodec.decode(File.readBytes("DIR/twice.gguf"), 32); } catch (FormatError e) { Console.print(e.message()); }
 	Vector<i64> ranks = [5, 1];
 	for rank in ranks {
 		Vector<i64> shape = Vector<i64>();
 		shape.resize(rank, 1);
 		Map<string, Tensor> tensors = Map<string, Tensor>();
 		tensors["n".repeat(rank == 1 ? 64 : 1)] = Tensor.zeros(shape);
-		try { GgufCodec.encode(tensors); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+		try { GGUFCodec.encode(tensors); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 	}
 }
 """.replace("DIR", str(directory)))
@@ -252,29 +252,29 @@ void main() {
                 array("nested", ARRAY, 2, struct.pack("<IQI", 4, 1, 9) + struct.pack("<IQ", STRING, 1) + text("in"))]
         path = self.write("arrays.gguf", gguf(keys, []))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.Gguf;
+import Library.ML.GGUF;
 import Library.System.File;
 
-string show(GgufValue value) {
+string show(GGUFValue value) {
 	switch (value) {
-		case GgufValue.UInt8(v): return f"{v}";
-		case GgufValue.Int8(v): return f"{v}";
-		case GgufValue.UInt16(v): return f"{v}";
-		case GgufValue.Int16(v): return f"{v}";
-		case GgufValue.UInt32(v): return f"{v}";
-		case GgufValue.Int32(v): return f"{v}";
-		case GgufValue.UInt64(v): return f"{v}";
-		case GgufValue.Int64(v): return f"{v}";
-		case GgufValue.Float32(v): return f"{v}";
-		case GgufValue.Float64(v): return f"{v}";
-		case GgufValue.Bool(v): return f"{v}";
-		case GgufValue.String(v): return v;
-		case GgufValue.Numbers(numbers):
+		case GGUFValue.UInt8(v): return f"{v}";
+		case GGUFValue.Int8(v): return f"{v}";
+		case GGUFValue.UInt16(v): return f"{v}";
+		case GGUFValue.Int16(v): return f"{v}";
+		case GGUFValue.UInt32(v): return f"{v}";
+		case GGUFValue.Int32(v): return f"{v}";
+		case GGUFValue.UInt64(v): return f"{v}";
+		case GGUFValue.Int64(v): return f"{v}";
+		case GGUFValue.Float32(v): return f"{v}";
+		case GGUFValue.Float64(v): return f"{v}";
+		case GGUFValue.Bool(v): return f"{v}";
+		case GGUFValue.String(v): return v;
+		case GGUFValue.Numbers(numbers):
 			StringBuilder out = StringBuilder();
 			for (i64 i = Math.max(numbers.length - 3, 0); i < numbers.length; i += 1) { out.append(f"{show(numbers[i])} "); }
 			return f"{numbers.length} numbers: {out.toString()}";
-		case GgufValue.Texts(texts): return f"{texts.length} texts: {texts[0]} {texts[texts.length - 1]}";
-		case GgufValue.Array(items):
+		case GGUFValue.Texts(texts): return f"{texts.length} texts: {texts[0]} {texts[texts.length - 1]}";
+		case GGUFValue.Array(items):
 			StringBuilder out = StringBuilder();
 			for item in items { out.append(f"{show(item)} "); }
 			return f"{items.length} items: {out.toString()}";
@@ -282,9 +282,9 @@ string show(GgufValue value) {
 }
 
 void main() {
-	GgufFile file = GgufCodec.decode(File.readBytes("PATH"));
+	GGUFFile file = GGUFCodec.decode(File.readBytes("PATH"));
 	for name in ["large", "u8", "i8", "u16", "i16", "u32", "i32", "f32", "bool", "u64", "i64", "f64", "none", "words", "nested"] {
-		GgufValue? value = file.metadataValue(name);
+		GGUFValue? value = file.metadataValue(name);
 		if (value != null) { Console.print(show(value).trimEnd()); }
 	}
 }
@@ -300,12 +300,12 @@ void main() {
         self.write("keys.gguf", b"GGUF" + struct.pack("<IQQ", 3, 0, many) + bytes(13 * many))
         self.write("tensors.gguf", b"GGUF" + struct.pack("<IQQ", 3, many, 0) + bytes(24 * many))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.Gguf;
+import Library.ML.GGUF;
 import Library.System.File;
 
 void main() {
 	for name in ["nested", "keys", "tensors"] {
-		try { GgufCodec.decode(File.readBytes(f"DIR/{name}.gguf")); } catch (FormatError e) { Console.print(e.message()); }
+		try { GGUFCodec.decode(File.readBytes(f"DIR/{name}.gguf")); } catch (FormatError e) { Console.print(e.message()); }
 	}
 }
 """.replace("DIR", self._tmp.name))
@@ -315,7 +315,7 @@ void main() {
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Time.Duration;
-import Library.ML.Gguf;
+import Library.ML.GGUF;
 import Library.Core.Time.Clock;
 
 const i64 COUNT = 16384;
@@ -350,7 +350,7 @@ i64 nanos(MemoryRange<u8> file) {
 	i64 least = I64_MAX;
 	for (i64 i = 0; i < 3; i += 1) {
 		i64 start = Clock.monotonicNanos();
-		GgufCodec.decode(file);
+		GGUFCodec.decode(file);
 		least = Math.min(least, Clock.monotonicNanos() - start);
 	}
 	return least;
@@ -366,7 +366,7 @@ void main() {
 		if ((((hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15) >> 32) & 0xFFFF < 512) { chosen.push(name); }
 		if (i < COUNT) { plain.push(f"m{i}"); }
 	}
-	GgufFile file = GgufCodec.decode(fileOf(chosen));
+	GGUFFile file = GGUFCodec.decode(fileOf(chosen));
 	Console.print(f"{file.length} {file.findTensor(chosen[77]) != null} {file.findTensor("n") == null} {file.metadataValue(chosen[COUNT - 1]) != null}");
 	i64 ordinary = nanos(fileOf(plain));
 	i64 slow = nanos(fileOf(chosen));
