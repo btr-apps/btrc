@@ -69,7 +69,7 @@ i64 pick(Vector<i64> numbers, i64 at) {
             "\tpublic FileError(string path) {\n"
             "\t\tself.path = path;\n"
             "\t}\n"
-            "\tpublic string message() {\n"
+            "\t@send public string message() {\n"
             "\t\treturn f\"file:{self.path}\";\n"
             "\t}\n"
             "}\n\n"
@@ -144,7 +144,7 @@ i64 pick(Vector<i64> numbers, i64 at) {
         # Nested try/catch inside finally must preserve the outer error's reporter.
         before = (
             "class Custom implements IError {\n"
-            "\tpublic string message() { return \"custom-boom\"; }\n"
+            "\t@send public string message() { return \"custom-boom\"; }\n"
             "}\n\n"
         )
         _, proc2 = self.run_program(

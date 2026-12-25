@@ -69,6 +69,9 @@ Member traceBuffer<O : object, T, C : integer>(@self O self, @trace @memberOf(O)
 
 /// Marks a method as ending its receiver object's resource obligation. Every object whose type
 /// declares `@closes` methods must have one called, be returned, or be stored on every path.
+///
+/// Until then a lambda can use the object only if it's given straight to a call, and nothing that gets it there keeps it:
+/// `queue.record(() => buffer.upload())` where `record` only calls it.
 @irreducible("@closes member") @closes
 Member closesMember(Member member);
 
