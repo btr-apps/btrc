@@ -80,9 +80,11 @@ public class AudioDeviceHost {
 	/// Opens a stream, which the caller starts and closes. It throws when a device or a channel isn't there; what a device
 	/// can't do and the stream converts is in `AudioStream.conversions`.
 	///
+	/// The stream has the callback alone from then on. `AudioStream` shows how an app turns a knob while the sound plays.
+	///
 	/// Call `update` a few times a second from then on. An app that doesn't keeps playing on the device it started with,
 	/// also when the user chooses another one, and falls silent when that device goes: the stream is `Failed`.
-	public AudioStream open(AudioStreamConfig config, IAudioCallback callback) {
+	public AudioStream open(AudioStreamConfig config, @exclusive IAudioCallback callback) {
 		if (self.seenVersion == null) {
 			self.seenVersion = self.backend.deviceVersion();
 		}

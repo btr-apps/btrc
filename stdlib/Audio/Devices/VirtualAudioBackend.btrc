@@ -5,6 +5,7 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
+import Library.Core.Concurrency.Slot;
 
 /// A device in memory and what it played.
 class VirtualDevice {
@@ -37,7 +38,9 @@ class VirtualDevice {
 class VirtualThread {
 	VirtualDevice device;
 	DeviceFormat format;
-	DeviceCallback? callback = null;
+	/// What it calls, from a start to the next stop.
+	const Slot<DeviceCallback> callback = Slot<DeviceCallback>();
+	bool isRunning = false;
 	bool isClosed = false;
 	/// When the next block is due, in seconds.
 	f64 due = 0.0;
@@ -51,7 +54,11 @@ class VirtualThread {
 	}
 
 	/// Once around: the frames that the device heard until now, and the ones that it plays after them.
-	void runBlock(DeviceCallback callback) {
+	void runBlock() {
+		DeviceCallback? callback = self.callback.take();
+		if (callback == null) {
+			return;
+		}
 		i64 frames = self.format.bufferFrames;
 		f64 seconds = f64(frames) * self.frameSeconds;
 		Function<f32(i64, f64)>? sound = self.device.sound;
@@ -73,6 +80,7 @@ class VirtualThread {
 			}
 		}
 		self.due += seconds;
+		self.callback.put(callback);
 	}
 }
 
@@ -95,17 +103,19 @@ class VirtualStream extends DeviceStream {
 		self.backend.run(f64(nanoseconds) / 1000000000.0);
 	}
 
-	public override void start(DeviceCallback callback) {
-		self.thread.callback = callback;
+	public override void start(@exclusive DeviceCallback callback) {
+		self.thread.callback.put(callback);
+		self.thread.isRunning = true;
 		self.thread.due = self.backend.now + f64(self.format.bufferFrames) * self.thread.frameSeconds;
 	}
 
-	public override void stop() {
-		self.thread.callback = null;
+	@exclusive @noThrow public override DeviceCallback? stop() {
+		self.thread.isRunning = false;
+		return self.thread.callback.take();
 	}
 
 	@closes @noThrow public override void close() {
-		self.thread.callback = null;
+		self.thread.isRunning = false;
 		self.thread.isClosed = true;
 	}
 }
@@ -200,7 +210,7 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		while (true) {
 			VirtualThread? next = null;
 			for thread in self.threads {
-				if (thread.callback != null && thread.device.isPluggedIn && thread.due <= end && (next == null || thread.due < next.due)) {
+				if (thread.isRunning && thread.device.isPluggedIn && thread.due <= end && (next == null || thread.due < next.due)) {
 					next = thread;
 				}
 			}
@@ -208,10 +218,7 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 				break;
 			}
 			self.now = next.due;
-			DeviceCallback? callback = next.callback;
-			if (callback != null) {
-				next.runBlock(callback);
-			}
+			next.runBlock();
 		}
 		self.now = end;
 	}
@@ -257,7 +264,7 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		f64 deviceRate = chosen.channels(output == null).sampleRate;
 		f64 rate = output == null ? deviceRate : request.sampleRate;
 		if (request.exclusive && deviceRate != request.sampleRate) {
-			throw DeviceRequest.wrongRate(chosen, chosen.channels(output == null), request.sampleRate);
+			throw DeviceRequest.wrongRate(chosen.name, chosen.channels(output == null).rateList, request.sampleRate);
 		}
 		i64 frames = request.bufferFrames > 0 ? request.bufferFrames : i64(Math.ceil(f64(chosen.channels(output == null).bufferFrames) * rate / deviceRate));
 		DeviceFormat format = DeviceFormat(rate, deviceRate, input == null ? 0 : input.inputs.count, output == null ? 0 : output.outputs.count, frames, frames, input == null ? 0 : frames, output == null ? 0 : frames);
