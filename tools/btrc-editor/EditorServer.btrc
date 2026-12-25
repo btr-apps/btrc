@@ -1,10 +1,11 @@
 //! EditorServer: answers an editor with the language server protocol, from what the engines of the open packages say.
 
 import BtrcEditor.{Document, Engine, OpenFile, Package};
+import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode, JSONRPC};
 import Library.Core.Time.Clock;
 import Library.Net.RPCReader;
-import Library.System.{Path, StdioStream, Sync, Terminal};
+import Library.System.{Path, StdioStream, Terminal};
 
 /// How many engines stay for packages that have no open file. A definition is often looked at and closed again.
 const i64 IDLE_ENGINES = 2;
@@ -91,7 +92,8 @@ class EditorServer {
 			id = request.id;
 			self.handle(id, request.method, JSON.view(JSONValue.Object(request.parameters)));
 		} catch (RPCFailure failure) {
-			JSONValue? asked = failure.id || id;
+			// Nobody knows the id of a message that can't be read, and the protocol wants null for it.
+			JSONValue? asked = failure.number == RPCError.Parse ? JSONValue.Null : failure.id || id;
 			if (asked != null && JSON.asString(asked) != WATCH_ID) {
 				self.send(JSONRPC.error(asked, failure.number, failure.message()));
 			}
