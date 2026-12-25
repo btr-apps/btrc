@@ -31,7 +31,12 @@ fields = [
 module = "Library.Audio.Devices.Linux.RawLinuxThreads"
 os = ["linux"]
 sdk-header = ["sched.h", "unistd.h", "sys/syscall.h"]
-symbols = ["syscall", "SYS_sched_getscheduler", "SYS_sched_setscheduler", "SCHED_FIFO", "SCHED_RR", "SCHED_RESET_ON_FORK"]
+symbols = ["gettid", "syscall", "SYS_sched_getscheduler", "SYS_sched_setscheduler", "SCHED_FIFO", "SCHED_RR", "SCHED_RESET_ON_FORK"]
+
+# "gettid() returns the caller's thread ID" and "This call is always successful" (gettid(2)).
+[native.bindings.overrides.gettid]
+status = "none"
+realtime = true
 
 [native.bindings.overrides.syscall]
 variadic = ["long", "long", "struct sched_param *"]
@@ -46,11 +51,13 @@ fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int
 [[native.libraries]]
 os = ["linux"]
 modules = ["Library.Audio.Devices.Linux.RawAlsa"]
-system = "asound"
+load = ["libasound.so.2"]
 
+# `btrc-build bind` writes the declarations from the header.
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawAlsa"
 os = ["linux"]
+declarations = ["asoundlib.toml"]
 sdk-header = ["alsa/asoundlib.h"]
 symbols = [
 	"snd_card_next", "snd_ctl_open", "snd_ctl_close", "snd_ctl_card_info_malloc", "snd_ctl_card_info_free",
@@ -124,11 +131,12 @@ snd_pcm_readi = { status = "none", parameters = { arg1 = "raw_buffer" } }
 [[native.libraries]]
 os = ["linux"]
 modules = ["Library.Audio.Devices.Linux.RawPipeWire"]
-system = "pipewire-0.3"
+load = ["libpipewire-0.3.so.0"]
 
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawPipeWire"
 os = ["linux"]
+declarations = ["pipewire.toml"]
 sdk-header = [
 	"pipewire/pipewire.h",
 	"pipewire/extensions/metadata.h",
@@ -146,8 +154,7 @@ symbols = [
 	"PW_STREAM_STATE_ERROR", "PW_STREAM_STATE_UNCONNECTED",
 	"PW_STREAM_FLAG_AUTOCONNECT", "PW_STREAM_FLAG_MAP_BUFFERS", "PW_STREAM_FLAG_RT_PROCESS",
 	"PW_STREAM_FLAG_DONT_RECONNECT", "PW_STREAM_FLAG_TRIGGER", "PW_STREAM_FLAG_ASYNC",
-	"spa_pod_builder_push_object", "spa_pod_builder_prop", "spa_pod_builder_id", "spa_pod_builder_int",
-	"spa_pod_builder_array", "spa_pod_builder_pop", "spa_pod_builder_deref", "SPA_TYPE_Id", "SPA_TYPE_OBJECT_Format", "SPA_PARAM_EnumFormat",
+	"SPA_TYPE_Id", "SPA_TYPE_Int", "SPA_TYPE_Array", "SPA_TYPE_Object", "SPA_TYPE_OBJECT_Format", "SPA_PARAM_EnumFormat",
 	"SPA_FORMAT_mediaType", "SPA_FORMAT_mediaSubtype", "SPA_FORMAT_AUDIO_format", "SPA_FORMAT_AUDIO_rate",
 	"SPA_FORMAT_AUDIO_channels", "SPA_FORMAT_AUDIO_position", "SPA_MEDIA_TYPE_audio", "SPA_MEDIA_SUBTYPE_raw",
 	"SPA_AUDIO_FORMAT_F32", "SPA_AUDIO_CHANNEL_AUX0",
@@ -158,15 +165,20 @@ PwThreadLoop = { types = ["struct pw_thread_loop"], release = "pw_thread_loop_de
 PwLoop = { types = ["struct pw_loop"], ownership = "borrowed" }
 PwContext = { types = ["struct pw_context"], release = "pw_context_destroy", closes = true }
 PwDataLoop = { types = ["struct pw_data_loop"], ownership = "borrowed", nullable = true }
-# An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`.
-PwProxy = { types = ["struct pw_core", "struct pw_registry", "struct pw_proxy"], ownership = "borrowed", nullable = true }
 # PW_STREAM_FLAG_RT_PROCESS: "call process from the realtime thread. You MUST use RT safe functions" (pipewire/stream.h), and
 # that header marks the four functions "RT safe" that `PipeWireCycle` calls there: dequeue_buffer, queue_buffer, get_time_n
 # and trigger_process. The control thread calls all others under the connection's lock.
 PwStream = { types = ["struct pw_stream"], release = "pw_stream_destroy", closes = true, send = true }
 PwProps = { types = ["struct pw_properties"], ownership = "borrowed", nullable = true }
-SpaPod = { types = ["struct spa_pod"], ownership = "borrowed", nullable = true }
 PwArgv = { types = ["char ***"], ownership = "borrowed", nullable = true }
+
+# An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`.
+[native.bindings.resources.PwProxy]
+types = ["struct pw_core", "struct pw_registry", "struct pw_proxy"]
+ownership = "borrowed"
+nullable = true
+# spa/utils/hook.h: "Invoke method named *method* in the *callbacks*. The *method_type* defines the type of the method struct."
+methods = { record = "struct spa_interface", table = "cb.funcs", functions = "struct {type}_methods", first = "cb.data" }
 
 [native.bindings.overrides.pw_data_loop_invoke]
 parameters = { data = "nullable_raw_buffer" }
@@ -186,12 +198,9 @@ parameters = { arg1 = "nullable" }
 [native.bindings.overrides.pw_context_connect]
 parameters = { arg1 = "nullable" }
 
-# Both return a `void *`: the proxy of the object, whatever kind it is of, and the pod that was built.
+# It returns a `void *`: the proxy of the object, whatever kind it is of.
 [native.bindings.overrides.pw_registry_bind]
 result = "nullable_handle:PwProxy"
-
-[native.bindings.overrides.spa_pod_builder_pop]
-result = "nullable_handle:SpaPod"
 
 [native.bindings.overrides.pw_proxy_sync]
 status = "none"
@@ -202,22 +211,6 @@ parameters = { arg4 = "nullable" }
 
 [native.bindings.overrides.pw_stream_set_active]
 status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_push_object]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_prop]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_id]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_int]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_array]
-status = "negative"
-parameters = { arg4 = "raw_buffer" }
 
 # pipewire/stream.h says "RT safe" of this and of the next three functions.
 [native.bindings.overrides.pw_stream_get_time_n]
@@ -239,7 +232,7 @@ realtime = true
 status = "none"
 
 [[native.bindings.handle-arrays]]
-name = "SpaPodArray"
+name = "SpaPodList"
 handle = "SpaPod"
 c-type = "struct spa_pod *"
 handle-pattern = "^const\\s+spa_pod\\s*\\*\\*$"
@@ -404,7 +397,7 @@ trigger_done = "null"
 name = "PwDataLoopCall"
 c-result = "int"
 result = "i32"
-thread = "worker"
+realtime = true
 params = [
 	{ name = "loop", c-type = "struct spa_loop *", role = "view", view = "ForeignReadView" },
 	{ name = "async", c-type = "bool", type = "bool" },
@@ -462,17 +455,15 @@ fields = [
 	{ name = "size", btrc = "size", type = "u64", c-type = "uint64_t" },
 ]
 
+# An array of them is a pod with its body: see PipeWirePod.
 [[native.bindings.records]]
-name = "SpaPodBuilder"
-c-type = "struct spa_pod_builder"
+name = "SpaPod"
+c-type = "struct spa_pod"
+array = true
 fields = [
-	{ name = "data", btrc = "data", kind = "bytes_ptr", c-type = "void *", len-field = "size", len-c-type = "uint32_t" },
+	{ name = "size", btrc = "size", type = "u32" },
+	{ name = "type", btrc = "type", type = "u32" },
 ]
-
-[[native.bindings.records]]
-name = "SpaPodFrame"
-c-type = "struct spa_pod_frame"
-fields = []
 
 [[native.bindings.records]]
 name = "SpaHook"

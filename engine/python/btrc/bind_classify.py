@@ -83,6 +83,9 @@ class Classifier:
         self.used_fns.update((cand, f"raw_{cand}") if reserve_raw else (cand,))
         return cand
 
+    def stands_for(self, name: str, ref: RawTypeRef) -> bool:
+        return bcom.stands_for(self, name, ref)
+
     def _seq_elem_type(self, raw_elem: str) -> str:
         res = None if raw_elem.endswith("?") else self._resolve_alias(RawTypeRef(raw_elem, raw_elem))
         if res is None or res.seq_elem or res.is_promise or res.nullable is True or res.fn_ptr is not None:
@@ -159,8 +162,8 @@ class Classifier:
 
     def classify_func(self, fn: RawFunc, sym_key: str, name: str = "", given: dict[str, str] | None = None,
                       call: dict | None = None) -> BoundFunc:
-        ov = self.overrides.get(ov_key := (sym_key if sym_key in self.overrides else (
-            fn.name if fn.name in self.overrides else "")), {})
+        ov = self.overrides.get(ov_key := next((each for each in (name, sym_key, fn.name) if each in self.overrides),
+                                               ""), {})
         if ov_key:
             self._used_ov.add(ov_key)
         if fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"):
@@ -363,13 +366,15 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking,
                          ov.get("availability", fn.availability), fn.header, sname,
-                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length)
+                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length,
+                         fn.method)
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
         for sym in symbols:
-            if (fn := self.unit.functions.get(sym)) is not None:
-                funcs.append(self.classify_func(fn, sym))
+            of = self.overrides.get(sym, {}).get("of", sym)
+            if (fn := bcom.find_method(self, of, True) or self.unit.functions.get(of)) is not None:
+                funcs.append(self.classify_func(fn, of, sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
@@ -385,6 +390,8 @@ class Classifier:
                     raise self._err(f"duplicate symbol '{sym}' ('{ename}')")
                 self.used_fns.add(ename)
                 enums.append((ename, under, safe_vs))
+            elif self.conv.reader == "c" and (fn := bcom.find_method(self, of)) is not None:
+                funcs.append(self.classify_func(fn, of, sym))
             else:
                 raise self._err(f"symbol '{sym}' not found in declared headers/sources")
         funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]

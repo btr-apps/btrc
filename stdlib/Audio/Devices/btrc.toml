@@ -53,7 +53,7 @@ modules = ["CoreAudioHal.btrc", "CoreAudioHalUse.btrc", "CoreAudioText.btrc"]
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["AlsaBackend.btrc", "LinuxChannels.btrc", "LinuxPriorities.btrc", "PipeWireBackend.btrc", "PipeWireGraph.btrc", "PipeWireStream.btrc"]
+modules = ["AlsaBackend.btrc", "LinuxChannels.btrc", "LinuxPriorities.btrc", "PipeWireBackend.btrc", "PipeWireGraph.btrc", "PipeWirePod.btrc", "PipeWireStream.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
