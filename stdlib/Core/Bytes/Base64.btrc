@@ -27,8 +27,9 @@ public class Base64 {
 		return ((0 - isUpper) & u8(v + 'A')) | ((0 - isLower) & u8(v + ('a' - 26))) | ((0 - isDigit) & u8(v - (52 - '0'))) | ((0 - is62) & ch62) | ((0 - is63) & ch63);
 	}
 
-	/// Decodes one Base64 ASCII character branchlessly, returning `(sextet, validFlag)`.
-	@inline @realtime private static (u8, u8) decodeSextet(u8 ch, bool urlSafe) {
+	/// The six bits of one character, and 1 if it is one of Base64 or 0 if it isn't, for a reader whose characters aren't in one text,
+	/// as in a PEM file. The time says nothing about the character. For a whole text use `decode`.
+	@inline @realtime public static (u8, u8) decodeSextet(u8 ch, bool urlSafe) {
 		u8 isUpper = ASCII.inRangeU8(ch, 'A', 'Z');
 		u8 isLower = ASCII.inRangeU8(ch, 'a', 'z');
 		u8 isDigit = ASCII.inRangeU8(ch, '0', '9');
