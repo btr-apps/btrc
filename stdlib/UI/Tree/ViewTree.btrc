@@ -85,7 +85,7 @@ public class ViewTree {
 	/// The slot of the live node `handle`, or -1.
 	@inline @realtime private i64 slotAt(Handle<View> handle) {
 		i64 slot = handle.slot;
-		return !handle.isNone && slot < self.storage.cap && self.storage.slotHandles[slot] == handle ? slot : -1;
+		return !handle.isNone && slot < self.storage.slotHandles.length && self.storage.slotHandles[slot] == handle ? slot : -1;
 	}
 
 	/// The live node with the unique `tag`, or none.
