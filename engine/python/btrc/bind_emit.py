@@ -173,7 +173,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     else:
         body_lines.extend(preps)
     if rt_guards:
-        zr = brep.rt_zero_return(surf, fn.ret_role, fn.ret_type, fn.ret_handle, outs, float_types, valrec_types)
+        zr = brep.rt_zero_return(surf, fn, outs, float_types, valrec_types)
         body_lines.extend(wp("rtGuard").format(missing=each, ret_zero=zr) for each in rt_guards)
     body_lines.extend(commits)
     if fn.status.get("check") == "endErrno":
@@ -284,8 +284,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
             else:
                 r_exprs.append(f"{o.name}_out")
         pre_lines = [*handle_pre, *guard_pre, *text_pre]
-        expr = r_exprs[0] if len(r_exprs) == 1 else surf.part("module", "pairType").format(elems=", ".join(r_exprs))
-        return ret_type, [*pre_lines, wp("retStmt").format(expr=expr)]
+        return ret_type, [*pre_lines, wp("retStmt").format(expr=brep.together(surf, r_exprs))]
     if fn.ret_role == "unit" or status_consumes:
         return ret_type, []
     pl, pe = _wrap_primary(surf, fn, handles)

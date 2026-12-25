@@ -236,7 +236,7 @@ class TOMLParser {
 	private (Map<string, TOMLValue>, string) descendHeaderParent(Map<string, TOMLValue> table, string basePath, string key) {
 		self.enter(key);
 		string childPath = TOMLParser.joinKey(basePath, key);
-		TOMLOrigin orig = self.origins.getOr(childPath, TOMLOrigin.None);
+		TOMLOrigin orig = self.origins[childPath] || TOMLOrigin.None;
 		if (orig == TOMLOrigin.InlineClosed) {
 			throw self.error(f"cannot open table under closed inline table '{key}'", self.mark);
 		}
@@ -290,7 +290,7 @@ class TOMLParser {
 		string leaf = path[path.length - 1];
 		self.enter(leaf);
 		string leafPath = TOMLParser.joinKey(curPath, leaf);
-		TOMLOrigin orig = self.origins.getOr(leafPath, TOMLOrigin.None);
+		TOMLOrigin orig = self.origins[leafPath] || TOMLOrigin.None;
 		if (orig == TOMLOrigin.ExplicitHeader) {
 			throw self.error(f"duplicate TOML table header '{leaf}'", self.mark);
 		}
@@ -330,7 +330,7 @@ class TOMLParser {
 		string last = path[path.length - 1];
 		self.enter(last);
 		string lastPath = TOMLParser.joinKey(curPath, last);
-		TOMLOrigin orig = self.origins.getOr(lastPath, TOMLOrigin.None);
+		TOMLOrigin orig = self.origins[lastPath] || TOMLOrigin.None;
 		if (orig == TOMLOrigin.StaticArray) {
 			throw self.error(f"cannot append array-of-tables onto static array '{last}'", self.mark);
 		}
@@ -389,7 +389,7 @@ class TOMLParser {
 		for (i64 i = 0; i + 1 < path.length; i += 1) {
 			string seg = path[i];
 			string segPath = TOMLParser.joinKey(curPath, seg);
-			TOMLOrigin orig = self.origins.getOr(segPath, TOMLOrigin.None);
+			TOMLOrigin orig = self.origins[segPath] || TOMLOrigin.None;
 			if (orig == TOMLOrigin.InlineClosed) {
 				throw self.error(f"cannot mutate closed inline table '{seg}'", self.mark);
 			}

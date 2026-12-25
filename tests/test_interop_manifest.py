@@ -113,6 +113,14 @@ class ClassesOfResults(Interop):
                                      self.RULES)
                 self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
 
+    def test_an_object_that_c_keeps_needs_retain(self):
+        header = self.HEADER + "static inline void lend(struct proxy **out) { (void)out; }\n"
+        rules = self.RULES.replace('release = "destroy"', 'release = "destroy", outRetain = "true"')
+        found = self.package('symbols = ["lend"]\n[native.bindings.overrides.lend]\nparameters = { out = "out" }\n',
+                             header, "void main() {}\n", rules)
+        self.assertIn("C keeps the 'proxy **' that it gives, and 'Proxy' would end it: it needs 'retain'",
+                      "\n".join(found.diagnostics))
+
 
 class ConstElements(Interop):
     """The C compiler agrees on the type of an array's elements, whatever is const about them."""

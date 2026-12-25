@@ -49,7 +49,7 @@ class Classifier:
         self._used_ov, self.used_fns = set(), set()
 
     def _err(self, msg: str) -> BindingError:
-        return BindingError("E0144", f"{self.module}: {msg}")
+        return BindingError("E0144", msg)
 
     def _mp(self, part: str) -> str:
         return self.surf.part("module", part)
@@ -108,21 +108,16 @@ class Classifier:
         return bool(rx.match(raw)) and bhand.spec_ok(rule, raw, c_tag, self.conv, self.unit, self.surf)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
-        ct = self.conv.first_token("const_tok")
         for rx, spec in self._rx_handles:
             if self._handle_hit(rx, spec, raw, c_tag):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if not (hname.isascii() and hname.isidentifier()) or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
-                sig = bhand.signature(spec, hname, raw, c_tag, ct)
-                if (h := self.handles.get(hname)) is not None:
-                    if h.sig != sig:
-                        raise self._err(f"handle '{hname}' collides for '{h.sig[0]}' and '{raw}'")
-                    return replace(h, out_retain=spec.get("outRetain", "").startswith("t"))
-                self.handles[hname] = bhand.make_handle_spec(
-                    hname, spec, spec.get("cType", br.format_c_abi(raw, c_tag, ct)), self.unit, self.surf, sig,
-                    self.used_views, raw)
-                return self.handles[hname]
+                h = bhand.make_handle_spec(hname, spec, raw, c_tag, self.conv, self.unit, self.surf, self.used_views)
+                known = self.handles.setdefault(hname, h)
+                if known.sig != h.sig:
+                    raise self._err(f"handle '{hname}' collides for '{known.sig[0]}' and '{raw}'")
+                return replace(known, out_retain=h.out_retain)
         return None
 
     def _int_len_type(self, p: RawParam) -> str:
@@ -355,7 +350,8 @@ class Classifier:
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
         outs = [p for p in params if p.role in br.OUT_ROLES]
-        if outs and brep.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
+        back = brep.given_back(ret_role, ret_type, ret_h, status, outs)
+        if len(back) > 1 and any(role.endswith("handle") and self.handles[h].closes for role, _, h in back):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)
         sname = self._alloc_top_name(name or fn_disp, "fn", True)
@@ -370,8 +366,7 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking,
                          ov.get("availability", fn.availability), fn.header, sname,
-                         brep.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length,
-                         fn.method)
+                         brep.together(self.surf, [kind for _, kind, _ in back], raw_void), is_rt, length, fn.method)
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
@@ -385,15 +380,11 @@ class Classifier:
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                 consts.append(classify_const(self, c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:
-                under, safe_vs, err = br.validate_choice_set(
-                    td, sym, self.conv, self._mp("rawI32"), self.int_types, self.type_ranges, self._resolve_alias,
-                    self.reserved)
-                if err is not None:
-                    raise self._err(err)
+                under, variants = br.validate_choice_set(self, td, sym)
                 if (ename := br.safe_ident(td.name, self.reserved)) in self.used_fns:
                     raise self._err(f"duplicate symbol '{sym}' ('{ename}')")
                 self.used_fns.add(ename)
-                enums.append((ename, under, safe_vs))
+                enums.append((ename, under, variants))
             elif self.conv.reader == "c" and (fn := bcom.find_method(self, of)) is not None:
                 funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
@@ -402,8 +393,7 @@ class Classifier:
         bmem.resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise self._err(f"handle '{collide[0]}' collides with another symbol in module")
-        if herr := br.check_helper_headers(self.handles, self.conv, self.unit):
-            raise self._err(herr)
+        br.check_helper_headers(self.handles.values(), self.conv, self.unit)
         if unused := sorted(set(self.overrides) - self._used_ov):
             raise self._err(f"override references unknown or non-function symbol '{unused[0]}'")
         return ClassifiedModule(self.module, self.conv.name, self.conv.reader, headers,

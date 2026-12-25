@@ -58,16 +58,22 @@ public class ByteWriter {
 		Memory.write(self.storage.start, index, value);
 	}
 
-	/// Makes room for `additional` bytes more, so that writing them needs no memory.
-	public void reserve(i64 additional) {
-		if (additional <= self.storage.capacity - self.storage.count) {
+	/// Makes room for `capacity` bytes in all, so that writing them needs no more memory.
+	public void reserve(i64 capacity) {
+		if (capacity > self.storage.capacity) {
+			self.makeRoom(capacity - self.storage.count);
+		}
+	}
+
+	private void makeRoom(i64 added) {
+		if (added <= self.storage.capacity - self.storage.count) {
 			return;
 		}
-		if (additional > I64_MAX - self.storage.count) {
-			throw OutOfMemory(additional);
+		if (added > I64_MAX - self.storage.count) {
+			throw OutOfMemory(added);
 		}
 		i64 twice = Math.min(self.storage.capacity, I64_MAX / 2) * 2;
-		self.storage = self.storage.moved(Math.max(self.storage.count + additional, Math.max(32, twice)));
+		self.storage = self.storage.moved(Math.max(self.storage.count + added, Math.max(32, twice)));
 	}
 
 	/// Forgets what was written and keeps the memory.
@@ -77,7 +83,7 @@ public class ByteWriter {
 
 	/// Adds `count` bytes, and returns where they begin. The caller fills them at once.
 	@inline private i64 extend(i64 count) {
-		self.reserve(count);
+		self.makeRoom(count);
 		i64 start = self.storage.count;
 		self.storage.count = start + count;
 		return start;
@@ -216,7 +222,7 @@ public class ByteWriter {
 		if (count <= 0) {
 			return;
 		}
-		self.reserve(count);
+		self.makeRoom(count);
 		i64 done = 0;
 		while (done < count) {
 			// What is there already repeats every `distance` bytes, so each move can take twice as much.

@@ -1,4 +1,5 @@
-//! Array: fixed-length contiguous array implementing `IIterable<T>`.
+//! Array: a list whose length is set when it's made. Use `Vector` for a list that grows, and `T[4]` for a few values inside an
+//! object.
 
 import Library.Core.Error;
 import Library.Core.IIterable;

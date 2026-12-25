@@ -9,60 +9,50 @@ from .conventions import ClassifiedModule, Convention, HandleSpec, RawUnit, Surf
 BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "callable_sig"})
 
 
-def _harr_c_type(ha: dict, handles: list[dict]) -> str:
-    if ha.get("c-type"):
-        return brec.norm_c_abi(ha["c-type"], "handle-array c-type")
-    hn = ha.get("handle", "")
-    hit = next((s.get("cType", "") for s in handles if s.get("name") == hn and s.get("cType")), "")
-    return brec.norm_c_abi(hit, "handle-array c-type") if hit else ""
+def tag_of(conv: Convention, c_type: str) -> tuple[str, str]:
+    """The keyword before the name of a C type, or `*` for a name that has none, and the name."""
+    keyword = next((each for each in map(conv.first_token, ("struct_kw", "union_kw"))
+                    if each and c_type.startswith(f"{each} ")), "")
+    return keyword or "*", c_type.removeprefix(keyword).strip()
 
 
-def _harr_ptr_c(ct: str) -> str:
-    return f"{ct}*" if ct.endswith("*") else f"{ct} *"
+def pointer_to(conv: Convention, pattern: str) -> str:
+    """The pattern of a pointer to a type that `pattern` matches, const or not."""
+    return f"^(?:{re.escape(conv.first_token('const_tok'))}\\s+)?(?:{pattern})\\s*\\*$"
 
 
 def prepare_handle_arrays(conv: Convention, entry: dict, surf: Surface, extra_handles: list[dict],
                           skip: set[str], compile_pat) -> None:
-    """Registers synthetic `rec_alloc` handle rules for `[[native.bindings.handle-arrays]]`."""
-    ptr_t = surf.part("module", "rawPtr")
-    t_b, f_b = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
-    st_kw, un_kw, c_tok = conv.first_token("struct_kw"), conv.first_token("union_kw"), conv.first_token("const_tok")
-    c_pfx = f"(?:{re.escape(c_tok)}\\s+)?" if c_tok else ""
-    all_h = [*extra_handles, *conv.handles]
+    """Adds the rules for the classes of `handle-arrays`: each is for a pointer to its elements, and for the types that
+    its `handle-pattern` matches."""
+    yes, no, const = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool"), conv.first_token("const_tok")
+    known = {each["name"]: each["cType"] for each in reversed([*extra_handles, *conv.handles])
+             if each.get("name") and each.get("cType")}
     for ha in entry.get("handle-arrays", ()):
-        name = ha["name"]
+        name, pattern = ha["name"], ha.get("handle-pattern", "")
         skip.add(name)
-        ct = _harr_c_type(ha, all_h)
-        check_bind(not ct and not ha.get("handle-pattern"),
-                   f"handle-array '{name}' requires 'c-type' or 'handle-pattern'")
-        if ct:
-            stars, bc, _, tc = brep.c_ptr_info(ct, c_tok)
-            check_bind((stars == 0 and bc) or tc, f"handle-array '{name}' c-type '{ct}' cannot be top-level const")
-            kw = next((k for k in (st_kw, un_kw) if k and ct.startswith(k + " ")), "")
-            tag_ct, rtag = (ct[len(kw) + 1:].strip(), kw) if kw else (ct, "*")
-            if tag_ct.endswith("*"):
-                base_ct = tag_ct[:-1].rstrip()
-                c_mid = f"(?:\\s+{re.escape(c_tok)})?" if c_tok else ""
-                pat = f"^{c_pfx}{re.escape(base_ct)}\\s*\\*{c_mid}\\s*\\*$"
-            else:
-                pat = f"^{c_pfx}{re.escape(tag_ct)}\\s*\\*$"
-            extra_handles.append({
-                "pattern": pat, "name": name, "ownership": "rec_alloc", "rawType": ptr_t,
-                "cType": _harr_ptr_c(ct), "noAggregate": f_b, "recTag": rtag,
-                "unify": t_b, "_synthetic": t_b,
-            })
-        if pat := ha.get("handle-pattern", ""):
-            compile_pat(pat, name)
-            hc = brec.norm_c_abi(ha.get("handle-c-type", _harr_ptr_c(ct) if ct else surf.part("cb", "cVoidPtr")),
-                                 "handle-c-type")
-            extra_handles.append({"pattern": pat, "name": name, "ownership": "rec_alloc", "rawType": ptr_t,
-                                  "cType": hc, "noAggregate": f_b, "recTag": "*", "unify": t_b, "_synthetic": t_b})
+        element = ha.get("c-type") or known.get(ha["handle"], "")
+        check_bind(not element and not pattern, f"handle-array '{name}' requires 'c-type' or 'handle-pattern'")
+        rule = {"name": name, "ownership": "rec_alloc", "rawType": surf.part("module", "rawPtr"), "noAggregate": no,
+                "unify": yes, "_synthetic": yes, "recTag": "*", "cType": surf.part("cb", "cVoidPtr")}
+        if element:
+            element = brec.norm_c_abi(element, "handle-array c-type")
+            stars, base_const, _, top_const = brep.c_ptr_info(element, const)
+            check_bind(top_const or base_const and not stars,
+                       f"handle-array '{name}' c-type '{element}' cannot be top-level const")
+            (tag, of), deep = tag_of(conv, element), element.endswith("*")
+            of = f"{re.escape(of[:-1].rstrip())}\\s*\\*(?:\\s+{re.escape(const)})?" if deep else re.escape(of)
+            rule["cType"] = f"{element}*" if deep else f"{element} *"
+            extra_handles.append({**rule, "pattern": pointer_to(conv, of), "recTag": tag})
+        if pattern:
+            compile_pat(pattern, name)
+            extra_handles.append({**rule, "pattern": pattern, "cType": brec.norm_c_abi(
+                ha.get("handle-c-type", rule["cType"]), "handle-c-type")})
 
 
-def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface,
-                      conv: Convention | None = None) -> dict[str, HandleSpec]:
-    """Builds handle metadata from classified handles plus declared records, handle-arrays, and sinks."""
-    raw_ptr, c_vp = surf.part("module", "rawPtr"), surf.part("cb", "cVoidPtr")
+def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface, conv: Convention) -> dict[str, HandleSpec]:
+    """The classes that a declaration can name: the module's, and those of the entry's records, arrays and sinks."""
+    raw_ptr = surf.part("module", "rawPtr")
     meta = dict(mod.handles)
     can_set = lambda nm: nm not in mod.handles or mod.handles[nm].is_synthetic
     for rec in entry.get("records", ()):
@@ -75,21 +65,20 @@ def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface,
         if rec.get("array") and can_set(an := f"{rec['name']}Array"):
             ahc = brec.norm_c_abi(rec.get("array-handle-c-type", f"{ct} *"), "array-handle-c-type")
             meta[an] = HandleSpec(an, "rec_alloc", raw_ptr, ahc)
-    conv_h = conv.handles if conv is not None else []
-    for ha in entry.get("handle-arrays", ()):
-        if can_set(ha["name"]):
-            ct = _harr_c_type(ha, conv_h)
-            hc = brec.norm_c_abi(ha.get("handle-c-type", _harr_ptr_c(ct) if ct else c_vp), "handle-c-type")
-            meta[ha["name"]] = HandleSpec(ha["name"], "rec_alloc", raw_ptr, hc)
-    for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
-        if can_set(it["name"]):
-            hc = brec.norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type")
-            meta[it["name"]] = HandleSpec(it["name"], "rec_alloc", raw_ptr, hc, closes=True)
+    own = {each["name"]: each for key in ("handle-arrays", "delegates", "com-sinks") for each in entry.get(key, ())}
+    for rule in conv.handles:
+        if "_synthetic" in rule and (name := rule["name"]) in own and can_set(name):
+            c_type = brec.norm_c_abi(own[name].get("handle-c-type", rule["cType"]), "handle-c-type")
+            meta[name] = HandleSpec(name, "rec_alloc", raw_ptr, c_type, closes="_sink" in rule)
     return meta
 
 
-def make_handle_spec(hname: str, spec: dict[str, str], c_type: str, unit: RawUnit, surf: Surface,
-                     sig: tuple[str, str, str], used_views: set[str], raw: str = "") -> HandleSpec:
+def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit,
+                     surf: Surface, used_views: set[str]) -> HandleSpec:
+    """The class that a rule has for the C type `raw`, a tag's with `c_tag` as its keyword."""
+    const = conv.first_token("const_tok")
+    sig = ("", "", hname) if spec.get("unify", "").startswith("t") else (
+        br.norm_handle_key(raw, const), c_tag, spec["pattern"])
     raw_ptr = surf.part("module", "rawPtr")
     raw_t, mem = spec.get("rawType", raw_ptr), spec.get("memory", "")
     if mem:
@@ -97,10 +86,11 @@ def make_handle_spec(hname: str, spec: dict[str, str], c_type: str, unit: RawUni
         used_views.add(surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
     ut = unit.types.get(raw) or unit.types.get(hname)
     closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
-    return HandleSpec(hname, spec["ownership"], raw_t, c_type, spec.get("retain", ""), spec.get("release", ""),
-                      closes, spec.get("nullable", "").startswith("t"), spec.get("outRetain", "").startswith("t"),
-                      "cType" in spec, spec.get("abiType", ""), mem, sig, spec.get("_synthetic", "").startswith("t"),
-                      spec.get("send", "").startswith("t"), raw_t == raw_ptr, spec.get("module", ""))
+    return HandleSpec(hname, spec["ownership"], raw_t, spec.get("cType", br.format_c_abi(raw, c_tag, const)),
+                      spec.get("retain", ""), spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
+                      spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""), mem, sig,
+                      "_synthetic" in spec, spec.get("send", "").startswith("t"), raw_t == raw_ptr,
+                      spec.get("module", ""))
 
 
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
@@ -109,95 +99,72 @@ def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: 
     rtag = spec.get("recTag", "")
     if rtag:
         return c_tag != conv.first_token("enum_kw") and (rtag == "*" or c_tag == rtag)
-    return not br.is_non_handle_type(raw, unit, conv, spec.get("noAggregate", "").startswith("t"), c_tag,
-                                     spec.get("rawType", raw_ptr), raw_ptr, raw_void,
-                                     bool(spec.get("abiType") or spec.get("_synthetic")),
+    return not br.is_non_handle_type(raw, c_tag, unit, conv, spec.get("rawType", raw_ptr), raw_ptr, raw_void,
+                                     spec.get("noAggregate", "").startswith("t"),
+                                     bool(spec.get("abiType") or "_synthetic" in spec),
                                      spec.get("noTag", "").startswith("t"))
 
 
-def signature(spec: dict[str, str], hname: str, raw: str, c_tag: str, c_tok: str) -> tuple[str, str, str]:
-    return (("", "", hname) if spec.get("unify", "").startswith("t")
-            else (br.norm_handle_key(raw, c_tok), c_tag, spec["pattern"]))
-
-
-def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
-                           surf: Surface) -> tuple[dict[str, str], str, tuple[str, str, str]] | None:
-    if not hname or not brec.is_id(hname):
+def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
+                    used_views: set[str]) -> HandleSpec | None:
+    """The class `hname` as the conventions declare it, for the first type of the headers that it can hold. A rule says
+    its name, or makes it from the name of the type."""
+    if not brec.is_id(hname):
         return None
-    st_kw, c_tok, c_vp = conv.first_token("struct_kw"), conv.first_token("const_tok"), surf.part("cb", "cVoidPtr")
+    struct, any_c = conv.first_token("struct_kw"), surf.part("cb", "cVoidPtr")
 
-    def found(spec: dict[str, str], cand: str, c_tag: str) -> tuple[dict[str, str], str, tuple[str, str, str]]:
-        return (spec, spec.get("cType", br.format_c_abi(cand, c_tag, c_tok)),
-                signature(spec, hname, cand, c_tag, c_tok))
+    def first(spec: dict[str, str], types: list[tuple[str, str]]) -> HandleSpec | None:
+        fits = re.compile(spec["pattern"]).match
+        return next((make_handle_spec(hname, spec, raw, c_tag, conv, unit, surf, used_views) for raw, c_tag in types
+                     if fits(raw) and spec_ok(spec, raw, c_tag, conv, unit, surf)), None)
 
     for spec in conv.handles:
-        if spec.get("name") != hname or "_synthetic" in spec and not {"_sink", "recTag"} & set(spec):
-            continue
-        rx = re.compile(spec["pattern"])
-        for cand, c_tag in [*((cand, "") for tname in sorted(unit.types) for cand in (f"{tname} *", tname)),
-                            *((f"{tname} *", st_kw) for tname, td in sorted(unit.tags.items())
-                              if td.kind not in BAD_TAG_KINDS)]:
-            if rx.match(cand) and spec_ok(spec, cand, c_tag, conv, unit, surf):
-                return found(spec, cand, c_tag)
-        if (exp_c := spec.get("cType", "")) and (exp_c == c_vp or spec_ok(spec, exp_c, "", conv, unit, surf)):
-            return found(spec, exp_c, "")
-    for spec in conv.handles:
-        if spec.get("_synthetic", "").startswith("t") or spec.get("name") or spec.get("catchAll", "").startswith("t"):
-            continue
-        if conv.reader == "c" and hname not in unit.types and hname not in unit.tags:
-            continue
-        c_tag = ""
-        if conv.reader == "c" and hname not in unit.types:
-            td = unit.tags[hname]
-            if td.kind in BAD_TAG_KINDS or (td.kind == "aggregate" and spec.get("noAggregate", "").startswith("t")):
-                continue
-            c_tag = st_kw
-        rx, strip = re.compile(spec["pattern"]), spec.get("strip", "")
-        for cand in (f"{hname} *", hname):
-            if rx.match(cand) and br.pascal_handle(cand, strip) == hname and spec_ok(
-                    spec, cand, c_tag, conv, unit, surf):
-                return found(spec, cand, c_tag)
+        if spec.get("name") == hname and ("_synthetic" not in spec or "_sink" in spec or "recTag" in spec):
+            if found := first(spec, [
+                    *((each, "") for name in sorted(unit.types) for each in (f"{name} *", name)),
+                    *((f"{name} *", struct) for name, known in sorted(unit.tags.items())
+                      if known.kind not in BAD_TAG_KINDS)]):
+                return found
+            if (c_type := spec.get("cType", "")) == any_c or c_type and spec_ok(spec, c_type, "", conv, unit, surf):
+                return make_handle_spec(hname, spec, c_type, "", conv, unit, surf, used_views)
+    is_type = conv.reader != "c" or hname in unit.types
+    for spec in conv.handles if is_type or hname in unit.tags else ():
+        if not spec.get("name") and not spec.get("catchAll", "").startswith("t"):
+            if found := first(spec, [(each, "" if is_type else struct) for each in (f"{hname} *", hname)
+                                     if br.pascal_handle(each, spec.get("strip", "")) == hname]):
+                return found
     return None
 
 
 def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule, surf: Surface,
                             handle_meta: dict[str, HandleSpec], unit: RawUnit, used_top: set[str],
                             reserved: frozenset[str]) -> HandleSpec | None:
-    """Materializes a convention-declared handle referenced by records, COM, callbacks, or handle-arrays."""
-    if hname in handle_meta:
-        return handle_meta[hname]
-    if (hit := _find_conv_handle_spec(hname, conv, unit, surf)) is None:
-        return None
-    check_bind(hname in reserved or hname in used_top, f"handle '{hname}' collides with reserved or existing symbol")
-    spec, ct, sig = hit
-    h = make_handle_spec(hname, spec, ct, unit, surf, sig, mod.used_views)
-    herr = br.check_helper_headers({hname: h}, conv, unit)
-    check_bind(herr is not None, herr or "")
-    used_top.add(hname)
-    mod.handles[hname] = handle_meta[hname] = h
-    return h
+    """The class that a record, a closure or an array names. The module gets it if it's one of the conventions."""
+    if hname not in handle_meta and (h := declared_handle(hname, conv, unit, surf, mod.used_views)) is not None:
+        check_bind(hname in reserved or hname in used_top,
+                   f"handle '{hname}' collides with reserved or existing symbol")
+        br.check_helper_headers([h], conv, unit)
+        used_top.add(hname)
+        mod.handles[hname] = handle_meta[hname] = h
+    return handle_meta.get(hname)
 
 
 def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
-    """Materializes a convention-declared handle during classification (for `[nullable_]out_handle:<H>`)."""
-    if hname in cls.handles:
-        return cls.handles[hname]
-    if hname in cls.reserved or (hit := _find_conv_handle_spec(hname, cls.conv, cls.unit, cls.surf)) is None:
-        return None
-    spec, ct, sig = hit
-    cls.handles[hname] = make_handle_spec(hname, spec, ct, cls.unit, cls.surf, sig, cls.used_views)
-    return cls.handles[hname]
+    """The class that an override names, as `[nullable_]out_handle:<H>` does."""
+    if hname not in cls.handles and hname not in cls.reserved and (
+            h := declared_handle(hname, cls.conv, cls.unit, cls.surf, cls.used_views)) is not None:
+        cls.handles[hname] = h
+    return cls.handles.get(hname)
 
 
-def emit_handle_array(surf: Surface, conv: Convention, ha: dict, mod: ClassifiedModule, unit: RawUnit,
-                      handle_meta: dict[str, HandleSpec], used_top: set[str], reserved: frozenset[str],
+def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str], reserved: frozenset[str],
                       float_types: frozenset[str]) -> tuple[list[str], dict]:
     """Emits a safe typed native handle array class (`[[native.bindings.handle-arrays]]`)."""
     cp, raw_void = lambda k: surf.part("cb", k), surf.part("module", "rawVoid")
     name, hname = ha["name"], ha["handle"]
     check_bind(name == hname or name in reserved or name in used_top,
                f"handle-array '{name}' collides with element handle, reserved, or existing symbol")
-    hm = materialize_conv_handle(hname, conv, mod, surf, handle_meta, unit, used_top, reserved)
+    hm = mat_h(hname)
     check_bind(hm is None, f"handle-array '{name}' references unknown handle '{hname}'")
     used_top.add(name)
     ct = brec.norm_c_abi(ha.get("c-type", "") or hm.c_type, "handle-array c-type")

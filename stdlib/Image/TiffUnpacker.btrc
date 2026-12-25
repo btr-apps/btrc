@@ -12,8 +12,10 @@ const i64 TIFF_UNUSED_BYTES = 65536;
 
 /// Undoes the compression and the predictor of the strips or tiles of one TIFF.
 class TiffUnpacker {
-	i64 compression;
-	i64 predictor;
+	TiffPacking packing;
+	/// Whether the data ends with a checksum of what it unpacks to, which only Deflate has.
+	const bool hasChecksum;
+	TiffPredictor predictor;
 	i64 bits;
 	/// How many samples there are from one pixel to the next, and how many bytes from one row to the next.
 	i64 perPixel;
@@ -37,33 +39,35 @@ class TiffUnpacker {
 
 	/// Notes what is wrong in `known`. All strips or tiles together may have `spare` bytes that the image has no rows for.
 	TiffUnpacker(DecodedRows known, i64 spare, i64 compression, i64 predictor, i64 bits, bool isFloat, i64 perPixel, i64 rowBytes, bool isBigEndian) {
-		bool isDeflate = compression == TIFF_DEFLATE || compression == TIFF_OLD_DEFLATE;
-		if (compression != TIFF_NONE && compression != TIFF_PACK_BITS && compression != TIFF_LZW && !isDeflate) {
+		TiffPacking? packing = TiffPacking.of(compression);
+		if (packing == null) {
 			throw FormatError(f"TIFF: compression {compression} isn't supported");
 		}
 		// The other two have no predictor, whatever the file says.
-		i64 used = isDeflate || compression == TIFF_LZW ? predictor : TIFF_NO_PREDICTOR;
-		bool isKnown = used == TIFF_NO_PREDICTOR || (used == TIFF_DIFFERENCE && !isFloat && bits >= 8) || (used == TIFF_FLOAT_DIFFERENCE && isFloat);
-		if (!isKnown) {
+		bool hasPredictor = packing != TiffPacking.None && packing != TiffPacking.PackBits;
+		TiffPredictor? used = hasPredictor ? TiffPredictor.of(predictor) : TiffPredictor.None;
+		if (used == null || (used == TiffPredictor.Difference && (isFloat || bits < 8)) || (used == TiffPredictor.FloatDifference && !isFloat)) {
 			throw FormatError(f"TIFF: predictor {predictor} isn't supported for these samples");
 		}
+		bool hasChecksum = packing == TiffPacking.Deflate || packing == TiffPacking.OldDeflate;
 		self.known = known;
 		self.spare = spare;
-		self.compression = compression;
+		self.packing = packing;
+		self.hasChecksum = hasChecksum;
 		self.predictor = used;
 		self.bits = bits;
 		self.perPixel = perPixel;
 		self.rowBytes = rowBytes;
 		self.isBigEndian = isBigEndian;
-		i64 entries = compression == TIFF_LZW ? LZW_ENTRIES : 0;
+		i64 entries = packing == TiffPacking.Lzw ? LZW_ENTRIES : 0;
 		self.starts = MemoryRange.allocate<i64>(entries);
 		self.lengths = MemoryRange.allocate<i64>(entries);
-		self.row = MemoryRange.allocate<u8>(used == TIFF_FLOAT_DIFFERENCE ? rowBytes : 0);
-		self.unused = MemoryRange.allocate<u8>(isDeflate ? Math.min(rowBytes, TIFF_UNUSED_BYTES) : 0);
+		self.row = MemoryRange.allocate<u8>(used == TiffPredictor.FloatDifference ? rowBytes : 0);
+		self.unused = MemoryRange.allocate<u8>(hasChecksum ? Math.min(rowBytes, TIFF_UNUSED_BYTES) : 0);
 	}
 
 	/// Whether samples of 16 and 32 bits have their high byte first in the unpacked rows.
-	bool isHighFirst { get => self.isBigEndian || self.predictor == TIFF_FLOAT_DIFFERENCE; }
+	bool isHighFirst { get => self.isBigEndian || self.predictor == TiffPredictor.FloatDifference; }
 
 	/// Unpacks the rows of a strip or tile that the image has into `out`, and reads it to its end: a tile has `below` bytes more if
 	/// it goes on below the image. If the file `isCut`, `data` goes only to its end.
@@ -72,7 +76,7 @@ class TiffUnpacker {
 	i64 unpack(MemoryRange<u8> data, MemoryRange<u8> out, i64 below, bool isCut) {
 		self.check = RowCheck.Unchecked;
 		i64 got = 0;
-		if (self.compression == TIFF_NONE) {
+		if (self.packing == TiffPacking.None) {
 			got = Math.min(data.length, out.length);
 			out.copyRange(0, data, 0, got);
 			if (got < out.length) {
@@ -82,11 +86,11 @@ class TiffUnpacker {
 			got = Math.min(self.unpackToEnd(data, out, below, isCut), out.length);
 		}
 		i64 rows = got / self.rowBytes;
-		if (self.predictor == TIFF_NO_PREDICTOR) {
+		if (self.predictor == TiffPredictor.None) {
 			return rows;
 		}
 		for (i64 start = 0; start < rows * self.rowBytes; start += self.rowBytes) {
-			if (self.predictor == TIFF_FLOAT_DIFFERENCE) {
+			if (self.predictor == TiffPredictor.FloatDifference) {
 				self.addBytes(out, start);
 				self.joinFloats(out, start);
 			} else if (self.bits == 8) {
@@ -105,9 +109,9 @@ class TiffUnpacker {
 		i64 most = Math.min(due, out.length + self.spare) + 1;
 		self.error = null;
 		i64 count = 0;
-		if (self.compression == TIFF_LZW) {
+		if (self.packing == TiffPacking.Lzw) {
 			count = self.unpackLzw(data, out, most);
-		} else if (self.compression == TIFF_PACK_BITS) {
+		} else if (self.packing == TiffPacking.PackBits) {
 			count = self.unpackBits(data, out, most);
 		} else {
 			count = self.inflate(data, out);
@@ -120,7 +124,7 @@ class TiffUnpacker {
 			problem = "TIFF: a strip or tile has more bytes than pixels";
 		}
 		bool isRead = self.error == null && self.isAtEnd;
-		if (self.compression != TIFF_LZW && self.compression != TIFF_PACK_BITS) {
+		if (self.hasChecksum) {
 			self.check = isRead ? RowCheck.Confirmed : RowCheck.Unconfirmed;
 		} else if (problem != null && !(isCut && isRead)) {
 			// Something before the place where this shows is damaged. Only if the data is cut off, all before that is as it was.
@@ -150,7 +154,7 @@ class TiffUnpacker {
 				// A row at a time, so that those before an error are known.
 				i64 at = stream.outputGiven;
 				if (at < out.length) {
-					stream.read(out.slice(at, Math.min(self.rowBytes, out.length - at)));
+					stream.read(out.subrange(at, Math.min(self.rowBytes, out.length - at)));
 				} else {
 					stream.read(self.unused);
 				}
@@ -277,7 +281,7 @@ class TiffUnpacker {
 				if (pos >= data.length) {
 					break;
 				}
-				out.slice(Math.min(done, out.length), Math.min(1 - count, room)).fill(data[pos]);
+				out.subrange(Math.min(done, out.length), Math.min(1 - count, room)).fill(data[pos]);
 				pos += 1;
 				done += 1 - count;
 			}

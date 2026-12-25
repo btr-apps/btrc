@@ -41,10 +41,6 @@ def takes_context(cb: dict) -> bool:
     return cb.get("mode", "c") == "c" and not cb.get("contextless")
 
 
-def is_ascii_id(val: str) -> bool:
-    return isinstance(val, str) and val.isascii() and val.isidentifier()
-
-
 def check_bind(bad: bool, msg: str) -> None:
     if bad:
         raise BindingError("E0144", msg)
@@ -63,10 +59,11 @@ def wrap_opt_handle(surf: Surface, hname: str, is_ptr: bool, retain_sym: str,
     return wp("wrapOptHandle").format(type=hname, out=out, cond=cond, retain=ret, expr=expr, length=length)
 
 
-def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, str, str]:
+def dispatch_params(surf: Surface, params: list[dict], closed: str) -> tuple[list[str], str, str, str]:
     """How a dispatch function passes foreign `params` on: `(handler types, raw parameters, wrapping code, arguments)`.
 
-    A foreign caller lends each handle for the call, so a counted one is retained before it is wrapped.
+    A foreign caller lends each handle for the call, so a counted one is retained before it is wrapped. Without memory for
+    the copy of a text C gets `closed`, as from a callback that is closed.
     """
     types, wraps, args = [], [], []
     for p in params:
@@ -78,7 +75,7 @@ def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, 
         elif p["role"] in ("text", "texts"):
             types.append(p["type"])
             args.append(f"{p['name']}_text")
-            wraps.append(surf.part("cb", f"{p['role']}Copy").format(name=p["name"], length=p["length"]))
+            wraps.append(surf.part("cb", f"{p['role']}Copy").format(name=p["name"], length=p["length"], closed=closed))
         else:
             types.append(p["type"])
             args.append(surf.part("wrapper", "wrapHandle").format(type=p["type"], expr=p["name"] + p.get("length", ""))
@@ -93,30 +90,21 @@ def consumes_result(status: dict[str, str], has_outs: bool) -> bool:
     return mode.startswith("t") or (has_outs and mode == "withOuts")
 
 
-def compute_emitted_result(ret_role: str, ret_type: str, status: dict[str, str],
-                           outs: list, surf: Surface) -> str:
-    """Computes the exact btrc return type emitted by `bind_emit` for `report.json` alignment."""
-    sc = consumes_result(status, bool(outs))
-    if outs:
-        r_types = ([] if ret_role == "unit" or sc else [ret_type])
-        for o in outs:
-            if o.role == "out_array":
-                r_types.extend([o.elem_type] * o.count)
-            elif o.role == "inout_buffer":
-                r_types.append(o.len_type)
-            else:
-                r_types.append(o.btrc_type)
-        return r_types[0] if len(r_types) == 1 else surf.part("module", "pairType").format(elems=", ".join(r_types))
-    return surf.part("module", "rawVoid") if (ret_role == "unit" or sc) else ret_type
+def given_back(role: str, kind: str, handle: str, status: dict[str, str], outs: list) -> list[tuple[str, str, str]]:
+    """What a call gives back, each with its role, its type in btrc and its handle's class: the result if no check takes
+    it, and then the out parameters. An array gives each of its elements."""
+    found = [] if role == "unit" or consumes_result(status, bool(outs)) else [(role, kind, handle)]
+    for o in outs:
+        each = {"out_array": o.elem_type, "inout_buffer": o.len_type}.get(o.role, o.btrc_type)
+        found += [(o.role, each, o.handle)] * (o.count if o.role == "out_array" else 1)
+    return found
 
 
-def has_multi_closes(ret_role: str, ret_h: str, status: dict, outs: list,
-                     handles: dict[str, HandleSpec]) -> bool:
-    """True when a multi-value return combines >1 slot with a `@closes` handle."""
-    has_prim = ret_role != "unit" and not consumes_result(status, True)
-    slots = (1 if has_prim else 0) + sum(o.count if o.role == "out_array" else 1 for o in outs)
-    return slots > 1 and ((has_prim and ret_role == "handle" and handles[ret_h].closes)
-                          or any(o.role == "out_handle" and handles[o.handle].closes for o in outs))
+def together(surf: Surface, parts: list[str], none: str = "") -> str:
+    """The types or values of what a function gives back as one, or `none` if there are no parts."""
+    if len(parts) < 2:
+        return parts[0] if parts else none
+    return surf.part("module", "pairType").format(elems=", ".join(parts))
 
 
 def zero_literal(surf: Surface, btrc_type: str, float_types: frozenset[str]) -> str:
@@ -157,33 +145,17 @@ def piece(surf: Surface, shape: str, flags: list[str], name: str) -> str:
     return next((surf.part("wrapper", each) for each in names if surf.has_part("wrapper", each)), "")
 
 
-def rt_zero_return(surf: Surface, ret_role: str, ret_type: str, ret_handle: str,
-                   outs: list, float_types: frozenset[str],
-                   valrec_types: frozenset[str] = frozenset()) -> str:
-    """Early-return statement for `@realtime` null-target guards (scalar, view, valrec, unit, or tuple)."""
-    wp = lambda k: surf.part("wrapper", k)
-    zptr, vz = wp("zeroPtr"), surf.part("cb", "valRecZeroStruct")
-    slots: list[str] = []
-    if ret_role == "view":
-        slots.append(wp("wrapHandle").format(type=ret_handle, expr=zptr))
-    elif ret_role != "unit":
-        slots.append(vz.format(type=ret_type) if ret_type in valrec_types
-                     else zero_literal(surf, ret_type, float_types))
-    for o in outs:
-        if o.role == "out_view":
-            slots.append(wp("wrapHandle").format(type=o.handle, expr=zptr))
-        elif o.role == "inout_buffer":
-            slots.append(zero_literal(surf, o.len_type, float_types))
-        elif o.check == "out_valrec" or o.btrc_type in valrec_types:
-            slots.append(vz.format(type=o.btrc_type))
-        else:
-            slots.append(zero_literal(surf, o.btrc_type, float_types))
-    if not slots:
-        return wp("retVoid")
-    expr = slots[0] if len(slots) == 1 else surf.part("module", "pairType").format(elems=", ".join(slots))
-    return wp("retStmt").format(expr=expr).lstrip()
+def rt_zero_return(surf: Surface, fn, outs: list, float_types: frozenset[str], valrec_types: frozenset[str]) -> str:
+    """What a `@realtime` function returns where it can't make the call: zero for each value that it gives back."""
+    def zero(role: str, kind: str) -> str:
+        if role.endswith("view"):
+            return surf.part("wrapper", "wrapHandle").format(type=kind, expr=surf.part("wrapper", "zeroPtr"))
+        return (surf.part("cb", "valRecZeroStruct").format(type=kind) if kind in valrec_types
+                else zero_literal(surf, kind, float_types))
 
-
+    given = given_back(fn.ret_role, fn.ret_type, fn.ret_handle, fn.status, outs)
+    expr = together(surf, [zero(role, kind) for role, kind, _ in given])
+    return surf.part("wrapper", "retStmt").format(expr=expr).lstrip() if expr else surf.part("wrapper", "retVoid")
 
 
 def dedup_link_flags(flag_lists) -> list[str]:

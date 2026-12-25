@@ -137,8 +137,7 @@ void main() {
 	Expect.isFalse(i64(1) > 2);
 	Expect.equal(i64(42), 42);
 	Expect.equal("btrc", "btrc");
-	Expect.equalText("btrc", "btrc");
-	Expect.equalNumber(i64(100), 100);
+	Expect.equal(f64(2.5), 2.5);
 	Expect.notEqual(i64(1), 2);
 	Expect.near(3.14159, 3.1416, 1e-3);
 	Expect.lessThan(i64(3), 5);
@@ -170,7 +169,7 @@ void main() {
 	}
 	bool failedEq = false;
 	try {
-		Expect.equalText("left", "right", "mismatch");
+		Expect.equal("left", "right", "mismatch");
 	} catch (AssertionError e) {
 		failedEq = e.check == "equal" && e.expected == "\\"right\\"" && e.actual == "\\"left\\"";
 	}
@@ -183,7 +182,7 @@ void main() {
 	// 3. TestSuite + TestRunner filtering, timing, toJSONValue/toJSON, and human reports
 	TestSuite suite = TestSuite("MathSuite")
 		.add("fast_adds", () => { Expect.equal(i64(1) + 2, 3); })
-		.add("fails", () => { Expect.equalNumber(i64(1), 2, "intentional"); })
+		.add("fails", () => { Expect.equal(i64(1), 2, "intentional"); })
 		.add("fast_near_pi", () => { Expect.near(Math.pi(), 3.14159, 1e-4); });
 	TestRunner runner = TestRunner().addSuite(suite);
 	TestSummary full = runner.runAll();
@@ -210,7 +209,7 @@ void main() {
 		dirRoot = td.root;
 		string nested = td.writeText("sub/deep/hello.txt", "world");
 		Expect.isTrue(td.exists("sub/deep/hello.txt"));
-		Expect.equalText(td.readText("sub/deep/hello.txt"), "world");
+		Expect.equal(td.readText("sub/deep/hello.txt"), "world");
 		td.writeBytes("bin/data.bin", "ABC".toBytes());
 		MemoryRange<u8> raw = td.readBytes("bin/data.bin");
 		Expect.equal(raw.length, 3);
@@ -283,7 +282,7 @@ void main() {
 	Expect.isTrue(JSON.asObject(JSON.parse(rep.toJSON())) != null);
 	Console.print(true);
 
-	// 2. Deterministic PCG32 seeded monkey reproducibility
+	// 2. Deterministic seeded monkey reproducibility
 	QaCoverageReport mk1 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk2 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk3 = suite.runMonkey(9001, 30);
@@ -365,7 +364,7 @@ void main() {
 	// 1. Dynamic VRR / high-Hz / VR frame budgets (zero hardcoded 60/120/240 presets)
 	Expect.equal(qaPhaseCount(), 7);
 	Expect.equal(qaSeverityCount(), 4);
-	Expect.equalText(qaPhaseName(QaPhase.Reconcile), "reconcile");
+	Expect.equal(qaPhaseName(QaPhase.Reconcile), "reconcile");
 	Expect.isTrue(qaPhaseIsRealtimeCritical(QaPhase.Audio) && !qaPhaseIsRealtimeCritical(QaPhase.Layout));
 	Expect.equal(FrameBudget.nanosForHz(59.94), 16683350);
 	Expect.equal(FrameBudget.nanosForHz(90.0), 11111111);
@@ -429,7 +428,7 @@ void main() {
 		Env.set("BTRC_TELEMETRY_OUT", outPath);
 		Expect.isTrue(UiTelemetry.isEnvEnabled());
 		string? wrote = tel.exportToEnvPathIfSet(false);
-		Expect.equalText(Expect.notNull(wrote), outPath);
+		Expect.equal(Expect.notNull(wrote), outPath);
 		JSONValue parsed = JSON.parse(File.readText(outPath));
 		Expect.isTrue(JSON.asObject(parsed) != null);
 		Env.unset("BTRC_TELEMETRY");
@@ -455,7 +454,7 @@ void main() {
 		StallEvent first = evs[0];
 		Expect.equal(first.frameIndex, 42);
 		Expect.equal(first.phase, QaPhase.Layout);
-		Expect.equalText(first.symbolName, "exported_fn+0x10");
+		Expect.equal(first.symbolName, "exported_fn+0x10");
 		Expect.isTrue(JSON.asObject(wd.toJSONValue()) != null);
 		Expect.isTrue(JSON.asObject(JSON.parse(wd.toJSON())) != null);
 	} finally {
@@ -476,9 +475,9 @@ void main() {
 		SymbolEntry("inner_fn", 0x5010, 16, true)
 	]);
 	Expect.equal(sr.length, 3);
-	Expect.equalText(Expect.notNull(sr.resolve(0x5000)), "outer_fn");
-	Expect.equalText(Expect.notNull(sr.resolve(0x5018)), "inner_fn+0x8");
-	Expect.equalText(Expect.notNull(sr.resolve(0x5030)), "outer_fn+0x30");
+	Expect.equal(Expect.notNull(sr.resolve(0x5000)), "outer_fn");
+	Expect.equal(Expect.notNull(sr.resolve(0x5018)), "inner_fn+0x8");
+	Expect.equal(Expect.notNull(sr.resolve(0x5030)), "outer_fn+0x30");
 	i64 tCloseStart = Clock.monotonicNanos();
 	UiWatchdog wrapWd = UiWatchdog(10, 500, sr);
 	try {
@@ -493,13 +492,13 @@ void main() {
 		Expect.equal(wrapped.length, 256);
 		Expect.equal(wrapped[0].frameIndex, 14);
 		Expect.equal(wrapped[255].frameIndex, 269);
-		Expect.equalText(wrapped[255].symbolName, "outer_fn+0x30");
+		Expect.equal(wrapped[255].symbolName, "outer_fn+0x30");
 		Expect.isTrue(wrapWd.symbolResolver != null);
 		wrapWd.symbolResolver = null;
 		Expect.isNull(wrapWd.symbolResolver);
-		Expect.equalText(wrapWd.stallEvents()[255].symbolName, "");
+		Expect.equal(wrapWd.stallEvents()[255].symbolName, "");
 		wrapWd.symbolResolver = sr;
-		Expect.equalText(wrapWd.stallEvents()[255].symbolName, "outer_fn+0x30");
+		Expect.equal(wrapWd.stallEvents()[255].symbolName, "outer_fn+0x30");
 	} finally {
 		wrapWd.close();
 	}
@@ -557,10 +556,10 @@ void main() {
 
 	// Free comparator helpers (no GoalComparatorOps wrapper)
 	Expect.equal(Expect.notNull(parseGoalComparator("gte")), GoalComparator.GreaterOrEqual);
-	Expect.equalText(goalComparatorName(GoalComparator.LessOrEqual), "lte");
+	Expect.equal(goalComparatorName(GoalComparator.LessOrEqual), "lte");
 	Expect.isTrue(goalComparatorMatches(GoalComparator.LessThan, 4.2, 4.5));
 	Expect.isFalse(goalComparatorMatches(GoalComparator.Equal, Math.nan(), 1.0));
-	Expect.equalText(goalStatusName(GoalStatus.Passed), "passed");
+	Expect.equal(goalStatusName(GoalStatus.Passed), "passed");
 
 	// Evaluate fractional metrics of perfGoals and integer metrics of safetyGoals
 	Map<string, f64> perfMeas = Map<string, f64>();
