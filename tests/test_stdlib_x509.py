@@ -710,6 +710,7 @@ void main() {
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
+import Library.Core.Memory.Runtime;
 import Library.Crypto.{X509Certificate, X509Chain, X509Key, X509Name};
 import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
