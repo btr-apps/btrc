@@ -108,15 +108,15 @@ const i32 D3D12_FILTER_ANISOTROPIC = 0x55;
 const i32 D3D12_FILTER_COMPARISON = 0x80;
 const i32 D3D12_QUERY_HEAP_TYPE_TIMESTAMP = 1;
 const i32 D3D12_QUERY_TYPE_TIMESTAMP = 2;
-const i32 DXGI_FORMAT_R32G8X24_TYPELESS = 19;
-const i32 DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS = 21;
-const i32 DXGI_FORMAT_R32_TYPELESS = 39;
-const i32 DXGI_FORMAT_R32_FLOAT = 41;
-const i32 DXGI_FORMAT_R32_UINT = 42;
-const i32 DXGI_FORMAT_R24G8_TYPELESS = 44;
-const i32 DXGI_FORMAT_R24_UNORM_X8_TYPELESS = 46;
-const i32 DXGI_FORMAT_R16_UINT = 57;
-const i32 DXGI_FORMAT_R8_TYPELESS = 60;
+const u32 DXGI_FORMAT_R32G8X24_TYPELESS = 19;
+const u32 DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS = 21;
+const u32 DXGI_FORMAT_R32_TYPELESS = 39;
+const u32 DXGI_FORMAT_R32_FLOAT = 41;
+const u32 DXGI_FORMAT_R32_UINT = 42;
+const u32 DXGI_FORMAT_R24G8_TYPELESS = 44;
+const u32 DXGI_FORMAT_R24_UNORM_X8_TYPELESS = 46;
+const u32 DXGI_FORMAT_R16_UINT = 57;
+const u32 DXGI_FORMAT_R8_TYPELESS = 60;
 const u32 WAIT_OBJECT_0 = 0;
 const u32 WAIT_TIMEOUT = 258;
 
@@ -187,7 +187,7 @@ i32 toD3d12ResourceFlags(u32 usage, GpuFormat format, i32 sampleCount) {
 }
 
 /// The `DXGI_FORMAT` to create a texture with. A depth texture that shaders read needs a typeless one.
-@realtime i32 d3d12ResourceFormat(GpuFormat format, bool sampled) {
+@realtime u32 d3d12ResourceFormat(GpuFormat format, bool sampled) {
 	if (!sampled || !isDepth(format)) {
 		return dxgiFormat(format);
 	}
@@ -198,7 +198,7 @@ i32 toD3d12ResourceFlags(u32 usage, GpuFormat format, i32 sampleCount) {
 }
 
 /// The `DXGI_FORMAT` through which shaders read a texture: the depth plane of a depth format.
-@realtime i32 d3d12SampledFormat(GpuFormat format) {
+@realtime u32 d3d12SampledFormat(GpuFormat format) {
 	if (!isDepth(format)) {
 		return dxgiFormat(format);
 	}
@@ -209,7 +209,7 @@ i32 toD3d12ResourceFlags(u32 usage, GpuFormat format, i32 sampleCount) {
 }
 
 /// The `DXGI_FORMAT` of a texture's texels in a buffer. A depth format has plane 0 for depth and plane 1 for stencil.
-@inline @realtime i32 d3d12CopyFormat(GpuFormat format, i64 plane) {
+@inline @realtime u32 d3d12CopyFormat(GpuFormat format, i64 plane) {
 	if (!isDepth(format)) {
 		return dxgiFormat(format);
 	}

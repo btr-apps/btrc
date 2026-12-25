@@ -388,8 +388,8 @@ const VertexFormatFacts[19] VERTEX_FORMATS = [
 	return i32(vertexFormatFacts(format).vulkan);
 }
 
-@inline public i32 d3d12VertexFormat(VertexFormat format) {
-	return i32(vertexFormatFacts(format).d3d12);
+@inline public u32 d3d12VertexFormat(VertexFormat format) {
+	return vertexFormatFacts(format).d3d12;
 }
 
 /// Whether a vertex buffer has an element for each vertex or for each instance.
@@ -578,7 +578,7 @@ public enum GpuColorSpace : u8 { Srgb = 0, DisplayP3 = 1, Rec2020 = 2, ExtendedL
 }
 
 /// `DXGI_COLOR_SPACE_TYPE`.
-@inline @realtime public i32 d3d12ColorSpace(GpuColorSpace value) {
+@inline @realtime public u32 d3d12ColorSpace(GpuColorSpace value) {
 	switch (value) {
 		case GpuColorSpace.Srgb:
 			return 0;

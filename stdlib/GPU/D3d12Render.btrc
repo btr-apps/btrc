@@ -416,7 +416,7 @@ class D3d12Encoder {
 			changed.stripCut = self.stripCutOf(bound);
 			self.setVariant(changed);
 		}
-		i32 format = index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+		u32 format = index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
 		ID3D12GraphicsCommandList_IASetIndexBuffer(cl, D3D12_INDEX_BUFFER_VIEW(buf.address + u64(offset), d3d12ViewBytes(buf.byteLength - offset), format));
 	}
 

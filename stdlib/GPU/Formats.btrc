@@ -17,7 +17,7 @@ struct FormatFacts {
 	/// `VkFormat`.
 	i32 vulkan;
 	/// `DXGI_FORMAT`.
-	i32 dxgi;
+	u32 dxgi;
 	bool isFloat = false;
 	bool isInteger = false;
 	bool isSigned = false;
@@ -135,7 +135,7 @@ struct FormatFacts {
 }
 
 /// The `DXGI_FORMAT` of `fmt`.
-@inline @realtime public i32 dxgiFormat(GpuFormat fmt) {
+@inline @realtime public u32 dxgiFormat(GpuFormat fmt) {
 	return formatFacts(fmt).dxgi;
 }
 

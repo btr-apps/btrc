@@ -458,7 +458,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 	psoDesc.NumRenderTargets = u32(nColors);
 	D3D12_BLEND_DESC blend = D3D12_BLEND_DESC();
 	blend.IndependentBlendEnable = nColors > 1 ? 1 : 0;
-	i32[MAX_COLOR_ATTACHMENTS] formats = [0; MAX_COLOR_ATTACHMENTS];
+	u32[MAX_COLOR_ATTACHMENTS] formats = [0; MAX_COLOR_ATTACHMENTS];
 	for (i64 i = 0; i < nColors; i += 1) {
 		blend.RenderTarget[i] = d3d12TargetBlend(desc.colorTargets[i]);
 		formats[i] = dxgiFormat(desc.colorTargets[i].format);
