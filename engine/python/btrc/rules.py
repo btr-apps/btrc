@@ -15,9 +15,9 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, elements, layout, ownership, promises, workgroups
+from . import arguments, captures, elements, layout, ownership, promises, workgroups
 from .intervals import branch_value, check_range_override, constant
-from .flow_analysis import ends, every, marked, member, returns, steps, within
+from .flow_analysis import ends, every, given, marked, member, returns, steps, within
 from .inference import Core
 from .loader import TYPE
 from .reader import PLACE, Parameter
@@ -71,6 +71,10 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                                  message="this constant is stored in the program, so its value is written out: "
                                          "numbers and other constants, or structs and arrays of them")
         return
+    for category, effects in checker.language.left_out:
+        if effects <= {*function.feature.effects}:
+            word, types = checker.declared, [each.type for each in given(function)]
+            arguments.kept(checker, word, word.text, types, category)
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
     if checker.result is not None and not ends(body):
