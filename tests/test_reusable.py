@@ -43,6 +43,8 @@ class Printer {
 
 i64 numberOf(Page page) { return page.number; }
 
+Function<i64()> readerOf(Page page) { return () => page.number; }
+
 /// Asks while the caller's argument is still used.
 string asked(Page page, Reusable<Page> kept) {
     bool isUnused = kept.isUnused;
@@ -84,9 +86,7 @@ class ReusableObjects(Case):
             "bool inStructure = kept.isUnused;",
             "mark = null;",
             'Console.print(f"structure {inStructure} {kept.isUnused}");',
-            "Page held = kept.value;",
-            "Function<i64()>? later = () => held.number;",
-            "held = Page();",
+            "Function<i64()>? later = readerOf(kept.value);",
             "bool inLambda = kept.isUnused;",
             "later = null;",
             'Console.print(f"lambda {inLambda} {kept.isUnused}");',
