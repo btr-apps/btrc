@@ -11,7 +11,7 @@ i16 spawnFlags() {
 }
 
 /// Leaves the standard stream `fd` as it is in this program, which may have closed it.
-void shareDescriptor(SpawnFileActions actions, i32 fd) {
+void shareDescriptor(posix_spawn_file_actions_t actions, i32 fd) {
 	try {
 		fcntl(fd, i32(F_GETFD()), 0);
 	} catch (PlatformError closed) {
@@ -21,12 +21,12 @@ void shareDescriptor(SpawnFileActions actions, i32 fd) {
 }
 
 /// The system has no call for it.
-void startInFolder(SpawnFileActions actions, string cwd) {
+void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
 	throw noChildFolder(i32(EOPNOTSUPP()), cwd);
 }
 
 /// Nothing to do: `spawnFlags` leaves them out.
-@inline void closeOthers(SpawnFileActions actions) {}
+@inline void closeOthers(posix_spawn_file_actions_t actions) {}
 
 /// Asks whether a program may be run by the user that this program acts as, not the one who started it.
 @inline i32 accessFlag() {

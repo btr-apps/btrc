@@ -89,8 +89,25 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
     return None
 
 
+def starts_with(cls, own: RawTypeRef, ref: RawTypeRef) -> bool:
+    """Whether C code can have the address of an `own` as a `ref`: that goes to numbers, or to the struct that is the
+    first field, or that has the same fields up to its last one, as a `sockaddr` and a `sockaddr_in` do."""
+    here, there = ([_c_name(cls, each) for name, each in _fields_of(cls, one).items() if "." not in name]
+                   for one in (own, ref))
+    first = next(iter(_fields_of(cls, own).values()), None)
+    return ref.pointers == 1 and here != [] and (
+        cls._buf_elem(ref) is not None if not there else here[:len(there) - 1] == there[:-1] != []
+        or first is not None and not first.pointers and (
+            _c_name(cls, replace(first, raw=f"{first.raw} *", pointers=1)) == _c_name(cls, replace(ref, is_const=False))
+            or starts_with(cls, first, ref)))
+
+
 def stands_for(cls, name: str, ref: RawTypeRef) -> bool:
-    """Whether an object of the C type `name` is one of the type of `ref` too: its functions begin with the other's."""
+    """Whether an object of the C type `name` is one of the type of `ref` too: its functions begin with the other's.
+    The class `name` of a struct is, if C code can have the address of the struct for `ref`."""
+    known = next((spec["cType"] for spec in cls.conv.handles if spec.get("name") == name and "cType" in spec), "")
+    if known and starts_with(cls, replace(parse_variadic_types([known], cls.conv)[0].type, pointers=0), ref):
+        return True
     base, own = (list(_fields_of(cls, next(iter(_fields_of(cls, each).values()), RawTypeRef("", ""))))
                  for each in (ref, RawTypeRef(f"{name} *", name, 1)))
     return ref.pointers == 1 and base != [] and own[:len(base)] == base

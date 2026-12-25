@@ -22,7 +22,7 @@ class ViewWriter:
         tag, _, base = entry["c-type"].rpartition(" ")
         self.fields = fields_of(self.structs._leaf(RawTypeRef(base, base, c_tag=tag)), cls.unit)
         names = [each.name for each in self.fields if each.name]
-        self.said = {name: facts.of(entry["name"].removesuffix(self.part("name")), name, names) for name in names}
+        self.said = {name: facts.of(base, name, names) for name in names}
 
     def field(self, each: RawParam, btrc: str) -> str:
         """The property of a field, or "" if btrc has no type for it."""

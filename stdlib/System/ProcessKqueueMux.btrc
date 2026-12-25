@@ -32,9 +32,9 @@ class QuietPipeWriter {
 /// Waits for several pipes and for the end of one child at once.
 class ProcessMux {
 	private FileDescriptor queue;
-	private Kevent change = Kevent();
-	private Kevent event = Kevent();
-	private KqTimespec time = KqTimespec();
+	private const kevent change = kevent();
+	private const kevent event = kevent();
+	private const KqueueTimespec time = KqueueTimespec();
 	/// Whether the child had ended before anybody could wait for it.
 	private bool hasChildEnded = false;
 
@@ -44,12 +44,11 @@ class ProcessMux {
 	}
 
 	private void apply(i64 what, i16 filter, u16 flags, u32 details) {
-		self.change.setIdent(u64(what));
-		self.change.setFilter(filter);
-		self.change.setFlags(flags);
-		self.change.setFflags(details);
-		self.change.setData(0);
-		kevent(self.queue.raw(), self.change, 1, null, 0, null);
+		self.change.ident = u64(what);
+		self.change.filter = filter;
+		self.change.flags = flags;
+		self.change.fflags = details;
+		kqueueWait(self.queue.raw(), self.change, null, null);
 	}
 
 	void addRead(i32 fd) {
@@ -88,10 +87,10 @@ class ProcessMux {
 			self.hasChildEnded = false;
 			return ProcessEvent.ChildEnded;
 		}
-		self.time.setSec(nanos / NANOS_PER_SECOND);
-		self.time.setNsec(nanos % NANOS_PER_SECOND);
+		self.time.tv_sec = nanos / NANOS_PER_SECOND;
+		self.time.tv_nsec = nanos % NANOS_PER_SECOND;
 		try {
-			if (kevent(self.queue.raw(), null, 0, self.event, 1, nanos < 0 ? null : self.time) == 0) {
+			if (kqueueWait(self.queue.raw(), null, self.event, nanos < 0 ? null : self.time) == 0) {
 				return ProcessEvent.Nothing;
 			}
 		} catch (PlatformError e) {
@@ -100,11 +99,11 @@ class ProcessMux {
 			}
 			throw e;
 		}
-		if (self.event.filter() == i16(EVFILT_PROC())) {
+		if (self.event.filter == i16(EVFILT_PROC())) {
 			return ProcessEvent.ChildEnded;
 		}
-		bool isBroken = self.event.filter() == i16(EVFILT_WRITE()) && (self.event.flags() & u16(EV_EOF() | EV_ERROR())) != 0;
-		return ProcessEvent.PipeReady(i32(self.event.ident()), isBroken);
+		bool isBroken = self.event.filter == i16(EVFILT_WRITE()) && (self.event.flags & u16(EV_EOF() | EV_ERROR())) != 0;
+		return ProcessEvent.PipeReady(i32(self.event.ident), isBroken);
 	}
 
 	@closes @noThrow void close() {
