@@ -321,7 +321,8 @@ def read(path: Path, file: str) -> list:
 
 def canonical(data: bytes) -> bytes:
     """A btrd file's non-empty lines with comments stripped, preserving string literals."""
-    return b"\n".join(stripped for line in COMMENTS.sub(rb"\1", data).splitlines() if (stripped := line.strip()))
+    lines = (COMMENTS.sub(rb"\1", line) if b"//" in line else line for line in data.splitlines())
+    return b"\n".join(stripped for line in lines if (stripped := line.strip()))
 
 
 def qualifiers(type: str) -> tuple[frozenset[str], str]:

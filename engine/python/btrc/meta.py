@@ -12,7 +12,8 @@ from .reader import LENGTH, Annotation, Bare, Declaration, LanguageError, Reader
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"  # the folder spec/schema/ has more of it
 ANY = "any"
 # A target's declaration, which isn't in a comment or a string.
-TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;', re.MULTILINE)
+TARGET_DECL = re.compile(r"target(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;")
+BEFORE_DECL = re.compile(r'(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*(?<!\w)')  # what can be before it in its line: no comment
 FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "library", "archive", "name")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
@@ -184,7 +185,8 @@ def default_of(target: Declaration) -> str | None:
 def targets_of(path: Path, file: str) -> list[Declaration]:
     """The targets that a file declares, without reading what comes after the last one."""
     text = path.read_text()
-    end = max((found.end() for found in TARGET_DECL.finditer(text)), default=0)
+    end = max((found.end() for found in TARGET_DECL.finditer(text) if BEFORE_DECL.fullmatch(
+        text, text.rfind("\n", 0, found.start()) + 1, found.start())), default=0)
     try:
         declared = Reader(text[:end], file).declarations()
     except LanguageError:  # what looks like the last one is in the body of a feature

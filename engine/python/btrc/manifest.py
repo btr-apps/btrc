@@ -143,8 +143,11 @@ def stdlib_packages() -> dict[str, str]:
     """The folder of each package that comes with btrc, by the package's name."""
     found = {}
     for file in filter(os.path.isfile, stdlib_files()):
-        try:
-            found[tomllib.loads(Path(file).read_text())["package"]["name"]] = os.path.realpath(os.path.dirname(file))
-        except (tomllib.TOMLDecodeError, KeyError, TypeError):
-            pass  # a package that uses it says that there's none of its name
+        text = Path(file).read_text()
+        for part in ("[package]" + text.partition("[package]")[2].partition("\n[")[0], text):  # one table is enough
+            try:
+                found[tomllib.loads(part)["package"]["name"]] = os.path.realpath(os.path.dirname(file))
+                break
+            except (tomllib.TOMLDecodeError, KeyError, TypeError):
+                pass  # a package that uses it says that there's none of its name
     return found

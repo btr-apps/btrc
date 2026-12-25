@@ -28,7 +28,8 @@ from .scheduler import Job, Pool
 from .store import Store
 
 # A node in the saved graph: [value, the nodes it read, the nodes that read it, the cache entries it used,
-# how many nodes it read at each step of its rule].
+# how many nodes it read at each step of its rule]. The nodes that read it are the keys of a dict, which marshal saves
+# as they are, while it sorts a set by what each thing in it is saved as.
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
@@ -147,7 +148,8 @@ class Engine:
             self.waits[node].append(wait)
             wait.remaining += 1
             return
-        if node in self.graph and node not in self.maybe:
+        if node in self.graph and node not in self.forced and (node not in self.maybe or all(
+                self.done.get(each, each in self.maybe) is False for each in self.graph[node][DEPENDENCIES])):
             self.done[node] = False
             return
         self.waits[node] = [wait]
@@ -202,14 +204,14 @@ class Engine:
     def finish(self, node: tuple, value, dependencies: tuple, actions: list, steps: tuple) -> None:
         entry = self.graph.get(node)
         changed = entry is None or entry[VALUE] != value
-        dependents = entry[DEPENDENTS] if entry is not None else set()
+        dependents = entry[DEPENDENTS] if entry is not None else {}
         if entry is not None:
             for gone in set(entry[DEPENDENCIES]).difference(dependencies):
                 if gone in self.graph:
-                    self.graph[gone][DEPENDENTS].discard(node)
+                    self.graph[gone][DEPENDENTS].pop(node, None)
                     self.touched.append(gone)
         for dependency in dependencies:
-            self.graph[dependency][DEPENDENTS].add(node)
+            self.graph[dependency][DEPENDENTS][node] = None
         self.graph[node] = [value, dependencies, dependents, actions, steps]
         self.done[node] = changed
         for wait in self.waits.pop(node, ()):
@@ -245,6 +247,6 @@ class Engine:
             removed.append(node)
             for dependency in entry[DEPENDENCIES]:
                 if dependency in self.graph:
-                    self.graph[dependency][DEPENDENTS].discard(node)
+                    self.graph[dependency][DEPENDENTS].pop(node, None)
                     pending.append(dependency)
         return removed

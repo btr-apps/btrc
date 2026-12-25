@@ -15,8 +15,8 @@ from .reader import LENGTH, Bare, Feature, LanguageError, parse_pattern, part_li
 ACCESS = ("public", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
-UNWRITTEN = frozenset(("self", "virtual", "count", "context", "overload", "defaultValue", "components", "place", "typeName",
-                       "parts", "tests"))  # the annotations of a parameter that no program writes
+UNWRITTEN = frozenset(("self", "virtual", "count", "context", "overload", "defaultValue", "components", "place",
+                       "typeName", "parts", "tests"))  # the annotations of a parameter that no program writes
 
 
 @cache
