@@ -8,7 +8,7 @@ objects, and code_generator.py leaves out what an object that owns nothing doesn
 from collections.abc import Callable, Iterable, Iterator, Sequence
 
 from . import layout
-from .flow_analysis import every, variable
+from .flow_analysis import every, operands, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
 from .reader import PLACE, Feature, Parameter
@@ -134,6 +134,22 @@ def applied(node: Core) -> Core:
     while isinstance(closure, Core) and closure.feature.cast:
         closure = closure.values[0]
     return closure
+
+
+def itself(language, value: Core) -> Core:
+    """An expression without what gives its value another type."""
+    while value.values and isinstance(value.values[0], Core) and language.converts(value.feature):
+        value = value.values[0]
+    return value
+
+
+def gets(node: Core) -> list[Core]:
+    """The arguments of a call, or what an operator or a setter gets."""
+    for parameter, value in zip(node.feature.parameters, node.values):
+        if parameter.takes == "Arguments" or parameter.kind == node.feature.variadic:
+            return value
+    count = len(called(node).get("parameters", ()))
+    return [value for _, value in operands(node)][-count:] if count else []
 
 
 def throws(types, node: Core) -> bool:
