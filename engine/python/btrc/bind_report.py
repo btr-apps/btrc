@@ -148,6 +148,8 @@ def piece(surf: Surface, shape: str, flags: list[str], name: str) -> str:
 def rt_zero_return(surf: Surface, fn, outs: list, float_types: frozenset[str], valrec_types: frozenset[str]) -> str:
     """What a `@realtime` function returns where it can't make the call: zero for each value that it gives back."""
     def zero(role: str, kind: str) -> str:
+        if kind.endswith(surf.part("module", "optType").format(inner="")):
+            return surf.part("host", "leftOut")
         if role.endswith("view"):
             return surf.part("wrapper", "wrapHandle").format(type=kind, expr=surf.part("wrapper", "zeroPtr"))
         return (surf.part("cb", "valRecZeroStruct").format(type=kind) if kind in valrec_types
