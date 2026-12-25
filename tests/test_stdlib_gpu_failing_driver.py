@@ -126,8 +126,8 @@ def metal_changes() -> Changed:
     lines["raw_MTLCommandBuffer_status"] = "if (gpu_test_gave_up(recv_obj)) { return 5; }"
     lines["raw_MTLCommandBuffer_error"] = "if (gpu_test_gave_up(recv_obj)) { return gpu_test_is_silent() ? NULL : gpu_test_error(); }"
     for handle in METAL_HANDLES:
-        lines[f"{handle}__{handle}"] = "gpu_test_live(1);"
-        lines[f"{handle}__destroy____body__"] = "gpu_test_live(-1);"
+        lines[f"{handle}__start__"] = "gpu_test_live(1);"
+        lines[f"{handle}__destroy__"] = "gpu_test_live(-1);"
     return Changed("Library.GPU.RawMetal", lines, METAL_DECLARED)
 
 

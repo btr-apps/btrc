@@ -162,8 +162,8 @@ def d3d12_changes() -> Changed:
     lines["raw_ID3D12Fence_GetCompletedValue"] = "if (gpu_test_is_lost()) { return UINT64_MAX; }"
     lines["raw_ID3D12Device_GetDeviceRemovedReason"] = "if (gpu_test_is_lost()) { return (int32_t)0x887A0005u; }"
     for handle in D3D12_HANDLES:
-        lines[f"{handle}__{handle}"] = "gpu_test_live(1);"
-        lines[f"{handle}__destroy____body__"] = "gpu_test_live(-1);"
+        lines[f"{handle}__start__"] = "gpu_test_live(1);"
+        lines[f"{handle}__destroy__"] = "gpu_test_live(-1);"
     return Changed("Library.GPU.RawD3D12", lines)
 
 
