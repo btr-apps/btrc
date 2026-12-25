@@ -1,7 +1,7 @@
 # Reads the declarations that a binding needs from files that aren't C headers: classes of the JVM, and Web IDL.
 [package]
 name = "DeclarationReaders"
-stdlib = ["Library.Core", "Library.System"]
+stdlib = ["Library.Core"]
 
 [dependencies]
 ToolRequests = { path = "../tool-requests" }

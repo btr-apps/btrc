@@ -3,11 +3,6 @@
 /// PCM and floating-point sample formats.
 public enum SampleFormat : u8 { F32 = 0, F64 = 1, I16 = 2, I24 = 3, I32 = 4, U8 = 5 }
 
-/// Number of sample formats.
-@inline @realtime @range(min = 1) public i64 sampleFormatCount() {
-	return 6;
-}
-
 /// Bytes that one sample takes. An `I24` sample is packed into three.
 @inline @realtime @range(min = 1) public i64 sampleFormatBytes(SampleFormat fmt) {
 	switch (fmt) {

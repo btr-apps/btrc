@@ -62,7 +62,7 @@ class TileSlots {
 
 	/// The place of the tile with this `packedKey`, or -1.
 	@inline i64 find(i64 key) {
-		return self.places.getOr(key, -1);
+		return self.places[key] || -1;
 	}
 
 	/// The stage whose pool `place` is in.

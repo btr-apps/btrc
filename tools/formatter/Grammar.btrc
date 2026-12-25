@@ -156,7 +156,7 @@ class GrammarReader {
 	private void addState(JSONNode node) {
 		i64 number = self.states.length;
 		for literal in node["literals"].fields {
-			self.literals.put(Grammar.key(number, self.list.add(literal.key)), literal.value.integer);
+			self.literals[Grammar.key(number, self.list.add(literal.key))] = literal.value.integer;
 		}
 		i64 firstEdge = self.edges.length;
 		for edge in node["parameters"].items {
@@ -221,7 +221,7 @@ class GrammarReader {
 }
 
 /// A language as numbers. They don't change, so all threads use the same.
-class Grammar {
+public class Grammar {
 	private Words made;
 	private Vector<PatternRange> patterns;
 	private Vector<Part> parts;
@@ -242,7 +242,8 @@ class Grammar {
 	private i64 argumentKind;
 	private i64 functionKind;
 
-	Grammar(string document) {
+	/// `document` is what `engine/python/btrc/formatter.py` writes.
+	public Grammar(string document) {
 		GrammarReader reader = GrammarReader(document);
 		reader.read();
 		self.patterns = reader.patterns;
@@ -305,7 +306,7 @@ class Grammar {
 
 	/// The state after `word` in a state, or `NONE`.
 	@inline @send i64 after(i64 state, i64 word) {
-		return word == NO_WORD ? NONE : self.literals.getOr(Grammar.key(state, word), NONE);
+		return word == NO_WORD ? NONE : self.literals[Grammar.key(state, word)] || NONE;
 	}
 
 	/// Where the patterns of a kind start, and what can follow a node of it.

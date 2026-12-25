@@ -163,6 +163,8 @@ annotation escape;
 ///   The {check} of `hoistVoid` and `hoistValue`, whether the call threw, is one of `failed` (reads
 ///   the thread's error), `flagged` (reads the call's own flag, which `flag` declares) and `known`
 ///   (what the declaration of the function {expr} says: `failed`, or `never` for one that can't throw).
+///   `choice` is `{expr}` if `{check}` is 1, and `{ret}` if it is 0: an object that needs no reference during a call,
+///   because the program has nothing that would take it out of its field, or the object with one.
 ///   Main templates on features in a language with `@handles` may use `{unwind}` (and constructors
 ///   may use `{preconditions}` to run preconditions before parent construction).
 /// - An inline function that may throw uses `failingDeclarations` and `failingHelpers` in place of
@@ -175,7 +177,9 @@ annotation escape;
 ///   variable and then ends the value's temporaries (`{param.after}`), and `hoistRef`, the variable. Without them,
 ///   and where the value has no temporaries, the main template takes the value, and temporaries end after the statement.
 /// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
-///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
+///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`). `lentExpr` is
+///   for a function value that a call gives a function: it is in the caller's frame if `{lent}` is 1, and `{made}`, which
+///   takes memory, otherwise. A parameter declares the name `{lent}`, and `{calls}` is 1 if its function only calls it.
 ///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`, and `{before}` and `{after}`
 ///   the call for what the effects of the function write, and those of the type that the value is given to).
 /// - `@synthesized(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
@@ -215,6 +219,7 @@ annotation include;
 /// where the type of a type parameter is one of the types or in one of the categories named after
 /// it, as in `@when(T, floating)`, or with `referenceCounted`, where that type is reference
 /// counted. With more than one @when, where each of them holds. Of two that hold, the first in
-/// the file is used. One template of the feature has no @when, and is for the rest.
+/// the file is used. One template of the feature has no @when, and is for the rest. With the name of a `Number`
+/// parameter and a number, as in `@when(length, 4096)`, the template is for that number and higher ones.
 @on(template) @takes(2, any)
 annotation when;

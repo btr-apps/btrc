@@ -43,7 +43,7 @@ class SoftwareShaderError extends StateError {
 		self.number = number;
 	}
 
-	public override string message() {
+	@send public override string message() {
 		return super.message().replace("#", f"{self.number}");
 	}
 }

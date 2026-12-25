@@ -22,8 +22,9 @@ public class EngineClient {
 	private RPCReader? answers = null;
 	private i64 lastId = 0;
 
-	/// `package` is the folder of the package that an editor's questions are about. The others need none.
-	public EngineClient(string? package = null) {
+	/// `package` is the folder of the package that an editor's questions are about, and `target` the system that it's checked for,
+	/// or an empty text for the one that it runs on. The other questions need neither.
+	public EngineClient(string? package = null, string target = "") {
 		Vector<string> command = [];
 		for word in JSON.read(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]")).items {
 			command.push(word.text);
@@ -31,6 +32,9 @@ public class EngineClient {
 		command.push("queries");
 		if (package != null) {
 			command.push(package);
+		}
+		if (!target.isEmpty) {
+			command.extend(["--target", target]);
 		}
 		self.child = Process.spawn(command[0], command.slice(1, command.length), pipes = true);
 	}
