@@ -17,7 +17,8 @@ class Slot:
     an expression that starts with the same character would merge with."""
     __slots__ = ("name", "named", "prefix", "separator", "empty", "limit", "beside", "glue")
 
-    def __init__(self, name: str, named: str | None, prefix: str | None, separator: str | None, empty: str | None):
+    def __init__(self, name: str, named: str | None = None, prefix: str | None = None, separator: str | None = None,
+                 empty: str | None = None):
         self.name, self.named, self.separator, self.empty = name, named, separator or "", empty or ""
         self.prefix = prefix == "+"  # `+`: prefix each item instead of placing between items
         self.limit, self.beside, self.glue = FREE, [], ""
