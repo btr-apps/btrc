@@ -646,7 +646,7 @@ void main() {
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, [
             "Linear Display P3, true", "66 32768",
-            "PNGCodec.encode writes RGBA8, RGB8, Gray8 and RGBA16, not RGBA32F: convert the image with toRGBA8 or toRGBA16"])
+            "a PNG has whole numbers of 8 or 16 bits with red first, not RGBA32F: convert the image with toRGBA8 or toRGBA16"])
         file = Path(self.path("16.png")).read_bytes()
         self.assertEqual(struct.unpack(">IIBB", file[16:26]), (5, 3, 16, 6))
         at = file.index(b"IDAT")
