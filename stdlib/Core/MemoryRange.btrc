@@ -69,8 +69,8 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Where the element at `index` is, for a change to a part of it: `bodies[0].x = 5`.
 	@proven(index < length => placeUnchecked) @inline Address<T> place(i64 index) {
-		if (index < 0 || index >= self.size) {
-			return throwOutside<Address<T>>(index, self.size);
+		if (index < 0 || index >= self.length) {
+			return throwOutside<Address<T>>(index, self.length);
 		}
 		return Memory.offset(self.rangeAddr, index);
 	}
