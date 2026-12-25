@@ -414,6 +414,7 @@ irreducible conditional;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec2Add;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec3Add;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec4Add;
+@emit("(op 2 {a} {b} 12)") irreducible vec4Xor;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec2Sub;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec3Sub;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec4Sub;

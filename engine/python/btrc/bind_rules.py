@@ -69,6 +69,17 @@ def format_c_abi(raw: str, c_tag: str, const_tok: str) -> str:
     return f"{c_tag} {raw}"
 
 
+def _declared(name: str, c_tag: str, unit: RawUnit):
+    """The declaration of a name or a tag, and while it is a typedef, that of the type that it stands for."""
+    seen = set()
+    while (name, bool(c_tag)) not in seen and (td := (unit.tags if c_tag else unit.types).get(name)) is not None:
+        yield td
+        seen.add((name, bool(c_tag)))
+        if c_tag or td.kind != "type_alias" or td.target is None:
+            return
+        name, c_tag = td.target.base, td.target.c_tag
+
+
 def format_declared(ref: RawTypeRef, const_tok: str) -> str:
     """The C type of a parameter or result as the header has it. `raw` leaves out the `const` of an array's elements,
     and of a value, whose type can be an array too."""
@@ -82,20 +93,12 @@ def format_declared(ref: RawTypeRef, const_tok: str) -> str:
 
 def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:
     """Returns `(is_top_const, explicit_nullable)` across typedef `name`'s alias chain."""
-    cur, seen, top_c, nl = name, set(), None, None
-    while cur in unit.types and cur not in seen:
-        td = unit.types[cur]
-        if td.kind != "type_alias" or td.target is None:
-            break
-        seen.add(cur)
-        tgt = td.target
+    top_c = nl = None
+    for tgt in (td.target for td in _declared(name, "", unit) if td.kind == "type_alias" and td.target is not None):
         if top_c is None and (tgt.pointers > 0 or tgt.is_const or tgt.c_tag):
             top_c = tgt.top_const if tgt.pointers > 0 else (tgt.is_const and not tgt.c_tag)
         if nl is None and (tgt.nullable is not None or tgt.c_tag):
             nl = tgt.nullable
-        if (top_c is not None and nl is not None) or tgt.c_tag:
-            break
-        cur = tgt.base
     return bool(top_c), nl
 
 
@@ -283,22 +286,21 @@ def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
     return "borrowed" if lent else ""
 
 
+def _is_number_array(ref: RawTypeRef, conv: Convention, raw_void: str) -> bool:
+    known = conv.type_maps.get(ref.base, {"to": raw_void})
+    return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0
+            and not known.get("valueRecord") and known["to"] != raw_void)
+
+
 def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
     """True when a fixed-size C array parameter qualifies as a safe non-const scalar `out_array`."""
-    return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0 and not ref.is_const
-            and po in ("", "out_array") and ref.base in conv.type_maps
-            and not conv.type_maps[ref.base].get("valueRecord")
-            and conv.type_maps[ref.base]["to"] != raw_void and (
-                po == "out_array" or any(r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
-                                         for r in conv.rules_of("out_array"))))
+    return _is_number_array(ref, conv, raw_void) and not ref.is_const and (po == "out_array" or not po and any(
+        r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len for r in conv.rules_of("out_array")))
 
 
 def is_valid_in_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
     """True when a fixed-size C array parameter qualifies as a safe `in_array` override."""
-    return (po == "in_array" and not ref.c_tag and not ref.sal_count and ref.pointers == 0
-            and (ref.array_len or 0) > 0 and ref.base in conv.type_maps
-            and not conv.type_maps[ref.base].get("valueRecord")
-            and conv.type_maps[ref.base]["to"] != raw_void)
+    return po == "in_array" and _is_number_array(ref, conv, raw_void)
 
 
 def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw_ptr: str,
@@ -409,17 +411,9 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
 
 def is_ptr_union_val(base: str, c_tag: str, unit: RawUnit) -> bool:
     """True when `base` (walking typedef aliases) resolves by value to a C transparent pointer union."""
-    cur, in_tag, seen = base, bool(c_tag), set()
-    while cur and (cur, in_tag) not in seen:
-        seen.add((cur, in_tag))
-        td = (unit.tags if in_tag else unit.types).get(cur)
-        if td is None:
-            return False
-        if td.kind == "ptr_union":
-            return True
-        if in_tag or td.kind != "type_alias" or td.target is None or td.target.pointers != 0:
-            return False
-        cur, in_tag = td.target.base, bool(td.target.c_tag)
+    for td in _declared(base, c_tag, unit):
+        if td.kind == "ptr_union" or td.target is None or td.target.pointers:
+            return td.kind == "ptr_union"
     return False
 
 

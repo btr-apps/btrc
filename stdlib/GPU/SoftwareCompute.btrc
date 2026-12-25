@@ -7,7 +7,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Gpu.CpuShader;
-import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
@@ -25,22 +25,6 @@ const i64 SW_SHARED_TILE_U32S = 1024;
 /// What a sampler slot does when nothing is bound to it.
 SamplerDesc plainSampler() {
 	return SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest);
-}
-
-/// Merges reflection default specialization constants with pipeline overrides (overrides win on duplicate IDs).
-Vector<ShaderSpecConstant> mergeSoftwareSpecConstants(Vector<ShaderSpecConstant>? defaults, Vector<ShaderSpecConstant>? overrides) {
-	Vector<ShaderSpecConstant> merged = Vector<ShaderSpecConstant>();
-	if (defaults != null) {
-		for sc in defaults {
-			merged.push(sc);
-		}
-	}
-	if (overrides != null) {
-		for sc in overrides {
-			merged.push(sc);
-		}
-	}
-	return merged;
 }
 
 /// `n`, or the largest `i32` if it's larger.

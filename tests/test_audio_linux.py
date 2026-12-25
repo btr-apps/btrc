@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 import unittest
 import unittest.mock
 from collections.abc import Iterator
@@ -339,6 +340,106 @@ void main() {
             self.assertEqual(built.diagnostics, [], built.diagnostics)
             ran = subprocess.run([built.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((ran.returncode, ran.stdout.splitlines()), (0, ["true true 4 false false", "true true"]), ran.stderr)
+
+
+# PipeWire's own code for a format with 0 to 64 channels, the numbers of each one a line.
+PIPEWIRES_BUILDER = """#include <stdio.h>
+#include <spa/param/audio/format-utils.h>
+
+int main(void) {
+	uint32_t places[64];
+	for (uint32_t count = 0; count <= 64; count++) {
+		uint32_t words[128] = { 0 };
+		struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(words, sizeof words);
+		struct spa_pod_frame frame;
+		spa_pod_builder_push_object(&builder, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+		spa_pod_builder_prop(&builder, SPA_FORMAT_mediaType, 0);
+		spa_pod_builder_id(&builder, SPA_MEDIA_TYPE_audio);
+		spa_pod_builder_prop(&builder, SPA_FORMAT_AUDIO_rate, 0);
+		spa_pod_builder_int(&builder, 44100);
+		spa_pod_builder_prop(&builder, SPA_FORMAT_AUDIO_position, 0);
+		spa_pod_builder_array(&builder, 4, SPA_TYPE_Id, count, places);
+		spa_pod_builder_pop(&builder, &frame);
+		for (uint32_t i = 0; i < builder.state.offset / 4; i++) printf("%u ", words[i]);
+		printf("\\n");
+		if (count < 64) places[count] = count + 3;
+	}
+}
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "PipeWire and ALSA are Linux's")
+class PipeWireHeaderTests(Program):
+    """What the package says itself in place of PipeWire's headers, against the headers of the version that is here."""
+
+    def output(self, source: str, folder: Path) -> list[str]:
+        headers = native_sdks._found(native_sdks.PIPEWIRE) or native_sdks._missing(self, "PipeWire headers in its Nix store")
+        (folder / "said.c").write_text(source)
+        subprocess.run([os.environ.get("BTRC_CC", "cc"), "-w", "-D_GNU_SOURCE", "-isystem", headers / "pipewire-0.3", "-isystem",
+                        headers / "spa-0.2", "said.c", "-o", "said"], cwd=folder, check=True, timeout=120)
+        return subprocess.run([folder / "said"], capture_output=True, text=True, timeout=20, check=True).stdout.splitlines()
+
+    def test_a_format_has_the_bytes_of_pipewires_own_code(self):
+        with TemporaryDirectory() as raw:
+            theirs = self.output(PIPEWIRES_BUILDER, Path(raw))
+        ours = self.run_lines("""import Library.Audio.Devices.PipeWirePod;
+import Library.Audio.Devices.Linux.RawPipeWire;
+
+PipeWirePod described(i64 most, Vector<u32> places) {
+	PipeWirePod pod = PipeWirePod(most, SPA_TYPE_OBJECT_Format(), SPA_PARAM_EnumFormat());
+	pod.addId(SPA_FORMAT_mediaType(), SPA_MEDIA_TYPE_audio());
+	pod.addInt(SPA_FORMAT_AUDIO_rate(), 44100);
+	pod.addIds(SPA_FORMAT_AUDIO_position(), places);
+	pod.finish();
+	return pod;
+}
+
+void main() {
+	Vector<u32> places = [];
+	for (i64 count = 0; count <= 64; count += 1) {
+		PipeWirePod pod = described(64, places);
+		string line = "";
+		for (i64 i = 0; i < pod.count; i += 1) {
+			line += f"{pod.pairs.at(i).size()} {pod.pairs.at(i).type()} ";
+		}
+		Console.print(line);
+		places.push(u32(count + 3));
+	}
+	try {
+		described(20, places);
+	} catch (StateError error) {
+		Console.print(error.message());
+	}
+}
+""", "Library.Audio.Devices.Linux")
+        self.assertEqual(len(theirs), 65)
+        self.assertEqual(ours, [*theirs, "PipeWire's description of the format has no room"])
+
+    def test_the_declarations_in_the_package_are_those_of_the_header(self):
+        """Every field that the binding reads or calls is where the header has it, and every constant has its value."""
+        package = Path(__file__).resolve().parents[1] / "stdlib/Audio/Devices/Linux"
+        entry = next(each for each in tomllib.loads((package / "btrc.toml").read_text())["native"]["bindings"]
+                     if each["module"].endswith("RawPipeWire"))
+        declared = tomllib.loads((package / "pipewire.toml").read_text())
+        sizes = [each["c-type"] for each in entry["records"]]
+        fields = [(each["c-type"], field["name"]) for each in entry["records"] for field in each["fields"]] + [
+            ("struct spa_interface", "cb.funcs"), ("struct spa_interface", "cb.data"),
+            ("struct pw_core_methods", "get_registry"), ("struct pw_registry_methods", "bind")]
+        numbers = [name for name in entry["symbols"] if name.isupper() or name.startswith("SPA_")]
+        body = "#include <stdio.h>\n#include <stddef.h>\nint main(void) {\n" + "".join(
+            f'\tprintf("{name} %lld\\n", (long long)({value}));\n' for name, value in (
+                *((name, name) for name in numbers), *((f"sizeof {name}", f"sizeof({name})") for name in sizes),
+                *((f"{name} {field}", f"offsetof({name}, {field})") for name, field in fields))) + "}\n"
+        with TemporaryDirectory() as raw:
+            includes = "".join(f"#include <{name}>\n" for name in entry["sdk-header"])
+            theirs = self.output(includes + body, Path(raw))
+            ours = self.output("#include <stddef.h>\n#include <stdint.h>\n" + "\n".join(declared.values()) + "\n" + body, Path(raw))
+        self.assertGreater(len(theirs), 60)
+        self.assertEqual(ours, theirs)
+        # Both methods are in every table of functions, so no version of an object is too old for them.
+        core = (native_sdks._found(native_sdks.PIPEWIRE) / "pipewire-0.3/pipewire/core.h").read_text()
+        for method in ("get_registry", "bind"):
+            self.assertRegex(core, rf"\b{method},\s*0,")
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "PipeWire and ALSA are Linux's")

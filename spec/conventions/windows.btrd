@@ -36,6 +36,9 @@ syntax c_type_kw;
 syntax storage;
 @syntax("VOID")
 syntax void_tok;
+// What headers for C call the address, after the object, at which a method leaves the structure that it returns.
+@syntax("__ret", "RetVal")
+syntax result_address;
 @syntax("__MSABI_LONG")
 syntax int_macro;
 @syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
@@ -236,3 +239,88 @@ rule win_lib_avrt;
 rule win_lib_mmdevice;
 @map(kind = "link_flags", prefix = "audioclient.h", flags = "-lole32,-luuid")
 rule win_lib_audioclient;
+
+// The functions that can wait, as c.btrd describes them. `A` and `W` are the two forms of a function that takes text.
+// `SendMessage` and `TrackPopupMenu` aren't here: a program's own controls and menus need them on the UI's thread.
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "CreateFile,CreateDirectory,CreateDirectoryEx,CreateHardLink,CreateSymbolicLink,CopyFile,CopyFileEx,MoveFile,MoveFileEx,MoveFileWithProgress,ReplaceFile,DeleteFile,RemoveDirectory,DefineDosDevice,GetTempFileName,GetFileAttributes,GetFileAttributesEx,SetFileAttributes,GetCompressedFileSize,GetBinaryType,GetFinalPathNameByHandle,GetLongPathName,GetShortPathName,SetFileShortName,SearchPath,SetCurrentDirectory,EncryptFile,DecryptFile,FileEncryptionStatus")
+rule windows_io_files;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "FindFirstFile,FindFirstFileEx,FindNextFile,FindFirstChangeNotification,FindFirstVolume,FindNextVolume,GetDiskFreeSpace,GetDiskFreeSpaceEx,GetDiskSpaceInformation,GetDriveType,GetVolumeInformation,GetVolumeNameForVolumeMountPoint,GetVolumePathName,GetVolumePathNamesForVolumeName,SetVolumeLabel,SetVolumeMountPoint,DeleteVolumeMountPoint")
+rule windows_io_folders;
+@map(kind = "blocking", to = "io", symbols = "CreateFile2,CopyFile2,OpenFile,OpenFileById,ReOpenFile,ReadFile,ReadFileEx,ReadFileScatter,WriteFile,WriteFileEx,WriteFileGather,FlushFileBuffers,FlushViewOfFile,SetEndOfFile,SetFileTime,GetFileTime,SetFileValidData,GetFileSize,GetFileSizeEx,GetFileInformationByHandle,GetFileInformationByHandleEx,GetFileInformationByName,SetFileInformationByHandle,GetVolumeInformationByHandleW,LockFile,FindFirstFileNameW,FindNextFileNameW,FindFirstStreamW,FindNextStreamW,ReadDirectoryChangesW,ReadDirectoryChangesExW,BackupRead,BackupWrite")
+rule windows_io_handles;
+@map(kind = "blocking", to = "io", symbols = "DeviceIoControl,GetOverlappedResult,GetOverlappedResultEx,GetQueuedCompletionStatus,GetQueuedCompletionStatusEx,ConnectNamedPipe,PeekNamedPipe,TransactNamedPipe,GetCommState,SetCommState,SetupComm,PurgeComm,TransmitCommChar,WaitCommEvent")
+rule windows_io_devices;
+@map(kind = "blocking", to = "io", symbols = "NtCreateFile,NtOpenFile,NtDeviceIoControlFile,NtFsControlFile,NtQueryInformationFile,NtSetInformationFile,NtQueryVolumeInformationFile,NtSetVolumeInformationFile")
+rule windows_io_native_files;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "WaitNamedPipe,CallNamedPipe,ReadConsole,ReadConsoleInput,PeekConsoleInput,WriteConsole,WriteConsoleInput,ReadConsoleOutput,WriteConsoleOutput,ReadConsoleOutputCharacter,WriteConsoleOutputCharacter")
+rule windows_io_pipes_and_consoles;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "GetFileSecurity,SetFileSecurity,GetNamedSecurityInfo,SetNamedSecurityInfo,TreeSetNamedSecurityInfo,TreeResetNamedSecurityInfo,LookupAccountName,LookupAccountSid,LogonUser,LogonUserEx,LoadUserProfile")
+rule windows_io_security;
+@map(kind = "blocking", to = "io", symbols = "GetSecurityInfo,SetSecurityInfo")
+rule windows_io_security_of_handles;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "GetPrivateProfileInt,GetPrivateProfileSection,GetPrivateProfileSectionNames,GetPrivateProfileString,GetPrivateProfileStruct,WritePrivateProfileSection,WritePrivateProfileString,WritePrivateProfileStruct,GetProfileInt,GetProfileSection,GetProfileString,WriteProfileSection,WriteProfileString")
+rule windows_io_settings;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "RegConnectRegistry,RegConnectRegistryEx,RegCreateKey,RegCreateKeyEx,RegCreateKeyTransacted,RegOpenKey,RegOpenKeyEx,RegOpenKeyTransacted,RegDeleteKey,RegDeleteKeyEx,RegDeleteKeyTransacted,RegDeleteKeyValue,RegDeleteTree,RegDeleteValue,RegCopyTree,RegEnumKey,RegEnumKeyEx,RegEnumValue,RegGetValue,RegQueryInfoKey,RegQueryMultipleValues,RegQueryValue,RegQueryValueEx,RegSetValue,RegSetValueEx,RegSetKeyValue,RegLoadKey,RegLoadAppKey,RegLoadMUIString,RegUnLoadKey,RegReplaceKey,RegRestoreKey,RegSaveKey,RegSaveKeyEx")
+rule windows_io_registry;
+@map(kind = "blocking", to = "io", symbols = "RegFlushKey,RegNotifyChangeKeyValue,RegOpenCurrentUser,RegOpenUserClassesRoot,RegRenameKey,RegGetKeySecurity,RegSetKeySecurity")
+rule windows_io_registry_handles;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "OpenSCManager,OpenService,CreateService,StartService,ControlServiceEx,ChangeServiceConfig,ChangeServiceConfig2,QueryServiceConfig,QueryServiceConfig2,EnumServicesStatus,EnumServicesStatusEx,EnumDependentServices,GetServiceDisplayName,GetServiceKeyName,OpenEventLog,ReadEventLog,ReportEvent,ClearEventLog,BackupEventLog")
+rule windows_io_services;
+@map(kind = "blocking", to = "io", symbols = "ControlService,DeleteService,QueryServiceStatus,QueryServiceStatusEx")
+rule windows_io_service_handles;
+@map(kind = "blocking", to = "io", symbols = "accept,connect,recv,recvfrom,send,sendto,select,WSAAccept,WSAConnect,WSAConnectByList,WSAIoctl,WSAPoll,WSARecv,WSARecvEx,WSARecvFrom,WSARecvDisconnect,WSASend,WSASendTo,WSASendMsg,WSASendDisconnect,WSAGetOverlappedResult,TransmitFile")
+rule windows_io_sockets;
+@map(kind = "blocking", to = "io", symbols = "getaddrinfo,getnameinfo,gethostbyname,gethostbyaddr,getservbyname,getservbyport,getprotobyname,getprotobynumber,GetAddrInfoW,GetAddrInfoExA,GetAddrInfoExW,GetNameInfoW,DnsQuery_A,DnsQuery_W,DnsQuery_UTF8,DnsValidateServerStatus,GetAdaptersAddresses,GetAdaptersInfo,GetNetworkParams,GetPerAdapterInfo,IpReleaseAddress,IpRenewAddress,SendARP,GetRTTAndHopCount,NotifyAddrChange,NotifyRouteChange")
+rule windows_io_names;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "WSAConnectByName,WSALookupServiceBegin,WSALookupServiceNext,WNetAddConnection,WNetAddConnection2,WNetAddConnection3,WNetCancelConnection,WNetCancelConnection2,WNetUseConnection,WNetOpenEnum,WNetEnumResource,WNetGetResourceInformation")
+rule windows_io_names_in_two_forms;
+@map(kind = "blocking", to = "io", symbols = "WinHttpSendRequest,WinHttpReceiveResponse,WinHttpReadData,WinHttpWriteData,WinHttpQueryDataAvailable,WinHttpGetProxyForUrl,WinHttpDetectAutoProxyConfigUrl,WinHttpGetIEProxyConfigForCurrentUser,WinHttpWebSocketReceive,WinHttpWebSocketSend,WinHttpWebSocketClose,InternetReadFile,InternetWriteFile,InternetQueryDataAvailable")
+rule windows_io_http;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "InternetOpenUrl,InternetConnect,InternetCheckConnection,HttpSendRequest,HttpSendRequestEx,HttpEndRequest,URLDownloadToFile,URLDownloadToCacheFile,URLOpenBlockingStream")
+rule windows_io_http_in_two_forms;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "CredRead,CredWrite,CredDelete,CredEnumerate,CredRename,CredGetTargetInfo,CredFindBestCredential,CredReadDomainCredentials,CredWriteDomainCredentials,CryptAcquireContext,CertOpenSystemStore")
+rule windows_io_credentials;
+@map(kind = "blocking", to = "io", symbols = "CryptProtectData,CryptUnprotectData,CertOpenStore,CertSaveStore,CertControlStore,CertEnumCertificatesInStore,CertFindCertificateInStore,CertFindChainInStore,CertEnumSystemStore,CertEnumPhysicalStore,CertGetCertificateChain,CertSelectCertificateChains,CertVerifyRevocation,BCryptOpenAlgorithmProvider,NCryptOpenStorageProvider,NCryptOpenKey,NCryptCreatePersistedKey,NCryptFinalizeKey,NCryptEnumKeys,NCryptDeleteKey,NCryptImportKey,NCryptExportKey,NCryptSignHash,NCryptDecrypt")
+rule windows_io_certificates;
+@map(kind = "blocking", to = "io", symbols = "HidD_FlushQueue,HidD_GetAttributes,HidD_GetConfiguration,HidD_SetConfiguration,HidD_GetFeature,HidD_SetFeature,HidD_GetIndexedString,HidD_GetInputReport,HidD_SetOutputReport,HidD_GetManufacturerString,HidD_GetProductString,HidD_GetSerialNumberString,HidD_GetPhysicalDescriptor,HidD_GetPreparsedData")
+rule windows_io_hid;
+@map(kind = "blocking", to = "io", symbols = "WinUsb_Initialize,WinUsb_ControlTransfer,WinUsb_ReadPipe,WinUsb_WritePipe,WinUsb_ReadIsochPipe,WinUsb_ReadIsochPipeAsap,WinUsb_WriteIsochPipe,WinUsb_WriteIsochPipeAsap,WinUsb_FlushPipe,WinUsb_AbortPipe,WinUsb_ResetPipe,WinUsb_GetDescriptor,WinUsb_GetOverlappedResult,WinUsb_SetCurrentAlternateSetting")
+rule windows_io_usb;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "SetupDiGetClassDevs,SetupDiGetClassDevsEx,SetupDiCreateDevRegKey,SetupDiGetDeviceRegistryProperty,SetupDiSetDeviceRegistryProperty,SetupDiInstallClass,SetupInstallFile,SetupInstallFromInfSection,SetupOpenInfFile,SetupCopyOEMInf,SetupCommitFileQueue,CM_Get_Device_ID_List,CM_Get_Device_Interface_List")
+rule windows_io_setup;
+@map(kind = "blocking", to = "io", symbols = "SetupDiOpenDevRegKey,SetupDiGetDevicePropertyW,SetupDiCallClassInstaller,SetupDiInstallDevice,SetupDiInstallDriverFiles,SetupDiBuildDriverInfoList,SetupDiChangeState,SetupDiRemoveDevice,CM_Get_DevNode_PropertyW,CM_Open_DevNode_Key,CM_Request_Device_EjectA,CM_Request_Device_EjectW")
+rule windows_io_setup_handles;
+@map(kind = "blocking", to = "io", endings = "A,W", symbols = "SHFileOperation,SHGetFileInfo,SHEmptyRecycleBin,SHQueryRecycleBin,SHGetDiskFreeSpaceEx,SHCreateDirectoryEx,SHGetFolderPath,SHGetSpecialFolderPath,ExtractIcon,ExtractIconEx,ExtractAssociatedIcon,FindExecutable,GetFileVersionInfo,GetFileVersionInfoEx,GetFileVersionInfoSize,GetFileVersionInfoSizeEx,VerInstallFile,PlaySound,LoadLibrary,LoadLibraryEx")
+rule windows_io_shell;
+@map(kind = "blocking", to = "io", symbols = "SHGetKnownFolderPath,SHGetKnownFolderItem,SHSetKnownFolderPath,SHCreateDirectory,SHCreateItemFromParsingName,SHParseDisplayName,LoadPackagedLibrary,LoadModule,CoCreateInstance,CoCreateInstanceEx,CoGetClassObject,CoGetObject,StgCreateDocfile,StgCreateStorageEx,StgOpenStorage,StgOpenStorageEx")
+rule windows_io_shell_objects;
+@map(kind = "blocking", to = "io", symbols = "OpenVirtualDisk,CreateVirtualDisk,AttachVirtualDisk,DetachVirtualDisk,CompactVirtualDisk,ExpandVirtualDisk,ResizeVirtualDisk,MergeVirtualDisk,MirrorVirtualDisk,ModifyVhdSet,QueryChangesVirtualDisk,TakeSnapshotVhdSet,ApplySnapshotVhdSet,DeleteSnapshotVhdSet,GetVirtualDiskInformation,SetVirtualDiskInformation")
+rule windows_io_virtual_disks;
+@map(kind = "blocking", to = "io", symbols = "_open,_wopen,_sopen,_wsopen,_sopen_s,_wsopen_s,_creat,_wcreat,_read,_write,_commit,_chsize,_chsize_s,_access,_waccess,_access_s,_waccess_s,_chmod,_wchmod,_chdir,_wchdir,_mkdir,_wmkdir,_rmdir,_wrmdir,_unlink,_wunlink,_wrename,_wremove,_wfopen,_wfopen_s,_wfreopen,_fsopen,_wfsopen,_wperror,_fcloseall,_flushall")
+rule windows_io_c_library;
+@map(kind = "blocking", to = "io", symbols = "_getch,_getche,_getwch,_getwche,_cgets,_cgetws,_cputs,_cputws,_cprintf,_cwprintf,_cscanf,_cwscanf,_putch,_putwch")
+rule windows_io_keys;
+@map(kind = "blocking", to = "threadWait", symbols = "Sleep,SleepEx,WaitForSingleObject,WaitForSingleObjectEx,WaitForMultipleObjects,WaitForMultipleObjectsEx,MsgWaitForMultipleObjects,MsgWaitForMultipleObjectsEx,SignalObjectAndWait,WaitOnAddress,WaitForInputIdle,CoWaitForMultipleHandles,CoWaitForMultipleObjects,WSAWaitForMultipleEvents,NtWaitForSingleObject,WaitForDebugEvent,WaitForDebugEventEx,WaitMessage")
+rule windows_waits_for_time;
+@map(kind = "blocking", to = "threadWait", symbols = "EnterCriticalSection,AcquireSRWLockExclusive,AcquireSRWLockShared,SleepConditionVariableCS,SleepConditionVariableSRW,EnterSynchronizationBarrier,InitOnceExecuteOnce,InitOnceBeginInitialize,LockFileEx,LockServiceDatabase")
+rule windows_waits_for_locks;
+@map(kind = "blocking", to = "threadWait", symbols = "WaitForThreadpoolWorkCallbacks,WaitForThreadpoolTimerCallbacks,WaitForThreadpoolWaitCallbacks,WaitForThreadpoolIoCallbacks,CloseThreadpoolCleanupGroupMembers,DeleteTimerQueueEx,DeleteTimerQueueTimer,UnregisterWaitEx,_cwait")
+rule windows_waits_for_thread_pools;
+@map(kind = "blocking", to = "threadWait", endings = "A,W", symbols = "GetMessage,MessageBox,MessageBoxEx,MessageBoxIndirect,DialogBoxParam,DialogBoxIndirectParam,GetOpenFileName,GetSaveFileName,ChooseColor,ChooseFont,PageSetupDlg,PrintDlg,PrintDlgEx,SHBrowseForFolder,CredUIPromptForCredentials,CredUIPromptForWindowsCredentials,CredUICmdLinePromptForCredentials,StartServiceCtrlDispatcher")
+rule windows_waits_for_user;
+@map(kind = "blocking", to = "threadWait", symbols = "SHOpenWithDialog,TaskDialog,TaskDialogIndirect")
+rule windows_waits_for_user_dialogs;
+@map(kind = "blocking", to = "spawn", endings = "A,W", symbols = "CreateProcess,CreateProcessAsUser,ShellExecute,ShellExecuteEx")
+rule windows_starts_processes;
+@map(kind = "blocking", to = "spawn", symbols = "CreateProcessWithLogonW,CreateProcessWithTokenW,WinExec,CreatePseudoConsole,CreateThread,CreateRemoteThread,CreateRemoteThreadEx,_beginthread,_beginthreadex,_wsystem,_popen,_wpopen")
+rule windows_starts_threads;
+@map(kind = "blocking", to = "spawn", symbols = "_spawnl,_spawnle,_spawnlp,_spawnlpe,_spawnv,_spawnve,_spawnvp,_spawnvpe,_wspawnl,_wspawnle,_wspawnlp,_wspawnlpe,_wspawnv,_wspawnve,_wspawnvp,_wspawnvpe,_execl,_execle,_execlp,_execlpe,_execv,_execve,_execvp,_execvpe,_wexecl,_wexecle,_wexeclp,_wexeclpe,_wexecv,_wexecve,_wexecvp,_wexecvpe")
+rule windows_starts_c_library;
+@map(kind = "blocking", to = "io", symbols = "D3D12CreateDevice,D3D11CreateDevice,D3D11CreateDeviceAndSwapChain,CreateDXGIFactory,CreateDXGIFactory1,CreateDXGIFactory2")
+rule windows_io_graphics;
+@map(kind = "blocking", to = "compute", symbols = "D3DCompile,D3DCompile2,D3DCompileFromFile")
+rule windows_computes_graphics;
+@map(kind = "blocking", to = "gpuWait", symbols = "DwmFlush,SwapBuffers")
+rule windows_waits_for_display;
+@map(kind = "blocking", to = "compute", symbols = "BCryptDeriveKeyPBKDF2,BCryptFinalizeKeyPair")
+rule windows_computes_keys;

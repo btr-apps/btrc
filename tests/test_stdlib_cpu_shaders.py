@@ -139,8 +139,8 @@ void look(GpuDevice device, ShaderCalls shaders, GpuTexture picture, GpuTexture 
 	}
 	output.writeBytes(0, rows);
 	GpuCommandEncoder encoder = device.createCommandEncoder();
-	encoder.copyBufferToTexture(output.id, 0, 256, picture.id, 0, 0, 0, 2, 2);
-	encoder.copyBufferToTextureLayer(output.id, 512, 256, numbers.id, 0, 1, 0, 0, 2, 2);
+	encoder.copyBufferToTexture(BufferRows(output.id, 0, 256), TextureRegion(picture.id, 0, 0, 2, 2));
+	encoder.copyBufferToTexture(BufferRows(output.id, 512, 256), TextureRegion(numbers.id, 0, 0, 2, 2, 0, 1));
 	device.queue.submit(encoder.finish());
 	run(device, shaders, Gpu.call(looks, picture.argument(), smooth.argument(), numbers.argument(), output.argument()), 1);
 	MemoryRange<u8> made = output.readBytes(0, 64);

@@ -439,6 +439,63 @@ void main() {
 }
 """
 
+QUESTION = HEAD + """
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.UI.ControlCatalog;
+
+/// The button in the window with this title, or none.
+Handle<View> button(UiSession session, string title) {
+	session.sync();
+	for node in session.inspectTree() {
+		if (node.kind == ControlKind.Button && node.title == title) {
+			return node.handle;
+		}
+	}
+	return Handle();
+}
+
+void main() {
+	UiSession session = UiSession.headless(800, 600, 120.0);
+	try {
+		i64 cleared = 0;
+		Command clear = Command("song.clear", "Clear Song", "Removes all tracks", "Primary+K", destructive = true, needsConfirmation = true);
+		session.commands.register(clear, (_arguments) => {
+			cleared += 1;
+			return JSONValue.Null;
+		});
+		session.keymap.bind("Primary+K", "song.clear");
+		View start = UI.button(clear).id("start");
+		UI.window("Song", 800, 600).body(UI.column([start])).mount(session.host);
+		Function<void(string)> state = (what) => {
+			Console.print(f"{what}: asks {!button(session, "Cancel").isNone}, cleared {cleared}");
+		};
+		state("at first");
+		session.dispatchEvent(UiSyntheticEvent.Click(start.handle));
+		state("clicked");
+		Console.print(f"Cancel has the focus: {session.host.focusedHandle == button(session, "Cancel")}");
+		session.dispatchEvent(UiSyntheticEvent.Click(button(session, "Cancel")));
+		state("cancelled");
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Primary+K"));
+		state("by its keys");
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		state("Escape");
+		session.dispatchEvent(UiSyntheticEvent.Click(start.handle));
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Primary+K"));
+		state("asked twice");
+		for node in session.inspectTree() {
+			if (node.handle != start.handle && node.kind == ControlKind.Button && node.title == "Clear Song") {
+				session.dispatchEvent(UiSyntheticEvent.Click(node.handle));
+			}
+		}
+		state("confirmed");
+	} finally {
+		session.close();
+	}
+}
+"""
+
 DOCUMENT = HEAD + """
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
@@ -610,6 +667,18 @@ class Screens(test_stdlib_ui.UiProgram):
             "exported",
             "after a click: [Song]",
             "open again: [Song] [Play] [Export Song] [Writes a WAV file] [Cmd+E] [Stop]",
+        ])
+
+    def test_a_command_that_needs_a_confirmation_asks_first(self):
+        self.assertEqual(self._run_ui_prog(QUESTION), [
+            "at first: asks false, cleared 0",
+            "clicked: asks true, cleared 0",
+            "Cancel has the focus: true",
+            "cancelled: asks false, cleared 0",
+            "by its keys: asks true, cleared 0",
+            "Escape: asks false, cleared 0",
+            "asked twice: asks true, cleared 0",
+            "confirmed: asks false, cleared 1",
         ])
 
 

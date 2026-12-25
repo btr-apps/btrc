@@ -17,24 +17,6 @@ const u64 MTL_DATA_TYPE_UINT = 33;
 const u64 MTL_DATA_TYPE_BOOL = 53;
 const i64 MTL_SPEC_SCRATCH_BYTES = 8;
 
-/// Merges shader reflection default specialization constants with pipeline overrides (last wins).
-Vector<ShaderSpecConstant> mergeMetalSpecConstants(Vector<ShaderSpecConstant>? defaults, Vector<ShaderSpecConstant>? overrides) {
-	i64 dLen = defaults.length || 0;
-	i64 oLen = overrides.length || 0;
-	Vector<ShaderSpecConstant> out = Vector<ShaderSpecConstant>(dLen + oLen);
-	if (defaults != null) {
-		for sc in defaults {
-			out.push(sc);
-		}
-	}
-	if (overrides != null) {
-		for sc in overrides {
-			out.push(sc);
-		}
-	}
-	return out;
-}
-
 /// Caches compiled `MTLLibrary` objects by source text or binary FNV-1a hash and builds specialized `MTLFunction`s.
 class MetalShaderCache {
 	Map<string, MtlObject> sourceLibs;
@@ -124,20 +106,14 @@ class MetalShaderCache {
 		return fcv;
 	}
 
+	/// A function that has constants is good for a pipeline only if it was looked up with their values, even without any:
+	/// so all of them are.
 	private MtlObject lookupInLibrary(MtlObject lib, string entryPoint, Vector<ShaderSpecConstant> specs) {
-		NSString fnName = makeNSString(entryPoint);
-		if (specs.isEmpty) {
-			MtlObject? fn = MTLLibrary_newFunctionWithName(lib, fnName);
-			if (fn == null) {
-				throw InvalidArgumentError(f"Metal shader function '{entryPoint}' not found in library");
-			}
-			return fn;
-		}
 		MtlObject fcv = self.buildFunctionConstants(specs);
-		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, fnName, fcv);
+		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, makeNSString(entryPoint), fcv);
 		if (fn == null) {
 			string reason = describeError(err);
-			throw InvalidArgumentError(f"Metal specialized function '{entryPoint}' failed: {reason}");
+			throw InvalidArgumentError(f"Metal shader function '{entryPoint}' not found in library: {reason}");
 		}
 		return fn;
 	}
@@ -149,7 +125,7 @@ class MetalShaderCache {
 			throw InvalidArgumentError("MetalGpuBackend requires ShaderFormat.Msl shaders");
 		}
 		string entryPoint = shader.entryPoint;
-		Vector<ShaderSpecConstant> effSpecs = mergeMetalSpecConstants(shader.reflection.specConstants, specConstants);
+		Vector<ShaderSpecConstant> effSpecs = mergeSpecConstants(shader.reflection.specConstants, specConstants);
 		string? src = shader.sourceText;
 		if (src != null) {
 			MtlObject lib = self.compileSourceLibrary(dev, src);
@@ -164,19 +140,11 @@ class MetalShaderCache {
 			throw StateError(f"cannot create Metal pipeline '{entryPoint}': no Metal shader library loaded");
 		}
 		NSString fnName = makeNSString(entryPoint);
-		MtlObject? fcv = !effSpecs.isEmpty ? self.buildFunctionConstants(effSpecs) : null;
+		MtlObject fcv = self.buildFunctionConstants(effSpecs);
 		for (i64 i = libraries.length - 1; i >= 0; i -= 1) {
-			MtlObject lib = libraries[i];
-			if (fcv == null) {
-				MtlObject? fn = MTLLibrary_newFunctionWithName(lib, fnName);
-				if (fn != null) {
-					return fn;
-				}
-			} else {
-				var (fn, _) = MTLLibrary_newFunctionWithName_constantValues_error(lib, fnName, fcv);
-				if (fn != null) {
-					return fn;
-				}
+			var (fn, _) = MTLLibrary_newFunctionWithName_constantValues_error(libraries[i], fnName, fcv);
+			if (fn != null) {
+				return fn;
 			}
 		}
 		throw StateError(f"Metal shader function '{entryPoint}' not found in any loaded library");

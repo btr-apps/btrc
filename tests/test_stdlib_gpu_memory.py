@@ -26,7 +26,7 @@ import Library.GPU.TilePyramid;
 import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
 import Library.Core.Time.Clock;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 class SlowGpu extends SoftwareGpuBackend {
 	public i64 done = 0;
@@ -52,7 +52,7 @@ class SlowGpu extends SoftwareGpuBackend {
 	}
 
 	GpuDevice open() {
-		return GpuDevice.create(self, GpuAdapterInfo("slow", "test", GpuBackendKind.Software, true, true, GpuLimits()));
+		return GpuDevice.create(self, GpuLimits());
 	}
 }
 

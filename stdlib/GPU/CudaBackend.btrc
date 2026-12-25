@@ -114,7 +114,6 @@ public class CudaGpuBackend implements IGpuBackend {
 	CudaTimeline timeline;
 	CudaStaging staging;
 	CudaChunk readback;
-	public const string deviceName;
 	// The memory of each argument, and the pointers to it that a launch takes.
 	Vector<CudaHostSlot> argumentMemory;
 	CudaParamArray arguments;
@@ -123,7 +122,7 @@ public class CudaGpuBackend implements IGpuBackend {
 	HandleMap<GpuComputePipeline, CudaKernel> kernels;
 	Vector<CudaRetired> retired;
 
-	private CudaGpuBackend(CUcontext ctx, string deviceName, GpuLimits limits) {
+	private CudaGpuBackend(CUcontext ctx, string name, GpuLimits limits) {
 		CUstream stream = createCudaStream();
 		CudaTimeline timeline = CudaTimeline(stream);
 		Vector<CudaHostSlot> memory = Vector<CudaHostSlot>(i64(CUDA_MAX_ARGUMENTS));
@@ -139,7 +138,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.timeline = timeline;
 		self.staging = CudaStaging(timeline);
 		self.readback = CudaChunk(CUDA_CHUNK_BYTES);
-		self.deviceName = deviceName;
+		self.adapterInfo = GpuAdapterInfo(name, "NVIDIA", GpuBackendKind.Cuda, isSoftware = false, unifiedMemory = false);
 		self.limits = limits;
 		GpuResourceTable table = GpuResourceTable();
 		table.features.graphics = false;
@@ -152,13 +151,8 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.retired = Vector<CudaRetired>();
 	}
 
-	/// Opens the first CUDA GPU of this machine for `GpuDevice.fromBackend`.
-	public static OpenedBackend open() {
-		CudaGpuBackend gpu = CudaGpuBackend.create();
-		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory);
-	}
-
-	public static CudaGpuBackend create() {
+	/// Opens the first CUDA GPU of this machine.
+	public static CudaGpuBackend open() {
 		try {
 			cuInit(0);
 		} catch (PlatformError e) {
@@ -186,11 +180,9 @@ public class CudaGpuBackend implements IGpuBackend {
 		}
 	}
 
-	@inline @realtime public string vendorName { get => "NVIDIA"; }
-	@inline @realtime public bool hasUnifiedMemory { get => false; }
 	@realtime public GpuLimits limits { get; private set; }
 	@realtime public GpuResourceTable resources { get; private set; }
-	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Cuda; }
+	public GpuAdapterInfo adapterInfo { get; private set; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
@@ -327,11 +319,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		return GpuFormatSupport(0, 0, false, false, false);
 	}
 
-	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		throw StateError("a CUDA pipeline needs a shader: use createComputePipelineFromShader");
-	}
-
-	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.ensureOpen();
 		if (shader.format != ShaderFormat.Cuda) {
 			throw InvalidArgumentError("a CUDA pipeline needs a CUDA shader");
@@ -420,7 +408,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.ensureOpen();
 		CudaKernel? kernel = null;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
-			switch (cmdBuf[i]) {
+			switch (cmdBuf.get(i)) {
 				case GpuCommand.BeginComputePass:
 					self.slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
 				case GpuCommand.SetComputePipeline(pipelineId):
@@ -443,52 +431,44 @@ public class CudaGpuBackend implements IGpuBackend {
 				case GpuCommand.BufferBarrier(_, _, _):
 					// Work in a stream runs in order, and sees what the work before it wrote.
 					self.executed += GpuCounts(barriers = 1);
-				case GpuCommand.BeginRenderPass(_, _, _, _, _, _, _):
+				case GpuCommand.BeginRenderPass(_):
 					throw computeOnly("render passes");
-				case GpuCommand.BeginRenderPassWithDepth(_, _, _, _, _, _, _, _, _, _, _):
-					throw computeOnly("render passes");
-				case GpuCommand.BeginRenderPassDesc(_):
-					throw computeOnly("render passes");
-				case GpuCommand.SetRenderPipeline(_):
-					throw computeOnly("render pipelines");
 				case GpuCommand.SetViewport(_, _, _, _, _, _):
 					throw computeOnly("render passes");
 				case GpuCommand.SetScissor(_, _, _, _):
 					throw computeOnly("render passes");
-				case GpuCommand.SetBlendColor(_, _, _, _):
+				case GpuCommand.SetBlendColor(_):
 					throw computeOnly("render passes");
 				case GpuCommand.SetStencilReference(_, _):
 					throw computeOnly("render passes");
-				case GpuCommand.SetDepthBias(_, _, _):
+				case GpuCommand.SetDepthBias(_):
 					throw computeOnly("render passes");
-				case GpuCommand.SetVertexBuffer(_, _, _):
-					throw computeOnly("vertex buffers");
-				case GpuCommand.SetIndexBuffer(_, _, _):
-					throw computeOnly("index buffers");
 				case GpuCommand.Draw(_, _, _, _):
 					throw computeOnly("render passes");
 				case GpuCommand.DrawIndexed(_, _, _, _, _):
 					throw computeOnly("render passes");
 				case GpuCommand.EndRenderPass:
 					throw computeOnly("render passes");
+				case GpuCommand.SetRenderPipeline(_):
+					throw computeOnly("render pipelines");
+				case GpuCommand.SetVertexBuffer(_, _, _):
+					throw computeOnly("vertex buffers");
+				case GpuCommand.SetIndexBuffer(_, _, _):
+					throw computeOnly("index buffers");
 				case GpuCommand.BindTexture(_, _, _):
 					throw computeOnly("textures");
-				case GpuCommand.BindSampler(_, _, _):
-					throw computeOnly("samplers");
-				case GpuCommand.CopyBufferToTexture(_, _, _, _, _, _, _, _, _):
+				case GpuCommand.CopyBufferToTexture(_, _):
 					throw computeOnly("textures");
-				case GpuCommand.CopyBufferToTextureLayer(_, _, _, _, _, _, _, _, _, _):
+				case GpuCommand.CopyTextureToBuffer(_, _):
 					throw computeOnly("textures");
-				case GpuCommand.CopyTextureToBuffer(_, _, _, _, _, _, _, _, _):
-					throw computeOnly("textures");
-				case GpuCommand.CopyTextureToBufferLayer(_, _, _, _, _, _, _, _, _, _):
-					throw computeOnly("textures");
-				case GpuCommand.CopyTextureToTexture(_, _, _, _, _, _, _, _, _, _, _, _):
+				case GpuCommand.CopyTextureToTexture(_, _):
 					throw computeOnly("textures");
 				case GpuCommand.GenerateMipmaps(_):
 					throw computeOnly("textures");
 				case GpuCommand.TextureBarrier(_, _, _):
 					throw computeOnly("textures");
+				case GpuCommand.BindSampler(_, _, _):
+					throw computeOnly("samplers");
 			}
 		}
 		self.timeline.mark(fenceTicket);

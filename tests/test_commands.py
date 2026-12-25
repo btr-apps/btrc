@@ -12,8 +12,9 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, MCPServer};
+START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer};
 import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
 
 /// What the commands of these tests change.
 class Counter {
@@ -110,6 +111,43 @@ class Commands(unittest.TestCase):
        '{"arguments": "{}", "command": "count.add", "kind": "undo", "number": 3}', "9",
        "count.add:Primary+A, count.reset:, count.fail:",
        "a history keeps one step or more"])
+
+    def test_a_click_a_menu_and_a_shortcut(self):
+        self.assertEqual(self.lines("""void main() {
+	Counter counter = Counter();
+	Commands commands = sample(counter);
+	State<bool> hasSelection = State(false);
+	commands.action("photo.trash", "Move to Trash", () => { counter.now -= 1; }, "Primary+Delete", "Photo", "delete", () => hasSelection.value);
+	Flag grid = commands.flag("view.grid", "Show Grid", menu = "View", shortcut = "Primary+G");
+	Computed<string> shown = Computed(() => string.join(commands.all().map((each) => {
+		bool? isOn = commands.isOn(each.name);
+		return f"{each.name}{commands.isEnabled(each.name) ? "" : " off"}{isOn == true ? " marked" : ""}";
+	}), ", "));
+	Console.print(shown.value);
+	Console.print(f"{commands.press("photo.trash")} {counter.now} {failure(() => { commands.execute("photo.trash"); })}");
+	hasSelection.value = true;
+	Console.print(f"{commands.press("photo.trash")} {counter.now} {commands.press("view.grid")} {grid.value} {commands.undoLabel || "none"}");
+	Console.print(shown.value);
+	Console.print(f"{commands.press("view.grid")} {grid.value} {commands.undo()} {grid.value}");
+	// Nobody asks, and then somebody who agrees.
+	Console.print(f"{failure(() => { commands.press("count.reset"); })} {counter.now}");
+	commands.askFirst = (command, run) => {
+		Console.print(command.label);
+		run();
+	};
+	Console.print(f"{commands.press("count.reset")} {counter.now}");
+	// A command that is gone, and one that no menu could run.
+	i64 before = commands.listRevision;
+	Console.print(f"{commands.unregister("photo.trash")} {commands.unregister("photo.trash")} {commands.listRevision - before} {commands.isEnabled("photo.trash")}");
+	Console.print(shown.value);
+	Console.print(failure(() => { commands.press("photo.trash"); }));
+	Console.print(failure(() => { commands.register(Command("a", "A", menu = "File", parameters = [CommandParameter("b")]), (args) => JSONValue.Null); }));
+}
+"""), ["count.add, count.reset, count.fail, photo.trash off, view.grid", "false 0 'photo.trash' can't run now",
+       "true -1 true true Show Grid", "count.add, count.reset, count.fail, photo.trash, view.grid marked", "true false true true",
+       "'count.reset' needs a confirmation -1", "Reset", "true 0", "true false 1 false",
+       "count.add, count.reset, count.fail, view.grid marked", "there is no command 'photo.trash'",
+       "'a' needs 'b', which a menu and a shortcut can't give"])
 
     def test_commands_end_with_the_last_that_uses_them(self):
         self.assertEqual(self.lines("""class Seen { @weak public Commands? commands = null; }

@@ -1,6 +1,7 @@
 //! VulkanHelpers: Vulkan 1.3 constants and the mappings from portable usages, formats and resource
 //! states to Vulkan flags, shared by the other `Vulkan*` modules.
 
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PassUses;
@@ -283,34 +284,34 @@ struct VkUse {
 	}
 }
 
-/// Maps portable `GPU_BUFFER_USAGE_*` bits to `VkBufferUsageFlags`.
+/// Maps portable `BUFFER_USAGE_*` bits to `VkBufferUsageFlags`.
 @inline @realtime u32 toVkBufferUsage(u32 usage) {
 	u32 out = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	if ((usage & GPU_BUFFER_USAGE_VERTEX) != 0) {
+	if ((usage & BUFFER_USAGE_VERTEX) != 0) {
 		out |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 	}
-	if ((usage & GPU_BUFFER_USAGE_INDEX) != 0) {
+	if ((usage & BUFFER_USAGE_INDEX) != 0) {
 		out |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
 	}
-	if ((usage & GPU_BUFFER_USAGE_UNIFORM) != 0) {
+	if ((usage & BUFFER_USAGE_UNIFORM) != 0) {
 		out |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
 	}
-	if ((usage & GPU_BUFFER_USAGE_STORAGE) != 0) {
+	if ((usage & BUFFER_USAGE_STORAGE) != 0) {
 		out |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	}
 	return out;
 }
 
-/// Maps portable `GPU_TEXTURE_USAGE_*` bits to `VkImageUsageFlags`.
+/// Maps portable `TEXTURE_USAGE_*` bits to `VkImageUsageFlags`.
 @inline @realtime u32 toVkImageUsage(u32 usage, GpuFormat fmt, i32 sampleCount) {
 	u32 out = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	if ((usage & GPU_TEXTURE_USAGE_SAMPLED) != 0) {
+	if ((usage & TEXTURE_USAGE_SAMPLED) != 0) {
 		out |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	}
-	if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0 && !isDepth(fmt) && !isSrgbFormat(fmt) && sampleCount == 1) {
+	if ((usage & TEXTURE_USAGE_STORAGE) != 0 && !isDepth(fmt) && !isSrgbFormat(fmt) && sampleCount == 1) {
 		out |= VK_IMAGE_USAGE_STORAGE_BIT;
 	}
-	if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(fmt)) {
+	if ((usage & TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(fmt)) {
 		out |= isDepth(fmt) ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	}
 	return out;
@@ -321,9 +322,7 @@ struct VkUse {
 	switch (dim) {
 		case GpuTextureDimension.D1:
 			return 0;
-		case GpuTextureDimension.D2:
-			return 1;
-		case GpuTextureDimension.D2Array:
+		case GpuTextureDimension.D2, GpuTextureDimension.D2Array:
 			return 1;
 		case GpuTextureDimension.D3:
 			return 2;

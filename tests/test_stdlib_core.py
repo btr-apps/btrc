@@ -452,15 +452,19 @@ import Library.Core.Concurrency.{BankSwitch, MPSCRing, SPSCRing};
 
 void main() {
 	// Core.Pools lock-free primitives: SPSCRing, MPSCRing, BankSwitch
-	SPSCRing<i64> sq = SPSCRing<i64>(4);
-	bool sqPush = sq.tryPush(10) && sq.tryPush(20) && sq.tryPush(30) && sq.tryPush(40) && !sq.tryPush(50);
+	SPSCRing<i64> spsc = SPSCRing<i64>(4);
+	SPSCWriter<i64> sw = spsc.takeWriter();
+	SPSCReader<i64> sq = spsc.takeReader();
+	bool sqPush = sw.tryPush(10) && sw.tryPush(20) && sw.tryPush(30) && sw.tryPush(40) && !sw.tryPush(50);
 	i64? sa = sq.tryPop(); i64? sb = sq.tryPop(); i64? sc = sq.tryPop(); i64? sd = sq.tryPop(); i64? se = sq.tryPop();
 	bool spscOk = sqPush && sa == 10 && sb == 20 && sc == 30 && sd == 40 && se == null && sq.isEmpty;
 	MPSCRing<i64> mq = MPSCRing<i64>(4);
+	MPSCReader<i64> mr = mq.takeReader();
 	bool mqPush = mq.tryPush(1) && mq.tryPush(2) && mq.tryPush(3) && mq.tryPush(4) && !mq.tryPush(5);
-	i64? m1 = mq.tryPop(); i64? m2 = mq.tryPop(); i64? m3 = mq.tryPop(); i64? m4 = mq.tryPop();
-	bool mpscOk = mqPush && m1 == 1 && m2 == 2 && m3 == 3 && m4 == 4 && mq.isEmpty;
+	i64? m1 = mr.tryPop(); i64? m2 = mr.tryPop(); i64? m3 = mr.tryPop(); i64? m4 = mr.tryPop();
+	bool mpscOk = mqPush && m1 == 1 && m2 == 2 && m3 == 3 && m4 == 4 && mr.isEmpty;
 	MPSCRing<i64> mtq = MPSCRing<i64>(64);
+	MPSCReader<i64> mtr = mtq.takeReader();
 	Task<i64> p1 = spawn(() => {
 		i64 sent = 0;
 		for (i64 i = 1; i <= 100; i += 1) {
@@ -480,13 +484,13 @@ void main() {
 	i64 gotCount = 0;
 	i64 gotSum = 0;
 	while (gotCount < 200) {
-		i64? v = mtq.tryPop();
+		i64? v = mtr.tryPop();
 		if (v != null) {
 			gotSum += v;
 			gotCount += 1;
 		}
 	}
-	bool mpscMtOk = gotSum == (p1.join() + p2.join()) && gotSum == 20100 && mtq.isEmpty;
+	bool mpscMtOk = gotSum == (p1.join() + p2.join()) && gotSum == 20100 && mtr.isEmpty;
 	BankSwitch<i64> bank = BankSwitch<i64>([100, 200], false);
 	i64? stIdx = bank.tryStage();
 	bool bankOk = false;
@@ -761,14 +765,15 @@ class BoxedItem { public string label; public BoxedItem(string label) { self.lab
 @dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return Bytes.tryReadU24BE(buf, off); }
 
 void main() {
-	WeakRef<BoxedItem> wr = WeakRef<BoxedItem>();
-	bool wrOk = !wr.isAlive && wr.value == null;
+	Vector<WeakRef<BoxedItem>> refs = [WeakRef<BoxedItem>(null)];
+	bool wrOk = refs[0].value == null;
 	{
 		BoxedItem item = BoxedItem("alpha");
-		wr.value = item;
-		wrOk = wrOk && wr.isAlive && wr.value.label == "alpha";
+		refs.push(WeakRef(item));
+		refs[0] = refs[1];
+		wrOk = wrOk && refs[0].value.label == "alpha" && refs[1].value != null;
 	}
-	wrOk = wrOk && !wr.isAlive && wr.value == null;
+	wrOk = wrOk && refs[0].value == null && refs[1].value == null;
 	JSONValue? absent = null;
 	Map<string, JSONValue>? fs = JSON.asObject(JSON.parse("{\\"s\\":\\"hi\\",\\"i\\":-7,\\"f\\":2.5,\\"b\\":true,\\"a\\":[1],\\"o\\":{},\\"n\\":null}"));
 	bool jsonOk = fs != null && JSON.asString(absent) == null && JSON.asInt(absent) == null && JSON.asNumber(absent) == null

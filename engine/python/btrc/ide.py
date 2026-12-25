@@ -183,9 +183,10 @@ class IdeWorkspace:
         if parsed is None:
             return []
         raw = list(self.query(("diagnostics", real)))
-        if not raw:  # what a GPU can't do in the file's shaders
+        used = self.query(("module", real)) is not None  # a file for another system isn't
+        if used and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
-        if parsed["diagnostics"] and self.query(("module", real)) is not None:
+        if used and parsed["diagnostics"]:
             source = self.prog.read(real)
             tokens = self.prog.tokens_by_path.get(real)
             starts = tokens.starts if tokens else []
