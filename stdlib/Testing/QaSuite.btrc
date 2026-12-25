@@ -230,14 +230,6 @@ class FrameTally {
 
 	public FrameTally() {}
 
-	@realtime public void clear() {
-		self.frames = 0;
-		self.slowestNanos = null;
-		self.mostAllocs = null;
-		self.peakRssBytes = null;
-		self.hitches = 0;
-	}
-
 	@realtime public void record(i64? frameNanos, i64? allocs, i64? rssBytes, QaBudget? budget) {
 		bool first = self.frames == 0;
 		self.frames += 1;
