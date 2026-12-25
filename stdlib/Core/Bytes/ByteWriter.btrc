@@ -167,6 +167,13 @@ public class ByteWriter {
 		Bytes.store<u64>(self.storage.start, start, value);
 	}
 
+	/// Writes the lowest `count` bytes of `value`, up to 8, the lowest first.
+	@inline void writeStart(u64 value, i64 count) {
+		self.makeRoom(8);
+		Bytes.store<u64>(self.storage.start, self.storage.count, value);
+		self.storage.count += count;
+	}
+
 	public void writeU64BE(u64 value) {
 		self.writeU64LE(Bits.bswap64(value));
 	}

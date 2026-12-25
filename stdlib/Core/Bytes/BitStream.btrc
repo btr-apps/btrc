@@ -187,11 +187,9 @@ public class BitWriter {
 		u64 mask = (u64(1) << u64(n)) - 1;
 		self.bitBuf |= (value & mask) << u64(self.bitCount);
 		self.bitCount += n;
-		while (self.bitCount >= 8) {
-			self.out.writeU8(u8(self.bitBuf & 0xFF));
-			self.bitBuf >>= 8;
-			self.bitCount -= 8;
-		}
+		self.out.writeStart(self.bitBuf, self.bitCount >> 3);
+		self.bitBuf >>= u64(self.bitCount & ~7);
+		self.bitCount &= 7;
 	}
 
 	/// Returns the whole bytes that were written since the last call. The bits of a byte that isn't full stay for the next one.
@@ -231,12 +229,8 @@ public class BitWriter {
 		u64 mask = (u64(1) << u64(n)) - 1;
 		self.bitBuf = (self.bitBuf << u64(n)) | (value & mask);
 		self.bitCount += n;
-		while (self.bitCount >= 8) {
-			self.bitCount -= 8;
-			u8 b = u8((self.bitBuf >> u64(self.bitCount)) & 0xFF);
-			self.out.writeU8(b);
-			self.bitBuf = self.bitCount == 0 ? u64(0) : (self.bitBuf & ((u64(1) << u64(self.bitCount)) - 1));
-		}
+		self.out.writeStart(Bits.bswap64(self.bitBuf << u64(64 - self.bitCount)), self.bitCount >> 3);
+		self.bitCount &= 7;
 	}
 
 	/// Flushes any trailing MSB-first bits (zero-padded on the right) and returns the encoded bytes.
