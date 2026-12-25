@@ -170,18 +170,18 @@ class IOKitHIDTransport implements IHIDTransport {
 		return self.inputQueue.isEmpty ? null : self.inputQueue.popFront();
 	}
 
-	public i64 writeReport(MemoryRange<u8> report) {
+	public i64 writeReport(const MemoryRange<u8> report) {
 		self.requireManager();
 		if (report.isEmpty) {
 			throw InvalidArgumentError("IOKitHIDTransport.writeReport: report must not be empty");
 		}
 		// IOKit takes an unnumbered report without its leading zero byte.
-		MemoryRange<u8> body = report[0] == 0 ? report.sliceFrom(1) : report;
+		const MemoryRange<u8> body = report[0] == 0 ? report.sliceFrom(1) : report;
 		IOHIDDeviceSetReport(self.device, HID_REPORT_OUTPUT, i64(report[0]), body);
 		return report.length;
 	}
 
-	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
 		self.requireManager();
 		if (reportId == 0) {
 			IOHIDDeviceSetReport(self.device, HID_REPORT_FEATURE, 0, payload);

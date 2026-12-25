@@ -272,8 +272,9 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: fr
         blocks.append(cp("comDecl").format(factory=factory, methods=methods, iids=", ".join(
             cp("comIid").format(bytes=parse_guid_bytes(each)) for each in iids)))
         report["iids"] = iids
-    blocks.append(cp("sinkClass").format(name=name, params=params, holder=holder, args=", ".join(fields),
-                                         waits=waits, factory=factory, release=cp("objcRelease" if is_objc else "comRelease")))
+    blocks.append(cp("sinkClass").format(
+        name=name, params=params, holder=holder, args=", ".join(fields), waits=waits, factory=factory,
+        release=cp("objcRelease" if is_objc else "comRelease")))
     return blocks, report
 
 
