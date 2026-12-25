@@ -123,23 +123,29 @@ public class LiveSession {
 		}
 	}
 
+	/// Waits a few seconds for the program to end by itself. Returns its exit code, or `null` if it still runs.
+	public i32? waitForEnd() {
+		i64 end = Clock.monotonicMillis() + STOP_MILLISECONDS;
+		i32? code = self.exitCode();
+		while (code == null && self.program != null && Clock.monotonicMillis() < end) {
+			Clock.sleepMillis(POLL_MILLISECONDS);
+			code = self.exitCode();
+		}
+		return code;
+	}
+
 	private void stop() {
 		ChildProcess? program = self.program;
 		if (program == null) {
 			return;
 		}
-		self.program = null;
 		try {
 			program.kill(Signal.SIGTERM);
-			i64 end = Clock.monotonicMillis() + STOP_MILLISECONDS;
-			while (program.tryWait() == null) {
-				if (Clock.monotonicMillis() > end) {
-					program.kill(Signal.SIGKILL);
-					break;
-				}
-				Clock.sleepMillis(POLL_MILLISECONDS);
+			if (self.waitForEnd() == null) {
+				program.kill(Signal.SIGKILL);
 			}
 		} finally {
+			self.program = null;
 			program.close();
 		}
 	}

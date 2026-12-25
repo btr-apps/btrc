@@ -1,7 +1,14 @@
 //! The other systems have no console windows.
 
+import Library.System.Process;
+
 bool hasConsoleWindow() {
 	return false;
 }
 
 void leaveConsole() {}
+
+/// Sends this program what Ctrl-C sends it.
+void interruptOneself() {
+	Process.run("kill", ["-INT", f"{Process.pid()}"]);
+}

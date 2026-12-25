@@ -1,0 +1,155 @@
+//! What a console tells its programs on Windows, as signals.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.{Clock, Duration};
+import Library.System.ProcessBackend;
+import Library.System.RawWinProc;
+import Library.System.RawWinSignals;
+import Library.System.Signal;
+import Library.System.WinChildPipe;
+
+/// The signal that stands for `event`, or `null` for one that this doesn't know.
+@noThrow Signal? consoleSignal(u32 event) {
+	if (event == u32(CTRL_C_EVENT()) || event == u32(CTRL_BREAK_EVENT())) {
+		return Signal.SIGINT;
+	}
+	if (event == u32(CTRL_CLOSE_EVENT())) {
+		return Signal.SIGHUP;
+	}
+	return event == u32(CTRL_LOGOFF_EVENT()) || event == u32(CTRL_SHUTDOWN_EVENT()) ? Signal.SIGTERM : null;
+}
+
+/// The signals that have come and that nobody has taken yet. Windows starts a thread for each event, which notes it here.
+class ConsoleNotes {
+	private const Vector<Signal> signals;
+	private const Vector<Atomic<bool>> isWaiting = [];
+	@closes private const WinOwnedHandle arrived = ownedWinHandle(CreateEventW(null, 0, 0, null));
+	@closes private const WinOwnedHandle closed = ownedWinHandle(CreateEventW(null, 1, 0, null));
+
+	ConsoleNotes(Vector<Signal> signals) {
+		self.signals = signals;
+		for _signal in signals {
+			self.isWaiting.push(Atomic<bool>(false));
+		}
+	}
+
+	~ConsoleNotes() {
+		self.close();
+	}
+
+	/// Whether the listener takes the signal of `event`. Windows ends the program once this has returned for any event but Ctrl-C and
+	/// Ctrl-Break. So this waits until the listener is closed, or until Windows doesn't wait any longer.
+	@send @blocking(threadWait) bool note(u32 event) {
+		Signal? signal = consoleSignal(event);
+		for (i64 i = 0; i < self.signals.length; i += 1) {
+			if (self.signals[i] == signal) {
+				self.isWaiting[i].set(true);
+				ConsoleNotes.wake(self.arrived);
+				WinProcHandle? closed = self.closed.raw();
+				if (signal != Signal.SIGINT && closed != null) {
+					winWaitSingleChecked(closed, u32(INFINITE()));
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
+	@send private static void wake(WinOwnedHandle event) {
+		WinProcHandle? handle = event.raw();
+		if (handle != null) {
+			SetEvent(handle);
+		}
+	}
+
+	Signal? take() {
+		for (i64 i = 0; i < self.signals.length; i += 1) {
+			if (self.isWaiting[i].trySet(true, false)) {
+				return self.signals[i];
+			}
+		}
+		return null;
+	}
+
+	/// Returns after `millis` milliseconds, or earlier if a signal has come.
+	@blocking(threadWait) void wait(u32 millis) {
+		WinProcHandle? arrived = self.arrived.raw();
+		if (arrived != null) {
+			winWaitSingleChecked(arrived, millis);
+		}
+	}
+
+	/// Lets the threads go that Windows waits for.
+	@noThrow void letGo() {
+		try {
+			ConsoleNotes.wake(self.closed);
+		} catch (IError ignored) {}
+	}
+
+	@closes @noThrow void close() {
+		self.arrived.close();
+		self.closed.close();
+	}
+}
+
+/// None that this could ask for.
+@inline u32 ignoredSignals() {
+	return 0;
+}
+
+/// The signals of one listener.
+class PlatformSignalListener {
+	@closes private const ConsoleNotes notes;
+	@closes private const ConsoleHandler handler;
+	private bool isClosed = false;
+
+	PlatformSignalListener(Vector<Signal> signals) {
+		ConsoleNotes notes = ConsoleNotes(signals);
+		self.handler = ConsoleHandler((event) => {
+			try {
+				return notes.note(event) ? 1 : 0;
+			} catch (IError failed) {
+				return 0;
+			}
+		});
+		self.notes = notes;
+		try {
+			takeConsoleEvents(self.handler, 1);
+		} catch (IError e) {
+			self.close();
+			throw e;
+		}
+	}
+
+	~PlatformSignalListener() {
+		self.close();
+	}
+
+	/// `deadline` is a time of `Clock.monotonicNanos`.
+	Signal? next(i64? deadline) {
+		while (true) {
+			Signal? signal = self.notes.take();
+			if (signal != null) {
+				return signal;
+			}
+			i64 left = deadline == null ? WIN_LONGEST_WAIT : Math.min(WIN_LONGEST_WAIT, (deadline - Clock.monotonicNanos() + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI);
+			if (left <= 0) {
+				return null;
+			}
+			self.notes.wait(u32(left));
+		}
+		return null;
+	}
+
+	@closes @noThrow void close() {
+		if (!self.isClosed) {
+			self.isClosed = true;
+			try {
+				takeConsoleEvents(self.handler, 0);
+			} catch (IError ignored) {}
+		}
+		self.notes.letGo();
+		self.handler.close();
+		self.notes.close();
+	}
+}
