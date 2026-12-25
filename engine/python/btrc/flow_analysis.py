@@ -229,8 +229,8 @@ class Flow(Members):
         own, scopes[-1] = scopes[-1], shared
         for lacking, names in ((made, shared.keys() - own.keys()), (first, own.keys() - shared.keys())):
             if names:
-                raise CheckError(lacking.word, "E0135", f"'{type}.{member(lacking)}' has no '{min(names)[0]}' here, and "
-                                                        f"a variable of a case is in each of its values")
+                raise CheckError(lacking.word, "E0135", f"'{type}.{member(lacking)}' has no '{min(names)[0]}' here, "
+                                                        f"and a variable of a case is in each of its values")
         for name, local in own.items():
             if local.type != shared[name].type:
                 one, other = map(self.language.spell, (shared[name].type, local.type))

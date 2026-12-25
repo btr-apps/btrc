@@ -49,7 +49,7 @@ def emit_local(writer, local: Local) -> str:
         return layout.deref_by_ref(writer, local.type, base)
     if (local in writer.fn_params or local in writer.renamed) and local not in writer.env_map and (
             local not in writer.boxed_active) and (large := writer.target.by_address(writer.types, local.type)):
-        return writer.addressed(large, "read", local.type, base)
+        return writer.addressed(large, "value", local.type, base)
     if local in writer.boxed_active and not writer.raw_cell:
         return fill_cell(writer, local.type, "deref", register=not local.weak, value=base)
     return base
