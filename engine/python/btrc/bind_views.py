@@ -37,6 +37,9 @@ class ViewWriter:
             length = reduce(lambda a, b: a * b, ref.dims, 1)
         if ref.fn_ptr is not None or each.bits is not None or 0 in ref.dims and not count:
             return ""
+        if len(ref.dims) == 1 and ref.base == "char" and not count:
+            self.cls.used_views.add(view := self.cls.surf.part("cb", "readViewName"))
+            return write("letters", type=view, length=length)
         if value and not (ref.dims and count):
             made = value["type"] + "".join(f"[{n}]" for n in ref.dims)
             return write("number", type=made, set="" if self.entry["read-only"] else write("set", type=made))
@@ -51,15 +54,11 @@ class ViewWriter:
         return ""
 
     def text(self) -> str:
-        used, left, members = {"length", "getUnchecked", "rawHandle", "rawHandleRt"}, [], []
-        for each in self.fields:
-            btrc = safe_ident(each.name, self.cls.reserved)
-            made = self.field(each, btrc) if each.name and btrc not in used else ""
-            left += [each.name] * bool(each.name and not made)
-            members.append(made)
-            used.add(btrc)
+        own = self.cls.reserved | {"length", "getUnchecked", "rawHandle", "rawHandleRt"}
+        made = {each.name: self.field(each, safe_ident(each.name, own)) for each in self.fields if each.name}
+        left = [name for name, text in made.items() if not text]
         return self.cls.surf.main("struct_view").format(
-            name=self.entry["name"], c_type=self.entry["c-type"], members="".join(members),
+            name=self.entry["name"], c_type=self.entry["c-type"], members="".join(made.values()),
             left=self.cls.surf.part("struct_class", "left").format(names=", ".join(left)) if left else "")
 
 

@@ -101,7 +101,7 @@ class Structs:
         return self.typedefs.get(ref.base if ref.c_tag else known.c_tag) or format_c_abi(ref.base, ref.c_tag, "")
 
     def struct(self, ref: RawTypeRef) -> dict | None:
-        """The entry of a struct that is a value, or None for any other type. Notes one that has to be a class."""
+        """The entry of a struct that is a value, or None for any other type."""
         if (c_type := self.c_type(ref)) and c_type not in self.made:
             self.made[c_type] = None
             known = (self.unit.tags if ref.c_tag else self.unit.types)[ref.base]
@@ -110,11 +110,14 @@ class Structs:
                 del self.made[c_type]  # a struct comes after those that it has as fields
                 self.made[c_type] = {"name": safe_ident(name, self.cls.reserved), "c-type": c_type,
                                      "by-value": True, "whole": True, "fields": fields}
-            else:
-                self.classes[c_type] = safe_ident(name, self.cls.reserved)
-                for each in fields_of(ref, self.unit):
-                    self.reach(each.type)
         return self.made.get(c_type)
+
+    def make(self, ref: RawTypeRef) -> None:
+        """Makes a struct for a program, with all that its fields need: a value, or a class."""
+        if self.struct(ref) is None and (c_type := self.c_type(ref)) and c_type not in self.classes:
+            self.classes[c_type] = safe_ident(c_type.rpartition(" ")[2], self.cls.reserved)
+            for each in fields_of(ref, self.unit):
+                self.reach(each.type)
 
     def _field(self, field: RawParam) -> dict | None:
         ref = self._leaf(field.type)
@@ -136,7 +139,7 @@ class Structs:
             return  # the function takes the view
         if LEFT_TO_C.fullmatch(said) and ref.pointers < 2 and ref.fn_ptr is None and not (
                 self._known(ref) or self.cls.has_handle(ref) or self.cls.has_handle(declared)):
-            self.struct(ref)
+            self.make(ref)
 
     def lend(self, declared: RawTypeRef, stars: int = 1) -> None:
         """Notes the struct behind a pointer that C gives, and the structs that it leads to in turn."""
@@ -153,12 +156,18 @@ class Structs:
 
     def names(self, symbol: str) -> bool:
         """Makes the struct that a symbol of the manifest names, if it is one."""
-        ref = self._leaf(RawTypeRef(symbol, symbol))
+        tag = None if symbol in self.unit.types else self.unit.tags.get(symbol)
+        ref = self._leaf(RawTypeRef(symbol, symbol, c_tag=self.conv.first_token(
+            "union_kw" if tag.kind == "union_agg" else "struct_kw") if tag else ""))
         if ref.pointers or not (c_type := self.c_type(ref)):
-            return False
+            known = self.unit.types.get(symbol)
+            if known is None or known.kind != "type_alias":
+                return False
+            self.classes[symbol] = safe_ident(symbol, self.cls.reserved)  # C's own business: memory of its size
+            return True
         check_bind(c_type.rpartition(" ")[2] != symbol,
                    f"'{symbol}' is another name of '{c_type}', and that is the one to use")
-        self.struct(ref)
+        self.make(ref)
         return True
 
     def lent_by(self, fn, said: dict[str, str]) -> None:
@@ -240,6 +249,7 @@ class ClassWriter:
         self.said = {name: facts.of(self.name, name, names) for name in names}
         self.counts = {count: [] for _, count in self.said.values() if count}
         self.kept, self.made, self.members = [], [], []
+        self.name_of = partial(safe_ident, reserved=cls.reserved | {"length", "start", "view", "rawHandle", "rawHandleRt"})
 
     def pointer(self, ref: RawTypeRef, kind: str, count: str) -> dict[str, str] | None:
         """What the property of a pointer or of a library's object keeps, and how it gets the address in it."""
@@ -247,6 +257,8 @@ class ClassWriter:
                                            "zero": zero_literal(self.surf, raw, self.floats)}
         if kind == "any":
             return goes(self.part("anyStruct"), self.module("rawPtr"), "ofStruct")
+        if ref.pointers == 1 and not count and (own := self.classes.get(self.structs.c_type(ref))):
+            return goes(own, self.module("rawPtr"), "ofHandle")  # and not its view, which keeps nothing alive
         if (h := None if ref.dims else self.cls._match_handle(ref.raw, ref.c_tag)) is not None:
             return goes(h.name, h.raw_type, "ofHandle")
         element = count and ref.pointers == 1 and not ref.dims and (
@@ -268,7 +280,7 @@ class ClassWriter:
             ranges, counted = self.cls.type_ranges, next(field for field in self.fields if field.name == count)
             limit = ranges[self.structs._field(counted)["type"]][1]
             at |= {"limit": write("limit", limit=limit) if limit < ranges[self.module("rawI64")][1] else "",
-                   "counted": write("counted", count=safe_ident(count, self.cls.reserved))}
+                   "counted": write("counted", count=self.name_of(count))}
         else:
             at |= {"limit": "", "counted": ""}
         if kind == "own name":
@@ -301,12 +313,7 @@ class ClassWriter:
         return True
 
     def text(self, lent: bool) -> str:
-        used, left = {"length", "start", "rawHandle", "rawHandleRt", *["view"] * lent}, []
-        for each in self.fields:
-            btrc = safe_ident(each.name, self.cls.reserved)
-            if not each.name or btrc in used or not self.field(each, btrc):
-                left += [each.name] * bool(each.name)
-            used.add(btrc)
+        left = [each.name for each in self.fields if each.name and not self.field(each, self.name_of(each.name))]
         for found in self.counts.values():
             write, kind = next(each for each in found if type(each) is tuple)
             self.members.append(write("count", type=kind, tests="".join(each for each in found if type(each) is str)))
