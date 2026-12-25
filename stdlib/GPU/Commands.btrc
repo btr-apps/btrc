@@ -212,13 +212,13 @@ class CommandList {
 	}
 
 	/// Notes that the commands use `part` of the memory of `owner`, and returns the index of that note.
-	i64 usePart(ITransientMemory owner, i64 part) {
+	i64 usePart(TransientMemory owner, i64 part) {
 		self.parts.push(TransientPart(owner, part));
 		return self.parts.length - 1;
 	}
 
 	/// Whether note `index` is about `part` of the memory of `owner`.
-	bool hasPart(i64 index, ITransientMemory owner, i64 part) {
+	bool hasPart(i64 index, TransientMemory owner, i64 part) {
 		return index >= 0 && index < self.parts.length && self.parts[index].owner === owner && self.parts[index].part == part;
 	}
 
@@ -234,7 +234,9 @@ class CommandList {
 				self.parts[i].owner.releaseAfter(self.parts[i].part, ticket);
 			} catch (IError ignored) {}
 		}
-		self.parts.clear();
+		try {
+			self.parts.clear();
+		} catch (IError ignored) {}
 	}
 
 	/// Adds a render pass with this depth attachment, and returns its list of colors, which is empty.

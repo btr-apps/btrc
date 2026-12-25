@@ -685,7 +685,8 @@ void main() {
 	bool keyBoundsOk = true;
 	try { TileKey(32, 0, 0, 0); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
 	try { TileKey(0, 65536, 0, 0); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
-	try { TileKey(0, 0, 0, 256); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
+	try { TileKey(0, 0, 0, MAX_PICTURE + 1); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
+	keyBoundsOk = keyBoundsOk && TileKey(31, 65535, 65535, MAX_PICTURE).packedKey > TileKey(31, 65535, 65535, MAX_PICTURE - 1).packedKey;
 	bool keyOk = keyBoundsOk && k0 == k0Dup && k0 != k1 && k0.hashCode() == k0Dup.hashCode() && k0.packedKey != k1.packedKey;
 
 	JobGroup jobs = JobGroup(1, 4);

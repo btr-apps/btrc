@@ -41,7 +41,7 @@ class ReadbackSlot {
 ///     queue.submit(encoder.finish());
 ///     // In a later frame, `bytes` has what the GPU wrote if this isn't null:
 ///     var next = readbacks.pollNextReady(bytes);
-public class ReadbackRing implements ITransientMemory {
+public class ReadbackRing extends TransientMemory {
 	/// How many slots there are.
 	public const i64 capacity;
 	/// How many bytes fit in a slot.
@@ -118,7 +118,7 @@ public class ReadbackRing implements ITransientMemory {
 		return one.ticket;
 	}
 
-	void releaseAfter(i64 slot, i64 ticket) {
+	override void releaseAfter(i64 slot, i64 ticket) {
 		ReadbackSlot one = self.slots[slot];
 		one.state = ReadbackSlotState.Pending;
 		one.fence = ticket;

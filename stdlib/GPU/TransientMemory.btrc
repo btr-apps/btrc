@@ -5,14 +5,16 @@
 //! it tells the owner of each part.
 
 /// The owner of memory that commands use for one submission: a ring, a pool, a store of tiles.
-interface ITransientMemory {
+abstract class TransientMemory {
+	TransientMemory() {}
+
 	/// The commands that use `part` were submitted with `ticket`. The GPU is done with it once the queue has passed that. If
 	/// `ticket` is 0, they were dropped, and the GPU never uses it.
-	void releaseAfter(i64 part, i64 ticket);
+	abstract void releaseAfter(i64 part, i64 ticket);
 }
 
 /// One part of an owner's memory that commands use.
 struct TransientPart {
-	const ITransientMemory owner;
+	const TransientMemory owner;
 	const i64 part;
 }

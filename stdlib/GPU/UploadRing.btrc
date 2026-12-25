@@ -43,7 +43,7 @@ struct UploadRun {
 ///     // In each frame:
 ///     uploads.uploadToBuffer(encoder, vertices, 0, bytes);
 ///     queue.submit(encoder.finish());
-public class UploadRing implements ITransientMemory {
+public class UploadRing extends TransientMemory {
 	/// How many bytes the ring has.
 	public const i64 capacityBytes;
 	/// How many bytes one frame can upload, so that no frame gets long: more can't wait to be submitted.
@@ -181,7 +181,7 @@ public class UploadRing implements ITransientMemory {
 		return run >= self.firstRun && self.runs[run - self.firstRun].ticket == NOT_SUBMITTED;
 	}
 
-	void releaseAfter(i64 run, i64 ticket) {
+	override void releaseAfter(i64 run, i64 ticket) {
 		UploadRun one = self.runs[run - self.firstRun];
 		one.ticket = ticket;
 		self.runs[run - self.firstRun] = one;

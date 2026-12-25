@@ -49,7 +49,7 @@ struct UploadWait {
 ///
 /// A part that was taken is written by one thread. It ends in one of two ways: a copy out of it is recorded, after which
 /// it comes back by itself when the GPU has run the commands or they are dropped, or `giveBack` returns it at once.
-class UploadPool implements ITransientMemory {
+class UploadPool extends TransientMemory {
 	/// How many parts there are, and how many bytes each has.
 	const i64 count;
 	const i64 partBytes;
@@ -172,7 +172,7 @@ class UploadPool implements ITransientMemory {
 		self.firstFree = slot;
 	}
 
-	void releaseAfter(i64 slot, i64 ticket) {
+	override void releaseAfter(i64 slot, i64 ticket) {
 		if (ticket == 0) {
 			self.free(slot);
 		} else {

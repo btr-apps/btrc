@@ -46,7 +46,7 @@ enum TileCommit : u8 { Done = 0, Refused = 1, Later = 2 }
 ///     queue.submit(encoder.finish());
 ///
 /// If the commands are dropped or the queue refuses them, their tiles aren't in the store.
-public class TileStore implements ITransientMemory {
+public class TileStore extends TransientMemory {
 	/// The array texture to bind for drawing, with one layer for each slot of a stage.
 	public const GpuTexture texture;
 	/// The number of tiles that fit in each stage.
@@ -302,7 +302,7 @@ public class TileStore implements ITransientMemory {
 		self.changes += 1;
 	}
 
-	void releaseAfter(i64 upload, i64 ticket) {
+	override void releaseAfter(i64 upload, i64 ticket) {
 		self.openBytes -= self.shape.uploadBytes(tileMipLevel(self.slots.stageAt(self.slots.placeOf(upload))));
 		// Without a ticket, the pixels never come to the slot.
 		if (ticket == 0 && self.slots.releaseUpload(upload)) {
