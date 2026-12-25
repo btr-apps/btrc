@@ -362,7 +362,9 @@ class Groups:
     def mark(self, node: Core, reached: set[Local]) -> None:
         """Puts what a node has in one group, and says what that means for the node."""
         group = self.group(reached)
-        self.groups.update(dict.fromkeys(group, group))
+        given = [*(each for each in node.values if isinstance(each, Local)), *(each for _, each in in_order(node))]
+        if exclusive.joins(self.types, node, [each.type for each in given if each.type and self.shares(each.type)]):
+            self.groups.update(dict.fromkeys(group, group))
         places = [each for at, each in enumerate(node.values) if isinstance(each, Core) and (
             node.feature.annotation("lvalue") or at in changed(node))]
         for found in (self.at_risk, self.busy):

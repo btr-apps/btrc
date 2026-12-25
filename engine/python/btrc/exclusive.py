@@ -44,6 +44,20 @@ def has_shared(types, node: Core, shares) -> bool:
     return made.heap and node.type != result and result[0] != "$" and any(map(shares, releases.arguments(made)))
 
 
+def stores(types, name: str) -> bool:
+    """Whether code that is given a value of a type can store an object in what the value leads to. A range of numbers has
+    one object, which keeps its memory, and only a native package can name the type of that."""
+    return any(releases.counted(types, each) for each in releases.arguments(types[name])) or any(
+        not isinstance(types[each], UserType) or not types[each].shape.get("native") or not types[each].shape["abstract"]
+        or types[each].shape["access"] == "public" for each in releases.objects(types, name))
+
+
+def joins(types, node: Core, given: list[str]) -> bool:
+    """Whether what a node is given can lead to each other after it."""
+    function = releases.called(node)
+    return not function or bool(function.get("mutating")) or any(stores(types, each) for each in given)
+
+
 def handed(node: Core) -> list[Core]:
     """The arguments that a node hands over to the function that it calls."""
     places = releases.called(node).get("exclusive_params", ())
