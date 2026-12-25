@@ -47,10 +47,13 @@ f32x4 faded(f32x4 color, Vertex at) {
 
 /// A layer of a texture, tinted. The upper left quarter of a sprite isn't drawn.
 @gpu(pixel) public f32x4 paint(Vertex at, Texture2DArray<f32> pages, Sampler smooth) {
+	// Every row has the same ramp. Its projected horizontal spacing selects the mip level.
+	// Sample before discarding so that all four pixels contribute to the derivatives.
+	f32x4 texel = sample(pages, smooth, f32x2(at.uv.x, 0.5), at.layer);
 	if (at.uv.x < 0.5 && at.uv.y < 0.5) {
 		discardPixel();
 	}
-	return faded(sample(pages, smooth, at.uv, at.layer) * at.tint, at);
+	return faded(texel * at.tint, at);
 }
 
 /// Integers: the pixel's place as the position and as the function has it, and the layer.
@@ -132,12 +135,13 @@ class Scene {
 		}
 	}
 
-	/// Red grows to the right, green is the level, and blue the layer.
+	/// Red grows to the right and by one step per level. At half tint this keeps the filtered
+	/// red away from the midpoint between two bytes. Green is the level and blue the layer.
 	private void fillLevel(GPUBuffer rows, i32 layer, i32 mip, i32 side) {
 		MemoryRange<u8> texels = MemoryRange.allocate<u8>(8192);
 		for (i64 y = 0; y < i64(side); y += 1) {
 			for (i64 x = 0; x < i64(side); x += 1) {
-				texels[y * 256 + x * 4] = u8((x * 2 + 1) * 127 / i64(side));
+				texels[y * 256 + x * 4] = u8((x * 2 + 1) * 127 / i64(side) + i64(mip));
 				texels[y * 256 + x * 4 + 1] = u8(mip * 80);
 				texels[y * 256 + x * 4 + 2] = u8(255 - layer * 100);
 				texels[y * 256 + x * 4 + 3] = 255;

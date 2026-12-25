@@ -105,9 +105,11 @@ def changed(node: Core) -> list[int]:
 
 def writes(types: Types, node: Core, new: Local | None) -> bool:
     """Whether a node by itself changes an object, other than the `new` one that a constructor is for: it assigns to a
-    place in it, calls a method that changes a struct in it, or gives an address to a native function that returns
-    nothing and doesn't say that any thread can call it."""
+    place in it, calls a method that changes a struct in it, lends write access, or gives an address to a native
+    function that returns nothing and doesn't say that any thread can call it."""
     function, feature = called(node), node.feature
+    if feature.kind == VALUE and not types.language.restrictions.isdisjoint(feature.effects):
+        return True
     if places := changed(node):
         found = [object_of(types, node, index, False) for index in places]
         return any(each is not None and (new is None or variable(each[1]) is not new) for each in found)
