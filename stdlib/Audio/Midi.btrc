@@ -16,6 +16,7 @@
 
 import Library.Audio.ContainerHeaders;
 import Library.Audio.MidiTables;
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 
@@ -57,7 +58,7 @@ public struct MidiEvent {
 
 	@inline @noThrow public MidiEvent(i64 tick, u8 status, u8 data1 = 0, u8 data2 = 0, u8 metaType = 0, MemoryRange<u8>? metaData = null) {
 		self.tick = tick < 0 ? 0 : tick;
-		self.metaBytes = metaData;
+		self.metaBytes = metaData != null && metaData.isEmpty ? null : metaData;
 		self.status = status;
 		self.data1 = data1;
 		self.data2 = data2;
@@ -124,7 +125,7 @@ public struct MidiEvent {
 	}
 
 	/// Channel voice status kind, or `null` for meta/system events.
-	@inline @dsp public MidiStatus? kind { get => midiStatusFromByte(self.status); }
+	@inline @dsp public MidiStatus? kind { get => MidiStatus.of(self.status & 0xF0); }
 
 	/// MIDI channel `0..15` (for channel voice events).
 	@inline @dsp public i32 channel { get => i32(self.status & 0x0F); }
@@ -141,43 +142,18 @@ public struct MidiEvent {
 		return self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && p != null && p.length == 3;
 	} }
 
-	/// Decodes microseconds per quarter note from a Set Tempo meta event (or default 500,000 when zero/invalid).
+	/// The microseconds in a quarter note that a Set Tempo meta event asks for, or those of 120 beats a minute.
 	@dsp @range(min = 1) public i64 tempoMicros { get {
-		MemoryRange<u8>? p = self.metaBytes;
-		if (self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && p != null) {
-			u32? raw = Bytes.tryReadU24BE(p, 0);
-			if (raw != null) {
-				i64 val = i64(raw);
-				if (val > 0) {
-					return val;
-				}
-			}
-		}
-		i64 fallback = DEFAULT_TEMPO_MICROS;
-		return fallback >= 1 ? fallback : 1;
+		MemoryRange<u8>? payload = self.metaBytes;
+		bool isTempo = self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo);
+		u32? found = isTempo && payload != null ? Bytes.tryReadU24BE(payload, 0) : null;
+		i64 micros = i64(found || 0);
+		return micros > 0 ? micros : DEFAULT_TEMPO_MICROS;
 	} }
 
 	/// Chronological ordering by absolute `tick`.
 	@inline @dsp public bool operator <(MidiEvent other) {
 		return self.tick < other.tick;
-	}
-
-	/// Value equality across tick, status, data bytes, meta type, and meta payload.
-	@noThrow public bool operator ==(MidiEvent other) {
-		if (self.tick != other.tick || self.status != other.status || self.data1 != other.data1 || self.data2 != other.data2 || self.metaType != other.metaType) {
-			return false;
-		}
-		MemoryRange<u8>? a = self.metaBytes;
-		MemoryRange<u8>? b = other.metaBytes;
-		i64 lenA = a != null ? a.length : 0;
-		i64 lenB = b != null ? b.length : 0;
-		if (lenA != lenB) {
-			return false;
-		}
-		if (lenA == 0) {
-			return true;
-		}
-		return a != null && b != null && a == b;
 	}
 }
 
@@ -190,7 +166,7 @@ public struct MidiTrack {
 
 	/// Sorts the events by their ticks. Those with the same tick keep their order.
 	public void sortByTick() {
-		self.events.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
+		self.events.sort();
 	}
 }
 
@@ -229,43 +205,22 @@ public struct MidiFile {
 		if (value < 0 || value > 0x0FFFFFFF) {
 			throw InvalidArgumentError("MIDI VLQ value must be in [0, 0x0FFFFFFF]");
 		}
-		u8 b0 = u8(value & 0x7F);
-		u8 b1 = u8((value >> 7) & 0x7F);
-		u8 b2 = u8((value >> 14) & 0x7F);
-		u8 b3 = u8((value >> 21) & 0x7F);
-		if (value >= 0x200000) {
-			out.writeU8(b3 | 0x80);
-			out.writeU8(b2 | 0x80);
-			out.writeU8(b1 | 0x80);
-			out.writeU8(b0);
-		} else if (value >= 0x4000) {
-			out.writeU8(b2 | 0x80);
-			out.writeU8(b1 | 0x80);
-			out.writeU8(b0);
-		} else if (value >= 0x80) {
-			out.writeU8(b1 | 0x80);
-			out.writeU8(b0);
-		} else {
-			out.writeU8(b0);
+		for (i64 shift = 21; shift > 0; shift -= 7) {
+			if (value >> shift != 0) {
+				out.writeU8(u8((value >> shift) & 0x7F) | 0x80);
+			}
 		}
+		out.writeU8(u8(value & 0x7F));
 	}
 
-	/// Decodes a MIDI Variable-Length Quantity at `offset`, returning `(value, nextOffset)`.
-	public static (i64, i64) decodeVlq(MemoryRange<u8> data, i64 offset) {
-		if (offset < 0 || offset >= data.length) {
-			throw FormatError("MIDI truncated VLQ");
-		}
-		i64 acc = 0;
-		i64 pos = offset;
+	/// Reads a MIDI Variable-Length Quantity of 1 to 4 bytes.
+	public static i64 decodeVlq(ByteReader source) {
+		i64 value = 0;
 		for (i64 i = 0; i < 4; i += 1) {
-			if (pos >= data.length) {
-				throw FormatError("MIDI truncated VLQ sequence");
-			}
-			u8 byte = data[pos];
-			pos += 1;
-			acc = (acc << 7) | i64(byte & 0x7F);
-			if ((byte & 0x80) == u8(0)) {
-				return (acc, pos);
+			u8 byte = source.readU8();
+			value = (value << 7) | i64(byte & 0x7F);
+			if ((byte & 0x80) == 0) {
+				return value;
 			}
 		}
 		throw FormatError("MIDI VLQ exceeds 4 bytes");
@@ -283,31 +238,22 @@ public struct MidiFile {
 		out.write(MidiMthdHeader(formatType = self.formatType, trackCount = u16(self.tracks.length), division = self.division));
 		for trk in self.tracks {
 			Vector<MidiEvent> sorted = trk.events.clone();
-			sorted.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
+			sorted.sort();
 			ByteWriter body = ByteWriter(64);
 			i64 lastTick = 0;
 			bool wroteEot = false;
 			for ev in sorted {
-				i64 delta = ev.tick - lastTick;
-				if (delta < 0) {
-					delta = 0;
-				}
+				MidiFile.encodeVlq(Math.max(ev.tick - lastTick, 0), body);
 				lastTick = ev.tick;
-				MidiFile.encodeVlq(delta, body);
 				if (ev.status == MIDI_STATUS_META) {
 					body.writeU8(MIDI_STATUS_META);
 					body.writeU8(ev.metaType);
-					MemoryRange<u8>? payload = ev.metaBytes;
-					i64 pLen = payload != null ? payload.length : 0;
-					MidiFile.encodeVlq(pLen, body);
-					if (payload != null && pLen > 0) {
-						body.writeBytes(payload);
-					}
-					if (ev.metaType == u8(MidiMetaType.EndOfTrack)) {
-						wroteEot = true;
-					}
+					MemoryRange<u8> payload = ev.metaData;
+					MidiFile.encodeVlq(payload.length, body);
+					body.writeBytes(payload);
+					wroteEot = wroteEot || ev.metaType == u8(MidiMetaType.EndOfTrack);
 				} else {
-					MidiStatus? st = midiStatusFromByte(ev.status);
+					MidiStatus? st = ev.kind;
 					if (st == null) {
 						throw FormatError("MIDI unsupported status byte during encode");
 					}
@@ -333,119 +279,76 @@ public struct MidiFile {
 		return out.toMemoryRange();
 	}
 
-	/// Decodes an SMF Type 0 or Type 1 byte buffer (including running status and subtraction-safe checks).
+	/// Reads a Standard MIDI File of type 0 or 1.
 	public static MidiFile decode(MemoryRange<u8> bytes) {
-		MidiMthdHeader mthd = bytes.read<MidiMthdHeader>(0);
-		if (!mthd.isValid) {
+		ByteReader source = ByteReader(bytes, "MIDI: the file ends too early");
+		MidiMthdHeader header = source.read<MidiMthdHeader>();
+		if (!header.isValid) {
 			throw FormatError("MIDI: the file doesn't start with a header of six bytes");
 		}
-		if (mthd.formatType > u16(1)) {
+		if (header.formatType > 1) {
 			throw FormatError("MIDI unsupported SMF format type");
 		}
-		if (mthd.formatType == u16(0) && mthd.trackCount > u16(1)) {
+		if (header.formatType == 0 && header.trackCount > 1) {
 			throw FormatError("MIDI SMF format 0 allows at most 1 track");
 		}
-		if (mthd.division == u16(0) || (mthd.division & u16(0x8000)) != u16(0)) {
+		if (header.division == 0 || (header.division & 0x8000) != 0) {
 			throw FormatError("MIDI SMPTE time division is not supported");
 		}
-		MidiFile mf = MidiFile(mthd.formatType, mthd.division);
-		i64 pos = Bytes.sizeOf<MidiMthdHeader>();
-		i64 mtrkSize = Bytes.sizeOf<MidiMtrkHeader>();
-		for (i64 t = 0; t < i64(mthd.trackCount); t += 1) {
-			if (bytes.length - pos < mtrkSize) {
-				throw FormatError("MIDI truncated MTrk header");
-			}
-			MidiMtrkHeader mtrk = bytes.read<MidiMtrkHeader>(pos);
-			if (mtrk.name != MIDI_MTRK) {
+		MidiFile file = MidiFile(header.formatType, header.division);
+		for (u16 i = 0; i < header.trackCount; i += 1) {
+			MidiMtrkHeader track = source.read<MidiMtrkHeader>();
+			if (track.name != MIDI_MTRK) {
 				throw FormatError("MIDI: this is no track");
 			}
-			pos += mtrkSize;
-			i64 trkLen = i64(mtrk.size);
-			if (trkLen < 0 || trkLen > bytes.length - pos) {
-				throw FormatError("MIDI MTrk payload exceeds buffer bounds");
-			}
-			i64 trkEnd = pos + trkLen;
-			MidiTrack trk = MidiTrack();
-			i64 tick = 0;
-			u8 runningStatus = 0;
-			while (pos < trkEnd) {
-				var (delta, afterDelta) = MidiFile.decodeVlq(bytes, pos);
-				pos = afterDelta;
-				if (pos >= trkEnd) {
-					throw FormatError("MIDI unexpected end of track after delta");
-				}
-				tick += delta;
-				u8 lead = bytes[pos];
-				if (lead == MIDI_STATUS_META) {
-					runningStatus = 0;
-					pos += 1;
-					if (pos >= trkEnd) {
-						throw FormatError("MIDI truncated meta event type");
-					}
-					u8 metaType = bytes[pos];
-					pos += 1;
-					var (metaLen, afterLen) = MidiFile.decodeVlq(bytes, pos);
-					pos = afterLen;
-					if (metaLen < 0 || metaLen > trkEnd - pos) {
-						throw FormatError("MIDI meta event exceeds track bounds");
-					}
-					MemoryRange<u8>? payload = null;
-					if (metaLen > 0) {
-						MemoryRange<u8> buf = MemoryRange.allocate<u8>(metaLen);
-						buf.copyRange(0, bytes, pos, metaLen);
-						payload = buf;
-					}
-					pos += metaLen;
-					trk.events.push(MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), metaType, payload));
-					if (metaType == u8(MidiMetaType.EndOfTrack)) {
-						pos = trkEnd;
-						break;
-					}
-				} else if (lead == MIDI_SYSEX_START || lead == MIDI_SYSEX_END) {
-					runningStatus = 0;
-					pos += 1;
-					var (sysLen, afterLen) = MidiFile.decodeVlq(bytes, pos);
-					pos = afterLen;
-					if (sysLen < 0 || sysLen > trkEnd - pos) {
-						throw FormatError("MIDI SysEx event exceeds track bounds");
-					}
-					pos += sysLen;
-				} else {
-					u8 status = lead;
-					if ((lead & 0x80) != u8(0)) {
-						runningStatus = lead;
-						pos += 1;
-					} else if (runningStatus == u8(0)) {
-						throw FormatError("MIDI data byte without running status");
-					} else {
-						status = runningStatus;
-					}
-					MidiStatus? stKind = midiStatusFromByte(status);
-					if (stKind == null) {
-						throw FormatError("MIDI invalid channel status byte");
-					}
-					i64 dBytes = midiStatusDataBytes(stKind);
-					if (dBytes > trkEnd - pos) {
-						throw FormatError("MIDI truncated channel voice message");
-					}
-					u8 d1 = bytes[pos];
-					u8 d2 = dBytes == 2 ? bytes[pos + 1] : u8(0);
-					if ((d1 & 0x80) != u8(0) || (dBytes == 2 && (d2 & 0x80) != u8(0))) {
-						throw FormatError("MIDI channel data byte must be in [0, 127]");
-					}
-					pos += dBytes;
-					trk.events.push(MidiEvent(tick, status, d1, d2));
-				}
-			}
-			pos = trkEnd;
-			mf.tracks.push(trk);
+			file.tracks.push(MidiFile.readTrack(source.readBytes(i64(track.size))));
 		}
-		return mf;
+		return file;
+	}
+
+	private static MidiTrack readTrack(MemoryRange<u8> bytes) {
+		ByteReader source = ByteReader(bytes, "MIDI: a track ends inside an event");
+		MidiTrack track = MidiTrack();
+		i64 tick = 0;
+		// The status byte that the next channel message has when it leaves out its own, or 0.
+		u8 running = 0;
+		while (!source.isEOF) {
+			tick += MidiFile.decodeVlq(source);
+			u8 first = source.readU8();
+			if (first == MIDI_STATUS_META) {
+				running = 0;
+				u8 kind = source.readU8();
+				track.events.push(MidiEvent(tick, MIDI_STATUS_META, metaType = kind, metaData = source.readBytes(MidiFile.decodeVlq(source)).clone()));
+				if (kind == u8(MidiMetaType.EndOfTrack)) {
+					break;
+				}
+			} else if (first == MIDI_SYSEX_START || first == MIDI_SYSEX_END) {
+				running = 0;
+				source.skip(MidiFile.decodeVlq(source));
+			} else {
+				bool hasStatus = (first & 0x80) != 0;
+				if (!hasStatus && running == 0) {
+					throw FormatError("MIDI data byte without running status");
+				}
+				running = hasStatus ? first : running;
+				MidiStatus? kind = MidiStatus.of(running & 0xF0);
+				if (kind == null) {
+					throw FormatError("MIDI invalid channel status byte");
+				}
+				u8 data1 = hasStatus ? source.readU8() : first;
+				u8 data2 = midiStatusDataBytes(kind) == 2 ? source.readU8() : 0;
+				if (((data1 | data2) & 0x80) != 0) {
+					throw FormatError("MIDI channel data byte must be in [0, 127]");
+				}
+				track.events.push(MidiEvent(tick, running, data1, data2));
+			}
+		}
+		return track;
 	}
 
 	/// Builds a sorted tempo map across all tracks (defaulting to 120 BPM at tick 0).
 	public Vector<TempoEntry> buildTempoMap() {
-		Vector<MidiEvent> tempoEvents = Vector<MidiEvent>();
+		Vector<MidiEvent> tempoEvents = [];
 		for trk in self.tracks {
 			for ev in trk.events {
 				if (ev.isTempoEvent) {
@@ -453,26 +356,23 @@ public struct MidiFile {
 				}
 			}
 		}
-		tempoEvents.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
-		Vector<TempoEntry> map = Vector<TempoEntry>();
+		tempoEvents.sort();
 		i64 curTick = 0;
 		i64 curMpq = DEFAULT_TEMPO_MICROS;
 		f64 curSec = 0.0;
 		f64 ppq = f64(self.division);
-		if (tempoEvents.length == 0 || tempoEvents[0].tick > 0) {
-			map.push(TempoEntry(0, curMpq, 0.0));
-		}
+		Vector<TempoEntry> map = [TempoEntry(0, curMpq, 0.0)];
 		for ev in tempoEvents {
 			if (ev.tick > curTick) {
 				curSec += (f64(ev.tick - curTick) / ppq) * (f64(curMpq) / 1000000.0);
 				curTick = ev.tick;
 			}
 			curMpq = ev.tempoMicros;
-			if (map.length > 0 && map[map.length - 1].tick == curTick) {
-				map[map.length - 1] = TempoEntry(curTick, curMpq, curSec);
-			} else {
-				map.push(TempoEntry(curTick, curMpq, curSec));
+			// The last of several tempos at one tick counts.
+			if (map[map.length - 1].tick == curTick) {
+				map.pop();
 			}
+			map.push(TempoEntry(curTick, curMpq, curSec));
 		}
 		return map;
 	}

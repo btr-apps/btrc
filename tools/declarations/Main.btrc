@@ -56,7 +56,7 @@ void addFiles(Map<string, Declarations> files, JSONNode binding) {
 		}
 		Vector<string> sources = [];
 		for kind in ["sdk-header", "header"] {
-			sources.extend(texts(part[kind]).map((string name) => name + hashOf(name, binding["read"])));
+			sources.extend(texts(part[kind]).map((string name) => name + hashOf(name, binding["hashes"])));
 		}
 		string source = string.join(sources, " and ") + versionOf(texts(binding["libraries"]));
 		files[Path.join(binding["root"].text, part["declarations"].items[0].text)] = Declarations(f"# `btrc-build bind` wrote this file from {source}. Don't edit it.\n", fresh);
@@ -64,11 +64,11 @@ void addFiles(Map<string, Declarations> files, JSONNode binding) {
 }
 
 /// The hash of the header with this name, among the files that were read.
-string hashOf(string name, JSONNode read) {
+string hashOf(string name, JSONNode hashes) {
 	Regex framework = Regex.compile("\\.framework/(Versions/[A-Za-z0-9_]+/)?Headers/");
 	i64 least = I64_MAX;
 	string found = "";
-	for file in read.fields {
+	for file in hashes.fields {
 		i64 depth = file.key.split("/").length;
 		if (depth < least && ("/" + framework.replaceAll(file.key, "/")).endsWith(f"/{name}")) {
 			least = depth;

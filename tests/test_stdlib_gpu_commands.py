@@ -64,7 +64,7 @@ class Model {
 void main() {
 	i64 seed = 0;
 	while (seed < 20) {
-		SplitMix64 random = SplitMix64(u64(seed) + 1);
+		Random random = Random(u64(seed) + 1);
 		Model model = Model();
 		for (i64 serial = 1; serial <= 400; serial += 1) {
 			for (i32 i = 0; i < 12; i += 1) {

@@ -60,7 +60,7 @@ public class SampleRunner {
 		StringBuilder manifest = StringBuilder();
 		manifest.append("[package]\nname = \"DocSample\"\n\n[dependencies]\n");
 		for name in uses.keys() {
-			string at = File.realPath(uses.getOr(name, ""));
+			string at = File.realPath(uses[name] || "");
 			manifest.append(f"{JSON.stringify(JSONValue.Text(name))} = \{ path = {JSON.stringify(JSONValue.Text(at))} \}\n");
 		}
 		File.writeText(Path.join(self.folder, "btrc.toml"), manifest.toString());

@@ -1,4 +1,5 @@
-//! Glob: pure-btrc linear-time glob matching supporting `*`, `**`, `?`, `[a-z]`, `[!a-z]`, and escapes.
+//! Glob: whether a name fits a pattern such as `*.wav`. `matchPath` keeps `*` inside one folder and lets `**` go through all of
+//! them; for `match` a `/` is a character like the others.
 
 import Library.Core.String;
 import Library.Core.Vector;
