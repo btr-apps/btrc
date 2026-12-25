@@ -1,7 +1,6 @@
 //! The symbols of ELF, Mach-O and PE files for 64-bit systems (`BinarySymbols`), and which of them an address belongs to (`SymbolResolver`).
 
 import Library.Core.Bytes.{Bytes, Hex};
-import Library.Core.Text.UTF8;
 
 const u8 ELF_MAGIC_0 = 0x7F;
 const u8 ELF_CLASS_64 = 2;
@@ -201,7 +200,7 @@ struct BinaryPart {
 		}
 		const MemoryRange<u8> text = Bytes.beforeZero(self.bytes.sliceFrom(i64(offset)));
 		limit.take(text.length);
-		return UTF8.decodeLossy(text);
+		return string.fromSystemBytes(text);
 	}
 }
 
@@ -454,7 +453,7 @@ public class BinarySymbols {
 			CoffSymbol symbol = symbols.bytes.read<CoffSymbol>(at);
 			string name = "";
 			if (symbol.shortName != 0) {
-				name = UTF8.decodeLossy(Bytes.beforeZero(symbols.bytes.subrange(at, COFF_SHORT_NAME_BYTES)));
+				name = string.fromSystemBytes(Bytes.beforeZero(symbols.bytes.subrange(at, COFF_SHORT_NAME_BYTES)));
 			} else if (i64(symbol.nameAt) >= COFF_NAMES_SIZE_BYTES) {
 				name = names.textAt(u64(symbol.nameAt), limit);
 			}
