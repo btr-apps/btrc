@@ -533,9 +533,13 @@ public class CUJRunner {
 		string? tool = CUJRunner.inputTool(op);
 		if (tool != null) {
 			// The app checks them, so a field that this input doesn't have is an error.
-			Map<string, JSONValue> arguments = step.clone();
-			arguments.remove("op");
-			arguments.remove("dispatched");
+			Map<string, JSONValue> arguments = {};
+			for (i64 i = 0; i < step.length; i += 1) {
+				string name = step.keyAt(i);
+				if (name != "op" && name != "dispatched") {
+					arguments[name] = step.valueAt(i);
+				}
+			}
 			return CUJRunner.inputResult(client.call(tool, arguments), step);
 		} else if (op == "ping" || op == "telemetry" || op == "quit") {
 			return (client.call(op), true);
