@@ -291,8 +291,8 @@ class Soundness(Programs):
         @realtime void drop(Slot slot) { slot.loud = null; }
         void run(@realtime Function<void()> work) { work(); Console.print("ran"); }
         """
-        self.prints(["drop", "1", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
-                    "Console.print(1);", "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
+        self.prints(["drop", "returned", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
+                    'Console.print("returned");', "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
         for code in ("@ui void f(Slot slot) { drop(slot); }",
                      "@ui void f(@realtime Function<void()> work) { work(); }\n"
                      "void g(Slot slot) { f(() => { slot.loud = null; }); }"):
