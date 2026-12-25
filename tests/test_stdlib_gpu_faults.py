@@ -92,6 +92,18 @@ def find_lavapipe() -> str | None:
 
 def library_with_headless_surfaces(tmp: Path) -> Path:
     """A copy of `Library.GPU` that also binds the functions for a surface without a window."""
+    gpu = copy_gpu(tmp)
+    manifest = (gpu / "btrc.toml").read_text()
+    for found, instead in HEADLESS_MANIFEST:
+        assert manifest.count(found) == 1, found
+        manifest = manifest.replace(found, instead)
+    tables(gpu, manifest)
+    (gpu / "VulkanHeadless.btrc").write_text("//! VulkanHeadless: a surface without a window, for tests.\n\n" + HEADLESS_SRC)
+    return gpu
+
+
+def copy_gpu(tmp: Path) -> Path:
+    """A private GPU package with the rest of the standard library beside it."""
     stdlib = tmp / "stdlib"
     stdlib.mkdir()
     for package in STDLIB_GPU.parent.iterdir():
@@ -99,12 +111,6 @@ def library_with_headless_surfaces(tmp: Path) -> Path:
             (stdlib / package.name).symlink_to(package)
     gpu = stdlib / "GPU"
     shutil.copytree(STDLIB_GPU, gpu, ignore=shutil.ignore_patterns("build"))
-    manifest = (gpu / "btrc.toml").read_text()
-    for found, instead in HEADLESS_MANIFEST:
-        assert manifest.count(found) == 1, found
-        manifest = manifest.replace(found, instead)
-    tables(gpu, manifest)
-    (gpu / "VulkanHeadless.btrc").write_text("//! VulkanHeadless: a surface without a window, for tests.\n\n" + HEADLESS_SRC)
     return gpu
 
 

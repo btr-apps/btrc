@@ -7,22 +7,30 @@ From the repository root:
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import benchmark_gpu
-from test_stdlib_gpu_faults import find_lavapipe
+import test_stdlib_gpu_xplat as gpu_apps
+from test_stdlib_gpu_faults import copy_gpu, find_lavapipe
 from test_stdlib_gpu_rules import find_glslang
-from test_stdlib_gpu_xplat import STDLIB_GPU, find_vulkan_loader, run_gpu_app
 
-# The module has no imports, so the program can have it as a part of its own and reach what isn't exported.
-SETS_SRC = "import Library.Core.Math.Random;\n" + re.sub(r"^//!.*\n", "", (STDLIB_GPU / "BindingSets.btrc").read_text(), flags=re.MULTILINE)
+
+def run_bindings(name: str, source: str) -> list[str]:
+    """Run the check in Library.GPU, where it can use the private binding tables."""
+    with tempfile.TemporaryDirectory() as folder:
+        gpu = copy_gpu(Path(folder))
+        (gpu / "CheckBindings.btrc").write_text("import Library.GPU.BindingSets;\n" + source)
+        with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
+            return gpu_apps.run_gpu_app(name, "import Library.GPU.CheckBindings;\nvoid main() { checkBindings(); }\n")
+
 
 # A table against a model of the GPU. `written` has what is in each set, as the backend's descriptors would.
-MODEL_SRC = SETS_SRC + """
+MODEL_SRC = """import Library.Core.Math.Random;
+
 class Model {
 	GPUSetTable table = GPUSetTable(2);
 	Vector<i64> written = Vector<i64>();
@@ -62,7 +70,7 @@ class Model {
 	}
 }
 
-void main() {
+public void checkBindings() {
 	i64 seed = 0;
 	while (seed < 20) {
 		Random random = Random(u64(seed) + 1);
@@ -110,8 +118,8 @@ void main() {
 }
 """
 
-BINDS_SRC = SETS_SRC + """
-void main() {
+BINDS_SRC = """
+public void checkBindings() {
 	GPUStageBinds binds = GPUStageBinds();
 	Vector<u64> key = Vector<u64>();
 	Vector<i64> bindings = [0, 1, GPU_BIND_TEXTURES + 1];
@@ -137,11 +145,11 @@ void main() {
 	binds.bindPushed(1, 3, 64, 16);
 	binds.bound(7);
 	binds.bindPushed(1, 3, 128, 16);
-	Console.print(f"{binds.changed}, {binds.moved}, {binds.pushMemory(1)}, {binds.pushMemory(0)}");
+	Console.print(f"{binds.changed}, {binds.moved}, {binds.places[1].pushMemory}, {binds.places[0].pushMemory}");
 	binds.bindPushed(1, 3, 128, 32);
 	Console.print(f"{binds.changed}");
 	binds.bindBuffer(1, 8, 0);
-	Console.print(f"{binds.pushMemory(1)}");
+	Console.print(f"{binds.places[1].pushMemory}");
 }
 """
 
@@ -152,19 +160,19 @@ def options(calls: int, driver: Path | None) -> argparse.Namespace:
 
 class GpuCommandTests(unittest.TestCase):
     def test_sets_are_found_again_and_never_written_while_in_use(self):
-        self.assertEqual(run_gpu_app("Sets", MODEL_SRC), [
+        self.assertEqual(run_bindings("Sets", MODEL_SRC), [
             "equal frames: 100 sets, then 0 more",
             "new resources: 10100 written, 0 more sets after half of the frames, 0 mistakes",
         ])
 
     def test_a_stage_tells_a_new_resource_from_a_new_offset(self):
-        self.assertEqual(run_gpu_app("Binds", BINDS_SRC), [
+        self.assertEqual(run_bindings("Binds", BINDS_SRC), [
             "131075, 0, false", "0, 0", "0, 1", "7, 0, 0, 9", "512", "1, 1", "0, 2, 3, -1", "2", "-1",
         ])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_writes_no_set_twice_and_asks_once_for_a_barrier(self):
-        if find_vulkan_loader() is None or find_glslang() is None:
+        if gpu_apps.find_vulkan_loader() is None or find_glslang() is None:
             self.skipTest("found no Vulkan loader or no glslang")
         for driver in [None, *filter(None, [find_lavapipe()])]:
             with self.subTest(driver=driver), tempfile.TemporaryDirectory() as directory:
