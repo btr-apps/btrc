@@ -15,30 +15,19 @@ import Library.Audio.Devices.Linux.RawLinuxThreads;
 	}
 }
 
-/// The realtime priorities to ask for, highest first. Made before the thread starts, which only reads them.
-struct LinuxPriorities {
-	const Vector<LinuxPriority> levels = [];
-
-	LinuxPriorities() {
-		// The kernel's own threads that serve interrupts run at 50, and a user's right may end below ours.
-		Vector<i32> wanted = [45, 20, 5, 1];
-		for level in wanted {
-			LinuxPriority priority = LinuxPriority();
+/// Runs the calling thread before all ordinary ones, and returns whether the system allowed it. A user needs the right to:
+/// distributions give it to a group such as "audio" (`RLIMIT_RTPRIO`).
+@noThrow bool runBeforeOthers() {
+	try {
+		LinuxPriority priority = LinuxPriority();
+		// The highest first. The kernel's own threads that serve interrupts run at 50, and a user's right may end below ours.
+		Vector<i32> levels = [45, 20, 5, 1];
+		for level in levels {
 			priority.setLevel(level);
-			self.levels.push(priority);
-		}
-	}
-
-	/// Runs the calling thread before all ordinary ones, and returns whether the system allowed it. A user needs the right
-	/// to: distributions give it to a group such as "audio" (`RLIMIT_RTPRIO`).
-	@send @noThrow bool raise() {
-		try {
-			for priority in self.levels {
-				if (syscall(SYS_sched_setscheduler(), 0, SCHED_FIFO(), priority) == 0) {
-					return true;
-				}
+			if (syscall(SYS_sched_setscheduler(), 0, SCHED_FIFO(), priority) == 0) {
+				return true;
 			}
-		} catch (IError unavailable) {}
-		return false;
-	}
+		}
+	} catch (IError unavailable) {}
+	return false;
 }
