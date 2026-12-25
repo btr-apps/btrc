@@ -1,0 +1,289 @@
+//! KeyOrder: the keys of a list in their order, in blocks, so that a key that comes or goes moves only those beside it.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Vector;
+
+/// How many keys a block has room for.
+const i64 BLOCK_ROOM = 512;
+
+/// The keys of a list, each of them once.
+///
+/// A list of 100,000 keys has about 200 blocks. A key that comes in or goes moves at most the others of its block, and then the
+/// number of keys before each block is added up again. Many keys at once move all of them once, which leaves the blocks full.
+class KeyOrder<T> {
+	/// The keys of block number `b`, from `b * BLOCK_ROOM` on.
+	private Vector<Handle<T>> cells = [];
+	private Vector<i64> counts = [];
+	/// The blocks that have keys, in the order of the list, and how many keys are before each of them.
+	private Vector<i64> order = [];
+	private Vector<i64> firsts = [];
+	/// The place of each block in `order`, and the blocks without keys.
+	private Vector<i64> rankOf = [];
+	private Vector<i64> free = [];
+	/// The cell that has the key of each slot, or -1.
+	private Vector<i64> cellOf = [];
+	/// The place in `order` of the block that was read last. The next read is mostly in the same one.
+	private i64 near = 0;
+
+	i64 length { get; private set; } = 0;
+
+	KeyOrder() {}
+
+	Handle<T> at(i64 index) {
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
+		}
+		i64 rank = self.rankAt(index);
+		return self.cells[self.order[rank] * BLOCK_ROOM + index - self.firsts[rank]];
+	}
+
+	/// Where the key of `slot` is, or -1.
+	i64 placeOf(i64 slot) {
+		i64 cell = slot >= 0 && slot < self.cellOf.length ? self.cellOf[slot] : -1;
+		return cell < 0 ? -1 : self.firsts[self.rankOf[cell / BLOCK_ROOM]] + cell % BLOCK_ROOM;
+	}
+
+	/// Makes room for `added` more keys of the first `slots` slots. `put` needs no memory then, also after keys were taken out.
+	void reserve(i64 added, i64 slots) {
+		self.cellOf.resize(Math.max(self.cellOf.length, slots), -1);
+		i64 blocks = Math.max(self.order.length, KeyOrder.blocksFor<T>(self.length + added));
+		blocks += self.areMany(added) ? 1 : added;
+		if (blocks > self.counts.length) {
+			self.cells.reserve(blocks * BLOCK_ROOM);
+			self.counts.reserve(blocks);
+			self.order.reserve(blocks);
+			self.firsts.reserve(blocks);
+			self.rankOf.reserve(blocks);
+			self.free.reserve(blocks);
+			// Nothing fails from here on.
+			for (i64 block = blocks - 1; block >= self.counts.length; block -= 1) {
+				self.free.push(block);
+			}
+			self.cells.resize(blocks * BLOCK_ROOM, Handle<T>());
+			self.rankOf.resize(blocks, 0);
+			self.counts.resize(blocks, 0);
+		}
+	}
+
+	/// Puts each of `keys` in, so that it ends up at the place of the same number in `places`, which rise. One that is behind the
+	/// end goes to the end. `reserve` comes first.
+	void put(Vector<i64> places, Vector<Handle<T>> keys) {
+		if (self.areMany(keys.length) || self.free.length < keys.length) {
+			self.spread(places, keys);
+			return;
+		}
+		for (i64 i = 0; i < keys.length; i += 1) {
+			self.insert(Math.min(places[i], self.length), keys[i]);
+		}
+	}
+
+	/// Takes `keys` out, which are all in the list. It needs no memory.
+	void takeOut(Vector<Handle<T>> keys) {
+		if (!self.areMany(keys.length)) {
+			for key in keys {
+				self.remove(key.slot);
+			}
+			return;
+		}
+		for key in keys {
+			self.cellOf[key.slot] = -1;
+		}
+		self.closeGaps();
+	}
+
+	private static i64 blocksFor(i64 keys) {
+		return (keys + BLOCK_ROOM - 1) / BLOCK_ROOM;
+	}
+
+	/// Whether it's less work to move all keys once than to put `count` of them in or take them out one by one.
+	private bool areMany(i64 count) {
+		return count * (Math.min(BLOCK_ROOM, self.length) + self.order.length) > self.length + count;
+	}
+
+	private i64 takeFree() {
+		i64? block = self.free.pop();
+		if (block == null) {
+			throw StateError("KeyOrder.reserve comes before put");
+		}
+		return block;
+	}
+
+	/// The place in `order` of the block that has the key at `index`.
+	private i64 rankAt(i64 index) {
+		i64 last = self.order.length - 1;
+		i64 rank = self.near;
+		for (i64 tried = 0; tried < 2 && rank <= last && self.firsts[rank] <= index; tried += 1) {
+			if (rank == last || index < self.firsts[rank + 1]) {
+				self.near = rank;
+				return rank;
+			}
+			rank += 1;
+		}
+		i64 low = 0;
+		i64 high = last;
+		while (low < high) {
+			i64 middle = (low + high + 1) / 2;
+			if (self.firsts[middle] <= index) {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
+		}
+		self.near = low;
+		return low;
+	}
+
+	/// Notes the places of the blocks from number `rank` in the order on, after the number of keys in one has changed.
+	private void addUp(i64 rank) {
+		self.firsts.resize(self.order.length, 0);
+		i64 first = rank == 0 ? 0 : self.firsts[rank - 1] + self.counts[self.order[rank - 1]];
+		for (i64 at = rank; at < self.order.length; at += 1) {
+			i64 block = self.order[at];
+			self.firsts[at] = first;
+			self.rankOf[block] = at;
+			first += self.counts[block];
+		}
+	}
+
+	private void write(i64 cell, Handle<T> key) {
+		self.cells[cell] = key;
+		self.cellOf[key.slot] = cell;
+	}
+
+	private void insert(i64 index, Handle<T> key) {
+		if (self.order.isEmpty) {
+			self.order.push(self.takeFree());
+			self.addUp(0);
+		}
+		i64 rank = index == self.length ? self.order.length - 1 : self.rankAt(index);
+		i64 block = self.order[rank];
+		i64 at = index - self.firsts[rank];
+		if (self.counts[block] == BLOCK_ROOM) {
+			// At an end of a full block a new one begins, since more keys may come there. Elsewhere half of the keys go to the new one.
+			i64 kept = at == 0 || at == BLOCK_ROOM ? at : BLOCK_ROOM / 2;
+			i64 other = self.takeFree();
+			self.order.insert(rank + 1, other);
+			for (i64 i = kept; i < BLOCK_ROOM; i += 1) {
+				self.write(other * BLOCK_ROOM + i - kept, self.cells[block * BLOCK_ROOM + i]);
+			}
+			self.counts[block] = kept;
+			self.counts[other] = BLOCK_ROOM - kept;
+			if (at > kept || kept == BLOCK_ROOM) {
+				block = other;
+				at -= kept;
+			}
+		}
+		i64 start = block * BLOCK_ROOM;
+		for (i64 i = self.counts[block]; i > at; i -= 1) {
+			self.write(start + i, self.cells[start + i - 1]);
+		}
+		self.write(start + at, key);
+		self.counts[block] += 1;
+		self.length += 1;
+		self.addUp(rank);
+	}
+
+	private void remove(i64 slot) {
+		i64 cell = self.cellOf[slot];
+		i64 block = cell / BLOCK_ROOM;
+		i64 rank = self.rankOf[block];
+		i64 count = self.counts[block] - 1;
+		for (i64 i = cell; i < block * BLOCK_ROOM + count; i += 1) {
+			self.write(i, self.cells[i + 1]);
+		}
+		self.cellOf[slot] = -1;
+		self.counts[block] = count;
+		self.length -= 1;
+		// Small neighbours become one block, so there are never many of them.
+		if (count == 0) {
+			self.drop(rank);
+		} else if (!self.join(rank) && rank > 0) {
+			self.join(rank - 1);
+		}
+		self.addUp(Math.max(0, rank - 1));
+	}
+
+	/// Moves the keys of the block after number `rank` into that one, if the two have at most half a block together.
+	private bool join(i64 rank) {
+		if (rank + 1 >= self.order.length) {
+			return false;
+		}
+		i64 block = self.order[rank];
+		i64 next = self.order[rank + 1];
+		i64 count = self.counts[block];
+		if (count + self.counts[next] > BLOCK_ROOM / 2) {
+			return false;
+		}
+		for (i64 i = 0; i < self.counts[next]; i += 1) {
+			self.write(block * BLOCK_ROOM + count + i, self.cells[next * BLOCK_ROOM + i]);
+		}
+		self.counts[block] += self.counts[next];
+		self.drop(rank + 1);
+		return true;
+	}
+
+	/// Takes the block at number `rank` out of the order.
+	private void drop(i64 rank) {
+		i64 block = self.order.removeAt(rank);
+		self.counts[block] = 0;
+		self.free.push(block);
+	}
+
+	/// Moves the keys together that `cellOf` still knows. All blocks but the last one are full then.
+	private void closeGaps() {
+		i64 kept = 0;
+		for (i64 rank = 0; rank < self.order.length; rank += 1) {
+			i64 start = self.order[rank] * BLOCK_ROOM;
+			i64 end = start + self.counts[self.order[rank]];
+			for (i64 cell = start; cell < end; cell += 1) {
+				Handle<T> key = self.cells[cell];
+				if (self.cellOf[key.slot] >= 0) {
+					self.write(self.cellAt(kept), key);
+					kept += 1;
+				}
+			}
+		}
+		self.fill(kept);
+	}
+
+	/// The cell of the key at `place` while all blocks before it are full.
+	private i64 cellAt(i64 place) {
+		return self.order[place / BLOCK_ROOM] * BLOCK_ROOM + place % BLOCK_ROOM;
+	}
+
+	/// Notes that there are `length` keys, in full blocks but for the last one.
+	private void fill(i64 length) {
+		while (self.order.length > KeyOrder.blocksFor<T>(length)) {
+			self.drop(self.order.length - 1);
+		}
+		for (i64 rank = 0; rank < self.order.length; rank += 1) {
+			self.counts[self.order[rank]] = Math.min(BLOCK_ROOM, length - rank * BLOCK_ROOM);
+		}
+		self.length = length;
+		self.addUp(0);
+	}
+
+	/// Puts many keys in. Each key that is there moves at most twice.
+	private void spread(Vector<i64> places, Vector<Handle<T>> keys) {
+		self.closeGaps();
+		i64 old = self.length;
+		i64 left = keys.length;
+		i64 length = old + left;
+		while (self.order.length < KeyOrder.blocksFor<T>(length)) {
+			self.order.push(self.takeFree());
+		}
+		// From the last one on, so that no key is written over before it has moved.
+		for (i64 place = length - 1; left > 0; place -= 1) {
+			if (old == 0 || places[left - 1] >= place) {
+				left -= 1;
+				self.write(self.cellAt(place), keys[left]);
+			} else {
+				old -= 1;
+				self.write(self.cellAt(place), self.cells[self.cellAt(old)]);
+			}
+		}
+		self.fill(length);
+	}
+}

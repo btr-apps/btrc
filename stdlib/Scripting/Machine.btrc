@@ -741,13 +741,16 @@ class ScriptMachine {
 			self.raise(error.text);
 		}
 		self.operations.finish();
+		// The last return has no next block for the instruction limit to guard, and nothing keeps its value from a collection.
+		if (self.isDone) {
+			return;
+		}
+		// What the instruction made is in a register now, so a collection keeps it.
+		self.usage.makeRoomForAdded();
 		if (self.changes.newEntries >= self.usage.entriesAt) {
 			self.usage.makeRoomForEntries();
 		}
-		// The last return has no next block for the instruction limit to guard.
-		if (!self.isDone) {
-			self.goOn();
-		}
+		self.goOn();
 	}
 
 	/// Goes to the innermost error handler of this run with the text of an error, or throws it to the host.

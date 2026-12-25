@@ -192,7 +192,7 @@ JSONValue diff(CommandArguments args) {
 	bool tooFew = args.has("minChanged") && changed < args.integer("minChanged");
 	bool tooMany = args.has("maxChanged") && changed > args.integer("maxChanged");
 	if (tooFew || tooMany) {
-		Console.print(result.toJSON());
+		Console.print(JSON.stringify(result.toJSONValue(), sortKeys = true));
 		throw StateError(tooFew ? f"diff assertion failed: changedPixels {changed} < min-changed {args.integer("minChanged")}" : f"diff assertion failed: changedPixels {changed} > max-changed {args.integer("maxChanged")}");
 	}
 	return result.toJSONValue();
@@ -319,11 +319,11 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CUJScript? script
 					result = answers;
 					passed = all;
 				} else {
-					Map<string, JSONValue> info = {"ping": client.ping(), "inspect": client.inspect()};
+					Map<string, JSONValue> info = {"ping": client.call("ping"), "inspect": client.call("inspect")};
 					result = JSONValue.Object(info);
 				}
 				try {
-					client.quit();
+					client.call("quit");
 				} catch (IError ignored) {}
 			} finally {
 				client.close();

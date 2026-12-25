@@ -194,7 +194,7 @@ void show(Vector<QAViolation> found) {
 void main() {
 	QABudget budget = QABudget(120.0);
 	show(budget.evaluate(null, null, null, 0));
-	show(budget.withMaxFrameAllocs(null).withMaxRSSBytes(0).evaluate(1000000, null, null, 0));
+	show(QABudget(120.0, maxFrameAllocs = null, maxRSSBytes = 0).evaluate(1000000, null, null, 0));
 	show(budget.evaluate(1000000, 3, 1000, 0));
 	show(budget.evaluate(1000000, 0, 1000, 0));
 }
@@ -289,10 +289,9 @@ void main() {
     def test_a_suite_holds_its_own_steps_to_its_budget(self):
         self.assertEqual([line.split(":")[0] for line in self.lines(self.SUITE + """
 void main() {
-	QABudget timed = QABudget(120.0).withMaxFrameAllocs(null);
-	show(suite(App(), 30, timed).verifyFullCoverage());
-	show(suite(App(), 30, timed.withMaxFrameAllocs(0).withMaxHitches(9)).verifyFullCoverage());
-	QASuite recorded = suite(App(), 30, timed.withMaxFrameAllocs(0));
+	show(suite(App(), 30, QABudget(120.0, maxFrameAllocs = null)).verifyFullCoverage());
+	show(suite(App(), 30, QABudget(120.0, maxHitches = 9)).verifyFullCoverage());
+	QASuite recorded = suite(App(), 30, QABudget(120.0));
 	recorded.recordFrameSample(1000000, 0);
 	show(recorded.verifyFullCoverage());
 }
@@ -446,6 +445,7 @@ void main() {
 
     def test_nothing_is_timed_on_a_target_whose_clock_reads_0(self):
         package = self.package("Program", {"Program.btrc": self.SUITE.replace("import Library.Testing.QASuite;", """import Library.Testing.QASuite;
+import Library.Core.Data.JSON;
 import Library.Testing.TestRunner;
 import Library.Testing.UIWatchdog;""") + """
 void main() {
@@ -455,7 +455,7 @@ void main() {
 	try {
 		dog.beat(0);
 		dog.beat(1);
-		Console.print(f"{dog.isMeasuring} {dog.toJSON().contains("not measured")}");
+		Console.print(f"{dog.isMeasuring} {JSON.stringify(dog.toJSONValue()).contains("not measured")}");
 	} finally {
 		dog.close();
 	}

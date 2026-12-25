@@ -392,7 +392,7 @@ void test() {
     def test_a_search_that_costs_more_than_a_call_may_use_goes_on_in_the_next_one(self):
         lines = self.program("""
 ScriptPermissions limits(i64 instructions, i64 items) {
-	ScriptPermissions permissions = ScriptPermissions.standard();
+	ScriptPermissions permissions = ScriptPermissions();
 	permissions.maxInstructions = instructions;
 	permissions.maxMemoryItems = items;
 	return permissions;
@@ -447,6 +447,30 @@ void test() {
 }
 """)
         self.assertEqual(lines, ["all 1500 calls", "all 100 calls", "goes on"])
+
+    def test_a_text_for_another_engine_stays_while_the_next_one_comes(self):
+        lines = self.program("""
+void test() {
+	// There is room for the two texts of one call, but not for those of two.
+	ScriptEngine there = engineOf(100);
+	there.eval("fn sizes(a, b) { return len(a) * 10000 + len(b); }");
+	ScriptEngine here = engineOf(100000);
+	here.setGlobal("sizes", there.getGlobal("sizes") || ScriptValue.ofNull());
+	here.eval("fn text(n) { let s = \\"0123456789abcdef\\"; for (let i = 0; i < n; i += 1) { s = s + s; } return s; } let small = text(5); let large = text(8);");
+	Console.print(attempt(here, "let wrong = 0; for (let i = 0; i < 50; i += 1) { if (sizes(small, large) != 5124096) { wrong += 1; } } wrong"));
+	Console.print(there.memoryItemsUsed <= 100);
+
+	// Reading a list of another engine again and again stays in the limit too, and a text that is longer than the limit stops the script.
+	ScriptEngine list = engineOf(100000);
+	ScriptValue texts = list.eval("let all = []; for (let i = 0; i < 40; i += 1) { let s = \\"0123456789abcdef\\"; for (let k = 0; k < 6; k += 1) { s = s + s; } push(all, s + i); } all");
+	there.setGlobal("texts", texts);
+	Console.print(attempt(there, "let sum = 0; for (let i = 0; i < 400; i += 1) { sum += len(texts[i % 40]); } sum"));
+	Console.print(there.memoryItemsUsed <= 100);
+	there.setGlobal("box", here.eval("[large + large]"));
+	Console.print(attempt(there, "box[0]"));
+}
+""")
+        self.assertEqual(lines, ["0", "true", "410300", "true", "limit: memory item budget exceeded (100)"])
 
     def test_a_clock_may_change_a_list_or_call_the_engine_during_a_search(self):
         lines = self.program("""

@@ -79,6 +79,7 @@ symbols = [
 	"NSApplication.sharedApplication", "NSApplication.mainWindow", "NSApplication.isRunning", "NSApplication.activationPolicy",
 	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.setMainMenu:",
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
+	"NSApplication.sendAction:to:from:",
 	"NSWindow.windowWithContentViewController:", "NSWindow.setTitle:", "NSWindow.setContentSize:",
 	"NSWindow.makeKeyAndOrderFront:",
 	"NSWindow.orderBack:", "NSWindow.orderOut:", "NSWindow.close", "NSWindow.displayIfNeeded", "NSWindow.backingScaleFactor",
@@ -119,9 +120,9 @@ symbols = [
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
 	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
-	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.update", "NSMenu.setDelegate:", "NSMenu.performActionForItemAtIndex:",
+	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.update", "NSMenu.setDelegate:",
 	"NSMenuItem.alloc", "NSMenuItem.initWithTitle:action:keyEquivalent:", "NSMenuItem.separatorItem",
-	"NSMenuItem.isSeparatorItem", "NSMenuItem.setTarget:", "NSMenuItem.setAction:",
+	"NSMenuItem.isSeparatorItem", "NSMenuItem.isEnabled", "NSMenuItem.setTarget:", "NSMenuItem.setAction:",
 	"NSMenuItem.setState:", "NSMenuItem.setSubmenu:", "NSMenuItem.setKeyEquivalentModifierMask:",
 	"NSOpenPanel.openPanel", "NSOpenPanel.setCanChooseFiles:", "NSOpenPanel.canChooseFiles",
 	"NSOpenPanel.setCanChooseDirectories:", "NSOpenPanel.canChooseDirectories",
@@ -144,6 +145,7 @@ NSView = { types = [
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 NSString = { types = ["NSString"] }
+NSMenuItem = { types = ["NSMenuItem"] }
 NSURL = { types = ["NSURL"] }
 NSData = { types = ["NSData", "CFDataRef"] }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
@@ -157,6 +159,7 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSControl.setTarget:" = { parameters = { target = "nullable_handle:UIActionTarget" } }
 "NSControl.sendAction:to:" = { parameters = { target = "nullable_handle:UIActionTarget" } }
 "NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UIMenuItemTarget" } }
+"NSApplication.sendAction:to:from:" = { parameters = { target = "nullable_handle:UIMenuItemTarget", sender = "nullable_handle:NSMenuItem" } }
 "NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }

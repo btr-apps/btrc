@@ -82,8 +82,7 @@ class Arrival {
 				decoder.add(read(decoder.room()));
 				string? text = Arrival.nextOf(decoder, from);
 				while (text != null) {
-					string known = text;
-					arrivals.push(Arrival(from, known));
+					arrivals.push(Arrival(from, text));
 					text = Arrival.nextOf(decoder, from);
 				}
 			}

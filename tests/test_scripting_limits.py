@@ -32,7 +32,7 @@ string attempt(ScriptEngine engine, string source) {
 
 /// Default permissions with every host function in `granted`.
 ScriptPermissions granting(Vector<string> granted) {
-	ScriptPermissions permissions = ScriptPermissions.standard();
+	ScriptPermissions permissions = ScriptPermissions();
 	for name in granted {
 		permissions.grant(name);
 	}
@@ -168,7 +168,7 @@ string slow() {
 }
 
 ScriptPermissions large() {
-	ScriptPermissions permissions = ScriptPermissions.standard();
+	ScriptPermissions permissions = ScriptPermissions();
 	permissions.maxInstructions = 1000000000000;
 	permissions.maxMemoryItems = 1000000000;
 	return permissions;
@@ -229,7 +229,7 @@ void main() {
         lines = self.program("""
 /// Stops with the 50th look at the clock, which takes a millisecond, or is cancelled with the 20th.
 ScriptEngine watched(bool cancels) {
-	ScriptPermissions permissions = ScriptPermissions.standard();
+	ScriptPermissions permissions = ScriptPermissions();
 	permissions.maxInstructions = 1000000000000;
 	Vector<ScriptCanceller> cancellers = [];
 	Vector<i64> looks = [0];
@@ -339,7 +339,7 @@ void main() {
         lines = self.program("""
 void main() {
 	Vector<string> ran = [];
-	for policy in [ScriptPermissions.standard(), ScriptPermissions.strict(1000, 8, 100), ScriptPermissions.readOnly(), granting(["files.write"]), granting(["read"])] {
+	for policy in [ScriptPermissions(), ScriptPermissions.strict(1000, 8, 100), ScriptPermissions.readOnly(), granting(["files.write"]), granting(["read"])] {
 		ScriptEngine engine = ScriptEngine(policy);
 		engine.registerHostFunction("deleteFile", (args) => { ran.push("deleted"); return ScriptValue.ofText("ran"); }, "files.write");
 		engine.registerHostFunction("read", (args) => ScriptValue.ofText("read it"));

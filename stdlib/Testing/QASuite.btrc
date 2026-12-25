@@ -34,21 +34,6 @@ public struct QABudget {
 		self.maxHitches = maxHitches;
 	}
 
-	/// Returns a copy with an updated per-frame allocation limit (`null` stops asking about allocations).
-	public QABudget withMaxFrameAllocs(i64? limit) {
-		return QABudget(self.displayRefreshHz, limit, self.maxRSSBytes, self.maxHitches);
-	}
-
-	/// Returns a copy with an updated peak RSS byte cap (`0` disables the RSS cap).
-	public QABudget withMaxRSSBytes(i64 limitBytes) {
-		return QABudget(self.displayRefreshHz, self.maxFrameAllocs, limitBytes, self.maxHitches);
-	}
-
-	/// Returns a copy with an updated maximum allowed hitch count.
-	public QABudget withMaxHitches(i64 limit) {
-		return QABudget(self.displayRefreshHz, self.maxFrameAllocs, self.maxRSSBytes, limit);
-	}
-
 	/// Evaluates observed metrics against this budget, returning any violations. A metric that is `null` wasn't
 	/// measured, which is a violation of every limit that asks for it.
 	public Vector<QAViolation> evaluate(i64? frameNanos, i64? maxObservedAllocs, i64? peakRSSBytes, i64 hitchCount) {
@@ -105,11 +90,6 @@ public struct QAViolation {
 			fields["edge"] = JSONValue.Text(self.edgeName);
 		}
 		return JSONValue.Object(fields);
-	}
-
-	/// Serializes this violation to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -207,11 +187,6 @@ public struct QACoverageReport {
 			"unreachable_edges": JSONValue.Array(self.edgesOutOfReach.map((key) => JSONValue.Text(key))),
 			"violations": JSONValue.Array(self.found.map((violation) => violation.toJSONValue())),
 		});
-	}
-
-	/// Serializes this report to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 

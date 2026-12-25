@@ -47,7 +47,7 @@ public class Outline<T> implements IItems<T> {
 		made.next.resize(count, -1);
 		made.parent.resize(count, -1);
 		for (i64 i = 0; i < count; i += 1) {
-			i64 number = numberOf(nodes.items[i]);
+			i64 number = numberOf(nodes.itemAt(i));
 			if (number >= 0 && !placeOf.has(number)) {
 				placeOf[number] = i;
 			}
@@ -55,10 +55,10 @@ public class Outline<T> implements IItems<T> {
 		// From the last one, so that the children of a node are in the order of the list.
 		for (i64 i = count - 1; i >= 0; i -= 1) {
 			// A second node with the same number, or one without any, isn't in the tree.
-			if ((placeOf[numberOf(nodes.items[i])] || -1) != i) {
+			if ((placeOf[numberOf(nodes.itemAt(i))] || -1) != i) {
 				continue;
 			}
-			i64 parent = placeOf[parentOf(nodes.items[i])] || -1;
+			i64 parent = placeOf[parentOf(nodes.itemAt(i))] || -1;
 			made.parent[i] = parent;
 			if (parent >= 0) {
 				made.next[i] = made.firstChild[parent];
@@ -82,7 +82,7 @@ public class Outline<T> implements IItems<T> {
 			made.rowOf[at] = made.places.length;
 			made.places.push(at);
 			made.depths.push(depth);
-			if (tree.firstChild[at] >= 0 && opened.holds(nodes.keys[at].bits)) {
+			if (tree.firstChild[at] >= 0 && opened.holds(nodes.keyAt(at).bits)) {
 				at = tree.firstChild[at];
 				depth += 1;
 				continue;

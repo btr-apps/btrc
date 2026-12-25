@@ -156,6 +156,17 @@ class EngineUsage {
 		self.items += count;
 	}
 
+	/// Counts memory without a collection, for a value that comes from another engine while nothing keeps the ones before it.
+	/// `makeRoomForAdded`, or the next `take`, sees whether there is room for it.
+	@inline @noThrow void add(i64 count) {
+		self.items += count;
+	}
+
+	/// Collects if `add` has counted more than there was room for, and stops the script if it's still too much.
+	@inline void makeRoomForAdded() {
+		self.take(0);
+	}
+
 	@inline @noThrow void giveBack(i64 count) {
 		self.items -= count;
 	}

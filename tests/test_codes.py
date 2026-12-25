@@ -57,7 +57,7 @@ class TestCodes(unittest.TestCase):
         checks += [(f"{v} metadata", f"GGUFValueType.of(u32(GGUFValueType.{v})) == GGUFValueType.{v}")
                    for v in gguf]
         checks += [(f"{v} number", f"QAPhase.of(i32(QAPhase.{v})) == QAPhase.{v}") for v in phases]
-        checks += [(f"{v} name", f"qaPhaseFromName(qaPhaseName(QAPhase.{v})) == QAPhase.{v}") for v in phases]
+        checks += [(f"{v} name", f'qaPhaseName(QAPhase.{v}) == "{v.lower()}"') for v in phases]
         body = "".join(f'\tConsole.print(f"{what} {{{test}}}");\n' for what, test in checks)
         lines = self._run(["Library.Core", "Library.System", "Library.ML", "Library.Testing"],
                           "import Library.ML.DType;\nimport Library.ML.GGUF;\nimport Library.Testing.QATables;\n\n"

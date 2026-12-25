@@ -17,9 +17,9 @@ import Library.Scripting.{Bytecode, Canceller, Compiler, Error, Heap, Machine, N
 public class ScriptEngine {
 	private ScriptMachine machine;
 
-	/// Takes a copy of `permissions`, or those of `ScriptPermissions.standard()`.
+	/// Takes a copy of `permissions`, or those of `ScriptPermissions()`.
 	public ScriptEngine(ScriptPermissions? permissions = null) {
-		ScriptPermissions own = permissions?.clone() || ScriptPermissions.standard();
+		ScriptPermissions own = permissions?.clone() || ScriptPermissions();
 		own.requireValid();
 		self.machine = ScriptMachine(own);
 	}
@@ -80,7 +80,8 @@ public class ScriptEngine {
 		return self.runCompiled(self.compile(source));
 	}
 
-	/// Checks a `CompiledScript` and runs it from its start. What happens to `script` meanwhile changes nothing.
+	/// Checks a `CompiledScript` and runs it from its start. What happens to `script` meanwhile changes nothing. Each run checks
+	/// and translates all of `script` again: for work that is done often, run it once and `call` its functions.
 	public ScriptValue run(CompiledScript script) {
 		self.begin();
 		return self.runCompiled(script);
