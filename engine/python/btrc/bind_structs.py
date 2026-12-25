@@ -11,6 +11,7 @@ from functools import partial
 from math import prod
 
 from .bind_checks import in_c
+from .bind_com import find_method
 from .bind_report import check_bind, zero_literal
 from .bind_rules import enum_scalar, fields_of, format_c_abi, resolve_alias, safe_ident
 from .bind_valrec import buffer_elem
@@ -70,6 +71,9 @@ class Structs:
         self.cls, self.conv, self.unit = cls, cls.conv, cls.unit
         self.made: dict[str, dict | None] = {}
         self.classes: dict[str, RawTypeRef] = {}
+        # a struct that the manifest names as the object behind a pointer is one, also if it has only numbers
+        self.objects = {said.partition(":")[2] for each in cls.overrides.values()
+                        for said in each.get("parameters", {}).values() if "handle:" in said}
 
     def _leaf(self, ref: RawTypeRef) -> RawTypeRef:
         return resolve_alias(ref, self.unit, self.conv, lambda _raw, _tag="": False)
@@ -92,7 +96,7 @@ class Structs:
         if c_type not in self.made:
             self.made[c_type] = None
             fields = [self._field(each) for each in known.fields]
-            if known.kind == "aggregate" and all(fields):
+            if known.kind == "aggregate" and all(fields) and ref.base not in self.objects:
                 del self.made[c_type]  # a struct comes after those that it has as fields
                 self.made[c_type] = {"name": safe_ident(ref.base, self.cls.reserved), "c-type": c_type,
                                      "by-value": True, "whole": True, "fields": fields}
@@ -144,11 +148,16 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
     without those that the module has in another way."""
     found, others = Structs(cls), []
     for name in symbols:
-        fn = cls.unit.functions.get(name)
+        said = cls.overrides.get(name, {})
+        of = said.get("of", name)
+        fn = find_method(cls, of, True) or cls.unit.functions.get(of) or (
+            None if found.names(name) or of in cls.unit.consts else find_method(cls, of))
         if fn is not None:
-            found.of_function(fn, (cls.overrides.get(name) or cls.overrides.get(fn.name) or {}).get("parameters", {}))
+            found.of_function(fn, said.get("parameters", {}))
         if fn is not None or not found.names(name):
             others.append(name)
+    for name in sorted(found.objects):
+        found.names(name)
     return found.entries(), others
 
 
