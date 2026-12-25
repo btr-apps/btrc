@@ -111,11 +111,14 @@ class CReader(Grammar):
         if table.get(name) != what:
             self.stated.append(f"{tag} {name}" if tag else name)
             table[name] = what
-        if table is self.unit.types:  # a cast to it is one to the number that it stands for
-            base = what.target.raw if what.kind == "type_alias" else ""
+        if table is self.unit.types:  # a cast to it is one to the number that it stands for, if it is one
+            base = what.target.raw if what.kind == "type_alias" else what.underlying
             if base in self.cast_ranges:
                 self.cast_ranges[name] = self.cast_ranges[base]
                 self.cast_words.add(name)
+            elif base not in self.cast_words:
+                self.cast_ranges.pop(name, None)
+                self.cast_words.discard(name)
 
     def _name_type(self, base: Base, each: Named) -> None:
         types, made = self.unit.types, base.made
@@ -127,8 +130,7 @@ class CReader(Grammar):
             if base.words[0].startswith(ANON_TAG):
                 base.words, base.tag = [each.name], ""
             return
-        known = types.get(each.name)
-        if known is None or known.kind != "type_alias":
+        if (known := types.get(each.name)) is None:
             known = RawType(each.name, "callable_sig" if any(part[0] == "(" for part in each.shape) else "type_alias",
                             target=self.type_of(base, each))
         self.know(types, each.name, replace(known, header=self.header))  # a second one is the same type

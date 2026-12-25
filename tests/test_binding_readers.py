@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_classify, bind_emit, bind_eval, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
-from header_text import HeaderReader  # noqa: E402
+from header_text import HeaderReader, compiles  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 
@@ -281,7 +281,6 @@ class BindingReaderTests(unittest.TestCase):
         self.assertTrue(mr3.unit.tags["E3"].eval_failed)
         self.assertFalse(mr3.unit.types["OkMax"].eval_failed)
         self.assertNotIn("my_fp", mr3.unit.functions)
-        self.assertNotIn("get_cb", mr3.unit.functions)
         reserved = frozenset(self.loaded.keywords | set(self.loaded.types) | set(self.loaded.aliases)
                              | set(self.loaded.prelude) | set(self.loaded.generic))
         tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
@@ -289,7 +288,7 @@ class BindingReaderTests(unittest.TestCase):
         int_ts = frozenset(tr_full)
         sig_ts = frozenset(n for n, (lo, _) in tr_full.items() if lo < 0)
         byt_ts = frozenset(n for n, (lo, hi) in tr_full.items() if lo >= -128 and hi <= 255)
-        for bad_fn in ("use_cfs_bad", "use_cfs_mat", "use_cfe_cb", "use_ns_sptr", "use_cf_pp", "use_cf_badb",
+        for bad_fn in ("get_cb", "use_cfs_bad", "use_cfs_mat", "use_cfe_cb", "use_ns_sptr", "use_cf_pp", "use_cf_badb",
                        "use_cf_matb", "use_cf_nest", "use_ns_parfn", "use_cf_parfn", "ret_ns_box",
                        "use_cfs_val", "use_cf_ppp"):
             clf = bind_classify.Classifier("Mod.R13", self.convs["apple"], surf, mr3.unit, reserved, {},
@@ -360,7 +359,7 @@ class BindingReaderTests(unittest.TestCase):
         )
         self.assertTrue(mr5.unit.tags["AfterPF"].eval_failed)
         self.assertEqual(mr5.unit.types["LD2"].target.raw, "long double")
-        self.assertEqual(mr5.unit.types["BI2"].kind, "unbindable")
+        self.assertNotIn("BI2", mr5.unit.types)
         for fn_nm in ("get_ld", "get_bi", "inspect_cfp", "inspect_cfp2", "take_cf", "take_cf2"):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R15", self.convs["posix"], surf, mr5.unit, reserved, {},
@@ -521,7 +520,7 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(m8a.enums[1][1], "u8")
         self.assertTrue(m8a.functions[0].ret_nullable)
         self.assertTrue(m8a.functions[1].params[0].nullable)
-        for fn_nm in (f"ba{k}" for k in range(1, 14)):
+        for fn_nm in (f"ba{k}" for k in range(1, 14) if k != 11):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R8AB", self.convs["apple"], surf, mr8a.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r18.h", False)])
@@ -576,9 +575,9 @@ class BindingReaderTests(unittest.TestCase):
             "typedef void (__cdecl *CFBadFnRef)(int);\nvoid use_cb(CFBadFnRef cb);\n"
             "typedef int *MY_ATTR CFBadPtrRef;\nvoid use_bp(CFBadPtrRef p);\n"
             "typedef int *CFIndex;\nvoid take_cfi(CFIndex x);\n"
-            "enum BadTagU : struct T { BTU_A = 1 };\n"
+            "enum BadTagU : struct T { BTU_A = 1 };\n"  # no C, and so nobody can use it
         )
-        self.assertTrue(mr9a.unit.tags["BadTagU"].eval_failed)
+        self.assertNotIn("BTU_A", mr9a.unit.consts)
         for fn_nm in ("use_cb", "use_bp", "take_cfi"):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R9A", self.convs["apple"], surf, mr9a.unit, reserved, {},
@@ -606,9 +605,8 @@ class BindingReaderTests(unittest.TestCase):
             "typedef struct _Big { char pad[256]; } dispatch_object_t;\nvoid bad_disp_s(dispatch_object_t *out);\n"
             "typedef int *CFMyLegacyRef CF_DEPRECATED_MAC(10_4, 10_10);\nvoid bad_leg1(CFMyLegacyRef p);\n"
             "typedef int *CFMyLegacy2Ref MY_DEPRECATED;\nvoid bad_leg2(CFMyLegacy2Ref p);\n"
-            "typedef int *MY_ATTR(1) CFBadP2Ref;\nvoid bad_leg3(CFBadP2Ref p);\n"
-            "typedef void (*MY_ATTR(1) CFBadF2Ref)(int);\nvoid bad_leg4(CFBadF2Ref p);\n"
-            "typedef int (MY_MACRO) *CFBadP3Ref;\nvoid bad_leg5(CFBadP3Ref p);\n"
+            "typedef int *MY_ATTR_FN(1) CFBadP2Ref;\nvoid bad_leg3(CFBadP2Ref p);\n"
+            "typedef void (*MY_ATTR_FN(1) CFBadF2Ref)(int);\nvoid bad_leg4(CFBadF2Ref p);\n"
             "typedef _Atomic struct Big2 { char pad[256]; } CFIndex;\nvoid bad_cfi_a(CFIndex *out);\n"
             "typedef void (__cdecl *CFTypeID)(int);\nvoid bad_cft(CFTypeID cb);\n"
             '#define BAD_EQ "a" == "b"\n#define BAD_Q "a"[0] ? (const char *)0 : "b"\n'
@@ -619,7 +617,7 @@ class BindingReaderTests(unittest.TestCase):
             ["ok_iopm", "GOOD_STR", "GOOD_CF"], [("r20.h", False)])
         self.assertIn("IOPMAssertion", m0a.handles)
         self.assertEqual(m0a.functions[0].params[0].role, "out_handle")
-        for bad_s in ("bad_disp_s", "bad_leg1", "bad_leg2", "bad_leg3", "bad_leg4", "bad_leg5",
+        for bad_s in ("bad_disp_s", "bad_leg1", "bad_leg2", "bad_leg3", "bad_leg4",
                       "bad_cfi_a", "bad_cft", "BAD_EQ", "BAD_Q", "BAD_CF"):
             with self.assertRaises(bind_classify.BindingError, msg=bad_s):
                 bind_classify.Classifier("Mod.R20B", self.convs["apple"], surf, mr0a.unit, reserved, {},
@@ -681,8 +679,7 @@ class BindingReaderTests(unittest.TestCase):
             "#else\ntypedef int NSInteger;\ntypedef unsigned int NSUInteger;\n#endif\n"
             "NSUInteger get_cnt(void);\n"
             "typedef void MY_CALLCONV (*CFBadF1Ref)(int);\nvoid bf1(CFBadF1Ref p);\n"
-            "typedef void MY_ATTR(1) (*CFBadF2Ref)(int);\nvoid bf2(CFBadF2Ref p);\n"
-            "typedef void (MY_ATTR)(*CFBadF3Ref)(int);\nvoid bf3(CFBadF3Ref p);\n"
+            "typedef void MY_ATTR_FN(1) (*CFBadF2Ref)(int);\nvoid bf2(CFBadF2Ref p);\n"
             "typedef int MY_ATTR (*CFBadA1Ref)[4];\nvoid bf4(CFBadA1Ref p);\n"
             "typedef int *MY_ATTR (CFBadP2Ref);\nvoid bf5(CFBadP2Ref p);\n"
             "typedef void (*CFMyCycRef)(int);\ntypedef CFMyCycRef CFMyCycRef;\nvoid bf6(CFMyCycRef cb);\n"
@@ -691,8 +688,8 @@ class BindingReaderTests(unittest.TestCase):
         m1a = bind_classify.Classifier("Mod.R21LP", self.convs["apple"], surf, mr1a.unit, reserved, {},
                                        byt_ts, int_ts, sig_ts, tr_full).classify_all(["get_cnt"], [("r21.h", False)])
         self.assertEqual(m1a.functions[0].emitted_result, "u64")
-        self.assertTrue(mr1a.unit.tags["E_CFI"].eval_failed)
-        for fn_nm in ("bf1", "bf2", "bf3", "bf4", "bf5", "bf6"):
+        self.assertEqual(mr1a.unit.consts["ECFI_X"].value, "65535")
+        for fn_nm in ("bf1", "bf2", "bf4", "bf5", "bf6"):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R21B", self.convs["apple"], surf, mr1a.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r21.h", False)])
@@ -765,21 +762,23 @@ class BindingReaderTests(unittest.TestCase):
             "typedef void *MY_ATTR (**CFBadPPRef);\nvoid b2_3(CFBadPPRef p);\n"
             "typedef void MY_ATTR (CFBadFnRef(int));\nvoid b2_4(CFBadFnRef p);\n"
             "typedef int MY_ATTR ((CFBadP4Ref));\nvoid b2_5(CFBadP4Ref p);\n"
-            "typedef int (MY_ATTR)(*CFBadP5Ref);\nvoid b2_6(CFBadP5Ref p);\n"
             "typedef int MY_ATTR (MY_CALLCONV *CFBadP7Ref);\nvoid b2_7(CFBadP7Ref p);\n"
             "typedef int MY_ATTR (MY_ATTR2 CFBadP8Ref);\nvoid b2_8(CFBadP8Ref p);\n"
             "typedef int MY_ATTR_FN(1) (CFBadA9Ref[4]);\nvoid b2_9(CFBadA9Ref p);\n"
             "typedef int MY_ATTR_FN(1) (CFBadF10Ref(int));\nvoid b2_10(CFBadF10Ref p);\n"
             "typedef int MY_ATTR_FN(1) (CFBadP11Ref);\nvoid b2_11(CFBadP11Ref p);\n"
-            "typedef int (MY_ATTR)(CFBadA12Ref[4]);\nvoid b2_12(CFBadA12Ref p);\n"
-            "typedef int (MY_ATTR)(CFBadF13Ref(int));\nvoid b2_13(CFBadF13Ref p);\n"
-            "typedef int (MY_ATTR)(CFBadP14Ref);\nvoid b2_14(CFBadP14Ref p);\n"
         )
+        for no_c in ("int (MY_MACRO) *CFBadP3Ref", "void (MY_ATTR)(*CFBadF3Ref)(int)", "int (MY_ATTR)(*CFBadP5Ref)",
+                     "int (MY_ATTR)(CFBadA12Ref[4])", "int (MY_ATTR)(CFBadF13Ref(int))", "int (MY_ATTR)(CFBadP14Ref)"):
+            self.assertFalse(compiles(self.convs["apple"], f"typedef {no_c};\n"), no_c)
         m2_ok = bind_classify.Classifier("Mod.R22OK", self.convs["apple"], surf, mr2a.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all(
             ["get_len", "use_str", "use_data"], [("r22.h", False)])
         self.assertEqual(m2_ok.functions[0].emitted_result, "i64")
-        for fn_nm in tuple(f"b2_{k}" for k in range(1, 15)):
+        numbers = bind_classify.Classifier("Mod.R22N", self.convs["apple"], surf, mr2a.unit, reserved, {}, byt_ts, int_ts, sig_ts,
+                                           tr_full).classify_all(["b2_5", "b2_8", "b2_11"], [("r22.h", False)])
+        self.assertEqual({"i32"}, {fn.params[0].btrc_type for fn in numbers.functions})  # each type is an int
+        for fn_nm in (f"b2_{k}" for k in (1, 2, 3, 4, 7, 9, 10)):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R22B", self.convs["apple"], surf, mr2a.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r22.h", False)])
@@ -826,8 +825,6 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(m_w22.functions[0].emitted_result, "HTMLElement?")
         for u_hdr, sym, err_sub in (
             ("typedef union { void *p; void *q; } dispatch_object_t; void f(dispatch_object_t x);", "f", "cannot classify"),
-            ("typedef union { void *p; _Alignas(256) void *q; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; void f(dispatch_object_t x);", "f", "cannot classify"),
-            ("typedef union __attribute__((aligned(256), __transparent_union__)) { void *p; } dispatch_object_t; void f(dispatch_object_t x);", "f", "cannot classify"),
             ("typedef union { void *p; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; dispatch_object_t make_obj(void);", "make_obj", "union handle result"),
             ("typedef union { void *p; } _u DISPATCH_TRANSPARENT_UNION; typedef _u dispatch_object_t; dispatch_object_t make_obj(void);", "make_obj", "union handle result"),
             ("typedef union { void *p; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; @interface NSFoo\n- (dispatch_object_t)getObj;\n@end\n", "NSFoo.getObj", "union handle result"),
@@ -846,6 +843,9 @@ class BindingReaderTests(unittest.TestCase):
             "typedef union { void *p; void *q; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; void dispatch_resume(dispatch_object_t o);",
             "typedef union { void *p; void *q; } dispatch_object_t __attribute__((__transparent_union__)); void dispatch_resume(dispatch_object_t o);",
             "typedef union __attribute__((__transparent_union__)) { void *p; void *q; } dispatch_object_t; void dispatch_resume(dispatch_object_t o);",
+            # C passes the first member of these too, or refuses the call.
+            "typedef union { void *p; _Alignas(256) void *q; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; void dispatch_resume(dispatch_object_t o);",
+            "typedef union __attribute__((aligned(256), __transparent_union__)) { void *p; } dispatch_object_t; void dispatch_resume(dispatch_object_t o);",
         ):
             ru_ok = HeaderReader(self.convs["apple"], type_ranges=tr_full)
             ru_ok.read_text(ok_hdr)

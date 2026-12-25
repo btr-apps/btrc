@@ -243,12 +243,13 @@ class Grammar:
             self.pos += 1
             under = self.type_of(self.base({}), Named("", [], {}, (0, 0)))
         self.anonymous += not name
-        found.words = [name or f"{ANON_TAG}{self.anonymous}"]
+        tag = name or f"{ANON_TAG}{self.anonymous}"
+        found.words.append(tag)
         if self.toks[self.pos] == "{":
             made = self.variants(name, under) if is_enum else RawType(
                 name, "union_agg" if is_union else "aggregate", fields=self._fields(), header=self.header, c_tag=name)
-            found.made, named = replace(made, name=found.words[0]), self.unit.types.get(name)
-            self.know(self.unit.tags, found.words[0], found.made, found.tag)
+            found.made, named = replace(made, name=tag), self.unit.types.get(name)
+            self.know(self.unit.tags, tag, found.made, found.tag)
             if under is not None and named is not None and named.target is not None and named.target.c_tag == word:
                 self.know(self.unit.types, name, made)  # `typedef enum E : T E;` came before
         said.update({key: inner[key] for key in ("first",) if key in inner})
@@ -293,7 +294,7 @@ class Grammar:
         """The names of a declaration, up to what ends it. Each one can be known before the next is read."""
         while self.toks[self.pos] not in (";", "{", "}"):
             start, own = self.pos, dict(said)
-            name, shape = self.declarator(own)
+            name, shape = self.declarator(own, True)
             each = Named(name, shape, own, (start, self.pos))
             if self.toks[self.pos] == ":":
                 self.pos += 1
@@ -311,19 +312,21 @@ class Grammar:
     def _is_type(self, name: str) -> bool:
         return name in self.kinds or name in self.conv.type_maps or name in self.unit.types or name in self.objc_types
 
-    def _nests(self) -> bool:
-        """Whether the parenthesis at `pos` is around a name, and not around parameters."""
+    def _nests(self, needed: bool) -> bool:
+        """Whether the parenthesis at `pos` is around a name, and not around parameters. Where a name is `needed`, that of
+        a type is declared again."""
         at = self.pos + 1
         while self.toks[at] in self.facts:
             at += 1
             if self.toks[at] == "(" and self.toks[at - 1] in self.grouped:
                 at = matched_close(self.toks, at, "(", ")")
         tok = self.toks[at]
-        return tok in self.pointers or tok in ("(", "[") or tok.isidentifier() and not self._is_type(tok)
+        return tok in self.pointers or tok in ("(", "[") or tok.isidentifier() and not (
+            tok in self.kinds if needed else self._is_type(tok))
 
-    def declarator(self, said: dict) -> tuple[str, list[tuple]]:
-        """A name, or "" without one, and the shape of its type from the name outwards: `("*", is const, is nullable)`,
-        `("[", length, is nullable)` and `("(", parameters, is variadic)`."""
+    def declarator(self, said: dict, needed: bool = False) -> tuple[str, list[tuple]]:
+        """A name, or "" without one if it isn't `needed`, and the shape of its type from the name outwards:
+        `("*", is const, is nullable)`, `("[", length, is nullable)` and `("(", parameters, is variadic)`."""
         name, shape, stars, own = "", [], [], {}
         while True:
             tok = self.toks[self.pos]
@@ -336,12 +339,14 @@ class Grammar:
                 continue
             elif stars and self.kinds.get(tok) in ("const", "dropped", "qualifier"):
                 stars[-1][1] = stars[-1][1] or self.kinds[tok] == "const"
+            elif stars and self.kinds.get(tok) == "group" and self.toks[self.pos + 1] != "(":
+                own["kind"] = tok  # an atomic pointer
             else:
                 break
             self.pos += 1
-        if tok == "(" and self._nests():
+        if tok == "(" and self._nests(needed):
             self.pos += 1
-            name, shape = self.declarator(said)
+            name, shape = self.declarator(said, needed)
             self.take(")")
         elif tok.isidentifier() and tok not in self.kinds:
             name = tok

@@ -46,13 +46,16 @@ MACROS = {
 }
 KNOWN = "".join(f"typedef __{name.upper()}_TYPE__ {name}_t;\n" for name in (
     "size", *(f"{sign}int{bits}" for sign in ("", "u") for bits in (8, 16, 32, 64))))
+# Attributes that a library has under a name of its own, as the tests call them.
+OWN = {name: "__attribute__((__deprecated__))" for name in (
+    "CUSTOM_ATTR", "EXTRA", "MY_ATTR", "MY_ATTR2", "MY_ATTR_FN(n)", "MY_CALLCONV", "MY_DEPRECATED", "MY_MACRO")}
 DEFINED = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.MULTILINE)
 
 
 def with_macros(text: str) -> str:
-    """The header with a line in front for each macro of a system that it uses and doesn't define."""
+    """The header with a line in front for each macro of a system, or of OWN, that it uses and doesn't define."""
     words = set(re.findall(r"\w+", text)).difference(DEFINED.findall(text))
-    return "".join(f"#define {macro} {to}\n" for macro, to in MACROS.items() if macro.partition("(")[0] in words) + text
+    return "".join(f"#define {macro} {to}\n" for macro, to in (MACROS | OWN).items() if macro.partition("(")[0] in words) + text
 
 
 def compiles(convention, text: str) -> bool:
