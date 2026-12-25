@@ -199,9 +199,9 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str, shared: Iterable[
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(*last, forbid, forbid in shared)[0]
-            text = f"{who[0]} {what} via {' > '.join([*chain, *call])}"
-            if forbid[0] == WRITE and forbid not in shared:
-                text = f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}"
+            itself = forbid[0] == WRITE and forbid not in shared
+            text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
+                    f"{who[0]} {what} via {' > '.join([*chain, *call])}")
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
     below: dict[tuple, set[tuple]] = {}  # each type and method, with those that extend or replace it
     for base, end in plain_pairs:

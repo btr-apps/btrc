@@ -1,0 +1,133 @@
+//! SampleRunner: builds each sample as a small package of its own, runs it, and compares what it prints.
+
+import BtrcDocs.DocSample;
+import EngineClient.EngineClient;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.{File, Path, Process};
+
+const i32 SAMPLE_MILLISECONDS = 30000;
+const string LOCK = "btrc.lock";
+
+/// What came of a sample.
+public struct SampleResult {
+	public const DocSample sample;
+	/// The whole program, with the entry around a sample that has none. Empty for one that is ignored.
+	public const string program;
+	/// What is wrong, or empty.
+	public const string message;
+	public const Vector<string> output;
+
+	public JSONValue toJSON() {
+		return JSONValue.Object({
+			"file": JSONValue.Text(self.sample.file),
+			"line": JSONValue.Int(self.sample.line),
+			"mode": JSONValue.Text(self.sample.modeName),
+			"errorCode": JSONValue.Text(self.sample.errorCode),
+			"expected": textsOf(self.sample.expected),
+			"code": JSONValue.Text(self.sample.code),
+			"program": JSONValue.Text(self.program),
+			"ok": JSONValue.Bool(self.message.isEmpty),
+			"message": JSONValue.Text(self.message),
+			"output": textsOf(self.output),
+		});
+	}
+}
+
+JSONValue textsOf(Vector<string> texts) {
+	return JSONValue.Array(texts.map((text) => JSONValue.Text(text)));
+}
+
+/// Runs samples one after the other, each as the only file of the package in `folder`.
+public class SampleRunner {
+	private const EngineClient engine;
+	private const string folder;
+	private const string file;
+	private const string before;
+	private const string after;
+
+	/// `language` is the engine's answer to that question.
+	public SampleRunner(EngineClient engine, JSONNode language, string folder) {
+		self.engine = engine;
+		self.folder = folder;
+		self.file = Path.join(folder, f"Sample.{language["name"].text}");
+		self.before = language["before"].text;
+		self.after = language["after"].text;
+	}
+
+	/// Lets the samples use the packages in `uses`, each in its folder, in the versions of the package at `home`, if that has any
+	/// from elsewhere.
+	public void prepare(Map<string, string> uses, string home) {
+		StringBuilder manifest = StringBuilder();
+		manifest.append("[package]\nname = \"DocSample\"\n\n[dependencies]\n");
+		for name in uses.keys() {
+			string at = File.realPath(uses.getOr(name, ""));
+			manifest.append(f"{JSON.stringify(JSONValue.Text(name))} = \{ path = {JSON.stringify(JSONValue.Text(at))} \}\n");
+		}
+		File.writeText(Path.join(self.folder, "btrc.toml"), manifest.toString());
+		if (File.exists(Path.join(home, LOCK))) {
+			File.copy(Path.join(home, LOCK), Path.join(self.folder, LOCK));
+		}
+	}
+
+	/// Puts the entry around statements, or behind declarations that have none. The language says how it is written.
+	private string programOf(string code) {
+		JSONNode runs = self.engine.ask("outline", {"text": JSONValue.Text(code)})["runs"];
+		if (self.before.isEmpty || !runs.isNull && runs.boolean) {
+			return code;
+		}
+		if (!runs.isNull) {
+			return f"{code.trimEnd()}\n\n{self.before}\n{self.after}\n";
+		}
+		StringBuilder body = StringBuilder();
+		for line in linesOf(code) {
+			body.append(line.trim().isEmpty ? "\n" : f"\t{line}\n");
+		}
+		return f"{self.before}\n{body.toString()}{self.after}\n";
+	}
+
+	public SampleResult run(DocSample sample) {
+		if (sample.mode == SampleMode.Ignore) {
+			return SampleResult(sample, "", "", []);
+		}
+		string program = self.programOf(sample.code);
+		File.writeText(self.file, program);
+		JSONNode built = self.engine.ask("build", {"package": JSONValue.Text(self.folder)});
+		Vector<string> errors = [];
+		for each in built["diagnostics"].items {
+			errors.push(each.text);
+		}
+		if (sample.mode == SampleMode.Error) {
+			bool found = errors.filter((error) => error.contains(sample.errorCode)).length > 0;
+			string got = errors.isEmpty ? "none" : string.join(errors, "; ");
+			return SampleResult(sample, program, found ? "" : f"expected error {sample.errorCode}, got {got}", []);
+		}
+		if (!errors.isEmpty) {
+			return SampleResult(sample, program, string.join(errors, "; "), []);
+		}
+		if (sample.mode == SampleMode.CompileOnly || built["executable"].isNull) {
+			return SampleResult(sample, program, "", []);
+		}
+		try {
+			ProcessOutput ended = Process.run(built["executable"].text, timeoutMs = SAMPLE_MILLISECONDS);
+			Vector<string> output = linesOf(ended.stdout);
+			string expected = string.join(sample.expected, "\n");
+			if (!ended.isSuccess) {
+				string how = ended.signal != 0 ? f"signal {ended.signal}" : f"exit code {ended.exitCode}";
+				return SampleResult(sample, program, f"it ended with {how}: {ended.stderr.trim()}", output);
+			}
+			bool same = sample.expected.isEmpty || expected == string.join(output, "\n") && sample.expected.length == output.length;
+			return SampleResult(sample, program, same ? "" : f"expected\n{expected}\nbut it printed\n{ended.stdout.trimEnd()}", output);
+		} catch (PlatformError error) {
+			return SampleResult(sample, program, error.message(), []);
+		}
+	}
+}
+
+/// The lines of a text. A line end at its end starts no other one.
+Vector<string> linesOf(string text) {
+	Vector<string> lines = text.split("\n");
+	if (lines.last() == "") {
+		lines.pop();
+	}
+	return lines;
+}

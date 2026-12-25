@@ -52,8 +52,6 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 	i64 free = -1;
 	/// Maximum allowed combined weight.
 	@range(min = 0) public const i64 maxWeight;
-	i64 usedWeight = 0;
-	i64 evictionCount = 0;
 	/// Entries that a `put` evicted and that nobody has heard of yet. Empty, with its room kept, between calls.
 	Deque<CacheEntry<K, V>> evicted;
 	Function<void(K, V)>? onEvictCallback = null;
@@ -79,10 +77,10 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 	} }
 
 	/// Combined weight of all live entries.
-	@inline @realtime @range(min = 0) public i64 totalWeight { get => self.usedWeight; }
+	@realtime @range(min = 0) public i64 totalWeight { get; private set; } = 0;
 
 	/// Total number of entries evicted to stay within `maxWeight`.
-	@inline @realtime @range(min = 0) public i64 evictions { get => self.evictionCount; }
+	@realtime @range(min = 0) public i64 evictions { get; private set; } = 0;
 
 	/// Whether `key` is currently cached (does not change recency).
 	public bool has(K key) {
@@ -150,8 +148,8 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 				self.moveToFront(number);
 				added -= Memory.read(self.links.start, number).weight;
 			}
-			if (added > self.maxWeight - self.usedWeight) {
-				while (added > self.maxWeight - self.usedWeight) {
+			if (added > self.maxWeight - self.totalWeight) {
+				while (added > self.maxWeight - self.totalWeight) {
 					self.evictLast();
 				}
 				continue;
@@ -215,7 +213,7 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 		self.head = -1;
 		self.tail = -1;
 		self.free = -1;
-		self.usedWeight = 0;
+		self.totalWeight = 0;
 		self.links.count = 0;
 		Storage<V> values = self.values;
 		values.shorten(0);
@@ -256,7 +254,7 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 	/// Moves the entry that was used longest ago to `evicted`, so that it doesn't end before `put` is done.
 	private void evictLast() {
 		self.evicted.reserve(self.evicted.length + 1);
-		self.evictionCount += 1;
+		self.evictions += 1;
 		self.evicted.pushBack(self.takeEntry(self.slotOf(self.tail), self.tail));
 	}
 
@@ -283,7 +281,7 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 
 	@noThrow private void setWeight(i64 number, i64 weight) {
 		CacheLink link = Memory.read(self.links.start, number);
-		self.usedWeight += weight - link.weight;
+		self.totalWeight += weight - link.weight;
 		link.weight = weight;
 		Memory.initialize(self.links.start, number, link);
 	}

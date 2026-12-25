@@ -127,7 +127,8 @@ class Fields:
         return not isinstance(found, UserType) and self.checker.language.box_effects <= found.forbids
 
     def source(self, node) -> set[tuple]:
-        """The fields that a value's object can have come from, or belong to. What a guard gives is under its lock."""
+        """The fields that a value's object can have come from, or belong to: none for what a guard gives, which is
+        under its lock."""
         if isinstance(node, list):
             return set().union(*map(self.source, node))
         if isinstance(node, Local):
