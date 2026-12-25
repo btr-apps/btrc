@@ -231,7 +231,7 @@ class Sealer implements ISealer {
 }
 
 class LoudSealer extends Sealer {
-	@override public i32 seal() { return super.seal() * 10 + timing_bit(); }
+	public override i32 seal() { return super.seal() * 10 + timing_bit(); }
 }
 
 struct Key {
