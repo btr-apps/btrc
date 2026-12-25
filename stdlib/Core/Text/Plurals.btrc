@@ -1,4 +1,4 @@
-//! Plurals: CLDR cardinal plural category selection.
+//! Plurals: which form of a word goes with a number in a language, as in "1 file" and "2 files".
 
 import Library.Core.String;
 

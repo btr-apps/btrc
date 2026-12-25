@@ -30,7 +30,13 @@ public class AssertionError extends Error {
 	}
 }
 
-/// Checks that throw an `AssertionError` when they fail. Its message names the line of the call.
+/// `value` as a message shows it: a text in quotes, so that an empty one and spaces at its ends can be seen.
+string shown<T>(T value) {
+	// Text has quotes only inside another value. There it is cut after some length, and here all of it is wanted.
+	return f"{[value]}".startsWith("[\"") ? f"\"{value}\"" : f"{value}";
+}
+
+/// Checks that throw an `AssertionError` when they fail. Its message names the line of the call and shows the values.
 ///
 /// ```btrc
 /// import Library.Testing.Expect;
@@ -68,21 +74,7 @@ public class Expect {
 	/// Asserts that two `IEquatable` values are equal (`actual == expected`).
 	public static void equal<T : IEquatable>(T actual, T expected, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (actual != expected) {
-			throw AssertionError("equal", "equal values", "unequal values", detail, at);
-		}
-	}
-
-	/// Asserts that two strings are equal, reporting both values on failure.
-	public static void equalText(string actual, string expected, string detail = "", SourceLocation at = @sourceLocation()) {
-		if (actual != expected) {
-			throw AssertionError("equal", f"\"{expected}\"", f"\"{actual}\"", detail, at);
-		}
-	}
-
-	/// Asserts that two numbers are equal, reporting both numeric values on failure.
-	public static void equalNumber<T : number>(T actual, T expected, string detail = "", SourceLocation at = @sourceLocation()) {
-		if (actual != expected) {
-			throw AssertionError("equal", f"{expected}", f"{actual}", detail, at);
+			throw AssertionError("equal", shown(expected), shown(actual), detail, at);
 		}
 	}
 
@@ -91,7 +83,7 @@ public class Expect {
 		i64 shared = Math.min(actual.length, expected.length);
 		for (i64 i = 0; i < shared; i += 1) {
 			if (actual[i] != expected[i]) {
-				throw AssertionError("equalItems", "equal items", f"another item {i}", detail, at);
+				throw AssertionError("equalItems", f"{shown(expected[i])} as item {i}", shown(actual[i]), detail, at);
 			}
 		}
 		if (actual.length != expected.length) {
@@ -102,7 +94,7 @@ public class Expect {
 	/// Asserts that two `IEquatable` values are not equal (`actual != unexpected`).
 	public static void notEqual<T : IEquatable>(T actual, T unexpected, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (actual == unexpected) {
-			throw AssertionError("notEqual", "distinct values", "equal values", detail, at);
+			throw AssertionError("notEqual", f"another value than {shown(unexpected)}", "", detail, at);
 		}
 	}
 
@@ -126,28 +118,28 @@ public class Expect {
 	/// Asserts `actual < bound`.
 	public static void lessThan<T : IComparable>(T actual, T bound, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (!(actual < bound)) {
-			throw AssertionError("lessThan", "value < bound", "value >= bound", detail, at);
+			throw AssertionError("lessThan", f"less than {shown(bound)}", shown(actual), detail, at);
 		}
 	}
 
 	/// Asserts `actual <= bound` (rejects `NaN`).
 	public static void lessOrEqual<T : IComparable>(T actual, T bound, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (!(actual <= bound)) {
-			throw AssertionError("lessOrEqual", "value <= bound", "value > bound", detail, at);
+			throw AssertionError("lessOrEqual", f"at most {shown(bound)}", shown(actual), detail, at);
 		}
 	}
 
 	/// Asserts `actual > bound`.
 	public static void greaterThan<T : IComparable>(T actual, T bound, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (!(actual > bound)) {
-			throw AssertionError("greaterThan", "value > bound", "value <= bound", detail, at);
+			throw AssertionError("greaterThan", f"more than {shown(bound)}", shown(actual), detail, at);
 		}
 	}
 
 	/// Asserts `actual >= bound` (rejects `NaN`).
 	public static void greaterOrEqual<T : IComparable>(T actual, T bound, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (!(actual >= bound)) {
-			throw AssertionError("greaterOrEqual", "value >= bound", "value < bound", detail, at);
+			throw AssertionError("greaterOrEqual", f"at least {shown(bound)}", shown(actual), detail, at);
 		}
 	}
 
@@ -161,7 +153,7 @@ public class Expect {
 	/// Asserts that vector `items` contains `target`.
 	public static void containsItem<T : IEquatable>(Vector<T> items, T target, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (!items.contains(target)) {
-			throw AssertionError("containsItem", "vector containing target element", f"vector of length {items.length}", detail, at);
+			throw AssertionError("containsItem", f"a list with {shown(target)}", f"{items}", detail, at);
 		}
 	}
 
@@ -191,7 +183,7 @@ public class Expect {
 	/// Asserts that `value` is `null`.
 	public static void isNull<T>(T? value, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (value != null) {
-			throw AssertionError("isNull", "null", "non-null value", detail, at);
+			throw AssertionError("isNull", "null", shown(value), detail, at);
 		}
 	}
 }

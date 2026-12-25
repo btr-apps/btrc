@@ -36,6 +36,19 @@ class Strings(Case):
         self.assertIn('(uint8_t *)"line1\\012line2", 11', c)
         self.assertIn('(uint8_t *)"\\042quoted\\042 \\134 slash", 16', c)
 
+    def test_a_text_that_is_too_long_for_quotes_in_c(self):
+        long = "é\\n" + "a" * 4093 + "z"
+        workspace = self.prints(
+            ["4095", "4097", "z", "true", "b" * 5000 + "7"],
+            f'Console.print("{"a" * 4095}".length);', f'string long = "{long}";', "Console.print(long.length);",
+            "Console.print(long.slice(long.length - 1, long.length));", f'Console.print(LONG == "{long}");',
+            f'Console.print(f"{"b" * 5000}{{i64(7)}}");',
+            before=f'const string LONG = "{long}";\n\n', corpus="Gallery")
+        c = workspace.c("Gallery.Program")
+        self.assertIn(f'(uint8_t *)"{"a" * 4095}", 4095', c)
+        self.assertIn("[] = {195, 169, 10, 97, 97, ", c)
+        self.assertIn("97, 122, 0};", c)
+
     def test_a_character_by_its_number(self):
         self.prints(
             ["A", "2", "a\u00e9b", "\U0001f600", "4", "x\u20acy 7", "27", "\\u{41}"],

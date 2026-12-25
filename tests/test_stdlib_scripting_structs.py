@@ -338,7 +338,7 @@ class TestStdlibRound2Structs(_SharedStoreTestCase):
 import Library.Scripting.Value;
 
 void main() {
-	// 1. SplitMix64 integer distribution across 512 consecutive integers (low 9 bits must spread widely, not cluster on 1 bucket).
+	// 1. Integer distribution across 512 consecutive integers (low 9 bits must spread widely, not cluster on 1 bucket).
 	Set<u64> fullHashes = Set<u64>();
 	Set<u64> lowBuckets = Set<u64>();
 	Map<ScriptValue, i64> svMap = Map<ScriptValue, i64>();

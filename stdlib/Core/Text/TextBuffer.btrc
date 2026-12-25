@@ -1,4 +1,4 @@
-//! TextBuffer: writes a text that changes again and again into memory that is there already.
+//! TextBuffer: writes a text that changes again and again, such as a clock or a counter, into the same memory each time.
 
 import Library.Core.Math;
 import Library.Core.String;

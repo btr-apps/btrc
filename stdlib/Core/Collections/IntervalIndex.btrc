@@ -1,4 +1,5 @@
-//! IntervalIndex: augmented interval tree for point and range overlap queries.
+//! IntervalIndex: finds the spans that a place or another span touches, such as the clips at a time, without a look at all of
+//! them.
 
 import Library.Core.Error;
 import Library.Core.Math;

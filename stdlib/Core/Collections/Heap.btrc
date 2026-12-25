@@ -1,4 +1,4 @@
-//! Heap: binary priority heap ordered by a comparator function.
+//! Heap: gives the smallest of its values first, by the order that a function says: for events by time, or jobs by importance.
 
 import Library.Core.Vector;
 

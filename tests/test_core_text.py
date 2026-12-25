@@ -779,11 +779,11 @@ void show(Function<void()> call) {
 }
 void main() {
 	string text = "1000";
-	show(() => { text.substring(1, 4); });
-	show(() => { text.substring(4, 0); });
-	show(() => { text.substring(-1, 2); });
-	show(() => { text.substring(2, -1); });
-	show(() => { text.substring(I64_MAX, I64_MAX); });
+	show(() => { text.slice(1, 5); });
+	show(() => { text.slice(4, 4); });
+	show(() => { text.slice(-1, 1); });
+	show(() => { text.slice(2, 1); });
+	show(() => { text.slice(I64_MAX, I64_MAX); });
 	MemoryRange<u16> numbers = MemoryRange.allocate<u16>(4);
 	show(() => { numbers.subrange(1, 4); });
 	show(() => { numbers.slice(I64_MAX, 1); });
@@ -799,7 +799,7 @@ void main() {
 }
 """), ["start 1 with count 4 is out of range for length 4", "fine",
         "start -1 with count 2 is out of range for length 4", "start 2 with count -1 is out of range for length 4",
-        "start 9223372036854775807 with count 9223372036854775807 is out of range for length 4",
+        "start 9223372036854775807 with count 0 is out of range for length 4",
         "start 1 with count 4 is out of range for length 4",
         "start 9223372036854775807 with count 1 is out of range for length 4",
         "start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4", "fine",

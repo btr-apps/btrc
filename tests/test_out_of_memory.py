@@ -115,7 +115,7 @@ Subject make(i64 kind, End end) {
 	}
 	if (kind == 3) {
 		FlatIntMap flat = FlatIntMap(8);
-		return Subject("FlatIntMap", (id) => { flat.put(id, id * 3); }, (id) => flat.get(id) == id * 3, (id) => { flat.remove(id); }, () => { flat.clear(); }, () => flat.length);
+		return Subject("FlatIntMap", (id) => { flat[id] = id * 3; }, (id) => flat[id] == id * 3, (id) => { flat.remove(id); }, () => { flat.clear(); }, () => flat.length);
 	}
 	if (kind == 4) {
 		HandleTable<Item> table = HandleTable<Item>();

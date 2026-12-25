@@ -181,13 +181,13 @@ CASES
 # Each case: its code for one round, and the retains and releases that a round takes.
 CASES: dict[str, tuple[str, tuple[int, int]]] = {
     "a field of a field": ("sum += library.current.length;", (0, 0)),
-    "a method of a field's object": ("sum += library.current.play();", (1, 1)),
+    "a method of a field's object": ("sum += library.current.play();", (0, 0)),
     "a method of a fixed field's object": ("sum += library.best.play();", (0, 0)),
     "a variable for a fixed field's object": ("Track best = library.best; library.swap(); sum += best.play();", (3, 3)),
     "a variable whose field stays": ("Track now = library.current; library.count += now.length; sum += now.length;", (0, 0)),
     "a variable for a field's object": ("Track now = library.current; sum += now.length + now.play();", (1, 1)),
     "an argument that is only read": ("sum += through(track);", (0, 0)),
-    "a field's object as an argument": ("sum += lengthOf(library.current);", (1, 1)),
+    "a field's object as an argument": ("sum += lengthOf(library.current);", (0, 0)),
     "a new object in a variable": ("Track now = made(); sum += now.length;", (1, 2)),
     "a function that gives a field's object": ("sum += library.playing().length;", (1, 1)),
     "a function that gives its argument": ("sum += same(track).length;", (1, 1)),
@@ -212,8 +212,9 @@ def program() -> str:
 
 class Counts(Case):
     def test_a_variable_has_its_object_for_as_long_as_it_can_be_read(self):
-        workspace = self.program((HOLDS,), HELD, "Hello", {})
-        result = workspace.build()
+        workspace = self.workspace("Gallery")
+        workspace.write("Program.btrc", f"{HELD}void main() {{\n{HOLDS}}}\n")
+        result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertEqual([line for line in workspace.output(result) if not line.startswith(("ends", "box ends"))], [
             "assigned 10", "called 20", "hooked 21", "before 23", "paired 12", "pairOf 24", "pairAll 25", "element 14",

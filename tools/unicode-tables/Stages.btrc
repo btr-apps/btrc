@@ -61,14 +61,14 @@ public class Numbered {
 				same = same && each[i] == each[start];
 			}
 			for (i64 i = start; i < start + BLOCK; i += 1) {
-				i64 count = counts.getOr(each[i], 0);
+				i64 count = counts[each[i]] || 0;
 				counts.set(each[i], count == I64_MAX || same && count > 0 ? count : count + 1);
 			}
 		}
 		self.values = counts.keys();
 		self.values.sortBy((u64 a, u64 b) => {
-			i64 left = counts.getOr(a, 0);
-			i64 right = counts.getOr(b, 0);
+			i64 left = counts[a] || 0;
+			i64 right = counts[b] || 0;
 			return left != right ? (left > right ? -1 : 1) : (a < b ? -1 : a > b ? 1 : 0);
 		});
 		Map<u64, i32> places = Map<u64, i32>();
@@ -76,7 +76,7 @@ public class Numbered {
 			places.set(self.values[i], i32(i));
 		}
 		for (i64 i = 0; i < each.length; i += 1) {
-			self.numbers[i] = places.getOr(each[i], 0);
+			self.numbers[i] = places[each[i]] || 0;
 		}
 	}
 }
