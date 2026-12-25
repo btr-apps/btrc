@@ -58,10 +58,8 @@ def joins(types, node: Core, given: list[str]) -> bool:
 
 def handed(node: Core) -> list[Core]:
     """The arguments that a node hands over to the function that it calls."""
-    places = releases.called(node).get("exclusive_params", ())
-    given = [each for parameter, value in zip(node.feature.parameters, node.values) if parameter.takes == "Arguments"
-             for each in value] or [value for _, value in operands(node)][-1:]  # a setter's
-    return [given[at] for at in places]
+    given = releases.gets(node)
+    return [given[at] for at in releases.called(node).get("exclusive_params", ())]
 
 
 class Handover(ClosesFlow):

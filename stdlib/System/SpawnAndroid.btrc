@@ -11,15 +11,15 @@ import Library.System.RawSpawn;
 }
 
 /// Nothing to do: the child gets what isn't marked.
-@inline void shareDescriptor(SpawnFileActions actions, i32 fd) {}
+@inline void shareDescriptor(posix_spawn_file_actions_t actions, i32 fd) {}
 
 /// Android has a call for it only since version 14, and this package runs from version 9.
-void startInFolder(SpawnFileActions actions, string cwd) {
+void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
 	throw noChildFolder(i32(EOPNOTSUPP()), cwd);
 }
 
 /// Closes every other descriptor in the child.
-void closeOthers(SpawnFileActions actions) {
+void closeOthers(posix_spawn_file_actions_t actions) {
 	for fd in inheritedDescriptors() {
 		posix_spawn_file_actions_addclose(actions, fd);
 	}

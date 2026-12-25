@@ -18,9 +18,14 @@ Vector<string> trustFolderPaths() {
 	return PlatformInfo.current().isPosix ? ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"] : [];
 }
 
-/// Reads the file `path`, or throws a `PlatformError` if it can't be read or has more than `TRUST_MAX_FILE_BYTES`.
+/// Reads the file `path`, or throws a `PlatformError` if it can't be read or has more than `TRUST_MAX_FILE_BYTES`. A device
+/// or a pipe, which may never end, is none.
 MemoryRange<u8> readTrustFile(string path) {
-	if (File.info(path).size > TRUST_MAX_FILE_BYTES) {
+	FileInfo info = File.info(path);
+	if (!info.isFile) {
+		throw PlatformError("read", path = path, kind = ErrorKind.Other, detail = "it's no file");
+	}
+	if (info.size > TRUST_MAX_FILE_BYTES) {
 		throw PlatformError("read", path = path, kind = ErrorKind.Other, detail = f"the file has more than {TRUST_MAX_FILE_BYTES} bytes");
 	}
 	return File.readBytes(path);

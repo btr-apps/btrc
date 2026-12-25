@@ -82,7 +82,7 @@ class Effects(Case):
         self.reports(
             "Program.btrc:7:10: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > Bad.Bad > Bad > ArithmeticError.divideSigned > divisionByZero",
             "bad();",
-            before="class Bad {\n\tpublic i64 x = i64(1) / i64(1);\n}\n\n@noThrow\nvoid bad() {\n\tBad b = Bad();\n}\n\n",
+            before="class Bad {\n\tpublic i64 x = i64(1) / i64(0);\n}\n\n@noThrow\nvoid bad() {\n\tBad b = Bad();\n}\n\n",
             corpus="Gallery")
         self.reports(
             "Program.btrc:3:3: error E0136: '@raise' has effect 'throws', forbidden here (throws)",
@@ -142,10 +142,16 @@ class Effects(Case):
             before="import Gallery.Mid;\n\n@ui\nvoid tick() {\n\tstep();\n}\n\n",
             corpus="Gallery", Leaf=leaf, Mid=mid)
         self.reports(
-            "Program.btrc:5:9: error E0136: call to 'IRun.go' can't guarantee avoiding 'throws'",
-            "Console.print(i64(1));",
-            before="interface IRun { i64 go(); }\n\n@noThrow\ni64 run(IRun r) {\n\treturn r.go();\n}\n\n",
+            "Program.btrc:7:9: error E0136: 'run' forbids 'throws', reached 'throws' via run > IRun.go > Bad.go",
+            "Console.print(run(Good()));",
+            before="interface IRun { i64 go(); }\nclass Good implements IRun { public i64 go() { return 7; } }\n"
+                   'class Bad implements IRun { public i64 go() { throw StateError("no"); } }\n\n'
+                   "@noThrow\ni64 run(IRun r) {\n\treturn r.go();\n}\n\n",
             corpus="Gallery")
+        # Nothing that implements it throws.
+        self.prints(["7"], "Console.print(run(Good()));",
+                    before="interface IRun { i64 go(); }\nclass Good implements IRun { public i64 go() { return 7; } }\n"
+                           "@noThrow\ni64 run(IRun r) { return r.go(); }\n\n")
         # Calling a @realtime interface method from @noThrow succeeds.
         self.prints(
             ["7"],
@@ -154,6 +160,68 @@ class Effects(Case):
             before="interface IRun { @realtime i64 go(); }\nclass Fast implements IRun { @realtime public i64 go() { return 7; } }\n"
                    "@noThrow\ni64 run(IRun r) { return r.go(); }\n\n",
             corpus="Gallery")
+
+    def test_a_closure_counts_where_it_is_given_to_what_runs_it(self):
+        before = """import Library.Core.Time.Clock;
+import Library.Core.IHashable;
+
+void click(@ui Function<void()> work) { work(); }
+void slowly() { Clock.waitMillis(1); }
+void run(Function<void()> work) { work(); }
+void again(Function<void(i64)> each, i64 count) { if (count > 0) { each(count); again(each, count - 1); } }
+void twice(Function<void(i64)> each) { again((i64 n) => each(n * 2), 3); }
+void quietly(Function<void()> work) { try { work(); } catch (IError failed) {} }
+void with(Function<void(Function<void()>)> give) { give(() => slowly()); }
+class Later {
+	public Function<void()> last = () => {};
+	public void add(Function<void()> work) { self.last = work; }
+}
+void through(Later later, Function<void()> work) { later.add(() => work()); }
+class Name implements IHashable {
+	public string text;
+	public Name(string text) { self.text = text; }
+	public u64 hashCode() { return self.text.hashCode(); }
+	public bool equals(Name other) { return self.text == other.text; }
+}
+
+"""
+        self.prints(
+            ["3", "123", "5", "12"],
+            "Vector<i64> numbers = [3, 1, 2]; Later later = Later();",
+            "Map<string, i64> names = Map<string, i64>(); Map<Name, i64> others = Map<Name, i64>();",
+            "click(() => {",
+            "    Console.print(numbers.map((each) => each * 2).length);",
+            "    numbers.sortBy((a, b) => a - b);",
+            '    Console.print(f"{numbers[0]}{numbers[1]}{numbers[2]}");',
+            '    names["a"] = 5; others[Name("b")] = names["a"]; Console.print(others[Name("b")]);',
+            "    i64 sum = 0; twice((n) => { sum += n; }); Console.print(sum);",
+            "    later.add(() => slowly()); through(later, () => slowly());",  # only kept
+            "});",
+            "calm();",
+            before=before + '@noThrow void calm() { quietly(() => { throw StateError("no"); }); }\n\n', corpus="Gallery")
+        reached = "reached 'blocks:threadWait' via"
+        advice = "let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once"
+        for code, expected in (
+                ("@ui void f() { run(() => slowly()); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                ("@ui void f() { run(slowly); }", f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                ("@ui void f() { twice((n) => slowly()); }",
+                 f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                ("@ui void f() { run(() => { run(() => { run(slowly); }); }); }",
+                 f"'f' forbids 'blocks', {reached} f > slowly > Clock.waitMillis: {advice}"),
+                ("@ui void f() { with(run); }",
+                 f"'f' forbids 'blocks', {reached} f > with > slowly > Clock.waitMillis: {advice}"),
+                ("@ui void f() { with((give) => give()); }", "'f' forbids 'blocks', reached unguaranteed call via f > ("),
+                ("@ui void f(Later later) { run(later.last); }",
+                 "'f' forbids 'blocks', reached unguaranteed call via f > last"),
+                ("@ui void f(Function<void()> work) { run(work); }",
+                 "'f' forbids 'blocks', reached unguaranteed call via f > work"),
+                ("@ui void f(Function<void()> work) { work(); }", "call to '(' can't guarantee avoiding 'blocks'"),
+                ('@noThrow void f() { run(() => { throw StateError("no"); }); }',
+                 "'f' forbids 'throws', reached 'throws' via f")):
+            with self.subTest(code):
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", f"{before}{code}\nvoid main() {{}}\n")
+                self.assertEqual([each.partition(" error E0136: ")[2] for each in workspace.build().diagnostics], [expected])
 
     def test_override_and_interface_effect_subtyping(self):
         # Valid covariant overrides: adding @noThrow, strengthening @alloc(arena) -> @alloc(none), dropping @blocking.
@@ -389,10 +457,12 @@ class Effects(Case):
             before="@requires(x != null)\n@ensures(x + 1 > 0)\nvoid bad(i64? x) { x = null; }\n\n", corpus="Gallery")
         # 5. Shorthand (`for x in xs`) at EOF unwinds to source token (no IndexError, both local and transitive).
         ws_eof = self.workspace("Gallery")
-        ws_eof.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad(IIterable<i64> xs) {\n\tfor x in xs {}\n}\n")
+        ws_eof.write("Program.btrc", 'class Bad implements IIterable<i64> { public i64 length { get { throw StateError("no"); } '
+                     "} public i64 get(i64 at) { return at; } } void main() {}\n"
+                     "@noThrow\nvoid bad(IIterable<i64> xs) {\n\tfor x in xs {}\n}\n")
         self.assertEqual(ws_eof.build().diagnostics, [
-            "Program.btrc:4:2: error E0136: call to 'IIterable.length' can't guarantee avoiding 'throws', "
-            "in the body of 'for'"])
+            "Program.btrc:4:2: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > IIterable.length > "
+            "Bad.length"])
         ws_tr = self.workspace("Gallery")
         ws_tr.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad(i64 d) {\n\ti64 x = i64(1) / d;\n}\n")
         self.assertEqual(ws_tr.build().diagnostics, [

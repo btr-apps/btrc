@@ -211,10 +211,8 @@ class TIFFDirectory {
 	TIFFDirectory() {}
 
 	static Vector<i64> forEach(i64 channels, i64 value) {
-		Vector<i64> out = Vector<i64>(channels);
-		for (i64 i = 0; i < channels; i += 1) {
-			out.push(value);
-		}
+		Vector<i64> out = [];
+		out.resize(channels, value);
 		return out;
 	}
 

@@ -141,7 +141,7 @@ class Checker(Flow):
                 return holder
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
-            raise CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches")
+            raise arguments.ambiguous(given, where, label)
         if fallback_err is not None and not any(miss.named for miss in tried):
             raise fallback_err
         self.unchecked(overloads, orders, given, word, node[1])

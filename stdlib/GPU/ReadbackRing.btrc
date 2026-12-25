@@ -146,7 +146,7 @@ public class ReadbackRing extends TransientMemory {
 		if (dst.length < one.byteLength) {
 			throw InvalidArgumentError(f"{one.byteLength} bytes were read back, and the memory for them has only {dst.length}");
 		}
-		one.memory.readInto(0, dst, 0, one.byteLength);
+		one.memory.readInto(0, dst.sliceTo(one.byteLength));
 		self.giveUp(one);
 		one.state = ReadbackSlotState.Free;
 		return one.byteLength;

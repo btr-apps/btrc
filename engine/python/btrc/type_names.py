@@ -136,6 +136,13 @@ def example(language: Language, value) -> tuple[str, str] | None:
     return renamed(value.pending, {name: type for name, (type, _) in found.items()}), [*found.values()][0][1]
 
 
+def unknown(core) -> CheckError:
+    """The error for an expression with a type parameter that nothing gives a type."""
+    own = [name for name in core.generics if name not in core.types and name not in core.feature.generics]
+    what = f"'{own[0].lstrip('$')}' is: write it out in the call" if own else "this is"
+    return CheckError(core.word, "E0104", f"can't infer which type {what}")
+
+
 def both_ways(language: Language, value) -> str:
     """How a program can say which type a list, a map or an object with bare numbers in it has, for the error."""
     ways = None if isinstance(value, Word) or "<" not in (value.pending or "") else example(language, value)

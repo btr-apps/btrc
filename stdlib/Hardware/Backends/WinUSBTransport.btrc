@@ -28,17 +28,15 @@ class WinUSBInterface {
 	WinUSBInterface(WinHandle device, WinUSBInterface? first, u8 index) {
 		self.endpoints = Vector<u8>();
 		self.handle = first == null ? WinUsb_Initialize(device) : WinUsb_GetAssociatedInterface(first.handle, index);
-		USBInterfaceDesc settings = USBInterfaceDesc();
-		WinUsb_QueryInterfaceSettings(self.handle, 0, settings);
+		USB_INTERFACE_DESCRIPTOR settings = WinUsb_QueryInterfaceSettings(self.handle, 0);
 		MemoryRange<u8> timeout = MemoryRange.allocate<u8>(4);
 		Bytes.writeU32LE(timeout, 0, USB_TRANSFER_TIMEOUT_MS);
-		for (u8 i = 0; i < settings.numEndpoints(); i += 1) {
-			WinUSBPipeInfo pipe = WinUSBPipeInfo();
-			WinUsb_QueryPipe(self.handle, 0, i, pipe);
-			WinUsb_SetPipePolicy(self.handle, pipe.pipeId(), u32(PIPE_TRANSFER_TIMEOUT()), timeout);
-			self.endpoints.push(pipe.pipeId());
+		for (u8 i = 0; i < settings.bNumEndpoints; i += 1) {
+			WINUSB_PIPE_INFORMATION pipe = WinUsb_QueryPipe(self.handle, 0, i);
+			WinUsb_SetPipePolicy(self.handle, pipe.PipeId, u32(PIPE_TRANSFER_TIMEOUT()), timeout);
+			self.endpoints.push(pipe.PipeId);
 		}
-		self.number = settings.interfaceNumber();
+		self.number = settings.bInterfaceNumber;
 	}
 }
 
@@ -162,7 +160,7 @@ class WinUSBTransport implements IUSBTransport {
 		}
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(maxLength);
 		try {
-			u32 got = WinUsb_ReadPipe(entry.handle, endpointAddress, raw, null);
+			u32 got = WinUsb_ReadPipe(entry.handle, endpointAddress, raw);
 			return got > 0 ? raw.slice(0, i64(got)) : null;
 		} catch (PlatformError e) {
 			if (i64(e.code) == ERROR_SEM_TIMEOUT()) {
@@ -174,7 +172,7 @@ class WinUSBTransport implements IUSBTransport {
 
 	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
 		WinUSBInterface entry = self.requireEndpoint(endpointAddress);
-		return payload.isEmpty ? 0 : i64(WinUsb_WritePipe(entry.handle, endpointAddress, payload, null));
+		return payload.isEmpty ? 0 : i64(WinUsb_WritePipe(entry.handle, endpointAddress, payload));
 	}
 
 	/// Frees the associated interfaces before the first one, and closes the device last.
@@ -198,15 +196,8 @@ class WinUSBProvider implements IUSBProvider {
 	public string name { get => "Windows WinUSB"; }
 
 	/// `GUID_DEVINTERFACE_USB_DEVICE`, {A5DCBF10-6530-11D2-901F-00C04FB951ED}.
-	private static WinGUID usbDevices() {
-		WinGUID kind = WinGUID();
-		kind.setData1(0xA5DCBF10);
-		kind.setData2(0x6530);
-		kind.setData3(0x11D2);
-		MemoryRange<u8> rest = MemoryRange.allocate<u8>(8);
-		Bytes.writeU64BE(rest, 0, 0x901F00C04FB951ED);
-		kind.setData4(rest);
-		return kind;
+	private static GUID usbDevices() {
+		return GUID(0xA5DCBF10, 0x6530, 0x11D2, [0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED]);
 	}
 
 	/// Describes the device at `path`, or returns `null` when WinUSB does not drive it or its descriptor is broken.
