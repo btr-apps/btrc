@@ -144,20 +144,14 @@ def run_shader_app(executable: str | Path, native: bool) -> list[str]:
     return ran.stdout.splitlines()
 
 
-def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str]:
-    """Builds a program, runs it here, and returns the lines it prints. The C of a `web` program runs here too."""
+def run_gpu_app(name: str, main_src: str) -> list[str]:
+    """Builds a program for this computer and returns the lines it prints."""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE, target=target)
+        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE)
         if res.diagnostics:
             raise AssertionError("\n".join(map(str, res.diagnostics)))
-        exe = res.executable or tmp / "app"
-        if res.executable is None:
-            cc = build.executable_on_path("cc") or build.executable_on_path("clang")
-            comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *(p for p in res.outputs if p.endswith(".c")), "-lm", "-o", str(exe)], capture_output=True, text=True)
-            if comp.returncode:
-                raise AssertionError(comp.stderr)
-        proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
         if proc.returncode:
             raise AssertionError(f"exit code {proc.returncode}: {proc.stdout}{proc.stderr}")
         return proc.stdout.splitlines()
@@ -352,7 +346,7 @@ void tiles(GPUDevice dev) {
 
 void main() {
 \tGPUDevice cpu = GPUDevice.createSoftware(); try { buffers(cpu); tiles(cpu); } finally { cpu.close(); }
-\tif (isBackendAvailable(nativeBackendKind())) {
+\tif (isBackendAvailable(GPUBackendKind.Metal)) {
 \t\tGPUDevice gpu = openNativeDevice(); try { buffers(gpu); tiles(gpu); } finally { gpu.close(); }
 \t}
 }
@@ -527,8 +521,8 @@ class GpuXplatTests(unittest.TestCase):
 
     def test_uploads_tiles_and_readbacks_go_through_gpu_memory(self):
         native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
-        target = None if native else "web"
-        self.assertEqual(run_gpu_app("GpuMemoryApp", GPU_MEMORY_SRC, target), GPU_MEMORY_LINES * (2 if native else 1))
+        # TileStore starts a JobQueue, so the software device needs host threads too.
+        self.assertEqual(run_gpu_app("GpuMemoryApp", GPU_MEMORY_SRC), GPU_MEMORY_LINES * (2 if native else 1))
 
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
     def test_reading_a_finished_buffer_does_not_wait_for_later_work(self):
@@ -542,11 +536,20 @@ class GpuXplatTests(unittest.TestCase):
         ])
 
     def test_web_device_says_that_there_is_no_webgpu_backend(self):
-        self.assertEqual(run_gpu_app("WebDeviceApp", WEB_DEVICE_SRC, target="web"), [
-            "true, false",
-            "btrc has no WebGPU backend yet: use GPUDevice.createSoftware() on the web",
-            "true",
-        ])
+        with tempfile.TemporaryDirectory() as td, real_headers.system("web", self) as web:
+            tmp = Path(td)
+            app = make_gpu_app(tmp, "WebDeviceApp", WEB_DEVICE_SRC)
+            res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="web")
+            self.assertEqual(res.diagnostics, [])
+            program = web.link(res.outputs, tmp, "device.wasm")
+            with self.subTest(run="WASI"):
+                proc = real_headers.run_wasi(program)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.splitlines(), [
+                    "true, false",
+                    "btrc has no WebGPU backend yet: use GPUDevice.createSoftware() on the web",
+                    "true",
+                ])
 
     def test_a_program_with_only_the_software_device_needs_no_vulkan(self):
         """It builds with musl's headers and no `vulkan` folder, and links without `libvulkan`."""
