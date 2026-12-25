@@ -47,6 +47,7 @@ VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": s
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
 TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "live": "btrc-dev",
          "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
+CHANGES = "add update".split()  # the commands that change what a package depends on
 
 
 def divided(arguments: list[str]) -> tuple[list[str], list[str]]:
@@ -231,7 +232,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bo
             return ide.serve(ws)
         finally:
             ws.shutdown()
-    if cmd == "add" and 2 <= len(rest) <= 3 or cmd == "update" and 1 <= len(rest) <= 3:
+    if cmd in CHANGES and 2 - CHANGES.index(cmd) <= len(rest) <= 3:
         return cmd_dependencies(cmd, rest[0], rest[1:], vals)
     print(f"btrc-build: invalid command or arguments: {' '.join(args)}", file=sys.stderr)
     return 2
