@@ -3,6 +3,9 @@ their order and with their names. This reads those that hold only numbers, `bool
 
 from __future__ import annotations
 
+from functools import partial
+
+from .bind_checks import in_c
 from .bind_rules import enum_scalar, format_c_abi, resolve_alias, safe_ident
 from .conventions import ANON_TAG, RawTypeRef
 
@@ -46,8 +49,8 @@ class Structs:
         made = known.get("to") or enum_scalar(ref, self.conv, self.unit)
         if not made and (inner := self.struct(ref)) is not None:
             made = inner["name"]
-        return {"name": name, "btrc": safe_ident(name, self.cls.reserved), "type": made,
-                "c-type": format_c_abi(declared.base, declared.c_tag, "")} if made else None
+        c_type = made and in_c(self.conv, self.unit, declared, {}, partial(self.cls.surf.part, "module"))
+        return {"name": name, "btrc": safe_ident(name, self.cls.reserved), "type": made, "c-type": c_type} if made else None
 
     def of_function(self, fn, said: dict[str, str]) -> None:
         for name, declared in [("", fn.result), *((each.name, each.type) for each in fn.params)]:
