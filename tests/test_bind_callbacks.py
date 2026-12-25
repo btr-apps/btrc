@@ -1,5 +1,5 @@
 """End-to-end live ISO C11 `-pedantic-errors` tests for callbacks, ObjC delegates/blocks,
-COM vtables/calls, C records, variadic overrides, `str_array`, and `wide_text` (Step 15.3).
+COM vtables/calls, C structs, variadic overrides, `str_array`, and `wide_text` (Step 15.3).
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ class BindCallbackTests(unittest.TestCase):
             "static inline int32_t invoke_direct(math_cb_t fn, void *ctx, int32_t x) {\n"
             "    return fn(ctx, x);\n"
             "}\n"
+            "static inline void set_table(cb_table_t *tbl, math_cb_t fn, void *ctx) { tbl->fn = fn; tbl->ctx = ctx; }\n"
             "static inline int32_t invoke_table(cb_table_t *tbl, int32_t x) {\n"
             "    return tbl->fn(tbl->ctx, x);\n"
             "}\n"
@@ -90,7 +91,8 @@ class BindCallbackTests(unittest.TestCase):
             '    { name = "ctx", c-type = "void *", role = "context" },\n'
             '    { name = "x", c-type = "int32_t", type = "i32" },\n'
             ']\n'
-            'calls = [{ symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
+            'calls = [{ symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" },\n'
+            '         { symbol = "set_table", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
             '\n'
             '[[native.bindings.callbacks]]\n'
             'name = "SigCb"\nthread = "caller"\n'
@@ -109,40 +111,28 @@ class BindCallbackTests(unittest.TestCase):
             '    { name = "x", c-type = "int32_t", type = "i32" },\n'
             ']\n'
             'calls = [{ name = "invoke_rt", symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
-            '\n'
-            '[[native.bindings.records]]\n'
-            'name = "CbTable"\n'
-            'c-type = "cb_table_t"\n'
-            'fields = [\n'
-            '    { name = "fn", btrc = "setHandler", kind = "callback", callback = "MathCb", ctx-field = "ctx", fn-c-type = "math_cb_t" },\n'
-            '    { name = "label", btrc = "label", kind = "cstr" },\n'
-            '    { name = "wlabel", btrc = "wlabel", kind = "wstr", max-len = 16 },\n'
-            '    { name = "tag", btrc = "tag", kind = "bytes", max-len = 4 },\n'
-            ']\n'
         )
         main_ok = (
             "import CbApp.Raw;\n"
             "void main() {\n"
             "\ti32 scale = 3;\n"
             "\ti32 a = 0; i32 b = 0; i32 after = 0;\n"
-            "\tCbTable tbl = CbTable();\n"
+            "\tcb_table_t tbl = cb_table_t();\n"
             "\tMathCb cb = MathCb((i32 x) => x * scale);\n"
             "\ttry {\n"
             "\t\ta = invoke_direct(cb, 7);\n"
-            "\t\ttbl.setHandler(cb);\n"
+            "\t\tset_table(cb, tbl);\n"
             "\t\tb = invoke_table(tbl, 10);\n"
             "\t} finally {\n"
             "\t\tcb.close();\n"
             "\t}\n"
             "\tafter = invoke_table(tbl, 10);\n"
             "\tfill_table_labels(tbl);\n"
-            "\tstring lbl = tbl.label();\n"
-            "\tMemoryRange<u16> wl = tbl.wlabel();\n"
-            "\tMemoryRange<u8> tg = tbl.tag();\n"
-            "\tMemoryRange<u8> ntg = MemoryRange.allocate<u8>(4);\n"
-            "\tntg[0] = 9; ntg[1] = 8; ntg[2] = 7; ntg[3] = 6;\n"
-            "\ttbl.setTag(ntg);\n"
-            "\tMemoryRange<u8> tg2 = tbl.tag();\n"
+            "\tu8[32] lbl = tbl.label;\n"
+            "\tu16[16] wl = tbl.wlabel;\n"
+            "\tu8[4] tg = tbl.tag;\n"
+            "\ttbl.tag = [9, 8, 7, 6];\n"
+            "\tu8[4] tg2 = tbl.tag;\n"
             "\t// Self-close inside callback must not deadlock.\n"
             "\tMathCb? holder = null;\n"
             "\ti32 s1 = 0;\n"
@@ -186,7 +176,7 @@ class BindCallbackTests(unittest.TestCase):
             "\t} finally {\n"
             "\t\trt.close();\n"
             "\t}\n"
-            "\tConsole.print(f\"{a},{b},{after},{afterChurn},{lbl},{wl.length},{wl[0]},{tg[3]},{tg2[0]},{s1},{sg1},{r1}\");\n"
+            "\tConsole.print(f\"{a},{b},{after},{afterChurn},{lbl[0]},{lbl[7]},{lbl[8]},{wl[1]},{wl[2]},{tg[3]},{tg2[0]},{s1},{sg1},{r1}\");\n"
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -194,7 +184,7 @@ class BindCallbackTests(unittest.TestCase):
             pkg = _make_pkg(tmp, "CbApp", {"cb_probe.h": hdr, "btrc.toml": toml, "Main.btrc": main_ok})
             res, out = _run_pkg(pkg, tmp / "store")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "21,30,-99,-99,audio-ok,2,65,4,9,25,22,123")
+            self.assertEqual(out.strip(), "21,30,-99,-99,97,107,0,66,0,4,9,25,22,123")
 
             rep_path = pkg / "build" / "bindings" / here() / "CbApp.Raw.report.json"
             self.assertTrue(rep_path.is_file())
@@ -381,46 +371,23 @@ class BindCallbackTests(unittest.TestCase):
             '[native.bindings.overrides.open]\n'
             'variadic = ["mode_t"]\n'
             '\n'
-            '[native.bindings.overrides.pthread_mutex_init.parameters]\n'
-            'arg1 = "nullable"\n'
+            '[native.bindings.overrides]\n'
+            'clock_gettime.parameters = { arg1 = "out" }\n'
+            'pthread_mutex_init.parameters = { arg0 = "handle:pthread_mutex_t", arg1 = "nullable_handle:pthread_mutexattr_t" }\n'
+            'pthread_mutex_lock.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
+            'pthread_mutex_unlock.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
             '\n'
             '[native.bindings.overrides.posix_spawn]\n'
             'status = "nonZero"\n'
             '[native.bindings.overrides.posix_spawn.parameters]\n'
             'arg0 = "out"\n'
-            'arg2 = "nullable"\n'
-            'arg3 = "nullable"\n'
+            'arg2 = "nullable_handle:posix_spawn_file_actions_t"\n'
+            'arg3 = "nullable_handle:posix_spawnattr_t"\n'
             '__envp = "nullable_str_array"\n'
             '\n'
             '[native.bindings.overrides.waitpid.parameters]\n'
             'arg1 = "out"\n'
             '\n'
-            '[[native.bindings.records]]\n'
-            'name = "Timespec"\n'
-            'c-type = "struct timespec"\n'
-            'fields = [\n'
-            '    { name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },\n'
-            '    { name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },\n'
-            ']\n'
-            '\n'
-            '[[native.bindings.records]]\n'
-            'name = "PthreadMutex"\n'
-            'c-type = "pthread_mutex_t"\n'
-            'destroy = "pthread_mutex_destroy"\n'
-            '\n'
-            '[[native.bindings.records]]\n'
-            'name = "PthreadMutexAttr"\n'
-            'c-type = "pthread_mutexattr_t"\n'
-            '\n'
-            '[[native.bindings.records]]\n'
-            'name = "SpawnFileActions"\n'
-            'c-type = "posix_spawn_file_actions_t"\n'
-            'alloc = false\n'
-            '\n'
-            '[[native.bindings.records]]\n'
-            'name = "SpawnAttr"\n'
-            'c-type = "posix_spawnattr_t"\n'
-            'alloc = false\n'
         )
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -443,10 +410,8 @@ class BindCallbackTests(unittest.TestCase):
                 "\t} finally {\n"
                 "\t\tblk.close();\n"
                 "\t}\n"
-                "\tTimespec ts = Timespec();\n"
-                "\ti32 cg = clock_gettime(i32(CLOCK_MONOTONIC()), ts);\n"
-                "\tbool tsOk = cg == 0 && ts.sec() > 0;\n"
-                "\tPthreadMutex mu = PthreadMutex();\n"
+                "\tbool tsOk = clock_gettime(i32(CLOCK_MONOTONIC())).tv_sec > 0;\n"
+                "\tpthread_mutex_t mu = pthread_mutex_t();\n"
                 "\ti32 m1 = pthread_mutex_init(mu, null);\n"
                 "\ti32 m2 = pthread_mutex_lock(mu);\n"
                 "\ti32 m3 = pthread_mutex_unlock(mu);\n"
@@ -514,9 +479,9 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("public i32 send(Socket s, MemoryRange<u8> buf, i32 flags)", src)
         self.assertEqual(mod.link_flags, ["-lws2_32", "-lwinhttp"])
 
-    def test_callback_record_hardening_and_lock_sensitivity(self):
+    def test_callback_hardening_and_lock_sensitivity(self):
         """Covers Judge B security/ABI hardening: injection rejections, lock digest sensitivity,
-        release-owned record takeRaw(), alloc-record return rejection, mid_const alias, and cstr pointer check."""
+        a struct that C gives and takes back, and mid_const alias."""
         hdr = (
             "#include <stdint.h>\n"
             "#include <stdio.h>\n"
@@ -545,20 +510,17 @@ class BindCallbackTests(unittest.TestCase):
             "static inline int32_t run_struct_ctx(ctx_cb_t fn, struct my_ctx *ctx, int32_t x) { return fn(ctx, x); }\n"
             "static inline int32_t run_bad_ctx(bad_ctx_cb_t fn, int32_t ctx, int32_t x) { return fn(ctx, x); }\n"
         )
-        # 1. Release-owned record + keyword fn/ctx params + C-macro param (`EOF`) + struct ctx tag all compile & run cleanly.
+        # 1. A struct that C gives and takes back + keyword fn/ctx params + C-macro param (`EOF`) + struct ctx tag all compile & run cleanly.
         toml_rel = (
             '[[native.bindings]]\n'
             'module = "RelApp.Raw"\nconventions = "c"\nheader = ["box.h"]\n'
             'symbols = ["box_make", "box_consume"]\n'
-            '[native.bindings.overrides.box_consume.parameters]\nb = "consumed"\n'
+            '[native.bindings.overrides.box_consume.parameters]\nb = "handle:box_tView"\n'
             '[[native.bindings.callbacks]]\nname = "KwCb"\nthread = "caller"\nsig-type = "ok_cb_t"\n'
             'calls = [{ symbol = "run_kw", fn = "in", ctx = "var", fn-c-type = "ok_cb_t" }]\n'
             '[[native.bindings.callbacks]]\nname = "CtxCb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
             'params = [{ name = "ctx", c-type = "struct my_ctx *", role = "context" }, { name = "EOF", c-type = "int32_t", type = "i32" }]\n'
             'calls = [{ symbol = "run_struct_ctx", fn = "fn", ctx = "ctx", fn-c-type = "ctx_cb_t" }]\n'
-            '[[native.bindings.records]]\n'
-            'name = "BoxRec"\nc-type = "box_t"\nrelease = "box_free"\n'
-            'fields = [{ name = "v", btrc = "val", type = "i32", read-only = true }]\n'
         )
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -572,23 +534,17 @@ class BindCallbackTests(unittest.TestCase):
                     "\ttry { k = run_kw(cb, 10); } finally { cb.close(); }\n"
                     "\tCtxCb cb2 = CtxCb((i32 x) => x * 3);\n"
                     "\ttry { k2 = run_struct_ctx(cb2, 4); } finally { cb2.close(); }\n"
-                    "\tBoxRec? b = box_make(77);\n"
-                    "\tif (b != null) { Console.print(f\"{box_consume(b)}:{k}:{k2}\"); }\n"
+                    "\tbox_tView? b = box_make(77);\n"
+                    "\tif (b != null) { Console.print(f\"{b.v}:{box_consume(b)}:{k}:{k2}\"); }\n"
                     "}\n"
                 ),
             })
             res, out = _run_pkg(pkg, tmp / "store")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "77:15:12")
+            self.assertEqual(out.strip(), "77:77:15:12")
 
             # 2. Invalid overrides & injections must fail with E0144.
             bad_tomls = [
-                # alloc=true record returned by C function rejected
-                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["box_make"]\n'
-                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'),
-                # alloc=true record as out_handle rejected
-                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["box_out"]\n'
-                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'),
                 # com-sink handle returned by C function rejected
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["sink_get"]\n'
                  '[[native.bindings.com-sinks]]\nname = "MySink"\nthread = "caller"\nhandle-pattern = "^sink_t$"\nhandle-c-type = "sink_t"\n'
@@ -596,10 +552,6 @@ class BindCallbackTests(unittest.TestCase):
                 # result = "text" on scalar int rejected
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[native.bindings.overrides.scalar_fn]\nresult = "text"\n'),
-                # RC class string as scalar record field rejected
-                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
-                 'fields = [{ name = "v", btrc = "val", type = "string", read-only = true }]\n'),
                 # Pointer c-result on callback rejected (M2)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "void *"\n'
@@ -634,13 +586,10 @@ class BindCallbackTests(unittest.TestCase):
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.delegates]]\nname = "D"\nthread = "ui"\nobjc-name = "BtrcD"\n'
                  'methods = [{ name = "f", selector = "foo", encoding = "v@:\\" ); abort(); //" }]\n'),
-                # c-type = "void" with scalar type rejected in params and record fields (R3 M2)
+                # c-type = "void" with scalar type rejected in params (R3 M2)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
                  'params = [{ name = "c", c-type = "void *", role = "context" }, { name = "x", c-type = "void", type = "i32" }]\n'),
-                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
-                 'fields = [{ name = "v", btrc = "val", type = "i32", c-type = "void" }]\n'),
                 # Non-pointer context C type rejected in callback params and emit_cb_call (R3 M3)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
@@ -649,50 +598,26 @@ class BindCallbackTests(unittest.TestCase):
                  '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
                  'params = [{ name = "c", c-type = "void *", role = "context" }, { name = "x", c-type = "int32_t", type = "i32" }]\n'
                  'calls = [{ symbol = "run_bad_ctx", fn = "fn", ctx = "ctx", fn-c-type = "bad_ctx_cb_t" }]\n'),
-                # objcBlock callback cannot be bound to record callback field (R3 m3)
-                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Blk"\nthread = "caller"\nmode = "objcBlock"\nc-result = "int32_t"\nresult = "i32"\n'
-                 'params = [{ name = "x", c-type = "int32_t", type = "i32" }]\n'
-                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
-                 'fields = [{ name = "v", btrc = "setH", kind = "callback", callback = "Blk", fn-c-type = "ok_cb_t" }]\n'),
             ]
             for idx, bt in enumerate(bad_tomls):
                 bp = _make_pkg(tmp, f"Bad{idx}", {"box.h": hdr, "btrc.toml": bt, "Main.btrc": "void main() {}\n"})
                 rb = build.build(bp, tmp / f"store_b{idx}", language=LANGUAGE)
                 self.assertTrue(any("E0144" in d for d in rb.diagnostics), (idx, rb.diagnostics))
 
-            # 3. cstr on char*, char* const, char* restrict, and int32_t fields ALL rejected by C11 _Generic array-pointer whitelist.
-            for fidx, bad_f in enumerate(("ptr_str", "cptr_str", "rptr_str", "v")):
-                cstr_toml = (
-                    '[[native.bindings]]\nmodule = "BadCstr.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                    '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
-                    f'fields = [{{ name = "{bad_f}", btrc = "badField", kind = "cstr" }}]\n'
-                )
-                cp = _make_pkg(tmp, f"BadCstr{fidx}", {
-                    "box.h": hdr, "btrc.toml": cstr_toml,
-                    "Main.btrc": "import BadCstr.Raw;\nvoid main() {\n\tBoxRec b = BoxRec();\n\tConsole.print(b.badField());\n}\n",
-                })
-                rc = build.build(cp, tmp / f"store_cstr_{fidx}", language=LANGUAGE)
-                self.assertTrue(rc.diagnostics, f"cstr on {bad_f} must fail C11 compilation")
-
-            # 4. The report says closed-value and read-only.
-            def _report_of(tag: str, closed_v: str, ro: str) -> bytes:
+            # 3. The report says closed-value.
+            def _report_of(tag: str, closed_v: str) -> bytes:
                 t = (
                     '[[native.bindings]]\nmodule = "LockSens.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                     f'[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\nclosed-value = "{closed_v}"\n'
                     'params = [{ name = "c", c-type = "void *", role = "context" }]\n'
-                    '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
-                    f'fields = [{{ name = "v", btrc = "val", type = "i32", c-type = "int32_t", read-only = {ro} }}]\n'
                 )
                 lp = _make_pkg(tmp, f"Lock_{tag}", {"box.h": hdr, "btrc.toml": t, "Main.btrc": "import LockSens.Raw;\nvoid main() {}\n"})
                 rl = build.build(lp, tmp / f"store_l_{tag}", language=LANGUAGE)
                 self.assertEqual(rl.diagnostics, [], rl.diagnostics)
                 return (lp / "build" / "bindings" / here() / "LockSens.Raw.report.json").read_bytes()
-            base = _report_of("base", "0", "true")
-            self.assertNotEqual(base, _report_of("closed", "-1", "true"))
-            self.assertNotEqual(base, _report_of("writable", "0", "false"))
+            self.assertNotEqual(_report_of("base", "0"), _report_of("closed", "-1"))
 
-        # 5. mid_const alias: preserves `char * const *` / `const char * const *` AND blocks read-only `const my_file_t *` out_handle (M9).
+        # 4. mid_const alias: preserves `char * const *` / `const char * const *` AND blocks read-only `const my_file_t *` out_handle (M9).
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
         surf = conventions.load_surface(lang)
@@ -823,8 +748,8 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out.strip(), "1:1")
 
-    def test_step18_property_setters_record_handle_pattern_and_unify(self):
-        """Verifies ObjC @property setter synthesis, record handle-pattern, unify handles, and enum returns."""
+    def test_step18_property_setters_and_unify(self):
+        """Verifies ObjC @property setter synthesis, unify handles, and enum returns."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
         surf = conventions.load_surface(lang)
@@ -848,13 +773,8 @@ class BindCallbackTests(unittest.TestCase):
             "+ (NSButton *)makeButton;\n"
             "@end\n"
         )
-        c_hdr = (
-            "struct sockaddr { unsigned short sa_family; char sa_data[14]; };\n"
-            "struct sockaddr_un { unsigned short sun_family; char sun_path[104]; };\n"
-            "int bind_unix(int fd, const struct sockaddr *addr, unsigned int len);\n"
-        )
         reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
-        # 1. ObjC @property setters + readonly omission + enum return + unify = "true"
+        # ObjC @property setters + readonly omission + enum return + unify = "true"
         apple_c = convs["apple"]
         unified = conventions.Convention(
             "ui_apple", apple_c.reader, apple_c.parent, apple_c.syntax, apple_c.type_maps,
@@ -878,54 +798,26 @@ class BindCallbackTests(unittest.TestCase):
         self.assertEqual(by_name["NSView_applyLevel"].params[1].btrc_type, "i64")
         self.assertEqual(by_name["NSButton_makeButton"].ret_type, "NSView?")
         self.assertEqual(by_name["NSView_addSubview"].params[1].btrc_type, "NSView")
-        # 2. Record handle-pattern allowing UnixSockAddr to satisfy const struct sockaddr *
-        from btrc import bind_cb, manifest
-        posix_c = convs["posix"]
-        entry = {"module": "App.Raw", "conventions": "posix", "records": [{
-            "name": "UnixSockAddr", "c-type": "struct sockaddr_un", "handle-pattern": r"^(?:const\s+)?sockaddr\s*\*$",
-            "handle-c-type": "const struct sockaddr *"}]}
-        self.assertEqual(manifest.errors("", {"native": {"bindings": [entry]}}, lang, LANGUAGE), [])
-        aug, _ = bind_cb.prepare_convention(posix_c, entry, surf)
-        r2 = HeaderReader(aug, type_ranges=tr)
-        r2.read_text(c_hdr, "un.h")
-        clf2 = bind_classify.Classifier(
-            "Un.Raw", aug, surf, r2.unit, reserved, {}, byte_t, int_t, signed_t, tr)
-        mod2 = clf2.classify_all(["bind_unix"], [("un.h", True)])
-        self.assertEqual(mod2.functions[0].params[1].btrc_type, "UnixSockAddr")
-
-    def test_send_soundness_for_records_and_handles(self):
-        """Closable/release-owned records and handles must stay non-@send (rejecting cross-thread close/takeRaw with E0136),
-        while non-closable non-release records (e.g. PthreadMutex/SrwLock) allow @send rawHandle()."""
+    def test_send_soundness_for_structs_and_handles(self):
+        """A handle that is closed or consumed must stay non-@send (E0136), and a C struct may go to another thread."""
         hdr = (
             "#include <stdint.h>\n#include <stdlib.h>\n#include <stdio.h>\n"
             "typedef struct { int32_t x; } plain_rec_t;\n"
-            "typedef struct { int32_t x; } close_rec_t;\n"
-            "typedef struct { int32_t x; } rel_rec_t;\n"
             "static inline void touch_plain(plain_rec_t *p) { (void)p; }\n"
-            "static inline void touch_close(close_rec_t *c) { (void)c; }\n"
-            "static inline rel_rec_t *rel_make(void) { return (rel_rec_t *)calloc(1, sizeof(rel_rec_t)); }\n"
-            "static inline void rel_free(rel_rec_t *r) { free(r); }\n"
-            "static inline void rel_consume(rel_rec_t *r) { free(r); }\n"
             "static inline FILE *open_tmp(void) { return 0; }\n"
             "static inline void take_tmp(FILE *f) { (void)f; }\n"
         )
         toml_s = (
             '[[native.bindings]]\nmodule = "SendApp.Raw"\nconventions = "posix"\nheader = ["send_rec.h"]\n'
-            'symbols = ["touch_plain", "touch_close", "rel_make", "rel_consume", "open_tmp", "take_tmp"]\n'
+            'symbols = ["touch_plain", "open_tmp", "take_tmp"]\n'
             '[native.bindings.overrides.open_tmp]\nstatus = "none"\n'
             '[native.bindings.overrides.take_tmp.parameters]\nf = "consumed"\n'
-            '[native.bindings.overrides.rel_consume.parameters]\nr = "consumed"\n'
-            '[[native.bindings.records]]\nname = "PlainRec"\nc-type = "plain_rec_t"\n'
-            '[[native.bindings.records]]\nname = "CloseRec"\nc-type = "close_rec_t"\ncloses = true\n'
-            '[[native.bindings.records]]\nname = "RelRec"\nc-type = "rel_rec_t"\nrelease = "rel_free"\n'
+            '[native.bindings.overrides.touch_plain.parameters]\np = "handle:plain_rec_t"\n'
         )
         cases = [
-            ("ok_plain", "import SendApp.Raw;\nvoid main() {\n\tPlainRec p = PlainRec();\n\tvar t = spawn(() => { touch_plain(p); });\n\tt.join();\n}\n", False),
+            ("ok_plain", "import SendApp.Raw;\nvoid main() {\n\tplain_rec_t p = plain_rec_t();\n\tvar t = spawn(() => { touch_plain(p); });\n\tt.join();\n}\n", False),
             ("bad_handle_close", "import SendApp.Raw;\nclass HBox { public CFile? h; public HBox(@closes CFile? h) { self.h = h; } }\nvoid main() {\n\tHBox box = HBox(open_tmp());\n\tvar t = spawn(() => { CFile? f = box.h; if (f != null) { f.close(); } });\n\tt.join();\n}\n", True),
             ("bad_handle_take", "import SendApp.Raw;\nclass HBox { public CFile? h; public HBox(@closes CFile? h) { self.h = h; } }\nvoid main() {\n\tHBox box = HBox(open_tmp());\n\tvar t = spawn(() => { CFile? f = box.h; if (f != null) { take_tmp(f); } });\n\tt.join();\n}\n", True),
-            ("bad_rec_close", "import SendApp.Raw;\nclass CBox { public CloseRec c; public CBox(@closes CloseRec c) { self.c = c; } }\nvoid main() {\n\tCBox box = CBox(CloseRec());\n\tvar t = spawn(() => { box.c.close(); });\n\tt.join();\n}\n", True),
-            ("bad_rec_close_raw", "import SendApp.Raw;\nclass CBox { public CloseRec c; public CBox(@closes CloseRec c) { self.c = c; } }\nvoid main() {\n\tCBox box = CBox(CloseRec());\n\tvar t = spawn(() => { touch_close(box.c); });\n\tt.join();\n}\n", True),
-            ("bad_rec_take", "import SendApp.Raw;\nclass RBox { public RelRec? r; public RBox(RelRec? r) { self.r = r; } }\nvoid main() {\n\tRBox box = RBox(rel_make());\n\tvar t = spawn(() => { RelRec? x = box.r; if (x != null) { rel_consume(x); } });\n\tt.join();\n}\n", True),
         ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

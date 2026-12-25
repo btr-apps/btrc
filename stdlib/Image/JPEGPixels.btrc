@@ -44,7 +44,7 @@ class JPEGPlane {
 	MemoryRange<u8> wide;
 	MemoryRange<i32> sums;
 
-	JPEGPlane(JPEGFrame frame, JPEGComponent component, MemoryRange<i32> quant, i64 dim) {
+	JPEGPlane(JPEGFrame frame, JPEGComponent component, const MemoryRange<i32> quant, i64 dim) {
 		i64 blockWidth = JPEGPlane.sideOfBlock(frame.maxH, component.hSamp, dim);
 		i64 blockHeight = JPEGPlane.sideOfBlock(frame.maxV, component.vSamp, dim);
 		i64 mcuWidth = component.hSamp * blockWidth;
@@ -135,7 +135,7 @@ class JPEGPlane {
 		self.line = self.wide;
 	}
 
-	@send private void smoothDown(MemoryRange<u8> near, MemoryRange<u8> far, i32 half) {
+	@send private void smoothDown(const MemoryRange<u8> near, const MemoryRange<u8> far, i32 half) {
 		MemoryRange<u8> wide = self.wide;
 		i64 width = self.width;
 		if (width > near.length || width > far.length || width > wide.length) {
@@ -146,7 +146,7 @@ class JPEGPlane {
 		}
 	}
 
-	@send private void smoothAcross(MemoryRange<u8> near) {
+	@send private void smoothAcross(const MemoryRange<u8> near) {
 		MemoryRange<u8> wide = self.wide;
 		i64 last = self.width - 1;
 		if (last < 1 || last > JPEG_MAX_SIDE || last >= near.length || last * 2 + 2 > wide.length) {
@@ -163,7 +163,7 @@ class JPEGPlane {
 		wide[last * 2 + 1] = near[last];
 	}
 
-	@send private void smoothBoth(MemoryRange<u8> near, MemoryRange<u8> far) {
+	@send private void smoothBoth(const MemoryRange<u8> near, const MemoryRange<u8> far) {
 		MemoryRange<u8> wide = self.wide;
 		MemoryRange<i32> sums = self.sums;
 		i64 last = self.width - 1;

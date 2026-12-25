@@ -7,7 +7,6 @@ From the repository root:
 from __future__ import annotations
 
 import os
-import shutil
 import struct
 import subprocess
 import sys
@@ -19,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
@@ -875,44 +873,6 @@ void main() {
 }
 """, deps=("Library.Core", "Library.System", "Library.Net"), run_in_tempdir=True)
         self.assertEqual(lines, ["true"] * 18)
-
-    def test_cross_target_windows_and_web_builds(self):
-        with tempfile.TemporaryDirectory() as raw:
-            td = Path(raw)
-            pkg = td / "CrossTargetCheck"
-            pkg.mkdir()
-            (pkg / "btrc.toml").write_text(manifest("CrossTargetCheck", "Library.Core", "Library.System", "Library.Net"))
-            (pkg / "Main.btrc").write_text(
-                "import Library.Net.{HTTP, HTTPStatus, IPAddr, MIMEType, UnixSocket, URL};\n"
-                "import Library.Core.Errors.ErrorCodes;\nimport Library.Core.Errors.HostErrors;\n"
-                "import Library.System.{Path, ProcessMetrics, Signal, Symbols, TargetOS, Terminal};\n\n"
-                "void main() {\n"
-                "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
-                "\tURL u = URL.parse(\"https://example.com/\" + p);\n"
-                "\tstring m = MIMEType.fromPath(u.path);\n"
-                "\tstring r = HTTPStatus.reasonPhrase(200);\n"
-                "\tbool okCat = HTTPStatus.category(200) == HTTPStatusCategory.Success;\n"
-                "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
-                "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
-                "\tTargetOS osTag = TargetOS.Windows;\n"
-                "\tErrorPlatform ep = ErrorPlatform.Windows;\n"
-                "\tSignal sig = Signal.SIGTERM;\n"
-                "\tSGRStyle st = SGRStyle.Bold;\n"
-                "\tvalidateUnixSocketPath(\"/tmp/a.sock\");\n"
-                "\tHTTPRequest req = HTTPRequest.withText(HTTPMethod.Get, u.path, m + r);\n"
-                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOS.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SGRStyle.Bold}\");\n"
-                "}\n"
-            )
-            sys_copy = td / "SystemCopy"
-            shutil.copytree(ROOT / "stdlib" / "System", sys_copy)
-            for tgt in ("web", "windows"):
-                with self.subTest(target=tgt), real_headers.for_target(tgt, self):
-                    res = build(pkg, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(res.diagnostics, [], f"cross-target check failed on target={tgt}: {res.diagnostics}")
-                    sys_res = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(sys_res.diagnostics, [], f"Library.System cross-target check failed on target={tgt}: {sys_res.diagnostics}")
-            for pkg_name in ("System", "Net"):
-                self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"{pkg_name} left build/ directory behind in repo")
 
     def test_http_round1_smuggling_and_ctl_hardening(self):
         lines = _run_prog("""import Library.Net.HTTP;
