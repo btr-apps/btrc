@@ -2,7 +2,7 @@
 //! class, so only the classes that the binding wants are opened, and those that these mention.
 
 import DeclarationReaders.{ClassFile, Declarations};
-import Library.Core.Compression.Zip;
+import Library.Core.Compression.{CompressionError, Zip};
 
 /// Where a class is: an entry of an archive, or a file of its own.
 struct ClassPlace {
@@ -21,7 +21,21 @@ struct ClassPlace {
 		if (archive == null) {
 			return ClassFile(self.data, self.origin, wanted);
 		}
-		return ClassFile(archive.readEntry(self.origin.slice(self.origin.indexOf("!") + 1, self.origin.length)), self.origin, wanted);
+		try {
+			string entry = self.origin.slice(self.origin.indexOf("!") + 1, self.origin.length);
+			return ClassFile(archive.readEntry(entry), self.origin, wanted);
+		} catch (CompressionError error) {
+			throw FormatError(f"{self.origin}: {error.message()}");
+		}
+	}
+}
+
+/// An archive. Its names are never paths on this computer, so none is unsafe.
+ZipReader opened(MemoryRange<u8> data, string origin) {
+	try {
+		return ZipReader.open(data, true);
+	} catch (CompressionError error) {
+		throw FormatError(f"{origin}: {error.message()}");
 	}
 }
 
@@ -45,7 +59,7 @@ public class ClassPath {
 			self.place(place.open(self.wanted).name, place);
 			return;
 		}
-		ZipReader archive = ZipReader.open(data, true); // the names are never paths on this computer
+		ZipReader archive = opened(data, origin);
 		Vector<string> names = archive.entries().map((ZipEntry entry) => entry.name);
 		names.sort();
 		for name in names {
