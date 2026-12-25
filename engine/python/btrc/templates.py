@@ -20,7 +20,7 @@ from functools import cached_property
 from . import layout, meta
 from .inference import Core
 from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
-from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
+from .meta import LazyMap, byte_escapes, conditions, includes, optional_only, parse_flags, validate_line_template
 from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 from .symbol_table import CheckError, Word
 
@@ -113,12 +113,10 @@ class Emit:
     def __init__(self, target: Target, feature: Feature | Type, written: Declaration, earlier: list[Emit],
                  own: tuple = ()):
         self.name, self.param, self.partial = feature.name, None, bool(written.all("partial"))
-        self.mutating, self.when = bool(written.all("mutating")), {}
-        for each in written.all("when"):
-            self.when.setdefault(str(each.values[0]), []).append([str(v) for v in each.values[1:]])
-        self.above = {str(each.values[0]): size for each in written.all("when") if (size := each.number("above"))}
-        if self.above and own and own != OF_HELPER:
-            raise LanguageError(f"{written.where}: a template of a type can't have `above`")
+        self.generics = feature.generics
+        self.mutating, (self.when, self.least) = bool(written.all("mutating")), conditions(written)
+        if self.least and own and own != OF_HELPER:
+            raise LanguageError(f"{written.where}: a template of a type can't be for a size")
         language, allowed = target.language, set(target.language.types) | target.language.categories | {COUNTED}
         for generic, groups in self.when.items():
             if generic not in feature.generics or any(set(w) - allowed for w in groups):
@@ -165,10 +163,12 @@ class Emit:
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
 
-    def suits(self, types: dict[str, Type], bound: Callable[[str], str]) -> bool:
-        """Whether the template is for the types that the type parameters are bound to, and for how large they are."""
+    def suits(self, types: dict[str, Type], bound: Callable[[str], str], number: Callable[[str], int] = int) -> bool:
+        """Whether the template is for the types that the type parameters are bound to, for how large they are, and for
+        what the parameters that are numbers have."""
         return all(self.takes(each, types.get(bound(each))) for each in self.when) and all(
-            layout.type_layout(types, bound(each))[0] > size for each, size in self.above.items())
+            (layout.type_layout(types, bound(each))[0] if each in self.generics else number(each)) >= least
+            for each, least in self.least.items())
 
     def takes(self, generic: str, type: Type | tuple[Type, ...] | None) -> bool:
         """Whether the template is for this type (or variadic pack of types) of a type parameter."""
@@ -305,7 +305,7 @@ class Target:
             self.generic = {name: self.templates(*spec) for name, spec in raw_generic.items()}
         self.escaped = byte_escapes(declaration, name, raw_emits)
         self.sized = [name for name, (_, written) in raw_emits.items() if any(
-            each.number("above") for one in written for each in one.all("when"))]
+            isinstance(each.values[1], int) for one in written for each in one.all("when"))]
 
     def flags_for(self, profile: str = "") -> list[str] | None:
         """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""
@@ -418,14 +418,14 @@ class Target:
         emits = self.emits.get(core.feature.name) or ()
         if len(emits) == 1 and not emits[0].when and not emits[0].mutating and not emits[0].partial:
             return emits[0]
-        return self.first(emits, lambda emit: (not emit.mutating or layout.is_mutating(core)) and (
-            not emit.when or emit.suits(types, lambda each: core.resolve(each)[1])),
+        return self.first(emits, lambda emit: (not emit.mutating or layout.is_mutating(core)) and emit.suits(
+            types, lambda each: core.resolve(each)[1], lambda each: int(core.values[core.feature.by_name[each]].text)),
             core.word, lambda: f"'{core.feature.label}'" + " for these types" * bool(emits))
 
     @cached_property
     def large(self) -> list[Emit]:
         """The templates of a parameter whose address a function gets."""
-        return [each for name in self.sized for each in self.emits[name] if each.above and "address" in each.named]
+        return [each for name in self.sized for each in self.emits[name] if each.least and "address" in each.named]
 
     def by_address(self, types: dict[str, Type], type: str) -> Emit | None:
         """The template of a parameter of this type, if a function gets the address of its value."""

@@ -166,11 +166,11 @@ helper argParam<T>;
 @emit("a__{n}")
 helper argName<T>;
 // What a call writes before a value whose address the function gets.
-@when(T, struct, array, above = 16) @emit("&")
+@when(T, struct, array) @when(T, 17) @emit("&")
 helper given<T>;
 @emit("")
 helper given<T>;
-@when(T, struct, array, above = 16) @emit("&a__{n}")
+@when(T, struct, array) @when(T, 17) @emit("&a__{n}")
 helper argGiven<T>;
 @emit("a__{n}")
 helper argGiven<T>;
@@ -314,15 +314,15 @@ irreducible ensuresMember;
 irreducible main;
 
 // A struct or an array of more than 16 bytes, which C would copy to the stack for each call, goes by its address.
-@when(T, struct, array, above = 16) @when(T, referenceCounted)
+@when(T, struct, array) @when(T, 17) @when(T, referenceCounted)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
 	payloadAssign = "arm__->p__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
 	payloadVisit = "{next}")
 irreducible parameter;
-@when(T, struct, array, above = 16)
+@when(T, struct, array) @when(T, 17)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
 	read = "(*{name})", address = "&{name}", made = "({type}[1]){{ {name} }}",
-	either = "({check} ? &{name} : ({type}[1]){{ {ret} }})", variable = "const {type} *{name} = {value};",
+	either = "({check} ? &{name} : ({type}[1]){{ {ret} }})", variable = "const {type} *{name} = {expr};",
 	payloadAssign = "arm__->p__{n} = *{name};")
 irreducible parameter;
 // `{lent}` is 1 if the function only calls what it is given here. Then a caller can have its lambda in its own frame.
@@ -351,12 +351,12 @@ irreducible parameter;
 	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->p__{n}, h_id__));")
 irreducible parameter;
 
-@when(T, struct, array, above = 16) @when(T, referenceCounted)
+@when(T, struct, array) @when(T, 17) @when(T, referenceCounted)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
 	payloadAssign = "arm__->p__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
 	payloadVisit = "{next}")
 irreducible defaultParameter;
-@when(T, struct, array, above = 16)
+@when(T, struct, array) @when(T, 17)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
 	payloadAssign = "arm__->p__{n} = *{name};")
 irreducible defaultParameter;
@@ -481,9 +481,16 @@ irreducible switchDataEnum;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
 	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchPlainEnum;
+// `case__` is the number of the branch. A C compiler makes one jump by the length out of this chain, and then compares
+// only with the texts of that length.
+@when(T, referenceCounted)
+@emit("{{\n\t{T} switch__ = {value};\n\tint32_t case__;\n\t{cases.choose:\n}\n\t{{\n\t\tcase__ = -1;\n\t}}\n\tswitch (case__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
+@include("stdint.h", "string.h")
+irreducible switchValue;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
 	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
-irreducible switchInteger;
+irreducible switchValue;
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible casePayload;
 @when(O, discrete)
@@ -491,9 +498,14 @@ irreducible casePayload;
 irreducible labelVariant;
 @emit("case {tag}:")
 irreducible labelVariant;
+@when(T, referenceCounted)
+@emit("", number = "case {n}:",
+	differs = "(switch__->bytes != {value}->bytes || memcmp(switch__->start, {value}->start, (size_t)switch__->bytes) != 0)")
+irreducible labelValue;
 @emit("case {value}:")
 irreducible labelValue;
-@emit("{first}\n{rest:\n}\n{{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+@emit("{first.number}\n{first}\n{rest:\n}\n{{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}",
+	choose = "if (!({first.differs}{rest.differs+: && })) {{\n\tcase__ = {n};\n}} else")
 irreducible caseLabels;
 @emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible caseDefault;
@@ -537,6 +549,12 @@ irreducible negativeLiteral;
 irreducible characterLiteral;
 @emit("(uint8_t *)\"{text}\"") @include("stdint.h")
 irreducible stringBytes;
+// A C compiler has to take only 4,095 characters in quotes, and Microsoft's takes no more than 65,535, so a longer text
+// is an array of bytes.
+@when(length, 4096)
+@emit("(uint8_t *)bytes__{text.id}", helpers = "static const uint8_t bytes__{text.id}[] = {{{text:, }, 0}};")
+@include("stdint.h")
+irreducible stringBytes;
 @emit("INT64_C({line})") @include("stdint.h")
 irreducible sourceLine;
 // A literal's object: the fields of Library.Core.String.string, in order. Its reference count is below 0, so nothing counts
@@ -544,6 +562,12 @@ irreducible sourceLine;
 @emit("({result})&string__{text.id}",
 	init = "",
 	helpers = "static const {result.symbol} string__{text.id} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)\"{text}\", {length}\n}};")
+@include("stddef.h", "stdint.h")
+irreducible stringLiteral;
+@when(length, 4096)
+@emit("({result})&string__{text.id}",
+	init = "",
+	helpers = "static const uint8_t text__{text.id}[] = {{{text:, }, 0}};\nstatic const {result.symbol} string__{text.id} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)text__{text.id}, {length}\n}};")
 @include("stddef.h", "stdint.h")
 irreducible stringLiteral;
 @emit("({To}){value}")

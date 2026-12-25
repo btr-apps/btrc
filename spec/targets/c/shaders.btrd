@@ -47,7 +47,7 @@ irreducible gpuRwBufferParam;
 	slot = "call__.kinds__[{n}] = 2U;\ncall__.slots__[{n}] = {name};",
 	take = "btrc__gpu_buffer__ {name} = run__->slots__[{n}];")
 irreducible gpuWriteBufferParam;
-@when(T, struct, array, above = 16)
+@when(T, struct, array) @when(T, 17)
 @emit("const {type} *{name}", has = "const {type} *{name}", pass = "&{name}",
 	slot = "call__.kinds__[{n}] = 8U;\n{helper.gpuPut}(&call__, {n}, {name}, sizeof *{name});")
 @include("stdint.h", "string.h")
@@ -57,18 +57,18 @@ irreducible gpuValueParam;
 	take = "{type} {name};\nmemcpy(&{name}, (const void *)(uintptr_t)run__->slots__[{n}].id__, sizeof {name});")
 @include("stdint.h", "string.h")
 irreducible gpuValueParam;
-@when(T, struct, above = 16) @emit("const {T} *{name}", pass = "&{name}") irreducible gpuVertexOutputParam;
+@when(T, struct) @when(T, 17) @emit("const {T} *{name}", pass = "&{name}") irreducible gpuVertexOutputParam;
 @emit("{T} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 9U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ 0U, 0U }};\ncall__.size__[0] = {T.floats};\ncall__.size__[1] = {T.integers};\ncall__.size__[2] = {T.flats};",
 	take = "{T} {name};\n{T.take}(run__->stage__, &{name});")
 irreducible gpuVertexOutputParam;
-@when(T, struct, above = 16) @emit("const {T} *{name}", pass = "&{name}") irreducible gpuVertexInput;
+@when(T, struct) @when(T, 17) @emit("const {T} *{name}", pass = "&{name}") irreducible gpuVertexInput;
 @emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
 	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[0], sizeof({T}), &({T}){{ 0 }});",
 	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
 irreducible gpuVertexInput;
-@when(T, struct, above = 16) @emit("const {T} *{name}", pass = "&{name}") irreducible gpuInstanceInput;
+@when(T, struct) @when(T, 17) @emit("const {T} *{name}", pass = "&{name}") irreducible gpuInstanceInput;
 @emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
 	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[1], sizeof({T}), &({T}){{ 0 }});",

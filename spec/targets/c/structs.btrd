@@ -265,7 +265,7 @@ irreducible readStatic;
 // Struct methods (mutating by pointer, others by value or by the address of a constant, like any large parameter, with an interface
 // box thunk `{name}__direct__`). A mutating one is in no table, so its `Entered` templates are the same as the others.
 
-@when(T, struct, above = 16) @emit("const {T} *")
+@when(T, struct) @when(T, 17) @emit("const {T} *")
 helper taken<T>;
 @emit("{T} ")
 helper taken<T>;

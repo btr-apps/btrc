@@ -120,7 +120,7 @@ def rename(writer, core: Core, local: Local) -> tuple[str, int, str] | None:
     place = writer.emit(core.values[-1])[0]
     writer.renamed.add(local)
     made = writer.addressed(large, "either", local.type, place, check=stays, ret=place)
-    return writer.addressed(large, "variable", local.type, writer.raw_local(local), value=made), 0, ""
+    return writer.addressed(large, "variable", local.type, writer.raw_local(local), expr=made), 0, ""
 
 
 def boxed_name(writer, local: Local) -> str:

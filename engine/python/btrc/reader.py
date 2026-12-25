@@ -152,9 +152,9 @@ class Declaration:
 
     def narrows(self, other: "Declaration") -> bool:
         """Whether this template is only for what the other one is for too, by their @when and @mutating."""
-        mine, others = ([(each.number("above") or 0, each.name, *map(str, each.values)) for each in one.annotations
+        mine, others = ([(each.name, *map(str, each.values)) for each in one.annotations
                          if each.name in ("when", "mutating")] for one in (self, other))
-        return all(any(a[1:3] == b[1:3] and {*a[1:]} <= {*b[1:]} and a[0] >= b[0] for a in mine) for b in others)
+        return all(any(a[:2] == b[:2] and {*a} <= {*b} for a in mine) for b in others)
 
     def only(self, name: str) -> Annotation:
         """Its annotation of this name, of which it must have exactly one."""

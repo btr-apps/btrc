@@ -406,9 +406,10 @@ void check(Stage stage) {
 	Console.print(f"finished frames share buffers: {stage.renderer.instanceBufferCount}");
 
 	// Views that nobody has submitted yet keep their buffers, as those do that the GPU is still drawing.
+	Vector<GpuCommandBuffer> waiting = Vector<GpuCommandBuffer>();
 	for (i64 i = 0; i < 3; i += 1) {
 		scene.setPosition(moving, f32x3(f32(i) * 0.1, 3.0, 0.0));
-		stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+		waiting.push(stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target));
 	}
 	Console.print(f"three views waiting: {stage.renderer.instanceBufferCount}");
 	Console.print(f"last one drawn in place: {stage.redAt(cam, f32x3(0.9, 3.0, 0.0))}");
@@ -464,23 +465,33 @@ void check(LateBackend late, Stage stage) {
 	Scene scene = Scene();
 	place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Vector<Camera3D> views = Vector<Camera3D>();
-	for (i64 i = 0; i < 4; i += 1) {
+	for (i64 i = 0; i < 5; i += 1) {
 		Camera3D view = front();
 		view.lookAt(f32x3(0.0, f32(i), 8.0), f32x3(0.0, f32(i), 0.0));
 		views.push(view);
 	}
-	GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target);
-	GpuCommandBuffer second = stage.renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target);
-	i64 one = stage.dev.queue.submit(first);
-	i64 two = stage.dev.queue.submit(second);
-	Console.print(f"an unchanged view is one command buffer {first === second}, with the tickets {one} and {two}");
-
-	GpuCommandBuffer drawing = stage.renderer.buildCommandBuffer(scene, views[1], stage.dev, stage.target);
-	late.done = one;
-	GpuCommandBuffer half = stage.renderer.buildCommandBuffer(scene, views[2], stage.dev, stage.target);
+	SceneRenderer renderer = stage.renderer;
+	Vector<GpuCommandBuffer> kept = Vector<GpuCommandBuffer>();
+	kept.push(renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target));
+	kept.push(renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target));
+	i64 one = stage.dev.queue.submit(kept[0]);
+	i64 two = stage.dev.queue.submit(kept[1]);
+	Console.print(f"an unchanged view is one command buffer {kept[0] === kept[1]}, with the tickets {one} and {two}");
 	late.done = two;
-	GpuCommandBuffer over = stage.renderer.buildCommandBuffer(scene, views[3], stage.dev, stage.target);
-	Console.print(f"recorded again: none done {drawing === first}, one done {half === first}, both done {over === first}");
+	Vector<GpuCommandBuffer> others = Vector<GpuCommandBuffer>();
+	others.push(renderer.buildCommandBuffer(scene, views[1], stage.dev, stage.target));
+	bool whileKept = renderer.commandBufferCount == 1;
+
+	late.done = 0;
+	kept.clear();
+	others.push(renderer.buildCommandBuffer(scene, views[2], stage.dev, stage.target));
+	bool noneDone = renderer.commandBufferCount == 2;
+	late.done = one;
+	others.push(renderer.buildCommandBuffer(scene, views[3], stage.dev, stage.target));
+	bool oneDone = renderer.commandBufferCount == 3;
+	late.done = two;
+	others.push(renderer.buildCommandBuffer(scene, views[4], stage.dev, stage.target));
+	Console.print(f"recorded again: while kept {whileKept}, none done {noneDone}, one done {oneDone}, both done {renderer.commandBufferCount == 4}");
 }
 
 void main() {
@@ -490,7 +501,7 @@ void main() {
 """)
         self.assertEqual(lines, [
             "an unchanged view is one command buffer true, with the tickets 1 and 2",
-            "recorded again: none done false, one done false, both done true",
+            "recorded again: while kept false, none done false, one done false, both done true",
         ])
 
     def test_any_number_of_views_can_wait_up_to_a_limit_that_says_so(self):
@@ -519,33 +530,34 @@ void check(Stage stage) {
 	}
 	Console.print(f"views {views.length} right {right}");
 
+	built.clear();
 	Camera3D cam = views[0];
-	i64 waiting = 0;
+	Vector<GpuCommandBuffer> kept = Vector<GpuCommandBuffer>();
 	try {
 		while (true) {
-			cam.lookAt(f32x3(0.0, 0.0, f32(8.0) + f32(waiting) * f32(0.01)), f32x3(0.0, 0.0, 0.0));
-			stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
-			waiting += 1;
+			cam.lookAt(f32x3(0.0, 0.0, f32(8.0) + f32(kept.length) * f32(0.01)), f32x3(0.0, 0.0, 0.0));
+			kept.push(stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target));
 		}
 	} catch (StateError e) {
-		Console.print(f"{waiting == SCENE_MAX_WAITING_VIEWS} {e.message()}");
+		Console.print(f"{kept.length == SCENE_MAX_WAITING_VIEWS} {e.message()}");
 	}
-	stage.renderer.discardAll();
+	kept.clear();
 	stage.draw(scene, cam);
-	Console.print(f"after discardAll: {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))}");
+	Console.print(f"after letting go of them: {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))}");
 
-	GpuCommandBuffer unused = stage.renderer.buildCommandBuffer(scene, views[1], stage.dev, stage.target);
-	stage.renderer.discard(unused);
-	Console.print(f"a discarded one is recorded again: {unused === stage.renderer.buildCommandBuffer(scene, views[2], stage.dev, stage.target)}");
+	SceneRenderer other = SceneRenderer();
+	other.buildCommandBuffer(scene, views[1], stage.dev, stage.target);
+	other.buildCommandBuffer(scene, views[2], stage.dev, stage.target);
+	Console.print(f"one that nobody took is recorded again: {other.commandBufferCount == 1}");
 }
 
 void main() { onStage(check); }
 """)
         self.assertEqual(lines, [
             "views 40 right 40",
-            "true SceneRenderer: 256 views wait to be submitted; submit each command buffer that buildCommandBuffer returns, or give it to discard",
-            "after discardAll: true",
-            "a discarded one is recorded again: true",
+            "true SceneRenderer: the program keeps the command buffers of 256 views: let go of each one after its last submission",
+            "after letting go of them: true",
+            "one that nobody took is recorded again: true",
         ])
 
     def test_a_view_for_one_device_waits_while_another_device_builds(self):
@@ -585,8 +597,6 @@ i64 allocations(Stage stage, Scene scene, Camera3D cam, Handle<Entity> moving, i
 		most = Math.max(most, Runtime.allocationCount() - before);
 		if (submits) {
 			stage.dev.queue.submit(cmd);
-		} else {
-			stage.renderer.discard(cmd);
 		}
 	}
 	return most;
@@ -602,12 +612,12 @@ void check(Stage stage) {
 	allocations(stage, scene, cam, moving, 24, true);
 	i64 uploads = stage.renderer.instanceUploadCount;
 	Console.print(f"submitted: {allocations(stage, scene, cam, moving, 48, true)}, uploads {stage.renderer.instanceUploadCount - uploads}");
-	Console.print(f"discarded: {allocations(stage, scene, cam, moving, 48, false)}");
+	Console.print(f"dropped: {allocations(stage, scene, cam, moving, 48, false)}");
 }
 
 void main() { onStage(check); }
 """)
-        self.assertEqual(lines, ["submitted: 0, uploads 48", "discarded: 0"])
+        self.assertEqual(lines, ["submitted: 0, uploads 48", "dropped: 0"])
 
     def test_frames_that_find_no_slot_hold_no_buffers(self):
         lines = _run_game_prog(SCENE + """
