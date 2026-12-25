@@ -36,9 +36,6 @@ import Library.GPU.ShaderModule;
 /// The depth bias is part of a pipeline here, so a bias that a command sets compiles a variant of the pipeline at its
 /// first use, in whole steps.
 public class D3d12GpuBackend implements IGpuBackend {
-	public const string deviceName;
-	public const string vendorName;
-	public const bool hasUnifiedMemory;
 	private D3d12Objects? objects;
 	private FinishTimes finishTimes;
 	// The last finished ticket when the backend closed.
@@ -47,9 +44,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 	D3d12BufferEntry? readback = null;
 
 	private D3d12GpuBackend(D3d12OpenDevice gpu) {
-		self.deviceName = gpu.name;
-		self.vendorName = gpu.vendor;
-		self.hasUnifiedMemory = gpu.unified;
+		self.adapterInfo = gpu.info;
 		self.limits = gpu.limits;
 		GpuResourceTable table = GpuResourceTable();
 		// Filtering one mip level into the next takes a shader, and Direct3D compiles constants into a shader. A view of
@@ -65,14 +60,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 	}
 
 	/// Opens the system's default Direct3D 12 adapter.
-	public static D3d12GpuBackend create() {
+	public static D3d12GpuBackend open() {
 		return D3d12GpuBackend(openD3d12Device());
-	}
-
-	/// Opens the system's default Direct3D 12 adapter for `GpuDevice.fromBackend`.
-	public static OpenedBackend open() {
-		D3d12OpenDevice gpu = openD3d12Device();
-		return OpenedBackend(D3d12GpuBackend(gpu), gpu.name, gpu.vendor, gpu.unified, gpu.isSoftware);
 	}
 
 	@realtime public GpuLimits limits { get; private set; }
@@ -80,7 +69,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		return self.live().gpu.formatSupport(format);
 	}
-	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.D3D12; }
+	public GpuAdapterInfo adapterInfo { get; private set; }
 	@inline @realtime public bool isClosed { get => self.objects == null; }
 	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
@@ -126,7 +115,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		if (have != null && have.allocated >= byteCount) {
 			return have;
 		}
-		D3d12BufferEntry made = createD3d12Buffer(d3d.gpu.memory, D3D12_HEAP_TYPE_READBACK, byteCount, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		D3d12BufferEntry made = createD3d12Buffer(d3d.gpu.memory, D3D12_HEAP_TYPE_READBACK, byteCount, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 		if (have != null) {
 			// A read that failed may have left a copy into it on its way.
 			d3d.submits.retire(have.sync.lastSerial, have.placed, null);
@@ -180,7 +169,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			d3d.entries.buffers.remove(bufferId);
 			self.resources.removeBuffer(bufferId);
 			if (entry != null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.openRanges());
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.ranges);
 			}
 		} catch (IError ignored) {}
 	}
@@ -322,11 +311,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		throw StateError("Direct3D 12 has no shaders of its own by name: use createComputePipelineFromShader");
-	}
-
-	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		D3d12Objects d3d = self.live();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
@@ -416,14 +401,14 @@ public class D3d12GpuBackend implements IGpuBackend {
 			// A removed device has no work left to wait for.
 		}
 		try {
-			D3d12LeftBuffers? open = d3d.submits.leftBuffers();
+			d3d.submits.leaveOpen();
 			for (i64 slot = 0; slot < d3d.entries.buffers.slotCount; slot += 1) {
 				D3d12BufferEntry? entry = d3d.entries.buffers.valueAt(slot);
-				if (entry != null) {
-					open = D3d12LeftBuffers.add(open, entry.placed, entry.openRanges());
+				OpenRanges? open = entry == null ? null : entry.ranges;
+				if (entry != null && open != null) {
+					open.left = D3d12LeftMemory(entry.placed);
 				}
 			}
-			open?.keep();
 		} catch (IError ignored) {}
 		self.lastTicket = d3d.submits.finishedTicket;
 		self.readback = null;

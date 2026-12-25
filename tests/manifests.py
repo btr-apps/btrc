@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+import shared_tools  # noqa: F401
+
 CORE = Path(__file__).resolve().parents[1] / "stdlib" / "Core"
 
 
