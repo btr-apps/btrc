@@ -314,7 +314,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             if sharing.uncovers(item, partial(sharing.shares, checker)):
                 record(box_effs, item.word, feat.label, is_caught, (
                     "what this cast finds can be changed by other threads, so give the closure a "
-                    f"'{checker.language.spell(groups.present(checker.language, item.type))}'"))
+                    f"'{checker.language.spell(checker.language.present(item.type))}'"))
             assigned.update({""} if (found := replaced.sets(checker, item)) is None else found)
             if (named := layout.static_field(types, item)) and named.made:
                 key = target(named.owner.module, f"{named.owner.word}.{named.name}", 0, (), is_caught + OWN)

@@ -53,9 +53,8 @@ def stores(types, name: str) -> bool:
 def joins(types, node: Core, given: list[str]) -> bool:
     """Whether what a node is given can lead to each other after it."""
     function = releases.called(node)
-    if node.feature.callable == "statements":
-        return any(stores(types, each.type) for each in node.closure["captures"])
-    return not function or bool(function.get("mutating")) or any(stores(types, each) for each in given)
+    return not (function or node.feature.callable == "statements") or bool(function.get("mutating")) or any(
+        stores(types, each) for each in given)
 
 
 def handed(node: Core) -> list[Core]:
@@ -80,7 +79,7 @@ class Handover(ClosesFlow):
 
     def is_guard(self, name: str | None) -> bool:
         return bool(name) and any(each.get("exclusive") == "self" for each in functions(
-            self.checker.types[self.groups.present(name)]))
+            self.checker.types[self.checker.language.present(name)]))
 
     def refuse(self, word: Word, text: str) -> None:
         pass  # nothing here has to be closed
@@ -137,7 +136,7 @@ class Handover(ClosesFlow):
             return
         for guard in has:
             if guard is not None and self.is_guard(guard.type):
-                own = self.checker.types[self.groups.present(guard.type)].module
+                own = self.checker.types[self.checker.language.present(guard.type)].module
                 self.used(env, guard, function.get("module") != own)
 
     def expr(self, node: Core, env: dict[Local, int], consume) -> int:

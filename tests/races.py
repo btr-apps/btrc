@@ -744,6 +744,8 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
          "MemoryRange<f32> b = MemoryRange.allocate<f32>(4096); Parallel.forParts(b, 512, (i64 first, MemoryRange<f32> part) => { ramp(part, first); part[0] = 0.5; }); f32 x = b[0];"),
         ("a parallel loop writes to rows of its own", "",
          "Atomic<i64> sum = Atomic<i64>(0); parallel for n in list { MemoryRange<i64> row = MemoryRange.allocate<i64>(8); row.fill(n); row[1] = 5; sum.add(row[0]); } counter.n = sum.get();"),
+        ("a parallel loop has an object that any thread can use fill rows of its own", "class Picture { private Vector<f32> all = [1.0, 2.0]; public Picture() {} @send public void readRow(i64 y, MemoryRange<f32> into) { into[0] = self.all[y]; } @send public f32 first(const MemoryRange<f32> row) { return row[0]; } }",
+         "Picture picture = Picture(); parallel for n in list { MemoryRange<f32> row = MemoryRange.allocate<f32>(8); for (i64 y = 0; y < 2; y += 1) { picture.readRow(y, row); row[1] = 2.0; f32 x = picture.first(row); } }"),
         ("a parallel loop over ranges that it only reads", "",
          "MemoryRange<i64> b = MemoryRange.allocate<i64>(8); Atomic<i64> sum = Atomic<i64>(0); Vector<const MemoryRange<i64>> all = [b, b]; parallel for part in all { sum.add(part[0]); } counter.n = sum.get();"),
         ("a callback that fills what it gets, with an image that it reads", "class Tiles { private @send Function<void(i64, MemoryRange<u8>)> fill; public Tiles(@send Function<void(i64, MemoryRange<u8>)> fill) { self.fill = fill; } @send public void make(i64 n, MemoryRange<u8> into) { self.fill(n, into); } }",

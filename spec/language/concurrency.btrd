@@ -55,7 +55,8 @@ type Parallel;
 ///
 /// Memory is the exception: only one thread can have a `MemoryRange` that anything writes to, whatever the function says.
 /// So a function that only reads takes a `const MemoryRange<T>`, which any number of threads can have. `Parallel.forParts`
-/// gives each call of a loop a part of its own to write to.
+/// gives each call of a loop a part of its own to write to. A function with `@send` that keeps a range after it returns
+/// says so with `@exclusive`, because the caller could go on writing there.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
 
