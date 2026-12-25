@@ -15,6 +15,7 @@ import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.InputBuffer;
 import Library.System.Path;
+import Library.System.Process;
 import Library.System.ProcessMux;
 import Library.System.ProcessRun;
 import Library.System.ProcessSpawn;
@@ -34,15 +35,8 @@ const i32 WAIT_SIGNAL_MASK = 127;
 const i32 WAIT_EXIT_SHIFT = 8;
 const i32 WAIT_EXIT_MASK = 255;
 const i32 SIGNAL_EXIT_BASE = 128;
-
 /// The folders of programs if the variable `PATH` isn't there.
-@inline string defaultPath() {
-	return "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-}
-
-@inline i32 posixWaitNoHangFlag() {
-	return i32(WNOHANG());
-}
+const string DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Owned POSIX child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
 class PlatformChildProcess {
@@ -77,30 +71,25 @@ class PlatformChildProcess {
 		return (SIGNAL_EXIT_BASE + sig, sig);
 	}
 
-	i32 wait() {
-		if (self.isClosed) {
-			return self.cachedExit;
-		}
-		var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.pid));
+	/// Remembers how the child ended, and returns its exit code.
+	private i32 endWith(i32 rawStatus) {
+		var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
 		self.cachedExit = code;
 		self.terminationSignal = sig;
 		self.isClosed = true;
-		return self.cachedExit;
+		return code;
+	}
+
+	i32 wait() {
+		return self.isClosed ? self.cachedExit : self.endWith(waitPosixPid(self.pid));
 	}
 
 	i32? tryWait() {
 		if (self.isClosed) {
 			return self.cachedExit;
 		}
-		var (wpid, rawStatus) = waitProcess(self.pid, posixWaitNoHangFlag());
-		if (wpid == 0) {
-			return null;
-		}
-		var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
-		self.cachedExit = code;
-		self.terminationSignal = sig;
-		self.isClosed = true;
-		return code;
+		var (wpid, rawStatus) = waitProcess(self.pid, i32(WNOHANG()));
+		return wpid == 0 ? null : self.endWith(rawStatus);
 	}
 
 	void kill(Signal sig) {
@@ -144,7 +133,7 @@ string? platformFindExecutable(string name) {
 	if (name.contains("/")) {
 		return isPosixProgram(name) ? name : null;
 	}
-	for folder in (Env.get("PATH") || defaultPath()).split(":") {
+	for folder in (Env.get("PATH") || DEFAULT_PATH).split(":") {
 		string candidate = f"{folder.isEmpty ? "." : folder}/{name}";
 		if (isPosixProgram(candidate)) {
 			return candidate;
@@ -166,8 +155,8 @@ Vector<string> posixChildEnv(Map<string, string>? changes, bool isInherited) {
 			all.push(entry);
 		}
 	}
-	for name in changes.keys() {
-		all.push(f"{name}={changes[name] || ""}");
+	for name, value in changes {
+		all.push(f"{name}={value}");
 	}
 	return all;
 }
@@ -316,7 +305,7 @@ class PosixInputWriter {
 	private bool write() {
 		for (i64 n = 0; n < PIPE_MAX_CHUNKS && self.sent < self.data.length; n += 1) {
 			try {
-				self.sent += self.writer.write(self.data.slice(self.sent, Math.min(PIPE_CHUNK, self.data.length - self.sent)));
+				self.sent += self.writer.write(self.data.subrange(self.sent, Math.min(PIPE_CHUNK, self.data.length - self.sent)));
 			} catch (PlatformError e) {
 				ErrorKind kind = e.kind;
 				if (kind != ErrorKind.Interrupted) {
@@ -381,13 +370,12 @@ class PosixRun {
 		self.mux.addChild(self.pid);
 	}
 
-	/// Moves bytes until the child has ended and both of its output streams are at their end. Returns the exit code, the signal and the
-	/// two outputs.
-	(i32, i32, MemoryRange<u8>, MemoryRange<u8>) toEnd() {
+	/// Moves bytes until the child has ended and both of its output streams are at their end.
+	ProcessOutput toEnd() {
 		i32 outputFd = self.output.fd;
 		i32 errorsFd = self.errors.fd;
 		while (!self.hasEnded || !self.output.isAtEnd || !self.errors.isAtEnd) {
-			i64 left = self.run.nanosLeft();
+			i64? left = self.run.nanosLeft();
 			if (left == 0) {
 				throw self.run.timedOut(i32(ETIMEDOUT()));
 			}
@@ -409,7 +397,7 @@ class PosixRun {
 		i32 ended = self.pid;
 		self.pid = 0;
 		var (exitCode, signal) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(ended));
-		return (exitCode, signal, self.output.bytes(), self.errors.bytes());
+		return ProcessOutput(exitCode, signal, self.output.bytes(), self.errors.bytes());
 	}
 
 	/// Ends a run that has reached a limit, with the child and what it started. A child that this program may not end, such as `sudo`, is
@@ -452,7 +440,7 @@ class PosixRun {
 	}
 }
 
-(i32, i32, MemoryRange<u8>, MemoryRange<u8>) platformRunProcess(ProcessRun run) {
+ProcessOutput platformRunProcess(ProcessRun run) {
 	string path = posixProgramPath(run.program, run.cwd);
 	try {
 		PosixRun child = PosixRun(run);

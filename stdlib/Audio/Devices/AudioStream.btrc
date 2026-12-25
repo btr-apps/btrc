@@ -162,16 +162,15 @@ class StreamRoute {
 ///
 /// 	@dsp public void process(AudioBlock block) {
 /// 		f64 share = Math.min(Math.tau() * f64(self.cutoff.get()) / block.sampleRate, 1.0);
-/// 		Vector<MemoryRange<f32>> outputs = block.outputs;
-/// 		if (outputs.length == 0) { return; }
-/// 		MemoryRange<f32> first = outputs[0];
+/// 		if (block.outputs.length == 0) { return; }
+/// 		MemoryRange<f32> first = block.outputs[0];
 /// 		for (i64 i = 0; i < block.frames && i < first.length; i += 1) {
 /// 			self.phase += 220.0 / block.sampleRate;
 /// 			self.phase -= Math.floor(self.phase);
 /// 			self.filtered += share * (self.phase * 2.0 - 1.0 - self.filtered);
 /// 			first[i] = f32(self.filtered);
 /// 		}
-/// 		for (i64 c = 1; c < outputs.length; c += 1) { outputs[c].tryCopyRange(0, first, 0, block.frames); }
+/// 		for output in block.outputs { output.tryCopyRange(0, first, 0, block.frames); }
 /// 	}
 /// }
 ///
@@ -187,7 +186,7 @@ class StreamRoute {
 /// ```
 ///
 /// Changes that all have to arrive, such as notes, go through an `SPSCRing`: the app keeps its writer and the callback gets its
-/// reader. An `AudioRing` does that for sound, and a `BankSwitch` for something bigger that is replaced as a whole.
+/// reader. An `AudioRing` does that for sound, and a `PlanSwitch` for something bigger that is replaced as a whole.
 public class AudioStream {
 	IAudioDeviceBackend backend;
 	AudioStreamConfig config;

@@ -140,7 +140,6 @@ public class Menu {
 		self.setCommands(shown);
 	}
 
-	@inline @realtime public bool isNative { get => self.peer.isNative; }
 	public string title { get => self.peer.title; }
 	/// How many rows there are, with the lines.
 	public i64 itemCount { get => self.peer.nativeItemCount; }
@@ -266,7 +265,6 @@ public class MenuBar {
 		self.update();
 	}
 
-	@inline @realtime public bool isNative { get => self.root.isNative; }
 	public i64 menuCount { get => self.root.itemCount; }
 
 	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu

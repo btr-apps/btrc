@@ -39,7 +39,7 @@ class StreamFade {
 }
 
 /// The chosen channels of a device: for each channel of a block, the one of the device, and where it is.
-class ChosenChannels {
+struct ChosenChannels {
 	const Vector<i64> numbers;
 	const Vector<AudioChannelPosition> positions;
 
