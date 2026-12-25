@@ -64,13 +64,13 @@ i64 heard(Animal animal) {
 }
 
 """
-# A parent whose constructor calls a method that its child replaces.
+# The child's constructor uses a value that the parent's constructor sets.
 ORDER = """class Base {
 \tpublic i64 seen = 0;
 \tpublic i64 first = 1;
 
 \tpublic Base() {
-\t\tself.seen = self.value();
+\t\tself.seen = self.first;
 \t}
 
 \tpublic i64 value() {
@@ -79,7 +79,11 @@ ORDER = """class Base {
 }
 
 class Derived extends Base {
-\tpublic i64 second = 5;
+\tpublic i64 second;
+
+\tpublic Derived() {
+\t\tself.second = self.seen + 4;
+\t}
 
 \tpublic override i64 value() {
 \t\treturn self.second;
@@ -319,8 +323,6 @@ class Inheritance(Case):
                 self.reports(f"Program.btrc:{expected}", *lines, before=ANIMALS + animals)
 
     def test_a_constructor_runs_the_parents_first(self):
-        # While the parent's constructor runs, the object is an object of the parent: a method called there
-        # runs the parent's code, and not code of the child that reads fields which aren't set yet.
         self.prints(["1", "5"], "Derived derived = Derived();", "Console.print(derived.seen);",
                     "Console.print(derived.value());", before=ORDER)
         # A constructor without `super(...)` calls the parent's with no arguments, and so does the constructor
@@ -350,21 +352,23 @@ class Inheritance(Case):
                 "\tpublic void start() {\n\t\tself.n += 1;\n\t}\n\n\tpublic void later() {\n\t\tself.n += 2;\n\t}\n}\n\n")
         kid = "class Kid extends Base {{\n\tpublic string name = \"a\";\n\n\tpublic override void {}() {{\n\t\tself.n = self.name.length;\n\t}}\n}}\n\n"
         self.prints(["1", "1"], "Kid kid = Kid();", "Console.print(kid.n);", "kid.later();", "Console.print(kid.n);",
-                    before=base + kid.format("later"))
+                    before=base + kid.format("later"), corpus="Gallery")
         # In the class that extends it, the fields aren't set yet when the constructor of the base class runs.
         self.reports("Program.btrc:20:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
                      "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
-                     "let 'Base.Base' use a private member function", "Console.print(Kid().n);", before=base + kid.format("start"))
+                     "let 'Base.Base' use a private member function", "Console.print(Kid().n);",
+                     before=base + kid.format("start"), corpus="Gallery")
         # So it is if a private method calls it for the constructor. What a closure calls that the object keeps is right.
         self.reports("Program.btrc:24:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
                      "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
                      "let 'Base.Base' use a private member function", "Console.print(Kid().n);", before=base.replace(
                          "self.start();\n\t}\n", "self.begin();\n\t}\n\n\tprivate void begin() {\n\t\tself.start();\n\t}\n",
-                         1) + kid.format("start"))
+                         1) + kid.format("start"), corpus="Gallery")
         for mark in ("", "@ui "):
             self.prints(["1"], "Console.print(Kid().n);", before=base.replace(
                 "self.start();", "self.n = 1;\n\t\tself.kept.push(() => { self.start(); });").replace(
-                "i64 n = 0;", f"i64 n = 0;\n\tVector<{mark}Function<void()>> kept = [];") + kid.format("start"))
+                "i64 n = 0;", f"i64 n = 0;\n\tVector<{mark}Function<void()>> kept = [];") + kid.format("start"),
+                corpus="Gallery")
 
     def test_an_abstract_class_has_no_objects_of_its_own(self):
         self.prints(["5", "2", "4"], "Clip clip = B();", "Console.print(clip.seconds());", "Console.print(clip.plays);",
@@ -432,7 +436,7 @@ class Inheritance(Case):
                 ("public enum Made { None, One(Ledger given) }", "given", "Ledger"),
                 ("public void count(Function<void(Ledger)> each) {}", "each", "Ledger")):
             with self.subTest(text):
-                found = self.program(["Console.print(true);"], hidden + text + "\n", "Hello", {}).build().diagnostics
+                found = self.program(["Console.print(true);"], hidden + text + "\n", "Gallery", {}).build().diagnostics
                 self.assertEqual(1, len(found), found)
                 self.assertIn(f"error E0131: every package can use '{name}', but only this one can use its type '{type}'", found[0])
         self.prints(["3"], "Console.print(open().total);", before=hidden + (
