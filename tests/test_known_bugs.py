@@ -50,18 +50,30 @@ def bitcode(bc):
 
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # Wine refuses the declaration of dx.op.barrier because its pointer type is missing.
-    def test_dxil_has_a_pointer_type_for_each_function(self):
+    def dxil(self, source):
         workspace = self.workspace("Gallery")
-        workspace.write("Program.btrc", "@gpu(compute) public void together() { GPU.waitForWorkgroup(); }\n")
+        workspace.write("Program.btrc", source)
         result = workspace.build(target="dxil")
         self.assertEqual(result.diagnostics, [])
         [path] = result.outputs
         data = (workspace.package / path).read_bytes()
         _, records = bitcode(data[data.index(b"BC\xc0\xde"):])
+        return records
+
+    @unittest.expectedFailure  # Wine refuses the declaration of dx.op.barrier because its pointer type is missing.
+    def test_dxil_has_a_pointer_type_for_each_function(self):
+        records = self.dxil("@gpu(compute) public void together() { GPU.waitForWorkgroup(); }\n")
         functions = {args[0] for block, code, args in records if block == 8 and code == 8}
         pointers = {args[0] for block, code, args in records if block == 17 and code == 8 and args[1] == 0}
         self.assertLessEqual(functions, pointers)
+
+    @unittest.expectedFailure  # Wine only accepts a numeric array as the type of an alloca.
+    def test_dxil_allocates_numbers_in_arrays(self):
+        records = self.dxil("@gpu(compute) public void number(WriteBuffer<u32> out) { u32 n = 7; out[0] = n; }\n")
+        types = [(code, args) for block, code, args in records if block == 17 and code not in (1, 19)]
+        for block, code, args in records:
+            if block == 12 and code == 19:
+                self.assertEqual(types[args[0]][0], 11)
 
     @unittest.expectedFailure  # E0103: expected IIterable<i32>, found Vector<T>
     def test_a_list_in_a_call_takes_the_type_of_its_items_from_an_interface(self):
