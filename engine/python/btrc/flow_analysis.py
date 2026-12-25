@@ -504,6 +504,12 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
 
 
+def returns(core: Core) -> bool:
+    """Whether a node always leaves the function, and not with an error."""
+    feature, left = core.feature, core.feature.annotation("terminates")
+    return left is not None and not (left.values or left.named or feature.language.error_effect in feature.effects)
+
+
 def catches_all(node: Core) -> bool:
     """Whether the handlers of a node catch every error."""
     effect, _, handlers, _ = node.feature.handles

@@ -16,7 +16,7 @@ from . import read_only
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .parser import MANY, PARAMETER
-from .derived import lacks, resolve_derived
+from .derived import lacks, resolve_derived, value_parts
 from .reader import LENGTH, Feature, ends_later, qualifiers
 
 
@@ -76,18 +76,6 @@ class Local:
         self.weak, self.source = source is not None, source
         self.by_ref = False
         self.asked = False
-
-
-def value_parts(t: Type) -> list[str]:
-    """Field and variant payload type names embedded directly by value inside `t`."""
-    if t.shape is None:
-        return []
-    skip = t.shape.get("variants") or ()
-    parts = ([ft for _, ft in t.layout_fields] if not t.heap and t.layout_fields
-             else [ft for fn, (ft, *_) in t.fields.items() if fn not in skip])
-    if t.heap:
-        return parts
-    return parts + [t.of(p) for fns in t.functions.values() for fn in fns if "tag" in fn for p in fn["parameters"]]
 
 
 class UserType(Type):
@@ -162,7 +150,7 @@ class Types(dict):
         for found in users:
             found.reference_counted = self.resolve_rc(found.name, set())
         for found in users:
-            resolve_derived(self, found, value_parts)
+            resolve_derived(self, found)
 
     def resolve_rc(self, name: str, visiting: set[str]) -> bool:
         """Whether `name` is reference counted, resolving field-driven value types transitively."""
@@ -215,7 +203,7 @@ class Types(dict):
             if argument is None:
                 return self.instance(each)
             if category is not None and category not in argument.categories:
-                resolve_derived(self, argument, value_parts)
+                resolve_derived(self, argument)
             if (argument.void and (argument.instance_of is not None or parameter != generic.allows_void)
                     and (written or parameter != generic.valueless)):
                 return f"'{spelled}' is no type: {inner} has no values"
@@ -231,7 +219,7 @@ class Types(dict):
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
             made.reference_counted = self.resolve_rc(name, set())
-            resolve_derived(self, made, value_parts)
+            resolve_derived(self, made)
             return made
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of, made.native = generic.category, head, generic.native
@@ -246,11 +234,11 @@ class Types(dict):
             any(self.resolve_rc(e, set()) for e in (given[p] if isinstance(given[p], tuple) else (given[p],)))
             for p in generic.counted)
         if generic.derives:
-            resolve_derived(self, made, value_parts)
+            resolve_derived(self, made)
         return made
 
     def lacks(self, name: str, category: str | None) -> str:
-        return lacks(self, name, category, value_parts)
+        return lacks(self, name, category)
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain
@@ -374,11 +362,12 @@ class SymbolTable:
 
     def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
         """The error for a use of something that this declaration can't use: what is private is for its type and
-        that type's members, and what isn't exported is for its package, for a binding that shares the class, and for the
-        bodies of the language."""
+        that type's members, and what isn't exported is for its package, for a binding that shares the class, and for
+        the bodies of the language."""
         if access == "private" and split(type)[0] != split(self.owner or f"{self.module}.{self.own['name']}")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
-        if not access and package != self.own["package"] and split(type)[0].rpartition(".")[0] not in self.generated and not (
+        shared = split(type)[0].rpartition(".")[0] in self.generated
+        if not access and package != self.own["package"] and not shared and not (
                 word and word.expansion and word.expansion.feature):
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
@@ -437,19 +426,17 @@ class SymbolTable:
 
     def component(self, core, type: Type, word: Word) -> str:
         """Resolves a `@components` swizzle field on a vector type, filling unwritten lane numbers."""
-        num_idxs = [i for i, p in enumerate(core.feature.parameters) if p.has("components")]
-        if not type.components or len(word.text) != len(num_idxs):
-            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'", False)
-        alpha = next((a for a in core.feature.components
-                      if all(ch in a and a.index(ch) < type.components for ch in word.text)), None)
-        if alpha is None:
-            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'")
-        canonical = core.feature.components[0]
-        lanes = [alpha.index(ch) for ch in word.text]
-        for idx, lane in zip(num_idxs, lanes):
-            core.values[idx] = Word(str(lane), word.token, word.expansion)
-        field_idx = next(i for i, p in enumerate(core.feature.parameters) if p.takes == "Field")
-        core.values[field_idx] = Word("".join(canonical[lane] for lane in lanes), word.token, word.expansion)
+        places = [index for index, each in enumerate(core.feature.parameters) if each.has("components")]
+        fits = type.components > 0 and len(word.text) == len(places)
+        letters = next((each for each in core.feature.components
+                        if fits and {*word.text} <= {*each[:type.components]}), None)
+        if letters is None:
+            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'", fits)
+        lanes = [letters.index(each) for each in word.text]
+        field = next(index for index, each in enumerate(core.feature.parameters) if each.takes == "Field")
+        name = "".join(core.feature.components[0][lane] for lane in lanes)
+        for index, text in zip([*places, field], [*map(str, lanes), name]):
+            core.values[index] = Word(text, word.token, word.expansion)
         return next(iter(type.arguments.values()))
 
     def open(self) -> None:

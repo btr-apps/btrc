@@ -6,6 +6,7 @@ from collections import namedtuple
 from . import releases
 from .inference import Core
 from .loader import ACCESS, Language
+from .reader import Feature
 from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
 LAYOUT_SLOTS = frozenset({"align", "stride", "fieldIndex", "fieldOffset", "fieldSize",
