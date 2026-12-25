@@ -1,15 +1,14 @@
 """Round-2 tests for Cross-Platform Binder Primitives (4 downstream unblockers + 7 Soundness P0s):
 1. Vulkan/CUDA typed `[[native.bindings.handle-arrays]]` (dispatchable ptr, non-dispatchable u64, rc, unique,
-   two-call enum, record pointer field, C11 width check).
-2. D3D12 record & callback handle materialization + real Windows `comRuntime` AddRef/Release vtable helpers
+   two-call enum, pointer field of a struct, C11 width check).
+2. D3D12 struct & callback handle materialization + real Windows `comRuntime` AddRef/Release vtable helpers
    (no fake `IUnknown_AddRef` header prototypes) + non-handle materialization rejection.
 3. Real JAR resilience (`META-INF/`, `module-info.class`, `package-info.class`, control-byte `ConstantValue`,
    `setdefault` simple-name stability) + Android JNI UTF-8<->UTF-16 emoji/NUL roundtrip, 0-arg static/ctor
    zero-UB compile & live C11 run, copy exception clearing, `finally` GlobalRef release, non-null handle guard.
 4. Soundness P0s: `emit_cb_call` erased `void *` rejection & collision check, `emit_com_call` ptr/const/valrec
-   strictness, `@abiInout` on C-FFI & COM `out_scalar`, `void const*` tokenization, record `view` const/mut C11
-   guard, record `callback` read/write-only rejection, untagged `enum` vs `struct` namespace isolation, and
-   `_Static_assert` enum buffer element width guard.
+   strictness, `@abiInout` on C-FFI & COM `out_scalar`, `void const*` tokenization, untagged `enum` vs `struct` namespace
+   isolation, and `_Static_assert` enum buffer element width guard.
 """
 
 from __future__ import annotations
@@ -188,12 +187,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             '[[native.bindings.handle-arrays]]\nname = "VkImageArray"\nhandle = "VkImage"\nc-type = "VkImage"\n\n'
             '[[native.bindings.handle-arrays]]\nname = "RcDevArray"\nhandle = "RcDev"\n\n'
             '[[native.bindings.handle-arrays]]\nname = "UniqBufArray"\nhandle = "UniqBuf"\n\n'
-            '[[native.bindings.records]]\nname = "VkSubmitInfo"\nc-type = "vk_submit_t"\n'
-            'fields = [\n'
-            '    { name = "imageCount", type = "u32" },\n'
-            '    { name = "pImages", kind = "handle", handle = "VkImageArray", c-type = "const VkImage *" },\n'
-            '    { name = "pBufs", kind = "handle", handle = "UniqBufArray", c-type = "uniq_buf_t * const *" },\n'
-            ']\n'
+            '[native.bindings.fields]\n"vk_submit_t.pImages" = "count:imageCount"\n'
         )
         main_src = (
             "import VkApp.Raw;\n"
@@ -218,9 +212,9 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "\t\tuba.set(0, ub);\n"
             "\t\tUniqBuf? pinU = uba.at(0);\n"
             "\t\tut = pinU != null ? uniq_tag(pinU) : -1;\n"
-            "\t\tVkSubmitInfo sub = VkSubmitInfo();\n"
-            "\t\tsub.setImageCount(in_w); sub.setPImages(imgs); sub.setPBufs(uba);\n"
-            "\t\tsubSum = i32(check_submit(sub));\n"
+            "\t\tvk_submit_t sub = vk_submit_t();\n"
+            "\t\tsub.pImages = imgs; sub.pBufs = uba;\n"
+            "\t\tsubSum = sub.imageCount == in_w ? i32(check_submit(sub)) : -1;\n"
             "\t\ttry { VkImage? bad = imgs.at(3); } catch (PlatformError e) { oob = true; }\n"
             "\t}\n"
             "\tub = null;\n"
@@ -266,12 +260,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
         )
         toml = (
             '[[native.bindings]]\nmodule = "DxApp.Raw"\nconventions = "windows"\n'
-            'header = ["dx.h"]\nsymbols = ["CreateD3DDev"]\n\n'
-            '[[native.bindings.records]]\nname = "D3DBarrier"\nc-type = "d3d_barrier_t"\n'
-            'fields = [\n'
-            '    { name = "pResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" },\n'
-            '    { name = "subresource", type = "u32" },\n'
-            ']\n\n'
+            'header = ["dx.h"]\nsymbols = ["CreateD3DDev", "d3d_barrier_t"]\n\n'
             '[[native.bindings.callbacks]]\nname = "WinMsgCb"\nthread = "caller"\n'
             'params = [\n'
             '    { name = "ctx", role = "context", c-type = "void *" },\n'
@@ -282,7 +271,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             tmp, store = Path(td), Path(td) / "store"
             pkg = _make_pkg(tmp, "DxApp", {
                 "dx.h": hdr, "btrc.toml": toml,
-                "Main.btrc": "import DxApp.Raw;\nvoid touch(D3DBarrier b) { ID3D12Resource? r = b.pResource(); }\nvoid main() {}\n",
+                "Main.btrc": "import DxApp.Raw;\nvoid touch(d3d_barrier_t b) { ID3D12Resource? r = b.pResource; }\nvoid main() {}\n",
             })
             res, _ = _run_pkg(pkg, store, check_only=True)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -294,13 +283,12 @@ class XplatBinderRound2Tests(unittest.TestCase):
 
             # B5: enum matching `^I[A-Z]...$` cannot be materialized as a COM handle!
             tables(pkg,
-                '[[native.bindings]]\nmodule = "DxApp.Raw"\nconventions = "windows"\nheader = ["dx.h"]\nsymbols = []\n'
-                '[[native.bindings.records]]\nname = "BadRec"\nc-type = "d3d_barrier_t"\n'
-                'fields = [{ name = "pResource", kind = "handle", handle = "IBadEnum", c-type = "IBadEnum *" }]\n'
+                '[[native.bindings]]\nmodule = "DxApp.Raw"\nconventions = "windows"\nheader = ["dx.h"]\n'
+                'symbols = ["d3d_barrier_t"]\n[native.bindings.fields]\n"d3d_barrier_t.pResource" = "handle:IBadEnum"\n'
             )
             (pkg / "Main.btrc").write_text("import DxApp.Raw;\nvoid main() {}\n")
             r_bad, _ = _run_pkg(pkg, store, check_only=True)
-            self.assertTrue(_has_diag(r_bad, "E0144", "unknown handle"), r_bad.diagnostics)
+            self.assertTrue(_has_diag(r_bad, "E0144", "'handle:IBadEnum' is incompatible"), r_bad.diagnostics)
 
         # Live C11 execution of `comRuntime` AddRef (slot 1) & Release (slot 2) on a mock COM vtable!
         live_hdr = (
@@ -501,12 +489,10 @@ class XplatBinderRound2Tests(unittest.TestCase):
         hdr = (
             "#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n"
             "typedef struct { int32_t x; } pair_a_t;\n"
-            "typedef struct { int32_t y; } pair_b_t;\n"
             "typedef struct _GtkWin GtkWin;\n"
             "typedef struct com_o com_o_t;\n"
             "typedef struct child_o child_o_t;\n"
             "typedef void (*void_cb_t)(void *p, void *ctx);\n"
-            "typedef struct { const void *ro_p; void *rw_p; void_cb_t cb; } rec2_t;\n"
             "enum Foo { FOO_A = 1 };\n"
             "typedef struct { int32_t v; } Foo;\n"
             "typedef enum { SE_A = 1 } small_t;\n"
@@ -520,7 +506,6 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "    int32_t (*out_ulong)(com_o_t *self, my_ulong_t *out);\n"
             "    void const *(*ro_mem)(com_o_t *self);\n"
             "    void (*pair_list)(com_o_t *self, const pair_a_t **p);\n"
-            "    void (*pair_b)(com_o_t *self, const pair_b_t *p);\n"
             "    void (*rw_mem)(com_o_t *self, void *v);\n"
             "    void (*fixed_mem)(com_o_t *self, void * const *v);\n"
             "    void (*out_ro_mem)(com_o_t *self, void const **v);\n"
@@ -570,37 +555,14 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     ("out_ro_mem", 'parameters = { v = "out_view:ForeignWriteView" }', "out_view override"),
                     ("child", 'parameters = { o = "out_handle:ChildO" }', "out_handle override"),
                     ("text", 'parameters = { s = "text" }', "text override"))),
-                # B9: a pointer to pointers to records, and a record that the manifest doesn't have
-                *((base_hdr + f'symbols = ["com_o_t_{method}"]\n'
-                   '[[native.bindings.records]]\nname = "PairA"\nc-type = "pair_a_t"\nby-value = true\n'
-                   'fields = [{ name = "x", type = "i32" }]\n', "E0144", "cannot classify") for method in ("pair_list", "pair_b")),
-                # B10: `void const*` on callback ForeignWriteView & record view & record callback read-only rejected
+                # B9: a pointer to pointers to structs
+                (base_hdr + 'symbols = ["com_o_t_pair_list"]\n', "E0144", "cannot classify"),
+                # B10: `void const*` on a callback's ForeignWriteView rejected
                 (base_hdr + 'symbols = []\n'
                  '[[native.bindings.callbacks]]\nname = "BadConstCb"\nthread = "caller"\n'
                  'params = [{ name = "c", role = "context", c-type = "void *" }, '
                  '{ name = "v", role = "view", view = "ForeignWriteView", c-type = "void const*" }]\n',
                  "E0144", "invalid view"),
-                (base_hdr + 'symbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadRecV1"\nc-type = "rec2_t"\n'
-                 'fields = [{ name = "ro_p", kind = "view", view = "ForeignWriteView", c-type = "void const*" }]\n',
-                 "E0144", "incompatible"),
-                (base_hdr + 'symbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadRecV2"\nc-type = "rec2_t"\n'
-                 'fields = [{ name = "rw_p", kind = "view", view = "ForeignReadView", c-type = "void *", read-only = false }]\n',
-                 "E0144", "incompatible"),
-                (base_hdr + 'symbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "OkCb"\nthread = "caller"\n'
-                 'params = [{ name = "c", role = "context", c-type = "void *" }]\n'
-                 '[[native.bindings.records]]\nname = "BadRecCb"\nc-type = "rec2_t"\n'
-                 'fields = [{ name = "cb", kind = "callback", callback = "OkCb", fn-c-type = "void_cb_t", read-only = true }]\n',
-                 "E0144", "read/write-only"),
-                # B10 C11 compile-time guard: record ForeignWriteView on const void * WITHOUT c-type rejected by C11!
-                (base_hdr + 'symbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadRecMutC11"\nc-type = "rec2_t"\n'
-                 'fields = [{ name = "ro_p", kind = "view", view = "ForeignWriteView" }]\n',
-                 "E0900", ""),
-                # B11: untagged `Foo` struct MUST NOT match `enum Foo` in unit.tags!
-                (base_hdr + 'symbols = ["take_foo_struct"]\n', "E0144", "cannot classify"),
                 # B11: a type map that gives a 32-bit C enum 64 bits is refused
                 (base_hdr + 'symbols = ["fill_small"]\n', "E0144", "cannot classify"),
             ]
@@ -609,9 +571,10 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 rb, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(rb, code, substr), f"expected {code}/{substr}: {rb.diagnostics}")
 
+            # B11: the untagged struct `Foo` isn't `enum Foo`.
             # B9 positive: live C11 run verifying `@abiInout` bridges the `out` of a function and of a method (unsigned long * -> u32)!
             tables(pkg,
-                base_hdr + 'symbols = ["out_ulong", "mk_com2", "com_o_t_out_ulong"]\n'
+                base_hdr + 'symbols = ["out_ulong", "mk_com2", "com_o_t_out_ulong", "take_foo_struct"]\n'
                 '[native.bindings.overrides]\nout_ulong = { status = "negative", parameters = { out = "out" } }\n'
                 'com_o_t_out_ulong = { status = "negative", parameters = { out = "out" } }\n'
             )
@@ -622,12 +585,12 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 "\tu64 b = u64(0);\n"
                 "\tComO? o = mk_com2();\n"
                 "\ttry { if (o != null) { b = com_o_t_out_ulong(o); } } finally { if (o != null) { o.close(); } }\n"
-                '\tConsole.print(f"{a}:{b}");\n'
+                '\tConsole.print(f"{a}:{b}:{take_foo_struct(Foo(5))}");\n'
                 "}\n"
             )
             r_ok, out = _run_pkg(pkg, store)
             self.assertEqual(r_ok.diagnostics, [], r_ok.diagnostics)
-            self.assertEqual(out.strip(), "42:99")
+            self.assertEqual(out.strip(), "42:99:5")
             gen_btrc = next(p for p in (pkg / "build").rglob("R2App.Raw.btrc")).read_text()
             self.assertEqual(gen_btrc.count('@abiInout("my_ulong_t")'), 2, gen_btrc)
 
@@ -677,8 +640,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             'parameters = { pAdapter = "nullable", riid = "view:ForeignReadView", ppDevice = "out_handle:ID3D12Device" }\n\n'
             '[[native.bindings.handle-arrays]]\nname = "ID3D12CommandListArray"\nhandle = "ID3D12CommandList"\n'
             'c-type = "ID3D12CommandList *"\n\n'
-            '[[native.bindings.records]]\nname = "PlainRec"\nc-type = "plain_rec_t"\n'
-            'fields = [{ name = "v", type = "i32" }]\n\n'
+            '[native.bindings.overrides.run_plain]\nparameters = { r = "handle:plain_rec_t" }\n\n'
             '[[native.bindings.callbacks]]\nname = "PlainCb"\nthread = "caller"\n'
             'params = [{ name = "ctx", role = "context", c-type = "void *" }]\n'
             'calls = [{ symbol = "run_plain", fn = "cb", ctx = "ctx", fn-c-type = "plain_cb_t" }]\n'
@@ -717,31 +679,20 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 (base + 'symbols = ["ShowWindow"]\n'
                  '[[native.bindings.handle-arrays]]\nname = "HWND"\nhandle = "ID3D12Resource"\nc-type = "void *"\n',
                  "collides"),
-                (base + 'symbols = ["ShowWindow"]\n'
-                 '[[native.bindings.records]]\nname = "HWND"\nc-type = "plain_rec_t"\nfields = []\n', "collides"),
                 (base + 'symbols = []\n'
                  '[[native.bindings.handle-arrays]]\nname = "ID3D12Resource"\nhandle = "ID3D12Resource"\n'
                  'c-type = "ID3D12Resource *"\n', "collides"),
-                (base + 'symbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadTagR"\nc-type = "plain_rec_t"\n'
-                 'fields = [{ name = "v", kind = "handle", handle = "IBadTag", c-type = "void *" }]\n',
-                 "unknown handle"),
                 (base + 'symbols = ["D3D12CreateDevice"]\n'
                  '[native.bindings.overrides.D3D12CreateDevice]\n'
                  'parameters = { pAdapter = "nullable", riid = "view:ForeignReadView", ppDevice = "out_handle:IBadTag" }\n',
                  "out_handle override"),
-                (base + 'symbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadTypo"\nc-type = "plain_rec_t"\n'
-                 'fields = [{ name = "v", kind = "handle", handle = "ID3D12Resoruce", c-type = "void *" }]\n',
-                 "unknown handle"),
                 (base + 'symbols = ["D3D12CreateDevice"]\n'
                  '[native.bindings.overrides.D3D12CreateDevice]\n'
                  'parameters = { pAdapter = "nullable", riid = "view:ForeignReadView", ppDevice = "out_handle:ID3D12Resoruce" }\n',
                  "out_handle override"),
                 (base + 'symbols = ["D3D12CreateDevice"]\n'
                  '[native.bindings.overrides.D3D12CreateDevice]\n'
-                 'parameters = { pAdapter = "nullable", riid = "view:ForeignReadView", ppDevice = "out_handle:PlainRec" }\n'
-                 '[[native.bindings.records]]\nname = "PlainRec"\nc-type = "plain_rec_t"\nfields = []\n',
+                 'parameters = { pAdapter = "nullable", riid = "view:ForeignReadView", ppDevice = "out_handle:plain_rec_t" }\n',
                  "out_handle override"),
                 (base + 'symbols = []\n'
                  '[[native.bindings.handle-arrays]]\nname = "BadConstHA"\nhandle = "ID3D12CommandList"\n'
@@ -752,7 +703,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 rb, _ = _run_pkg(pkg, store, check_only=True)
                 self.assertTrue(_has_diag(rb, "E0144", exp), f"{exp}: {rb.diagnostics}")
 
-        # Live ISO C11 execution: out_handle:<H> factory + failure cleanup + COM ptr-array + record in callbacks.calls!
+        # Live ISO C11 execution: out_handle:<H> factory + failure cleanup + COM ptr-array + struct in callbacks.calls!
         live_hdr = (
             "#include <stdint.h>\n#include <stdlib.h>\n"
             "typedef struct IMockList IMockList;\n"
@@ -806,8 +757,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     'parameters = { ppv = "out_handle:IMockQueue" }\n\n'
                     '[[native.bindings.handle-arrays]]\nname = "IMockListArray"\nhandle = "IMockList"\n'
                     'c-type = "IMockList *"\n\n'
-                    '[[native.bindings.records]]\nname = "BoxR"\nc-type = "box_r_t"\n'
-                    'fields = [{ name = "val", type = "i32" }]\n\n'
+                    '[native.bindings.overrides.run_box_cb]\nparameters = { r = "handle:box_r_t" }\n\n'
                     '[[native.bindings.callbacks]]\nname = "BoxCb"\nthread = "caller"\n'
                     'params = [{ name = "ctx", role = "context", c-type = "void *" }]\n'
                     'calls = [{ symbol = "run_box_cb", fn = "cb", ctx = "ctx", fn-c-type = "box_cb_t" }]\n'
@@ -825,7 +775,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     "\t\tarr.set(0, l1); arr.set(1, l2);\n"
                     "\t\tIMockQueue_Execute(q, u32(2), arr);\n"
                     "\t}\n"
-                    "\tBoxR br = BoxR(); br.setVal(5);\n"
+                    "\tbox_r_t br = box_r_t(); br.val = 5;\n"
                     "\tBoxCb cb = BoxCb(() => { bump_cb(); });\n"
                     "\ti32 cbOut = 0;\n"
                     "\ttry { cbOut = run_box_cb(cb, br); } finally { cb.close(); }\n"
