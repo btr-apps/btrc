@@ -158,6 +158,9 @@ void main() {
 """
 
 PICTURES = HEAD + """
+import Library.Core.Concurrency.MainQueue;
+import Library.Image.{Color, ColorSpace, PixelFormat};
+
 /// Compares two versions of a photo at a line, and shows the part that will stay: a prefab.
 View comparison(State<f64> line, Rect kept) {
 	return UI.canvas((canvas) => {
@@ -200,18 +203,27 @@ void main() {
 	place("empty", Size(), Size(100.0, 50.0), ImageFit.Fit);
 	UiSession session = UiSession.headless(400, 200, 120.0);
 	try {
-		State<bool> second = State(false);
-		Image one = Image.allocate(16, 12);
-		Image two = Image.allocate(8, 8);
+		State<Image> shown = State(Image.allocate(16, 12));
 		State<f64> line = State(0.5);
-		View photo = UI.image(second.value ? two : one);
+		View photo = UI.image(shown.value);
 		View over = comparison(line, Rect(0.25, 0.5, 0.5, 0.25));
 		UI.window("Pictures", 400, 200).body(UI.layers([photo, over])).mount(session.host);
 		session.sync();
 		showPicture(session, photo);
-		second.value = true;
+		shown.value = Image.allocate(8, 8);
 		session.sync();
 		showPicture(session, photo);
+		// A picture in another format is converted in the background, and the one before it is seen meanwhile.
+		Image linear = Image.allocate(4, 4, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
+		linear.fill(Color.white);
+		shown.value = linear;
+		session.sync();
+		showPicture(session, photo);
+		while (session.tree.imageOf(photo.handle)?.width == 8) {
+			MainThread.waitForValues(1000000000);
+		}
+		showPicture(session, photo);
+		Console.print(f"{session.tree.imageOf(photo.handle)?.format == PixelFormat.RGBA8} {session.tree.imageOf(photo.handle)?.colorAt(3, 3)}");
 		shapes("at first", session.tree.drawingOf(over.handle));
 		line.value = 1.0;
 		session.dispatchEvent(UiSyntheticEvent.Resize(200.0, 100.0));
@@ -605,8 +617,8 @@ class Screens(test_stdlib_ui.UiProgram):
         self.assertEqual(self._run_ui_prog(PICTURES), [
             "pixels: 30 10 640 480", "pixels at 2x: 10 70 480 360", "pixels in a small view: 0 40 160 120",
             "fit: 180 0 640 480", "fill: 0 -125 1000 750", "stretch: 0 0 100 50", "empty: 0 0 0 0",
-            "picture 16", "picture 8", "at first: 200 0 200 200", "at first: 100 100 300 150",
-            "smaller: 199 0 199 100", "smaller: 50 50 150 75"])
+            "picture 16", "picture 8", "picture 8", "picture 4", "true #FFFFFF",
+            "at first: 200 0 200 200", "at first: 100 100 300 150", "smaller: 199 0 199 100", "smaller: 50 50 150 75"])
 
     def test_a_control_changes_a_state_and_shows_it(self):
         self.assertEqual(self._run_ui_prog(CONTROLS), [

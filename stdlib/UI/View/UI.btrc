@@ -5,10 +5,10 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Background, Filtered, Outline, Selection, State, StateList};
 import Library.Core.Text.TextBuffer;
 import Library.Geometry.{PanZoom, Rect};
-import Library.Image.Image;
+import Library.Image.{ColorSpace, Image, PixelFormat};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout, ItemsView};
@@ -17,6 +17,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -420,12 +421,28 @@ public class UI {
 		return scrollView(content, Axis.Both, camera, size);
 	}
 
-	/// A picture, or nothing while `picture` is null: `UI.image(photo.value.picture)`.
+	/// A picture, or nothing while `picture` is null: `UI.image(photo.value.picture)`. One that isn't `RGBA8` in sRGB is
+	/// converted in the background, and the picture before it is seen until that's done.
 	public static View image(@lazy Function<Image?()> picture, ImageFit fit = ImageFit.Fit) {
+		Background<Image?> converted = Background<Image?>(null);
 		return View(ControlKind.Image).with((host, node) => {
 			host.tree.setImageFit(node, fit);
 		}).bind<Image?>(picture, (host, node, now) => {
-			host.tree.setImage(node, now);
+			if (now == null || ViewTree.canShow(now)) {
+				converted.cancel();
+				host.tree.setImage(node, now);
+				return;
+			}
+			converted.run(() => now.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8), (made) => {
+				ControlHost? live = @weak(host);
+				if (live != null && live.tree.isValid(node)) {
+					live.tree.setImage(node, made);
+				}
+			}).whenDone((run) => {
+				if (run.error != "" && !run.isCanceled) {
+					throw StateError(f"this picture can't be shown: {run.error}");
+				}
+			});
 		});
 	}
 

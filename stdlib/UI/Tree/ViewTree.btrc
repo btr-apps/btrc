@@ -710,13 +710,20 @@ public class ViewTree {
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
 	}
 
-	/// Shows `image` in `handle`, or nothing for `null`. What isn't `RGBA8` in sRGB is converted now, so do that on a job before for a
-	/// large image.
+	/// Whether a node can show `image` as it is: `RGBA8` in sRGB.
+	public static bool canShow(Image image) {
+		return image.format == PixelFormat.RGBA8 && image.colorSpace == ColorSpace.SRGB;
+	}
+
+	/// Shows `image` in `handle`, or nothing for `null`. Throws if it isn't `RGBA8` in sRGB: `UI.image` converts one that isn't,
+	/// in the background.
 	public void setImage(Handle<View> handle, Image? image) {
 		i64 s = self.requireSlot(handle);
 		if (image != null) {
-			bool isReady = image.format == PixelFormat.RGBA8 && image.colorSpace == ColorSpace.SRGB;
-			self.storage.images[s] = isReady ? image : image.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8);
+			if (!ViewTree.canShow(image)) {
+				throw InvalidArgumentError("a node shows only a picture of RGBA8 in sRGB: use UI.image, or convert it before");
+			}
+			self.storage.images[s] = image;
 			self.markDirtySlot(s, PROP_BIT_IMAGE);
 		} else if (self.storage.images.remove(s) != null) {
 			self.markDirtySlot(s, PROP_BIT_IMAGE);
