@@ -1,6 +1,7 @@
 //! GpuSdfBackend: draws a user interface into an image, from the distance of each pixel to the outline of its boxes. It gives the
 //! same pixels everywhere, and allocates nothing while it draws.
 
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
@@ -114,6 +115,8 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	public void destroyNativeNode(Handle<View> handle) {}
 	public void attachChild(Handle<View> parent, Handle<View> child) {}
 	public void detachChild(Handle<View> parent, Handle<View> child) {}
+	/// Nobody clicks in an image, so no menu opens there.
+	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? _shown, Commands _commands) {}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.boundTree = tree;

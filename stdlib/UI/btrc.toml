@@ -84,7 +84,7 @@ symbols = [
 	"NSViewController.setView:", "NSView.addSubview:", "NSView.removeFromSuperview", "NSView.setFrame:", "NSView.frame",
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:", "NSView.isFlipped", "NSView.setWantsLayer:", "NSView.layer",
-	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded", "NSView.className", "NSView.setToolTip:", "NSView.toolTip",
+	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded", "NSView.className", "NSView.setToolTip:", "NSView.toolTip", "NSView.setMenu:",
 	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",

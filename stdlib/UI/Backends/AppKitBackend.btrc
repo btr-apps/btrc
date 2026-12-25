@@ -7,16 +7,19 @@
 //! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
 //! Layout), and captures live snapshots without Screen Recording permission.
 
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.System.Env;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.AppKitPeers;
 import Library.UI.Backends.AppKitWake;
 import Library.UI.ControlCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
+import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
@@ -643,6 +646,24 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				return;
 			}
 		}
+	}
+
+	/// AppKit opens a view's menu itself: for a right click, a click with Control, and VoiceOver's "show menu".
+	public void setMenu(Handle<View> handle, Function<Vector<Command>()>? shown, Commands commands) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		KeptMenu? made = shown != null ? KeptMenu(Menu("", [], commands, shown)) : null;
+		try {
+			self.peers[handle] = peer.withMenu(made);
+		} catch (IError error) {
+			made.menu?.close();
+			throw error;
+		}
+		NSView_setMenu(peer.view, made.menu.peer.nativeMenu);
+		peer.menu.menu?.close();
 	}
 
 	public void attachChild(Handle<View> parent, Handle<View> child) {
