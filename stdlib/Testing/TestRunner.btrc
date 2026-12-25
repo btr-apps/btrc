@@ -257,14 +257,6 @@ public class TestDir {
 	/// Whether this temporary directory has already been closed and cleaned up.
 	@inline @realtime public bool isClosed { get => self.closed; }
 
-	private static bool isLink(string path) {
-		try {
-			return File.linkInfo(path).isSymlink;
-		} catch (IError nothingThere) {
-			return false;
-		}
-	}
-
 	/// Resolves a validated relative path strictly inside `root`, rejecting absolute paths, NULs, `.`, `..` escapes, and symlinks.
 	public string path(string rel) {
 		if (self.closed) {
@@ -280,7 +272,7 @@ public class TestDir {
 		string full = self.root;
 		for segment in Path.split(normal) {
 			full = Path.join(full, segment);
-			if (TestDir.isLink(full)) {
+			if (File.isLink(full)) {
 				throw InvalidArgumentError(f"TestDir rejects symlink component in \"{rel}\"");
 			}
 		}

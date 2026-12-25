@@ -126,7 +126,53 @@ void main() {
 """
 
 
+HEIGHTS = """import Library.UI.Virtual.VirtualIndex;
+
+/// Whether `index` answers as the sums of `heights` do.
+bool isRight(VirtualIndex index, Vector<f64> heights) {
+	f64 top = 0.0;
+	bool isRight = index.itemCount == heights.length;
+	for (i64 i = 0; i < heights.length; i += 1) {
+		isRight = isRight && index.heightOf(i) == heights[i] && index.offsetOf(i) == top;
+		isRight = isRight && index.itemAtOffset(top) == i && index.itemAtOffset(top + heights[i] - 0.5) == i;
+		top += heights[i];
+	}
+	return isRight && index.totalHeight == top && index.offsetOf(heights.length) == top;
+}
+
+void main() {
+	for (i64 count = 1; count < 70; count += 1) {
+		VirtualIndex index = VirtualIndex.variable(count, 8.0);
+		Vector<f64> heights = [];
+		for (i64 i = 0; i < count; i += 1) {
+			heights.push(8.0);
+		}
+		bool whole = isRight(index, heights);
+		for (i64 i = 0; i < count; i += 1) {
+			heights[i] = f64(1 + i * 7 % 13);
+			index.updateHeight(i, heights[i]);
+			whole = whole && isRight(index, heights);
+		}
+		MemoryRange<f64> all = MemoryRange.allocate<f64>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			all[i] = heights[i];
+		}
+		if (!whole || !isRight(VirtualIndex.fromHeights(all), heights)) { Console.print(f"{count} items: wrong"); }
+	}
+	VirtualIndex index = VirtualIndex.variable(1000, 32.0);
+	Vector<f64> places = [6400.0, 0.0, 1000000.0];
+	for place in places {
+		var (first, end) = index.visibleRange(place, 160.0, 1);
+		Console.print(f"{first} to {end}");
+	}
+}
+"""
+
+
 class Items(test_stdlib_ui.UiProgram):
+    def test_items_of_different_heights_are_found(self):
+        self.assertEqual(self._run_ui_prog(HEIGHTS), ["199 to 206", "0 to 6", "998 to 1000"])
+
     def test_an_item_that_ends_gives_the_view_others(self):
         self.assertEqual(self._run_ui_prog(ENDS), ["760 checks, 0 wrong"])
 

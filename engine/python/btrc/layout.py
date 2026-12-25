@@ -347,20 +347,12 @@ def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_f
 
 def mutated_locals(types, node, every, variable) -> set[Local]:
     """Every non-module `Local` mutated directly, through a value projection, or via a `@mut` call."""
-    out: set[Local] = set()
+    out: set[Local | None] = set()
     for n in every(node):
         for p, v in zip(n.feature.parameters, n.values):
-            loc = None
-            if p.has("lvalue"):
-                if isinstance(v, Local):
-                    loc = v
-                elif isinstance(v, Core):
-                    loc = root_value_local(types, v) or variable(v, True)
-            elif is_mut_receiver(n, p) and "Function" not in n.feature.declares:
-                loc = v if isinstance(v, Local) else root_value_local(types, v)
-            if loc is not None and loc.module is None:
-                out.add(loc)
-    return out
+            if p.has("lvalue") or is_mut_receiver(n, p) and "Function" not in n.feature.declares:
+                out.add(v if isinstance(v, Local) else root_value_local(types, v) or variable(v, True))
+    return {each for each in out if each is not None and each.module is None}
 
 
 def deref_by_ref(writer, type_name: str, base: str) -> str:
