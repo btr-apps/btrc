@@ -112,6 +112,7 @@ class Language(Spelling):
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
         self.pattern_named: set[int] = set()
+        self.pattern_library: set[int] = set()  # patterns that can need a @prelude type where all values are numbers
         self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
@@ -139,6 +140,7 @@ class Language(Spelling):
         self.closure_category = ""  # category of the callable type accepting effect qualifiers
         self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
+        self.advice: list[tuple[frozenset[str], str]] = []  # (forbids, what code that needs one of these can do)
         self.rules: list[tuple[frozenset[str], str]] = []  # the same for those of the program, while a check names them
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
@@ -391,6 +393,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.forbid_labels = sorted(
         [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],
         key=lambda item: (-len(item[0]), item[1]))
+    language.advice = [(frozenset(f.forbids), said.texts()[0]) for f in language.features
+                       if f.forbids and (said := f.annotation("compileError"))]
     in_type = {p.kind for f in language.features if f.kind == TYPE for p in f.parameters if p.takes == "code"}
     in_other = {p.kind for f in language.features if f.kind != TYPE for p in f.parameters if p.takes == "code"}
     language.type_kinds = frozenset(in_type - in_other)

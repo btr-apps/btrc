@@ -175,7 +175,7 @@ void main() {
 				for (i64 b = Math.max(until.length - 400, 0); b < until.length; b += 1) {
 					handedOutEarly += until[b] > gpu.done && slice.offset < to[b] && from[b] < slice.offset + size ? 1 : 0;
 				}
-				slice.write(0, bytes, 0, size);
+				slice.write(0, bytes.sliceTo(size));
 				slice.copyToBuffer(dst);
 				from.push(slice.offset);
 				to.push(slice.offset + size);
@@ -243,7 +243,7 @@ void uploads() {
 		third.reset();
 		Console.print(f"{ring.usedBytes} in use");
 		if (kept != null) {
-			try { kept.write(0, half, 0, 4); Console.print("dropped: accepted"); } catch (IError e) { Console.print(f"dropped: {e.message()}"); }
+			try { kept.write(0, half.sliceTo(4)); Console.print("dropped: accepted"); } catch (IError e) { Console.print(f"dropped: {e.message()}"); }
 		}
 		ring.uploadToBuffer(third, dst, 0, half);
 		gpu.refuses = true;
@@ -299,9 +299,9 @@ void rows(GPUDevice dev) {
 			MemoryRange<u8> row = MemoryRange.allocate<u8>(256);
 			for (i64 y = 0; y < 32; y += 1) {
 				row.fill(u8(100 + y));
-				to.writeRow(y, row, 0, 128);
+				to.writeRow(y, row.sliceTo(128));
 				row.fill(u8(200 + y));
-				to.write(y * to.rowPitch + 128, row, 0, 128);
+				to.write(y * to.rowPitch + 128, row.sliceTo(128));
 			}
 			try { to.writeRow(32, row); Console.print("outside: accepted"); } catch (IError e) { Console.print(f"outside: {e.message()}"); }
 			to.copyToTexture(tex, 0, 0, 6, 8);
