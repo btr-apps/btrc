@@ -43,9 +43,8 @@ struct VkStageSource {
 	/// Compiles the stage with its bindings in descriptor set `number`.
 	VkShaderModule compile(VkDevice dev, u32 number) {
 		VkShaderModuleCreateInfo ci = VkShaderModuleCreateInfo();
-		ci.setSType(VK_STYPE_SHADER_MODULE_CREATE_INFO);
-		ci.setPCode(number == 0 && self.declared.pushSlot < 0 ? self.code : self.declared.placeInSet(self.code, number));
-		VkShaderModule? mod = vkCreateShaderModule(dev, ci, null);
+		ci.pCode = number == 0 && self.declared.pushSlot < 0 ? self.code : self.declared.placeInSet(self.code, number);
+		VkShaderModule? mod = vkCreateShaderModule(dev, ci);
 		if (mod == null) {
 			throw StateError(f"vkCreateShaderModule returned null for '{self.entryPoint}'");
 		}
@@ -74,14 +73,11 @@ VkSpecializationInfo? buildVkSpecInfo(Vector<ShaderSpecConstant> specs) {
 		return null;
 	}
 	i64 n = specs.length;
-	VkSpecializationMapEntryArray entries = VkSpecializationMapEntryArray(n);
+	MemoryRange<VkSpecializationMapEntry> entries = MemoryRange.allocate<VkSpecializationMapEntry>(n);
 	MemoryRange<u8> data = MemoryRange.allocate<u8>(n * 4);
 	for (i64 i = 0; i < n; i += 1) {
 		ShaderSpecConstant sc = specs[i];
-		VkSpecializationMapEntry e = entries.at(i);
-		e.setConstantID(sc.id);
-		e.setOffset(u32(i * 4));
-		e.setSize(4);
+		entries[i] = VkSpecializationMapEntry(constantID = sc.id, offset = u32(i * 4), size = 4);
 		switch (sc.kind) {
 			case ShaderSpecKind.Bool:
 				Bytes.writeU32LE(data, i * 4, sc.asBool ? 1 : 0);
@@ -94,34 +90,32 @@ VkSpecializationInfo? buildVkSpecInfo(Vector<ShaderSpecConstant> specs) {
 		}
 	}
 	VkSpecializationInfo info = VkSpecializationInfo();
-	info.setMapEntryCount(u32(n));
-	info.setPMapEntries(entries);
-	info.setPData(data);
+	info.pMapEntries = entries;
+	info.pData = data;
 	return info;
 }
 
 /// Creates a Vulkan sampler from `SamplerDesc`.
 VkSampler buildVkSampler(VkDevice dev, SamplerDesc desc, f32 maxAnisotropy) {
 	VkSamplerCreateInfo ci = VkSamplerCreateInfo();
-	ci.setSType(VK_STYPE_SAMPLER_CREATE_INFO);
-	ci.setMagFilter(vulkanFilterMode(desc.magFilter));
-	ci.setMinFilter(vulkanFilterMode(desc.minFilter));
-	ci.setMipmapMode(vulkanFilterMode(desc.mipFilter));
-	ci.setAddressModeU(vulkanAddressMode(desc.addressU));
-	ci.setAddressModeV(vulkanAddressMode(desc.addressV));
-	ci.setAddressModeW(vulkanAddressMode(desc.addressW));
+	ci.magFilter = vulkanFilterMode(desc.magFilter);
+	ci.minFilter = vulkanFilterMode(desc.minFilter);
+	ci.mipmapMode = vulkanFilterMode(desc.mipFilter);
+	ci.addressModeU = vulkanAddressMode(desc.addressU);
+	ci.addressModeV = vulkanAddressMode(desc.addressV);
+	ci.addressModeW = vulkanAddressMode(desc.addressW);
 	f32 anisotropy = f32(Math.min(f64(desc.maxAnisotropy), f64(maxAnisotropy)));
-	ci.setAnisotropyEnable(anisotropy > 1.0 ? 1 : 0);
-	ci.setMaxAnisotropy(anisotropy);
+	ci.anisotropyEnable = anisotropy > 1.0 ? 1 : 0;
+	ci.maxAnisotropy = anisotropy;
 	GPUCompareOp? cmp = desc.compareOp;
 	if (cmp != null) {
-		ci.setCompareEnable(1);
-		ci.setCompareOp(vulkanCompareOp(cmp));
+		ci.compareEnable = 1;
+		ci.compareOp = vulkanCompareOp(cmp);
 	}
-	ci.setMinLod(desc.lodMinClamp);
-	ci.setMaxLod(desc.lodMaxClamp);
-	ci.setBorderColor(vulkanBorderColor(desc.borderColor));
-	VkSampler? samp = vkCreateSampler(dev, ci, null);
+	ci.minLod = desc.lodMinClamp;
+	ci.maxLod = desc.lodMaxClamp;
+	ci.borderColor = vulkanBorderColor(desc.borderColor);
+	VkSampler? samp = vkCreateSampler(dev, ci);
 	if (samp == null) {
 		throw StateError("vkCreateSampler returned null");
 	}
@@ -129,7 +123,7 @@ VkSampler buildVkSampler(VkDevice dev, SamplerDesc desc, f32 maxAnisotropy) {
 }
 
 /// The Vulkan descriptor type of a binding that a shader declares.
-u32 vkDescriptorType(ShaderBindingKind kind) {
+i32 vkDescriptorType(ShaderBindingKind kind) {
 	switch (kind) {
 		case ShaderBindingKind.UniformBuffer:
 			return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -167,15 +161,15 @@ struct VkLayoutCache {
 				if (at < first || at >= first + GPU_BIND_SLOTS) {
 					throw InvalidArgumentError(f"SPIR-V entry point '{source.entryPoint}' uses binding {b.slot}: buffers belong at 0 to 15, textures at 16 to 31, and samplers at 32 to 47");
 				}
-				types[at] = i32(vkDescriptorType(b.kind));
+				types[at] = vkDescriptorType(b.kind);
 				if (b.byteSize == 0) {
 					continue;
 				}
 				if (b.slot == source.declared.pushSlot) {
-					types[at] = i32(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+					types[at] = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
 					sizes[at] = b.byteSize;
 				} else if (b.kind == ShaderBindingKind.UniformBuffer && uniforms < gpu.limits.dynamicUniforms && b.byteSize <= gpu.limits.maxUniformRange) {
-					types[at] = i32(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+					types[at] = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 					sizes[at] = b.byteSize;
 					uniforms += 1;
 				}
@@ -213,12 +207,12 @@ struct VkLayoutCache {
 
 	void destroyAll(VkDevice dev) {
 		for e in self.pipelines {
-			vkDestroyPipelineLayout(dev, e.handle, null);
+			vkDestroyPipelineLayout(dev, e.handle);
 		}
 		self.pipelines.clear();
 		for s in self.stages {
 			s.sets.destroyAll(dev);
-			vkDestroyDescriptorSetLayout(dev, s.handle, null);
+			vkDestroyDescriptorSetLayout(dev, s.handle);
 		}
 		self.stages.clear();
 	}
@@ -226,20 +220,18 @@ struct VkLayoutCache {
 
 VkDescriptorSetLayout createVkSetLayout(VkDevice dev, i32[GPU_BINDING_COUNT] types, Vector<i64> bindings) {
 	VkDescriptorSetLayoutCreateInfo ci = VkDescriptorSetLayoutCreateInfo();
-	ci.setSType(VK_STYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
 	if (!bindings.isEmpty) {
-		VkDescriptorSetLayoutBindingArray arr = VkDescriptorSetLayoutBindingArray(bindings.length);
+		VkDescriptorSetLayoutBinding all = VkDescriptorSetLayoutBinding(bindings.length);
 		for (i64 i = 0; i < bindings.length; i += 1) {
-			VkDescriptorSetLayoutBinding b = arr.at(i);
-			b.setBinding(u32(bindings[i]));
-			b.setDescriptorType(u32(types[bindings[i]]));
-			b.setDescriptorCount(1);
-			b.setStageFlags(VK_SHADER_STAGES_USED);
+			VkDescriptorSetLayoutBinding b = all[i];
+			b.binding = u32(bindings[i]);
+			b.descriptorType = types[bindings[i]];
+			b.descriptorCount = 1;
+			b.stageFlags = VK_SHADER_STAGES_USED;
 		}
-		ci.setBindingCount(u32(bindings.length));
-		ci.setPBindings(arr);
+		ci.pBindings = all;
 	}
-	VkDescriptorSetLayout? made = vkCreateDescriptorSetLayout(dev, ci, null);
+	VkDescriptorSetLayout? made = vkCreateDescriptorSetLayout(dev, ci);
 	if (made == null) {
 		throw StateError("vkCreateDescriptorSetLayout returned null");
 	}
@@ -251,10 +243,8 @@ VkPipelineLayout createVkPipelineLayout(VkDevice dev, VkStageLayout first, VkSta
 	sets.set(0, first.handle);
 	sets.set(1, pixel.handle);
 	VkPipelineLayoutCreateInfo ci = VkPipelineLayoutCreateInfo();
-	ci.setSType(VK_STYPE_PIPELINE_LAYOUT_CREATE_INFO);
-	ci.setSetLayoutCount(2);
-	ci.setPSetLayouts(sets);
-	VkPipelineLayout? made = vkCreatePipelineLayout(dev, ci, null);
+	ci.pSetLayouts = sets;
+	VkPipelineLayout? made = vkCreatePipelineLayout(dev, ci);
 	if (made == null) {
 		throw StateError("vkCreatePipelineLayout returned null");
 	}
@@ -262,7 +252,7 @@ VkPipelineLayout createVkPipelineLayout(VkDevice dev, VkStageLayout first, VkSta
 }
 
 /// How many instances share an element of each vertex buffer, or null if each instance has its own.
-VkPipelineVertexInputDivisorStateCreateInfoEXT? buildVkDivisors(RenderPipelineDesc desc, GPUPipelineFacts facts) {
+VkPipelineVertexInputDivisorStateCreateInfo? buildVkDivisors(RenderPipelineDesc desc, GPUPipelineFacts facts) {
 	Vector<VertexBufferLayoutDesc> shared = Vector<VertexBufferLayoutDesc>();
 	for lay in desc.vertexLayouts {
 		if (lay.stepMode == VertexStepMode.PerInstance && lay.stepRate != 1) {
@@ -273,16 +263,25 @@ VkPipelineVertexInputDivisorStateCreateInfoEXT? buildVkDivisors(RenderPipelineDe
 		return null;
 	}
 	facts.fixedInstanceBase = "Vulkan can't start at another instance than 0 with a stepRate other than 1";
-	VkVertexInputBindingDivisorDescriptionEXTArray rates = VkVertexInputBindingDivisorDescriptionEXTArray(shared.length);
+	MemoryRange<VkVertexInputBindingDivisorDescription> rates = MemoryRange.allocate<VkVertexInputBindingDivisorDescription>(shared.length);
 	for (i64 i = 0; i < shared.length; i += 1) {
-		rates.at(i).setBinding(u32(shared[i].bufferSlot));
-		rates.at(i).setDivisor(u32(shared[i].stepRate));
+		rates[i] = VkVertexInputBindingDivisorDescription(binding = u32(shared[i].bufferSlot), divisor = u32(shared[i].stepRate));
 	}
-	VkPipelineVertexInputDivisorStateCreateInfoEXT state = VkPipelineVertexInputDivisorStateCreateInfoEXT();
-	state.setSType(VK_STYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT);
-	state.setVertexBindingDivisorCount(u32(shared.length));
-	state.setPVertexBindingDivisors(rates);
+	VkPipelineVertexInputDivisorStateCreateInfo state = VkPipelineVertexInputDivisorStateCreateInfo();
+	state.pVertexBindingDivisors = rates;
 	return state;
+}
+
+/// Fills in one shader stage of a pipeline.
+void fillVkStage(VkPipelineShaderStageCreateInfo stage, i32 kind, VkShaderModule code, string entryPoint, VkSpecializationInfo? spec) {
+	stage.stage = kind;
+	stage.module = code;
+	stage.pName = entryPoint;
+	stage.pSpecializationInfo = spec;
+}
+
+VkStencilOpState vkStencilFace(DepthStencilState depth, StencilFaceState face) {
+	return VkStencilOpState(failOp = vulkanStencilOp(face.failOp), passOp = vulkanStencilOp(face.passOp), depthFailOp = vulkanStencilOp(face.depthFailOp), compareOp = vulkanCompareOp(face.compareOp), compareMask = depth.stencilReadMask, writeMask = depth.stencilWriteMask);
 }
 
 /// Compiles a `RenderPipelineDesc` into a Vulkan 1.3 dynamic-rendering `VkPipeline`. `facts` gets the shaders' bindings.
@@ -304,7 +303,7 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	facts.compiled(found);
 	requireStages(facts, gpu.promised, features);
 	requireInterfaces(desc, vertex.declared.inputs, vertex.declared.outputs, pixel.declared.inputs, pixel.declared.outputs);
-	VkPipelineVertexInputDivisorStateCreateInfoEXT? divisors = buildVkDivisors(desc, facts);
+	VkPipelineVertexInputDivisorStateCreateInfo? divisors = buildVkDivisors(desc, facts);
 	VkLayoutEntry layout = layouts.layoutFor(gpu, vertex, pixel);
 	VkShaderModule vShader = vertex.compile(dev, 0);
 	VkShaderModule? pShader = null;
@@ -313,177 +312,108 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 			pShader = pixel.compile(dev, 1);
 		}
 		VkSpecializationInfo? spec = buildVkSpecInfo(desc.specializationConstants);
-		i64 stageCount = pShader != null ? 2 : 1;
-		VkPipelineShaderStageCreateInfoArray stages = VkPipelineShaderStageCreateInfoArray(stageCount);
-		VkPipelineShaderStageCreateInfo vs = stages.at(0);
-		vs.setSType(VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
-		vs.setStage(VK_SHADER_STAGE_VERTEX_BIT);
-		vs.setModule(vShader);
-		vs.setPName(vertex.entryPoint);
-		if (spec != null) {
-			vs.setPSpecializationInfo(spec);
-		}
+		VkPipelineShaderStageCreateInfo stages = VkPipelineShaderStageCreateInfo(pShader != null ? 2 : 1);
+		fillVkStage(stages[0], VK_SHADER_STAGE_VERTEX_BIT, vShader, vertex.entryPoint, spec);
 		if (pShader != null && pixel != null) {
-			VkPipelineShaderStageCreateInfo fs = stages.at(1);
-			fs.setSType(VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
-			fs.setStage(VK_SHADER_STAGE_FRAGMENT_BIT);
-			fs.setModule(pShader);
-			fs.setPName(pixel.entryPoint);
-			if (spec != null) {
-				fs.setPSpecializationInfo(spec);
-			}
+			fillVkStage(stages[1], VK_SHADER_STAGE_FRAGMENT_BIT, pShader, pixel.entryPoint, spec);
 		}
 
 		VkPipelineVertexInputStateCreateInfo vi = VkPipelineVertexInputStateCreateInfo();
-		vi.setSType(VK_STYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-		if (divisors != null) {
-			vi.setPNext(divisors);
+		vi.pNext = divisors;
+		MemoryRange<VkVertexInputBindingDescription> binds = MemoryRange.allocate<VkVertexInputBindingDescription>(desc.vertexLayouts.length);
+		for (i64 i = 0; i < binds.length; i += 1) {
+			VertexBufferLayoutDesc lay = desc.vertexLayouts[i];
+			binds[i] = VkVertexInputBindingDescription(binding = u32(lay.bufferSlot), stride = u32(lay.stride), inputRate = vulkanVertexStepFunction(lay.stepMode));
 		}
-		if (!desc.vertexLayouts.isEmpty) {
-			VkVertexInputBindingDescriptionArray binds = VkVertexInputBindingDescriptionArray(desc.vertexLayouts.length);
-			for (i64 i = 0; i < desc.vertexLayouts.length; i += 1) {
-				VertexBufferLayoutDesc lay = desc.vertexLayouts[i];
-				VkVertexInputBindingDescription b = binds.at(i);
-				b.setBinding(u32(lay.bufferSlot));
-				b.setStride(u32(lay.stride));
-				b.setInputRate(vulkanVertexStepFunction(lay.stepMode));
-			}
-			vi.setVertexBindingDescriptionCount(u32(desc.vertexLayouts.length));
-			vi.setPVertexBindingDescriptions(binds);
+		vi.pVertexBindingDescriptions = binds;
+		MemoryRange<VkVertexInputAttributeDescription> attrs = MemoryRange.allocate<VkVertexInputAttributeDescription>(desc.vertexAttributes.length);
+		for (i64 i = 0; i < attrs.length; i += 1) {
+			VertexAttributeDesc a = desc.vertexAttributes[i];
+			attrs[i] = VkVertexInputAttributeDescription(location = u32(a.location), binding = u32(a.bufferSlot), format = vulkanVertexFormat(a.format), offset = u32(a.offset));
 		}
-		if (!desc.vertexAttributes.isEmpty) {
-			VkVertexInputAttributeDescriptionArray attrs = VkVertexInputAttributeDescriptionArray(desc.vertexAttributes.length);
-			for (i64 i = 0; i < desc.vertexAttributes.length; i += 1) {
-				VertexAttributeDesc a = desc.vertexAttributes[i];
-				VkVertexInputAttributeDescription va = attrs.at(i);
-				va.setLocation(u32(a.location));
-				va.setBinding(u32(a.bufferSlot));
-				va.setFormat(u32(vulkanVertexFormat(a.format)));
-				va.setOffset(u32(a.offset));
-			}
-			vi.setVertexAttributeDescriptionCount(u32(desc.vertexAttributes.length));
-			vi.setPVertexAttributeDescriptions(attrs);
-		}
+		vi.pVertexAttributeDescriptions = attrs;
 
 		VkPipelineInputAssemblyStateCreateInfo ia = VkPipelineInputAssemblyStateCreateInfo();
-		ia.setSType(VK_STYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
-		ia.setTopology(vulkanTopology(desc.topology));
-		ia.setPrimitiveRestartEnable(facts.isStrip ? 1 : 0);
+		ia.topology = vulkanTopology(desc.topology);
+		ia.primitiveRestartEnable = facts.isStrip ? 1 : 0;
 
 		VkPipelineViewportStateCreateInfo vp = VkPipelineViewportStateCreateInfo();
-		vp.setSType(VK_STYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
-		vp.setViewportCount(1);
-		vp.setScissorCount(1);
+		vp.viewportCount = 1;
+		vp.scissorCount = 1;
 
 		VkPipelineRasterizationStateCreateInfo rs = VkPipelineRasterizationStateCreateInfo();
-		rs.setSType(VK_STYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
-		rs.setPolygonMode(VK_POLYGON_MODE_FILL);
-		rs.setCullMode(vulkanCullMode(desc.cullMode));
-		rs.setFrontFace(vulkanFrontFaceWinding(desc.frontFace));
+		rs.polygonMode = VK_POLYGON_MODE_FILL;
+		rs.cullMode = vulkanCullMode(desc.cullMode);
+		rs.frontFace = vulkanFrontFaceWinding(desc.frontFace);
 		// The bias itself is dynamic state: `setDepthBias` may set one the pipeline doesn't have.
-		rs.setDepthBiasEnable(1);
-		rs.setLineWidth(1.0);
+		rs.depthBiasEnable = 1;
+		rs.lineWidth = 1.0;
 
 		VkPipelineMultisampleStateCreateInfo ms = VkPipelineMultisampleStateCreateInfo();
-		ms.setSType(VK_STYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
-		ms.setRasterizationSamples(u32(desc.sampleCount));
+		ms.rasterizationSamples = desc.sampleCount;
 
 		VkPipelineDepthStencilStateCreateInfo ds = VkPipelineDepthStencilStateCreateInfo();
-		ds.setSType(VK_STYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
 		DepthStencilState? depth = desc.depthStencil;
 		if (depth != null) {
-			ds.setDepthTestEnable(1);
-			ds.setDepthWriteEnable(depth.depthWrite ? 1 : 0);
-			ds.setDepthCompareOp(vulkanCompareOp(depth.depthCompare));
+			ds.depthTestEnable = 1;
+			ds.depthWriteEnable = depth.depthWrite ? 1 : 0;
+			ds.depthCompareOp = vulkanCompareOp(depth.depthCompare);
 			if (depth.testsStencil) {
-				StencilFaceState f = depth.frontFace;
-				StencilFaceState b = depth.backFace;
-				ds.setStencilTestEnable(1);
-				ds.setFrontFailOp(vulkanStencilOp(f.failOp));
-				ds.setFrontPassOp(vulkanStencilOp(f.passOp));
-				ds.setFrontDepthFailOp(vulkanStencilOp(f.depthFailOp));
-				ds.setFrontCompareOp(vulkanCompareOp(f.compareOp));
-				ds.setFrontCompareMask(depth.stencilReadMask);
-				ds.setFrontWriteMask(depth.stencilWriteMask);
-				ds.setBackFailOp(vulkanStencilOp(b.failOp));
-				ds.setBackPassOp(vulkanStencilOp(b.passOp));
-				ds.setBackDepthFailOp(vulkanStencilOp(b.depthFailOp));
-				ds.setBackCompareOp(vulkanCompareOp(b.compareOp));
-				ds.setBackCompareMask(depth.stencilReadMask);
-				ds.setBackWriteMask(depth.stencilWriteMask);
+				ds.stencilTestEnable = 1;
+				ds.front = vkStencilFace(depth, depth.frontFace);
+				ds.back = vkStencilFace(depth, depth.backFace);
 			}
 		}
 
-		i64 colorCount = desc.colorTargets.length;
+		MemoryRange<VkPipelineColorBlendAttachmentState> blends = MemoryRange.allocate<VkPipelineColorBlendAttachmentState>(desc.colorTargets.length);
+		MemoryRange<i32> colorFormats = MemoryRange.allocate<i32>(desc.colorTargets.length);
+		for (i64 i = 0; i < blends.length; i += 1) {
+			ColorTargetState ct = desc.colorTargets[i];
+			blends[i] = VkPipelineColorBlendAttachmentState(blendEnable = ct.blendEnabled ? 1 : 0, srcColorBlendFactor = vulkanBlendFactor(ct.srcColorBlend), dstColorBlendFactor = vulkanBlendFactor(ct.dstColorBlend), colorBlendOp = vulkanBlendOp(ct.colorBlendOp), srcAlphaBlendFactor = vulkanBlendFactor(ct.srcAlphaBlend), dstAlphaBlendFactor = vulkanBlendFactor(ct.dstAlphaBlend), alphaBlendOp = vulkanBlendOp(ct.alphaBlendOp), colorWriteMask = u32(ct.writeMask));
+			colorFormats[i] = vulkanFormat(ct.format);
+		}
 		VkPipelineColorBlendStateCreateInfo cb = VkPipelineColorBlendStateCreateInfo();
-		cb.setSType(VK_STYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
+		cb.pAttachments = blends;
 		VkPipelineRenderingCreateInfo pr = VkPipelineRenderingCreateInfo();
-		pr.setSType(VK_STYPE_PIPELINE_RENDERING_CREATE_INFO);
-		if (colorCount > 0) {
-			VkPipelineColorBlendAttachmentStateArray blendArr = VkPipelineColorBlendAttachmentStateArray(colorCount);
-			MemoryRange<u8> colorFmtBytes = MemoryRange.allocate<u8>(colorCount * 4);
-			for (i64 i = 0; i < colorCount; i += 1) {
-				ColorTargetState ct = desc.colorTargets[i];
-				VkPipelineColorBlendAttachmentState ba = blendArr.at(i);
-				ba.setBlendEnable(ct.blendEnabled ? 1 : 0);
-				ba.setSrcColorBlendFactor(vulkanBlendFactor(ct.srcColorBlend));
-				ba.setDstColorBlendFactor(vulkanBlendFactor(ct.dstColorBlend));
-				ba.setColorBlendOp(vulkanBlendOp(ct.colorBlendOp));
-				ba.setSrcAlphaBlendFactor(vulkanBlendFactor(ct.srcAlphaBlend));
-				ba.setDstAlphaBlendFactor(vulkanBlendFactor(ct.dstAlphaBlend));
-				ba.setAlphaBlendOp(vulkanBlendOp(ct.alphaBlendOp));
-				ba.setColorWriteMask(u32(ct.writeMask));
-				Bytes.writeI32LE(colorFmtBytes, i * 4, vulkanFormat(ct.format));
-			}
-			cb.setAttachmentCount(u32(colorCount));
-			cb.setPAttachments(blendArr);
-			pr.setColorAttachmentCount(u32(colorCount));
-			pr.setPColorAttachmentFormats(colorFmtBytes);
-		}
+		pr.pColorAttachmentFormats = colorFormats;
 		if (depth != null) {
-			pr.setDepthAttachmentFormat(u32(vulkanFormat(depth.format)));
-			if (hasStencil(depth.format)) {
-				pr.setStencilAttachmentFormat(u32(vulkanFormat(depth.format)));
-			}
+			pr.depthAttachmentFormat = vulkanFormat(depth.format);
+			pr.stencilAttachmentFormat = hasStencil(depth.format) ? vulkanFormat(depth.format) : 0;
 		}
 
-		MemoryRange<u8> dynBytes = MemoryRange.allocate<u8>(20);
-		Bytes.writeU32LE(dynBytes, 0, VK_DYNAMIC_STATE_VIEWPORT);
-		Bytes.writeU32LE(dynBytes, 4, VK_DYNAMIC_STATE_SCISSOR);
-		Bytes.writeU32LE(dynBytes, 8, VK_DYNAMIC_STATE_DEPTH_BIAS);
-		Bytes.writeU32LE(dynBytes, 12, VK_DYNAMIC_STATE_BLEND_CONSTANTS);
-		Bytes.writeU32LE(dynBytes, 16, VK_DYNAMIC_STATE_STENCIL_REFERENCE);
+		MemoryRange<i32> dynamic = MemoryRange.allocate<i32>(5);
+		dynamic[0] = VK_DYNAMIC_STATE_VIEWPORT;
+		dynamic[1] = VK_DYNAMIC_STATE_SCISSOR;
+		dynamic[2] = VK_DYNAMIC_STATE_DEPTH_BIAS;
+		dynamic[3] = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
+		dynamic[4] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
 		VkPipelineDynamicStateCreateInfo dyn = VkPipelineDynamicStateCreateInfo();
-		dyn.setSType(VK_STYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
-		dyn.setDynamicStateCount(5);
-		dyn.setPDynamicStates(dynBytes);
+		dyn.pDynamicStates = dynamic;
 
 		VkGraphicsPipelineCreateInfo gpi = VkGraphicsPipelineCreateInfo();
-		gpi.setSType(VK_STYPE_GRAPHICS_PIPELINE_CREATE_INFO);
-		gpi.setPNext(pr);
-		gpi.setStageCount(u32(stageCount));
-		gpi.setPStages(stages);
-		gpi.setPVertexInputState(vi);
-		gpi.setPInputAssemblyState(ia);
-		gpi.setPViewportState(vp);
-		gpi.setPRasterizationState(rs);
-		gpi.setPMultisampleState(ms);
-		gpi.setPDepthStencilState(ds);
-		gpi.setPColorBlendState(cb);
-		gpi.setPDynamicState(dyn);
-		gpi.setLayout(layout.handle);
+		gpi.pNext = pr;
+		gpi.pStages = stages;
+		gpi.pVertexInputState = vi;
+		gpi.pInputAssemblyState = ia;
+		gpi.pViewportState = vp;
+		gpi.pRasterizationState = rs;
+		gpi.pMultisampleState = ms;
+		gpi.pDepthStencilState = ds;
+		gpi.pColorBlendState = cb;
+		gpi.pDynamicState = dyn;
+		gpi.layout = layout.handle;
 
 		VkPipelineArray outPipes = VkPipelineArray(1);
-		vkCreateGraphicsPipelines(dev, null, 1, gpi, null, outPipes);
+		vkCreateGraphicsPipelines(dev, null, gpi, outPipes);
 		VkPipeline? pipe = outPipes.at(0);
 		if (pipe == null) {
 			throw StateError("vkCreateGraphicsPipelines returned null pipeline");
 		}
 		return VkRenderPipelineEntry(pipe, layout, desc);
 	} finally {
-		vkDestroyShaderModule(dev, vShader, null);
+		vkDestroyShaderModule(dev, vShader);
 		if (pShader != null) {
-			vkDestroyShaderModule(dev, pShader, null);
+			vkDestroyShaderModule(dev, pShader);
 		}
 	}
 }
@@ -500,24 +430,16 @@ VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache la
 	VkShaderModule cShader = source.compile(dev, 0);
 	try {
 		VkComputePipelineCreateInfo cpi = VkComputePipelineCreateInfo();
-		cpi.setSType(VK_STYPE_COMPUTE_PIPELINE_CREATE_INFO);
-		cpi.setStageSType(VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
-		cpi.setStageKind(VK_SHADER_STAGE_COMPUTE_BIT);
-		cpi.setStageModule(cShader);
-		cpi.setStageName(source.entryPoint);
-		VkSpecializationInfo? spec = buildVkSpecInfo(specConstants);
-		if (spec != null) {
-			cpi.setStageSpecInfo(spec);
-		}
-		cpi.setLayout(layout.handle);
+		fillVkStage(cpi.stage, VK_SHADER_STAGE_COMPUTE_BIT, cShader, source.entryPoint, buildVkSpecInfo(specConstants));
+		cpi.layout = layout.handle;
 		VkPipelineArray outPipes = VkPipelineArray(1);
-		vkCreateComputePipelines(dev, null, 1, cpi, null, outPipes);
+		vkCreateComputePipelines(dev, null, cpi, outPipes);
 		VkPipeline? pipe = outPipes.at(0);
 		if (pipe == null) {
 			throw StateError("vkCreateComputePipelines returned null pipeline");
 		}
 		return VkComputePipelineEntry(pipe, layout);
 	} finally {
-		vkDestroyShaderModule(dev, cShader, null);
+		vkDestroyShaderModule(dev, cShader);
 	}
 }
