@@ -806,8 +806,8 @@ void main() {
 		bool p2Ok = fs.lastFrameDurationNs == 10000000 && fs.lastFrameOverBudget;
 		fs.present(s3, 3, 6000000);   // 3ms
 		bool p3Ok = fs.lastFrameDurationNs == 3000000 && !fs.lastFrameOverBudget;
-		FrameTiming t1 = fs.timingAt(0);
-		FrameTiming t2 = fs.timingAt(1);
+		FrameTiming t1 = fs[0];
+		FrameTiming t2 = fs[1];
 		FrameTiming t3 = fs[2];
 		FrameTiming? tLatest = fs.latestTiming();
 		bool pureCountOk = fs.inFlightCount == 3 && fs.retireAndCountInFlight(1) == 2 && fs.inFlightCount == 2;
