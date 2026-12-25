@@ -293,11 +293,11 @@ struct X509DistinguishedName {
 					throw FormatError("malformed X.509 AttributeTypeAndValue");
 				}
 				string kind = pair[0].asOIDString();
-				hasMail = hasMail || kind == oidEmailAddress();
+				hasMail = hasMail || kind == OID_EMAIL_ADDRESS;
 				string value = "";
 				if (pair[1].isText) {
 					string text = pair[1].asTextString();
-					if (kind == oidCommonName()) {
+					if (kind == OID_COMMON_NAME) {
 						commonName = text;
 					}
 					string folded = X509DistinguishedName.normalized(text);

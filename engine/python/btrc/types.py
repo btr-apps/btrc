@@ -63,7 +63,7 @@ class Checker(Flow):
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
 
-    measure = lengths.measure
+    measure, expand_deferred = lengths.measure, lowering.expand_deferred
 
     def declaration(self, tree: list) -> Core:
         self.root_tree, self.root_exp = tree, Expansion(0, None, [], None, {})
@@ -129,16 +129,16 @@ class Checker(Flow):
             made = self.commit(fits[0])
             if (head := makes.get(fits[0].feature)) is not None:
                 made.narrowed, again = self.narrowed, made.type and any(isinstance(each, list) for each in given)
-                made.others = [(f, o, given) for f, o in zip(overloads, orders) if (f, o) not in over
-                               or again and f is fits[0].feature or makes.get(f, head) != head]  # again: a list literal
+                made.others = [(f, o, given) for f, o in zip(overloads, orders)  # and `again`, for a list literal, itself
+                               if (f, o) not in over or f is fits[0].feature and again or makes.get(f, head) != head]
                 if made.type and (first, orders[0]) not in over:  # only a context that expects this type gives it
                     made.pending, made.category, made.type = made.type, self.types.generic[head].category, None
             return self.narrow(made) if self.narrowed else made
         if len(fits) > 1 and all(c.pending is not None and c.category is not None for c in fits):
             if (super_cat := self.supercategory([c.category for c in fits])) is not None:
-                holder = Core(fits[0].feature, list(fits[0].values), word)
+                holder, own = Core(fits[0].feature, list(fits[0].values), word), [core.feature for core in fits]
                 holder.pending, holder.category, holder.narrowed = fits[0].pending, super_cat, self.narrowed
-                holder.others = [(f, o, given) for f, o in over if f in makes or f in [core.feature for core in fits]]
+                holder.others = [(f, o, given) for f, o in over if f in makes or f in own]
                 return holder
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
@@ -450,6 +450,3 @@ class Checker(Flow):
             if (local := direct or layout.root(types, core.values[place])) is not None:
                 self.store(local, None if kept is None or direct is None else core.values[kept])
         return core
-
-    def expand_deferred(self, core: Core) -> None:
-        lowering.expand_deferred(self, core)

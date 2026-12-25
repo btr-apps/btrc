@@ -152,21 +152,6 @@ public class Tensor implements IFormattable {
 		self.data[index] = value;
 	}
 
-	/// Element-wise addition operator.
-	public Tensor operator +(Tensor other) {
-		return self.add(other);
-	}
-
-	/// Element-wise subtraction operator.
-	public Tensor operator -(Tensor other) {
-		return self.sub(other);
-	}
-
-	/// Element-wise multiplication operator.
-	public Tensor operator *(Tensor other) {
-		return self.mul(other);
-	}
-
 	/// Exact shape and element-wise value equality (`IEquatable`).
 	public bool operator ==(Tensor other) {
 		return self.sameShape(other) && self.data == other.data;
@@ -288,7 +273,7 @@ public class Tensor implements IFormattable {
 	}
 
 	/// This plus `other`, which has the same shape or is one row that is used for every row of this.
-	public Tensor add(Tensor other) {
+	public Tensor operator +(Tensor other) {
 		i64 columns = self.columnsWith(other, "add");
 		Tensor out = Tensor.zeros(self.dimensions);
 		MemoryRange<f32> to = out.data;
@@ -303,7 +288,7 @@ public class Tensor implements IFormattable {
 	}
 
 	/// This minus `other`, which has the same shape or is one row that is used for every row of this.
-	public Tensor sub(Tensor other) {
+	public Tensor operator -(Tensor other) {
 		i64 columns = self.columnsWith(other, "sub");
 		Tensor out = Tensor.zeros(self.dimensions);
 		MemoryRange<f32> to = out.data;
@@ -318,7 +303,7 @@ public class Tensor implements IFormattable {
 	}
 
 	/// Each number times that of `other`, which has the same shape or is one row that is used for every row of this.
-	public Tensor mul(Tensor other) {
+	public Tensor operator *(Tensor other) {
 		i64 columns = self.columnsWith(other, "mul");
 		Tensor out = Tensor.zeros(self.dimensions);
 		MemoryRange<f32> to = out.data;

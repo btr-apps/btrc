@@ -275,7 +275,7 @@ public struct BLEAdvPacket {
 	public Vector<BluetoothUUID> serviceUUIDs = [];
 	/// The number of the maker and the bytes that only it understands, or `0` and `null`.
 	public u16 manufacturerId = 0;
-	public MemoryRange<u8>? manufacturerData = null;
+	public Optional<const MemoryRange<u8>> manufacturerData = null;
 
 	/// Parses raw BLE Advertising Data TLV structures from `bytes[offset .. offset + length]` with subtraction-safe bounds checks.
 	public static BLEAdvPacket parseAdPayload(MemoryRange<u8> bytes, i64 offset = 0, i64? length = null) {
@@ -328,7 +328,7 @@ public struct BLEAdvPacket {
 		}
 	}
 
-	@mut private void readEntry(BLEAdType kind, MemoryRange<u8> data) {
+	@mut private void readEntry(BLEAdType kind, const MemoryRange<u8> data) {
 		switch (kind) {
 			case BLEAdType.Flags:
 				if (data.isEmpty) {
@@ -353,7 +353,7 @@ public struct BLEAdvPacket {
 		}
 	}
 
-	@mut private void readUUIDs16(MemoryRange<u8> data) {
+	@mut private void readUUIDs16(const MemoryRange<u8> data) {
 		if ((data.length & 1) != 0) {
 			throw FormatError("BLE 16-bit Service UUID AD structure length must be even");
 		}

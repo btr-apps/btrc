@@ -9,11 +9,6 @@ import Library.Net.TLSKeySchedule;
 import Library.Net.Transport;
 import Library.Net.URL;
 
-/// The `User-Agent` a client sends unless its config names another.
-string httpDefaultUserAgent() {
-	return "btrc";
-}
-
 /// Default maximum HTTP response header block size (`64 KiB`).
 const i64 HTTP_DEFAULT_MAX_HEADER_BYTES = 65536;
 /// Default maximum HTTP response body size (`64 MiB`).
@@ -30,10 +25,7 @@ const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;
 const i32 HTTP_DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
 
-const u16 HTTP_DEFAULT_PORT = 80;
-const u16 HTTPS_DEFAULT_PORT = 443;
-
-/// Resource limits enforced by `HTTPFraming` to prevent memory and CPU DoS.
+/// How much of an answer a client takes before it gives up, so that no server can fill its memory.
 public struct HTTPLimits {
 	public i64 maxHeaderBytes;
 	public i64 maxBodyBytes;
@@ -48,7 +40,7 @@ public struct HTTPLimits {
 	}
 }
 
-/// Portable configuration for `HTTPClient` covering TLS verification, custom verifiers/`TrustStore`, mTLS, timeouts, limits, redirects, and decompression.
+/// What an `HTTPClient` does and doesn't do: whom it trusts, how long it waits, how much it takes and which redirects it follows.
 public struct HTTPClientConfig {
 	/// Whether to verify peer TLS certificates and hostnames for `https://` requests (default `true`).
 	public bool verifyCertificates = true;
@@ -92,7 +84,7 @@ public struct HTTPClientConfig {
 	/// Whether to advertise `Accept-Encoding: gzip, deflate, br` and automatically decompress responses (default `true`).
 	public bool autoDecompress = true;
 	/// Default `User-Agent` header value sent when caller does not supply one.
-	public string userAgent = httpDefaultUserAgent();
+	public string userAgent = "btrc";
 
 	/// Creates a default `HTTPClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
 	public HTTPClientConfig() {}
@@ -137,7 +129,7 @@ public class HTTPFraming {
 
 	/// Formats the RFC 9110 `Host` header value (omitting default ports 80/443 and bracketing IPv6 literals).
 	public static string hostHeaderValue(URL url, u16 port) {
-		bool isDefault = (url.scheme == "http" && port == HTTP_DEFAULT_PORT) || (url.scheme == "https" && port == HTTPS_DEFAULT_PORT);
+		bool isDefault = (url.scheme == "http" && port == DEFAULT_HTTP_PORT) || (url.scheme == "https" && port == DEFAULT_HTTPS_PORT);
 		string hostPart = url.host.contains(":") ? f"[{url.host}]" : url.host;
 		return isDefault ? hostPart : f"{hostPart}:{port}";
 	}
@@ -150,9 +142,11 @@ public class HTTPFraming {
 		}
 		for entry in src.entries() {
 			var (name, value) = entry;
-			string low = name.toLowerASCII();
-			if (low != "host" && low != "content-length" && low != "transfer-encoding") {
-				out.add(name, value);
+			switch (name.toLowerASCII()) {
+				case "host", "content-length", "transfer-encoding":
+					continue;
+				default:
+					out.add(name, value);
 			}
 		}
 		return out;
@@ -171,8 +165,13 @@ public class HTTPFraming {
 		for entry in headers.entries() {
 			var (name, _) = entry;
 			string low = name.toLowerASCII();
-			if (low.startsWith("content-") || low == "digest" || low == "repr-digest" || low == "last-modified" || low == "trailer" || low == "expect") {
-				headers.remove(name);
+			switch (low) {
+				case "digest", "repr-digest", "last-modified", "trailer", "expect":
+					headers.remove(name);
+				default:
+					if (low.startsWith("content-")) {
+						headers.remove(name);
+					}
 			}
 		}
 	}
@@ -199,20 +198,20 @@ public class HTTPFraming {
 		return (HTTPCodec.encodeRequest(req, false), addedAcceptEncoding);
 	}
 
-	/// Decompresses `resp.body` across all `Content-Encoding` headers (`gzip`, `deflate`, `br`) with strict depth (`<= 4`) and `maxOutputBytes` bomb caps.
+	/// The response with its body decompressed, if `Content-Encoding` names only `gzip`, `deflate` and `br`. More than four of them are an error,
+	/// and so is a body that grows over `maxOutputBytes`.
 	public static HTTPResponse decompressIfEncoded(HTTPResponse resp, i64 maxOutputBytes) {
-		Vector<string> hdrVals = resp.headers.getAll("Content-Encoding");
-		if (hdrVals.isEmpty || resp.body.length == 0) {
+		if (resp.body.length == 0) {
 			return resp;
 		}
 		Vector<string> codings = Vector<string>();
-		for hv in hdrVals {
-			for tok in hv.split(",") {
-				string c = HTTPReader.trimBlanks(tok).toLowerASCII();
-				if (c.isEmpty || c == "identity") {
+		for value in resp.headers.getAll("Content-Encoding") {
+			for name in value.split(",") {
+				string coding = HTTPReader.trimBlanks(name).toLowerASCII();
+				if (coding.isEmpty || coding == "identity") {
 					continue;
 				}
-				codings.push(c);
+				codings.push(coding);
 				if (codings.length > HTTP_MAX_CONTENT_ENCODINGS) {
 					throw FormatError(f"HTTP response exceeds maximum stacked Content-Encoding depth ({HTTP_MAX_CONTENT_ENCODINGS})");
 				}
@@ -221,10 +220,13 @@ public class HTTPFraming {
 		if (codings.isEmpty) {
 			return resp;
 		}
-		// Pre-validate every coding before mutating or decompressing any layer.
-		for c in codings {
-			if (c != "gzip" && c != "x-gzip" && c != "deflate" && c != "br") {
-				return resp;
+		// With one that isn't known the body stays as it is, and its headers say so.
+		for coding in codings {
+			switch (coding) {
+				case "gzip", "x-gzip", "deflate", "br":
+					continue;
+				default:
+					return resp;
 			}
 		}
 		MemoryRange<u8> data = resp.body;
