@@ -39,7 +39,7 @@ void copyMark(string from, i32 to) {
 		}
 		throw e;
 	}
-	u32 bits = fstat(to).mode & ALL_MODE_BITS;
+	u32 bits = u32(fstat(to).st_mode) & ALL_MODE_BITS;
 	bool isReadOnly = (bits & OWNER_WRITES) == 0;
 	try {
 		// The mark needs the right to write the file, though it's open for writing already.

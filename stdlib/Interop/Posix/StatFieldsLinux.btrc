@@ -1,0 +1,13 @@
+//! The fields of a file's and of a volume's metadata that don't have the same name on every POSIX system.
+
+import Library.Interop.Posix.RawStat;
+
+/// When the file was last written to.
+@inline public timespec modified(stat info) {
+	return info.st_mtim;
+}
+
+/// How many bytes one of the blocks has that `f_bavail` counts.
+@inline public i64 blockBytes(statfs info) {
+	return i64(info.f_frsize);
+}

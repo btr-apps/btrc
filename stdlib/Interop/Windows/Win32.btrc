@@ -9,23 +9,23 @@ const u8 AC_LINE_ONLINE = 1;
 /// Opens an existing file for reading via `CreateFileW`.
 public WinHandle openRead(string path) {
 	MemoryRange<u16> wide = widePath(path);
-	return CreateFileW(wide, u32(GENERIC_READ()), FILE_SHARE_READ, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+	return CreateFileW(wide, u32(GENERIC_READ()), FILE_SHARE_READ, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()));
 }
 
 /// Creates or truncates a file for reading and writing via `CreateFileW`.
 public WinHandle createFile(string path) {
 	MemoryRange<u16> wide = widePath(path);
-	return CreateFileW(wide, u32(GENERIC_READ() | GENERIC_WRITE()), 0, null, u32(CREATE_ALWAYS()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+	return CreateFileW(wide, u32(GENERIC_READ() | GENERIC_WRITE()), 0, u32(CREATE_ALWAYS()), u32(FILE_ATTRIBUTE_NORMAL()));
 }
 
 /// Reads bytes from an open Win32 file handle, returning the byte count read.
 public u32 readFile(WinHandle handle, MemoryRange<u8> buffer) {
-	return ReadFile(handle, buffer, null);
+	return ReadFile(handle, buffer);
 }
 
 /// Writes bytes to an open Win32 file handle, returning the byte count written.
 public u32 writeFile(WinHandle handle, MemoryRange<u8> data) {
-	return WriteFile(handle, data, null);
+	return WriteFile(handle, data);
 }
 
 /// Removes a file at `path`.
@@ -35,7 +35,7 @@ public void removeFile(string path) {
 
 /// Creates a directory at `path`.
 public void createDirectory(string path) {
-	CreateDirectoryW(widePath(path), null);
+	CreateDirectoryW(widePath(path));
 }
 
 /// Removes an empty directory at `path`.
@@ -50,13 +50,15 @@ public u32 processId() {
 
 /// Returns the logical processor count reported by `GetSystemInfo`.
 public u32 processorCount() {
-	return GetSystemInfo().processorCount;
+	SYSTEM_INFO info = SYSTEM_INFO();
+	GetSystemInfo(info);
+	return info.dwNumberOfProcessors;
 }
 
 /// Returns the current high-resolution performance counter ticks (zero heap allocation).
 @realtime public i64 performanceCounter() {
 	var (_, count) = QueryPerformanceCounter();
-	return count.quadPart;
+	return count.QuadPart;
 }
 
 /// Suspends the calling thread for `millis` milliseconds.
@@ -79,6 +81,6 @@ public struct PowerSnapshot {
 
 /// Queries system AC and battery status via `GetSystemPowerStatus`.
 public PowerSnapshot powerStatus() {
-	SystemPowerStatus st = GetSystemPowerStatus();
-	return PowerSnapshot(st.acLineStatus == AC_LINE_ONLINE, st.batteryLifePercent);
+	SYSTEM_POWER_STATUS st = GetSystemPowerStatus();
+	return PowerSnapshot(st.ACLineStatus == AC_LINE_ONLINE, st.BatteryLifePercent);
 }

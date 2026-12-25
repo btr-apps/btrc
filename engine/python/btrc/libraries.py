@@ -200,7 +200,8 @@ def compile_source(job: dict) -> bytes:
             raise RuntimeError(f"the C compiler rejected {job['name']}:\n{done.stderr}")
         read = re.findall(r"(?:[^\s\\]|\\.)+", rule.read_text().replace("\\\n", " ").partition(": ")[2])
         for each in (os.path.realpath(re.sub(r"\\(.)", r"\1", word)) for word in read):
-            if each not in map(os.path.realpath, job["digests"]):
+            # clang names the settings of Apple's SDK as well, which it reads by itself
+            if not each.endswith("/SDKSettings.json") and each not in map(os.path.realpath, job["digests"]):
                 raise RuntimeError(f"it includes {each}, which isn't a .h file of its package")
         return made.read_bytes()
 

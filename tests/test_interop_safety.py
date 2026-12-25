@@ -468,6 +468,35 @@ class CallbacksInRecords(Interop):
         self.prints(["ready"], manifest + 'values = { "inside.moved" = "null", "inside.n" = 3 }\n',
                     header.replace("_Atomic(void (*)(int)) moved", "struct inner inside"), program)
 
+    def test_a_record_can_have_the_callbacks_own_value_too(self):
+        """Such a record is made for the call that takes it. The header says what the callback gets: a struct that C
+        lends comes before its own value here, and a number of an enum after it."""
+        header = (
+            "#include <stdint.h>\n#include <string.h>\nenum mood { CALM, LOUD = 7 };\nstruct spot { int32_t at; };\n"
+            "struct entry {\n    int32_t version;\n    int32_t (*call)(const struct spot *spot, void *own, enum mood mood);\n"
+            "    void *own;\n};\nstatic struct entry kept;\n"
+            "static inline int32_t set_entry(int32_t id, const void *value, uint32_t size) {\n"
+            "    if (id != 4 || size != sizeof kept) return -1;\n    memcpy(&kept, value, size);\n    return kept.version;\n}\n"
+            "static inline int32_t call_entry(int32_t at) {\n    struct spot spot = { at };\n"
+            "    return kept.call(at < 0 ? 0 : &spot, kept.own, LOUD);\n}\n")
+        manifest = (
+            'symbols = ["call_entry", "entry"]\n[[native.bindings.callbacks]]\nname = "Entry"\nthread = "caller"\n'
+            'sig-type = "entry.call"\n[[native.bindings.callbacks.calls]]\nsymbol = "set_entry"\nfn = "value.call"\n'
+            'fn-c-type = "struct entry"\nctx = "value.own"\nvalues = { version = 3 }\n')
+        self.prints(
+            ["3", "12", "6"], manifest, header,
+            "void main() {\n\tEntry call = Entry((spotView? spot, i32 mood) => (spot == null ? -1 : spot.at) + mood);\n"
+            "\ttry {\n\t\tConsole.print(set_entry(call, 4, u32(entry.byteSize())));\n"
+            "\t\tConsole.print(call_entry(5));\n\t\tConsole.print(call_entry(-1));\n"
+            "\t} finally {\n\t\tcall.close();\n\t}\n}\n")
+        for old, new, message in (
+                ('"value.own"', '"value.version"', "'version' of 'struct entry' has no room for the callback's own value"),
+                ('"value.own"', '"value.mine"', "'struct entry' has no field 'mine'"),
+                ('"value.own"', '"size.own"', "'ctx' is no field of the record that has 'fn'"),
+                ("version = 3", "own = 3", "'own' of 'struct entry' has no room for the callback's own value")):
+            with self.subTest(new=new):
+                self.refuses(message, manifest.replace(old, new), header)
+
     def test_a_listener_of_pipewire(self):
         if (pipewire := next(iter(sorted(Path("/nix/store").glob("*-pipewire-*-dev/include"))), None)) is None:
             self.skipTest("no PipeWire headers in the Nix store")
