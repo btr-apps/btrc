@@ -79,13 +79,8 @@ void main() {
 """
 
 
-D3D12_MAIN = HLSL_KERNEL_SRC + f"""
-ShaderModule dxil(string name, GPUShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1) {{
-	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
-	string profile = stage == GPUShaderStage.Vertex ? "vs_5_0" : (stage == GPUShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
-	return ShaderModule.fromEmbedded(ShaderFormat.DXIL, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings), compileHlsl(name, profile, sources[name] || ""));
-}}
-
+# Only the rules program needs these calls. The failing-driver test shares the kernel definitions.
+D3D12_CHECKS = f"""
 /// "numbered" as btrc compiles it: it adds the first vertex and the first instance, which are in b0 of space 1.
 ShaderModule withStart(string register) {{
 	string source = "cbuffer Start : register(" + register + ", space1) {{ uint firstVertex; uint firstInstance; }};" + {json.dumps(HLSL["numbered"][1].replace("uint corner", "id += firstVertex; copy += firstInstance; uint corner"))};
@@ -111,6 +106,14 @@ void leftConstants(Canvas c, Kernels k) {{
 		}});
 		Console.print(f"part of a row of push constants: {{picture(c.color, 1)}}");
 	}} finally {{ pipe.close(); }}
+}}
+"""
+
+D3D12_MAIN = HLSL_KERNEL_SRC + f"""
+ShaderModule dxil(string name, GPUShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1) {{
+	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
+	string profile = stage == GPUShaderStage.Vertex ? "vs_5_0" : (stage == GPUShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
+	return ShaderModule.fromEmbedded(ShaderFormat.DXIL, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings), compileHlsl(name, profile, sources[name] || ""));
 }}
 
 void main() {{
@@ -361,7 +364,7 @@ class GpuRuleTests(unittest.TestCase):
             self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.DebugLayer;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_MAIN
+            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.DebugLayer;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_CHECKS + D3D12_MAIN
             proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
         if "Direct3D 12 found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())

@@ -17,7 +17,6 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
-from gpu_rule_calls import CALLS_SRC
 from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, rebuild, run_tool, runs_of
 from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
@@ -194,9 +193,8 @@ class D3d12FailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
-            # The shared D3D12 shader helpers also use startNumbers and mixedPipeline from CALLS_SRC.
             source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)",
-                                    "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE", CALLS_SRC)
+                                    "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE")
             source = source.replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
