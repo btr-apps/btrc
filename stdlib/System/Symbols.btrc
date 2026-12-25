@@ -1,109 +1,154 @@
-//! Pure-btrc binary symbol table parser (`BinarySymbols`) and O(log N) address resolver (`SymbolResolver`) for ELF64, Mach-O 64, and PE/COFF binaries.
+//! The symbols of ELF, Mach-O and PE files for 64-bit systems (`BinarySymbols`), and which of them an address belongs to (`SymbolResolver`).
 
-import Library.Core.Bytes.{ByteReader, Bytes, Hex};
+import Library.Core.Bytes.{Bytes, Hex};
 import Library.Core.Text.UTF8;
 
 const u8 ELF_MAGIC_0 = 0x7F;
 const u8 ELF_CLASS_64 = 2;
 const u8 ELF_DATA_MSB = 2;
-const u64 ELF_DETECT_MIN_BYTES = 5;
-const u64 ELF64_EHDR_SIZE = 64;
-const i64 ELF64_SHOFF_OFF = 40;
-const i64 ELF64_SHENTSIZE_OFF = 58;
-const i64 ELF64_SHNUM_OFF = 60;
-const u64 ELF64_SHDR_MIN_SIZE = 64;
-const i64 ELF64_SH_TYPE_OFF = 4;
-const i64 ELF64_SH_OFFSET_OFF = 24;
-const i64 ELF64_SH_SIZE_OFF = 32;
-const i64 ELF64_SH_LINK_OFF = 40;
-const i64 ELF64_SH_ENTSIZE_OFF = 56;
+const i64 ELF_DETECT_BYTES = 5;
+const i64 ELF64_HEADER_BYTES = 64;
+const i64 ELF64_SECTIONS_AT = 40;
+const i64 ELF64_SECTION_BYTES_AT = 58;
+const i64 ELF64_SECTION_COUNT_AT = 60;
+const i64 ELF64_SECTION_BYTES = 64;
+const i64 ELF64_SECTION_TYPE_AT = 4;
+const i64 ELF64_SECTION_OFFSET_AT = 24;
+const i64 ELF64_SECTION_SIZE_AT = 32;
+const i64 ELF64_SECTION_LINK_AT = 40;
+const i64 ELF64_SECTION_ENTRY_BYTES_AT = 56;
 const u32 SHT_SYMTAB = 2;
 const u32 SHT_DYNSYM = 11;
-const u64 ELF64_SYM_MIN_SIZE = 24;
-const i64 ELF64_SYM_INFO_OFF = 4;
-const i64 ELF64_SYM_SHNDX_OFF = 6;
-const i64 ELF64_SYM_VALUE_OFF = 8;
-const i64 ELF64_SYM_SIZE_OFF = 16;
+const u64 ELF64_SYMBOL_BYTES = 24;
+const i64 ELF64_SYMBOL_INFO_AT = 4;
+const i64 ELF64_SYMBOL_SECTION_AT = 6;
+const i64 ELF64_SYMBOL_VALUE_AT = 8;
+const i64 ELF64_SYMBOL_SIZE_AT = 16;
 const u8 STB_GLOBAL = 1;
 const u8 STB_WEAK = 2;
 
+/// The magic number of a Mach-O file as this system reads it, in either order of bytes.
 const u32 MACHO_MAGIC_64 = 0xFEEDFACF;
 const u32 MACHO_CIGAM_64 = 0xCFFAEDFE;
-const u32 MACHO_FAT_MAGIC = 0xCAFEBABE;
-const u64 MACHO_FAT_HDR_SIZE = 8;
-const u64 MACHO_FAT_ARCH_SIZE = 20;
-const u64 MACHO_DETECT_MIN_BYTES = 4;
-const u64 MACHO_FAT_MIN_BYTES = 28;
-const u64 MACHO_HDR64_SIZE = 32;
-const i64 MACHO_NCMDS_OFF = 16;
-const u64 MACHO_LOAD_CMD_HDR_SIZE = 8;
-const i64 MACHO_CMD_SIZE_OFF = 4;
+const i64 MACHO_MAGIC_BYTES = 4;
+const i64 MACHO_HEADER_BYTES = 32;
+const i64 MACHO_COMMAND_COUNT_AT = 16;
+const u64 MACHO_COMMAND_BYTES = 8;
+const i64 MACHO_COMMAND_SIZE_AT = 4;
 const u32 LC_SYMTAB = 0x02;
-const u64 LC_SYMTAB_SIZE = 24;
-const i64 LC_SYMTAB_SYMOFF_OFF = 8;
-const i64 LC_SYMTAB_NSYMS_OFF = 12;
-const i64 LC_SYMTAB_STROFF_OFF = 16;
-const i64 LC_SYMTAB_STRSIZE_OFF = 20;
-const u64 MACHO_NLIST64_SIZE = 16;
-const i64 MACHO_NLIST64_TYPE_OFF = 4;
-const i64 MACHO_NLIST64_VALUE_OFF = 8;
+const u64 LC_SYMTAB_BYTES = 24;
+const i64 LC_SYMTAB_SYMBOLS_AT = 8;
+const i64 LC_SYMTAB_SYMBOL_COUNT_AT = 12;
+const i64 LC_SYMTAB_NAMES_AT = 16;
+const i64 LC_SYMTAB_NAMES_SIZE_AT = 20;
+const i64 MACHO_SYMBOL_BYTES = 16;
+const i64 MACHO_SYMBOL_TYPE_AT = 4;
+const i64 MACHO_SYMBOL_VALUE_AT = 8;
 const u8 MACHO_N_STAB_MASK = 0xE0;
 const u8 MACHO_N_TYPE_MASK = 0x0E;
 const u8 MACHO_N_SECT = 0x0E;
 const u8 MACHO_N_EXT = 0x01;
 
-const u64 PE_DOS_HDR_MIN_SIZE = 64;
-const i64 PE_LFANEW_OFF = 0x3C;
-const u64 PE_SIG_SIZE = 4;
-const u64 PE_MIN_HDR_SIZE = 24;
-const u64 PE_COFF_HDR_SIZE = 20;
-const u64 PE_SECTION_HDR_SIZE = 40;
-const u64 PE_DATA_DIR_SIZE = 8;
-const u64 PE_EXPORT_DIR_SIZE = 40;
-const u16 PE_OPT_MAGIC_32 = 0x010B;
-const u16 PE_OPT_MAGIC_64 = 0x020B;
-const u64 PE_OPT_MIN_DD_SCAN = 96;
-const i64 PE_OPT32_DD_OFF = 96;
-const u64 PE_OPT32_MIN_DD_SIZE = 104;
-const i64 PE_OPT64_DD_OFF = 112;
-const u64 PE_OPT64_MIN_DD_SIZE = 120;
-const u64 PE_EXPORT_NAME_ENTRY_SIZE = 4;
-const u64 PE_EXPORT_ORD_ENTRY_SIZE = 2;
-const u64 COFF_SYMBOL_SIZE = 18;
-const u64 COFF_STRTAB_LEN_SIZE = 4;
-const i64 COFF_SHORT_NAME_LEN = 8;
-const u8 COFF_SYM_CLASS_EXTERNAL = 2;
+/// A Mach-O file for several processors holds a whole image for each. Its own numbers have the highest byte first.
+const u32 MACHO_FAT_MAGIC = 0xCAFEBABE;
+const i64 MACHO_FAT_LEAST_BYTES = 28;
+const i64 MACHO_FAT_COUNT_AT = 4;
+const u64 MACHO_FAT_IMAGES_AT = 8;
+const i64 MACHO_FAT_IMAGE_BYTES = 20;
+const i64 MACHO_FAT_IMAGE_OFFSET_AT = 8;
+const i64 MACHO_FAT_IMAGE_SIZE_AT = 12;
+
+const i64 PE_DOS_HEADER_BYTES = 64;
+const i64 PE_HEADER_AT = 0x3C;
+/// `PE` and two zeros.
+const u32 PE_SIGNATURE = 0x4550;
+const u64 PE_SIGNATURE_BYTES = 4;
+const u16 PE_OPTIONAL_MAGIC_32 = 0x010B;
+const u16 PE_OPTIONAL_MAGIC_64 = 0x020B;
+/// Where the export directory is named in the optional header of a file with each magic number.
+const u64 PE32_EXPORTS_AT = 96;
+const u64 PE64_EXPORTS_AT = 112;
+const i64 PE_EXPORT_ADDRESS_BYTES = 4;
+const i64 PE_EXPORT_ORDINAL_BYTES = 2;
+/// The size of a COFF string table, which counts itself.
+const i64 COFF_NAMES_SIZE_BYTES = 4;
+const i64 COFF_SHORT_NAME_BYTES = 8;
+const u8 COFF_CLASS_EXTERNAL = 2;
 
 /// Symbols may share a name, or the end of one. So the tables and names that are read may be larger than the file, but not
 /// by more than this.
 const i64 MAX_SYMBOL_SHARING = 4;
 
-/// Detected executable or shared-library container format.
+/// The kind of file that holds a program or a library.
 public enum BinaryFormat : i32 { Unknown = 0, Elf64 = 1, MachO64 = 2, PeCoff = 3 }
 
-/// One symbol decoded from an ELF64, Mach-O 64, or PE/COFF binary image.
+/// One symbol of a program or a library. Only ELF files say how large each is, so `size` is 0 in the others.
 public struct SymbolEntry {
 	public string name;
 	public u64 address;
 	public u64 size;
 	public bool isExported;
-
-	@inline @realtime public bool operator <(SymbolEntry other) {
-		return self.address < other.address;
-	}
 }
 
-struct PeSection {
-	public u64 virtualAddress;
-	public u64 virtualSize;
-	public u64 rawSize;
-	public u64 rawOffset;
+/// The header of a PE file, after its signature.
+@layout(little) struct PeHeader {
+	const u16 machine;
+	const u16 sectionCount;
+	const u32 time;
+	const u32 symbolsAt;
+	const u32 symbolCount;
+	const u16 optionalBytes;
+	const u16 flags;
+}
+
+@layout(little) struct PeSection {
+	const u64 name;
+	const u32 virtualSize;
+	const u32 virtualAddress;
+	const u32 rawSize;
+	const u32 rawOffset;
+	const u32 relocationsAt;
+	const u32 linesAt;
+	const u16 relocationCount;
+	const u16 lineCount;
+	const u32 flags;
+}
+
+/// Where a table of a PE file is once the file is loaded, and its size.
+@layout(little) struct PeDirectory {
+	const u32 address;
+	const u32 size;
+}
+
+@layout(little) struct PeExports {
+	const u32 flags;
+	const u32 time;
+	const u32 versions;
+	const u32 libraryName;
+	const u32 firstOrdinal;
+	const u32 functionCount;
+	const u32 nameCount;
+	const u32 functions;
+	const u32 names;
+	const u32 ordinals;
+}
+
+/// A symbol of the COFF table. A name of up to eight bytes takes the place of the first two fields; `shortName` is 0 for a longer one.
+@layout(little) struct CoffSymbol {
+	const u32 shortName;
+	const u32 nameAt;
+	const u32 value;
+	const i16 section;
+	const u16 type;
+	const u8 storageClass;
+	/// How many of the entries after this one belong to it.
+	const u8 extraEntries;
 }
 
 /// Stops a damaged file in which every symbol has the same long name, or many tables have the same symbols: it would take
 /// memory that grows with the square of its size.
 class SymbolLimit {
-	i64 left;
+	private i64 left;
 
 	SymbolLimit(MemoryRange<u8> file) {
 		self.left = file.length * MAX_SYMBOL_SHARING;
@@ -118,69 +163,78 @@ class SymbolLimit {
 	}
 }
 
-/// Pure-btrc symbol table inspector over `MemoryRange<u8>` (zero native shims).
-public class BinarySymbols {
-	/// Overflow-safe range check for `[off, off + size)` within `[0, total]`.
-	@inline @realtime static bool rangeFits(u64 off, u64 size, u64 total) {
-		if (off > total) {
-			return false;
-		}
-		return size <= total - off;
+/// A file or a part of it, and whether the numbers in it have their highest byte first.
+struct BinaryPart {
+	const MemoryRange<u8> bytes;
+	const bool isBigEndian = false;
+
+	@inline @realtime @range(min = 0) i64 length { get => self.bytes.length; }
+
+	u16 u16At(i64 at) {
+		return self.isBigEndian ? Bytes.readU16BE(self.bytes, at) : Bytes.readU16LE(self.bytes, at);
 	}
 
-	/// Overflow-safe table check for `count` entries of `entSize` bytes starting at `off`.
-	@inline @realtime static bool tableFits(u64 off, u64 count, u64 entSize, u64 total) {
-		if (entSize == 0 || off > total) {
-			return false;
-		}
-		return count <= (total - off) / entSize;
+	u32 u32At(i64 at) {
+		return self.isBigEndian ? Bytes.readU32BE(self.bytes, at) : Bytes.readU32LE(self.bytes, at);
 	}
 
-	/// The text at `off`, up to a zero or to `limit`.
-	static string readCString(MemoryRange<u8> b, i64 off, i64 limit, SymbolLimit symbols) {
-		if (off < 0 || limit < off || limit > b.length) {
+	u64 u64At(i64 at) {
+		return self.isBigEndian ? Bytes.readU64BE(self.bytes, at) : Bytes.readU64LE(self.bytes, at);
+	}
+
+	/// The `size` bytes from `offset` on, or `null` if they aren't all there.
+	BinaryPart? part(u64 offset, u64 size) {
+		u64 total = u64(self.length);
+		return offset > total || size > total - offset ? null : BinaryPart(self.bytes.slice(i64(offset), i64(size)), self.isBigEndian);
+	}
+
+	/// The `count` entries of `entryBytes` each from `offset` on, or `null` if they aren't all there.
+	BinaryPart? table(u64 offset, u64 count, i64 entryBytes) {
+		// More entries than bytes can't be there, and with that known the product fits.
+		return entryBytes <= 0 || count > u64(self.length) / u64(entryBytes) ? null : self.part(offset, count * u64(entryBytes));
+	}
+
+	/// The text from `offset` to the next zero or to the end. It's empty for 0, which stands for no name.
+	string textAt(u64 offset, SymbolLimit limit) {
+		if (offset == 0 || offset >= u64(self.length)) {
 			return "";
 		}
-		i64 end = off;
-		while (end < limit && b[end] != 0) {
-			end += 1;
-		}
-		symbols.take(end - off);
-		return end == off ? "" : UTF8.decodeLossy(b.slice(off, end - off));
+		MemoryRange<u8> text = textToZero(self.bytes.sliceFrom(i64(offset)));
+		limit.take(text.length);
+		return UTF8.decodeLossy(text);
 	}
+}
 
-	/// Detects the container format of `bytes` from its magic header bytes.
+MemoryRange<u8> textToZero(MemoryRange<u8> bytes) {
+	i64 end = 0;
+	while (end < bytes.length && bytes[end] != 0) {
+		end += 1;
+	}
+	return bytes.sliceTo(end);
+}
+
+/// Reads the symbols of a program or a library. A table that isn't all in the file is left out.
+public class BinarySymbols {
+	/// The kind of file that `bytes` starts like.
 	public static BinaryFormat detectFormat(MemoryRange<u8> bytes) {
-		u64 total = u64(bytes.length);
-		if (total >= ELF_DETECT_MIN_BYTES && bytes[0] == ELF_MAGIC_0 && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' && bytes[4] == ELF_CLASS_64) {
+		if (bytes.length >= ELF_DETECT_BYTES && bytes[0] == ELF_MAGIC_0 && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' && bytes[4] == ELF_CLASS_64) {
 			return BinaryFormat.Elf64;
 		}
-		if (total >= MACHO_DETECT_MIN_BYTES) {
-			u32 magic = Bytes.readU32LE(bytes, 0);
-			if (magic == MACHO_MAGIC_64 || magic == MACHO_CIGAM_64) {
-				return BinaryFormat.MachO64;
-			}
-			u32 fatMagic = Bytes.readU32BE(bytes, 0);
-			if (fatMagic == MACHO_FAT_MAGIC && total >= MACHO_FAT_MIN_BYTES) {
-				return BinaryFormat.MachO64;
-			}
+		if (BinarySymbols.isMachImage(bytes) || (bytes.length >= MACHO_FAT_LEAST_BYTES && Bytes.readU32BE(bytes, 0) == MACHO_FAT_MAGIC)) {
+			return BinaryFormat.MachO64;
 		}
-		if (total >= PE_DOS_HDR_MIN_SIZE && bytes[0] == 'M' && bytes[1] == 'Z') {
-			u64 peOffU = u64(Bytes.readU32LE(bytes, PE_LFANEW_OFF));
-			if (BinarySymbols.rangeFits(peOffU, PE_SIG_SIZE, total)) {
-				i64 peOff = i64(peOffU);
-				if (bytes[peOff] == 'P' && bytes[peOff + 1] == 'E' && bytes[peOff + 2] == 0 && bytes[peOff + 3] == 0) {
-					return BinaryFormat.PeCoff;
-				}
+		if (bytes.length >= PE_DOS_HEADER_BYTES && bytes[0] == 'M' && bytes[1] == 'Z') {
+			BinaryPart? signature = BinaryPart(bytes).part(u64(Bytes.readU32LE(bytes, PE_HEADER_AT)), PE_SIGNATURE_BYTES);
+			if (signature != null && signature.u32At(0) == PE_SIGNATURE) {
+				return BinaryFormat.PeCoff;
 			}
 		}
 		return BinaryFormat.Unknown;
 	}
 
-	/// Auto-detects the binary format of `bytes` and parses all symbols.
+	/// All symbols of a file of any of the three kinds, and none of a file of another kind.
 	public static Vector<SymbolEntry> parse(MemoryRange<u8> bytes) {
-		BinaryFormat fmt = BinarySymbols.detectFormat(bytes);
-		switch (fmt) {
+		switch (BinarySymbols.detectFormat(bytes)) {
 			case BinaryFormat.Elf64:
 				return BinarySymbols.parseElf64(bytes);
 			case BinaryFormat.MachO64:
@@ -188,344 +242,239 @@ public class BinarySymbols {
 			case BinaryFormat.PeCoff:
 				return BinarySymbols.parsePeCoff(bytes);
 			case BinaryFormat.Unknown:
-				return Vector<SymbolEntry>();
+				return [];
 		}
 	}
 
-	/// Parses `.symtab` and `.dynsym` sections from an ELF64 binary image (overflow-safe).
-	public static Vector<SymbolEntry> parseElf64(MemoryRange<u8> bytes) {
-		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+	/// The symbols of the sections `.symtab` and `.dynsym`.
+	private static Vector<SymbolEntry> parseElf64(MemoryRange<u8> bytes) {
+		Vector<SymbolEntry> found = [];
+		if (bytes.length < ELF64_HEADER_BYTES) {
+			return found;
+		}
+		BinaryPart file = BinaryPart(bytes, bytes[5] == ELF_DATA_MSB);
+		i64 step = i64(file.u16At(ELF64_SECTION_BYTES_AT));
+		BinaryPart? sections = file.table(file.u64At(ELF64_SECTIONS_AT), u64(file.u16At(ELF64_SECTION_COUNT_AT)), step);
+		if (sections == null || step < ELF64_SECTION_BYTES) {
+			return found;
+		}
 		SymbolLimit limit = SymbolLimit(bytes);
-		u64 total = u64(bytes.length);
-		if (total < ELF64_EHDR_SIZE || bytes[0] != ELF_MAGIC_0 || bytes[1] != 'E' || bytes[2] != 'L' || bytes[3] != 'F' || bytes[4] != ELF_CLASS_64) {
-			return out;
-		}
-		bool le = bytes[5] != ELF_DATA_MSB;
-		u64 shoffU = le ? Bytes.readU64LE(bytes, ELF64_SHOFF_OFF) : Bytes.readU64BE(bytes, ELF64_SHOFF_OFF);
-		u64 shentsizeU = u64(le ? Bytes.readU16LE(bytes, ELF64_SHENTSIZE_OFF) : Bytes.readU16BE(bytes, ELF64_SHENTSIZE_OFF));
-		u64 shnumU = u64(le ? Bytes.readU16LE(bytes, ELF64_SHNUM_OFF) : Bytes.readU16BE(bytes, ELF64_SHNUM_OFF));
-		if (shoffU == 0 || shentsizeU < ELF64_SHDR_MIN_SIZE || shnumU == 0 || !BinarySymbols.tableFits(shoffU, shnumU, shentsizeU, total)) {
-			return out;
-		}
-		i64 shoff = i64(shoffU);
-		i64 shentsize = i64(shentsizeU);
-		i64 shnum = i64(shnumU);
-		for (i64 s = 0; s < shnum; s += 1) {
-			i64 secOff = shoff + s * shentsize;
-			u32 shType = le ? Bytes.readU32LE(bytes, secOff + ELF64_SH_TYPE_OFF) : Bytes.readU32BE(bytes, secOff + ELF64_SH_TYPE_OFF);
-			if (shType != SHT_SYMTAB && shType != SHT_DYNSYM) {
-				continue;
-			}
-			u64 symOffU = le ? Bytes.readU64LE(bytes, secOff + ELF64_SH_OFFSET_OFF) : Bytes.readU64BE(bytes, secOff + ELF64_SH_OFFSET_OFF);
-			u64 symSizeU = le ? Bytes.readU64LE(bytes, secOff + ELF64_SH_SIZE_OFF) : Bytes.readU64BE(bytes, secOff + ELF64_SH_SIZE_OFF);
-			u64 linkIdxU = u64(le ? Bytes.readU32LE(bytes, secOff + ELF64_SH_LINK_OFF) : Bytes.readU32BE(bytes, secOff + ELF64_SH_LINK_OFF));
-			u64 entSizeU = le ? Bytes.readU64LE(bytes, secOff + ELF64_SH_ENTSIZE_OFF) : Bytes.readU64BE(bytes, secOff + ELF64_SH_ENTSIZE_OFF);
-			if (entSizeU < ELF64_SYM_MIN_SIZE) {
-				entSizeU = ELF64_SYM_MIN_SIZE;
-			}
-			if (linkIdxU >= shnumU || !BinarySymbols.rangeFits(symOffU, symSizeU, total)) {
-				continue;
-			}
-			i64 strSecOff = shoff + i64(linkIdxU) * shentsize;
-			u64 strOffU = le ? Bytes.readU64LE(bytes, strSecOff + ELF64_SH_OFFSET_OFF) : Bytes.readU64BE(bytes, strSecOff + ELF64_SH_OFFSET_OFF);
-			u64 strSizeU = le ? Bytes.readU64LE(bytes, strSecOff + ELF64_SH_SIZE_OFF) : Bytes.readU64BE(bytes, strSecOff + ELF64_SH_SIZE_OFF);
-			if (strSizeU == 0 || !BinarySymbols.rangeFits(strOffU, strSizeU, total)) {
-				continue;
-			}
-			u64 countU = symSizeU / entSizeU;
-			if (!BinarySymbols.tableFits(symOffU, countU, entSizeU, total)) {
-				continue;
-			}
-			i64 symOff = i64(symOffU);
-			i64 entSize = i64(entSizeU);
-			i64 strOff = i64(strOffU);
-			i64 strEnd = strOff + i64(strSizeU);
-			i64 count = i64(countU);
-			limit.take(count * entSize);
-			for (i64 i = 0; i < count; i += 1) {
-				i64 eOff = symOff + i * entSize;
-				u64 stNameU = u64(le ? Bytes.readU32LE(bytes, eOff) : Bytes.readU32BE(bytes, eOff));
-				u8 stInfo = bytes[eOff + ELF64_SYM_INFO_OFF];
-				u16 stShndx = le ? Bytes.readU16LE(bytes, eOff + ELF64_SYM_SHNDX_OFF) : Bytes.readU16BE(bytes, eOff + ELF64_SYM_SHNDX_OFF);
-				u64 stValue = le ? Bytes.readU64LE(bytes, eOff + ELF64_SYM_VALUE_OFF) : Bytes.readU64BE(bytes, eOff + ELF64_SYM_VALUE_OFF);
-				u64 stSize = le ? Bytes.readU64LE(bytes, eOff + ELF64_SYM_SIZE_OFF) : Bytes.readU64BE(bytes, eOff + ELF64_SYM_SIZE_OFF);
-				if (stNameU == 0 || stNameU >= strSizeU) {
-					continue;
+		for (i64 at = 0; at < sections.length; at += step) {
+			u32 type = sections.u32At(at + ELF64_SECTION_TYPE_AT);
+			i64 names = i64(sections.u32At(at + ELF64_SECTION_LINK_AT)) * step;
+			if ((type == SHT_SYMTAB || type == SHT_DYNSYM) && names < sections.length) {
+				BinaryPart? symbols = BinarySymbols.elfSection(file, sections, at);
+				BinaryPart? texts = BinarySymbols.elfSection(file, sections, names);
+				if (symbols != null && texts != null) {
+					BinarySymbols.addElfSymbols(symbols, Math.max(sections.u64At(at + ELF64_SECTION_ENTRY_BYTES_AT), ELF64_SYMBOL_BYTES), texts, limit, found);
 				}
-				string name = BinarySymbols.readCString(bytes, strOff + i64(stNameU), strEnd, limit);
-				if (name.isEmpty) {
-					continue;
-				}
-				u8 bind = stInfo >> 4;
-				bool exported = (bind == STB_GLOBAL || bind == STB_WEAK) && stShndx != 0;
-				out.push(SymbolEntry(name, stValue, stSize, exported));
 			}
 		}
-		return out;
+		return found;
 	}
 
-	/// Parses `LC_SYMTAB` (`nlist_64`) entries from a Mach-O 64-bit binary or universal fat slice (overflow-safe).
-	public static Vector<SymbolEntry> parseMachO64(MemoryRange<u8> bytes) {
-		Vector<SymbolEntry> out = Vector<SymbolEntry>();
-		SymbolLimit limit = SymbolLimit(bytes);
-		u64 totalAll = u64(bytes.length);
-		if (totalAll < MACHO_HDR64_SIZE) {
-			return out;
-		}
-		MemoryRange<u8> slice = bytes;
-		if (Bytes.readU32BE(bytes, 0) == MACHO_FAT_MAGIC) {
-			ByteReader fat = ByteReader(bytes);
-			fat.skip(4); // the magic number
-			u64 nfatU = u64(fat.readU32BE());
-			bool foundSlice = false;
-			if (BinarySymbols.tableFits(MACHO_FAT_HDR_SIZE, nfatU, MACHO_FAT_ARCH_SIZE, totalAll)) {
-				i64 nfat = i64(nfatU);
-				for (i64 i = 0; i < nfat; i += 1) {
-					fat.skip(8); // the processor's type and subtype
-					u64 offU = u64(fat.readU32BE());
-					u64 szU = u64(fat.readU32BE());
-					fat.skip(4); // the alignment
-					if (szU >= MACHO_HDR64_SIZE && BinarySymbols.rangeFits(offU, szU, totalAll)) {
-						i64 off = i64(offU);
-						u32 m = Bytes.readU32LE(bytes, off);
-						if (m == MACHO_MAGIC_64 || m == MACHO_CIGAM_64) {
-							slice = bytes.slice(off, i64(szU));
-							foundSlice = true;
-							break;
-						}
-					}
-				}
-			}
-			if (!foundSlice) {
-				return out;
-			}
-		}
-		u64 total = u64(slice.length);
-		if (total < MACHO_HDR64_SIZE) {
-			return out;
-		}
-		u32 magic = Bytes.readU32LE(slice, 0);
-		if (magic != MACHO_MAGIC_64 && magic != MACHO_CIGAM_64) {
-			return out;
-		}
-		bool le = magic == MACHO_MAGIC_64;
-		u64 ncmdsU = u64(le ? Bytes.readU32LE(slice, MACHO_NCMDS_OFF) : Bytes.readU32BE(slice, MACHO_NCMDS_OFF));
-		u64 cmdOffU = MACHO_HDR64_SIZE;
-		u64 maxCmds = total / MACHO_LOAD_CMD_HDR_SIZE;
-		if (ncmdsU > maxCmds) {
-			ncmdsU = maxCmds;
-		}
-		i64 ncmds = i64(ncmdsU);
-		for (i64 c = 0; c < ncmds; c += 1) {
-			if (!BinarySymbols.rangeFits(cmdOffU, MACHO_LOAD_CMD_HDR_SIZE, total)) {
-				break;
-			}
-			i64 cmdOff = i64(cmdOffU);
-			u32 cmd = le ? Bytes.readU32LE(slice, cmdOff) : Bytes.readU32BE(slice, cmdOff);
-			u64 cmdSizeU = u64(le ? Bytes.readU32LE(slice, cmdOff + MACHO_CMD_SIZE_OFF) : Bytes.readU32BE(slice, cmdOff + MACHO_CMD_SIZE_OFF));
-			if (cmdSizeU < MACHO_LOAD_CMD_HDR_SIZE || !BinarySymbols.rangeFits(cmdOffU, cmdSizeU, total)) {
-				break;
-			}
-			if (cmd == LC_SYMTAB && cmdSizeU >= LC_SYMTAB_SIZE) {
-				u64 symoffU = u64(le ? Bytes.readU32LE(slice, cmdOff + LC_SYMTAB_SYMOFF_OFF) : Bytes.readU32BE(slice, cmdOff + LC_SYMTAB_SYMOFF_OFF));
-				u64 nsymsU = u64(le ? Bytes.readU32LE(slice, cmdOff + LC_SYMTAB_NSYMS_OFF) : Bytes.readU32BE(slice, cmdOff + LC_SYMTAB_NSYMS_OFF));
-				u64 stroffU = u64(le ? Bytes.readU32LE(slice, cmdOff + LC_SYMTAB_STROFF_OFF) : Bytes.readU32BE(slice, cmdOff + LC_SYMTAB_STROFF_OFF));
-				u64 strsizeU = u64(le ? Bytes.readU32LE(slice, cmdOff + LC_SYMTAB_STRSIZE_OFF) : Bytes.readU32BE(slice, cmdOff + LC_SYMTAB_STRSIZE_OFF));
-				if (strsizeU > 0 && BinarySymbols.tableFits(symoffU, nsymsU, MACHO_NLIST64_SIZE, total) && BinarySymbols.rangeFits(stroffU, strsizeU, total)) {
-					i64 symoff = i64(symoffU);
-					i64 nsyms = i64(nsymsU);
-					limit.take(nsyms * i64(MACHO_NLIST64_SIZE));
-					i64 stroff = i64(stroffU);
-					i64 strend = stroff + i64(strsizeU);
-					for (i64 i = 0; i < nsyms; i += 1) {
-						i64 nOff = symoff + i * i64(MACHO_NLIST64_SIZE);
-						u64 strxU = u64(le ? Bytes.readU32LE(slice, nOff) : Bytes.readU32BE(slice, nOff));
-						u8 nType = slice[nOff + MACHO_NLIST64_TYPE_OFF];
-						u64 nValue = le ? Bytes.readU64LE(slice, nOff + MACHO_NLIST64_VALUE_OFF) : Bytes.readU64BE(slice, nOff + MACHO_NLIST64_VALUE_OFF);
-						if ((nType & MACHO_N_STAB_MASK) != 0) {
-							continue;
-						}
-						if (strxU == 0 || strxU >= strsizeU) {
-							continue;
-						}
-						string name = BinarySymbols.readCString(slice, stroff + i64(strxU), strend, limit);
-						if (name.isEmpty) {
-							continue;
-						}
-						u8 symKind = nType & MACHO_N_TYPE_MASK;
-						bool exported = (nType & MACHO_N_EXT) != 0 && symKind == MACHO_N_SECT;
-						out.push(SymbolEntry(name, nValue, 0, exported));
-					}
-				}
-			}
-			cmdOffU += cmdSizeU;
-		}
-		return out;
+	/// What the section with its entry at `at` holds.
+	private static BinaryPart? elfSection(BinaryPart file, BinaryPart sections, i64 at) {
+		return file.part(sections.u64At(at + ELF64_SECTION_OFFSET_AT), sections.u64At(at + ELF64_SECTION_SIZE_AT));
 	}
 
-	/// Maps a PE relative virtual address to a raw file offset strictly within raw-backed section bytes.
-	/// Returns `null` when `rva` falls in unbacked BSS virtual tail or outside all sections.
-	static i64? rvaToFileOffset(u64 rva, Vector<PeSection> sections, u64 total) {
-		for s in sections {
-			if (rva >= s.virtualAddress) {
-				u64 delta = rva - s.virtualAddress;
-				if (delta < s.rawSize && BinarySymbols.rangeFits(s.rawOffset, s.rawSize, total)) {
-					return i64(s.rawOffset + delta);
+	private static void addElfSymbols(BinaryPart symbols, u64 symbolBytes, BinaryPart names, SymbolLimit limit, Vector<SymbolEntry> found) {
+		if (symbolBytes > u64(symbols.length)) {
+			return;
+		}
+		i64 step = i64(symbolBytes);
+		i64 end = symbols.length - symbols.length % step;
+		limit.take(end);
+		for (i64 at = 0; at < end; at += step) {
+			string name = names.textAt(u64(symbols.u32At(at)), limit);
+			if (name.isEmpty) {
+				continue;
+			}
+			u8 binding = symbols.bytes[at + ELF64_SYMBOL_INFO_AT] >> 4;
+			bool isExported = (binding == STB_GLOBAL || binding == STB_WEAK) && symbols.u16At(at + ELF64_SYMBOL_SECTION_AT) != 0;
+			found.push(SymbolEntry(name, symbols.u64At(at + ELF64_SYMBOL_VALUE_AT), symbols.u64At(at + ELF64_SYMBOL_SIZE_AT), isExported));
+		}
+	}
+
+	private static bool isMachImage(MemoryRange<u8> bytes) {
+		if (bytes.length < MACHO_MAGIC_BYTES) {
+			return false;
+		}
+		u32 magic = Bytes.readU32LE(bytes, 0);
+		return magic == MACHO_MAGIC_64 || magic == MACHO_CIGAM_64;
+	}
+
+	/// The file itself, or the first image for a 64-bit processor in a file for several.
+	private static MemoryRange<u8>? machImage(MemoryRange<u8> bytes) {
+		if (BinarySymbols.isMachImage(bytes)) {
+			return bytes;
+		}
+		BinaryPart file = BinaryPart(bytes, true);
+		BinaryPart? images = file.table(MACHO_FAT_IMAGES_AT, u64(file.u32At(MACHO_FAT_COUNT_AT)), MACHO_FAT_IMAGE_BYTES);
+		if (images != null) {
+			for (i64 at = 0; at < images.length; at += MACHO_FAT_IMAGE_BYTES) {
+				BinaryPart? image = file.part(u64(images.u32At(at + MACHO_FAT_IMAGE_OFFSET_AT)), u64(images.u32At(at + MACHO_FAT_IMAGE_SIZE_AT)));
+				if (image != null && BinarySymbols.isMachImage(image.bytes)) {
+					return image.bytes;
 				}
 			}
 		}
 		return null;
 	}
 
-	/// Parses PE export directory entries and COFF symbol table records from a PE/COFF binary image (overflow-safe).
-	public static Vector<SymbolEntry> parsePeCoff(MemoryRange<u8> bytes) {
-		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+	/// The symbols that the commands `LC_SYMTAB` name.
+	private static Vector<SymbolEntry> parseMachO64(MemoryRange<u8> bytes) {
+		Vector<SymbolEntry> found = [];
+		MemoryRange<u8>? image = BinarySymbols.machImage(bytes);
+		if (image == null || image.length < MACHO_HEADER_BYTES) {
+			return found;
+		}
 		SymbolLimit limit = SymbolLimit(bytes);
-		u64 total = u64(bytes.length);
-		if (total < PE_DOS_HDR_MIN_SIZE || bytes[0] != 'M' || bytes[1] != 'Z') {
-			return out;
+		BinaryPart file = BinaryPart(image, Bytes.readU32LE(image, 0) == MACHO_CIGAM_64);
+		u64 at = u64(MACHO_HEADER_BYTES);
+		for (u32 left = file.u32At(MACHO_COMMAND_COUNT_AT); left > 0; left -= 1) {
+			BinaryPart? start = file.part(at, MACHO_COMMAND_BYTES);
+			u64 size = start == null ? 0 : u64(start.u32At(MACHO_COMMAND_SIZE_AT));
+			BinaryPart? command = file.part(at, size);
+			if (command == null || size < MACHO_COMMAND_BYTES) {
+				break;
+			}
+			if (size >= LC_SYMTAB_BYTES && command.u32At(0) == LC_SYMTAB) {
+				BinarySymbols.addMachSymbols(file, command, limit, found);
+			}
+			at += size;
 		}
-		u64 peOffU = u64(Bytes.readU32LE(bytes, PE_LFANEW_OFF));
-		if (!BinarySymbols.rangeFits(peOffU, PE_MIN_HDR_SIZE, total)) {
-			return out;
-		}
-		i64 peOff = i64(peOffU);
-		if (bytes[peOff] != 'P' || bytes[peOff + 1] != 'E' || bytes[peOff + 2] != 0 || bytes[peOff + 3] != 0) {
-			return out;
-		}
-		u64 coffOffU = peOffU + PE_SIG_SIZE;
-		ByteReader file = ByteReader(bytes);
-		file.seek(i64(coffOffU));
-		file.skip(2); // the processor
-		u64 numSectionsU = u64(file.readU16LE());
-		file.skip(4); // the time
-		u64 symTableOffU = u64(file.readU32LE());
-		u64 numSymbolsU = u64(file.readU32LE());
-		u64 optSizeU = u64(file.readU16LE());
-		u64 optOffU = coffOffU + PE_COFF_HDR_SIZE;
-		if (!BinarySymbols.rangeFits(optOffU, optSizeU, total)) {
-			return out;
-		}
-		u64 secTableOffU = optOffU + optSizeU;
+		return found;
+	}
 
-		Vector<PeSection> sections = Vector<PeSection>();
-		if (BinarySymbols.tableFits(secTableOffU, numSectionsU, PE_SECTION_HDR_SIZE, total)) {
-			i64 numSections = i64(numSectionsU);
-			file.seek(i64(secTableOffU));
-			for (i64 i = 0; i < numSections; i += 1) {
-				file.skip(8); // the name
-				u64 virtualSize = u64(file.readU32LE());
-				u64 virtualAddress = u64(file.readU32LE());
-				u64 rawSize = u64(file.readU32LE());
-				u64 rawOffset = u64(file.readU32LE());
-				file.skip(16); // relocations, line numbers and flags
-				sections.push(PeSection(virtualAddress, virtualSize, rawSize, rawOffset));
+	private static void addMachSymbols(BinaryPart file, BinaryPart command, SymbolLimit limit, Vector<SymbolEntry> found) {
+		BinaryPart? symbols = file.table(u64(command.u32At(LC_SYMTAB_SYMBOLS_AT)), u64(command.u32At(LC_SYMTAB_SYMBOL_COUNT_AT)), MACHO_SYMBOL_BYTES);
+		BinaryPart? names = file.part(u64(command.u32At(LC_SYMTAB_NAMES_AT)), u64(command.u32At(LC_SYMTAB_NAMES_SIZE_AT)));
+		if (symbols == null || names == null) {
+			return;
+		}
+		limit.take(symbols.length);
+		for (i64 at = 0; at < symbols.length; at += MACHO_SYMBOL_BYTES) {
+			u8 type = symbols.bytes[at + MACHO_SYMBOL_TYPE_AT];
+			// The others are for debuggers.
+			string name = (type & MACHO_N_STAB_MASK) == 0 ? names.textAt(u64(symbols.u32At(at)), limit) : "";
+			if (!name.isEmpty) {
+				bool isExported = (type & MACHO_N_EXT) != 0 && (type & MACHO_N_TYPE_MASK) == MACHO_N_SECT;
+				found.push(SymbolEntry(name, symbols.u64At(at + MACHO_SYMBOL_VALUE_AT), 0, isExported));
 			}
 		}
+	}
 
-		// 1. Parse PE Optional Header Export Directory Table (DataDirectory[0]) if present.
-		if (optSizeU >= PE_OPT_MIN_DD_SCAN) {
-			i64 optOff = i64(optOffU);
-			u16 optMagic = Bytes.readU16LE(bytes, optOff);
-			i64? ddOff = null;
-			if (optMagic == PE_OPT_MAGIC_32 && optSizeU >= PE_OPT32_MIN_DD_SIZE) {
-				ddOff = optOff + PE_OPT32_DD_OFF;
-			} else if (optMagic == PE_OPT_MAGIC_64 && optSizeU >= PE_OPT64_MIN_DD_SIZE) {
-				ddOff = optOff + PE_OPT64_DD_OFF;
-			}
-			if (ddOff != null && BinarySymbols.rangeFits(u64(ddOff), PE_DATA_DIR_SIZE, total)) {
-				file.seek(ddOff);
-				u64 expRva = u64(file.readU32LE());
-				u64 expSize = u64(file.readU32LE());
-				if (expRva != 0 && expSize >= PE_EXPORT_DIR_SIZE) {
-					i64? expOff = BinarySymbols.rvaToFileOffset(expRva, sections, total);
-					if (expOff != null && BinarySymbols.rangeFits(u64(expOff), PE_EXPORT_DIR_SIZE, total)) {
-						file.seek(expOff);
-						file.skip(20); // flags, time, version, the library's name and the first ordinal
-						u64 numFuncsU = u64(file.readU32LE());
-						u64 numNamesU = u64(file.readU32LE());
-						u64 funcsRva = u64(file.readU32LE());
-						u64 namesRva = u64(file.readU32LE());
-						u64 ordsRva = u64(file.readU32LE());
-						i64? funcsOff = BinarySymbols.rvaToFileOffset(funcsRva, sections, total);
-						i64? namesOff = BinarySymbols.rvaToFileOffset(namesRva, sections, total);
-						i64? ordsOff = BinarySymbols.rvaToFileOffset(ordsRva, sections, total);
-						if (namesOff != null && ordsOff != null && BinarySymbols.tableFits(u64(namesOff), numNamesU, PE_EXPORT_NAME_ENTRY_SIZE, total) && BinarySymbols.tableFits(u64(ordsOff), numNamesU, PE_EXPORT_ORD_ENTRY_SIZE, total)) {
-							bool hasFuncs = funcsOff != null && BinarySymbols.tableFits(u64(funcsOff), numFuncsU, PE_EXPORT_NAME_ENTRY_SIZE, total);
-							i64 numNames = i64(numNamesU);
-							for (i64 i = 0; i < numNames; i += 1) {
-								u64 nameRva = u64(Bytes.readU32LE(bytes, namesOff + i * i64(PE_EXPORT_NAME_ENTRY_SIZE)));
-								i64? nameOff = BinarySymbols.rvaToFileOffset(nameRva, sections, total);
-								if (nameOff == null) {
-									continue;
-								}
-								string symName = BinarySymbols.readCString(bytes, nameOff, bytes.length, limit);
-								u64 ordU = u64(Bytes.readU16LE(bytes, ordsOff + i * i64(PE_EXPORT_ORD_ENTRY_SIZE)));
-								u64 fnAddr = 0;
-								if (hasFuncs && funcsOff != null && ordU < numFuncsU) {
-									fnAddr = u64(Bytes.readU32LE(bytes, funcsOff + i64(ordU) * i64(PE_EXPORT_NAME_ENTRY_SIZE)));
-								}
-								if (!symName.isEmpty) {
-									out.push(SymbolEntry(symName, fnAddr, 0, true));
-								}
-							}
-						}
-					}
-				}
+	/// The symbols that a library exports, and those of the COFF table that some linkers add.
+	private static Vector<SymbolEntry> parsePeCoff(MemoryRange<u8> bytes) {
+		Vector<SymbolEntry> found = [];
+		BinaryPart file = BinaryPart(bytes);
+		u64 headerAt = u64(file.u32At(PE_HEADER_AT)) + PE_SIGNATURE_BYTES;
+		i64 headerBytes = Bytes.sizeOf<PeHeader>();
+		BinaryPart? start = file.part(headerAt, u64(headerBytes));
+		if (start == null) {
+			return found;
+		}
+		PeHeader header = start.bytes.read<PeHeader>();
+		u64 optionalAt = headerAt + u64(headerBytes);
+		BinaryPart? optional = file.part(optionalAt, u64(header.optionalBytes));
+		if (optional == null) {
+			return found;
+		}
+		SymbolLimit limit = SymbolLimit(bytes);
+		Vector<PeSection> sections = [];
+		i64 step = Bytes.sizeOf<PeSection>();
+		BinaryPart? table = file.table(optionalAt + u64(header.optionalBytes), u64(header.sectionCount), step);
+		if (table != null) {
+			for (i64 at = 0; at < table.length; at += step) {
+				sections.push(table.bytes.read<PeSection>(at));
 			}
 		}
+		BinarySymbols.addPeExports(file, optional, sections, limit, found);
+		BinarySymbols.addCoffSymbols(file, header, limit, found);
+		return found;
+	}
 
-		// 2. Parse COFF Symbol Table and the string table after it if present.
-		if (symTableOffU > 0 && numSymbolsU > 0 && BinarySymbols.tableFits(symTableOffU, numSymbolsU, COFF_SYMBOL_SIZE, total)) {
-			u64 strTabOffU = symTableOffU + numSymbolsU * COFF_SYMBOL_SIZE;
-			i64 strTabOff = i64(strTabOffU);
-			i64 strTabEnd = bytes.length;
-			if (BinarySymbols.rangeFits(strTabOffU, COFF_STRTAB_LEN_SIZE, total)) {
-				u64 declaredSizeU = u64(Bytes.readU32LE(bytes, strTabOff));
-				if (declaredSizeU >= COFF_STRTAB_LEN_SIZE && BinarySymbols.rangeFits(strTabOffU, declaredSizeU, total)) {
-					strTabEnd = strTabOff + i64(declaredSizeU);
-				}
-			}
-			i64 symTableOff = i64(symTableOffU);
-			i64 numSymbols = i64(numSymbolsU);
-			i64 idx = 0;
-			while (idx < numSymbols) {
-				i64 recOff = symTableOff + idx * i64(COFF_SYMBOL_SIZE);
-				file.seek(recOff);
-				u32 shortName = file.readU32LE();
-				u64 sOffU = u64(file.readU32LE());
-				u32 value = file.readU32LE();
-				i16 sectionNumber = file.readI16LE();
-				file.skip(2); // the type
-				u8 storageClass = file.readU8();
-				u8 auxCount = file.readU8();
-				string name = "";
-				if (shortName == 0) {
-					if (sOffU >= COFF_STRTAB_LEN_SIZE && strTabOffU <= u64(strTabEnd) && sOffU < u64(strTabEnd) - strTabOffU) {
-						name = BinarySymbols.readCString(bytes, strTabOff + i64(sOffU), strTabEnd, limit);
-					}
-				} else {
-					i64 len = 0;
-					while (len < COFF_SHORT_NAME_LEN && bytes[recOff + len] != 0) {
-						len += 1;
-					}
-					if (len > 0) {
-						name = UTF8.decodeLossy(bytes.slice(recOff, len));
-					}
-				}
-				if (!name.isEmpty) {
-					bool exported = storageClass == COFF_SYM_CLASS_EXTERNAL && sectionNumber > 0;
-					out.push(SymbolEntry(name, u64(value), 0, exported));
-				}
-				idx += 1 + i64(auxCount);
+	/// Where the file has the byte that is at `address` once it's loaded. That's `null` for an address in no section, or in a part of
+	/// one that isn't in the file.
+	private static u64? peOffset(BinaryPart file, Vector<PeSection> sections, u32 address) {
+		for section in sections {
+			if (address >= section.virtualAddress && address - section.virtualAddress < section.rawSize && file.part(u64(section.rawOffset), u64(section.rawSize)) != null) {
+				return u64(section.rawOffset) + u64(address - section.virtualAddress);
 			}
 		}
+		return null;
+	}
 
-		return out;
+	/// The `count` entries that are at `address` once the file is loaded.
+	private static BinaryPart? peTable(BinaryPart file, Vector<PeSection> sections, u32 address, u32 count, i64 entryBytes) {
+		u64? offset = BinarySymbols.peOffset(file, sections, address);
+		return offset == null ? null : file.table(offset, u64(count), entryBytes);
+	}
+
+	private static void addPeExports(BinaryPart file, BinaryPart optional, Vector<PeSection> sections, SymbolLimit limit, Vector<SymbolEntry> found) {
+		u16 magic = optional.length < 2 ? 0 : optional.u16At(0);
+		if (magic != PE_OPTIONAL_MAGIC_32 && magic != PE_OPTIONAL_MAGIC_64) {
+			return;
+		}
+		BinaryPart? entry = optional.part(magic == PE_OPTIONAL_MAGIC_32 ? PE32_EXPORTS_AT : PE64_EXPORTS_AT, u64(Bytes.sizeOf<PeDirectory>()));
+		if (entry == null) {
+			return;
+		}
+		PeDirectory directory = entry.bytes.read<PeDirectory>();
+		i64 exportsBytes = Bytes.sizeOf<PeExports>();
+		BinaryPart? start = directory.address == 0 || i64(directory.size) < exportsBytes ? null : BinarySymbols.peTable(file, sections, directory.address, 1, exportsBytes);
+		if (start == null) {
+			return;
+		}
+		PeExports exports = start.bytes.read<PeExports>();
+		BinaryPart? names = BinarySymbols.peTable(file, sections, exports.names, exports.nameCount, PE_EXPORT_ADDRESS_BYTES);
+		BinaryPart? ordinals = BinarySymbols.peTable(file, sections, exports.ordinals, exports.nameCount, PE_EXPORT_ORDINAL_BYTES);
+		BinaryPart? functions = BinarySymbols.peTable(file, sections, exports.functions, exports.functionCount, PE_EXPORT_ADDRESS_BYTES);
+		if (names == null || ordinals == null) {
+			return;
+		}
+		for (i64 i = 0; i < i64(exports.nameCount); i += 1) {
+			u64? nameAt = BinarySymbols.peOffset(file, sections, names.u32At(i * PE_EXPORT_ADDRESS_BYTES));
+			string name = nameAt == null ? "" : file.textAt(nameAt, limit);
+			if (!name.isEmpty) {
+				i64 function = i64(ordinals.u16At(i * PE_EXPORT_ORDINAL_BYTES)) * PE_EXPORT_ADDRESS_BYTES;
+				u64 address = functions != null && function < functions.length ? u64(functions.u32At(function)) : 0;
+				found.push(SymbolEntry(name, address, 0, true));
+			}
+		}
+	}
+
+	private static void addCoffSymbols(BinaryPart file, PeHeader header, SymbolLimit limit, Vector<SymbolEntry> found) {
+		i64 step = Bytes.sizeOf<CoffSymbol>();
+		BinaryPart? symbols = file.table(u64(header.symbolsAt), u64(header.symbolCount), step);
+		if (symbols == null || header.symbolsAt == 0) {
+			return;
+		}
+		// The names come right after the symbols, and start with the size of them all.
+		BinaryPart names = BinaryPart(file.bytes.sliceFrom(i64(header.symbolsAt) + symbols.length));
+		if (names.length >= COFF_NAMES_SIZE_BYTES) {
+			u32 size = names.u32At(0);
+			names = i64(size) < COFF_NAMES_SIZE_BYTES ? names : names.part(0, u64(size)) || names;
+		}
+		i64 at = 0;
+		while (at < symbols.length) {
+			CoffSymbol symbol = symbols.bytes.read<CoffSymbol>(at);
+			string name = "";
+			if (symbol.shortName != 0) {
+				name = UTF8.decodeLossy(textToZero(symbols.bytes.slice(at, COFF_SHORT_NAME_BYTES)));
+			} else if (i64(symbol.nameAt) >= COFF_NAMES_SIZE_BYTES) {
+				name = names.textAt(u64(symbol.nameAt), limit);
+			}
+			if (!name.isEmpty) {
+				found.push(SymbolEntry(name, u64(symbol.value), 0, symbol.storageClass == COFF_CLASS_EXTERNAL && symbol.section > 0));
+			}
+			at += (1 + i64(symbol.extraEntries)) * step;
+		}
 	}
 }
 
-/// Pure-btrc O(log N) address-to-symbol resolver backed by `BinarySymbols`.
+/// Which symbol an address belongs to.
 public struct SymbolResolver {
 	private const Vector<SymbolEntry> sorted;
 	private const Vector<u64> prefixMaxEnd;
@@ -535,12 +484,12 @@ public struct SymbolResolver {
 		self.prefixMaxEnd = prefixMaxEnd;
 	}
 
-	/// Parses ELF64, Mach-O 64, or PE/COFF symbols from `binaryBytes` and builds an indexed resolver.
+	/// For the symbols of a program or a library, see `BinarySymbols.parse`.
 	public static SymbolResolver fromBinaryBytes(MemoryRange<u8> binaryBytes) {
 		return SymbolResolver.fromSymbols(BinarySymbols.parse(binaryBytes));
 	}
 
-	/// Builds a resolver from pre-parsed `SymbolEntry` records, sorted by ascending virtual address.
+	/// For `entries` in any order. One without a name or an address is left out.
 	public static SymbolResolver fromSymbols(Vector<SymbolEntry> entries) {
 		Vector<SymbolEntry> copy = Vector<SymbolEntry>(entries.length);
 		for e in entries {
@@ -567,41 +516,32 @@ public struct SymbolResolver {
 		u64 runningMax = 0;
 		for e in copy {
 			if (e.size > 0) {
-				u64 endAddr = Math.satAddU64(e.address, e.size);
-				if (endAddr > runningMax) {
-					runningMax = endAddr;
-				}
+				runningMax = Math.max(runningMax, Math.satAddU64(e.address, e.size));
 			}
 			maxEnds.push(runningMax);
 		}
 		return SymbolResolver(copy, maxEnds);
 	}
 
-	/// Number of indexed symbols.
 	@inline @realtime @range(min = 0) public i64 length { get => self.sorted.length; }
 
-	/// Finds the matching `SymbolEntry` covering virtual instruction `address` in O(log N), or `null` if unmatched.
+	/// The symbol that covers `address`, or the one right before it if the file doesn't say how large that is.
 	public SymbolEntry? findEntry(u64 address) {
-		i64 n = self.sorted.length;
-		if (n == 0 || address == 0) {
-			return null;
-		}
-		i64 lo = 0;
-		i64 hi = n - 1;
-		i64? bestIdx = null;
-		while (lo <= hi) {
-			i64 mid = lo + (hi - lo) / 2;
-			u64 midAddr = self.sorted[mid].address;
-			if (midAddr <= address) {
-				bestIdx = mid;
-				lo = mid + 1;
+		// How many of them start at `address` or before it.
+		i64 count = 0;
+		i64 end = self.sorted.length;
+		while (count < end) {
+			i64 middle = count + (end - count) / 2;
+			if (self.sorted[middle].address <= address) {
+				count = middle + 1;
 			} else {
-				hi = mid - 1;
+				end = middle;
 			}
 		}
-		if (bestIdx == null) {
+		if (count == 0) {
 			return null;
 		}
+		i64 bestIdx = count - 1;
 		u64 nearestAddr = self.sorted[bestIdx].address;
 		SymbolEntry? nearestUnsized = null;
 		bool nearestHadSized = false;
@@ -627,7 +567,7 @@ public struct SymbolResolver {
 		return nearestHadSized ? null : nearestUnsized;
 	}
 
-	/// Resolves virtual instruction `address` to `"symbol"` or `"symbol+0xoffset"`, or `null` if unmatched.
+	/// The name of the symbol that `address` belongs to, with `+0x` and the distance from its start if it isn't the start itself.
 	public string? resolve(u64 address) {
 		SymbolEntry? sym = self.findEntry(address);
 		if (sym == null) {
