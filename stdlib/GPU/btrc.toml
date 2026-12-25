@@ -323,7 +323,7 @@ handle-arrays = [
 ]
 
 [native.bindings.fields]
-"p*s" = "count:Num*"
+"p*s" = "count:Num*s"
 "D3D12_INPUT_LAYOUT_DESC.pInputElementDescs" = "count:NumElements"
 "D3D12_SHADER_BYTECODE.pShaderBytecode" = "bytes:BytecodeLength"
 cbSize = "size"
