@@ -667,6 +667,19 @@ class Drive(Player):
         self.assertEqual(drive("ping", sock=folder / "nobody.sock").returncode, 1)
         self.assertIn("Exit codes:", drive("--help").stdout)
 
+    def test_invalid_inputs_fail_before_the_driver_writes_a_picture(self):
+        self.assertEqual(self.tool.diagnostics, [])
+        folder = Path(self.folder.name)
+        missing, bad, output = folder / "missing.png", folder / "bad.png", folder / "out.png"
+        bad.write_bytes(b"wrong format")
+        for command, detail in ((["crop2x", missing, "0", "0", "1", "1", output], str(missing)),
+                                (["filmstrip", output, bad], "PNG")):
+            with self.subTest(command=command[0]):
+                ran = subprocess.run([self.tool.executable, *command], text=True, capture_output=True, timeout=15)
+                self.assertEqual((ran.returncode, ran.stdout), (2, ""), ran.stderr)
+                self.assertIn(detail, ran.stderr)
+                self.assertFalse(output.exists())
+
     def test_a_difference_needs_a_limit(self):
         script, shot = Path(self.folder.name) / "diff.json", str(Path(self.folder.name) / "shot.png")
         for limit in ({}, {"minChanged": 0}):
