@@ -142,8 +142,7 @@ class Run:
                 # With links resolved: another checkout of the compiler has the standard library somewhere else.
                 "uses": lambda root: leaf(self.uses.get(root, [])), "compiler": lambda: leaf(self.compiler),
                 "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), "toolchain": self.toolchain,
-                "bindings": self.bindings_rule,
-                "bind entry": self.bind_entry_rule, "link flags": self.link_flags_rule,
+                **dict.fromkeys(("bindings", "bind entry", "link flags"), self.bindings_rule),
                 "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
                 "scope": self.scope, "healthy": self.healthy, **dict.fromkeys(LIBRARIES, self.libraries_rule)}
 
@@ -313,21 +312,13 @@ class Run:
                 return (yield [("bind entry", owner, *bindings["entries"][path])])[0]
         return {}
 
-    def bindings_rule(self, root: str):
+    def bindings_rule(self, *asked):
         from . import bind_gen
-        return (yield from bind_gen.bindings(self, root))
-
-    def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str):
-        from . import bind_gen
-        return (yield from bind_gen.bind_entry(self, root, host, entry_json))
+        return (yield from bind_gen.RULES[self.engine.current[0]](self, *asked))
 
     def libraries_rule(self, *asked):
         from . import libraries
         return (yield from libraries.RULES[self.engine.current[0]](self, *asked))
-
-    def link_flags_rule(self):
-        from . import bind_gen
-        return (yield from bind_gen.link_flags(self))
 
     # Modules
 
