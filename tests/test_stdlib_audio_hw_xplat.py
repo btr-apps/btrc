@@ -5,6 +5,7 @@
 2. The numbers of those systems that btrc writes out are the ones in the headers.
 3. On a Mac: CoreAudio's devices, IOKit's HID and USB devices, and the virtual backend.
 4. `@closes` refuses a stream that nobody closes.
+5. The times that Windows tells for sound are on the clock that btrc measures with, where a Windows with sound can run it.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_stdlib_audio_hw_xplat
@@ -44,6 +45,65 @@ def _make_consumer_pkg(tmp: Path, name: str, main_src: str) -> Path:
     (pkg / "Main.btrc").write_text(main_src)
     return pkg
 
+
+# Prints how many blocks came, and by how many nanoseconds the times that the device told lie after `Clock.monotonicNanos`.
+TIMES_MAIN = """\
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioDeviceHost, AudioStream};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+
+class Times {
+	private const Atomic<i64> count = Atomic<i64>(0);
+	private const Atomic<i64> least = Atomic<i64>(I64_MAX);
+	private const Atomic<i64> most = Atomic<i64>(I64_MIN);
+
+	public Times() {}
+
+	@dsp @send public i64 blocks { get => self.count.get(); }
+	@dsp @send public i64 first { get => self.least.get(); }
+	@dsp @send public i64 last { get => self.most.get(); }
+
+	@dsp @send public void add(i64 time) {
+		i64 after = time - Clock.monotonicNanos();
+		self.count.add(1);
+		self.least.set(Math.min(self.least.get(), after));
+		self.most.set(Math.max(self.most.get(), after));
+	}
+}
+
+class Listener implements IAudioCallback {
+	private const Times times;
+
+	public Listener(Times times) { self.times = times; }
+
+	@dsp public void process(AudioBlock block) {
+		self.times.add(block.outputs.length > 0 ? block.outputTime : block.inputTime);
+	}
+}
+
+void listen(AudioDeviceHost host, string name, AudioStreamConfig config) {
+	Times times = Times();
+	AudioStream stream = host.open(config, Listener(times));
+	try {
+		stream.start();
+		Clock.sleepMillis(500);
+		stream.stop();
+	} finally {
+		stream.close();
+	}
+	Console.print(f"{name} {times.blocks} {times.first} {times.last}");
+}
+
+void main() {
+	AudioDeviceHost host = AudioDeviceHost.system();
+	if (host.defaultOutput() == null || host.defaultInput() == null) {
+		Console.print("no sound");
+		return;
+	}
+	listen(host, "output", AudioStreamConfig(output = AudioEndpoint()));
+	listen(host, "input", AudioStreamConfig(input = AudioEndpoint()));
+}
+"""
 
 XPLAT_MAIN = """\
 import Library.Audio.Devices.AudioBlock;
@@ -96,7 +156,7 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
         ]
         forbidden = ("snprintf", "InterlockedCompareExchangePointer")
         for path in audio_hw_files:
-            if not path.is_file():
+            if path.suffix not in (".btrc", ".toml"):  # A build leaves a folder with other files here.
                 continue
             txt = path.read_text()
             for needle in forbidden:
@@ -138,6 +198,30 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
     def test_windows_builds_and_its_c_is_strict_c11(self):
         with tempfile.TemporaryDirectory() as td, real_headers.system("windows", self) as windows:
             self._builds("windows", Path(td).resolve(), windows, strict=True)
+
+    # Wine would play and record through the sound devices of this computer, and its clock is not the one of Windows.
+    @unittest.skipUnless(os.environ.get("BTRC_WINDOWS_LIVE"), "needs Windows, which a `wine` first on PATH stands for")
+    def test_the_times_of_sound_on_windows_are_on_the_clock_that_nobody_can_set(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
+            folder = Path(raw).resolve()
+            with real_headers.system("windows", self) as windows:
+                compiler = native_sdks._script(folder / "cc", windows.compiler)
+                with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
+                    result = build.build(_make_consumer_pkg(folder, "Times", TIMES_MAIN), folder / "store", target="windows")
+            self.assertEqual(result.diagnostics, [])
+            ran = subprocess.run([real_headers.wine(), result.executable], cwd=folder, capture_output=True, text=True, timeout=300)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            lines = ran.stdout.splitlines()
+            if "no sound" in lines:
+                real_headers.not_tested(f"{self.id()}: Windows has no sound device here")
+                self.skipTest("Windows has no sound device here")
+            # Another clock would be off by the time since the machine started, or by the time that it slept.
+            for line in lines:
+                name, blocks, first, last = line.split()
+                self.assertGreater(int(blocks), 0, line)
+                self.assertGreater(int(first), -1_000_000_000, line)
+                self.assertLess(int(last), 1_000_000_000, line)
+            self.assertEqual([line.split()[0] for line in lines], ["output", "input"])
 
     def test_android_builds_and_its_c_is_strict_c11(self):
         with tempfile.TemporaryDirectory() as td, real_headers.system("android", self, "aarch64") as android:

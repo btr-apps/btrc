@@ -15,6 +15,7 @@ import Library.Audio.Devices.Windows.RawWasapiAvrt;
 import Library.Audio.Devices.WasapiDevices;
 import Library.Audio.Devices.WasapiFormat;
 import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
 
 /// Shortest time without a block after which the thread of a stream asks whether the device is still there.
 const i64 WASAPI_MIN_SILENCE_MS = 100;
@@ -591,12 +592,13 @@ class WasapiRun {
 			}
 			i64 frames = Math.min(i64(available), self.device.capacity);
 			bool isSilent = (i64(flags) & AUDCLNT_BUFFERFLAGS_SILENT()) != 0 || samples.isNull();
-			var (_, _, now) = IAudioClock_GetPosition(self.device.clock);
+			// Windows tells the times of sound on the performance counter, which is `Clock.monotonicNanos` too.
+			i64 now = Clock.monotonicNanos();
 			i64 time = i64(recorded) * 100;
 			if ((i64(flags) & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR()) != 0) {
-				time = i64(now) * 100 - i64(f64(frames) * 1000000000.0 / self.device.format.sampleRate);
+				time = now - i64(f64(frames) * 1000000000.0 / self.device.format.sampleRate);
 			}
-			self.record(isSilent ? null : samples, frames, i64(now) * 100, time);
+			self.record(isSilent ? null : samples, frames, now, time);
 			IAudioCaptureClient_ReleaseBuffer(source, available);
 			self.moved += frames;
 		}

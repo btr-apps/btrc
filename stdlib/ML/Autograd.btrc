@@ -1,6 +1,6 @@
 //! Autograd: records what is computed with tensors, and works out from that how each number changes the result.
 
-import Library.ML.{Activations, OpTables, Tensor};
+import Library.ML.{Activations, Tensor};
 
 /// A tensor that an `AutogradTape` has recorded, and how much the result of `backward` changes with each of its numbers.
 public class VarNode {

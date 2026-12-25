@@ -552,12 +552,6 @@ public class LevelMeterProcessor extends AudioProcessorBase {
 	@inline @dsp public f32 peakHoldRight { get => self.rightSide.hold.get(); }
 	@inline @dsp public f32 rmsLeft { get => self.leftSide.rms.get(); }
 	@inline @dsp public f32 rmsRight { get => self.rightSide.rms.get(); }
-	@inline @dsp public f32 peakLeftDb { get => linearToDb(self.peakLeft); }
-	@inline @dsp public f32 peakRightDb { get => linearToDb(self.peakRight); }
-	@inline @dsp public f32 peakHoldLeftDb { get => linearToDb(self.peakHoldLeft); }
-	@inline @dsp public f32 peakHoldRightDb { get => linearToDb(self.peakHoldRight); }
-	@inline @dsp public f32 rmsLeftDb { get => linearToDb(self.rmsLeft); }
-	@inline @dsp public f32 rmsRightDb { get => linearToDb(self.rmsRight); }
 	@inline @dsp public bool isClipped { get => self.clippedFlag.get(); }
 
 	/// Clears the latched clip indicator (`@inline @dsp`). Any thread may call it.

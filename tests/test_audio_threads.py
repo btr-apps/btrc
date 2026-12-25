@@ -9,6 +9,7 @@ From the repository root:
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
+from test_counts import COUNT, WRAPPER  # noqa: E402
 from tests.test_audio_graph import _run, _thread_sanitizer  # noqa: E402
 
 # A thread that calls PLAY with buffers of its own until main has done EDITS edits and it has played some blocks.
@@ -204,9 +208,12 @@ void main() {
 	Atomic<bool> stop = Atomic<bool>(false);
 	Atomic<i64> blocks = Atomic<i64>(0);
 	Atomic<i64> broken = Atomic<i64>(0);
+	Atomic<i64> newest = Atomic<i64>(-1);
 	VoidTask audio = spawn(() => {
 		i64 last = -1;
-		while (!stop.get()) {
+		bool isLast = false;
+		while (!isLast) {
+			isLast = stop.get();
 			Pair? pair = reader.take();
 			if (pair != null) {
 				if (pair.triple != pair.number * 3 || pair.number < last) { broken.add(1); }
@@ -215,6 +222,7 @@ void main() {
 			}
 			blocks.add(1);
 		}
+		newest.set(last);
 	});
 	i64 published = 0;
 	while (published < 20000 || blocks.get() < 20000) {
@@ -230,10 +238,74 @@ void main() {
 	audio.join();
 	i64 elsewhere = ends.onOtherThreads;
 	// The reader can still have the last plan and the one before it, and one more is on its way back.
-	Console.print(f"{broken.get()} {elsewhere} {ends.count >= published - 3}");
+	Console.print(f"{broken.get()} {elsewhere} {ends.count >= published - 3} {newest.get() == published - 1}");
 }
 """)
-        self.assertEqual(lines, ["0 0 true"])
+        self.assertEqual(lines, ["0 0 true true"])
+
+    def test_the_reader_gives_a_plan_back_with_its_only_reference(self):
+        # With a second one, the audio thread could be the last to let go of a plan. The test above sees that only when the threads
+        # meet in the few instructions between giving a plan back and letting go of it. The counts show it each time.
+        code = """
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Memory.Runtime;
+
+class Plan {
+	private const i64 number;
+
+	Plan(i64 number) { self.number = number; }
+
+	i64 value { get => self.number; }
+}
+
+void main() {
+	Vector<string> args = Runtime.args();
+	bool publishes = args[1] != "the same plan";
+	bool takes = args[1] != "only published";
+	i64 rounds = args[2] == "20" ? 20 : 10;
+	PlanSwitch<Plan> plans = PlanSwitch<Plan>();
+	PlanReader<Plan> reader = plans.takeReader();
+	plans.publish(Plan(1));
+	i64 sum = 0;
+	for (i64 round = 0; round < rounds; round += 1) {
+		if (publishes) { plans.publish(Plan(round)); }
+		if (takes) {
+			Plan? plan = reader.take();
+			if (plan != null) {
+				sum += plan.value;
+				reader.put(plan);
+			}
+		}
+	}
+	Console.print(sum);
+}
+"""
+        with tempfile.TemporaryDirectory() as raw:
+            package = Path(raw) / "Plans"
+            package.mkdir()
+            (package / "btrc.toml").write_text(manifest("Plans", "Library.Core", "Library.Audio"))
+            (package / "Main.btrc").write_text(code)
+            compiler = Path(raw) / "counting-cc"
+            compiler.write_text(WRAPPER)
+            compiler.with_name("counting-cc.h").write_text(COUNT)
+            compiler.chmod(0o755)
+            with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
+                result = build(package, Path(raw) / "store", jobs=2)
+            self.assertEqual(result.diagnostics, [])
+
+            def retained_and_released(what: str) -> list[int]:
+                """For ten rounds."""
+                counts = [subprocess.run([result.executable, what, rounds], capture_output=True, text=True, check=True, timeout=60).stderr.split()
+                          for rounds in ("10", "20")]
+                return [int(more) - int(less) for less, more in zip(*counts)]
+
+            # Taking a plan out of a slot counts it once more for a moment, while no other thread can reach it. A round with the
+            # same plan takes it once, out of the reader's own slot. One with a new plan takes that one too, and the control
+            # thread takes the old one back. A reference that the reader kept beyond that would be one more pair.
+            once = retained_and_released("the same plan")
+            published = retained_and_released("only published")
+            self.assertEqual(retained_and_released("each plan"), [count + 2 * more for count, more in zip(published, once)])
+            self.assertEqual(published[1] - published[0], 10)  # Each plan that was replaced ended.
 
 
 if __name__ == "__main__":

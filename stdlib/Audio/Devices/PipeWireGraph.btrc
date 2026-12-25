@@ -278,28 +278,21 @@ class PipeWireInbox {
 }
 
 /// One property of an object of the daemon.
-class PipeWireProperty {
-	const string key;
-	const string value;
-	const PipeWireProperty? next;
-
-	@send PipeWireProperty(string key, string value, PipeWireProperty? next) {
-		self.key = key;
-		self.value = value;
-		self.next = next;
-	}
+struct PipeWireProperty {
+	const string key = "";
+	const string value = "";
 }
 
 /// A new object of the daemon, with a copy of its properties.
 abstract class PipeWireAdded implements IPipeWireNews {
-	u32 number;
-	PipeWireProperty? properties;
+	const u32 number;
+	private const Vector<PipeWireProperty> properties;
 
 	@send PipeWireAdded(u32 number, spa_dictView? all) {
-		PipeWireProperty? copied = null;
 		spa_dict_itemView? items = all == null ? null : all.items;
+		Vector<PipeWireProperty> copied = Vector<PipeWireProperty>();
 		for (i64 i = 0; items != null && i < items.length; i += 1) {
-			copied = PipeWireProperty(items[i].key || "", items[i].value || "", copied);
+			copied.push(PipeWireProperty(items[i].key || "", items[i].value || ""));
 		}
 		self.number = number;
 		self.properties = copied;
@@ -307,12 +300,10 @@ abstract class PipeWireAdded implements IPipeWireNews {
 
 	/// The property `name`, such as `node.name`.
 	string? property(string name) {
-		PipeWireProperty? each = self.properties;
-		while (each != null) {
+		for each in self.properties {
 			if (each.key == name) {
 				return each.value;
 			}
-			each = each.next;
 		}
 		return null;
 	}
