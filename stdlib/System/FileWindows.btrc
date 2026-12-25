@@ -11,8 +11,6 @@ import Library.System.RawWinFs;
 const i64 WIN_FILE_EPOCH_DIFF_100NS = 116444736000000000;
 const i64 WIN_FILE_100NS_PER_SEC = 10000000;
 const i64 WIN_FILE_IO_MAX_CHUNK = 0x7FFFFFFF;
-const i64 WIN_FINAL_PATH_INITIAL_CAP = 512;
-const i64 WIN_FINAL_PATH_MAX_CAP = 32768;
 /// The bit of a reparse tag that says that the file stands for another one, as links and junctions do.
 const u32 WIN_TAG_NAMES_ANOTHER_FILE = 0x20000000;
 const u32 WRITE_BITS = 0o222;
@@ -552,19 +550,13 @@ void platformFileSymlink(string target, string linkPath) {
 
 /// The path of an open file or folder with every link resolved, as `\\?\C:\...`.
 string winFinalPath(WinHandle h, string path) {
-	i64 cap = WIN_FINAL_PATH_INITIAL_CAP;
-	while (cap <= WIN_FINAL_PATH_MAX_CAP) {
-		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
-		u32 written = GetFinalPathNameByHandleW(h, buf, u32(VOLUME_NAME_DOS()));
-		if (written == 0) {
+	return readWideText((room) => {
+		u32 length = GetFinalPathNameByHandleW(h, room, u32(VOLUME_NAME_DOS()));
+		if (length == 0) {
 			throw PlatformError("GetFinalPathNameByHandleW", i32(GetLastError()), path);
 		}
-		if (i64(written) < cap) {
-			return wideToUTF8(buf.sliceTo(i64(written)));
-		}
-		cap = Math.max(i64(written) + 1, cap * 2);
-	}
-	throw PlatformError("GetFinalPathNameByHandleW", path = path, kind = ErrorKind.InvalidPath, detail = "resolved path exceeds limit");
+		return length;
+	});
 }
 
 /// Without the `\\?\` in front that a final path has, unless Windows would read the rest as another path: it drops a dot at the end

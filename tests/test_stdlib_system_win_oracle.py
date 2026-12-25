@@ -81,7 +81,7 @@ void main() {
 	Vector<DirEntry> ents = Directory.list("C:\\\\temp");
 	string cwd = Directory.current();
 
-	MappedFile mf = MappedFile.openReadOnly("C:\\\\temp\\\\append.log");
+	MappedFile mf = MappedFile.openRead("C:\\\\temp\\\\append.log");
 	try {
 		Console.print(mf.length);
 	} finally {

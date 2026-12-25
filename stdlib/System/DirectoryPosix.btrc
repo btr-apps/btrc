@@ -85,7 +85,3 @@ i64 platformFreeBytes(string path) {
 		throw e.at(path);
 	}
 }
-
-i32 platformDirCurrentPid() {
-	return processId();
-}

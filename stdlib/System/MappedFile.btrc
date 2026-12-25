@@ -35,7 +35,7 @@ public class MappedFile {
 	}
 
 	/// Maps the file at `path`. A web page has no files, so there it throws `ErrorKind.Unsupported`.
-	public static MappedFile openReadOnly(string path) {
+	public static MappedFile openRead(string path) {
 		return platformMapFile(path);
 	}
 

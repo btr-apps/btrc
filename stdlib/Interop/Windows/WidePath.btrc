@@ -9,35 +9,17 @@ const i64 PLAIN_PATH_LIMIT = 248;
 /// The path from the root that Windows understands by `path`, with `\` between the names. A device such as `NUL` is `\\.\NUL`.
 public string fullPath(string path) {
 	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
-	MemoryRange<u16> room = MemoryRange.allocate<u16>(PLAIN_PATH_LIMIT);
-	i64 needed = i64(GetFullPathNameW(wide, room, null));
-	if (needed > room.length) {
-		room = MemoryRange.allocate<u16>(needed);
-		GetFullPathNameW(wide, room, null);
-	}
-	return wideToUTF8(room);
+	return readWideText((room) => GetFullPathNameW(wide, room, null));
 }
 
 /// The folder of the programs that belong to Windows.
 public string systemDirectory() {
-	MemoryRange<u16> room = MemoryRange.allocate<u16>(PLAIN_PATH_LIMIT);
-	i64 needed = i64(GetSystemDirectoryW(room));
-	if (needed > room.length) {
-		room = MemoryRange.allocate<u16>(needed);
-		GetSystemDirectoryW(room);
-	}
-	return wideToUTF8(room);
+	return readWideText((room) => GetSystemDirectoryW(room));
 }
 
 /// The folder for temporary files, which `TMP`, `TEMP` or `USERPROFILE` names. It ends with `\`.
 public string temporaryDirectory() {
-	MemoryRange<u16> room = MemoryRange.allocate<u16>(PLAIN_PATH_LIMIT);
-	i64 needed = i64(GetTempPathW(room));
-	if (needed > room.length) {
-		room = MemoryRange.allocate<u16>(needed);
-		GetTempPathW(room);
-	}
-	return wideToUTF8(room);
+	return readWideText((room) => GetTempPathW(room));
 }
 
 /// `path` for a Windows call, with `\` between the names. A path that is too long for the plain form, also when only the current

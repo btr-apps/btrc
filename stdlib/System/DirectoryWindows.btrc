@@ -9,8 +9,6 @@ import Library.System.FolderBackend;
 import Library.System.Path;
 import Library.System.RawWinFs;
 
-const i64 WIN_CWD_INITIAL_CAP = 512;
-const i64 WIN_CWD_MAX_CAP = 32768;
 
 /// The entries of `path`, in the order of the file system. Without `followLink` a link to a folder isn't one.
 Vector<DirEntry> platformListDirectory(string path, bool followLink) {
@@ -39,20 +37,13 @@ void platformRemoveDirectory(string path) {
 }
 
 string platformCurrentDirectory() {
-	i64 cap = WIN_CWD_INITIAL_CAP;
-	while (cap <= WIN_CWD_MAX_CAP) {
-		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
-		u32 written = GetCurrentDirectoryW(buf);
-		if (written == 0) {
+	return readWideText((room) => {
+		u32 length = GetCurrentDirectoryW(room);
+		if (length == 0) {
 			throw PlatformError("GetCurrentDirectoryW", i32(GetLastError()));
 		}
-		if (i64(written) < cap) {
-			return wideToUTF8(buf.sliceTo(i64(written)));
-		}
-		i64 nextCap = i64(written) + 1;
-		cap = nextCap > cap ? nextCap : cap * 2;
-	}
-	throw PlatformError("GetCurrentDirectoryW", kind = ErrorKind.InvalidPath, detail = "current directory path exceeds limit");
+		return length;
+	});
 }
 
 string platformTempDirectory() {
@@ -78,6 +69,3 @@ i64 platformFreeBytes(string path) {
 	}
 }
 
-i32 platformDirCurrentPid() {
-	return i32(processId());
-}

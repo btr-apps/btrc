@@ -155,7 +155,7 @@ import Library.ML.{GGUF, Tensor};
 import Library.System.MappedFile;
 
 void main() {
-	MappedFile map = MappedFile.openReadOnly("PATH");
+	MappedFile map = MappedFile.openRead("PATH");
 	try {
 		GGUFFile file = GGUFCodec.decodeMapped(map);
 		GGUFValue? tokens = file.metadataValue("tokenizer.ggml.tokens");
@@ -184,7 +184,7 @@ import Library.ML.{GGUF, Tensor};
 import Library.System.MappedFile;
 
 void main() {
-	MappedFile map = MappedFile.openReadOnly("PATH");
+	MappedFile map = MappedFile.openRead("PATH");
 	try {
 		Tensor w = GGUFCodec.decodeMapped(map).tensorF32("w");
 		Console.print(f"{w.shape[0]}x{w.shape[1]}: {w.at2D(0, 0)} {w.at2D(0, 31)} {w.at2D(1, 1)} {w.at2D(1, 16)}");
@@ -401,7 +401,7 @@ void show(SafetensorsFile file) {
 
 void main() {
 	show(SafetensorsCodec.decode(File.readBytes("PATH")));
-	MappedFile map = MappedFile.openReadOnly("PATH");
+	MappedFile map = MappedFile.openRead("PATH");
 	try { show(SafetensorsCodec.decodeMapped(map)); } finally { map.close(); }
 }
 """.replace("PATH", str(path)))

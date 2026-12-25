@@ -8,6 +8,8 @@ import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 
 const u8 SURROGATE_FIRST_BYTE = 0xED;
+/// What `readWideText` tries first, enough for nearly every path.
+const i64 WIDE_TEXT_ROOM = 512;
 
 /// Whether the three bytes of half a surrogate pair are at `offset`.
 @inline bool isSurrogateHalf(string text, i64 offset) {
@@ -48,6 +50,19 @@ public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 	}
 	units.push(0);
 	return units.memoryRange();
+}
+
+/// The text that a Windows call writes into a buffer. `write` makes the call and returns its result: the length of the text, or a
+/// larger number than fits, and then it gets a larger buffer. What 0 means is up to `write`: it asks `GetLastError` itself, before
+/// anything else does.
+public string readWideText(Function<u32(MemoryRange<u16>)> write) {
+	MemoryRange<u16> room = MemoryRange.allocate<u16>(WIDE_TEXT_ROOM);
+	i64 length = i64(write(room));
+	while (length >= room.length) {
+		room = MemoryRange.allocate<u16>(Math.max(length + 1, room.length * 2));
+		length = i64(write(room));
+	}
+	return wideToUTF8(room.sliceTo(length));
 }
 
 /// The text of `wide` up to its first NUL, or all of it.

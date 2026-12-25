@@ -42,7 +42,7 @@ import ProcessTool.RawSignal;
 
 /// Reads a byte of each page of the file through a mapping, which then goes away with its memory.
 i64 readMapped(string path) {
-	MappedFile mapped = MappedFile.openReadOnly(path);
+	MappedFile mapped = MappedFile.openRead(path);
 	try {
 		i64 sum = 0;
 		for (i64 at = 0; at < mapped.length; at += 4096) {
@@ -262,7 +262,7 @@ void run(string command, string a, string b) {
 	} else if (command == "copy") {
 		Console.print(File.copy(a, b));
 	} else if (command == "map") {
-		MappedFile.openReadOnly(a).close();
+		MappedFile.openRead(a).close();
 	} else if (command == "remove") {
 		File.remove(a);
 	} else if (command == "openRead") {

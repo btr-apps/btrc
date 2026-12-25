@@ -34,7 +34,7 @@ class Change {
 		Map<string, TOMLValue> wants = Map<string, TOMLValue>();
 		string theirs = "";
 		if (isFolder) {
-			wants["path"] = TOMLValue.Text(Path.relativeTo(File.realPath(place), self.package).replace(Env.platform().pathSep, "/"));
+			wants["path"] = TOMLValue.Text(Path.relativeTo(File.realPath(place), self.package).replace(PlatformInfo.current().pathSep, "/"));
 			theirs = File.readText(Path.join(place, MANIFEST));
 		} else {
 			string chosen = version.isEmpty ? newest(self.git, place, place) : version;

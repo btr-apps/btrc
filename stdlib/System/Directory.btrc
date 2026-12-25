@@ -5,6 +5,7 @@ import Library.System.DirectoryBackend;
 import Library.System.File;
 import Library.System.FolderBackend;
 import Library.System.Path;
+import Library.System.Process;
 
 const i64 TEMP_DIR_MAX_ATTEMPTS = 128;
 
@@ -200,7 +201,7 @@ public class Directory {
 	/// Creates a unique private (`0o700`) temporary directory inside `Directory.tempDir()` and returns its path.
 	public static string makeTempDir(string prefix = "btrc_") {
 		string base = Directory.tempDir();
-		i32 pid = platformDirCurrentPid();
+		i32 pid = Process.pid();
 		i64 stamp = Clock.monotonicNanos();
 		for (i64 attempt = 0; attempt < TEMP_DIR_MAX_ATTEMPTS; attempt += 1) {
 			string path = Path.join(base, f"{prefix}{pid}_{stamp}_{attempt}");
