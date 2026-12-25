@@ -23,6 +23,7 @@ public class RPCDecoder {
 	private i64? length = null;
 	private bool isInHeader = false;
 	private i64 headerBytes = 0;
+	private i64 blankLines = 0;
 	/// Whether the last message had a header. Its answer then has one too.
 	public bool hasHeader { get; private set; } = false;
 	/// Whether the stream has ended.
@@ -66,31 +67,41 @@ public class RPCDecoder {
 			while (start < line.length && ASCII.isSpace(line[start])) {
 				start += 1;
 			}
-			if (self.isInHeader && start == line.length) {
+			bool isEmptyLine = line.length == 0 || (line.length == 1 && line[0] == '\r');
+			if (self.isInHeader && isEmptyLine) {
 				if (length == null) {
 					throw FormatError("a message has no Content-Length header");
 				}
 				self.isInHeader = false;
+				self.blankLines = 0;
+			} else if (self.isInHeader) {
+				self.takeField(UTF8.decodeLossy(line).trim(), line.length + 1);
 			} else if (start < line.length) {
-				if (!self.isInHeader && (line[start] == '{' || line[start] == '[')) {
+				self.blankLines = 0;
+				if (line[start] == '{' || line[start] == '[') {
 					self.hasHeader = false;
 					return string.fromBytes(line.sliceFrom(start)).trim();
 				}
-				self.takeField(UTF8.decodeLossy(line).trim());
+				self.takeField(UTF8.decodeLossy(line).trim(), line.length + 1);
+			} else {
+				self.blankLines += 1;
+				if (self.blankLines > RPC_MAX_HEADER_BYTES) {
+					throw FormatError("too many consecutive blank lines in RPC stream");
+				}
 			}
 		}
 		return null;
 	}
 
 	/// A line of a header.
-	private void takeField(string field) {
+	private void takeField(string field, i64 rawBytes) {
 		if (!self.isInHeader) {
 			self.isInHeader = true;
 			self.hasHeader = true;
 			self.headerBytes = 0;
 		}
 		i64 colon = field.indexOf(":");
-		self.headerBytes += field.length;
+		self.headerBytes += rawBytes;
 		if (colon < 1 || self.headerBytes > RPC_MAX_HEADER_BYTES) {
 			throw FormatError(colon < 1 ? "a line of a message's header has no ':'" : "the header of a message is too long");
 		}
@@ -158,6 +169,9 @@ public class RPCReader {
 
 	/// The message as it goes into a stream: with a header, or as a line.
 	public static string framed(string message, bool hasHeader) {
+		if (!hasHeader && (message.contains("\n") || message.contains("\r"))) {
+			throw InvalidArgumentError("line-framed RPC message cannot contain CR or LF");
+		}
 		return hasHeader ? f"Content-Length: {message.length}\r\n\r\n{message}" : f"{message}\n";
 	}
 

@@ -56,10 +56,6 @@ os = ["linux"]
 modules = ["ALSABackend.btrc", "LinuxChannels.btrc", "LinuxPriorities.btrc", "PipeWireBackend.btrc", "PipeWireGraph.btrc", "PipeWirePod.btrc", "PipeWireStream.btrc"]
 
 [[platform.modules]]
-os = ["linux", "android"]
-modules = ["LinuxAudioClock.btrc"]
-
-[[platform.modules]]
 os = ["windows"]
 modules = ["WasapiBackend.btrc", "WasapiDevices.btrc", "WasapiFormat.btrc"]
 

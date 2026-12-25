@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import glob
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -808,9 +809,13 @@ class GpuLinuxLiveTests(unittest.TestCase):
         self.assertRegex(proc.stdout, r"^llvmpipe .* runs on the CPU: true, in its memory: true\n$")
 
 
+# Whether programs for Windows run on Windows itself: here, or in the guest that a `wine` first on PATH stands for.
+REAL_WINDOWS = sys.platform == "win32" or bool(os.environ.get("BTRC_WINDOWS_LIVE"))
+
+
 def find_wine() -> Path | None:
     """Wine with its own Direct3D 12, which runs Windows programs on Linux."""
-    for hit in ["/usr/bin/wine", *sorted(glob.glob("/nix/store/*-wine-wow64-*/bin/wine"), reverse=True)]:
+    for hit in [shutil.which("wine") or "/usr/bin/wine", *sorted(glob.glob("/nix/store/*-wine-wow64-*/bin/wine"), reverse=True)]:
         if Path(hit).is_file():
             return Path(hit)
     return None
