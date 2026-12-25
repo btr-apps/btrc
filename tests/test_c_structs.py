@@ -1,0 +1,230 @@
+"""C structs that a binding makes from the header: values, classes with C's memory, views of what C lends, and the facts
+that a manifest adds because no header says them."""
+
+from __future__ import annotations
+
+from test_interop_safety import Interop
+
+PLAIN = """
+#include <stdbool.h>
+#include <stdint.h>
+typedef enum { RED = 1, BLUE = 2 } Color;
+typedef float Length;
+typedef struct Pair { double x; Length y; } Pair;
+struct mark { uint8_t kind; Pair at; Color color; bool on; Length sides[3]; int64_t type; };
+static inline Pair pair_add(Pair a, Pair b) { return (Pair){ a.x + b.x, a.y + b.y }; }
+static inline void mark_make(struct mark *out, int kind) {
+	*out = (struct mark){ (uint8_t)kind, { 1.5, 2.5f }, BLUE, true, { 1, 2, 3 }, -7 };
+}
+static inline double mark_sum(const struct mark *m) {
+	return m->kind + m->at.x + m->at.y + m->sides[2] + (double)m->type;
+}
+static inline struct mark mark_moved(struct mark m, double by) { m.at.x += by; return m; }
+"""
+
+LINKED = """
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef enum LkStructureType { LK_STRUCTURE_TYPE_OPEN_INFO = 7, LK_STRUCTURE_TYPE_EXTRA = 9 } LkStructureType;
+typedef struct LkPoint { float x, y; } LkPoint;
+typedef struct LkCode { size_t codeSize; const uint32_t *pWords; } LkCode;
+typedef union LkColor { float f[4]; uint32_t u[4]; } LkColor;
+typedef struct LkClear { LkColor color; uint32_t tag; } LkClear;
+typedef struct LkExtra { LkStructureType kind; const void *pNext; int32_t more; } LkExtra;
+typedef struct LkOpenInfo {
+	LkStructureType kind;
+	const void *pNext;
+	uint32_t byteSize;
+	const char *pName;
+	uint32_t pointCount;
+	const LkPoint *pPoints;
+	uint32_t nameCount;
+	const char *const *ppNames;
+	LkCode code;
+	LkClear clears[2];
+	union { int32_t whole; float part; };
+} LkOpenInfo;
+static inline int32_t lk_open(const LkOpenInfo *info, const void *pAllocator, float *sum) {
+	*sum = 0;
+	for (uint32_t i = 0; i < info->pointCount; i++) *sum += info->pPoints[i].x * info->pPoints[i].y;
+	const LkExtra *extra = info->pNext;
+	return (int32_t)(info->kind * 1000 + (info->byteSize == sizeof *info) * 100
+		+ (extra ? extra->kind * 10 + extra->more : 0)
+		+ (int32_t)strlen(info->pName) + (int32_t)strlen(info->ppNames[info->nameCount - 1])) + (pAllocator != 0);
+}
+static inline int32_t lk_total(const LkOpenInfo *infos, uint32_t infoCount) {
+	int32_t all = 0;
+	for (uint32_t i = 0; i < infoCount; i++)
+		all += (int32_t)infos[i].code.codeSize + infos[i].whole + (int32_t)infos[i].clears[1].color.f[2]
+			+ (int32_t)(infos[i].code.pWords ? infos[i].code.pWords[1] : 0);
+	return all;
+}
+static inline int32_t lk_many(uint32_t pointCount, const LkPoint *pPoints) {
+	float all = 0;
+	for (uint32_t i = 0; i < pointCount; i++) all += pPoints[i].x;
+	return (int32_t)all;
+}
+"""
+LINKED_MANIFEST = """symbols = ["lk_open", "lk_total", "lk_many", "LkExtra"]
+[native.bindings.fields]
+kind = "own name"
+pNext = "any"
+"lk_total.infos" = "count:infoCount"
+"p*s" = "count:*Count"
+"pp*s" = "count:*Count"
+pAllocator = "null"
+byteSize = "size"
+"LkCode.pWords" = "bytes:codeSize"
+[native.bindings.overrides]
+lk_open = { parameters = { sum = "out" }, status = "none" }
+lk_total = { status = "none" }
+lk_many = { status = "none" }
+"""
+
+LENT = """
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+struct ld_chunk { uint32_t offset, size; };
+struct ld_data { uint32_t maxsize; void *data; struct ld_chunk *chunk; };
+struct ld_buffer { uint32_t n_datas; struct ld_data *datas; const char *name; };
+struct ld_info { int32_t family; const char *name; struct ld_info *next; };
+typedef int32_t (*LdRender)(void *context, uint32_t *flags, const struct ld_buffer *buffer, uint32_t frames);
+static float samples[2][2] = { { 1, 2 }, { 5, 6 } };
+static struct ld_chunk chunks[2] = { { 0, 0 }, { 4, 8 } };
+static struct ld_data datas[2] = { { 8, samples[0], &chunks[0] }, { 8, samples[1], NULL } };
+static struct ld_buffer buffer = { 2, datas, "first" };
+static struct ld_info second = { 6, NULL, NULL }, one = { 4, "one", &second };
+static inline struct ld_buffer *ld_take(int32_t wanted) { return wanted ? &buffer : NULL; }
+static inline int32_t ld_give(struct ld_buffer *given) { return given == &buffer ? (int32_t)chunks[0].size : -1; }
+static inline int32_t ld_run(LdRender render, void *context) {
+	uint32_t flags = 3;
+	return render(context, &flags, &buffer, 2) + (int32_t)flags;
+}
+static inline int32_t ld_find(const struct ld_info *hints, const struct ld_info **found) {
+	*found = hints && hints->family == 9 ? NULL : &one;
+	return 0;
+}
+"""
+LENT_MANIFEST = """symbols = ["ld_take", "ld_give", "ld_find", "ld_info"]
+[native.bindings.fields]
+"ld_buffer.datas" = "count:n_datas"
+"ld_data.data" = "bytes:maxsize"
+[native.bindings.overrides]
+ld_take = { realtime = true }
+ld_give = { status = "none", realtime = true }
+ld_find = { status = "none", parameters = { hints = "nullable", found = "out" } }
+[[native.bindings.callbacks]]
+name = "LdRenderer"
+sig-type = "LdRender"
+realtime = true
+calls = [{ name = "run", symbol = "ld_run", fn = "render", ctx = "context" }]
+"""
+
+PLACES = """
+#include <stdint.h>
+typedef struct Node Node;
+struct Node { int32_t number; };
+static struct Node only = { 5 };
+struct base { uint16_t family; char room[14]; };
+struct address { int16_t family; uint16_t port; union { uint8_t hidden[4]; uint32_t whole; } where; uint16_t name[3]; };
+struct holder { void *owner; void *made; };
+static inline Node *node_open(void) { return &only; }
+static inline int32_t address_read(const struct base *at) {
+	const struct address *a = (const struct address *)at;
+	return a->family * 1000 + a->where.hidden[3] * 10 + a->name[1];
+}
+static inline int32_t hold(struct holder *held) {
+	int32_t given = held->owner == &only;
+	held->made = &only;
+	return given;
+}
+"""
+
+
+class StructsOfAHeader(Interop):
+    def test_a_struct_of_numbers_is_a_value(self):
+        self.prints(
+            ["4 2.5", "200 1.5 2.5 3 true -7 sum 200", "6.5 1.5 0"],
+            'symbols = ["pair_add", "mark_make", "mark_sum", "mark_moved"]\n[native.bindings.overrides]\n'
+            'mark_make = { parameters = { out = "out" } }\n', PLAIN,
+            'void main() {\n\tPair sum = pair_add(Pair(1.0, 2.0), Pair(3.0, 0.5));\n'
+            '\tConsole.print(f"{sum.x} {sum.y}");\n\tmark made = mark_make(200);\n'
+            '\tConsole.print(f"{made.kind} {made.at.x} {made.at.y} {made.sides[2]} {made.on} '
+            '{made.type} sum {mark_sum(made)}");\n'
+            '\tConsole.print(f"{mark_moved(made, 5.0).at.x} {made.at.x} {mark().type}");\n}\n')
+
+    def test_a_struct_with_pointers_keeps_what_they_go_to(self):
+        self.prints(
+            ["2 2 true", "7202 14", "too many", "24", "10", "4"], LINKED_MANIFEST, LINKED,
+            "MemoryRange<LkPoint> points(f32 first, f32 second) {\n"
+            "\tMemoryRange<LkPoint> made = MemoryRange.allocate<LkPoint>(2);\n\tmade[0] = LkPoint(first, 2.0);\n"
+            "\tmade[1] = LkPoint(second, 4.0);\n\treturn made;\n}\n\n"
+            'void main() {\n\tLkOpenInfo info = LkOpenInfo();\n\tinfo.pName = "four";\n'
+            '\tinfo.ppNames = ["a", "abc"];\n'
+            "\tinfo.pPoints = points(1.0, 3.0);\n\tLkExtra extra = LkExtra();\n\textra.more = 5;\n"
+            "\tinfo.pNext = extra;\n"
+            '\tConsole.print(f"{info.pointCount} {info.nameCount} {info.pName == "four"}");\n'
+            '\tvar (code, sum) = lk_open(info);\n\tConsole.print(f"{code} {i32(sum)}");\n'
+            "\ttry {\n\t\tinfo.pointCount = 3;\n\t} catch (PlatformError error) {\n"
+            '\t\tConsole.print("too many");\n\t}\n'
+            "\tLkOpenInfo many = LkOpenInfo(2);\n\tmany[0].whole = 10;\n"
+            "\tmany[1].clears[1].color.f = [f32(0.0), 0.0, 2.0, 0.0];\n"
+            "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n\tmany[1].code.pWords = words;\n"
+            '\tConsole.print(f"{lk_total(many)}");\n\tmany.length = 1;\n\tConsole.print(f"{lk_total(many)}");\n'
+            '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
+
+    def test_a_struct_that_c_lends_is_a_view(self):
+        self.prints(
+            ["true", "first 2 8 true", "4", "28", "4 one", "6 none", "true"], LENT_MANIFEST, LENT,
+            "@realtime @noThrow @send void write(ld_bufferView buffer) {\n\tld_dataView? lent = buffer.datas;\n"
+            "\tif (lent == null) {\n\t\treturn;\n\t}\n\tld_dataView data = lent;\n\ti64 count = data.length;\n"
+            "\tfor (i64 i = 0; i < count; i += 1) {\n\t\tdata[i].data.writeF32At(4, 9.0);\n"
+            "\t\tld_chunkView? chunk = data[i].chunk;\n\t\tif (chunk != null) {\n\t\t\tld_chunkView into = chunk;\n"
+            "\t\t\tinto.size = 4;\n\t\t}\n\t}\n}\n\n"
+            "@realtime @noThrow @send i32 render(ForeignWriteView flags, ld_bufferView? given, u32 frames) {\n"
+            "\tflags.writeU32At(0, 10);\n\tif (given == null) {\n\t\treturn -1;\n\t}\n"
+            "\tld_dataView? lent = given.datas;\n\tif (lent == null) {\n\t\treturn -1;\n\t}\n"
+            "\tld_dataView data = lent;\n\tf32 sum = 0.0;\n\tfor (i64 i = 0; i < data.length; i += 1) {\n"
+            "\t\tsum += data[i].data.readF32At(i64(frames - 1) * 4);\n\t}\n\treturn i32(sum);\n}\n\n"
+            'void main() {\n\tConsole.print(f"{ld_take(0) == null}");\n\tld_bufferView? buffer = ld_take(1);\n'
+            "\tif (buffer != null) {\n\t\tld_dataView? data = buffer.datas;\n\t\tif (data != null) {\n"
+            '\t\t\tConsole.print(f"{buffer.name || "none"} {buffer.n_datas} {data[1].data.length()} '
+            '{data[1].chunk == null}");\n\t\t}\n\t\twrite(buffer);\n\t\tConsole.print(f"{ld_give(buffer)}");\n\t}\n'
+            "\tLdRenderer renderer = LdRenderer(render);\n\ttry {\n"
+            '\t\tConsole.print(f"{run(renderer)}");\n\t} finally {\n\t\trenderer.close();\n\t}\n'
+            "\tvar (_, found) = ld_find(null);\n\tld_infoView? each = found;\n"
+            '\t@proven("the list has an end") while (each != null) {\n'
+            '\t\tConsole.print(f"{each.family} {each.name || "none"}");\n\t\teach = each.next;\n\t}\n'
+            "\tld_info hints = ld_info();\n\thints.family = 9;\n\tvar (_, none) = ld_find(hints.view);\n"
+            '\tConsole.print(f"{none == null}");\n}\n')
+
+    def test_what_a_manifest_adds_to_a_field(self):
+        """`memory` gives a field in place, `handle` the object that a `void *` goes to, and a function that takes one
+        struct can take another that begins the same way."""
+        self.prints(
+            ["7042", "4 3 16", "1 true true"],
+            'symbols = ["node_open", "address_read", "hold"]\n[native.bindings.resources]\n'
+            'NodeHandle = { types = ["Node *"], ownership = "borrowed" }\n[native.bindings.fields]\n'
+            '"address.where" = "memory"\n"address.name" = "memory"\n"holder.*" = "handle:NodeHandle"\n'
+            '[native.bindings.overrides]\naddress_read = { status = "none", parameters = { at = "handle:address" } }\n'
+            'hold = { status = "none" }\n', PLACES,
+            "void main() {\n\taddress at = address();\n\tat.family = 7;\n\tat.where[3] = 4;\n\tat.name[1] = 2;\n"
+            '\tConsole.print(f"{address_read(at)}");\n'
+            '\tConsole.print(f"{at.where.length} {at.name.length} {address.byteSize()}");\n'
+            "\tholder held = holder();\n\theld.owner = node_open();\n\tbool before = held.made == null;\n"
+            '\ti32 given = hold(held);\n\tConsole.print(f"{given} {before} {held.made != null}");\n}\n')
+
+    def test_a_struct_that_btrc_lays_out_in_another_way_is_refused(self):
+        self.refuses(
+            "btrc gives Tight another size than C", 'symbols = ["tight_sum"]\n',
+            "#include <stdint.h>\n#pragma pack(push, 1)\ntypedef struct { uint8_t a; uint32_t b; } Tight;\n"
+            "#pragma pack(pop)\nstatic inline int tight_sum(Tight t) { return (int)(t.a + t.b); }\n",
+            'void main() {\n\tConsole.print(f"{tight_sum(Tight(1, 2))}");\n}\n')
+
+    def test_a_fact_that_fits_no_field_is_an_error(self):
+        for message, fact in (("no field or parameter is named 'Pair.z'", '"Pair.z" = "memory"'),
+                              ("'Pair.x' names 'much', which 'Pair' doesn't have", '"Pair.x" = "count:much"')):
+            with self.subTest(fact=fact):
+                self.refuses(message, f'symbols = ["pair_add"]\n[native.bindings.fields]\n{fact}\n', PLAIN)
