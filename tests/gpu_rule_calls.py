@@ -204,9 +204,9 @@ void columns(Canvas c, GPURenderPipeline pipe, GPUBuffer left, GPUBuffer right, 
 	Console.print(f"scissor over three edges: {picture(c.color)}");
 }
 
-void ownBuffers(Canvas c, Kernels k) {
-	GPURenderPipeline own = c.dev.createRenderPipeline(RenderPipelineDesc(k.placed, k.tinted, label = "own")); try {
-	GPURenderPipeline mixed = mixedPipeline(c.dev, k.placed, k.mixed); try {
+void ownBuffers(Canvas c, ShaderModule placed, ShaderModule tinted, ShaderModule colors) {
+	GPURenderPipeline own = c.dev.createRenderPipeline(RenderPipelineDesc(placed, tinted, label = "own")); try {
+	GPURenderPipeline mixed = mixedPipeline(c.dev, placed, colors); try {
 	GPUBuffer left = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
 	GPUBuffer right = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
 	GPUBuffer shade = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
@@ -399,13 +399,14 @@ void wrongFrames(GPUDevice dev, GPUDevice other) {
 	});
 }
 
-void runCalls(GPUDevice dev, GPUDevice other, Kernels k) {
+/// In SPIR-V the shaders that take uniform buffers have different declarations from those that take push constants.
+void runCalls(GPUDevice dev, GPUDevice other, Kernels k, ShaderModule? uniformPlaced = null, ShaderModule? uniformTinted = null) {
 	Canvas c = Canvas(dev); try {
 		wrongDescriptions(dev);
 		wrongPipelines(dev, k);
 		changedLists(dev);
 		shortConstants(c, k);
-		ownBuffers(c, k);
+		ownBuffers(c, uniformPlaced || k.placed, uniformTinted || k.tinted, k.mixed);
 		GPURenderPipeline pipe = pulledPipeline(dev, k, GPUTopology.TriangleList, 1); try {
 			wrongRasterState(c, pipe);
 			promisedCommands(c, pipe, dev.features);

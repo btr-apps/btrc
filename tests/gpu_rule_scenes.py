@@ -891,7 +891,7 @@ Shaded main(uint id : SV_VertexID, uint copy : SV_InstanceID) {
 }"""),
     "shaded": ("ps_5_0", "float4 main(float shade : SHADE) : SV_Target { return float4(shade, 0, 0, 0.6); }"),
     "placed": ("vs_5_0", """
-#ifdef VULKAN
+#if defined(VULKAN) && !defined(UNIFORM_BUFFERS)
 [[vk::push_constant]] cbuffer Place { float column; };
 #else
 cbuffer Place : register(b0) { float column; };
@@ -901,7 +901,7 @@ float4 main(uint id : SV_VertexID) : SV_Position {
     return float4((x + column) / 4 - 1, id == 2 || id == 3 || id == 5 ? 1 : -1, 0.5, 1);
 }"""),
     "tinted": ("ps_5_0", """
-#ifdef VULKAN
+#if defined(VULKAN) && !defined(UNIFORM_BUFFERS)
 [[vk::push_constant]] cbuffer Tint { float shade; };
 #else
 cbuffer Tint : register(b0) { float shade; };
