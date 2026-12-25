@@ -769,8 +769,7 @@ class GpuTargets(unittest.TestCase):
                     self.assertEqual(found["vs"]["resources"], [(2, 1, 0, 0)])  # the draw's first vertex and instance
                     self.assertEqual([each.name for each in found["ps"]["inputs"]], ["SV_Position"])
 
-        # 4. Round-4/5 regressions: helpers returning scalar & matrix gpuBuffers on spirv/dxil,
-        # hoisted `?:` in module const rejected truthfully on wgsl, and empty-code dependency/prelude errors.
+        # Helpers return scalar and matrix buffers in SPIR-V and DXIL.
         pass_buf = (
             "ReadBuffer<f32> passBuf(ReadBuffer<f32> b) { return b; }\n"
             "ReadBuffer<f32x4x4> passMat(ReadBuffer<f32x4x4> m) { return m; }\n"
@@ -793,17 +792,6 @@ class GpuTargets(unittest.TestCase):
                 else:
                     [info] = verify_dxil_files(r_pb.outputs).values()
                     self.assertLessEqual({4, 32, 64}, info["multiplied"])
-        hoist_const = (
-            "const f32 A = 1.0;\nconst f32 X = A > 0.0 ? 2.0 : 3.0;\n"
-            "@gpu(compute) public void k(ReadWriteBuffer<f32> dst) { dst[GPU.globalId().x] = X; }\n"
-        )
-        hc_p, hc_s = self.make_pkg({"Kernels.btrc": hoist_const})
-        r_hc_wgsl = build(hc_p, hc_s, target="wgsl")
-        self.assertEqual(len(r_hc_wgsl.diagnostics), 1)
-        self.assertIn("error E0143: target 'wgsl'", r_hc_wgsl.diagnostics[0])
-        for tgt in ("metal", "ptx", "spirv", "dxil"):
-            with self.subTest(hoist_const=tgt):
-                self.assertEqual(build(hc_p, hc_s, target=tgt).diagnostics, [])
         # Broken non-prelude dependency (empty-code signature propagation) reports E0102 on dxil, NOT E0900.
         bdep = root / "BadDep"
         bdep.mkdir()
@@ -835,6 +823,18 @@ class GpuTargets(unittest.TestCase):
             r_bp = build(bp2, bs2, target="metal")
             self.assertEqual(r_bp.outputs, ())
             self.assertTrue(any("error E0102" in d for d in r_bp.diagnostics), r_bp.diagnostics)
+
+    def test_a_constant_cannot_lose_the_statements_it_needs(self):
+        source = ("const f32 A = 1.0;\nconst f32 X = A > 0.0 ? 2.0 : 3.0;\n"
+                  "@gpu(compute) public void k(ReadWriteBuffer<f32> dst) { dst[GPU.globalId().x] = X; }\n")
+        package, store = self.make_pkg({"Kernels.btrc": source})
+        errors = build(package, store, target="wgsl").diagnostics
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("Kernels.btrc:2:", errors[0])
+        self.assertIn("error E0143: target 'wgsl'", errors[0])
+        for target in ("metal", "ptx", "spirv", "dxil"):
+            with self.subTest(target=target):
+                self.assertEqual(build(package, store, target=target).diagnostics, [])
 
     def test_gpu_structs_zero_copy_layout_parity_and_write_buffer(self):
         src = (
