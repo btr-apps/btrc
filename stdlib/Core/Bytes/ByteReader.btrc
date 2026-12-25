@@ -23,7 +23,6 @@ import Library.Core.String;
 public class ByteReader {
 	private MemoryRange<u8> data;
 	private string tooShort;
-	private i64 at = 0;
 
 	/// Begins with the first byte of `data`. A read past the end is a `FormatError(tooShort)`.
 	public ByteReader(MemoryRange<u8> data, string tooShort = "unexpected end of binary input") {
@@ -32,23 +31,23 @@ public class ByteReader {
 	}
 
 	/// How many bytes come before the next one that is read.
-	@inline @realtime @range(min = 0) public i64 position { get => self.at; }
+	@realtime @range(min = 0) public i64 position { get; private set; } = 0;
 
 	/// How many bytes there are, read or not.
 	@inline @realtime @range(min = 0) public i64 length { get => self.data.length; }
 
 	/// How many bytes are still to be read.
-	@inline @realtime @range(min = 0) public i64 remaining { get => self.data.length - self.at; }
+	@inline @realtime @range(min = 0) public i64 remaining { get => self.data.length - self.position; }
 
 	/// Whether every byte has been read.
-	@inline @realtime public bool isEOF { get => self.at >= self.data.length; }
+	@inline @realtime public bool isEOF { get => self.position >= self.data.length; }
 
 	/// Goes on at `offset`, counted from the first byte.
 	public void seek(i64 offset) {
 		if (offset < 0 || offset > self.data.length) {
 			throw IndexError(offset, self.data.length);
 		}
-		self.at = offset;
+		self.position = offset;
 	}
 
 	/// Passes over `count` bytes.
@@ -58,11 +57,11 @@ public class ByteReader {
 
 	/// Passes over `count` bytes, and returns where they begin.
 	@inline private i64 pass(i64 count) {
-		i64 start = self.at;
+		i64 start = self.position;
 		if (count < 0 || count > self.data.length - start) {
 			return self.refuse();
 		}
-		self.at = start + count;
+		self.position = start + count;
 		return start;
 	}
 

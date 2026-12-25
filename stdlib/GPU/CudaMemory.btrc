@@ -167,12 +167,6 @@ struct CudaRetired {
 	u64 memory;
 	CUmodule? code;
 
-	CudaRetired(i64 mark, u64 memory, CUmodule? code) {
-		self.mark = mark;
-		self.memory = memory;
-		self.code = code;
-	}
-
 	void release() {
 		CUmodule? code = self.code;
 		if (code != null) {

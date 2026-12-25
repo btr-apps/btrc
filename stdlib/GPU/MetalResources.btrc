@@ -217,12 +217,6 @@ struct MetalDrawFacts {
 	const u64 firstReads;
 	const u64 pixelReads;
 	const u64 primitive;
-
-	@inline @noThrow MetalDrawFacts(u64 firstReads, u64 pixelReads, u64 primitive) {
-		self.firstReads = firstReads;
-		self.pixelReads = pixelReads;
-		self.primitive = primitive;
-	}
 }
 
 /// A render pipeline, and what Metal wants to be told apart from it.
@@ -249,11 +243,6 @@ struct MetalRenderPipelineEntry {
 struct MetalKernelFacts {
 	const u64 reads;
 	const MtlSize workgroup;
-
-	@inline @noThrow MetalKernelFacts(u64 reads, MtlSize workgroup) {
-		self.reads = reads;
-		self.workgroup = workgroup;
-	}
 }
 
 /// A compute pipeline.

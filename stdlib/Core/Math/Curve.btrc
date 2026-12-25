@@ -40,13 +40,7 @@ Smooth = 4 }
 public struct CurvePoint {
 	public const f64 x;
 	public const f64 y;
-	public const CurveShape shape;
-
-	@noThrow @realtime public CurvePoint(f64 x, f64 y, CurveShape shape = CurveShape.Linear) {
-		self.x = x;
-		self.y = y;
-		self.shape = shape;
-	}
+	public const CurveShape shape = CurveShape.Linear;
 }
 
 /// A point, and the curve from there to the next one: y = a + b·t + c·t² + d·t³, where t goes from 0 to 1. After the last
