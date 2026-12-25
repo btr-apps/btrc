@@ -15,8 +15,8 @@ from .bind_const import classify_const
 from .bind_eval import parse_const_int
 from .bind_memory import resolve_lengths
 from .bind_rules import pascal_handle
-from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
-                          HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
+from .conventions import (BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
+                          HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
 
 WRAPPER_LOCALS = frozenset({"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf",
                             "str_out_tmp", "err_code", "raw_s", "raw_c", "recv_obj", "cmd_sel", "e_prep"})
@@ -37,14 +37,11 @@ class Classifier:
         self.byte_types = byte_types or frozenset({self._mp("rawByte")})
         self.signed_types = signed_types or frozenset({self._mp("rawI32"), self._mp("rawI64")})
         self.int_types = int_types or (self.byte_types | self.signed_types)
-        self.handles, self._handle_raw, raw_ptr = {}, {}, self._mp("rawPtr")
+        self.handles = {}
         self.valid_views = (dict(valid_views) if valid_views is not None
                             else {surface.part("cb", "readViewName"): "ro", surface.part("cb", "writeViewName"): "rw"})
         self.callbacks, self.used_views = callbacks, set()
-        self._rx_handles = [(re.compile(h["pattern"]), h, h.get("catchAll", "").startswith("t"),
-                             h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr),
-                             bool(h.get("abiType") or h.get("_synthetic")), h.get("noTag", "").startswith("t"),
-                             h.get("recTag", "")) for h in conv.handles]
+        self._rx_handles = [(re.compile(h["pattern"]), h) for h in conv.handles]
         self._infallible = self._rule_words("infallible", "symbols", False)
         self._out_names = self._rule_words("out_name", "names", True)
         self._len_names = self._rule_words("buffer_pair", "lenNames", True)
@@ -63,7 +60,8 @@ class Classifier:
         return br.format_c_abi(ref.raw, ref.c_tag, self.conv.first_token("const_tok"))
 
     def _has_handle(self, raw: str, inc: bool = True, c_tag: str = "") -> bool:
-        return any((inc or not e[2]) and self._handle_hit(e, raw, c_tag) for e in self._rx_handles)
+        return any((inc or not rule.get("catchAll", "").startswith("t")) and self._handle_hit(rx, rule, raw, c_tag)
+                   for rx, rule in self._rx_handles)
 
     def has_handle(self, ref: RawTypeRef) -> bool:
         return self._has_handle(ref.raw, c_tag=ref.c_tag)
@@ -102,31 +100,25 @@ class Classifier:
                           check=self._buf_elem_check(ref), paired_idx=lidx, orig_idx=orig_idx,
                           len_type=self._int_len_type(len_p), len_c_type=self._c_abi(len_p.type))
 
-    def _handle_hit(self, entry: tuple, raw: str, c_tag: str) -> bool:
-        rx, _, _, no_agg, rt, allow_agg, no_tag, rtag = entry
-        return bool(rx.match(raw) and (
-            (c_tag != self.conv.first_token("enum_kw") and (rtag == "*" or c_tag == rtag)) if rtag
-            else not br.is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, rt,
-                                           self._mp("rawPtr"), self._mp("rawVoid"), allow_agg, no_tag)))
+    def _handle_hit(self, rx: re.Pattern, rule: dict[str, str], raw: str, c_tag: str) -> bool:
+        return bool(rx.match(raw)) and bhand.spec_ok(rule, raw, c_tag, self.conv, self.unit, self.surf)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
         ct = self.conv.first_token("const_tok")
-        for entry in self._rx_handles:
-            if self._handle_hit(entry, raw, c_tag):
-                spec = entry[1]
+        for rx, spec in self._rx_handles:
+            if self._handle_hit(rx, spec, raw, c_tag):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if not (hname.isascii() and hname.isidentifier()) or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
-                sig = (("", "", hname) if spec.get("unify", "").startswith("t")
-                       else (br.norm_handle_key(raw, ct), c_tag, spec["pattern"]))
+                sig = bhand.signature(spec, hname, raw, c_tag, ct)
                 if (h := self.handles.get(hname)) is not None:
-                    if self._handle_raw[hname] != sig:
-                        raise self._err(f"handle '{hname}' collides for '{self._handle_raw[hname][0]}' and '{raw}'")
+                    if h.sig != sig:
+                        raise self._err(f"handle '{hname}' collides for '{h.sig[0]}' and '{raw}'")
                     return replace(h, out_retain=spec.get("outRetain", "").startswith("t"))
-                h = bhand.make_handle_spec(hname, spec, spec.get("cType", br.format_c_abi(raw, c_tag, ct)), self.unit,
-                                           self.surf, sig, self.used_views, raw)
-                self.handles[hname], self._handle_raw[hname] = h, sig
-                return h
+                self.handles[hname] = bhand.make_handle_spec(
+                    hname, spec, spec.get("cType", br.format_c_abi(raw, c_tag, ct)), self.unit, self.surf, sig,
+                    self.used_views, raw)
+                return self.handles[hname]
         return None
 
     def _int_len_type(self, p: RawParam) -> str:

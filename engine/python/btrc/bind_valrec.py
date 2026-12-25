@@ -95,11 +95,8 @@ def order_records(records: list[dict]) -> list[dict]:
     val_map = {r["name"]: r for r in records if r.get("by-value")}
     if not val_map:
         return list(records)
-    deps: dict[str, list[str]] = {}
-    for name, rec in val_map.items():
-        raw_f = rec.get("fields")
-        fields = raw_f if isinstance(raw_f, (list, tuple)) else ()
-        deps[name] = [f.get("type", "") for f in fields if isinstance(f, dict) and f.get("type", "") in val_map]
+    deps = {name: [f["type"] for f in rec.get("fields", ()) if f.get("type") in val_map]
+            for name, rec in val_map.items()}
     state, ordered_vals = {}, []
 
     def visit(name: str) -> None:
@@ -173,12 +170,11 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
     """Emits a by-value record declaration and field-mapping block via `@surface` templates."""
     name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
     raw_void, raw_bool, raw_fields = surf.part("module", "rawVoid"), surf.part("module", "rawBool"), rec.get("fields")
-    check_bind(not isinstance(raw_fields, (list, tuple)) or not raw_fields,
-               f"by-value record '{name}' requires a non-empty 'fields' list")
+    check_bind(not raw_fields, f"by-value record '{name}' requires a non-empty 'fields' list")
     f_lines, m_lines, rep_fields, used_f, seen_c = [], [], [], set(), set()
     for f in raw_fields:
-        check_bind(not isinstance(f, dict) or not C_FIELD_RE.match(str(f.get("name", "")))
-                   or bool(set(f) - VALREC_FIELD_KEYS), f"by-value record '{name}' has invalid field entry")
+        check_bind(not C_FIELD_RE.match(f["name"]) or bool(set(f) - VALREC_FIELD_KEYS),
+                   f"by-value record '{name}' has invalid field entry")
         fname, bt = f["name"], f.get("type", "")
         check_bind(fname in seen_c, f"by-value record '{name}' duplicate C field '{fname}'")
         seen_c.add(fname)
