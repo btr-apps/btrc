@@ -18,6 +18,15 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # WGSL omits the statements that give the initializer its value.
+    def test_a_constant_cannot_lose_the_statements_it_needs(self):
+        workspace = Workspace(self)
+        workspace.write("Program.btrc", "const f32 X = true ? 2.0 : 3.0;\n"
+                        "@gpu(compute) public void k(WriteBuffer<f32> dst) { dst[0] = X; }\n")
+        errors = workspace.build(target="wgsl").diagnostics
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("error E0143: target 'wgsl'", errors[0])
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
