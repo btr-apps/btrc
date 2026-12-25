@@ -643,6 +643,38 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
+    def test_a_ducked_bus_plays_at_exactly_the_gain_that_it_reports(self):
+        lines = _run_audio("""import Library.Audio.DSP.AudioBusMixer;
+import Library.Core.Collections.Handle;
+
+void main() {
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> voice = mixer.createBus("Voice");
+	Handle<AudioBus> music = mixer.createBus("Music", null, -3.7);
+	mixer.addDuckingRule(voice, music, -12.0, 0.05, 5.0, 40.0);
+	AudioBusMixerPlayer player = mixer.takePlayer();
+	MemoryRange<f32> silence = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> ones = MemoryRange.allocate<f32>(64);
+	ones.fill(1.0);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	i64 exact = 0;
+	f32 lowest = 1.0;
+	for (i64 i = 0; i < 200; i += 1) {
+		// The voice is on the left alone, and the music on the right.
+		player.mixVoiceStereo(voice, i < 100 ? ones : silence, silence, 64);
+		player.mixVoiceStereo(music, silence, ones, 64);
+		player.processBlock(left, right, 64);
+		exact += right[0] == mixer.effectiveBusGain(music) ? 1 : 0;
+		lowest = Math.min(lowest, mixer.controls(music).duckMultiplier);
+	}
+	Console.print(f"{exact} {lowest < 0.26} {mixer.controls(music).duckMultiplier > 0.9}");
+	mixer.removeBus(music);
+	try { mixer.controls(music).isMuted = true; } catch (InvalidArgumentError e) { Console.print(e.message()); }
+}
+""")
+        self.assertEqual(lines, ["200 true true", "AudioBusMixer.controls: invalid or stale busHandle"])
+
     def test_wav_and_flac_codecs(self):
         lines = _run_audio("""import Library.Audio.FLACCodec;
 import Library.Audio.SampleFormat;
