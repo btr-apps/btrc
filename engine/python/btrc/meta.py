@@ -171,7 +171,8 @@ def defaults(said: dict[str, str | None]) -> list[str]:
 
 def files_of(directory: Path) -> list[Path]:
     """A language's files, without the schema, which is beside them."""
-    return [p for p in sorted(directory.rglob("*.btrd")) if not str(p.relative_to(directory)).startswith(META.stem)]
+    return [p for p in sorted(directory.rglob("*.btrd"))
+            if p.relative_to(directory).parts[0] not in (META.name, META.stem)]
 
 
 def default_of(target: Declaration) -> str | None:

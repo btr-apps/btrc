@@ -1,0 +1,7 @@
+# Writes the pages of the documentation from doc comments, and builds and runs the samples in them.
+[package]
+name = "BtrcDocs"
+stdlib = ["Library.Core", "Library.Commands", "Library.System"]
+
+[dependencies]
+EngineClient = { path = "../engine-client" }

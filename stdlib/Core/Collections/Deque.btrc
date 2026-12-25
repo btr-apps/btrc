@@ -13,7 +13,6 @@ const i64 DEQUE_HALF_MAX_CAPACITY = i64(1) << 61;
 public class Deque<T> implements IIterable<T> {
 	Storage<T?> slots;
 	i64 head = 0;
-	i64 count = 0;
 
 	/// Creates an empty deque with room for at least `capacity` elements.
 	@requires(capacity >= 0) public Deque(i64 capacity = 0) {
@@ -25,10 +24,10 @@ public class Deque<T> implements IIterable<T> {
 	}
 
 	/// Number of elements currently in the deque.
-	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
+	@realtime @range(min = 0) public i64 length { get; private set; } = 0;
 
 	/// Whether the deque has zero elements.
-	@inline @realtime public bool isEmpty { get => self.count == 0; }
+	@inline @realtime public bool isEmpty { get => self.length == 0; }
 
 	/// Current ring buffer capacity.
 	@inline @realtime @range(min = 0) public i64 capacity { get => self.slots.capacity; }
@@ -48,10 +47,10 @@ public class Deque<T> implements IIterable<T> {
 		i64 doubled = self.slots.capacity > DEQUE_HALF_MAX_CAPACITY ? DEQUE_MAX_CAPACITY : Math.max(8, self.slots.capacity * 2);
 		i64 newCap = i64(Math.nextPow2(u64(Math.max(doubled, minCapacity))));
 		Storage<T?> next = Storage.filled<T?>(newCap, null);
-		if (self.count > 0) {
-			i64 beforeEnd = Math.min(self.count, self.slots.capacity - self.head);
+		if (self.length > 0) {
+			i64 beforeEnd = Math.min(self.length, self.slots.capacity - self.head);
 			Memory.move(next.start, Memory.offset(self.slots.start, self.head), beforeEnd);
-			Memory.move(Memory.offset(next.start, beforeEnd), self.slots.start, self.count - beforeEnd);
+			Memory.move(Memory.offset(next.start, beforeEnd), self.slots.start, self.length - beforeEnd);
 			self.slots.count = 0;
 		}
 		self.head = 0;
@@ -60,52 +59,52 @@ public class Deque<T> implements IIterable<T> {
 
 	/// Inserts `value` at the front of the deque in O(1) amortized time.
 	public void pushFront(T value) {
-		if (self.count == self.slots.capacity) {
-			self.reserve(self.count + 1);
+		if (self.length == self.slots.capacity) {
+			self.reserve(self.length + 1);
 		}
 		i64 mask = self.slots.capacity - 1;
 		self.head = i64((u64(self.head) - 1) & u64(mask));
 		Memory.replace(self.slots, self.slots.start, self.head, value);
-		self.count += 1;
+		self.length += 1;
 	}
 
 	/// Appends `value` at the back of the deque in O(1) amortized time.
 	public void pushBack(T value) {
-		if (self.count == self.slots.capacity) {
-			self.reserve(self.count + 1);
+		if (self.length == self.slots.capacity) {
+			self.reserve(self.length + 1);
 		}
-		i64 idx = self.physicalIndex(self.count);
+		i64 idx = self.physicalIndex(self.length);
 		Memory.replace(self.slots, self.slots.start, idx, value);
-		self.count += 1;
+		self.length += 1;
 	}
 
 	/// Removes and returns the front element, or `null` if empty.
 	public T? popFront() {
-		if (self.count == 0) {
+		if (self.length == 0) {
 			return null;
 		}
 		T? val = Memory.take(self.slots.start, self.head);
 		Memory.put(self.slots, self.slots.start, self.head, null);
 		self.head = self.physicalIndex(1);
-		self.count -= 1;
+		self.length -= 1;
 		return val;
 	}
 
 	/// Removes and returns the back element, or `null` if empty.
 	public T? popBack() {
-		if (self.count == 0) {
+		if (self.length == 0) {
 			return null;
 		}
-		i64 idx = self.physicalIndex(self.count - 1);
+		i64 idx = self.physicalIndex(self.length - 1);
 		T? val = Memory.take(self.slots.start, idx);
 		Memory.put(self.slots, self.slots.start, idx, null);
-		self.count -= 1;
+		self.length -= 1;
 		return val;
 	}
 
 	/// Returns the front element without removing it, or `null` if empty.
 	public T? peekFront() {
-		if (self.count == 0) {
+		if (self.length == 0) {
 			return null;
 		}
 		return Memory.read(self.slots.start, self.head);
@@ -113,16 +112,16 @@ public class Deque<T> implements IIterable<T> {
 
 	/// Returns the back element without removing it, or `null` if empty.
 	public T? peekBack() {
-		if (self.count == 0) {
+		if (self.length == 0) {
 			return null;
 		}
-		return Memory.read(self.slots.start, self.physicalIndex(self.count - 1));
+		return Memory.read(self.slots.start, self.physicalIndex(self.length - 1));
 	}
 
 	/// Returns the element at logical `index` (0 = front).
 	public T get(i64 index) {
-		if (index < 0 || index >= self.count) {
-			throw IndexError(index, self.count);
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
 		}
 		T? item = Memory.read(self.slots.start, self.physicalIndex(index));
 		if (item == null) {
@@ -133,8 +132,8 @@ public class Deque<T> implements IIterable<T> {
 
 	/// Replaces the element at logical `index` (0 = front).
 	public void set(i64 index, T value) {
-		if (index < 0 || index >= self.count) {
-			throw IndexError(index, self.count);
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
 		}
 		Memory.replace(self.slots, self.slots.start, self.physicalIndex(index), value);
 	}
@@ -151,16 +150,16 @@ public class Deque<T> implements IIterable<T> {
 
 	/// Removes all elements while retaining allocated ring capacity.
 	public void clear() {
-		if (self.count == 0) {
+		if (self.length == 0) {
 			return;
 		}
 		// There is no room until the last value has ended, as in `Storage.shorten`.
 		Storage<T?> slots = self.slots;
 		i64 capacity = slots.capacity;
 		i64 first = self.head;
-		i64 ending = self.count;
+		i64 ending = self.length;
 		self.head = 0;
-		self.count = 0;
+		self.length = 0;
 		slots.capacity = 0;
 		for (i64 i = 0; i < ending; i += 1) {
 			Memory.replace(slots, slots.start, i64((u64(first) + u64(i)) & u64(capacity - 1)), null);

@@ -54,24 +54,25 @@ class Local:
     caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
     whether no code can assign to it, and `module` the module of a variable that a module declares.
     `asked` is whether a proof has read `const_value`, and `source` the variable whose object a lambda takes in this one
-    without keeping it alive."""
+    without keeping it alive. `settable` is whether something outside the program can give a constant its value."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
-                 "weak", "by_ref", "static_ok", "asked", "source")
+                 "weak", "by_ref", "asked", "source", "settable")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
-                 const_value: int | None = None, token: int = -1, static_ok: bool = True, source: Local | None = None):
+                 const_value: int | None = None, token: int = -1, source: Local | None = None,
+                 settable: bool = False):
         self.text = text
         self.type = type
         self.borrowed = borrowed
         self.emitted = ""
         self.immutable = constant
         self.module = module
+        self.settable = settable
         self.const_value = const_value
         self.boxed = False
         self.token = token
         self.weak, self.source = source is not None, source
         self.by_ref = False
-        self.static_ok = static_ok
         self.asked = False
 
 
@@ -352,7 +353,7 @@ class SymbolTable:
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
             name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
-                        static_ok=found.get("static_ok", True))
+                        settable=found["settable"])
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]

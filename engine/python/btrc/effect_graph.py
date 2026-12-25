@@ -151,7 +151,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     def holds(what: list) -> bool:
         """Whether all that an error depends on is so: other code can change what any thread uses of a type or can run
         the closure in one of its fields, or a function changes what it's given."""
-        return all(unsafe()(plainly(key), *field) if ends(plainly(key)) else writes(plainly(key)) for key, *field in what)
+        return all(unsafe()(key, *field) if ends(key) else writes(key) for key, field in (
+            (plainly(row), field) for row, *field in what))
 
     for place, what, token, code, text in later:
         if holds(what):
@@ -177,7 +178,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(*last, forbid)[0]
-            text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if forbid[0] == WRITE and forbid not in shared
-                    else f"{who[0]} {what} via {' > '.join([*chain, *call])}")
+            itself = forbid[0] == WRITE and forbid not in shared
+            text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
+                    f"{who[0]} {what} via {' > '.join([*chain, *call])}")
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
     return list(found.values())

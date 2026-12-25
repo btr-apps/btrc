@@ -1,9 +1,9 @@
-//! AESBlocks: AES-128 and AES-256 in counter mode, 64 blocks at once, as logic on single bits.
+//! AESBlocks: AES-128 and AES-256 in counter mode, with the processor's own instructions, or as logic on single bits, 64 blocks at once.
 //!
-//! No step reads memory at an address, or takes a branch, that depends on a key or a text. SubBytes is the circuit of Boyar and Peralta,
-//! "A depth-16 circuit for the AES S-box" (2011).
+//! No step reads memory at an address, or takes a branch, that depends on a key or a text. On a processor that has no instructions for AES,
+//! SubBytes is the circuit of Boyar and Peralta, "A depth-16 circuit for the AES S-box" (2011).
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.Errors;
 
 const i64 AES_BLOCK_BYTES = 16;
@@ -12,18 +12,35 @@ const i64 AES_LANES = 64;
 const i64 AES_BIT_WORDS = 128;
 /// The round keys of AES-256, the longer of the two: one for the text and one for each of 14 rounds.
 const i64 AES_KEY_WORDS = 240;
+const i64 AES_MOST_ROUNDS = 14;
 
-/// The round keys of an AES key: sixteen words for each round, one for each byte, in the order of FIPS 197.
+/// The round keys of an AES key, in the order of FIPS 197.
 class AESRoundKeys {
+	/// Whether the blocks of this key are made with the processor's instructions. It depends on the processor, not on the key.
+	bool usesInstructions = false;
+	/// For the instructions: a round in each.
+	u32x4[AES_MOST_ROUNDS + 1] own = [u32x4(0); AES_MOST_ROUNDS + 1];
+	/// For the logic on bits: sixteen words for each round, one for each byte. Only one of the two has the keys.
 	u64[AES_KEY_WORDS] bytes = [0; AES_KEY_WORDS];
-	i64 rounds;
+	i64 rounds = 0;
 
 	/// Expands a key of 16 or 32 bytes. `blocks` is working memory.
 	AESRoundKeys(MemoryRange<u8> key, AESBlocks blocks) {
+		self.expand(key, blocks, @hasInstructions(aes));
+	}
+
+	/// Expands another key. A test chooses the way with `usesInstructions`; both give the same blocks.
+	void expand(MemoryRange<u8> key, AESBlocks blocks, bool usesInstructions) {
 		if (key.length != 16 && key.length != 32) {
 			throw InvalidKeyError("AES key must be 16 (AES-128) or 32 (AES-256) bytes");
 		}
+		self.wipe();
+		self.usesInstructions = usesInstructions;
 		self.rounds = (key.length >> 2) + 6;
+		if (usesInstructions) {
+			self.expandOwn(key);
+			return;
+		}
 		for (i64 i = 0; i < key.length; i += 1) {
 			self.bytes[i] = u64(key[i]);
 		}
@@ -50,8 +67,38 @@ class AESRoundKeys {
 		}
 	}
 
-	~AESRoundKeys() {
+	/// The same with the processor's instructions, on words whose lowest byte is the first.
+	@instructions(aes) private void expandOwn(MemoryRange<u8> key) {
+		u32[AES_KEY_WORDS / 4] words = [0; AES_KEY_WORDS / 4];
+		i64 given = key.length >> 2;
+		for (i64 i = 0; i < given; i += 1) {
+			words[i] = Bytes.readU32LE(key, i * 4);
+		}
+		u32 step = 1;
+		for (i64 at = given; at < 4 * (self.rounds + 1); at += 1) {
+			u32 word = words[at - 1];
+			// The last round of four equal words is the S-box on each byte: turning the rows leaves them as they are.
+			if (at % given == 0) {
+				word = @aesLastRound(u32x4(Bits.rotr32(word, 8)), u32x4(step)).x;
+				step = step == 0x80 ? 0x1B : step << 1;
+			} else if (given == 8 && at % 8 == 4) {
+				word = @aesLastRound(u32x4(word), u32x4(0)).x;
+			}
+			words[at] = words[at - given] ^ word;
+		}
+		for (i64 round = 0; round <= self.rounds; round += 1) {
+			self.own[round] = u32x4(words[round * 4], words[round * 4 + 1], words[round * 4 + 2], words[round * 4 + 3]);
+		}
+		@wipe(words);
+	}
+
+	@noThrow private void wipe() {
+		@wipe(self.own);
 		@wipe(self.bytes);
+	}
+
+	~AESRoundKeys() {
+		self.wipe();
 	}
 }
 
@@ -380,12 +427,19 @@ class AESBlocks {
 
 	/// The encrypted block with a counter, its first byte the lowest of the first word.
 	(u64, u64) block(AESRoundKeys key, u32 counter) {
+		if (key.usesInstructions) {
+			return self.blockOwn(key, counter);
+		}
 		i64 lane = self.laneOf(key, counter);
 		return (self.stream[lane], self.stream[AES_LANES + lane]);
 	}
 
 	/// XORs `text` with the blocks from `counter` on. After 2^32 - 1 the counter goes on at 0.
 	void xor(AESRoundKeys key, MemoryRange<u8> text, u32 counter) {
+		if (key.usesInstructions) {
+			self.xorOwn(key, text, counter);
+			return;
+		}
 		i64 pos = 0;
 		u32 next = counter;
 		while (pos < text.length) {
@@ -410,6 +464,81 @@ class AESBlocks {
 		for (i64 i = pos; i < text.length; i += 1) {
 			u64 key = self.stream[((i >> 3) & 1) * AES_LANES + lane + (i >> 4)];
 			text[i] = text[i] ^ u8((key >> (u64(i & 7) * 8)) & 0xFF);
+		}
+	}
+
+	/// The block of the counter 0 with the first round key added. Another counter goes into its last lane.
+	@inline private u32x4 plain(u32x4 first) {
+		return u32x4(Bits.bswap32(u32(self.nonceHigh >> 32)), Bits.bswap32(u32(self.nonceHigh & 0xFFFFFFFF)), Bits.bswap32(self.nonceLow), 0) ^ first;
+	}
+
+	@inline private static u32x4 counted(u32x4 plain, u32 counter) {
+		return plain ^ u32x4(0, 0, 0, Bits.bswap32(counter));
+	}
+
+	/// One encrypted block, with the processor's instructions.
+	@compiledFor(aes) @inline private u32x4 encrypt(AESRoundKeys key, u32 counter) {
+		i64 last = Math.min(key.rounds, AES_MOST_ROUNDS);
+		u32x4 block = AESBlocks.counted(self.plain(key.own[0]), counter);
+		for (i64 round = 1; round < last; round += 1) {
+			block = @aesRound(block, key.own[round]);
+		}
+		return @aesLastRound(block, key.own[last]);
+	}
+
+	@instructions(aes) private (u64, u64) blockOwn(AESRoundKeys key, u32 counter) {
+		u32x4 made = self.encrypt(key, counter);
+		return (u64(made.x) | (u64(made.y) << 32), u64(made.z) | (u64(made.w) << 32));
+	}
+
+	/// XORs `text` with the blocks from `counter` on, with the processor's instructions. A round takes a few cycles, and another block can
+	/// begin its own in each of them, so eight go side by side.
+	@instructions(aes) private void xorOwn(AESRoundKeys key, MemoryRange<u8> text, u32 counter) {
+		MemoryRange<u32x4> blocks = text.viewAs<u32x4>();
+		i64 last = Math.min(key.rounds, AES_MOST_ROUNDS);
+		u32x4 start = self.plain(key.own[0]);
+		u32x4 end = key.own[last];
+		u32 next = counter;
+		for (i64 at = 0; at < blocks.length - 7; at += 8) {
+			u32x4 a = AESBlocks.counted(start, next);
+			u32x4 b = AESBlocks.counted(start, next + 1);
+			u32x4 c = AESBlocks.counted(start, next + 2);
+			u32x4 d = AESBlocks.counted(start, next + 3);
+			u32x4 e = AESBlocks.counted(start, next + 4);
+			u32x4 f = AESBlocks.counted(start, next + 5);
+			u32x4 g = AESBlocks.counted(start, next + 6);
+			u32x4 h = AESBlocks.counted(start, next + 7);
+			for (i64 round = 1; round < last; round += 1) {
+				u32x4 turn = key.own[round];
+				a = @aesRound(a, turn);
+				b = @aesRound(b, turn);
+				c = @aesRound(c, turn);
+				d = @aesRound(d, turn);
+				e = @aesRound(e, turn);
+				f = @aesRound(f, turn);
+				g = @aesRound(g, turn);
+				h = @aesRound(h, turn);
+			}
+			blocks[at] = blocks[at] ^ @aesLastRound(a, end);
+			blocks[at + 1] = blocks[at + 1] ^ @aesLastRound(b, end);
+			blocks[at + 2] = blocks[at + 2] ^ @aesLastRound(c, end);
+			blocks[at + 3] = blocks[at + 3] ^ @aesLastRound(d, end);
+			blocks[at + 4] = blocks[at + 4] ^ @aesLastRound(e, end);
+			blocks[at + 5] = blocks[at + 5] ^ @aesLastRound(f, end);
+			blocks[at + 6] = blocks[at + 6] ^ @aesLastRound(g, end);
+			blocks[at + 7] = blocks[at + 7] ^ @aesLastRound(h, end);
+			next += 8;
+		}
+		for (i64 at = blocks.length & ~7; at < blocks.length; at += 1) {
+			blocks[at] = blocks[at] ^ self.encrypt(key, next);
+			next += 1;
+		}
+		i64 done = blocks.length * AES_BLOCK_BYTES;
+		if (done < text.length) {
+			var (low, high) = self.blockOwn(key, next);
+			for (i64 i = done; i < text.length; i += 1) {
+				text[i] = text[i] ^ u8((((i & 8) == 0 ? low : high) >> (u64(i & 7) * 8)) & 0xFF);
+			}
 		}
 	}
 }

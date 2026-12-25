@@ -1,0 +1,112 @@
+//! DocSample: a program in a doc comment, between lines with three backquotes.
+
+import Library.Core.Bytes.ASCII;
+
+const string FENCE = "```";
+
+/// What is done with a sample.
+public enum SampleMode : u8 { Run = 0, CompileOnly = 1, Error = 2, Ignore = 3 }
+
+/// One sample. The words behind the language's name say what is done with it: `ignore`, `compile-only`, `error E0103`, or nothing
+/// for one that runs.
+public class DocSample {
+	public const string file;
+	/// Where its first line is in the file.
+	public const i64 line;
+	public const SampleMode mode;
+	/// The error that a build has to report. Empty if any will do.
+	public const string errorCode;
+	/// What the program has to print: the texts behind `// =>`.
+	public const Vector<string> expected;
+	public const string code;
+
+	DocSample(string file, i64 line, Vector<string> words, Vector<string> body) {
+		i64 error = indexOf(words, "error");
+		SampleMode mode = indexOf(words, "ignore") >= 0 ? SampleMode.Ignore : indexOf(words, "compile-only") >= 0 ? SampleMode.CompileOnly : error >= 0 ? SampleMode.Error : SampleMode.Run;
+		self.file = file;
+		self.line = line;
+		self.mode = mode;
+		self.errorCode = mode == SampleMode.Error && error + 1 < words.length ? words[error + 1] : "";
+		self.code = f"{string.join(body, "\n")}\n";
+		Vector<string> expected = [];
+		for each in body {
+			string? result = expectedIn(each);
+			if (result != null) {
+				expected.push(result);
+			}
+		}
+		self.expected = expected;
+	}
+
+	/// The mode as the comment has it.
+	public string modeName { get {
+		switch (self.mode) {
+			case SampleMode.Run:
+				return "run";
+			case SampleMode.CompileOnly:
+				return "compile-only";
+			case SampleMode.Error:
+				return "error";
+			case SampleMode.Ignore:
+				return "ignore";
+		}
+	} }
+
+	/// The samples of `language` in a doc comment whose first line is line `first` of `file`.
+	public static Vector<DocSample> find(string doc, string file, i64 first, string language) {
+		Vector<DocSample> found = [];
+		Vector<string> lines = doc.split("\n");
+		i64 i = 0;
+		while (i < lines.length) {
+			Vector<string>? words = opening(lines[i].trim(), language);
+			i += 1;
+			if (words == null) {
+				continue;
+			}
+			i64 start = i;
+			while (i < lines.length && !lines[i].trim().startsWith(FENCE)) {
+				i += 1;
+			}
+			found.push(DocSample(file, first + start, words, lines.slice(start, i)));
+			i += 1;
+		}
+		return found;
+	}
+}
+
+i64 indexOf(Vector<string> words, string word) {
+	for (i64 i = 0; i < words.length; i += 1) {
+		if (words[i] == word) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/// The words behind the name of `language` in a line that opens a sample of it, or null for any other line.
+Vector<string>? opening(string line, string language) {
+	if (!line.startsWith(FENCE)) {
+		return null;
+	}
+	i64 end = FENCE.length;
+	while (end < line.length && line.byteAt(end) != '`' && !ASCII.isSpace(line.byteAt(end))) {
+		end += 1;
+	}
+	if (line.slice(FENCE.length, end) != language) {
+		return null;
+	}
+	return line.slice(end, line.length).split(" ").map((word) => word.trim()).filter((word) => !word.isEmpty);
+}
+
+/// What stands behind `// =>` in a line of code, or null.
+string? expectedIn(string line) {
+	i64 slashes = line.indexOf("//");
+	while (slashes >= 0) {
+		string comment = line.slice(slashes + 2, line.length).trim();
+		if (comment.startsWith("=>")) {
+			return comment.slice(2, comment.length).trim();
+		}
+		slashes = line.indexOf("//", slashes + 1);
+	}
+	return null;
+}

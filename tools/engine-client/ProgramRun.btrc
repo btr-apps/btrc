@@ -1,0 +1,26 @@
+//! ProgramRun: runs a program that a tool of `btrc-build` has built.
+
+import Library.Core.Time.Clock;
+import Library.System.{Process, SignalTable};
+
+const i64 POLL_MILLISECONDS = 5;
+
+/// Runs a program that shares this one's streams, and returns its exit code. `env` is added to the variables of this program. One that
+/// takes longer than `limitMs` is ended, and that is an error.
+public i32 runProgram(string program, Vector<string> words, i64 limitMs, Map<string, string>? env = null) {
+	ChildProcess child = Process.spawn(program, words, env);
+	try {
+		i64 end = Clock.monotonicMillis() + limitMs;
+		while (Clock.monotonicMillis() <= end) {
+			i32? code = child.tryWait();
+			if (code != null) {
+				return code;
+			}
+			Clock.sleepMillis(POLL_MILLISECONDS);
+		}
+		child.kill(Signal.SIGKILL);
+		throw StateError(f"{program} didn't end in {limitMs / 1000} seconds");
+	} finally {
+		child.close();
+	}
+}

@@ -62,7 +62,7 @@ class Inputs:
             package, language, (package,), target, profile, check_only, processor)
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd", ".toml"))
-                      if not p.startswith(os.path.join(language, "schema")))
+                      if os.path.relpath(p, language).split(os.sep)[0] not in ("schema", "schema.btrd"))
         schema = [META, *sorted(sources(META[:-5], META[:-5], (".btrd",)))]
         # What writes a target's files belongs to the engine, although it's a program in btrc.
         writer = sorted(file for name in ("shader-writer", "tool-requests")
