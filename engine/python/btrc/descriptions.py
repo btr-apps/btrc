@@ -14,7 +14,7 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
         fixed = {name: fixed[name] for name in consts if name in fixed}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
-            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable")
+            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable", "closing")
                if name in type_raw},
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),

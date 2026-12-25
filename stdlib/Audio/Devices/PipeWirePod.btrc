@@ -8,16 +8,16 @@ import Library.Audio.Devices.Linux.RawPipeWire;
 /// ```btrc
 /// PipeWirePod format = PipeWirePod(64, type, id);
 /// format.addInt(key, 48000);
-/// SpaPod written = format.finish();
+/// spa_pod written = format.finish();
 /// ```
 public class PipeWirePod {
 	/// Its memory, of which the first `count` pairs are written.
-	public const SpaPodArray pairs;
+	public const spa_pod pairs;
 	public i64 count = 0;
 
 	/// Makes room for an object of at most `most` pairs.
 	public PipeWirePod(i64 most, i64 type, i64 id) {
-		self.pairs = SpaPodArray(most);
+		self.pairs = spa_pod(most);
 		self.add(0, SPA_TYPE_Object());
 		self.add(type, id);
 	}
@@ -47,19 +47,18 @@ public class PipeWirePod {
 	}
 
 	/// Writes the size of the body into the header, and returns the object. It keeps the memory alive.
-	public SpaPod finish() {
-		SpaPod header = self.pairs.at(0);
-		header.setSize(u32((self.count - 1) * 8));
-		return header;
+	public spa_pod finish() {
+		self.pairs.size = u32((self.count - 1) * 8);
+		return self.pairs;
 	}
 
 	private void add(i64 first, i64 second) {
-		if (self.count == self.pairs.length()) {
+		if (self.count == self.pairs.length) {
 			throw StateError("PipeWire's description of the format has no room");
 		}
-		SpaPod pair = self.pairs.at(self.count);
-		pair.setSize(u32(first));
-		pair.setType(u32(second));
+		spa_pod pair = self.pairs[self.count];
+		pair.size = u32(first);
+		pair.type = u32(second);
 		self.count += 1;
 	}
 }
