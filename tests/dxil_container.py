@@ -167,6 +167,7 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
 
     types = [(code, operands) for where, code, operands in records if where == 17 and code not in (1, 19)]
     assert of(17, 1) == [[len(types)]], "the number of types"
+    assert of(17, 16) == [[]], "one metadata type for the nodes"
     assert 12 not in {code for code, _ in types}, "DXIL has no vectors"
     values = [(code, operands) for where, code, operands in records if where == 8 and code in (7, 8)]
     functions = {i: operands for i, (code, operands) in enumerate(values) if code == 8}
