@@ -193,7 +193,7 @@ void show(Vector<QAViolation> found) {
 }
 
 void main() {
-	QABudget budget = QABudget.forRefreshHz(120.0);
+	QABudget budget = QABudget(120.0);
 	show(budget.evaluate(null, null, null, 0));
 	show(budget.withMaxFrameAllocs(null).withMaxRSSBytes(0).evaluate(1000000, null, null, 0));
 	show(budget.evaluate(1000000, 3, 1000, 0));
@@ -290,7 +290,7 @@ void main() {
     def test_a_suite_holds_its_own_steps_to_its_budget(self):
         self.assertEqual([line.split(":")[0] for line in self.lines(self.SUITE + """
 void main() {
-	QABudget timed = QABudget.forRefreshHz(120.0).withMaxFrameAllocs(null);
+	QABudget timed = QABudget(120.0).withMaxFrameAllocs(null);
 	show(suite(App(), 30, timed).verifyFullCoverage());
 	show(suite(App(), 30, timed.withMaxFrameAllocs(0).withMaxHitches(9)).verifyFullCoverage());
 	QASuite recorded = suite(App(), 30, timed.withMaxFrameAllocs(0));
@@ -426,7 +426,7 @@ void main() {
 import Library.Testing.TestRunner;
 import Library.Testing.UIWatchdog;""") + """
 void main() {
-	show(suite(App(), 0, QABudget.forRefreshHz(120.0)).verifyFullCoverage());
+	show(suite(App(), 0, QABudget(120.0)).verifyFullCoverage());
 	Console.print(TestSuite("Sums").add("adds", () => {}).run().toHumanSummary());
 	UIWatchdog dog = UIWatchdog(25, 5);
 	try {

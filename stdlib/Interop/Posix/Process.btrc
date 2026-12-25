@@ -58,7 +58,7 @@ public void unsetEnv(string name) {
 
 /// Spawns a child process at an explicit executable `path` and returns its PID.
 public i32 spawnProcess(string path, Vector<string> argv, Vector<string>? envp = null) {
-	return posix_spawn(path, null, null, argv, envp || Vector<string>());
+	return posix_spawn(path, argv, envp || Vector<string>());
 }
 
 /// Waits for `childPid` and returns `(waitedPid, rawStatus)`.
@@ -74,5 +74,5 @@ public void sendSignal(i32 targetPid, i32 signal) {
 /// Nanoseconds on `clock`, which is one of the system's numbers for its clocks.
 @realtime public i64 clockNanos(i32 clock) {
 	var (_, now) = clock_gettime(clock);
-	return Math.satAdd(Math.satMul(now.sec, NANOS_PER_SECOND), now.nsec);
+	return Math.satAdd(Math.satMul(now.tv_sec, NANOS_PER_SECOND), now.tv_nsec);
 }

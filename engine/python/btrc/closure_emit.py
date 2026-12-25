@@ -196,18 +196,22 @@ def lent(writer, function: str, parameter: str) -> str:
 
 
 def lend(writer, core: Core, called: tuple[int, int]) -> None:
-    """Notes for each lambda that a call gives a function, and that keeps nothing by itself, the name that says whether
-    the function only calls it."""
+    """Notes for each lambda that a call gives a function, and that keeps nothing by itself, the text that says whether
+    the function only calls it, and whether no class has another method in its place."""
     function = core.values[called[0]]
-    if function is None or any(function.get(each) for each in ("abstract", "overrides", "constructor", "names")) or (
-            function.get("virtual") and not function.get("exclusive")):  # another method can be in its place
+    if function is None or any(function.get(each) for each in ("abstract", "overrides", "constructor", "names")):
+        return
+    chosen = function.get("virtual") and not function.get("exclusive")
+    if chosen and writer.reached is None:  # a method can be edited in a program that runs
         return
     for parameter, given in zip(function.get("labels", ()), core.values[called[1]]):
         source = releases.source(writer.types, given)
         if source.feature.callable == "statements" and (captures := source.closure["captures"]) and not any(
                 each.weak for each in captures):
             name = writer.value(core, core.feature.parameters[called[0]], function, Slot("", None, None, "", None))[0]
-            writer.lent[source] = lent(writer, name, parameter)
+            writer.lent[source] = lent(writer, name, parameter) if not chosen else "%s && %s" % (writer.asked((), [(
+                function["module"], function.get("declared_in", function["name"]) + "#", function["n"])]), lent(
+                    writer, name, parameter))
 
 
 def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
