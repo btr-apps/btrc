@@ -22,6 +22,8 @@ public class AudioRing {
 	private const i64 channels;
 	/// Whole frames, one after the other, each with a sample for every channel.
 	private const SPSCRing<f32> samples;
+	private const Atomic<i64> underruns = Atomic<i64>(0);
+	private const Atomic<i64> overruns = Atomic<i64>(0);
 
 	/// Room for at least `frames` frames.
 	public AudioRing(i64 channels, i64 frames) {
@@ -32,14 +34,20 @@ public class AudioRing {
 		self.samples = SPSCRing<f32>(frames * channels);
 	}
 
+	/// How often the reader asked for more frames than there were.
+	@inline @dsp @send public i64 underrunCount { get => self.underruns.get(MemoryOrder.Acquire); }
+
+	/// How often the writer had more frames than there was room for.
+	@inline @dsp @send public i64 overrunCount { get => self.overruns.get(MemoryOrder.Acquire); }
+
 	/// The end that puts sound in. Only the first call returns it, and a later one throws an error.
 	@exclusive @send public AudioRingWriter takeWriter() {
-		return AudioRingWriter(self.samples.takeWriter(), self.channels);
+		return AudioRingWriter(self.samples.takeWriter(), self.channels, self.overruns);
 	}
 
 	/// The end that takes sound out. Only the first call returns it, and a later one throws an error.
 	@exclusive @send public AudioRingReader takeReader() {
-		return AudioRingReader(self.samples.takeReader(), self.channels);
+		return AudioRingReader(self.samples.takeReader(), self.channels, self.underruns);
 	}
 }
 
@@ -47,10 +55,12 @@ public class AudioRing {
 public class AudioRingWriter {
 	private const SPSCWriter<f32> samples;
 	private const i64 channels;
+	private const Atomic<i64> overruns;
 
-	AudioRingWriter(SPSCWriter<f32> samples, i64 channels) {
+	AudioRingWriter(SPSCWriter<f32> samples, i64 channels, Atomic<i64> overruns) {
 		self.samples = samples;
 		self.channels = channels;
+		self.overruns = overruns;
 	}
 
 	/// Frames that have room. There can only be more by the time that they are put in.
@@ -72,6 +82,9 @@ public class AudioRingWriter {
 				self.samples.tryPush(sample);
 			}
 		}
+		if (count < frames) {
+			self.overruns.add(1, MemoryOrder.Relaxed);
+		}
 		return count;
 	}
 }
@@ -80,10 +93,12 @@ public class AudioRingWriter {
 public class AudioRingReader {
 	private const SPSCReader<f32> samples;
 	private const i64 channels;
+	private const Atomic<i64> underruns;
 
-	AudioRingReader(SPSCReader<f32> samples, i64 channels) {
+	AudioRingReader(SPSCReader<f32> samples, i64 channels, Atomic<i64> underruns) {
 		self.samples = samples;
 		self.channels = channels;
+		self.underruns = underruns;
 	}
 
 	/// Frames that wait. There can only be more by the time that they are taken out.
@@ -106,36 +121,32 @@ public class AudioRingReader {
 				}
 			}
 		}
+		if (count < frames) {
+			self.underruns.add(1, MemoryOrder.Relaxed);
+		}
 		return count;
 	}
 }
 
-/// Plays what another thread puts in one ring, and leaves what the inputs hear in another.
+/// Plays what another thread puts in one ring, and leaves what the inputs hear in another. The rings count the blocks that came
+/// up short.
 public class RingCallback implements IAudioCallback {
 	private const AudioRingReader? playback;
 	private const AudioRingWriter? recording;
-	private const Atomic<i64> underruns = Atomic<i64>(0);
-	private const Atomic<i64> overruns = Atomic<i64>(0);
 
 	public RingCallback(AudioRingReader? playback = null, AudioRingWriter? recording = null) {
 		self.playback = playback;
 		self.recording = recording;
 	}
 
-	/// Blocks that the other thread didn't fill in time.
-	@inline @dsp @send public i64 underrunCount { get => self.underruns.get(MemoryOrder.Acquire); }
-
-	/// Blocks of input that found no room.
-	@inline @dsp @send public i64 overrunCount { get => self.overruns.get(MemoryOrder.Acquire); }
-
 	@dsp public void process(AudioBlock block) {
 		AudioRingReader? source = self.playback;
-		if (source != null && source.take(block.outputs, block.frames) < block.frames) {
-			self.underruns.add(1, MemoryOrder.Relaxed);
+		if (source != null) {
+			source.take(block.outputs, block.frames);
 		}
 		AudioRingWriter? target = self.recording;
-		if (target != null && target.put(block.inputs, block.frames) < block.frames) {
-			self.overruns.add(1, MemoryOrder.Relaxed);
+		if (target != null) {
+			target.put(block.inputs, block.frames);
 		}
 	}
 }

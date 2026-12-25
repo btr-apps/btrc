@@ -486,7 +486,7 @@ irreducible lazyParameter;
 @emit("{parameter}")
 irreducible exclusiveParameter;
 
-@emit("{member}", helpers = "{member.direct}")
+@emit("{member}")
 irreducible exclusiveMember;
 
 @emit("{signature}")
@@ -495,7 +495,7 @@ irreducible exclusiveSignature;
 @emit("{declaration}")
 irreducible exclusiveDeclaration;
 
-@emit("{member}", helpers = "{member.direct}")
+@emit("{member}")
 irreducible exclusiveWithSelf;
 
 // Concurrency types, irreducible templates, and C11 atomic / pthread helpers.

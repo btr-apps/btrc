@@ -10,9 +10,25 @@ from pathlib import Path
 from native_macos import live_macos
 from test_interop_safety import BINDING, BOX_RULES, LATE, ROOT, TICK, Interop
 
-from btrc import bind_gen, conventions, loader
+from btrc import bind_gen, bind_rules, conventions, loader
+from btrc.conventions import RawTypeRef
 
 HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "macos")
+
+
+def read(files: list[tuple[str, bool, str]], symbols: list[str], target: str, rules: str = "c", folder: str = "") -> tuple:
+    """What the reader has of some headers, and the words of each declaration."""
+    language, texts = loader.load(ROOT / "spec"), {}
+    job = {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
+           "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": files, "symbols": symbols,
+           "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": []}
+    return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1], texts
+
+
+def read_text(header: str, symbols: list[str], rules: str = "c", target: str = "linux") -> tuple:
+    with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
+        (Path(folder) / "all.h").write_text(header)
+        return read([("all.h", False, "")], symbols, target, rules, folder)
 
 
 class OnSystems(Interop):
@@ -428,6 +444,25 @@ class MethodsOfObjectiveC(Interop):
             "\t\tConsole.print(NSMenuItem_target(item) == null);\n\t} finally {\n\t\tclicked.close();\n\t}\n"))
 
     @live_macos
+    def test_a_method_takes_a_block(self):
+        work = '[[native.bindings.callbacks]]\nname = "Work"\nmode = "objcBlock"\nthread = "caller"\nc-result = "void"\n'
+        rule = ('[native.bindings.overrides]\n"NSBlockOperation.blockOperationWithBlock:" = { parameters = '
+                '{ block = "callback_fn:Work" } }\n')
+        symbols = "NSBlockOperation.blockOperationWithBlock: NSBlockOperation.start"
+        self.runs(["ran", "true"], self.entry(symbols + " NSBlockOperation.isFinished", rule + work), (
+            '\tWork work = Work(() => Console.print("ran"));\n\ttry {\n'
+            "\t\tAny operation = NSBlockOperation_blockOperationWithBlock(work);\n\t\tNSBlockOperation_start(operation);\n"
+            "\t\tConsole.print(NSBlockOperation_isFinished(operation));\n\t} finally {\n\t\twork.close();\n\t}\n"))
+        for changed, message in (
+                (work + 'params = [{ name = "count", c-type = "int" }]\n', "takes (), not (int)"),
+                (work.replace("void", "int"), "gives void, not int"),
+                (work.replace('mode = "objcBlock"\n', "") + 'params = [{ name = "data", c-type = "void *", role = "context" }]\n',
+                 "takes a callback that the binding declares with mode = \"objcBlock\", not 'Work'")):
+            with self.subTest(message=message):
+                self.refuses(f"'block' of 'NSBlockOperation.blockOperationWithBlock:' {message}",
+                             self.entry(symbols, rule + changed), "")
+
+    @live_macos
     def test_a_header_says_who_owns_an_object(self):
         header = (
             "#include <CoreFoundation/CoreFoundation.h>\n"
@@ -587,17 +622,11 @@ class WhatHeadersSay(unittest.TestCase):
     OWNERS = ("cf_returns_retained", "cf_returns_not_retained", "ns_returns_retained", "ns_returns_not_retained")
     CONSUMED = ("cf_consumed", "ns_consumed")
 
-    def read(self, target: str, headers: list[str]) -> tuple[dict, dict]:
-        """The functions that the headers declare, and the words of each declaration."""
-        language, texts = loader.load(ROOT / "spec"), {}
-        job = {"module": "App.Raw", "conventions": "apple", "target": target, "flags": [], "other": "", "native": True,
-               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "processor": "", "files": [(name, True, "") for name in headers],
-               "symbols": ["NSObject.new"], "extras": {}, "overrides": {}, "quote_dirs": [], "search_dirs": []}
-        return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1].functions, texts
-
     @live_macos
     def test_owners_and_availability_are_read(self):
-        functions, texts = self.read("macos", ["Foundation/Foundation.h", "Metal/Metal.h", "CoreVideo/CoreVideo.h"])
+        headers = [(name, True, "") for name in ("Foundation/Foundation.h", "Metal/Metal.h", "CoreVideo/CoreVideo.h")]
+        unit, texts = read(headers, ["NSObject.new"], "macos", "apple")
+        functions = unit.functions
         kinds = {kind: [fn for fn in functions.values() if fn.kind == kind] for kind in ("c_fn", "objc_msg")}
         for kind, found in kinds.items():
             with self.subTest(kind=kind):
@@ -616,6 +645,66 @@ class WhatHeadersSay(unittest.TestCase):
         self.assertEqual([], sorted(lost))
 
 
+class Records(unittest.TestCase):
+    """What the reader gives for the fields of a record: each one, with the type that C has for it."""
+
+    def fields(self, body: str, before: str = "") -> list[tuple]:
+        unit = read_text(f"{before}\nstruct all {{ {body} }};\n", ["all"])[0]
+        return [(each.name, each.type.raw, each.type.dims, each.bits) for each in unit.tags["all"].fields]
+
+    def test_the_length_of_each_dimension(self):
+        self.assertEqual(
+            [("matrix", "float [3][4]", (3, 4), None), ("keys", "const char * [2]", (2,), None),
+             ("odd", "char []", (0,), None), ("rest", "int []", (0,), None)],  # 0 where only the C compiler knows it
+            self.fields("float matrix[3][4]; const char *keys[TWO]; char odd[sizeof(float)]; int rest[];",
+                        "#define TWO (1 + 1)"))
+
+    def test_bit_fields_and_several_names_in_one_declaration(self):
+        self.assertEqual(
+            [("low", "unsigned", (), 3), ("high", "unsigned", (), 5), ("", "int", (), 0), ("a", "int", (), None),
+             ("b", "int *", (), None), ("c", "int [2]", (2,), None)],
+            self.fields("unsigned low : 3, high : 2 + 3; int : 0; _Alignas(8) int a, *b, c[2];"))
+
+    def test_a_member_without_a_name_is_a_field_without_a_name(self):
+        unit = read_text("struct all { int kind; union { int whole; struct { short low, high; }; }; union { int n; } u; };\n",
+                         ["all"])[0]
+        kind, unnamed, named = unit.tags["all"].fields
+        self.assertEqual(("kind", "", "u"), (kind.name, unnamed.name, named.name))
+        self.assertEqual("union_agg", unit.tags[unnamed.type.base].kind)
+        self.assertEqual(["kind", "whole", "low", "high", "u"],
+                         [each.name for each in bind_rules.fields_of(RawTypeRef("all", "all", c_tag="struct"), unit)])
+
+    def test_words_of_objective_c_are_names_in_c(self):
+        self.assertEqual([("nullable", "int", (), None), ("out", "int", (), None), ("id", "int", (), None)],
+                         self.fields("int nullable; int out; int id;"))
+
+
+class MethodWords(unittest.TestCase):
+    """The words that Objective-C has only in the type of a method or a property."""
+
+    HEADER = (
+        "#define OPEN extern __attribute((visibility(\"default\")))\n@class NSString, NSError;\n"
+        "#pragma clang assume_nonnull begin\nOPEN __attribute__((availability(macos,introduced=10.7)))\n"
+        "@interface Curve\n@property (null_unspecified) NSString *title;\n@property (nullable, readonly) NSString *note;\n"
+        "+ (Curve *)curveWithPoints:(float)c1x :(float)c1y :(float)c2x :(float)c2y;\n"
+        "- (oneway void)release;\n- (null_unspecified NSString *)name:(out NSError **)error;\n@end\n"
+        "OPEN NSString *nameOf(Curve *curve, __nullable id other, ...);\n#pragma clang assume_nonnull end\n")
+
+    @live_macos
+    def test_they_are_no_part_of_the_type(self):
+        functions = read_text(self.HEADER, ["Curve.release"], "apple", "macos")[0].functions
+        points = functions["Curve.curveWithPoints::::"]
+        self.assertEqual(["c1x", "c1y", "c2x", "c2y"], [each.name for each in points.params])
+        self.assertEqual("void", functions["Curve.release"].result.raw)
+        name = functions["Curve.name:"]
+        self.assertEqual(("NSString *", True), (name.result.raw, name.result.nullable))
+        self.assertEqual("NSError **", name.params[0].type.raw)
+        self.assertEqual((True, True), (functions["Curve.title"].result.nullable, functions["Curve.note"].result.nullable))
+        self.assertNotIn("Curve.setNote:", functions)
+        free = functions["nameOf"]
+        self.assertEqual((False, True, True), (free.result.nullable, free.params[1].type.nullable, free.variadic))
+
+
 class Statements(unittest.TestCase):
     """What `btrc-build bind` writes a file of declarations from."""
 
@@ -627,20 +716,13 @@ class Statements(unittest.TestCase):
         "static inline int twice(int n) { return 2 * n; }\nint area_v2(point size);\n")
 
     def test_each_name_has_the_tokens_of_its_declaration(self):
-        language = loader.load(ROOT / "spec")
-        with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
-            (Path(folder) / "all.h").write_text(self.HEADER)
-            job = {"module": "App.Raw", "conventions": "c", "target": "linux", "flags": [], "other": "", "native": True,
-                   "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "processor": "", "files": [("all.h", False, "")],
-                   "symbols": ["area"], "extras": {}, "overrides": {}, "quote_dirs": [folder], "search_dirs": []}
-            texts = {}
-            unit = bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1]
+        unit, texts = read_text(self.HEADER, ["area"])
         self.assertIs(texts, unit.statements)
         point, mode = "typedef struct point { int x , y ; } point", "typedef enum mode { FAST = 1 , SLOW } mode"
         nested = "struct list { struct node { int n ; } first ; const point * points ; }"
         self.assertEqual(
-            {"struct point": point, "point": point, "struct list": nested, "enum mode": mode, "mode": mode, "FAST": mode,
-             "SLOW": mode, "either": "typedef union { int whole ; float part ; } either", "struct hidden": "struct hidden",
+            {"struct point": point, "point": point, "struct list": nested, "struct node": nested, "enum mode": mode,
+             "mode": mode, "FAST": mode, "SLOW": mode, "either": "typedef union { int whole ; float part ; } either", "struct hidden": "struct hidden",
              "counter": "extern int counter", "area_v2": "__attribute__ ( ( const ) ) int area_v2 ( point size )",
              "number": "typedef int number , * place", "place": "typedef int number , * place",
              "hidden": "typedef struct hidden hidden", "twice": "static inline int twice ( int n ) { return 2 * n ; }"},

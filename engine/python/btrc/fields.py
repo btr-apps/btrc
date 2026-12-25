@@ -6,7 +6,6 @@ name its private fields, so its parse says which these are. What is read from on
 program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loop read it once.
 """
 
-from itertools import chain
 
 from .loader import Language, split
 from .parser import LEAF, MANY, NODE
@@ -76,7 +75,7 @@ def imported(path: str):
     [scope] = yield [("scope", path)]
     others = yield [("declarations", other) for other in scope["visible"]]
     found = yield [("harmless", other) for other in scope["visible"]]
-    return {label.rpartition(".")[2] for each in others for label, *_ in each}, {*chain(*found)}
+    return {label.rpartition(".")[2] for each in others for label, *_ in each}, set().union(*found)
 
 
 def harmless(run, path: str):
@@ -137,8 +136,8 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
             mentions, static = each["mentions"], {*each["mentions"].get("Static", ())}
             owners = {name.partition(".")[0] for name in static}
             plain = "Prelude" not in mentions  # which has what an error is made of
-            inside = each["declares"].get("kind") == "Function" and "Other" not in mentions and used <= names and (
-                static <= safe and not owners & here) and known >= {*mentions["Function"], *mentions["TypeName"]} - owners
+            inside = each["declares"].get("kind") == "Function" and "Other" not in mentions and not owners & here and (
+                static <= safe and used <= names) and known >= {*mentions["Function"], *mentions["TypeName"]} - owners
             for function in type["functions"].get(each["declares"]["name"], ()):
                 if inside and function["n"] == each["n"] and (plain or function.get("forbids")) and not (
                         type["reference_counted"] and function.get("object")):
