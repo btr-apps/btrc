@@ -4,7 +4,7 @@
 import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{JobQueue, MainQueue};
+import Library.Core.Concurrency.JobQueue;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.GpuSdfBackend;
@@ -155,17 +155,11 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		}
 	}
 
-	/// Takes what other threads have handed to the main thread, then reconciles dirty properties and runs 6-pass layout at the
+	/// Reconciles dirty properties and runs 6-pass layout at the
 	/// session's logical viewport dimensions.
 	public i64 sync() {
 		self.ensureOpen();
-		i64 arranged = 0;
-		try {
-			MainThread.takeAll();
-		} finally {
-			arranged = self.host.syncFrame(self.viewportW, self.viewportH);
-		}
-		return arranged;
+		return self.host.syncFrame(self.viewportW, self.viewportH);
 	}
 
 	public Vector<UiInspectNode> inspectTree() {
