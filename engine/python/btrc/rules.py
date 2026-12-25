@@ -169,8 +169,7 @@ def check_exhaustive(checker: Checker, body) -> None:
                              and "loop" not in exits.words())
                 raise CheckError(arm.word, "E0135", f"this '{arm.feature.label}' has no code, and doesn't go on into "
                                  f"the next one: list its value with the next one's, or write '{leave}'")
-            arm_exh = arm.feature.annotation("exhaustive")
-            if arm_exh is not None and "wildcard" in arm_exh.words():
+            if arm.feature.annotation("exhaustive") is not None:
                 if wildcard is not None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm

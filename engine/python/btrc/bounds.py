@@ -287,12 +287,8 @@ def check(checker, declaration: Core) -> None:
             return cur
         if feat.scrutinee is not None:
             walk_expr(code.values[feat.scrutinee], cur)
-            outs, whole = [], False
-            break_envs.append(outs)
+            break_envs.append(outs := [])
             for arm in marked(code, "matches", "code"):
-                exhaustive = arm.feature.annotation("exhaustive")
-                whole |= arm.feature.generated == "unreachable" or (
-                    exhaustive is not None and "wildcard" in exhaustive.words())
                 if arm.feature.generated != "unreachable":
                     arm_stmts, arm_env = steps(arm), cur.copy()
                     forget(arm_env, changes(checker.types, [v for p, v in zip(arm.feature.parameters, arm.values)
@@ -300,8 +296,7 @@ def check(checker, declaration: Core) -> None:
                     arm_env = walk_code(arm_stmts, arm_env, ret_min)
                     outs += [] if ends(arm_stmts, "any") else [arm_env]
             break_envs.pop()
-            outs += [] if whole else [cur.copy()]
-            return join(outs) if outs else cur
+            return join(outs) if outs else cur  # one of the branches ran: rules.py has checked that they are all there
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             loop_env, assigned = cur.copy(), assigned_locals(code, checker.types)

@@ -496,11 +496,9 @@ def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> b
         if (lv := item.feature.annotation("exits")) is not None:
             if continues if "loop" in lv.words() else breaks:
                 return True
-        exh = item.feature.annotation("exhaustive")
-        branch = exh is not None and "wildcard" not in exh.words()
         for param, val in zip(item.feature.parameters, item.values):
             if not param.has("loop") and isinstance(val, (Core, list)) and escapes(
-                    val, False if branch else breaks, continues):
+                    val, breaks and item.feature.scrutinee is None, continues):
                 return True
     return False
 
