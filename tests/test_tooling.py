@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import tool_commands  # noqa: E402
 from btrc import cli, live  # noqa: E402
 from test_build import HELLO, Workspace  # noqa: E402
 
@@ -43,7 +45,7 @@ class ToolingTests(unittest.TestCase):
         self.assertEqual(cli.main(["test", str(ws.package), "--store", str(ws.store)]), 0)
         # docs generates Markdown
         docs_dir = ws.root / "out_docs"
-        self.assertEqual(cli.main(["docs", str(ws.package), "--out", str(docs_dir)]), 0)
+        self.assertEqual(cli.main(["docs", str(ws.package), "--store", str(ws.store), "--out", str(docs_dir)]), 0)
         self.assertTrue((docs_dir / "Geometry.md").exists())
         self.assertTrue((docs_dir / "index.md").exists())
         # bundle creates release binary + bundle.json manifest
@@ -66,6 +68,15 @@ class ToolingTests(unittest.TestCase):
         lldb_script = (ws.package / "build" / "debug.lldb").read_text()
         self.assertIn("target.source-map", lldb_script)
         self.assertIn("Geometry.btrc", lldb_script)
+
+    def test_lsp_starts_the_language_server(self):
+        messages = [{"id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": {}}},
+                    {"id": 2, "method": "shutdown"}, {"method": "exit"}]
+        sent = "".join(f"Content-Length: {len(text)}\r\n\r\n{text}" for text in (json.dumps({"jsonrpc": "2.0", **each}) for each in messages))
+        done = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "lsp", "--store", tool_commands.own_store()], input=sent, capture_output=True,
+                              text=True, timeout=300, env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python")}, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn('"capabilities"', done.stdout)
 
     def test_live_hot_reload_swaps_function_body_in_running_process(self):
         ws = Workspace(self)

@@ -1,24 +1,21 @@
-"""Tests for Step 13.4: Markdown doc generator and doc-sample compile-and-run runner."""
+"""Tests for `btrc-build docs` and `docs-test`: the pages of Markdown, and the samples in doc comments, built and run."""
 
 import re
-import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "engine" / "python"))
-
-from btrc import docs  # noqa: E402
-from btrc.build import LANGUAGE  # noqa: E402
+import tool_commands
+from tool_commands import ROOT
 
 
 class DocsTests(unittest.TestCase):
     def test_generates_markdown_from_btrc_and_btrd_docs(self):
         with tempfile.TemporaryDirectory(prefix="btrc-docgen-") as tmp:
             out_dir = Path(tmp) / "docs"
-            written = docs.write_docs([ROOT / "tests" / "corpus" / "Hello" / "Geometry.btrc",
-                                       ROOT / "spec" / "language" / "tuples.btrd"], out_dir)
+            written = tool_commands.write_docs([ROOT / "tests" / "corpus" / "Hello" / "Geometry.btrc",
+                                            ROOT / "spec" / "language" / "tuples.btrd"], out_dir)
             names = {p.name for p in written}
             self.assertEqual(names, {"Geometry.md", "tuples.md", "index.md"})
             geom_md = (out_dir / "Geometry.md").read_text()
@@ -32,7 +29,6 @@ class DocsTests(unittest.TestCase):
     def test_runs_fenced_samples_including_bare_snippets_compile_only_error_and_ignore(self):
         with tempfile.TemporaryDirectory(prefix="btrc-docrun-") as tmp:
             root = Path(tmp)
-            store = root / "store"
             src = root / "Guide.btrc"
             src.write_text(
                 "//! Guide with runnable, compile-only, error, and ignored samples.\n"
@@ -57,7 +53,7 @@ class DocsTests(unittest.TestCase):
                 "/// ```\n"
                 "public i64 inc(i64 n) { return n + 1; }\n"
             )
-            results = docs.run_samples([src], store, deps=[("Library.Core", ROOT / "stdlib" / "Core")])
+            results = tool_commands.run_samples([src], deps=[("Library.Core", ROOT / "stdlib" / "Core")])
             self.assertEqual(len(results), 5)
             for item in results:
                 self.assertTrue(item["ok"], f"sample at line {item['line']} failed: {item['message']}")
@@ -77,7 +73,7 @@ class DocsTests(unittest.TestCase):
                 "//! ```\n"
                 "public i64 ok() { return 1; }\n"
             )
-            results = docs.run_samples([src], root / "store")
+            results = tool_commands.run_samples([src])
             self.assertEqual(len(results), 1)
             self.assertFalse(results[0]["ok"])
             self.assertIn("99", results[0]["message"])
@@ -87,6 +83,7 @@ class DocsTests(unittest.TestCase):
             root = Path(tmp)
             mini = root / "lang"
             mini.mkdir()
+            shutil.copy(ROOT / "spec" / "manifest.toml", mini)  # what a btrc.toml can say is part of a language
             (mini / "mini.btrd").write_text(
                 '//! Mini language.\n'
                 '//! ```mini\n'
@@ -108,7 +105,7 @@ class DocsTests(unittest.TestCase):
                 '@emit("printf(\\\"%d\\\\n\\\", {value});") @include("stdio.h") irreducible say;\n'
                 '@emit("{n}") irreducible lit;\n'
             )
-            results = docs.run_samples([mini / "mini.btrd"], root / "store", language=mini)
+            results = tool_commands.run_samples([mini / "mini.btrd"], language=mini)
             self.assertEqual(len(results), 1)
             self.assertTrue(results[0]["ok"], results[0]["message"])
             self.assertEqual(results[0]["output"], ["7"])
@@ -137,18 +134,28 @@ class DocsTests(unittest.TestCase):
             )
             b_file.write_text("public i64 other() { return 2; }\n")
             out_dir = root / "docs"
-            written = docs.write_docs([a_file, b_file], out_dir)
+            written = tool_commands.write_docs([a_file, b_file], out_dir)
             names = {p.name for p in written}
             self.assertEqual(names, {"subA_Item.md", "subB_Item.md", "index.md"})
             md_a = (out_dir / "subA_Item.md").read_text()
             self.assertIn("## `undoc`", md_a)
             self.assertEqual(md_a.count("Box doc."), 1)
             self.assertEqual(md_a.count("Count property."), 1)
-            results = docs.run_samples([a_file], root / "store",
-                                       deps=[("Library.Core", ROOT / "stdlib" / "Core")])
+            results = tool_commands.run_samples([a_file], deps=[("Library.Core", ROOT / "stdlib" / "Core")])
             self.assertEqual(len(results), 2)
             self.assertTrue(all(r["ok"] for r in results), results)
             self.assertEqual([r["output"] for r in results], [["5"], ["9"]])
+
+    def test_what_cannot_be_read_is_an_error(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-docerr-") as tmp:
+            broken, out = Path(tmp) / "Broken.btrc", Path(tmp) / "docs"
+            broken.write_text("/// Says hello.\npublic void hello( {}\n")
+            for path, says in ((broken, "E0001"), (Path(tmp) / "Missing.btrc", "Missing.btrc")):
+                with self.subTest(path.name):
+                    done = tool_commands.command("docs", path, "--out", out)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn(says, done.stderr)
+                    self.assertFalse(out.exists())
 
     def test_every_sample_of_the_standard_library_runs(self):
         """Each sample is built with its own package and what that one depends on. UI's are in test_stdlib_ui."""
@@ -159,13 +166,12 @@ class DocsTests(unittest.TestCase):
             if package != "UI" and "```btrc" in file.read_text():
                 samples.setdefault(package, []).append(file)
         self.assertIn("Testing", samples)
-        with tempfile.TemporaryDirectory(prefix="btrc-docs-stdlib-") as store:
-            for package, files in samples.items():
-                needs = re.findall(r'"Library\.(\w+)"', (lib / package / "btrc.toml").read_text().partition("stdlib = ")[2].partition("\n")[0])
-                deps = [(f"Library.{name}", lib / name) for name in sorted({package, *needs})]
-                for item in docs.run_samples(files, store, deps=deps, parallel=4):
-                    with self.subTest(file=Path(item["file"]).name, line=item["line"]):
-                        self.assertEqual((item["mode"], item["message"]), ("run", ""))
+        for package, files in samples.items():
+            needs = re.findall(r'"Library\.(\w+)"', (lib / package / "btrc.toml").read_text().partition("stdlib = ")[2].partition("\n")[0])
+            deps = [(f"Library.{name}", lib / name) for name in sorted({package, *needs})]
+            for item in tool_commands.run_samples(files, deps=deps):
+                with self.subTest(file=Path(item["file"]).name, line=item["line"]):
+                    self.assertEqual((item["mode"], item["message"]), ("run", ""))
 
 
 if __name__ == "__main__":

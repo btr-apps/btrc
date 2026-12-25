@@ -9,8 +9,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import docs, formatter, ide, jobs, live, manifest, packages
-from .build import LANGUAGE, Inputs, alone, build, executable_on_path
+from . import formatter, ide, jobs, live, manifest, packages, tools
+from .build import ENGINE, LANGUAGE, Inputs, alone, build, executable_on_path
 from .reader import LanguageError
 from .run import BuildError
 from .store import digest
@@ -28,7 +28,8 @@ Commands:
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples
   bind <pkg>        Write the C declarations that its bindings keep, from the library's headers
-  queries <pkg>     Answer an editor's questions, a line of JSON each
+  lsp               Run the language server, which an editor starts
+  queries [pkg]     Answer the questions of the language server or another tool, a line of JSON each
   add <pkg> <where> [version]     Depend on the package in a folder, or in a git repository: the version is a tag or
                     a whole commit, and without one the newest tag like v1.2.3
   update <pkg> [name [version]]   Take another version of one dependency, or the newest one of each
@@ -41,15 +42,39 @@ Commands:
 VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str, "--processor": str,
             "--profile": str, "--as": str, "--out": str, "--interval": int, "--max-cycles": int}
 
-TEST_SECONDS = 60
+ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
+TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor"}
 
 
-def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[str], str | None]:
+def divided(arguments: list[str]) -> tuple[list[str], list[str]]:
+    """The engine's options in a command line, and all its other words. What is behind `--` is for a program."""
+    end = arguments.index("--") if "--" in arguments else len(arguments)
+    options, words, rest = [], [], iter(arguments[:end])
+    for word in rest:
+        if word in ENGINE_OPTIONS:
+            options += [word, next(rest, "")]
+        else:
+            (options if word.partition("=")[0] in ENGINE_OPTIONS else words).append(word)
+    return options, words + arguments[end:]
+
+
+def run_tool(words: list[str], options: list[str]) -> int:
+    """Runs a command that is a program of tools/. The program asks the engine, which it starts as BTRC_ENGINE says."""
+    vals, _, _, wrong = parse_args(options)
+    if wrong is not None:
+        print(f"btrc-build: {wrong}", file=sys.stderr)
+        return 2
+    program = tools.tool(vals["--store"], TOOLS[words[0]])
+    engine = [sys.executable, "-B", "-S", "-m", "btrc.cli", *options]
+    return subprocess.run([program, *(words[1:] if words[0] == "lsp" else words)], env={
+        **os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)}).returncode
+
+
+def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], str | None]:
     vals: dict = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"),
                   "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "", "--processor": "",
                   "--as": "", "--out": "", "--interval": 150, "--max-cycles": 0, "--": []}
     flags: set[str] = set()
-    deps: list[str] = []
     batches: list[str] = []
     pos: list[str] = []
     it = iter(arguments)
@@ -60,8 +85,6 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
             vals[word] = [*it]
         elif word in ("--trace", "--check", "--run", "--dry-run"):
             flags.add(word)
-        elif name == "--dep":
-            deps.append(val if has_eq else next(it, ""))
         elif name == "--batch":
             batches.append(val if has_eq else next(it, ""))
         elif name in VAL_OPTS:
@@ -69,13 +92,13 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
             try:
                 vals[name] = VAL_OPTS[name](raw)
             except ValueError:
-                return vals, pos, deps, batches, f"{name} takes a {VAL_OPTS[name].__name__}, not {raw!r}"
+                return vals, pos, batches, f"{name} takes a {VAL_OPTS[name].__name__}, not {raw!r}"
         elif word.startswith("-"):
-            return vals, pos, deps, batches, f"unknown option {word}"
+            return vals, pos, batches, f"unknown option {word}"
         else:
             pos.append(word)
     vals["_flags"] = flags
-    return vals, pos, deps, batches, None
+    return vals, pos, batches, None
 
 
 def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False, said: list | None = None):
@@ -117,40 +140,6 @@ def cmd_fmt(paths: list[str], vals: dict) -> int:
             if check_only:
                 print(f"needs formatting: {f}", file=sys.stderr)
     return 1 if (check_only and dirty) else 0
-
-
-def run_samples(paths: list, vals: dict, deps: dict[str, str | Path]) -> list[dict]:
-    """Runs the doc samples in `paths`, and prints each one that fails."""
-    results = docs.run_samples(paths, vals["--store"], vals["--language"], list(deps.items()), vals["--jobs"])
-    for item in results:
-        if not item["ok"]:
-            print(f"{item['file']}:{item['line']}: doc sample failed: {item['message']}", file=sys.stderr)
-    return results
-
-
-def cmd_test(pkg: str, words: list[str], vals: dict, deps: dict[str, str]) -> int:
-    """Runs a package's program with `words`, its output shown as it comes, and then its doc samples. It is a debug
-    build, and one that leaves objects of its own that keep each other fails: see `report` in targets/c/runtime.btrd."""
-    root = Path(pkg).resolve()
-    res = built(root, vals, vals["--profile"] or "debug")
-    if res.diagnostics:
-        return 1
-    workspace = ide.IdeWorkspace(root, vals["--store"], vals["--language"], vals["--target"])
-    table, roots = workspace.query(("table",)), workspace.prog.roots
-    name, uses = table["packages"][-1], {table["packages"][n]: roots[n] for n in table["uses"][-1]}
-    if res.executable is None:
-        uses[name] = root
-    else:
-        code = subprocess.run([res.executable, *words], timeout=TEST_SECONDS,
-                              env={**os.environ, "BTRC_REPORT": "fail"}).returncode
-        if code:
-            print(f"btrc-build: {name} failed: exit code {code}", file=sys.stderr)
-            return 1
-    results = run_samples([root], vals, uses | deps)
-    if res.executable is None and all(each["mode"] == "ignore" for each in results):
-        print(f"btrc-build: {name} has nothing to test: no program and no doc samples", file=sys.stderr)
-        return 1
-    return int(not all(each["ok"] for each in results))
 
 
 def cmd_bundle(pkg: str, vals: dict) -> int:
@@ -246,16 +235,18 @@ def cmd_watch(pkg: str, vals: dict) -> int:
 
 def main(arguments: list[str] | None = None) -> int:
     args = sys.argv[1:] if arguments is None else arguments
-    if not args or "-h" in args or "--help" in args:
-        print(USAGE, end="")
-        return 0
-    vals, pos, deps, batches, err = parse_args(args)
-    if err is not None or not pos:
-        print(f"btrc-build: {err or 'give a command'}", file=sys.stderr)
-        return 2
-    cmd, rest = pos[0], pos[1:]
+    options, words = divided(args)
     try:
-        return dispatch_cmd(cmd, rest, vals, deps, batches, args)
+        if words and words[0] in TOOLS:
+            return run_tool(words, options)
+        if not args or "-h" in args or "--help" in args:
+            print(USAGE, end="")
+            return 0
+        vals, pos, batches, err = parse_args(args)
+        if err is not None or not pos:
+            print(f"btrc-build: {err or 'give a command'}", file=sys.stderr)
+            return 2
+        return dispatch_cmd(pos[0], pos[1:], vals, batches, args)
     except (BuildError, LanguageError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"btrc-build: {exc}", file=sys.stderr)
         return 1
@@ -263,8 +254,7 @@ def main(arguments: list[str] | None = None) -> int:
         return 130
 
 
-def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches: list[str], args: list[str]) -> int:
-    named = dict(d.split("=", 1) for d in deps if "=" in d)
+def dispatch_cmd(cmd: str, rest: list[str], vals: dict, batches: list[str], args: list[str]) -> int:
     if cmd in ("build", "run") and len(rest) == 1:
         res = built(rest[0], vals)
         if "--trace" in vals["_flags"]:
@@ -283,19 +273,13 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
         return 0
     if cmd == "check" and len(rest) == 1:
         return int(bool(built(rest[0], vals, check_only=True).diagnostics))
-    if cmd == "test" and rest:
-        return cmd_test(rest[0], rest[1:], vals, named)
     if cmd == "fmt" and rest:
         return cmd_fmt(rest, vals)
-    if cmd == "docs" and rest:
-        docs.write_docs(rest, vals["--out"] or "docs", vals["--language"])
-        return 0
-    if cmd == "docs-test" and rest:
-        return int(not all(each["ok"] for each in run_samples(rest, vals, named)))
     if cmd == "bind" and len(rest) == 1:
         return cmd_bind(rest[0], vals)
-    if cmd == "queries" and len(rest) == 1:
-        ws = ide.IdeWorkspace(rest[0], vals["--store"], vals["--language"], vals["--target"])
+    if cmd == "queries" and len(rest) < 2:
+        ws = ide.IdeWorkspace(rest[0] if rest else "", vals["--store"], vals["--language"], vals["--target"],
+                              vals["--jobs"], vals["--keep-days"])
         try:
             return ide.serve(ws)
         finally:

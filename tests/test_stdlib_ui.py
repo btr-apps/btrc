@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import docs  # noqa: E402
+import tool_commands  # noqa: E402
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
@@ -838,7 +838,7 @@ void main() {
             ("Library.Image", ROOT / "stdlib" / "Image"),
             ("Library.UI", UI_STDLIB),
         ]
-        results = docs.run_samples([UI_STDLIB], self._store, deps=deps, parallel=4)
+        results = tool_commands.run_samples([UI_STDLIB], deps=deps)
         self.assertGreaterEqual(len(results), 2)
         for item in results:
             self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")
