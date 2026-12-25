@@ -1,11 +1,11 @@
 //! HID and USB providers of iOS and iPadOS, which give an app neither.
 
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.Providers;
 
-IHidProvider createPlatformHidProvider() {
-	return UnsupportedHidProvider(HardwareBackendKind.AppleMobile, "iOS and iPadOS do not let an app open HID devices");
+IHIDProvider createPlatformHIDProvider() {
+	return UnsupportedHIDProvider(HardwareBackendKind.AppleMobile, "iOS and iPadOS do not let an app open HID devices");
 }
 
-IUsbProvider createPlatformUsbProvider() {
-	return UnsupportedUsbProvider(HardwareBackendKind.AppleMobile, "iOS and iPadOS do not let an app open USB devices");
+IUSBProvider createPlatformUSBProvider() {
+	return UnsupportedUSBProvider(HardwareBackendKind.AppleMobile, "iOS and iPadOS do not let an app open USB devices");
 }

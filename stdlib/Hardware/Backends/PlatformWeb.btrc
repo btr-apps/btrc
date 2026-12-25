@@ -1,12 +1,12 @@
 //! HID and USB providers of the web. WebHID and WebUSB answer only through promises and events, which the binding generator
 //! does not read yet.
 
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.Providers;
 
-IHidProvider createPlatformHidProvider() {
-	return UnsupportedHidProvider(HardwareBackendKind.WebApi, "WebHID is not supported yet");
+IHIDProvider createPlatformHIDProvider() {
+	return UnsupportedHIDProvider(HardwareBackendKind.WebAPI, "WebHID is not supported yet");
 }
 
-IUsbProvider createPlatformUsbProvider() {
-	return UnsupportedUsbProvider(HardwareBackendKind.WebApi, "WebUSB is not supported yet");
+IUSBProvider createPlatformUSBProvider() {
+	return UnsupportedUSBProvider(HardwareBackendKind.WebAPI, "WebUSB is not supported yet");
 }

@@ -1,4 +1,4 @@
-"""Comprehensive tests for `Library.Image.JpegCodec` (Baseline DCT SOF0 encoder & decoder)
+"""Comprehensive tests for `Library.Image.JPEGCodec` (Baseline DCT SOF0 encoder & decoder)
 and `Image.rgba8BytesOrConvert()`.
 
 From the repository root:
@@ -68,8 +68,8 @@ void main() {
 	Image rgb = Image.allocate(2, 1, PixelFormat.RGB8);
 	rgb.setColorAt(0, 0, Color(120, 140, 160));
 	rgb.setColorAt(1, 0, Color(10, 20, 30));
-	MemoryRange<u8> fromRgb = rgb.rgba8BytesOrConvert();
-	Console.print(fromRgb.length == 8 && fromRgb[0] == 120 && fromRgb[1] == 140 && fromRgb[2] == 160 && fromRgb[3] == 255 && fromRgb[4] == 10);
+	MemoryRange<u8> fromRGB = rgb.rgba8BytesOrConvert();
+	Console.print(fromRGB.length == 8 && fromRGB[0] == 120 && fromRGB[1] == 140 && fromRGB[2] == 160 && fromRGB[3] == 255 && fromRGB[4] == 10);
 
 	// 3. Converts Gray8 -> RGBA8
 	Image gray = Image.allocate(2, 1, PixelFormat.Gray8);
@@ -89,7 +89,7 @@ void main() {
 
     def test_jpeg_roundtrip_444_420_grayscale_quality_psnr_and_odd_dims(self):
         lines = self._run("""
-import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JpegCodec, PixelFormat};
+import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JPEGCodec, PixelFormat};
 
 f64 computePsnr(Image a, Image b) {
 	i64 n = a.width * a.height;
@@ -126,23 +126,23 @@ void main() {
 	}
 
 	// 1. 4:4:4 quality sensitivity: high quality (95) has larger byte size and higher PSNR than low quality (25)
-	MemoryRange<u8> jpgHi = JpegCodec.encode(src, 95, false);
-	MemoryRange<u8> jpgLo = JpegCodec.encode(src, 25, false);
-	JpegJfifHeader app0 = jpgHi.read<JpegJfifHeader>(4);
+	MemoryRange<u8> jpgHi = JPEGCodec.encode(src, 95, false);
+	MemoryRange<u8> jpgLo = JPEGCodec.encode(src, 25, false);
+	JFIFHeader app0 = jpgHi.read<JFIFHeader>(4);
 	bool markersOk = jpgHi.length > 20
 		&& jpgHi[0] == 0xFF && jpgHi[1] == 0xD8 && jpgHi[2] == 0xFF && jpgHi[3] == 0xE0 && app0.isValid
 		&& app0.versionMajor == 1 && app0.versionMinor == 1 && app0.segmentLength == 16
 		&& jpgHi[jpgHi.length - 2] == 0xFF && jpgHi[jpgHi.length - 1] == 0xD9;
-	Image decHi = JpegCodec.decode(jpgHi);
-	Image decLo = JpegCodec.decode(jpgLo);
+	Image decHi = JPEGCodec.decode(jpgHi);
+	Image decLo = JPEGCodec.decode(jpgLo);
 	f64 psnrHi = computePsnr(src, decHi);
 	f64 psnrLo = computePsnr(src, decLo);
 	Console.print(markersOk && decHi.width == w && decHi.height == h && decHi.format == PixelFormat.RGBA8);
 	Console.print(jpgHi.length > jpgLo.length && psnrHi > psnrLo && psnrHi >= 38.0 && psnrLo >= 28.0);
 
 	// 2. 4:2:0 subsampling encode + decode round-trip on odd dimensions (37x29)
-	MemoryRange<u8> jpg420 = JpegCodec.encode(src, 90, true);
-	Image dec420 = JpegCodec.decode(jpg420);
+	MemoryRange<u8> jpg420 = JPEGCodec.encode(src, 90, true);
+	Image dec420 = JPEGCodec.decode(jpg420);
 	f64 psnr420 = computePsnr(src, dec420);
 	Console.print(dec420.width == w && dec420.height == h && psnr420 >= 36.0 && jpg420.length < jpgHi.length);
 
@@ -154,8 +154,8 @@ void main() {
 			gray.setColorAt(x, y, Color(v, v, v));
 		}
 	}
-	MemoryRange<u8> grayJpg = JpegCodec.encode(gray, 92);
-	Image grayDec = JpegCodec.decode(grayJpg);
+	MemoryRange<u8> grayJpg = JPEGCodec.encode(gray, 92);
+	Image grayDec = JPEGCodec.decode(grayJpg);
 	Color atGr = grayDec.colorAt(16, 12); u8 gr = atGr.r; u8 gg = atGr.g; u8 gb = atGr.b; u8 ga = atGr.a;
 	f64 grayPsnr = computePsnr(gray.toRGBA8(), grayDec);
 	Console.print(grayDec.width == 33 && grayDec.height == 25 && gr == gg && gg == gb && ga == 255 && grayPsnr >= 38.0);
@@ -168,8 +168,8 @@ void main() {
 			hiFreq.setColorAt(x, y, Color(hi ? 245 : 10, hi ? 15 : 240, hi ? 230 : 25));
 		}
 	}
-	MemoryRange<u8> hfJpg = JpegCodec.encode(hiFreq, 95);
-	Image hfDec = JpegCodec.decode(hfJpg);
+	MemoryRange<u8> hfJpg = JPEGCodec.encode(hiFreq, 95);
+	Image hfDec = JPEGCodec.decode(hfJpg);
 	Console.print(hfDec.width == 32 && hfDec.height == 32 && computePsnr(hiFreq, hfDec) >= 34.0);
 }
 """)
@@ -201,7 +201,7 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-jpeg-oracle-") as td:
             out_jpg = str((Path(td) / "btrc_out.jpg").resolve())
             lines = self._run(f"""
-import Library.Image.{{Color, ColorSpace, Image, JpegCodec, PixelFormat}};
+import Library.Image.{{Color, ColorSpace, Image, JPEGCodec, PixelFormat}};
 import Library.System.File;
 
 void main() {{
@@ -210,7 +210,7 @@ void main() {{
 	for (i64 i = 0; i < rawVec.length; i += 1) {{
 		raw[i] = rawVec[i];
 	}}
-	Image img = JpegCodec.decode(raw);
+	Image img = JPEGCodec.decode(raw);
 	Color atR = img.colorAt(15, 7); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
 	Console.print(img.width == 16 && img.height == 8 && r == 128 && g == 128 && b == 128 && a == 255);
 
@@ -221,7 +221,7 @@ void main() {{
 			out.setColorAt(x, y, Color(u8(x * 10), u8(y * 15), 140));
 		}}
 	}}
-	File.writeBytes("{out_jpg}", JpegCodec.encode(out, 90, true));
+	File.writeBytes("{out_jpg}", JPEGCodec.encode(out, 90, true));
 	Console.print("written");
 }}
 """, extra_deps=("Library.System",))
@@ -240,7 +240,7 @@ void main() {{
     def test_jpeg_malformed_truncated_and_oom_rejection(self):
         lines = self._run("""
 import Library.Core.Bytes.{Bytes, CRC32};
-import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JpegCodec, PixelFormat, PngCodec};
+import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JPEGCodec, PixelFormat, PNGCodec};
 
 bool rejectsFormat(Vector<u8> v) {
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(v.length);
@@ -248,7 +248,7 @@ bool rejectsFormat(Vector<u8> v) {
 		buf[i] = v[i];
 	}
 	try {
-		JpegCodec.decode(buf);
+		JPEGCodec.decode(buf);
 		return false;
 	} catch (FormatError e) {
 		return true;
@@ -270,21 +270,21 @@ void main() {
 	// 5. Zero dimension in SOF0 rejected
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 0, 0, 8, 1, 1, 0x11, 0]));
 	// 6. Zero quant value in DQT rejected
-	Vector<u8> badDqt = [0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00];
+	Vector<u8> badDQT = [0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00];
 	for (i64 i = 0; i < 64; i += 1) {
-		badDqt.push(i == 0 ? u8(0) : u8(16));
+		badDQT.push(i == 0 ? u8(0) : u8(16));
 	}
-	Console.print(rejectsFormat(badDqt));
+	Console.print(rejectsFormat(badDQT));
 	// 7. Oversubscribed DHT tree (3 codes of length 1) rejected
-	Vector<u8> badDht = [0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x16, 0x00, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2];
-	Console.print(rejectsFormat(badDht));
+	Vector<u8> badDHT = [0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x16, 0x00, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2];
+	Console.print(rejectsFormat(badDHT));
 	// 8. Truncated valid JPEG entropy stream rejected
 	Image img = Image.allocate(16, 16);
 	img.setColorAt(3, 3, Color(200, 100, 50));
-	MemoryRange<u8> valid = JpegCodec.encode(img, 85);
+	MemoryRange<u8> valid = JPEGCodec.encode(img, 85);
 	bool truncRejected = false;
 	try {
-		JpegCodec.decode(valid.slice(0, valid.length - 6));
+		JPEGCodec.decode(valid.slice(0, valid.length - 6));
 	} catch (FormatError e) {
 		truncRejected = true;
 	}
@@ -292,7 +292,7 @@ void main() {
 	// 9. OOM maxBytes budget rejects before allocation
 	bool oomRejected = false;
 	try {
-		JpegCodec.decode(valid, 64);
+		JPEGCodec.decode(valid, 64);
 	} catch (OutOfMemory e) {
 		oomRejected = true;
 	}
@@ -300,13 +300,13 @@ void main() {
 	// 10. Invalid encoder quality rejected
 	bool badQ = false;
 	try {
-		JpegCodec.encode(img, 0);
+		JPEGCodec.encode(img, 0);
 	} catch (InvalidArgumentError e) {
 		badQ = true;
 	}
 	bool badQHi = false;
 	try {
-		JpegCodec.encode(img, 101);
+		JPEGCodec.encode(img, 101);
 	} catch (InvalidArgumentError e) {
 		badQHi = true;
 	}
@@ -318,16 +318,16 @@ void main() {
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xD9]));
 	// 12. The zero after JFIF has to be there, and a PNG's compression has to be 0
 	MemoryRange<u8> corruptApp0 = MemoryRange.allocate<u8>(16);
-	corruptApp0.write(0, JpegJfifHeader(identifierNull = 1));
-	bool badApp0Null = !corruptApp0.read<JpegJfifHeader>().isValid;
-	MemoryRange<u8> corruptIhdr = PngCodec.encode(Image.allocate(4, 4));
-	corruptIhdr[26] = 1;
-	Bytes.writeU32BE(corruptIhdr, 29, CRC32.compute(corruptIhdr.slice(12, 17)));
-	bool badIhdrComp = false;
+	corruptApp0.write(0, JFIFHeader(identifierNull = 1));
+	bool badApp0Null = !corruptApp0.read<JFIFHeader>().isValid;
+	MemoryRange<u8> corruptIHDR = PNGCodec.encode(Image.allocate(4, 4));
+	corruptIHDR[26] = 1;
+	Bytes.writeU32BE(corruptIHDR, 29, CRC32.compute(corruptIHDR.slice(12, 17)));
+	bool badIHDRComp = false;
 	try {
-		PngCodec.decode(corruptIhdr);
+		PNGCodec.decode(corruptIHDR);
 	} catch (FormatError e) {
-		badIhdrComp = true;
+		badIHDRComp = true;
 	}
 	// 13. Corrupt 0xFF 0xFF 0x00 inside entropy scan rejected
 	Vector<u8> badScanFf = [
@@ -347,16 +347,16 @@ void main() {
 	for b in scanTail {
 		badScanFf.push(b);
 	}
-	Console.print(badApp0Null && badIhdrComp && rejectsFormat(badScanFf));
+	Console.print(badApp0Null && badIHDRComp && rejectsFormat(badScanFf));
 }
 """)
         self.assertEqual(lines, ["true"] * 18)
 
     def test_jpeg_exif_icc_passthrough_and_exif_parse_jpeg(self):
-        """Tests APP1 EXIF + multi-chunk APP2 ICC passthrough in JpegCodec and ExifReader.parseJpeg."""
+        """Tests APP1 EXIF + multi-chunk APP2 ICC passthrough in JPEGCodec and ExifReader.parseJPEG."""
         lines = self._run("""
 import Library.Core.Bytes.ByteWriter;
-import Library.Image.{Color, Exif, ExifTables, Image, JpegCodec};
+import Library.Image.{Color, Exif, ExifTables, Image, JPEGCodec};
 
 MemoryRange<u8> buildCameraExif() {
 	// Little-endian TIFF with IFD0 (Make="Leica", Model="M11", Orientation=6, ExifIFDPointer)
@@ -443,18 +443,18 @@ void main() {
 	iccRaw[38] = 's';
 	iccRaw[39] = 'p';
 
-	// 1. Round-trip encode + decodeWithMetadata + ExifReader.parseJpeg
-	MemoryRange<u8> jpg = JpegCodec.encode(src, 90, false, exifRaw, iccRaw);
-	var (decImg, meta) = JpegCodec.decodeWithMetadata(jpg);
+	// 1. Round-trip encode + decodeWithMetadata + ExifReader.parseJPEG
+	MemoryRange<u8> jpg = JPEGCodec.encode(src, 90, false, exifRaw, iccRaw);
+	var (decImg, meta) = JPEGCodec.decodeWithMetadata(jpg);
 	MemoryRange<u8>? gotExif = meta.exifPayload;
-	MemoryRange<u8>? gotIcc = meta.iccProfile;
+	MemoryRange<u8>? gotICC = meta.iccProfile;
 	bool roundtripOk = decImg.width == 24 && decImg.height == 16
 		&& gotExif != null && gotExif == exifRaw
-		&& gotIcc != null && gotIcc == iccRaw;
+		&& gotICC != null && gotICC == iccRaw;
 	Console.print(roundtripOk);
 
-	// 2. ExifReader.parseJpeg extracts Make/Model/Orientation/ISO/ExposureTime cleanly
-	ExifDocument? doc = ExifReader.parseJpeg(jpg);
+	// 2. ExifReader.parseJPEG extracts Make/Model/Orientation/ISO/ExposureTime cleanly
+	ExifDocument? doc = ExifReader.parseJPEG(jpg);
 	bool exifOk = false;
 	if (doc != null) {
 		f64? expSec = doc.getRationalF64(ExifTag.ExposureTime);
@@ -466,10 +466,10 @@ void main() {
 	}
 	Console.print(exifOk);
 
-	// 3. JPEG without EXIF/ICC returns null metadata and ExifReader.parseJpeg returns null
-	MemoryRange<u8> plainJpg = JpegCodec.encode(src, 85);
-	var (_, plainMeta) = JpegCodec.decodeWithMetadata(plainJpg);
-	Console.print(plainMeta.exifPayload == null && plainMeta.iccProfile == null && ExifReader.parseJpeg(plainJpg) == null);
+	// 3. JPEG without EXIF/ICC returns null metadata and ExifReader.parseJPEG returns null
+	MemoryRange<u8> plainJpg = JPEGCodec.encode(src, 85);
+	var (_, plainMeta) = JPEGCodec.decodeWithMetadata(plainJpg);
+	Console.print(plainMeta.exifPayload == null && plainMeta.iccProfile == null && ExifReader.parseJPEG(plainJpg) == null);
 
 	// 4. Pre-prefixed "Exif\\0\\0" payload passed to encode does not double-prefix
 	ByteWriter preBuf = ByteWriter(exifRaw.length + 6);
@@ -477,26 +477,26 @@ void main() {
 	preBuf.writeU8(0);
 	preBuf.writeU8(0);
 	preBuf.writeBytes(exifRaw);
-	MemoryRange<u8> preJpg = JpegCodec.encode(src, 85, false, preBuf.toMemoryRange());
-	var (_, preMeta) = JpegCodec.decodeWithMetadata(preJpg);
-	ExifDocument? preDoc = ExifReader.parseJpeg(preJpg);
+	MemoryRange<u8> preJpg = JPEGCodec.encode(src, 85, false, preBuf.toMemoryRange());
+	var (_, preMeta) = JPEGCodec.decodeWithMetadata(preJpg);
+	ExifDocument? preDoc = ExifReader.parseJPEG(preJpg);
 	Console.print(preMeta.exifPayload != null && preMeta.exifPayload == exifRaw && preDoc != null && (preDoc.getString(ExifTag.Make) || "") == "Leica");
 
 	// 5. Oversized EXIF payload (> 65533 bytes) rejected cleanly by encode
 	bool hugeExifRejected = false;
 	try {
-		JpegCodec.encode(src, 85, false, MemoryRange.allocate<u8>(65530));
+		JPEGCodec.encode(src, 85, false, MemoryRange.allocate<u8>(65530));
 	} catch (InvalidArgumentError e) {
 		hugeExifRejected = true;
 	}
-	// Invalid JPEG passed to ExifReader.parseJpeg throws FormatError
-	bool badExifJpegRejected = false;
+	// Invalid JPEG passed to ExifReader.parseJPEG throws FormatError
+	bool badExifJPEGRejected = false;
 	try {
-		ExifReader.parseJpeg("not-a-jpeg".toBytes());
+		ExifReader.parseJPEG("not-a-jpeg".toBytes());
 	} catch (FormatError e) {
-		badExifJpegRejected = true;
+		badExifJPEGRejected = true;
 	}
-	Console.print(hugeExifRejected && badExifJpegRejected);
+	Console.print(hugeExifRejected && badExifJPEGRejected);
 }
 """)
         self.assertEqual(lines, ["true", "true", "true", "true", "true"])
@@ -569,7 +569,7 @@ void main() {
             c = mag.bit_length()
             return c, (v + (1 << c) - 1) if v < 0 else v
 
-        # Orthonormal 8x8 FDCT matching JpegDct
+        # Orthonormal 8x8 FDCT matching JPEGCosines
         basis = [[(1.0 / math.sqrt(8.0) if u == 0 else 0.5) * math.cos(((2 * x + 1) * u) * math.pi / 16.0)
                   for x in range(8)] for u in range(8)]
 
@@ -832,12 +832,12 @@ void main() {
                 self.assertIn(f"pixelWidth: {W}", sp.stdout)
                 self.assertIn(f"pixelHeight: {H}", sp.stdout)
             lines = self._run(f"""
-import Library.Image.{{Color, Image, JpegCodec, PixelFormat}};
+import Library.Image.{{Color, Image, JPEGCodec, PixelFormat}};
 import Library.System.File;
 
 void main() {{
 	MemoryRange<u8> progBytes = File.readBytes("{prog_path}");
-	Image dec = JpegCodec.decode(progBytes);
+	Image dec = JPEGCodec.decode(progBytes);
 	i64 w = {W};
 	i64 h = {H};
 	f64 mse = 0.0;
@@ -895,7 +895,7 @@ void main() {{
             return ", ".join(str(x) for x in b)
 
         lines = self._run(f"""
-import Library.Image.{{Color, Image, JpegCodec}};
+import Library.Image.{{Color, Image, JPEGCodec}};
 
 MemoryRange<u8> toRange(Vector<u8> v) {{
 	MemoryRange<u8> r = MemoryRange.allocate<u8>(v.length);
@@ -906,18 +906,18 @@ MemoryRange<u8> toRange(Vector<u8> v) {{
 }}
 
 void main() {{
-	Image imgIdem = JpegCodec.decode(toRange([{lit(dc_idem)}]));
+	Image imgIdem = JPEGCodec.decode(toRange([{lit(dc_idem)}]));
 	Color atR1 = imgIdem.colorAt(0, 0); u8 r1 = atR1.r; u8 g1 = atR1.g; u8 b1 = atR1.b; u8 a1 = atR1.a;
 	Console.print(r1 == 134 && g1 == 134 && b1 == 134 && a1 == 255);
 
-	Image zrl = JpegCodec.decode(toRange([{lit(bad_zrl)}]));
+	Image zrl = JPEGCodec.decode(toRange([{lit(bad_zrl)}]));
 	Console.print(zrl.problem != null && zrl.completeRows == 0);
 
-	Image imgStuff = JpegCodec.decode(toRange([{lit(stuffed_ok)}]));
+	Image imgStuff = JPEGCodec.decode(toRange([{lit(stuffed_ok)}]));
 	Color atR2 = imgStuff.colorAt(0, 0); u8 r2 = atR2.r; u8 g2 = atR2.g; u8 b2 = atR2.b; u8 a2 = atR2.a;
 	Console.print(r2 == 134 && g2 == 134 && b2 == 134 && a2 == 255);
 
-	Image badStuff = JpegCodec.decode(toRange([{lit(stuffed_bad)}]));
+	Image badStuff = JPEGCodec.decode(toRange([{lit(stuffed_bad)}]));
 	Console.print(badStuff.problem != null && badStuff.completeRows == 0);
 }}
 """)
@@ -959,19 +959,19 @@ void main() {{
             Path(self._tmp.name, f"{n}.jpg").write_bytes(lossless(samples, w, h, comps, bits, predictor, shift, restart, scans))
             Path(self._tmp.name, f"{n}.raw").write_bytes(struct.pack(f"<{len(samples)}H", *samples))
         lines = self._run("""
-import Library.Image.JpegCodec;
+import Library.Image.JPEGCodec;
 import Library.System.File;
 
 void main() {
 	for (i64 n = 0; n < COUNT; n += 1) {
-		var plane = JpegCodec.decodeLossless(File.readBytes(f"DIR/{n}.jpg"));
+		var plane = JPEGCodec.decodeLossless(File.readBytes(f"DIR/{n}.jpg"));
 		Console.print(f"{plane.width} {plane.height} {plane.components} {plane.precision} {plane.samples.asBytes() == File.readBytes(f"DIR/{n}.raw")}");
 	}
-	try { JpegCodec.decode(File.readBytes("DIR/0.jpg")); } catch (FormatError e) { Console.print(e.message()); }
+	try { JPEGCodec.decode(File.readBytes("DIR/0.jpg")); } catch (FormatError e) { Console.print(e.message()); }
 }
 """.replace("COUNT", str(len(cases))).replace("DIR", self._tmp.name), ("Library.System",))
         self.assertEqual(lines, [f"{w} {h} {comps} {bits} true" for w, h, comps, bits, *_ in cases] + [
-            "JPEG: this is a lossless JPEG: read its samples with JpegCodec.decodeLossless"])
+            "JPEG: this is a lossless JPEG: read its samples with JPEGCodec.decodeLossless"])
 
 
 if __name__ == "__main__":

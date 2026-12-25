@@ -546,18 +546,18 @@ void main() {
 
 	// Solid wall & floor sweep + opt-in oneWayMask vs default isotropic sweep.
 	Bounds2D body = Bounds2D(f32x2(2.0, 2.0), f32x2(12.0, 12.0));
-	var (dxHit, hx, hy) = map.sweepAabb(body, f32x2(10.0, 0.0));
+	var (dxHit, hx, hy) = map.sweepAABB(body, f32x2(10.0, 0.0));
 	bool wallOk = hx && !hy && Math.absFloat(f64(dxHit.x - 4.0)) < 1e-3;
 
 	Bounds2D aboveFloor = Bounds2D(f32x2(18.0, 20.0), f32x2(28.0, 30.0));
-	var (dyFloor, fhx, fhy) = map.sweepAabb(aboveFloor, f32x2(0.0, -10.0));
+	var (dyFloor, fhx, fhy) = map.sweepAABB(aboveFloor, f32x2(0.0, -10.0));
 	bool floorOk = !fhx && fhy && Math.absFloat(f64(dyFloor.y + 4.0)) < 1e-3;
 
 	Bounds2D belowPlatform = Bounds2D(f32x2(2.0, 20.0), f32x2(12.0, 30.0));
-	var (upDelta, _, upHitY) = map.sweepAabb(belowPlatform, f32x2(0.0, 25.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
+	var (upDelta, _, upHitY) = map.sweepAABB(belowPlatform, f32x2(0.0, 25.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
 	Bounds2D abovePlatform = Bounds2D(f32x2(2.0, 52.0), f32x2(12.0, 62.0));
-	var (downDelta, _, downHitY) = map.sweepAabb(abovePlatform, f32x2(0.0, -10.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
-	var (isoDelta, _, isoHitY) = map.sweepAabb(abovePlatform, f32x2(0.0, -10.0)); // oneWayMask = 0 by default!
+	var (downDelta, _, downHitY) = map.sweepAABB(abovePlatform, f32x2(0.0, -10.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
+	var (isoDelta, _, isoHitY) = map.sweepAABB(abovePlatform, f32x2(0.0, -10.0)); // oneWayMask = 0 by default!
 	bool oneWayOk = !upHitY && Math.absFloat(f64(upDelta.y - 25.0)) < 1e-3
 		&& downHitY && Math.absFloat(f64(downDelta.y + 4.0)) < 1e-3
 		&& !isoHitY && Math.absFloat(f64(isoDelta.y + 10.0)) < 1e-3;
@@ -660,10 +660,10 @@ import Library.Core.MemoryRange;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
@@ -690,35 +690,35 @@ import Library.Game.Tilemap;
 }
 
 void main() {
-	SoftwareGpuBackend cpu = SoftwareGpuBackend();
+	SoftwareBackend cpu = SoftwareBackend();
 	cpu.registerVertexShader("sceneVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = f32x4(2.0, 2.0, 0.0, 1.0); });
 	cpu.registerPixelShader("sceneFrag", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 1.0, 1.0, 1.0)); });
-	GpuDevice dev = GpuDevice.create(cpu, GpuLimits());
+	GPUDevice dev = GPUDevice.create(cpu, GPULimits());
 	bool ok = false;
 	try {
-		GpuTexture rt = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+		GPUTexture rt = dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 		try {
-			GpuBuffer vb = dev.createBuffer(256, BUFFER_USAGE_VERTEX);
+			GPUBuffer vb = dev.createBuffer(256, BUFFER_USAGE_VERTEX);
 			try {
-				GpuBuffer ib = dev.createBuffer(144, BUFFER_USAGE_INDEX);
+				GPUBuffer ib = dev.createBuffer(144, BUFFER_USAGE_INDEX);
 				try {
-					GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("sceneVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("sceneFrag", GpuShaderStage.Pixel), label = "scene"));
+					GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("sceneVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("sceneFrag", GPUShaderStage.Pixel), label = "scene"));
 					try {
 					Scene scene = Scene();
 					Handle<Entity> e1 = scene.spawn("BoxA");
 					scene.setPosition(e1, f32x3(-1.0, 0.0, 0.0));
 					scene.setBounds(e1, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e1, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1));
+					scene.setRenderable(e1, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 1));
 
 					Handle<Entity> e2 = scene.spawn("BoxB");
 					scene.setPosition(e2, f32x3(1.0, 0.0, 0.0));
 					scene.setBounds(e2, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1));
+					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 1));
 
 					Handle<Entity> e3 = scene.spawn("BehindCam");
 					scene.setPosition(e3, f32x3(0.0, 0.0, 25.0));
 					scene.setBounds(e3, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e3, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 2));
+					scene.setRenderable(e3, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 2));
 
 					Camera3D cam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
 					cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
@@ -726,7 +726,7 @@ void main() {
 					SceneRenderer renderer = SceneRenderer();
 
 					// Frame 1: builds slots, culls 1, merges 2 into 1 batched draw call.
-					(FrameTiming, GpuCommandBuffer)? r1 = renderer.renderFrame(scene, cam, dev, rt, stream, 1000000);
+					(FrameTiming, GPUCommandBuffer)? r1 = renderer.renderFrame(scene, cam, dev, rt, stream, 1000000);
 					bool f1Ok = false;
 					if (r1 != null) {
 						var (_, cmd1) = r1;
@@ -742,7 +742,7 @@ void main() {
 					}
 
 					// Frame 2: unchanged scene & camera -> 100% cache hit, ZERO command rebuild!
-					(FrameTiming, GpuCommandBuffer)? r2 = renderer.renderFrame(scene, cam, dev, rt, stream, 17000000);
+					(FrameTiming, GPUCommandBuffer)? r2 = renderer.renderFrame(scene, cam, dev, rt, stream, 17000000);
 					bool f2Ok = r2 != null
 						&& renderer.cacheHitCount == 1
 						&& renderer.commandRebuildCount == 1
@@ -751,7 +751,7 @@ void main() {
 
 					// Frame 3: hide e2 -> visibility rebuilds WITHOUT slot rebuild.
 					scene.setVisible(e2, false);
-					(FrameTiming, GpuCommandBuffer)? r3 = renderer.renderFrame(scene, cam, dev, rt, stream, 34000000);
+					(FrameTiming, GPUCommandBuffer)? r3 = renderer.renderFrame(scene, cam, dev, rt, stream, 34000000);
 					bool f3Ok = r3 != null
 						&& renderer.slotRebuildCount == 1
 						&& renderer.visibilityRebuildCount == 2
@@ -807,25 +807,25 @@ void main() {
 					bool camSwitchOk = cam == camAlt && frBuf[0] == camAlt.frustum && camOrthoA == camOrthoB
 						&& frustumOk && fmt3dOk && cam2ResetOk && maskEmptyOk && maskSetOk && maskClearOk
 						&& renderer.commandRebuildCount == 4;
-					GpuTexture rt2 = dev.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+					GPUTexture rt2 = dev.createTexture(32, 32, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
 					bool targetSwitchOk = false;
 					bool closedTargetErr = false;
 					try {
 						renderer.buildCommandBuffer(scene, camAlt, dev, rt2);
 						targetSwitchOk = renderer.commandRebuildCount == 5;
-						Vector<GpuTexture> rt2Alias = [rt2];
+						Vector<GPUTexture> rt2Alias = [rt2];
 						rt2Alias[0].close();
 						try { renderer.renderFrame(scene, camAlt, dev, rt2, stream, 50000000); } catch (StateError e) { closedTargetErr = true; }
 					} finally { rt2.close(); }
 
 					bool crossDevOk = false;
-					GpuDevice devA = GpuDevice.createSoftware();
+					GPUDevice devA = GPUDevice.createSoftware();
 					try {
-						GpuDevice devB = GpuDevice.createSoftware();
+						GPUDevice devB = GPUDevice.createSoftware();
 						try {
-							GpuTexture rtA = devA.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+							GPUTexture rtA = devA.createTexture(64, 64, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
 							try {
-								GpuTexture rtB = devB.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+								GPUTexture rtB = devB.createTexture(64, 64, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
 								try {
 									renderer.buildCommandBuffer(scene, camAlt, devA, rtA);
 									i64 rebBeforeDevB = renderer.commandRebuildCount;
@@ -840,7 +840,7 @@ void main() {
 					} finally { devA.close(); }
 
 					bool nanClearErr = false;
-					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GpuLoadOp.Clear, f32x4(f32(Math.nan()))); } catch (InvalidArgumentError e) { nanClearErr = true; }
+					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GPULoadOp.Clear, f32x4(f32(Math.nan()))); } catch (InvalidArgumentError e) { nanClearErr = true; }
 					// Verify all 3 FrameSlots remain acquirable (no leak on error).
 					FrameSlot? s0 = stream.acquireNextFrame(dev.queue.completedFence, 70000000);
 					FrameSlot? s1 = stream.acquireNextFrame(dev.queue.completedFence, 70000001);
@@ -859,10 +859,10 @@ void main() {
 					MemoryRange<Handle<Entity>> eidBuf = MemoryRange.allocate<Handle<Entity>>(1);
 					eidBuf[0] = e1;
 					MemoryRange<Renderable> renBuf = MemoryRange.allocate<Renderable>(1);
-					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1);
+					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 1);
 					Map<Handle<Entity>, i64> eidMap = Map<Handle<Entity>, i64>();
 					eidMap[e1] = 77;
-					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}" == f"{e1.table}:{e1.slot}:{e1.generation}" && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1);
+					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}" == f"{e1.table}:{e1.slot}:{e1.generation}" && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 1);
 					Transform tr = Transform();
 					Tilemap tm = Tilemap();
 					Camera2D c2 = Camera2D();
@@ -898,7 +898,7 @@ void main() {
                 "SceneRenderer.buildCommandBuffer in @realtime",
                 "import Library.GPU.Device;\nimport Library.Geometry.{Camera2D, Camera3D, Frustum};\nimport Library.Game.Scene;\n"
                 "import Library.Game.SceneRenderer;\n"
-                "@realtime void bad(SceneRenderer r, Scene s, Camera3D c, GpuDevice d, GpuTexture t) {\n"
+                "@realtime void bad(SceneRenderer r, Scene s, Camera3D c, GPUDevice d, GPUTexture t) {\n"
                 "\tr.buildCommandBuffer(s, c, d, t);\n}\nvoid main() {}\n",
             ),
         )

@@ -29,51 +29,51 @@ from manifests import tables
 VULKAN_ANDROID_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.VulkanBackend;
 
 void main() {
-\tGpuBackendKind nat = nativeBackendKind();
-\tbool hasVk = isBackendAvailable(GpuBackendKind.Vulkan);
-\tbool hasCuda = isBackendAvailable(GpuBackendKind.Cuda);
-\tGpuDevice dev = openNativeDevice();
-\tGpuBuffer? vb = null;
-\tGpuBuffer? ub = null;
-\tGpuTexture? color = null;
-\tGpuTexture? msaa = null;
-\tGpuTexture? depth = null;
-\tGpuSampler? samp = null;
-\tGpuRenderPipeline? rp = null;
-\tGpuComputePipeline? cp = null;
-\tIGpuSwapchain? sc = null;
+\tGPUBackendKind nat = nativeBackendKind();
+\tbool hasVk = isBackendAvailable(GPUBackendKind.Vulkan);
+\tbool hasCUDA = isBackendAvailable(GPUBackendKind.CUDA);
+\tGPUDevice dev = openNativeDevice();
+\tGPUBuffer? vb = null;
+\tGPUBuffer? ub = null;
+\tGPUTexture? color = null;
+\tGPUTexture? msaa = null;
+\tGPUTexture? depth = null;
+\tGPUSampler? samp = null;
+\tGPURenderPipeline? rp = null;
+\tGPUComputePipeline? cp = null;
+\tIGPUSwapchain? sc = null;
 \ttry {
 \t\tvb = dev.createBuffer(256, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST, 256, "vb");
 \t\tub = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST, 256, "ub");
 \t\tMemoryRange<u8> spirv = MemoryRange.allocate<u8>(16);
 \t\tspirv.fill(0);
 \t\tvb.writeBytes(0, spirv);
-\t\tcolor = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST, 3, 1, "rt");
-\t\tmsaa = dev.createTextureWithDesc(GpuTextureDesc(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4, label = "msaa"));
-\t\tdepth = dev.createTexture(64, 64, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
+\t\tcolor = dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST, 3, 1, "rt");
+\t\tmsaa = dev.createTextureWithDesc(GPUTextureDesc(64, 64, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4, label = "msaa"));
+\t\tdepth = dev.createTexture(64, 64, GPUFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
 \t\tsamp = dev.createSampler(SamplerDesc(maxAnisotropy = 4));
-\t\tShaderModule vs = ShaderModule.fromSpirv("vs_main", GpuShaderStage.Vertex, spirv);
-\t\tShaderModule fs = ShaderModule.fromSpirv("fs_main", GpuShaderStage.Pixel, spirv);
-\t\tShaderModule cs = ShaderModule.fromSpirv("cs_main", GpuShaderStage.Compute, spirv, 64, 1, 1);
+\t\tShaderModule vs = ShaderModule.fromSPIRV("vs_main", GPUShaderStage.Vertex, spirv);
+\t\tShaderModule fs = ShaderModule.fromSPIRV("fs_main", GPUShaderStage.Pixel, spirv);
+\t\tShaderModule cs = ShaderModule.fromSPIRV("cs_main", GPUShaderStage.Compute, spirv, 64, 1, 1);
 \t\tRenderPipelineDesc rpd = RenderPipelineDesc(
-\t\t\tvs, fs, depthStencil = DepthStencilState(GpuFormat.D24PlusStencil8, depthWrite = true),
+\t\t\tvs, fs, depthStencil = DepthStencilState(GPUFormat.D24PlusStencil8, depthWrite = true),
 \t\t\tvertexLayouts = [VertexBufferLayoutDesc(0, 16)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)],
-\t\t\tcullMode = GpuCullMode.Back, sampleCount = 4, specializationConstants = [ShaderSpecConstant.fromU32(0, 1, "MODE")], label = "vk-pipe"
+\t\t\tcullMode = GPUCullMode.Back, sampleCount = 4, specializationConstants = [ShaderSpecConstant.fromU32(0, 1, "MODE")], label = "vk-pipe"
 \t\t);
 \t\trp = dev.createRenderPipeline(rpd);
 \t\tcp = dev.createComputePipeline(cs, "vk-cs");
 \t\tsc = dev.createSwapchain(SwapchainDesc(64, 64));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("vk-frame");
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("vk-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaa.id, resolveTargetId = color.id)], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(rp.id);
 \t\tenc.bindBuffer(0, ub.id, 0);
@@ -89,7 +89,7 @@ void main() {
 \t\tenc.dispatch(1, 1, 1);
 \t\tenc.endComputePass();
 \t\tenc.generateMipmaps(color.id);
-\t\tGpuCommandBuffer cmd = enc.finish();
+\t\tGPUCommandBuffer cmd = enc.finish();
 \t\ti64 ticket = frame != null ? dev.queue.submitAndPresent(cmd, sc, frame, 2000) : dev.queue.submit(cmd);
 \t\tdev.queue.waitFor(ticket);
 \t} finally {
@@ -104,7 +104,7 @@ void main() {
 \t\tif (vb != null) { vb.close(); }
 \t\tdev.close();
 \t}
-\tif (nat == GpuBackendKind.Vulkan && hasVk && !hasCuda) {
+\tif (nat == GPUBackendKind.Vulkan && hasVk && !hasCUDA) {
 \t\tConsole.print("vk-android-ok");
 \t}
 }
@@ -112,34 +112,34 @@ void main() {
 
 WINDOWS_ALL_BACKENDS_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
-import Library.GPU.CudaBackend;
-import Library.GPU.D3d12Backend;
+import Library.GPU.CUDABackend;
+import Library.GPU.D3D12Backend;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.VulkanBackend;
 
 void main() {
-\tGpuBackendKind nat = nativeBackendKind();
-\tbool ownBackend = isBackendAvailable(GpuBackendKind.D3D12)
-\t\t&& !isBackendAvailable(GpuBackendKind.Vulkan)
-\t\t&& !isBackendAvailable(GpuBackendKind.Cuda)
-\t\t&& isBackendAvailable(GpuBackendKind.Software);
-\tGpuDevice d3d = openNativeDevice();
-\tGpuBuffer? storageBuf = null;
-\tGpuBuffer? uniformBuf = null;
-\tGpuTexture? texArr = null;
-\tGpuTexture? rt0 = null;
-\tGpuTexture? rt1 = null;
-\tGpuTexture? depth = null;
-\tGpuSampler? samp = null;
-\tGpuRenderPipeline? rp = null;
-\tGpuComputePipeline? cp = null;
-\tIGpuSwapchain? sc = null;
+\tGPUBackendKind nat = nativeBackendKind();
+\tbool ownBackend = isBackendAvailable(GPUBackendKind.D3D12)
+\t\t&& !isBackendAvailable(GPUBackendKind.Vulkan)
+\t\t&& !isBackendAvailable(GPUBackendKind.CUDA)
+\t\t&& isBackendAvailable(GPUBackendKind.Software);
+\tGPUDevice d3d = openNativeDevice();
+\tGPUBuffer? storageBuf = null;
+\tGPUBuffer? uniformBuf = null;
+\tGPUTexture? texArr = null;
+\tGPUTexture? rt0 = null;
+\tGPUTexture? rt1 = null;
+\tGPUTexture? depth = null;
+\tGPUSampler? samp = null;
+\tGPURenderPipeline? rp = null;
+\tGPUComputePipeline? cp = null;
+\tIGPUSwapchain? sc = null;
 \ttry {
 \t\tstorageBuf = d3d.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST, 256, "uav");
 \t\tuniformBuf = d3d.createBuffer(256, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST, 256, "cbv");
@@ -147,24 +147,24 @@ void main() {
 \t\tdxil.fill(0);
 \t\tstorageBuf.writeBytes(0, dxil);
 \t\tuniformBuf.writeBytes(0, dxil);
-\t\ttexArr = d3d.createTextureWithDesc(GpuTextureDesc(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2Array, mipLevels = 2, depthOrArrayLayers = 4, label = "arr"));
-\t\trt0 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt0");
-\t\trt1 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt1");
-\t\tdepth = d3d.createTexture(32, 32, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
+\t\ttexArr = d3d.createTextureWithDesc(GPUTextureDesc(32, 32, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GPUTextureDimension.D2Array, mipLevels = 2, depthOrArrayLayers = 4, label = "arr"));
+\t\trt0 = d3d.createTexture(32, 32, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt0");
+\t\trt1 = d3d.createTexture(32, 32, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt1");
+\t\tdepth = d3d.createTexture(32, 32, GPUFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
 \t\tsamp = d3d.createSampler(SamplerDesc(maxAnisotropy = 4));
-\t\tShaderModule vs = ShaderModule.fromDxil("vs_main", GpuShaderStage.Vertex, dxil);
-\t\tShaderModule ps = ShaderModule.fromDxil("ps_main", GpuShaderStage.Pixel, dxil);
-\t\tShaderModule cs = ShaderModule.fromDxil("cs_main", GpuShaderStage.Compute, dxil, 64, 1, 1);
+\t\tShaderModule vs = ShaderModule.fromDXIL("vs_main", GPUShaderStage.Vertex, dxil);
+\t\tShaderModule ps = ShaderModule.fromDXIL("ps_main", GPUShaderStage.Pixel, dxil);
+\t\tShaderModule cs = ShaderModule.fromDXIL("cs_main", GPUShaderStage.Compute, dxil, 64, 1, 1);
 \t\tRenderPipelineDesc rpd = RenderPipelineDesc(
 \t\t\tvs, ps, colorTargets = [ColorTargetState(blendEnabled = true), ColorTargetState()],
-\t\t\tdepthStencil = DepthStencilState(GpuFormat.D24PlusStencil8, depthWrite = true),
+\t\t\tdepthStencil = DepthStencilState(GPUFormat.D24PlusStencil8, depthWrite = true),
 \t\t\tvertexLayouts = [VertexBufferLayoutDesc(0, 16)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)], label = "d3d-mrt"
 \t\t);
 \t\trp = d3d.createRenderPipeline(rpd);
 \t\tcp = d3d.createComputePipeline(cs, "d3d-cs");
 \t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
-\t\tGpuCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
+\t\tGPUCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rt0.id), ColorAttachmentDesc(rt1.id)], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(rp.id);
 \t\tenc.bindBuffer(0, uniformBuf.id, 0);
@@ -181,7 +181,7 @@ void main() {
 \t\tenc.bindBuffer(0, storageBuf.id, 0);
 \t\tenc.dispatch(2, 1, 1);
 \t\tenc.endComputePass();
-\t\tGpuCommandBuffer cmd = enc.finish();
+\t\tGPUCommandBuffer cmd = enc.finish();
 \t\ti64 ticket = frame != null ? d3d.queue.submitAndPresent(cmd, sc, frame, 2000) : d3d.queue.submit(cmd);
 \t\td3d.queue.waitFor(ticket);
 \t} finally {
@@ -197,16 +197,16 @@ void main() {
 \t\tif (storageBuf != null) { storageBuf.close(); }
 \t\td3d.close();
 \t}
-\tGpuDevice vk = GpuDevice.create(VulkanGpuBackend.open());
+\tGPUDevice vk = GPUDevice.create(VulkanBackend.open());
 \ttry {
-\t\tGpuDevice cu = GpuDevice.create(CudaGpuBackend.open());
-\t\tGpuBuffer? cBuf = null;
-\t\tGpuComputePipeline? cPipe = null;
+\t\tGPUDevice cu = GPUDevice.create(CUDABackend.open());
+\t\tGPUBuffer? cBuf = null;
+\t\tGPUComputePipeline? cPipe = null;
 \t\ttry {
 \t\t\tcBuf = cu.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "cu-buf");
 \t\t\tShaderModule cuMod = ShaderModule.fromCuda("fill", ".version 6.0\\n.target sm_70\\n.address_size 64\\n.visible .entry fill(.param .u64 at) { ret; }", 64);
 \t\t\tcPipe = cu.createComputePipeline(cuMod, "saxpy.cu");
-\t\t\tGpuCommandEncoder cEnc = cu.createCommandEncoder("cu-work");
+\t\t\tGPUCommandEncoder cEnc = cu.createCommandEncoder("cu-work");
 \t\t\tcEnc.beginComputePass();
 \t\t\tcEnc.setComputePipeline(cPipe.id);
 \t\t\tcEnc.bindBuffer(0, cBuf.id, 0);
@@ -220,7 +220,7 @@ void main() {
 \t\t\tcu.close();
 \t\t}
 \t} finally { vk.close(); }
-\tif (nat == GpuBackendKind.D3D12 && ownBackend) {
+\tif (nat == GPUBackendKind.D3D12 && ownBackend) {
 \t\tConsole.print("win-all-ok");
 \t}
 }
@@ -228,23 +228,23 @@ void main() {
 
 LINUX_VK_CUDA_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
-import Library.GPU.CudaBackend;
+import Library.GPU.CUDABackend;
 import Library.GPU.Device;
 import Library.GPU.NativeDevice;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 import Library.GPU.VulkanBackend;
 
 void main() {
-\tGpuBackendKind nat = nativeBackendKind();
-\tbool ok = nat == GpuBackendKind.Vulkan
-\t\t&& isBackendAvailable(GpuBackendKind.Vulkan)
-\t\t&& !isBackendAvailable(GpuBackendKind.Cuda)
-\t\t&& isBackendAvailable(GpuBackendKind.Software)
-\t\t&& !isBackendAvailable(GpuBackendKind.D3D12);
-\tGpuDevice vk = openNativeDevice();
+\tGPUBackendKind nat = nativeBackendKind();
+\tbool ok = nat == GPUBackendKind.Vulkan
+\t\t&& isBackendAvailable(GPUBackendKind.Vulkan)
+\t\t&& !isBackendAvailable(GPUBackendKind.CUDA)
+\t\t&& isBackendAvailable(GPUBackendKind.Software)
+\t\t&& !isBackendAvailable(GPUBackendKind.D3D12);
+\tGPUDevice vk = openNativeDevice();
 \ttry {
-\t\tGpuDevice cu = GpuDevice.create(CudaGpuBackend.open());
+\t\tGPUDevice cu = GPUDevice.create(CUDABackend.open());
 \t\tcu.close();
 \t} finally { vk.close(); }
 \tif (ok) { Console.print("linux-vk-cuda-ok"); }
@@ -288,7 +288,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
-                    if any(tok in p for tok in ("D3d12", "Vulkan", "Cuda", "Library.GPU.Native", "WinAllGpuTest"))
+                    if any(tok in p for tok in ("D3d12", "Vulkan", "CUDA", "Library.GPU.Native", "WinAllGpuTest"))
                 ]
                 self.assertGreaterEqual(len(c_files), 16, f"expected >= 16 Windows GPU C files, got {len(c_files)}")
                 if zig is not None and inc is not None:
@@ -317,7 +317,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
-                    if any(tok in p for tok in ("RawVulkan", "Vulkan", "RawCuda", "Cuda", "Library.GPU.Native", "LinuxGpuTest"))
+                    if any(tok in p for tok in ("RawVulkan", "Vulkan", "RawCUDA", "CUDA", "Library.GPU.Native", "LinuxGpuTest"))
                 ]
                 self.assertGreaterEqual(len(c_files), 10, f"expected >= 10 Linux GPU C files, got {len(c_files)}")
                 cc = build.executable_on_path("cc") or build.executable_on_path("clang")
@@ -332,16 +332,16 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
 
 
 LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> verts) {
-\treturn verts[Gpu.vertexIndex()];
+\treturn verts[GPU.vertexIndex()];
 }
 
 @gpu(pixel) public f32x4 tintedFrag(f32x4 tint) {
-\tf32x4 at = Gpu.pixelPosition();
+\tf32x4 at = GPU.pixelPosition();
 \treturn f32x4(tint.x, tint.y, (at.x + at.y) / 128.0, tint.w);
 }
 
 @gpu(compute) public void mixCompute(ReadBuffer<u32> src, ReadWriteBuffer<u32> dst, u32 count) {
-\tu32 i = Gpu.globalId().x;
+\tu32 i = GPU.globalId().x;
 \tif (i < count) {
 \t\tdst[i] = src[i] * 3 + i;
 \t}
@@ -349,7 +349,7 @@ LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> ver
 
 // Uses fewer resources than the other kernels of its module.
 @gpu(compute) public void spinCompute(ReadWriteBuffer<u32> dst) {
-\tu32 i = Gpu.globalId().x;
+\tu32 i = GPU.globalId().x;
 \tu32 x = dst[i];
 \tfor (u32 k = 0; k < 30000000; k += 1) {
 \t\tx = x * 1664525 + 1013904223;
@@ -362,11 +362,11 @@ LIVE_SCENES_SRC = """import Library.Core.Bytes.Bytes;
 import Library.Core.Memory.Runtime;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameStream;
 import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
@@ -388,12 +388,12 @@ i32 difference(MemoryRange<u8> a, MemoryRange<u8> b) {
 }
 
 /// Three dispatches in one pass, each reading what the one before wrote, then a copy to a buffer the CPU reads.
-MemoryRange<u8> runCompute(GpuDevice dev, ShaderModule shader) {
+MemoryRange<u8> runCompute(GPUDevice dev, ShaderModule shader) {
 \ti64 bytes = 4000;
-\tGpuComputePipeline pipe = dev.createComputePipeline(shader, "mix"); try {
-\tGpuBuffer a = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
-\tGpuBuffer b = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
-\tGpuBuffer c = dev.createBuffer(bytes, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
+\tGPUComputePipeline pipe = dev.createComputePipeline(shader, "mix"); try {
+\tGPUBuffer a = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
+\tGPUBuffer b = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+\tGPUBuffer c = dev.createBuffer(bytes, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
 \t\tMemoryRange<u8> seed = MemoryRange.allocate<u8>(bytes);
 \t\tfor (i64 i = 0; i < bytes / 4; i += 1) {
 \t\t\tBytes.writeU32LE(seed, i * 4, u32(i * 7 + 1));
@@ -402,7 +402,7 @@ MemoryRange<u8> runCompute(GpuDevice dev, ShaderModule shader) {
 \t\tb.writeBytes(0, seed);
 \t\tMemoryRange<u8> count = MemoryRange.allocate<u8>(4);
 \t\tBytes.writeU32LE(count, 0, 990);
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("compute");
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("compute");
 \t\tenc.beginComputePass();
 \t\tenc.setComputePipeline(pipe.id);
 \t\tenc.setPushConstants(2, SHADER_STAGE_COMPUTE, count);
@@ -419,11 +419,11 @@ MemoryRange<u8> runCompute(GpuDevice dev, ShaderModule shader) {
 }
 
 /// Two overlapping triangles at different depths over a clear color, read back as pixels.
-MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
-\tGpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(vs, fs, depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), label = "live")); try {
-\tGpuTexture color = dev.createTexture(W, H, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-\tGpuTexture depth = dev.createTexture(W, H, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
-\tGpuBuffer verts = dev.createBuffer(6 * 16, BUFFER_USAGE_STORAGE); try {
+MemoryRange<u8> runRender(GPUDevice dev, ShaderModule vs, ShaderModule fs) {
+\tGPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(vs, fs, depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), label = "live")); try {
+\tGPUTexture color = dev.createTexture(W, H, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+\tGPUTexture depth = dev.createTexture(W, H, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
+\tGPUBuffer verts = dev.createBuffer(6 * 16, BUFFER_USAGE_STORAGE); try {
 \t\tVector<f32> at = [-0.75, -0.75, 0.5, 0.75, -0.75, 0.5, -0.25, 0.875, 0.5, -0.5, -0.5, 0.25, 1.0, 0.0, 0.75, -0.5, 0.5, 0.25];
 \t\tMemoryRange<u8> v = MemoryRange.allocate<u8>(6 * 16);
 \t\tMemoryRange<u8> tint = MemoryRange.allocate<u8>(16);
@@ -433,7 +433,7 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\t\t}
 \t\t}
 \t\tverts.writeBytes(0, v);
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("scene");
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("scene");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f32x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(pipe.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
@@ -458,14 +458,14 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 
 /// Whether submitting returns before the work is done, whether a read waits for it, and whether a write after
 /// that arrives.
-void runQueue(GpuDevice dev, ShaderModule spin) {
-\tGpuComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
-\tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+void runQueue(GPUDevice dev, ShaderModule spin) {
+\tGPUComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
+\tGPUBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 \t\tMemoryRange<u8> word = MemoryRange.allocate<u8>(4);
 \t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
 \t\tbool early = false;
 \t\tfor (i32 i = 0; i < 3; i += 1) {
-\t\t\tGpuCommandEncoder enc = dev.createCommandEncoder("spin");
+\t\t\tGPUCommandEncoder enc = dev.createCommandEncoder("spin");
 \t\t\tenc.beginComputePass();
 \t\t\tenc.setComputePipeline(pipe.id);
 \t\t\tenc.bindBuffer(0, work.id);
@@ -482,10 +482,10 @@ void runQueue(GpuDevice dev, ShaderModule spin) {
 }
 
 /// Presents a frame that keeps the device busy for longer than a refresh period and one that doesn't.
-void runFrames(GpuDevice dev, ShaderModule spin) {
-\tGpuComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
-\tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
-\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
+void runFrames(GPUDevice dev, ShaderModule spin) {
+\tGPUComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
+\tGPUBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
+\tIGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
 \t\tchain.frameStream.displayRateHz = 59.94;
 \t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
 \t\tfor (i32 i = 0; i < 3; i += 1) {
@@ -493,7 +493,7 @@ void runFrames(GpuDevice dev, ShaderModule spin) {
 \t\t\tif (frame == null) {
 \t\t\t\tthrow StateError("no swapchain image");
 \t\t\t}
-\t\t\tGpuCommandEncoder enc = dev.createCommandEncoder("frame");
+\t\t\tGPUCommandEncoder enc = dev.createCommandEncoder("frame");
 \t\t\tif (i == 0) {
 \t\t\t\tenc.beginComputePass();
 \t\t\t\tenc.setComputePipeline(pipe.id);
@@ -510,8 +510,8 @@ void runFrames(GpuDevice dev, ShaderModule spin) {
 }
 
 /// The software device with the same shaders written for the CPU.
-GpuDevice openSoftware() {
-\tSoftwareGpuBackend sw = SoftwareGpuBackend();
+GPUDevice openSoftware() {
+\tSoftwareBackend sw = SoftwareBackend();
 \tsw.registerVertexShader("vert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 \t\tout.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 16);
 \t});
@@ -526,15 +526,15 @@ GpuDevice openSoftware() {
 \t\t\tc.writeBufferU32(1, i * 4, c.readBufferU32(0, i * 4) * 3 + u32(i));
 \t\t}
 \t});
-\treturn GpuDevice.create(sw, GpuLimits());
+\treturn GPUDevice.create(sw, GPULimits());
 }
 
 /// Runs every scene on `gpu` and on the software device and prints how they compare.
-void runLive(GpuDevice gpu, ShaderModule mix, ShaderModule vert, ShaderModule frag, ShaderModule spin, bool frames) {
-\tGpuDevice cpu = openSoftware(); try {
+void runLive(GPUDevice gpu, ShaderModule mix, ShaderModule vert, ShaderModule frag, ShaderModule spin, bool frames) {
+\tGPUDevice cpu = openSoftware(); try {
 \t\tConsole.print(f"on {gpu.adapterInfo.name}");
-\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, mix), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
-\t\ti32 render = difference(runRender(gpu, vert, frag), runRender(cpu, ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel)));
+\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, mix), runCompute(cpu, ShaderModule.fromSoftware("mix", GPUShaderStage.Compute, 64)))}");
+\t\ti32 render = difference(runRender(gpu, vert, frag), runRender(cpu, ShaderModule.fromSoftware("vert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("frag", GPUShaderStage.Pixel)));
 \t\tConsole.print(f"render within a rounding step: {render <= 1}");
 \t\trunQueue(gpu, spin);
 \t\tif (frames) {
@@ -549,13 +549,13 @@ LIVE_VULKAN_SRC = """import Library.GPU.NativeDevice;
 import Library.System.Env;
 import Library.System.File;
 """ + LIVE_SCENES_SRC + """
-ShaderModule kernel(string name, GpuShaderStage stage, i32 group = 1) {
-\treturn ShaderModule.fromSpirv(f"LiveKernels_qMain_q{name}", stage, File.readBytes(Env.get("LIVE_SPIRV") || ""), group);
+ShaderModule kernel(string name, GPUShaderStage stage, i32 group = 1) {
+\treturn ShaderModule.fromSPIRV(f"LiveKernels_qMain_q{name}", stage, File.readBytes(Env.get("LIVE_SPIRV") || ""), group);
 }
 
 void main() {
-\tGpuDevice gpu = createForBackend(GpuBackendKind.Vulkan); try {
-\t\trunLive(gpu, kernel("mixCompute", GpuShaderStage.Compute, 64), kernel("pulledVert", GpuShaderStage.Vertex), kernel("tintedFrag", GpuShaderStage.Pixel), kernel("spinCompute", GpuShaderStage.Compute, 64), true);
+\tGPUDevice gpu = createForBackend(GPUBackendKind.Vulkan); try {
+\t\trunLive(gpu, kernel("mixCompute", GPUShaderStage.Compute, 64), kernel("pulledVert", GPUShaderStage.Vertex), kernel("tintedFrag", GPUShaderStage.Pixel), kernel("spinCompute", GPUShaderStage.Compute, 64), true);
 \t} finally { gpu.close(); }
 }
 """
@@ -581,19 +581,19 @@ LIVE_D3D12_SRC = """import Library.GPU.NativeDevice;
 import LiveD3d12.DebugLayer;
 import LiveD3d12.RawHlsl;
 """ + LIVE_SCENES_SRC + HLSL_KERNEL_SRC + """
-ShaderModule kernel(string name, GpuShaderStage stage, string profile, string source, i32 group = 1) {
-\treturn ShaderModule.fromDxil(name, stage, compileHlsl(name, profile, source), group);
+ShaderModule kernel(string name, GPUShaderStage stage, string profile, string source, i32 group = 1) {
+\treturn ShaderModule.fromDXIL(name, stage, compileHlsl(name, profile, source), group);
 }
 
 void main() {
 \tDebugLayer layer = DebugLayer.start();
-\tGpuDevice gpu = createForBackend(GpuBackendKind.D3D12); try {
+\tGPUDevice gpu = createForBackend(GPUBackendKind.D3D12); try {
 \t\trunLive(
 \t\t\tgpu,
-\t\t\tkernel("mix", GpuShaderStage.Compute, "cs_5_0", "ByteAddressBuffer a : register(t0); RWByteAddressBuffer b : register(u1); cbuffer N : register(b2) { uint n; }; [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { if (id.x < n) { b.Store(id.x * 4, a.Load(id.x * 4) * 3 + id.x); } }", 64),
-\t\t\tkernel("vert", GpuShaderStage.Vertex, "vs_5_0", "ByteAddressBuffer verts : register(t0); float4 main(uint id : SV_VertexID) : SV_Position { return asfloat(verts.Load4(id * 16)); }"),
-\t\t\tkernel("frag", GpuShaderStage.Pixel, "ps_5_0", "cbuffer Tint : register(b0) { float4 tint; }; float4 main(float4 at : SV_Position) : SV_Target { return float4(tint.x, tint.y, (at.x + at.y) / 128.0, tint.w); }"),
-\t\t\tkernel("spin", GpuShaderStage.Compute, "cs_5_0", "RWByteAddressBuffer b : register(u0); [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { uint x = id.x; for (uint k = 0; k < 30000000; k += 1) { x = x * 1664525 + 1013904223; } b.Store(id.x * 4, x); }", 64),
+\t\t\tkernel("mix", GPUShaderStage.Compute, "cs_5_0", "ByteAddressBuffer a : register(t0); RWByteAddressBuffer b : register(u1); cbuffer N : register(b2) { uint n; }; [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { if (id.x < n) { b.Store(id.x * 4, a.Load(id.x * 4) * 3 + id.x); } }", 64),
+\t\t\tkernel("vert", GPUShaderStage.Vertex, "vs_5_0", "ByteAddressBuffer verts : register(t0); float4 main(uint id : SV_VertexID) : SV_Position { return asfloat(verts.Load4(id * 16)); }"),
+\t\t\tkernel("frag", GPUShaderStage.Pixel, "ps_5_0", "cbuffer Tint : register(b0) { float4 tint; }; float4 main(float4 at : SV_Position) : SV_Target { return float4(tint.x, tint.y, (at.x + at.y) / 128.0, tint.w); }"),
+\t\t\tkernel("spin", GPUShaderStage.Compute, "cs_5_0", "RWByteAddressBuffer b : register(u0); [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { uint x = id.x; for (uint k = 0; k < 30000000; k += 1) { x = x * 1664525 + 1013904223; } b.Store(id.x * 4, x); }", 64),
 \t\t\tfalse
 \t\t);
 \t} finally { gpu.close(); }
@@ -605,7 +605,7 @@ LIVE_ADAPTER_SRC = """import Library.GPU.Device;
 import Library.GPU.NativeDevice;
 
 void main() {
-\tGpuDevice gpu = openNativeDevice(); try {
+\tGPUDevice gpu = openNativeDevice(); try {
 \t\tConsole.print(f"{gpu.adapterInfo.name} runs on the CPU: {gpu.adapterInfo.isSoftware}, in its memory: {gpu.adapterInfo.unifiedMemory}");
 \t} finally { gpu.close(); }
 }
@@ -650,28 +650,28 @@ extern "C" __global__ void spin(unsigned int *dst) {
 """
 
 LIVE_CUDA_SRC = """import LiveCuda.Kernels;
-import Library.GPU.CudaBackend;
+import Library.GPU.CUDABackend;
 import Library.GPU.ShaderCalls;
 import Library.System.Env;
 import Library.System.File;
 """ + LIVE_SCENES_SRC + """
 /// The kernel that the program has for the device, or the one in the file that LIVE_PTX names.
-ShaderModule kernel(GpuDevice gpu, string name) {
+ShaderModule kernel(GPUDevice gpu, string name) {
 \tstring? file = Env.get("LIVE_PTX");
 \tif (file != null) {
-\t\treturn ShaderModule.fromEmbedded(ShaderFormat.Cuda, ShaderReflection(name, GpuShaderStage.Compute, workgroupX = 64), File.readBytes(file));
+\t\treturn ShaderModule.fromEmbedded(ShaderFormat.CUDA, ShaderReflection(name, GPUShaderStage.Compute, workgroupX = 64), File.readBytes(file));
 \t}
-\tGpuBuffer any = gpu.createBuffer(256, BUFFER_USAGE_STORAGE); try {
+\tGPUBuffer any = gpu.createBuffer(256, BUFFER_USAGE_STORAGE); try {
 \t\tShaderCalls shaders = ShaderCalls(gpu);
-\t\treturn name == "mix" ? shaders.module(Gpu.call(mixCompute, any.argument(), any.argument(), 1)) : shaders.module(Gpu.call(spinCompute, any.argument()));
+\t\treturn name == "mix" ? shaders.module(GPU.call(mixCompute, any.argument(), any.argument(), 1)) : shaders.module(GPU.call(spinCompute, any.argument()));
 \t} finally { any.close(); }
 }
 
 /// Leaves argument 0 of a kernel out.
-void runWithoutArgument(GpuDevice dev, ShaderModule mix) {
-\tGpuComputePipeline pipe = dev.createComputePipeline(mix, "mix"); try {
-\tGpuBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE); try {
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("missing");
+void runWithoutArgument(GPUDevice dev, ShaderModule mix) {
+\tGPUComputePipeline pipe = dev.createComputePipeline(mix, "mix"); try {
+\tGPUBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE); try {
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("missing");
 \t\tenc.beginComputePass();
 \t\tenc.setComputePipeline(pipe.id);
 \t\tenc.setPushConstants(2, SHADER_STAGE_COMPUTE, MemoryRange.allocate<u8>(4));
@@ -686,10 +686,10 @@ void runWithoutArgument(GpuDevice dev, ShaderModule mix) {
 }
 
 void main() {
-\tGpuDevice cpu = openSoftware(); try {
-\tGpuDevice gpu = GpuDevice.create(CudaGpuBackend.open()); try {
+\tGPUDevice cpu = openSoftware(); try {
+\tGPUDevice gpu = GPUDevice.create(CUDABackend.open()); try {
 \t\tConsole.print(f"on {gpu.adapterInfo.name}");
-\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel(gpu, "mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
+\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel(gpu, "mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GPUShaderStage.Compute, 64)))}");
 \t\trunQueue(gpu, kernel(gpu, "spin"));
 \t\trunWithoutArgument(gpu, kernel(gpu, "mix"));
 \t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel(gpu, "mix"), null, null, null, 0)}");

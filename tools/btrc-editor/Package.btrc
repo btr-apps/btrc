@@ -54,6 +54,6 @@ string targetOf(string package, string path) {
 				}
 			}
 		}
-	} catch (IError ignored) {}  // the engine tells what is wrong with a manifest
+	} catch (IError ignored) {} // the engine tells what is wrong with a manifest
 	return target;
 }

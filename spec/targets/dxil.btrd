@@ -171,7 +171,7 @@ type Mat3;
 type Mat4;
 @emit("%t_{name}", stride = "{stride}", align = "{align}", layouts = "(array %t_{name} {T} {N} {stride})")
 type FixedArray;
-@when(T, i32, u32) @emit("{T}", stride = "4") type GpuAtomic;
+@when(T, i32, u32) @emit("{T}", stride = "4") type GPUAtomic;
 @emit("%t_{name}", layouts = "(array %t_{name} {T} {N} {T.stride})") type SharedArray;
 @emit("%t_{name}") type ReadBuffer;
 @emit("%t_{name}") type ReadWriteBuffer;

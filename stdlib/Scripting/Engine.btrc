@@ -1,6 +1,6 @@
 //! Engine: runs scripts, with global variables, host functions and limits.
 
-import Library.Scripting.{Bytecode, Compiler, Error, Heap, Limits, Machine, Natives, Operations, Permissions, Program, Slot, Translation, Translator, Usage, Value};
+import Library.Scripting.{Bytecode, Canceller, Compiler, Error, Heap, Machine, Natives, Operations, Permissions, Program, Slot, Translation, Translator, Usage, Value};
 
 /// Compiles and runs scripts within strict limits for instructions, time, calls inside each other, and memory.
 ///

@@ -392,8 +392,8 @@ class RecordsOfObjectiveC(Interop):
             'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\n'
             'sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Metal/MTLDevice.h", "Metal/MTLCommandBuffer.h"]\n'
             'symbols = ["MTLCreateSystemDefaultDevice", "MTLDevice.hasUnifiedMemory", "MTLCommandBufferErrorDomain", '
-            '"NSString.length"]\n[native.bindings.resources]\nMtlObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
-            "import App.Metal;\n\nvoid main() {\n\tMtlObject? device = MTLCreateSystemDefaultDevice();\n"
+            '"NSString.length"]\n[native.bindings.resources]\nMTLObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
+            "import App.Metal;\n\nvoid main() {\n\tMTLObject? device = MTLCreateSystemDefaultDevice();\n"
             "\tConsole.print(device != null);\n\tif (device != null) {\n"
             "\t\tConsole.print(MTLDevice_hasUnifiedMemory(device));\n\t}\n"
             "\tNSString domain = MTLCommandBufferErrorDomain();\n\tConsole.print(NSString_length(domain) > 5);\n}\n"))

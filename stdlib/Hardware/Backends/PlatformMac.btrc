@@ -1,13 +1,13 @@
 //! HID and USB providers of macOS.
 
-import Library.Hardware.Backends.HardwareTypes;
-import Library.Hardware.Backends.IoKitHidTransport;
-import Library.Hardware.Backends.IoKitUsbTransport;
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.Backends.IOKitHIDTransport;
+import Library.Hardware.Backends.IOKitUSBTransport;
 
-IHidProvider createPlatformHidProvider() {
-	return IoKitHidProvider();
+IHIDProvider createPlatformHIDProvider() {
+	return IOKitHIDProvider();
 }
 
-IUsbProvider createPlatformUsbProvider() {
-	return IoKitUsbProvider();
+IUSBProvider createPlatformUSBProvider() {
+	return IOKitUSBProvider();
 }

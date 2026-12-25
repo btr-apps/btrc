@@ -1,13 +1,13 @@
 //! HID and USB providers of Linux.
 
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.HidrawTransport;
-import Library.Hardware.Backends.LinuxUsbProvider;
+import Library.Hardware.Backends.LinuxUSBProvider;
 
-IHidProvider createPlatformHidProvider() {
+IHIDProvider createPlatformHIDProvider() {
 	return HidrawProvider();
 }
 
-IUsbProvider createPlatformUsbProvider() {
-	return LinuxUsbProvider();
+IUSBProvider createPlatformUSBProvider() {
+	return LinuxUSBProvider();
 }

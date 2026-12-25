@@ -1,0 +1,364 @@
+//! LODRefinery: refines what is on screen in place, from a placeholder to full quality, without blocking the UI thread.
+
+import Library.Core.Concurrency.{JobQueue, MainQueue};
+import Library.Core.Memory.Runtime;
+import Library.Core.Memory.SlotPool;
+
+/// Progressive visual refinement stages refined in place without blocking the UI thread.
+public enum LODStage : u8 { Placeholder = 0, Preview = 1, Viewport = 2, Full = 3 }
+
+const i64 LOD_STAGE_COUNT = 4;
+const i64 MAX_LOD_DISTANCE = 99999;
+/// A request for a lower stage always runs before one for a higher stage, whatever their distances are.
+const i64 LOD_STAGE_SCORE_STRIDE = 100000;
+
+/// Computes target physical pixel dimension `ceil(logicalExtent * zoom * backingScale)` for tile requests.
+@inline @realtime public i64 lodTargetPhysicalPixels(f64 logicalExtent, f64 zoom, f64 backingScale) {
+	if (!Math.isFinite(logicalExtent) || logicalExtent <= 0.0 || !Math.isFinite(zoom) || zoom <= 0.0 || !Math.isFinite(backingScale) || backingScale <= 0.0) {
+		return 1;
+	}
+	f64 px = logicalExtent * zoom * backingScale;
+	if (!Math.isFinite(px) || px < 1.0) {
+		return 1;
+	}
+	return Math.max(1, i64(Math.ceil(px)));
+}
+
+/// What was asked for, and when. A request is out of date if stale work was canceled since, or if the item was given
+/// a payload directly.
+struct LODRequest {
+	i64 itemKey;
+	LODStage stage;
+	i64 generation;
+	i64 directEpoch;
+}
+
+/// A payload that a worker made. The UI thread puts it in its slot.
+struct LODResult<T> {
+	LODRequest request;
+	T payload;
+}
+
+/// Work for `drainCompleted`, when no worker thread does it.
+struct LODTask<T> {
+	i64 score;
+	LODRequest request;
+	@send Function<T()> producer;
+}
+
+/// A payload that a job is to make.
+struct LODJob<T> {
+	LODRequest request;
+	@send Function<T()> producer;
+}
+
+/// Makes payloads in jobs of one lane of a `JobGroup`. When this ends, the jobs that wait are dropped, and what the others
+/// still make goes nowhere.
+class LODWorker<T> {
+	JobGroup group;
+	i64 lane;
+	MainQueue<LODResult<T>> finished;
+	JobQueue<LODJob<T>> jobs;
+
+	LODWorker(JobGroup group, i64 lane, i64 capacity, Function<void(LODResult<T>)> take) {
+		MainQueue<LODResult<T>> finished = MainQueue<LODResult<T>>(take);
+		MainSender<LODResult<T>> sender = finished.sender;
+		self.group = group;
+		self.lane = lane;
+		self.finished = finished;
+		self.jobs = JobQueue<LODJob<T>>(group, capacity, (LODJob<T> job, RunningJob running) => {
+			T payload = job.producer();
+			if (!running.isStale) {
+				sender.send(LODResult<T>(job.request, payload));
+			}
+		});
+	}
+
+	bool add(i64 score, LODRequest request, @send Function<T()> producer) {
+		return !self.jobs.add(LODJob<T>(request, producer), JobPriority.Visible, score, self.lane, request.generation).isNone;
+	}
+
+	@noThrow i64 startGeneration() {
+		return self.group.startGeneration(self.lane);
+	}
+
+	/// Puts the oldest payload that is ready in its slot. Returns false if none is.
+	bool takeOne() {
+		return self.finished.takeOne();
+	}
+}
+
+/// Progressive multi-stage LOD refinery over 4 per-stage `SlotPool`s.
+public class LODRefinery<T> {
+	SlotPool<T> placeholderPool;
+	SlotPool<T> previewPool;
+	SlotPool<T> viewportPool;
+	SlotPool<T> fullPool;
+	Vector<Map<i64, i64>> stageEpochs;
+	LODWorker<T>? worker = null;
+	Vector<LODTask<T>> tasks;
+	public i64 generation { get; private set; } = 0;
+	i64 directSeq = 0;
+	public i64 scheduledCount { get; private set; } = 0;
+	public i64 committedCount { get; private set; } = 0;
+	public i64 staleDroppedCount { get; private set; } = 0;
+	public bool isClosed { get; private set; } = false;
+
+	/// Jobs in `lane` of `group` make the payloads. Without a group, or on a system without threads, `drainCompleted` does it.
+	public LODRefinery(i64 placeholderCap, i64 previewCap, i64 viewportCap, i64 fullCap, JobGroup? group = null, i64 lane = 0) {
+		if (placeholderCap < 1 || previewCap < 1 || viewportCap < 1 || fullCap < 1) {
+			throw InvalidArgumentError("LODRefinery stage capacities must be positive");
+		}
+		if (lane < 0) {
+			throw InvalidArgumentError("LODRefinery lane out of bounds");
+		}
+		self.placeholderPool = SlotPool<T>(placeholderCap);
+		self.previewPool = SlotPool<T>(previewCap);
+		self.viewportPool = SlotPool<T>(viewportCap);
+		self.fullPool = SlotPool<T>(fullCap);
+		Vector<Map<i64, i64>> epochs = Vector<Map<i64, i64>>(LOD_STAGE_COUNT);
+		for (i64 i = 0; i < LOD_STAGE_COUNT; i += 1) {
+			epochs.push(Map<i64, i64>());
+		}
+		self.stageEpochs = epochs;
+		self.tasks = Vector<LODTask<T>>();
+		if (group != null && Runtime.hasThreads()) {
+			if (lane >= group.laneCount) {
+				throw InvalidArgumentError("LODRefinery lane isn't one of its JobGroup");
+			}
+			self.generation = group.generation(lane);
+			// Stale jobs keep their room until their turn comes, so there is some to spare.
+			self.worker = LODWorker<T>(group, lane, (placeholderCap + previewCap + viewportCap + fullCap) * 4, (result) => {
+				@weak(self)?.take(result);
+			});
+		}
+	}
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("LODRefinery is closed");
+		}
+	}
+
+	private SlotPool<T> poolOf(LODStage stage) {
+		switch (stage) {
+			case LODStage.Placeholder:
+				return self.placeholderPool;
+			case LODStage.Preview:
+				return self.previewPool;
+			case LODStage.Viewport:
+				return self.viewportPool;
+			case LODStage.Full:
+				return self.fullPool;
+		}
+	}
+
+	private i64 epochOf(i64 itemKey, LODStage stage) {
+		return self.stageEpochs[i64(stage)][itemKey] || 0;
+	}
+
+	/// Pins visible keys `[first, end)` across all 4 stage pools and evicts invisible slots.
+	public i64 setVisibleWindow(i64 first, i64 end) {
+		self.ensureOpen();
+		self.placeholderPool.setVisibleWindow(first, end);
+		self.previewPool.setVisibleWindow(first, end);
+		self.viewportPool.setVisibleWindow(first, end);
+		self.fullPool.setVisibleWindow(first, end);
+		i64 ev = self.placeholderPool.evictInvisible();
+		ev += self.previewPool.evictInvisible();
+		ev += self.viewportPool.evictInvisible();
+		ev += self.fullPool.evictInvisible();
+		return ev;
+	}
+
+	/// Gives `itemKey` a payload at once. Refinements of this stage that were asked for before are dropped.
+	public bool commitDirect(i64 itemKey, LODStage stage, T payload) {
+		self.ensureOpen();
+		self.directSeq += 1;
+		self.stageEpochs[i64(stage)][itemKey] = self.directSeq;
+		SlotPool<T> pool = self.poolOf(stage);
+		var (slot, _) = pool.acquireSlot(itemKey);
+		if (slot < 0) {
+			return false;
+		}
+		u32 loading = pool.beginLoad(slot);
+		return self.place(pool, slot, loading, payload);
+	}
+
+	/// Asks for `stage` of `itemKey`. Lower stages come first, then what is nearest to the center.
+	public bool requestRefine(i64 itemKey, LODStage stage, i64 distanceFromCenter, @send Function<T()> producer) {
+		self.ensureOpen();
+		LODRequest request = LODRequest(itemKey, stage, self.generation, self.epochOf(itemKey, stage));
+		i64 score = i64(stage) * LOD_STAGE_SCORE_STRIDE + Math.clamp(distanceFromCenter, 0, MAX_LOD_DISTANCE);
+		LODWorker<T>? worker = self.worker;
+		if (worker == null) {
+			self.tasks.push(LODTask<T>(score, request, producer));
+		} else if (!worker.add(score, request, producer)) {
+			return false;
+		}
+		self.scheduledCount += 1;
+		return true;
+	}
+
+	/// `requestRefine`, with a `producer` that is told how many physical pixels the item covers.
+	public bool requestRefinePhysical(i64 itemKey, LODStage stage, i64 distanceFromCenter, f64 logicalExtent, f64 zoom, f64 backingScale, @send Function<T(i64)> producer) {
+		i64 pixels = lodTargetPhysicalPixels(logicalExtent, zoom, backingScale);
+		return self.requestRefine(itemKey, stage, distanceFromCenter, () => producer(pixels));
+	}
+
+	/// Atomically cancels all queued stale refinement work by advancing the lane generation in O(1).
+	public i64 cancelStaleWork() {
+		self.ensureOpen();
+		LODWorker<T>? worker = self.worker;
+		self.generation = worker != null ? worker.startGeneration() : (self.generation + 1);
+		self.forgetEpochs();
+		return self.generation;
+	}
+
+	/// Puts a payload that a job made in its slot, unless it is out of date.
+	private void take(LODResult<T> result) {
+		if (self.isClosed) {
+			return;
+		}
+		SlotPool<T> pool = self.poolOf(result.request.stage);
+		i64 slot = self.slotFor(result.request, pool);
+		if (slot >= 0 && !self.place(pool, slot, pool.beginLoad(slot), result.payload)) {
+			self.staleDroppedCount += 1;
+		}
+	}
+
+	/// Puts up to `maxCommits` payloads that are ready in their slots, and drops what is out of date. A window does this at the
+	/// start of each frame for what jobs have made. Without jobs, this is where the payloads are made.
+	public i64 drainCompleted(i64 maxCommits = 64) {
+		self.ensureOpen();
+		i64 budget = Math.max(1, maxCommits);
+		i64 before = self.committedCount;
+		LODWorker<T>? worker = self.worker;
+		while (worker != null && self.committedCount - before < budget && worker.takeOne()) {}
+		i64 applied = self.committedCount - before;
+		while (applied < budget && !self.tasks.isEmpty) {
+			LODTask<T> task = self.takeFirstTask();
+			SlotPool<T> pool = self.poolOf(task.request.stage);
+			i64 slot = self.slotFor(task.request, pool);
+			if (slot >= 0) {
+				u32 loading = pool.beginLoad(slot);
+				bool placed = false;
+				try {
+					T payload = task.producer();
+					placed = self.place(pool, slot, loading, payload);
+				} catch (IError ignored) {
+					pool.releaseSlotIfCurrent(slot, loading);
+				}
+				if (placed) {
+					applied += 1;
+				} else {
+					self.staleDroppedCount += 1;
+				}
+			}
+		}
+		return applied;
+	}
+
+	/// A slot of `pool` for what `request` asks for, or -1 if it is out of date or every slot is on screen.
+	private i64 slotFor(LODRequest request, SlotPool<T> pool) {
+		if (request.generation == self.generation && request.directEpoch == self.epochOf(request.itemKey, request.stage)) {
+			var (slot, _) = pool.acquireSlot(request.itemKey);
+			if (slot >= 0) {
+				return slot;
+			}
+		}
+		self.staleDroppedCount += 1;
+		return -1;
+	}
+
+	/// Puts `payload` in `slot`, unless the slot was given back or taken for something else since `loading`.
+	private bool place(SlotPool<T> pool, i64 slot, u32 loading, T payload) {
+		bool isPlaced = pool.commit(slot, loading, payload);
+		if (isPlaced) {
+			self.committedCount += 1;
+		}
+		return isPlaced;
+	}
+
+	private LODTask<T> takeFirstTask() {
+		i64 first = 0;
+		for (i64 i = 1; i < self.tasks.length; i += 1) {
+			if (self.tasks[i].score < self.tasks[first].score) {
+				first = i;
+			}
+		}
+		return self.tasks.removeAt(first);
+	}
+
+	/// The best stage of `itemKey` that is ready, and its payload, or `null` if none is.
+	public (LODStage, T?) bestAvailable(i64 itemKey) {
+		self.ensureOpen();
+		i64 full = self.readySlot(self.fullPool, itemKey);
+		if (full >= 0) {
+			return (LODStage.Full, self.fullPool.payloadOf(full));
+		}
+		i64 viewport = self.readySlot(self.viewportPool, itemKey);
+		if (viewport >= 0) {
+			return (LODStage.Viewport, self.viewportPool.payloadOf(viewport));
+		}
+		i64 preview = self.readySlot(self.previewPool, itemKey);
+		if (preview >= 0) {
+			return (LODStage.Preview, self.previewPool.payloadOf(preview));
+		}
+		i64 placeholder = self.readySlot(self.placeholderPool, itemKey);
+		return (LODStage.Placeholder, placeholder >= 0 ? self.placeholderPool.payloadOf(placeholder) : null);
+	}
+
+	private i64 readySlot(SlotPool<T> pool, i64 itemKey) {
+		i64 slot = pool.findSlot(itemKey);
+		return slot >= 0 && pool.stateOf(slot) == SlotResidency.Ready ? slot : -1;
+	}
+
+	@noThrow private void forgetEpochs() {
+		try {
+			for epochs in self.stageEpochs {
+				epochs.clear();
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Cancels queued work on this lane, closes the completion queue, and releases all 4 stage pools.
+	@closes @noThrow public void close() {
+		self.release();
+	}
+
+	~LODRefinery() {
+		self.release();
+	}
+
+	@noThrow private void release() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		LODWorker<T>? worker = self.worker;
+		self.worker = null;
+		if (worker != null) {
+			self.generation = worker.startGeneration();
+		} else {
+			self.generation += 1;
+		}
+		self.forgetEpochs();
+		try {
+			self.tasks.clear();
+			self.placeholderPool.setVisibleWindow(0, 0);
+			self.previewPool.setVisibleWindow(0, 0);
+			self.viewportPool.setVisibleWindow(0, 0);
+			self.fullPool.setVisibleWindow(0, 0);
+			self.placeholderPool.evictInvisible();
+			self.previewPool.evictInvisible();
+			self.viewportPool.evictInvisible();
+			self.fullPool.evictInvisible();
+		} catch (IError ignored) {}
+	}
+}
+
+/// Creates a portable single-threaded `LODRefinery<T>` usable identically across all 7 platforms.
+public LODRefinery<T> createLocalLODRefinery<T>(i64 placeholderCap, i64 previewCap, i64 viewportCap, i64 fullCap) {
+	return LODRefinery<T>(placeholderCap, previewCap, viewportCap, fullCap, null, 0);
+}

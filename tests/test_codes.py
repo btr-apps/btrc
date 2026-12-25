@@ -44,23 +44,23 @@ class TestCodes(unittest.TestCase):
             return done.stdout.splitlines()
 
     def test_every_value_comes_back(self):
-        dtypes = _values("ML/DTypeTables.btrc", "DType")
-        gguf = _values("ML/DTypeTables.btrc", "GgufValueType")
-        phases = _values("Testing/QaTables.btrc", "QaPhase")
+        dtypes = _values("ML/DType.btrc", "DType")
+        gguf = _values("ML/DType.btrc", "GGUFValueType")
+        phases = _values("Testing/QATables.btrc", "QAPhase")
         self.assertEqual((len(dtypes), len(gguf), len(phases)), (8, 13, 7))
-        checks = [(f"{v} GGUF", f"dtypeFromGgufType(dtypeGgufType(DType.{v})) == DType.{v}") for v in dtypes]
+        checks = [(f"{v} GGUF", f"dtypeFromGGUFType(dtypeGGUFType(DType.{v})) == DType.{v}") for v in dtypes]
         # A quantized type has no name in Safetensors, and no name gives no type.
         checks += [(f"{v} Safetensors",
                     f"dtypeIsQuantized(DType.{v}) ? dtypeSafetensorsName(DType.{v}).isEmpty"
                     f" : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.{v})) == DType.{v}") for v in dtypes]
         checks += [("no name", 'dtypeFromSafetensorsName("") == null')]
-        checks += [(f"{v} metadata", f"GgufValueType.of(u32(GgufValueType.{v})) == GgufValueType.{v}")
+        checks += [(f"{v} metadata", f"GGUFValueType.of(u32(GGUFValueType.{v})) == GGUFValueType.{v}")
                    for v in gguf]
-        checks += [(f"{v} number", f"QaPhase.of(i32(QaPhase.{v})) == QaPhase.{v}") for v in phases]
-        checks += [(f"{v} name", f"qaPhaseFromName(qaPhaseName(QaPhase.{v})) == QaPhase.{v}") for v in phases]
+        checks += [(f"{v} number", f"QAPhase.of(i32(QAPhase.{v})) == QAPhase.{v}") for v in phases]
+        checks += [(f"{v} name", f"qaPhaseFromName(qaPhaseName(QAPhase.{v})) == QAPhase.{v}") for v in phases]
         body = "".join(f'\tConsole.print(f"{what} {{{test}}}");\n' for what, test in checks)
         lines = self._run(["Library.Core", "Library.System", "Library.ML", "Library.Testing"],
-                          "import Library.ML.DTypeTables;\nimport Library.Testing.QaTables;\n\n"
+                          "import Library.ML.DType;\nimport Library.ML.GGUF;\nimport Library.Testing.QATables;\n\n"
                           f"void main() {{\n{body}}}\n")
         self.assertEqual(lines, [f"{what} true" for what, _ in checks])
 

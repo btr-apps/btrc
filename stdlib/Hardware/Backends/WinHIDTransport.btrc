@@ -1,0 +1,240 @@
+//! Windows HID (`hidsdi.h`) over overlapped I/O, implementing `IHIDTransport` and `IHIDProvider`.
+
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.Backends.RawWinHw;
+import Library.Hardware.Backends.WinDevicePaths;
+import Library.Hardware.HID;
+
+/// Longest string `HidD_GetProductString` and its siblings return: 126 units and their terminator.
+const i64 HID_STRING_BYTES = 254;
+
+/// Longest an output report waits for the device before it is cancelled.
+const u32 HID_WRITE_TIMEOUT_MS = 1000;
+
+/// What the device is and the lengths of its reports, each with the leading report ID.
+HidpCaps readHIDCaps(WinHandle device) {
+	var (ok, preparsed) = HidD_GetPreparsedData(device);
+	if (!ok || preparsed == null) {
+		throw PlatformError("HidD_GetPreparsedData", i32(GetLastError()));
+	}
+	HidpCaps caps = HidpCaps();
+	HidP_GetCaps(preparsed, caps);
+	return caps;
+}
+
+/// One overlapped operation at a time, with the event Windows signals when it ends.
+class HIDOperation {
+	Overlapped state;
+	WinHandle event;
+	bool pending = false;
+
+	HIDOperation() {
+		self.state = Overlapped();
+		self.event = CreateEventW(null, 1, 0, null);
+		self.state.setEvent(self.event);
+	}
+
+	/// Prepares the event for the next operation.
+	void prepare() {
+		ResetEvent(self.event);
+	}
+
+	/// Records what starting `call` returned: the operation has ended, runs on, or failed.
+	void started(string call, bool ended) {
+		if (!ended) {
+			u32 code = GetLastError();
+			if (i64(code) != ERROR_IO_PENDING()) {
+				throw PlatformError(call, i32(code));
+			}
+		}
+		self.pending = true;
+	}
+
+	/// Waits up to `milliseconds` for the operation, and says whether it ended.
+	bool hasEnded(u32 milliseconds) {
+		return i64(WaitForSingleObject(self.event, milliseconds)) == WAIT_OBJECT_0();
+	}
+
+	/// Collects an operation that ended: the bytes it moved.
+	i64 finish(WinHandle device, string call) {
+		var (ok, moved) = GetOverlappedResult(device, self.state, 0);
+		self.pending = false;
+		if (ok == 0) {
+			throw PlatformError(call, i32(GetLastError()));
+		}
+		return i64(moved);
+	}
+
+	/// Cancels a running operation and waits until Windows has let go of its buffers.
+	@noThrow void cancel(WinHandle device) {
+		if (self.pending) {
+			self.pending = false;
+			try {
+				CancelIoEx(device, self.state);
+				GetOverlappedResult(device, self.state, 1);
+			} catch (IError alreadyClosed) {}
+		}
+	}
+}
+
+/// Live Windows HID transport implementing `IHIDTransport`.
+class WinHIDTransport implements IHIDTransport {
+	WinHandle device;
+	HIDOperation reading;
+	HIDOperation writing;
+	MemoryRange<u8> incoming;
+	i64 outputBytes = 0;
+	i64 featureBytes = 0;
+
+	/// Opens the device interface at `path`, as `HIDDeviceInfo.path` has it.
+	public WinHIDTransport(string path) {
+		self.reading = HIDOperation();
+		self.writing = HIDOperation();
+		self.incoming = MemoryRange.allocate<u8>(0);
+		self.device = openDevicePath(path, GENERIC_READ() | GENERIC_WRITE());
+		HidpCaps caps = readHIDCaps(self.device);
+		self.incoming = MemoryRange.allocate<u8>(i64(caps.inputReportByteLength()));
+		self.outputBytes = i64(caps.outputReportByteLength());
+		self.featureBytes = i64(caps.featureReportByteLength());
+	}
+
+	~WinHIDTransport() {
+		self.closeTransport();
+	}
+
+	/// Always throws `HardwareUnsupportedError`: Windows parses the report descriptor and gives an app no copy of it.
+	public MemoryRange<u8> readDescriptor() {
+		throw HardwareUnsupportedError("Windows does not give an app the report descriptor of a HID device; HIDDeviceInfo has its usage");
+	}
+
+	/// Keeps one read running, so that a report that arrives between two calls waits in `incoming`.
+	public MemoryRange<u8>? readReport() {
+		if (self.incoming.isEmpty) {
+			return null;
+		}
+		if (!self.reading.pending) {
+			self.reading.prepare();
+			var (ended, _count) = ReadFile(self.device, self.incoming, self.reading.state);
+			self.reading.started("ReadFile", ended != 0);
+		}
+		if (!self.reading.hasEnded(0)) {
+			return null;
+		}
+		i64 got = self.reading.finish(self.device, "ReadFile");
+		// Windows puts a zero report ID in front of a report without one.
+		i64 skip = got > 0 && self.incoming[0] == 0 ? 1 : 0;
+		return got > skip ? self.incoming.slice(skip, got - skip).clone() : null;
+	}
+
+	/// Pads `report` to `length`, which Windows wants to be the longest report of its kind.
+	private static MemoryRange<u8> padded(MemoryRange<u8> report, i64 length, string kind) {
+		if (length == 0) {
+			throw HardwareUnsupportedError(f"the HID device has no {kind} reports");
+		}
+		if (report.length > length) {
+			throw InvalidArgumentError(f"an {kind} report of {report.length} bytes exceeds the device's {length}");
+		}
+		MemoryRange<u8> full = MemoryRange.allocate<u8>(length);
+		full.copyRange(0, report, 0, report.length);
+		return full;
+	}
+
+	public i64 writeReport(MemoryRange<u8> report) {
+		MemoryRange<u8> full = WinHIDTransport.padded(report, self.outputBytes, "output");
+		self.writing.prepare();
+		var (ended, _count) = WriteFile(self.device, full, self.writing.state);
+		self.writing.started("WriteFile", ended != 0);
+		if (!self.writing.hasEnded(HID_WRITE_TIMEOUT_MS)) {
+			self.writing.cancel(self.device);
+			throw PlatformError("WriteFile", i32(WAIT_TIMEOUT()));
+		}
+		self.writing.finish(self.device, "WriteFile");
+		return report.length;
+	}
+
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(payload.length + 1);
+		framed[0] = reportId;
+		framed.copyRange(1, payload, 0, payload.length);
+		if (!HidD_SetFeature(self.device, WinHIDTransport.padded(framed, self.featureBytes, "feature"))) {
+			throw PlatformError("HidD_SetFeature", i32(GetLastError()));
+		}
+	}
+
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		if (self.featureBytes <= 1) {
+			return null;
+		}
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(self.featureBytes);
+		framed[0] = reportId;
+		if (!HidD_GetFeature(self.device, framed)) {
+			throw PlatformError("HidD_GetFeature", i32(GetLastError()));
+		}
+		return framed.sliceFrom(1).clone();
+	}
+
+	/// Cancels the running read and waits for it, because Windows writes into `incoming` until then.
+	@noThrow public void closeTransport() {
+		self.reading.cancel(self.device);
+		self.writing.cancel(self.device);
+		self.device.close();
+	}
+}
+
+/// Native Windows HID enumerator and opener (`IHIDProvider`).
+class WinHIDProvider implements IHIDProvider {
+	public WinHIDProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.Win32Native; }
+	public string name { get => "Windows HID"; }
+
+	/// Describes the device at `path`, or returns `null` when it was unplugged or another program owns it.
+	private static HIDDeviceInfo? describe(string path) {
+		WinHandle? opened = null;
+		try {
+			opened = openDevicePath(path, 0);
+			return WinHIDProvider.describeOpen(path, opened);
+		} catch (PlatformError unavailable) {
+			return null;
+		} finally {
+			if (opened != null) {
+				opened.close();
+			}
+		}
+	}
+
+	private static HIDDeviceInfo describeOpen(string path, WinHandle device) {
+		HiddAttributes attributes = HiddAttributes();
+		attributes.setSize(u32(HiddAttributes.byteSize()));
+		if (!HidD_GetAttributes(device, attributes)) {
+			throw PlatformError("HidD_GetAttributes", i32(GetLastError()));
+		}
+		HidpCaps caps = readHIDCaps(device);
+		MemoryRange<u8> text = MemoryRange.allocate<u8>(HID_STRING_BYTES);
+		string manufacturer = HidD_GetManufacturerString(device, text) ? decodeWideText(text) : "";
+		string product = HidD_GetProductString(device, text) ? decodeWideText(text) : "";
+		string serial = HidD_GetSerialNumberString(device, text) ? decodeWideText(text) : "";
+		return HIDDeviceInfo(path, attributes.vendorId(), attributes.productId(), caps.usagePage(), caps.usage(), manufacturer, product, serial);
+	}
+
+	public Vector<HIDDeviceInfo> enumerateDevices() {
+		Vector<HIDDeviceInfo> found = Vector<HIDDeviceInfo>();
+		WinGUID kind = WinGUID();
+		HidD_GetHidGuid(kind);
+		for path in presentDevicePaths(kind) {
+			HIDDeviceInfo? info = WinHIDProvider.describe(path);
+			if (info != null) {
+				found.push(info);
+			}
+		}
+		return found;
+	}
+
+	public IHIDTransport openTransport(HIDDeviceInfo info) {
+		return WinHIDTransport(info.path);
+	}
+
+	public HIDDevice openDevice(HIDDeviceInfo info) {
+		return HIDDevice(info, self.openTransport(info));
+	}
+}

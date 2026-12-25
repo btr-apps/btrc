@@ -1,12 +1,12 @@
 //! HID and USB providers of Android.
 
-import Library.Hardware.Backends.AndroidUsbProvider;
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.AndroidUSBProvider;
+import Library.Hardware.Backends.Providers;
 
-IHidProvider createPlatformHidProvider() {
-	return UnsupportedHidProvider(HardwareBackendKind.AndroidNdk, "Android does not let an app open HID devices; a USB one can be driven through AndroidUsbProvider");
+IHIDProvider createPlatformHIDProvider() {
+	return UnsupportedHIDProvider(HardwareBackendKind.AndroidNDK, "Android does not let an app open HID devices; a USB one can be driven through AndroidUSBProvider");
 }
 
-IUsbProvider createPlatformUsbProvider() {
-	return AndroidUsbProvider();
+IUSBProvider createPlatformUSBProvider() {
+	return AndroidUSBProvider();
 }

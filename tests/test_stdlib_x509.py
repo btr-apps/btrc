@@ -314,7 +314,7 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
             """
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, ASN1, BigInt, ChaCha20, ConstantTime, ECDH, Errors, HKDF, HMAC, KeyPair, NistCurve, RSA, SHA512, X509Key};
+import Library.Crypto.{AESGCM, ASN1, BigInt, ChaCha20, ConstantTime, Digest, ECDH, Errors, HKDF, HMAC, KeyPair, NISTCurve, RSA, SHA512, X509Key};
 import Library.Net.{TLSKeySchedule, TLSWireTable};
 import Library.System.File;
 
@@ -339,24 +339,24 @@ void main() {
 	Console.print(hkdfBoundsOk);
 
 	// 3. NIST P-384 ECDH + RFC 6979 ECDSA + DER P-384 sig round-trip + off-curve rejection
-	KeyPair a = NistCurve.p384().generateKeyPair();
-	KeyPair b = NistCurve.p384().generateKeyPair();
+	KeyPair a = NISTCurve.p384().generateKeyPair();
+	KeyPair b = NISTCurve.p384().generateKeyPair();
 	MemoryRange<u8> s1 = ECDH.sharedSecret(NamedCurve.P384, a.secretKey, b.publicKey);
 	MemoryRange<u8> s2 = ECDH.sharedSecret(NamedCurve.P384, b.secretKey, a.publicKey);
 	bool ecdh384Ok = s1.length == 48 && ConstantTime.equals(s1, s2) && namedCurveOID(NamedCurve.P384) == "1.3.132.0.34";
-	MemoryRange<u8> sig1 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
-	MemoryRange<u8> sig2 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> sig1 = NISTCurve.p384().sign(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> sig2 = NISTCurve.p384().sign(a.secretKey, "p384-message".toBytes());
 	MemoryRange<u8> der384 = ASN1.encodeP384Signature(sig1);
 	bool ecdsa384Ok = sig1.length == 96 && ConstantTime.equals(sig1, sig2)
 		&& ConstantTime.equals(ASN1.decodeP384Signature(der384), sig1)
-		&& NistCurve.p384().verify(a.publicKey, "p384-message".toBytes(), sig1)
-		&& !NistCurve.p384().verify(a.publicKey, "tampered".toBytes(), sig1);
+		&& NISTCurve.p384().verify(a.publicKey, "p384-message".toBytes(), sig1)
+		&& !NISTCurve.p384().verify(a.publicKey, "tampered".toBytes(), sig1);
 	MemoryRange<u8> badPt = MemoryRange.allocate<u8>(97);
 	badPt[0] = 0x04;
 	badPt[96] = 1;
 	bool offCurveRejected = false;
 	try {
-		NistCurve.p384().sharedSecret(a.secretKey, badPt);
+		NISTCurve.p384().sharedSecret(a.secretKey, badPt);
 	} catch (InvalidKeyError e) {
 		offCurveRejected = true;
 	}
@@ -445,7 +445,7 @@ void main() {
             """
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bytes, Hex};
-import Library.Crypto.{ASN1, ConstantTime, Digest, Errors, RSA, X509, X509Chain, X509Key, X509Name};
+import Library.Crypto.{ASN1, ConstantTime, Digest, ECDH, Errors, RSA, X509Certificate, X509Chain, X509Key, X509Name};
 import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;
@@ -491,7 +491,7 @@ void main() {
 	// 70 nested SEQUENCEs must fail depth cap (> 64)
 	MemoryRange<u8> deepDer = MemoryRange.allocate<u8>(0);
 	for (i64 d = 0; d < 70; d += 1) {
-		deepDer = ASN1.encodeTlv(ASN1_TAG_SEQUENCE, deepDer);
+		deepDer = ASN1.encodeTLV(ASN1_TAG_SEQUENCE, deepDer);
 	}
 	bool depthCapOk = false;
 	try {
@@ -565,7 +565,7 @@ void main() {
 	}
 	bool badMaskRejected = false;
 	try {
-		X509NameConstraints.validateContiguousCidrMask(Hex.decode("ff00ff00"));
+		X509NameConstraints.validateContiguousCIDRMask(Hex.decode("ff00ff00"));
 	} catch (FormatError e) {
 		badMaskRejected = true;
 	}
@@ -574,7 +574,7 @@ void main() {
 	Console.print(pssOmittedSha1Rejected && badMaskRejected && rsaEdgeOk);
 
 	// 5. Round-2 P0/Critical fixes: wildcard/trailing-dot/per-tag NameConstraints, canonical DN injectivity,
-	//    hasSanExtension no-CN-fallback, distrust overriding pinned leaf & duplicate root, SHA-1 root anchor vs SHA-1 peer, and ALL 123 macOS roots!
+	//    hasSANExtension no-CN-fallback, distrust overriding pinned leaf & duplicate root, SHA-1 root anchor vs SHA-1 peer, and ALL 123 macOS roots!
 	X509Certificate ncMixCa = X509Certificate.parsePEM(File.readText(Runtime.arg(21)));
 	X509Certificate ncMixOk = X509Certificate.parsePEM(File.readText(Runtime.arg(22)));
 	X509Certificate ncMixWc = X509Certificate.parsePEM(File.readText(Runtime.arg(23)));
@@ -598,7 +598,7 @@ void main() {
 		&& X509Chain.verify([ncMixDot, ncMixCa], [rootEc], X509Host.DNS("secret.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation
 		&& X509Chain.verify([ncMixEmail, ncMixCa], [rootEc], X509Host.DNS("www.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation;
 	bool r2DistrustAndDnOk = dnA.canonicalSubject != dnB.canonicalSubject
-		&& emailOnlyLeaf.hasSanExtension && !emailOnlyLeaf.isFor(X509Host.DNS("localhost"))
+		&& emailOnlyLeaf.hasSANExtension && !emailOnlyLeaf.isFor(X509Host.DNS("localhost"))
 		&& X509Chain.verify([chainEc[0]], [distrustedLeaf], X509Host.DNS("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
 		&& X509Chain.verify(chainEc, [rootEc, distrustedRoot], X509Host.DNS("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
 		&& X509Chain.verify(chainEc, [distrustedRoot, rootEc], X509Host.DNS("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
@@ -610,7 +610,7 @@ void main() {
 	ICertificateVerifier? appleVer = TrustStore.platformVerifier();
 	bool appleRejectsSelfSigned = false;
 	bool appleBadDerTyped = false;
-	bool appleNulHostRejected = false;
+	bool appleNULHostRejected = false;
 	bool appleDateHonored = false;
 	if (appleVer != null) {
 		try {
@@ -626,7 +626,7 @@ void main() {
 		try {
 			appleVer.verifyPeerChain([rootEc.rawDER], string.fromBytes(Hex.decode("610062")));
 		} catch (TLSCertificateError e) {
-			appleNulHostRejected = e.verifyStatus == X509VerifyStatus.HostnameMismatch;
+			appleNULHostRejected = e.verifyStatus == X509VerifyStatus.HostnameMismatch;
 		}
 		Vector<X509Certificate> macCerts = X509Certificate.parsePEMBundle(File.readText("/etc/ssl/cert.pem"), true);
 		for mc in macCerts {
@@ -656,7 +656,7 @@ void main() {
 		sha1LeafTsRejected = true;
 	}
 	bool macRootsOk = macPem.length == 123 && sys.length >= 123 && appleVer != null
-		&& appleRejectsSelfSigned && appleBadDerTyped && appleNulHostRejected && appleDateHonored;
+		&& appleRejectsSelfSigned && appleBadDerTyped && appleNULHostRejected && appleDateHonored;
 	bool linuxRootsOk = sys.length > 0 && appleVer == null;
 	Console.print(r2NcOk && r2DistrustAndDnOk && (onMac ? macRootsOk : linuxRootsOk) && trailingSha1Ok && sha1LeafTsRejected);
 }
@@ -710,7 +710,7 @@ void main() {
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
-import Library.Crypto.{X509, X509Chain, X509Key, X509Name};
+import Library.Crypto.{X509Certificate, X509Chain, X509Key, X509Name};
 import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;

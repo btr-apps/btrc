@@ -18,10 +18,10 @@ const i64 WASAPI_MOST_FRAMES = 65536;
 const i64 WASAPI_MAX_TEXT_UNITS = 1024;
 
 /// Puts the thread that makes it into the multithreaded apartment of COM until `leave`.
-class ComApartment {
+class COMApartment {
 	bool joined;
 
-	public ComApartment() {
+	public COMApartment() {
 		self.joined = CoInitializeEx(null, u32(COINIT_MULTITHREADED())) >= 0;
 	}
 
@@ -68,11 +68,11 @@ struct WasapiPeriods {
 
 /// Makes the COM objects that streams and the device list start from, on whichever thread asks.
 class WasapiFactory {
-	ComGuid enumeratorClass = comGuid(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
-	ComGuid enumeratorId = comGuid(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
-	ComGuid clientId = comGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
-	ComGuid client2Id = comGuid(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
-	ComGuid client3Id = comGuid(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
+	WinGUID enumeratorClass = comGUID(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
+	WinGUID enumeratorId = comGUID(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
+	WinGUID clientId = comGUID(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
+	WinGUID client2Id = comGUID(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
+	WinGUID client3Id = comGUID(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
 
 	public WasapiFactory() {}
 
@@ -139,7 +139,7 @@ class WasapiDevices {
 
 	/// The name Windows shows for an endpoint in its sound settings, `PKEY_Device_FriendlyName`.
 	private static string nameOf(IMMDevice device) {
-		ComGuid group = comGuid(0xA45C254E, 0xDF1C, 0x4EFD, 0x802067D146A850E0);
+		WinGUID group = comGUID(0xA45C254E, 0xDF1C, 0x4EFD, 0x802067D146A850E0);
 		PropertyKey key = PropertyKey();
 		key.setData1(group.data1());
 		key.setData2(group.data2());

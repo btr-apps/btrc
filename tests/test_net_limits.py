@@ -26,7 +26,7 @@ from manifests import manifest
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
 
-CLIENT = """import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, Transport};
+CLIENT = """import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, Transport};
 import Library.Core.Time.Clock;
 import Library.System.Process;
 
@@ -173,8 +173,8 @@ class TestWriteDeadline(LimitsTestCase):
 
 # One step for each program run, with a peer that doesn't do its part.
 DEFAULTS = """import Library.Core.Memory.Runtime;
-import Library.Crypto.Keys;
-import Library.Net.{ChannelStream, IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer, Transport};
+import Library.Crypto.Ed25519Keys;
+import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, Transport};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
@@ -406,8 +406,8 @@ class TestDefaultDeadlines(LimitsTestCase):
 
 
 CHANNEL = """import Library.Core.Memory.Runtime;
-import Library.Crypto.{Channel, Errors, Keys};
-import Library.Net.{ChannelStream, IPAddr, Socket, TCP};
+import Library.Crypto.{Channel, Ed25519Keys, Errors};
+import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP};
 import Library.Core.Time.Clock;
 
 Ed25519SigningKey identity(u8 number) {
@@ -571,8 +571,8 @@ class TestChannelStream(LimitsTestCase):
 # Work that a task does away from the thread that started it. Every call blocks, so a program with a window makes it from a task.
 SPAWN = """import Library.Core.Concurrency.Task;
 import Library.Core.Memory.Runtime;
-import Library.Crypto.{Channel, Keys};
-import Library.Net.{ChannelStream, DNS, HTTPClient, IPAddr, Socket, TCP, TLS, TLSConfig, UDP};
+import Library.Crypto.{Channel, Ed25519Keys};
+import Library.Net.{ChannelStream, DNS, HTTPClient, IPAddr, SocketAddr, TCP, TLS, TLSConfig, UDP};
 
 Ed25519SigningKey key(u8 number) {
 	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);
@@ -618,7 +618,7 @@ SPAWN_OTHERS = """Task<i64> datagram = spawn(() => {
 SPAWN_TLS = """import Library.Core.Concurrency.Task;
 import Library.Core.Memory.Runtime;
 import Library.Crypto.Errors;
-import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer};
+import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer};
 import Library.System.File;
 
 string serve(TLSPendingConnection connection) {

@@ -215,7 +215,7 @@ class WordWriter extends Flow {
 		string head = form.head;
 		if (head == "st") {
 			self.store(form.item(1), self.value(form.item(2)));
-		} else if (head == "sec") {  // an instruction of another section about a value of this function
+		} else if (head == "sec") { // an instruction of another section about a value of this function
 			self.add(i64(integer(form.word(1))), form.word(2), self.arguments(form, 3));
 		} else if (head == "eff") {
 			self.emit(form.word(1), self.arguments(form, 2));

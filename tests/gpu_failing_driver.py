@@ -22,10 +22,10 @@ OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open,
 
 import Library.GPU.Device;
 import Library.Core.Collections.Handle;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 
-public i64 openResources(GpuDevice dev) {
-\tGpuResourceTable table = dev.gpuImpl.resources;
+public i64 openResources(GPUDevice dev) {
+\tGPUResourceTable table = dev.gpuImpl.resources;
 \treturn table.bufferIds.length + table.textureIds.length + table.samplerIds.length + table.renderIds.length + table.computeIds.length;
 }
 """
@@ -57,25 +57,25 @@ const i64 WANTS_LOSE = 8;
 
 /// A device, and the way to get a swapchain of it.
 interface IStage {
-	GpuDevice device();
+	GPUDevice device();
 	/// Runs `use` with a swapchain of the device, which ends afterwards.
-	void withChain(Function<void(IGpuSwapchain)> use);
+	void withChain(Function<void(IGPUSwapchain)> use);
 }
 
 /// A stage whose swapchains need no window.
 class OffscreenStage implements IStage {
-	GpuDevice dev;
+	GPUDevice dev;
 
-	OffscreenStage(GpuBackendKind kind) {
+	OffscreenStage(GPUBackendKind kind) {
 		self.dev = createForBackend(kind);
 	}
 
-	public GpuDevice device() {
+	public GPUDevice device() {
 		return self.dev;
 	}
 
-	public void withChain(Function<void(IGpuSwapchain)> use) {
-		IGpuSwapchain chain = self.dev.createSwapchain(SwapchainDesc(N, N)); try {
+	public void withChain(Function<void(IGPUSwapchain)> use) {
+		IGPUSwapchain chain = self.dev.createSwapchain(SwapchainDesc(N, N)); try {
 			use(chain);
 		} finally { chain.close(); }
 	}
@@ -86,20 +86,20 @@ class Rig {
 	Function<IStage()> open;
 	Function<Kernels()> kernels;
 	IStage stage;
-	GpuDevice dev;
+	GPUDevice dev;
 	Canvas canvas;
-	GpuRenderPipeline columns;
-	GpuComputePipeline copy;
-	IGpuSwapchain chain;
-	GpuBuffer words;
-	GpuBuffer pixels;
-	GpuTexture smooth;
-	GpuTexture mips;
-	GpuTexture twin;
-	GpuTexture depth;
+	GPURenderPipeline columns;
+	GPUComputePipeline copy;
+	IGPUSwapchain chain;
+	GPUBuffer words;
+	GPUBuffer pixels;
+	GPUTexture smooth;
+	GPUTexture mips;
+	GPUTexture twin;
+	GPUTexture depth;
 
-	Rig(Function<IStage()> open, Function<Kernels()> kernels, IStage stage, GpuRenderPipeline columns, GpuComputePipeline copy, IGpuSwapchain chain) {
-		GpuDevice dev = stage.device();
+	Rig(Function<IStage()> open, Function<Kernels()> kernels, IStage stage, GPURenderPipeline columns, GPUComputePipeline copy, IGPUSwapchain chain) {
+		GPUDevice dev = stage.device();
 		self.open = open;
 		self.kernels = kernels;
 		self.stage = stage;
@@ -110,10 +110,10 @@ class Rig {
 		self.chain = chain;
 		self.words = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED);
 		self.pixels = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED);
-		self.smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4));
-		self.mips = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3);
-		self.twin = dev.createTexture(N, N, GpuFormat.RGBA8UnormSrgb, COPY_BOTH);
-		self.depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN);
+		self.smooth = dev.createTextureWithDesc(GPUTextureDesc(N, N, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4));
+		self.mips = dev.createTexture(N, N, GPUFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3);
+		self.twin = dev.createTexture(N, N, GPUFormat.RGBA8UnormSRGB, COPY_BOTH);
+		self.depth = dev.createTexture(N, N, GPUFormat.D32FloatStencil8, DRAWN);
 	}
 
 	void close() {
@@ -128,36 +128,36 @@ class Rig {
 }
 
 void openDevice(Rig rig) {
-	GpuDevice dev = rig.open().device(); try {
+	GPUDevice dev = rig.open().device(); try {
 		makeBuffer(dev);
 	} finally { dev.close(); }
 }
 
-void makeBuffer(GpuDevice dev) {
-	GpuBuffer made = dev.createBuffer(4096, BUFFER_USAGE_STORAGE); try {
+void makeBuffer(GPUDevice dev) {
+	GPUBuffer made = dev.createBuffer(4096, BUFFER_USAGE_STORAGE); try {
 		made.writeBytes(0, floats([1.0]));
 	} finally { made.close(); }
 }
 
 void makeTextures(Rig rig) {
-	GpuDevice dev = rig.dev;
-	GpuTexture stored = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED, 2); try {
-	GpuTexture smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
-	GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN); try {
-	GpuSampler sampler = dev.createSampler(); try {
+	GPUDevice dev = rig.dev;
+	GPUTexture stored = dev.createTexture(N, N, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED, 2); try {
+	GPUTexture smooth = dev.createTextureWithDesc(GPUTextureDesc(N, N, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
+	GPUTexture depth = dev.createTexture(N, N, GPUFormat.D32FloatStencil8, DRAWN); try {
+	GPUSampler sampler = dev.createSampler(); try {
 	} finally { sampler.close(); } } finally { depth.close(); } } finally { smooth.close(); } } finally { stored.close(); }
 }
 
-void makePipelines(GpuDevice dev, Kernels k) {
-	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
-	GpuRenderPipeline plain = pulledPipeline(dev, k, GpuTopology.TriangleList, 1); try {
-	GpuRenderPipeline deep = pulledPipeline(dev, k, GpuTopology.TriangleStrip, 2, null, DepthStencilState(GpuFormat.D32FloatStencil8, depthWrite = true, stencilFront = StencilFaceState())); try {
+void makePipelines(GPUDevice dev, Kernels k) {
+	GPUComputePipeline copy = dev.createComputePipeline(k.copy); try {
+	GPURenderPipeline plain = pulledPipeline(dev, k, GPUTopology.TriangleList, 1); try {
+	GPURenderPipeline deep = pulledPipeline(dev, k, GPUTopology.TriangleStrip, 2, null, DepthStencilState(GPUFormat.D32FloatStencil8, depthWrite = true, stencilFront = StencilFaceState())); try {
 	} finally { deep.close(); } } finally { plain.close(); } } finally { copy.close(); }
 }
 
 /// Compiles the shaders, which a device does once for each source.
 void compileShaders(Rig rig) {
-	GpuDevice dev = rig.open().device(); try {
+	GPUDevice dev = rig.open().device(); try {
 		makePipelines(dev, rig.kernels());
 	} finally { dev.close(); }
 }
@@ -167,7 +167,7 @@ void makeSwapchain(Rig rig) {
 }
 
 /// Eight columns, each three with one shade, into `target`.
-void drawColumns(GpuCommandEncoder enc, Rig rig) {
+void drawColumns(GPUCommandEncoder enc, Rig rig) {
 	enc.setRenderPipeline(rig.columns.id);
 	rig.canvas.bind(enc);
 	enc.draw(6, 8);
@@ -175,7 +175,7 @@ void drawColumns(GpuCommandEncoder enc, Rig rig) {
 }
 
 /// The next frame of `chain`. A surface without a window can need a moment to give the last one back.
-SwapchainFrame acquire(Rig rig, IGpuSwapchain chain) {
+SwapchainFrame acquire(Rig rig, IGPUSwapchain chain) {
 	for (i32 tries = 0; tries < 1000; tries += 1) {
 		SwapchainFrame? frame = chain.acquireNextDrawable(rig.dev.queue.poll());
 		if (frame != null) {
@@ -190,16 +190,16 @@ SwapchainFrame acquire(Rig rig, IGpuSwapchain chain) {
 }
 
 /// Draws a frame of `chain`, reads it back, and shows it. Says how it went.
-string showFrame(Rig rig, IGpuSwapchain chain, bool apart = false) {
+string showFrame(Rig rig, IGPUSwapchain chain, bool apart = false) {
 	SwapchainFrame frame = acquire(rig, chain);
 	rig.dev.queue.waitFor(submitFrame(rig, chain, frame, apart));
 	MemoryRange<u8> first = rig.pixels.readBytes(0, 4);
 	return f"{first[0]} {first[1]} {first[2]} {first[3]}";
 }
 
-i64 submitFrame(Rig rig, IGpuSwapchain chain, SwapchainFrame frame, bool apart) {
+i64 submitFrame(Rig rig, IGPUSwapchain chain, SwapchainFrame frame, bool apart) {
 	try {
-		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
+		GPUCommandEncoder enc = rig.dev.createCommandEncoder();
 		enc.beginRenderPass(ColorAttachmentDesc(frame.textureId, clearColor = f32x4(0.2, 0.4, 0.6, 1.0)));
 		enc.endRenderPass();
 		enc.copyTextureToBuffer(TextureRegion(frame.textureId, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256));
@@ -226,7 +226,7 @@ void resize(Rig rig) {
 
 /// Every kind of work in one command buffer.
 void submitAll(Rig rig) {
-	GpuCommandEncoder enc = rig.dev.createCommandEncoder();
+	GPUCommandEncoder enc = rig.dev.createCommandEncoder();
 	enc.beginComputePass();
 	enc.setComputePipeline(rig.copy.id);
 	enc.bindBuffer(0, rig.words.id);
@@ -257,9 +257,9 @@ void readBack(Rig rig) {
 
 /// Closes a device that still works.
 void closeBusy(Rig rig) {
-	GpuDevice dev = rig.open().device(); try {
-	GpuBuffer a = dev.createBuffer(4096, COPIED); try {
-	GpuBuffer b = dev.createBuffer(4096, COPIED); try {
+	GPUDevice dev = rig.open().device(); try {
+	GPUBuffer a = dev.createBuffer(4096, COPIED); try {
+	GPUBuffer b = dev.createBuffer(4096, COPIED); try {
 		copyBytes(dev, a, 0, b, 0, 4096);
 	} finally { b.close(); } } finally { a.close(); } } finally { dev.close(); }
 }
@@ -277,7 +277,7 @@ string failure(Function<void()> run) {
 
 /// One more frame, in the picture and on the swapchain.
 string nextFrame(Rig rig) {
-	GpuCommandEncoder enc = rig.canvas.begin();
+	GPUCommandEncoder enc = rig.canvas.begin();
 	drawColumns(enc, rig);
 	rig.dev.queue.submit(enc.finish());
 	string seen = picture(rig.canvas.color);
@@ -325,7 +325,7 @@ void failEach(Rig rig, i64 kind, string name, Function<void()> op) {
 	}
 }
 
-void withSwapchain(Function<IStage()> open, Function<Kernels()> kernels, IStage stage, GpuRenderPipeline columns, GpuComputePipeline copy, Function<void(Rig)> use) {
+void withSwapchain(Function<IStage()> open, Function<Kernels()> kernels, IStage stage, GPURenderPipeline columns, GPUComputePipeline copy, Function<void(Rig)> use) {
 	stage.withChain((chain) => {
 		Rig rig = Rig(open, kernels, stage, columns, copy, chain); try {
 			use(rig);
@@ -336,10 +336,10 @@ void withSwapchain(Function<IStage()> open, Function<Kernels()> kernels, IStage 
 /// Runs `use` with a new device and the objects that the operations need.
 void withRig(Function<IStage()> open, Function<Kernels()> kernels, Function<void(Rig)> use) {
 	IStage stage = open();
-	GpuDevice dev = stage.device(); try {
+	GPUDevice dev = stage.device(); try {
 	Kernels k = kernels();
-	GpuRenderPipeline columns = pulledPipeline(dev, k, GpuTopology.TriangleList, 3); try {
-	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
+	GPURenderPipeline columns = pulledPipeline(dev, k, GPUTopology.TriangleList, 3); try {
+	GPUComputePipeline copy = dev.createComputePipeline(k.copy); try {
 		withSwapchain(open, kernels, stage, columns, copy, use);
 	} finally { copy.close(); } } finally { columns.close(); } } finally { dev.close(); }
 }
@@ -424,9 +424,9 @@ void failEverything(Function<IStage()> open, Function<Kernels()> kernels, Vector
 
 /// Draws 20 frames without asking the queue in between, so that only the swapchain can tell which ones are done.
 void drawUnasked(IStage stage) {
-	GpuDevice dev = stage.device(); try {
-		GpuQueue queue = dev.queue;
-		GpuCommandEncoder enc = dev.createCommandEncoder();
+	GPUDevice dev = stage.device(); try {
+		GPUQueue queue = dev.queue;
+		GPUCommandEncoder enc = dev.createCommandEncoder();
 		string error = failure(() => stage.withChain((chain) => {
 			i32 drawn = 0;
 			for (i32 tries = 0; tries < 5000 && drawn < 20; tries += 1) {
