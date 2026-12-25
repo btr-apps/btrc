@@ -180,10 +180,7 @@ class Types(dict):
             if cat and cat not in inner.categories:
                 return f"'{self.language.spell(name)}' is no type: effect qualifiers only go on {a(cat)}"
             made = self[name] = Type(name, inner.categories)
-            made.category, made.instance_of, made.native = inner.category, inner.instance_of, inner.native
-            made.arguments, made.void = inner.arguments, inner.void
-            made.reference_counted, made.heap = inner.reference_counted, inner.heap
-            made.forbids, made.base_type = forbids, inner.base_type or inner.name
+            vars(made).update(vars(inner), name=name, forbids=forbids, base_type=inner.base_type or inner.name)
             made.word = made.described = self.language.spell(name)
             return made
         if name and (name[0].isdecimal() or name[0] in "-@"):  # a length, which is a type argument too
