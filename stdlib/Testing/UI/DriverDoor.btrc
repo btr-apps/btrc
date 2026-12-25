@@ -90,8 +90,7 @@ class DriverPeer {
 			}
 		} catch (FormatError wrong) {
 			answers.add(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, wrong.message()));
-		} catch (IError ignored) {
-		} finally {
+		} catch (IError ignored) {} finally {
 			answers.settle();
 		}
 	}
@@ -110,7 +109,9 @@ class DriverPeer {
 
 	/// Does all for the client, until it has gone.
 	@send void serve(MainSender<DriverMessage> messages, i64 maxLineBytes) {
-		VoidTask writing = spawn(() => { self.write(); });
+		VoidTask writing = spawn(() => {
+			self.write();
+		});
 		try {
 			self.read(messages, maxLineBytes);
 		} finally {
@@ -141,7 +142,9 @@ class DriverDoor {
 		MainSender<DriverMessage> sender = messages.sender;
 		UnixListener listener = self.listener;
 		self.messages = messages;
-		self.accepting = spawn(() => { DriverDoor.letIn(listener, sender, maxLineBytes); });
+		self.accepting = spawn(() => {
+			DriverDoor.letIn(listener, sender, maxLineBytes);
+		});
 	}
 
 	/// Lets clients in until the listener stops, and then waits until the last has gone.
@@ -156,7 +159,9 @@ class DriverDoor {
 				} else {
 					DriverPeer peer = DriverPeer(stream);
 					open.push(peer.answers);
-					spawn(() => { peer.serve(sender, maxLineBytes); });
+					spawn(() => {
+						peer.serve(sender, maxLineBytes);
+					});
 				}
 			} catch (IError failed) {
 				Clock.sleepMillis(ACCEPT_AGAIN_MS);

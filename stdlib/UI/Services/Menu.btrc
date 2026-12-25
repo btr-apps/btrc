@@ -136,7 +136,9 @@ public class Menu {
 			commands.press(name);
 		}, (name) => (commands.isEnabled(name), commands.isOn(name) == true));
 		if (refresh != null) {
-			self.peer.onUpdate = () => { @weak(self)?.update(); };
+			self.peer.onUpdate = () => {
+				@weak(self)?.update();
+			};
 		}
 		self.setCommands(shown);
 	}

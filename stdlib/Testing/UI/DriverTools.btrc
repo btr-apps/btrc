@@ -496,7 +496,9 @@ class DriverTools {
 	}
 
 	private Run evaluate(CommandArguments args) {
-		return Run.start<i64?>(() => Measure.residentBytes(), (resident) => { args.answer(self.evaluated(args, resident)); });
+		return Run.start<i64?>(() => Measure.residentBytes(), (resident) => {
+			args.answer(self.evaluated(args, resident));
+		});
 	}
 
 	private JSONValue evaluated(CommandArguments args, i64? resident) {
