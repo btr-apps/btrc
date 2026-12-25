@@ -366,131 +366,152 @@ class SoftwareResourceTable implements ICpuTextures {
 	}
 }
 
-/// Preallocated reusable compute invocation context passed to pure-btrc compute callables.
-public class SoftwareComputeContext {
+/// What a shader that the app registers can use on the software device: what is bound for its stage, and the constants of its
+/// pipeline.
+public class SoftwareBindings {
 	SoftwareResourceTable resources;
-	/// The memory that the invocations of a workgroup share. It's 0 when a workgroup begins.
-	public MemoryRange<f32> sharedFloatTile = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
-	public MemoryRange<u32> sharedUintTile = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
-	i32 gIdX = 0;
-	i32 gIdY = 0;
-	i32 gIdZ = 0;
-	i32 lIdX = 0;
-	i32 lIdY = 0;
-	i32 lIdZ = 0;
-	i32 wgIdX = 0;
-	i32 wgIdY = 0;
-	i32 wgIdZ = 0;
-	i32 wgSzX = 1;
-	i32 wgSzY = 1;
-	i32 wgSzZ = 1;
-	i32 numWgX = 1;
-	i32 numWgY = 1;
-	i32 numWgZ = 1;
 
-	SoftwareComputeContext(SoftwareResourceTable resources) {
+	SoftwareBindings(SoftwareResourceTable resources) {
 		self.resources = resources;
 	}
 
-	@inline @realtime @range(min = 0) public i32 globalIdX { get => clampMin0I32(self.gIdX); }
-	@inline @realtime @range(min = 0) public i32 globalIdY { get => clampMin0I32(self.gIdY); }
-	@inline @realtime @range(min = 0) public i32 globalIdZ { get => clampMin0I32(self.gIdZ); }
-	@inline @realtime @range(min = 0) public i32 localIdX { get => clampMin0I32(self.lIdX); }
-	@inline @realtime @range(min = 0) public i32 localIdY { get => clampMin0I32(self.lIdY); }
-	@inline @realtime @range(min = 0) public i32 localIdZ { get => clampMin0I32(self.lIdZ); }
-	@inline @realtime @range(min = 0) public i32 workgroupIdX { get => clampMin0I32(self.wgIdX); }
-	@inline @realtime @range(min = 0) public i32 workgroupIdY { get => clampMin0I32(self.wgIdY); }
-	@inline @realtime @range(min = 0) public i32 workgroupIdZ { get => clampMin0I32(self.wgIdZ); }
-	@inline @realtime @range(min = 1) public i32 workgroupSizeX { get => clampMin1I32(self.wgSzX); }
-	@inline @realtime @range(min = 1) public i32 workgroupSizeY { get => clampMin1I32(self.wgSzY); }
-	@inline @realtime @range(min = 1) public i32 workgroupSizeZ { get => clampMin1I32(self.wgSzZ); }
-	@inline @realtime @range(min = 1) public i32 numWorkgroupsX { get => clampMin1I32(self.numWgX); }
-	@inline @realtime @range(min = 1) public i32 numWorkgroupsY { get => clampMin1I32(self.numWgY); }
-	@inline @realtime @range(min = 1) public i32 numWorkgroupsZ { get => clampMin1I32(self.numWgZ); }
-
-	public i64 bufferByteLength(i32 slot) {
+	@send public i64 bufferByteLength(i32 slot) {
 		return self.resources.bufferByteLength(slot);
 	}
-	public bool specConstantBool(u32 id, bool defaultValue = false) {
+
+	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
 		return self.resources.specConstantBool(id, defaultValue);
 	}
-	public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
+
+	@send public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
 		return self.resources.specConstantI32(id, defaultValue);
 	}
-	public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
+
+	@send public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
 		return self.resources.specConstantU32(id, defaultValue);
 	}
-	public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
+
+	@send public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
 		return self.resources.specConstantF32(id, defaultValue);
 	}
-	public f32 readBufferF32(i32 slot, i64 byteOffset) {
+
+	@send public f32 readBufferF32(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferF32(slot, byteOffset);
 	}
+
+	@send public u32 readBufferU32(i32 slot, i64 byteOffset) {
+		return self.resources.readBufferU32(slot, byteOffset);
+	}
+
+	@send public i32 readBufferI32(i32 slot, i64 byteOffset) {
+		return self.resources.readBufferI32(slot, byteOffset);
+	}
+
+	@send public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
+		return self.resources.readBufferF32x4(slot, byteOffset);
+	}
+
+	@inline @range(min = 1) @send public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
+		return self.resources.textureWidth(slot, mipLevel);
+	}
+
+	@inline @range(min = 1) @send public i32 textureHeight(i32 slot, i32 mipLevel = 0) {
+		return self.resources.textureHeight(slot, mipLevel);
+	}
+
+	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexel2D(slot, x, y, mipLevel, layer);
+	}
+
+	@send public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelU32(slot, x, y, mipLevel, layer);
+	}
+
+	@send public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelI32(slot, x, y, mipLevel, layer);
+	}
+
+	@send public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
+		return self.resources.sampleTexture1D(texSlot, sampSlot, u, lod);
+	}
+
+	@send public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
+		return self.resources.sampleTexture2D(texSlot, sampSlot, u, v);
+	}
+
+	@send public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
+		return self.resources.sampleTexture2DLevel(texSlot, sampSlot, u, v, lod, layer);
+	}
+
+	@send public f32x4 sampleTexture2DGrad(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
+		return self.resources.sampleTexture2DGrad(texSlot, sampSlot, u, v, duDx, dvDx, duDy, dvDy, layer);
+	}
+
+	@send public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
+		return self.resources.sampleTexture2DCompare(texSlot, sampSlot, u, v, refDepth, lod, layer);
+	}
+
+	@send public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
+		return self.resources.sampleTexture3D(texSlot, sampSlot, u, v, w, lod);
+	}
+
+	@send public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
+		return self.resources.sampleTextureCube(texSlot, sampSlot, dx, dy, dz, lod);
+	}
+}
+
+/// What a kernel gets that the app registers for a compute shader: the place of the invocation, and what's bound. The same one
+/// is there for every invocation.
+public class SoftwareComputeContext extends SoftwareBindings {
+	/// The memory that the invocations of a workgroup share. It's 0 when a workgroup begins.
+	public MemoryRange<f32> sharedFloatTile = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
+	public MemoryRange<u32> sharedUintTile = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
+	i32x3 place = i32x3(0);
+	i32x3 placeInGroup = i32x3(0);
+	i32x3 group = i32x3(0);
+	i32x3 groupSize = i32x3(1);
+	i32x3 groups = i32x3(1);
+
+	SoftwareComputeContext(SoftwareResourceTable resources) {
+		super(resources);
+	}
+
+	@inline @realtime @range(min = 0) public i32 globalIdX { get => clampMin0I32(self.place.x); }
+	@inline @realtime @range(min = 0) public i32 globalIdY { get => clampMin0I32(self.place.y); }
+	@inline @realtime @range(min = 0) public i32 globalIdZ { get => clampMin0I32(self.place.z); }
+	@inline @realtime @range(min = 0) public i32 localIdX { get => clampMin0I32(self.placeInGroup.x); }
+	@inline @realtime @range(min = 0) public i32 localIdY { get => clampMin0I32(self.placeInGroup.y); }
+	@inline @realtime @range(min = 0) public i32 localIdZ { get => clampMin0I32(self.placeInGroup.z); }
+	@inline @realtime @range(min = 0) public i32 workgroupIdX { get => clampMin0I32(self.group.x); }
+	@inline @realtime @range(min = 0) public i32 workgroupIdY { get => clampMin0I32(self.group.y); }
+	@inline @realtime @range(min = 0) public i32 workgroupIdZ { get => clampMin0I32(self.group.z); }
+	@inline @realtime @range(min = 1) public i32 workgroupSizeX { get => clampMin1I32(self.groupSize.x); }
+	@inline @realtime @range(min = 1) public i32 workgroupSizeY { get => clampMin1I32(self.groupSize.y); }
+	@inline @realtime @range(min = 1) public i32 workgroupSizeZ { get => clampMin1I32(self.groupSize.z); }
+	@inline @realtime @range(min = 1) public i32 numWorkgroupsX { get => clampMin1I32(self.groups.x); }
+	@inline @realtime @range(min = 1) public i32 numWorkgroupsY { get => clampMin1I32(self.groups.y); }
+	@inline @realtime @range(min = 1) public i32 numWorkgroupsZ { get => clampMin1I32(self.groups.z); }
+
 	public void writeBufferF32(i32 slot, i64 byteOffset, f32 value) {
 		self.resources.writeBufferF32(slot, byteOffset, value);
-	}
-	public u32 readBufferU32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferU32(slot, byteOffset);
 	}
 	public void writeBufferU32(i32 slot, i64 byteOffset, u32 value) {
 		self.resources.writeBufferU32(slot, byteOffset, value);
 	}
-	public i32 readBufferI32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferI32(slot, byteOffset);
-	}
 	public void writeBufferI32(i32 slot, i64 byteOffset, i32 value) {
 		self.resources.writeBufferI32(slot, byteOffset, value);
-	}
-	public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferF32x4(slot, byteOffset);
 	}
 	public void writeBufferF32x4(i32 slot, i64 byteOffset, f32x4 value) {
 		self.resources.writeBufferF32x4(slot, byteOffset, value);
 	}
-	@inline @range(min = 1) public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
-		return self.resources.textureWidth(slot, mipLevel);
-	}
-	@inline @range(min = 1) public i32 textureHeight(i32 slot, i32 mipLevel = 0) {
-		return self.resources.textureHeight(slot, mipLevel);
-	}
-	public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexel2D(slot, x, y, mipLevel, layer);
-	}
 	public void storeTexel2D(i32 slot, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		self.resources.storeTexel2D(slot, x, y, rgba, mipLevel, layer);
-	}
-	public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexelU32(slot, x, y, mipLevel, layer);
-	}
-	public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexelI32(slot, x, y, mipLevel, layer);
 	}
 	public void storeTexelU32(i32 slot, i32 x, i32 y, u32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		self.resources.storeTexelU32(slot, x, y, rgba, mipLevel, layer);
 	}
 	public void storeTexelI32(i32 slot, i32 x, i32 y, i32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		self.resources.storeTexelI32(slot, x, y, rgba, mipLevel, layer);
-	}
-	public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
-		return self.resources.sampleTexture1D(texSlot, sampSlot, u, lod);
-	}
-	public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
-		return self.resources.sampleTexture2D(texSlot, sampSlot, u, v);
-	}
-	public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
-		return self.resources.sampleTexture2DLevel(texSlot, sampSlot, u, v, lod, layer);
-	}
-	public f32x4 sampleTexture2DGrad(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
-		return self.resources.sampleTexture2DGrad(texSlot, sampSlot, u, v, duDx, dvDx, duDy, dvDy, layer);
-	}
-	public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
-		return self.resources.sampleTexture2DCompare(texSlot, sampSlot, u, v, refDepth, lod, layer);
-	}
-	public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
-		return self.resources.sampleTexture3D(texSlot, sampSlot, u, v, w, lod);
-	}
-	public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
-		return self.resources.sampleTextureCube(texSlot, sampSlot, dx, dy, dz, lod);
 	}
 }
 
@@ -503,7 +524,7 @@ struct SoftwareComputePipelineData {
 	Vector<ShaderSpecConstant> specConstants;
 }
 
-/// Executes software compute pipelines over `(groupsX, groupsY, groupsZ) x (wgX, wgY, wgZ)` with zero per-dispatch allocations.
+/// Runs the dispatches of compute pipelines. A dispatch allocates nothing.
 struct SoftwareComputeRunner {
 	private const SoftwareComputeContext ctx;
 	private const CpuRun cpuRun;
@@ -527,29 +548,29 @@ struct SoftwareComputeRunner {
 		if (fn == null) {
 			throw StateError(f"no software shader is registered as '{pipe.shader.entryPoint}'");
 		}
-		c.wgSzX = pipe.shader.workgroupX;
-		c.wgSzY = pipe.shader.workgroupY;
-		c.wgSzZ = pipe.shader.workgroupZ;
-		c.numWgX = groupsX;
-		c.numWgY = groupsY;
-		c.numWgZ = groupsZ;
+		c.groupSize.x = pipe.shader.workgroupX;
+		c.groupSize.y = pipe.shader.workgroupY;
+		c.groupSize.z = pipe.shader.workgroupZ;
+		c.groups.x = groupsX;
+		c.groups.y = groupsY;
+		c.groups.z = groupsZ;
 		for (i32 gz = 0; gz < groupsZ; gz += 1) {
-			c.wgIdZ = gz;
+			c.group.z = gz;
 			for (i32 gy = 0; gy < groupsY; gy += 1) {
-				c.wgIdY = gy;
+				c.group.y = gy;
 				for (i32 gx = 0; gx < groupsX; gx += 1) {
-					c.wgIdX = gx;
+					c.group.x = gx;
 					c.sharedFloatTile.fill(0.0);
 					c.sharedUintTile.fill(0);
 					for (i32 lz = 0; lz < pipe.shader.workgroupZ; lz += 1) {
-						c.lIdZ = lz;
-						c.gIdZ = gz * pipe.shader.workgroupZ + lz;
+						c.placeInGroup.z = lz;
+						c.place.z = gz * pipe.shader.workgroupZ + lz;
 						for (i32 ly = 0; ly < pipe.shader.workgroupY; ly += 1) {
-							c.lIdY = ly;
-							c.gIdY = gy * pipe.shader.workgroupY + ly;
+							c.placeInGroup.y = ly;
+							c.place.y = gy * pipe.shader.workgroupY + ly;
 							for (i32 lx = 0; lx < pipe.shader.workgroupX; lx += 1) {
-								c.lIdX = lx;
-								c.gIdX = gx * pipe.shader.workgroupX + lx;
+								c.placeInGroup.x = lx;
+								c.place.x = gx * pipe.shader.workgroupX + lx;
 								fn(c);
 							}
 						}

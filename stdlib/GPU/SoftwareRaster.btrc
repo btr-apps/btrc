@@ -58,8 +58,7 @@ const i64 SW_SHARED_PIXELS = 1 << 17;
 }
 
 /// What a vertex shader gets: the attributes of its vertex, the numbers of the vertex and the instance, and what's bound.
-public class SoftwareVertexInput {
-	SoftwareResourceTable resources;
+public class SoftwareVertexInput extends SoftwareBindings {
 	MemoryRange<f32x4> attributes = MemoryRange.allocate<f32x4>(SW_MAX_VERTEX_ATTRIBS);
 	MemoryRange<u32x4> attributeBits = MemoryRange.allocate<u32x4>(SW_MAX_VERTEX_ATTRIBS);
 	/// The attributes that hold whole numbers, as bits.
@@ -72,7 +71,7 @@ public class SoftwareVertexInput {
 	private MemoryRange<f32x4> position = MemoryRange.allocate<f32x4>(1);
 
 	SoftwareVertexInput(SoftwareResourceTable resources) {
-		self.resources = resources;
+		super(resources);
 		self.cpu = CpuRun(resources);
 	}
 
@@ -125,61 +124,6 @@ public class SoftwareVertexInput {
 	@send public i32x4 attributeI32(i32 location) {
 		return asSigned(self.attributeU32(location));
 	}
-
-	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
-		return self.resources.specConstantBool(id, defaultValue);
-	}
-	@send public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
-		return self.resources.specConstantI32(id, defaultValue);
-	}
-	@send public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
-		return self.resources.specConstantU32(id, defaultValue);
-	}
-	@send public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
-		return self.resources.specConstantF32(id, defaultValue);
-	}
-	@send public f32 readBufferF32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferF32(slot, byteOffset);
-	}
-	@send public u32 readBufferU32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferU32(slot, byteOffset);
-	}
-	@send public i32 readBufferI32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferI32(slot, byteOffset);
-	}
-	@send public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferF32x4(slot, byteOffset);
-	}
-	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexel2D(slot, x, y, mipLevel, layer);
-	}
-	@send public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexelU32(slot, x, y, mipLevel, layer);
-	}
-	@send public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexelI32(slot, x, y, mipLevel, layer);
-	}
-	@send public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
-		return self.resources.sampleTexture2D(texSlot, sampSlot, u, v);
-	}
-	@send public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
-		return self.resources.sampleTexture2DLevel(texSlot, sampSlot, u, v, lod, layer);
-	}
-	@send public f32x4 sampleTexture2DGrad(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
-		return self.resources.sampleTexture2DGrad(texSlot, sampSlot, u, v, duDx, dvDx, duDy, dvDy, layer);
-	}
-	@send public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
-		return self.resources.sampleTexture2DCompare(texSlot, sampSlot, u, v, refDepth, lod, layer);
-	}
-	@send public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
-		return self.resources.sampleTexture1D(texSlot, sampSlot, u, lod);
-	}
-	@send public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
-		return self.resources.sampleTexture3D(texSlot, sampSlot, u, v, w, lod);
-	}
-	@send public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
-		return self.resources.sampleTextureCube(texSlot, sampSlot, dx, dy, dz, lod);
-	}
 }
 
 /// What a vertex shader gives: the position, before the division by w, and up to 16 varyings.
@@ -223,8 +167,7 @@ public class SoftwareVertexOutput {
 }
 
 /// What a pixel shader gets and gives: the varyings, the pixel's place, what's bound, and up to 8 colors.
-public class SoftwareFragmentInput {
-	SoftwareResourceTable resources;
+public class SoftwareFragmentInput extends SoftwareBindings {
 	/// The varyings of the shape: those of its first vertex, and what the other two add to them.
 	MemoryRange<f32x4> base;
 	MemoryRange<f32x4> toSecond;
@@ -252,8 +195,8 @@ public class SoftwareFragmentInput {
 	private MemoryRange<f32x4> pixel;
 
 	SoftwareFragmentInput(SoftwareResourceTable resources) {
+		super(resources);
 		SoftwarePixelTextures textures = SoftwarePixelTextures(resources);
-		self.resources = resources;
 		self.textures = textures;
 		self.cpu = CpuRun(textures);
 		self.pixel = MemoryRange.allocate<f32x4>(2);
@@ -409,66 +352,8 @@ public class SoftwareFragmentInput {
 	}
 
 	/// Samples a texture at the level of detail that follows from how far the coordinates move from pixel to pixel.
-	@send public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
+	@send public override f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
 		return self.textures.sampled(texSlot, sampSlot, f32x3(u, v, 0.0), 0);
-	}
-
-	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
-		return self.resources.specConstantBool(id, defaultValue);
-	}
-	@send public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
-		return self.resources.specConstantI32(id, defaultValue);
-	}
-	@send public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
-		return self.resources.specConstantU32(id, defaultValue);
-	}
-	@send public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
-		return self.resources.specConstantF32(id, defaultValue);
-	}
-	@send public f32 readBufferF32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferF32(slot, byteOffset);
-	}
-	@send public u32 readBufferU32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferU32(slot, byteOffset);
-	}
-	@send public i32 readBufferI32(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferI32(slot, byteOffset);
-	}
-	@send public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
-		return self.resources.readBufferF32x4(slot, byteOffset);
-	}
-	@inline @range(min = 1) @send public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
-		return self.resources.textureWidth(slot, mipLevel);
-	}
-	@inline @range(min = 1) @send public i32 textureHeight(i32 slot, i32 mipLevel = 0) {
-		return self.resources.textureHeight(slot, mipLevel);
-	}
-	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexel2D(slot, x, y, mipLevel, layer);
-	}
-	@send public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexelU32(slot, x, y, mipLevel, layer);
-	}
-	@send public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return self.resources.loadTexelI32(slot, x, y, mipLevel, layer);
-	}
-	@send public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
-		return self.resources.sampleTexture2DLevel(texSlot, sampSlot, u, v, lod, layer);
-	}
-	@send public f32x4 sampleTexture2DGrad(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
-		return self.resources.sampleTexture2DGrad(texSlot, sampSlot, u, v, duDx, dvDx, duDy, dvDy, layer);
-	}
-	@send public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
-		return self.resources.sampleTexture2DCompare(texSlot, sampSlot, u, v, refDepth, lod, layer);
-	}
-	@send public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
-		return self.resources.sampleTexture1D(texSlot, sampSlot, u, lod);
-	}
-	@send public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
-		return self.resources.sampleTexture3D(texSlot, sampSlot, u, v, w, lod);
-	}
-	@send public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
-		return self.resources.sampleTextureCube(texSlot, sampSlot, dx, dy, dz, lod);
 	}
 }
 

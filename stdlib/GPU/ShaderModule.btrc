@@ -1,11 +1,11 @@
-//! ShaderModule: portable compiled shader payload, format tag, reflection metadata,
-//! and specialization-constant declarations across all 5 GPU targets plus software reference.
+//! ShaderModule: a shader as text or compiled, in the form that a backend takes, and what is known of it without compiling
+//! it: its stage, its bindings and its specialization constants.
 
 import Library.Core.Gpu.CpuShader;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 
-/// Compiled or source shader payload representation carried by `ShaderModule`.
+/// What a `ShaderModule` holds: text, compiled code, or a function of the program for the software device.
 public enum ShaderFormat : u8 { Msl = 0, Wgsl = 1, Spirv = 2, Dxil = 3, Cuda = 4, Software = 5 }
 
 /// What a shader's binding is. `Buffer` and `Texture` are ones that the shader reads, where the compiled shader
@@ -13,7 +13,7 @@ public enum ShaderFormat : u8 { Msl = 0, Wgsl = 1, Spirv = 2, Dxil = 3, Cuda = 4
 /// reflection.
 public enum ShaderBindingKind : u8 { UniformBuffer = 0, StorageBuffer = 1, SampledTexture = 2, StorageTexture = 3, Sampler = 4, Buffer = 5, Texture = 6 }
 
-/// Scalar type category for `@specialize(id)` pipeline specialization constants.
+/// The type of a `@specialize` constant.
 public enum ShaderSpecKind : u8 { Bool = 0, Int32 = 1, Uint32 = 2, Float32 = 3 }
 
 /// The kind of number that a shader reads from a texture or a vertex attribute, or passes to the next stage. `Depth` is a
@@ -165,14 +165,13 @@ public struct ShaderModule {
 		return ShaderModule(ShaderFormat.Dxil, r, binaryBytes = dxilBytes.clone(), label = label);
 	}
 
-	/// Creates a software-oracle (`ShaderFormat.Software`) shader module referencing a registered CPU entry point.
+	/// The function that the program registered as `entryPoint` with the software device.
 	public static ShaderModule fromSoftware(string entryPoint, GpuShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, flatVaryingMask = flatVaryingMask);
 		return ShaderModule(ShaderFormat.Software, r, label = label);
 	}
 
-	/// Creates a shader module directly from a compiler-embedded payload and reflection table. The payload is a constant of
-	/// the program, so it isn't copied.
+	/// A shader that the compiler put into the program. Its bytes are a constant of the program, so they aren't copied.
 	public static ShaderModule fromEmbedded(ShaderFormat format, ShaderReflection reflection, MemoryRange<u8> payload, string label = "") {
 		if (payload.isEmpty) {
 			throw InvalidArgumentError("embedded shader payload must not be empty");

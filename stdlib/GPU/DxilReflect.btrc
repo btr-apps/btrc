@@ -121,26 +121,20 @@ class DxilShader {
 		self.bindings = found;
 	}
 
-	/// Reads the inputs in the part at `at`. An element has its system value in the third word, after the word for the
-	/// stream that only DXIL has.
-	void readInputs(DxilCode code, i64 at, bool withStream) {
-		i64 size = withStream ? 32 : 24;
+	/// Reads the inputs or the outputs in the part at `at`. Before an element's words, DXIL has one for its stream. The
+	/// system value is the third of them.
+	void readSignature(DxilCode code, i64 at, bool isInput, bool hasStream) {
 		i64 count = i64(code.word(at));
 		for (i64 i = 0; i < count; i += 1) {
-			i64 element = at + 8 + i * size + (withStream ? 4 : 0);
-			u32 value = code.word(element + 8);
-			self.hasVertexId = self.hasVertexId || value == INPUT_VERTEX_ID;
-			self.hasInstanceId = self.hasInstanceId || value == INPUT_INSTANCE_ID;
-			addDxilVariable(self.inputs, code, at, element, "TEXCOORD");
-		}
-	}
-
-	/// Reads the outputs in the part at `at`.
-	void readOutputs(DxilCode code, i64 at, bool withStream) {
-		i64 size = withStream ? 32 : 24;
-		i64 count = i64(code.word(at));
-		for (i64 i = 0; i < count; i += 1) {
-			addDxilVariable(self.outputs, code, at, at + 8 + i * size + (withStream ? 4 : 0), "SV_TARGET");
+			i64 element = at + 8 + (hasStream ? i * 32 + 4 : i * 24);
+			if (isInput) {
+				u32 value = code.word(element + 8);
+				self.hasVertexId = self.hasVertexId || value == INPUT_VERTEX_ID;
+				self.hasInstanceId = self.hasInstanceId || value == INPUT_INSTANCE_ID;
+				addDxilVariable(self.inputs, code, at, element, "TEXCOORD");
+			} else {
+				addDxilVariable(self.outputs, code, at, element, "SV_TARGET");
+			}
 		}
 	}
 }
@@ -178,16 +172,19 @@ DxilShader reflectDxil(MemoryRange<u8> bytes, string entryPoint) {
 		i64 at = i64(code.word(headerBytes + i * 4));
 		u32 part = code.word(at);
 		// The size of the part comes between its name and its contents.
-		if (part == DXBC_PART_PSV0) {
-			shader.bindings = readPipelineState(code, at + 8);
-			found = true;
-		} else if (part == DXBC_PART_SHDR || part == DXBC_PART_SHEX) {
-			shader.bindings = readDeclarations(code, at + 8);
-			found = true;
-		} else if (part == DXBC_PART_ISGN || part == DXBC_PART_ISG1) {
-			shader.readInputs(code, at + 8, part == DXBC_PART_ISG1);
-		} else if (part == DXBC_PART_OSGN || part == DXBC_PART_OSG1) {
-			shader.readOutputs(code, at + 8, part == DXBC_PART_OSG1);
+		switch (part) {
+			case DXBC_PART_PSV0:
+				shader.bindings = readPipelineState(code, at + 8);
+				found = true;
+			case DXBC_PART_SHDR, DXBC_PART_SHEX:
+				shader.bindings = readDeclarations(code, at + 8);
+				found = true;
+			case DXBC_PART_ISGN, DXBC_PART_ISG1:
+				shader.readSignature(code, at + 8, isInput = true, hasStream = part == DXBC_PART_ISG1);
+			case DXBC_PART_OSGN, DXBC_PART_OSG1:
+				shader.readSignature(code, at + 8, isInput = false, hasStream = part == DXBC_PART_OSG1);
+			default:
+				{}
 		}
 	}
 	if (!found) {
@@ -239,20 +236,22 @@ Vector<DxilBinding> readPipelineState(DxilCode code, i64 at) {
 		u32 last = code.word(r + 12);
 		u32 many = last >= first ? last - first + 1 : 0;
 		u32 resourceKind = size >= 20 ? code.word(r + 16) : 0;
-		bool typedBuffer = resourceKind == PSV_KIND_TYPED_BUFFER;
 		u32 type = code.word(r);
-		if (type == PSV_TYPE_SAMPLER) {
-			addDxilBinding(found, code, ShaderBindingKind.Sampler, true, space, first, many);
-		} else if (type == PSV_TYPE_CONSTANT_BUFFER) {
-			addDxilBinding(found, code, ShaderBindingKind.UniformBuffer, true, space, first, many);
-		} else if (type == PSV_TYPE_RESOURCE || type == PSV_TYPE_UAV) {
-			requireDxilTexture(code, typedBuffer);
-			bool sampled = type == PSV_TYPE_RESOURCE;
-			addDxilBinding(found, code, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, sampled, space, first, many, size >= 20 ? dxilShape(code, resourceKind, [1, 2, 3, 4, 5, 7, 8], null) : null);
-		} else if (type == PSV_TYPE_RESOURCE_RAW || type == PSV_TYPE_UAV_RAW) {
-			addDxilBinding(found, code, ShaderBindingKind.StorageBuffer, type == PSV_TYPE_RESOURCE_RAW, space, first, many);
-		} else {
-			throw code.unboundBuffer();
+		switch (type) {
+			case PSV_TYPE_SAMPLER:
+				addDxilBinding(found, code, ShaderBindingKind.Sampler, true, space, first, many);
+			case PSV_TYPE_CONSTANT_BUFFER:
+				addDxilBinding(found, code, ShaderBindingKind.UniformBuffer, true, space, first, many);
+			case PSV_TYPE_RESOURCE, PSV_TYPE_UAV:
+				if (resourceKind == PSV_KIND_TYPED_BUFFER) {
+					throw code.unboundBuffer();
+				}
+				bool sampled = type == PSV_TYPE_RESOURCE;
+				addDxilBinding(found, code, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, sampled, space, first, many, size >= 20 ? dxilShape(code, resourceKind, [1, 2, 3, 4, 5, 7, 8], null) : null);
+			case PSV_TYPE_RESOURCE_RAW, PSV_TYPE_UAV_RAW:
+				addDxilBinding(found, code, ShaderBindingKind.StorageBuffer, type == PSV_TYPE_RESOURCE_RAW, space, first, many);
+			default:
+				throw code.unboundBuffer();
 		}
 	}
 	return found;
@@ -277,26 +276,30 @@ Vector<DxilBinding> readDeclarations(DxilCode code, i64 at) {
 		if (length < 1) {
 			throw code.error("has a damaged container");
 		}
-		if (opcode == OPCODE_DECLARE_UAV_STRUCTURED || opcode == OPCODE_DECLARE_RESOURCE_STRUCTURED) {
-			throw code.unboundBuffer();
-		}
 		bool readOnly = opcode != OPCODE_DECLARE_UAV_TYPED && opcode != OPCODE_DECLARE_UAV_RAW;
 		ShaderBindingKind kind = ShaderBindingKind.StorageBuffer;
 		ShaderTextureShape? texture = null;
-		if (opcode == OPCODE_DECLARE_RESOURCE || opcode == OPCODE_DECLARE_UAV_TYPED) {
-			u32 dimension = (token >> 11) & 0x1F;
-			requireDxilTexture(code, dimension == DECLARED_AS_BUFFER);
-			// The kinds of number of the four components, 4 bits each, follow the registers.
-			u32 returned = code.word(r + (ranges ? 20 : 12)) & 0xF;
-			ShaderNumberKind numbers = returned == RETURNS_INT ? ShaderNumberKind.Int : (returned == RETURNS_UINT ? ShaderNumberKind.Uint : ShaderNumberKind.Float);
-			texture = dxilShape(code, dimension, [2, 3, 4, 5, 6, 8, 9], returned >= RETURNS_MIXED ? null : numbers);
-			kind = readOnly ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture;
-		} else if (opcode == OPCODE_DECLARE_CONSTANT_BUFFER) {
-			kind = ShaderBindingKind.UniformBuffer;
-		} else if (opcode == OPCODE_DECLARE_SAMPLER) {
-			kind = ShaderBindingKind.Sampler;
-		} else if (opcode != OPCODE_DECLARE_UAV_RAW && opcode != OPCODE_DECLARE_RESOURCE_RAW) {
-			continue;
+		switch (opcode) {
+			case OPCODE_DECLARE_UAV_STRUCTURED, OPCODE_DECLARE_RESOURCE_STRUCTURED:
+				throw code.unboundBuffer();
+			case OPCODE_DECLARE_RESOURCE, OPCODE_DECLARE_UAV_TYPED:
+				u32 dimension = (token >> 11) & 0x1F;
+				if (dimension == DECLARED_AS_BUFFER) {
+					throw code.unboundBuffer();
+				}
+				// The kinds of number of the four components, 4 bits each, follow the registers.
+				u32 returned = code.word(r + (ranges ? 20 : 12)) & 0xF;
+				ShaderNumberKind numbers = returned == RETURNS_INT ? ShaderNumberKind.Int : (returned == RETURNS_UINT ? ShaderNumberKind.Uint : ShaderNumberKind.Float);
+				texture = dxilShape(code, dimension, [2, 3, 4, 5, 6, 8, 9], returned >= RETURNS_MIXED ? null : numbers);
+				kind = readOnly ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture;
+			case OPCODE_DECLARE_CONSTANT_BUFFER:
+				kind = ShaderBindingKind.UniformBuffer;
+			case OPCODE_DECLARE_SAMPLER:
+				kind = ShaderBindingKind.Sampler;
+			case OPCODE_DECLARE_UAV_RAW, OPCODE_DECLARE_RESOURCE_RAW:
+				{}
+			default:
+				continue;
 		}
 		u32 first = code.word(r + (ranges ? 12 : 8));
 		u32 last = ranges ? code.word(r + 16) : first;
@@ -305,10 +308,4 @@ Vector<DxilBinding> readDeclarations(DxilCode code, i64 at) {
 		addDxilBinding(found, code, kind, readOnly, space, first, last >= first ? last - first + 1 : 0, texture, units * 16, (token & DECLARED_AS_INDEXED) != 0);
 	}
 	return found;
-}
-
-void requireDxilTexture(DxilCode code, bool typedBuffer) {
-	if (typedBuffer) {
-		throw code.unboundBuffer();
-	}
 }
