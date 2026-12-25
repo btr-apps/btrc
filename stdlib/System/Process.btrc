@@ -1,6 +1,6 @@
 //! Programs: running one to its end, starting one and talking to it, and signals.
 
-import Library.Core.Text.UTF8;
+import Library.Core.Text.{ConsoleOutput, UTF8};
 import Library.System.ChildPipe;
 import Library.System.ChildPipeBackend;
 import Library.System.CurrentTarget;
@@ -44,6 +44,7 @@ public class ChildProcess {
 		try {
 			PlatformChildPipe? output = pipes ? PlatformChildPipe(isInput = false) : null;
 			try {
+				ConsoleOutput.flush();
 				PlatformChildProcess inner = platformSpawnProcess(program, args, env, cwd, inheritEnv, input, output);
 				PlatformChildPipe? toChild = input;
 				PlatformChildPipe? fromChild = output;
@@ -152,7 +153,8 @@ public class Process {
 	}
 
 	/// Starts `program`, which shares the three standard streams of this program, and doesn't wait for it. The program is looked up, and
-	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open.
+	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open. What
+	/// `Console` has printed comes before what the child writes.
 	///
 	/// With `pipes`, this program writes what the child reads and reads what it writes, while it runs. The child's errors still go
 	/// where those of this program go.

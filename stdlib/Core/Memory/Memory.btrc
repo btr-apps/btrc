@@ -31,8 +31,8 @@ const i32 LINES_AT_ONCE = 1;
 const i32 LINES_TAKEN = 2;
 
 /// Takes a line that the program prints, on the thread that prints it: where it begins, how many bytes it has, and whether it
-/// is for standard error.
-alias LineTaker = @send Function<void(Address<u8>, i64, bool)>;
+/// is for standard error. With -1 bytes there is no line, and it returns once those that came before are written.
+alias LineTaker = @noThrow @send Function<void(Address<u8>, i64, bool)>;
 
 /// Memory by its address. The target supplies most of these.
 class Memory {
@@ -106,6 +106,9 @@ class Memory {
 	/// It isn't marked with `@blocking`, although it waits for the terminal or the pipe with `now`, and without the function:
 	/// `print` calls it, and in a program with a window only a thread of its own writes.
 	@allocates @noThrow @send @native static void writeLine(Address<u8> start, i64 length, bool toError, bool now);
+
+	/// Hands the lines to the system that `writeLine` has written without `now`. It isn't marked with `@blocking` either.
+	@allocates @noThrow @send @native static void flushLines();
 
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);
