@@ -1,8 +1,6 @@
-//! ConstantTime: branchless constant-time comparisons, selections, swaps, and memory wiping.
+//! ConstantTime: constant-time comparisons, selections and swaps without a branch.
 
 /// Constant-time primitives safe for secrets and authentication tags.
-import Library.Core.Concurrency.Atomic;
-
 public class ConstantTime {
 	/// Compares two byte ranges in time independent of their contents (lengths are public).
 	@realtime public static bool equals(MemoryRange<u8> a, MemoryRange<u8> b) {
@@ -58,23 +56,5 @@ public class ConstantTime {
 		u64 mask = 0 - (swap & 1);
 		u64 diff = mask & (a ^ b);
 		return (a ^ diff, b ^ diff);
-	}
-
-	/// `buf.wipe()`. The fence isn't needed any more.
-	@realtime public static void wipeWithFence<T : unsigned>(MemoryRange<T> buf, Atomic<u64> fence) {
-		buf.wipe();
-	}
-
-	/// `buf.wipe()`.
-	@realtime public static void wipe<T : unsigned>(MemoryRange<T> buf) {
-		buf.wipe();
-	}
-
-	/// Returns `1` if `lo <= ch <= hi` and `0` otherwise, without branches or lookup tables.
-	@inline @realtime public static u8 inRangeU8(u8 ch, u8 lo, u8 hi) {
-		u32 c = u32(ch);
-		u32 geLo = ((c - u32(lo)) >> 31) ^ 1;
-		u32 leHi = ((u32(hi) - c) >> 31) ^ 1;
-		return u8(geLo & leHi);
 	}
 }

@@ -27,7 +27,7 @@ SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
-            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
+            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "line", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
 WRITTEN = ("spelled", "identifier")  # and what every type has besides its named templates
@@ -47,6 +47,11 @@ class Slot:
         self.name, self.named, self.separator, self.empty = name, named, separator or "", empty or ""
         self.prefix = prefix == "+"  # `+`: prefix each item instead of placing between items
         self.limit, self.beside, self.glue = FREE, [], ""
+
+    def joined(self, items) -> str:
+        """These items as the slot writes them, or its text for none."""
+        text = self.separator.join(items)
+        return (self.separator + text if self.prefix and items else text) or self.empty
 
 
 class Template:
@@ -150,8 +155,8 @@ class Emit:
         # virtual table is written from the lines for a function that the program doesn't use.
         declares = (any(each.has("declares") and each.takes in ("Function", "TypeName", "Field")
                         for each in feature.parameters)
-                    or (isinstance(feature, Feature) and (feature.annotation("inline") is not None
-                        or any(feature.annotation(a) is not None for a in ACCESS))))
+                    or (isinstance(feature, Feature) and (any(feature.annotation(a) is not None for a in ACCESS)
+                        or feature.kind in ("Declaration", "Member") and "declarations" in self.named)))
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
 
@@ -176,16 +181,20 @@ class Target:
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
         # Whether its programs can be for another system than this computer's, so that `cc` may not make them.
-        self.foreign = bool(self.extends) and default_of(file) != meta.system()
+        self.foreign = bool(self.extends) and meta.default_of(file.target) != meta.system()
         self.stages, self.line_profiles = parse_flags(declaration)
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
+        entries = optional_only(declaration, "entries")
+        self.entries = str(entries.values[0]) if entries is not None else ""
         probe = optional_only(declaration, "probe")
         self.probe, raw_ext = (probe.text(), probe.named.get("extension", "")) if probe is not None else ("", "")
         if raw_ext and not isinstance(raw_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
         self.probe_ext = raw_ext or ""
+        self.processor_probe = str(probe.named.get("processor", "")) if probe is not None else ""
+        self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():
             raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
@@ -494,12 +503,6 @@ class Target:
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
-def default_of(file: TargetFile) -> str | None:
-    """The system that the target's @default names, "" if it names none, and None without @default."""
-    said = optional_only(file.target, "default")
-    return None if said is None else str(said.named.get("system", ""))
-
-
 def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
     """Selects and compiles one target of `language`: `name` if given, the sole target, or the unique @default target
     for this computer."""
@@ -507,7 +510,7 @@ def load(language: Language, name: str = "", lazy: bool = False, identifiers: se
         raise LanguageError(f"{language.name}: no target declared")
     if name and name not in language.targets:
         raise LanguageError(f"{language.name}: unknown target '{name}'")
-    defaults = meta.defaults({each: default_of(file) for each, file in language.targets.items()})
+    defaults = meta.defaults({each: meta.default_of(file.target) for each, file in language.targets.items()})
     if not name and len(defaults) > 1:
         raise LanguageError(f"{language.name}: more than one target has @default for this computer")
     if not name and not defaults and len(language.targets) > 1:

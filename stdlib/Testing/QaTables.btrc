@@ -38,12 +38,6 @@ public string qaPhaseName(QaPhase phase) {
 	return null;
 }
 
-/// The phase with number `id`, or `null`.
-@inline @realtime public QaPhase? qaPhaseFromId(i32 id) {
-	i64 row = i64(id);
-	return row >= 0 && row < QA_PHASES.length ? QA_PHASES[row].phase : null;
-}
-
 /// Whether `phase` can't wait: input, presenting and audio.
 @inline @realtime public bool qaPhaseIsRealtimeCritical(QaPhase phase) {
 	return phase == QaPhase.Input || phase == QaPhase.Present || phase == QaPhase.Audio;

@@ -161,7 +161,7 @@ class Canvas {
 
 	GpuCommandEncoder begin() {
 		GpuCommandEncoder enc = self.dev.createCommandEncoder();
-		enc.beginRenderPass(self.color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+		enc.beginRenderPass(ColorAttachmentDesc(self.color.id));
 		return enc;
 	}
 
@@ -216,7 +216,7 @@ void stripRestart(Canvas c, Kernels k, bool index32) {
 		enc.setRenderPipeline(pipe.id);
 		c.bind(enc);
 		enc.setVertexBuffer(0, corners.id);
-		enc.setIndexBuffer(indexes.id, 0, index32);
+		enc.setIndexBuffer(indexes.id, index32 ? GpuIndexFormat.U32 : GpuIndexFormat.U16);
 		enc.drawIndexed(9);
 		c.end(enc);
 		Console.print(f"strip restart, 32 bits {index32}: {picture(c.color)}");
@@ -283,9 +283,9 @@ void srgbCopy(GpuDevice dev) {
 void copyToTwin(GpuDevice dev, GpuTexture plain, GpuTexture twin) {
 	wrong("copy to sRGB", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.beginRenderPass(plain.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.4, 0.0, 0.0, 1.0);
+		enc.beginRenderPass(ColorAttachmentDesc(plain.id, clearColor = f32x4(0.4, 0.0, 0.0, 1.0)));
 		enc.endRenderPass();
-		enc.copyTextureToTexture(plain.id, 0, 0, 0, 0, twin.id, 0, 0, 0, 0, N, N);
+		enc.copyTextureToTexture(TextureRegion(plain.id, 0, 0, N, N), TextureRegion(twin.id, 0, 0, N, N));
 		dev.queue.submit(enc.finish());
 		Console.print(f"copy to sRGB: {picture(twin)}");
 	});
@@ -295,7 +295,7 @@ void copyToTwin(GpuDevice dev, GpuTexture plain, GpuTexture twin) {
 /// Draws and dispatches of nothing, which do nothing.
 void nothing(Canvas c, Kernels k) {
 	GpuRenderPipeline pipe = pulledPipeline(c.dev, k, GpuTopology.TriangleList, 1); try {
-	GpuComputePipeline copy = c.dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = c.dev.createComputePipeline(k.copy); try {
 		drawNothing(c, pipe, copy);
 	} finally { copy.close(); } } finally { pipe.close(); }
 }
@@ -342,10 +342,10 @@ void depthBias(Canvas c, Kernels k) {
 		c.bind(enc);
 		enc.draw(6, 4);
 		enc.setVertexBuffer(2, c.shades.id, 16);
-		enc.setDepthBias(1000.0);
+		enc.setDepthBias(DepthBias(1000.0));
 		enc.draw(6, 2);
 		enc.setVertexBuffer(1, c.columns.id, 8);
-		enc.setDepthBias(-1000.0);
+		enc.setDepthBias(DepthBias(-1000.0));
 		enc.draw(6, 2);
 		c.end(enc);
 		Console.print(f"depth bias: {picture(c.color)}");
@@ -394,10 +394,10 @@ void oddCopies(GpuDevice dev) {
 		from.writeBytes(0, pixels);
 		to.writeBytes(0, MemoryRange.allocate<u8>(256));
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.beginRenderPass(tex.id);
+		enc.beginRenderPass(ColorAttachmentDesc(tex.id));
 		enc.endRenderPass();
-		enc.copyBufferToTexture(from.id, 12, 36, tex.id, 0, PART_X, PART_Y, PART_W, PART_H);
-		enc.copyTextureToBuffer(tex.id, 0, PART_X, PART_Y, PART_W, PART_H, to.id, 20, 44);
+		enc.copyBufferToTexture(BufferRows(from.id, 12, 36), TextureRegion(tex.id, PART_X, PART_Y, PART_W, PART_H));
+		enc.copyTextureToBuffer(TextureRegion(tex.id, PART_X, PART_Y, PART_W, PART_H), BufferRows(to.id, 20, 44));
 		dev.queue.submit(enc.finish());
 		Console.print(f"part of a texture: {picture(tex)}");
 		MemoryRange<u8> back = to.readBytes(0, 256);
@@ -415,7 +415,7 @@ void oddCopies(GpuDevice dev) {
 
 void copyPart(GpuDevice dev, GpuBuffer from, i64 offset, i64 pitch, GpuTexture tex, i32 x) {
 	GpuCommandEncoder enc = dev.createCommandEncoder();
-	enc.copyBufferToTexture(from.id, offset, pitch, tex.id, 0, x, 0, PART_W, PART_H);
+	enc.copyBufferToTexture(BufferRows(from.id, offset, pitch), TextureRegion(tex.id, x, 0, PART_W, PART_H));
 	dev.queue.submit(enc.finish());
 }
 
@@ -439,11 +439,11 @@ void layersAndMips(GpuDevice dev) {
 		}
 		from.writeBytes(0, pixels);
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.copyBufferToTexture(from.id, 0, 32, tex.id, 0, 0, 0, N, N);
+		enc.copyBufferToTexture(BufferRows(from.id, 0, 32), TextureRegion(tex.id, 0, 0, N, N));
 		for (i32 layer = 1; layer < LAYERS; layer += 1) {
-			enc.copyTextureToTexture(tex.id, 0, layer - 1, 0, 0, tex.id, 0, layer, 0, 0, N, N);
+			enc.copyTextureToTexture(TextureRegion(tex.id, 0, 0, N, N, 0, layer - 1), TextureRegion(tex.id, 0, 0, N, N, 0, layer));
 		}
-		enc.copyTextureToTexture(tex.id, 0, LAYERS - 1, 0, 0, small.id, 0, 0, 0, 0, N, N);
+		enc.copyTextureToTexture(TextureRegion(tex.id, 0, 0, N, N, 0, LAYERS - 1), TextureRegion(small.id, 0, 0, N, N));
 		dev.queue.submit(enc.finish());
 		Console.print(f"copies through layers: {picture(small)}");
 		mipmaps(dev, small);
@@ -515,8 +515,8 @@ void resolves(GpuDevice dev) {
 		GpuTexture several = dev.createTextureWithDesc(GpuTextureDesc(N, N, format, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
 		GpuTexture resolved = dev.createTexture(N, N, format, DRAWN); try {
 		GpuTexture once = dev.createTexture(N, N, format, DRAWN); try {
-			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(several.id, clearR = 0.5, clearG = 0.25, clearB = 1.0, resolveTargetId = resolved.id)]));
-			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(once.id, clearR = 0.5, clearG = 0.25, clearB = 1.0)]));
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(several.id, clearColor = f32x4(0.5, 0.25, 1.0, 1.0), resolveTargetId = resolved.id)]));
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(once.id, clearColor = f32x4(0.5, 0.25, 1.0, 1.0))]));
 			if (hex(resolved.readMipBytes().slice(0, bytesPerPixel(format))) != hex(once.readMipBytes().slice(0, bytesPerPixel(format)))) {
 				Console.print(f"{webgpuFormatName(format)} resolves to another color");
 			}
@@ -535,7 +535,7 @@ void refusedFrame(GpuDevice dev) {
 				continue;
 			}
 			GpuCommandEncoder enc = dev.createCommandEncoder();
-			enc.beginRenderPass(frame.textureId);
+			enc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 			if (n == 0) {
 				enc.draw(3);
 			}
@@ -570,7 +570,7 @@ void wrongBuffers(GpuDevice dev, GpuDevice other, Kernels k) {
 	GpuBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE | COPIED); try {
 	GpuBuffer plain = dev.createBuffer(256, COPIED); try {
 	GpuBuffer foreign = other.createBuffer(256, COPIED); try {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
 		wrong("closed buffer", () => copyFromClosed(dev));
 		wrongBufferCalls(dev, copy, k, a, b, plain, foreign);
 	} finally { copy.close(); } } finally { foreign.close(); } } finally { plain.close(); } } finally { b.close(); } } finally { a.close(); }
@@ -620,7 +620,7 @@ void wrongBufferCalls(GpuDevice dev, GpuComputePipeline copy, Kernels k, GpuBuff
 	wrong("read and written at once", () => copyWords(dev, copy, a, a, 1));
 	wrong("buffer not bound", () => copyWords(dev, copy, a, null, 1));
 	wrong("too many workgroups", () => copyWords(dev, copy, a, b, 70000));
-	wrong("too many invocations", () => dev.createComputePipelineFromShader(k.wide).close());
+	wrong("too many invocations", () => dev.createComputePipeline(k.wide).close());
 	wrong("wrong state before", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		enc.bufferBarrier(a.id, GpuResourceState.CopyDst, GpuResourceState.CopySrc);
@@ -648,7 +648,7 @@ void wrongTextures(GpuDevice dev, Kernels k) {
 	GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN); try {
 	GpuTexture smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
 	GpuBuffer bytes = dev.createBuffer(4096, COPIED); try {
-	GpuComputePipeline paint = dev.createComputePipelineFromShader(k.paint); try {
+	GpuComputePipeline paint = dev.createComputePipeline(k.paint); try {
 		wrongTextureCalls(dev, paint, stored, sampled, onlyStored);
 		wrongPasses(dev, sampled, small, drawn, smooth);
 		wrongTextureCopies(dev, drawn, other, depth, bytes);
@@ -694,12 +694,12 @@ void wrongPasses(GpuDevice dev, GpuTexture sampled, GpuTexture small, GpuTexture
 void wrongTextureCopies(GpuDevice dev, GpuTexture drawn, GpuTexture other, GpuTexture depth, GpuBuffer bytes) {
 	wrong("copy to another format", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.copyTextureToTexture(drawn.id, 0, 0, 0, 0, other.id, 0, 0, 0, 0, N, N);
+		enc.copyTextureToTexture(TextureRegion(drawn.id, 0, 0, N, N), TextureRegion(other.id, 0, 0, N, N));
 		dev.queue.submit(enc.finish());
 	});
 	wrong("depth and stencil to a buffer", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.copyTextureToBuffer(depth.id, 0, 0, 0, N, N, bytes.id, 0, 256);
+		enc.copyTextureToBuffer(TextureRegion(depth.id, 0, 0, N, N), BufferRows(bytes.id, 0, 256));
 		dev.queue.submit(enc.finish());
 	});
 }
@@ -735,7 +735,7 @@ void wrongDrawCalls(Canvas c, GpuRenderPipeline pipe, GpuRenderPipeline deep, Gp
 	}));
 	wrong("draw past the indexes", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
 		c.bind(enc);
-		enc.setIndexBuffer(indexes.id, 0, false);
+		enc.setIndexBuffer(indexes.id, GpuIndexFormat.U16);
 		enc.drawIndexed(300000000);
 	}));
 	wrong("pipeline of another pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
@@ -814,17 +814,17 @@ GpuDevice openSoftware(GpuLimits limits = GpuLimits()) {
 		i32 x = i32(ctx.globalIdX);
 		ctx.storeTexel2D(0, x, 0, ctx.loadTexel2D(1, x, 0));
 	});
-	return GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, limits));
+	return GpuDevice.create(sw, limits);
 }
 
-ShaderModule software(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {
+ShaderModule software(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {
 	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
 	return ShaderModule(ShaderFormat.Software, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs));
 }
 
 Kernels softwareKernels() {
 	return Kernels(
-		software("pulled", GpuShaderStage.Vertex, null, 1, 1, 1, pulledInputs()), software("numbered", GpuShaderStage.Vertex), software("shaded", GpuShaderStage.Pixel),
+		software("pulled", GpuShaderStage.Vertex, inputs = pulledInputs()), software("numbered", GpuShaderStage.Vertex), software("shaded", GpuShaderStage.Pixel),
 		software("copyWords", GpuShaderStage.Compute, copyBindings()), software("paint", GpuShaderStage.Compute, paintBindings()),
 		software("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
 		software("placed", GpuShaderStage.Vertex), software("tinted", GpuShaderStage.Pixel), software("mixed", GpuShaderStage.Pixel, mixedBindings())

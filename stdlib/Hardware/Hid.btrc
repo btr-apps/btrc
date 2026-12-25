@@ -172,7 +172,7 @@ public class HidReportDescriptorParser {
 	}
 
 	private static HidGlobalState applyGlobalItem(HidReportItem item, HidGlobalState global, Vector<HidGlobalState> stack) {
-		HidGlobalTag? tag = hidGlobalTagFromRaw(item.tag);
+		HidGlobalTag? tag = HidGlobalTag.of(item.tag);
 		if (tag == null) {
 			throw FormatError("unknown HID global item tag");
 		}
@@ -194,13 +194,7 @@ public class HidReportDescriptorParser {
 					next.logicalMax = item.signedValue;
 				}
 				return next;
-			case HidGlobalTag.PhysicalMinimum:
-				return next;
-			case HidGlobalTag.PhysicalMaximum:
-				return next;
-			case HidGlobalTag.UnitExponent:
-				return next;
-			case HidGlobalTag.Unit:
+			case HidGlobalTag.PhysicalMinimum, HidGlobalTag.PhysicalMaximum, HidGlobalTag.UnitExponent, HidGlobalTag.Unit:
 				return next;
 			case HidGlobalTag.ReportSize:
 				if (item.unsignedValue > 256) {
@@ -267,7 +261,7 @@ public class HidReportDescriptorParser {
 					global = HidReportDescriptorParser.applyGlobalItem(item, global, globalStack);
 				case HidItemType.Local:
 					{
-						HidLocalTag? ltag = hidLocalTagFromRaw(item.tag);
+						HidLocalTag? ltag = HidLocalTag.of(item.tag);
 						if (ltag == null) {
 							throw FormatError("unknown HID local item tag");
 						}
@@ -298,7 +292,7 @@ public class HidReportDescriptorParser {
 					}
 				case HidItemType.Main:
 					{
-						HidMainTag? mtag = hidMainTagFromRaw(item.tag);
+						HidMainTag? mtag = HidMainTag.of(item.tag);
 						if (mtag == null) {
 							throw FormatError("unknown HID main item tag");
 						}
@@ -374,7 +368,7 @@ public struct HidDeviceInfo {
 	public i32 interfaceNumber = 0;
 
 	/// Maps `usagePage` to a known `HidUsagePage` variant, or `null`.
-	@inline @realtime public HidUsagePage? usagePageKind { get => hidUsagePageFromCode(self.usagePage); }
+	@inline @realtime public HidUsagePage? usagePageKind { get => HidUsagePage.of(self.usagePage); }
 }
 
 /// Pluggable low-level HID transport implemented by OS providers or `VirtualHidTransport`.
@@ -408,7 +402,6 @@ public class HidDevice {
 	public const HidDeviceInfo info;
 	IHidTransport transport;
 	i64 writtenCount = 0;
-	bool closed = false;
 
 	HidDevice(HidDeviceInfo info, IHidTransport transport) {
 		self.info = info;
@@ -428,13 +421,13 @@ public class HidDevice {
 	}
 
 	private void requireOpen() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("HID device is closed");
 		}
 	}
 
 	/// Whether this device handle has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Total count of output reports written through this session.
 	@inline @realtime @range(min = 0) public i64 writtenReportCount { get {
@@ -495,8 +488,8 @@ public class HidDevice {
 	}
 
 	@noThrow private void dispose() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.transport.closeTransport();
 		}
 	}

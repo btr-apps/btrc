@@ -6,6 +6,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.GPU.MemoryAllocator;
+import Library.GPU.OpenRanges;
 import Library.GPU.RawVulkan;
 import Library.GPU.VulkanHelpers;
 
@@ -130,6 +131,32 @@ class VkBlocks implements IGpuBlockSource {
 	}
 }
 
+/// The blocks of a device that has closed. They end with the last range over them, and so do the device and its instance.
+class VkLeftMemory extends LeftMemory {
+	VkDevice device;
+	VkInstance? instance = null;
+	Vector<VkDeviceMemory> blocks;
+
+	VkLeftMemory(VkDevice device) {
+		super();
+		self.device = device;
+		self.blocks = Vector<VkDeviceMemory>();
+	}
+
+	~VkLeftMemory() {
+		try {
+			for memory in self.blocks {
+				vkFreeMemory(self.device, memory, null);
+			}
+			vkDestroyDevice(self.device, null);
+			VkInstance? last = self.instance;
+			if (last != null) {
+				vkDestroyInstance(last, null);
+			}
+		} catch (IError ignored) {}
+	}
+}
+
 /// The memory of one device.
 class VkMemory {
 	VkDevice device;
@@ -137,6 +164,8 @@ class VkMemory {
 	GpuMemoryAllocator allocator;
 	// Whether every image has memory of its own.
 	bool imagesAlone;
+	// Set while the backend closes, if a range is open.
+	private VkLeftMemory? left = null;
 
 	VkMemory(VkDevice device, VkPhysicalDeviceMemoryProperties told, VkPhysicalDeviceProperties2 props) {
 		VkMemoryTypes types = VkMemoryTypes(told);
@@ -250,8 +279,28 @@ class VkMemory {
 		}
 	}
 
-	/// Gives back the blocks. Every resource has to be destroyed before.
-	void close() {
+	/// Leaves the memory of a buffer to the ranges that are open over it, because the backend closes.
+	void leaveTo(OpenRanges ranges, VkPlace at) {
+		VkLeftMemory left = self.left || VkLeftMemory(self.device);
+		self.left = left;
+		ranges.left = left;
+		if (at.placement.isAlone) {
+			left.blocks.push(at.block.memory);
+		}
+	}
+
+	/// Frees the blocks, the device and the instance, or leaves them to the last range that is open. Every resource has been
+	/// destroyed.
+	void close(VkInstance instance) {
+		VkLeftMemory left = self.left || VkLeftMemory(self.device);
+		self.left = null;
+		left.instance = instance;
 		self.allocator.trim();
+		for block in self.blocks.blocks {
+			if (block != null) {
+				left.blocks.push(block.memory);
+			}
+		}
+		self.blocks.blocks.clear();
 	}
 }

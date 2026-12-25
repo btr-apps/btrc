@@ -6,28 +6,11 @@ import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 
-/// Buffer usage flag bit constants shared across neutral descriptors and backends.
-public const u32 GPU_BUFFER_USAGE_VERTEX = 1;
-public const u32 GPU_BUFFER_USAGE_INDEX = 2;
-public const u32 GPU_BUFFER_USAGE_UNIFORM = 4;
-public const u32 GPU_BUFFER_USAGE_STORAGE = 8;
-public const u32 GPU_BUFFER_USAGE_COPY_SRC = 16;
-public const u32 GPU_BUFFER_USAGE_COPY_DST = 32;
-public const u32 GPU_BUFFER_USAGE_MAP_READ = 64;
-public const u32 GPU_BUFFER_USAGE_MAP_WRITE = 128;
-
-/// Texture usage flag bit constants shared across neutral descriptors and backends.
-public const u32 GPU_TEXTURE_USAGE_COPY_SRC = 1;
-public const u32 GPU_TEXTURE_USAGE_COPY_DST = 2;
-public const u32 GPU_TEXTURE_USAGE_SAMPLED = 4;
-public const u32 GPU_TEXTURE_USAGE_STORAGE = 8;
-public const u32 GPU_TEXTURE_USAGE_RENDER_TARGET = 16;
-
 /// All bits of a stencil value.
 public const u8 STENCIL_MASK_ALL = 0xFF;
 
 /// Maximum vertex attribute locations supported across backends (`0..15`).
-public const i32 MAX_VERTEX_ATTRIBUTES = 16;
+const i32 MAX_VERTEX_ATTRIBUTES = 16;
 
 /// Per-channel RGBA color write-mask bits (canonical R=1, G=2, B=4, A=8).
 public const u8 COLOR_WRITE_NONE = 0;
@@ -58,26 +41,22 @@ public const u32 SHADER_STAGE_ALL = 7;
 }
 
 /// Maximum simultaneous MRT color attachments supported across backends.
-public const i32 MAX_COLOR_ATTACHMENTS = 8;
+const i32 MAX_COLOR_ATTACHMENTS = 8;
 
 /// Maximum vertex buffer slots isolated from uniform/storage bind slots.
-public const i32 MAX_VERTEX_BUFFER_SLOTS = 8;
+const i32 MAX_VERTEX_BUFFER_SLOTS = 8;
 
 /// Largest stride of a vertex buffer, and the largest end of an attribute. Every device can do as much, and Direct3D 12 no more.
-public const i64 MAX_VERTEX_BUFFER_STRIDE = 2048;
+const i64 MAX_VERTEX_BUFFER_STRIDE = 2048;
 
 /// What the strides of vertex buffers and the offsets of their attributes are multiples of.
 const i64 VERTEX_ALIGNMENT = 4;
 
-/// Every `BUFFER_USAGE_` flag, and every `TEXTURE_USAGE_` flag.
-const u32 ALL_BUFFER_USAGES = 255;
-const u32 ALL_TEXTURE_USAGES = 31;
-
 /// Maximum inline push-constant payload size in bytes (Metal `setBytes` 4 KiB ceiling).
-public const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
+const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
 
 /// Whether a texture or a pipeline can have so many samples.
-@inline @realtime public bool isValidSampleCount(i32 sampleCount) {
+@inline @realtime bool isValidSampleCount(i32 sampleCount) {
 	return sampleCount == 1 || sampleCount == 2 || sampleCount == 4 || sampleCount == 8;
 }
 
@@ -87,10 +66,8 @@ public struct ColorAttachmentDesc {
 	public const Handle<GpuTexture> textureId;
 	public const GpuLoadOp loadOp = GpuLoadOp.Clear;
 	public const GpuStoreOp storeOp = GpuStoreOp.Store;
-	public const f32 clearR = 0.0;
-	public const f32 clearG = 0.0;
-	public const f32 clearB = 0.0;
-	public const f32 clearA = 1.0;
+	/// Red, green, blue and alpha.
+	public const f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0);
 	public const i32 mipLevel = 0;
 	public const i32 arrayLayer = 0;
 	public const Handle<GpuTexture> resolveTargetId = Handle<GpuTexture>();

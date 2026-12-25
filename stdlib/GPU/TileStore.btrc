@@ -1,10 +1,11 @@
-//! TileStore: the GPU memory of a tile cache. It is an array texture with three mip levels, which are three pools of
-//! slots, one for each stage of refinement. Pixels reach it through a ring of upload memory. The records of which tile is
-//! in which slot, and of the tiles that were asked for, are here too.
+//! TileStore: tiles in GPU memory, which arrive in the background and get finer in place. Photos of a grid and the parts of
+//! a large picture are such tiles. `TilePyramid` shows one large picture from a store.
+//!
+//! All memory is taken at the start: a pool of slots for each stage of refinement, a pool of requests, and a pool of upload
+//! memory that workers write the pixels into.
 
-import Library.Core.Concurrency.JobQueue;
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.FlatIntMap;
+import Library.Core.Concurrency.JobQueue;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -12,764 +13,330 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.TilePyramid;
+import Library.GPU.Tile;
+import Library.GPU.TileRequests;
+import Library.GPU.TileSlots;
+import Library.GPU.UploadPool;
 import Library.GPU.UploadRing;
 
-// Full, half and quarter size, one mip level for each stage of refinement.
-const i32 TILE_MIP_LEVELS = 3;
-const i64 TILE_STAGES = 3;
+// How many tiles that couldn't be made are remembered, so that they aren't asked for in every frame.
+const i64 MAX_FAILED_TILES = 1024;
 
-/// The tiles of one level that a view touches, up to but without `endX` and `endY`.
-struct TileRange {
-	public i32 level = 0;
-	public i64 x = 0;
-	public i64 y = 0;
-	public i64 endX = 0;
-	public i64 endY = 0;
+/// What became of pixels that were to go into a slot.
+enum TileCommit : u8 { Done = 0, Refused = 1, Later = 2 }
 
-	@inline public i64 count { get => (self.endX - self.x) * (self.endY - self.y); }
-}
-
-/// A rectangle of the picture, in its own pixels.
-struct TileView {
-	public f64 left = 0.0;
-	public f64 top = 0.0;
-	public f64 right = 0.0;
-	public f64 bottom = 0.0;
-
-	/// Whether nothing moves, for how far each edge moves in a frame.
-	@inline public bool isStill { get => self.left == 0.0 && self.top == 0.0 && self.right == 0.0 && self.bottom == 0.0; }
-}
-
-/// A missing tile that a view wants.
-struct TileWish {
-	public TileKey key;
-	public TileLodState stage;
-	public i64 score;
-
-	@inline @noThrow public TileWish(TileKey key, TileLodState stage, i64 score) {
-		self.key = key;
-		self.stage = stage;
-		self.score = score;
-	}
-}
-
-/// One slot of a stage's pool: which tile is in it, and its neighbours in the order in which they were last used.
-struct TileSlot {
-	// The tile's `packedKey`, or -1 if the slot is free.
-	public i64 key = -1;
-	public i64 bytes = 0;
-	public i64 usedAt = 0;
-	// The last view that showed it.
-	public i64 shownIn = 0;
-	// The frame of the `TileStore` that uploaded it.
-	public i64 uploadedIn = 0;
-	public i64 generation = 0;
-	public i64 newer = -1;
-	// The next free slot, if this one is free.
-	public i64 older = -1;
-}
-
-/// The slots of all stages. Each stage is a pool of its own, in which the tile that wasn't used for the longest time
-/// makes room for a new one. A tile is in one slot at most, that of its finest stage.
-class TileSlots {
-	MemoryRange<TileSlot> slots;
-	// The pixels, if no `TileStore` has them.
-	Vector<MemoryRange<u8>> pixels;
-	MemoryRange<u8> noPixels;
-	FlatIntMap places;
-	i64 perStage;
-	// The ends of each stage's lists.
-	MemoryRange<i64> newest;
-	MemoryRange<i64> oldest;
-	MemoryRange<i64> free;
-	i64 uses = 0;
-	i64 count = 0;
-	i64 bytes = 0;
-	i64 evictions = 0;
-	// The view whose tiles stay, and the keys that stay besides.
-	i64 view = 1;
-	i64 firstKept = 0;
-	i64 endKept = 0;
-	// Whether a tile that arrives stays as well, for a view whose tiles all fit. One that finds no slot waits for the
-	// next view then, and doesn't take that of another one that has just come.
-	bool keepsArrivals = false;
-
-	TileSlots(i64 perStage) {
-		MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
-		Vector<MemoryRange<u8>> held = Vector<MemoryRange<u8>>(perStage * TILE_STAGES);
-		held.resize(perStage * TILE_STAGES, none);
-		FlatIntMap keys = FlatIntMap();
-		keys.reserve(perStage * TILE_STAGES + 1);
-		MemoryRange<TileSlot> all = MemoryRange.allocate<TileSlot>(perStage * TILE_STAGES);
-		MemoryRange<i64> ends = MemoryRange.allocate<i64>(TILE_STAGES);
-		ends.fill(-1);
-		MemoryRange<i64> otherEnds = MemoryRange.allocate<i64>(TILE_STAGES);
-		otherEnds.fill(-1);
-		MemoryRange<i64> firstFree = MemoryRange.allocate<i64>(TILE_STAGES);
-		for (i64 i = 0; i < all.length; i += 1) {
-			TileSlot slot = TileSlot();
-			slot.older = (i + 1) % perStage == 0 ? -1 : i + 1;
-			all[i] = slot;
-		}
-		for (i64 stage = 0; stage < TILE_STAGES; stage += 1) {
-			firstFree[stage] = stage * perStage;
-		}
-		self.perStage = perStage;
-		self.slots = all;
-		self.noPixels = none;
-		self.pixels = held;
-		self.places = keys;
-		self.newest = ends;
-		self.oldest = otherEnds;
-		self.free = firstFree;
-	}
-
-	/// The place of the tile with this `packedKey`, or -1.
-	@inline i64 find(i64 key) {
-		return self.places.getOr(key, -1);
-	}
-
-	/// The stage whose pool `place` is in.
-	@inline TileLodState stageAt(i64 place) {
-		return place < self.perStage ? TileLodState.LowRes : (place < self.perStage * 2 ? TileLodState.MidRes : TileLodState.FullRes);
-	}
-
-	@inline private bool mustStay(TileSlot slot) {
-		return slot.shownIn == self.view || (slot.key >= self.firstKept && slot.key < self.endKept);
-	}
-
-	private void unlink(i64 place) {
-		i64 stage = place / self.perStage;
-		TileSlot slot = self.slots[place];
-		if (slot.newer >= 0) {
-			TileSlot other = self.slots[slot.newer];
-			other.older = slot.older;
-			self.slots[slot.newer] = other;
-		} else {
-			self.newest[stage] = slot.older;
-		}
-		if (slot.older >= 0) {
-			TileSlot other = self.slots[slot.older];
-			other.newer = slot.newer;
-			self.slots[slot.older] = other;
-		} else {
-			self.oldest[stage] = slot.newer;
-		}
-	}
-
-	private void linkNewest(i64 place) {
-		i64 stage = place / self.perStage;
-		i64 before = self.newest[stage];
-		self.uses += 1;
-		TileSlot slot = self.slots[place];
-		slot.usedAt = self.uses;
-		slot.newer = -1;
-		slot.older = before;
-		self.slots[place] = slot;
-		if (before >= 0) {
-			TileSlot other = self.slots[before];
-			other.newer = place;
-			self.slots[before] = other;
-		} else {
-			self.oldest[stage] = place;
-		}
-		self.newest[stage] = place;
-	}
-
-	/// Makes the tile at `place` the last of its pool to be replaced.
-	void touch(i64 place) {
-		self.unlink(place);
-		self.linkNewest(place);
-	}
-
-	/// Keeps the tile at `place` for as long as the view stays the same.
-	void show(i64 place) {
-		self.touch(place);
-		TileSlot slot = self.slots[place];
-		slot.shownIn = self.view;
-		self.slots[place] = slot;
-	}
-
-	/// The tile of a pool that may go and wasn't used for the longest time, or -1. Those that must stay become the newest,
-	/// so that they are passed over once and not every time.
-	private i64 oldestToGo(i64 stage, i64 except) {
-		for (i64 i = 0; i < self.perStage; i += 1) {
-			i64 place = self.oldest[stage];
-			if (place < 0) {
-				return -1;
-			}
-			if (place != except && !self.mustStay(self.slots[place])) {
-				return place;
-			}
-			if (self.newest[stage] == place) {
-				return -1;
-			}
-			self.touch(place);
-		}
-		return -1;
-	}
-
-	/// Empties the slot at `place`.
-	void release(i64 place) {
-		i64 stage = place / self.perStage;
-		self.unlink(place);
-		TileSlot slot = self.slots[place];
-		self.places.remove(slot.key);
-		self.bytes -= slot.bytes;
-		self.count -= 1;
-		slot.key = -1;
-		slot.bytes = 0;
-		slot.shownIn = 0;
-		slot.uploadedIn = 0;
-		slot.newer = -1;
-		slot.older = self.free[stage];
-		self.slots[place] = slot;
-		self.free[stage] = place;
-		self.pixels[place] = self.noPixels;
-	}
-
-	/// Takes a slot of `stage` for a tile, in place of the coarser one that it may have, so that all tiles together have
-	/// `mostBytes` at most. Returns -1, and changes nothing about the tile, if too many others must stay.
-	i64 claim(i64 key, TileLodState stage, i64 bytes, i64 mostBytes, i64 frame) {
-		i64 pool = i64(tileLodRank(stage)) - 1;
-		i64 coarser = self.find(key);
-		i64 freed = coarser >= 0 ? self.slots[coarser].bytes : 0;
-		while (self.free[pool] < 0) {
-			i64 gone = self.oldestToGo(pool, coarser);
-			if (gone < 0) {
-				return -1;
-			}
-			self.release(gone);
-			self.evictions += 1;
-		}
-		while (self.bytes - freed + bytes > mostBytes) {
-			i64 gone = -1;
-			for (i64 i = 0; i < TILE_STAGES; i += 1) {
-				i64 place = self.oldestToGo(i, coarser);
-				if (place >= 0 && (gone < 0 || self.slots[place].usedAt < self.slots[gone].usedAt)) {
-					gone = place;
-				}
-			}
-			if (gone < 0) {
-				return -1;
-			}
-			self.release(gone);
-			self.evictions += 1;
-		}
-		i64 shownIn = self.keepsArrivals ? self.view : 0;
-		if (coarser >= 0) {
-			shownIn = Math.max(shownIn, self.slots[coarser].shownIn);
-			self.release(coarser);
-		}
-		i64 place = self.free[pool];
-		TileSlot slot = self.slots[place];
-		self.free[pool] = slot.older;
-		slot.key = key;
-		slot.bytes = bytes;
-		slot.shownIn = shownIn;
-		slot.uploadedIn = frame;
-		slot.generation += 1;
-		self.slots[place] = slot;
-		self.linkNewest(place);
-		self.places[key] = place;
-		self.bytes += bytes;
-		self.count += 1;
-		return place;
-	}
-
-	/// Empties every slot that `frame` uploaded.
-	void releaseUploadedIn(i64 frame) {
-		for (i64 place = 0; place < self.slots.length; place += 1) {
-			TileSlot slot = self.slots[place];
-			if (slot.key >= 0 && slot.uploadedIn == frame) {
-				self.release(place);
-			}
-		}
-	}
-}
-
-/// What a request is doing. The frame's thread fills in a free one and queues it, a worker runs it, and the frame's thread
-/// takes the result and frees it.
-enum TileRequestState : i32 { Free = 0, Queued = 1, Running = 2, Ready = 3, Failed = 4 }
-
-/// A tile that was asked for, with the memory for its pixels. All but `state` and `score` belongs to one thread at a time:
-/// to the worker that made the state `Running` until it sets the next one, and otherwise to the frame's thread.
-class TileRequest {
-	Atomic<i32> state = Atomic<i32>(0);
-	// Lower ones run first.
-	Atomic<i64> score = Atomic<i64>(0);
-	TileKey key = TileKey(0, 0, 0);
-	TileLodState stage = TileLodState.LowRes;
-	MemoryRange<u8> pixels;
-	IError? error = null;
-	// Makes the pixels. Without it, the `fill` of all requests writes them into the memory for their stage.
-	@send Function<MemoryRange<u8>(TileKey, TileLodState)>? producer = null;
-	MemoryRange<u8> coarse;
-	MemoryRange<u8> middle;
-	MemoryRange<u8> fine;
-
-	TileRequest(MemoryRange<u8> noPixels) {
-		self.pixels = noPixels;
-		self.coarse = noPixels;
-		self.middle = noPixels;
-		self.fine = noPixels;
-	}
-
-	/// Makes the pixels, on a worker.
-	@send void run(@send Function<void(TileKey, TileLodState, MemoryRange<u8>)>? fill) {
-		try {
-			@send Function<MemoryRange<u8>(TileKey, TileLodState)>? make = self.producer;
-			if (make != null) {
-				self.pixels = make(self.key, self.stage);
-			} else if (fill != null) {
-				MemoryRange<u8> into = self.stage == TileLodState.FullRes ? self.fine : self.stage == TileLodState.MidRes ? self.middle : self.coarse;
-				fill(self.key, self.stage, into);
-				self.pixels = into;
-			}
-			self.state.set(i32(TileRequestState.Ready), MemoryOrder.SequentiallyConsistent);
-		} catch (IError e) {
-			self.error = e;
-			self.state.set(i32(TileRequestState.Failed), MemoryOrder.SequentiallyConsistent);
-		}
-	}
-}
-
-/// The fixed pool of requests, which the frame's thread and the workers share. Nothing outside reaches a request itself:
-/// after the constructor, only methods for any thread touch the fields, and the states say whose turn it is.
-class TileRequests {
-	private Vector<TileRequest> all;
-	// What a request without a result has for its pixels.
-	private MemoryRange<u8> noPixels;
-	// Jobs that haven't started. Each of them runs the best request that it finds then.
-	private Atomic<i64> jobs = Atomic<i64>(0);
-	private Atomic<i32> closed = Atomic<i32>(0);
-	private @send Function<void(TileKey, TileLodState, MemoryRange<u8>)>? fill = null;
-
-	TileRequests(i64 count, MemoryRange<u8> noPixels) {
-		Vector<TileRequest> requests = Vector<TileRequest>(count);
-		for (i64 i = 0; i < count; i += 1) {
-			requests.push(TileRequest(noPixels));
-		}
-		self.all = requests;
-		self.noPixels = noPixels;
-	}
-
-	/// Makes tiles with `fill` where a request brings no function of its own. Every request gets memory for a tile of each
-	/// stage, of `coarse`, `middle` and `fine` bytes. Call it before the first request.
-	@send void fillWith(@send Function<void(TileKey, TileLodState, MemoryRange<u8>)> fill, i64 coarse, i64 middle, i64 fine) {
-		self.fill = fill;
-		for (i64 i = 0; i < self.all.length; i += 1) {
-			TileRequest one = self.all[i];
-			one.coarse = MemoryRange.allocate<u8>(coarse);
-			one.middle = MemoryRange.allocate<u8>(middle);
-			one.fine = MemoryRange.allocate<u8>(fine);
-		}
-	}
-
-	@inline @send i64 count { get => self.all.length; }
-
-	@inline @send bool isIn(i64 at, TileRequestState wanted) {
-		return self.all[at].state.get(MemoryOrder.Acquire) == i32(wanted);
-	}
-
-	/// Whether a worker is done with a request, whether or not it could make the tile.
-	@inline @send bool isDone(i64 at) {
-		return self.all[at].state.get(MemoryOrder.Acquire) >= i32(TileRequestState.Ready);
-	}
-
-	@inline @send i64 scoreOf(i64 at) {
-		return self.all[at].score.get(MemoryOrder.Relaxed);
-	}
-
-	@inline @send void setScore(i64 at, i64 score) {
-		self.all[at].score.set(score, MemoryOrder.Relaxed);
-	}
-
-	@inline @send TileKey keyOf(i64 at) {
-		return self.all[at].key;
-	}
-
-	@inline @send TileLodState stageOf(i64 at) {
-		return self.all[at].stage;
-	}
-
-	/// The pixels of a request that is `Ready`. No worker touches them until `release` frees the request.
-	@send MemoryRange<u8> pixelsOf(i64 at) {
-		return self.all[at].pixels;
-	}
-
-	/// Why the pixels of a request that `Failed` couldn't be made.
-	@send IError? errorOf(i64 at) {
-		return self.all[at].error;
-	}
-
-	/// Fills in a request that is `Free`, for a worker to run.
-	@send void queue(i64 at, TileKey key, TileLodState stage, @send Function<MemoryRange<u8>(TileKey, TileLodState)>? producer, i64 score) {
-		TileRequest one = self.all[at];
-		one.key = key;
-		one.stage = stage;
-		one.producer = producer;
-		one.score.set(score, MemoryOrder.Relaxed);
-		one.state.set(i32(TileRequestState.Queued), MemoryOrder.SequentiallyConsistent);
-	}
-
-	/// Takes back a request that no worker has started, and frees it. Returns false if one has.
-	@send bool unqueue(i64 at) {
-		// While it is `Running`, no worker starts it, and it isn't free.
-		if (!self.all[at].state.trySet(i32(TileRequestState.Queued), i32(TileRequestState.Running), MemoryOrder.SequentiallyConsistent)) {
-			return false;
-		}
-		self.release(at);
-		return true;
-	}
-
-	/// Frees a request whose result was taken, and lets go of what it had.
-	@send void release(i64 at) {
-		TileRequest one = self.all[at];
-		one.producer = null;
-		one.error = null;
-		one.pixels = self.noPixels;
-		one.state.set(i32(TileRequestState.Free), MemoryOrder.Release);
-	}
-
-	/// How many more jobs it takes so that each queued request finds one, or one more job for a request that may come before
-	/// the others. The jobs of dropped requests stay where they are, but there are never more than two for each request.
-	@send i64 missingJobs() {
-		i64 queued = 0;
-		for (i64 i = 0; i < self.all.length; i += 1) {
-			queued += self.isIn(i, TileRequestState.Queued) ? 1 : 0;
-		}
-		i64 have = self.jobs.get(MemoryOrder.SequentiallyConsistent);
-		return Math.max(queued, Math.min(have + 1, self.all.length * 2)) - have;
-	}
-
-	/// Counts a job more, or one less that wasn't taken.
-	@send void addJob(i64 more) {
-		self.jobs.add(more, MemoryOrder.SequentiallyConsistent);
-	}
-
-	/// Says that all jobs were dropped.
-	@send void forgetJobs() {
-		self.jobs.set(0, MemoryOrder.SequentiallyConsistent);
-	}
-
-	/// Runs the queued request with the lowest score, if there is one. Requests can change until then, so one that became
-	/// more important since it was queued is found first, and one that nobody wants any more isn't found.
-	@send void runBest() {
-		self.jobs.sub(1, MemoryOrder.SequentiallyConsistent);
-		while (self.closed.get(MemoryOrder.Acquire) == 0) {
-			i64 best = -1;
-			i64 bestScore = 0;
-			for (i64 i = 0; i < self.all.length; i += 1) {
-				if (self.all[i].state.get(MemoryOrder.SequentiallyConsistent) != i32(TileRequestState.Queued)) {
-					continue;
-				}
-				i64 score = self.all[i].score.get(MemoryOrder.Relaxed);
-				if (best < 0 || score < bestScore) {
-					best = i;
-					bestScore = score;
-				}
-			}
-			if (best < 0) {
-				return;
-			}
-			if (self.all[best].state.trySet(i32(TileRequestState.Queued), i32(TileRequestState.Running), MemoryOrder.SequentiallyConsistent)) {
-				self.all[best].run(self.fill);
-				return;
-			}
-		}
-	}
-
-	/// Lets no worker start another request.
-	@noThrow @send void close() {
-		self.closed.set(1, MemoryOrder.Release);
-	}
-}
-
-/// The requests as the frame's thread sees them: which tile each is for, which view wants it, and the jobs that run them.
-class TileQueue {
-	TileRequests pool;
-	TileSlots slots;
-	// Which request is for which tile and stage.
-	FlatIntMap asked;
-	// For each request, the last view that wanted it, and the frame that asked.
-	MemoryRange<i64> views;
-	MemoryRange<i64> askedIn;
-	JobGroup group;
-	i64 lane;
-	// The lane's generation when the jobs in it were given.
-	i64 jobsGeneration;
-	JobQueue<TileRequests> jobs;
-	// Counts frames.
-	i64 frame = 0;
-	// How many requests were dropped because no view wanted them any more.
-	i64 dropped = 0;
-
-	/// Up to `count` tiles are asked for at a time, by jobs in `lane` of `group`.
-	TileQueue(TileSlots slots, i64 count, JobGroup group, i64 lane) {
-		TileRequests requests = TileRequests(count, slots.noPixels);
-		FlatIntMap keys = FlatIntMap();
-		keys.reserve(count + 1);
-		self.pool = requests;
-		self.slots = slots;
-		self.asked = keys;
-		self.views = MemoryRange.allocate<i64>(count);
-		self.askedIn = MemoryRange.allocate<i64>(count);
-		self.group = group;
-		self.lane = lane;
-		self.jobsGeneration = group.generation(lane);
-		// Stale jobs keep their room until their turn comes, so there is some to spare.
-		self.jobs = JobQueue<TileRequests>(group, count * 4, (TileRequests shared, RunningJob job) => {
-			shared.runBest();
-		});
-	}
-
-	@inline private static i64 requestKey(TileKey key, TileLodState stage) {
-		return key.packedKey * 4 + i64(tileLodRank(stage));
-	}
-
-	/// If a worker makes this tile already, notes that the current view wants it.
-	void keepStarted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked.getOr(TileQueue.requestKey(key, stage), -1);
-		if (at >= 0 && !self.pool.isIn(at, TileRequestState.Queued)) {
-			self.stillWanted(key, stage, score);
-		}
-	}
-
-	/// If this tile was asked for already, notes that the current view wants it too, and returns true.
-	bool stillWanted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked.getOr(TileQueue.requestKey(key, stage), -1);
-		if (at < 0) {
-			return false;
-		}
-		self.views[at] = self.slots.view;
-		self.pool.setScore(at, score);
-		return true;
-	}
-
-	/// Whether the current view wants what a request is for.
-	@inline bool isWanted(i64 at) {
-		return self.views[at] == self.slots.view;
-	}
-
-	/// Asks for a tile that isn't asked for yet. If all requests are taken and `replace` is true, it takes the place of
-	/// the queued one with the highest score, if that is higher than `score`. Returns false if there is no place.
-	bool ask(TileKey key, TileLodState stage, @send Function<MemoryRange<u8>(TileKey, TileLodState)>? producer, i64 score, bool replace) {
-		i64 at = -1;
-		i64 worst = score;
-		for (i64 i = 0; i < self.pool.count; i += 1) {
-			if (self.pool.isIn(i, TileRequestState.Free)) {
-				at = i;
-				break;
-			}
-			if (replace && self.pool.scoreOf(i) > worst && self.pool.isIn(i, TileRequestState.Queued)) {
-				worst = self.pool.scoreOf(i);
-				at = i;
-			}
-		}
-		if (at < 0) {
-			return false;
-		}
-		if (!self.pool.isIn(at, TileRequestState.Free) && !self.drop(at)) {
-			// A worker has just started it.
-			return false;
-		}
-		self.views[at] = self.slots.view;
-		self.askedIn[at] = self.frame;
-		self.asked[TileQueue.requestKey(key, stage)] = at;
-		self.pool.queue(at, key, stage, producer, score);
-		if (!self.giveJobs(score)) {
-			self.drop(at);
-			return false;
-		}
-		return true;
-	}
-
-	/// Gives a job with this score, and more if there are fewer than queued requests. Returns false if there is no room for
-	/// one.
-	private bool giveJobs(i64 score) {
-		i64 generation = self.group.generation(self.lane);
-		if (generation != self.jobsGeneration) {
-			// Someone else started a generation in the lane, which made the jobs in it stale.
-			self.jobsGeneration = generation;
-			self.pool.forgetJobs();
-		}
-		for (i64 missing = self.pool.missingJobs(); missing > 0; missing -= 1) {
-			self.pool.addJob(1);
-			if (self.jobs.add(self.pool, score < COMING_TILES ? JobPriority.Visible : JobPriority.Prefetch, score, self.lane, generation).isNone) {
-				self.pool.addJob(-1);
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/// Drops a request that no worker has started. Returns false if one has.
-	private bool drop(i64 at) {
-		i64 key = TileQueue.requestKey(self.pool.keyOf(at), self.pool.stageOf(at));
-		if (!self.pool.isIn(at, TileRequestState.Queued) || !self.pool.unqueue(at)) {
-			return false;
-		}
-		self.dropped += 1;
-		self.asked.remove(key);
-		return true;
-	}
-
-	/// Lets no worker start another tile, and waits for those that one has started.
-	@noThrow void close() {
-		self.pool.close();
-		self.jobs.close();
-	}
-
-	/// Frees a request whose result was taken.
-	void finish(i64 at) {
-		self.asked.remove(TileQueue.requestKey(self.pool.keyOf(at), self.pool.stageOf(at)));
-		self.pool.release(at);
-	}
-
-	/// Drops the requests that the current view doesn't want. What a worker makes already is dropped when it arrives.
-	void dropStale() {
-		for (i64 i = 0; i < self.pool.count; i += 1) {
-			if (!self.isWanted(i)) {
-				self.drop(i);
-			}
-		}
-	}
-
-	/// Whether a worker has finished a tile that isn't in a slot yet.
-	bool hasArrivals() {
-		for (i64 i = 0; i < self.pool.count; i += 1) {
-			if (self.pool.isDone(i)) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/// The finished request with the lowest score that is above `after`, or that has the same score and comes later.
-	i64 nextArrival(i64 after, i64 afterScore) {
-		i64 best = -1;
-		i64 bestScore = 0;
-		for (i64 i = 0; i < self.pool.count; i += 1) {
-			i64 score = self.pool.scoreOf(i);
-			bool later = after < 0 || score > afterScore || (score == afterScore && i > after);
-			if (later && (best < 0 || score < bestScore) && self.pool.isDone(i)) {
-				best = i;
-				bestScore = score;
-			}
-		}
-		return best;
-	}
-}
-
-/// The array texture that a `TilePyramidCache` keeps its tiles in, with the upload memory to fill it.
+/// An array texture whose layers hold tiles, and the requests for more of them.
 ///
-/// Mip level 0 of each layer is a slot for a tile in full resolution, level 1 for one in half resolution, and level 2
-/// for one in quarter resolution. The three slots of a layer hold different tiles. A shader samples layer
-/// `TileEntry.slotIndex` at level `TileEntry.mipLevel`.
+/// Mip level 0 of each layer is a slot for a tile in full resolution, level 1 for one in half resolution, and level 2 for
+/// one in quarter resolution. The three slots of a layer hold different tiles. The tile that wasn't used for the longest
+/// time makes room for a new one, but not one of the current view.
 ///
-/// Call `endFrame` with the ticket of each submission that has uploads in it. The upload memory of a frame is
-/// free again when the GPU has finished that submission. If the uploads weren't submitted, call `cancelFrame` of the
-/// `TilePyramid` or `TilePyramidCache`, because the slots don't have the new pixels then.
+///     TileStore photos = TileStore(device, 256, 256, GpuFormat.RGBA8Unorm, 512, 8 << 20, jobs);
+///     // When what is on the screen changes:
+///     photos.beginView();
+///     // In each frame, for each photo on the screen, before the render pass:
+///     TileEntry? there = photos.tile(photo);
+///     if (there == null || there.lod != TileLodState.FullRes) {
+///         photos.request(photo, TileLodState.FullRes, decode, distanceFromTheMiddle);
+///     }
+///     // Then record the uploads of those that have arrived, draw, and submit:
+///     photos.upload(encoder);
+///     photos.endFrame(queue.submit(encoder.finish()));
 public class TileStore {
-	GpuTexture tiles;
-	UploadRing ring;
+	/// The array texture to bind for drawing, with one layer for each slot of a stage.
+	public const GpuTexture texture;
+	/// The number of tiles that fit in each stage.
+	public const i32 slotCount;
+	const TileShape shape;
+	TileSlots slots;
+	TileQueue requests;
+	// The tiles that couldn't be made.
+	FlatIntMap failed;
+	// What a frame can upload, and what the open one has so far.
+	const i64 frameBudget;
+	i64 frameBytes = 0;
 	// The encoder that the open frame records into.
 	GpuCommandEncoder? encoder = null;
 	// Counts the frames that had uploads. The open frame has this number, or the next one will.
 	i64 frame = 1;
-	i32 width;
-	i32 height;
+	// How many frames a tile takes to arrive on average.
+	f64 framesToArrive = 6.0;
+	// Counts what a view has to look at again though it stands still: tiles that were lost, or may be asked for again.
+	i64 changes = 0;
+	// Whether a `TilePyramid` has the slots. It decides alone what is in them.
+	bool isTaken = false;
 	bool closedFlag = false;
 
-	/// Creates `slotCount` tiles of `tileWidth` by `tileHeight` texels, which must be multiples of 4, and memory to
-	/// upload `frameUploadBytes` in each of `framesInFlight` frames.
-	public TileStore(GpuDevice device, i32 tileWidth, i32 tileHeight, GpuFormat format, i32 slotCount, i64 frameUploadBytes, i64 framesInFlight = 3) {
+	/// How many tiles couldn't be made. They aren't asked for again until `retryFailed`.
+	@realtime public i64 failedCount { get; private set; } = 0;
+	/// Why the last of them couldn't be made.
+	@realtime public string lastFailure { get; private set; } = "";
+	/// How many tiles are there.
+	@inline @realtime public i64 residentCount { get => self.slots.count; }
+	/// How many tiles had to make room for others.
+	@inline @realtime public i64 evictedCount { get => self.slots.evictions; }
+	/// How many requests were dropped because no view wanted them any more.
+	@inline @realtime public i64 droppedCount { get => self.requests.dropped; }
+
+	/// Creates `slotCount` slots for each stage, for tiles of `tileWidth` by `tileHeight` texels, which must be multiples
+	/// of 4. A frame can upload `frameUploadBytes`, which is room for one tile in full resolution at least, and the GPU can
+	/// be `framesInFlight` frames behind. Up to `maxRequests` tiles are asked for at a time, in `lane` of `group`, which
+	/// says how many are made at once.
+	public TileStore(GpuDevice device, i32 tileWidth, i32 tileHeight, GpuFormat format, i32 slotCount, i64 frameUploadBytes, JobGroup group, i64 lane = 0, i64 maxRequests = 32, i64 framesInFlight = 3) {
 		if (tileWidth <= 0 || tileHeight <= 0 || (tileWidth & 3) != 0 || (tileHeight & 3) != 0) {
 			throw InvalidArgumentError("TileStore needs a tile width and height that are multiples of 4");
 		}
-		if (framesInFlight < 1 || frameUploadBytes < 1 || frameUploadBytes > I64_MAX / framesInFlight) {
+		if (framesInFlight < 1 || frameUploadBytes < 1 || frameUploadBytes > I64_MAX / framesInFlight / 2) {
 			throw InvalidArgumentError("TileStore needs a positive upload size for each frame in flight");
 		}
-		UploadRing uploads = UploadRing.forDevice(device, frameUploadBytes * framesInFlight, frameUploadBytes, framesInFlight, 1);
-		if (uploads.textureUploadBytes(format, tileWidth, tileHeight) > frameUploadBytes) {
+		if (slotCount < 1 || maxRequests < 1 || maxRequests > 1024) {
+			throw InvalidArgumentError("TileStore needs a slot for each stage, and 1 to 1024 requests");
+		}
+		if (lane < 0 || lane >= group.laneCount) {
+			throw InvalidArgumentError("the lane of a TileStore isn't one of its JobGroup");
+		}
+		TileShape shape = TileShape(tileWidth, tileHeight, format, uploadRowAlignment(device));
+		i64 whole = shape.uploadBytes(0);
+		if (whole > frameUploadBytes) {
 			throw InvalidArgumentError("TileStore frameUploadBytes is smaller than one full tile");
 		}
-		self.ring = uploads;
-		self.tiles = device.createTextureWithDesc(GpuTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GpuTextureDimension.D2Array, TILE_MIP_LEVELS, slotCount, 1, "tiles"));
-		self.width = tileWidth;
-		self.height = tileHeight;
+		TileSlots slots = TileSlots(i64(slotCount));
+		FlatIntMap failed = FlatIntMap();
+		failed.reserve(MAX_FAILED_TILES + 1);
+		self.slotCount = slotCount;
+		self.shape = shape;
+		self.slots = slots;
+		// Upload memory for what the GPU can be reading, besides what workers write at the same time.
+		self.requests = TileQueue(slots, device, shape, (frameUploadBytes * framesInFlight + whole - 1) / whole, maxRequests, group, lane);
+		self.failed = failed;
+		self.frameBudget = frameUploadBytes;
+		self.texture = device.createTextureWithDesc(GpuTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GpuTextureDimension.D2Array, i32(TILE_STAGES), slotCount, 1, "tiles"));
 	}
-
-	/// The array texture to bind for drawing, with one layer per slot.
-	@inline @realtime public GpuTexture texture { get => self.tiles; }
-
-	/// The number of tiles that fit in each stage.
-	@inline @realtime public i32 slotCount { get => self.tiles.arrayLayers; }
 
 	/// The number of bytes that a tile has at `mipLevel`, without padding.
 	public i64 tileBytes(i32 mipLevel) {
-		return bytesPerPixel(self.tiles.format) * i64(textureMipExtent(self.width, mipLevel)) * i64(textureMipExtent(self.height, mipLevel));
+		return self.shape.rowBytes(mipLevel) * i64(self.shape.heightAt(mipLevel));
 	}
 
-	/// Whether this frame can still upload a tile at `mipLevel` into `enc`.
-	bool hasRoom(GpuCommandEncoder enc, i32 mipLevel) {
-		if (!self.openFrame(enc)) {
+	void requireOwn() {
+		if (self.closedFlag) {
+			throw StateError("the TileStore is closed");
+		}
+		if (self.isTaken) {
+			throw StateError("this TileStore shows a TilePyramid, which chooses its tiles alone: close that first, or make another store");
+		}
+	}
+
+	/// Starts a new view, which shows other tiles than the last one. The tiles of the last one can make room for others now,
+	/// and a request that isn't repeated before the next `upload` is dropped.
+	public void beginView() {
+		self.requireOwn();
+		self.slots.view += 1;
+	}
+
+	/// The finest stage of `key` that is there, `Empty` if there is none.
+	public TileLodState lodOf(TileKey key) {
+		i64 place = self.slots.find(key.packedKey);
+		return place < 0 ? TileLodState.Empty : self.slots.stageAt(place);
+	}
+
+	/// The tile `key` if it is there. It stays in its slot until the next `beginView`.
+	public TileEntry? tile(TileKey key) {
+		i64 place = self.slots.find(key.packedKey);
+		if (place < 0) {
+			return null;
+		}
+		self.slots.show(place);
+		return TileEntry(key, self.slots.stageAt(place), i32(place % self.slots.perStage), self.slots.slots[place].generation);
+	}
+
+	/// The same as `tile`: `store[key]`.
+	public TileEntry? operator [](TileKey key) {
+		return self.tile(key);
+	}
+
+	/// Asks for `key` in the stage `lod`, which `fill` makes on a worker. Repeat it in each new view that still shows the
+	/// tile. Those with `isVisible` are made first, and of these the ones with the smallest `distance`.
+	///
+	/// `fill` writes the pixels to the range it gets, with rows that start as many bytes apart as its last argument says. It
+	/// is memory that the GPU copies the tile from, so nothing is copied before. The CPU reads it very slowly on some
+	/// devices: a decoder that needs rows that it made before keeps them elsewhere. Only that call may write there.
+	///
+	/// Returns false if the tile won't come: it couldn't be made before, or more urgent ones have all requests. Then ask
+	/// again in a later frame.
+	public bool request(TileKey key, TileLodState lod, @send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> fill, i64 distance = 0, bool isVisible = true) {
+		self.requireOwn();
+		if (lod == TileLodState.Empty || self.failed.has(key.packedKey)) {
 			return false;
 		}
-		return self.ring.hasTextureRoom(self.ring.textureUploadBytes(self.tiles.format, textureMipExtent(self.width, mipLevel), textureMipExtent(self.height, mipLevel)));
+		i64 score = Math.clamp(distance, 0, COMING_TILES - 1) + (isVisible ? 0 : COMING_TILES);
+		return tileLodRank(self.lodOf(key)) >= tileLodRank(lod) || self.requests.stillWanted(key, lod, score) || self.requests.ask(key, lod, fill, score);
 	}
 
-	/// Records the upload of a tile's `pixels` at `mipLevel` into `slot`, for which `hasRoom` was true.
-	void upload(GpuCommandEncoder enc, i64 slot, i32 mipLevel, MemoryRange<u8> pixels) {
-		if (!self.ring.uploadToTexture(enc, self.tiles, mipLevel, i32(slot), 0, 0, textureMipExtent(self.width, mipLevel), textureMipExtent(self.height, mipLevel), pixels)) {
-			throw StateError("TileStore has no room for this tile in the frame");
+	/// Whether a tile in this stage can go into a slot now.
+	private TileCommit canPlace(GpuCommandEncoder enc, TileKey key, TileLodState lod) {
+		GpuCommandEncoder? open = self.encoder;
+		if (open != null && open !== enc) {
+			throw StateError("TileStore: call endFrame with the ticket of the last submission before uploading into another encoder");
 		}
+		if (tileLodRank(self.lodOf(key)) >= tileLodRank(lod)) {
+			return TileCommit.Refused;
+		}
+		return self.shape.uploadBytes(tileMipLevel(lod)) <= self.frameBudget - self.frameBytes ? TileCommit.Done : TileCommit.Later;
 	}
 
-	/// Opens the ring's frame at the first upload into `enc`. Returns false while every frame waits for the GPU.
-	private bool openFrame(GpuCommandEncoder enc) {
-		if (self.ring.isFrameOpen) {
-			if (self.encoder !== enc) {
-				throw StateError("TileStore: call endFrame with the ticket of the last submission before uploading into another encoder");
+	/// Records in `enc` that the GPU copies a tile out of upload memory into a slot.
+	private TileCommit place(GpuCommandEncoder enc, TileKey key, TileLodState lod, UploadPart part) {
+		TileCommit can = self.canPlace(enc, key, lod);
+		if (can != TileCommit.Done) {
+			return can;
+		}
+		i64 place = self.slots.claim(key.packedKey, lod, self.frame);
+		if (place < 0) {
+			return TileCommit.Later;
+		}
+		i32 mip = tileMipLevel(lod);
+		bool isRecorded = false;
+		try {
+			self.requests.uploads.copyToTexture(enc, part, self.shape.rowPitch(mip), self.texture, mip, i32(place % self.slots.perStage), self.shape.widthAt(mip), self.shape.heightAt(mip));
+			isRecorded = true;
+		} finally {
+			// The encoder can run out of memory. Then the slot has no pixels, and the tile can be asked for again.
+			if (!isRecorded) {
+				self.slots.release(place);
 			}
-			return true;
-		}
-		if (!self.ring.tryBeginFrame()) {
-			return false;
 		}
 		self.encoder = enc;
-		return true;
+		self.frameBytes += self.shape.uploadBytes(mip);
+		return TileCommit.Done;
 	}
 
-	/// Tells the store which submission has the uploads that were recorded since the last call. A frame without
-	/// uploads needs no call, but one does no harm.
+	/// Puts a tile into a slot whose `pixels` are there already, and records its upload in `enc`, outside any pass. The rows
+	/// have no padding. Returns false if the tile is there in this stage or a finer one, or if this frame or this view has
+	/// no room for it.
+	public bool put(GpuCommandEncoder enc, TileKey key, TileLodState lod, MemoryRange<u8> pixels) {
+		self.requireOwn();
+		i32 mip = tileMipLevel(lod);
+		if (lod == TileLodState.Empty || pixels.length != self.tileBytes(mip)) {
+			throw InvalidArgumentError(f"tile has {pixels.length} bytes, but its TileStore needs {lod == TileLodState.Empty ? 0 : self.tileBytes(mip)} at this stage");
+		}
+		if (self.canPlace(enc, key, lod) != TileCommit.Done) {
+			return false;
+		}
+		UploadPart part = self.requests.uploads.take();
+		if (part.isNone) {
+			return false;
+		}
+		try {
+			MemoryRange<u8> into = self.requests.uploads.bytesOf(part);
+			i64 rowBytes = self.shape.rowBytes(mip);
+			for (i64 row = 0; row < i64(self.shape.heightAt(mip)); row += 1) {
+				into.copyRange(row * self.shape.rowPitch(mip), pixels, row * rowBytes, rowBytes);
+			}
+			return self.place(enc, key, lod, part) == TileCommit.Done;
+		} finally {
+			// If the copy was recorded, this does nothing.
+			self.requests.uploads.giveBack(part);
+		}
+	}
+
+	/// Drops the requests that the current view hasn't asked for, and records in `enc`, outside any pass, the uploads of the
+	/// tiles that workers have finished, the most urgent first. Returns how many. What is over the frame's budget waits for
+	/// the next frame.
+	public i64 upload(GpuCommandEncoder enc) {
+		self.requireOwn();
+		return self.uploadArrivals(enc);
+	}
+
+	i64 uploadArrivals(GpuCommandEncoder enc) {
+		self.requests.dropStale();
+		TileRequests pool = self.requests.pool;
+		i64 placed = 0;
+		i64 score = 0;
+		for (i64 at = self.requests.nextArrival(-1, 0); at >= 0; at = self.requests.nextArrival(at, score)) {
+			score = pool.scoreOf(at);
+			IError? error = pool.errorOf(at);
+			if (!self.requests.isGivenUp(at) && error != null) {
+				self.noteFailure(pool.keyOf(at), error.message());
+			} else if (!self.requests.isWanted(at)) {
+				self.requests.dropped += 1;
+			} else {
+				TileCommit result = self.place(enc, pool.keyOf(at), pool.stageOf(at), self.requests.parts[at]);
+				if (result == TileCommit.Later) {
+					continue;
+				}
+				if (result == TileCommit.Done) {
+					placed += 1;
+					self.framesToArrive += (f64(self.requests.frame - self.requests.askedIn[at]) - self.framesToArrive) / 8.0;
+				}
+			}
+			self.requests.finish(at);
+		}
+		return placed;
+	}
+
+	private void noteFailure(TileKey key, string why) {
+		self.failedCount += 1;
+		self.lastFailure = why;
+		if (self.failed.length >= MAX_FAILED_TILES) {
+			self.failed.clear();
+		}
+		self.failed[key.packedKey] = 1;
+	}
+
+	/// Lets the tiles that couldn't be made be asked for again.
+	public void retryFailed() {
+		self.failed.clear();
+		self.changes += 1;
+	}
+
+	/// Says that the frame's uploads were submitted with `ticket`. A frame without uploads needs no call, but one does no
+	/// harm.
 	public void endFrame(i64 ticket) {
-		if (self.ring.isFrameOpen) {
-			self.ring.endFrame(ticket);
-			self.encoder = null;
-			self.frame += 1;
+		if (self.encoder != null) {
+			self.requests.uploads.endFrame(ticket);
+			self.closeFrame();
 		}
 	}
 
-	/// Gives back the upload memory of a frame that wasn't submitted. The cache forgets the frame's tiles first.
-	void cancelFrame() {
-		if (self.ring.isFrameOpen) {
-			self.ring.cancelFrame();
-			self.encoder = null;
-			self.frame += 1;
+	/// Forgets the tiles that this frame uploaded, because its encoder was dropped, or because submitting it failed: their
+	/// slots don't have the pixels. Call it in place of `endFrame`.
+	public void cancelFrame() {
+		if (self.encoder != null) {
+			self.slots.releaseUploadedIn(self.frame);
+			self.requests.uploads.cancelFrame();
+			self.closeFrame();
+			self.changes += 1;
 		}
+	}
+
+	private void closeFrame() {
+		self.encoder = null;
+		self.frameBytes = 0;
+		self.frame += 1;
+	}
+
+	/// Drops all requests and tiles, for another picture.
+	@noThrow void clear() {
+		try {
+			self.requests.dropAll();
+			self.slots.clear();
+			self.failed.clear();
+			self.slots.view += 1;
+		} catch (IError ignored) {}
 	}
 
 	@noThrow private void closeInternal() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
-			self.tiles.close();
+			self.clear();
+			self.texture.close();
+			self.requests.uploads.close();
 		}
 	}
 
-	/// Frees the tiles and the upload memory once the GPU is done with them.
+	/// Frees the tiles and the upload memory once the GPU is done with them. A tile that a worker is making is dropped when
+	/// it's done, and what the worker writes into stays there until then. This doesn't wait for either.
 	@closes @noThrow public void close() {
 		self.closeInternal();
 	}

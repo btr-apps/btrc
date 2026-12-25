@@ -12,7 +12,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from test_stdlib_gpu_faults import find_lavapipe
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
@@ -86,7 +85,7 @@ bool draws(GpuDevice device, ShaderCalls shaders) {
 			GpuRenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(place), shaders.module(Gpu.call(shade, red, 1.0)), label = "typed"));
 			try {
 				GpuCommandEncoder encoder = device.createCommandEncoder();
-				encoder.beginRenderPass(color.id);
+				encoder.beginRenderPass(ColorAttachmentDesc(color.id));
 				encoder.setRenderPipeline(pipeline.id);
 				shaders.bind(encoder, place);
 				shaders.bind(encoder, Gpu.call(shade, red, 1.0));
@@ -147,8 +146,7 @@ class ShaderCalls(unittest.TestCase):
             self.skipTest("found no Vulkan loader")
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
-            with cross_target_sdkroot("linux", tmp) as headers, mock.patch.dict(
-                    os.environ, {"C_INCLUDE_PATH": str(headers), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 executable = self.built(tmp)
             for driver in (None, *filter(None, [find_lavapipe()])):
                 with self.subTest(driver=driver or "this computer's"):

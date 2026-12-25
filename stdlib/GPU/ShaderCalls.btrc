@@ -5,6 +5,7 @@ import Library.Core.Gpu.CpuShader;
 import Library.Core.Gpu.GpuArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
@@ -40,15 +41,22 @@ class ReadyPipeline {
 ///     shaders.bind(encoder, Gpu.call(corner, corners.argument(), place));
 ///     shaders.bind(encoder, Gpu.call(shade, picture.argument(), smooth.argument(), 0.5));
 ///     encoder.draw(3);
+///
+/// `constants` are the values of `@specialize` constants, for all functions that this object runs. A variant of them needs
+/// an object of its own, and has its own pipelines. A render pipeline takes them in its description.
+///
+///     ShaderCalls fast = ShaderCalls(device, [ShaderSpecConstant.fromU32(0, 5)]);
 public class ShaderCalls {
 	GpuDevice device;
 	// By the number of the function.
 	Map<u64, ReadyPipeline> ready;
 	// The value of one parameter, on its way to the encoder.
 	MemoryRange<u8> value;
+	Vector<ShaderSpecConstant> constants;
 
-	public ShaderCalls(GpuDevice device) {
+	public ShaderCalls(GpuDevice device, Vector<ShaderSpecConstant> constants = []) {
 		self.device = device;
+		self.constants = constants;
 		self.ready = Map<u64, ReadyPipeline>();
 		self.value = MemoryRange.allocate<u8>(4096);
 	}
@@ -57,16 +65,17 @@ public class ShaderCalls {
 	/// pipeline, or for one of your own. Throws if the program has none for it.
 	public ShaderModule module(GpuCall call) {
 		string name = GpuArguments.name(call);
-		string target = self.device.backend.shaderTarget;
+		GpuBackendKind kind = self.device.adapterInfo.kind;
+		string target = shaderTarget(kind);
 		MemoryRange<u8> shader = GpuArguments.shader(call, target);
 		CpuShader? onCpu = GpuArguments.onCpu(call);
-		if (self.device.backend.kind == GpuBackendKind.Software ? onCpu == null : shader.isEmpty) {
+		if (kind == GpuBackendKind.Software ? onCpu == null : shader.isEmpty) {
 			throw StateError(f"this program has no {target} shader of {name}");
 		}
 		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
 		u32x3 group = GpuArguments.workgroup(call);
 		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GpuArguments.flatFields(call));
-		switch (self.device.backend.kind) {
+		switch (kind) {
 			case GpuBackendKind.Metal:
 				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), label = name);
 			case GpuBackendKind.WebGPU:
@@ -93,7 +102,7 @@ public class ShaderCalls {
 		if (found != null) {
 			return found;
 		}
-		ReadyPipeline made = ReadyPipeline(self.device.createComputePipelineFromShader(self.module(call)));
+		ReadyPipeline made = ReadyPipeline(self.device.createComputePipeline(self.module(call), specializationConstants = self.constants));
 		self.ready[key] = made;
 		return made;
 	}
@@ -117,6 +126,8 @@ public class ShaderCalls {
 				case GpuArgument.Buffer(handle, offset, read, written):
 					encoder.bindBuffer(slot, Handle<GpuBuffer>(handle), i64(offset), stage);
 				case GpuArgument.Texture(handle):
+					encoder.bindTexture(slot, Handle<GpuTexture>(handle), stage);
+				case GpuArgument.WriteTexture(handle, format):
 					encoder.bindTexture(slot, Handle<GpuTexture>(handle), stage);
 				case GpuArgument.Sampler(handle):
 					encoder.bindSampler(slot, Handle<GpuSampler>(handle), stage);
@@ -142,6 +153,17 @@ public class ShaderCalls {
 	}
 }
 
+GpuFormat storedFormat(GpuStoreFormat format) {
+	switch (format) {
+		case GpuStoreFormat.Rgba8Unorm:
+			return GpuFormat.RGBA8Unorm;
+		case GpuStoreFormat.Rgba16Float:
+			return GpuFormat.RGBA16Float;
+		case GpuStoreFormat.Rgba32Float:
+			return GpuFormat.RGBA32Float;
+	}
+}
+
 /// What the function that `call` names has in each slot. The device adds what it finds in the compiled shader.
 Vector<ShaderBindingInfo> slots(GpuCall call) {
 	Vector<ShaderBindingInfo> found = Vector<ShaderBindingInfo>();
@@ -151,6 +173,8 @@ Vector<ShaderBindingInfo> slots(GpuCall call) {
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageBuffer, readOnly = !written));
 			case GpuArgument.Texture(handle):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.SampledTexture, readOnly = true));
+			case GpuArgument.WriteTexture(handle, format):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageTexture, texture = ShaderTextureShape(GpuTextureDimension.D2, format = storedFormat(format))));
 			case GpuArgument.Sampler(handle):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Sampler, readOnly = true));
 			case GpuArgument.Value(size):

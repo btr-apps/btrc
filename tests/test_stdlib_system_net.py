@@ -251,7 +251,7 @@ void main() {
 		Console.print(!File.exists(f2) && File.exists(f3));
 		string lnk = Path.join(root, "link.txt");
 		File.symlink(f3, lnk);
-		Console.print(File.readLink(lnk) == f3 && File.linkInfo(lnk).isSymlink && File.info(lnk).isFile && File.info(sub).isDirectory);
+		Console.print(File.readLink(lnk) == f3 && File.linkInfo(lnk).isSymlink && File.isLink(lnk) && !File.isLink(f3) && !File.isLink(f"{f3}.none") && File.info(lnk).isFile && File.info(sub).isDirectory);
 
 		// atomicWrite failure cleanup (renaming over directory must leave 0 temp files)
 		string failTargetDir = Path.join(root, "cannot_overwrite_dir");
@@ -361,7 +361,7 @@ void main() {
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
 import Library.System.ProcessMetrics;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
 	// 1. Mutex, CondVar wakeOne/wakeAll, and a lock, a wait and a wake-up on two threads

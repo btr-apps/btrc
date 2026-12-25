@@ -2,7 +2,7 @@
 //! commands.
 
 import Library.Commands.{Commands, MCPServer};
-import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
 import Library.System.Env;
 import Library.Testing.Goals;
@@ -27,7 +27,8 @@ public class UiDriver {
 	private const DriverTools tools;
 	private const MCPServer server;
 	private const i64 maxLineBytes;
-	private bool closedFlag = false;
+	/// Whether this driver has been closed.
+	public bool isClosed { get; private set; } = false;
 
 	UiDriver(@closes UnixListener listener, IUiDriverTarget target, UiTelemetry? telemetry, IUiWatchdog? watchdog, GoalRegistry? goals, i64 maxLineBytes) {
 		self.listener = listener;
@@ -61,23 +62,11 @@ public class UiDriver {
 		return UiDriver(listener, target, telemetry, watchdog, goals, maxLineBytes);
 	}
 
-	/// Binds a `UiDriver` if `BTRC_DRIVER_SOCK` is set in the environment, else returns `null`.
-	public static UiDriver? bindFromEnv(IUiDriverTarget target, UiTelemetry? telemetry = null, IUiWatchdog? watchdog = null, GoalRegistry? goals = null, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
-		string? sockPath = UiDriver.envSocketPath();
-		if (sockPath == null) {
-			return null;
-		}
-		return UiDriver.bind(sockPath, target, telemetry, watchdog, goals, maxLineBytes);
-	}
-
 	/// Bound filesystem `AF_UNIX` socket path.
 	@inline @realtime public string socketPath { get => self.listener.path; }
 
 	/// Whether a `quit` request has been received.
 	@inline @realtime public bool quitRequested { get => self.tools.quitRequested; }
-
-	/// Whether this driver has been closed.
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
 
 	@noThrow private void closeClient() {
 		UnixStream? cli = self.activeClient;
@@ -86,8 +75,8 @@ public class UiDriver {
 	}
 
 	@noThrow private void closeInternal() {
-		if (!self.closedFlag) {
-			self.closedFlag = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.closeClient();
 			self.listener.close();
 		}
@@ -102,14 +91,14 @@ public class UiDriver {
 	/// `undo` and `redo`, and those of the driver.
 	public string? answer(string message) {
 		if (message.length > self.maxLineBytes) {
-			return MCPServer.refusal(JSONValue.Null, RpcError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes");
+			return JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes");
 		}
 		return self.server.answer(message);
 	}
 
 	/// Polls once for up to `timeoutMs` ms, servicing at most one JSON-RPC request; returns `true` if a request was processed.
 	public bool pollOnce(i32 timeoutMs = 0) {
-		if (self.closedFlag || self.quitRequested) {
+		if (self.isClosed || self.quitRequested) {
 			return false;
 		}
 		for (i64 attempt = 0; attempt < 2; attempt += 1) {
@@ -141,7 +130,7 @@ public class UiDriver {
 				line = cli.recvLine(self.maxLineBytes, lineTimeoutMs);
 			} catch (FormatError err) {
 				try {
-					cli.sendLine(MCPServer.refusal(JSONValue.Null, RpcError.InvalidRequest, err.message()));
+					cli.sendLine(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, err.message()));
 				} catch (IError ignored) {}
 				self.closeClient();
 				return true;
@@ -170,7 +159,7 @@ public class UiDriver {
 	public i64 serveLoop(i32 pollTimeoutMs = DRIVER_DEFAULT_POLL_TIMEOUT_MS) {
 		i32 waitMs = Math.clamp(pollTimeoutMs, i32(1), DRIVER_MAX_POLL_TIMEOUT_MS);
 		i64 handled = 0;
-		while (!self.closedFlag && !self.quitRequested) {
+		while (!self.isClosed && !self.quitRequested) {
 			if (self.pollOnce(waitMs)) {
 				handled += 1;
 			}

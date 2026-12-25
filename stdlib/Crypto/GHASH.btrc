@@ -1,11 +1,15 @@
-//! GHASH: the authenticator of GCM (NIST SP 800-38D), eight blocks at once, with integer multiplications and no table.
+//! GHASH: the authenticator of GCM (NIST SP 800-38D), eight blocks at once, with the processor's carry-less multiplication, or with
+//! integer multiplications. No table either way.
 //!
-//! A product of polynomials over bits is the product of integers without its carries. If only every fourth bit of both factors can be set,
+//! With carry-less multiplication the hash is computed as POLYVAL (RFC 8452, appendix A), whose bits are in the order of the processor's: a
+//! block's sixteen bytes are read in reverse, and `H` is multiplied by x once. The powers of `H` and the products are then divided by x^128,
+//! which takes two more multiplications for a whole group of blocks.
+//!
+//! Without it, a product of polynomials over bits is the product of integers without its carries. If only every fourth bit of both factors can be set,
 //! the carries of a column stay in the three columns between it and the next, so four times four such products, masked, give the result.
 //! This is the method of BearSSL's ghash_ctmul64. It takes the same time for every input on a processor whose 64-bit multiplication does,
 //! which is so on x86-64 and arm64.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.Errors;
 
@@ -15,13 +19,30 @@ const i64 GHASH_LANES = 8;
 const i64 GHASH_PARTS = 6;
 const i64 GHASH_POWER_WORDS = 24;
 const u64 GHASH_EVERY_FOURTH = 0x1111111111111111;
+/// The upper half of POLYVAL's polynomial x^128 + x^127 + x^126 + x^121 + 1 without its first bit, twice.
+const u32x4 GHASH_POLYNOMIAL = u32x4(0, 0xC2000000, 0, 0xC2000000);
 
 /// The powers `H` to `H^8` of a key's `H`, split for the multiplication.
 class GHASHKey {
+	/// Whether they are for the processor's carry-less multiplication. It depends on the processor, not on the key.
+	bool usesInstructions = false;
+	/// For the instruction: each power, and in the first two lanes of the second eight the sum of its halves.
+	u32x4[2 * GHASH_LANES] own = [u32x4(0); 2 * GHASH_LANES];
+	/// For the integer multiplications. Only one of the two has the key.
 	u64[GHASH_LANES * GHASH_POWER_WORDS] powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	GHASHKey(u64 high, u64 low) {
+		self.split(high, low, @hasInstructions(carryless));
+	}
+
+	/// Takes another `H`. A test chooses the way with `usesInstructions`; both give the same hashes.
+	void split(u64 high, u64 low, bool usesInstructions) {
+		self.wipe();
+		self.usesInstructions = usesInstructions;
+		if (usesInstructions) {
+			self.splitOwn(high, low);
+			return;
+		}
 		GHASH hash = GHASH();
 		u64 powerHigh = high;
 		u64 powerLow = low;
@@ -39,9 +60,27 @@ class GHASHKey {
 		}
 	}
 
+	@instructions(carryless) private void splitOwn(u64 high, u64 low) {
+		// Times x: what goes out at the top comes back as the rest of the polynomial.
+		u64 back = 0 - (high >> 63);
+		u32x4 first = GHASH.joined(((high << 1) | (low >> 63)) ^ (back & 0xC200000000000000), (low << 1) ^ (back & 1));
+		u32x4 power = first;
+		for (i64 lane = 0; lane < GHASH_LANES; lane += 1) {
+			if (lane > 0) {
+				power = GHASH.reduce(@carrylessMultiply(power, first), @carrylessMultiplyHigh(power, first), @carrylessMultiply(power ^ power.zwxy, first ^ first.zwxy));
+			}
+			self.own[lane] = power;
+			self.own[GHASH_LANES + lane] = power ^ power.zwxy;
+		}
+	}
+
+	@noThrow private void wipe() {
+		@wipe(self.own);
+		@wipe(self.powers);
+	}
+
 	~GHASHKey() {
-		self.powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		self.wipe();
 	}
 }
 
@@ -51,17 +90,15 @@ class GHASH {
 	private u64 low = 0;
 	/// Part `p` of the factor in lane `b` is `factors[p * 8 + b]`.
 	u64[GHASH_PARTS * GHASH_LANES] factors = [0; GHASH_PARTS * GHASH_LANES];
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	~GHASH() {
 		self.wipe();
 	}
 
 	@noThrow void wipe() {
-		self.high = 0;
-		self.low = 0;
-		self.factors = [0; GHASH_PARTS * GHASH_LANES];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.high);
+		@wipe(self.low);
+		@wipe(self.factors);
 	}
 
 	/// Starts a new hash.
@@ -146,8 +183,68 @@ class GHASH {
 		return (v3, v2);
 	}
 
+	/// Two words as one value, `low` in the first two lanes.
+	@inline static u32x4 joined(u64 high, u64 low) {
+		return u32x4(u32(low & 0xFFFFFFFF), u32(low >> 32), u32(high & 0xFFFFFFFF), u32(high >> 32));
+	}
+
+	/// The product of 256 bits whose parts are `low`, `high`, and `middle`, which has the two others in it, divided by x^128.
+	@compiledFor(carryless) @inline static u32x4 reduce(u32x4 low, u32x4 high, u32x4 middle) {
+		u32x4 between = middle ^ low ^ high;
+		u32x4 bottom = low ^ u32x4(0, 0, between.x, between.y);
+		u32x4 top = high ^ u32x4(between.z, between.w, 0, 0);
+		// Adding a multiple of the polynomial makes the lowest 64 bits zero, and then the next.
+		u32x4 once = bottom ^ @carrylessMultiply(bottom, GHASH_POLYNOMIAL).zwxy;
+		return top ^ once ^ @carrylessMultiplyHigh(once, GHASH_POLYNOMIAL);
+	}
+
+	/// Hashes the whole blocks of `data` with the processor's instruction. The products of eight blocks are added up before the sum is
+	/// divided, which costs as much as another block.
+	@instructions(carryless) private void updateOwn(GHASHKey key, MemoryRange<u8> data) {
+		MemoryRange<u32x4> blocks = data.viewAs<u32x4>();
+		u32x4 hash = GHASH.joined(self.high, self.low);
+		u32x4 low = u32x4(0);
+		u32x4 high = u32x4(0);
+		u32x4 middle = u32x4(0);
+		i64 left = Math.min(blocks.length, GHASH_LANES);
+		for (i64 at = 0; at < blocks.length; at += 1) {
+			left -= 1;
+			u32x4 read = blocks[at];
+			// What was hashed before goes into the first of the eight.
+			u32x4 block = u32x4(Bits.bswap32(read.w), Bits.bswap32(read.z), Bits.bswap32(read.y), Bits.bswap32(read.x)) ^ hash;
+			hash = u32x4(0);
+			u32x4 power = key.own[left & 7];
+			low = low ^ @carrylessMultiply(block, power);
+			high = high ^ @carrylessMultiplyHigh(block, power);
+			middle = middle ^ @carrylessMultiply(block ^ block.zwxy, key.own[GHASH_LANES + (left & 7)]);
+			if (left == 0) {
+				hash = GHASH.reduce(low, high, middle);
+				low = u32x4(0);
+				high = u32x4(0);
+				middle = u32x4(0);
+				left = Math.min(blocks.length - at - 1, GHASH_LANES);
+			}
+		}
+		self.keep(hash);
+	}
+
+	@instructions(carryless) private void updateBlockOwn(GHASHKey key, u64 high, u64 low) {
+		u32x4 block = GHASH.joined(self.high ^ high, self.low ^ low);
+		u32x4 power = key.own[0];
+		self.keep(GHASH.reduce(@carrylessMultiply(block, power), @carrylessMultiplyHigh(block, power), @carrylessMultiply(block ^ block.zwxy, key.own[GHASH_LANES])));
+	}
+
+	@inline private void keep(u32x4 value) {
+		self.low = u64(value.x) | (u64(value.y) << 32);
+		self.high = u64(value.z) | (u64(value.w) << 32);
+	}
+
 	/// Hashes one block, given as two words.
 	void updateBlock(GHASHKey key, u64 high, u64 low) {
+		if (key.usesInstructions) {
+			self.updateBlockOwn(key, high, low);
+			return;
+		}
 		self.setFactor(0, self.high ^ high, self.low ^ low);
 		var (nextHigh, nextLow) = self.multiply(key, 1);
 		self.high = nextHigh;
@@ -157,6 +254,10 @@ class GHASH {
 	/// Hashes `data`, with zeros up to the end of the last block.
 	void update(GHASHKey key, MemoryRange<u8> data) {
 		i64 pos = 0;
+		if (key.usesInstructions) {
+			self.updateOwn(key, data);
+			pos = data.length & ~15;
+		}
 		while (pos <= data.length - 16) {
 			// What was hashed before goes into the first block.
 			u64 high = self.high;

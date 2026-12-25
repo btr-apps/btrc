@@ -22,12 +22,12 @@ by the language's @synthesized(temporary) feature, and the body reads that varia
 
 import collections
 
-from . import types
+from . import layout, types
 from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
 from .loader import ACCESS, TYPE, VALUE, Language
-from .parser import CODE, LEAF, MANY, NODE, PARAMETER, ParseError, Parser, shape
+from .parser import CODE, LEAF, MANY, NODE, PARAMETER, ParseError, Parser, below, shape
 from .reader import Feature, LanguageError
 from .symbol_table import CheckError, Expansion, Local, Word
 
@@ -71,33 +71,25 @@ def prepare(language: Language) -> None:
                 feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
         check_uses(language, feature, where)
     for feature in shorthands:
-        feature.loops = any(loops(language, node, set()) for node in body_nodes(feature))
+        feature.loops = loops(language, feature, set())
     check_structural_cycles(language, [feature for feature in shorthands if feature.trees is not None])
 
 
 def check_structural_cycles(language: Language, structural: list[Feature]) -> None:
     """Rejects cycles across structural shorthands, which expand syntactically at parse time."""
-    by_name, done = {feature.name: feature for feature in structural}, set()
+    done = set()
 
-    def walk(nodes: list[list], stack: list[str]) -> None:
-        for node in nodes:
-            if node[0] == MANY:
-                walk(node[1], stack)
-            elif node[0] == NODE:
-                nxt = language.grammar.patterns[node[1]][0]
-                if nxt.trees is not None:
-                    if nxt.name in stack:
-                        f = by_name[stack[-1]]
-                        raise LanguageError(f"{f.where}: '{f.name}' is recursive: its body expands to '{nxt.name}'")
-                    if nxt.name not in done:
-                        walk(nxt.trees, [*stack, nxt.name])
-                        done.add(nxt.name)
-                walk(node[4], stack)
+    def walk(feature: Feature, stack: list[Feature]) -> None:
+        if feature in stack:
+            raise LanguageError(f"{stack[-1].where}: '{stack[-1].name}' is recursive: its body expands to "
+                                f"'{feature.name}'")
+        for used, *_ in used_in(language, feature) if feature not in done else ():  # it expands to the first overload
+            if used.trees is not None:
+                walk(used, [*stack, feature])
+        done.add(feature)
 
     for feature in structural:
-        if feature.name not in done:
-            walk(feature.trees, [feature.name])
-            done.add(feature.name)
+        walk(feature, [])
 
 
 def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict, first_error: ParseError,
@@ -179,20 +171,12 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
                                 f"parameter is @lvalue")
 
 
-def declared_fields(language: Language, nodes: list[list]) -> set[str]:
+def declared_fields(language: Language, trees: list[list]) -> set[str]:
     """Literal `@declares Field` names declared inside a structural shorthand's body."""
-    found: set[str] = set()
-    for node in nodes:
-        if node[0] == MANY:
-            found |= declared_fields(language, node[1])
-        elif node[0] == NODE:
-            feat = language.grammar.patterns[node[1]][0]
-            for i, child in zip(feat.order, node[4]):
-                if feat.parameters[i].has("declares") and feat.parameters[i].kind == "Field" and child[0] == LEAF:
-                    found.add(child[2])
-                elif child[0] in (NODE, MANY):
-                    found |= declared_fields(language, [child])
-    return found
+    nodes = [(language.grammar.patterns[node[1]][0], node[4])
+             for tree in trees for node in below(tree) if node[0] == NODE]
+    return {child[2] for feature, children in nodes for index, child in zip(feature.order, children) if child[0] == LEAF
+            and feature.parameters[index].has("declares") and feature.parameters[index].kind == "Field"}
 
 
 def body_nodes(feature: Feature) -> list[list]:
@@ -229,20 +213,19 @@ def uses(language: Language, node: list, several: bool, assigned: bool, guarded:
     return found
 
 
-def loops(language: Language, node: list, seen: set[str]) -> bool:
-    """Whether a body uses a core feature that has a loop, directly or through the bodies of the
+def used_in(language: Language, feature: Feature) -> list[list[Feature]]:
+    """The features that a shorthand's body can use: the overloads of each pattern in it."""
+    return [language.grammar.patterns[node[1]] for tree in body_nodes(feature) for node in below(tree)
+            if node[0] == NODE]
+
+
+def loops(language: Language, feature: Feature, seen: set[Feature]) -> bool:
+    """Whether a shorthand's body uses a core feature that has a loop, directly or through the bodies of the
     shorthands it uses."""
-    for each in node[1] if node[0] == MANY else node[4] if node[0] == NODE else []:
-        if loops(language, each, seen):
-            return True
-    for feature in language.grammar.patterns[node[1]] if node[0] == NODE else []:
-        if feature.tree is None and feature.steps is None and feature.loops:
-            return True
-        if (feature.tree is not None or feature.steps is not None) and feature.name not in seen:
-            seen.add(feature.name)
-            if any(loops(language, each, seen) for each in body_nodes(feature)):
-                return True
-    return False
+    seen.add(feature)
+    return any(each.loops if each.tree is None and each.steps is None
+               else each not in seen and loops(language, each, seen)
+               for overloads in used_in(language, feature) for each in overloads)
 
 
 def expand(checker: types.Checker, core: Core) -> Core:
@@ -258,9 +241,9 @@ def expand(checker: types.Checker, core: Core) -> Core:
     for index in core.feature.repeated:
         value = core.values[index]
         if core.feature.parameters[index].has("lvalue"):
-            if not repeatable(checker.types, checker.place(value)):
-                raise CheckError(value.word, "E0108", f"'{core.feature.label}' reads this more than once, so it must "
-                                                      f"be a variable or a field of one")
+            if not repeatable(checker.types, place := checker.place(value)):
+                layout.check_assignable(checker, core.feature, place)
+                core.values[index] = found_once(checker, place, temporaries)
         elif ((var := variable(value)) is None or checker.is_closure_mutated(var)) and not (
                 constant(value) and not (value.type and checker.narrowing(value))):  # only a variable is narrowed
             if value.type is None:
@@ -362,6 +345,23 @@ def constant(core: Core) -> bool:
                or (isinstance(v, Core) and constant(v))
                or (isinstance(v, list) and all(isinstance(e, Core) and constant(e) for e in v))
                for v in core.values)
+
+
+def found_once(checker: types.Checker, place: Core, temporaries: list) -> Core:
+    """A place that is read and written, with the object and the index that it takes to find it in variables."""
+    base, made = layout.projected(checker.types, place), Core(place.feature, [], place.word)
+    made.become(place)
+    made.values = [*place.values]
+    for index in place.feature.order:
+        value = place.values[index]
+        if value is base and base is not None:
+            made.values[index] = found_once(checker, value, temporaries)
+        elif isinstance(value, Core) and value.type and not constant(value) and (
+                (var := variable(value)) is None or checker.is_closure_mutated(var)):
+            local = Local(place.feature.parameters[index].name, value.type, False, True)
+            temporaries.append((local, value))
+            made.values[index] = checker.added(checker.language.reads, [local], value.word)
+    return made
 
 
 def repeatable(types, core: Core, root: bool = True) -> bool:

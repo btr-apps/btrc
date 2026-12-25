@@ -2,6 +2,7 @@
 
 @partial
 @separator("_q")
+@entries(gpuEntry)
 @binary(".", precedence = 1, family = "member")
 @binary("*", "/", "%", precedence = 3, family = "arithmetic")
 @binary("+", "-", precedence = 4, family = "arithmetic")
@@ -48,6 +49,7 @@ irreducible inlineMember;
 irreducible constant;
 @emit("", declarations = "#define {name} (({type})({value}))")
 irreducible constant;
+@emit("") irreducible typeAlias;
 @emit("{declaration}") irreducible alignDeclaration;
 @emit("{member}") irreducible publicMember;
 @emit("{member}") irreducible privateMember;
@@ -171,6 +173,7 @@ irreducible conditional;
 @emit("{a} + {b}") irreducible vec2Add;
 @emit("{a} + {b}") irreducible vec3Add;
 @emit("{a} + {b}") irreducible vec4Add;
+@emit("{a} ^ {b}") irreducible vec4Xor;
 @emit("{a} - {b}") irreducible vec2Sub;
 @emit("{a} - {b}") irreducible vec3Sub;
 @emit("{a} - {b}") irreducible vec4Sub;

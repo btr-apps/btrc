@@ -1,12 +1,13 @@
 //! VulkanResources: live Vulkan buffer, image, sampler and pipeline entries, how their memory is
 //! chosen and bound, and the queue that destroys them after the last submission that used them.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
+import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
@@ -33,6 +34,8 @@ class VkBufferEntry {
 	// Whether the CPU can read the memory at full speed.
 	bool cached;
 	VkSyncTrack sync;
+	// What the ranges over the memory hold, while there are any.
+	@weak OpenRanges? ranges = null;
 
 	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength) {
 		self.buffer = buffer;
@@ -42,6 +45,13 @@ class VkBufferEntry {
 		self.alignedByteLength = alignedByteLength;
 		self.cached = (place.flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
 		self.sync = VkSyncTrack(1);
+	}
+
+	/// The buffer's memory, for as long as somebody has the range.
+	MemoryRange<u8> bytes() {
+		OpenRanges owner = self.ranges || OpenRanges();
+		self.ranges = owner;
+		return self.mapped.asRange(owner).slice(self.place.offset, self.byteLength);
 	}
 
 	/// Copies `count` bytes of `src`, from `srcOffset` on, to `offset`.
@@ -67,7 +77,7 @@ class VkBufferEntry {
 }
 
 // The usages of a buffer that only the CPU writes, for the GPU to copy from.
-const u32 VK_UPLOAD_USAGES = GPU_BUFFER_USAGE_COPY_SRC | GPU_BUFFER_USAGE_MAP_WRITE;
+const u32 VK_UPLOAD_USAGES = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE;
 
 /// Creates a buffer that the CPU can reach. One that the CPU reads back lies in cached memory. Any other one lies in the
 /// GPU's memory, where the device has such, unless the GPU only copies from it: a card has little that the CPU can reach.
@@ -85,7 +95,7 @@ VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLen
 	try {
 		u32 host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 		u32 preferred = host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-		if ((usage & GPU_BUFFER_USAGE_MAP_READ) != 0) {
+		if ((usage & BUFFER_USAGE_MAP_READ) != 0) {
 			preferred = host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 		} else if ((usage & ~VK_UPLOAD_USAGES) == 0) {
 			preferred = host;
@@ -232,13 +242,13 @@ GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
 	vkGetPhysicalDeviceFormatProperties(physical, vkFormat, told);
 	u32 features = told.optimalTilingFeatures();
 	bool deep = isDepth(format);
-	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_SRC : 0;
-	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_DST : 0;
-	usages |= (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_SAMPLED : 0;
-	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_STORAGE : 0;
+	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? TEXTURE_USAGE_COPY_SRC : 0;
+	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? TEXTURE_USAGE_COPY_DST : 0;
+	usages |= (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? TEXTURE_USAGE_SAMPLED : 0;
+	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 ? TEXTURE_USAGE_STORAGE : 0;
 	u32 samples = 0;
 	if ((features & (deep ? VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) != 0) {
-		usages |= GPU_TEXTURE_USAGE_RENDER_TARGET;
+		usages |= TEXTURE_USAGE_RENDER_TARGET;
 		VkImageFormatProperties drawn = VkImageFormatProperties();
 		u32 attachment = deep ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, i32(toVkImageType(GpuTextureDimension.D2)), i32(VK_IMAGE_TILING_OPTIMAL), attachment, 0, drawn) == VK_SUCCESS) {
@@ -257,7 +267,7 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GpuTe
 	VkDevice dev = memory.device;
 	bool is3d = desc.dimension == GpuTextureDimension.D3;
 	u32 flags = desc.dimension == GpuTextureDimension.Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-	if (is3d && (desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+	if (is3d && (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 		flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
 	}
 	u32 usage = toVkImageUsage(desc.usage, desc.format, desc.sampleCount);
@@ -388,28 +398,28 @@ struct VkComputePipelineEntry {
 	}
 }
 
-/// The Vulkan objects of the open resources, by the slot of their IDs.
+/// The Vulkan objects of the open resources, by their handles.
 class VkObjects {
-	SlotList<GpuBuffer, VkBufferEntry> buffers;
-	SlotList<GpuTexture, VkTextureEntry> textures;
-	SlotList<GpuSampler, VkSampler> samplers;
-	SlotList<GpuRenderPipeline, VkRenderPipelineEntry> renderPipelines;
-	SlotList<GpuComputePipeline, VkComputePipelineEntry> computePipelines;
+	HandleMap<GpuBuffer, VkBufferEntry> buffers;
+	HandleMap<GpuTexture, VkTextureEntry> textures;
+	HandleMap<GpuSampler, VkSampler> samplers;
+	HandleMap<GpuRenderPipeline, VkRenderPipelineEntry> renderPipelines;
+	HandleMap<GpuComputePipeline, VkComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	SlotList<GpuTexture, VulkanSwapchainState> swapchains;
+	HandleMap<GpuTexture, VulkanSwapchainState> swapchains;
 	bool closed = false;
 
 	VkObjects() {
-		self.buffers = SlotList<GpuBuffer, VkBufferEntry>();
-		self.textures = SlotList<GpuTexture, VkTextureEntry>();
-		self.samplers = SlotList<GpuSampler, VkSampler>();
-		self.renderPipelines = SlotList<GpuRenderPipeline, VkRenderPipelineEntry>();
-		self.computePipelines = SlotList<GpuComputePipeline, VkComputePipelineEntry>();
-		self.swapchains = SlotList<GpuTexture, VulkanSwapchainState>();
+		self.buffers = HandleMap<GpuBuffer, VkBufferEntry>();
+		self.textures = HandleMap<GpuTexture, VkTextureEntry>();
+		self.samplers = HandleMap<GpuSampler, VkSampler>();
+		self.renderPipelines = HandleMap<GpuRenderPipeline, VkRenderPipelineEntry>();
+		self.computePipelines = HandleMap<GpuComputePipeline, VkComputePipelineEntry>();
+		self.swapchains = HandleMap<GpuTexture, VulkanSwapchainState>();
 	}
 
 	VkBufferEntry buffer(Handle<GpuBuffer> id) {
-		VkBufferEntry? entry = self.buffers.at(id);
+		VkBufferEntry? entry = self.buffers[id];
 		if (entry == null) {
 			throw StateError("the buffer is closed");
 		}
@@ -417,7 +427,7 @@ class VkObjects {
 	}
 
 	VkTextureEntry texture(Handle<GpuTexture> id) {
-		VkTextureEntry? entry = self.textures.at(id);
+		VkTextureEntry? entry = self.textures[id];
 		if (entry == null) {
 			throw StateError("the texture is closed");
 		}
@@ -427,27 +437,32 @@ class VkObjects {
 	/// Destroys everything. The device must be idle.
 	void destroyAll(VkMemory memory) {
 		VkDevice dev = memory.device;
-		for p in self.renderPipelines.items {
+		for (i64 slot = 0; slot < self.renderPipelines.slotCount; slot += 1) {
+			VkRenderPipelineEntry? p = self.renderPipelines.valueAt(slot);
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline, null);
 			}
 		}
-		for p in self.computePipelines.items {
+		for (i64 slot = 0; slot < self.computePipelines.slotCount; slot += 1) {
+			VkComputePipelineEntry? p = self.computePipelines.valueAt(slot);
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline, null);
 			}
 		}
-		for s in self.samplers.items {
+		for (i64 slot = 0; slot < self.samplers.slotCount; slot += 1) {
+			VkSampler? s = self.samplers.valueAt(slot);
 			if (s != null) {
 				vkDestroySampler(dev, s, null);
 			}
 		}
-		for t in self.textures.items {
+		for (i64 slot = 0; slot < self.textures.slotCount; slot += 1) {
+			VkTextureEntry? t = self.textures.valueAt(slot);
 			if (t != null) {
 				VkRetired.ofTexture(0, t).destroy(memory);
 			}
 		}
-		for b in self.buffers.items {
+		for (i64 slot = 0; slot < self.buffers.slotCount; slot += 1) {
+			VkBufferEntry? b = self.buffers.valueAt(slot);
 			if (b != null) {
 				VkRetired.ofBuffer(0, b).destroy(memory);
 			}
@@ -460,9 +475,10 @@ class VkObjects {
 	}
 }
 
-/// Handles of one closed resource, destroyed once submission `serial` has finished.
+/// Handles of one closed resource, destroyed once submission `serial` has finished and no range over it is open.
 struct VkRetired {
 	i64 serial;
+	@weak OpenRanges? ranges = null;
 	VkBuffer? buffer = null;
 	VkImage? image = null;
 	VkPlace? place = null;
@@ -473,6 +489,11 @@ struct VkRetired {
 
 	VkRetired(i64 serial) {
 		self.serial = serial;
+	}
+
+	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
+	bool isMapped() {
+		return self.ranges != null;
 	}
 
 	void destroy(VkMemory memory) {
@@ -507,7 +528,14 @@ struct VkRetired {
 		}
 		// The place comes last: the next resource can get it at once.
 		VkPlace? at = self.place;
-		if (at != null) {
+		if (at == null) {
+			return;
+		}
+		OpenRanges? open = self.ranges;
+		if (open != null) {
+			// Only a backend that closes comes here with an open range.
+			memory.leaveTo(open, at);
+		} else {
 			memory.free(at);
 		}
 	}
@@ -516,6 +544,7 @@ struct VkRetired {
 		VkRetired r = VkRetired(serial);
 		r.buffer = entry.buffer;
 		r.place = entry.place;
+		r.ranges = entry.ranges;
 		return r;
 	}
 
@@ -541,31 +570,46 @@ struct VkRetired {
 	}
 }
 
-/// Closed resources that submissions may still use, oldest first.
+/// Closed resources that submissions or open ranges may still use, oldest first.
 class VkRetireQueue {
 	Vector<VkRetired> waiting;
+	// Whether the GPU is done with one of them, but a range over it was open.
+	bool waitsForRange = false;
 
 	VkRetireQueue() {
 		self.waiting = Vector<VkRetired>();
 	}
 
-	/// Destroys `item` now if its last submission has finished, and otherwise after it has.
+	/// Destroys `item` now if its last submission has finished and no range over it is open, and otherwise later.
 	void retire(VkMemory memory, VkRetired item, i64 finishedSerial) {
-		if (item.serial <= finishedSerial) {
+		bool isMapped = item.isMapped();
+		if (item.serial <= finishedSerial && !isMapped) {
 			item.destroy(memory);
 			return;
 		}
+		self.waitsForRange = self.waitsForRange || isMapped;
 		self.waiting.push(item);
 	}
 
-	/// Destroys everything whose last submission is `finishedSerial` or earlier.
+	/// Destroys everything, because the backend closes. The device must be idle.
+	void destroyAll(VkMemory memory) {
+		for item in self.waiting {
+			item.destroy(memory);
+		}
+		self.waiting.clear();
+	}
+
+	/// Destroys everything whose last submission is `finishedSerial` or earlier, and over which no range is open.
 	void collect(VkMemory memory, i64 finishedSerial) {
 		i64 kept = 0;
+		self.waitsForRange = false;
 		for (i64 i = 0; i < self.waiting.length; i += 1) {
 			VkRetired item = self.waiting[i];
-			if (item.serial <= finishedSerial) {
+			bool isMapped = item.isMapped();
+			if (item.serial <= finishedSerial && !isMapped) {
 				item.destroy(memory);
 			} else {
+				self.waitsForRange = self.waitsForRange || isMapped;
 				self.waiting[kept] = item;
 				kept += 1;
 			}

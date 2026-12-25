@@ -15,7 +15,7 @@ from .intervals import (
     against, among, assigned_locals, const_range, eval_iv, expr_key, forget, form, getter_key, guards, not_eq,
     refine, rooted, settled, type_iv, unwrap_expr,
 )
-from .loader import VALUE, split
+from .loader import VALUE
 from .loop_ends import MOST
 from .releases import called, runs_functions
 from .rules import returns, within
@@ -93,8 +93,7 @@ def ran(node: Core, cur: Env, checker) -> None:
         forget(cur, None if other else assigned_fields(checker.types, node))
     for p_i, v_i in node.feature.assigns:
         place, rhs = node.values[p_i], node.values[v_i] if v_i is not None else None
-        loc = place if isinstance(place, Local) else (
-            variable(place, True) or layout.root_value_local(checker.types, place))
+        loc = layout.root(checker.types, place)
         view = settled(cur, node.values, checker)
         key, concrete = expr_key(place, checker), None
         if not view.settled and isinstance(key, tuple) and isinstance(key[1], tuple):
@@ -173,8 +172,6 @@ def check(checker, declaration: Core) -> None:
     """Validates `@range`/`@proven`, proves bounds and divisors, and rewrites proven calls."""
     fn_node = within(declaration, lambda p: p.has("body"))
     own, native = checker.table.own, checker.table.native
-    # The type whose fixed fields this can assign.
-    checker.types.starting = split(checker.table.owner)[0] if own.get("constructor") else ""
     env = seed_env(checker, declaration, fn_node)
     res_rng, language = own.get("result_range"), checker.language
     break_envs: list[list[Env] | None] = []
@@ -227,8 +224,7 @@ def check(checker, declaration: Core) -> None:
         elif (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
             fn = devirtualize_inline(node, fn_idx, fn, recv, cur, checker)
-            ml = recv if isinstance(recv, Local) else layout.root_value_local(checker.types, recv)
-            if fn.get("mutating") and ml is not None:
+            if fn.get("mutating") and (ml := layout.root(checker.types, recv)) is not None:
                 cur.drop(rooted(ml))
             view = settled(cur, node.values, checker)
             for r_idx, lo, hi in fn.get("param_ranges", ()):

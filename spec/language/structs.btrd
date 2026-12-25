@@ -4,12 +4,14 @@
 /// A value struct: stored inline by value with deterministic field order, zero heap allocation for
 /// plain structs, and automatic per-field reference counting when any field is reference counted.
 ///
-///     public struct Rect implements IFormattable {
-///         public f64 x = 0.0;
-///         public f64 y = 0.0;
-///         public f64 width = 0.0;
-///         public f64 height = 0.0;
-///     }
+/// ```btrc
+/// public struct Rect {
+/// 	public f64 x = 0.0;
+/// 	public f64 y = 0.0;
+/// 	public f64 width = 0.0;
+/// 	public f64 height = 0.0;
+/// }
+/// ```
 ///
 /// Two values of a struct can be compared, and one can be a key of a map, if each field's type has an `==`: they are
 /// equal when every field is. A struct can define its own `==` instead. To be a key it then implements `IHashable` too,
@@ -51,14 +53,22 @@ Declaration alignDeclaration(Number<i64> alignment, Declaration declaration);
 /// with nothing between them, and the lowest byte of a number first. A field is a number, an array of them, or another
 /// struct with a layout, which has its own byte order. The record is named once, and both read and written with it:
 ///
-///     @layout(little)
-///     public struct ZipEnd {
-///         public u32 signature = 0x06054B50;
-///         public u16 disk = 0;
-///         public u16 entries = 0;
-///     }
+/// ```btrc
+/// import Library.Core.Collections.Array;
 ///
-///     ZipEnd end = bytes.read<ZipEnd>(at);
+/// @layout(little)
+/// public struct ZipEnd {
+/// 	public u32 signature = 0x06054B50;
+/// 	public u16 disk = 0;
+/// 	public u16 entries = 0;
+/// }
+///
+/// void main() {
+/// 	MemoryRange<u8> bytes = Array<u8>(8, 0).memoryRange();
+/// 	bytes.write(0, ZipEnd(entries = 3));
+/// 	Console.print(bytes.read<ZipEnd>(0).entries); // => 3
+/// }
+/// ```
 ///
 /// In memory it is like any other struct, so its fields are read and changed at full speed.
 @irreducible("@layout(little) declaration") @contextual("little")
@@ -92,12 +102,20 @@ Member staticField<T : staticInit>(Type<T> type, @declares Variable<T> name, T v
 
 /// A static field that is made when the program first uses it, for a type whose values are no data:
 ///
-///     private static Map<string, string> byExtension = {"html": "text/html", "css": "text/css"};
+/// ```btrc
+/// class MediaTypes {
+/// 	private static Map<string, string> byExtension = {"html": "text/html", "css": "text/css"};
+/// 	public static string of(string extension) { return MediaTypes.byExtension[extension] || "text/plain"; }
+/// }
+///
+/// void main() { Console.print(MediaTypes.of("css")); } // => text/css
+/// ```
 ///
 /// Nothing runs at the start of the program, so no field waits for a module that is loaded later. Of two threads that come at
 /// once, one makes the value and the other waits for it. Where making it throws an error, the read does, and the next read
-/// tries again. Every thread can have the value from then on, so nothing can change
-/// it: it can be read, but not assigned, stored in an object or returned. A field that needs its own value ends the program.
+/// tries again. Every thread can have the value from then on, so nothing can change it: it can be read, but not assigned,
+/// stored in an object or returned. A field whose value needs the field itself, or another one that needs it, is an error.
+/// Where only a method that replaces another one shows that, the program ends with a message.
 ///
 /// The first use allocates and can wait, so `@realtime` code can't read such a field. A constant array and a search in it do
 /// the same with no memory and no wait: `const Kind[2] KINDS = [Kind("html", "text/html"), Kind("css", "text/css")];`.
@@ -233,6 +251,25 @@ MemoryRange<T> memoryRangeOfValue<T, N : Number>(FixedArray<T, N> array);
 /// The address of a fixed array's first element.
 @native @irreducible("@arrayStart(array)")
 Address<T> arrayStart<T, N : Number>(@lvalue FixedArray<T, N> array);
+
+/// Fills a variable or a field with zeros: a key or another secret, such as an array in an object. No C compiler leaves it
+/// out, also where nothing reads the memory again. It allocates nothing and raises nothing, so a destructor can use it:
+///
+/// ```btrc
+/// class Cipher {
+/// 	u8[32] state = [1; 32];
+/// 	public Cipher() {}
+/// 	~Cipher() { @wipe(self.state); }
+/// }
+/// ```
+///
+/// `MemoryRange.wipe()` does it for memory that has a range.
+@irreducible("@wipe(place)")
+void wipe<T : bitwise>(@lvalue T place);
+
+/// The same for `length` bytes at an address.
+@native @irreducible("@wipeBytes(start, length)")
+void wipeBytes(Address<u8> start, i64 length);
 
 /// What keeps an array for its ranges, supplied by the prelude.
 @prelude(Library.Core.MemoryRange.ArrayPin)

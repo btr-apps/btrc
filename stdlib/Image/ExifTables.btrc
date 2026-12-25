@@ -77,7 +77,7 @@ const ExifTagFacts[42] EXIF_TAGS = [
 }
 
 /// The directory that `tag` belongs to.
-@realtime public ExifDirectory exifTagDirectory(ExifTag tag) {
+@realtime ExifDirectory exifTagDirectory(ExifTag tag) {
 	return exifTagFacts(tag).directory;
 }
 
@@ -185,13 +185,6 @@ const ExifTagFacts[42] EXIF_TAGS = [
 		case ExifTag.LensModel:
 			return "LensModel";
 	}
-}
-
-const ExifFieldType[12] EXIF_FIELD_TYPES = [ExifFieldType.Byte, ExifFieldType.ASCII, ExifFieldType.Short, ExifFieldType.Long, ExifFieldType.Rational, ExifFieldType.SByte, ExifFieldType.Undefined, ExifFieldType.SShort, ExifFieldType.SLong, ExifFieldType.SRational, ExifFieldType.Float, ExifFieldType.Double];
-
-/// The type with the number `typeCode`, or `null` for one that btrc doesn't know.
-@inline @realtime public ExifFieldType? exifFieldTypeFromCode(u16 typeCode) {
-	return typeCode >= 1 && typeCode <= 12 ? EXIF_FIELD_TYPES[i64(typeCode) - 1] : null;
 }
 
 /// The bytes that one number of each type has, in the order of the types. A RATIONAL is two of 4 bytes.

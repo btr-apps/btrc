@@ -1,8 +1,13 @@
-//! Commands: what a command encoder records, and the pass that each command belongs in.
+//! Commands: what a command encoder records, and the list that it records into.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+
+const i64 INITIAL_PUSH_BYTES = 4096;
 
 /// The part of a scissor rectangle that lies in a render pass. The device's own call takes nothing beyond the pass.
 struct PassClip {
@@ -23,8 +28,8 @@ struct PassClip {
 
 /// One recorded command of a command buffer.
 public enum GpuCommand {
-	/// Starts drawing into the first mip level of a texture.
-	BeginRenderPass(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 clearR, f32 clearG, f32 clearB, f32 clearA),
+	/// Starts the render pass that the command buffer has at `index` in its list.
+	BeginRenderPass(i32 index),
 	/// Ends the render pass.
 	EndRenderPass,
 	/// Starts a compute pass.
@@ -35,6 +40,14 @@ public enum GpuCommand {
 	SetRenderPipeline(Handle<GpuRenderPipeline> pipelineId),
 	/// Dispatches with this pipeline from here on.
 	SetComputePipeline(Handle<GpuComputePipeline> pipelineId),
+	/// Gives the shaders of `stages` this buffer at `slot`, from `offset` on.
+	BindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset, u32 stages),
+	/// Gives the shaders of `stages` this texture at `slot`.
+	BindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages),
+	/// Gives the shaders of `stages` this sampler at `slot`.
+	BindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages),
+	/// Gives the shaders of `stages` the bytes that the command buffer has at `index` in its list.
+	SetPushConstants(i32 slot, u32 stages, i32 index),
 	/// Reads the vertices of `slot` from `offset` in this buffer.
 	SetVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset),
 	/// Reads the indexes from `offset` in this buffer, of 32 or 16 bits.
@@ -43,6 +56,12 @@ public enum GpuCommand {
 	SetViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth),
 	/// Leaves out what is outside of this rectangle. It can reach beyond the render pass.
 	SetScissor(i32 x, i32 y, i32 width, i32 height),
+	/// The color of `GpuBlendFactor.ConstantColor`.
+	SetBlendColor(f32x4 color),
+	/// What the stencil test compares with, for triangles seen from the front and from the back.
+	SetStencilReference(u32 frontRef, u32 backRef),
+	/// Moves the depths of what is drawn, by a constant and by the slope of the triangle.
+	SetDepthBias(DepthBias bias),
 	/// Draws vertices in their order.
 	Draw(i32 vertexCount, i32 instanceCount, i32 firstVertex, i32 firstInstance),
 	/// Draws the vertices that the index buffer names, each number plus `baseVertex`.
@@ -51,140 +70,145 @@ public enum GpuCommand {
 	Dispatch(i32 groupsX, i32 groupsY, i32 groupsZ),
 	/// Copies bytes.
 	CopyBufferToBuffer(Handle<GpuBuffer> srcBufferId, i64 srcOffset, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 byteCount),
-	/// Copies rows of pixels into the first layer of a mip level.
-	CopyBufferToTexture(Handle<GpuBuffer> srcBufferId, i64 srcOffset, i64 srcRowPitch, Handle<GpuTexture> dstTextureId, i32 mipLevel, i32 dstX, i32 dstY, i32 width, i32 height),
-	/// Copies rows of pixels out of the first layer of a mip level.
-	CopyTextureToBuffer(Handle<GpuTexture> srcTextureId, i32 mipLevel, i32 srcX, i32 srcY, i32 width, i32 height, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 dstRowPitch),
+	/// Copies rows of pixels into a texture.
+	CopyBufferToTexture(BufferRows source, TextureRegion target),
+	/// Copies rows of pixels out of a texture.
+	CopyTextureToBuffer(TextureRegion source, BufferRows target),
+	/// Copies pixels from one texture to another. The regions have the same size.
+	CopyTextureToTexture(TextureRegion source, TextureRegion target),
+	/// Makes the smaller mip levels of a texture from its first.
+	GenerateMipmaps(Handle<GpuTexture> textureId),
 	/// Says that a texture is used for something else from here on.
 	TextureBarrier(Handle<GpuTexture> textureId, GpuResourceState beforeState, GpuResourceState afterState),
 	/// Says that a buffer is used for something else from here on.
 	BufferBarrier(Handle<GpuBuffer> bufferId, GpuResourceState beforeState, GpuResourceState afterState),
-	/// Gives the shaders of `stages` this texture at `slot`.
-	BindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages),
-	/// Gives the shaders of `stages` this sampler at `slot`.
-	BindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages),
-	/// Starts drawing into a texture with a depth texture.
-	BeginRenderPassWithDepth(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 clearR, f32 clearG, f32 clearB, f32 clearA, Handle<GpuTexture> depthTargetId, GpuLoadOp depthLoadOp, GpuStoreOp depthStoreOp, f32 clearDepth),
-	/// Starts the pass that the command buffer has at `passDescIndex` in its list of descriptions.
-	BeginRenderPassDesc(i32 passDescIndex),
-	/// Gives the shaders of `stages` this buffer at `slot`, from `offset` on.
-	BindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset, u32 stages),
-	/// Gives the shaders of `stages` the bytes that the command buffer has at `dataIndex`.
-	SetPushConstants(i32 slot, u32 stages, i32 dataIndex),
-	/// The color of `GpuBlendFactor.ConstantColor`.
-	SetBlendColor(f32 r, f32 g, f32 b, f32 a),
-	/// What the stencil test compares with, for triangles seen from the front and from the back.
-	SetStencilReference(u32 frontRef, u32 backRef),
-	/// Moves the depths of what is drawn, by a constant and by the slope of the triangle.
-	SetDepthBias(f32 bias, f32 slopeScale, f32 clamp),
-	/// Copies rows of pixels into one layer of a mip level.
-	CopyBufferToTextureLayer(Handle<GpuBuffer> srcBufferId, i64 srcOffset, i64 srcRowPitch, Handle<GpuTexture> dstTextureId, i32 mipLevel, i32 arrayLayer, i32 dstX, i32 dstY, i32 width, i32 height),
-	/// Copies rows of pixels out of one layer of a mip level.
-	CopyTextureToBufferLayer(Handle<GpuTexture> srcTextureId, i32 mipLevel, i32 arrayLayer, i32 srcX, i32 srcY, i32 width, i32 height, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 dstRowPitch),
-	/// Copies a rectangle from one texture to another.
-	CopyTextureToTexture(Handle<GpuTexture> srcTextureId, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, Handle<GpuTexture> dstTextureId, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height),
-	/// Makes the smaller mip levels of a texture from its first.
-	GenerateMipmaps(Handle<GpuTexture> textureId),
 }
 
-/// Where a command may stand.
-enum CommandPlace : u8 { OutsidePasses, RenderPass, ComputePass, EitherPass }
-
-/// The number of a command, its name in error messages, and where it may stand.
-struct CommandFacts {
-	u8 opcode;
-	string name;
-	CommandPlace place;
-}
-
-@inline @realtime CommandFacts commandFacts(GpuCommand cmd) {
+/// The function of `GpuCommandEncoder` that records `cmd`, for errors.
+@noThrow string commandName(GpuCommand cmd) {
 	switch (cmd) {
-		case GpuCommand.BeginRenderPass(_, _, _, _, _, _, _):
-			return CommandFacts(1, "BEGIN_RENDER_PASS", CommandPlace.OutsidePasses);
+		case GpuCommand.BeginRenderPass(_):
+			return "beginRenderPass";
 		case GpuCommand.EndRenderPass:
-			return CommandFacts(2, "END_RENDER_PASS", CommandPlace.RenderPass);
+			return "endRenderPass";
 		case GpuCommand.BeginComputePass:
-			return CommandFacts(3, "BEGIN_COMPUTE_PASS", CommandPlace.OutsidePasses);
+			return "beginComputePass";
 		case GpuCommand.EndComputePass:
-			return CommandFacts(4, "END_COMPUTE_PASS", CommandPlace.ComputePass);
+			return "endComputePass";
 		case GpuCommand.SetRenderPipeline(_):
-			return CommandFacts(5, "SET_RENDER_PIPELINE", CommandPlace.RenderPass);
+			return "setRenderPipeline";
 		case GpuCommand.SetComputePipeline(_):
-			return CommandFacts(6, "SET_COMPUTE_PIPELINE", CommandPlace.ComputePass);
-		case GpuCommand.SetVertexBuffer(_, _, _):
-			return CommandFacts(8, "SET_VERTEX_BUFFER", CommandPlace.RenderPass);
-		case GpuCommand.SetIndexBuffer(_, _, _):
-			return CommandFacts(9, "SET_INDEX_BUFFER", CommandPlace.RenderPass);
-		case GpuCommand.SetViewport(_, _, _, _, _, _):
-			return CommandFacts(10, "SET_VIEWPORT", CommandPlace.RenderPass);
-		case GpuCommand.SetScissor(_, _, _, _):
-			return CommandFacts(11, "SET_SCISSOR", CommandPlace.RenderPass);
-		case GpuCommand.Draw(_, _, _, _):
-			return CommandFacts(12, "DRAW", CommandPlace.RenderPass);
-		case GpuCommand.DrawIndexed(_, _, _, _, _):
-			return CommandFacts(13, "DRAW_INDEXED", CommandPlace.RenderPass);
-		case GpuCommand.Dispatch(_, _, _):
-			return CommandFacts(14, "DISPATCH", CommandPlace.ComputePass);
-		case GpuCommand.CopyBufferToBuffer(_, _, _, _, _):
-			return CommandFacts(15, "COPY_BUFFER_TO_BUFFER", CommandPlace.OutsidePasses);
-		case GpuCommand.CopyBufferToTexture(_, _, _, _, _, _, _, _, _):
-			return CommandFacts(16, "COPY_BUFFER_TO_TEXTURE", CommandPlace.OutsidePasses);
-		case GpuCommand.CopyTextureToBuffer(_, _, _, _, _, _, _, _, _):
-			return CommandFacts(17, "COPY_TEXTURE_TO_BUFFER", CommandPlace.OutsidePasses);
-		case GpuCommand.TextureBarrier(_, _, _):
-			return CommandFacts(18, "TEXTURE_BARRIER", CommandPlace.OutsidePasses);
-		case GpuCommand.BufferBarrier(_, _, _):
-			return CommandFacts(19, "BUFFER_BARRIER", CommandPlace.OutsidePasses);
-		case GpuCommand.BindTexture(_, _, _):
-			return CommandFacts(20, "BIND_TEXTURE", CommandPlace.EitherPass);
-		case GpuCommand.BindSampler(_, _, _):
-			return CommandFacts(21, "BIND_SAMPLER", CommandPlace.EitherPass);
-		case GpuCommand.BeginRenderPassWithDepth(_, _, _, _, _, _, _, _, _, _, _):
-			return CommandFacts(22, "BEGIN_RENDER_PASS_WITH_DEPTH", CommandPlace.OutsidePasses);
-		case GpuCommand.BeginRenderPassDesc(_):
-			return CommandFacts(23, "BEGIN_RENDER_PASS_DESC", CommandPlace.OutsidePasses);
+			return "setComputePipeline";
 		case GpuCommand.BindBuffer(_, _, _, _):
-			return CommandFacts(24, "BIND_BUFFER", CommandPlace.EitherPass);
+			return "bindBuffer";
+		case GpuCommand.BindTexture(_, _, _):
+			return "bindTexture";
+		case GpuCommand.BindSampler(_, _, _):
+			return "bindSampler";
 		case GpuCommand.SetPushConstants(_, _, _):
-			return CommandFacts(25, "SET_PUSH_CONSTANTS", CommandPlace.EitherPass);
-		case GpuCommand.SetBlendColor(_, _, _, _):
-			return CommandFacts(26, "SET_BLEND_COLOR", CommandPlace.RenderPass);
+			return "setPushConstants";
+		case GpuCommand.SetVertexBuffer(_, _, _):
+			return "setVertexBuffer";
+		case GpuCommand.SetIndexBuffer(_, _, _):
+			return "setIndexBuffer";
+		case GpuCommand.SetViewport(_, _, _, _, _, _):
+			return "setViewport";
+		case GpuCommand.SetScissor(_, _, _, _):
+			return "setScissor";
+		case GpuCommand.SetBlendColor(_):
+			return "setBlendColor";
 		case GpuCommand.SetStencilReference(_, _):
-			return CommandFacts(27, "SET_STENCIL_REFERENCE", CommandPlace.RenderPass);
-		case GpuCommand.SetDepthBias(_, _, _):
-			return CommandFacts(28, "SET_DEPTH_BIAS", CommandPlace.RenderPass);
-		case GpuCommand.CopyBufferToTextureLayer(_, _, _, _, _, _, _, _, _, _):
-			return CommandFacts(29, "COPY_BUFFER_TO_TEXTURE_LAYER", CommandPlace.OutsidePasses);
-		case GpuCommand.CopyTextureToBufferLayer(_, _, _, _, _, _, _, _, _, _):
-			return CommandFacts(30, "COPY_TEXTURE_TO_BUFFER_LAYER", CommandPlace.OutsidePasses);
-		case GpuCommand.CopyTextureToTexture(_, _, _, _, _, _, _, _, _, _, _, _):
-			return CommandFacts(31, "COPY_TEXTURE_TO_TEXTURE", CommandPlace.OutsidePasses);
+			return "setStencilReference";
+		case GpuCommand.SetDepthBias(_):
+			return "setDepthBias";
+		case GpuCommand.Draw(_, _, _, _):
+			return "draw";
+		case GpuCommand.DrawIndexed(_, _, _, _, _):
+			return "drawIndexed";
+		case GpuCommand.Dispatch(_, _, _):
+			return "dispatch";
+		case GpuCommand.CopyBufferToBuffer(_, _, _, _, _):
+			return "copyBufferToBuffer";
+		case GpuCommand.CopyBufferToTexture(_, _):
+			return "copyBufferToTexture";
+		case GpuCommand.CopyTextureToBuffer(_, _):
+			return "copyTextureToBuffer";
+		case GpuCommand.CopyTextureToTexture(_, _):
+			return "copyTextureToTexture";
 		case GpuCommand.GenerateMipmaps(_):
-			return CommandFacts(32, "GENERATE_MIPMAPS", CommandPlace.OutsidePasses);
+			return "generateMipmaps";
+		case GpuCommand.TextureBarrier(_, _, _):
+			return "textureBarrier";
+		case GpuCommand.BufferBarrier(_, _, _):
+			return "bufferBarrier";
 	}
 }
 
-/// Whether `cmd` may only stand in a render pass.
-@inline @realtime public bool requiresRenderPass(GpuCommand cmd) {
-	return commandFacts(cmd).place == CommandPlace.RenderPass;
+/// The push constants of one command: `length` bytes at `offset` in the memory that its list has for all of them.
+struct PushPayload {
+	MemoryRange<u8> bytes;
+	i64 offset;
+	i64 length;
 }
 
-/// Whether `cmd` may only stand in a compute pass.
-@inline @realtime public bool requiresComputePass(GpuCommand cmd) {
-	return commandFacts(cmd).place == CommandPlace.ComputePass;
+/// Where the push constants of one command are.
+struct PushPlace {
+	i64 offset;
+	i64 length;
 }
 
-/// Whether `cmd` may only stand outside of passes.
-@inline @realtime public bool allowedOutsidePass(GpuCommand cmd) {
-	return commandFacts(cmd).place == CommandPlace.OutsidePasses;
-}
+/// What an encoder records and a command buffer keeps: commands in their order, with the render passes and the push
+/// constants that they name by number. Recording again into a list that had as much before allocates nothing.
+class CommandList {
+	Vector<GpuCommand> commands;
+	// The passes up to `passCount`. Those behind it are from earlier frames, whose lists of colors are used again.
+	Vector<RenderPassDesc> passes;
+	i64 passCount = 0;
+	MemoryRange<u8> pushBytes;
+	i64 pushUsed = 0;
+	Vector<PushPlace> pushes;
+	GpuCounts counts;
 
-/// The number of `cmd`, which stays the same when commands are added.
-@inline @realtime public u8 commandOpcode(GpuCommand cmd) {
-	return commandFacts(cmd).opcode;
-}
+	CommandList() {
+		self.commands = Vector<GpuCommand>();
+		self.passes = Vector<RenderPassDesc>();
+		self.pushBytes = MemoryRange.allocate<u8>(INITIAL_PUSH_BYTES);
+		self.pushes = Vector<PushPlace>();
+		self.counts = GpuCounts();
+	}
 
-/// The name of `cmd` in error messages.
-@inline @noThrow public string commandName(GpuCommand cmd) {
-	return commandFacts(cmd).name;
+	void clear() {
+		self.commands.clear();
+		self.passCount = 0;
+		self.pushUsed = 0;
+		self.pushes.clear();
+		self.counts = GpuCounts();
+	}
+
+	/// Adds a render pass with this depth attachment, and returns its list of colors, which is empty.
+	Vector<ColorAttachmentDesc> addPass(DepthStencilAttachmentDesc? depth) {
+		i64 at = self.passCount;
+		if (at == self.passes.length) {
+			self.passes.push(RenderPassDesc(Vector<ColorAttachmentDesc>()));
+		}
+		Vector<ColorAttachmentDesc> colors = self.passes[at].colorAttachments;
+		colors.clear();
+		self.passes[at] = RenderPassDesc(colors, depth);
+		self.passCount = at + 1;
+		return colors;
+	}
+
+	/// Copies `bytes`, and returns the number that a command names them by.
+	i32 addPush(MemoryRange<u8> bytes) {
+		i64 need = self.pushUsed + bytes.length;
+		if (need > self.pushBytes.length) {
+			MemoryRange<u8> grown = MemoryRange.allocate<u8>(Math.max(need, self.pushBytes.length * 2));
+			grown.copyRange(0, self.pushBytes, 0, self.pushUsed);
+			self.pushBytes = grown;
+		}
+		self.pushBytes.copyRange(self.pushUsed, bytes, 0, bytes.length);
+		self.pushes.push(PushPlace(self.pushUsed, bytes.length));
+		self.pushUsed = need;
+		return i32(self.pushes.length - 1);
+	}
 }

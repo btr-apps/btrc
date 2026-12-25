@@ -16,43 +16,29 @@ import Library.Geometry.{Bounds, Camera2D, Vectors};
 /// Width and height of one square `TileChunk` in tiles (`16`).
 public const i32 TILE_CHUNK_SIZE = 16;
 
-/// Total cells per `TileChunk` (`16 * 16 = 256`).
-public const i32 TILE_CHUNK_AREA = 256;
+// A tile's place shifted by this is that of its chunk, and the bits below it are the place in there.
+const i32 TILE_CHUNK_SHIFT = 4;
+const i32 TILE_CHUNK_MASK = 15;
 
 /// Optional conventional tile bitmask bit for solid collision cells (`bit 0`).
-public const u32 TILE_MASK_SOLID = 1;
+public const u16 TILE_MASK_SOLID = 1;
 
 /// Optional conventional tile bitmask bit for one-way platform cells (`bit 1`).
-public const u32 TILE_MASK_ONE_WAY = 2;
+public const u16 TILE_MASK_ONE_WAY = 2;
 
 /// Optional conventional tile bitmask bit for animated cells (`bit 2`).
-public const u32 TILE_MASK_ANIMATED = 4;
+public const u16 TILE_MASK_ANIMATED = 4;
 
 const f32 SWEEP_SKIN = 0.0005;
 const i64 MAX_TILE_HASH_BUCKETS = 1073741824;
 const i64 MAX_TILE_CHUNKS = 536870912; // MAX_TILE_HASH_BUCKETS / 2 (load factor <= 0.5)
 
-/// Packs a 16-bit `tileId` and 16-bit `flags` bitmask into one `u32` chunk cell.
-@inline @realtime public u32 packTileCell(u16 tileId, u32 flags) {
-	return u32(tileId) | ((flags & 0xFFFF) << 16);
-}
+/// What is in a place of the plane: a tile's number, or 0 for none, and 16 bits for the program's own use.
+public struct TileCell {
+	public const u16 tileId = 0;
+	public const u16 flags = 0;
 
-/// Extracts the 16-bit tile ID from a packed cell.
-@inline @realtime public u16 unpackTileId(u32 cell) {
-	return u16(cell & 0xFFFF);
-}
-
-/// Extracts the 16-bit user metadata bitmask from a packed cell.
-@inline @realtime public u32 unpackTileFlags(u32 cell) {
-	return (cell >> 16) & 0xFFFF;
-}
-
-@inline @realtime i32 floorDiv16(i32 coord) {
-	if (coord >= 0) {
-		return coord / 16;
-	}
-	i64 neg = -i64(coord);
-	return i32(-((neg + 15) / 16));
+	@inline @realtime public bool isEmpty { get => self.tileId == 0 && self.flags == 0; }
 }
 
 @inline @realtime i64 packChunkKey(i32 cx, i32 cy) {
@@ -74,75 +60,63 @@ const i64 MAX_TILE_CHUNKS = 536870912; // MAX_TILE_HASH_BUCKETS / 2 (load factor
 	return Math.min(SWEEP_SKIN, Math.min(boxSpan * f32(0.25), tileDim * f32(0.01)));
 }
 
-/// One 16x16 tilemap chunk backed by a flat `MemoryRange<u32>` of 256 packed cells.
+/// A square of 16 by 16 tiles.
 public class TileChunk {
 	/// The place of the chunk: its first tile is at 16 times this.
 	public const i32 chunkX;
 	public const i32 chunkY;
-	MemoryRange<u32> cells;
-	i32 filledCount = 0;
+	MemoryRange<TileCell> cells = MemoryRange.allocate<TileCell>(i64(TILE_CHUNK_SIZE * TILE_CHUNK_SIZE));
+
+	/// How many cells aren't empty.
+	public i32 nonEmptyTileCount { get; private set; } = 0;
+
+	/// Goes up with every cell that changes.
 	public u64 revision { get; private set; } = 1;
 
-	/// Creates an empty 16x16 chunk at chunk coordinate `(chunkX, chunkY)`.
+	/// An empty chunk.
 	public TileChunk(i32 chunkX, i32 chunkY) {
 		self.chunkX = chunkX;
 		self.chunkY = chunkY;
-		self.cells = MemoryRange.allocate<u32>(i64(TILE_CHUNK_AREA));
 	}
 
-	@inline @realtime @range(min = 0) public i32 nonEmptyTileCount { get {
-		i32 v = self.filledCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public bool isEmpty { get => self.filledCount == 0; }
-	/// Reads the raw packed `u32` cell at local `(localX, localY)` in `0..15` (`0` if out of range).
-	@inline @realtime public u32 cellAt(i32 localX, i32 localY) {
-		if (localX < 0 || localX >= TILE_CHUNK_SIZE || localY < 0 || localY >= TILE_CHUNK_SIZE) {
-			return 0;
-		}
-		i64 idx = i64(localY) * i64(TILE_CHUNK_SIZE) + i64(localX);
-		MemoryRange<u32> buf = self.cells;
-		if (idx < 0 || idx >= buf.length) {
-			return 0;
-		}
-		return buf[idx];
+	@inline @realtime public bool isEmpty { get => self.nonEmptyTileCount == 0; }
+
+	/// Where a cell is in `cells`, or -1 for a place that isn't from 0 to 15.
+	@inline @realtime private static i64 indexOf(i32 localX, i32 localY) {
+		bool isInside = localX >= 0 && localX < TILE_CHUNK_SIZE && localY >= 0 && localY < TILE_CHUNK_SIZE;
+		return isInside ? i64(localY) * i64(TILE_CHUNK_SIZE) + i64(localX) : -1;
 	}
 
-	/// Reads the 16-bit tile ID at `(localX, localY)`.
+	/// The cell at a place in the chunk, each from 0 to 15. Outside of it there is an empty one.
+	@inline @realtime public TileCell cellAt(i32 localX, i32 localY) {
+		i64 at = TileChunk.indexOf(localX, localY);
+		MemoryRange<TileCell> cells = self.cells;
+		return at >= 0 && at < cells.length ? cells[at] : TileCell();
+	}
+
+	/// The number of the tile at a place in the chunk.
 	@inline @realtime public u16 tileIdAt(i32 localX, i32 localY) {
-		return unpackTileId(self.cellAt(localX, localY));
+		return self.cellAt(localX, localY).tileId;
 	}
 
-	/// Reads the 16-bit user metadata bitmask at `(localX, localY)`.
-	@inline @realtime public u32 flagsAt(i32 localX, i32 localY) {
-		return unpackTileFlags(self.cellAt(localX, localY));
+	/// The program's own bits at a place in the chunk.
+	@inline @realtime public u16 flagsAt(i32 localX, i32 localY) {
+		return self.cellAt(localX, localY).flags;
 	}
 
-	/// Writes a packed `u32` cell at `(localX, localY)`.
-	@realtime public bool setCell(i32 localX, i32 localY, u32 packedCell) {
-		if (localX < 0 || localX >= TILE_CHUNK_SIZE || localY < 0 || localY >= TILE_CHUNK_SIZE) {
+	/// Puts `cell` at a place in the chunk. It returns false for a place outside of it.
+	@realtime public bool setCell(i32 localX, i32 localY, TileCell cell) {
+		i64 at = TileChunk.indexOf(localX, localY);
+		MemoryRange<TileCell> cells = self.cells;
+		if (at < 0 || at >= cells.length) {
 			return false;
 		}
-		i64 idx = i64(localY) * i64(TILE_CHUNK_SIZE) + i64(localX);
-		MemoryRange<u32> buf = self.cells;
-		if (idx < 0 || idx >= buf.length) {
-			return false;
+		TileCell previous = cells[at];
+		if (previous != cell) {
+			self.nonEmptyTileCount += (cell.isEmpty ? 0 : 1) - (previous.isEmpty ? 0 : 1);
+			cells[at] = cell;
+			self.revision += 1;
 		}
-		u32 prev = buf[idx];
-		if (prev == packedCell) {
-			return true;
-		}
-		bool wasEmpty = unpackTileId(prev) == 0 && unpackTileFlags(prev) == 0;
-		bool nowEmpty = unpackTileId(packedCell) == 0 && unpackTileFlags(packedCell) == 0;
-		if (wasEmpty && !nowEmpty) {
-			self.filledCount += 1;
-		} else if (!wasEmpty && nowEmpty && self.filledCount > 0) {
-			self.filledCount -= 1;
-		}
-		if (idx >= 0 && idx < buf.length) {
-			buf[idx] = packedCell;
-		}
-		self.revision += 1;
 		return true;
 	}
 }
@@ -161,13 +135,9 @@ public struct AnimatedTileDef {
 		if (!Math.isFinite(frameDurationSec) || frameDurationSec <= 0.0) {
 			throw InvalidArgumentError("AnimatedTileDef frameDurationSec must be finite and positive");
 		}
-		MemoryRange<u16> copy = MemoryRange.allocate<u16>(frames.length);
-		for (i64 i = 0; i < copy.length && i < frames.length; i += 1) {
-			copy[i] = frames[i];
-		}
 		self.baseTileId = baseTileId;
 		self.frameDurationSec = frameDurationSec;
-		self.frames = copy;
+		self.frames = frames.memoryRange().clone();
 	}
 
 	@inline @realtime @range(min = 0) public i64 frameCount { get => self.frames.length; }
@@ -230,19 +200,17 @@ public class Tilemap {
 		return self.chunkAtIndex(idx);
 	}
 
-	/// Sets tile `(tileX, tileY)` to `(tileId, flags)`, allocating its 16x16 chunk lazily when non-empty.
-	public void setTile(i32 tileX, i32 tileY, u16 tileId, u32 flags = 0) {
-		i32 cx = floorDiv16(tileX);
-		i32 cy = floorDiv16(tileY);
-		i32 lx = tileX - cx * TILE_CHUNK_SIZE;
-		i32 ly = tileY - cy * TILE_CHUNK_SIZE;
-		u32 packed = packTileCell(tileId, flags);
+	/// Puts a tile at `(tileX, tileY)`. The number 0 without flags takes away what is there.
+	public void setTile(i32 tileX, i32 tileY, u16 tileId, u16 flags = 0) {
+		i32 cx = tileX >> TILE_CHUNK_SHIFT;
+		i32 cy = tileY >> TILE_CHUNK_SHIFT;
+		TileCell cell = TileCell(tileId, flags);
 		TileChunk? existing = self.findChunk(cx, cy);
 		if (existing != null) {
-			existing.setCell(lx, ly, packed);
+			existing.setCell(tileX & TILE_CHUNK_MASK, tileY & TILE_CHUNK_MASK, cell);
 			return;
 		}
-		if (packed == 0) {
+		if (cell.isEmpty) {
 			return;
 		}
 		if (self.chunkList.length >= MAX_TILE_CHUNKS) {
@@ -250,40 +218,39 @@ public class Tilemap {
 		}
 		i64 newIdx = self.chunkList.length;
 		TileChunk chunk = TileChunk(cx, cy);
-		chunk.setCell(lx, ly, packed);
+		chunk.setCell(tileX & TILE_CHUNK_MASK, tileY & TILE_CHUNK_MASK, cell);
 		self.chunkList.push(chunk);
 		self.chunkIndices.put(packChunkKey(cx, cy), newIdx);
 	}
 
-	/// Reads the packed cell at world tile `(tileX, tileY)` in O(1).
-	@inline @realtime public u32 cellAt(i32 tileX, i32 tileY) {
-		i32 cx = floorDiv16(tileX);
-		i32 cy = floorDiv16(tileY);
-		return self.findChunk(cx, cy)?.cellAt(tileX - cx * TILE_CHUNK_SIZE, tileY - cy * TILE_CHUNK_SIZE) || u32(0);
+	/// The cell at `(tileX, tileY)`, which is an empty one where there is no chunk.
+	@inline @realtime public TileCell cellAt(i32 tileX, i32 tileY) {
+		TileChunk? chunk = self.findChunk(tileX >> TILE_CHUNK_SHIFT, tileY >> TILE_CHUNK_SHIFT);
+		return chunk == null ? TileCell() : chunk.cellAt(tileX & TILE_CHUNK_MASK, tileY & TILE_CHUNK_MASK);
 	}
 
-	/// Reads the 16-bit tile ID at `(tileX, tileY)`.
+	/// The number of the tile at `(tileX, tileY)`.
 	@inline @realtime public u16 tileIdAt(i32 tileX, i32 tileY) {
-		return unpackTileId(self.cellAt(tileX, tileY));
+		return self.cellAt(tileX, tileY).tileId;
 	}
 
-	/// Reads the 16-bit user metadata bitmask at `(tileX, tileY)`.
-	@inline @realtime public u32 tileFlagsAt(i32 tileX, i32 tileY) {
-		return unpackTileFlags(self.cellAt(tileX, tileY));
+	/// The program's own bits at `(tileX, tileY)`.
+	@inline @realtime public u16 tileFlagsAt(i32 tileX, i32 tileY) {
+		return self.cellAt(tileX, tileY).flags;
 	}
 
-	/// Whether `(tileX, tileY)` carries any bit in user `mask`.
-	@inline @realtime public bool hasMaskAt(i32 tileX, i32 tileY, u32 mask) {
+	/// Whether `(tileX, tileY)` has a bit of `mask`.
+	@inline @realtime public bool hasMaskAt(i32 tileX, i32 tileY, u16 mask) {
 		return (self.tileFlagsAt(tileX, tileY) & mask) != 0;
 	}
 
-	/// Whether `(tileX, tileY)` carries every bit in user `mask`.
-	@inline @realtime public bool hasAllMaskAt(i32 tileX, i32 tileY, u32 mask) {
+	/// Whether `(tileX, tileY)` has every bit of `mask`.
+	@inline @realtime public bool hasAllMaskAt(i32 tileX, i32 tileY, u16 mask) {
 		return mask != 0 && (self.tileFlagsAt(tileX, tileY) & mask) == mask;
 	}
 
-	/// Whether `(tileX, tileY)` matches `solidMask` (default `TILE_MASK_SOLID`).
-	@inline @realtime public bool isSolidAt(i32 tileX, i32 tileY, u32 solidMask = TILE_MASK_SOLID) {
+	/// Whether `(tileX, tileY)` has a bit of `solidMask`.
+	@inline @realtime public bool isSolidAt(i32 tileX, i32 tileY, u16 solidMask = TILE_MASK_SOLID) {
 		return self.hasMaskAt(tileX, tileY, solidMask);
 	}
 
@@ -301,15 +268,14 @@ public class Tilemap {
 
 	/// Resolves animated tile ID at `(tileX, tileY)` for `elapsedSec`.
 	/// When `animatedMask != 0`, only cells carrying at least one bit in `animatedMask` are resolved.
-	@realtime public u16 resolvedTileIdAt(i32 tileX, i32 tileY, f64 elapsedSec, u32 animatedMask = TILE_MASK_ANIMATED) {
-		u32 cell = self.cellAt(tileX, tileY);
-		u16 baseId = unpackTileId(cell);
-		if (baseId == 0 || (animatedMask != 0 && (unpackTileFlags(cell) & animatedMask) == 0)) {
+	@realtime public u16 resolvedTileIdAt(i32 tileX, i32 tileY, f64 elapsedSec, u16 animatedMask = TILE_MASK_ANIMATED) {
+		TileCell cell = self.cellAt(tileX, tileY);
+		u16 baseId = cell.tileId;
+		if (baseId == 0 || (animatedMask != 0 && (cell.flags & animatedMask) == 0)) {
 			return baseId;
 		}
 		Vector<AnimatedTileDef> anims = self.animations;
-		for (i64 i = 0; i < anims.length; i += 1) {
-			AnimatedTileDef def = anims[i];
+		for def in anims {
 			if (def.baseTileId == baseId) {
 				return def.frameAt(elapsedSec);
 			}
@@ -332,36 +298,24 @@ public class Tilemap {
 		i64 spanX = maxCx - minCx + 1;
 		i64 spanY = maxCy - minCy + 1;
 		i64 written = 0;
-		// When zoomed far out, scanning resident chunks is O(resident) instead of O(viewport chunks).
+		// From far away it is faster to go through the chunks that exist than through the places in view.
 		if (spanX <= 0 || spanY <= 0 || spanX > 256 || spanY > 256 || spanX * spanY > self.chunkList.length) {
-			Vector<TileChunk> arr = self.chunkList;
-			for (i64 i = 0; i < arr.length; i += 1) {
-				if (written >= outIndices.length) {
-					break;
-				}
-				if (i < arr.length) {
-					TileChunk ch = arr[i];
-					i64 chX = i64(ch.chunkX);
-					i64 chY = i64(ch.chunkY);
-					if (chX >= minCx && chX <= maxCx && chY >= minCy && chY <= maxCy) {
-						if (written >= 0 && written < outIndices.length) {
-							outIndices[written] = i32(i);
-							written += 1;
-						}
-					}
+			Vector<TileChunk> chunks = self.chunkList;
+			for (i64 i = 0; i < chunks.length && written < outIndices.length; i += 1) {
+				TileChunk chunk = chunks[i];
+				i64 x = i64(chunk.chunkX);
+				i64 y = i64(chunk.chunkY);
+				if (x >= minCx && x <= maxCx && y >= minCy && y <= maxCy) {
+					outIndices[written] = i32(i);
+					written += 1;
 				}
 			}
-			return written >= 0 ? written : 0;
+			return written;
 		}
 		for (i64 iy = 0; iy < spanY; iy += 1) {
-			i32 cy = i32(minCy + iy);
-			for (i64 ix = 0; ix < spanX; ix += 1) {
-				if (written >= outIndices.length) {
-					return written >= 0 ? written : 0;
-				}
-				i32 cx = i32(minCx + ix);
-				i64? found = self.findChunkIndex(cx, cy);
-				if (found != null && written >= 0 && written < outIndices.length) {
+			for (i64 ix = 0; ix < spanX && written < outIndices.length; ix += 1) {
+				i64? found = self.findChunkIndex(i32(minCx + ix), i32(minCy + iy));
+				if (found != null && written >= 0) {
 					outIndices[written] = i32(found);
 					written += 1;
 				}
@@ -371,16 +325,16 @@ public class Tilemap {
 	}
 
 	/// Returns whether any tile overlapped by world-space `box` carries any bit in `mask`.
-	@realtime public bool overlapsMask(Bounds2D box, u32 mask) {
+	@realtime public bool overlapsMask(Bounds2D box, u16 mask) {
 		return self.overlapsRangeMask(box.min.x, box.min.y, box.max.x, box.max.y, mask);
 	}
 
 	/// Returns whether any tile matching `solidMask` (default `TILE_MASK_SOLID`) overlaps world-space `box`.
-	@inline @realtime public bool overlapsSolid(Bounds2D box, u32 solidMask = TILE_MASK_SOLID) {
+	@inline @realtime public bool overlapsSolid(Bounds2D box, u16 solidMask = TILE_MASK_SOLID) {
 		return self.overlapsMask(box, solidMask);
 	}
 
-	@realtime private bool overlapsRangeMask(f32 minX, f32 minY, f32 maxX, f32 maxY, u32 mask) {
+	@realtime private bool overlapsRangeMask(f32 minX, f32 minY, f32 maxX, f32 maxY, u16 mask) {
 		if (!Math.isFinite(f64(minX)) || !Math.isFinite(f64(minY)) || !Math.isFinite(f64(maxX)) || !Math.isFinite(f64(maxY))) {
 			return false;
 		}
@@ -403,12 +357,7 @@ public class Tilemap {
 		i64 spanY = ty1 - ty0 + 1;
 		// Resident-chunk fallback prevents huge boxes from iterating unbounded empty tile coordinates.
 		if (spanX > 64 || spanY > 64 || spanX * spanY > self.chunkList.length * 16) {
-			Vector<TileChunk> arr = self.chunkList;
-			for (i64 i = 0; i < arr.length; i += 1) {
-				if (i >= arr.length) {
-					break;
-				}
-				TileChunk ch = arr[i];
+			for ch in self.chunkList {
 				if (ch.isEmpty) {
 					continue;
 				}
@@ -446,7 +395,7 @@ public class Tilemap {
 
 	/// The nearest tile of `chunk` that carries a bit in `mask`, on the way from tile `first` to tile `last` of one axis, in
 	/// rows or columns `side0` to `side1`.
-	@realtime private static i64? firstInChunk(TileChunk chunk, bool alongX, i64 first, i64 last, i64 side0, i64 side1, u32 mask) {
+	@realtime private static i64? firstInChunk(TileChunk chunk, bool alongX, i64 first, i64 last, i64 side0, i64 side1, u16 mask) {
 		if (chunk.isEmpty) {
 			return null;
 		}
@@ -476,12 +425,12 @@ public class Tilemap {
 
 	/// The nearest tile that carries a bit in `mask`, on the way from tile `first` to tile `last` of one axis, in rows or
 	/// columns `side0` to `side1`. This looks only at chunks that exist, however long the way is.
-	@realtime private i64? firstTile(bool alongX, i64 first, i64 last, i64 side0, i64 side1, u32 mask) {
+	@realtime private i64? firstTile(bool alongX, i64 first, i64 last, i64 side0, i64 side1, u16 mask) {
 		i64 step = first <= last ? 1 : -1;
-		i64 chunk = i64(floorDiv16(i32(first)));
-		i64 end = i64(floorDiv16(i32(last)));
-		i64 sideChunk0 = i64(floorDiv16(i32(side0)));
-		i64 sideChunk1 = i64(floorDiv16(i32(side1)));
+		i64 chunk = first >> i64(TILE_CHUNK_SHIFT);
+		i64 end = last >> i64(TILE_CHUNK_SHIFT);
+		i64 sideChunk0 = side0 >> i64(TILE_CHUNK_SHIFT);
+		i64 sideChunk1 = side1 >> i64(TILE_CHUNK_SHIFT);
 		i64? nearest = null;
 		if (((end - chunk) * step + 1) * (sideChunk1 - sideChunk0 + 1) > self.chunkList.length) {
 			for resident in self.chunkList {
@@ -507,7 +456,7 @@ public class Tilemap {
 
 	/// How far a box from `low` to `high` on one axis can move by `delta` before a tile with a bit in `mask` stops it, and
 	/// whether one does. The box is in rows or columns `side0` to `side1`. A tile that it is already in doesn't stop it.
-	@realtime private (f32, bool) sweepAxis(bool alongX, f32 low, f32 high, f32 delta, i64 side0, i64 side1, f32 skin, u32 mask) {
+	@realtime private (f32, bool) sweepAxis(bool alongX, f32 low, f32 high, f32 delta, i64 side0, i64 side1, f32 skin, u16 mask) {
 		if (mask == 0 || delta == 0.0 || self.chunkList.isEmpty || !Math.isFinite(f64(low + delta)) || !Math.isFinite(f64(high + delta))) {
 			return (delta, false);
 		}
@@ -535,7 +484,7 @@ public class Tilemap {
 	/// Moves `box` by `delta`, first along x and then along y, until tiles with a bit in `solidMask` stop it. Tiles with a bit
 	/// in `oneWayMask` stop it too, but only on its way to lower y. Returns the move that is left, and for each axis whether a
 	/// tile stopped the box there. A move of any length ends at the first such tile.
-	@realtime public (f32x2, bool, bool) sweepAabb(Bounds2D box, f32x2 delta, u32 solidMask = TILE_MASK_SOLID, u32 oneWayMask = 0) {
+	@realtime public (f32x2, bool, bool) sweepAabb(Bounds2D box, f32x2 delta, u16 solidMask = TILE_MASK_SOLID, u16 oneWayMask = 0) {
 		if (!isFiniteVec2(delta)) {
 			return (f32x2(0.0, 0.0), false, false);
 		}
@@ -546,7 +495,7 @@ public class Tilemap {
 		var (dx, hitX) = self.sweepAxis(true, box.min.x, box.max.x, delta.x, row0, row1, skinX, solidMask);
 		i64 column0 = clampFloorI32AsI64(f64(box.min.x + dx + skinX) / f64(self.tileWidth));
 		i64 column1 = Math.max(column0, clampFloorI32AsI64(f64(box.max.x + dx - skinX) / f64(self.tileWidth)));
-		u32 stops = delta.y > 0.0 ? solidMask : solidMask | oneWayMask;
+		u16 stops = delta.y > 0.0 ? solidMask : solidMask | oneWayMask;
 		var (dy, hitY) = self.sweepAxis(false, box.min.y, box.max.y, delta.y, column0, column1, skinY, stops);
 		return (f32x2(dx, dy), hitX, hitY);
 	}

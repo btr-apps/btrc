@@ -32,7 +32,7 @@ import json
 import os
 
 from . import captures, effect_graph, interface as decls, jobs, manifest, ownership, packages, reader, releases
-from .annotations import Annotations, settle
+from .annotations import Annotations
 from .build import ENGINE
 from .constant_rules import Constants
 from .fields import alone, harmless, imported, mark
@@ -51,7 +51,9 @@ class Stages(Annotations, Constants, Run):
 
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
-        self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
+        self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
+        self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
+        self.foreign = self.target.foreign or own != ""  # then `cc` may not make its programs
         self.stdlib = manifest.stdlib_packages()
         self.folders = {}  # each folder of a package as another one names it -> which one that is
         self.uses = packages.Graph(self).uses  # and package -> the folders of the packages that it uses
@@ -65,6 +67,7 @@ class Stages(Annotations, Constants, Run):
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
+                "replaces": self.replaces, "replaced": self.replaced,
                 "annotations": self.annotations, "annotation": self.annotation,
                 "rule names": self.rule_names,
                 "exported types": self.exported_types, "module variables": self.module_variables,
@@ -135,9 +138,19 @@ class Stages(Annotations, Constants, Run):
                      or self.target.unwritable.search(part)), None)
 
     def declarations(self, path: str):
-        """A module's declarations in order, each as [label, n, whether it is the entry point]."""
+        """A module's declarations in order, each as [label, n, whether it is an entry point for this target]."""
         [parsed] = yield [("parse", path)]
-        return [[each["label"], each["n"], each["entry"]] for each in (parsed or {}).get("declarations", [])]
+        effect = self.target.entries
+        return [[each["label"], each["n"], effect in each["declares"].get("effects", ()) if effect else each["entry"]]
+                for each in (parsed or {}).get("declarations", [])]
+
+    def compiled_here(self, path: str):
+        """The same, without what this target doesn't compile: see @entries."""
+        declarations, module = yield [("declarations", path), ("module", path)]
+        if not self.target.entries:
+            return declarations
+        [used] = yield [("in use",)]
+        return [each for each in declarations if [module, *each[:2]] in used]
 
     def declaration(self, path: str, label: str, n: int):
         """What the check of one declaration reads from its file. Nothing here depends on where the
@@ -145,9 +158,9 @@ class Stages(Annotations, Constants, Run):
         [parsed] = yield [("parse", path)]
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
-                known = yield from self.meant(path, [each])
+                known, [declares] = yield from self.interfaces(path, [each])
                 return {"hash": each["hash"], "mentions": each["mentions"], **({"annotations": known} if known else {}),
-                        "declares": settle(each["declares"], known), "owner": each["owner"],
+                        "declares": declares, "owner": each["owner"],
                         **({"contracts": each["contracts"]} if "contracts" in each else {})}
         return None
 
@@ -159,19 +172,23 @@ class Stages(Annotations, Constants, Run):
         functions. A second declaration of a name is an error reported elsewhere, and the name
         still refers to the first."""
         [parsed] = yield [("parse", path)]
-        functions, types, variables, declared = {}, {}, {}, (parsed or {}).get("declarations", [])
-        known = yield from self.meant(path, declared)
-        for each in declared:
-            interface, owner = settle(each["declares"], known), split(each["owner"] or "")[0]
+        functions, types, variables, aliases = {}, {}, {}, {}
+        declared = (parsed or {}).get("declarations", [])
+        _, interfaces = yield from self.interfaces(path, declared)
+        for each, interface in zip(declared, interfaces):
+            owner = split(each["owner"] or "")[0]
             if (name := interface["name"]) is None or interface["kind"] == "Annotation":
                 continue
             arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
             existing = types[owner]["functions"].get(name, []) if owner in types else []
             distinct_op = each["n"] and arity is not None and owner in types and all(
                 len(old["parameters"]) != arity for old in existing)
-            distinct_acc = (each["n"] and acc and owner in types and existing
+            distinct_acc = (each["n"] and acc and owner in types and (existing or interface.get("derived"))
                             and all(old.get("accessor") and old.get("accessor") != acc for old in existing))
             if each["n"] and not (distinct_op or distinct_acc):
+                continue
+            if interface["kind"] == TYPE:
+                aliases[name] = {"access": each["access"], "alias": interface["result"]}
                 continue
             if interface["kind"] == "Variable":
                 variables[name] = {"access": each["access"], "type": interface["result"], "whole": interface["whole"]}
@@ -199,7 +216,8 @@ class Stages(Annotations, Constants, Run):
                                                       "accessor", "effects", "forbids", "promises", "constructor",
                                                       "closes", "closes_params", "exclusive", "exclusive_params", "lazy",
                                                       "placed", "constraints", "param_ranges",
-                                                      "result_range", "proven", "mutating", "memberwise", "derived")
+                                                      "result_range", "proven", "mutating", "memberwise", "derived",
+                                                      "stored")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -211,17 +229,17 @@ class Stages(Annotations, Constants, Run):
             elif owner in types:
                 types[owner]["functions"].setdefault(name, []).append(signature)
         mark(self.language, (parsed or {}).get("declarations", []), types, functions, *(yield from imported(path)))
-        return {"functions": functions, "types": types, "variables": variables}
+        return {"functions": functions, "types": types, "variables": variables, "aliases": aliases}
 
     def exported_types(self, path: str):
-        """What a module declares that a type can name: its types, and its constants that are a whole
-        number, which can be the length of one."""
+        """What a module declares that a type can name: its types, its other names for types, and its constants
+        that are a whole number, which can be the length of one."""
         [sig] = yield [("signatures", path)]
         words = [word for word, each in sig["variables"].items() if each["whole"]]
         values = yield [("const value", path, word) for word in words]
         lengths = {word: {"access": sig["variables"][word]["access"], "length": value}
                    for word, value in zip(words, values) if value is not None}
-        return {**lengths, **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
+        return {**lengths, **sig["aliases"], **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
 
     def module_variables(self, path: str):
         [sig] = yield [("signatures", path)]
@@ -257,16 +275,9 @@ class Stages(Annotations, Constants, Run):
                  "package": table["packages"][table["owner"][other]]} for (other, each), types in zip(found, seen)]
 
     def types(self, path: str):
-        """The types a module can name, each as [the file that declares it, its module, None], and the
-        lengths, each with its number last: its own, and those that the modules it imports export."""
-        scope, table, own = yield [("scope", path), ("table",), ("exported types", path)]
-        others = yield [("exported types", other) for other in scope["visible"]]
-        found = {}
-        for other, declared in zip([*scope["visible"], path], [*others, own]):
-            for word, type in declared.items():
-                if usable(table, path, other, type):
-                    found[word] = [other, table["modules"][other], type.get("length")]
-        return found
+        """The types a module can name, each as [the file that declares it, its module, None], and with its number
+        or its type last, the lengths and the aliases: its own, and those that the modules it imports export."""
+        return (yield from self.aliased((yield from self.nameable(path))))
 
     def variables(self, path: str):
         """The variables of modules that a module can name, each with its module and its type: its
@@ -279,7 +290,8 @@ class Stages(Annotations, Constants, Run):
         for other, mod_vars, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
             for word, variable in mod_vars.items():
                 if usable(table, path, other, variable):
-                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
+                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"]),
+                                   "settable": variable["whole"] is None}
         return found
 
     def private_members(self, path: str, word: str):
@@ -336,17 +348,10 @@ class Stages(Annotations, Constants, Run):
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
         constants = {word: ("const value", table["names"][info["module"]], word) for word, info in variables.items()}
         values = dict(zip(constants, (yield Untracked(constants.values()))))  # what a proof reads is recorded below
-        # What is stored in the program before it runs: static fields, and a constant array. Another
-        # constant array that it reads is stored too, so only the others are asked about.
-        stored = interface.get("kind") == "Variable" and self.stored(interface["result"])
-        asked = [(*self.on, "const init", table["names"][info["module"]], word) for word, info in variables.items()
-                 if interface.get("static_fields") or (stored and not self.stored(info["type"]))]
-        found = yield asked
-        variables |= {word: {**variables[word], "static_ok": False} for (*_, word), ok in zip(asked, found) if not ok}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible
-                      and (visible[word][2] is None or word in mentions.get(TYPE, ()))}
+                      and (not isinstance(visible[word][2], int) or word in mentions.get(TYPE, ()))}
         # Every type the declaration can reach: the ones it names, the ones in the signatures of the
         # functions it calls, and the ones that the members of all those name in turn.
         own_word = split(declaration["owner"] or "")[0] or (
@@ -451,7 +456,9 @@ class Stages(Annotations, Constants, Run):
         [scope] = yield [("scope", path)]
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
-        made = yield [("check", path, each["label"], each["n"]) for each in parsed["declarations"]]
+        here = [each[:2] for each in (yield from self.compiled_here(path))]
+        checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
+        made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
         errors, entries, seen = [], 0, {}  # each error with its token, counted from the start of the file
         for declaration, each in zip(parsed["declarations"], made):
             # A type's declaration numbers its tokens without its members: `table` maps them back.
@@ -466,7 +473,8 @@ class Stages(Annotations, Constants, Run):
             arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
             acc = declaration["declares"].get("accessor", "")
             prev = seen.get(declaration["label"])
-            ok_pair = (acc and prev is not None and all(p and p != acc for p in prev)
+            ok_pair = (acc and (prev or declaration["declares"].get("derived"))
+                       and all(p and p != acc for p in prev or ())
                        ) or (arity is not None and prev is not None and arity not in prev)
             if name is not None and (prev is not None or declaration["n"]) and not ok_pair:
                 again = f"'{declaration['label']}' is already declared in {module}"

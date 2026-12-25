@@ -2,6 +2,7 @@
 
 import Library.Core.Errors.HostErrors;
 import Library.Core.IError;
+import Library.Core.Memory.Memory;
 import Library.Core.String;
 
 /// The standard error base class carrying a message and an optional underlying cause.
@@ -18,9 +19,12 @@ public class Error implements IError {
 		return self.text;
 	}
 
-	/// Default handler called when an error escapes `main`.
+	/// What happens to an error that nothing catches: a program prints it, and a library gives its text to the C program.
 	public static void report(IError error) {
-		Console.printError(f"unhandled error: {error.message()}");
+		string text = error.message();
+		if (!Memory.giveErrorText(text.start, text.bytes)) {
+			Console.printError(f"unhandled error: {text}");
+		}
 	}
 }
 

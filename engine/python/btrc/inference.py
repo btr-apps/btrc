@@ -20,7 +20,7 @@ from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, SymbolTable, Types, Word
-from .type_names import TypeCode
+from .type_names import TypeCode, both_ways
 from .type_text import given
 
 
@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw")
+                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw", "named")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -51,10 +51,11 @@ class Core:
         self.closure: dict | None = None
         self.checked = False  # whether its index is proven to be in range, or checked: see bounds.py
         self.raw: tuple | None = None  # an argument as it is written, for a @lazy parameter
+        self.named = word  # what names the function that it calls: `word` can be the start of its receiver
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
-        self.feature, self.values, self.word = other.feature, other.values, other.word
+        self.feature, self.values, self.word, self.named = other.feature, other.values, other.word, other.named
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
         self.deferred, self.converted, self.others, self.closure, self.checked = (
@@ -437,7 +438,8 @@ class Inference(TypeCode):
                 where, others = (value, []) if isinstance(value, Word) else (value.word, value.others)
                 missing = [self.missing_prelude(feature.sig_prelude, where) for feature, *_ in others]
                 raise next(filter(None, missing), None) or CheckError(
-                    where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is")
+                    where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
+                    + both_ways(self.language, value))
         if core.pending is None and len(core.generics) > len(core.feature.generics):
             for name in core.generics:  # a type parameter of the function it calls that nothing gives a type
                 if name not in core.types and name not in core.feature.generics:
@@ -499,8 +501,8 @@ class Inference(TypeCode):
             fits = fits and (value >> ((value & -value).bit_length() - 1)).bit_length() <= type.mantissa
         if not fits:
             raise CheckError(word, "E0105", f"{'-' if negative else ''}{word.text} doesn't fit in {type.described}")
-        if isinstance(value, int):
-            word.text = f"{value}.0" if type.mantissa is not None else str(value)
+        word.text = word.text.replace("_", "") if isinstance(value, float) else (
+            f"{value}.0" if type.mantissa is not None else str(value))
 
     def setup_variadic(self, core: Core) -> None:
         """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""

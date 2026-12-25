@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -54,7 +55,7 @@ class Interop(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
 
     def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES,
-                target: str = "", check_only: bool = False) -> build.Result:
+                target: str = "", check_only: bool = False, processor: str = "") -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
         own = "[package]" in manifest or "[dependencies]" in manifest  # it says itself what the package is
@@ -63,7 +64,8 @@ class Interop(unittest.TestCase):
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)
-        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target, check_only=check_only)
+        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target, check_only=check_only,
+                           processor=processor)
 
     def prints(self, lines: list[str], manifest: str, header: str, program: str, rules: str = BOX_RULES,
                target: str = "", **environment: str) -> str:
@@ -596,21 +598,20 @@ class Lengths(Interop):
             "\t}\n}\n")
 
     def test_length_from_another_method_of_an_object(self):
-        method = '[[native.bindings.com-calls]]\nhandle = "BoxHandle"\nrealtime = true\nname = '
         self.prints(
             ["4: 4 0", "close 4"],
-            f'symbols = ["box_open"]\n{method}"memory"\nslot = 0\nresult-view = "ForeignReadView"\n'
-            f'c-result = "const void *"\nlength = "size"\n{method}"size"\nslot = 1\nresult = "u64"\n'
-            'c-result = "uint64_t"\n',
+            'symbols = ["box_open", "Box_memory", "Box_size"]\n[native.bindings.overrides]\n'
+            'Box_memory = { result = "view:ForeignReadView", length = "Box_size", realtime = true }\n'
+            'Box_size = { realtime = true }\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef struct Box Box;\n"
-            "typedef struct { const void *(*memory)(void *box); uint64_t (*size)(void *box); } Methods;\n"
+            "typedef struct { const void *(*memory)(Box *box); uint64_t (*size)(Box *box); } Methods;\n"
             "struct Box { const Methods *methods; };\n"
-            "static inline const void *box_memory(void *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
-            "static inline uint64_t box_size(void *box) { (void)box; return 4; }\n"
+            "static inline const void *box_memory(Box *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
+            "static inline uint64_t box_size(Box *box) { (void)box; return 4; }\n"
             "static inline Box *box_open(void) {\n    static const Methods methods = { box_memory, box_size };\n"
             "    static Box box = { &methods };\n    return &box;\n}\n"
             'static inline void box_close(Box *box) { (void)box; puts("close 4"); fflush(stdout); }\n',
-            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = memory(box);\n"
+            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = Box_memory(box);\n"
             '\t\tConsole.print(f"{all.length()}: {all.readByteAt(3)} {all.readByteAt(4)}");\n\t}\n}\n')
 
     def test_a_length_that_means_nothing_is_refused(self):
@@ -797,22 +798,40 @@ class WhatTheCompilerSees(Interop):
 
     def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
         """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
-        other = self.folder / "other"
-        (self.folder / "gnu").mkdir()
-        (self.folder / "gnu" / "stubs-32.h").write_text("")  # glibc asks for it then, and most PCs don't have it
-        program = "void main() {\n\tConsole.print(one());\n}\n"
-        for target in ("", "macos" if sys.platform == "darwin" else "linux"):
-            for instead, says in (("", "another processor"), ("-D__aarch64__", "__aarch64__"), ("-D__x86_64__", "__x86_64__")):
-                other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ {instead} -I{self.folder} "$@"\n')
-                other.chmod(0o755)
-                with self.subTest(target=target, instead=instead), mock.patch.dict(os.environ, BTRC_CC=str(other)):
-                    said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
-                    read = re.search(r"the headers were read for (\w+), and this compiler makes code for ([\w ]+)", said)
-                    if read:
-                        self.assertEqual(says, read[2])
-                        self.assertNotEqual(*read.groups())
-                    else:  # the one that they were read for, in which this compiler still fails at its own headers
-                        self.assertTrue(instead)
+        folder, header = self.folder / "gnu", "#ifdef __aarch64__\n#define KIND 183\n#else\n#define KIND 62\n#endif\n"
+        folder.mkdir()
+        (folder / "stubs-32.h").write_text("")  # glibc asks for it then, and most PCs don't have it
+        program = "void main() {\n\tConsole.print(KIND());\n}\n"
+        for target in ("linux", "windows"):
+            for processor, kind in (("x86_64", 62), ("aarch64", 183), ("", 62)):
+                with self.subTest(target=target, processor=processor):
+                    made = self.package('symbols = ["KIND"]\n', header, program, target=target, processor=processor)
+                    self.assertEqual([], made.diagnostics)
+                    if not processor and made.executable:
+                        continue  # the compiler of this computer reads them for its own processor
+                    [file] = [each for each in made.outputs if each.endswith("App.Raw.c")] or [None]
+                    if file is None:
+                        file = next((self.folder / "App" / "build" / f"{target}-{processor}").rglob("App.Raw.c"))
+                    self.assertIn(f"return {kind};", next((self.folder / "App" / "build" / "bindings" / (
+                        f"{target}-{processor}".strip("-"))).rglob("App.Raw.btrc")).read_text())
+                    for instead, says in (("-Dother", "another processor"), ("-D__aarch64__", "__aarch64__"), ("-D__x86_64__", "__x86_64__")):
+                        said = subprocess.run(["cc", "-U__x86_64__", "-U__aarch64__", instead, f"-I{self.folder}", "-fsyntax-only", str(file)],
+                                              capture_output=True, text=True).stderr
+                        read = re.search(r"the headers were read for (\w+), and this compiler makes code for ([\w ]+)", said)
+                        self.assertEqual(None if says == f"__{processor or 'x86_64'}__" else (f"__{processor or 'x86_64'}__", says),
+                                         read and read.groups())
+            self.assertEqual([f"error E0004: target '{target}' has no processor 'arm'"],
+                             self.package('symbols = ["KIND"]\n', header, program, target=target, processor="arm").diagnostics)
+
+    def test_a_compiler_reads_the_headers_for_the_processor_that_it_makes_code_for(self):
+        """Without `--processor` that is the only one, also if it isn't the first one that the target names."""
+        other, own = self.folder / "other", "aarch64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
+        for instead in ("aarch64", "x86_64"):
+            other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__{own}__ -D__{instead}__ -I{self.folder} "$@"\n')
+            other.chmod(0o755)
+            with self.subTest(instead=instead), mock.patch.dict(os.environ, BTRC_CC=str(other)):
+                said = "\n".join(self.package('symbols = ["one"]\n', ONE, "void main() {\n\tConsole.print(one());\n}\n").diagnostics)
+                self.assertNotIn("the headers were read for", said)
 
     def test_the_headers_of_another_system(self):
         """Without the target's own SDK a program can be checked with the headers that are there, and isn't built."""

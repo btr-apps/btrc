@@ -8,9 +8,6 @@ import Library.Core.Memory.Memory;
 /// What a `MemoryRange` keeps alive. The two functions about its place aren't `@send`, because who has a range can write to
 /// its memory: so a range that another thread has is like an object of a class with a method that isn't `@send`.
 interface IStoragePin {
-	/// Keeps every write to the memory before it, also where nothing reads that again.
-	@realtime @send void fence();
-
 	@realtime u64 backingStartAddress();
 	@realtime i64 backingByteCapacity();
 }
@@ -28,6 +25,10 @@ interface IStoragePin {
 ///   `Memory.replace` puts the new value in place before the old one ends, and `shorten` ends several values.
 /// - One number says how many values there are: `count`.
 /// New storage runs no program code, and neither does a move of values to it.
+///
+/// Storage can have cells (`AtomicCell`), which a class then uses where they are. A copy of a cell is another cell. The
+/// compiler refuses one where the code names the cell's type, but not where a generic class copies its `T`: so never move
+/// cells to other storage.
 class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity = 0;
@@ -104,10 +105,6 @@ class Storage<T> implements IStoragePin {
 
 	@realtime @send void unpin() {
 		self.addPins(-1);
-	}
-
-	@realtime @send public void fence() {
-		self.addPins(0);
 	}
 
 	@realtime @send private void addPins(i64 delta) {

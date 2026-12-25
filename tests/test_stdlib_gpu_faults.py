@@ -57,13 +57,14 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
+import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanBackend;
 import Library.GPU.VulkanHeadless;
 
 void main() {
-\tVulkanGpuBackend vulkan = VulkanGpuBackend.create();
+\tVulkanGpuBackend vulkan = VulkanGpuBackend.open();
 \tVkSurfaceKHR surface = createHeadlessSurface(vulkan);
-\tGpuDevice gpu = GpuDevice.create(vulkan, GpuAdapterInfo(vulkan.deviceName, vulkan.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits())); try {
+\tGpuDevice gpu = GpuDevice.create(vulkan, GpuLimits()); try {
 \t\ttry {
 \t\t\tgpu.createSwapchain(SwapchainDesc(16, 16, 60.0), GpuWindow(GpuWindowKind.Wayland, surface.rawAddress())).close();
 \t\t} catch (InvalidArgumentError e) { Console.print(e.message()); }
@@ -75,7 +76,7 @@ void main() {
 \t\t\t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(gpu.queue.poll());
 \t\t\t\t\tif (frame == null) { gpu.queue.waitIdle(); continue; }
 \t\t\t\t\tGpuCommandEncoder enc = gpu.createCommandEncoder();
-\t\t\t\t\tenc.beginRenderPass(frame.textureId);
+\t\t\t\t\tenc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 \t\t\t\t\tenc.endRenderPass();
 \t\t\t\t\tgpu.queue.submitAndPresent(enc.finish(), chain, frame);
 \t\t\t\t\tshown += 1;
@@ -124,7 +125,7 @@ class GpuFaultTests(unittest.TestCase):
             tmp = Path(td)
             with mock.patch.object(gpu_apps, "STDLIB_GPU", library_with_headless_surfaces(tmp)):
                 app = make_gpu_app(tmp, name, source)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(self.loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "VK_DRIVER_FILES": self.driver, "LD_LIBRARY_PATH": str(self.loader)}

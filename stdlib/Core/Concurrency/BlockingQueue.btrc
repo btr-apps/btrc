@@ -1,0 +1,173 @@
+//! BlockingQueue: items that threads hand to each other in order. A thread can sleep until there is one.
+
+import Library.Core.Concurrency.{Atomic, Mutex, Slot};
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Vector;
+
+/// The items of a queue, which its mutex guards. They are in a ring of slots that grows, so a queue in steady use
+/// allocates nothing.
+class QueueItems<T> {
+	private Vector<Slot<T>> slots = [];
+	private i64 first = 0;
+	i64 count = 0;
+	bool isClosed = false;
+
+	QueueItems() {}
+
+	private Slot<T> slot(i64 at) {
+		return self.slots[(self.first + at) % self.slots.length];
+	}
+
+	void add(@exclusive T item) {
+		if (self.count == self.slots.length) {
+			Vector<Slot<T>> more = [];
+			for (i64 at = 0; at < Math.max(4, self.count * 2); at += 1) {
+				more.push(at < self.count ? self.slot(at) : Slot<T>());
+			}
+			self.slots = more;
+			self.first = 0;
+		}
+		self.slot(self.count).put(item);
+		self.count += 1;
+	}
+
+	@exclusive T? take() {
+		if (self.count == 0) {
+			return null;
+		}
+		Slot<T> oldest = self.slot(0);
+		self.first = (self.first + 1) % self.slots.length;
+		self.count -= 1;
+		return oldest.take();
+	}
+}
+
+/// A queue that any thread can add to and take from, first in, first out. A thread that waits for it sleeps.
+///
+/// An object is handed over with `push`, and the thread that takes it has it alone, so that it can change it:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.BlockingQueue;
+///
+/// void main() {
+/// 	BlockingQueue<Vector<i64>> lists = BlockingQueue<Vector<i64>>();
+/// 	VoidTask adding = spawn(() => {
+/// 		Vector<i64>? list = lists.pop();
+/// 		if (list != null) {
+/// 			list.push(3);
+/// 			Console.print(list.length); // => 3
+/// 		}
+/// 	});
+/// 	lists.push([1, 2]);
+/// 	adding.join();
+/// }
+/// ```
+public class BlockingQueue<T> {
+	private Mutex<QueueItems<T>> items = Mutex<QueueItems<T>>(QueueItems<T>());
+	private CondVar notEmpty = CondVar();
+	private CondVar notFull = CondVar();
+	/// The number of items again, for a look at the queue that waits for no other thread.
+	private Atomic<i64> count = Atomic<i64>(0);
+	private i64 most;
+
+	/// A queue that holds up to `maxCapacity` items, or as many as there is memory for if that is 0.
+	public BlockingQueue(i64 maxCapacity = 0) {
+		if (maxCapacity < 0) {
+			throw InvalidArgumentError("BlockingQueue capacity must be non-negative");
+		}
+		self.most = maxCapacity;
+	}
+
+	@send private bool isFull(i64 count) {
+		return self.most > 0 && count >= self.most;
+	}
+
+	@send private bool add(MutexGuard<QueueItems<T>> guard, @exclusive T item) {
+		if (guard.value.isClosed || self.isFull(guard.value.count)) {
+			return false;
+		}
+		guard.value.add(item);
+		self.count.set(guard.value.count);
+		self.notEmpty.wakeOne();
+		return true;
+	}
+
+	@send @exclusive private T? take(MutexGuard<QueueItems<T>> guard) {
+		T? item = guard.value.take();
+		if (item != null) {
+			self.count.set(guard.value.count);
+			self.notFull.wakeOne();
+		}
+		return item;
+	}
+
+	/// Adds `item`, and waits for room while the queue is full. Returns `false` if the queue is closed.
+	@send public bool push(@exclusive T item) {
+		MutexGuard<QueueItems<T>> guard = self.items.lock();
+		while (!guard.value.isClosed && self.isFull(guard.value.count)) {
+			self.notFull.wait(guard);
+		}
+		return self.add(guard, item);
+	}
+
+	/// Adds `item` unless the queue is full or closed, and returns whether it did. An object that it didn't add ends.
+	@send public bool tryPush(@exclusive T item) {
+		return self.add(self.items.lock(), item);
+	}
+
+	/// Takes the oldest item, and waits for one while there is none. Returns `null` once the queue is closed and empty.
+	@send @exclusive public T? pop() {
+		MutexGuard<QueueItems<T>> guard = self.items.lock();
+		while (guard.value.count == 0 && !guard.value.isClosed) {
+			self.notEmpty.wait(guard);
+		}
+		return self.take(guard);
+	}
+
+	/// Takes the oldest item, and waits up to `nanos` nanoseconds for one while there is none. Returns `null` when that time is
+	/// over, or once the queue is closed and empty: `isClosed` tells which.
+	@send @exclusive public T? popWithin(i64 nanos) {
+		MutexGuard<QueueItems<T>> guard = self.items.lock();
+		i64 left = nanos;
+		while (left > 0 && guard.value.count == 0 && !guard.value.isClosed) {
+			left = self.notEmpty.wait(guard, left);
+		}
+		return self.take(guard);
+	}
+
+	/// Takes the oldest item, or returns `null` if there is none. An empty queue costs one atomic read.
+	@send @exclusive public T? tryPop() {
+		return self.count.get() == 0 ? null : self.take(self.items.lock());
+	}
+
+	/// Waits up to `nanos` nanoseconds until there is an item, leaves it in the queue, and returns whether there is one.
+	@send public bool waitForItem(i64 nanos) {
+		MutexGuard<QueueItems<T>> guard = self.items.lock();
+		i64 left = nanos;
+		while (left > 0 && guard.value.count == 0 && !guard.value.isClosed) {
+			left = self.notEmpty.wait(guard, left);
+		}
+		return guard.value.count > 0;
+	}
+
+	/// Lets no further item in and wakes all who wait. The items that are there can still be taken.
+	/// It isn't `@closes`, because the threads that share the queue needn't close it.
+	@noThrow @send public void close() {
+		try {
+			self.items.lock().value.isClosed = true;
+		} catch (IError ignored) {}
+		self.notEmpty.wakeAll();
+		self.notFull.wakeAll();
+	}
+
+	/// Whether the queue has been closed.
+	@send public bool isClosed { get => self.items.lock().value.isClosed; }
+
+	/// How many items wait in the queue.
+	@send @range(min = 0) public i64 length { get {
+		i64 now = self.count.get();
+		return now >= 0 ? now : 0;
+	} }
+}

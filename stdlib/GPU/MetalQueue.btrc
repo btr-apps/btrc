@@ -3,6 +3,7 @@
 import Library.Core.Collections.Deque;
 import Library.Core.Time.Duration;
 import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
 import Library.GPU.MetalFoundation;
@@ -33,11 +34,6 @@ string metalFailure(MtlObject cmdBuf) {
 struct MetalSubmission {
 	const MtlObject cmdBuf;
 	const i64 ticket;
-
-	@inline @noThrow MetalSubmission(MtlObject cmdBuf, i64 ticket) {
-		self.cmdBuf = cmdBuf;
-		self.ticket = ticket;
-	}
 }
 
 /// The command queue, and its command buffers that the GPU still works on. They have numbers, from 1.

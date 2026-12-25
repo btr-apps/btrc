@@ -25,27 +25,6 @@ public enum BleCharProperty : u8 { Broadcast = 0x01, Read = 0x02, WriteWithoutRe
 /// Standard Bluetooth Core Spec Advertising Data (AD) type tags.
 public enum BleAdType : u8 { Flags = 0x01, IncompleteUuids16 = 0x02, CompleteUuids16 = 0x03, ShortLocalName = 0x08, CompleteLocalName = 0x09, TxPowerLevel = 0x0A, ManufacturerData = 0xFF }
 
-@inline @realtime BleAdType? bleAdTypeFromByte(u8 raw) {
-	switch (raw) {
-		case 0x01:
-			return BleAdType.Flags;
-		case 0x02:
-			return BleAdType.IncompleteUuids16;
-		case 0x03:
-			return BleAdType.CompleteUuids16;
-		case 0x08:
-			return BleAdType.ShortLocalName;
-		case 0x09:
-			return BleAdType.CompleteLocalName;
-		case 0x0A:
-			return BleAdType.TxPowerLevel;
-		case 0xFF:
-			return BleAdType.ManufacturerData;
-		default:
-			return null;
-	}
-}
-
 /// Immutable 48-bit Bluetooth device address packed with `BleAddressType` into a single 8B register (`AA:BB:CC:DD:EE:FF`).
 public struct BleAddress implements IFormattable {
 	u64 packed;
@@ -237,7 +216,7 @@ public class BleCharacteristic {
 		self.uuid = uuid;
 		self.properties = properties;
 		self.valueHandle = valueHandle;
-		self.currentValue = initialValue != null ? copyBytes(initialValue) : MemoryRange.allocate<u8>(0);
+		self.currentValue = initialValue != null ? initialValue.clone() : MemoryRange.allocate<u8>(0);
 	}
 
 	/// Whether notifications/indications are enabled (`@inline @realtime` read; setting `true` requires `canNotify`).
@@ -266,7 +245,7 @@ public class BleCharacteristic {
 		if (!self.canRead) {
 			throw StateError("BLE characteristic does not permit reads");
 		}
-		return copyBytes(self.currentValue);
+		return self.currentValue.clone();
 	}
 
 	/// Updates the characteristic value, enforcing the Write or WriteWithoutResponse property bit.
@@ -274,7 +253,7 @@ public class BleCharacteristic {
 		if (!self.canWrite) {
 			throw StateError("BLE characteristic does not permit writes");
 		}
-		self.currentValue = copyBytes(data);
+		self.currentValue = data.clone();
 	}
 }
 
@@ -315,7 +294,7 @@ public struct BleAdvPacket {
 		}
 		u8 hdrLen = actualLen > 255 ? u8(255) : u8(actualLen);
 		BleAdvPacket pkt = BleAdvPacket(BleAdvHeader(0, hdrLen), null);
-		pkt.readEntries(copyBytes(bytes, offset, actualLen));
+		pkt.readEntries(bytes.slice(offset, actualLen).clone());
 		return pkt;
 	}
 
@@ -330,7 +309,7 @@ public struct BleAdvPacket {
 		u64 addrBits = (u64(Bytes.readU16LE(pdu, bodyStart + 4)) << 32) | u64(Bytes.readU32LE(pdu, bodyStart));
 		BleAddressType addrType = (hdr.pduFlags & BLE_PDU_FLAG_TX_RANDOM) != 0 ? BleAddressType.Random : BleAddressType.Public;
 		BleAdvPacket pkt = BleAdvPacket(hdr, BleAddress(addrBits, addrType));
-		pkt.readEntries(copyBytes(pdu, bodyStart + 6, payloadLen - 6));
+		pkt.readEntries(pdu.slice(bodyStart + 6, payloadLen - 6).clone());
 		return pkt;
 	}
 
@@ -345,7 +324,7 @@ public struct BleAdvPacket {
 			u8 adType = reader.readU8();
 			MemoryRange<u8> data = reader.readBytes(length - 1);
 			self.structures.push(BleAdStructure(adType, data));
-			BleAdType? kind = bleAdTypeFromByte(adType);
+			BleAdType? kind = BleAdType.of(adType);
 			if (kind != null) {
 				self.readEntry(kind, data);
 			}
@@ -359,13 +338,9 @@ public struct BleAdvPacket {
 					throw FormatError("BLE Flags AD structure requires at least 1 byte");
 				}
 				self.flags = data[0];
-			case BleAdType.IncompleteUuids16:
+			case BleAdType.IncompleteUuids16, BleAdType.CompleteUuids16:
 				self.readUuids16(data);
-			case BleAdType.CompleteUuids16:
-				self.readUuids16(data);
-			case BleAdType.ShortLocalName:
-				self.localName = UTF8.decodeLossy(data);
-			case BleAdType.CompleteLocalName:
+			case BleAdType.ShortLocalName, BleAdType.CompleteLocalName:
 				self.localName = UTF8.decodeLossy(data);
 			case BleAdType.TxPowerLevel:
 				if (data.length != 1) {
@@ -427,7 +402,6 @@ public class BleDevice {
 	public const i32 rssi;
 	IBleTransport transport;
 	bool connected = true;
-	bool closed = false;
 
 	BleDevice(BleAddress address, string name, IBleTransport transport, i32 rssi) {
 		self.address = address;
@@ -446,16 +420,16 @@ public class BleDevice {
 	}
 
 	private void requireConnected() {
-		if (self.closed || !self.connected) {
+		if (self.isClosed || !self.connected) {
 			throw StateError("BLE device is not connected");
 		}
 	}
 
 	/// Whether this peripheral session is currently connected and open.
-	@inline @realtime public bool isConnected { get => self.connected && !self.closed; }
+	@inline @realtime public bool isConnected { get => self.connected && !self.isClosed; }
 
 	/// Whether this device handle has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Looks up a GATT characteristic by `uuid`, or `null`.
 	public BleCharacteristic? characteristic(BleUuid uuid) {
@@ -476,8 +450,8 @@ public class BleDevice {
 	}
 
 	@noThrow private void dispose() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.connected = false;
 			self.transport.closeTransport();
 		}

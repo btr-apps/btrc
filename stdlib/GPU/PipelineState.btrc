@@ -548,7 +548,7 @@ public enum GpuPresentMode : u8 { Fifo = 0, Immediate = 1, Mailbox = 2 }
 	}
 }
 
-@inline @realtime public u32 metalPresentMode(GpuPresentMode value) {
+@inline @realtime u32 metalPresentMode(GpuPresentMode value) {
 	return presentModeNumbers(value).metal;
 }
 
@@ -556,7 +556,7 @@ public enum GpuPresentMode : u8 { Fifo = 0, Immediate = 1, Mailbox = 2 }
 	return presentModeNumbers(value).vulkan;
 }
 
-@inline @realtime public u32 d3d12PresentMode(GpuPresentMode value) {
+@inline @realtime u32 d3d12PresentMode(GpuPresentMode value) {
 	return presentModeNumbers(value).d3d12;
 }
 
@@ -595,47 +595,20 @@ public enum GpuColorSpace : u8 { Srgb = 0, DisplayP3 = 1, Rec2020 = 2, ExtendedL
 /// What runs the commands of a `GpuDevice`.
 public enum GpuBackendKind : u8 { Software = 0, Metal = 1, Vulkan = 2, D3D12 = 3, WebGPU = 4, Cuda = 5 }
 
-/// The language that a backend's shaders are compiled to, as `btrc` names the target, and what the backend can do.
-struct GpuBackendFacts {
-	string shaderTarget;
-	bool compute;
-	bool graphics;
-	bool readback;
-}
-
-@inline @realtime GpuBackendFacts backendFacts(GpuBackendKind kind) {
+/// The target that `btrc` compiles the shaders of `kind` to, by the name that it has there.
+@inline @realtime public string shaderTarget(GpuBackendKind kind) {
 	switch (kind) {
 		case GpuBackendKind.Software:
-			return GpuBackendFacts("c", compute = true, graphics = true, readback = true);
+			return "c";
 		case GpuBackendKind.Metal:
-			return GpuBackendFacts("metal", compute = true, graphics = true, readback = true);
+			return "metal";
 		case GpuBackendKind.Vulkan:
-			return GpuBackendFacts("spirv", compute = true, graphics = true, readback = true);
+			return "spirv";
 		case GpuBackendKind.D3D12:
-			return GpuBackendFacts("dxil", compute = true, graphics = true, readback = true);
+			return "dxil";
 		case GpuBackendKind.WebGPU:
-			return GpuBackendFacts("wgsl", compute = true, graphics = true, readback = true);
+			return "wgsl";
 		case GpuBackendKind.Cuda:
-			return GpuBackendFacts("ptx", compute = true, graphics = false, readback = true);
+			return "ptx";
 	}
-}
-
-/// The target that `btrc` compiles the shaders of `kind` to.
-@inline @noThrow public string backendShaderTarget(GpuBackendKind kind) {
-	return backendFacts(kind).shaderTarget;
-}
-
-/// Whether `kind` runs compute shaders.
-@inline @realtime public bool backendSupportsCompute(GpuBackendKind kind) {
-	return backendFacts(kind).compute;
-}
-
-/// Whether `kind` draws.
-@inline @realtime public bool backendSupportsGraphics(GpuBackendKind kind) {
-	return backendFacts(kind).graphics;
-}
-
-/// Whether the CPU can read what `kind` wrote.
-@inline @realtime public bool backendSupportsReadback(GpuBackendKind kind) {
-	return backendFacts(kind).readback;
 }

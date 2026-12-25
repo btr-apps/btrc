@@ -69,23 +69,6 @@ class PngDecoder {
 		self.pos = Bytes.sizeOf<PngSignature>();
 	}
 
-	@inline @realtime private static PngColorType? colorTypeFromByte(u8 code) {
-		switch (code) {
-			case 0:
-				return PngColorType.Gray;
-			case 2:
-				return PngColorType.RGB;
-			case 3:
-				return PngColorType.Indexed;
-			case 4:
-				return PngColorType.GrayAlpha;
-			case 6:
-				return PngColorType.RGBA;
-			default:
-				return null;
-		}
-	}
-
 	/// The header of the chunk at the reader's position.
 	private PngChunkHeader chunkHeader() {
 		if (self.bytes.length - self.pos < Bytes.sizeOf<PngChunkHeader>()) {
@@ -131,12 +114,10 @@ class PngDecoder {
 
 	private i64 channels { get {
 		switch (self.colorType) {
-			case PngColorType.Gray:
+			case PngColorType.Gray, PngColorType.Indexed:
 				return 1;
 			case PngColorType.RGB:
 				return 3;
-			case PngColorType.Indexed:
-				return 1;
 			case PngColorType.GrayAlpha:
 				return 2;
 			case PngColorType.RGBA:
@@ -167,7 +148,7 @@ class PngDecoder {
 		if (!ihdr.isValid) {
 			throw FormatError("PNG: the way the image is compressed, filtered or interlaced is unknown");
 		}
-		PngColorType? type = PngDecoder.colorTypeFromByte(ihdr.colorType);
+		PngColorType? type = PngColorType.of(ihdr.colorType);
 		if (type == null) {
 			throw FormatError("PNG: unsupported color type");
 		}

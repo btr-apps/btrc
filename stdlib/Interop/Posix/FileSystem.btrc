@@ -3,11 +3,6 @@
 import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.Raw;
 
-/// Opens a file with raw POSIX flags and permission mode.
-public FileDescriptor openFile(string path, i32 flags, u32 mode = 0o644) {
-	return FileDescriptor(open(path, flags, mode));
-}
-
 /// Opens an existing file read-only.
 public FileDescriptor openRead(string path) {
 	return FileDescriptor(open(path, i32(O_RDONLY()), 0));
@@ -83,11 +78,6 @@ public void changeDirectory(string path) {
 public struct FolderItem {
 	public string name;
 	public u8 type;
-
-	public FolderItem(string name, u8 type) {
-		self.name = name;
-		self.type = type;
-	}
 }
 
 /// Reads what is left in `stream`, without `.` and `..`, and closes it.

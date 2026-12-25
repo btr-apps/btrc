@@ -205,6 +205,11 @@ def run_alone(language: Language, declared: list[dict], others: set[str], safe: 
     return found
 
 
+def fixed_fields(types, type) -> dict:
+    """The fields of a type that never change, but for a constructor of its own, which can assign them."""
+    return {} if split(type.name)[0] == types.starting else (type.shape or {}).get("fixed", {})
+
+
 def mark(language: Language, declared: list[dict], types: dict[str, dict], functions: dict[str, list],
          others: set[str], safe: set[str], own: set[str]) -> None:
     """Adds to each class and structure of a file its fixed fields, each with whether its parts are fixed too.

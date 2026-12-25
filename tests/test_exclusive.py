@@ -112,7 +112,7 @@ class Shelf {
 """
 GUARDED = """
 import Library.Core.Concurrency.{Mutex, Task};
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 class Names {
 	private Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
 	Vector<string> last = [];
@@ -210,7 +210,7 @@ class Names {
 	}
 }
 """
-TASKS = "import Library.Core.Concurrency.Task; import Library.System.Sync;" + PAGE + """
+TASKS = "import Library.Core.Concurrency.Task; import Library.Core.Concurrency.BlockingQueue;" + PAGE + """
 class Shelf {
 	Task<Page>? task = null;
 	BlockingQueue<Page> pages = BlockingQueue<Page>();
@@ -242,6 +242,64 @@ class Shelf {
 		Task<Page> task = spawn(() => page);
 		task.take().fill();
 		page.fill();
+	}
+}
+"""
+COPIES = "import Library.Core.Concurrency.{BlockingQueue, Task};" + PAGE + """
+class Holder {
+	public MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1);
+	public Holder() {}
+	public void keep(MemoryRange<u8> given) { self.bytes = given; }
+}
+struct Pair {
+	public MemoryRange<u8> left = MemoryRange.allocate<u8>(1);
+	@mut public void put(MemoryRange<u8> given) { self.left = given; }
+}
+@exclusive MemoryRange<u8> copyOf(MemoryRange<u8> bytes) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes.length);
+	made.copyFrom(bytes);
+	return made;
+}
+class Reader {
+	public BlockingQueue<MemoryRange<u8>> parts = BlockingQueue<MemoryRange<u8>>(16);
+	BlockingQueue<Vector<Page>> pages = BlockingQueue<Vector<Page>>(16);
+	public Reader() {}
+	public void fineRead() {
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(8);
+		for (i64 round = 1; round <= 3; round += 1) {
+			buffer.fill(2);
+			MemoryRange<u8> part = MemoryRange.allocate<u8>(round);
+			part.copyFrom(buffer.slice(0, round));
+			self.parts.push(part);
+			self.parts.push(copyOf(buffer));
+		}
+		self.parts.close();
+	}
+	void wrongPart() {
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(8);
+		MemoryRange<u8> part = buffer.slice(0, 2);
+		part.copyFrom(buffer);
+		self.parts.push(part);
+		buffer.fill(1);
+	}
+	void wrongObjects(Vector<Page> all) {
+		Vector<Page> made = [Page()];
+		made.extend(all);
+		self.pages.push(made);
+	}
+	void wrongHolder() {
+		Holder holder = Holder();
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(8);
+		holder.keep(buffer);
+		self.parts.push(buffer);
+		holder.bytes.fill(1);
+	}
+	void wrongStruct() {
+		Pair pair = Pair();
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(8);
+		pair.put(buffer);
+		self.parts.push(buffer);
+		pair.left.fill(1);
 	}
 }
 """
@@ -320,6 +378,23 @@ class Exclusive(Programs):
             adding.join();
             Console.print(names.count());
             Console.print(names.text().length);""", before=without_wrong(GUARDED))
+
+    def test_a_copy_of_numbers_leads_nowhere(self):
+        """What a call is given can lead to each other afterwards, unless none of it has a place for an object."""
+        self.refuses_wrong(COPIES)
+        self.prints(["60"], """
+            Reader reader = Reader();
+            Task<i64> adding = spawn(() => {
+                i64 sum = 0;
+                MemoryRange<u8>? part = reader.parts.pop();
+                while (part != null) {
+                    for (i64 i = 0; i < part.length; i += 1) { sum += part[i]; }
+                    part = reader.parts.pop();
+                }
+                return sum;
+            });
+            reader.fineRead();
+            Console.print(adding.join());""", before=without_wrong(COPIES))
 
     def test_a_task_hands_its_value_over_once(self):
         self.refuses_wrong(TASKS)

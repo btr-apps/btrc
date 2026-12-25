@@ -5,10 +5,15 @@ import Library.Core.Gpu.CpuShader;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
+/// The formats of a `WriteTexture2D`.
+public enum GpuStoreFormat : u8 { Rgba8Unorm = 0, Rgba16Float = 1, Rgba32Float = 2 }
+
 /// What a parameter of a `@gpu` function gets. `handle` has the bits of the `Handle` that the app passed.
 public enum GpuArgument {
 /// A buffer, from an offset in bytes on, and what the function does with it.
 Buffer(u64 handle, u64 offset, bool read, bool written), Texture(u64 handle), Sampler(u64 handle),
+/// A texture that the function writes, which has this format.
+WriteTexture(u64 handle, GpuStoreFormat format),
 /// A value of so many bytes, which `GpuArguments.copyValue` copies.
 Value(u32 size),
 /// The function has no such parameter, or it is the output of the vertex function.
@@ -66,10 +71,6 @@ public class GpuArguments {
 		return @gpuStage(call) == 1;
 	}
 
-	@inline @noThrow public static bool isPixel(GpuCall call) {
-		return @gpuStage(call) == 2;
-	}
-
 	/// The size of a group of a compute function, in columns, rows and layers. It's 1 by 1 by 1 for any other.
 	@inline @noThrow public static u32x3 workgroup(GpuCall call) {
 		return !GpuArguments.isCompute(call) ? u32x3(1) : u32x3(@gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
@@ -91,6 +92,10 @@ public class GpuArguments {
 		}
 		if (kind < 7) {
 			return GpuArgument.Texture(handle);
+		}
+		if (kind == 10) {
+			u64 format = @gpuOffset(call, parameter);
+			return GpuArgument.WriteTexture(handle, format == 0 ? GpuStoreFormat.Rgba8Unorm : (format == 1 ? GpuStoreFormat.Rgba16Float : GpuStoreFormat.Rgba32Float));
 		}
 		if (kind > 8) {
 			return GpuArgument.None;

@@ -287,6 +287,46 @@ void main() {
 }
 """)
 
+    def test_a_checksum_of_many_bytes_is_the_one_of_its_single_bytes(self):
+        self.prints(["2800 compared, 0 wrong", "true true", "1 7 4 true", "a number reaches past the end of the bytes"], """
+import Library.Core.Bytes.{Bytes, CRC32};
+import Library.Core.Math.Random;
+
+void main() {
+	PCG32 random = PCG32(11);
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(5000);
+	for (i64 i = 0; i < data.length; i += 1) { data[i] = u8(random.nextU32() & 0xFF); }
+	i64 wrong = 0;
+	i64 count = 0;
+	for (i64 length = 0; length < 700; length += 1) {
+		i64 start = i64(random.nextU32() % 4000);
+		MemoryRange<u8> part = data.subrange(start, length);
+		for (i64 kind = 0; kind < 2; kind += 1) {
+			CRC32 whole = CRC32(kind == 1);
+			CRC32 one = CRC32(kind == 1);
+			CRC32 pieces = CRC32(kind == 1);
+			whole.update(part);
+			for each in part { one.updateByte(each); }
+			i64 at = 0;
+			while (at < length) {
+				i64 step = Math.min(length - at, i64(random.nextU32() % 200));
+				pieces.update(part.subrange(at, step));
+				at += step;
+			}
+			count += 2;
+			if (whole.finish() != one.finish()) { wrong += 1; }
+			if (pieces.finish() != one.finish()) { wrong += 1; }
+		}
+	}
+	Console.print(f"{count} compared, {wrong} wrong");
+	Console.print(f"{CRC32.computeString("123456789") == 0xCBF43926} {CRC32.computeCString("123456789") == 0xE3069283}");
+	Bytes.writeU32x4LE(data, 3, u32x4(1, 2, 3, 0x04050607));
+	u32x4 read = Bytes.readU32x4LE(data, 3);
+	Console.print(f"{data[3]} {data[15]} {data[18]} {read.w == 0x04050607}");
+	try { Bytes.readU32x4LE(data, 4985); } catch (IError error) { Console.print(error.message()); }
+}
+""")
+
     def test_a_checksum_of_text_allocates_nothing(self):
         self.prints(["0"], """
 import Library.Core.Bytes.CRC32;

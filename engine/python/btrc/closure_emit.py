@@ -7,7 +7,6 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 from . import flow_analysis, layout, releases, workgroups
 from .inference import Core
 from .flow_analysis import marked
-from .loader import HELPER
 from .symbol_table import CheckError, Local
 from .templates import Slot, Template
 
@@ -28,26 +27,16 @@ def cell_emit(writer, type_name: str, register: bool = True):
         dep = writer.value_dep(base_name)
         meta = ("", (dep,)) if dep else None
         for section, tpl in emit.needs:
-            text = tpl.fill(lambda s: fill_cell_slot(writer, s, base_name, cell_id, {}))
+            text = writer.fill(tpl, types=dict.fromkeys(cell_feat.generics, base_name), cell=cell_id)
             writer.needs[section, text] = meta
     return emit, cell_id, base_name
-
-
-def fill_cell_slot(writer, slot: Slot, type_name: str, cell_id: str, vals: dict[str, str]) -> str:
-    """Fills one slot inside a `@synthesized(cell)` template."""
-    if slot.name == HELPER:
-        return writer.helper(slot.named)
-    if slot.name == "cell":
-        return cell_id
-    if slot.name in vals:
-        return vals[slot.name]
-    return writer.type(type_name, slot.named)
 
 
 def fill_cell(writer, type_name: str, named: str, register: bool = True, **vals: str) -> str:
     """Fills a named template on `@synthesized(cell)` for `type_name`."""
     emit, cell_id, base_name = cell_emit(writer, type_name, register)
-    return emit.named[named].fill(lambda s: fill_cell_slot(writer, s, base_name, cell_id, vals))
+    types = dict.fromkeys(writer.target.language.cell.generics, base_name)
+    return writer.fill(emit.named[named], types=types, cell=cell_id, **vals)
 
 
 def emit_local(writer, local: Local) -> str:
@@ -144,7 +133,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
 def chosen(writer, core: Core, emit, name: str = ""):
     """The template of a node: its main one or the one with this name, or the form of it that the node needs."""
     if name:  # what an object's table has for an @inline method raises the realtime depth, if that can matter
-        entered = emit.named.get(f"{name}Entered") if writer.fn_hooks and core.values else None
+        entered = any(each.feature.forbids for each, _ in writer.fn_hooks) and core.values and emit.named.get(f"{name}Entered")
         body = next((value for each, value in zip(core.feature.parameters, core.values or ()) if each.has("body")), [])
         enters = entered and (writer.preconditions or writer.postconditions
                               or releases.may_release(writer.types, writer.borrowed_locals, body))
@@ -249,6 +238,8 @@ def fill_lambda_slot(writer, core: Core, slot: Slot, env: str, params: list[str]
         return joined or slot.empty
     if slot.name == "body":
         return slot.separator.join(body) or slot.empty
+    if slot.name == "line":  # what follows the body is on the line of the function value again
+        return writer.on_line(core, "\n")[:-1]
     if slot.name in extra:
         items = [x for x in extra[slot.name] if x]
         joined = "".join(slot.separator + x for x in items) if slot.prefix else slot.separator.join(items)

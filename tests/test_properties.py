@@ -217,6 +217,98 @@ class Properties(Case):
         self.assertEqual(third.diagnostics, [])
         self.assertEqual(workspace.output(third), ["42"])
 
+    def test_a_property_without_code_is_inline_unless_the_program_replaces_one_of_that_name(self):
+        workspace, more = self.workspace("Hello"), "import Hello.Mod;\n\n"
+        workspace.write("Mod.btrc", "public class Counter {\n\t@realtime public i64 n { get; private set; } = 1;\n"
+                                    "\tpublic i64 last { get; set; } = 5;\n\tpublic void step() { self.n += 1; }\n}\n")
+        lines = ("Counter c = Counter();", "c.step();", "c.last += 1;", "Console.print(c.n * 10 + c.last);")
+        workspace.main(*lines, before=more)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["26"])
+        self.assertIn("static inline int64_t Hello__Mod__Counter__n__direct__(", workspace.c("Hello.Program"))
+
+        more += "class Fast extends Counter {\n\t@realtime public override i64 n { get => 7; }\n}\n\n"
+        workspace.main("Counter c = Fast();", *lines[1:], before=more)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["76"])
+        self.assertNotIn("static inline int64_t Hello__Mod__Counter__n__direct__(", workspace.c("Hello.Program"))
+        self.assertIn("static inline int64_t Hello__Mod__Counter__last__direct__(", workspace.c("Hello.Program"))
+
+    def test_compound_assignment_reads_the_object_of_a_property_once(self):
+        before = ("class Inner {\n\tpublic i64 v { get; set; } = 0;\n\tpublic i64 plain = 0;\n}\n\n"
+                  "class Outer {\n\tInner inner = Inner();\n\tpublic i64 reads = 0;\n"
+                  "\tpublic Inner box { get { self.reads += 1; return self.inner; } }\n}\n\n")
+        self.prints(["5 2 5"], "Outer o = Outer();", "o.box.v += 1;", "o.box.v *= 5;", "o.box.plain++;", "o.box.plain += 1;",
+                    "Inner inner = o.box;", 'Console.print(f"{inner.v} {inner.plain} {o.reads}");', before=before)
+
+    def test_the_range_of_a_property_is_that_of_what_it_gives(self):
+        size = ("class Size {\n\ti64 kept = 2;\n\t@range(min = 1) public i64 width {\n"
+                "\t\tget { return self.kept > 0 ? self.kept : 1; }\n\t\tset { self.kept = value; }\n\t}\n}\n\n"
+                "i64 below(@range(min = 1) i64 value) { return value - 1; }\n\n")
+        self.prints(["1", "0"], "Size size = Size();", "Console.print(below(size.width));", "size.width = -4;",
+                    "Console.print(below(size.width));", before=size)
+
+    def test_a_public_field_answers_for_a_property_of_an_interface(self):
+        interfaces = ("public interface INamed { i64 name { get; } }\n"
+                      "public interface ICounted { i64 count { get; set; } i64 name { get; } }\n"
+                      "public interface ISized { @range(min = 0) i64 length { get; } }\n"
+                      "public interface IBoxed<T> { T item { get; } }\n")
+        types = '''import Hello.Mod;
+
+class Thing implements INamed { public const i64 name; public Thing(i64 name) { self.name = name; } }
+class Both implements ICounted, ISized {
+	public i64 count = 0;
+	public i64 name = 7;
+	@range(min = 0) public const i64 length;
+
+	public Both(@range(min = 0) i64 length) { self.length = length; }
+}
+class Sub extends Thing { public Sub() { super(8); } }
+struct Spot implements INamed, IBoxed<i64> { public const i64 name; public const i64 item; }
+class Box<T> implements IBoxed<T> { public const T item; public Box(T item) { self.item = item; } }
+
+i64 named(INamed one) { return one.name; }
+i64 add(ICounted one) { one.count += 2; one.count = one.count * 3; return one.count; }
+i64 sized(ISized one) { return one.length; }
+T boxed<T>(IBoxed<T> one) { return one.item; }
+
+'''
+        self.prints(["1", "8", "8", "9", "9", "4", "7", "6", "2", "3", "5"], "Both both = Both(4);", "both.count = 1;",
+                    "Console.print(named(Thing(1)));", "Console.print(named(Sub()));", "Console.print(Sub().name);",
+                    "Console.print(add(both));", "Console.print(both.count);", "Console.print(sized(both));",
+                    "ICounted counted = both;", "Console.print(counted.name);", "both.name = 6;",
+                    "Console.print(counted.name);", "Spot spot = Spot(2, 3);", "Console.print(named(spot));",
+                    "Console.print(boxed<i64>(spot));", "Console.print(boxed<i64>(Box<i64>(5)));", before=types,
+                    Mod=interfaces)
+        needs = "error E0130: 'A' needs code for 'x' of 'IX'"
+        for access, members, expected in (
+                ("get;", "public const bool x = true;", "error E0131: 'x' of 'A' must match 'x' of 'IX': the same "
+                                                        "parameters, the same result and the same access"),
+                ("get;", "i64 x = 1;", needs), ("get;", "private i64 x = 1;", needs),
+                ("get; set;", "public const i64 x = 1;", needs)):
+            with self.subTest(members):
+                self.reports(f"Program.btrc:2:7: {expected}", "Console.print(true);", corpus="Hello",
+                             before=f"interface IX {{ i64 x {{ {access} }} }}\n"
+                                    f"class A implements IX {{ {members} }}\n\n")
+        self.reports("Program.btrc:2:8: " + needs, "Console.print(true);", corpus="Hello",
+                     before="interface IX { i64 x { get; set; } }\nstruct A implements IX { public i64 x = 1; }\n\n")
+
+    def test_a_public_field_keeps_the_restrictions_of_a_property_of_an_interface(self):
+        types = ("interface IPlayer {\n\t@dsp i64 rate { get; }\n\t@send i64 name { get; }\n"
+                 "\t@realtime i64 place { get; set; }\n}\n"
+                 "class Player implements IPlayer {\n"
+                 "\tpublic const i64 rate = 48;\n\tpublic const i64 name = 7;\n\tpublic i64 place = 3;\n"
+                 "\n\tpublic Player() {}\n}\n"
+                 "@realtime void move(IPlayer player) { player.place = player.place + 1; }\n"
+                 "@dsp i64 rate(IPlayer player) { return player.rate; }\n\n")
+        self.prints(["48", "4", "7"], "IPlayer player = Player();", "move(player);", "Console.print(rate(player));",
+                    "Console.print(player.place);", "Console.print(player.name);", before=types)
+        self.reports("Program.btrc:2:7: error E0137: 'x' must be '@send', as in 'IX'", "Console.print(true);",
+                     corpus="Hello", before="interface IX { @send i64 x { get; } }\n"
+                                            "class A implements IX { public i64 x = 1; }\n\n")
+
     def test_property_misuses_report_real_names(self):
         track = (
             "class Track {\n"
@@ -283,9 +375,8 @@ class Properties(Case):
                 ("Program.btrc:7:14: error E0119: this may have no value: check it with `!= null` first",
                  "class A {\n\tpublic i64 plays { get; set; } = 0;\n}\n\n",
                  "i64? v = null;\n\tA().plays = v;", "Hello"),
-                ("Program.btrc:10:7: error E0108: '+=' reads this more than once, so it must be a variable or a field "
-                 "of one",
-                 "class Inner {\n\tpublic i64 v { get; set; } = 0;\n}\n"
+                ("Program.btrc:10:10: error E0108: 'v' has no setter, so it can't be assigned, in the body of '+='",
+                 "class Inner {\n\tpublic i64 v { get => 1; }\n}\n"
                  "class Outer {\n\tpublic Inner box { get => Inner(); }\n}\n\n",
                  "Outer o = Outer();\n\to.box.v += 1;", "Hello"),
                 ("Program.btrc:2:14: error E0109: 'bad' returns i64?, but it can reach its end without returning",

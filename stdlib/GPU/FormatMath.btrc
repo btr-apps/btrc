@@ -7,7 +7,7 @@ import Library.GPU.PipelineState;
 
 /// Computes overflow-safe aligned byte pitch for `width` pixels of `bytesPerPixel` bytes aligned to `align`.
 /// Returns `null` when `bytesPerPixel <= 0`, `align <= 0`, or on `i64` overflow, and `0` when `width <= 0`.
-@inline @realtime public i64? alignedRowPitch(i64 bytesPerPixel, i64 width, i64 align = 256) {
+@inline @realtime i64? alignedRowPitch(i64 bytesPerPixel, i64 width, i64 align = 256) {
 	if (bytesPerPixel <= 0 || align <= 0) {
 		return null;
 	}
@@ -40,7 +40,7 @@ import Library.GPU.PipelineState;
 }
 
 /// Returns `true` when `format` uses hardware sRGB EOTF/OETF transfer curves.
-@inline @realtime public bool isSrgbFormat(GpuFormat format) {
+@inline @realtime bool isSrgbFormat(GpuFormat format) {
 	return format == GpuFormat.RGBA8UnormSrgb || format == GpuFormat.BGRA8UnormSrgb;
 }
 
@@ -176,12 +176,6 @@ struct MipLevelLayout {
 	i64 rowPitch;
 	// The bytes of one layer, or of one slice of a 3D texture.
 	i64 byteSize;
-
-	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize) {
-		self.byteOffset = byteOffset;
-		self.rowPitch = rowPitch;
-		self.byteSize = byteSize;
-	}
 }
 
 /// Computes the aligned mip layouts and the total bytes across `mipLevels` and `depthOrArrayLayers`.
@@ -210,29 +204,6 @@ struct MipLevelLayout {
 		total += mipTotal;
 	}
 	return (mips, total);
-}
-
-/// A rectangle of one mip level and one array layer or 3D slice.
-struct TextureRegion {
-	i32 mipLevel;
-	i32 slice;
-	i32 x;
-	i32 y;
-
-	@inline @noThrow TextureRegion(i32 mipLevel, i32 slice, i32 x, i32 y) {
-		self.mipLevel = mipLevel;
-		self.slice = slice;
-		self.x = x;
-		self.y = y;
-	}
-	/// Checks that `width` x `height` texels from here lie inside the mip level of a texture of this size.
-	void requireInside(i32 textureWidth, i32 textureHeight, i32 width, i32 height) {
-		i32 mw = textureMipExtent(textureWidth, self.mipLevel);
-		i32 mh = textureMipExtent(textureHeight, self.mipLevel);
-		if (self.x < 0 || self.y < 0 || width <= 0 || height <= 0 || self.x > mw - width || self.y > mh - height) {
-			throw InvalidArgumentError(f"copy of {width}x{height} at ({self.x}, {self.y}) is outside the {mw}x{mh} mip level");
-		}
-	}
 }
 
 /// Whether the elements from 0 to `last` fit in `length` bytes: element 0 is at `offset`, each other one `stride` bytes

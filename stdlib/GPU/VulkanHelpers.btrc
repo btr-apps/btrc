@@ -1,6 +1,7 @@
 //! VulkanHelpers: Vulkan 1.3 constants and the mappings from portable usages, formats and resource
 //! states to Vulkan flags, shared by the other `Vulkan*` modules.
 
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PassUses;
@@ -150,7 +151,6 @@ const u32 VK_COMMAND_POOL_CREATE_TRANSIENT_BIT = 1;
 const u32 VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
 const u32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 1;
 const u32 VK_RESOLVE_MODE_NONE = 0;
-const u32 VK_RESOLVE_MODE_SAMPLE_ZERO_BIT = 1;
 const u32 VK_RESOLVE_MODE_AVERAGE_BIT = 2;
 const u32 VK_POLYGON_MODE_FILL = 0;
 const u32 VK_DYNAMIC_STATE_VIEWPORT = 0;
@@ -164,7 +164,6 @@ const u32 VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR = 1;
 const u32 VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR = 1;
 const u32 VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR = 2;
 const u32 VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR = 8;
-const u32 VK_PRESENT_MODE_FIFO_KHR = 2;
 const i32 VK_FILTER_LINEAR = 1;
 
 // Disjoint descriptor binding layout inside set 0 (`0..15` buffers, `16..31` sampled images, `32..47` samplers).
@@ -198,7 +197,6 @@ const u32 VK_STAGE_BOTTOM_OF_PIPE_BIT = 8192;
 const u32 VK_STAGE_HOST_BIT = 16384;
 const u32 VK_STAGE_ALL_COMMANDS_BIT = 65536;
 // Stages a render pass and a compute pass read shader resources in.
-const u32 VK_STAGES_GRAPHICS_SHADERS = 136;
 const u32 VK_STAGES_ALL_SHADERS = 2184;
 
 /// One way a command uses a resource: the image layout it needs, its access and stages, and whether it writes.
@@ -207,13 +205,6 @@ struct VkUse {
 	u32 access;
 	u32 stages;
 	bool writes;
-
-	@inline @noThrow VkUse(u32 layout, u32 access, u32 stages, bool writes) {
-		self.layout = layout;
-		self.access = access;
-		self.stages = stages;
-		self.writes = writes;
-	}
 
 	@inline @realtime @noThrow static VkUse copySource() {
 		return VkUse(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_STAGE_TRANSFER_BIT, false);
@@ -286,34 +277,34 @@ struct VkUse {
 	}
 }
 
-/// Maps portable `GPU_BUFFER_USAGE_*` bits to `VkBufferUsageFlags`.
+/// Maps portable `BUFFER_USAGE_*` bits to `VkBufferUsageFlags`.
 @inline @realtime u32 toVkBufferUsage(u32 usage) {
 	u32 out = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	if ((usage & GPU_BUFFER_USAGE_VERTEX) != 0) {
+	if ((usage & BUFFER_USAGE_VERTEX) != 0) {
 		out |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 	}
-	if ((usage & GPU_BUFFER_USAGE_INDEX) != 0) {
+	if ((usage & BUFFER_USAGE_INDEX) != 0) {
 		out |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
 	}
-	if ((usage & GPU_BUFFER_USAGE_UNIFORM) != 0) {
+	if ((usage & BUFFER_USAGE_UNIFORM) != 0) {
 		out |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
 	}
-	if ((usage & GPU_BUFFER_USAGE_STORAGE) != 0) {
+	if ((usage & BUFFER_USAGE_STORAGE) != 0) {
 		out |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	}
 	return out;
 }
 
-/// Maps portable `GPU_TEXTURE_USAGE_*` bits to `VkImageUsageFlags`.
+/// Maps portable `TEXTURE_USAGE_*` bits to `VkImageUsageFlags`.
 @inline @realtime u32 toVkImageUsage(u32 usage, GpuFormat fmt, i32 sampleCount) {
 	u32 out = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	if ((usage & GPU_TEXTURE_USAGE_SAMPLED) != 0) {
+	if ((usage & TEXTURE_USAGE_SAMPLED) != 0) {
 		out |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	}
-	if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0 && !isDepth(fmt) && !isSrgbFormat(fmt) && sampleCount == 1) {
+	if ((usage & TEXTURE_USAGE_STORAGE) != 0 && !isDepth(fmt) && !isSrgbFormat(fmt) && sampleCount == 1) {
 		out |= VK_IMAGE_USAGE_STORAGE_BIT;
 	}
-	if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(fmt)) {
+	if ((usage & TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(fmt)) {
 		out |= isDepth(fmt) ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	}
 	return out;
@@ -324,14 +315,10 @@ struct VkUse {
 	switch (dim) {
 		case GpuTextureDimension.D1:
 			return 0;
-		case GpuTextureDimension.D2:
-			return 1;
-		case GpuTextureDimension.D2Array:
+		case GpuTextureDimension.D2, GpuTextureDimension.D2Array, GpuTextureDimension.Cube:
 			return 1;
 		case GpuTextureDimension.D3:
 			return 2;
-		case GpuTextureDimension.Cube:
-			return 1;
 	}
 }
 

@@ -1,5 +1,6 @@
 //! MetalSwapchain: shows frames on a `CAMetalLayer`, a new one or the layer of a view.
 
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameRing;
@@ -56,17 +57,17 @@ class MetalSwapchainState {
 		self.ring = ring;
 		self.drawables = drawables;
 		for frame in ring.frames {
-			objects.swapchains.put(frame.textureId, self);
+			objects.swapchains[frame.textureId] = self;
 		}
 		self.makeEntries(desc.width, desc.height);
 	}
 
 	/// The frames' textures at a size. Each gets its Metal texture from the drawable that it's acquired with.
 	private void makeEntries(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, MTL_SWAPCHAIN_ROW_ALIGN, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
-			self.objects.textures.put(frame.textureId, MetalTextureEntry(null, texture, mips));
+			self.objects.textures[frame.textureId] = MetalTextureEntry(null, texture, mips);
 		}
 	}
 
@@ -202,8 +203,8 @@ class MetalSwapchainState {
 
 	@noThrow private void letGo() {
 		for frame in self.ring.frames {
-			self.objects.swapchains.drop(frame.textureId);
-			self.objects.textures.drop(frame.textureId);
+			self.objects.swapchains.remove(frame.textureId);
+			self.objects.textures.remove(frame.textureId);
 		}
 		self.ring.close();
 		try {
@@ -235,7 +236,6 @@ public class MetalSwapchain implements IGpuSwapchain {
 	@inline @realtime public bool isClosed { get => self.state.isClosed; }
 	@inline @realtime @range(min = 0) public i64 presentedCount { get => clampMin0I64(self.state.ring.presentedFrames); }
 	@inline @realtime public FrameStream frameStream { get => self.state.ring.stream; }
-	@inline @realtime public MtlObject? metalLayer { get => self.state.caLayer; }
 	public u64 layerHandle { get => self.state.layerHandle(); }
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {

@@ -1,6 +1,6 @@
 //! MetalResources: the Metal objects of a device's open resources, and what Metal tells of a pipeline's bindings.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -55,48 +55,22 @@ const i32 NO_FAMILY = 1000;
 /// blends those that aren't integers.
 (i32, i32, i32, i32) metalFormatFamilies(GpuFormat format) {
 	switch (format) {
-		case GpuFormat.R8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.RG8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.RGBA8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.RGBA8UnormSrgb:
-			return (2, 2, 2, 2);
-		case GpuFormat.BGRA8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.BGRA8UnormSrgb:
-			return (2, 2, 2, 2);
-		case GpuFormat.R16Float:
-			return (2, 2, 2, 2);
-		case GpuFormat.RG16Float:
-			return (2, 2, 2, 2);
-		case GpuFormat.RGBA16Float:
+		case GpuFormat.R8Unorm, GpuFormat.RG8Unorm, GpuFormat.RGBA8Unorm, GpuFormat.RGBA8UnormSrgb, GpuFormat.BGRA8Unorm, GpuFormat.BGRA8UnormSrgb, GpuFormat.R16Float, GpuFormat.RG16Float, GpuFormat.RGBA16Float:
 			return (2, 2, 2, 2);
 		case GpuFormat.R32Float:
 			return (2, 2, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.RG32Float:
+		case GpuFormat.RG32Float, GpuFormat.RGBA32Float:
 			return (2, 7, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.RGBA32Float:
-			return (2, 7, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.R32Uint:
-			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
-		case GpuFormat.RG32Uint:
-			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
-		case GpuFormat.RGBA32Uint:
+		case GpuFormat.R32Uint, GpuFormat.RG32Uint, GpuFormat.RGBA32Uint:
 			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
 		case GpuFormat.RGB10A2Unorm:
 			return (3, 2, 2, 2);
 		case GpuFormat.D32Float:
 			return (NO_FAMILY, 2, ASK_FILTERING, 3);
 		// Metal's Depth32Float_Stencil8 holds both of these.
-		case GpuFormat.D24PlusStencil8:
+		case GpuFormat.D24PlusStencil8, GpuFormat.D32FloatStencil8:
 			return (NO_FAMILY, 2, 9, 3);
-		case GpuFormat.D32FloatStencil8:
-			return (NO_FAMILY, 2, 9, 3);
-		case GpuFormat.R16Unorm:
-			return (2, 2, 2, 4);
-		case GpuFormat.RGBA16Unorm:
+		case GpuFormat.R16Unorm, GpuFormat.RGBA16Unorm:
 			return (2, 2, 2, 4);
 		case GpuFormat.R16Uint:
 			return (2, 2, NO_FAMILY, NO_FAMILY);
@@ -152,7 +126,7 @@ struct MetalGpuFacts {
 
 	GpuFormatSupport of(GpuFormat format) {
 		var (stores, samples, filters, resolves) = metalFormatFamilies(format);
-		u32 without = self.can(stores) ? 0 : GPU_TEXTURE_USAGE_STORAGE;
+		u32 without = self.can(stores) ? 0 : TEXTURE_USAGE_STORAGE;
 		return GpuFormatSupport(everyFormatSupport(format).usages & ~without, self.can(samples) ? self.sampleCounts : 1, self.can(filters), true, self.can(resolves));
 	}
 }
@@ -243,12 +217,6 @@ struct MetalDrawFacts {
 	const u64 firstReads;
 	const u64 pixelReads;
 	const u64 primitive;
-
-	@inline @noThrow MetalDrawFacts(u64 firstReads, u64 pixelReads, u64 primitive) {
-		self.firstReads = firstReads;
-		self.pixelReads = pixelReads;
-		self.primitive = primitive;
-	}
 }
 
 /// A render pipeline, and what Metal wants to be told apart from it.
@@ -275,11 +243,6 @@ struct MetalRenderPipelineEntry {
 struct MetalKernelFacts {
 	const u64 reads;
 	const MtlSize workgroup;
-
-	@inline @noThrow MetalKernelFacts(u64 reads, MtlSize workgroup) {
-		self.reads = reads;
-		self.workgroup = workgroup;
-	}
 }
 
 /// A compute pipeline.
@@ -293,27 +256,27 @@ struct MetalComputePipelineEntry {
 	}
 }
 
-/// The Metal objects of the open resources, by the slot of their IDs.
+/// The Metal objects of the open resources, by their handles.
 class MetalObjects {
-	SlotList<GpuBuffer, MetalBufferEntry> buffers;
-	SlotList<GpuTexture, MetalTextureEntry> textures;
-	SlotList<GpuSampler, MtlObject> samplers;
-	SlotList<GpuRenderPipeline, MetalRenderPipelineEntry> renderPipelines;
-	SlotList<GpuComputePipeline, MetalComputePipelineEntry> computePipelines;
+	HandleMap<GpuBuffer, MetalBufferEntry> buffers;
+	HandleMap<GpuTexture, MetalTextureEntry> textures;
+	HandleMap<GpuSampler, MtlObject> samplers;
+	HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry> renderPipelines;
+	HandleMap<GpuComputePipeline, MetalComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	SlotList<GpuTexture, MetalSwapchainState> swapchains;
+	HandleMap<GpuTexture, MetalSwapchainState> swapchains;
 
 	MetalObjects() {
-		self.buffers = SlotList<GpuBuffer, MetalBufferEntry>();
-		self.textures = SlotList<GpuTexture, MetalTextureEntry>();
-		self.samplers = SlotList<GpuSampler, MtlObject>();
-		self.renderPipelines = SlotList<GpuRenderPipeline, MetalRenderPipelineEntry>();
-		self.computePipelines = SlotList<GpuComputePipeline, MetalComputePipelineEntry>();
-		self.swapchains = SlotList<GpuTexture, MetalSwapchainState>();
+		self.buffers = HandleMap<GpuBuffer, MetalBufferEntry>();
+		self.textures = HandleMap<GpuTexture, MetalTextureEntry>();
+		self.samplers = HandleMap<GpuSampler, MtlObject>();
+		self.renderPipelines = HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry>();
+		self.computePipelines = HandleMap<GpuComputePipeline, MetalComputePipelineEntry>();
+		self.swapchains = HandleMap<GpuTexture, MetalSwapchainState>();
 	}
 
 	MetalBufferEntry buffer(Handle<GpuBuffer> id) {
-		MetalBufferEntry? entry = self.buffers.at(id);
+		MetalBufferEntry? entry = self.buffers[id];
 		if (entry == null) {
 			throw StateError("the buffer is closed");
 		}
@@ -321,7 +284,7 @@ class MetalObjects {
 	}
 
 	MetalTextureEntry texture(Handle<GpuTexture> id) {
-		MetalTextureEntry? entry = self.textures.at(id);
+		MetalTextureEntry? entry = self.textures[id];
 		if (entry == null) {
 			throw StateError("the texture is closed");
 		}
@@ -329,7 +292,7 @@ class MetalObjects {
 	}
 
 	MtlObject sampler(Handle<GpuSampler> id) {
-		MtlObject? state = self.samplers.at(id);
+		MtlObject? state = self.samplers[id];
 		if (state == null) {
 			throw StateError("the sampler is closed");
 		}
@@ -338,8 +301,8 @@ class MetalObjects {
 
 	/// Closes the swapchains, and lets go of everything. It needs an autorelease pool.
 	@noThrow void close() {
-		for chain in self.swapchains.items {
-			chain?.close();
+		for (i64 slot = 0; slot < self.swapchains.slotCount; slot += 1) {
+			self.swapchains.valueAt(slot)?.close();
 		}
 		self.swapchains.clear();
 		self.buffers.clear();

@@ -59,20 +59,14 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
             for value in declared.values:
                 if isinstance(value, Core):
                     constant(value, types=checker.types, allow_ctor=True)
-                    refs: list[str] = []
-                    stored = checker.target.emit(declared, checker.types).template.slots  # it is defined as data
-                    message = ("this constant is stored in the program, so its value is written out: numbers and other "
-                               "constants, or structs and arrays of them")
-                    try:
-                        constant(value, message=message, types=checker.types, allow_ctor=True,
-                                 req_cat=layout.static_init_cat(checker.language, checker.target),
-                                 target=checker.target, refs=None if stored else refs)
-                        return True, sorted(set(refs))
-                    except CheckError:
-                        if stored:
-                            raise
-                        return False, []
-        return None
+                    data = layout.static_init_cat(checker.language, checker.target)
+                    name = marked(declared, "declares")
+                    if data in checker.types[name.type].categories or checker.target.emit(
+                            declared, checker.types).template.slots:  # it is defined as data
+                        constant(value, types=checker.types, allow_ctor=True, req_cat=data, target=checker.target,
+                                 message="this constant is stored in the program, so its value is written out: "
+                                         "numbers and other constants, or structs and arrays of them")
+        return
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
     if checker.result is not None and not ends(body):
@@ -91,29 +85,47 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
             if any(value is object and not parameter.has("self")
                    for parameter, value in zip(node.feature.parameters, node.values)):
                 raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
-    # Until every field with no initial value is set, a statement of the constructor may assign to
-    # a field of the object, and may not use the object for anything else.
-    own_type = checker.types[object.type]
-    unset = [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
-             if uninitialized and type in checker.types and not checker.types[type].void]
-    for statement in body if unset else []:
-        nodes = every(statement)
+    own_type, lacking = checker.types[object.type], {}
+    unset = unset_after(body, [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
+                               if uninitialized and type in checker.types and not checker.types[type].void],
+                        object, own_type, lacking)
+    if unset:
+        raise CheckError(lacking[unset[0]].word if unset[0] in lacking else checker.declared, "E0116",
+                         f"the constructor must set {field_label(unset[0], lacking)}")
+
+
+def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: dict[str, Core]) -> list[str]:
+    """Those of an object's unset fields that some way through this code of its constructor leaves unset and goes on.
+    Until all are set, a statement may assign to a field of the object, and may not use the object for anything else.
+    The ways are the parameters that @terminates names, or the guarded code and the handlers of @handles, where a
+    handler can't tell what the guarded code has set. `lacking` gets the statement that sets a field on one way only."""
+    for statement in code:
+        if not unset:
+            break
+        values, last, ends_with = statement.values, [], statement.feature.annotation("terminates")
+        ways = [value for parameter, value in zip(statement.feature.parameters, values)
+                if ends_with is not None and parameter.name in ends_with.values]
+        nodes = every([each for each in values if not any(each is way for way in ways)] if ways else statement)
+        if statement.feature.handles is not None:
+            _, guarded, handlers, cleanup = statement.feature.handles
+            ways, last, nodes = [values[guarded], *values[handlers]], values[cleanup], []
         used = [each for each in nodes if object in each.values]
         direct = not any(p.takes == "code" for p in statement.feature.parameters)
         field = direct and len(used) == 1 and assigned_field(nodes, used[0], own_type)
-        if field:
-            unset = [each for each in unset if each != field]
-            if not unset:
-                break
-        elif used:
+        if used and not field:
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
-                                                    f"'{field_label(unset[0])}'")
-        returned = outer_return(statement)
-        if returned is not None and unset:
+                                                    f"{field_label(unset[0], lacking)}")
+        if ways:
+            always, *left = [unset_after(way if isinstance(way, list) else [way], unset, object, own_type, lacking)
+                             for way in [last, *ways]]
+            left = [fields for way, fields in zip(ways, left) if not ends(way)]
+            unset = [each for each in always if any(each in fields for fields in left)]
+            lacking.update({each: statement for each in unset if not all(each in fields for fields in left)})
+        unset = [each for each in unset if each != field]
+        if unset and not ways and (returned := outer_return(statement)) is not None:
             raise CheckError(returned.word, "E0116",
-                             f"the constructor returns before it sets '{field_label(unset[0])}'")
-    if unset:
-        raise CheckError(checker.declared, "E0116", f"the constructor must set '{field_label(unset[0])}'")
+                             f"the constructor returns before it sets {field_label(unset[0], lacking)}")
+    return unset
 
 
 def outer_return(code: Core | list) -> Core | None:
@@ -129,9 +141,10 @@ def outer_return(code: Core | list) -> Core | None:
     return None
 
 
-def field_label(name: str) -> str:
-    """The user-facing name of a field (or of a synthetic backing field `Owner.prop.slot`)."""
-    return name.split(".")[1] if "." in name else name
+def field_label(name: str, lacking: dict[str, Core]) -> str:
+    """The name of a field, or of the property that it is for (`Owner.prop.slot`), and on which ways it isn't set."""
+    ways = f" on each way through this '{lacking[name].feature.label}' that goes on" if name in lacking else ""
+    return f"'{name.split('.')[1] if '.' in name else name}'{ways}"
 
 
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
@@ -287,7 +300,8 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if not overrides and inherited is not None:
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         who = "a member" if is_prop else "a function"
-        can_replace = replaced and replaced.get("virtual") and replaced.get("accessor", "") == own.get("accessor", "")
+        can_replace = replaced and (replaced.get("virtual") or replaced.get("stored")) and (
+            replaced.get("accessor", "") == own.get("accessor", ""))
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
             f": {who} that replaces it says '{said}'" if can_replace and said else ""))
     if overrides and (replaced is None or replaced.get("inline")
@@ -304,10 +318,16 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
                   else "the same parameters, the same result and the same access")
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
-        checker.replaced.append(((inherited, replaced), (type, own)))
-        effects.check_override(checker.language, word, own, replaced, inherited.word)
-        ownership.check_override(checker.language, word, own, replaced, inherited.word)
-        check_range_override(word, own, replaced, inherited.word)
+        keeps(checker, word, (type, own), (inherited, replaced))
+
+
+def keeps(checker: Checker, word: Word, own: tuple, base: tuple) -> None:
+    """Checks that a method promises what the one that it replaces does. Each has the type that declares it first."""
+    checker.replaced.append((base, own))
+    both = word, own[1], base[1], base[0].word
+    effects.check_override(checker.language, *both)
+    ownership.check_override(checker.language, *both)
+    check_range_override(*both)
 
 
 def set_virtual(node: Core, word: Word, place: Callable[[Parameter], int]) -> None:
@@ -380,6 +400,7 @@ def inherits(checker: Checker, core: Core) -> None:
     static_cat = layout.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
+            layout.check_static(type, node.word, marked(node, "declares").text)
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
             for p, v in zip(node.feature.parameters, node.values):
                 if p.takes == "value" and isinstance(v, Core) and not node.feature.effects:  # its value is code
@@ -434,11 +455,7 @@ def inherits(checker: Checker, core: Core) -> None:
                                                 f"'{declaring.word}': the same parameters, the same result and the "
                                                 f"same access")
             if declaring not in chain:
-                checker.replaced.append(((declaring, function), used))
-                w = Word(word, name.token, name.expansion)
-                effects.check_override(checker.language, w, used[1], function, declaring.word)
-                ownership.check_override(checker.language, w, used[1], function, declaring.word)
-                check_range_override(w, used[1], function, declaring.word)
+                keeps(checker, Word(word, name.token, name.expansion), used, (declaring, function))
             if slot is not None and emit_vt:
                 slots.append(Core(slot, [used[1]], name))
                 slots[-1].types, slots[-1].generics = dict(used[0].arguments), used[1]["generics"]

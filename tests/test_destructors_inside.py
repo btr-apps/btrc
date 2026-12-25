@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
 
 PLACES = """
 /// What a change does, and how often one of the runs was wrong.
@@ -258,38 +259,48 @@ void main() {
 """)
 
     def test_a_tile_that_is_refined(self):
-        self.none_wrong("GPU System", "GPU.TilePyramid", """
+        self.none_wrong("GPU System", "GPU.CommandEncoder GPU.Device GPU.Formats GPU.Tile GPU.TileStore", """
 import Library.Core.Concurrency.JobQueue;
 class Tiles {
-	public TilePyramidCache cache;
-	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
-	~Tiles() { self.cache.close(); }
+	public GpuDevice device;
+	public TileStore store;
+	GpuCommandEncoder encoder;
+	public Tiles(@closes GpuDevice device, i32 slots) {
+		self.device = device;
+		self.store = TileStore(device, 8, 8, GpuFormat.R8Unorm, slots, 1 << 20, JobGroup(1));
+		self.encoder = device.createCommandEncoder();
+	}
+	public void put(TileKey key, TileLodState lod) {
+		self.store.beginView();
+		self.store.put(self.encoder, key, lod, MemoryRange.allocate<u8>(self.store.tileBytes(tileMipLevel(lod))));
+	}
+	~Tiles() {
+		self.store.close();
+		self.device.close();
+	}
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 slots, i64 what) {
-	Tiles tiles = Tiles(TilePyramidCache(slots, 1024, 1024, JobGroup(1, 2), 0));
-	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(100);
-	for (i64 index = 0; index < slots; index += 1) { tiles.cache.refineTileSync(TileKey(0, i32(index), 0), TileLodState.LowRes, pixels); }
-	Function<void()> change = () => { tiles.cache.refineTileSync(TileKey(1, 7, 0), TileLodState.LowRes, pixels); };
-	if (what == 1) { change = () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.FullRes, pixels); }; }
-	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.cache.refineTileSync(TileKey(2, i32(index), 0), TileLodState.MidRes, pixels); } }; }
+	Tiles tiles = Tiles(GpuDevice.createSoftware(), i32(slots));
+	for (i64 index = 0; index < slots; index += 1) { tiles.put(TileKey(0, i32(index), 0), TileLodState.LowRes); }
+	Function<void()> change = () => { tiles.put(TileKey(1, 7, 0), TileLodState.LowRes); };
+	if (what == 1) { change = () => { tiles.put(TileKey(1, 5, 0), TileLodState.FullRes); }; }
+	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.put(TileKey(2, i32(index), 0), TileLodState.MidRes); } }; }
 	Function<bool()> isRight = () => {
 		// Each tile that is there has a slot of its own.
 		Set<i64> used = Set<i64>();
 		i64 found = 0;
 		for (i64 level = 0; level < 3; level += 1) {
 			for (i64 index = 0; index < 8; index += 1) {
-				TileEntry? entry = tiles.cache.tile(TileKey(i32(level), i32(index), 0));
+				TileEntry? entry = tiles.store.tile(TileKey(i32(level), i32(index), 0));
 				if (entry != null) {
 					found += 1;
-					if (!used.add(entry.slotIndex)) { return false; }
+					if (!used.add(i64(entry.layer) * 3 + i64(entry.mipLevel))) { return false; }
 				}
 			}
 		}
-		bool isThere = tiles.cache.tile(TileKey(1, 5, 0)) != null;
-		bool isRight = found == tiles.cache.residentCount && found == tiles.cache.activeSlotCount && isThere;
-		return isRight;
+		return found == tiles.store.residentCount && tiles.store.tile(TileKey(1, 5, 0)) != null;
 	};
-	return (change, () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.MidRes, pixels); }, isRight);
+	return (change, () => { tiles.put(TileKey(1, 5, 0), TileLodState.MidRes); }, isRight);
 }
 void main() {
 	for (i64 slots = 1; slots <= 3; slots += 1) {
@@ -300,46 +311,25 @@ void main() {
 """)
 
 
-    def test_a_viewport_that_is_shown_again(self):
-        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.View.View
-                        UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
-/// The item and the text of each cell, in order.
-string shown(ControlHost host, Viewport view) {
-	StringBuilder text = StringBuilder();
-	for cell in view.visibleCells() { text.append(f"{cell.itemIndex}={host.tree.textOf(cell.slot.rootHandle)} "); }
-	return text.toString();
-}
-(Function<void()>, Function<void()>, Function<bool()>) run(bool isUniform, i64 what) {
+    def test_items_that_are_shown_again(self):
+        self.none_wrong("Geometry UI", VIEW_IMPORTS, VIEWS + """
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 kind, i64 what) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	Handle<View> root = host.createNode(ControlKind.Viewport, "root");
-	ElementPool pool = ElementPool();
-	pool.registerTemplate(1, ControlKind.Label, "row", (ControlHost _host, PoolSlot _slot) => {}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
-	VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
-	Viewport view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);
-	Function<void(i64)> show = (items) => {
-		view.syncVisible(host, root, items, (ControlHost host, PoolSlot slot, i64 item, Rect _at) => {
-			host.tree.setText(slot.rootHandle, f"{item}");
-		});
-	};
-	Function<void()> change = () => show(1000);
-	if (what == 1) { change = () => { view.scrollTo(0.0, 6400.0); show(1000); }; }
-	if (what == 2) { change = () => show(0); }
+	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
+	Function<void()> change = () => shown.set(50);
+	if (what == 1) { change = () => { shown.scrollTo(20); shown.show(); }; }
+	if (what == 2) { change = () => shown.prepare(0)(); }
 	Function<bool()> isRight = () => {
-		string now = shown(host, view);
-		bool isEmpty = what == 2 && now.isEmpty;
-		if (pool.activeSlotCount != view.visibleCells().length || host.tree.nodeCount != 1 + pool.totalSlotCount) { return false; }
-		for cell in view.visibleCells() {
-			if (cell.slot.boundItemKey != cell.itemIndex) { return false; }
-		}
-		show(1000);
-		return isEmpty || now == shown(host, view);
+		shown.show();
+		string wrong = what == 2 && kind != 4 ? shown.wrong() : shown.incomplete();
+		shown.set(40);
+		return wrong.isEmpty && shown.incomplete().isEmpty;
 	};
-	return (() => show(1000), change, isRight);
+	return (() => shown.set(40), change, isRight);
 }
 void main() {
-	for (i64 what = 0; what < 3; what += 1) {
-		inTurn(f"rows of one height, change {what}", () => run(true, what));
-		inTurn(f"rows of any height, change {what}", () => run(false, what));
+	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
+		for (i64 what = 0; what < 3; what += 1) { inTurn(f"view {kind} change {what}", () => run(kind, what)); }
 	}
 	tell();
 }

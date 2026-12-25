@@ -6,12 +6,13 @@
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.LinuxChannels;
 import Library.Audio.Devices.LinuxPriorities;
+import Library.Audio.Devices.Linux.RawLinuxThreads;
 import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 /// How often a thread that waits for the daemon looks, and how long it waits. A sound card that sleeps needs a while.
 const i64 PIPEWIRE_STEP_MS = 1;
@@ -140,9 +141,10 @@ class PipeWireConnection {
 		if (data == null) {
 			return false;
 		}
-		Atomic<bool> urgent = Atomic<bool>(false);
+		// That thread only says which one it is: a call that can wait has no place there.
+		Atomic<i32> thread = Atomic<i32>(0);
 		PwDataLoopCall question = PwDataLoopCall((ForeignReadView loop, bool isAsync, u32 seq, ForeignReadView data, u64 size) => {
-			urgent.set(runsBeforeOthers(), MemoryOrder.Release);
+			thread.set(gettid(), MemoryOrder.Release);
 			return i32(0);
 		});
 		try {
@@ -150,7 +152,8 @@ class PipeWireConnection {
 		} finally {
 			question.close();
 		}
-		return urgent.get(MemoryOrder.Acquire);
+		i32 found = thread.get(MemoryOrder.Acquire);
+		return found != 0 && runsBeforeOthers(found);
 	}
 
 	/// Ends the thread, then everything that lives on the connection. The streams must be gone.
@@ -183,14 +186,6 @@ struct PipeWirePort {
 	string channel;
 	/// Whether sound goes into the node here.
 	bool takesSound;
-
-	PipeWirePort(u32 number, u32 node, i64 index, string channel, bool takesSound) {
-		self.number = number;
-		self.node = node;
-		self.index = index;
-		self.channel = channel;
-		self.takesSound = takesSound;
-	}
 }
 
 /// A sound card's output or input, or a program that acts like one.

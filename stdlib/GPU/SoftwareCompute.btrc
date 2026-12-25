@@ -7,7 +7,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Gpu.CpuShader;
-import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
@@ -25,22 +25,6 @@ const i64 SW_SHARED_TILE_U32S = 1024;
 /// What a sampler slot does when nothing is bound to it.
 SamplerDesc plainSampler() {
 	return SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest);
-}
-
-/// Merges reflection default specialization constants with pipeline overrides (overrides win on duplicate IDs).
-Vector<ShaderSpecConstant> mergeSoftwareSpecConstants(Vector<ShaderSpecConstant>? defaults, Vector<ShaderSpecConstant>? overrides) {
-	Vector<ShaderSpecConstant> merged = Vector<ShaderSpecConstant>();
-	if (defaults != null) {
-		for sc in defaults {
-			merged.push(sc);
-		}
-	}
-	if (overrides != null) {
-		for sc in overrides {
-			merged.push(sc);
-		}
-	}
-	return merged;
 }
 
 /// `n`, or the largest `i32` if it's larger.
@@ -85,7 +69,7 @@ const i64 SW_STAGE_ROWS = 2;
 /// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
 /// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
 /// nothing. What a slot stands for is looked up once, when it's bound.
-public class SoftwareResourceTable implements ICpuTextures {
+class SoftwareResourceTable implements ICpuTextures {
 	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
 	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
 	Map<Handle<GpuSampler>, SamplerDesc> samplers;
@@ -367,6 +351,10 @@ public class SoftwareResourceTable implements ICpuTextures {
 		return u32x3(u32(textureMipExtent(tex.width, mip)), u32(textureMipExtent(tex.height, mip)), u32(tex.sliceCountForMip(mip)));
 	}
 
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {
+		self.storeTexel2D(slot, nearestIndex(at.x), nearestIndex(at.y), color);
+	}
+
 	/// Stores floats. A texture of whole numbers takes them rounded towards zero.
 	@send public void storeTexel2D(i32 slot, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		SoftwareTextureData tex = self.requireTexture(slot);
@@ -584,9 +572,9 @@ struct SoftwareComputePipelineData {
 }
 
 /// Executes software compute pipelines over `(groupsX, groupsY, groupsZ) x (wgX, wgY, wgZ)` with zero per-dispatch allocations.
-class SoftwareComputeRunner {
-	SoftwareComputeContext ctx;
-	private CpuRun cpuRun;
+struct SoftwareComputeRunner {
+	private const SoftwareComputeContext ctx;
+	private const CpuRun cpuRun;
 
 	SoftwareComputeRunner(SoftwareResourceTable resources) {
 		self.cpuRun = CpuRun(resources);

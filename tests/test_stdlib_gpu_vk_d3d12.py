@@ -60,7 +60,7 @@ void main() {
 \t\tcolor = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST, 3, 1, "rt");
 \t\tmsaa = dev.createTextureWithDesc(GpuTextureDesc(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4, label = "msaa"));
 \t\tdepth = dev.createTexture(64, 64, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
-\t\tsamp = dev.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Linear, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4, null);
+\t\tsamp = dev.createSampler(SamplerDesc(maxAnisotropy = 4));
 \t\tShaderModule vs = ShaderModule.fromSpirv("vs_main", GpuShaderStage.Vertex, spirv);
 \t\tShaderModule fs = ShaderModule.fromSpirv("fs_main", GpuShaderStage.Pixel, spirv);
 \t\tShaderModule cs = ShaderModule.fromSpirv("cs_main", GpuShaderStage.Compute, spirv, 64, 1, 1);
@@ -70,7 +70,7 @@ void main() {
 \t\t\tcullMode = GpuCullMode.Back, sampleCount = 4, specializationConstants = [ShaderSpecConstant.fromU32(0, 1, "MODE")], label = "vk-pipe"
 \t\t);
 \t\trp = dev.createRenderPipeline(rpd);
-\t\tcp = dev.createComputePipelineFromShader(cs, "vk-cs");
+\t\tcp = dev.createComputePipeline(cs, "vk-cs");
 \t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("vk-frame");
@@ -151,7 +151,7 @@ void main() {
 \t\trt0 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt0");
 \t\trt1 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt1");
 \t\tdepth = d3d.createTexture(32, 32, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
-\t\tsamp = d3d.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Linear, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4, null);
+\t\tsamp = d3d.createSampler(SamplerDesc(maxAnisotropy = 4));
 \t\tShaderModule vs = ShaderModule.fromDxil("vs_main", GpuShaderStage.Vertex, dxil);
 \t\tShaderModule ps = ShaderModule.fromDxil("ps_main", GpuShaderStage.Pixel, dxil);
 \t\tShaderModule cs = ShaderModule.fromDxil("cs_main", GpuShaderStage.Compute, dxil, 64, 1, 1);
@@ -161,7 +161,7 @@ void main() {
 \t\t\tvertexLayouts = [VertexBufferLayoutDesc(0, 16)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)], label = "d3d-mrt"
 \t\t);
 \t\trp = d3d.createRenderPipeline(rpd);
-\t\tcp = d3d.createComputePipelineFromShader(cs, "d3d-cs");
+\t\tcp = d3d.createComputePipeline(cs, "d3d-cs");
 \t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
@@ -197,15 +197,15 @@ void main() {
 \t\tif (storageBuf != null) { storageBuf.close(); }
 \t\td3d.close();
 \t}
-\tGpuDevice vk = GpuDevice.fromBackend(VulkanGpuBackend.open());
+\tGpuDevice vk = GpuDevice.create(VulkanGpuBackend.open());
 \ttry {
-\t\tGpuDevice cu = GpuDevice.fromBackend(CudaGpuBackend.open());
+\t\tGpuDevice cu = GpuDevice.create(CudaGpuBackend.open());
 \t\tGpuBuffer? cBuf = null;
 \t\tGpuComputePipeline? cPipe = null;
 \t\ttry {
 \t\t\tcBuf = cu.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "cu-buf");
 \t\t\tShaderModule cuMod = ShaderModule.fromCuda("fill", ".version 6.0\\n.target sm_70\\n.address_size 64\\n.visible .entry fill(.param .u64 at) { ret; }", 64);
-\t\t\tcPipe = cu.createComputePipelineFromShader(cuMod, "saxpy.cu");
+\t\t\tcPipe = cu.createComputePipeline(cuMod, "saxpy.cu");
 \t\t\tGpuCommandEncoder cEnc = cu.createCommandEncoder("cu-work");
 \t\t\tcEnc.beginComputePass();
 \t\t\tcEnc.setComputePipeline(cPipe.id);
@@ -244,7 +244,7 @@ void main() {
 \t\t&& !isBackendAvailable(GpuBackendKind.D3D12);
 \tGpuDevice vk = openNativeDevice();
 \ttry {
-\t\tGpuDevice cu = GpuDevice.fromBackend(CudaGpuBackend.open());
+\t\tGpuDevice cu = GpuDevice.create(CudaGpuBackend.open());
 \t\tcu.close();
 \t} finally { vk.close(); }
 \tif (ok) { Console.print("linux-vk-cuda-ok"); }
@@ -359,6 +359,7 @@ LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> ver
 """
 
 LIVE_SCENES_SRC = """import Library.Core.Bytes.Bytes;
+import Library.Core.Memory.Runtime;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -389,7 +390,7 @@ i32 difference(MemoryRange<u8> a, MemoryRange<u8> b) {
 /// Three dispatches in one pass, each reading what the one before wrote, then a copy to a buffer the CPU reads.
 MemoryRange<u8> runCompute(GpuDevice dev, ShaderModule shader) {
 \ti64 bytes = 4000;
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(shader, "mix"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(shader, "mix"); try {
 \tGpuBuffer a = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
 \tGpuBuffer b = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 \tGpuBuffer c = dev.createBuffer(bytes, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
@@ -433,7 +434,7 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\t}
 \t\tverts.writeBytes(0, v);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("scene");
-\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearR = 0.125, clearG = 0.25, clearB = 0.5)], DepthStencilAttachmentDesc(depth.id)));
+\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f32x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(pipe.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, verts.id, i64(t) * 48);
@@ -458,7 +459,7 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 /// Whether submitting returns before the work is done, whether a read waits for it, and whether a write after
 /// that arrives.
 void runQueue(GpuDevice dev, ShaderModule spin) {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(spin, "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
 \tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 \t\tMemoryRange<u8> word = MemoryRange.allocate<u8>(4);
 \t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
@@ -482,7 +483,7 @@ void runQueue(GpuDevice dev, ShaderModule spin) {
 
 /// Presents a frame that keeps the device busy for longer than a refresh period and one that doesn't.
 void runFrames(GpuDevice dev, ShaderModule spin) {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(spin, "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
 \tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
 \tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 59.94)); try {
 \t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
@@ -524,7 +525,7 @@ GpuDevice openSoftware() {
 \t\t\tc.writeBufferU32(1, i * 4, c.readBufferU32(0, i * 4) * 3 + u32(i));
 \t\t}
 \t});
-\treturn GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+\treturn GpuDevice.create(sw, GpuLimits());
 }
 
 /// Runs every scene on `gpu` and on the software device and prints how they compare.
@@ -566,8 +567,8 @@ MemoryRange<u8> compileHlsl(string name, string profile, string source) {
 \tif (blob == null) {
 \t\tthrow StateError(f"D3DCompile {name}: {status}");
 \t}
-\tMemoryRange<u8> made = MemoryRange.allocate<u8>(Blob_getBufferSize(blob));
-\tBlob_getBufferPointer(blob).copyBytesAt(0, made);
+\tMemoryRange<u8> made = MemoryRange.allocate<u8>(i64(ID3DBlob_GetBufferSize(blob)));
+\tID3DBlob_GetBufferPointer(blob).copyBytesAt(0, made);
 \tif (code == null) {
 \t\tthrow StateError(f"D3DCompile {name}: {string.fromBytes(made)}");
 \t}
@@ -614,14 +615,11 @@ module = "LiveD3d12.RawHlsl"
 conventions = "hlsl"
 conventions-file = "hlsl.btrd"
 sdk-header = ["unknwnbase.h", "d3dcommon.h", "d3dcompiler.h"]
-symbols = ["D3DCompile"]
-com-calls = [
-\t{ name = "Blob_getBufferPointer", handle = "ID3DBlob", slot = 3, c-result = "void *", result-view = "ForeignReadView", params = [] },
-\t{ name = "Blob_getBufferSize", handle = "ID3DBlob", slot = 4, c-result = "SIZE_T", result = "i64", params = [] },
-]
+symbols = ["D3DCompile", "ID3DBlob_GetBufferPointer", "ID3DBlob_GetBufferSize"]
 
 [native.bindings.overrides]
 D3DCompile = { status = "none", parameters = { data = "buffer:data_size", defines = "nullable", include = "nullable", filename = "nullable_text", target = "text", entrypoint = "text", shader = "out", error_messages = "out" } }
+ID3DBlob_GetBufferPointer = { result = "view:ForeignReadView" }
 """
 
 HLSL_CONVENTION = r"""@extends(windows) @reader(c)
@@ -670,7 +668,7 @@ ShaderModule kernel(GpuDevice gpu, string name) {
 
 /// Leaves argument 0 of a kernel out.
 void runWithoutArgument(GpuDevice dev, ShaderModule mix) {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(mix, "mix"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(mix, "mix"); try {
 \tGpuBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE); try {
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("missing");
 \t\tenc.beginComputePass();
@@ -688,7 +686,7 @@ void runWithoutArgument(GpuDevice dev, ShaderModule mix) {
 
 void main() {
 \tGpuDevice cpu = openSoftware(); try {
-\tGpuDevice gpu = GpuDevice.fromBackend(CudaGpuBackend.open()); try {
+\tGpuDevice gpu = GpuDevice.create(CudaGpuBackend.open()); try {
 \t\tConsole.print(f"on {gpu.adapterInfo.name}");
 \t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel(gpu, "mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
 \t\trunQueue(gpu, kernel(gpu, "spin"));
@@ -752,7 +750,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
             (app / "Kernels.btrc").write_text(LIVE_KERNELS_SRC)
             ptx = tmp / "live.ptx"
             ptx.write_text(kernels)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(driver)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if res.diagnostics:
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))
@@ -766,7 +764,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         self.assertEqual(lines, [
             "compute differs by 0",
             "submit returns early: true, kernel ran: true, later write: 77",
-            "the shader's buffer 0 isn't bound",
+            "the shader's buffer 0 isn't bound (command 4, dispatch)",
             "allocations in 20 frames: 0",
         ])
 
@@ -781,7 +779,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
             self.assertEqual(kernels.diagnostics, [])
             spirv = next(Path(p) for p in kernels.outputs if p.endswith(".spv"))
             app = make_gpu_app(tmp, "LiveVulkan", LIVE_VULKAN_SRC)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "LIVE_SPIRV": str(spirv), "LD_LIBRARY_PATH": str(loader)}
@@ -803,7 +801,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             app = make_gpu_app(tmp, "LiveAdapter", LIVE_ADAPTER_SRC)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if res.diagnostics:
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))

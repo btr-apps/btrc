@@ -95,7 +95,7 @@ void main() {
 	Console.print("TABLES_OK");
 
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
 	try {
 		// 2. The rules for descriptions, which the device checks.
 		ShaderModule vert = ShaderModule.fromSoftware("v", GpuShaderStage.Vertex);
@@ -127,8 +127,8 @@ void main() {
 				}
 				upBuf.writeBytes(0, rows);
 				GpuCommandEncoder enc = dev.createCommandEncoder();
-				enc.copyBufferToTexture(upBuf.id, 0, 16, selfTex.id, 0, 0, 0, 4, 4);
-				enc.copyTextureToTexture(selfTex.id, 0, 0, 0, 0, selfTex.id, 0, 0, 0, 1, 4, 2);
+				enc.copyBufferToTexture(BufferRows(upBuf.id, 0, 16), TextureRegion(selfTex.id, 0, 0, 4, 4));
+				enc.copyTextureToTexture(TextureRegion(selfTex.id, 0, 0, 4, 2), TextureRegion(selfTex.id, 0, 1, 4, 2));
 				bool refused = false;
 				try {
 					dev.queue.submit(enc.finish());
@@ -136,7 +136,7 @@ void main() {
 					refused = true;
 				}
 				GpuCommandEncoder alone = dev.createCommandEncoder();
-				alone.copyBufferToTexture(upBuf.id, 0, 16, selfTex.id, 0, 0, 0, 4, 4);
+				alone.copyBufferToTexture(BufferRows(upBuf.id, 0, 16), TextureRegion(selfTex.id, 0, 0, 4, 4));
 				dev.queue.submit(alone.finish());
 				MemoryRange<u8> out = selfTex.readMipBytes(0, 0);
 				i64 rp = selfTex.mipRowPitch(0);
@@ -164,9 +164,9 @@ void main() {
 		try {
 		GpuBuffer stg = dev.createBuffer(256, BUFFER_USAGE_COPY_SRC);
 		try {
-		GpuSampler sampBorder = dev.createSamplerFromDesc(SamplerDesc(minFilter = GpuFilterMode.Nearest, magFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, compareOp = GpuCompareOp.Less, lodMinClamp = 0.5, lodMaxClamp = 1.0, borderColor = GpuBorderColor.OpaqueWhite));
+		GpuSampler sampBorder = dev.createSampler(SamplerDesc(minFilter = GpuFilterMode.Nearest, magFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, compareOp = GpuCompareOp.Less, lodMinClamp = 0.5, lodMaxClamp = 1.0, borderColor = GpuBorderColor.OpaqueWhite));
 		try {
-		GpuSampler sampLin = dev.createSamplerFromDesc(SamplerDesc(mipFilter = GpuFilterMode.Nearest));
+		GpuSampler sampLin = dev.createSampler(SamplerDesc(mipFilter = GpuFilterMode.Nearest));
 		try {
 			MemoryRange<u8> d1 = MemoryRange.allocate<u8>(16);
 			for (i32 x = 0; x < 4; x += 1) {
@@ -175,7 +175,7 @@ void main() {
 			}
 			stg.writeBytes(0, d1);
 			GpuCommandEncoder enc = dev.createCommandEncoder();
-			enc.copyBufferToTexture(stg.id, 0, 16, t1d.id, 0, 0, 0, 4, 1);
+			enc.copyBufferToTexture(BufferRows(stg.id, 0, 16), TextureRegion(t1d.id, 0, 0, 4, 1));
 			dev.queue.submit(enc.finish());
 
 			MemoryRange<u8> s0 = MemoryRange.allocate<u8>(16);
@@ -189,10 +189,10 @@ void main() {
 			stg.writeBytes(0, s0);
 			stg.writeBytes(32, s1);
 			enc.reset();
-			enc.copyBufferToTextureLayer(stg.id, 0, 8, t3d.id, 0, 0, 0, 0, 2, 2);
-			enc.copyBufferToTextureLayer(stg.id, 32, 8, t3d.id, 0, 1, 0, 0, 2, 2);
+			enc.copyBufferToTexture(BufferRows(stg.id, 0, 8), TextureRegion(t3d.id, 0, 0, 2, 2));
+			enc.copyBufferToTexture(BufferRows(stg.id, 32, 8), TextureRegion(t3d.id, 0, 0, 2, 2, 0, 1));
 			for (i32 face = 0; face < 6; face += 1) {
-				enc.copyBufferToTextureLayer(stg.id, face == 0 ? 32 : 0, 8, tCube.id, 0, face, 0, 0, 2, 2);
+				enc.copyBufferToTexture(BufferRows(stg.id, face == 0 ? 32 : 0, 8), TextureRegion(tCube.id, 0, 0, 2, 2, 0, face));
 			}
 			// Compare texture: mip0 = 0.2, mip1 = 0.8 -> with lodMinClamp=0.5, mipFilter=Linear, ref=0.5: mip0 fails (0.5<0.2=0), mip1 passes (0.5<0.8=1), blend=0.5!
 			MemoryRange<u8> c0 = MemoryRange.allocate<u8>(16);
@@ -203,8 +203,8 @@ void main() {
 			Bytes.writeF32LE(c1, 0, 0.8);
 			stg.writeBytes(64, c0);
 			stg.writeBytes(96, c1);
-			enc.copyBufferToTexture(stg.id, 64, 8, tCmp.id, 0, 0, 0, 2, 2);
-			enc.copyBufferToTexture(stg.id, 96, 4, tCmp.id, 1, 0, 0, 1, 1);
+			enc.copyBufferToTexture(BufferRows(stg.id, 64, 8), TextureRegion(tCmp.id, 0, 0, 2, 2));
+			enc.copyBufferToTexture(BufferRows(stg.id, 96, 4), TextureRegion(tCmp.id, 0, 0, 1, 1, 1));
 			dev.queue.submit(enc.finish());
 
 			Atomic<bool> oobAttrCaught = Atomic<bool>(false);
@@ -252,7 +252,7 @@ void main() {
 			GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("sampV", GpuShaderStage.Vertex), ShaderModule.fromSoftware("sampP", GpuShaderStage.Pixel), label = "samp"));
 			try {
 				enc.reset();
-				enc.beginRenderPass(outTex.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+				enc.beginRenderPass(ColorAttachmentDesc(outTex.id));
 				enc.setRenderPipeline(pipe.id);
 				enc.bindTexture(0, t1d.id);
 				enc.bindTexture(1, t3d.id);
@@ -482,7 +482,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		bool msaaCopyTexBad = false;
 		try {{
 			enc.reset();
-			enc.copyTextureToTexture(msaaTex.id, 0, 0, 0, 0, resTex.id, 0, 0, 0, 0, 8, 8);
+			enc.copyTextureToTexture(TextureRegion(msaaTex.id, 0, 0, 8, 8), TextureRegion(resTex.id, 0, 0, 8, 8));
 			dev.queue.submit(enc.finish());
 		}} catch (InvalidArgumentError err) {{
 			msaaCopyTexBad = true;
@@ -532,7 +532,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		up3d.writeBytes(0, buf);
 		enc.reset();
 		for (i32 z = 0; z < 4; z += 1) {{
-			enc.copyBufferToTextureLayer(up3d.id, i64(z) * 64, 16, tex3d.id, 0, z, 0, 0, 4, 4);
+			enc.copyBufferToTexture(BufferRows(up3d.id, i64(z) * 64, 16), TextureRegion(tex3d.id, 0, 0, 4, 4, 0, z));
 		}}
 		enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(tex3d.id, arrayLayer = 2)]));
 		enc.setRenderPipeline(pipe2d.id);
@@ -540,7 +540,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		enc.setPushConstants(0, SHADER_STAGE_PIXEL, packF32x4(0.5, 0.2, 0.0, 0.0));
 		enc.draw(6);
 		enc.endRenderPass();
-		enc.copyTextureToTexture(tex3d.id, 0, 1, 0, 0, tex3d.id, 0, 3, 0, 0, 4, 4);
+		enc.copyTextureToTexture(TextureRegion(tex3d.id, 0, 0, 4, 4, 0, 1), TextureRegion(tex3d.id, 0, 0, 4, 4, 0, 3));
 		enc.generateMipmaps(tex3d.id);
 		dev.queue.submit(enc.finish());
 		for (i32 z = 0; z < 4; z += 1) {{
@@ -591,11 +591,11 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		cBuf.writeBytes(0, cb);
 		enc.reset();
 		for (i32 f = 0; f < 6; f += 1) {{
-			enc.copyBufferToTextureLayer(cBuf.id, i64(f) * 64, 16, cubeTex.id, 0, f, 0, 0, 4, 4);
+			enc.copyBufferToTexture(BufferRows(cBuf.id, i64(f) * 64, 16), TextureRegion(cubeTex.id, 0, 0, 4, 4, 0, f));
 		}}
-		enc.copyTextureToTexture(cubeTex.id, 0, 1, 0, 0, cubeTex.id, 0, 4, 0, 0, 4, 4);
-		enc.copyBufferToTexture(cBuf.id, 384, 32, d1Tex.id, 0, 0, 0, 8, 1);
-		enc.copyTextureToBuffer(d1Tex.id, 0, 0, 0, 8, 1, d1Out.id, 0, 32);
+		enc.copyTextureToTexture(TextureRegion(cubeTex.id, 0, 0, 4, 4, 0, 1), TextureRegion(cubeTex.id, 0, 0, 4, 4, 0, 4));
+		enc.copyBufferToTexture(BufferRows(cBuf.id, 384, 32), TextureRegion(d1Tex.id, 0, 0, 8, 1));
+		enc.copyTextureToBuffer(TextureRegion(d1Tex.id, 0, 0, 8, 1), BufferRows(d1Out.id, 0, 32));
 		dev.queue.submit(enc.finish());
 		out.push(cubeTex.readMipBytes(0, 1));
 		out.push(cubeTex.readMipBytes(0, 4));
@@ -654,7 +654,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	GpuRenderPipeline pipeDiscSt = dev.createRenderPipeline(RenderPipelineDesc(vMod, pDisc, depthStencil = DepthStencilState(GpuFormat.D24PlusStencil8, GpuCompareOp.Always, depthWrite = true, stencilFront = sReplace), label = "discSt"));
 	try {{
 		enc.reset();
-		enc.beginRenderPass(colD.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, d32.id, GpuLoadOp.Clear, GpuStoreOp.Store, 1.0);
+		enc.beginRenderPass(ColorAttachmentDesc(colD.id), DepthStencilAttachmentDesc(d32.id));
 		enc.setRenderPipeline(pipeBiased.id);
 		enc.setPushConstants(0, SHADER_STAGE_VERTEX, packF32x4(0.0, 0.0, 1.0, 0.5));
 		enc.setPushConstants(0, SHADER_STAGE_PIXEL, packF32x4(0.0, 0.0, 0.0, 0.0));
@@ -685,7 +685,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		bool dsCopyBad = false;
 		try {{
 			enc.reset();
-			enc.copyTextureToBuffer(dsTex.id, 0, 0, 0, 8, 8, dsTmp.id, 0, 32);
+			enc.copyTextureToBuffer(TextureRegion(dsTex.id, 0, 0, 8, 8), BufferRows(dsTmp.id, 0, 32));
 			dev.queue.submit(enc.finish());
 		}} catch (InvalidArgumentError err) {{
 			dsCopyBad = true;
@@ -710,7 +710,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	try {{
 	GpuBuffer cOut = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
 	try {{
-	GpuSampler sampBordLin = dev.createSamplerFromDesc(SamplerDesc(mipFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, lodMaxClamp = 32.0));
+	GpuSampler sampBordLin = dev.createSampler(SamplerDesc(mipFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, lodMaxClamp = 32.0));
 	try {{
 	GpuRenderPipeline pipeBord = dev.createRenderPipeline(RenderPipelineDesc(vMod, pBord, label = "bord"));
 	try {{
@@ -718,14 +718,14 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	try {{
 	GpuRenderPipeline pipeSpecOvr = dev.createRenderPipeline(RenderPipelineDesc(vSpec, pSpec, specializationConstants = [ShaderSpecConstant.fromF32(0, 0.75)], label = "specOvr"));
 	try {{
-	GpuComputePipeline compSpecOvr = dev.createComputePipelineFromShader(cSpec, "compOvr", [ShaderSpecConstant.fromF32(0, 3.0)]);
+	GpuComputePipeline compSpecOvr = dev.createComputePipeline(cSpec, "compOvr", [ShaderSpecConstant.fromF32(0, 3.0)]);
 	try {{
 		MemoryRange<u8> white = MemoryRange.allocate<u8>(16);
 		white.fill(255);
 		bUp.writeBytes(0, white);
 		enc.reset();
-		enc.copyBufferToTexture(bUp.id, 0, 8, src2x2.id, 0, 0, 0, 2, 2);
-		enc.beginRenderPass(bordOut.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+		enc.copyBufferToTexture(BufferRows(bUp.id, 0, 8), TextureRegion(src2x2.id, 0, 0, 2, 2));
+		enc.beginRenderPass(ColorAttachmentDesc(bordOut.id));
 		enc.setRenderPipeline(pipeBord.id);
 		enc.bindTexture(0, src2x2.id);
 		enc.bindSampler(0, sampBordLin.id);
@@ -741,7 +741,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 
 		// Reflection default (0.25 -> ~64) vs pipeline override (0.75 -> ~191)
 		enc.reset();
-		enc.beginRenderPass(bordOut.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+		enc.beginRenderPass(ColorAttachmentDesc(bordOut.id));
 		enc.setRenderPipeline(pipeSpecDef.id);
 		enc.draw(3);
 		enc.endRenderPass();
@@ -753,7 +753,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		out.push(defPx);
 
 		enc.reset();
-		enc.beginRenderPass(bordOut.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+		enc.beginRenderPass(ColorAttachmentDesc(bordOut.id));
 		enc.setRenderPipeline(pipeSpecOvr.id);
 		enc.draw(3);
 		enc.endRenderPass();
@@ -844,10 +844,10 @@ void main() {{
 		ctx.writeBufferF32(0, i64(ctx.globalIdX) * 4, s * f32(ctx.globalIdX + 1));
 	}});
 
-	GpuDevice swDev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits(textureRowPitchAlignment = 16)));
+	GpuDevice swDev = GpuDevice.create(sw, GpuLimits(textureRowPitchAlignment = 16));
 	try {{
-		MetalGpuBackend mtl = MetalGpuBackend.create();
-		GpuDevice mtlDev = GpuDevice.create(mtl, mtl.adapterInfo());
+		MetalGpuBackend mtl = MetalGpuBackend.open();
+		GpuDevice mtlDev = GpuDevice.create(mtl);
 		try {{
 		Vector<MemoryRange<u8>> swImgs = runRound2Suite(swDev, msl, false);
 		Vector<MemoryRange<u8>> mtlImgs = runRound2Suite(mtlDev, msl, true);
@@ -901,7 +901,7 @@ void main() {{
 		GpuRenderPipeline prePipe = mtlDev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromLibrary("specVert", GpuShaderStage.Vertex), ShaderModule.fromLibrary("specFrag", GpuShaderStage.Pixel), specializationConstants = [ShaderSpecConstant.fromF32(0, 0.5)], label = "preSpec"));
 		try {{
 			GpuCommandEncoder preEnc = mtlDev.createCommandEncoder();
-			preEnc.beginRenderPass(preOut.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+			preEnc.beginRenderPass(ColorAttachmentDesc(preOut.id));
 			preEnc.setRenderPipeline(prePipe.id);
 			preEnc.draw(3);
 			preEnc.endRenderPass();

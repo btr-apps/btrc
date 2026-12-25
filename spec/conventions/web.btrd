@@ -83,3 +83,13 @@ handle web_js_object;
 // Web Window thread rule (`Exposed=Window` -> `@ui`).
 @map(kind = "thread", exposure = "Window", effect = "ui")
 rule web_window_ui;
+
+// The functions that can wait, as c.btrd describes them. What gives a promise waits too, and needs no rule.
+@map(kind = "blocking", to = "io", symbols = "WindowLocalStorage.localStorage,WindowSessionStorage.sessionStorage,Window.localStorage,Window.sessionStorage,Storage.length,Storage.key,Storage.getItem,Storage.setItem,Storage.removeItem,Storage.clear,Document.cookie")
+rule web_io_storage;
+@map(kind = "blocking", to = "io", symbols = "FileReaderSync.readAsArrayBuffer,FileReaderSync.readAsBinaryString,FileReaderSync.readAsText,FileReaderSync.readAsDataURL,FileSystemSyncAccessHandle.read,FileSystemSyncAccessHandle.write,FileSystemSyncAccessHandle.truncate,FileSystemSyncAccessHandle.getSize,FileSystemSyncAccessHandle.flush")
+rule web_io_files;
+@map(kind = "blocking", to = "io", symbols = "XMLHttpRequest.send,WorkerGlobalScope.importScripts")
+rule web_io_requests;
+@map(kind = "blocking", to = "threadWait", symbols = "Window.alert,Window.confirm,Window.prompt,Window.print")
+rule web_waits_for_user;

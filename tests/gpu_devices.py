@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
+import shared_tools  # noqa: F401
+
 
 class Texture(NamedTuple):
     """A texture with one level: `form` is 2 for rows and columns, 5 for layers of them and 3 for a block, `size` is

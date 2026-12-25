@@ -3,7 +3,6 @@
 import Library.Core.Bytes.{ASCII, Base64, ByteReader, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.DateTime;
-import Library.Crypto.ConstantTime;
 
 /// ASN.1 universal tag for `BOOLEAN`.
 public const u8 ASN1_TAG_BOOLEAN = 0x01;
@@ -39,7 +38,7 @@ public const u8 ASN1_TAG_SEQUENCE = 0x30;
 public const u8 ASN1_TAG_SET = 0x31;
 
 /// Maximum permitted ASN.1 constructed nesting depth to guard against stack-exhaustion inputs.
-public const i64 ASN1_MAX_DEPTH = 64;
+const i64 ASN1_MAX_DEPTH = 64;
 
 const u8 ASN1_TAG_CONSTRUCTED_BIT = 0x20;
 const u8 ASN1_TAG_LOW_MASK = 0x1F;
@@ -258,9 +257,7 @@ public struct ASN1Element {
 					throw FormatError("DER UTF8String isn't UTF-8");
 				}
 				return string.fromBytes(self.content);
-			case ASN1_TAG_PRINTABLE_STRING:
-				return self.asIA5Text();
-			case ASN1_TAG_IA5_STRING:
+			case ASN1_TAG_PRINTABLE_STRING, ASN1_TAG_IA5_STRING:
 				return self.asIA5Text();
 			default:
 				throw FormatError(f"unexpected ASN.1 string tag {self.tag}");
@@ -460,7 +457,7 @@ public class ASN1 {
 			if ((bigEndianBytes[start] & ASN1_SIGN_BIT) != 0) {
 				body.writeU8(0);
 			}
-			body.writeBytes(bigEndianBytes.slice(start, bigEndianBytes.length - start));
+			body.writeBytes(bigEndianBytes.sliceFrom(start));
 		}
 		return ASN1.encodeTlv(ASN1_TAG_INTEGER, body.toMemoryRange());
 	}
@@ -553,7 +550,7 @@ public class ASN1 {
 			return blocks;
 		} catch (IError e) {
 			for block in blocks {
-				ConstantTime.wipe(block.der);
+				block.der.wipe();
 			}
 			throw e;
 		}
@@ -621,7 +618,7 @@ public class ASN1 {
 			}
 		}
 		if (valid == 0 || (characters & 3) != 0 || padding > 2 || bits != 0) {
-			ConstantTime.wipe(out);
+			out.wipe();
 			throw FormatError("invalid Base64 in a PEM block");
 		}
 		return out.slice(0, written);

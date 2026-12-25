@@ -1,60 +1,44 @@
 //! KeyPair: typed public/secret key pair wrapper preventing reversed-tuple key leaks.
 
-import Library.Core.Concurrency.Atomic;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 
 /// Asymmetric public/secret key pair with explicit named accessors and automatic secret wiping.
 public class KeyPair {
 	private MemoryRange<u8> pubBytes;
 	private MemoryRange<u8> secBytes;
-	private Atomic<u64> wipeFence;
-	private bool wiped = false;
 
 	/// Creates a `KeyPair` owning defensive copies of `publicKey` and `secretKey`.
 	public KeyPair(MemoryRange<u8> publicKey, MemoryRange<u8> secretKey) {
 		if (publicKey.length == 0 || secretKey.length == 0) {
 			throw InvalidKeyError("KeyPair public and secret keys must be non-empty");
 		}
-		MemoryRange<u8> pubCopy = MemoryRange.allocate<u8>(publicKey.length);
-		pubCopy.copyFrom(publicKey);
-		Atomic<u64> fence = Atomic<u64>(0);
-		MemoryRange<u8> secCopy = MemoryRange.allocate<u8>(secretKey.length);
-		secCopy.copyFrom(secretKey);
-		self.pubBytes = pubCopy;
-		self.secBytes = secCopy;
-		self.wipeFence = fence;
+		self.pubBytes = publicKey.clone();
+		self.secBytes = secretKey.clone();
 	}
 
 	~KeyPair() {
-		ConstantTime.wipeWithFence(self.secBytes, self.wipeFence);
+		self.secBytes.wipe();
 	}
 
 	/// Defensive copy of the public key bytes.
-	public MemoryRange<u8> publicKey { get {
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.pubBytes.length);
-		copy.copyFrom(self.pubBytes);
-		return copy;
-	} }
+	public MemoryRange<u8> publicKey { get => self.pubBytes.clone(); }
 
 	/// Defensive copy of the secret key bytes (throws `StateError` after `wipe()`).
 	public MemoryRange<u8> secretKey { get {
-		if (self.wiped) {
+		if (self.isWiped) {
 			throw StateError("KeyPair secret key has been wiped");
 		}
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.secBytes.length);
-		copy.copyFrom(self.secBytes);
-		return copy;
+		return self.secBytes.clone();
 	} }
 
 	/// Whether `wipe()` has already zeroed the secret key bytes.
-	@inline @realtime public bool isWiped { get => self.wiped; }
+	@realtime public bool isWiped { get; private set; } = false;
 
 	/// Zeroes the owned secret key bytes immediately without waiting for destruction.
 	@realtime public void wipe() {
-		if (!self.wiped) {
-			self.wiped = true;
-			ConstantTime.wipeWithFence(self.secBytes, self.wipeFence);
+		if (!self.isWiped) {
+			self.isWiped = true;
+			self.secBytes.wipe();
 		}
 	}
 }

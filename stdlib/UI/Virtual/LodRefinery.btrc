@@ -3,7 +3,7 @@
 import Library.Core.Concurrency.JobQueue;
 import Library.Core.Memory.Runtime;
 import Library.Core.Memory.SlotPool;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 /// Progressive visual refinement stages refined in place without blocking the UI thread.
 public enum LodStage : u8 { Placeholder = 0, Preview = 1, Viewport = 2, Full = 3 }
@@ -129,11 +129,6 @@ public class LodRefinery<T> {
 			// Stale jobs keep their room until their turn comes, so there is some to spare.
 			self.worker = LodWorker<T>(group, lane, (placeholderCap + previewCap + viewportCap + fullCap) * 4);
 		}
-	}
-
-	/// Computes target physical pixel dimension `ceil(logicalExtent * zoom * backingScale)` for tile requests.
-	@inline @realtime public static i64 targetPhysicalPixels(f64 logicalExtent, f64 zoom, f64 backingScale) {
-		return lodTargetPhysicalPixels(logicalExtent, zoom, backingScale);
 	}
 
 	private void ensureOpen() {

@@ -1,4 +1,4 @@
-//! GridTrack: unified track definitions (`Fixed`, `Fr`, `Auto`, `Virtual`), responsive breakpoints,
+//! GridTrack: unified track definitions (`Fixed`, `Fr`, `Auto`), responsive breakpoints,
 //! and resizable split-divider state shared by `ViewTree` and `LayoutEngine`.
 
 const f64 MAX_TRACK_EXTENT = 1000000.0;
@@ -6,7 +6,7 @@ const f64 MIN_FR_WEIGHT = 0.01;
 const i64 MAX_BREAKPOINT_COLUMNS = 64;
 
 /// Sizing unit for a `Grid` column or row track.
-public enum TrackUnit : u8 { Fixed = 0, Fr = 1, Auto = 2, Virtual = 3 }
+public enum TrackUnit : u8 { Fixed = 0, Fr = 1, Auto = 2 }
 
 /// One column or row track definition in a unified `Grid` (32 B packed).
 public struct GridTrack {
@@ -21,8 +21,8 @@ public struct GridTrack {
 		if (!Math.isFinite(value) || !Math.isFinite(minPx) || !Math.isFinite(maxPx) || minPx < 0.0 || maxPx < minPx) {
 			throw InvalidArgumentError("GridTrack bounds must be finite with 0 <= minPx <= maxPx");
 		}
-		if ((unit == TrackUnit.Fixed || unit == TrackUnit.Virtual) && value < 0.0) {
-			throw InvalidArgumentError("Fixed/Virtual GridTrack value must be non-negative");
+		if (unit == TrackUnit.Fixed && value < 0.0) {
+			throw InvalidArgumentError("Fixed GridTrack value must be non-negative");
 		}
 		if (unit == TrackUnit.Fr && value <= 0.0) {
 			throw InvalidArgumentError("Fr GridTrack weight must be positive");
@@ -49,25 +49,17 @@ public struct GridTrack {
 		return GridTrack(TrackUnit.Auto, 0.0, minPx, maxPx, false);
 	}
 
-	/// Virtualized scroll track backed by `VirtualIndex` extent.
-	public static GridTrack virtualTrack(f64 extentPx) {
-		return GridTrack(TrackUnit.Virtual, extentPx, 0.0, Math.max(extentPx, MAX_TRACK_EXTENT), false);
-	}
-
-	/// Track pixel extent (`Fixed`/`Virtual`) or fractional weight (`Fr`); updates clamp to `[minPx, maxPx]`.
-	@get @inline @realtime public f64 value() {
-		return self.trackVal;
-	}
-	@set @realtime public void value(f64 value) {
+	/// Track pixel extent (`Fixed`) or fractional weight (`Fr`); updates clamp to `[minPx, maxPx]`.
+	@inline @realtime public f64 value { get => self.trackVal; set {
 		if (!Math.isFinite(value)) {
 			return;
 		}
 		if (self.unit == TrackUnit.Fr) {
 			self.trackVal = Math.max(MIN_FR_WEIGHT, value);
-		} else if (self.unit == TrackUnit.Fixed || self.unit == TrackUnit.Virtual) {
+		} else if (self.unit == TrackUnit.Fixed) {
 			self.trackVal = Math.clamp(value, self.minPx, self.maxPx);
 		}
-	}
+	} }
 }
 
 /// Responsive column-count and gutter rule active when container width `>= minWidth`.

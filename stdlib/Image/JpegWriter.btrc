@@ -11,7 +11,6 @@ const u8 JPEG_HUFF_SELECTOR_CHROMA = 0x11;
 const i64 JPEG_MIN_QUALITY = 1;
 const i64 JPEG_MAX_QUALITY = 100;
 const i64 JPEG_MAX_DIM = 65535;
-const i64 JPEG_SOF_BASELINE_PRECISION = 8;
 const i64 JPEG_INITIAL_HEADER_BYTES = 1024;
 const i64 JPEG_MAX_SEGMENT_PAYLOAD = 65533;
 const i64 JPEG_ICC_MAX_CHUNK_BYTES = 65519;
@@ -78,7 +77,7 @@ public class JpegWriter {
 		if (exifPayload.isEmpty) {
 			return;
 		}
-		bool prefixed = jpegHasExifPrefix(exifPayload, 0, exifPayload.length);
+		bool prefixed = jpegHasExifPrefix(exifPayload);
 		i64 payloadLen = prefixed ? exifPayload.length : (JPEG_EXIF_HEADER_LEN + exifPayload.length);
 		if (payloadLen > JPEG_MAX_SEGMENT_PAYLOAD) {
 			throw InvalidArgumentError("JPEG: EXIF payload exceeds 65533-byte JPEG APP1 segment limit");

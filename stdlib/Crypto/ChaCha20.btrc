@@ -1,6 +1,5 @@
 //! ChaCha20: RFC 8439 ChaCha20, HChaCha20, ChaCha20-Poly1305, and XChaCha20-Poly1305 AEAD.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
@@ -16,9 +15,8 @@ const i64 CHACHA_NONCE_BYTES = 12;
 const i64 CHACHA_TAG_BYTES = 16;
 const i64 CHACHA_BLOCK_BYTES = 64;
 const i64 CHACHA_STATE_WORDS = 16;
-/// How many blocks are computed at once, and the bytes and words they have.
+/// How many blocks are computed at once, and the words they have.
 const i64 CHACHA_LANES = 16;
-const i64 CHACHA_BATCH_BYTES = 1024;
 const i64 CHACHA_BATCH_WORDS = 256;
 /// The counter has 32 bits, and with a tag block 0 gives the key of the authenticator.
 const i64 CHACHA_MAX_BLOCKS = 4294967296;
@@ -34,17 +32,15 @@ class ChaCha20Blocks {
 	private u32[CHACHA_BATCH_WORDS] rows = [0; CHACHA_BATCH_WORDS];
 	/// The number of the block in lane 0, negative while there is none.
 	private i64 first = -1;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	~ChaCha20Blocks() {
 		self.wipe();
 	}
 
 	@noThrow void wipe() {
-		self.state = [0; CHACHA_STATE_WORDS];
-		self.rows = [0; CHACHA_BATCH_WORDS];
+		@wipe(self.state);
+		@wipe(self.rows);
 		self.first = -1;
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Takes the key and the last four words of the state: a counter and a nonce, or HChaCha20's nonce of 16 bytes.
@@ -263,22 +259,6 @@ public class ChaCha20 {
 		ChaCha20.xorInto(key, counter, nonce, data, out);
 		return out;
 	}
-
-	/// Derives a 32-byte subkey via HChaCha20 from a 32-byte `key` and 16-byte `nonce`.
-	public static MemoryRange<u8> hChaCha20(MemoryRange<u8> key, MemoryRange<u8> nonce16) {
-		if (key.length != CHACHA_KEY_BYTES) {
-			throw InvalidKeyError("HChaCha20 key must be 32 bytes");
-		}
-		if (nonce16.length != 16) {
-			throw InvalidKeyError("HChaCha20 nonce must be 16 bytes");
-		}
-		MemoryRange<u8> subkey = MemoryRange.allocate<u8>(CHACHA_KEY_BYTES);
-		u32[CHACHA_KEY_WORDS] words = ChaCha20Blocks().derivedKey(key, nonce16);
-		for (i64 i = 0; i < CHACHA_KEY_WORDS; i += 1) {
-			Bytes.writeU32LE(subkey, i * 4, words[i]);
-		}
-		return subkey;
-	}
 }
 
 /// Preallocated scratch workspace for zero-allocation ChaCha20-Poly1305 record AEAD.
@@ -396,7 +376,7 @@ public class ChaCha20Poly1305 {
 		}
 		MemoryRange<u8> text = out.sliceTo(length);
 		if (!scratch.verifyTag(ciphertextAndTag, aad)) {
-			ConstantTime.wipe(text);
+			text.wipe();
 			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
 		}
 		text.copyFrom(ciphertextAndTag);

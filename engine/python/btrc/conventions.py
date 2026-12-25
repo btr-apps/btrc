@@ -11,8 +11,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .bind_report import (C_ABI_RE, STATUS, BindingError, MissingHeader, OtherLanguage,  # noqa: F401
-                          collect_link_flags, finalize_report)
+from .bind_report import C_ABI_RE, STATUS, BindingError, MissingHeader, finalize_report  # noqa: F401
 from .reader import Annotation, Bare, Declaration, LanguageError, read
 
 
@@ -83,6 +82,7 @@ class BoundFunc:
     emitted_result: str = ""
     realtime: bool = False
     length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
+    method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
     table: str = ""  # the class that has this function as a method and calls it through a pointer
 
     @property
@@ -171,6 +171,7 @@ class RawFunc:
     never_null: frozenset[int] = frozenset()
     symbol: str = ""  # its name in the library, where a macro gives it another one
     returns_own: bool = False  # `instancetype`: its result is of the class that gets the message
+    method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
 
 
 @dataclass
@@ -229,20 +230,24 @@ class RawUnit:
         """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
         return bool(self.c_included_paths or self.objc_headers) and path not in self.c_included_paths
 
+    def family(self, name: str) -> list[str]:
+        """A class, then its protocols and superclasses, in the order in which it takes a method from them."""
+        ask, found = [name], {}
+        while ask:
+            if (each := ask.pop()) not in found:
+                found[each] = None
+                ask += reversed(self.extends.get(each, ()))
+        return list(found)
+
     def message(self, name: str) -> RawFunc | None:
         """The method `Class.selector` as that class has it: its own, or the one of a protocol or a superclass. A class
         and its objects can each have one by the same name, which are `+Class.selector` and `-Class.selector`."""
         kind = name[:1] if name[:1] in ("+", "-") else ""
         owner, _, selector = name.removeprefix(kind).partition(".")
-        ask, seen = [owner], set()
-        while ask:
-            if (each := ask.pop()) in seen:
-                continue
-            seen.add(each)
+        for each in self.family(owner):
             key = f"{each}.{selector}"
             fn = self.functions.get(kind + key) or self.functions.get(key)
             if fn is None or kind and fn.is_static != (kind == "+"):
-                ask += reversed(self.extends.get(each, ()))
                 continue
             if not kind and f"+{key}" in self.functions:
                 raise BindingError("E0144", f"the class and its objects both have a method '{name}': "
@@ -277,18 +282,22 @@ class Convention:
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
 
-    def compiled_for(self, targets: dict, system: str, flags: list[str], foreign: str = "") -> Convention:
+    def compiled_for(self, targets: dict, system: str, flags: list[str], foreign="", processor="") -> Convention:
         """The convention with the macros that a compiler for `system` has before the first line, and a command that
-        gives them to the compiler of this computer. It's `foreign` if the program is for another system."""
-        tables = {name: [macro for row in each.target.all("predefined") for macro in _macros(row)]
-                  for name, each in targets.items()}
-        given = [*tables[system], *(flag[2:] for flag in flags if flag.startswith("-D"))]
-        names = {name: {MACRO_RE.match(macro)[1] for macro in table} for name, table in tables.items()}
-        other = sorted(frozenset().union(*names.values()) - names[system])
-        sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names[system] else "-fsigned-char"
-        return replace(self, syntax={**self.syntax, "predefined": tuple(given)}, foreign=foreign, command=(
-            "cc", "-std=c11", "-w", "-nostdinc", sign, *(f"-U{name}" for name in other),
-            *(f"-D{each}" for each in given)))
+        gives them to the compiler of this computer. It's `foreign` if the program is for another system. Without a
+        `processor` it's for the first one that the target names."""
+        tables = [(name, row.named.get("processor", ""), _macros(row))
+                  for name, each in targets.items() for row in each.target.all("predefined")]
+        processor = processor or next((own for name, own, _ in tables if name == system and own), "")
+        given = [macro for name, own, macros in tables if name == system and own in ("", processor) for macro in macros]
+        given += [flag[2:] for flag in flags if flag.startswith("-D")]
+        names = {MACRO_RE.match(macro)[1] for macro in given}
+        other = sorted({MACRO_RE.match(macro)[1] for *_, macros in tables for macro in macros} - names)
+        sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names else "-fsigned-char"
+        folders = tuple(each.format(processor=processor) for each in self.syntax.get("sdk_folders", ()))
+        return replace(self, syntax={**self.syntax, "predefined": tuple(given), "sdk_folders": folders},
+                       foreign=foreign, command=("cc", "-std=c11", "-w", "-nostdinc", sign, *(
+                           f"-U{name}" for name in other), *(f"-D{each}" for each in given)))
 
     def with_char(self, unsigned: bool) -> Convention:
         """The convention where a plain `char` has no sign, or has one."""
@@ -362,28 +371,26 @@ def _group_declarations(declarations: list[Declaration],
 
 ANON_TAG = "__anon_"  # starts the tag that the readers give a record or enum that has none
 BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
-DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
-LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
-FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 MACRO_RE = re.compile(r"\A([A-Za-z_]\w*)(?:\([\w, .]*\))?(?:=.*)?\Z")
-SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
-OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
-MEMORY_KINDS = frozenset({"", "readOnly", "readWrite"})
 
 
-def _valid_link_flags(raw: str) -> bool:
-    toks, i = [x.strip() for x in raw.split(",") if x.strip()], 0
-    while i < len(toks):
-        if toks[i] == "-framework" and i + 1 < len(toks) and FW_NAME_RE.match(toks[i + 1]):
-            i += 2
-        elif LINK_LIB_RE.match(toks[i]):
-            i += 1
-        else:
-            return False
-    return True
+def _check_map(surf: Surface, kind: str, item: Declaration, entry: dict[str, str]) -> None:
+    """Refuses a map without a field that it needs, or with one that can't have its value, as `surface <kind>Fields`
+    says. A kind of rule that needs none is in `surface ruleKinds`."""
+    if f"{kind}Fields" not in surf.templates:
+        if kind not in surf.main("ruleKinds").split():
+            raise LanguageError(f"{item.where}: rule '{item.name}' needs a `kind` that exists, not '{kind}'")
+        return
+    needed, patterns = surf.templates[f"{kind}Fields"]
+    what = f"{item.where}: {item.keyword} '{item.name}' " + (f"has invalid `{kind}`: it " * (kind != item.keyword))
+    if missing := [f"`{key}`" for key in needed.split() if not entry.get(key)]:
+        raise LanguageError(f"{what}requires {' and '.join(missing)}")
+    for key, pattern in patterns.items():
+        if key in entry and not re.fullmatch(pattern, entry[key], re.ASCII):
+            raise LanguageError(f"{what}can't have the `{key}` {entry[key]!r}")
 
 
-def _extract_raw(head: Declaration, items: list[Declaration],
+def _extract_raw(surf: Surface, head: Declaration, items: list[Declaration],
                  local_ids: frozenset[int] = frozenset()) -> tuple[str, str, dict, dict, list, list]:
     """Extracts one convention's own (unmerged) reader, parent, syntax, type_maps, handles, rules."""
     if len(reader_anns := head.all("reader")) > 1:
@@ -395,7 +402,6 @@ def _extract_raw(head: Declaration, items: list[Declaration],
             raise LanguageError(f"{ext_anns[0].where}: @extends on convention '{head.name}' names one parent")
         parent = str(ext_anns[0].values[0])
     syntax, type_maps, handles, rules = {}, {}, [], []
-    is_id = lambda s: s.isascii() and s.isidentifier()
     for item in items:
         kw = item.keyword
         if kw == "syntax":
@@ -414,61 +420,26 @@ def _extract_raw(head: Declaration, items: list[Declaration],
             if len(anns := item.all("map")) != 1:
                 raise LanguageError(f"{item.where}: {kw} '{item.name}' needs one @map")
             entry = {**{k: str(v) for k, v in anns[0].named.items()}, "_id": item.name, "_where": item.where}
+            kind = entry.get("kind", "") if kw == "rule" else kw
+            if kind == "runtime_prelude" and id(item) in local_ids:
+                raise LanguageError(f"{item.where}: local convention cannot declare `{kind}`")
+            _check_map(surf, kind, item, entry)
             if kw == "typeMap":
-                if "foreign" not in entry or "to" not in entry or not all(
-                        BTRC_TYPE_RE.match(entry[k]) for k in ("to", "unsigned", "element") if k in entry):
-                    raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and valid `to`")
                 type_maps[entry["foreign"]] = entry
-            elif kw == "handle":
-                if "pattern" not in entry or entry.get("ownership") not in OWN_KINDS:
-                    raise LanguageError(f"{item.where}: handle '{item.name}' requires `pattern` and valid `ownership`")
-                try:
-                    re.compile(entry["pattern"])
-                except re.error as err:
-                    raise LanguageError(f"{item.where}: handle '{item.name}' has invalid regex: {err}") from None
-                if ("name" in entry and not is_id(entry["name"])) or (
-                        "rawType" in entry and not BTRC_TYPE_RE.match(entry["rawType"])):
-                    raise LanguageError(f"{item.where}: handle '{item.name}' has invalid `name` or `rawType`")
-                if (any(entry.get(k) and not is_id(entry[k]) for k in ("retain", "release"))
-                        or any(entry.get(k) and not C_ABI_RE.match(entry[k]) for k in ("cType", "abiType"))
-                        or entry.get("memory", "") not in MEMORY_KINDS):
-                    raise LanguageError(f"{item.where}: handle '{item.name}' has unsafe helper, memory, or C ABI attr")
-                handles.append(entry)
-            else:
-                rk = entry.get("kind", "")
-                if not rk:
-                    raise LanguageError(f"{item.where}: rule '{item.name}' requires `kind`")
-                if rk in ("runtime_prelude", "sdk_path") and id(item) in local_ids:
-                    raise LanguageError(f"{item.where}: local convention cannot declare `{rk}`")
-                if rk == "runtime_prelude" and any(
-                        not is_id(s.strip()) for s in entry.get("symbols", "").split(",") if s.strip()):
-                    raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
-                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs", "inside")
-                                         or not SDK_PAT_RE.match(entry.get("pattern", ""))):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_path`")
-                names = [entry.get(k, "") for k in ("alias", "tag")]
-                if rk == "handle_macro" and not (all(map(is_id, entry.get("macros", "").split(","))) and all(
-                        "{name}" in n and is_id(n.replace("{name}", "x")) for n in names)):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `macros`, `alias` or `tag`")
-                if rk == "spelling" and not (is_id(entry.get("word", "")) and all(
-                        map(is_id, entry.get("words", "").split(",")))):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `words` or `word`")
-                if rk == "link_flags" and not _valid_link_flags(entry.get("flags", "")):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has unsafe `link_flags`")
-                if rk == "status" and ((entry.get("check") or "errno") not in STATUS - {"none"} or any(
-                        k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail"))):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
-                if rk == "enum_scalar" and (not entry.get("foreign") or not BTRC_TYPE_RE.match(entry.get("to", ""))):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `enum_scalar`")
-                rules.append(entry)
+                continue
+            try:
+                re.compile(entry.get("pattern", ""))
+            except re.error as err:
+                raise LanguageError(f"{item.where}: {kw} '{item.name}' has invalid regex: {err}") from None
+            (handles if kw == "handle" else rules).append(entry)
     return reader_kind, parent, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
 
 
-def resolve_conventions(declarations: list[Declaration],
+def resolve_conventions(surf: Surface, declarations: list[Declaration],
                         local_ids: frozenset[int] = frozenset()) -> dict[str, Convention]:
     """Resolves all conventions and their `@extends` inheritance chains with cycle rejection."""
     grouped = _group_declarations(declarations, local_ids)
-    raw = {name: _extract_raw(head, items, local_ids) for name, (head, items) in grouped.items()}
+    raw = {name: _extract_raw(surf, head, items, local_ids) for name, (head, items) in grouped.items()}
     resolved: dict[str, Convention] = {}
 
     def build_one(name: str, trail: list[str]) -> Convention:
@@ -484,27 +455,16 @@ def resolve_conventions(declarations: list[Declaration],
             if parent not in raw:
                 raise LanguageError(f"{grouped[name][0].where}: convention '{name}' extends unknown '{parent}'")
             base = build_one(parent, [*trail, name])
-            merged_reader = reader_kind or base.reader
             if reader_kind and base.reader and reader_kind != base.reader:
                 raise LanguageError(f"{grouped[name][0].where}: convention '{name}' reader '{reader_kind}' "
                                     f"conflicts with parent '{parent}' reader '{base.reader}'")
-            merged_syntax = {k: list(v) for k, v in base.syntax.items()}
-            for role, toks in syntax.items():
-                dest = merged_syntax.setdefault(role, [])
-                for t in toks:
-                    if t not in dest:
-                        dest.append(t)
-            merged_maps = {**base.type_maps, **type_maps}
-            # Child handles and rules take precedence over parent handles/rules.
-            merged_handles = [*handles, *base.handles]
-            merged_rules = [*rules, *base.rules]
-            conv = Convention(name, merged_reader, parent, {k: tuple(v) for k, v in merged_syntax.items()},
-                              merged_maps, merged_handles, merged_rules)
-        else:
-            if not reader_kind:
-                raise LanguageError(f"{grouped[name][0].where}: convention '{name}' must declare @reader")
-            conv = Convention(name, reader_kind, "", syntax, type_maps, handles, rules)
-        resolved[name] = conv
+            reader_kind, type_maps = reader_kind or base.reader, {**base.type_maps, **type_maps}
+            syntax = {role: tuple(dict.fromkeys((*base.syntax.get(role, ()), *syntax.get(role, ()))))
+                      for role in {**base.syntax, **syntax}}
+            handles, rules = [*handles, *base.handles], [*rules, *base.rules]  # the child's come first
+        elif not reader_kind:
+            raise LanguageError(f"{grouped[name][0].where}: convention '{name}' must declare @reader")
+        conv = resolved[name] = Convention(name, reader_kind, parent, syntax, type_maps, handles, rules)
         return conv
 
     for name in sorted(raw):
@@ -528,4 +488,4 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
             meta.check(item.annotations, item.keyword)
             local_ids.add(id(item))
             decls.append(item)
-    return resolve_conventions(decls, frozenset(local_ids))
+    return resolve_conventions(load_surface(language), decls, frozenset(local_ids))

@@ -3,39 +3,22 @@
 import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.Core.Data.JSON;
+import Library.Core.Data.JSONRPC;
 import Library.Core.Collections.RingWindow;
 
 const i64 CONFIRMATION_LIMIT = 64;
-
-/// The numbers of errors in JSON-RPC 2.0. Conflict is our own: something changed since the client looked.
-public enum RpcError : i32 { Conflict = -32001, InvalidRequest = -32600, UnknownMethod = -32601, InvalidArguments = -32602, Internal = -32603, Parse = -32700 }
-
-/// What a request gets instead of a result.
-class RpcFailure extends Error {
-	const RpcError number;
-
-	RpcFailure(RpcError number, string message) {
-		super(message);
-		self.number = number;
-	}
-}
 
 /// What a client was asked to confirm. It's valid once, for the same arguments, and while nothing else has changed.
 struct AskedConfirmation {
 	const string command;
 	const string arguments;
 	const i64 revision;
-
-	AskedConfirmation(string command, string arguments, i64 revision) {
-		self.command = command;
-		self.arguments = arguments;
-		self.revision = revision;
-	}
 }
 
 /// Answers the messages of an MCP client. Every command is a tool, and so are `undo` and `redo`.
 ///
-/// The program moves the messages: one line each over standard input and output, or over a socket.
+/// The program moves the messages. `RPCReader.serve` of `Library.Net` does it for any stream, such as `Stdio.stream()`:
+/// `RPCReader.serve(stream, (message) => server.answer(message))`.
 ///
 /// ```btrc
 /// import Library.Commands.{Commands, MCPServer};
@@ -72,52 +55,20 @@ public class MCPServer {
 	public string? answer(string message) {
 		JSONValue id = JSONValue.Null;
 		try {
-			JSONValue parsed = JSONValue.Null;
-			try {
-				parsed = JSON.parse(message);
-			} catch (IError error) {
-				throw RpcFailure(RpcError.Parse, error.message());
-			}
-			Map<string, JSONValue>? request = JSON.asObject(parsed);
-			if (request == null) {
-				throw RpcFailure(RpcError.InvalidRequest, "a request must be a JSON object");
-			}
-			JSONValue? given = request["id"];
-			id = given || JSONValue.Null;
-			string? method = JSON.asString(request["method"]);
-			if (method == null || request.has("jsonrpc") && JSON.asString(request["jsonrpc"]) != "2.0") {
-				throw RpcFailure(RpcError.InvalidRequest, "a request must have a 'method' and be of JSON-RPC 2.0");
-			}
+			RPCRequest request = RPCRequest.parse(message);
+			JSONValue? given = request.id;
 			if (given == null) {
 				return null;
 			}
-			Map<string, JSONValue>? parameters = JSON.asObject(request["params"]);
-			if (parameters == null && request.has("params")) {
-				throw RpcFailure(RpcError.InvalidArguments, "'params' must be a JSON object");
-			}
-			JSONValue result = self.call(method, parameters || Map<string, JSONValue>());
-			return MCPServer.envelope(id, "result", result);
-		} catch (RpcFailure failure) {
-			return self.failed(id, failure.number, failure.message());
+			id = given;
+			return JSONRPC.result(id, self.call(request.method, request.parameters));
+		} catch (RPCFailure failure) {
+			return JSONRPC.error(failure.id || id, failure.number, failure.message(), self.revision);
 		} catch (InvalidArgumentError error) {
-			return self.failed(id, RpcError.InvalidArguments, error.message());
+			return JSONRPC.error(id, RPCError.InvalidArguments, error.message(), self.revision);
 		} catch (IError error) {
-			return self.failed(id, RpcError.Internal, error.message());
+			return JSONRPC.error(id, RPCError.Internal, error.message(), self.revision);
 		}
-	}
-
-	private static string envelope(JSONValue id, string key, JSONValue content) {
-		return JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": id, key: content}), sortKeys = true);
-	}
-
-	/// The answer that says why the request with this `id` got no result, for a program that couldn't pass it on. `id` is null
-	/// when the request couldn't be read.
-	public static string refusal(JSONValue id, RpcError number, string message) {
-		return MCPServer.envelope(id, "error", JSONValue.Object({"code": JSONValue.Int(i64(number)), "message": JSONValue.Text(message)}));
-	}
-
-	private string failed(JSONValue id, RpcError number, string message) {
-		return MCPServer.envelope(id, "error", JSONValue.Object({"code": JSONValue.Int(i64(number)), "message": JSONValue.Text(message), "data": self.revision}));
 	}
 
 	/// The revision of the first commands, which are the program's own.
@@ -141,7 +92,7 @@ public class MCPServer {
 		if (method == "tools/call") {
 			return self.callTool(parameters);
 		}
-		throw RpcFailure(RpcError.UnknownMethod, f"there is no method '{method}'");
+		throw RPCFailure(RPCError.UnknownMethod, f"there is no method '{method}'");
 	}
 
 	/// Every tool with its description, as `tools/list` answers it.
@@ -191,20 +142,20 @@ public class MCPServer {
 	private JSONValue callTool(Map<string, JSONValue> parameters) {
 		string? name = JSON.asString(parameters["name"]);
 		if (name == null) {
-			throw RpcFailure(RpcError.InvalidArguments, "'tools/call' needs the 'name' of a tool");
+			throw RPCFailure(RPCError.InvalidArguments, "'tools/call' needs the 'name' of a tool");
 		}
 		Map<string, JSONValue>? arguments = JSON.asObject(parameters["arguments"]);
 		if (arguments == null && parameters.has("arguments") && !JSON.isNull(parameters["arguments"])) {
-			throw RpcFailure(RpcError.InvalidArguments, "'arguments' must be a JSON object");
+			throw RPCFailure(RPCError.InvalidArguments, "'arguments' must be a JSON object");
 		}
 		JSONValue? expected = MCPServer.field(parameters["_meta"], "expectRevision");
 		if (expected != null) {
 			i64? revision = JSON.asInt(expected);
 			if (revision == null) {
-				throw RpcFailure(RpcError.InvalidArguments, "'expectRevision' must be an integer");
+				throw RPCFailure(RPCError.InvalidArguments, "'expectRevision' must be an integer");
 			}
 			if (revision != self.sources[0].revision) {
-				throw RpcFailure(RpcError.Conflict, f"something changed: the revision is {self.sources[0].revision}, not {revision}");
+				throw RPCFailure(RPCError.Conflict, f"something changed: the revision is {self.sources[0].revision}, not {revision}");
 			}
 		}
 		for source in self.sources {
@@ -216,7 +167,7 @@ public class MCPServer {
 		if (name == "undo" || name == "redo") {
 			return self.reply(JSONValue.Bool(name == "undo" ? self.sources[0].undo() : self.sources[0].redo()));
 		}
-		throw RpcFailure(RpcError.InvalidArguments, f"there is no tool '{name}'");
+		throw RPCFailure(RPCError.InvalidArguments, f"there is no tool '{name}'");
 	}
 
 	private JSONValue run(Commands source, Command command, Map<string, JSONValue> given) {
@@ -231,7 +182,7 @@ public class MCPServer {
 			AskedConfirmation? before = self.asked[token];
 			self.asked.remove(token);
 			if (before == null || before.command != now.command || before.arguments != now.arguments || before.revision != now.revision) {
-				throw RpcFailure(RpcError.InvalidArguments, "that confirmation was used before, or is for something else, or something changed since");
+				throw RPCFailure(RPCError.InvalidArguments, "that confirmation was used before, or is for something else, or something changed since");
 			}
 			confirmed = true;
 		}

@@ -13,14 +13,6 @@ CODE = "E0148"
 MARK = "'@exclusive'"
 
 
-def check_override(word: Word, own: dict, base: dict, base_word: str) -> None:
-    """A method that replaces another one gives what that one gives, and takes nothing over that it doesn't."""
-    if (kept := base.get("exclusive")) and own.get("exclusive") != kept:
-        raise CheckError(word, CODE, f"'{word.text}' must keep {MARK} on its result, from '{base_word}'")
-    if not {*own.get("exclusive_params", ())} <= {*base.get("exclusive_params", ())}:
-        raise CheckError(word, CODE, f"'{word.text}' takes an object over with {MARK}, and '{base_word}' doesn't")
-
-
 def functions(type: Type) -> list[dict]:
     return [each for all in type.functions.values() for each in all] if isinstance(type, UserType) else []
 
@@ -42,6 +34,21 @@ def has_shared(types, node: Core, shares) -> bool:
     or `T?` is all that there is."""
     result, made = releases.called(node)["result"], types[node.type]
     return made.heap and node.type != result and result[0] != "$" and any(map(shares, releases.arguments(made)))
+
+
+def stores(types, name: str) -> bool:
+    """Whether code that is given a value of a type can store an object in what the value leads to. A range of numbers
+    has one object, which keeps its memory, and only a native package can name the type of that."""
+    return any(releases.counted(types, each) for each in releases.arguments(types[name])) or any(
+        not isinstance(types[each], UserType) or not types[each].shape.get("native")
+        or not types[each].shape["abstract"] or types[each].shape["access"] == "public"
+        for each in releases.objects(types, name))
+
+
+def joins(types, node: Core, given: list[str]) -> bool:
+    """Whether what a node is given can lead to each other after it."""
+    function = releases.called(node)
+    return not function or bool(function.get("mutating")) or any(stores(types, each) for each in given)
 
 
 def handed(node: Core) -> list[Core]:
@@ -94,8 +101,8 @@ class Handover(ClosesFlow):
         if away:
             env[guard] = CLOSED
 
-    def left(self, env: dict[Local, int], guards: list[Local]) -> None:
-        for each in guards:
+    def ensure_closed(self, env: dict[Local, int], locs, word: Word, tail: str) -> None:
+        for each in locs:  # a guard that ends takes what it gave with it
             if self.is_guard(each.type):
                 self.end(env, self.lent.get(each, set()), f"belongs to '{each.text}', which has ended: use it while "
                                                           f"'{each.text}' lives, or copy it")
@@ -155,29 +162,10 @@ class Handover(ClosesFlow):
             return CLOSED
         return STORED
 
-    def assign_expr(self, node: Core, env: dict[Local, int]) -> int:
-        state = super().assign_expr(node, env)
-        guard = self.root_local(node.values[node.feature.assigns[0][0]])
-        if guard is not None:
-            self.left(env, [guard])
-        return state
-
     def stmt(self, node: Core, env: dict[Local, int], owned: list[Local]) -> dict[Local, int] | None:
         self.over = {}
         after = super().stmt(node, env, owned)
         for each, why in self.over.items() if after and declared(node) else ():
             self.end(after, {each}, why)
+        owned += [each for each in declared(node) if each not in owned]
         return after
-
-    def stmts(self, items: list, env: dict[Local, int] | None, word: Word) -> dict[Local, int] | None:
-        after = super().stmts(items, env, word)
-        if after is not None:
-            self.left(after, [each for item in items for each in declared(item)])
-        return after
-
-    def emit_exit(self, kind: str, env: dict[Local, int], word: Word) -> None:
-        frames = self.handlers if kind in ("err", "ret") else [
-            each for each in self.loops if each["loop"] or kind == "brk"]
-        env, outer = dict(env), frames[-1]["outer"] if frames else ()
-        self.left(env, [each for each in env if each not in outer])
-        super().emit_exit(kind, env, word)

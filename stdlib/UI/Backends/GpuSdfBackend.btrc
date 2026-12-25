@@ -36,7 +36,6 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	/// What is drawn into: the caller's frame during a capture, and one unused pixel otherwise.
 	Image surface;
 	Image idleSurface;
-	Map<Handle<View>, ControlKind> peerKinds;
 	ViewTree? boundTree = null;
 	LayoutEngine? boundLayout = null;
 	public i64 batchArrangeDepth { get; private set; } = 0;
@@ -67,15 +66,9 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		Image unused = Image.allocate(1, 1);
 		self.idleSurface = unused;
 		self.surface = unused;
-		self.peerKinds = Map<Handle<View>, ControlKind>();
 	}
 
-	@inline @realtime @range(min = 0) public i64 peerCount { get => self.peerKinds.length; }
-
 	@inline @realtime public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
-
-	/// SDF anti-aliasing feather width in logical units (`1.0 / backingScale`).
-	@inline @realtime public f64 aaFeatherLogical { get => 1.0 / self.backingScale; }
 
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
@@ -117,14 +110,8 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		self.height = ph;
 	}
 
-	public void createNativeNode(Handle<View> handle, ControlKind kind) {
-		self.peerKinds[handle] = kind;
-	}
-
-	public void destroyNativeNode(Handle<View> handle) {
-		self.peerKinds.remove(handle);
-	}
-
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {}
+	public void destroyNativeNode(Handle<View> handle) {}
 	public void attachChild(Handle<View> parent, Handle<View> child) {}
 	public void detachChild(Handle<View> parent, Handle<View> child) {}
 

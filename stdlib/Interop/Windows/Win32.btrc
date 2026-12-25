@@ -48,31 +48,15 @@ public u32 processId() {
 	return GetCurrentProcessId();
 }
 
-/// Returns the current Win32 thread identifier.
-public u32 currentThreadId() {
-	return GetCurrentThreadId();
-}
-
 /// Returns the logical processor count reported by `GetSystemInfo`.
 public u32 processorCount() {
 	return GetSystemInfo().processorCount;
-}
-
-/// Waits on a Win32 kernel handle up to `timeoutMs` milliseconds (`WaitForSingleObject`).
-public u32 waitSingleObject(WinHandle handle, u32 timeoutMs) {
-	return WaitForSingleObject(handle, timeoutMs);
 }
 
 /// Returns the current high-resolution performance counter ticks (zero heap allocation).
 @realtime public i64 performanceCounter() {
 	var (_, count) = QueryPerformanceCounter();
 	return count.quadPart;
-}
-
-/// Returns the high-resolution performance counter frequency in ticks per second (zero heap allocation).
-@realtime public i64 performanceFrequency() {
-	var (_, perSecond) = QueryPerformanceFrequency();
-	return perSecond.quadPart;
 }
 
 /// Suspends the calling thread for `millis` milliseconds.
@@ -91,11 +75,6 @@ public void fillRandomBytes(MemoryRange<u8> out) {
 public struct PowerSnapshot {
 	public bool onAcPower;
 	public u8 batteryPercent;
-
-	@inline @noThrow public PowerSnapshot(bool onAcPower, u8 batteryPercent) {
-		self.onAcPower = onAcPower;
-		self.batteryPercent = batteryPercent;
-	}
 }
 
 /// Queries system AC and battery status via `GetSystemPowerStatus`.

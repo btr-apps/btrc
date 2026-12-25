@@ -15,7 +15,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from gpu_debug_layer import without_layer
 from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EXPECTED
@@ -32,7 +31,7 @@ string mslSource() {{
 	return {json.dumps(MSL)};
 }}
 
-ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
+ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
 	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
 	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), mslSource());
 }}
@@ -41,7 +40,7 @@ void main() {{
 	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {{
 	GpuDevice other = createForBackend(GpuBackendKind.Metal, smallLimits()); try {{
 		Kernels k = Kernels(
-			metal("pulled", GpuShaderStage.Vertex, null, 1, 1, 1, pulledInputs()), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
+			metal("pulled", GpuShaderStage.Vertex, inputs = pulledInputs()), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
 			metal("copyWords", GpuShaderStage.Compute, copyBindings()), metal("paint", GpuShaderStage.Compute, paintBindings()),
 			metal("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
 			metal("placed", GpuShaderStage.Vertex), metal("tinted", GpuShaderStage.Pixel), metal("mixed", GpuShaderStage.Pixel, mixedBindings())
@@ -81,7 +80,7 @@ void main() {
 
 
 D3D12_MAIN = HLSL_KERNEL_SRC + f"""
-ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1) {{
+ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1) {{
 	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
 	string profile = stage == GpuShaderStage.Vertex ? "vs_5_0" : (stage == GpuShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
 	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings), compileHlsl(name, profile, sources[name] || ""));
@@ -121,7 +120,7 @@ void main() {{
 		Kernels k = Kernels(
 			dxil("pulled", GpuShaderStage.Vertex), dxil("numbered", GpuShaderStage.Vertex), dxil("shaded", GpuShaderStage.Pixel),
 			dxil("copyWords", GpuShaderStage.Compute), dxil("paint", GpuShaderStage.Compute, paintBindings()),
-			dxil("copyWords", GpuShaderStage.Compute, null, WIDE_X, WIDE_Y, WIDE_Z),
+			dxil("copyWords", GpuShaderStage.Compute, x = WIDE_X, y = WIDE_Y, z = WIDE_Z),
 			dxil("placed", GpuShaderStage.Vertex), dxil("tinted", GpuShaderStage.Pixel), dxil("mixed", GpuShaderStage.Pixel, mixedBindings())
 		);
 		runRules(dev, other, k);
@@ -177,7 +176,7 @@ import Library.System.File;
 void run(GpuDevice dev, GpuBuffer numbers, string mode) {
 	MemoryRange<u8> code = File.readBytes(f"{Env.get("RULES_SPIRV") || "."}/{mode}.spv");
 	try {
-		GpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromSpirv("main", GpuShaderStage.Compute, code, 4)); try {
+		GpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSpirv("main", GpuShaderStage.Compute, code, 4)); try {
 			MemoryRange<u8> given = MemoryRange.allocate<u8>(16);
 			Bytes.writeF32LE(given, 0, f32(Math.nan()));
 			Bytes.writeF32LE(given, 4, -5.0);
@@ -344,7 +343,7 @@ class GpuRuleTests(unittest.TestCase):
             tmp = Path(td)
             compile_hlsl(glslang, tmp)
             app = make_gpu_app(tmp, "RulesVulkan", "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PROGRAM + VULKAN_MAIN)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             for driver in drivers:
@@ -381,7 +380,7 @@ class GpuRuleTests(unittest.TestCase):
                 (tmp / f"{name}.comp").write_text(FLOAT_MODE_SHADER % numbers)
                 subprocess.run([glslang, "-V", "-o", f"{name}.spv", f"{name}.comp"], cwd=tmp, check=True, capture_output=True)
             app = make_gpu_app(tmp, "FloatModes", FLOAT_MODES_SRC)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader)}

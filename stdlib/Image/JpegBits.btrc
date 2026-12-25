@@ -23,15 +23,13 @@ const u8 JPEG_APP0 = 0xE0;
 const u8 JPEG_APP1 = 0xE1;
 const u8 JPEG_APP2 = 0xE2;
 const u8 JPEG_APP14 = 0xEE;
-const u8 JPEG_APP15 = 0xEF;
-const u8 JPEG_COM = 0xFE;
 const i64 JPEG_EXIF_HEADER_LEN = 6;
 const u8 JPEG_AC_EOB = 0x00;
 const u8 JPEG_AC_ZRL = 0xF0;
 const i64 JPEG_ZRL_RUN = 16;
 const i64 JPEG_MAX_ICC_BYTES = 16707345;
 
-/// Returns whether `bytes[offset .. offset + length)` starts with the 6-byte JPEG APP1 `Exif\0\0` header.
-@inline bool jpegHasExifPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
-	return length >= JPEG_EXIF_HEADER_LEN && bytes[offset] == 'E' && bytes[offset + 1] == 'x' && bytes[offset + 2] == 'i' && bytes[offset + 3] == 'f' && bytes[offset + 4] == 0 && bytes[offset + 5] == 0;
+/// Whether `bytes` starts with the 6-byte JPEG APP1 `Exif\0\0` header.
+@inline bool jpegHasExifPrefix(MemoryRange<u8> bytes) {
+	return bytes.length >= JPEG_EXIF_HEADER_LEN && bytes[0] == 'E' && bytes[1] == 'x' && bytes[2] == 'i' && bytes[3] == 'f' && bytes[4] == 0 && bytes[5] == 0;
 }

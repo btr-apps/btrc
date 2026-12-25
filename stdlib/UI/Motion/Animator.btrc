@@ -168,17 +168,14 @@ public class Animator {
 
 	/// Whether values go to their targets at once, as the system's setting for reduced motion asks. Animations that run when it
 	/// is turned on end at their targets.
-	@get @inline @realtime public bool reduceMotion() {
-		return self.isMotionReduced;
-	}
-	@set @realtime public void reduceMotion(bool value) {
+	@inline @realtime public bool reduceMotion { get => self.isMotionReduced; set {
 		self.isMotionReduced = value;
 		if (value) {
 			for (i64 i = 0; i < self.motions.length; i += 1) {
 				self.end(i);
 			}
 		}
-	}
+	} }
 
 	/// The place of the animation of `property` of `view`, or -1 when none runs.
 	@realtime public i64 findSlot(Handle<View> view, u32 property) {
@@ -270,17 +267,6 @@ public class Animator {
 		}
 	}
 
-	/// Ends the animation in `slot`, if one runs there. Its value stays where it is.
-	@realtime public void cancelSlot(i64 slot) {
-		MemoryRange<Motion> all = self.motions;
-		if (slot >= 0 && slot < all.length) {
-			Motion now = all[slot];
-			now.target = now.value;
-			all[slot] = now;
-			self.end(slot);
-		}
-	}
-
 	@realtime private void stepSpring(i64 i, f64 dt) {
 		MemoryRange<Motion> all = self.motions;
 		MemoryRange<Spring> springs = self.springs;
@@ -345,11 +331,5 @@ public class Animator {
 	@inline @realtime public f64 velocityOf(i64 slot) {
 		MemoryRange<Motion> all = self.motions;
 		return slot >= 0 && slot < all.length ? all[slot].velocity : 0.0;
-	}
-
-	/// Whether an animation runs in `slot`.
-	@inline @realtime public bool isSlotActive(i64 slot) {
-		MemoryRange<Motion> all = self.motions;
-		return slot >= 0 && slot < all.length && all[slot].kind != MotionKind.None;
 	}
 }

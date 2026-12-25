@@ -55,6 +55,7 @@ again after an edit that these rules rest on.
 from . import layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
+from .releases import field
 from .symbol_table import Local, Types, UserType, Word, value_parts
 
 
@@ -74,13 +75,6 @@ def owner(types: Types, fn: dict) -> UserType | None:
     """The type that a function is a member of."""
     name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
     return types.generic.get(name) or types.get(name)
-
-
-def field(node: Core) -> tuple[Core | None, str]:
-    """The object that a node reads a field of, and the field's name."""
-    parameters = node.feature.parameters
-    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
-    return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
 def runs_other_code(types: Types, node: Core) -> bool:
@@ -236,7 +230,7 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
         named(types, each.type) | (isinstance(each, Core) and element(types, each) or set()) for each in changed))
     for p_i, _ in node.feature.assigns:
         if isinstance(place := node.values[p_i], Core):
-            root = variable(place, True) or layout.root_value_local(types, place)
+            root = layout.root(types, place)
             if (root is None or root.by_ref) and (parts := element(types, place)) is not None:
                 names |= parts | named(types, place.type)
             elif root is None or root.by_ref:

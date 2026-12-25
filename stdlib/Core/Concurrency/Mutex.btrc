@@ -16,10 +16,7 @@ const i32 AWAITED = 2;
 /// ```btrc
 /// void main() {
 /// 	Mutex<i64> total = Mutex<i64>(0);
-/// 	VoidTask adding = spawn(() => {
-/// 		MutexGuard<i64> guard = total.lock();
-/// 		guard.value += 2;
-/// 	});
+/// 	VoidTask adding = spawn(() => { total.lock().value += 2; });
 /// 	adding.join();
 /// 	Console.print(total.lock().value); // => 2
 /// }
@@ -51,8 +48,9 @@ const i32 AWAITED = 2;
 /// A thread that waits for the mutex sleeps. One that locks a mutex again that it holds waits for ever.
 ///
 /// A guard without a name lives until its statement ends, and one in the condition of an `if`, a `switch` or a loop until
-/// the condition is known. So `total.lock().value = total.lock().value + 1` waits for ever: the first guard still has the
-/// mutex when the second one asks for it. Give the guard a name, as above.
+/// the condition is known. So `total.lock().value += 2` holds the mutex while it reads and writes. But
+/// `total.lock().value = total.lock().value + 2` waits for ever: the first guard still has the mutex when the second one
+/// asks for it. A guard that is needed for more than one statement gets a name: `MutexGuard<i64> guard = total.lock();`.
 public class Mutex<T> {
 	private AtomicCell<i32> state = @cell(FREE);
 	T[1] stored;  // an array, for its address

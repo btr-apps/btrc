@@ -1,8 +1,9 @@
 //! Keymap: platform-neutral `KeyChord` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere)
 //! and keyboard shortcut routing to `Commands`.
 
-import Library.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Bytes.ASCII;
+import Library.Core.Reactive.State;
 
 const u8 MODIFIER_PRIMARY = 1;
 const u8 MODIFIER_CTRL = 2;
@@ -16,11 +17,6 @@ const i64 KEY_NAME_BYTES = 16;
 public struct KeyName {
 	u64 high;
 	u64 low;
-
-	KeyName(u64 high, u64 low) {
-		self.high = high;
-		self.low = low;
-	}
 
 	/// The key called `name`, in any case, of 1 to 16 bytes. Making one allocates nothing.
 	public static KeyName of(string name) {
@@ -194,13 +190,8 @@ public struct KeyChord {
 }
 
 struct KeyBinding {
-	KeyChord chord;
-	string commandName;
-
-	KeyBinding(KeyChord chord, string commandName) {
-		self.chord = chord;
-		self.commandName = commandName;
-	}
+	const KeyChord chord;
+	const string commandName;
 }
 
 /// Action kind returned when resolving a keyboard chord against `Keymap`.
@@ -214,6 +205,8 @@ public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo
 /// keeps a character that is typed into a field from all of them.
 public class Keymap {
 	Vector<KeyBinding> bindings;
+	/// Those of the commands that `bindShortcuts` was given. They are found again after commands have come or gone.
+	private Computed<Vector<KeyBinding>> shortcuts = Computed(() => Vector<KeyBinding>());
 	KeyChord undoChord;
 	KeyChord redoChord;
 	KeyChord tabChord;
@@ -269,16 +262,31 @@ public class Keymap {
 		return false;
 	}
 
-	/// Binds the shortcut of every command that has one, and returns how many those are.
-	public i64 bindShortcuts(Commands commands) {
-		i64 bound = 0;
-		for command in commands.all() {
-			if (KeyChord.parse(command.shortcut) != null) {
-				self.bind(command.shortcut, command.name);
-				bound += 1;
+	/// Lets the shortcut of each command press it, also of one that is registered later. A chord that `bind` gave to another
+	/// command stays with that one.
+	public void bindShortcuts(Commands commands) {
+		self.shortcuts = Computed(() => Keymap.shortcutsOf(commands.all()));
+	}
+
+	private static Vector<KeyBinding> shortcutsOf(Vector<Command> commands) {
+		Vector<KeyBinding> found = [];
+		for command in commands {
+			KeyChord? chord = KeyChord.parse(command.shortcut);
+			if (chord != null) {
+				found.push(KeyBinding(chord, command.name));
 			}
 		}
-		return bound;
+		return found;
+	}
+
+	/// Presses the command of the first of `bindings` that is for `incoming` and can run now. False if there is none.
+	private static bool pressOneOf(Vector<KeyBinding> bindings, KeyChord incoming, Commands commands, bool isApple) {
+		for binding in bindings {
+			if (binding.chord.matches(incoming, isApple) && commands.find(binding.commandName) != null && commands.press(binding.commandName)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/// Looks up the command identifier bound to `rawChord`, or `null` if none matches.
@@ -287,9 +295,12 @@ public class Keymap {
 		if (incoming == null) {
 			return null;
 		}
-		for b in self.bindings {
-			if (b.chord.matches(incoming, isApple)) {
-				return b.commandName;
+		Vector<Vector<KeyBinding>> all = [self.bindings, self.shortcuts.value];
+		for bindings in all {
+			for binding in bindings {
+				if (binding.chord.matches(incoming, isApple)) {
+					return binding.commandName;
+				}
 			}
 		}
 		return null;
@@ -301,7 +312,7 @@ public class Keymap {
 		return incoming != null ? self.press(incoming, commands, isApple) : KeyDispatchOutcome.Unhandled;
 	}
 
-	/// Resolves `incoming` against the bindings and dispatches its command, returning the `KeyDispatchOutcome`.
+	/// Does what `incoming` is for, and returns what that was. A command that can't run now leaves the key to who comes next.
 	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple) {
 		if (incoming.matches(self.escChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
@@ -312,11 +323,9 @@ public class Keymap {
 		if (incoming.matches(self.shiftTabChord, isApple)) {
 			return KeyDispatchOutcome.FocusPrev;
 		}
-		for b in self.bindings {
-			if (b.chord.matches(incoming, isApple) && commands.find(b.commandName) != null) {
-				commands.execute(b.commandName);
-				return KeyDispatchOutcome.Command;
-			}
+		// The app's own bindings come first.
+		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple) || Keymap.pressOneOf(self.shortcuts.value, incoming, commands, isApple)) {
+			return KeyDispatchOutcome.Command;
 		}
 		if (incoming.matches(self.redoChord, isApple)) {
 			return commands.redo() ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;

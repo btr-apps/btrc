@@ -8,7 +8,7 @@ from .bind_const import c_number
 from .bind_emit import _abi_order
 from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_report import c_base_type, check_bind, check_lit
-from .bind_rules import format_c_abi
+from .bind_rules import format_c_abi, format_declared
 from .conventions import ClassifiedModule, Convention, RawTypeRef, RawUnit, Surface
 
 
@@ -16,10 +16,10 @@ def _functions(surf: Surface, conv: Convention, unit: RawUnit, symbols: set[str]
     part, const, blocks = partial(surf.part, "module"), conv.first_token("const_tok"), []
     for symbol in sorted(symbols & unit.functions.keys()):
         fn = unit.functions[symbol]
-        types = [format_c_abi(each.type.raw, each.type.c_tag, const) for each in fn.params]
+        types = [format_declared(each.type, const) for each in fn.params]
         types += [conv.first_token("varargs")] if fn.variadic else []
         blocks.append(part("functionCheck").format(
-            symbol=symbol, c_result=check_lit(format_c_abi(fn.result.raw, fn.result.c_tag, const), "abi"),
+            symbol=symbol, c_result=check_lit(format_declared(fn.result, const), "abi"),
             c_types=check_lit(", ".join(types), "abi") or part("rawVoid")))
     return blocks
 
@@ -52,9 +52,10 @@ def _declared(conv: Convention, unit: RawUnit, mod: ClassifiedModule, blocks: di
     them, and the module's functions the types that C has for theirs."""
     for bound in mod.functions:
         fn = unit.functions.get(bound.sym_key) or unit.functions.get(bound.name)
-        if bound.kind != "c_fn" or not unit.not_in_c(fn.header_path):
+        if bound.kind != "c_fn" or bound.method or not unit.not_in_c(fn.header_path):
             continue
-        result, *types = [_in_c(conv, unit, each, blocks, part) for each in (fn.result, *(p.type for p in fn.params))]
+        result, *types = [conv.syntax["any_pointer"][0] if each.array_len is not None else  # an array is given by address
+                          _in_c(conv, unit, each, blocks, part) for each in (fn.result, *(p.type for p in fn.params))]
         bound.c_result = result
         for param in bound.params:
             param.c_type = types[param.orig_idx]
@@ -89,7 +90,7 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     called |= {each.get(key, "") for each in records for key in ("release", "destroy")}
     for fn in mod.functions:
         if fn.kind == "c_fn":
-            called.add(fn.name)
+            called |= set() if fn.method else {fn.name}
             c_types |= {c_type for _, item, c_type, _, _ in _abi_order(fn, unit)
                         if isinstance(item, str) or item.role != "text"}
             c_types |= {fn.c_result} if fn.ret_role != "text" else set()

@@ -1,0 +1,87 @@
+//! Module: the forms of a text by what they declare.
+
+import ShaderWriter.Form;
+import ShaderWriter.Literals;
+import ShaderWriter.Macros;
+
+/// A part of a type, `offset` bytes from where a value of the type begins.
+struct Part {
+	const string type;
+	const i64 offset;
+}
+
+/// A type whose parts are all alike.
+struct ArrayType {
+	const string element;
+	const i64 stride;
+}
+
+/// A scalar's size in memory, and the bytes of the lane that it is loaded in.
+struct Size {
+	const i64 bytes;
+	const i64 lane;
+}
+
+/// What a module declares, for the expansion of its entry points: see Expansion for the forms.
+class Module {
+	const Map<string, Macro> macros = Map<string, Macro>();
+	/// For each symbol its table, its list and its nodes.
+	const Map<string, Vector<Form>> definitions = Map<string, Vector<Form>>();
+	const Map<string, Size> sizes = Map<string, Size>();
+	const Map<string, Vector<Part>> types = Map<string, Vector<Part>>();
+	const Map<string, ArrayType> arrays = Map<string, ArrayType>();
+	const Map<string, Form> functions = Map<string, Form>();
+	const Map<string, Form> lazies = Map<string, Form>();
+	const Map<string, Form> entries = Map<string, Form>();
+	Form settings = Form.list([Form.atom("cfg")]);
+
+	Module(Vector<Form> forms) {
+		for form in forms {
+			if (form.head == "macro") {
+				self.macros[form.word(1)] = Macro(form);
+			}
+		}
+		for form in forms {
+			if (form.head != "macro") {
+				self.read(form);
+			}
+		}
+	}
+
+	private void read(Form form) {
+		string head = form.head;
+		Macro? macro = self.macros.get(head);
+		if (head == "cfg") {
+			self.settings = form;
+		} else if (head == "array") {
+			i64 count = i64(integer(form.word(3)));
+			i64 stride = i64(integer(form.word(4))) / count;
+			Vector<Part> parts = [];
+			for (i64 n = 0; n < count; n += 1) {
+				parts.push(Part(form.word(2), n * stride));
+			}
+			self.types[form.word(1)] = parts;
+			self.arrays[form.word(1)] = ArrayType(form.word(2), stride);
+		} else if (macro != null) {
+			for each in macro.filled(form, (Form argument) => argument) {
+				self.read(each);
+			}
+		} else if (head == "macro") {
+			self.macros[form.word(1)] = Macro(form);
+		} else if (head == "def") {
+			self.definitions[form.word(1)] = form.items.slice(2, form.items.length);
+		} else if (head == "size") {
+			self.sizes[form.word(1)] = Size(i64(integer(form.word(2))), i64(integer(form.word(3))));
+		} else if (head == "type") {
+			self.types[form.word(1)] = form.items.slice(2, form.items.length).map((Form each) => Part(each.word(0), i64(integer(each.word(1)))));
+		} else if (head == "fn") {
+			self.functions[form.word(1)] = form;
+		} else if (head == "lazy") {
+			self.lazies[form.word(1)] = form.item(2);
+		} else if (head == "entry") {
+			self.entries[form.word(1)] = form;
+		} else {
+			throw FormatError(f"unknown form '{head}'");
+		}
+	}
+}

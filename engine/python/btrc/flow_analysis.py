@@ -8,13 +8,17 @@ feature that is true or false tells about its own parameters. After a feature wi
 narrowed if it is at the end of every path through the feature that goes on: after
 `if (next == null) { return; }`, `next` has a value.
 
-A variable stays narrowed until it is assigned. A loop can run its code again, so a variable that
-the loop assigns anywhere isn't narrowed in it, and nothing that the loop narrows is narrowed
-after it.
+So can a test of a field that can't change (fields.py) and that is read through a variable: `row.next` has a value after
+`if (row.next != null)`, whatever the program calls. Where this says variable, it means such a field too.
+
+A variable stays narrowed until it is assigned, and so does a field that is read through it. A loop can
+run its code again, so a variable that the loop assigns anywhere isn't narrowed in it, and nothing that
+the loop narrows is narrowed after it.
 """
 
 from collections.abc import Callable, Iterable
 
+from .fields import fixed_fields
 from .inference import Core
 from .loader import TYPE, VALUE
 from .members import Members
@@ -28,6 +32,22 @@ class Flow(Members):
     """The part of the type checker that follows what tests tell. types.py has the rest."""
     narrowed: frozenset = frozenset()  # the variables that are narrowed where the checker is
     unwraps = False  # whether the declaration has read a narrowed variable so far
+
+    def tested(self, core) -> Local | tuple | None:
+        """What a test of an expression tells about: the variable that it reads, or the field that can't change, as what
+        it is read through and its name."""
+        if (local := variable(core)) is not None or not isinstance(core, Core) or not core.values:
+            return local
+        if core.feature.cast or core.feature in self.language.narrowed:
+            return self.tested(core.values[0])
+        name, object = marked(core, "memberOf", "Field"), core.values[0]
+        if name is None or not isinstance(object, Core) or object.type is None:
+            return None
+        kind, base = self.types[object.type], self.tested(object)
+        if base is None or isinstance(base, Local) and base.by_ref or (
+                name.text not in fixed_fields(self.types, kind)) or not (kind.heap or kind.shape.get("immutable")):
+            return None
+        return base, name.text
 
     def is_closure_mutated(self, local: Local) -> bool:
         """Whether a closure assigns a variable, so a test of it can stop holding at any call. Only checked code
@@ -57,8 +77,8 @@ class Flow(Members):
         narrows = feature.annotation("narrows")
         if truth is not null and narrows is not None:
             names = [parameter.name for parameter in feature.parameters]
-            loc = variable(core.values[names.index(str(narrows.values[0]))])
-            if loc is not None and not self.is_closure_mutated(loc):
+            loc = self.tested(core.values[names.index(str(narrows.values[0]))])
+            if loc is not None and not self.is_closure_mutated(root(loc)):
                 return frozenset([loc])
         return frozenset()
 
@@ -82,7 +102,7 @@ class Flow(Members):
 
     def narrow(self, core):
         """A read of a narrowed variable, inside the @coercion(narrowed) feature that takes its type."""
-        if variable(core) in self.narrowed:
+        if isinstance(core, Core) and core.feature not in self.language.narrowed and self.tested(core) in self.narrowed:
             self.unwraps = True
             return self.narrowing(core) or core
         return core
@@ -96,17 +116,16 @@ class Flow(Members):
         the value is a narrowed variable, or one of the narrowed type, which a @coercion feature
         made the variable's type from: after `next = Track()`, `next` has a value."""
         made = self.narrowing(value) if isinstance(value, Core) and value.feature in self.language.implicit else None
-        if (not local.weak and not self.is_closure_mutated(local)
-                and (variable(value) in self.narrowed or (made is not None and made.type == value.values[0].type))):
-            self.narrowed |= {local}
-        elif local in self.narrowed:
-            self.narrowed -= {local}
+        has_value = not local.weak and not self.is_closure_mutated(local) and (
+            self.tested(value) in self.narrowed or made is not None and made.type == value.values[0].type)
+        self.narrowed = frozenset(each for each in self.narrowed if root(each) is not local) | (
+            {local} if has_value else frozenset())
 
     def unassigned(self, locals: frozenset, node: list, expansion: Expansion) -> frozenset:
         """Those of some variables that a piece of code doesn't assign."""
         names: set[str] = set()
         self.assigned(node, expansion, False, names)
-        return frozenset(local for local in locals if local.text not in names)
+        return frozenset(local for local in locals if root(local).text not in names)
 
     def assigned(self, node: list, expansion: Expansion, inside: bool, names: set[str], role: str = "lvalue") -> None:
         """The names of the variables that code may assign, which are those that it writes for an @lvalue
@@ -140,13 +159,13 @@ class Flow(Members):
         variables that are narrowed where the expression runs. A test inside it narrows more
         for the parts of it that run only where the test is true, or only where it is false."""
         for core in argument if isinstance(argument, list) else [argument]:
-            if not isinstance(core, Core) or core.values is None:
+            if not isinstance(core, Core) or not core.values:
                 continue
             feature = core.feature
-            local = variable(core.values[0]) if feature in self.language.narrowed else None
+            local = self.tested(core.values[0]) if feature in self.language.narrowed else None
             if local is not None and local not in narrowed:
-                raise CheckError(core.word, "E0120", f"'{local.text}' is assigned before this runs, so it can't be "
-                                                     f"read as checked here")
+                raise CheckError(core.word, "E0120", f"'{root(local).text}' is assigned before this runs, so it can't "
+                                                     f"be read as checked here")
             for parameter, value in zip(feature.parameters, core.values):
                 self.fresh(value, narrowed if parameter.guard is None else narrowed | self.facts(
                     core.values[feature.order[feature.condition]], parameter.guard))
@@ -336,6 +355,11 @@ def meet(afters: Iterable[frozenset | None], before: frozenset) -> frozenset:
     """The variables that are narrowed after each of some paths. One that is None never gets there."""
     reached = [each for each in afters if each is not None]
     return frozenset.intersection(*reached) if reached else before
+
+
+def root(place: Local | tuple) -> Local:
+    """The variable that a field is read through, or the variable itself."""
+    return place if isinstance(place, Local) else root(place[0])
 
 
 def variable(core, include_weak: bool = False) -> Local | None:

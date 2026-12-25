@@ -40,14 +40,18 @@ def source(types: Types, core: Core) -> Core:
     return core
 
 
+def field(node: Core) -> tuple[Core | None, str]:
+    """The object that a node reads a field of, and the field's name."""
+    parameters = node.feature.parameters
+    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
+    return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
+
+
 def field_of(types: Types, place: Core) -> tuple[str, Sequence]:
     """The name of the field that a place is, and what its type declares of it. Nothing if it is no field of a value."""
-    named = {parameter.takes: value for parameter, value in zip(place.feature.parameters, place.values)}
-    field, value = named.get("Field"), named.get("value")
-    if not isinstance(field, Word) or not isinstance(value, Core):
-        return "", ()
-    name = field.text
-    return name, next((each.fields[name] for each in types.chain(value.type) if name in each.fields), ())
+    value, name = field(place)
+    owners = types.chain(value.type) if isinstance(value, Core) else ()
+    return name, next((each.fields[name] for each in owners if name in each.fields), ())
 
 
 def is_weak_expr(types: Types, core) -> bool:
@@ -94,7 +98,7 @@ def simple(types: Types, core) -> bool:
 def changed(node: Core) -> list[int]:
     """The values of a node that are places which it changes itself: what it assigns to, and a struct whose method it
     calls to change it."""
-    receiver = layout._mut_recv_idx(node) if node.feature.kind == VALUE and layout.is_mutating(node) else None
+    receiver = layout.receiver(node) if node.feature.kind == VALUE and layout.is_mutating(node) else None
     return [place for place, _ in node.feature.assigns] + [receiver] * (receiver is not None)
 
 
@@ -141,7 +145,7 @@ def throws(types, node: Core) -> bool:
         return err not in types[applied(node).type].forbids
     if runs_methods(node.feature):
         return any(err not in function.get("forbids", ()) for _, function in methods(types, node))
-    if layout.made_field(types, node):
+    if (field := layout.static_field(types, node)) and field.made:
         return True
     function = called(node)
     if not function or "tag" in function and not node.feature.default_argument:

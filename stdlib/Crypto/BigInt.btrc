@@ -2,7 +2,6 @@
 //!
 //! A `BigInt` drops leading zero limbs and `%` branches on every bit, so secrets stay in fixed-width limbs (`Limbs`) and `MontgomeryContext`.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Limbs;
@@ -10,18 +9,20 @@ import Library.Crypto.Limbs;
 /// Arbitrary-precision non-negative integer stored as little-endian 32-bit limbs (`base 2^32`).
 public struct BigInt implements IHashable {
 	/// Without zeros above the highest limb in use.
-	private const Vector<u32> limbs;
+	private const MemoryRange<u32> limbs;
 
-	BigInt(Vector<u32> limbs) {
-		while (limbs.length > 0 && limbs[limbs.length - 1] == 0) {
-			limbs.pop();
+	/// Takes `limbs` over: nothing may write to them any more.
+	BigInt(MemoryRange<u32> limbs) {
+		i64 count = limbs.length;
+		while (count > 0 && limbs[count - 1] == 0) {
+			count -= 1;
 		}
-		self.limbs = limbs;
+		self.limbs = limbs.sliceTo(count);
 	}
 
 	/// The integer `0`.
 	public static BigInt zero() {
-		return BigInt(Vector<u32>());
+		return BigInt(MemoryRange.allocate<u32>(0));
 	}
 
 	/// The integer `1`.
@@ -31,15 +32,9 @@ public struct BigInt implements IHashable {
 
 	/// Constructs a `BigInt` from an unsigned 64-bit integer.
 	public static BigInt fromU64(u64 value) {
-		Vector<u32> v = Vector<u32>(2);
-		if (value == 0) {
-			return BigInt(v);
-		}
-		v.push(u32(value & 0xffffffff));
-		u32 hi = u32(value >> 32);
-		if (hi != 0) {
-			v.push(hi);
-		}
+		MemoryRange<u32> v = MemoryRange.allocate<u32>(2);
+		v[0] = u32(value & 0xffffffff);
+		v[1] = u32(value >> 32);
 		return BigInt(v);
 	}
 
@@ -50,7 +45,7 @@ public struct BigInt implements IHashable {
 			return BigInt.zero();
 		}
 		i64 limbCount = (n + 3) >> 2;
-		Vector<u32> v = Vector<u32>(limbCount);
+		MemoryRange<u32> v = MemoryRange.allocate<u32>(limbCount);
 		for (i64 i = 0; i < limbCount; i += 1) {
 			u32 word = 0;
 			for (i64 b = 0; b < 4; b += 1) {
@@ -59,7 +54,7 @@ public struct BigInt implements IHashable {
 					word |= u32(bytes[pos]) << u32(b * 8);
 				}
 			}
-			v.push(word);
+			v[i] = word;
 		}
 		return BigInt(v);
 	}
@@ -71,7 +66,7 @@ public struct BigInt implements IHashable {
 			return BigInt.zero();
 		}
 		i64 limbCount = (n + 3) >> 2;
-		Vector<u32> v = Vector<u32>(limbCount);
+		MemoryRange<u32> v = MemoryRange.allocate<u32>(limbCount);
 		for (i64 i = 0; i < limbCount; i += 1) {
 			u32 word = 0;
 			for (i64 b = 0; b < 4; b += 1) {
@@ -80,7 +75,7 @@ public struct BigInt implements IHashable {
 					word |= u32(bytes[pos]) << u32(b * 8);
 				}
 			}
-			v.push(word);
+			v[i] = word;
 		}
 		return BigInt(v);
 	}
@@ -139,31 +134,9 @@ public struct BigInt implements IHashable {
 		return out;
 	}
 
-	/// Zeroes all limbs of this `BigInt` with a preallocated `Atomic<u64>` fence (destructor-safe).
-	@realtime public void wipeWithFence(Atomic<u64> fence) {
-		Vector<u32> limbs = self.limbs;
-		for (i64 i = 0; i < limbs.length; i += 1) {
-			limbs[i] = 0;
-		}
-		u64 acc = 0;
-		for limb in limbs {
-			acc |= u64(limb);
-		}
-		fence.set(acc, MemoryOrder.SequentiallyConsistent);
-	}
-
-	/// Zeroes all limbs of this `BigInt` with a sequentially consistent `Atomic<u64>` fence.
-	@noThrow public void wipe() {
-		try {
-			ConstantTime.wipe(self.limbs.memoryRange());
-		} catch (IError e) {
-			// Zero-allocation OOM fallback: if creating the `MemoryRange` view or atomic fence
-			// throws under memory exhaustion, still zero every limb directly in place.
-			Vector<u32> limbs = self.limbs;
-			for (i64 i = 0; i < limbs.length; i += 1) {
-				limbs[i] = 0;
-			}
-		}
+	/// Zeroes all limbs of this integer and of its copies, which share them.
+	@realtime public void wipe() {
+		self.limbs.wipe();
 	}
 
 	/// Whether this integer equals zero.
@@ -197,10 +170,10 @@ public struct BigInt implements IHashable {
 
 	/// The number in `limbs` of 64 bits, which must be public: the result has no leading zero limbs.
 	static BigInt fromLimbs(MemoryRange<u64> limbs) {
-		Vector<u32> halves = Vector<u32>(limbs.length * 2);
+		MemoryRange<u32> halves = MemoryRange.allocate<u32>(limbs.length * 2);
 		for (i64 i = 0; i < limbs.length; i += 1) {
-			halves.push(u32(limbs[i] & 0xffffffff));
-			halves.push(u32(limbs[i] >> 32));
+			halves[2 * i] = u32(limbs[i] & 0xffffffff);
+			halves[2 * i + 1] = u32(limbs[i] >> 32);
 		}
 		return BigInt(halves);
 	}
@@ -283,16 +256,14 @@ public struct BigInt implements IHashable {
 	/// Unsigned addition `self + other`.
 	public BigInt add(BigInt other) {
 		i64 n = Math.max(self.limbs.length, other.limbs.length);
-		Vector<u32> out = Vector<u32>(n + 1);
+		MemoryRange<u32> out = MemoryRange.allocate<u32>(n + 1);
 		u64 carry = 0;
 		for (i64 i = 0; i < n; i += 1) {
 			u64 sum = u64(self.limbAt(i)) + u64(other.limbAt(i)) + carry;
-			out.push(u32(sum & 0xffffffff));
+			out[i] = u32(sum & 0xffffffff);
 			carry = sum >> 32;
 		}
-		if (carry != 0) {
-			out.push(u32(carry));
-		}
+		out[n] = u32(carry);
 		return BigInt(out);
 	}
 
@@ -301,11 +272,11 @@ public struct BigInt implements IHashable {
 		if (self < other) {
 			throw InvalidArgumentError("BigInt underflow in unsigned subtraction");
 		}
-		Vector<u32> out = Vector<u32>(self.limbs.length);
+		MemoryRange<u32> out = MemoryRange.allocate<u32>(self.limbs.length);
 		u64 borrow = 0;
 		for (i64 i = 0; i < self.limbs.length; i += 1) {
 			u64 difference = u64(self.limbs[i]) - u64(other.limbAt(i)) - borrow;
-			out.push(u32(difference & 0xffffffff));
+			out[i] = u32(difference & 0xffffffff);
 			borrow = (difference >> 63) & 1;
 		}
 		return BigInt(out);
@@ -329,9 +300,7 @@ public struct BigInt implements IHashable {
 			}
 			prod[i + m] = u32(carry);
 		}
-		Vector<u32> out = Vector<u32>(n + m);
-		out.extend(prod);
-		return BigInt(out);
+		return BigInt(prod);
 	}
 
 	/// Shifts left by `bits` bit positions.
@@ -341,22 +310,19 @@ public struct BigInt implements IHashable {
 		}
 		i64 wordShift = bits >> 5;
 		u32 bitShift = u32(bits & 31);
-		Vector<u32> out = Vector<u32>(self.limbs.length + wordShift + 1);
-		for (i64 i = 0; i < wordShift; i += 1) {
-			out.push(0);
-		}
+		i64 n = self.limbs.length;
+		MemoryRange<u32> out = MemoryRange.allocate<u32>(n + wordShift + 1);
 		if (bitShift == 0) {
-			out.extend(self.limbs);
+			out.sliceFrom(wordShift).copyFrom(self.limbs);
 			return BigInt(out);
 		}
 		u32 carry = 0;
-		for w in self.limbs {
-			out.push((w << bitShift) | carry);
+		for (i64 i = 0; i < n; i += 1) {
+			u32 w = self.limbs[i];
+			out[wordShift + i] = (w << bitShift) | carry;
 			carry = w >> (32 - bitShift);
 		}
-		if (carry != 0) {
-			out.push(carry);
-		}
+		out[wordShift + n] = carry;
 		return BigInt(out);
 	}
 
@@ -371,13 +337,13 @@ public struct BigInt implements IHashable {
 		}
 		u32 bitShift = u32(bits & 31);
 		if (bitShift == 0) {
-			return BigInt(self.limbs.slice(wordShift, self.limbs.length));
+			return BigInt(self.limbs.sliceFrom(wordShift).clone());
 		}
-		Vector<u32> out = Vector<u32>(self.limbs.length - wordShift);
+		MemoryRange<u32> out = MemoryRange.allocate<u32>(self.limbs.length - wordShift);
 		for (i64 i = wordShift; i < self.limbs.length; i += 1) {
 			u32 lo = self.limbs[i];
 			u32 hi = (i + 1 < self.limbs.length) ? self.limbs[i + 1] : 0;
-			out.push((lo >> bitShift) | (hi << (32 - bitShift)));
+			out[i - wordShift] = (lo >> bitShift) | (hi << (32 - bitShift));
 		}
 		return BigInt(out);
 	}
@@ -409,9 +375,7 @@ public struct BigInt implements IHashable {
 				scaled = scaled.shiftRight(1);
 			}
 		}
-		Vector<u32> qVec = Vector<u32>(qLimbs);
-		qVec.extend(qArr);
-		return (BigInt(qVec), rem);
+		return (BigInt(qArr), rem);
 	}
 
 	/// Computes `self mod m`.
@@ -451,8 +415,8 @@ public struct BigInt implements IHashable {
 			ctx.powInto(value, power, width, value);
 			return ctx.fromMont(value);
 		} finally {
-			ConstantTime.wipe(power);
-			ConstantTime.wipe(value);
+			power.wipe();
+			value.wipe();
 		}
 	}
 
@@ -524,14 +488,14 @@ public class MontgomeryContext {
 	const MemoryRange<u64> modulus;
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
 	private MemoryRange<u64> plainOne;
-	private MemoryRange<u64> r1Arr;
+	/// 1 in Montgomery form.
+	const MemoryRange<u64> one;
 	private MemoryRange<u64> r2Arr;
 	private MemoryRange<u64> r3Arr;
 	private MemoryRange<u64> scratch;
 	private MemoryRange<u64> part;
 	private MemoryRange<u64> sumA;
 	private MemoryRange<u64> sumB;
-	private Atomic<u64> wipeFence;
 
 	/// Precomputes what an odd `modulus > 1` needs, in time that only its bit length decides.
 	public MontgomeryContext(BigInt modulus) {
@@ -549,19 +513,18 @@ public class MontgomeryContext {
 		self.modulus = m;
 		self.inverse = 0 - inverse;
 		self.plainOne = MemoryRange.allocate<u64>(n);
-		self.r1Arr = MemoryRange.allocate<u64>(n);
+		self.one = MemoryRange.allocate<u64>(n);
 		self.r2Arr = MemoryRange.allocate<u64>(n);
 		self.r3Arr = MemoryRange.allocate<u64>(n);
 		self.scratch = MemoryRange.allocate<u64>(n + 1);
 		self.part = MemoryRange.allocate<u64>(n);
 		self.sumA = MemoryRange.allocate<u64>(n);
 		self.sumB = MemoryRange.allocate<u64>(n);
-		self.wipeFence = Atomic<u64>(0);
 		self.plainOne[0] = 1;
 		// The power of two below the modulus, doubled until it is R.
 		i64 top = modulus.bitLength - 1;
-		self.r1Arr[top >> 6] = u64(1) << u64(top & 63);
-		self.doubleTimes(self.r1Arr, n * LIMB_BITS - top);
+		self.one[top >> 6] = u64(1) << u64(top & 63);
+		self.doubleTimes(self.one, n * LIMB_BITS - top);
 		// Doubling 1 gives 2^k R mod m; squaring that in Montgomery form doubles k. k ends at 64 n, which is R^2.
 		i64 k = n * LIMB_BITS;
 		i64 squarings = 0;
@@ -569,7 +532,7 @@ public class MontgomeryContext {
 			k >>= 1;
 			squarings += 1;
 		}
-		self.r2Arr.copyFrom(self.r1Arr);
+		self.r2Arr.copyFrom(self.one);
 		self.doubleTimes(self.r2Arr, k);
 		for (i64 i = 0; i < squarings; i += 1) {
 			self.mulInto(self.r2Arr, self.r2Arr, self.r2Arr);
@@ -589,23 +552,20 @@ public class MontgomeryContext {
 		return count >= 1 ? count : 1;
 	} }
 
-	/// 1 in Montgomery form.
-	@inline @realtime MemoryRange<u64> one { get => self.r1Arr; }
-
 	~MontgomeryContext() {
-		ConstantTime.wipeWithFence(self.modulus, self.wipeFence);
-		ConstantTime.wipeWithFence(self.r1Arr, self.wipeFence);
-		ConstantTime.wipeWithFence(self.r2Arr, self.wipeFence);
-		ConstantTime.wipeWithFence(self.r3Arr, self.wipeFence);
+		self.modulus.wipe();
+		self.one.wipe();
+		self.r2Arr.wipe();
+		self.r3Arr.wipe();
 		self.wipeScratch();
 	}
 
 	/// Wipes the working memory.
 	@noThrow public void wipeScratch() {
-		ConstantTime.wipeWithFence(self.scratch, self.wipeFence);
-		ConstantTime.wipeWithFence(self.part, self.wipeFence);
-		ConstantTime.wipeWithFence(self.sumA, self.wipeFence);
-		ConstantTime.wipeWithFence(self.sumB, self.wipeFence);
+		self.scratch.wipe();
+		self.part.wipe();
+		self.sumA.wipe();
+		self.sumB.wipe();
 	}
 
 	/// `out = x mod m` in Montgomery form, for any `x` of at most `2 n` limbs.
@@ -636,12 +596,12 @@ public class MontgomeryContext {
 		MemoryRange<u64> power = work.slice(LIMB_CHOICES * n, n);
 		MemoryRange<u64> acc = work.slice((LIMB_CHOICES + 1) * n, n);
 		try {
-			power.copyFrom(self.r1Arr);
+			power.copyFrom(self.one);
 			for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
 				work.copyRange(i * n, power, 0, n);
 				self.mulInto(power, base, power);
 			}
-			acc.copyFrom(self.r1Arr);
+			acc.copyFrom(self.one);
 			for (i64 at = ((bits + 3) >> 2) - 1; at >= 0; at -= 1) {
 				for (i64 i = 0; i < 4; i += 1) {
 					self.mulInto(acc, acc, acc);
@@ -651,14 +611,13 @@ public class MontgomeryContext {
 			}
 			out.copyFrom(acc);
 		} finally {
-			ConstantTime.wipeWithFence(work, self.wipeFence);
+			work.wipe();
 		}
 	}
 
 	/// `out = base^exp mod m` in Montgomery form for a public exponent, whose bits decide the work; `out` may be `base`.
 	void powPublicInto(MemoryRange<u64> base, BigInt exp, MemoryRange<u64> out) {
-		MemoryRange<u64> acc = MemoryRange.allocate<u64>(self.n);
-		acc.copyFrom(self.r1Arr);
+		MemoryRange<u64> acc = self.one.clone();
 		for (i64 i = exp.bitLength - 1; i >= 0; i -= 1) {
 			self.mulInto(acc, acc, acc);
 			if (exp.getBit(i) != 0) {
@@ -666,7 +625,7 @@ public class MontgomeryContext {
 			}
 		}
 		out.copyFrom(acc);
-		ConstantTime.wipeWithFence(acc, self.wipeFence);
+		acc.wipe();
 	}
 
 	/// `out = a^(-1)` in Montgomery form for a prime modulus that is public, as `a^(m - 2)`; zero gives zero.
@@ -682,7 +641,7 @@ public class MontgomeryContext {
 			self.reduceInto(wide, out);
 			return out;
 		} finally {
-			ConstantTime.wipeWithFence(wide, self.wipeFence);
+			wide.wipe();
 		}
 	}
 
@@ -691,7 +650,7 @@ public class MontgomeryContext {
 		MemoryRange<u64> out = MemoryRange.allocate<u64>(self.n);
 		self.leaveInto(mx, out);
 		BigInt made = BigInt.fromLimbs(out);
-		ConstantTime.wipeWithFence(out, self.wipeFence);
+		out.wipe();
 		return made;
 	}
 

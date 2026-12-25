@@ -1,7 +1,7 @@
-"""The build's queries for the constants of modules and of types.
+"""The build's queries for the constants of modules and of types, and for the other names of types.
 
     const value(path, name)  the whole number that a constant is, for a length and for a proof about an index
-    const init(path, name)   whether it is stored in the program before that runs
+    alias(path, name)        the type that another name for one stands for
 
 And whether the target can write a value as data, for one that is stored so.
 """
@@ -10,19 +10,14 @@ import functools
 
 from . import type_names
 from .inference import Core
-from .loader import HELPER, Language, split
-from .symbol_table import CheckError, usable
+from .loader import HELPER, TYPE_NAME, Language
+from .symbol_table import CheckError, full, usable
 from .templates import Slot
 
 
 class Constants:
     def rules(self) -> dict:
-        return {**super().rules(), "const value": self.const_value, "const init": self.const_static}
-
-    def stored(self, type: str) -> bool:
-        """Whether a constant of a type is data in the program: an array is, whose type has its length."""
-        generic = self.language.generic.get(split(type)[0])
-        return generic is not None and generic.layout is not None and generic.layout[0] in generic.generics
+        return {**super().rules(), "const value": self.const_value, "alias": self.alias}
 
     def const_value(self, path: str, word: str, seen: tuple = ()):
         """The whole number that a constant of a module or of a type is, if it is written as numbers, other such
@@ -43,21 +38,31 @@ class Constants:
         return type_names.whole(self.language.types, text, dict(zip(names, values)),
                                 [own[word]["type"], *(type for _, type in found)])
 
-    def const_static(self, path: str, word: str, seen: tuple = ()):
-        """Whether a module constant emits as a target compile-time static initializer."""
+    def alias(self, path: str, word: str, seen: tuple = ()):
+        """The type that an alias stands for. One that stands for itself stays a name, which is no type."""
+        [own] = yield [("exported types", path)]
         if (path, word) in seen:
-            return False
-        [decl] = yield [("declaration", path, word, 0)]
-        if decl is None or decl["declares"].get("kind") != "Variable":
-            return False
-        [made] = yield [(*self.on, "check", path, word, 0)]
-        if not made or made["diagnostics"] or not made.get("static_ok"):
-            return False
-        if not (refs := made.get("const_refs")):
-            return True
-        vars_map, table = yield [("variables", path), ("table",)]
-        asked = [(table["names"][vars_map[r]["module"]], r) for r in refs if r in vars_map]
-        return all((yield [(*self.on, "const init", other, r, (*seen, (path, word))) for other, r in asked]))
+            return word
+        found = yield from self.nameable(path)
+        return full((yield from self.aliased(found, own[word]["alias"], (*seen, (path, word)))), own[word]["alias"])
+
+    def aliased(self, found: dict, text: str | None = None, seen: tuple = ()):
+        """What a module can name, with the types of its aliases, or of those that are in a text."""
+        words = [word for word, each in found.items() if isinstance(each[2], str)
+                 and (text is None or word in TYPE_NAME.findall(text))]
+        targets = yield [("alias", found[word][0], word, seen) for word in words]
+        return {**found, **{word: [*found[word][:2], each] for word, each in zip(words, targets)}}
+
+    def nameable(self, path: str):
+        """What a module can name, as `types` has it, with the type of an alias as it is written."""
+        scope, table, own = yield [("scope", path), ("table",), ("exported types", path)]
+        others = yield [("exported types", other) for other in scope["visible"]]
+        found = {}
+        for other, declared in zip([*scope["visible"], path], [*others, own]):
+            for word, type in declared.items():
+                if usable(table, path, other, type):
+                    found[word] = [other, table["modules"][other], type.get("length", type.get("alias"))]
+        return found
 
 
 @functools.cache

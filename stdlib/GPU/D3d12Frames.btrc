@@ -6,7 +6,9 @@ import Library.GPU.D3d12Helpers;
 import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Sync;
+import Library.GPU.Device;
 import Library.GPU.FrameClock;
+import Library.GPU.OpenRanges;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 import Library.Core.Time.Clock;
@@ -72,7 +74,7 @@ class D3d12UploadArena {
 			at = 0;
 		}
 		if (self.chunk == self.chunks.length) {
-			self.chunks.push(createD3d12Buffer(memory, D3D12_HEAP_TYPE_UPLOAD, Math.max(byteLength, D3D12_UPLOAD_CHUNK_BYTES), GPU_BUFFER_USAGE_COPY_SRC));
+			self.chunks.push(createD3d12Buffer(memory, D3D12_HEAP_TYPE_UPLOAD, Math.max(byteLength, D3D12_UPLOAD_CHUNK_BYTES), BUFFER_USAGE_COPY_SRC));
 			at = 0;
 		}
 		self.used = at + byteLength;
@@ -81,7 +83,7 @@ class D3d12UploadArena {
 }
 
 ID3D12CommandAllocator createD3d12Allocator(ID3D12Device dev) {
-	return D3D12Device_createCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, iidID3D12CommandAllocator());
+	return ID3D12Device_CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, iidID3D12CommandAllocator());
 }
 
 /// Everything one submission needs from recording until the GPU has run it.
@@ -114,8 +116,8 @@ class D3d12SubmitSlot {
 		self.uploadCommands = createD3d12Allocator(dev);
 		self.arena = D3d12UploadArena();
 		self.pushes = D3d12UploadArena();
-		self.times = D3D12Device_createQueryHeap(dev, qd, iidID3D12QueryHeap());
-		self.timeValues = createD3d12Buffer(memory, D3D12_HEAP_TYPE_READBACK, 2 * D3D12_TIMESTAMP_BYTES, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		self.times = ID3D12Device_CreateQueryHeap(dev, qd, iidID3D12QueryHeap());
+		self.timeValues = createD3d12Buffer(memory, D3D12_HEAP_TYPE_READBACK, 2 * D3D12_TIMESTAMP_BYTES, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 	}
 }
 
@@ -129,7 +131,7 @@ class D3d12List {
 
 	D3d12List(ID3D12Device dev, ID3D12CommandAllocator memory) {
 		ID3D12GraphicsCommandList made = createD3d12List(dev, memory);
-		D3D12CmdList_close(made);
+		ID3D12GraphicsCommandList_Close(made);
 		ID3D12CommandListArray one = ID3D12CommandListArray(1);
 		one.set(0, made);
 		self.commands = made;
@@ -147,8 +149,8 @@ class D3d12List {
 			self.array.set(0, made);
 			self.failed = false;
 		} else {
-			D3D12CmdAlloc_reset(used);
-			D3D12CmdList_reset(self.commands, used, null);
+			ID3D12CommandAllocator_Reset(used);
+			ID3D12GraphicsCommandList_Reset(self.commands, used);
 		}
 		self.open = true;
 		return used;
@@ -158,14 +160,14 @@ class D3d12List {
 		if (self.open) {
 			self.open = false;
 			self.failed = true;
-			D3D12CmdList_close(self.commands);
+			ID3D12GraphicsCommandList_Close(self.commands);
 			self.failed = false;
 		}
 	}
 }
 
 ID3D12GraphicsCommandList createD3d12List(ID3D12Device dev, ID3D12CommandAllocator allocator) {
-	return D3D12Device_createCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, null, iidID3D12GraphicsCommandList());
+	return ID3D12Device_CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, iidID3D12GraphicsCommandList());
 }
 
 /// The device's queue. It numbers submissions with consecutive serials, which are also the values of its
@@ -186,6 +188,8 @@ class D3d12SubmitQueue {
 	// Zeros in GPU memory, for new buffers in a place that another resource had.
 	D3d12BufferEntry? zeros = null;
 	Vector<D3d12Retired> retired;
+	// Whether one of them had an open range at the last look.
+	bool waitsForRange = false;
 	FinishTimes finishTimes;
 	DeviceClock clock;
 	i64 lastSerial = 0;
@@ -199,7 +203,7 @@ class D3d12SubmitQueue {
 		Vector<D3d12SubmitSlot> ring = Vector<D3d12SubmitSlot>();
 		ring.push(firstSlot);
 		self.gpu = gpu;
-		self.fence = D3D12Device_createFence(gpu.device, 0, 0, iidID3D12Fence());
+		self.fence = ID3D12Device_CreateFence(gpu.device, 0, 0, iidID3D12Fence());
 		self.sync = D3d12SyncRecorder();
 		self.slots = ring;
 		self.list = D3d12List(gpu.device, firstSlot.commands);
@@ -248,7 +252,7 @@ class D3d12SubmitQueue {
 		D3d12SubmitSlot slot = self.nextSlot();
 		slot.pushes.reset();
 		slot.commands = self.list.begin(self.gpu.device, slot.commands);
-		D3D12CmdList_endQuery(self.list.commands, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+		ID3D12GraphicsCommandList_EndQuery(self.list.commands, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0);
 		return slot;
 	}
 
@@ -295,7 +299,7 @@ class D3d12SubmitQueue {
 		slot.uploadCommands = self.uploads.begin(self.gpu.device, slot.uploadCommands);
 		for u in self.staged {
 			// A buffer in the common state goes to the copy state by itself, and back when the list has run.
-			D3D12CmdList_copyBufferRegion(self.uploads.commands, u.target.resource, u64(u.offset), u.source.buffer.resource, u64(u.source.offset), u64(u.byteCount));
+			ID3D12GraphicsCommandList_CopyBufferRegion(self.uploads.commands, u.target.resource, u64(u.offset), u.source.buffer.resource, u64(u.source.offset), u64(u.byteCount));
 		}
 		self.uploads.close();
 	}
@@ -311,8 +315,8 @@ class D3d12SubmitQueue {
 	void submit(D3d12SubmitSlot slot, i64 ticket) {
 		ID3D12GraphicsCommandList cl = self.list.commands;
 		self.sync.flush(cl);
-		D3D12CmdList_endQuery(cl, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-		D3D12CmdList_resolveQueryData(cl, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, slot.timeValues.resource, 0);
+		ID3D12GraphicsCommandList_EndQuery(cl, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+		ID3D12GraphicsCommandList_ResolveQueryData(cl, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, slot.timeValues.resource, 0);
 		self.list.close();
 		slot.timed = true;
 		self.send(slot, ticket);
@@ -327,10 +331,10 @@ class D3d12SubmitQueue {
 		}
 		slot.submittedNs = Clock.monotonicNanos();
 		if (uploading) {
-			D3D12CmdQueue_executeCommandLists(self.gpu.queue, 1, self.uploads.array);
+			ID3D12CommandQueue_ExecuteCommandLists(self.gpu.queue, 1, self.uploads.array);
 		}
 		if (slot.timed) {
-			D3D12CmdQueue_executeCommandLists(self.gpu.queue, 1, self.list.array);
+			ID3D12CommandQueue_ExecuteCommandLists(self.gpu.queue, 1, self.list.array);
 		}
 		self.lastSerial += 1;
 		self.staged.clear();
@@ -345,7 +349,7 @@ class D3d12SubmitQueue {
 	/// Has the fence reach `lastSerial` once the GPU is done with everything before.
 	private void signal() {
 		if (self.signaledSerial < self.lastSerial) {
-			D3D12CmdQueue_signal(self.gpu.queue, self.fence, u64(self.lastSerial));
+			ID3D12CommandQueue_Signal(self.gpu.queue, self.fence, u64(self.lastSerial));
 			self.signaledSerial = self.lastSerial;
 		}
 	}
@@ -397,9 +401,9 @@ class D3d12SubmitQueue {
 
 	/// Notes every finished submission, oldest first, and lets go of what only they used.
 	void poll() {
-		u64 reached = D3D12Fence_getCompletedValue(self.fence);
+		u64 reached = ID3D12Fence_GetCompletedValue(self.fence);
 		if (reached == D3D12_FENCE_REMOVED) {
-			throw PlatformError("the Direct3D 12 device was removed", D3D12Device_getRemovedReason(self.gpu.device));
+			throw PlatformError("the Direct3D 12 device was removed", ID3D12Device_GetDeviceRemovedReason(self.gpu.device));
 		}
 		self.signal();
 		i64 before = self.finishedSerial;
@@ -412,7 +416,7 @@ class D3d12SubmitQueue {
 				self.finishedSerial += 1;
 			}
 		}
-		if (self.finishedSerial != before) {
+		if (self.finishedSerial != before || self.waitsForRange) {
 			self.collect();
 		}
 	}
@@ -426,7 +430,7 @@ class D3d12SubmitQueue {
 		if (last > self.finishedSerial) {
 			self.signal();
 			// Without an event the call itself returns once the fence gets there.
-			D3D12Fence_setEventOnCompletion(self.fence, u64(last), null);
+			ID3D12Fence_SetEventOnCompletion(self.fence, u64(last));
 			self.poll();
 		}
 	}
@@ -446,18 +450,36 @@ class D3d12SubmitQueue {
 		self.waitForSerial(self.nextSerial);
 	}
 
-	/// Keeps a closed resource, pipeline or descriptor heap until submission `serial` has finished.
-	void retire(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
-		if (serial > self.finishedSerial) {
-			self.retired.push(D3d12Retired(serial, placed, pipeline, heap));
+	/// Keeps a closed resource, pipeline or descriptor heap until submission `serial` has finished and none of the `ranges`
+	/// over it is open.
+	void retire(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, OpenRanges? ranges = null) {
+		D3d12Retired item = D3d12Retired(serial, placed, pipeline, heap, ranges);
+		bool isMapped = item.isMapped();
+		if (serial > self.finishedSerial || isMapped) {
+			self.waitsForRange = self.waitsForRange || isMapped;
+			self.retired.push(item);
+		}
+	}
+
+	/// Leaves the memory of closed buffers to the ranges that are open over them, because the backend closes.
+	void leaveOpen() {
+		for item in self.retired {
+			D3d12Placed? placed = item.placed;
+			OpenRanges? open = item.ranges;
+			if (placed != null && open != null) {
+				open.left = D3d12LeftMemory(placed);
+			}
 		}
 	}
 
 	private void collect() {
 		i64 kept = 0;
+		self.waitsForRange = false;
 		for (i64 i = 0; i < self.retired.length; i += 1) {
 			D3d12Retired item = self.retired[i];
-			if (item.serial > self.finishedSerial) {
+			bool isMapped = item.isMapped();
+			if (item.serial > self.finishedSerial || isMapped) {
+				self.waitsForRange = self.waitsForRange || isMapped;
 				self.retired[kept] = item;
 				kept += 1;
 			}
