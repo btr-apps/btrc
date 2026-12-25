@@ -713,7 +713,7 @@ void run() {
 	FlatIntMap numbers = FlatIntMap(0);
 	numbers.clear();
 	numbers.remove(1);
-	numbers.put(1, 2);
+	numbers[1] = 2;
 
 	ByteWriter bytes = ByteWriter();
 	bytes.clear();

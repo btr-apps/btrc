@@ -1,4 +1,4 @@
-//! Vector: a growable contiguous list of values.
+//! Vector: a list that grows. It's what `[1, 2, 3]` gives.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
@@ -385,13 +385,6 @@ public class Vector<T> implements IIterable<T> {
 			}
 		}
 		return result;
-	}
-
-	/// Calls `visit` on each element in order.
-	public void each(Function<void(T)> visit) {
-		for (i64 i = 0; i < self.storage.count; i += 1) {
-			visit(Memory.read(self.storage.start, i));
-		}
 	}
 
 	/// Folds all elements into one value starting from `initial`.

@@ -1,4 +1,4 @@
-//! QaSuite: deterministic finite-state graph coverage, BFS shortest-path replay, seeded `PCG32` monkey walks, and live-Hz `QaBudget` gates.
+//! QaSuite: deterministic finite-state graph coverage, BFS shortest-path replay, seeded monkey walks, and live-Hz `QaBudget` gates.
 
 import Library.Core.Collections.Deque;
 import Library.Core.Data.JSON;
@@ -282,7 +282,7 @@ class QaRun {
 	} }
 }
 
-/// Deterministic finite-state graph QA harness covering 100% of reachable states/edges, journeys, `PCG32` monkey walks, and optional live-Hz budgets.
+/// Deterministic finite-state graph QA harness covering 100% of reachable states/edges, journeys, monkey walks, and optional live-Hz budgets.
 public class QaSuite {
 	public const string name;
 	/// What a run may cost at most, or `null` to check only coverage and invariants.
@@ -583,13 +583,13 @@ public class QaSuite {
 		return self.report(run, covered && run.passed, unStates, unEdges);
 	}
 
-	/// Runs a deterministic seeded `PCG32` monkey walk for `steps` transitions, checking the app's state and the
+	/// Runs a deterministic seeded monkey walk for `steps` transitions, checking the app's state and the
 	/// invariants at every step. A walk that takes no step fails.
 	public QaCoverageReport runMonkey(u64 seed, i64 steps) {
 		if (steps < 0) {
 			throw InvalidArgumentError("runMonkey steps must be non-negative");
 		}
-		PCG32 rng = PCG32(seed);
+		Random rng = Random(seed);
 		QaRun run = QaRun();
 		string cur = self.initialState;
 		bool there = self.reset(run);

@@ -1,4 +1,5 @@
-//! Math: numeric limit constants, deterministic numeric utilities, and pure-btrc IEEE-754 transcendental functions.
+//! Math: the limits of the number types, and functions of `f64` that give the same bits on every machine. For `f32` in shaders
+//! and audio use `Math32`.
 
 import Library.Core.Math.DoubleDouble;
 

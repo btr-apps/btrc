@@ -1,4 +1,4 @@
-//! Error: standard error classes and checked integer division and remainder helpers.
+//! Error: the errors that the stdlib throws, and `Error`, which a program's own errors extend.
 
 import Library.Core.Errors.HostErrors;
 import Library.Core.IError;
