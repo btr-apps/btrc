@@ -223,7 +223,7 @@ def escape_byte(pattern: str, byte: int, where: str) -> str:
 
 
 def byte_escapes(declaration: Declaration, name: str, templates: dict) -> tuple[str, ...] | None:
-    """How a target writes each of the 256 byte values in a `String` parameter. One that writes none needs no `@escape`."""
+    """How a target writes each byte value in a `String` parameter. One that writes none needs no `@escape`."""
     escapes = declaration.all("escape")
     if len(escapes) > 1:
         raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
