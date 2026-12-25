@@ -10,13 +10,7 @@ module = "Library.Interop.Android.RawNDK"
 os = ["android"]
 conventions = "posix"
 sdk-header = ["android/log.h"]
-symbols = [
-	"__android_log_write",
-	"ANDROID_LOG_DEBUG",
-	"ANDROID_LOG_INFO",
-	"ANDROID_LOG_WARN",
-	"ANDROID_LOG_ERROR",
-]
+symbols = ["__android_log_write"]
 
 [native.bindings.overrides.__android_log_write]
 status = "none"
