@@ -3,9 +3,9 @@
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B tests/shared_store.py <store> [package[:profile] ...]
 
 A build whose BTRC_SHARED_STORE names it looks into it for what its own store doesn't have, and never writes it. So a
-test that begins with an empty store makes only what is its own. A test of the store
-itself runs without one: see `own_store` in shared_tools.py. For a few tests, `Gallery` is enough: a small program, with
-the third of Core that nearly every program uses.
+test that begins with an empty store makes only what is its own. A test of the store itself runs without one: see
+`own_store` in shared_tools.py. For a few tests `Gallery` is enough, a small program with the third of Core that nearly
+every program uses.
 """
 
 import os
