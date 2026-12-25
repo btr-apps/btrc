@@ -308,8 +308,7 @@ def owner_slot(writer, core: Core, slot: Slot) -> str:
     if core.feature.assigns:
         return place_owner(writer, core.values[core.feature.assigns[0][0]])
     declares = "Function" in core.feature.declares
-    place = next(value for each, value in zip(core.feature.parameters, core.values) if each.has("self")
-                 ) if declares else core.values[layout._mut_recv_idx(core)]
+    place = marked(core, "self") if declares else core.values[layout._mut_recv_idx(core)]
     if not releases.counted(writer.types, place.type):
         return ""
     return slot.separator + (beside(writer, "inside" if slot.named else "insideParameter") if declares
