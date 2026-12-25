@@ -148,7 +148,7 @@ public class MainThread {
 }
 
 /// The end of a `MainQueue` that other threads have. It can be used after the queue has ended: then nobody gets the value.
-public class MainSender<T> {
+public struct MainSender<T> {
 	private const BlockingQueue<T> values;
 	private const i64 number;
 

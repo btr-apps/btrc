@@ -1,0 +1,38 @@
+//! TrustFiles: where systems keep the certificates that they trust in files, and how `TrustStore` reads them.
+
+import Library.System.Directory;
+import Library.System.Env;
+import Library.System.File;
+
+/// The largest file of certificates that is read.
+const i64 TRUST_MAX_FILE_BYTES = 33554432;
+
+/// CA bundle files of macOS, BSD, Debian, Fedora, Alpine and NixOS, in the order `TrustStore.system()` tries them. Windows has none, and
+/// there anybody may make a folder `\etc`.
+Vector<string> trustBundlePaths() {
+	return PlatformInfo.current().isPosix ? ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"] : [];
+}
+
+/// CA certificate directories of Android and of Linux systems without a bundle file.
+Vector<string> trustFolderPaths() {
+	return PlatformInfo.current().isPosix ? ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"] : [];
+}
+
+/// Reads the file `path`, or throws a `PlatformError` if it can't be read or has more than `TRUST_MAX_FILE_BYTES`.
+MemoryRange<u8> readTrustFile(string path) {
+	if (File.info(path).size > TRUST_MAX_FILE_BYTES) {
+		throw PlatformError("read", path = path, kind = ErrorKind.Other, detail = f"the file has more than {TRUST_MAX_FILE_BYTES} bytes");
+	}
+	return File.readBytes(path);
+}
+
+/// The paths of the files in `folder`, links to files included.
+Vector<string> trustFilesIn(string folder) {
+	Vector<string> files = [];
+	for entry in Directory.list(folder) {
+		if (!entry.isDirectory) {
+			files.push(entry.path);
+		}
+	}
+	return files;
+}

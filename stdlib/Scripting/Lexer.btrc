@@ -1,11 +1,8 @@
-//! Lexer: source-location-tracking tokenizer driven by `TokenTable`.
+//! Lexer: makes the tokens of a script from its text.
 
 import Library.Core.Bytes.ASCII;
 import Library.Core.Text.UTF8;
-import Library.Scripting.Error;
-import Library.Scripting.Limits;
-import Library.Scripting.TokenTable;
-import Library.Scripting.Usage;
+import Library.Scripting.{Error, TokenTable, Usage};
 
 /// How many bytes the lexer reads between two counts of its work.
 const i64 LEXER_COUNTED_BYTES = 4096;
@@ -21,41 +18,32 @@ struct ScriptToken {
 	const i64 column;
 }
 
-/// Tokenizer for `Library.Scripting` supporting comments, escapes, hex/decimal/float numbers, and keywords.
+/// Goes through a script once. It has comments as in C, numbers like `12`, `0xFF`, `1.5` and `2e-3`, and texts in `"` or `'`.
 class ScriptLexer {
-	string source;
-	i64 pos = 0;
-	i64 line = 1;
-	i64 col = 1;
+	private string source;
+	private i64 pos = 0;
+	private i64 line = 1;
+	private i64 column = 1;
+	private i64 nextCount = LEXER_COUNTED_BYTES;
 
-	i64 nextCount = LEXER_COUNTED_BYTES;
 	/// What counts the work, if anything does.
-	WorkCounts? usage;
+	private WorkCounts? usage;
 
-	/// Creates a lexer over `source`.
 	ScriptLexer(string source, WorkCounts? usage) {
 		self.source = source;
 		self.usage = usage;
 	}
 
-	/// Tokenizes `source` into a vector ending with `ScriptTokenKind.Eof`.
-	static Vector<ScriptToken> tokenize(string source, WorkCounts? usage) {
-		ScriptLexer lexer = ScriptLexer(source, usage);
-		return lexer.scanAll();
-	}
-
 	@inline @realtime private bool atEnd { get => self.pos >= self.source.length; }
 
+	/// The byte `offset` after the next one, or 0 after the end.
 	private u8 peek(i64 offset = 0) {
-		i64 idx = self.pos + offset;
-		if (idx < 0 || idx >= self.source.length) {
-			return 0;
-		}
-		return self.source.byteAt(idx);
+		i64 at = self.pos + offset;
+		return at < self.source.length ? self.source.byteAt(at) : 0;
 	}
 
 	private u8 advance() {
-		u8 ch = self.source.byteAt(self.pos);
+		u8 byte = self.source.byteAt(self.pos);
 		self.pos += 1;
 		if (self.pos == self.nextCount) {
 			self.nextCount += LEXER_COUNTED_BYTES;
@@ -65,290 +53,174 @@ class ScriptLexer {
 				usage.workOnText(LEXER_COUNTED_BYTES);
 			}
 		}
-		if (ch == '\n') {
+		if (byte == '\n') {
 			self.line += 1;
-			self.col = 1;
+			self.column = 1;
 		} else {
-			self.col += 1;
+			self.column += 1;
 		}
-		return ch;
+		return byte;
 	}
 
-	@inline @realtime private static bool isIdentStart(u8 ch) {
-		return ASCII.isAlpha(ch) || ch == '_';
+	private void skip(i64 count) {
+		for (i64 i = 0; i < count; i += 1) {
+			self.advance();
+		}
 	}
 
-	@inline @realtime private static bool isIdentPart(u8 ch) {
-		return ASCII.isAlphaNum(ch) || ch == '_';
+	/// A token without text that is here, for the place of an error or of the token that starts.
+	private ScriptToken here { get => ScriptToken(ScriptTokenKind.Eof, "", self.line, self.column); }
+
+	private ScriptCompileError error(string message, ScriptToken place) {
+		return ScriptCompileError(message, place.line, place.column);
 	}
 
+	/// Goes to where the next token starts, past spaces and comments.
 	private void skipTrivia() {
 		while (!self.atEnd) {
-			u8 ch = self.peek();
-			if (ASCII.isSpace(ch)) {
+			if (ASCII.isSpace(self.peek())) {
 				self.advance();
-				continue;
-			}
-			if (ch == '/' && self.peek(1) == '/') {
+			} else if (self.peek() == '/' && self.peek(1) == '/') {
 				while (!self.atEnd && self.peek() != '\n') {
 					self.advance();
 				}
-				continue;
-			}
-			if (ch == '/' && self.peek(1) == '*') {
-				i64 startLine = self.line;
-				i64 startCol = self.col;
-				self.advance();
-				self.advance();
-				bool closed = false;
-				while (!self.atEnd) {
-					if (self.peek() == '*' && self.peek(1) == '/') {
-						self.advance();
-						self.advance();
-						closed = true;
-						break;
+			} else if (self.peek() == '/' && self.peek(1) == '*') {
+				ScriptToken start = self.here;
+				self.skip(2);
+				while (self.peek() != '*' || self.peek(1) != '/') {
+					if (self.atEnd) {
+						throw self.error("unterminated block comment", start);
 					}
 					self.advance();
 				}
-				if (!closed) {
-					throw ScriptCompileError("unterminated block comment", startLine, startCol);
-				}
+				self.skip(2);
+			} else {
+				return;
+			}
+		}
+	}
+
+	/// The text in quotes that starts at `start`.
+	private string scanString(ScriptToken start) {
+		u8 quote = self.advance();
+		StringBuilder text = StringBuilder();
+		while (!self.atEnd) {
+			u8 byte = self.advance();
+			if (byte == quote) {
+				return text.toString();
+			}
+			if (byte != '\\') {
+				text.appendByte(byte);
 				continue;
 			}
-			break;
+			if (self.atEnd) {
+				throw self.error("unterminated string escape", start);
+			}
+			u8 escape = self.advance();
+			switch (escape) {
+				case 'n':
+					text.appendByte('\n');
+				case 'r':
+					text.appendByte('\r');
+				case 't':
+					text.appendByte('\t');
+				case '\\', '"', '\'':
+					text.appendByte(escape);
+				case '0':
+					text.appendByte('\0');
+				default:
+					throw self.error("unknown string escape sequence", self.here);
+			}
+		}
+		throw self.error("unterminated string literal", start);
+	}
+
+	private void skipDigits() {
+		while (ASCII.isDigit(self.peek())) {
+			self.advance();
 		}
 	}
 
-	private ScriptToken scanString(u8 quote) {
-		i64 startLine = self.line;
-		i64 startCol = self.col;
-		self.advance();
-		StringBuilder sb = StringBuilder();
-		while (!self.atEnd) {
-			u8 ch = self.advance();
-			if (ch == quote) {
-				return ScriptToken(ScriptTokenKind.StringLit, sb.toString(), startLine, startCol);
-			}
-			if (ch == '\\') {
-				if (self.atEnd) {
-					throw ScriptCompileError("unterminated string escape", startLine, startCol);
-				}
-				u8 esc = self.advance();
-				switch (esc) {
-					case 'n':
-						sb.appendByte('\n');
-					case 'r':
-						sb.appendByte('\r');
-					case 't':
-						sb.appendByte('\t');
-					case '\\':
-						sb.appendByte('\\');
-					case '"':
-						sb.appendByte('"');
-					case '\'':
-						sb.appendByte('\'');
-					case '0':
-						sb.appendByte('\0');
-					default:
-						throw ScriptCompileError("unknown string escape sequence", self.line, self.col);
-				}
-			} else {
-				sb.appendByte(ch);
-			}
-		}
-		throw ScriptCompileError("unterminated string literal", startLine, startCol);
-	}
-
-	private ScriptToken scanNumber() {
-		i64 startPos = self.pos;
-		i64 startLine = self.line;
-		i64 startCol = self.col;
+	/// Goes past the number that starts at `start`, and returns its kind.
+	private ScriptTokenKind skipNumber(ScriptToken start) {
 		if (self.peek() == '0' && (self.peek(1) == 'x' || self.peek(1) == 'X')) {
-			self.advance();
-			self.advance();
+			self.skip(2);
 			if (!ASCII.isHexDigit(self.peek())) {
-				throw ScriptCompileError("expected hexadecimal digits after 0x", startLine, startCol);
+				throw self.error("expected hexadecimal digits after 0x", start);
 			}
-			while (!self.atEnd && ASCII.isHexDigit(self.peek())) {
+			while (ASCII.isHexDigit(self.peek())) {
 				self.advance();
 			}
-			return ScriptToken(ScriptTokenKind.IntLit, self.source.slice(startPos, self.pos), startLine, startCol);
+			return ScriptTokenKind.IntLit;
 		}
-		bool isFloat = false;
-		while (!self.atEnd && ASCII.isDigit(self.peek())) {
-			self.advance();
-		}
+		ScriptTokenKind kind = ScriptTokenKind.IntLit;
+		self.skipDigits();
 		if (self.peek() == '.' && ASCII.isDigit(self.peek(1))) {
-			isFloat = true;
+			kind = ScriptTokenKind.FloatLit;
 			self.advance();
-			while (!self.atEnd && ASCII.isDigit(self.peek())) {
-				self.advance();
-			}
+			self.skipDigits();
 		}
 		if (self.peek() == 'e' || self.peek() == 'E') {
-			isFloat = true;
+			kind = ScriptTokenKind.FloatLit;
 			self.advance();
 			if (self.peek() == '+' || self.peek() == '-') {
 				self.advance();
 			}
 			if (!ASCII.isDigit(self.peek())) {
-				throw ScriptCompileError("expected exponent digits", startLine, startCol);
+				throw self.error("expected exponent digits", start);
 			}
-			while (!self.atEnd && ASCII.isDigit(self.peek())) {
+			self.skipDigits();
+		}
+		return kind;
+	}
+
+	/// The next token, or `Eof`.
+	private ScriptToken scan() {
+		self.skipTrivia();
+		ScriptToken start = self.here;
+		if (self.atEnd) {
+			return start;
+		}
+		i64 from = self.pos;
+		u8 first = self.peek();
+		if (first == '"' || first == '\'') {
+			return ScriptToken(ScriptTokenKind.StringLit, self.scanString(start), start.line, start.column);
+		}
+		if (ASCII.isDigit(first)) {
+			ScriptTokenKind kind = self.skipNumber(start);
+			return ScriptToken(kind, self.source.slice(from, self.pos), start.line, start.column);
+		}
+		if (ASCII.isAlpha(first) || first == '_') {
+			while (ASCII.isAlphaNum(self.peek()) || self.peek() == '_') {
 				self.advance();
 			}
+			string word = self.source.slice(from, self.pos);
+			return ScriptToken(wordKind(word), word, start.line, start.column);
 		}
-		ScriptTokenKind kind = isFloat ? ScriptTokenKind.FloatLit : ScriptTokenKind.IntLit;
-		return ScriptToken(kind, self.source.slice(startPos, self.pos), startLine, startCol);
+		ScriptTokenKind? symbol = symbolKind(first, self.peek(1));
+		if (symbol == null) {
+			if (first == '&' || first == '|') {
+				throw self.error(first == '&' ? "expected '&&'" : "expected '||'", start);
+			}
+			var (_, size) = UTF8.decodeNextString(self.source, from);
+			throw self.error(f"unexpected character '{self.source.slice(from, from + size)}'", start);
+		}
+		string text = tokenLabel(symbol);
+		self.skip(text.length);
+		return ScriptToken(symbol, text, start.line, start.column);
 	}
 
-	private ScriptToken scanIdent() {
-		i64 startPos = self.pos;
-		i64 startLine = self.line;
-		i64 startCol = self.col;
-		while (!self.atEnd && ScriptLexer.isIdentPart(self.peek())) {
-			self.advance();
-		}
-		string word = self.source.slice(startPos, self.pos);
-		ScriptTokenKind? kw = lookupKeyword(word);
-		if (kw != null) {
-			return ScriptToken(kw, word, startLine, startCol);
-		}
-		return ScriptToken(ScriptTokenKind.Ident, word, startLine, startCol);
-	}
-
-	/// Scans all tokens from `source`, terminating with `ScriptTokenKind.Eof`.
+	/// All tokens of the script. The last one is `Eof`.
 	Vector<ScriptToken> scanAll() {
-		Vector<ScriptToken> tokens = Vector<ScriptToken>();
-		WorkCounts? usage = self.usage;
-		while (true) {
-			if (usage != null && tokens.length % LEXER_COUNTED_TOKENS == LEXER_COUNTED_TOKENS - 1) {
-				usage.workOnValues(LEXER_COUNTED_TOKENS);
+		Vector<ScriptToken> tokens = [];
+		bool isDone = false;
+		while (!isDone) {
+			if (tokens.length % LEXER_COUNTED_TOKENS == LEXER_COUNTED_TOKENS - 1) {
+				self.usage?.workOnValues(LEXER_COUNTED_TOKENS);
 			}
-			self.skipTrivia();
-			if (self.atEnd) {
-				tokens.push(ScriptToken(ScriptTokenKind.Eof, "", self.line, self.col));
-				return tokens;
-			}
-			u8 ch = self.peek();
-			if (ch == '"' || ch == '\'') {
-				tokens.push(self.scanString(ch));
-				continue;
-			}
-			if (ASCII.isDigit(ch)) {
-				tokens.push(self.scanNumber());
-				continue;
-			}
-			if (ScriptLexer.isIdentStart(ch)) {
-				tokens.push(self.scanIdent());
-				continue;
-			}
-			i64 sl = self.line;
-			i64 sc = self.col;
-			self.advance();
-			u8 nxt = self.peek();
-			switch (ch) {
-				case '(':
-					tokens.push(ScriptToken(ScriptTokenKind.LParen, "(", sl, sc));
-				case ')':
-					tokens.push(ScriptToken(ScriptTokenKind.RParen, ")", sl, sc));
-				case '{':
-					tokens.push(ScriptToken(ScriptTokenKind.LBrace, "{", sl, sc));
-				case '}':
-					tokens.push(ScriptToken(ScriptTokenKind.RBrace, "}", sl, sc));
-				case '[':
-					tokens.push(ScriptToken(ScriptTokenKind.LBracket, "[", sl, sc));
-				case ']':
-					tokens.push(ScriptToken(ScriptTokenKind.RBracket, "]", sl, sc));
-				case ',':
-					tokens.push(ScriptToken(ScriptTokenKind.Comma, ",", sl, sc));
-				case '.':
-					tokens.push(ScriptToken(ScriptTokenKind.Dot, ".", sl, sc));
-				case ':':
-					tokens.push(ScriptToken(ScriptTokenKind.Colon, ":", sl, sc));
-				case ';':
-					tokens.push(ScriptToken(ScriptTokenKind.Semicolon, ";", sl, sc));
-				case '?':
-					tokens.push(ScriptToken(ScriptTokenKind.Question, "?", sl, sc));
-				case '%':
-					tokens.push(ScriptToken(ScriptTokenKind.Percent, "%", sl, sc));
-				case '+':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.PlusAssign, "+=", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Plus, "+", sl, sc));
-					}
-				case '-':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.MinusAssign, "-=", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Minus, "-", sl, sc));
-					}
-				case '*':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.StarAssign, "*=", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Star, "*", sl, sc));
-					}
-				case '/':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.SlashAssign, "/=", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Slash, "/", sl, sc));
-					}
-				case '=':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.EqEq, "==", sl, sc));
-					} else if (nxt == '>') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.Arrow, "=>", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Assign, "=", sl, sc));
-					}
-				case '!':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.BangEq, "!=", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Bang, "!", sl, sc));
-					}
-				case '<':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.LtEq, "<=", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Lt, "<", sl, sc));
-					}
-				case '>':
-					if (nxt == '=') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.GtEq, ">=", sl, sc));
-					} else {
-						tokens.push(ScriptToken(ScriptTokenKind.Gt, ">", sl, sc));
-					}
-				case '&':
-					if (nxt == '&') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.And, "&&", sl, sc));
-					} else {
-						throw ScriptCompileError("expected '&&'", sl, sc);
-					}
-				case '|':
-					if (nxt == '|') {
-						self.advance();
-						tokens.push(ScriptToken(ScriptTokenKind.Or, "||", sl, sc));
-					} else {
-						throw ScriptCompileError("expected '||'", sl, sc);
-					}
-				default:
-					var (_, size) = UTF8.decodeNextString(self.source, self.pos - 1);
-					throw ScriptCompileError(f"unexpected character '{self.source.slice(self.pos - 1, self.pos - 1 + size)}'", sl, sc);
-			}
+			ScriptToken token = self.scan();
+			tokens.push(token);
+			isDone = token.kind == ScriptTokenKind.Eof;
 		}
 		return tokens;
 	}

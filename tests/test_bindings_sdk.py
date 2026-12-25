@@ -779,11 +779,11 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             # Round-25/26 ReDoS, Unicode-digit, and targeted `_replay_defs` speed guards.
             import time as _time
             from btrc import bind_eval
-            t0 = _time.monotonic()
+            t0 = _time.process_time()  # other programs on the computer don't count
             self.assertIsNone(conventions.C_ABI_RE.match("a" + "*" * 40 + "!"))
             of_type, of_number = surf_l.part("handleFields", "cType"), surf_l.part("statusFields", "fail")
             self.assertIsNone(re.fullmatch(of_type, "a" + "*" * 40 + "!", re.ASCII))
-            self.assertLess(_time.monotonic() - t0, 0.05)
+            self.assertLess(_time.process_time() - t0, 0.05)
             self.assertIsNone(re.fullmatch(of_number, "-1\u0662", re.ASCII))
             self.assertIsNone(bind_eval.parse_const_int("-1\u0662"))
             self.assertIsNone(bind_eval.eval_int("1\u0662 + 0\u0667", {}))
@@ -796,10 +796,10 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             adv_lines += [f"#define R_{i} (R_{i + 1} + 1)" for i in range(25)]
             adv_lines += ["#define R_25 (LONG)-1", "typedef uint8_t LONG;"]
             adv_lines += [f"typedef int T_{i};" for i in range(200)]
-            t1 = _time.monotonic()
+            t1 = _time.process_time()
             r_adv = HeaderReader(convs_l["windows"], type_ranges=tr_l)
             r_adv.read_text("\n".join(adv_lines) + "\n")
-            self.assertLess(_time.monotonic() - t1, 0.5)
+            self.assertLess(_time.process_time() - t1, 0.5)
             self.assertEqual(r_adv.unit.consts["R_0"].value, "280")
             # Round-26: `opaque_ptr_macro` calls `_sync_cast` & `#include` source-order + transitive alias `cast_ranges`.
             r_op = HeaderReader(convs_l["apple"], type_ranges=tr_l)

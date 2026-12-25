@@ -26,9 +26,6 @@
 @referenceCounted(members) @is(struct, composite)
 @derives(plain, bitwise, staticInit) @derives(gpuElement, gpuParam, minFields = 1)
 @derives(gpuElement, grant = gpuStored, minFields = 1)
-@derives(structuralEq, grant = structuralEq)
-@derives(structuralEq, grant = plainStruct)
-@derives(structuralEq, grant = IEquatable)
 @derives(IEquatable, grant = IEquatable, makes = equalFields)
 Declaration structDeclaration<T : value>(@declares TypeName<T> name, TypeParameter typeParameters,
 	Implemented interfaces, Member members);
@@ -136,17 +133,13 @@ Optional<To> boxStructOptional<From : struct, To : interface>(@retains Optional<
 /// field of one equals that of the other. A key of a map is found by the same fields.
 @reducible("@equalFields(type, fields, ...)")
 Member equalFields<T>(Type<T> type, Name fields) {
-	public bool operator ==(type other) {
+	@inline public bool operator ==(type other) {
 		if (self.fields != other.fields) {
 			return false;
 		}
 		return true;
 	}
 }
-
-/// The same for a struct of plain numbers, which the target compares by itself.
-@irreducible("a == b", precedence = 6)
-bool structEqual<T : plainStruct>(T a, T b);
 
 /// Byte alignment requirement of type `T` on the active target.
 @irreducible("@alignOf<type>()")
@@ -165,8 +158,7 @@ i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 @is(array, value) @referenceCounted(T) @layout(N, most = 2147483647, local = 16384)
 @derives(plain, bitwise, packed, staticInit, gpuElement, gpuParam)
 @derives(gpuElement, grant = gpuStored)
-@derives(structuralEq, grant = structuralEq)
-@derives(structuralEq, grant = IEquatable)
+@derives(IEquatable, grant = IEquatable)
 type FixedArray<T, N : Number>;
 
 /// The type of a fixed array: `f32[8]`. In an array of arrays the first length is the first index, so
@@ -275,9 +267,29 @@ void wipeBytes(Address<u8> start, i64 length);
 @prelude(Library.Core.MemoryRange.ArrayPin)
 type ArrayPin<T>;
 
+/// Compares fixed arrays, supplied by the prelude.
+@prelude(Library.Core.FixedArrays.FixedArrays)
+type FixedArrays;
+
 /// Whether two fixed arrays have equal elements.
-@irreducible("a == b", precedence = 6)
-bool arrayEqual<T : structuralEq, N : Number>(FixedArray<T, N> a, FixedArray<T, N> b);
+@reducible("a == b", precedence = 6)
+bool arrayEqual<T : IEquatable, N : Number>(FixedArray<T, N> a, FixedArray<T, N> b) { FixedArrays.equal(a, b) }
+
+/// Ends the function with `false` where two fixed arrays first have different elements. `FixedArrays.equal` is made of
+/// it. A program writes `a == b`.
+@reducible("@equalItems(a, b);")
+Statement equalItems<T : IEquatable, N : Number>(FixedArray<T, N> a, FixedArray<T, N> b,
+	@count(a) Number<N> length) {
+	{
+		const T[N] left = a;
+		const T[N] right = b;
+		for (i32 index = 0; index < length; index += 1) {
+			if (left[index] != right[index]) {
+				return false;
+			}
+		}
+	}
+}
 
 /// Runs the body once for each element of a fixed array, in order. The elements are those that the array had
 /// when the loop began. An array in a variable, a constant or a field is only copied for that if the body can

@@ -24,14 +24,11 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 
-const u64 MTL_TEXTURE_TYPE_2D_MS = 4;
-const u64 MTL_TEXTURE_TYPE_2D_MS_ARRAY = 8;
 const u64 MTL_TEXTURE_USAGE_SHADER_READ = 1;
 const u64 MTL_TEXTURE_USAGE_SHADER_WRITE = 2;
 const u64 MTL_TEXTURE_USAGE_RENDER_TARGET = 4;
 const i64 MTL_MAX_BUFFER_SLOTS = 31;
 const i64 MTL_MAX_TEXTURE_SLOTS = 31;
-const i32 UNIFORM_SLOT_NONE = -1;
 // From Apple's table of what each GPU family can do, for Apple5 (A12) and Mac2 and later.
 const i32 MTL_MAX_TEXTURE_LAYERS = 2048;
 const i32 MTL_MAX_TEXTURE_3D_SIDE = 2048;
@@ -47,19 +44,8 @@ const i32 MTL_MAX_WORKGROUPS = 65535;
 
 /// Whether a threadgroup of `x` by `y` by `z` has no threads, or more than `maxTg`.
 @inline @realtime bool threadgroupExceedsLimit(i32 x, i32 y, i32 z, u64 maxTg) {
-	if (x <= 0 || y <= 0 || z <= 0 || maxTg == 0) {
-		return true;
-	}
-	u64 ux = u64(x);
-	u64 uy = u64(y);
-	u64 uz = u64(z);
-	if (uy == 0 || uz == 0) {
-		return true;
-	}
-	if (ux > maxTg / uy) {
-		return true;
-	}
-	return (ux * uy) > maxTg / uz;
+	// The product of two sides fits, and the third is compared without a product that could be too large.
+	return x <= 0 || y <= 0 || z <= 0 || u64(x) * u64(y) > maxTg / u64(z);
 }
 
 /// Apple's Metal on the system's GPU.
@@ -67,15 +53,14 @@ public class MetalGpuBackend implements IGpuBackend {
 	// It holds the device and what works with it, and is null once the device is closed.
 	MetalEncoder? encoder;
 	MetalQueueTracker queueTracker;
-	MetalShaderCache shaderCache;
+	MetalShaderCache shaderCache = MetalShaderCache();
 	MetalObjects objects;
-	Vector<MtlObject> libraries;
+	Vector<MtlObject> libraries = [];
 	i64 cmdBuffersCount = 0;
 
 	private MetalGpuBackend(MetalEncoder encoder, GpuAdapterInfo adapterInfo, GpuLimits limits) {
 		self.encoder = encoder;
 		self.queueTracker = encoder.batch.tracker;
-		self.shaderCache = MetalShaderCache();
 		self.adapterInfo = adapterInfo;
 		self.limits = limits;
 		GpuResourceTable table = GpuResourceTable();
@@ -83,7 +68,6 @@ public class MetalGpuBackend implements IGpuBackend {
 		table.features.pixelStorageWrites = encoder.gpu.writesFromDraws;
 		self.resources = table;
 		self.objects = encoder.objects;
-		self.libraries = Vector<MtlObject>();
 	}
 
 	private static GpuLimits readLimits(MtlObject dev, MetalGpuFacts gpu) {
@@ -217,7 +201,7 @@ public class MetalGpuBackend implements IGpuBackend {
 	/// Runs a compute pipeline over a grid of `threadsX` x `threadsY` x `threadsZ` invocations at once, without a
 	/// queue: buffer `i` is `buffers[i]`, texture `i` is `textures[i]`, and `uniformBytes` go to buffer `uniformSlot`.
 	/// A workgroup size of 0 takes the pipeline's.
-	public void dispatchComputeResources(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, Vector<Handle<GpuTexture>> textures, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
+	public void dispatchComputeResources(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, Vector<Handle<GpuTexture>> textures, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32? uniformSlot = null) {
 		if (threadsX <= 0 || threadsY <= 0 || threadsZ <= 0) {
 			throw InvalidArgumentError("dispatchComputeResources dimensions must be positive");
 		}
@@ -227,7 +211,7 @@ public class MetalGpuBackend implements IGpuBackend {
 		if (buffers.length > MTL_MAX_BUFFER_SLOTS || textures.length > MTL_MAX_TEXTURE_SLOTS) {
 			throw InvalidArgumentError("dispatchComputeResources exceeds Metal's 31 slots");
 		}
-		if (uniformBytes != null && (uniformSlot < 0 || i64(uniformSlot) >= MTL_MAX_BUFFER_SLOTS || uniformBytes.length > MTL_MAX_INLINE_BYTES)) {
+		if (uniformBytes != null && (uniformSlot == null || uniformSlot < 0 || i64(uniformSlot) >= MTL_MAX_BUFFER_SLOTS || uniformBytes.length > MTL_MAX_INLINE_BYTES)) {
 			throw InvalidArgumentError(f"dispatchComputeResources takes at most {MTL_MAX_INLINE_BYTES} uniformBytes, at slot 0 to 30");
 		}
 		MetalEncoder open = self.requireOpen("dispatch compute");
@@ -268,7 +252,7 @@ public class MetalGpuBackend implements IGpuBackend {
 			for (i64 slot = 0; slot < textures.length; slot += 1) {
 				MTLComputeCommandEncoder_setTexture_atIndex(enc, self.objects.texture(textures[slot]).live(), u64(slot));
 			}
-			if (uniformBytes != null) {
+			if (uniformBytes != null && uniformSlot != null) {
 				MTLComputeCommandEncoder_setBytes_length_atIndex(enc, uniformBytes, u64(uniformBytes.length), u64(uniformSlot));
 			}
 			MTLComputeCommandEncoder_dispatchThreads_threadsPerThreadgroup(enc, MTLSize(u64(threadsX), u64(threadsY), u64(threadsZ)), MTLSize(u64(x), u64(y), u64(z)));
@@ -282,7 +266,7 @@ public class MetalGpuBackend implements IGpuBackend {
 	}
 
 	/// `dispatchComputeResources` with buffers only.
-	public void dispatchComputeThreads(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
+	public void dispatchComputeThreads(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32? uniformSlot = null) {
 		self.dispatchComputeResources(pipelineId, buffers, [], threadsX, threadsY, threadsZ, tgX, tgY, tgZ, uniformBytes, uniformSlot);
 	}
 
@@ -337,7 +321,7 @@ public class MetalGpuBackend implements IGpuBackend {
 		MTLTextureDescriptor_setMipmapLevelCount(out, u64(desc.mipLevels));
 		bool layered = desc.dimension == GpuTextureDimension.D2Array;
 		if (desc.sampleCount > 1) {
-			MTLTextureDescriptor_setTextureType(out, layered ? MTL_TEXTURE_TYPE_2D_MS_ARRAY : MTL_TEXTURE_TYPE_2D_MS);
+			MTLTextureDescriptor_setTextureType(out, layered ? MTL_TEXTURE_2D_MULTISAMPLE_ARRAY : MTL_TEXTURE_2D_MULTISAMPLE);
 			MTLTextureDescriptor_setSampleCount(out, u64(desc.sampleCount));
 		} else {
 			MTLTextureDescriptor_setTextureType(out, u64(metalTextureDimension(desc.dimension)));

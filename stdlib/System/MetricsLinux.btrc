@@ -2,24 +2,24 @@
 
 import Library.System.PosixMetrics;
 import Library.System.ProcFile;
+import Library.System.ProcessMetrics;
 
 const i64 BYTES_PER_KIB = 1024;
 
-/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds. `getrusage` knows the most as well,
-/// but starts with what the program had that was there before `exec`.
-(i64, i64, i64) platformProcessUsage() {
+/// `getrusage` knows the most memory as well, but starts with what the program had that was there before `exec`.
+ProcessUsage? platformProcessUsage() {
 	try {
-		MemoryRange<u8> text = MemoryRange.allocate<u8>(STATUS_BYTES);
-		i64 length = readProcFile("/proc/self/status", text);
-		while (length == text.length) {
-			text = MemoryRange.allocate<u8>(length * 4);
-			length = readProcFile("/proc/self/status", text);
+		MemoryRange<u8> room = MemoryRange.allocate<u8>(STATUS_BYTES);
+		MemoryRange<u8> text = readProcFile("/proc/self/status", room);
+		while (text.length == room.length) {
+			room = MemoryRange.allocate<u8>(room.length * 4);
+			text = readProcFile("/proc/self/status", room);
 		}
-		i64 now = numberAfter(text, length, "VmRSS:");
+		i64 now = numberAfter(text, "VmRSS:");
 		if (now == 0) {
-			throw PlatformError("ProcessMetrics.sample", path = "/proc/self/status", kind = ErrorKind.Other, detail = "it has no memory use in it");
+			throw PlatformError("ProcessMetrics.sample", kind = ErrorKind.Other, detail = "it has no memory use in it");
 		}
-		return (now * BYTES_PER_KIB, numberAfter(text, length, "VmHWM:") * BYTES_PER_KIB, posixCpuNanos());
+		return ProcessUsage(now * BYTES_PER_KIB, numberAfter(text, "VmHWM:") * BYTES_PER_KIB, posixCpuNanos());
 	} catch (PlatformError e) {
 		throw e.at("/proc/self/status");
 	}
