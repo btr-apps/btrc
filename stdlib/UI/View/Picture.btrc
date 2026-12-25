@@ -32,7 +32,7 @@ void convertPicture(Background<MemoryRange<u8>?> converted, ControlHost host, Ha
 	MemoryRange<u8> bytes = picture.bytes;
 	ColorSpace? space = picture.colorSpace;
 	ColorProfile? profile = picture.profile;
-	converted.run(() => Image(width, height, format, bytes, space, profile).toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8).bytes, (pixels) => {
+	converted.run(() => Image(width, height, format, bytes, space, profile).toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8).bytes.clone(), (pixels) => {
 		ControlHost? live = @weak(host);
 		if (pixels != null && live != null && live.tree.isValid(node)) {
 			live.tree.setImage(node, Image(width, height, PixelFormat.RGBA8, pixels));
