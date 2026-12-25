@@ -25,7 +25,11 @@ View pictureView(Function<Image?()> picture, ImageFit fit) {
 
 /// Converts `picture` on another thread, and shows it then. Throws in the frame after that if its colors can't be converted.
 void convertPicture(Background<Image?> converted, ControlHost host, Handle<View> node, Image picture) {
-	converted.run(() => picture.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8), (shown) => {
+	f64 scale = picture.backingScale;
+	converted.run(() => {
+		Image made = picture.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8);
+		return Image(made.width, made.height, made.format, made.bytes.clone()).forDisplay(scale);
+	}, (shown) => {
 		ControlHost? live = @weak(host);
 		if (live != null && live.tree.isValid(node)) {
 			live.tree.setImage(node, shown);

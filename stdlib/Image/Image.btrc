@@ -595,8 +595,8 @@ public class Image {
 	}
 
 	/// A copy whose colors look the same and are stored in another color space, of at most `maxBytes` bytes. Throws `FormatError`
-	/// if this image has a profile that btrc can't apply.
-	public Image toColorSpace(ColorSpace space, PixelFormat format = PixelFormat.RGBA32F, i64 maxBytes = IMAGE_MAX_BYTES) {
+	/// if this image has a profile that btrc can't apply. Any thread can make one.
+	@send public Image toColorSpace(ColorSpace space, PixelFormat format = PixelFormat.RGBA32F, i64 maxBytes = IMAGE_MAX_BYTES) {
 		Image out = Image.allocate(self.width, self.height, format, space, maxBytes);
 		ColorConversion conversion = ColorConversion(self, space, format);
 		parallel for band in RowBand.of(self.width, self.height) {
