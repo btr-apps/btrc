@@ -89,7 +89,8 @@ class WinChildPipe {
 		u32 pipeMode = u32(PIPE_TYPE_BYTE() | PIPE_WAIT() | PIPE_REJECT_REMOTE_CLIENTS());
 		self.pipe = WinOwnedHandle(CreateNamedPipeW(utf8ToWideNullTerminated(name), openMode, pipeMode, 1, u32(WIN_PIPE_BYTES), u32(WIN_PIPE_BYTES), 0, null));
 		self.other = openWinFile(name, isInput ? u32(GENERIC_READ()) : u32(GENERIC_WRITE()));
-		self.request.setEventHandle(self.finished.raw());
+		WinProcHandle? event = self.finished.raw();
+		self.request.setEventHandle(event);
 	}
 
 	~WinChildPipe() {
@@ -136,7 +137,7 @@ class WinChildPipe {
 	bool isReady { get => self.memory != null && self.request.status() != u64(STATUS_PENDING()); }
 
 	/// How many bytes the finished read or write moved.
-	i64 take() {
+	@send i64 take() {
 		WinProcHandle? pipe = self.pipe.raw();
 		self.memory = null;
 		return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 0));
