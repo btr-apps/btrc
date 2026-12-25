@@ -408,7 +408,7 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
                                              "types": sorted(ws.prog.language.types)}}, False
         if q == "format":
             text = ws.prog.read(ws.norm(params["path"]))
-            return {"id": req_id, "result": format_source(text, ws.prog.language)}, False
+            return {"id": req_id, "result": format_source(text, ws.prog.language, ws.prog.store.root)}, False
         if q in ("diagnostics", "symbols"):
             fn = ws.diagnostics if q == "diagnostics" else ws.symbols
             return {"id": req_id, "result": fn(params["path"])}, False
