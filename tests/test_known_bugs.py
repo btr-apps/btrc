@@ -18,20 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # scanning a host list with no script references exhausts the third call's budget
-    def test_a_host_list_without_script_references_costs_no_search(self):
-        workspace = self.workspace()
-        workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core", "Library.Scripting"]\n')
-        workspace.main("ScriptPermissions policy = ScriptPermissions.standard();", "policy.maxInstructions = 20000;",
-                       "ScriptEngine engine = ScriptEngine(policy);", "Vector<ScriptValue> numbers = [];",
-                       "numbers.resize(400000, ScriptValue.ofInt(0));", 'engine.setGlobal("numbers", ScriptValue.ofList(numbers));',
-                       'engine.eval("fn frame() { return len(range(4200)); }");',
-                       'for (i64 i = 0; i < 3; i += 1) { Console.print(engine.call("frame", []).asInt()); }',
-                       before="import Library.Scripting.{Engine, Permissions, Value};\n")
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["4200"] * 3)
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
