@@ -16,6 +16,9 @@ const i32 OWN_SEED = 4;
 /// 16 cells of `i64` about the tasks that still run and that nothing can join any more: how many there are, and the addresses
 /// of the names of the functions that started 15 of them. The program names them when it ends.
 const i32 OWN_TASKS = 5;
+/// An `i64` for each thread, which says how many bytes there are after it for the text of an error that nothing caught. A
+/// program has none, and a library has them while the C program that called it waits for the text.
+const i32 OWN_ERROR = 6;
 
 /// Memory by its address. The target supplies most of these.
 class Memory {
@@ -85,9 +88,6 @@ class Memory {
 
 	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
 	@blocking(io) @send @native static void writeLine(Address<u8> start, i64 length, bool toError);
-
-	/// Gives the text of an error to the C program that called this library, if that is what waits for it.
-	@native static bool giveErrorText(Address<u8> start, i64 length);
 
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);
