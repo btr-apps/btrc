@@ -436,7 +436,7 @@ irreducible field;
 @emit("{type} {name};", start = "made->{name} = {value};", place = "made->{name}",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
 	keep = "", last = "", visit = "",
-	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));",
 	weak = "{helper.weak} *{name};",
 	weakStart = "made->{name} = {helper.weakMake}({value});",
 	weakStartCleanup = "{before:\n}\nmade->{name} = {helper.weakMake}({value});\n{cleanup:\n}",
@@ -448,7 +448,7 @@ irreducible field;
 	last = "{T.drop}(object->{name});", visit = "{helper.through}(object, {name})\n{T.visit}(object->{name}, cb__, ctx__);")
 irreducible uninitializedField;
 @emit("{type} {name};", keep = "", last = "", visit = "",
-	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));",
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakKeep = "object->{name} = {helper.weakRetain}(object->{name});",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);")

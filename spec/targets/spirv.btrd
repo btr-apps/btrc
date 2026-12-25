@@ -79,23 +79,19 @@ type f32;
 // Vector, matrix, and storage buffer types.
 
 @emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_{name}", stride = "{T.stride2}", align = "{T.stride2}",
-	eq = "(res 155 %t_bool (res {T.eqOp} {helper.v2b} %_a %_b))",
 	layouts = "(once t_{name} 6 (ins 23 %t_{name} {T} 2))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %t_{name}))\n(once puni_{name} 6 (ins 32 %puni_{name} 2 %t_{name}))")
 type Vec2;
 
 @emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_{name}", stride = "{T.stride3}", align = "{T.stride3}",
-	eq = "(res 155 %t_bool (res {T.eqOp} {helper.v3b} %_a %_b))",
 	layouts = "(once t_{name} 6 (ins 23 %t_{name} {T} 3))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %t_{name}))\n(once puni_{name} 6 (ins 32 %puni_{name} 2 %t_{name}))")
 type Vec3;
 
 @emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_{name}", stride = "{T.stride4}", align = "{T.stride4}",
-	eq = "(res 155 %t_bool (res {T.eqOp} {helper.v4b} %_a %_b))",
 	layouts = "(once t_{name} 6 (ins 23 %t_{name} {T} 4))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %t_{name}))\n(once puni_{name} 6 (ins 32 %puni_{name} 2 %t_{name}))")
 type Vec4;
 
 @emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_m_{name}",
 	sbTy = "%sba_{name}", uboTy = "%m_{name}", stride = "{T.m3stride}", align = "{T.stride3}",
-	eq = "(res 167 %t_bool (res 167 %t_bool (res 155 %t_bool (res {T.eqOp} {helper.v3b} (res 81 {Vec3<T>} %_a 0) (res 81 {Vec3<T>} %_b 0))) (res 155 %t_bool (res {T.eqOp} {helper.v3b} (res 81 {Vec3<T>} %_a 1) (res 81 {Vec3<T>} %_b 1)))) (res 155 %t_bool (res {T.eqOp} {helper.v3b} (res 81 {Vec3<T>} %_a 2) (res 81 {Vec3<T>} %_b 2))))",
 	toMat = "(res 80 %m_{name} (res 81 {Vec3<T>} %_a 0) (res 81 {Vec3<T>} %_a 1) (res 81 {Vec3<T>} %_a 2))",
 	toMatB = "(res 80 %m_{name} (res 81 {Vec3<T>} %_b 0) (res 81 {Vec3<T>} %_b 1) (res 81 {Vec3<T>} %_b 2))",
 	fromMat = "(res 80 %t_{name} (res 81 {Vec3<T>} %_r 0) (res 81 {Vec3<T>} %_r 1) (res 81 {Vec3<T>} %_r 2))",
@@ -104,7 +100,6 @@ type Mat3;
 
 @emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_m_{name}",
 	sbTy = "%sba_{name}", uboTy = "%m_{name}", stride = "{T.m4stride}", align = "{T.stride4}",
-	eq = "(res 167 %t_bool (res 167 %t_bool (res 155 %t_bool (res {T.eqOp} {helper.v4b} (res 81 {Vec4<T>} %_a 0) (res 81 {Vec4<T>} %_b 0))) (res 155 %t_bool (res {T.eqOp} {helper.v4b} (res 81 {Vec4<T>} %_a 1) (res 81 {Vec4<T>} %_b 1)))) (res 167 %t_bool (res 155 %t_bool (res {T.eqOp} {helper.v4b} (res 81 {Vec4<T>} %_a 2) (res 81 {Vec4<T>} %_b 2))) (res 155 %t_bool (res {T.eqOp} {helper.v4b} (res 81 {Vec4<T>} %_a 3) (res 81 {Vec4<T>} %_b 3)))))",
 	toMat = "(res 80 %m_{name} (res 81 {Vec4<T>} %_a 0) (res 81 {Vec4<T>} %_a 1) (res 81 {Vec4<T>} %_a 2) (res 81 {Vec4<T>} %_a 3))",
 	toMatB = "(res 80 %m_{name} (res 81 {Vec4<T>} %_b 0) (res 81 {Vec4<T>} %_b 1) (res 81 {Vec4<T>} %_b 2) (res 81 {Vec4<T>} %_b 3))",
 	fromMat = "(res 80 %t_{name} (res 81 {Vec4<T>} %_r 0) (res 81 {Vec4<T>} %_r 1) (res 81 {Vec4<T>} %_r 2) (res 81 {Vec4<T>} %_r 3))",
@@ -118,13 +113,9 @@ type Mat4;
 @emit("{T.ptrFn}") helper storedPointer<T>;
 @when(T, gpuElement) @emit("{T.stride}") helper storedStride<T>;
 @emit("16") helper storedStride<T>;
-@when(T, struct, array) @emit("(res 57 %t_bool {T.eq} %_a %_b)") helper equalItem<T>;
-@when(T, scalar) @emit("(res {T.eqOp} %t_bool %_a %_b)") helper equalItem<T>;
-@when(T, vector, matrix) @emit("{T.eq}") helper equalItem<T>;
-@emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", sbTy = "%sba_{name}", stride = "{stride}", align = "{align}", eq = "%fn_eq_{name}",
+@emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", sbTy = "%sba_{name}", stride = "{stride}", align = "{align}",
 	item = "{T} {T.stored} {T.ptrFn} {T.storedPointer} %pfn_{name}",
-	layouts = "(once pfn_i32 6 (ins 32 %pfn_i32 7 %t_i32))\n(once k_u32_{N} 6 (ins 43 %t_u32 %k_u32_{N} {N}))\n(once t_{name} 6 (ins 28 %t_{name} {T} %k_u32_{N}))\n(once sba_{name} 6 (ins 28 %sba_{name} {T.stored} %k_u32_{N}))\n(once dec_sba_{name} 5 (ins 71 %sba_{name} 6 {T.storedStride}))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sba_{name}))",
-	helpers = "(once ft_%t_bool_%t_{name}_%t_{name} 6 (ins 33 %ft_%t_bool_%t_{name}_%t_{name} %t_bool %t_{name} %t_{name}))\n(proc 9 %t_bool %fn_eq_{name} %ft_%t_bool_%t_{name}_%t_{name} ((%t_{name} %p_a) (%t_{name} %p_b))\n\t(var_loc %pfn_{name} %v_a) (st (ld %t_{name} %v_a) %p_a)\n\t(var_loc %pfn_{name} %v_b) (st (ld %t_{name} %v_b) %p_b)\n\t(var_loc %pfn_i32 %v_n) (st (ld %t_i32 %v_n) (kon 43 %t_i32 0))\n\t(rep () (res 177 %t_bool (ld %t_i32 %v_n) (kon 43 %t_i32 {N})) ((st (ld %t_i32 %v_n) (res 128 %t_i32 (ld %t_i32 %v_n) (kon 43 %t_i32 1))))\n\t\t((sel (let_tmp %_a (item {T} {T} {T.ptrFn} {T.ptrFn} %pfn_{name} (ld %t_{name} %v_a) (ld %t_i32 %v_n)) (let_tmp %_b (item {T} {T} {T.ptrFn} {T.ptrFn} %pfn_{name} (ld %t_{name} %v_b) (ld %t_i32 %v_n)) {T.equalItem})) () ((retv (kon 42 %t_bool))))))\n\t(retv (kon 41 %t_bool))\n)")
+	layouts = "(once pfn_i32 6 (ins 32 %pfn_i32 7 %t_i32))\n(once k_u32_{N} 6 (ins 43 %t_u32 %k_u32_{N} {N}))\n(once t_{name} 6 (ins 28 %t_{name} {T} %k_u32_{N}))\n(once sba_{name} 6 (ins 28 %sba_{name} {T.stored} %k_u32_{N}))\n(once dec_sba_{name} 5 (ins 71 %sba_{name} 6 {T.storedStride}))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sba_{name}))")
 type FixedArray;
 @when(T, i32, u32) @emit("{T}") type GpuAtomic;
 
@@ -200,112 +191,67 @@ helper t_i64;
 @partial irreducible staticField;
 @emit("(ld {T} %v_{type.symbol}_q{field})") irreducible readStatic;
 
-@when(T, struct, array)
+@when(T, matrix, struct, array)
 @emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
-	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res 57 %t_bool {T.eq} (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))")
+	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})")
 irreducible field;
-@when(T, matrix)
-@emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
-	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))")
-irreducible field;
-@when(T, vector) @when(T, gpuInterpolated)
-@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
+@when(T, gpuInterpolated)
+@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}",
 	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
 	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible field;
-@when(T, vector)
+@when(T, scalar, vector)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
 	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))",
-	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
-	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
-irreducible field;
-@when(T, scalar) @when(T, gpuInterpolated)
-@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
-	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
-	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
-irreducible field;
-@when(T, scalar)
-@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
-	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))",
 	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
 	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible field;
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
-	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})", eq = "")
+	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})")
 irreducible field;
-@when(T, struct, array)
-@emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res 57 %t_bool {T.eq} (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))")
+@when(T, matrix, struct, array)
+@emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "")
 irreducible uninitializedField;
-@when(T, matrix)
-@emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))")
-irreducible uninitializedField;
-@when(T, vector) @when(T, gpuInterpolated)
-@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
+@when(T, gpuInterpolated)
+@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}",
 	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
 	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible uninitializedField;
-@when(T, vector)
+@when(T, scalar, vector)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))",
 	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
 	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible uninitializedField;
-@when(T, scalar) @when(T, gpuInterpolated)
-@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
-	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
-	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
+@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "")
 irreducible uninitializedField;
-@when(T, scalar)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))",
-	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
-	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
-irreducible uninitializedField;
-@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "", eq = "")
-irreducible uninitializedField;
-
-@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {Vec4<f32>.eq}))))",
 	vary = "(once pin_v4f32 6 (ins 32 %pin_v4f32 1 {Vec4<f32>}))\n(var_glb 8 59 %pin_v4f32 %g_fpos 1)\n(once dec_fpos 5 (ins 71 %g_fpos 11 15))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_position_{enclosing} 3)\n(once dec_position_{enclosing} 5 (ins 71 %g_position_{enclosing} 11 0))",
 	give = "(st %g_position_{enclosing} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_fpos)")
 irreducible positionField;
-@when(T, vector)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))",
-	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
-	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
-irreducible flatField;
-@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))",
 	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
 	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible flatField;
 
 @when(T, gpuVertexOutput) @when(T, gpuElement)
 @emit("{next}\n(once ft_%t_void_%t_{name} 6 (ins 33 %ft_%t_void_%t_{name} %t_void %t_{name}))\n(proc 9 %t_void %fn_{name}_qgive %ft_%t_void_%t_{name} ((%t_{name} %p_a))\n\t{members.give:\n}\n\t(eff 253)\n)\n(once ft_%t_{name} 6 (ins 33 %ft_%t_{name} %t_{name}))\n(proc 9 %t_{name} %fn_{name}_qtake %ft_%t_{name} ()\n\t(retv (res 80 %t_{name} {members.take: }))\n)",
-	layouts = "{next}\n{members.vary:\n}", declarations = "{next}", type = "{next}", sbTy = "{next}", symbol = "{next}", ptrFn = "{next}", ptrSb = "{next}", stride = "{next}", align = "{next}", start = "{next}", eq = "{next}",
+	layouts = "{next}\n{members.vary:\n}", declarations = "{next}", type = "{next}", sbTy = "{next}", symbol = "{next}", ptrFn = "{next}", ptrSb = "{next}", stride = "{next}", align = "{next}", start = "{next}",
 	give = "%fn_{name}_qgive", take = "%fn_{name}_qtake")
 irreducible structDeclaration;
 
 @when(T, gpuElement)
-@emit("(once ft_%t_void_%pfn_{name} 6 (ins 33 %ft_%t_void_%pfn_{name} %t_void %pfn_{name}))\n(proc 9 %t_void %fn_{name}_qstart %ft_%t_void_%pfn_{name} ((%pfn_{name} %p_made))\n\t(alias_sym %v_made %p_made)\n\t{members.start:\n}\n\t(eff 253)\n)\n(once ft_%t_bool_%t_{name}_%t_{name} 6 (ins 33 %ft_%t_bool_%t_{name}_%t_{name} %t_bool %t_{name} %t_{name}))\n(proc 9 %t_bool %fn_{name}_qeq %ft_%t_bool_%t_{name}_%t_{name} ((%t_{name} %p_a) (%t_{name} %p_b))\n\t(var_loc %pfn_bool %v_eq)\n\t(st (ld %t_bool %v_eq) (kon 41 %t_bool))\n\t{members.eq:\n}\n\t(retv (ld %t_bool %v_eq))\n)",
+@emit("(once ft_%t_void_%pfn_{name} 6 (ins 33 %ft_%t_void_%pfn_{name} %t_void %pfn_{name}))\n(proc 9 %t_void %fn_{name}_qstart %ft_%t_void_%pfn_{name} ((%pfn_{name} %p_made))\n\t(alias_sym %v_made %p_made)\n\t{members.start:\n}\n\t(eff 253)\n)",
 	layouts = "(once t_{name} 6 (ins 30 %t_{name} {members.fieldType: }))\n(once sb_{name} 6 (ins 30 %sb_{name} {members.sbFieldType: }))\n(once dec_{name} 5 {members.memberOffset:\n})\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sb_{name}))",
 	declarations = "{members.staticDecls:\n}",
 	type = "%t_{name}", sbTy = "%sb_{name}", symbol = "{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}",
-	stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
+	stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart")
 irreducible structDeclaration;
 
-@emit("(once ft_%t_void_%pfn_{name} 6 (ins 33 %ft_%t_void_%pfn_{name} %t_void %pfn_{name}))\n(proc 9 %t_void %fn_{name}_qstart %ft_%t_void_%pfn_{name} ((%pfn_{name} %p_made))\n\t(alias_sym %v_made %p_made)\n\t{members.start:\n}\n\t(eff 253)\n)\n(once ft_%t_bool_%t_{name}_%t_{name} 6 (ins 33 %ft_%t_bool_%t_{name}_%t_{name} %t_bool %t_{name} %t_{name}))\n(proc 9 %t_bool %fn_{name}_qeq %ft_%t_bool_%t_{name}_%t_{name} ((%t_{name} %p_a) (%t_{name} %p_b))\n\t(var_loc %pfn_bool %v_eq)\n\t(st (ld %t_bool %v_eq) (kon 41 %t_bool))\n\t{members.eq:\n}\n\t(retv (ld %t_bool %v_eq))\n)",
+@emit("(once ft_%t_void_%pfn_{name} 6 (ins 33 %ft_%t_void_%pfn_{name} %t_void %pfn_{name}))\n(proc 9 %t_void %fn_{name}_qstart %ft_%t_void_%pfn_{name} ((%pfn_{name} %p_made))\n\t(alias_sym %v_made %p_made)\n\t{members.start:\n}\n\t(eff 253)\n)",
 	layouts = "(once t_{name} 6 (ins 30 %t_{name} {members.fieldType: }))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))",
 	declarations = "{members.staticDecls:\n}",
 	type = "%t_{name}", sbTy = "%t_{name}", symbol = "{name}", ptrFn = "%pfn_{name}",
-	stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
+	stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart")
 irreducible structDeclaration;
 
 @when(T, gpuTexture) @emit("({T.ptrFn} %p_{name})", paramType = "{T.ptrFn}", paramInit = "(alias_sym %v_{name} %p_{name})") irreducible parameter;
@@ -652,12 +598,10 @@ irreducible mat3Col;
 irreducible mat4Col;
 
 @emit("(res 81 {T} {object} {fieldIndex})") irreducible member;
-@emit("(res 57 %t_bool {T.eq} {a} {b})") irreducible structEqual;
 @emit("(res 80 {FixedArray<T,N>} {items: })") irreducible arrayLiteral;
 @emit("(fill 80 {FixedArray<T,N>} {length} {value})") irreducible arrayFill;
 @emit("(item {FixedArray<T,N>.item} {values} {index})") irreducible arrayElement;
 @emit("(item {FixedArray<T,N>.item} {values} {index})") irreducible arrayElementI;
-@emit("(res 57 %t_bool {FixedArray<T,N>.eq} {a} {b})") irreducible arrayEqual;
 @mutating @when(R, void)
 @emit("(mut_lval {O.ptrFn} {O} %v_mut_q{n} {object} (res 57 %t_void %fn_{method} %v_mut_q{n} {arguments: }))")
 irreducible callMethod;
