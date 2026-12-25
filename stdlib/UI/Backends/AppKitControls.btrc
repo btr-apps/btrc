@@ -252,7 +252,7 @@ NSImage? nsImageOf(Image image) {
 		return null;
 	}
 	NSImage? made = NSImage_alloc();
-	return made != null ? NSImage_initWithCGImage_size(made, cgImg, CgSize(lw, lh)) : null;
+	return made != null ? NSImage_initWithCGImage_size(made, cgImg, CGSize(lw, lh)) : null;
 }
 
 /// Creates the real native macOS AppKit peer view for `kind`.

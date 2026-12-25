@@ -4,7 +4,7 @@
 //! `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`, `NSProgressIndicator`,
 //! `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView`, `NSImageView`), wires real
 //! `BtrcUiActionTarget` ObjC delegates into `ControlHost`, pumps AppKit events non-blockingly,
-//! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
+//! positions views via direct by-value `CGRect`/`CGSize`/`CGPoint` messaging inside `CATransaction` (zero Auto
 //! Layout), and captures live snapshots without Screen Recording permission.
 
 import Library.Core.Collections.{Handle, HandleMap};
@@ -158,7 +158,7 @@ public class AppKitWindow {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 			throw InvalidArgumentError(f"AppKitWindow contentSize must be finite and in 1..{UI_MAX_SURFACE_DIM}");
 		}
-		NSWindow_setContentSize(w, CgSize(width, height));
+		NSWindow_setContentSize(w, CGSize(width, height));
 	}
 
 	/// Flushes pending display passes on the window and root container view.
@@ -372,17 +372,17 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (peer == null || peer.scroll == null) {
 			return Point(rect.x, rect.y);
 		}
-		CgRect seen = NSScrollView_documentVisibleRect(peer.view);
+		CGRect seen = NSScrollView_documentVisibleRect(peer.view);
 		return Point(rect.x - seen.origin.x, rect.y - seen.origin.y);
 	}
 
 	private void applyFrame(NSView view, f64 x, f64 y, f64 width, f64 height) {
-		NSView_setFrame(view, CgRect(CgPoint(x, y), CgSize(width, height)));
+		NSView_setFrame(view, CGRect(CGPoint(x, y), CGSize(width, height)));
 		self.directFrameWriteCount += 1;
 	}
 
 	private Rect readViewFrame(NSView view) {
-		CgRect r = NSView_frame(view);
+		CGRect r = NSView_frame(view);
 		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
 	}
 
@@ -488,7 +488,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (sv == null) {
 			return null;
 		}
-		CgRect r = NSScrollView_documentVisibleRect(sv);
+		CGRect r = NSScrollView_documentVisibleRect(sv);
 		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
 	}
 
@@ -500,7 +500,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (peer == null || scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
 			return false;
 		}
-		NSClipView_scrollToPoint(scroll.clip, CgPoint(x, y));
+		NSClipView_scrollToPoint(scroll.clip, CGPoint(x, y));
 		NSScrollView_reflectScrolledClipView(peer.view, scroll.clip);
 		if (!scroll.children.isEmpty) {
 			Point origin = self.originIn(handle);

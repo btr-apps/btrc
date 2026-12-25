@@ -41,7 +41,7 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 		throw PlatformError("CGBitmapContextCreate", -1);
 	}
 	CGContextSetFillColorWithColor(context, cgColorOf(themeColor(theme, Ink.Canvas)));
-	CGContextFillRect(context, CgRect(CgPoint(0.0, 0.0), CgSize(f64(width), f64(height))));
+	CGContextFillRect(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))));
 	// A layer's y goes down, and a bitmap's goes up.
 	CGContextTranslateCTM(context, 0.0, f64(height));
 	CGContextScaleCTM(context, scale, -scale);

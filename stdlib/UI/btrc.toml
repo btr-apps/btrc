@@ -160,33 +160,6 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 
-[[native.bindings.records]]
-name = "CgPoint"
-c-type = "CGPoint"
-by-value = true
-fields = [
-	{ name = "x", btrc = "x", type = "f64", c-type = "CGFloat" },
-	{ name = "y", btrc = "y", type = "f64", c-type = "CGFloat" },
-]
-
-[[native.bindings.records]]
-name = "CgSize"
-c-type = "CGSize"
-by-value = true
-fields = [
-	{ name = "width", btrc = "width", type = "f64", c-type = "CGFloat" },
-	{ name = "height", btrc = "height", type = "f64", c-type = "CGFloat" },
-]
-
-[[native.bindings.records]]
-name = "CgRect"
-c-type = "CGRect"
-by-value = true
-fields = [
-	{ name = "origin", btrc = "origin", type = "CgPoint", c-type = "CGPoint" },
-	{ name = "size", btrc = "size", type = "CgSize", c-type = "CGSize" },
-]
-
 [[native.bindings.delegates]]
 name = "HostViewController"
 objc-name = "BtrcUiViewController"
