@@ -34,7 +34,7 @@ node ExternComIid;
 /// One COM vtable method entry inside an `@externComVtbl` declaration.
 node ExternComMethod;
 
-/// One C-to-btrc field mapping inside an `@externRecordMap` declaration.
+/// One C-to-btrc field mapping inside an `@externStruct` declaration.
 node ExternRecordField;
 
 /// One name inside an `@externLibrary` declaration: of a library's file, or of a C function.
@@ -476,25 +476,9 @@ Declaration externMethodFn<R>(String object, String table, String functions, Str
 @extern @irreducible("@externMethodFound(object, table, functions, method, of)")
 bool externMethodFound(String object, String table, String functions, String method, Address<u8> of);
 
-/// Allocates a zero-initialized C record of type `cType`.
-@extern @effect(allocates) @irreducible("@externRecordAlloc(cType)")
-Address<u8> externRecordAlloc(String cType);
-
 /// Frees a C record allocated by `@externRecordAlloc`.
 @extern @irreducible("@externRecordFree(ptr);")
 Statement externRecordFree(Address<u8> ptr);
-
-/// Reads scalar or pointer field `fieldName` from a C record of type `cType`.
-@extern @irreducible("@externRecordGet(cType, fieldName, type, ptr)")
-T externRecordGet<T>(String cType, String fieldName, Type<T> type, Address<u8> ptr);
-
-/// Reads a mutable pointer field `fieldName` on C record `cType` (ISO C11 rejects `const`/non-pointer fields).
-@extern @irreducible("@externRecordGetMutPtr(cType, fieldName, ptr)")
-Address<u8> externRecordGetMutPtr(String cType, String fieldName, Address<u8> ptr);
-
-/// Reads a `const` or mutable pointer field `fieldName` on C record `cType` (ISO C11 rejects non-pointer fields).
-@extern @irreducible("@externRecordGetConstPtr(cType, fieldName, ptr)")
-Address<u8> externRecordGetConstPtr(String cType, String fieldName, Address<u8> ptr);
 
 /// Reads element `index` from a contiguous native handle array of C type `cType` (ISO C11 width-verified).
 @extern @irreducible("@externHandleArrayGet(cType, type, ptr, index)")
@@ -524,35 +508,14 @@ i64 externFieldOffset(String cType, String field);
 @extern @irreducible("@externFieldSize(cType, field)")
 i64 externFieldSize(String cType, String field);
 
-/// Writes scalar or pointer field `fieldName` on a C record of type `cType`.
-@extern @irreducible("@externRecordSet(cType, fieldName, fieldCType, ptr, value);")
-Statement externRecordSet<T>(String cType, String fieldName, String fieldCType, Address<u8> ptr, T value);
-
-/// Writes a `ForeignFn` callback pointer into field `fieldName` on a C record of type `cType`.
-@extern @irreducible("@externRecordSetFn(cType, fieldName, fnCType, ptr, fn);")
-Statement externRecordSetFn(String cType, String fieldName, String fnCType, Address<u8> ptr, ForeignFn fn);
-
-/// Returns the starting byte address of field `fieldName` inside a C record of type `cType`,
-/// statically verifying `sizeof(field) >= minBytes` in ISO C11.
-@extern @irreducible("@externRecordFieldAddr(cType, fieldName, minBytes, ptr)")
-Address<u8> externRecordFieldAddr(String cType, String fieldName, Number<i64> minBytes, Address<u8> ptr);
-
-/// Bounded NUL-terminated length of a fixed-size C char array field inside `cType` (rejects `char *`).
-@extern @irreducible("@externRecordCstrLen(cType, fieldName, ptr)")
-i64 externRecordCstrLen(String cType, String fieldName, Address<u8> ptr);
-
-/// Declares ISO C11 field-mapping converters between a foreign C struct `cType` and a btrc value `struct`.
-@extern @irreducible("@externRecordMap(cType, structType) { fields ... }")
-Declaration externRecordMap<S : struct>(String cType, Type<S> structType, ExternRecordField fields);
-
-/// The same for a struct that has all fields of `cType`. The C compiler checks that both lay them out alike.
+/// Declares that a btrc struct has all fields of the C struct `cType`, and the functions that turn one into the other. The C
+/// compiler checks that both lay them out alike.
 @extern @irreducible("@externStruct(cType, structType) { fields ... }")
 Declaration externStruct<S : struct>(String cType, Type<S> structType, ExternRecordField fields);
 
-/// Maps one C field path `cField` (of C type `cFieldType`) to a field of `owner` inside `@externRecordMap`.
-@extern @irreducible("@recField(cField, cFieldType, owner, field)")
-ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldType, Type<S> owner,
-	@memberOf(owner) Field<T> field);
+/// Maps the field `cField` of a C struct to a field of `owner` inside `@externStruct`.
+@extern @irreducible("@recField(cField, owner, field)")
+ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner, @memberOf(owner) Field<T> field);
 
 // Declarative safe-btrc surface templates used by `bind_gen.py`.
 
@@ -849,9 +812,6 @@ surface thread;
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
 	cVoidPtr = "void *",
-	cConstCharPtr = "const char *",
-	cConstVoidPtr = "const void *",
-	cStrArrPtr = "const char * const *",
 	readViewName = "ForeignReadView",
 	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
@@ -892,68 +852,16 @@ surface thread;
 	comRelease = "@externComRelease(self.raw);",
 	viewStruct = "/// Memory that C owns, as long as the manifest says. Outside of it a read gives 0, a write changes nothing,\n/// and a copy copies nothing and gives `false`: nothing here throws, so that realtime code can use it.\npublic struct {name} {{\n\tprivate Address<u8> raw = @externNull<u8>();\n{memory}\n\t@realtime @noThrow {name}(Address<u8> raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t@realtime @noThrow public bool isNull() {{\n\t\treturn @externIsNull(self.raw);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
 	viewReadOnly = "\n\t@realtime @noThrow public ForeignReadView asReadOnly() {\n\t\treturn ForeignReadView(self.raw, self.bytes);\n\t}\n",
-	recByteSize = "\n\tpublic static i64 byteSize() {{\n\t\treturn @externRecordSize(\"{c_type}\");\n\t}}\n",
-	recAfter = "self.after",
-	recAsView = "\n\t@realtime @noThrow public {name}View asView() {{\n\t\treturn {name}View(self.rawHandleRt(), {count});\n\t}}\n",
-	recViewStruct = "public struct {name}View {{\n\tprivate Address<u8> raw = @externNull<u8>();\n\tprivate i64 count = 0;\n\n\t@realtime @noThrow {name}View(Address<u8> raw, i64 count = 9223372036854775807) {{\n\t\tif (count > 0) {{\n\t\t\tself.raw = raw;\n\t\t\tself.count = count;\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public bool isNull() {{\n\t\treturn @externIsNull(self.raw);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@realtime @noThrow public {name}View atOffset(i64 index) {{\n\t\tif (index < 0) {{\n\t\t\treturn {name}View(self.raw, 0);\n\t\t}}\n\t\treturn {name}View(@externRecordAt(\"{c_type}\", self.raw, index), self.count - index);\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n{methods}}}",
-	recViewGetScalar = "\n\t@realtime @noThrow public {type} {btrc}() {{\n\t\tif (@externIsNull(self.raw)) {{\n\t\t\treturn {zero};\n\t\t}}\n\t\treturn @externRecordGet(\"{c_type}\", \"{field}\", {type}, self.raw);\n\t}}\n",
-	recViewSetScalar = "\n\t@realtime @noThrow public void {setter}({type} value) {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.raw, value);\n\t\t}}\n\t}}\n",
-	recViewSetView = "\n\t@realtime @noThrow public void {setter}({view} value) {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.raw, value.rawHandleRt());\n\t\t}}\n\t}}\n",
-	recViewGetView = "\n\t@realtime @noThrow public {view} {btrc}() {{\n\t\tAddress<u8> r = self.rawHandleRt();\n\t\tif (@externIsNull(r)) {{\n\t\t\treturn {view}(r, 0);\n\t\t}}\n\t\treturn {view}({get}(\"{c_type}\", \"{field}\", r){length});\n\t}}\n",
-	recGetView = "\n\t@realtime @noThrow public {view} {btrc}() {{\n\t\tAddress<u8> r = self.rawHandleRt();\n\t\tif (@externIsNull(r)) {{\n\t\t\treturn {view}(r, 0);\n\t\t}}\n\t\treturn {view}({get}(\"{c_type}\", \"{field}\", r){length});\n\t}}\n",
-	recGetRo = "@externRecordGetConstPtr",
-	recGetRw = "@externRecordGetMutPtr",
-	recLength = "@externRecordGet(\"{c_type}\", \"{field}\", i64, r)",
 	viewLength = ", i64({length})",
 	viewSize = ", @externRecordSize(\"{c_type}\")",
-	recSetView = "\n\tpublic void {setter}({view} value) {{\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.rawHandle(), value.rawHandleRt());\n\t}}\n",
-	recGetHandle = "\n\tpublic {handle}? {btrc}() {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\t{raw_type} v = @externRecordGet(\"{c_type}\", \"{field}\", {raw_type}, r);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v{length});\n\t}}\n",
 	recNullPtr = "@externIsNull(v)",
 	recNullScalar = "v == 0",
 	recHandleRetain = "\t\t{retain_fn}(v);\n",
-	recTakeHandle = "\n\tpublic {handle}? {btrc}() {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\t{raw_type} v = @externRecordGet(\"{c_type}\", \"{field}\", {raw_type}, r);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, {zero});\n\t\treturn {handle}(v);\n\t}}\n",
-	recGetPin = "\n\tpublic {type}? {btrc}() {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\treturn self.pin_{pin_id};\n\t}}\n",
-	recSetHandle = "\n\tpublic void {setter}({handle}? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pin_{pin_id} = value;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, v);\n\t}}\n",
-	recGetCstrPtr = "\n\tpublic string? {btrc}() {{\n\t\tAddress<u8> p = @externRecordGet(\"{c_type}\", \"{field}\", Address<u8>, self.rawHandle());\n\t\tif (@externIsNull(p)) {{\n\t\t\treturn null;\n\t\t}}\n\t\ti64 n = @externStrLen(p);\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytes(@externRangeStart(buf), p, n);\n\t\treturn string.fromSystemBytes(buf, n);\n\t}}\n",
-	recSetCstrPtr = "\n\tpublic void {setter}(string? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\tself.pin_{pin_id} = null;\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<u8>());\n\t\t\treturn;\n\t\t}}\n\t\tMemoryRange<u8> tmp = value.toNullTerminatedBytes();\n\t\tself.pin_{pin_id} = tmp;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externRangeStart(tmp));\n\t}}\n",
-	recGetWstrPtr = "\n\tpublic MemoryRange<u16>? {btrc}() {{\n\t\tAddress<u8> p = @externRecordGet(\"{c_type}\", \"{field}\", Address<u8>, self.rawHandle());\n\t\tif (@externIsNull(p)) {{\n\t\t\treturn null;\n\t\t}}\n\t\ti64 n = @externWstrLen(p, {max_len});\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16(@externRangeStart(buf), p, n);\n\t\treturn buf;\n\t}}\n",
-	recSetWstrPtr = "\n\tpublic void {setter}(MemoryRange<u16>? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\tself.pin_{pin_id} = null;\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<u8>());\n\t\t\treturn;\n\t\t}}\n\t\tif (value.length == 0 || value[value.length - 1] != 0) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tself.pin_{pin_id} = value;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externRangeStart(value));\n\t}}\n",
-	recGetBytesPtr = "\n\tpublic MemoryRange<u8>? {btrc}() {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tAddress<u8> p = @externRecordGet(\"{c_type}\", \"{field}\", Address<u8>, r);\n\t\ti64 n = @externRecordGet(\"{c_type}\", \"{len_field}\", i64, r);\n\t\tif (@externIsNull(p) || n < 0) {{\n\t\t\treturn null;\n\t\t}}\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytes(@externRangeStart(buf), p, n);\n\t\treturn buf;\n\t}}\n",
-	recSetBytesPtr = "\n\tpublic void {setter}(MemoryRange<u8>? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\tself.pin_{pin_id} = null;\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<u8>());\n{len_zero}\t\t\treturn;\n\t\t}}\n{len_max}\t\tself.pin_{pin_id} = value;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externRangeStart(value));\n{len_set}\t}}\n",
-	recLenZero = "\t\t\t@externRecordSet(\"{c_type}\", \"{len_field}\", \"{len_c}\", r, i64(0));\n",
-	recLenMax = "\t\tif (value.length > {max_val}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n",
-	recLenSet = "\t\t@externRecordSet(\"{c_type}\", \"{len_field}\", \"{len_c}\", r, value.length);\n",
-	recStrArrPins = "\tprivate Vector<MemoryRange<u8>>? pin_bufs_{pin_id} = null;\n\tprivate Address<Address<u8>> pin_ptrs_{pin_id} = @externNull<Address<u8>>();\n",
-	recSetStrArray = "\n\tpublic void {setter}(Vector<string>? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<Address<u8>>());\n{len_zero}\t\t\t@externPtrListFree(self.pin_ptrs_{pin_id});\n\t\t\tself.pin_ptrs_{pin_id} = @externNull<Address<u8>>();\n\t\t\tself.pin_bufs_{pin_id} = null;\n\t\t\treturn;\n\t\t}}\n{len_max}\t\tVector<MemoryRange<u8>> new_bufs = Vector<MemoryRange<u8>>();\n\t\tAddress<Address<u8>> new_ptrs = @externPtrListAlloc(value.length + 1);\n\t\ttry {{\n\t\t\tfor (i64 idx = 0; idx < value.length; idx += 1) {{\n\t\t\t\tMemoryRange<u8> tmp = value[idx].toNullTerminatedBytes();\n\t\t\t\tnew_bufs.push(tmp);\n\t\t\t\t@externPtrListSet(new_ptrs, idx, @externRangeStart(tmp));\n\t\t\t}}\n\t\t\t@externPtrListSet(new_ptrs, value.length, @externNull<u8>());\n\t\t}} catch (IError e_prep) {{\n\t\t\t@externPtrListFree(new_ptrs);\n\t\t\tthrow e_prep;\n\t\t}}\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, new_ptrs);\n{len_set}\t\t@externPtrListFree(self.pin_ptrs_{pin_id});\n\t\tself.pin_ptrs_{pin_id} = new_ptrs;\n\t\tself.pin_bufs_{pin_id} = new_bufs;\n\t}}\n",
-	recStrArrClean = "\n\t\tif (!@externIsNull(self.pin_ptrs_{pin_id})) {{\n\t\t\t@externPtrListFree(self.pin_ptrs_{pin_id});\n\t\t\tself.pin_ptrs_{pin_id} = @externNull<Address<u8>>();\n\t\t}}\n\t\tself.pin_bufs_{pin_id} = null;",
-	recBackingField = "\tprivate {name}ArrayBacking? backing = null;\n\tprivate i64 after = 1;\n",
-	recArrAllocCtor = "\n\tpublic {name}({name}ArrayBacking? backing = null, i64 index = 0) {{\n\t\tAddress<u8> r = @externNull<u8>();\n\t\tif (backing != null) {{\n\t\t\tif (index < 0 || index >= backing.count) {{\n\t\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t\t}}\n\t\t\tr = @externRecordAt(\"{c_type}\", backing.raw, index);\n\t\t\tif (@externIsNull(r)) {{\n\t\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tr = @externRecordAlloc(\"{c_type}\");\n\t\t}}\n\t\tself.raw = r;\n\t\tself.backing = backing;\n\t\tself.after = backing == null ? 1 : backing.count - index;\n\t}}\n",
-	recArrFreeDtor = "if (!self.closed && !@externIsNull(self.raw)) {\n\t\t\tif (self.backing == null) {\n\t\t\t\t@externRecordFree(self.raw);\n\t\t\t}\n\t\t\tself.backing = null;\n\t\t\tself.closed = true;\n\t\t}",
-	recBackingClass = "public class {name}ArrayBacking {{\n\tAddress<u8> raw;\n\ti64 count;\n\n\t@noThrow {name}ArrayBacking(Address<u8> raw, i64 count) {{\n\t\tself.raw = raw;\n\t\tself.count = count;\n\t}}\n\n\t~{name}ArrayBacking() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n}}",
-	recArrayClass = "public class {name}Array {{\n\tprivate {name}ArrayBacking backing;\n\tprivate i64 count;\n\tprivate Vector<{name}?> views;\n\n\tpublic {name}Array(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}Array\", -1);\n\t\t}}\n\t\tself.backing = {name}ArrayBacking(@externRecordArrayAlloc(\"{c_type}\", count), count);\n\t\tself.count = count;\n\t\tVector<{name}?> vs = Vector<{name}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tvs.push(null);\n\t\t}}\n\t\tself.views = vs;\n\t}}\n\n\t@realtime @noThrow public i64 length() {{\n\t\treturn self.count;\n\t}}\n\n\tpublic {name} at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}Array\", -1);\n\t\t}}\n\t\t{name}? cur = self.views[index];\n\t\tif (cur != null) {{\n\t\t\treturn cur;\n\t\t}}\n\t\t{name} elem = {name}(self.backing, index);\n\t\tself.views[index] = elem;\n\t\treturn elem;\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.backing.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.backing.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.backing.raw;\n\t}}\n}}",
-	recClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate bool closed = false;\n{pins}{ctor}\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{methods}}}",
-	recRawSend = "\n\t@ui @send Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
-	recRawOwned = "\n\t@ui Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
-	recAllocCtor = "\n\tpublic {name}() {{\n\t\tself.raw = @externRecordAlloc(\"{c_type}\");\n\t}}\n",
-	recWrapCtor = "\n\t@noThrow {name}(Address<u8> raw) {{\n\t\tself.raw = raw;\n\t}}\n",
-	recFreeDtor = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{destroy_call}@externRecordFree(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
-	recDestroyCall = "{destroy_fn}(self.raw);\n\t\t\t",
-	recCloseMethod = "\n\t@closes @noThrow public void close() {{\n\t\t{close_body}\n\t}}\n",
-	recPinField = "\tprivate {type}? pin_{pin_id} = null;\n",
-	recGetScalar = "\n\tpublic {type} {btrc}() {{\n\t\treturn @externRecordGet(\"{c_type}\", \"{field}\", {type}, self.rawHandle());\n\t}}\n",
-	recSetScalar = "\n\tpublic void {setter}({type} value) {{\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.rawHandle(), value);\n\t}}\n",
-	recGetCstr = "\n\tpublic string {btrc}() {{\n\t\tAddress<u8> h = self.rawHandle();\n\t\ti64 n = @externRecordCstrLen(\"{c_type}\", \"{field}\", h);\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", 1, h);\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytes(@externRangeStart(buf), ptr, n);\n\t\treturn string.fromSystemBytes(buf, n);\n\t}}\n",
-	recGetWstr = "\n\tpublic MemoryRange<u16> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {min_bytes}, self.rawHandle());\n\t\ti64 n = @externWstrLen(ptr, {max_len});\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16(@externRangeStart(buf), ptr, n);\n\t\treturn buf;\n\t}}\n",
-	recGetBytes = "\n\tpublic MemoryRange<u8> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>({max_len});\n\t\t@externCopyBytes(@externRangeStart(buf), ptr, {max_len});\n\t\treturn buf;\n\t}}\n",
-	recSetBytes = "\n\tpublic void {setter}(MemoryRange<u8> value) {{\n\t\tif (value.length != {max_len}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\t@externCopyBytes(ptr, @externRangeStart(value), {max_len});\n\t}}\n",
-	recSetCallback = "\n\tpublic void {setter}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n{ctx_set}\t\tself.pin_{pin_id} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n\t}}\n",
-	recSetCbCtx = "\t\tAddress<u8> ctx = cb.slotRaw();\n\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n",
 	valRecStruct = "public struct {name} {{\n{fields}\n\n\t/// The size of one in C, for a function that wants it.\n\t@realtime @noThrow public static i64 byteSize() {{\n\t\treturn @externRecordSize(\"{c_type}\");\n\t}}\n}}",
 	valRecField = "\tpublic {type} {name} = {init};",
 	valRecZeroStruct = "{type}()",
-	valRecMap = "@externRecordMap(\"{c_type}\", {name}) {{\n{fields}\n}}",
 	structMap = "@externStruct(\"{c_type}\", {name}) {{\n{fields}\n}}",
-	valRecMapField = "\t@recField(\"{c_field}\", \"{c_field_type}\", {owner}, {field})",
+	valRecMapField = "\t@recField(\"{c_field}\", {owner}, {field})",
 	harrClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate i64 count;\n\tprivate Vector<{handle}?> pins;\n\n\tpublic {name}(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tVector<{handle}?> ps = Vector<{handle}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tps.push(null);\n\t\t}}\n\t\tself.raw = @externRecordArrayAlloc(\"{c_type}\", count);\n\t\tself.count = count;\n\t\tself.pins = ps;\n\t}}\n\n\t~{name}() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public i64 length {{ get => self.count; }}\n\n\tpublic {handle}? at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n{at_body}\t}}\n\n\tpublic void set(i64 index, {handle}? value) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pins[index] = value;\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, v);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
 	harrAtRaw = "\t\t{raw_type} v = @externHandleArrayGet(\"{c_type}\", {raw_type}, self.raw, index);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n",
 	harrAtPin = "\t\treturn self.pins[index];\n")

@@ -247,8 +247,7 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: fr
 def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedModule, unit: RawUnit,
                 reserved: frozenset[str], scalar_types: frozenset[str],
                 type_ranges: dict[str, tuple[int, int]], signed_types: frozenset[str] = frozenset(),
-                int_types: frozenset[str] = frozenset(), float_types: frozenset[str] = frozenset(),
-                valid_views: dict[str, str] | None = None) -> tuple[list[str], dict]:
+                int_types: frozenset[str] = frozenset(), float_types: frozenset[str] = frozenset()) -> tuple[list[str], dict]:
     """Emits safe btrc blocks and canonical report data for structs, callbacks, delegates, and COM."""
     blocks, views = [], memory_views(surf)
     handle_meta = bhand.build_handle_meta(entry, mod, surf, conv)

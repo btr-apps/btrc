@@ -64,7 +64,7 @@ class ViewWriter:
             left=self.cls.surf.part("struct_class", "left").format(names=", ".join(left)) if left else "")
 
 
-def write(cls, facts: Facts, records: list[dict]) -> list[str]:
+def write(cls, facts: Facts, structs: list[dict]) -> list[str]:
     """The views of a module."""
-    views = {each["c-type"]: each["name"] for each in records if "lent" in each}
-    return [ViewWriter(cls, facts, each, views).text() for each in records if "lent" in each]
+    views = {each["c-type"]: each["name"] for each in structs if "lent" in each}
+    return [ViewWriter(cls, facts, each, views).text() for each in structs if "lent" in each]

@@ -699,33 +699,9 @@ irreducible externMethodFn;
 @include("stddef.h")
 irreducible externMethodFound;
 
-@emit("((uint8_t *)btrc__rec_alloc__(sizeof({cType})))",
-	helpers = "static inline void *btrc__rec_alloc__(size_t sz__) {{\n\tvoid *p__ = calloc(1, sz__ > 0 ? sz__ : 1);\n\tif (p__ == NULL) {{\n\t\tabort();\n\t}}\n\t{helper.allocations} += 1;\n\treturn p__;\n}}")
-@include("stddef.h", "stdint.h", "stdlib.h")
-irreducible externRecordAlloc;
-
 @emit("free((void *)({ptr}));")
 @include("stdlib.h")
 irreducible externRecordFree;
-
-@when(T, address)
-@emit("(({type})(uintptr_t)((({cType} *)(uintptr_t)({ptr}))->{fieldName}))")
-@include("stdint.h")
-irreducible externRecordGet;
-
-@emit("(({type})((({cType} *)(uintptr_t)({ptr}))->{fieldName}))")
-@include("stdint.h")
-irreducible externRecordGet;
-
-@emit("btrc__rec_mut_ptr__((({cType} *)(uintptr_t)({ptr}))->{fieldName})",
-	helpers = "static inline uint8_t *btrc__rec_mut_ptr__(void *p__) {{\n\treturn (uint8_t *)p__;\n}}")
-@include("stdint.h")
-irreducible externRecordGetMutPtr;
-
-@emit("btrc__rec_ro_ptr__((({cType} *)(uintptr_t)({ptr}))->{fieldName})",
-	helpers = "static inline uint8_t *btrc__rec_ro_ptr__(const void *p__) {{\n\treturn (uint8_t *)(uintptr_t)p__;\n}}")
-@include("stdint.h")
-irreducible externRecordGetConstPtr;
 
 @when(T, address)
 @emit("(sizeof(char[(sizeof({cType}) == sizeof(uint8_t *)) ? 1 : -1]) ? btrc__harr_get_ptr__(({ptr}), ({index}), sizeof({cType})) : (uint8_t *)0)",
@@ -768,42 +744,8 @@ irreducible externFieldOffset;
 @include("stdint.h")
 irreducible externFieldSize;
 
-@when(T, address)
-@emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fieldCType})(uintptr_t)({value});")
-@include("stdint.h")
-irreducible externRecordSet;
-
-@emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fieldCType})({value});")
-@include("stdint.h")
-irreducible externRecordSet;
-
-@emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fnCType})(({fn}).fn);")
-@include("stdint.h")
-irreducible externRecordSetFn;
-
-@emit("(sizeof(char[(sizeof((({cType} *)0)->{fieldName}) >= (size_t)({minBytes})) ? 1 : -1]) ? (uint8_t *)&((({cType} *)(uintptr_t)({ptr}))->{fieldName}) : (uint8_t *)0)")
-@include("stddef.h", "stdint.h")
-irreducible externRecordFieldAddr;
-
-@emit("(sizeof(char[_Generic(&((({cType} *)0)->{fieldName}), char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, unsigned char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const unsigned char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, signed char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const signed char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, default: -1)]) ? {helper.cstrLen}((const uint8_t *)&((({cType} *)(uintptr_t)({ptr}))->{fieldName}), sizeof((({cType} *)0)->{fieldName})) : 0)")
-@include("stddef.h", "stdint.h")
-irreducible externRecordCstrLen;
-
-@when(T, struct)
-@emit("", toC = "out__.{cField} = btrc__to_c__{T}__(v__.{field});",
-	fromC = "out__.{field} = btrc__from_c__{T}__(v__.{cField});",
-	same = "_Static_assert(offsetof(c__, {cField}) == offsetof(btrc__, {field}) && sizeof(((c__ *)0)->{cField}) == sizeof(((btrc__ *)0)->{field}), \"btrc lays out {cField} of a C struct in another way than C\");")
+@emit("", same = "_Static_assert(offsetof(c__, {cField}) == offsetof(btrc__, {field}) && sizeof(((c__ *)0)->{cField}) == sizeof(((btrc__ *)0)->{field}), \"btrc lays out {cField} of a C struct in another way than C\");")
 irreducible externRecordField;
-
-@emit("", toC = "out__.{cField} = ({cFieldType})v__.{field};",
-	fromC = "out__.{field} = ({T})v__.{cField};",
-	same = "_Static_assert(offsetof(c__, {cField}) == offsetof(btrc__, {field}) && sizeof(((c__ *)0)->{cField}) == sizeof(((btrc__ *)0)->{field}), \"btrc lays out {cField} of a C struct in another way than C\");")
-irreducible externRecordField;
-
-@emit("",
-	declarations = "static inline {cType} btrc__to_c__{structType}__({structType} v__);\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__);",
-	helpers = "static inline {cType} btrc__to_c__{structType}__({structType} v__) {{\n\t{cType} out__ = {{ 0 }};\n\t{fields.toC:\n}\n\treturn out__;\n}}\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__) {{\n\t{structType} out__ = {{ 0 }};\n\t{fields.fromC:\n}\n\treturn out__;\n}}")
-irreducible externRecordMap;
 
 @emit("",
 	declarations = "static inline {cType} btrc__to_c__{structType}__({structType} v__);\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__);",

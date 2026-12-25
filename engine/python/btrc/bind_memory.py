@@ -1,8 +1,8 @@
 """Memory that C hands out: its length, the views and handles that read and write it, and copies of it."""
 
-from . import bind_report as brep, bind_rules as br
+from . import bind_report as brep
 from .bind_report import check_bind
-from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit, Surface
+from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawParam, Surface
 
 HANDLE_METHODS = {"readOnly": ("memoryRead", "asReadView"),
                   "readWrite": ("memoryRead", "asReadView", "memoryWrite", "asWriteView")}

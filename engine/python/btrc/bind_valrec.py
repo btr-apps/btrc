@@ -133,7 +133,7 @@ def emit_value(surf: Surface, made: dict, values: set[str], int_types: frozenset
         fields.append(surf.part("cb", "valRecField").format(
             type=of + "".join(f"[{length}]" for length in each["dims"]), name=name, init=first))
         checks.append(surf.part("cb", "valRecMapField").format(
-            c_field=each["name"], c_field_type=each["c-type"], owner=made["name"], field=name))
+            c_field=each["name"], owner=made["name"], field=name))
     named = {"name": made["name"], "c_type": made["c-type"]}
     return [surf.part("cb", "valRecStruct").format(**named, fields="\n".join(fields)),
             surf.part("cb", "structMap").format(**named, fields="\n".join(checks))]

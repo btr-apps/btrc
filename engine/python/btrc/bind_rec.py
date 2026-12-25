@@ -116,8 +116,3 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
         out[-1]["length"] = p.get("length", "")
     lend_lengths(surf, conv, out, int_types)
     return out
-
-
-def _reverse_c_type(bt: str, conv: Convention) -> str:
-    return next((c_t for c_t, tm in conv.type_maps.items()
-                 if tm.get("to") == bt and not tm.get("valueRecord") and C_ABI_RE.match(c_t)), "")

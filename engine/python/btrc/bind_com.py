@@ -11,7 +11,6 @@ from .bind_const import c_number
 from .bind_eval import parse_const_int
 from .bind_report import check_bind
 from .bind_resources import RECORD_KINDS
-from .bind_valrec import type_map_for
 from .conventions import BoundFunc, BoundParam, RawFunc, RawParam, RawTypeRef
 
 CALL_KEYS = frozenset({"name", "symbol", "fn", "ctx", "fn-c-type", "values", "nullable"})

@@ -16,7 +16,7 @@ from pathlib import Path
 from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, bind_views,
                conventions, jobs, reader, templates, tools)
 from .bind_classify import Classifier
-from .bind_com import c_name, type_fields
+from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import dedup_link_flags, finalize_report
 from .bind_resources import name_errors
@@ -24,7 +24,7 @@ from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, Raw
 from .scheduler import Again, Job
 from .store import digest, key
 
-EXTRAS = ("resources", "errors", "error-text", "infallible", "records", "handle-arrays", "callbacks", "delegates",
+EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
           "com-sinks", "fields", "tables")
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
@@ -275,19 +275,16 @@ def run_bind_job(job: dict) -> bytes:
         facts = bind_structs.Facts(extras_cfg.get("fields", {}), [each["handle"] for each in extras_cfg.get(
             "handle-arrays", ())], symbols)
         while True:  # the structs of the header, once the first classifier has said which types are known without them
-            extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
+            extras_cfg = {**extras_cfg, "structs": more}
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-            valid_views = bind_cb.collect_views(extras_cfg, surf)
             clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}), byte_types,
-                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()), facts)
+                             int_types, signed_types, type_ranges, bind_cb.memory_views(surf), extras_cfg.get("callbacks", ()), facts)
             if more or conv.reader != "c":
                 break
             more, symbols = bind_structs.read(clf, list(symbols))
             if not more:
                 break
-        type_fields(clf, extras_cfg["records"])
-        structs = [*bind_structs.write(clf, facts, extras_cfg["records"], float_types),
-                   *bind_views.write(clf, facts, extras_cfg["records"])]
+        structs = [*bind_structs.write(clf, facts, more, float_types), *bind_views.write(clf, facts, more)]
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
@@ -296,7 +293,7 @@ def run_bind_job(job: dict) -> bytes:
         })
         extra_blocks, cb_rep = bind_cb.emit_extras(
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
-            signed_types, int_types, float_types, valid_views)
+            signed_types, int_types, float_types)
         name_errors(surf, classified.functions, extras_cfg.get("error-text", []))
         extra_blocks += structs
         facts.check()
@@ -307,8 +304,7 @@ def run_bind_job(job: dict) -> bytes:
         if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
             classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
                        for h in classified.handles.values()}
-            extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
-                                                    extras_cfg.get("records", ()))
+            extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges, more)
         made = {"report": classified.report_json, "diagnostics": [], "link_flags": classified.link_flags,
                 "classes": classes,
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,

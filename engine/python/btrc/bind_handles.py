@@ -51,21 +51,14 @@ def prepare_handle_arrays(conv: Convention, entry: dict, surf: Surface, extra_ha
 
 
 def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface, conv: Convention) -> dict[str, HandleSpec]:
-    """The classes that a declaration can name: the module's, and those of the entry's records, arrays and sinks."""
+    """The classes that a declaration can name: the module's, and those of the entry's structs, arrays and sinks."""
     raw_ptr = surf.part("module", "rawPtr")
     meta = dict(mod.handles)
     can_set = lambda nm: nm not in mod.handles or mod.handles[nm].is_synthetic
-    for rec in entry.get("records", ()):
-        if rec.get("by-value"):
-            continue
-        ct, rel = brec.norm_c_abi(rec["c-type"], "record type"), rec.get("release", "")
-        own = "unique" if rel else ("rec_alloc" if bool(rec.get("alloc", not rel)) else "borrowed")
-        if can_set(rec["name"]):
-            meta[rec["name"]] = HandleSpec(rec["name"], own, raw_ptr, f"{ct} *", "", rel, bool(rec.get("closes")),
-                                           lent="lent" in rec)
-        if rec.get("array") and can_set(an := f"{rec['name']}Array"):
-            ahc = brec.norm_c_abi(rec.get("array-handle-c-type", f"{ct} *"), "array-handle-c-type")
-            meta[an] = HandleSpec(an, "rec_alloc", raw_ptr, ahc)
+    for name, c_type, lent in [(each["name"], each["c-type"], "lent" in each) for each in entry.get("structs", ())
+                               if not each.get("value")]:
+        if can_set(name):
+            meta[name] = HandleSpec(name, "borrowed" if lent else "rec_alloc", raw_ptr, f"{c_type} *", lent=lent)
     own = {each["name"]: each for key in ("handle-arrays", "delegates", "com-sinks") for each in entry.get(key, ())}
     for rule in conv.handles:
         if "_synthetic" in rule and (name := rule["name"]) in own and can_set(name):

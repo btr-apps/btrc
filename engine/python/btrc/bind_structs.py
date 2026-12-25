@@ -11,7 +11,6 @@ import re
 from dataclasses import replace
 from functools import partial, reduce
 
-from .bind_checks import in_c
 from .bind_com import find_method
 from .bind_report import check_bind, zero_literal
 from .bind_rules import enum_scalar, fields_of, format_c_abi, function_named, resolve_alias, safe_ident
@@ -72,8 +71,8 @@ class Facts:
 
 
 class Structs:
-    """The structs that a module needs. `made` has the entries of those that are values, in the form of
-    `[[native.bindings.records]]` and each after those that it has as fields, and `classes` the others."""
+    """The structs that a module needs. `made` has the entries of those that are values, each after those that
+    it has as fields, and `classes` the others."""
 
     def __init__(self, cls):
         self.cls, self.conv, self.unit = cls, cls.conv, cls.unit
@@ -134,8 +133,7 @@ class Structs:
             fields = [None] if self.said("memory", ref, kept) else [each and self._field(each) for each in kept]
             if all(fields) and self.name(c_type) not in self.objects:
                 del self.made[c_type]  # a struct comes after those that it has as fields
-                self.made[c_type] = {"name": self.name(c_type), "c-type": c_type,
-                                     "by-value": True, "whole": True, "fields": fields}
+                self.made[c_type] = {"name": self.name(c_type), "c-type": c_type, "value": True, "fields": fields}
         return self.made.get(c_type)
 
     def make(self, ref: RawTypeRef) -> None:
@@ -155,14 +153,12 @@ class Structs:
         ref = self._leaf(field.type)
         if not field.name or field.bits is not None or ref.pointers or ref.fn_ptr is not None or 0 in ref.dims:
             return None
-        known, made = self._known(ref), ""
+        known = self._known(ref)
         if not (value := known.get("element" if ref.dims else "to") or known.get("to") or enum_scalar(
                 ref, self.conv, self.unit)) and (inner := self.struct(ref)) is not None:
             value = inner["name"]
-        if value and value != self.cls.surf.part("module", "rawVoid"):
-            made = in_c(self.conv, self.unit, field.type, {}, partial(self.cls.surf.part, "module"))
-        return {"name": field.name, "btrc": safe_ident(field.name, self.cls.reserved), "type": value, "c-type": made,
-                "dims": ref.dims} if made else None
+        return {"name": field.name, "btrc": safe_ident(field.name, self.cls.reserved), "type": value,
+                "dims": ref.dims} if value and value != self.cls.surf.part("module", "rawVoid") else None
 
     def reach(self, declared: RawTypeRef, said: str = "") -> None:
         """Makes the struct that a type is or points to, unless the module has that type in another way."""
@@ -219,9 +215,9 @@ class Structs:
                 self.reach(declared, said.get(name, ""))
 
     def entries(self) -> list[dict]:
-        classes = [{"name": name, "c-type": c_type, "whole": True} for c_type, name in self.classes.items()]
+        classes = [{"name": name, "c-type": c_type} for c_type, name in self.classes.items()]
         views = [{"name": self.name(c_type) + self.cls.surf.part("struct_view", "name"), "c-type": c_type,
-                  "whole": True, "lent": True, "alloc": False, "read-only": not written}
+                  "lent": True, "read-only": not written}
                  for c_type, written in self.lent.items()]
         return [*filter(None, self.made.values()), *views, *classes]
 
@@ -376,15 +372,15 @@ class ClassWriter:
             members="".join([*self.members, *[self.part("view").format(name=self.name)] * lent]))
 
 
-def write(cls, facts: Facts, records: list[dict], floats: frozenset[str]) -> list[str]:
+def write(cls, facts: Facts, structs: list[dict], floats: frozenset[str]) -> list[str]:
     """The classes of a module's structs."""
-    classes = {each["c-type"]: each["name"] for each in records
-               if each.get("whole") and not each.keys() & {"by-value", "lent"}}
+    classes = {each["c-type"]: each["name"] for each in structs
+               if not each.keys() & {"value", "lent"}}
     tags = tags_of(cls.unit, dict(facts.said))
-    owners = {each["c-type"].rpartition(" ")[2] for each in records}
+    owners = {each["c-type"].rpartition(" ")[2] for each in structs}
     cls._used_ov |= {name for name, said in cls.overrides.items() if said.get("of") in owners}
-    lent = {each["c-type"] for each in records if "lent" in each}
-    texts = [ClassWriter(cls, facts, tags, each, classes, floats).text(each["c-type"] in lent) for each in records
+    lent = {each["c-type"] for each in structs if "lent" in each}
+    texts = [ClassWriter(cls, facts, tags, each, classes, floats).text(each["c-type"] in lent) for each in structs
              if each["name"] in classes.values()]
     return [cls.surf.part("struct_class", "part"), *[cls.surf.part("struct_class", "anyStructs")] * facts.links,
             *texts] if texts else []

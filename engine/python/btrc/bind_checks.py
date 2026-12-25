@@ -92,7 +92,6 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     _records(conv, unit, records, again, part)
     _declared(conv, unit, mod, again, part)
     called = {name for each in mod.handles.values() for name in (each.retain, each.release)}
-    called |= {each.get(key, "") for each in records for key in ("release", "destroy")}
     for fn in mod.functions:
         if fn.kind == "c_fn":
             called |= set() if fn.method else {fn.name}
