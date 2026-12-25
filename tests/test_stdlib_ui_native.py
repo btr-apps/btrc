@@ -836,6 +836,10 @@ void main() { Menu m = Menu("File", [], Commands()); }
 import Library.UI.Services.Menu;
 void main() { MenuBar b = MenuBar(Commands()); }
 """),
+            ("ContextMenuLeak", """import Library.Commands.Commands;
+import Library.UI.Services.Menu;
+void main() { Commands commands = Commands(); Menu m = Menu("Ctx", [commands.action("a", "A", () => {})], commands); }
+"""),
         ]
         if sys.platform == "darwin":
             leak_cases.extend([
