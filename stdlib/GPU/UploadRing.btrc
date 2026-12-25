@@ -57,7 +57,7 @@ public class UploadRing extends TransientMemory {
 	Deque<UploadRun> runs;
 	i64 firstRun = 0;
 	// The note of the newest run in the list of its commands.
-	i64 note = -1;
+	i64? note = null;
 	// Where the next bytes are.
 	i64 head = 0;
 	// The payload of all runs that weren't submitted yet.
@@ -87,8 +87,8 @@ public class UploadRing extends TransientMemory {
 		if (align < 1 || (align & (align - 1)) != 0) {
 			throw InvalidArgumentError(f"the alignment of an upload is a power of two, not {align}");
 		}
-		i64 at = self.take(enc, size, align);
-		return at < 0 ? null : UploadSlice(self, enc, at, size, size);
+		i64? at = self.take(enc, size, align);
+		return at == null ? null : UploadSlice(self, enc, at, size, size);
 	}
 
 	/// Takes room for a picture that `UploadSlice.copyToTexture` copies to a texture of `format`, or returns null like
@@ -98,8 +98,8 @@ public class UploadRing extends TransientMemory {
 			throw InvalidArgumentError(f"a texture upload can't be {width}x{height} texels");
 		}
 		i64 pitch = checkedAlignUp(bytesPerPixel(format) * i64(width), self.rowAlignment);
-		i64 at = self.take(enc, pitch * i64(height), TEXTURE_COPY_ALIGNMENT);
-		if (at < 0) {
+		i64? at = self.take(enc, pitch * i64(height), TEXTURE_COPY_ALIGNMENT);
+		if (at == null) {
 			return null;
 		}
 		UploadSlice made = UploadSlice(self, enc, at, pitch * i64(height), pitch);
@@ -112,23 +112,23 @@ public class UploadRing extends TransientMemory {
 	/// The number of the newest run.
 	@inline i64 lastRun { get => self.firstRun + self.runs.length - 1; }
 
-	/// Where `size` bytes for the commands of `enc` start, or -1 if there is no room now. Throws if no frame ever has room.
-	private i64 take(GpuCommandEncoder enc, i64 size, i64 align) {
+	/// Where `size` bytes for the commands of `enc` start, or null if there is no room now. Throws if no frame ever has room.
+	private i64? take(GpuCommandEncoder enc, i64 size, i64 align) {
 		CommandList commands = enc.openList("taking a slice of an UploadRing");
 		if (size < 1 || size > self.perFrameBudgetBytes) {
 			throw InvalidArgumentError(f"one frame of this UploadRing can upload from 1 to {self.perFrameBudgetBytes} bytes, not {size}");
 		}
 		if (size > self.perFrameBudgetBytes - self.openBytes) {
-			return -1;
+			return null;
 		}
 		self.takeBack(self.queue.completedFence);
-		i64 at = self.place(commands, size, align);
-		if (at < 0) {
+		i64? at = self.place(commands, size, align);
+		if (at == null) {
 			self.takeBack(self.queue.poll());
 			at = self.place(commands, size, align);
 		}
-		if (at < 0) {
-			return -1;
+		if (at == null) {
+			return null;
 		}
 		i64 ringBytes = self.bytesUpTo(at + size, at);
 		if (commands.hasPart(self.note, self, self.lastRun)) {
@@ -146,18 +146,18 @@ public class UploadRing extends TransientMemory {
 		return at;
 	}
 
-	/// Where `size` bytes after those that were taken last start, or -1 if they would reach the oldest that are in use, or if
+	/// Where `size` bytes after those that were taken last start, or null if they would reach the oldest that are in use, or if
 	/// `commands` need a run and there is none left.
-	private i64 place(CommandList commands, i64 size, i64 align) {
+	private i64? place(CommandList commands, i64 size, i64 align) {
 		if (self.runs.length == MAX_RUNS && !commands.hasPart(self.note, self, self.lastRun)) {
-			return -1;
+			return null;
 		}
 		i64 at = (self.head + align - 1) & ~(align - 1);
 		if (at > self.capacityBytes - size) {
 			// Skip the end of the ring: its start suits every alignment.
 			at = 0;
 		}
-		return self.bytesUpTo(at + size, at) > self.capacityBytes - self.usedBytes ? -1 : at;
+		return self.bytesUpTo(at + size, at) > self.capacityBytes - self.usedBytes ? null : at;
 	}
 
 	/// How many bytes it is from those that were taken last to the end of new ones, which start at `at`.
@@ -228,7 +228,7 @@ public class UploadRing extends TransientMemory {
 			to.write(0, pixels);
 		} else {
 			for (i64 row = 0; row < i64(height); row += 1) {
-				to.writeRow(row, pixels, row * rowBytes, rowBytes);
+				to.writeRow(row, pixels.subrange(row * rowBytes, rowBytes));
 			}
 		}
 		to.copyToTexture(dst, mipLevel, layer, x, y);
@@ -246,7 +246,7 @@ public struct UploadSlice {
 	const GpuCommandEncoder encoder;
 	// Which run of the ring it is in, and the note of that in the list of the commands.
 	const i64 run;
-	const i64 note;
+	const i64? note;
 	/// Where in `UploadRing.buffer` the slice starts.
 	public const i64 offset;
 	/// How many bytes it has.
@@ -282,19 +282,18 @@ public struct UploadSlice {
 		}
 	}
 
-	/// Copies `src`, or `byteCount` bytes of it from `srcOffset`, to the byte `at` of this slice.
-	public void write(i64 at, MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
+	/// Copies `src` to the byte `at` of this slice.
+	public void write(i64 at, MemoryRange<u8> src) {
 		self.requireOpen();
-		i64 count = byteCount || (src.length - srcOffset);
-		if (at < 0 || count < 0 || at > self.length - count) {
-			throw IndexError(at < 0 ? at : at + count, self.length);
+		if (at < 0 || at > self.length - src.length) {
+			throw IndexError(at < 0 ? at : at + src.length, self.length);
 		}
-		self.ring.buffer.writeBytes(self.offset + at, src, srcOffset, count);
+		self.ring.buffer.writeBytes(self.offset + at, src);
 	}
 
-	/// Copies `src`, or a part of it as in `write`, to the start of row `row`.
-	public void writeRow(i64 row, MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
-		self.write(row * self.rowPitch, src, srcOffset, byteCount);
+	/// Copies `src` to the start of row `row`.
+	public void writeRow(i64 row, MemoryRange<u8> src) {
+		self.write(row * self.rowPitch, src);
 	}
 
 	/// Records that the GPU copies the slice to `dst` at `dstOffset`, a multiple of 4 like the slice's length.
