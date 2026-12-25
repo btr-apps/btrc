@@ -133,7 +133,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
 def chosen(writer, core: Core, emit, name: str = ""):
     """The template of a node: its main one or the one with this name, or the form of it that the node needs."""
     if name:  # what an object's table has for an @inline method raises the realtime depth, if that can matter
-        entered = emit.named.get(f"{name}Entered") if writer.fn_hooks and core.values else None
+        entered = any(each.feature.forbids for each, _ in writer.fn_hooks) and core.values and emit.named.get(f"{name}Entered")
         body = next((value for each, value in zip(core.feature.parameters, core.values or ()) if each.has("body")), [])
         enters = entered and (writer.preconditions or writer.postconditions
                               or releases.may_release(writer.types, writer.borrowed_locals, body))

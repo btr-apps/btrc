@@ -99,7 +99,6 @@ public class EvdevGamepad {
 	bool keyLeftTrigger = true;
 	bool keyRightTrigger = true;
 	bool dropping = false;
-	bool stale = false;
 	GamepadState current;
 
 	/// Works out the layout of a device from its identity (`EVIOCGID`), its kernel driver as sysfs names it, or an empty string,
@@ -133,11 +132,11 @@ public class EvdevGamepad {
 
 	/// Whether the kernel dropped events, so the state may be wrong. Call `beginResync`, read the device's keys and axes again,
 	/// and feed each as an ordinary event.
-	@inline @realtime public bool needsResync { get => self.stale; }
+	@realtime public bool needsResync { get; private set; } = false;
 
 	/// Clears `needsResync` before the current values are fed.
 	@realtime public void beginResync() {
-		self.stale = false;
+		self.needsResync = false;
 		self.dropping = false;
 	}
 
@@ -146,7 +145,7 @@ public class EvdevGamepad {
 		if (type == EVDEV_TYPE_SYNC) {
 			if (code == EVDEV_SYNC_DROPPED) {
 				self.dropping = true;
-				self.stale = true;
+				self.needsResync = true;
 			} else if (code == EVDEV_SYNC_REPORT) {
 				self.dropping = false;
 			}

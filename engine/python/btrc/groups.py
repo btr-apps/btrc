@@ -145,8 +145,8 @@ class Groups:
                                                 f"does with that to {self.send}code")
         for word, has in self.results or ():
             if other := self.group(has) - self.own:
-                raise CheckError(word, exclusive.CODE, f"{exclusive.MARK} says that only the caller has the result, and "
-                                                       f"{self.named(other)} leads to it too")
+                raise CheckError(word, exclusive.CODE, f"{exclusive.MARK} says that only the caller has the result, "
+                                                       f"and {self.named(other)} leads to it too")
         if self.handed or self.lent:
             flow = exclusive.Handover(self.checker, self)
             flow.stmts(code, {}, nodes[0].word) if isinstance(code, list) else flow.run(code)

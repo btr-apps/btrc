@@ -32,19 +32,18 @@ public class TLSPendingConnection {
 	/// Runs the handshake, which waits for the client for up to the configuration's `handshakeTimeoutMs`, and hands on the connection.
 	/// It works once: afterwards, or if it throws, there is nothing left here to close.
 	public TLSStream handshake() {
-		TCPStream? holder = self.tcp;
+		TCPStream? tcp = self.tcp;
 		self.tcp = null;
-		if (holder == null) {
+		if (tcp == null) {
 			throw StateError("the handshake of this connection has already run, or it is closed");
 		}
 		try {
-			holder.setNoDelay(true);
-			TCPStream mine = holder;
-			holder = null;
-			return TLSStream.serverOverTransport(mine, self.peerAddress, self.config);
-		} finally {
-			holder?.close();
+			tcp.setNoDelay(true);
+		} catch (IError e) {
+			tcp.close();
+			throw e;
 		}
+		return TLSStream.serverOverTransport(tcp, self.peerAddress, self.config);
 	}
 
 	/// Drops the connection if its handshake hasn't run. Safe to call more than once.

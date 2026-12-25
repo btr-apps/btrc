@@ -70,60 +70,38 @@ public struct CommandArguments {
 		return InvalidArgumentError(self.values.has(name) ? f"'{name}' must be of type {CommandParameter.schemaType(kind)}" : f"'{name}' is missing");
 	}
 
+	/// `found`, which is the value as its kind reads it, or `fallback` if none was given.
+	private T chosen<T>(string name, ParameterKind kind, T? found, T? fallback) {
+		T? value = found == null && !self.values.has(name) ? fallback : found;
+		if (value == null) {
+			throw self.wrong(name, kind);
+		}
+		return value;
+	}
+
 	public string text(string name, string? fallback = null) {
-		string? found = JSON.asString(self.values[name]);
-		if (found == null && !self.values.has(name)) {
-			found = fallback;
-		}
-		if (found == null) {
-			throw self.wrong(name, ParameterKind.Text);
-		}
-		return found;
+		return self.chosen(name, ParameterKind.Text, JSON.asString(self.values[name]), fallback);
 	}
 
 	public i64 integer(string name, i64? fallback = null) {
-		i64? found = JSON.asInt(self.values[name]);
-		if (found == null && !self.values.has(name)) {
-			found = fallback;
-		}
-		if (found == null) {
-			throw self.wrong(name, ParameterKind.Integer);
-		}
-		return found;
+		return self.chosen(name, ParameterKind.Integer, JSON.asInt(self.values[name]), fallback);
 	}
 
 	/// A finite number. A whole number is one too.
 	public f64 number(string name, f64? fallback = null) {
-		f64? found = JSON.asNumber(self.values[name]);
-		if (found == null && !self.values.has(name)) {
-			found = fallback;
-		}
-		if (found == null || !Math.isFinite(found)) {
+		f64 found = self.chosen(name, ParameterKind.Number, JSON.asNumber(self.values[name]), fallback);
+		if (!Math.isFinite(found)) {
 			throw self.wrong(name, ParameterKind.Number);
 		}
 		return found;
 	}
 
 	public bool flag(string name, bool? fallback = null) {
-		bool? found = JSON.asBool(self.values[name]);
-		if (found == null && !self.values.has(name)) {
-			found = fallback;
-		}
-		if (found == null) {
-			throw self.wrong(name, ParameterKind.Flag);
-		}
-		return found;
+		return self.chosen(name, ParameterKind.Flag, JSON.asBool(self.values[name]), fallback);
 	}
 
 	public Vector<JSONValue> list(string name, Vector<JSONValue>? fallback = null) {
-		Vector<JSONValue>? found = JSON.asArray(self.values[name]);
-		if (found == null && !self.values.has(name)) {
-			found = fallback;
-		}
-		if (found == null) {
-			throw self.wrong(name, ParameterKind.List);
-		}
-		return found;
+		return self.chosen(name, ParameterKind.List, JSON.asArray(self.values[name]), fallback);
 	}
 
 	/// A list of texts.
@@ -140,13 +118,6 @@ public struct CommandArguments {
 	}
 
 	public Map<string, JSONValue> object(string name, Map<string, JSONValue>? fallback = null) {
-		Map<string, JSONValue>? found = JSON.asObject(self.values[name]);
-		if (found == null && !self.values.has(name)) {
-			found = fallback;
-		}
-		if (found == null) {
-			throw self.wrong(name, ParameterKind.Object);
-		}
-		return found;
+		return self.chosen(name, ParameterKind.Object, JSON.asObject(self.values[name]), fallback);
 	}
 }

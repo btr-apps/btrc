@@ -1,0 +1,4 @@
+# Starts the compiler's engine for a program of tools/, and asks it.
+[package]
+name = "EngineClient"
+stdlib = ["Library.Core", "Library.Net", "Library.System"]

@@ -583,7 +583,16 @@ void discardPixel();
 /// Says that a function uses the AES instructions. It is checked where the function starts that the processor has them, and the program
 /// ends if it doesn't. So the caller asks first, and has other code for a processor without them:
 ///
-///     if (keys.hasOwnRounds) { self.xorBlocks(keys, text); } else { self.xorBits(keys, text); }
+/// ```btrc
+/// @instructions(aes) u32x4 twoRounds(u32x4 state, u32x4 key) {
+/// 	return @aesRound(@aesRound(state, key), key);
+/// }
+///
+/// void main() {
+/// 	u32x4 state = u32x4(1);
+/// 	if (@hasInstructions(aes)) { state = twoRounds(state, u32x4(2)); } else { Console.print("the slow way"); }
+/// }
+/// ```
 ///
 /// Without this annotation the instructions still work, but each is a call of its own, and on a processor that doesn't have them the
 /// program crashes.
