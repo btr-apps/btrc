@@ -1,11 +1,11 @@
-//! WebAssembly process provider honestly reporting unsupported OS subprocess spawning.
+//! Processes on the web, where a program can start none and has no number.
 
 import Library.System.ChildPipeBackend;
 import Library.System.Process;
 import Library.System.ProcessRun;
 import Library.System.Signal;
 
-/// Placeholder `@closes` child process handle on WebAssembly where OS subprocesses are unavailable.
+/// Nothing can start one.
 class PlatformChildProcess {
 	const i32 pid = 0;
 	const bool isClosed = true;
@@ -14,38 +14,39 @@ class PlatformChildProcess {
 	PlatformChildProcess() {}
 
 	i32 wait() {
-		throw PlatformError("ChildProcess.wait", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+		throw noChildren("ChildProcess.wait");
 	}
 
 	i32? tryWait() {
-		throw PlatformError("ChildProcess.tryWait", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+		throw noChildren("ChildProcess.tryWait");
 	}
 
 	void kill(Signal sig) {
-		throw PlatformError("ChildProcess.kill", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+		throw noChildren("ChildProcess.kill");
 	}
 
 	@closes @noThrow void close() {}
 }
 
-PlatformError webNoProcessIdentity(string op) {
-	return PlatformError(op, kind = ErrorKind.Unsupported, detail = "process and user IDs do not exist on WebAssembly");
+/// The error for every question who this program is.
+PlatformError noIdentity(string operation) {
+	return PlatformError(operation, kind = ErrorKind.Unsupported, detail = "process and user IDs do not exist on WebAssembly");
 }
 
 i32 platformProcessPid() {
-	throw webNoProcessIdentity("Process.pid");
+	throw noIdentity("Process.pid");
 }
 
 i32 platformProcessParentPid() {
-	throw webNoProcessIdentity("Process.parentPid");
+	throw noIdentity("Process.parentPid");
 }
 
 u32 platformProcessUid() {
-	throw webNoProcessIdentity("Process.uid");
+	throw noIdentity("Process.uid");
 }
 
 u32 platformProcessEffectiveUid() {
-	throw webNoProcessIdentity("Process.effectiveUid");
+	throw noIdentity("Process.effectiveUid");
 }
 
 string? platformFindExecutable(string name) {
@@ -53,9 +54,9 @@ string? platformFindExecutable(string name) {
 }
 
 PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
-	throw PlatformError("Process.spawn", path = program, kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+	throw noChildren("Process.spawn", program);
 }
 
 ProcessOutput platformRunProcess(ProcessRun run) {
-	throw PlatformError("Process.run", path = run.program, kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+	throw noChildren("Process.run", run.program);
 }
