@@ -24,7 +24,7 @@ public u32 readFile(WinHandle handle, MemoryRange<u8> buffer) {
 }
 
 /// Writes bytes to an open Win32 file handle, returning the byte count written.
-public u32 writeFile(WinHandle handle, MemoryRange<u8> data) {
+public u32 writeFile(WinHandle handle, const MemoryRange<u8> data) {
 	return WriteFile(handle, data);
 }
 

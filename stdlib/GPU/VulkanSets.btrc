@@ -23,15 +23,11 @@ struct VkSetTable {
 
 	/// The number of a set to write for submission `serial`. The GPU has finished with submission `finished`.
 	i64 take(VkDevice dev, VkStageLayout layout, i64 finished, i64 serial) {
-		i64 at = self.table.take(finished, serial);
-		if (at >= 0) {
-			return at;
-		}
-		self.grow(dev, layout);
-		return self.table.take(finished, serial);
+		return self.table.take(finished, serial) || self.grow(dev, layout);
 	}
 
-	private void grow(VkDevice dev, VkStageLayout layout) {
+	/// Adds the sets of one more pool and returns the number of one of them.
+	private i64 grow(VkDevice dev, VkStageLayout layout) {
 		MemoryRange<VkDescriptorPoolSize> sizes = MemoryRange.allocate<VkDescriptorPoolSize>(layout.bindings.length);
 		for (i64 i = 0; i < layout.bindings.length; i += 1) {
 			sizes[i] = VkDescriptorPoolSize(type = layout.types[layout.bindings[i]], descriptorCount = u32(VK_SETS_PER_POOL));
@@ -62,7 +58,7 @@ struct VkSetTable {
 			added.push(set);
 		}
 		self.sets.extend(added);
-		self.table.add(VK_SETS_PER_POOL);
+		return self.table.add(VK_SETS_PER_POOL);
 	}
 
 	void destroyAll(VkDevice dev) {

@@ -230,7 +230,7 @@ void requireStages(GPUPipelineFacts? facts, GPULimits limits, GPUFeatures featur
 	if (facts == null) {
 		return;
 	}
-	for (i32 stage = STAGE_FIRST; stage <= STAGE_PIXEL; stage += 1) {
+	for stage in [BindingStage.First, BindingStage.Pixel] {
 		i32 buffers = 0;
 		i32 textures = 0;
 		bool writes = false;
@@ -250,8 +250,8 @@ void requireStages(GPUPipelineFacts? facts, GPULimits limits, GPUFeatures featur
 		if (buffers > limits.maxStorageBuffersPerStage || textures > limits.maxStorageTexturesPerStage) {
 			throw InvalidArgumentError(f"one shader uses {buffers} storage buffers and {textures} storage textures, and the device allows {limits.maxStorageBuffersPerStage} and {limits.maxStorageTexturesPerStage}");
 		}
-		if (writes && facts.draws && !(stage == STAGE_PIXEL ? features.pixelStorageWrites : features.vertexStorageWrites)) {
-			throw InvalidArgumentError(f"this device's {stage == STAGE_PIXEL ? "pixel" : "vertex"} shaders can't write to storage");
+		if (writes && facts.draws && !(stage == BindingStage.Pixel ? features.pixelStorageWrites : features.vertexStorageWrites)) {
+			throw InvalidArgumentError(f"this device's {stage == BindingStage.Pixel ? "pixel" : "vertex"} shaders can't write to storage");
 		}
 	}
 }

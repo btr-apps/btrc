@@ -21,7 +21,7 @@ class PlatformHTTPTransportSession {
 		tls.verifyCertificates = config.verifyCertificates;
 		tls.verificationTimeUnix = config.verificationTimeUnix;
 		tls.certificateVerifier = config.certificateVerifier;
-		Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDER;
+		Vector<const MemoryRange<u8>>? pinned = config.pinnedRootsDER;
 		if (pinned != null) {
 			tls.trustStore = TrustStore.fromDERCertificates(pinned);
 		}
@@ -58,7 +58,7 @@ class PlatformHTTPTransportSession {
 		return tcp;
 	}
 
-	private static HTTPResponse overTCP(@closes TCPStream tcp, HTTPMethod method, MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
+	private static HTTPResponse overTCP(@closes TCPStream tcp, HTTPMethod method, const MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
 		try {
 			HTTPExchange exchange = HTTPExchange(tcp, method, config.limits(), false, deadlineNs);
 			exchange.send(wireRequest, true);
@@ -68,7 +68,7 @@ class PlatformHTTPTransportSession {
 		}
 	}
 
-	private static HTTPResponse overTLS(@closes TCPStream tcp, TLSConfig tlsConfig, string host, HTTPMethod method, MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
+	private static HTTPResponse overTLS(@closes TCPStream tcp, TLSConfig tlsConfig, string host, HTTPMethod method, const MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
 		TLSStream tls = TLSStream.clientOverTCP(tcp, tlsConfig, host);
 		try {
 			HTTPExchange exchange = HTTPExchange(tls, method, config.limits(), false, deadlineNs);

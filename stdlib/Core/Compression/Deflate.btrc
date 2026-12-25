@@ -12,7 +12,7 @@ import Library.Core.MemoryRange;
 /// Pure-btrc RFC 1951 raw Deflate compressor and decompressor.
 public class Deflate {
 	/// Decompresses a raw RFC 1951 Deflate stream with an optional output byte cap (`null` means uncapped).
-	public static (MemoryRange<u8>, i64) decompressWithConsumed(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+	public static (MemoryRange<u8>, i64) decompressWithConsumed(const MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
@@ -22,13 +22,13 @@ public class Deflate {
 	}
 
 	/// Decompresses a raw RFC 1951 Deflate stream with an optional maximum output byte limit (`null` means uncapped).
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+	public static MemoryRange<u8> decompress(const MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		var (out, _) = Deflate.decompressWithConsumed(input, maxOutputBytes);
 		return out;
 	}
 
 	/// Compresses `input` using RFC 1951 stored (uncompressed) Deflate blocks.
-	public static MemoryRange<u8> compressStored(MemoryRange<u8> input) {
+	public static MemoryRange<u8> compressStored(const MemoryRange<u8> input) {
 		ByteWriter out = ByteWriter(input.length + 16);
 		i64 n = input.length;
 		if (n == 0) {
@@ -102,13 +102,13 @@ public class Deflate {
 		}
 	}
 
-	private static i64 hash3(MemoryRange<u8> data, i64 pos) {
+	private static i64 hash3(const MemoryRange<u8> data, i64 pos) {
 		u32 h = (u32(data[pos]) << 10) ^ (u32(data[pos + 1]) << 5) ^ u32(data[pos + 2]);
 		return i64((h * 2654435761) >> 18) & 16383;
 	}
 
 	/// Compresses `input` into a raw RFC 1951 Deflate stream using LZ77 matching + fixed Huffman codes.
-	public static MemoryRange<u8> compress(MemoryRange<u8> input) {
+	public static MemoryRange<u8> compress(const MemoryRange<u8> input) {
 		i64 n = input.length;
 		if (n == 0) {
 			BitWriter bw = BitWriter(4);

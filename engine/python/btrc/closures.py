@@ -4,11 +4,13 @@ Knows no target syntax and no btrc names. Works purely through `@callable` and l
 code generation for closures and capture cells lives in closure_emit.py.
 """
 
+from collections.abc import Iterable
+
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, PARAMETER
 from .reader import qualifiers, qualify_type
-from .restrictions import covers
+from .restrictions import covers, ends_later
 from .symbol_table import CheckError, Word, shadows_callee
 from .type_names import unknown
 
@@ -59,8 +61,16 @@ def reference(checker, core: Core, fn: dict, word: Word) -> None:
         checker.bind(core, name, type, word)
     virtual = (fn.get("virtual") or fn.get("abstract")) and not fn.get("inline") and fn.get("access") != "private"
     core.closure = {"kind": core.feature.callable, "fn": fn, "forbids": frozenset(fn.get("forbids", ())),
-                    "no_box": not virtual}
+                    "direct": not virtual}
     checker.has_lambdas = checker.has_lambdas or core.feature.callable == "bound"
+
+
+def judged(language, value: Core, forbids: Iterable[str]) -> frozenset[str]:
+    """Those of some effects that a function value may have to avoid without saying so itself, because effect_graph.py
+    looks at what the function does, as it does with a closure that calls it. A method that another one can replace says
+    itself that any thread can call it, and a function which no object may end in (@endsLater) says that."""
+    every = "tag" not in value.closure["fn"] and not ends_later(language, forbids)
+    return frozenset(each for each in forbids if (value.closure["direct"] if each in language.box_effects else every))
 
 
 def check_compatible(checker, core: Core, wanted: str, value: Core) -> None:
@@ -103,8 +113,7 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
         if len(args) - 1 != len(params):
             return False
         return all(t is None or core.unbound(exp) or t == exp for (_, t, _, _), exp in zip(params, args[1:]))
-    avail = value.closure["forbids"] | (checker.language.box_effects if value.closure.get("no_box") else frozenset())
-    if not covers(avail, forbids):
+    if not covers(value.closure["forbids"] | judged(checker.language, value, forbids), forbids):
         return False
     saved = dict(value.types)
     try:
@@ -149,7 +158,7 @@ def resolve_eager(checker, value, forbids: frozenset[str] = frozenset()) -> bool
         if value.pending is None:
             checker.propagate(value)
             if value.feature.body is not None:
-                checker.expand_deferred(value)
+                checker.lowering.expand_deferred(checker, value)
             return True
     return False
 
@@ -204,8 +213,8 @@ def infer(checker, value: Core, expected_type: str) -> None:
             raise checker.unexpected(value, expected_type)
         resolve_lambda(checker, value, args[0], args[1:], forbids)
         return
-    box = checker.language.box_effects if value.closure.get("no_box") else frozenset()
-    if not covers(value.closure["forbids"] | box, forbids):
+    own = value.closure["forbids"] | judged(checker.language, value, forbids)
+    if not covers(own, forbids):
         raise checker.unexpected(value, expected_type)
     try:
         checker.bind(value, value.feature.result, base, value.word)
@@ -214,7 +223,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
     for name in value.closure["fn"].get("generics", {}):
         if name not in value.types:
             raise CheckError(value.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is")
-    value.type = qualify_type(value.closure["forbids"] | (forbids & box), value.resolve(value.feature.result)[1])
+    value.type = qualify_type(own, value.resolve(value.feature.result)[1])
     value.pending = None
 
 

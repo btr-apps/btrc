@@ -214,7 +214,7 @@ class VkEncoder {
 	}
 
 	private void setPushConstants(VkSubmitSlot slot, i64 at, u32 stageMask, i32 payloadIndex, GPUCommandBuffer cmdBuf) {
-		VkPushPlace place = slot.pushes.place(self.gpu, cmdBuf.pushPayloadAt(payloadIndex));
+		VkPushPlace place = slot.pushes.place(self.gpu, cmdBuf.pushConstantsAt(payloadIndex));
 		if (hasFirstStage(stageMask)) {
 			self.first.binds.bindPushed(at, place.memory, place.offset, place.byteLength);
 		}
@@ -438,13 +438,15 @@ class VkEncoder {
 	private i64 findSet(VkSubmitSlot slot, GPUStageBinds binds, VkStageLayout stage) {
 		VkSetTable sets = stage.sets;
 		binds.fillKey(stage.bindings, stage.dynamic, self.key);
-		i64 at = sets.table.find(self.key);
-		if (at < 0) {
-			at = sets.take(self.gpu.device, stage, slot.finishedSerial, slot.nextSerial);
-			self.writeSet(slot, sets.sets[at], binds, stage);
-			sets.table.keep(at, self.key);
-		}
+		i64 at = sets.table.find(self.key) || self.makeSet(slot, binds, stage);
 		sets.table.use(at, slot.nextSerial);
+		return at;
+	}
+
+	private i64 makeSet(VkSubmitSlot slot, GPUStageBinds binds, VkStageLayout stage) {
+		i64 at = stage.sets.take(self.gpu.device, stage, slot.finishedSerial, slot.nextSerial);
+		self.writeSet(slot, stage.sets.sets[at], binds, stage);
+		stage.sets.table.keep(at, self.key);
 		return at;
 	}
 
