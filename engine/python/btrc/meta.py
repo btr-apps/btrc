@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from .reader import LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, Reader, read
+from .reader import LENGTH, Annotation, Bare, Declaration, LanguageError, Reader, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
@@ -356,23 +356,6 @@ def read_type_meta(declaration: Declaration, made, where: str) -> None:
         if not made.generics:
             raise LanguageError(f"{where}: @derives on a type goes on a generic type")
         made.derives = parse_derives(der, where)
-
-
-def read_feature_meta(feature: Feature, where: str) -> None:
-    """Validates and stores `@derives`, `@align`, and `@mutating` metadata on a `Feature`."""
-    wraps = any(p.kind == feature.kind for p in feature.parameters)
-    if der := [a for a in feature.annotations if a.name == "derives"]:
-        if not {"TypeName", "Field"} & set(feature.declares) and not wraps:
-            raise LanguageError(f"{where}: @derives goes on a feature that declares a type or a field, or wraps one")
-        feature.derives = parse_derives(der, where)
-    if feature.annotation("align") is not None:
-        if not wraps or [p.takes for p in feature.parameters].count("Number") != 1:
-            raise LanguageError(f"{where}: @align wraps a declaration with one `Number` parameter")
-        feature.align_wrap = True
-    if feature.annotation("mutating") is not None:
-        if not wraps:
-            raise LanguageError(f"{where}: @mutating goes on a feature that wraps a member")
-        feature.mutating_wrap = True
 
 
 def register_categories(language, declared: list, op_cats: set[str], var_cats: set[str]) -> None:
