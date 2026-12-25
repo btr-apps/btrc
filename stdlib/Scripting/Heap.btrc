@@ -334,11 +334,6 @@ class ScriptHeap {
 		return self.newMap(layout, self.takeValues(count), count, items);
 	}
 
-	/// A new map that is a hash table.
-	Slot makeHash(Map<string, Slot> entries, i64 items) {
-		return self.newMap(i64(HEAP_HASHED), self.addHash(entries), 0, items);
-	}
-
 	private Slot newMap(i64 layout, i64 first, i64 room, i64 items) {
 		i64 place = self.maps.take(self.marking);
 		i32 generation = self.maps.generation(place);
@@ -557,11 +552,6 @@ class ScriptHeap {
 		self.check(cell, self.cells.generation(cell.bits));
 		self.cells.entries[cell.bits] = value;
 		self.markStored(value);
-	}
-
-	Slot cellValue(Slot cell) {
-		self.check(cell, self.cells.generation(cell.bits));
-		return self.cells.entries[cell.bits];
 	}
 
 	// Contents outside of the tables.

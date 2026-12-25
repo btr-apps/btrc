@@ -13,12 +13,6 @@ struct AskedConfirmation {
 	const string command;
 	const string arguments;
 	const i64 revision;
-
-	AskedConfirmation(string command, string arguments, i64 revision) {
-		self.command = command;
-		self.arguments = arguments;
-		self.revision = revision;
-	}
 }
 
 /// Answers the messages of an MCP client. Every command is a tool, and so are `undo` and `redo`.
