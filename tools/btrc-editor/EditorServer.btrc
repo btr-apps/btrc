@@ -313,8 +313,13 @@ class EditorServer {
 			return;
 		}
 		Document document = file.document;
-		if (kind == QuestionKind.Format && self.formatter != null) {
-			self.send(JSONRPC.result(id, self.formatted(document)));
+		if (kind == QuestionKind.Format) {
+			if (self.formatter == null) {
+				// Only the grammar comes from the engine. The document stays here.
+				engine.ask(Question(kind, document.path, document.version, id), Map<string, JSONValue>());
+			} else {
+				self.send(JSONRPC.result(id, self.formatted(document)));
+			}
 			return;
 		}
 		self.sendText(engine, file);
