@@ -557,11 +557,13 @@ void main() {
         self.prints(["failed true, wrong 0"], "Commands UI", "Commands.Command Commands.Commands UI.Services.Menu", """
 class Count { public i64 count = 0; }
 class Holder {
-	public Commands commands = Commands();
+	public Commands commands;
 	public Vector<string> chosen = [];
 	public Menu menu;
 	public Holder(i64 size) {
-		self.menu = Menu("File", [], self.commands);
+		Commands commands = Commands();
+		self.commands = commands;
+		self.menu = Menu("File", [], commands);
 		self.menu.setCommands(self.of("old", size));
 	}
 	~Holder() { self.menu.close(); }
@@ -627,11 +629,13 @@ void main() {
         self.prints(["failed true, wrong 0"], "Commands UI", "Commands.Commands UI.Services.Menu", """
 class Count { public i64 count = 0; }
 class Holder {
-	public Commands commands = Commands();
+	public Commands commands;
 	public Vector<string> chosen = [];
 	public MenuBar bar;
 	public Holder(i64 size) {
-		self.bar = MenuBar(self.commands);
+		Commands commands = Commands();
+		self.commands = commands;
+		self.bar = MenuBar(commands);
 		for (i64 index = 0; index < size; index += 1) { self.add(index); }
 		self.bar.update();
 	}
