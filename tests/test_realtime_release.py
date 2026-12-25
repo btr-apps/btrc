@@ -163,8 +163,11 @@ class RealtimeRelease(CycleCase):
         self.prints(["1 1 1 1", "1 1 1 1"], "fillAll();", *BESIDE, "fillAll();", *END, before=BEFORE)
 
     def test_realtime_code_leaves_it_to_ordinary_code(self):
-        self.prints(["called 01", "inside 01", "value 01", "inline value 01", "method value 01", "inline 11"],
-                    "Holder one = Holder(Counter());", "Made? made = one.held;", "Counter of = Counter();",
+        self.prints(["kept 00", "released 1", "called 01", "inside 01", "value 01", "inline value 01",
+                     "method value 01", "inline 11"],
+                    "Holder one = Holder(Counter());", "{", "Made? made = one.held;", "drop(one);",
+                    'if (made != null) { Console.print(f"kept {made.of.timing}"); }', "}",
+                    'Console.print(f"released {one.count.gone}");', "Counter of = Counter();",
                     "Holder a = Holder(of);", "drop(a);", 'Console.print(f"called {of.timing}");',
                     "of = Counter();", "Holder b = Holder(of);", "dropInside(b);",
                     'Console.print(f"inside {of.timing}");',

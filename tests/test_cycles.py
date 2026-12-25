@@ -178,22 +178,30 @@ class Ring {
 
     def test_a_realtime_function_marks_where_it_begins_and_ends(self):
         before = """
+class Ends { public static i64 count = 0; }
 class Node {
     public i64 val;
     public Node? next = null;
+    public i64 during = -1;
     public Node(i64 val) { self.val = val; }
+    ~Node() { Ends.count += 1; }
 }
 
 @realtime i64 touchRt(Node a, bool early) {
     Node alias = a;
+    alias.next = null;
+    a.during = Ends.count;
     if (early) {
         return alias.val + 1;
     }
     return alias.val + 2;
 }
 """
-        workspace = self.prints(["11", "12"], "var n = Node(10);", "Console.print(touchRt(n, true));",
-                                "Console.print(touchRt(n, false));", before=before)
+        workspace = self.prints(["11 0 1", "12 1 2"], "var n = Node(10);",
+                                "n.next = Node(1);", "i64 first = touchRt(n, true);",
+                                'Console.print(f"{first} {n.during} {Ends.count}");',
+                                "n.next = Node(2);", "i64 second = touchRt(n, false);",
+                                'Console.print(f"{second} {n.during} {Ends.count}");', before=before)
         c_code = workspace.c("Gallery.Program", instances=False)
         self.assertIn("btrc__rt_enter__();", c_code)
         self.assertIn("btrc__rt_leave__();", c_code)
