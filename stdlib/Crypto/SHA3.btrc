@@ -1,0 +1,378 @@
+//! SHA3: NIST FIPS 202 SHA3-256, SHA3-512, SHAKE128, and SHAKE256 over a constant-time Keccak-f[1600] sponge.
+
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Crypto.Digest;
+
+const i64 KECCAK_ROUNDS = 24;
+const i64 KECCAK_LANES = 25;
+const u8 SHA3_DOMAIN = 0x06;
+const u8 SHAKE_DOMAIN = 0x1F;
+const i64 SHA3_256_RATE = 136;
+const i64 SHA3_512_RATE = 72;
+const i64 SHAKE128_RATE = 168;
+const i64 SHAKE256_RATE = 136;
+
+/// Keccak-f[1600] iota round constants (FIPS 202 §3.2.5).
+const u64[24] KECCAK_RC = [
+	0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+	0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+	0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+	0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+	0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+	0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+];
+
+/// Destination lanes along the 24-lane pi permutation cycle starting from lane (1, 0).
+const u8[24] KECCAK_PI = [
+	10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4,
+	15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
+];
+
+/// Left-rotation counts for each step of the pi cycle (FIPS 202 §3.2.2).
+const u32[24] KECCAK_RHO = [
+	1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14,
+	27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44,
+];
+
+/// Constant-time Keccak-f[1600] sponge with zero-allocation `reset()` and state wiping on destruction.
+class KeccakSponge {
+	private u64[25] state = [0; 25];
+	const i64 rate;
+	const u8 domain;
+	private i64 pos = 0;
+	private bool squeezing = false;
+
+	KeccakSponge(i64 rate, u8 domain) {
+		self.rate = rate;
+		self.domain = domain;
+	}
+
+	~KeccakSponge() {
+		@wipe(self.state);
+	}
+
+	@realtime void reset() {
+		@wipe(self.state);
+		self.pos = 0;
+		self.squeezing = false;
+	}
+
+	@dataIndependentTiming private void permute() {
+		for (i64 round = 0; round < KECCAK_ROUNDS; round += 1) {
+			// Theta
+			u64 c0 = self.state[0] ^ self.state[5] ^ self.state[10] ^ self.state[15] ^ self.state[20];
+			u64 c1 = self.state[1] ^ self.state[6] ^ self.state[11] ^ self.state[16] ^ self.state[21];
+			u64 c2 = self.state[2] ^ self.state[7] ^ self.state[12] ^ self.state[17] ^ self.state[22];
+			u64 c3 = self.state[3] ^ self.state[8] ^ self.state[13] ^ self.state[18] ^ self.state[23];
+			u64 c4 = self.state[4] ^ self.state[9] ^ self.state[14] ^ self.state[19] ^ self.state[24];
+			u64 d0 = c4 ^ ((c1 << 1) | (c1 >> 63));
+			u64 d1 = c0 ^ ((c2 << 1) | (c2 >> 63));
+			u64 d2 = c1 ^ ((c3 << 1) | (c3 >> 63));
+			u64 d3 = c2 ^ ((c4 << 1) | (c4 >> 63));
+			u64 d4 = c3 ^ ((c0 << 1) | (c0 >> 63));
+			for (i64 y = 0; y < KECCAK_LANES; y += 5) {
+				self.state[y] ^= d0;
+				self.state[y + 1] ^= d1;
+				self.state[y + 2] ^= d2;
+				self.state[y + 3] ^= d3;
+				self.state[y + 4] ^= d4;
+			}
+			// Rho + Pi
+			u64 cur = self.state[1];
+			for (i64 i = 0; i < 24; i += 1) {
+				i64 dst = i64(KECCAK_PI[i]);
+				u64 saved = self.state[dst];
+				u32 r = KECCAK_RHO[i];
+				self.state[dst] = (cur << r) | (cur >> (64 - r));
+				cur = saved;
+			}
+			// Chi
+			for (i64 y = 0; y < KECCAK_LANES; y += 5) {
+				u64 t0 = self.state[y];
+				u64 t1 = self.state[y + 1];
+				u64 t2 = self.state[y + 2];
+				u64 t3 = self.state[y + 3];
+				u64 t4 = self.state[y + 4];
+				self.state[y] = t0 ^ (~t1 & t2);
+				self.state[y + 1] = t1 ^ (~t2 & t3);
+				self.state[y + 2] = t2 ^ (~t3 & t4);
+				self.state[y + 3] = t3 ^ (~t4 & t0);
+				self.state[y + 4] = t4 ^ (~t0 & t1);
+			}
+			// Iota
+			self.state[0] ^= KECCAK_RC[round];
+		}
+	}
+
+	@dataIndependentTiming void absorb(const MemoryRange<u8> data) {
+		if (self.squeezing) {
+			throw StateError("cannot absorb into Keccak sponge after squeezing; call reset() first");
+		}
+		i64 off = 0;
+		i64 rate = self.rate;
+		i64 rateWords = rate >> 3;
+		while (off < data.length && self.pos > 0) {
+			self.state[self.pos >> 3] ^= u64(data[off]) << u32((self.pos & 7) * 8);
+			self.pos += 1;
+			off += 1;
+			if (self.pos == rate) {
+				self.permute();
+				self.pos = 0;
+			}
+		}
+		while (data.length - off >= rate) {
+			for (i64 w = 0; w < rateWords; w += 1) {
+				self.state[w] ^= Bytes.readU64LE(data, off + w * 8);
+			}
+			self.permute();
+			off += rate;
+		}
+		while (off < data.length) {
+			self.state[self.pos >> 3] ^= u64(data[off]) << u32((self.pos & 7) * 8);
+			self.pos += 1;
+			off += 1;
+		}
+	}
+
+	@dataIndependentTiming private void pad() {
+		self.state[self.pos >> 3] ^= u64(self.domain) << u32((self.pos & 7) * 8);
+		i64 last = self.rate - 1;
+		self.state[last >> 3] ^= u64(0x80) << u32((last & 7) * 8);
+		self.permute();
+		self.pos = 0;
+		self.squeezing = true;
+	}
+
+	@dataIndependentTiming void squeezeInto(MemoryRange<u8> out) {
+		if (!self.squeezing) {
+			self.pad();
+		}
+		i64 off = 0;
+		i64 rate = self.rate;
+		while (off < out.length) {
+			if (self.pos == rate) {
+				self.permute();
+				self.pos = 0;
+			}
+			if ((self.pos & 7) == 0 && out.length - off >= 8 && rate - self.pos >= 8) {
+				Bytes.writeU64LE(out, off, self.state[self.pos >> 3]);
+				self.pos += 8;
+				off += 8;
+			} else {
+				out[off] = u8((self.state[self.pos >> 3] >> u32((self.pos & 7) * 8)) & 0xFF);
+				self.pos += 1;
+				off += 1;
+			}
+		}
+	}
+}
+
+/// Streaming FIPS 202 SHA3-256 hasher with zero-allocation `reset()`.
+public class SHA3_256 implements IDigest {
+	private KeccakSponge sponge = KeccakSponge(SHA3_256_RATE, SHA3_DOMAIN);
+
+	public SHA3_256() {}
+
+	@realtime public void reset() {
+		self.sponge.reset();
+	}
+
+	@inline @realtime @range(min = 1) public i64 digestSize { get => 32; }
+
+	@inline @realtime @range(min = 1) public i64 blockSize { get => SHA3_256_RATE; }
+
+	public void update(const MemoryRange<u8> data) {
+		self.sponge.absorb(data);
+	}
+
+	public void updateString(string text) {
+		self.sponge.absorb(text.toBytes());
+	}
+
+	public void finishInto(MemoryRange<u8> out) {
+		if (out.length < 32) {
+			throw InvalidArgumentError("SHA3-256 output buffer must be at least 32 bytes");
+		}
+		self.sponge.squeezeInto(out.sliceTo(32));
+		self.sponge.reset();
+	}
+
+	public MemoryRange<u8> finish() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(32);
+		self.finishInto(out);
+		return out;
+	}
+
+	/// Computes the 32-byte SHA3-256 digest of `data` in one shot.
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data) {
+		SHA3_256 hasher = SHA3_256();
+		hasher.update(data);
+		return hasher.finish();
+	}
+
+	/// Computes the 32-byte SHA3-256 digest of the UTF-8 bytes of `text`.
+	public static MemoryRange<u8> hashString(string text) {
+		return SHA3_256.hash(text.toBytes());
+	}
+
+	/// Computes the lowercase 64-character hex SHA3-256 digest of `data`.
+	public static string hashHex(const MemoryRange<u8> data) {
+		return Hex.encode(SHA3_256.hash(data));
+	}
+
+	/// Computes the lowercase 64-character hex SHA3-256 digest of `text`.
+	public static string hashStringHex(string text) {
+		return Hex.encode(SHA3_256.hashString(text));
+	}
+}
+
+/// Streaming FIPS 202 SHA3-512 hasher with zero-allocation `reset()`.
+public class SHA3_512 implements IDigest {
+	private KeccakSponge sponge = KeccakSponge(SHA3_512_RATE, SHA3_DOMAIN);
+
+	public SHA3_512() {}
+
+	@realtime public void reset() {
+		self.sponge.reset();
+	}
+
+	@inline @realtime @range(min = 1) public i64 digestSize { get => 64; }
+
+	@inline @realtime @range(min = 1) public i64 blockSize { get => SHA3_512_RATE; }
+
+	public void update(const MemoryRange<u8> data) {
+		self.sponge.absorb(data);
+	}
+
+	public void updateString(string text) {
+		self.sponge.absorb(text.toBytes());
+	}
+
+	public void finishInto(MemoryRange<u8> out) {
+		if (out.length < 64) {
+			throw InvalidArgumentError("SHA3-512 output buffer must be at least 64 bytes");
+		}
+		self.sponge.squeezeInto(out.sliceTo(64));
+		self.sponge.reset();
+	}
+
+	public MemoryRange<u8> finish() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(64);
+		self.finishInto(out);
+		return out;
+	}
+
+	/// Computes the 64-byte SHA3-512 digest of `data` in one shot.
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data) {
+		SHA3_512 hasher = SHA3_512();
+		hasher.update(data);
+		return hasher.finish();
+	}
+
+	/// Computes the 64-byte SHA3-512 digest of the UTF-8 bytes of `text`.
+	public static MemoryRange<u8> hashString(string text) {
+		return SHA3_512.hash(text.toBytes());
+	}
+
+	/// Computes the lowercase 128-character hex SHA3-512 digest of `data`.
+	public static string hashHex(const MemoryRange<u8> data) {
+		return Hex.encode(SHA3_512.hash(data));
+	}
+
+	/// Computes the lowercase 128-character hex SHA3-512 digest of `text`.
+	public static string hashStringHex(string text) {
+		return Hex.encode(SHA3_512.hashString(text));
+	}
+}
+
+/// Streaming FIPS 202 SHAKE128 extendable-output function (XOF).
+public class SHAKE128 {
+	private KeccakSponge sponge = KeccakSponge(SHAKE128_RATE, SHAKE_DOMAIN);
+
+	public SHAKE128() {}
+
+	@realtime public void reset() {
+		self.sponge.reset();
+	}
+
+	public void update(const MemoryRange<u8> data) {
+		self.sponge.absorb(data);
+	}
+
+	public void updateString(string text) {
+		self.sponge.absorb(text.toBytes());
+	}
+
+	/// Squeezes `out.length` output bytes into `out`. Can be called repeatedly for streaming extraction.
+	public void squeezeInto(MemoryRange<u8> out) {
+		self.sponge.squeezeInto(out);
+	}
+
+	/// Squeezes and returns `length` output bytes.
+	public MemoryRange<u8> squeeze(i64 length) {
+		if (length < 0) {
+			throw InvalidArgumentError("SHAKE128 output length must be non-negative");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
+		self.squeezeInto(out);
+		return out;
+	}
+
+	/// Computes `length` bytes of SHAKE128 over `data` in one shot.
+	public static MemoryRange<u8> xof(const MemoryRange<u8> data, i64 length) {
+		SHAKE128 x = SHAKE128();
+		x.update(data);
+		return x.squeeze(length);
+	}
+
+	/// Computes `length` bytes of SHAKE128 over the UTF-8 bytes of `text`.
+	public static MemoryRange<u8> xofString(string text, i64 length) {
+		return SHAKE128.xof(text.toBytes(), length);
+	}
+}
+
+/// Streaming FIPS 202 SHAKE256 extendable-output function (XOF).
+public class SHAKE256 {
+	private KeccakSponge sponge = KeccakSponge(SHAKE256_RATE, SHAKE_DOMAIN);
+
+	public SHAKE256() {}
+
+	@realtime public void reset() {
+		self.sponge.reset();
+	}
+
+	public void update(const MemoryRange<u8> data) {
+		self.sponge.absorb(data);
+	}
+
+	public void updateString(string text) {
+		self.sponge.absorb(text.toBytes());
+	}
+
+	/// Squeezes `out.length` output bytes into `out`. Can be called repeatedly for streaming extraction.
+	public void squeezeInto(MemoryRange<u8> out) {
+		self.sponge.squeezeInto(out);
+	}
+
+	/// Squeezes and returns `length` output bytes.
+	public MemoryRange<u8> squeeze(i64 length) {
+		if (length < 0) {
+			throw InvalidArgumentError("SHAKE256 output length must be non-negative");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
+		self.squeezeInto(out);
+		return out;
+	}
+
+	/// Computes `length` bytes of SHAKE256 over `data` in one shot.
+	public static MemoryRange<u8> xof(const MemoryRange<u8> data, i64 length) {
+		SHAKE256 x = SHAKE256();
+		x.update(data);
+		return x.squeeze(length);
+	}
+
+	/// Computes `length` bytes of SHAKE256 over the UTF-8 bytes of `text`.
+	public static MemoryRange<u8> xofString(string text, i64 length) {
+		return SHAKE256.xof(text.toBytes(), length);
+	}
+}

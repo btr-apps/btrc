@@ -269,8 +269,9 @@ class TLSWireCodec {
 		return id;
 	}
 
-	private static void requireShareLength(TLSNamedGroup group, const MemoryRange<u8> share) {
-		if (share.length != tlsNamedGroupPublicKeyBytes(group)) {
+	private static void requireShareLength(TLSNamedGroup group, const MemoryRange<u8> share, bool isServerShare = false) {
+		i64 expected = isServerShare ? tlsNamedGroupServerShareBytes(group) : tlsNamedGroupPublicKeyBytes(group);
+		if (share.length != expected) {
 			throw TLSError("a key_share whose public key has the wrong length for its group", TLSAlertDescription.IllegalParameter);
 		}
 	}
@@ -328,7 +329,7 @@ class TLSWireCodec {
 				hello.selectedGroup = group;
 				if (!isRetry) {
 					const MemoryRange<u8> share = content.readBlock(2);
-					TLSWireCodec.requireShareLength(group, share);
+					TLSWireCodec.requireShareLength(group, share, true);
 					hello.peerKeyShare = share;
 				}
 				content.expectEnd();
