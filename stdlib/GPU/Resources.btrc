@@ -22,13 +22,7 @@ const i32 STAGE_PIXEL = 1;
 struct GpuBufferFacts {
 	i64 byteLength;
 	u32 usage;
-	GpuResourceState state;
-
-	@inline @noThrow GpuBufferFacts(i64 byteLength, u32 usage) {
-		self.byteLength = byteLength;
-		self.usage = usage;
-		self.state = GpuResourceState.Undefined;
-	}
+	GpuResourceState state = GpuResourceState.Undefined;
 }
 
 struct GpuTextureFacts {
@@ -41,7 +35,7 @@ struct GpuTextureFacts {
 	u32 usage;
 	GpuTextureDimension dimension;
 	GpuFormat format;
-	GpuResourceState state;
+	GpuResourceState state = GpuResourceState.Undefined;
 	/// Whether a swapchain shows it. Such a texture can only be used between acquiring and presenting its frame.
 	bool presentable = false;
 	bool acquired = false;
@@ -58,7 +52,6 @@ struct GpuTextureFacts {
 		self.usage = desc.usage;
 		self.dimension = desc.dimension;
 		self.format = desc.format;
-		self.state = GpuResourceState.Undefined;
 	}
 
 	/// The array layers of one mip level, or the slices of a 3D texture there.
@@ -74,37 +67,21 @@ struct GpuBindingNeed {
 	ShaderBindingKind kind;
 	bool readOnly;
 	/// The bytes that the shader declares, or 0 if it doesn't say.
-	i64 byteSize;
+	i64 byteSize = 0;
 	/// The size of the kernel parameter that the slot stands for, or 0 where a slot isn't a parameter. A bound buffer
 	/// passes its address there, and push constants pass their bytes.
 	i64 parameterBytes = 0;
 	/// What a texture has to be, or null if nobody knows.
 	ShaderTextureShape? texture = null;
-
-	@inline @noThrow GpuBindingNeed(i32 stage, i32 slot, ShaderBindingKind kind, bool readOnly, i64 byteSize) {
-		self.stage = stage;
-		self.slot = slot;
-		self.kind = kind;
-		self.readOnly = readOnly;
-		self.byteSize = byteSize;
-	}
 }
 
 /// A vertex buffer slot that a pipeline fetches from: `last * stride + reach` bytes for element `last`.
 struct GpuVertexNeed {
 	i32 slot;
-	i32 stepRate;
-	bool perInstance;
 	i64 stride;
-	i64 reach;
-
-	@inline @noThrow GpuVertexNeed(i32 slot, i64 stride, bool perInstance, i32 stepRate) {
-		self.slot = slot;
-		self.stride = stride;
-		self.perInstance = perInstance;
-		self.stepRate = stepRate;
-		self.reach = 0;
-	}
+	bool perInstance;
+	i32 stepRate;
+	i64 reach = 0;
 
 	/// How many elements lie in `bytes`. A stride of 0 repeats the first one.
 	i64 elementsIn(i64 bytes) {
@@ -117,9 +94,9 @@ struct GpuVertexNeed {
 
 /// What a pipeline needs from the commands before a draw or a dispatch.
 class GpuPipelineFacts {
-	Vector<GpuBindingNeed> needs;
-	Vector<GpuVertexNeed> vertexNeeds;
-	Vector<GpuFormat> colorFormats;
+	Vector<GpuBindingNeed> needs = [];
+	Vector<GpuVertexNeed> vertexNeeds = [];
+	Vector<GpuFormat> colorFormats = [];
 	GpuFormat? depthFormat = null;
 	i32 sampleCount = 1;
 	/// Whether this is a render pipeline, and not a compute one.
@@ -132,11 +109,7 @@ class GpuPipelineFacts {
 	/// The entry name of a shader that the device doesn't have yet.
 	string? missingShader = null;
 
-	GpuPipelineFacts() {
-		self.needs = Vector<GpuBindingNeed>();
-		self.vertexNeeds = Vector<GpuVertexNeed>();
-		self.colorFormats = Vector<GpuFormat>();
-	}
+	GpuPipelineFacts() {}
 
 	/// `desc` has passed `requirePipeline`.
 	static GpuPipelineFacts ofRender(RenderPipelineDesc desc) {
@@ -178,9 +151,7 @@ class GpuPipelineFacts {
 		}
 		for b in shader.bindings {
 			if (self.declared(stage, b.slot, bindingSpace(b.kind)) == null) {
-				GpuBindingNeed need = GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize);
-				need.texture = b.texture;
-				self.needs.push(need);
+				self.needs.push(GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize, texture = b.texture));
 			}
 		}
 	}
@@ -242,34 +213,22 @@ const i32 SPACE_SAMPLER = 2;
 /// reads and changes one.
 public class GpuResourceTable {
 	/// A backend clears what its device lacks.
-	GpuFeatures features;
+	GpuFeatures features = GpuFeatures();
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	HandleAllocator<GpuBuffer> bufferIds;
-	HandleAllocator<GpuTexture> textureIds;
-	HandleAllocator<GpuSampler> samplerIds;
-	HandleAllocator<GpuRenderPipeline> renderIds;
-	HandleAllocator<GpuComputePipeline> computeIds;
-	Vector<GpuBufferFacts> buffers;
-	Vector<GpuTextureFacts> textures;
-	Vector<GpuPipelineFacts?> renderPipelines;
-	Vector<GpuPipelineFacts?> computePipelines;
+	HandleAllocator<GpuBuffer> bufferIds = HandleAllocator<GpuBuffer>();
+	HandleAllocator<GpuTexture> textureIds = HandleAllocator<GpuTexture>();
+	HandleAllocator<GpuSampler> samplerIds = HandleAllocator<GpuSampler>();
+	HandleAllocator<GpuRenderPipeline> renderIds = HandleAllocator<GpuRenderPipeline>();
+	HandleAllocator<GpuComputePipeline> computeIds = HandleAllocator<GpuComputePipeline>();
+	Vector<GpuBufferFacts> buffers = [];
+	Vector<GpuTextureFacts> textures = [];
+	Vector<GpuPipelineFacts?> renderPipelines = [];
+	Vector<GpuPipelineFacts?> computePipelines = [];
 	// Of the command buffer that was checked last.
-	GpuPassUses uses;
+	GpuPassUses uses = GpuPassUses();
 
-	GpuResourceTable() {
-		self.features = GpuFeatures();
-		self.bufferIds = HandleAllocator<GpuBuffer>();
-		self.textureIds = HandleAllocator<GpuTexture>();
-		self.samplerIds = HandleAllocator<GpuSampler>();
-		self.renderIds = HandleAllocator<GpuRenderPipeline>();
-		self.computeIds = HandleAllocator<GpuComputePipeline>();
-		self.buffers = Vector<GpuBufferFacts>();
-		self.textures = Vector<GpuTextureFacts>();
-		self.renderPipelines = Vector<GpuPipelineFacts?>();
-		self.computePipelines = Vector<GpuPipelineFacts?>();
-		self.uses = GpuPassUses();
-	}
+	GpuResourceTable() {}
 
 	Handle<GpuBuffer> addBuffer(i64 byteLength, u32 usage) {
 		Handle<GpuBuffer> id = self.bufferIds.allocate();
@@ -365,7 +324,7 @@ public class GpuResourceTable {
 	}
 
 	/// The buffer `id`. An error calls it `what`, with the number of its binding if it has one.
-	GpuBufferFacts bufferFacts(Handle<GpuBuffer> id, string what, i32 binding = -1) {
+	GpuBufferFacts bufferFacts(Handle<GpuBuffer> id, string what, i32? binding = null) {
 		i64 slot = self.bufferIds.slotOf(id);
 		if (slot < 0) {
 			throw refused(self.bufferIds, id, named(what, binding));
@@ -373,7 +332,7 @@ public class GpuResourceTable {
 		return self.buffers[slot];
 	}
 
-	GpuTextureFacts textureFacts(Handle<GpuTexture> id, string what, i32 binding = -1) {
+	GpuTextureFacts textureFacts(Handle<GpuTexture> id, string what, i32? binding = null) {
 		i64 slot = self.textureIds.slotOf(id);
 		if (slot < 0) {
 			throw refused(self.textureIds, id, named(what, binding));
@@ -395,7 +354,7 @@ public class GpuResourceTable {
 	}
 
 	/// The texture `id`, which has to have been made with `usage`.
-	GpuTextureFacts usedTexture(Handle<GpuTexture> id, string what, u32 usage, string usageName, i32 binding = -1) {
+	GpuTextureFacts usedTexture(Handle<GpuTexture> id, string what, u32 usage, string usageName, i32? binding = null) {
 		GpuTextureFacts facts = self.textureFacts(id, what, binding);
 		if ((facts.usage & usage) == 0) {
 			throw InvalidArgumentError(f"{named(what, binding)} was made without TEXTURE_USAGE_{usageName}");
@@ -435,6 +394,6 @@ void putAt<T>(Vector<T> list, i64 slot, T value) {
 }
 
 /// `what`, with the number of its binding if it has one.
-string named(string what, i32 binding) {
-	return binding < 0 ? what : f"{what} {binding}";
+string named(string what, i32? binding) {
+	return binding == null ? what : f"{what} {binding}";
 }

@@ -1,0 +1,31 @@
+//! The environment, machine name and page size on POSIX systems.
+
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
+import Library.System.HostVariables;
+import Library.System.RawPosix;
+
+string? lookupHostEnv(string name) {
+	return getEnv(name);
+}
+
+void setHostEnv(string name, string value) {
+	setEnv(name, value);
+}
+
+void unsetHostEnv(string name) {
+	unsetEnv(name);
+}
+
+/// The variables as they are now, as `NAME=value`.
+Vector<string> readHostEnvironment() {
+	return hostVariables();
+}
+
+string hostMachineName() {
+	return hostName();
+}
+
+i64 hostPageSize() {
+	return sysconf(i32(SC_PAGESIZE()));
+}
