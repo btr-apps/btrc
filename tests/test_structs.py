@@ -504,6 +504,7 @@ void main() {
                 ("align_class", "@align(16)\nclass C {}\nvoid main() {}\n", "E0122"),
                 ("same_ref", "struct S { i64 x; }\nvoid main() { S a = S(1); S b = S(1); bool z = (a === b); }\n", "E0106"),
                 ("super_ctor", "struct S { i64 x; S() { super(); self.x = 1; } }\nvoid main() {}\n", "E0103"),
+                ("too_few", "struct S { i64 x; i64 y; }\nvoid main() { S s = S(1); }\n", "E0103: 'S.S' takes 2 arguments, not 1"),
             ):
                 with self.subTest(misuse=tag):
                     _check_error(tmp, f"Bad_{tag}", {"Main.btrc": src}, code)

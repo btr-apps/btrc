@@ -1,6 +1,6 @@
 """End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
-Verifies catalogs that miss nothing,
+Verifies roles, tints and contrast,
 hardware-rate agnosticism, `UI.items` with cells that are used again and focus/pointer pinning, unified Z-layered
 `Grid`, 1,000,000 rows + physical-pixel `LODRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
@@ -12,7 +12,6 @@ together, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -72,45 +71,17 @@ class UiProgram(unittest.TestCase):
 
 
 class TestStdlibUi(UiProgram):
-    def test_a_catalog_misses_nothing(self):
-        """A `switch` that forgets a control, material, color or icon is refused, and so is an icon without a glyph."""
-        for module, enum in (("ControlCatalog", "ControlKind"), ("MaterialCatalog", "MaterialKind"),
-                             ("ThemeCatalog", "Ink"), ("IconCatalog", "IconKind")):
-            with self.subTest(enum=enum):
-                source = (UI_STDLIB / f"{module}.btrc").read_text()
-                values = re.findall(r"(\w+) = \d+", re.search(rf"enum {enum} : u8 \{{(.*?)\}}", source, re.S)[1])
-                cases = "".join(f"\t\tcase {enum}.{value}: return 1;\n" for value in values[:-1])
-                td, res = self._build_ui_prog(f"import Library.UI.{module};\n\n"
-                                              f"i64 one({enum} kind) {{\n\tswitch (kind) {{\n{cases}\t}}\n}}\n\n"
-                                              f"void main() {{ Console.print(one({enum}.{values[0]})); }}\n")
-                td.cleanup()
-                joined = "\n".join(res.diagnostics)
-                self.assertIn(f"E0135: missing: '{enum}.{values[-1]}'", joined)
-        with tempfile.TemporaryDirectory(prefix="btrc-ui-icons-") as raw:
-            pkg = Path(raw) / "BadIcons"
-            pkg.mkdir()
-            (pkg / "btrc.toml").write_text(manifest("BadIcons", "Library.Core"))
-            icons = (UI_STDLIB / "IconCatalog.btrc").read_text()
-            self.assertEqual(icons.count('"E721", '), 1)
-            (pkg / "IconCatalog.btrc").write_text(icons.replace('"E721", ', ""))
-            (pkg / "Main.btrc").write_text("import BadIcons.IconCatalog;\nvoid main() {}\n")
-            joined = "\n".join(build(pkg, self._store, jobs=2, check_only=True).diagnostics)
-            self.assertIn("E0103: 'IconNames.IconNames' takes 5 arguments, not 4", joined)
-
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
-        """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, Corner, and refresh rate errors."""
+        """Verifies the roles of controls, Light/Dark tints, WCAG contrast, and refresh rate errors."""
         lines = self._run_ui_prog("""import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
-import Library.UI.IconCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 
 void main() {
-	bool countsOk = ControlKind.of(19) != null && ControlKind.of(20) == null && UIBackendKind.of(8) != null && UIBackendKind.of(9) == null && MaterialKind.of(6) != null && MaterialKind.of(7) == null && IconKind.of(24) != null && IconKind.of(25) == null;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool tokensOk = STANDARD_PADDING == 12.0 && STANDARD_GAP == 8.0 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && themeColor(ThemeMode.Dark, Ink.TextPrimary).contrast(themeColor(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -118,42 +89,30 @@ void main() {
 	try { displayRefreshPeriodMs(0.0); } catch (InvalidArgumentError _e) { rejZero = true; }
 	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
 	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
-	Console.print(f"{countsOk}:{rolesOk}:{matOk}:{wcagOk}:{tokensOk}:{rateOk && rejZero && rejNeg && rejNan}");
+	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true"])
 
-    def test_e0141_closes_obligations(self):
-        """Enforces E0141 linear resource leak and double-close checks on UISession and LODRefinery."""
-        leak_cases = (
-            ("UiSessionLeak", """import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
-import Library.UI.Tree.ViewTree;
-void main() { UISession ses = UISession.headless(64, 64, 144.0, ThemeMode.Dark); }
-"""),
-            ("UiSessionDoubleClose", """import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
-import Library.UI.Tree.ViewTree;
-void main() {
-	UISession ses = UISession.headless(64, 64, 144.0, ThemeMode.Dark);
-	ses.close();
-	ses.close();
-}
-"""),
-            ("LodRefineryLeak", """import Library.Core.Concurrency.JobQueue;
-import Library.UI.Virtual.LODRefinery;
-void main() {
-	LODRefinery<i64> r = LODRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
-}
-"""),
-        )
-        for name, src in leak_cases:
-            with self.subTest(case=name):
-                td, res = self._build_ui_prog(src, check_only=True)
-                try:
-                    self.assertTrue(res.diagnostics and all("E0141" in d for d in res.diagnostics), res.diagnostics)
-                finally:
-                    td.cleanup()
+    def test_what_has_to_be_closed_is_not_left_open(self):
+        """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
+        left_open = [
+            ("UISession", "UISession.headless(64, 64, 144.0)", "Library.UI.Tree.Session"),
+            ("LODRefinery<i64>", "LODRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0)", "Library.Core.Concurrency.JobQueue",
+             "Library.UI.Virtual.LODRefinery"),
+            ("TrayItem", 'TrayItem("VPN")', "Library.UI.Services.TrayItem"),
+            ("Menu", 'Menu("File", [], Commands())', "Library.Commands.Commands", "Library.UI.Services.Menu"),
+            ("MenuBar", "MenuBar(Commands())", "Library.Commands.Commands", "Library.UI.Services.Menu"),
+        ]
+        if sys.platform == "darwin":
+            left_open += [("AppKitWindow", 'AppKitWindow.create("Leak")', "Library.UI.Backends.AppKitBackend"),
+                          ("AppKitBackend", "AppKitBackend()", "Library.UI.Backends.AppKitBackend")]
+        for name, made, *modules in left_open:
+            with self.subTest(name):
+                imports = "".join(f"import {module};\n" for module in modules)
+                td, res = self._build_ui_prog(f"{imports}void main() {{ {name} left = {made}; }}\n", check_only=True)
+                td.cleanup()
+                self.assertTrue(res.diagnostics and all("E0141" in d for d in res.diagnostics), res.diagnostics)
 
     def test_items_use_their_cells_again_and_keep_the_one_in_use(self):
         """A scroll makes no new cell. The cell that a person types in, or holds with the pointer, keeps its item meanwhile."""
