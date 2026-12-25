@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -691,6 +692,8 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("oid", '@extends(c) @reader(c)\nconvention ev;\n@syntax("id)(void") syntax objc_id;\n'),
                 ("lf", '@extends(c) @reader(c)\nconvention ev;\n'
                        '@map(kind = "link_flags", prefix = "", flags = "-B,/tmp/evil,-fuse-ld=/tmp/ld,evil.c,-MF,/tmp/p")\nrule r_lf;\n'),
+                ("kind", '@extends(c) @reader(c)\nconvention ev;\n'
+                         '@map(kind = "link_flag", prefix = "", flags = "-lm")\nrule r_kind;\n'),
                 ("sp_boom", '@extends(c) @reader(c)\nconvention ev;\n'
                             '@map(kind = "sdk_path", root = "abs", pattern = "{boom}")\nrule r_sp;\n'),
                 ("sp_etc", '@extends(c) @reader(c)\nconvention ev;\n'
@@ -777,9 +780,10 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             from btrc import bind_eval
             t0 = _time.monotonic()
             self.assertIsNone(conventions.C_ABI_RE.match("a" + "*" * 40 + "!"))
-            self.assertIsNone(conventions.SDK_PAT_RE.match("a" * 40 + "{"))
+            of_type, of_number = surf_l.part("handleFields", "cType"), surf_l.part("statusFields", "fail")
+            self.assertIsNone(re.fullmatch(of_type, "a" + "*" * 40 + "!", re.ASCII))
             self.assertLess(_time.monotonic() - t0, 0.05)
-            self.assertIsNone(conventions.DEC_INT_RE.match("-1\u0662"))
+            self.assertIsNone(re.fullmatch(of_number, "-1\u0662", re.ASCII))
             self.assertIsNone(bind_eval.parse_const_int("-1\u0662"))
             self.assertIsNone(bind_eval.eval_int("1\u0662 + 0\u0667", {}))
             r_ud = bind_c.CReader(convs_l["c"], type_ranges=tr_l)

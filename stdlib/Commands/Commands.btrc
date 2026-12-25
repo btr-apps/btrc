@@ -8,6 +8,7 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
 
 const i64 UNDO_LIMIT = 512;
@@ -23,14 +24,31 @@ public class ConfirmationError extends Error {
 	}
 }
 
-/// A command and the function that does it.
+/// A command, the function that does it, and those that tell what a menu shows of it.
 struct RegisteredCommand {
 	const Command command;
 	const Function<JSONValue(CommandArguments)> handler;
+	/// Whether it can run now. It always can without this function.
+	const Function<bool()>? isEnabled;
+	/// The value that it sets, if it sets one.
+	const Function<JSONValue()>? value;
 
-	RegisteredCommand(Command command, Function<JSONValue(CommandArguments)> handler) {
+	RegisteredCommand(Command command, Function<JSONValue(CommandArguments)> handler, Function<bool()>? isEnabled, Function<JSONValue()>? value) {
 		self.command = command;
 		self.handler = handler;
+		self.isEnabled = isEnabled;
+		self.value = value;
+	}
+
+	bool canRun() {
+		Function<bool()>? isEnabled = self.isEnabled;
+		return isEnabled == null || isEnabled();
+	}
+
+	/// Whether the value that it sets is on. Null if that is another kind of value, or none.
+	bool? isOn() {
+		Function<JSONValue()>? value = self.value;
+		return value != null ? JSON.asBool(value()) : null;
 	}
 }
 
@@ -45,8 +63,8 @@ struct LoggedCommand {
 	}
 }
 
-/// Every command of a program. A menu, a button, a shortcut, the command line and MCP all run one with `execute`, so all of
-/// them can do the same, and undo knows of each.
+/// Every command of a program. A menu, a button, a shortcut, the command line and MCP all run the same ones, and undo knows of
+/// each. The command line and MCP call `execute`. A button, a menu and a shortcut call `press`.
 ///
 /// ```btrc
 /// import Library.Commands.{Command, Commands};
@@ -73,8 +91,11 @@ struct LoggedCommand {
 /// While something is dragged, `preview` changes it again and again, `keepPreview` makes one step of it all, and
 /// `dropPreview` takes it back.
 public class Commands implements IUndoLog {
-	private Map<string, RegisteredCommand> registered = Map<string, RegisteredCommand>();
-	private Vector<Command> inOrder = [];
+	private const State<Map<string, RegisteredCommand>> registered = State(Map<string, RegisteredCommand>());
+	/// Changes with each command that is added or taken away, so that a menu knows when to make its items again.
+	public i64 listRevision { get; private set; } = 0;
+	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so. The UI sets it, for `press`.
+	public Function<void(Command, Function<void()>)>? askFirst = null;
 	private const CommandHistory history;
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;
@@ -101,50 +122,111 @@ public class Commands implements IUndoLog {
 
 	/// Adds a command and the function that does it. A command of the same name is replaced. The function reaches these commands
 	/// with `args.commands`; if it captured them, they would keep each other for ever.
-	public void register(Command command, Function<JSONValue(CommandArguments)> handler) {
-		bool replaces = self.registered.has(command.name);
-		self.registered[command.name] = RegisteredCommand(command, handler);
-		if (!replaces) {
-			self.inOrder.push(command);
-			return;
-		}
-		for (i64 i = 0; i < self.inOrder.length; i += 1) {
-			if (self.inOrder[i].name == command.name) {
-				self.inOrder[i] = command;
+	///
+	/// The command can run only while `isEnabled` gives true. `value` gives the value that a command sets, as a call of it has it.
+	public void register(Command command, Function<JSONValue(CommandArguments)> handler, Function<bool()>? isEnabled = null, Function<JSONValue()>? value = null) {
+		if (value == null && !(command.menu.isEmpty && command.shortcut.isEmpty)) {
+			for parameter in command.parameters {
+				if (parameter.required) {
+					throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}', which a menu and a shortcut can't give");
+				}
 			}
 		}
+		Map<string, RegisteredCommand> registered = self.registered.peek();
+		registered[command.name] = RegisteredCommand(command, handler, isEnabled, value);
+		self.showList(registered);
 	}
 
-	/// Adds a command that takes no arguments and answers nothing, and returns it.
-	public Command action(string name, string label, Function<void()> run, string shortcut = "", string menu = "") {
-		Command command = Command(name, label, shortcut = shortcut, menu = menu);
+	/// Takes a command away. False when there is none of that name. What it did before can still be undone.
+	public bool unregister(string name) {
+		Map<string, RegisteredCommand> registered = self.registered.peek();
+		if (registered.remove(name) == null) {
+			return false;
+		}
+		self.showList(registered);
+		return true;
+	}
+
+	/// Lets everybody know that the list has changed who follows it.
+	private void showList(Map<string, RegisteredCommand> registered) {
+		self.registered.value = registered;
+		self.listRevision += 1;
+	}
+
+	/// Adds a command that takes no arguments and answers nothing, and returns it. It can run only while `isEnabled` gives true.
+	public Command action(string name, string label, Function<void()> run, string shortcut = "", string menu = "", string section = "", Function<bool()>? isEnabled = null) {
+		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section);
 		self.register(command, (args) => {
 			run();
 			return JSONValue.Null;
-		});
+		}, isEnabled);
 		return command;
 	}
 
 	/// The command called `name`, or null.
 	public Command? find(string name) {
-		RegisteredCommand? found = self.registered[name];
+		RegisteredCommand? found = self.registered.peek()[name];
 		return found.command;
 	}
 
-	/// All commands, in the order they were registered.
+	/// All commands, in the order they were registered. A binding that reads this follows the list.
 	public Vector<Command> all() {
-		return self.inOrder.clone();
+		return self.registered.value.values().map((each) => each.command);
+	}
+
+	/// Whether the command called `name` can run now. A binding that reads this follows the states that it depends on.
+	public bool isEnabled(string name) {
+		RegisteredCommand? found = self.registered.value[name];
+		return found != null && found.canRun();
+	}
+
+	/// Whether the value that the command called `name` sets is on, for the mark in a menu. Null for a command that sets no such
+	/// value. A binding that reads this follows the value.
+	public bool? isOn(string name) {
+		RegisteredCommand? found = self.registered.value[name];
+		return found != null ? found.isOn() : null;
+	}
+
+	/// Does what a click on a button or in a menu and a shortcut do: runs the command, or switches the value that it sets on or
+	/// off. False when it can't run now. Before a command that `needsConfirmation`, `askFirst` asks a person.
+	public bool press(string name) {
+		RegisteredCommand found = self.registeredAs(name);
+		if (!found.canRun()) {
+			return false;
+		}
+		bool? isOn = found.isOn();
+		Map<string, JSONValue>? arguments = isOn != null ? {"value": JSONValue.Bool(!isOn)} : null;
+		Function<void(Command, Function<void()>)>? askFirst = self.askFirst;
+		if (askFirst != null && found.command.needsConfirmation) {
+			askFirst(found.command, () => {
+				Commands? commands = @weak(self);
+				if (commands != null) {
+					commands.execute(name, arguments, confirmed = true);
+				}
+			});
+			return true;
+		}
+		self.execute(name, arguments);
+		return true;
+	}
+
+	private RegisteredCommand registeredAs(string name) {
+		RegisteredCommand? found = self.registered.peek()[name];
+		if (found == null) {
+			throw InvalidArgumentError(f"there is no command '{name}'");
+		}
+		return found;
 	}
 
 	/// Runs a command and returns what it answers. Its arguments are checked first. Inside another command, it's a part of that
 	/// one.
 	public JSONValue execute(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
-		RegisteredCommand? found = self.registered[name];
-		if (found == null) {
-			throw InvalidArgumentError(f"there is no command '{name}'");
-		}
+		RegisteredCommand found = self.registeredAs(name);
 		Command command = found.command;
 		CommandArguments values = CommandArguments.check(command, arguments, self);
+		if (!found.canRun()) {
+			throw StateError(f"'{name}' can't run now");
+		}
 		if (command.needsConfirmation && !confirmed) {
 			throw ConfirmationError(command);
 		}
@@ -424,9 +506,10 @@ public class Commands implements IUndoLog {
 		return Choice(self, name, label, options, initial, read, write);
 	}
 
-	/// Declares something in the document that is on or off.
-	public Flag flag(string name, string label, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null) {
-		return Flag(self, name, label, initial, read, write);
+	/// Declares something in the document that is on or off. In a menu it has a mark while it's on, and a click or its shortcut
+	/// switches it.
+	public Flag flag(string name, string label, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null, string shortcut = "", string menu = "", string section = "", Function<bool()>? isEnabled = null) {
+		return Flag(self, Command(name, label, shortcut = shortcut, menu = menu, section = section, parameters = [CommandParameter("value", ParameterKind.Flag)]), initial, read, write, isEnabled);
 	}
 
 	/// Declares a text of the document.
