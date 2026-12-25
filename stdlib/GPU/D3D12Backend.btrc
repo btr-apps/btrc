@@ -225,7 +225,6 @@ public class D3D12Backend implements IGPUBackend {
 		ForeignWriteView texels = self.requireMapped(staging);
 		// Row padding is not part of the texture, so it reads as zero.
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
-		out.fill(0);
 		if (!both) {
 			for (i64 row = 0; row < height; row += 1) {
 				texels.copyBytesRangeAt(row * pitch, out, row * mip.rowPitch, rowBytes);
@@ -262,7 +261,7 @@ public class D3D12Backend implements IGPUBackend {
 
 	public Handle<GPUSampler> createSampler(SamplerDesc desc) {
 		D3D12Objects d3d = self.live();
-		D3D12SamplerDesc described = describeD3D12Sampler(desc);
+		D3D12_SAMPLER_DESC described = describeD3D12Sampler(desc);
 		i32 index = d3d.heaps.samplers.take();
 		ID3D12Device_CreateSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
 		Handle<GPUSampler> id = self.resources.addSampler();

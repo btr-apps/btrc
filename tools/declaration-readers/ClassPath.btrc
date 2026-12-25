@@ -10,7 +10,7 @@ struct ClassPlace {
 	const ZipReader? archive;
 	const MemoryRange<u8> data;
 
-	ClassPlace(string origin, ZipReader? archive, MemoryRange<u8> data) {
+	ClassPlace(string origin, ZipReader? archive, const MemoryRange<u8> data) {
 		self.origin = origin;
 		self.archive = archive;
 		self.data = data;
@@ -31,7 +31,7 @@ struct ClassPlace {
 }
 
 /// An archive. Its names are never paths on this computer, so none is unsafe.
-ZipReader opened(MemoryRange<u8> data, string origin) {
+ZipReader opened(const MemoryRange<u8> data, string origin) {
 	try {
 		return ZipReader.open(data, true);
 	} catch (CompressionError error) {
@@ -51,7 +51,7 @@ public class ClassPath {
 	}
 
 	/// Adds a class file, or an archive of them. Of two classes with one name the first counts.
-	public void add(string path, MemoryRange<u8> data) {
+	public void add(string path, const MemoryRange<u8> data) {
 		string origin = fileName(path);
 		i64 dot = origin.lastIndexOf(".");
 		if (dot < 0 || !self.wanted.words("java_jar_ext").has(origin.slice(dot, origin.length))) {

@@ -290,8 +290,8 @@ class Groups:
     def runs(self, type: str) -> bool:
         """Whether the end of a value of a type can run code of the program's, which can change what the value was given
         even if nothing else can get to that through the value."""
-        never = self.language.box_effects <= self.types[self.present(type)].forbids
-        return not (never or quiet(self.types, type, True))
+        type = self.present(type)
+        return not (self.language.box_effects <= self.types[type].forbids or quiet(self.types, type, True))
 
     def fails(self, node: Core, handlers: Core | list) -> set[Local]:
         """The variables that can lead to the errors that some handlers of a node get."""

@@ -35,7 +35,7 @@ Vector<i32> inheritedDescriptors() {
 
 /// Adds those in `list` that a child would get. Each entry is a `linux_dirent64`: two numbers of 8 bytes, the length of the entry in
 /// 2, its kind in 1, and its name with a NUL, which here is the number of a descriptor, `.` or `..`.
-void addInherited(MemoryRange<u8> list, Vector<i32> found) {
+void addInherited(const MemoryRange<u8> list, Vector<i32> found) {
 	ByteReader reader = ByteReader(list);
 	i64 at = 0;
 	while (at < list.length) {
