@@ -13,8 +13,8 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, conventions, jobs,
-               reader, templates, tools)
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, bind_views,
+               conventions, jobs, reader, templates, tools)
 from .bind_classify import Classifier
 from .bind_com import c_name, type_fields
 from .bind_emit import emit_module  # noqa: F401
@@ -272,7 +272,8 @@ def run_bind_job(job: dict) -> bytes:
         tables = extras_cfg.get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
                                  *extras_cfg.get("error-text", ())])
-        facts = bind_structs.Facts(extras_cfg.get("fields", {}))
+        facts = bind_structs.Facts(extras_cfg.get("fields", {}), [each["handle"] for each in extras_cfg.get(
+            "handle-arrays", ())], symbols)
         while True:  # the structs of the header, once the first classifier has said which types are known without them
             extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
@@ -285,7 +286,8 @@ def run_bind_job(job: dict) -> bytes:
             if not more:
                 break
         type_fields(clf, extras_cfg["records"])
-        structs = bind_structs.write(clf, facts, extras_cfg["records"], float_types)
+        structs = [*bind_structs.write(clf, facts, extras_cfg["records"], float_types),
+                   *bind_views.write(clf, facts, extras_cfg["records"])]
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)

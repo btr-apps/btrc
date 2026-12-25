@@ -3,6 +3,7 @@
 import Library.Interop.Posix.FileSystem;
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.RawStat;
+import Library.Interop.Posix.StatFields;
 import Library.System.CurrentTarget;
 import Library.System.Directory;
 import Library.System.File;
@@ -79,8 +80,8 @@ string platformTempDirectory() {
 
 i64 platformFreeBytes(string path) {
 	try {
-		VolumeStat info = statfs(path);
-		return Math.satMul(i64(info.freeBlocks), i64(info.blockSize));
+		statfs info = statVolume(path);
+		return Math.satMul(i64(info.f_bavail), blockBytes(info));
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}

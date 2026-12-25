@@ -35,6 +35,7 @@ class HandleSpec:
     send: bool = False
     is_ptr: bool = True
     module: str = ""  # the other binding that has the class
+    lent: bool = False  # the view of a struct, which realtime code can have
 
 
 @dataclass

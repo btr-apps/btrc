@@ -292,6 +292,9 @@ class Declarations:
                     stub += [added["label"], added["n"]]
                     has.append(added["declares"])
                 first = base + (own[declared["token"]] if own else declared.get("token") or 0)
+                if not any(each.get("closes") or not each["name"] and each.get("body") for each in has):
+                    for each in declared.get("closing", ()):
+                        self.report(first, "E0141", f"'{declared['name']}' has nothing that closes '{each}'")
                 if declared.get("kind") == "TypeName" and declared["constructed"] and not any(
                         each.get("constructor") for each in has):
                     tree, acc = (synthesized.memberwise_constructor(loaded, whole, declared)  # it gets the default one
