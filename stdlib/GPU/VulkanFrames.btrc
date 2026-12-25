@@ -210,7 +210,6 @@ class VkSubmitQueue {
 		MemoryRange<u32> stages = MemoryRange.allocate<u32>(VK_MAX_ACQUIRE_WAITS);
 		stages.fill(VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		VkSubmitInfo si = VkSubmitInfo();
-		si.commandBufferCount = 1;
 		si.pWaitSemaphores = waitArray;
 		si.pWaitDstStageMask = stages;
 		si.pSignalSemaphores = signalArray;

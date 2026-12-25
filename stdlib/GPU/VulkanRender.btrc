@@ -74,12 +74,13 @@ class VkEncoder {
 		self.first = VkStageSet();
 		self.pixel = VkStageSet();
 		self.counts = GpuCounts();
-		self.colors = VkRenderingAttachmentInfo(i64(MAX_COLOR_ATTACHMENTS));
+		VkRenderingAttachmentInfo colors = VkRenderingAttachmentInfo(i64(MAX_COLOR_ATTACHMENTS));
+		self.colors = colors;
 		self.depth = VkRenderingAttachmentInfo();
 		self.stencil = VkRenderingAttachmentInfo();
 		VkRenderingInfo ri = VkRenderingInfo();
 		ri.layerCount = 1;
-		ri.pColorAttachments = self.colors;
+		ri.pColorAttachments = colors;
 		self.rendering = ri;
 		self.viewport = MemoryRange.allocate<VkViewport>(1);
 		self.scissor = MemoryRange.allocate<VkRect2D>(1);
@@ -96,7 +97,6 @@ class VkEncoder {
 			VkDescriptorBufferInfo bufInfo = VkDescriptorBufferInfo();
 			VkDescriptorImageInfo imgInfo = VkDescriptorImageInfo();
 			VkWriteDescriptorSet w = writes[i];
-			w.descriptorCount = 1;
 			// Vulkan reads the one that the descriptor type calls for.
 			w.pBufferInfo = bufInfo;
 			w.pImageInfo = imgInfo;
