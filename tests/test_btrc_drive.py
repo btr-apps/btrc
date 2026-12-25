@@ -21,7 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc.build import build, executable_on_path  # noqa: E402
+from btrc.build import build  # noqa: E402
+from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 BTRC_DRIVE_PKG = ROOT / "tools" / "btrc-drive"
@@ -170,6 +171,25 @@ UISession buildSampleSession(f64 refreshHz) {
 	}
 }
 
+string said(UISession session, string tag) {
+	session.sync();
+	return session.tree.textOf(session.tree.findByTag(tag));
+}
+
+Color? inked(UISession session, string tag) {
+	session.sync();
+	return Expect.notNull(session.inspectNode(session.tree.findByTag(tag))).foreground;
+}
+
+i64 linesWith(UISession session, string text) {
+	session.sync();
+	i64 found = 0;
+	for each in session.inspectTree() {
+		found += each.kind == ControlKind.Label && each.text.contains(text) && session.tree.isVisible(each.handle) ? 1 : 0;
+	}
+	return found;
+}
+
 void main() {
 	// 1. ResizeSweep + Playback at live 144Hz, then UIMonkey determinism on identical fresh sessions
 	UISession bench = buildSampleSession(144.0);
@@ -266,47 +286,31 @@ void main() {
 				View layers = UI.layers([UI.column([]), UI.column([telemetryView(stats.value, memory.value), drawer]).size(360, 390).align(LayoutAlign.End)]).grow();
 				layers.mount(ses.host, stage);
 				ses.sync();
-				Function<string(string)> said = (tag) => {
-					ses.sync();
-					return tree.textOf(tree.findByTag(tag));
-				};
-				Function<Color?(string)> inked = (tag) => {
-					ses.sync();
-					return Expect.notNull(ses.inspectNode(tree.findByTag(tag))).foreground;
-				};
-				Expect.equal(said("telemetry.mean"), "Mean --");
+				Expect.equal(said(ses, "telemetry.mean"), "Mean --");
 				UITelemetry liveTel = UITelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
 				stats.value = liveTel.summarize();
 				memory.value = ProcessMetrics.sample();
-				Expect.contains(said("telemetry.mean"), "144.0Hz");
+				Expect.contains(said(ses, "telemetry.mean"), "144.0Hz");
 				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
-				Expect.isTrue(inked("telemetry.hitches") == themeColor(ThemeMode.Light, Ink.Success));
-				Expect.isTrue(inked("telemetry.allocations") == themeColor(ThemeMode.Light, Ink.Success));
+				Expect.isTrue(inked(ses, "telemetry.hitches") == themeColor(ThemeMode.Light, Ink.Success));
+				Expect.isTrue(inked(ses, "telemetry.allocations") == themeColor(ThemeMode.Light, Ink.Success));
 				stats.value = TelemetryStats(144.0, 6944444, sampleCount = 1, totalFrames = 1, hitchCount = 2, p50Ns = 100000, p95Ns = 100000, p99Ns = 100000, maxNs = 100000, meanNs = 100000, maxAllocDelta = 3, totalAllocDelta = 3);
 				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
-				Expect.isTrue(inked("telemetry.hitches") == themeColor(ThemeMode.Dark, Ink.Danger));
-				Expect.isTrue(inked("telemetry.allocations") == themeColor(ThemeMode.Dark, Ink.Warning));
+				Expect.isTrue(inked(ses, "telemetry.hitches") == themeColor(ThemeMode.Dark, Ink.Danger));
+				Expect.isTrue(inked(ses, "telemetry.allocations") == themeColor(ThemeMode.Dark, Ink.Warning));
 
-				Function<i64(string)> linesWith = (text) => {
-					ses.sync();
-					i64 found = 0;
-					for each in ses.inspectTree() {
-						found += each.kind == ControlKind.Label && each.text.contains(text) && tree.isVisible(each.handle) ? 1 : 0;
-					}
-					return found;
-				};
 				GoalReport gr = Expect.notNull(rep.goalReport);
 				report.value = gr;
-				Expect.equal(linesWith("[passed]"), 3);
+				Expect.equal(linesWith(ses, "[passed]"), 3);
 				i64 nodesBeforeRefresh = tree.nodeCount;
 				report.value = gr;
-				Expect.equal(linesWith("[passed]"), 3);
+				Expect.equal(linesWith(ses, "[passed]"), 3);
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
 				milestones.value = [MilestoneSpec("m1", "Renamed Core", 1)];
-				Expect.equal(linesWith("Renamed Core"), 1);
+				Expect.equal(linesWith(ses, "Renamed Core"), 1);
 				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
-				Expect.isTrue(inked("goals.summary") == themeColor(ThemeMode.HighContrast, Ink.TextSecondary));
+				Expect.isTrue(inked(ses, "goals.summary") == themeColor(ThemeMode.HighContrast, Ink.TextSecondary));
 				isOpen.value = false;
 				ses.sync();
 				Expect.isFalse(tree.isVisible(drawer.handle));
@@ -516,8 +520,8 @@ void main() {
 """)
         self.assertEqual(lines, ["true"])
 
-        # Cross-target ISO C11 -pedantic-errors verification of Library.Testing.UI on target=web
-        cross_pkg = self._pkg("""import Library.Testing.Expect;
+        # Only the host has the background flag in its environment.
+        sample = """import Library.Testing.Expect;
 import Library.Core.Collections.Handle;
 import Library.Testing.UI.AutoQAHarness;
 import Library.Testing.UI.UIDriver;
@@ -537,21 +541,24 @@ void main() {
 		ses.sync();
 		AutoQAReport r = AutoQAHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 20);
 		Expect.isTrue(r.passed && r.viewRebuildCount == 0);
-		Expect.isFalse(UIDriver.isBackgroundMode());
+		Console.print(UIDriver.isBackgroundMode());
 		Console.print("testing-ui-cross-ok");
 	} finally {
 		ses.close();
 	}
 }
-""")
-        res_web = build(cross_pkg, Path(self._tmp.name) / "store_web_ui", target="web", jobs=2)
-        self.assertEqual(res_web.diagnostics, [], f"target=web failed: {res_web.diagnostics}")
-        cc = executable_on_path("cc")
-        exe = Path(self._tmp.name) / "testing_ui_web_oracle"
-        comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *res_web.outputs, "-o", str(exe)], capture_output=True, text=True)
-        self.assertEqual(comp.returncode, 0, comp.stderr)
-        oracle = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=20)
-        self.assertEqual(oracle.stdout.strip(), "testing-ui-cross-ok")
+"""
+        self.assertEqual(self._run(sample), ["true", "testing-ui-cross-ok"])
+        folder = Path(self._tmp.name)
+        cross_pkg = self._pkg(sample)
+        with self.subTest(target="web"), real_headers.system("web", self) as web:
+            res_web = build(cross_pkg, folder / "store_web_ui", target="web", jobs=2)
+            self.assertEqual(res_web.diagnostics, [], f"target=web failed: {res_web.diagnostics}")
+            program = web.link(res_web.outputs, folder, "testing-ui.wasm")
+            with self.subTest(run="WASI"):
+                result = real_headers.run_wasi(program, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ["false", "testing-ui-cross-ok"])
 
     def test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp(self):
         # 1. Build pure-btrc `tools/btrc-drive` binary from an isolated copy so repo tree stays build/-free
@@ -564,12 +571,15 @@ void main() {
         drive_bin = drive_res.executable
 
         # Verify Library.Commands.CommandLine help, subcommand help, and strict rejections before socket connect
-        help_res = subprocess.run([drive_bin, "help"], capture_output=True, text=True, timeout=15)
+        help_res = subprocess.run([drive_bin, "--help"], capture_output=True, text=True, timeout=15)
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
         self.assertIn("btrc-drive", help_res.stdout)
         self.assertIn("filmstrip", help_res.stdout)
         self.assertIn("events", help_res.stdout)
         self.assertIn("run", help_res.stdout)
+        subcommand = subprocess.run([drive_bin, "diff", "--help"], capture_output=True, text=True, timeout=15)
+        self.assertEqual(subcommand.returncode, 0, subcommand.stderr)
+        self.assertIn("--min-changed", subcommand.stdout)
         for bad_args in (
             ["--sock", "/nonexistent/unused.sock", "no_such_cmd"],
             ["diff", "a.png", "b.png", "--min-changed"],
