@@ -156,11 +156,6 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 }
 
 /// Clamps `v` to at least `1` with a statically proven `@range(min = 1)` contract.
-@inline @realtime @range(min = 1) i64 clampMin1I64(i64 v) {
-	return v >= 1 ? v : 1;
-}
-
-/// Clamps `v` to at least `1` with a statically proven `@range(min = 1)` contract.
 @inline @realtime @range(min = 1) i32 clampMin1I32(i32 v) {
 	return v >= 1 ? v : 1;
 }
