@@ -32,21 +32,23 @@ class LexError(Exception):
 
 
 class Tokens:
-    """A source text's tokens as parallel arrays: each token's kind, and where it starts and ends."""
+    """A source text's tokens as parallel arrays: each token's kind, where it starts and ends, and its text."""
 
     def __init__(self, source: str):
         self.source = source
         self.kinds: list[int] = []
         self.starts: list[int] = []
         self.ends: list[int] = []
+        self.words: list[str] = []
 
-    def add(self, kind: int, start: int, end: int) -> None:
+    def add(self, kind: int, start: int, end: int, text: str = "") -> None:
         self.kinds.append(kind)
         self.starts.append(start)
         self.ends.append(end)
+        self.words.append(text or self.source[start:end])
 
     def text(self, index: int) -> str:
-        return self.source[self.starts[index]:self.ends[index]]
+        return self.words[index]
 
     def bracketed(self, index: int) -> str:
         """The text in the brackets after a token, on one line."""
@@ -86,10 +88,6 @@ class Listed(Tokens):
         super().__init__(written.source)
         self.written = written  # the tokens as the program has them
         self.places: list[int] = []  # where each token is among those
-        self.texts: dict[int, str] = {}  # the symbol that each item of a list stands for
-
-    def text(self, index: int) -> str:
-        return self.texts.get(index) or super().text(index)
 
 
 def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) -> Listed:
@@ -102,12 +100,10 @@ def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) 
         if item:
             symbol, item = opener[:-1] + text, False
             if symbol in symbols:
-                tokens.texts[len(tokens.kinds)] = symbol
-                kind, offset = SYMBOL, start or offset
+                kind, offset, text = SYMBOL, start or offset, symbol
             elif kind == NAME and opener[:-1] in symbols:  # a name that the program declared, after the symbol
-                tokens.texts[len(tokens.kinds)] = opener[:-1]
                 tokens.places.append(place)
-                tokens.add(SYMBOL, start or offset, offset)
+                tokens.add(SYMBOL, start or offset, offset, opener[:-1])
             else:
                 raise LexError(offset, f"expected a name, found '{text}'" if kind != NAME else f"there's no '{symbol}'")
         elif not opener and kind == SYMBOL and text in lists:
@@ -121,7 +117,7 @@ def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) 
         elif opener and kind == SYMBOL and text in BRACKETS:
             depth += BRACKETS[text]
         tokens.places.append(place)
-        tokens.add(kind, offset, written.ends[place])
+        tokens.add(kind, offset, written.ends[place], text)
     return tokens
 
 

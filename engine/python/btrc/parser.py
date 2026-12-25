@@ -285,7 +285,7 @@ class Parser:
         """The next token if it is a name or a symbol, which a pattern's literal can match; else ""."""
         if self.tokens.kinds[self.position] not in (NAME, SYMBOL):
             return ""
-        text = self.tokens.text(self.position)
+        text = self.tokens.words[self.position]
         return text[self.taken:] if self.taken else text
 
     def part(self, literals: dict) -> int:
@@ -412,7 +412,7 @@ class Parser:
             return [MANY, [self.parameter(wanted[1], after)]]
         if wanted[0] == CODE:
             return self.node(wanted[1], wanted[2])
-        passed = self.parameters.get(self.word())
+        passed = self.parameters.get(self.word()) if self.parameters else None
         if passed is not None and (passed[1] == wanted or (
                 wanted[0] == FUNCTION_NAME and passed[1] == (WORD, NAME))):
             self.position += 1

@@ -27,10 +27,7 @@ class Repaired(Tokens):
     def __init__(self, written: Tokens):
         super().__init__(written.source)
         self.kinds, self.starts, self.ends = [*written.kinds], [*written.starts], [*written.ends]
-        self.words = [written.text(index) for index in range(len(written.kinds))]
-
-    def text(self, index: int) -> str:
-        return self.words[index]
+        self.words = [*written.words]
 
     def put(self, index: int, words: tuple[str, ...]) -> None:
         place = [self.ends[index - 1] if index else 0] * len(words)
