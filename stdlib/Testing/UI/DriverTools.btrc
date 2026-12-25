@@ -115,7 +115,7 @@ struct SampledProcess {
 class DriverTools {
 	private const IUIDriverTarget target;
 	private const UITelemetry? telemetry;
-	private const IUIWatchdog? watchdog;
+	private const WatchdogStatus? watchdog;
 	private const GoalRegistry? goals;
 	private const string socketPath;
 	private const bool background;
@@ -126,7 +126,7 @@ class DriverTools {
 	DriverTools(IUIDriverTarget target, UITelemetry? telemetry, IUIWatchdog? watchdog, GoalRegistry? goals, string socketPath, bool background) {
 		self.target = target;
 		self.telemetry = telemetry;
-		self.watchdog = watchdog;
+		self.watchdog = watchdog?.status;
 		self.goals = goals;
 		self.socketPath = socketPath;
 		self.background = background;
@@ -463,7 +463,7 @@ class DriverTools {
 		if (tel != null) {
 			res["summary"] = tel.summarize().toJSONValue();
 		}
-		IUIWatchdog? watchdog = self.watchdog;
+		WatchdogStatus? watchdog = self.watchdog;
 		if (watchdog != null && stalls != null) {
 			res["watchdog"] = watchdog.report(stalls);
 		}
@@ -472,7 +472,7 @@ class DriverTools {
 
 	/// What goals can ask about a running app. A metric that nobody measured isn't in the map, so a goal that asks
 	/// for it stays pending. `resident` is what `Measure.residentBytes` gives.
-	public static Map<string, f64> measurements(IUIDriverTarget target, TelemetryStats? stats, IUIWatchdog? watchdog, i64? resident) {
+	public static Map<string, f64> measurements(IUIDriverTarget target, TelemetryStats? stats, i64? stallCount, i64? resident) {
 		Map<string, f64> found = Map<string, f64>();
 		if (stats != null) {
 			i64? frame = stats.timedP99Ns;
@@ -489,8 +489,8 @@ class DriverTools {
 			found["peak_rss_bytes"] = f64(resident);
 		}
 		found["view_rebuilds"] = f64(target.viewRebuildCount);
-		if (watchdog != null && watchdog.isMeasuring) {
-			found["watchdog_stalls"] = f64(watchdog.stallCount);
+		if (stallCount != null) {
+			found["watchdog_stalls"] = f64(stallCount);
 		}
 		return found;
 	}
@@ -507,7 +507,9 @@ class DriverTools {
 			return JSONValue.Object({"attached": JSONValue.Bool(false), "total_goals": JSONValue.Int(0), "goals": JSONValue.Array([])});
 		}
 		TelemetryStats? stats = self.telemetry?.summarize();
-		Map<string, f64> meas = DriverTools.measurements(self.target, stats, self.watchdog, resident);
+		WatchdogStatus? watchdog = self.watchdog;
+		i64? stallCount = watchdog != null && watchdog.isMeasuring ? watchdog.stallCount : null;
+		Map<string, f64> meas = DriverTools.measurements(self.target, stats, stallCount, resident);
 		if (args.has("measurements")) {
 			Map<string, JSONValue> given = args.object("measurements");
 			for name in given.keys() {
