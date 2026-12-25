@@ -315,6 +315,16 @@ public void checkProcesses(Checks check, string own, string top) {
 	string got = Process.run(own, all).stdout.replace("\r\n", "\n");
 	check.that(got == wanted, f"arguments: {got}");
 
+	string ordered = "";
+	for (i64 i = 0; i < ORDERED_LINES; i += 1) {
+		ordered += f"{i}\n";
+	}
+	ordered += "written\nprinted\n[child]\n";
+	for how in ["at once", "thread"] {
+		string lines = Process.run(own, ["ordered", how]).stdout.replace("\r\n", "\n");
+		check.that(lines == ordered, f"the order of Console, Stdio and a child, with lines written by {how}: {lines.length} of {ordered.length} bytes");
+	}
+
 	MemoryRange<u8> given = MemoryRange.allocate<u8>(3000000);
 	for (i64 i = 0; i < given.length; i += 1) {
 		given[i] = u8(65 + i % 26);
@@ -368,8 +378,7 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	Env.set("BTRC_CHECK_ONE", "parent");
 	check.that(Process.run(own, ["env", "BTRC_CHECK_ONE"]).stdout.trim() == "parent", "inherited variable");
-	ProcessOutput changed = Process.run(own, ["env", windows ? "btrc_CHECK_one" : "BTRC_CHECK_ONE", "BTRC_CHECK_TWO"],
-		{"BTRC_CHECK_ONE": "a=b c", "BTRC_CHECK_TWO": "second"});
+	ProcessOutput changed = Process.run(own, ["env", windows ? "btrc_CHECK_one" : "BTRC_CHECK_ONE", "BTRC_CHECK_TWO"], {"BTRC_CHECK_ONE": "a=b c", "BTRC_CHECK_TWO": "second"});
 	string values = changed.stdout.replace("\r\n", "\n").trim();
 	check.that(changed.isSuccess && values == "a=b c\nsecond", f"changed variables: {values}");
 	check.refuses("name with =", () => {
