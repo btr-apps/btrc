@@ -20,8 +20,8 @@ void wrongTextureValues(GpuDevice dev, GpuDevice other) {
 	wrong("texture without a layer", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, depthOrArrayLayers = 0)));
 	wrong("one dimension with a height", () => makeWith(dev, GpuTextureDesc(16, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1)));
 	wrong("sampler from level 4 to 2", () => dev.createSampler(SamplerDesc(lodMinClamp = 4.0, lodMaxClamp = 2.0)).close());
-	wrong("swapchain without a width", () => dev.createSwapchain(SwapchainDesc(0, N, 60.0)).close());
-	wrong("swapchain of integers", () => dev.createSwapchain(SwapchainDesc(N, N, 60.0, GpuFormat.R32Uint)).close());
+	wrong("swapchain without a width", () => dev.createSwapchain(SwapchainDesc(0, N)).close());
+	wrong("swapchain of integers", () => dev.createSwapchain(SwapchainDesc(N, N, GpuFormat.R32Uint)).close());
 }
 
 void wrongStates(GpuDevice dev, Kernels k) {

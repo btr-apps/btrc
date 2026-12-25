@@ -749,7 +749,8 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(r_okc.diagnostics, [], r_okc.diagnostics)
             self.assertEqual(subprocess.check_output([r_okc.executable], text=True).strip(), "42")
             # Direct `sysHeader` `>` breakout guard + Round-24 reader/evaluator/declarator regression checks.
-            from btrc import bind_c, bind_classify, bind_emit, conventions, jobs as bjobs
+            from header_text import HeaderReader
+            from btrc import bind_classify, bind_emit, conventions, jobs as bjobs
             loaded_l = bjobs.language({"language": str(ROOT / "spec"), "identity": "sdk-hdr-test"})
             surf_l, convs_l = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)
             tr_l = {n: (t.lowest, t.highest) for n, t in loaded_l.types.items()
@@ -768,7 +769,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "typedef union { void *p; } CF_SWIFT_NAME(transparent_union) dispatch_object_t;\nvoid f1(dispatch_object_t o);\n",
                 "typedef union { void *p; } __declspec(transparent_union) dispatch_object_t;\nvoid f1(dispatch_object_t o);\n",
             ):
-                r_tu = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+                r_tu = HeaderReader(convs_l["apple"], type_ranges=tr_l)
                 r_tu.read_text(tu_hdr)
                 if "int transparent_union" in tu_hdr:
                     self.assertIn("transparent_union", r_tu.unit.functions)
@@ -786,7 +787,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertIsNone(re.fullmatch(of_number, "-1\u0662", re.ASCII))
             self.assertIsNone(bind_eval.parse_const_int("-1\u0662"))
             self.assertIsNone(bind_eval.eval_int("1\u0662 + 0\u0667", {}))
-            r_ud = bind_c.CReader(convs_l["c"], type_ranges=tr_l)
+            r_ud = HeaderReader(convs_l["c"], type_ranges=tr_l)
             r_ud.read_text("#define BAD_U 1\u0662\nenum EU { EVU = 1\u0662 };\n")
             self.assertNotIn("BAD_U", r_ud.unit.consts)
             self.assertTrue(r_ud.unit.tags["EU"].eval_failed)
@@ -796,12 +797,12 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             adv_lines += ["#define R_25 (LONG)-1", "typedef uint8_t LONG;"]
             adv_lines += [f"typedef int T_{i};" for i in range(200)]
             t1 = _time.monotonic()
-            r_adv = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_adv = HeaderReader(convs_l["windows"], type_ranges=tr_l)
             r_adv.read_text("\n".join(adv_lines) + "\n")
             self.assertLess(_time.monotonic() - t1, 0.5)
             self.assertEqual(r_adv.unit.consts["R_0"].value, "280")
             # Round-26: `opaque_ptr_macro` calls `_sync_cast` & `#include` source-order + transitive alias `cast_ranges`.
-            r_op = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_op = HeaderReader(convs_l["apple"], type_ranges=tr_l)
             r_op.read_text("#define K1 (size_t)-1\nDISPATCH_DECL(size);\nenum E { EV = K1 };\n")
             self.assertNotIn("K1", r_op.unit.consts)
             self.assertTrue(r_op.unit.tags["E"].eval_failed)
@@ -821,19 +822,19 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "#define K3 (EV2 + 1)\nenum E3 { EV3 = K3 };\n#define K4 (EV3 + 1)\nenum E4 { EV4 = K4 };\n"
                 "#define K5 (EV4 + 1)\nenum E5 { EV5 = K5 };\n"
             )
-            r_c5 = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_c5 = HeaderReader(convs_l["windows"], type_ranges=tr_l)
             r_c5.read_text("typedef uint8_t LONG;\n" + chain_body)
             self.assertEqual([r_c5.unit.consts["K5"].value, r_c5.unit.consts["EV5"].value], ["259", "259"])
-            r_p5 = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_p5 = HeaderReader(convs_l["windows"], type_ranges=tr_l)
             r_p5.read_text("typedef int *LONG;\n" + chain_body)
             self.assertTrue(r_p5.unit.tags["E5"].eval_failed)
             self.assertNotIn("K5", r_p5.unit.consts)
             self.assertNotIn("EV5", r_p5.unit.consts)
-            r_nt = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_nt = HeaderReader(convs_l["windows"], type_ranges=tr_l)
             r_nt.read_text("enum E1 { EV1 = 10 };\n#define K2 (EV1 + 1)\nenum E2 { EV2 = K2 };\n"
                            "#define KR2 (KR1 + 1)\n#define KR1 (LONG)-1\ntypedef uint8_t LONG;\nenum ER { EVR = KR2 };\n")
             self.assertEqual([r_nt.unit.consts[k].value for k in ("K2", "EV2", "KR2", "EVR")], ["11", "11", "256", "256"])
-            r_rp = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_rp = HeaderReader(convs_l["windows"], type_ranges=tr_l)
             r_rp.read_text("#define KR2 (KR1 + 1)\n#define KR1 (LONG)-1\ntypedef int *LONG;\nenum ER { EVR = KR2 };\n")
             self.assertTrue(r_rp.unit.tags["ER"].eval_failed)
             self.assertNotIn("KR2", r_rp.unit.consts)
@@ -901,7 +902,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("windows", "typedef int MY_ATTR (int a, 16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
                 ("windows", "typedef int MY_ATTR (size_t < HANDLE >);\nvoid f(HANDLE h);\n"),
             ):
-                rb = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
+                rb = HeaderReader(convs_l[cn], type_ranges=tr_l)
                 rb.read_text(hdr)
                 with self.assertRaises(conventions.BindingError, msg=hdr):
                     bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, res_l, {},
@@ -913,11 +914,11 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "#define OTHER 42\n#define K1 (LONG)-1\n#define K1 OTHER\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n",
                 "#if UNK_C\n#define K1 (LONG)-1\n#else\n#define K1 42\n#endif\ntypedef int *LONG;\nenum E { EV = K1 };\n",
             ):
-                r_ov = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+                r_ov = HeaderReader(convs_l["windows"], type_ranges=tr_l)
                 r_ov.read_text(r_src)
                 self.assertEqual([r_ov.unit.consts["K1"].value, r_ov.unit.consts["EV"].value], ["42", "42"])
                 self.assertFalse(r_ov.unit.tags["E"].eval_failed)
-            r_cfov = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_cfov = HeaderReader(convs_l["apple"], type_ranges=tr_l)
             r_cfov.read_text('#define K1 (MY_T)-1\n#undef K1\n#define K1 CFSTR("ok")\ntypedef uint8_t MY_T;\n')
             self.assertEqual((r_cfov.unit.consts["K1"].type_hint, r_cfov.unit.consts["K1"].value), ("CFStringRef", '"ok"'))
             for cn, s_src in (
@@ -925,11 +926,11 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("apple", "typedef __d_sz size_t;\n#define K (size_t)-1\ntypedef float __d_sz;\nenum E { EV = K };\n"),
                 ("apple", "typedef __mid size_t;\ntypedef __leaf __mid;\n#define K (size_t)-1\ntypedef int *__leaf;\nenum E { EV = K };\n"),
             ):
-                r_sc = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
+                r_sc = HeaderReader(convs_l[cn], type_ranges=tr_l)
                 r_sc.read_text(s_src)
                 self.assertNotIn("K", r_sc.unit.consts)
                 self.assertTrue(r_sc.unit.tags["E"].eval_failed)
-            r_ok24 = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_ok24 = HeaderReader(convs_l["apple"], type_ranges=tr_l)
             r_ok24.read_text(
                 "typedef const struct __CFString *CFStringRef;\nDISPATCH_DECL(dispatch_queue);\n"
                 "typedef void MY_ATTR MyCb1(void *ctx, size_t len);\n"
@@ -954,7 +955,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("windows", "typedef void MY_ATTR (*MyFn)(void *, HANDLE);\ntypedef void MY_ATTR C2(int, HANDLE);\nint f(HANDLE h);\n", "f"),
                 ("posix", "typedef void MY_ATTR MyCb(const char *, FILE *);\nint f(FILE *fp);\n", "f"),
             ):
-                r_okw = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
+                r_okw = HeaderReader(convs_l[cn], type_ranges=tr_l)
                 r_okw.read_text(ok_h)
                 bind_classify.Classifier("Mod.OKW", convs_l[cn], surf_l, r_okw.unit, res_l, {},
                                          byt_l, int_l, sig_l, tr_l).classify_all([ok_s], [("okw.h", False)])
