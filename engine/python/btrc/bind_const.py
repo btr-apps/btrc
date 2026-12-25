@@ -4,7 +4,7 @@ import re
 
 from . import bind_report as brep, bind_rules as br
 from .bind_report import check_bind
-from .bind_valrec import classify_memory_result
+from .bind_values import classify_memory_result
 from .conventions import BindingError, BoundConst, HandleSpec, RawConst, RawTypeRef, Surface
 
 LIT_STR_RE = re.compile(r'\A"(?:\\["\\nrt0]|[^"\\\x00-\x1f])*"\Z')
@@ -44,14 +44,14 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
         return BoundConst(safe, c.name, "cstr", cls._opt(cls._mp("textType"), is_null),
                           nullable=is_null, value=c.value)
     if (h := cls._match_handle(cref.raw, cref.c_tag)) is not None:
-        if inline_lit or h.ownership == "rec_alloc" or (cls.conv.reader == "c" and cref.pointers == 0
+        if inline_lit or h.ownership == "allocated" or (cls.conv.reader == "c" and cref.pointers == 0
                                                         and br.is_ptr_union_val(cref.base, cref.c_tag, cls.unit)):
             raise cls._err(f"{'' if inline_lit else 'union '}handle constant '{sym_key}' is not bindable")
         if h.release and not (h.ownership == "rc" and h.retain):
             raise cls._err(f"global constant '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
         is_null = not c.is_macro and (cref.nullable is True or h.raw_type == cls._mp("rawPtr") and cref.can_be_null)
         return BoundConst(safe, c.name, "handle", cls._opt(h.name, is_null), h.name, is_null, value=c.value)
-    if (not cref.c_tag and (tm := cls.conv.type_maps.get(cref.raw)) and not tm.get("valueRecord")
+    if (not cref.c_tag and (tm := cls.conv.type_maps.get(cref.raw)) and not tm.get("struct")
             and (bt := tm["to"]) != cls._mp("rawVoid")):
         value = br.scalar_literal(cls, c, sym_key, bt) if cls.conv.reader != "c" or inline_lit else ""
         return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=value)
