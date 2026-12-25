@@ -322,6 +322,24 @@ class Scale(unittest.TestCase):
         workspace.package = write_package(workspace.root, modules=modules, functions=functions)
         return workspace
 
+    def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
+        workspace = Workspace(self)
+        grow = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
+                "i64 grow<U>(U a, i64 left) {\n\tif (left == 0) {\n\t\treturn 0;\n\t}\n"
+                "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
+        workspace.main("Console.print(grow<i64>(1, 3));", before=grow)
+        # In a process of its own, so that the test ends when the build doesn't.
+        process = subprocess.run([sys.executable, "-B", "-m", "btrc", "build", str(workspace.package), "--store",
+                                  str(workspace.store), "--jobs", "1"], cwd=ROOT / "engine" / "python",
+                                 capture_output=True, text=True, timeout=20)
+        self.assertEqual(process.returncode, 1)
+        self.assertIn("error E0132: recursive use of 'grow' keeps growing its type arguments", process.stderr)
+        # A larger argument that stays the same from then on needs only one more instance.
+        workspace.edit("Program.btrc", "grow<Crate<U>>(Crate<U>(a)", "grow<Crate<i64>>(Crate<i64>(1)")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["3"])
+
     def test_a_body_edit_costs_the_same_however_much_else_there_is(self):
         # The saved graph reaches only what read the edited function, so nothing else is looked up.
         lookups = {}

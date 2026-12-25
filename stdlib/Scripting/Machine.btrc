@@ -744,7 +744,10 @@ class ScriptMachine {
 		if (self.changes.newEntries >= self.usage.entriesAt) {
 			self.usage.makeRoomForEntries();
 		}
-		self.goOn();
+		// The last return has no next block for the instruction limit to guard.
+		if (!self.isDone) {
+			self.goOn();
+		}
 	}
 
 	/// Goes to the innermost error handler of this run with the text of an error, or throws it to the host.

@@ -1,5 +1,4 @@
-"""The memory of script values that refer to each other. Each program runs in a thread of its own, so another thread is alive
-all the time and the cycle collector of the runtime never runs.
+"""The memory of script values that refer to each other. Each program runs on a worker thread.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_scripting_memory
@@ -30,6 +29,15 @@ void closeEmpty(ScriptEngine engine) {
 	engine.close();
 	if (engine.memoryItemsUsed != 0) {
 		throw StateError(f"close left {engine.memoryItemsUsed} memory items in use");
+	}
+}
+
+/// Let the script read a text so the collector has a slot to look for in the host's list.
+void keepForSearch(ScriptEngine engine, Vector<ScriptValue> list) {
+	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	if (!list.isEmpty) {
+		list[0] = ScriptValue.ofText("first");
+		engine.eval("numbers[0]");
 	}
 }
 
@@ -233,7 +241,7 @@ string outcome(i64 seed, i64 items, i64 numbers) {{
 	ScriptEngine engine = engineOf(items);
 	Vector<ScriptValue> list = [];
 	for (i64 i = 0; i < numbers; i += 1) {{ list.push(ScriptValue.ofInt(i)); }}
-	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	keepForSearch(engine, list);
 	engine.eval("{script}".replace("SEED", f"{{seed}}"));
 """ + """
 	try {
@@ -281,7 +289,7 @@ string outcome(string name, i64 size, i64 calls) {{
 	Vector<ScriptValue> list = [];
 	for (i64 i = 0; i < 100000; i += 1) {{ list.push(ScriptValue.ofInt(i)); }}
 	engine.eval("{first}");
-	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	keepForSearch(engine, list);
 	engine.eval("{second}");
 """ + """
 	i64 right = 0;
@@ -391,10 +399,11 @@ ScriptPermissions limits(i64 instructions, i64 items) {
 }
 
 /// Calls `frame` many times, and says how many worked, or which was the first that didn't.
-string calls(ScriptEngine engine, i64 count) {
+string calls(ScriptEngine engine, i64 count, i64 expected) {
 	for (i64 i = 0; i < count; i += 1) {
 		try {
-			engine.call("frame", [ScriptValue.ofInt(i)]);
+			i64 result = engine.call("frame", [ScriptValue.ofInt(i)]).asInt();
+			if (result != expected) { return f"call {i} gave {result}"; }
 		} catch (ScriptError e) {
 			return f"{i} calls, then {e.message()}";
 		}
@@ -406,19 +415,19 @@ void test() {
 	// Everything stays in use, and there is room for it.
 	ScriptEngine growing = ScriptEngine(limits(1000, 1000000));
 	growing.eval("let world = []; fn frame(t) { for (let i = 0; i < 10; i += 1) { push(world, {id: i}); } return 1; }");
-	Console.print(calls(growing, 1500));
+	Console.print(calls(growing, 1500, 1));
 
-	// Going through the host's list alone costs more than a call may use.
+	// A scan would cost more than a call may use. The host's numbers have no script references.
 	Vector<ScriptValue> numbers = [];
 	for (i64 i = 0; i < 400000; i += 1) { numbers.push(ScriptValue.ofInt(i)); }
 	ScriptEngine reading = ScriptEngine(limits(20000, 10000));
 	reading.setGlobal("numbers", ScriptValue.ofList(numbers));
 	reading.eval("fn frame(t) { return len(range(4200)); }");
-	Console.print(calls(reading, 100));
+	Console.print(calls(reading, 100, 4200));
 
 	// Each call leaves a ring behind. When there is no more room a call has to end the search, or gets on with it at least.
 	ScriptEngine rings = ScriptEngine(limits(1000, 3000));
-	rings.setGlobal("numbers", ScriptValue.ofList(numbers));
+	keepForSearch(rings, numbers);
 	rings.eval(ringSource());
 	rings.eval("fn frame(t) { ring(10); return 1; }");
 	i64 worked = 0;

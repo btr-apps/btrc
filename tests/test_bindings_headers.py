@@ -205,6 +205,14 @@ class Headers(Bindings):
             self.assertIn("btrc.toml: error E0144: BadParam.Raw: override 'as:u32' needs an integer type that fits in "
                           f"'{parameter}' of 'plain' (type '{declared}')", res.diagnostics)
 
+    def test_a_task_cannot_read_the_address_of_a_directory_stream(self):
+        result, _ = self.bind("Folder", "#include <dirent.h>\n", binding("Folder.Raw", ["opendir"], "posix"),
+                              "u64 address(DirectoryStream stream) {\n"
+                              "\tvar task = spawn(() => stream.rawAddress());\n"
+                              "\treturn task.join();\n}\nvoid main() {}\n", check_only=True)
+        self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
+        self.assertIn("error E0136:", result.diagnostics[0])
+
     def test_a_handle_that_any_thread_can_use(self):
         header = ("#include <stdlib.h>\ntypedef struct thing thing_t;\n"
                   "static inline thing_t *thing_new(void) { return (thing_t *)calloc(1, 8); }\n"

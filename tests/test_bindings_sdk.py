@@ -188,7 +188,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(rsm2.diagnostics, [], rsm2.diagnostics)
             self.assertEqual(subprocess.check_output([rsm2.executable], text=True).strip(), "33")
 
-            # 2d. `bkey` include-graph topology: moving identical `sub.h` from C11 dir to ObjC dir MUST fail E0144!
+            # Moving a file-local function behind an Objective-C header hides it from the binding's C file.
             pkg_mv = make_package(tmp, "MoveEdgeApp", {
                 "d1/a.h": '#if __has_include("sub.h")\n#include "sub.h"\n#endif\n',
                 "d1/sub.h": "static inline int mv_fn(void) { return 1; }\n",
@@ -204,10 +204,12 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             with patch.dict(os.environ, BTRC_CC=cc):
                 rmv1 = build.build(pkg_mv, store, jobs=1)
                 self.assertEqual(rmv1.diagnostics, [], rmv1.diagnostics)
+                self.assertEqual(subprocess.check_output([rmv1.executable], text=True).strip(), "1")
                 (pkg_mv / "d2" / "sub.h").write_text((pkg_mv / "d1" / "sub.h").read_text())
                 (pkg_mv / "d1" / "sub.h").unlink()
                 rmv2 = build.build(pkg_mv, store, jobs=1)
-                self.assertTrue(any("E0144" in d for d in rmv2.diagnostics), rmv2.diagnostics)
+                self.assertIn("error E0144: MoveEdgeApp.Api: 'mv_fn' is local to an Objective-C header",
+                              "\n".join(rmv2.diagnostics))
                 self.assertFalse(any("E0900" in d for d in rmv2.diagnostics), rmv2.diagnostics)
 
             # 2e. `compile` cache key includes `edges` (moving identical transitive header breaks cc -> MUST NOT hit cache!).

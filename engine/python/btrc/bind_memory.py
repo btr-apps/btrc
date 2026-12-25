@@ -129,8 +129,9 @@ def emit_handle_class(surf: Surface, h: HandleSpec, hlp_fn, float_types: frozens
     body = (surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(release_fn=hlp_fn(h.release))
             if h.release else "")
     send = surf.part("handle", "sendMark") if h.send else ""
-    extra = (surf.part("handle", "rawGetter").format(send=send, raw_type=h.raw_type, name=h.name)
-             + surf.part("handle", "rawRtGetter").format(send=send, raw_type=h.raw_type,
+    handle = surf.part("handle", "sharedHandle" if h.send else "localHandle")
+    extra = (surf.part("handle", "rawGetter").format(send=send, raw_type=h.raw_type, handle=handle, name=h.name)
+             + surf.part("handle", "rawRtGetter").format(send=send, raw_type=h.raw_type, handle=handle,
                                                          zero=brep.zero_literal(surf, h.raw_type, float_types))
              + (surf.part("handle", "rawAddrMethod").format(send=send) if is_ptr else "")
              + "".join(surf.part("handle", k) for k in HANDLE_METHODS.get(h.memory, ())))
