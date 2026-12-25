@@ -607,7 +607,7 @@ class OnDevices(GpuCase):
         return app
 
     def built_here(self, tmp: Path, kind: str) -> str:
-        made = program_builder.build(self.program(tmp, kind), tmp / "store", jobs=4, language=LANGUAGE)
+        made = program_builder.build(self.program(tmp, kind), Path(self.store), jobs=4, language=LANGUAGE)
         self.assertEqual(made.diagnostics, [])
         return str(made.executable)
 
