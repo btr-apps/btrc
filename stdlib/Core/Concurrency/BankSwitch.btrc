@@ -1,8 +1,9 @@
-//! BankSwitch: lock-free multi-bank parameter snapshot switcher for writer-to-reader handoff.
+//! BankSwitch: the newest of a few values, which one thread replaces while others read it, and nobody waits.
 //!
-//! Supports double or triple buffering (`bankCount >= 2`). One writer stages into an idle bank
-//! and publishes atomically; concurrent realtime readers pin (`enter`), inspect (`bank`), and
-//! release (`leave`) without ever locking, blocking, or allocating.
+//! The values are in banks, at least two. The writer takes a bank that nobody uses (`tryStage`), puts a value there
+//! (`setStagingBank`) and makes it the newest (`publish`). A reader holds the newest bank (`enter`), reads it (`bank`) and
+//! lets it go (`leave`). No call locks or allocates, so an audio thread can read. Unlike a ring, a reader gets only the
+//! newest value, and gets it as often as it wants.
 //!
 //! Any thread may call any method at any time. A bank's value is replaced by one thread alone, while no other thread is at the
 //! bank, so a second writer or a reader without a pin is told `false` or `null` and never gets half a value.
@@ -119,7 +120,8 @@ class BankSlot<T> {
 	}
 }
 
-/// Lock-free double/triple-buffered snapshot handoff between one control writer and realtime readers.
+/// The newest of a few values, for one thread that writes and any number that read. With three banks the writer finds a free
+/// one even while a reader is still in the bank before the newest.
 public class BankSwitch<T> {
 	Vector<BankSlot<T>> slots;
 	Atomic<i64> published;

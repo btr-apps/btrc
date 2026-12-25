@@ -20,7 +20,6 @@ public class FlatIntMap {
 	Storage<i64> vals;
 	Storage<u8> states;
 	i64 cap;
-	i64 liveCount = 0;
 
 	/// Creates a preallocated map rounded up to a power-of-two bucket capacity (`>= 8`).
 	public FlatIntMap(i64 initialCapacity = 16) {
@@ -36,10 +35,10 @@ public class FlatIntMap {
 	}
 
 	/// Number of live entries currently stored.
-	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+	@realtime @range(min = 0) public i64 length { get; private set; } = 0;
 
 	/// Whether the map contains zero entries.
-	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+	@inline @realtime public bool isEmpty { get => self.length == 0; }
 
 	/// Current allocated bucket table capacity (always a power of two `>= 8`).
 	@inline @realtime @range(min = 1) public i64 capacity { get {
@@ -97,7 +96,7 @@ public class FlatIntMap {
 			Memory.write(self.vals.start, existing, value);
 			return;
 		}
-		if ((self.liveCount + 1) * 10 > self.cap * 7) {
+		if ((self.length + 1) * 10 > self.cap * 7) {
 			self.grow();
 		}
 		u64 mask = u64(self.cap - 1);
@@ -108,7 +107,7 @@ public class FlatIntMap {
 		Memory.write(self.keys.start, idx, key);
 		Memory.write(self.vals.start, idx, value);
 		Memory.write(self.states.start, idx, u8(1));
-		self.liveCount += 1;
+		self.length += 1;
 	}
 
 	/// Index assignment syntax: `map[key] = value`.
@@ -140,7 +139,7 @@ public class FlatIntMap {
 		Memory.write(self.states.start, hole, u8(0));
 		Memory.write(self.keys.start, hole, 0);
 		Memory.write(self.vals.start, hole, 0);
-		self.liveCount -= 1;
+		self.length -= 1;
 		return true;
 	}
 
@@ -149,7 +148,7 @@ public class FlatIntMap {
 		for (i64 i = 0; i < self.cap; i += 1) {
 			Memory.write(self.states.start, i, u8(0));
 		}
-		self.liveCount = 0;
+		self.length = 0;
 	}
 
 	/// Makes room for `count` entries in all, so that adding that many allocates nothing.

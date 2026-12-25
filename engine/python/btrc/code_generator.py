@@ -278,8 +278,7 @@ class Writer(Control):
         if slot.name in core.packs:
             items = [t for i, p in enumerate(core.packs[slot.name])
                      if (t := self.type_helper(slot.named, core.resolve(p)[1], str(i)))]
-            joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
-            return joined or slot.empty, 0, ""
+            return slot.joined(items), 0, ""
         if slot.name in feature.generics or "<" in slot.name:
             return self.type_helper(slot.named, core.resolve(slot.name)[1]), 0, ""
         index = feature.by_name.get(slot.name)
@@ -351,9 +350,7 @@ class Writer(Control):
                     texts += list(reversed(self.fn_leave))
         if saved_hook_state is not None:
             self.fn_entered, self.fn_leave[:] = saved_hook_state
-        texts = [text for text in texts if text]
-        joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
-        return joined or slot.empty, 0, ""
+        return slot.joined([text for text in texts if text]), 0, ""
 
     def value(self, core: Core, parameter: Parameter, value, slot: Slot) -> tuple[str, int, str]:
         """One value of a parameter, in the target's code. An expression gets parentheses if the

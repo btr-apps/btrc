@@ -184,23 +184,17 @@ public class UI {
 		return UI.label(text).font(Font.Headline);
 	}
 
-	private static void run(ControlHost? host, Command command) {
-		if (host == null) {
-			return;
-		}
-		Function<void(string)>? run = host.runCommand;
-		if (run != null) {
-			run(command.name);
-		}
-	}
-
-	/// A button that runs `command` and has its label.
+	/// A button that presses `command` and has its label. It can be used while the command can run.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
 			host.tree.setTitle(node, command.label);
+			host.bind(node, (live) => {
+				Commands? commands = live.commands;
+				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
+			});
 			// The host keeps the function, so the function must not keep the host.
 			host.onClick(node, (_node) => {
-				UI.run(@weak(host), command);
+				@weak(host).commands?.press(command.name);
 			});
 		});
 	}
@@ -372,10 +366,10 @@ public class UI {
 	}
 
 	/// All that the program can do, found by a part of its name. It's shown while `isOpen` is true, over what is there. A click
-	/// on a command closes it and runs the command.
+	/// on a command closes it and presses the command.
 	public static View commandPalette(Commands commands, State<bool> isOpen) {
 		State<string> typed = State("");
-		State<StateList<Command>> known = State(StateList<Command>());
+		Computed<StateList<Command>> known = Computed(() => StateList<Command>(isOpen.value ? commands.all() : []));
 		Computed<Filtered<Command>> found = Computed(() => {
 			string wanted = typed.value.toLowerASCII();
 			return known.value.filtered((command) => {
@@ -385,8 +379,6 @@ public class UI {
 		View field = UI.searchField(typed, "Type a command").with((host, node) => {
 			host.bind(node, (live) => {
 				if (isOpen.value) {
-					// Commands can be added at any time.
-					known.value = StateList<Command>(commands.all());
 					typed.value = "";
 					live.setFocus(node);
 				}
@@ -397,9 +389,9 @@ public class UI {
 				host.tree.setPadding(node, STANDARD_GAP, 0.0, STANDARD_GAP, 0.0);
 				host.onClick(node, (_node) => {
 					isOpen.value = false;
-					UI.run(@weak(host), command.value);
+					commands.press(command.value.name);
 				});
-			});
+			}).enabled(commands.isEnabled(command.value.name));
 		}, ItemLayout.Rows(PALETTE_ROW)).grow();
 		return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
 	}
