@@ -16,7 +16,7 @@ import unittest
 from functools import cache
 from pathlib import Path
 
-from btrc import bind_rules, conventions, loader
+from btrc import bind_waits, conventions, loader
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,7 +65,7 @@ SOUNDS_ONLY = """
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
-    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics pw_stream_connect NSAutoreleasePool.drain
+    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}
@@ -97,7 +97,7 @@ def waits(binding: dict, system: str) -> dict[str, str]:
     """The functions of a binding that wait on `system`, each with its kind."""
     known, surface = spec()
     own = dict(each.strip().split(":") for each in surface.part("host", "conventions").split(","))
-    marks = bind_rules.waiting(known[binding.get("conventions", own[system])], surface.part("host", "blockingKinds"))
+    marks = bind_waits.waiting(known[binding.get("conventions", own[system])], surface.part("host", "blockingKinds"))
     said = {name: each["blocking"] for name, each in binding.get("overrides", {}).items()
             if isinstance(each, dict) and "blocking" in each}
     return {name: kind for name in functions(binding) if (kind := said.get(name, marks.get(name, "")))}
