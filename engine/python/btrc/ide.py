@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import bounds, jobs, live, outline, ownership, rules, symbol_table
 from .build import LANGUAGE, Inputs, build
-from .formatter import format_source
+from .formatter import grammar_of
 from .lexer import Tokens, location
 from .lowering import located
 from .program import Program
@@ -403,9 +403,8 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
         if q == "files":
             ending = f".{ws.prog.language.name}"
             return {"id": req_id, "result": [p for p in ws.prog.listing[ws.package] if p.endswith(ending)]}, False
-        if q == "format":
-            text = ws.prog.read(ws.norm(params["path"]))
-            return {"id": req_id, "result": format_source(text, ws.prog.language, ws.prog.store.root)}, False
+        if q == "syntax":  # the file with the grammar for tools/formatter
+            return {"id": req_id, "result": grammar_of(ws.prog.language, ws.prog.store.root)}, False
         if q in ("diagnostics", "symbols"):
             fn = ws.diagnostics if q == "diagnostics" else ws.symbols
             return {"id": req_id, "result": fn(params["path"])}, False
