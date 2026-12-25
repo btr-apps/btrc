@@ -595,8 +595,6 @@ void main() {
 
 
 class Screens(test_stdlib_ui.UiProgram):
-    packages = (*test_stdlib_ui.UI_DEPS, "Library.Commands")
-
     def test_panes_open_close_and_follow_their_divider(self):
         self.assertEqual(self._run_ui_prog(PANES), [
             "list: 0 0 240 400", "stage: 245 0 470 400", "facts: 720 0 280 400", "stage alone: 0 0 1000 400",
