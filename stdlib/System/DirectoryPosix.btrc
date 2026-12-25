@@ -1,4 +1,4 @@
-//! POSIX directory provider backing `Library.System.Directory` via `Library.Interop.Posix`.
+//! Folders on POSIX systems.
 
 import Library.Interop.Posix.FileSystem;
 import Library.Interop.Posix.Process;
@@ -6,6 +6,7 @@ import Library.Interop.Posix.RawStat;
 import Library.Interop.Posix.StatFields;
 import Library.System.CurrentTarget;
 import Library.System.Directory;
+import Library.System.File;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
 import Library.System.HostEnvBackend;
@@ -25,7 +26,7 @@ Vector<DirEntry> platformListDirectory(string path, bool followLink) {
 			continue;
 		}
 		try {
-			var info = platformFileLinkInfo(full);
+			FileInfo info = platformFileLinkInfo(full);
 			entries.push(DirEntry(item.name, full, info.isDirectory, info.isFile, info.isSymlink));
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.NotFound) {

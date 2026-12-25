@@ -164,53 +164,61 @@ symbols = [
 	"ENETDOWN",
 	"ENETUNREACH",
 	"EHOSTUNREACH",
-	"sockaddr_in",
 ]
-
-# The two addresses and the port are bytes in the order of the network, and the first bytes of both structs are the same.
-[native.bindings.fields]
-"sockaddr_in6.sin6_port" = "memory"
-"sockaddr_in6.sin6_flowinfo" = "memory"
-"sockaddr_in6.sin6_addr" = "memory"
 
 [native.bindings.overrides.fcntl]
 variadic = ["int"]
 
 [native.bindings.overrides.accept.parameters]
-arg1 = "null"
-arg2 = "null"
-
-[native.bindings.overrides.bind.parameters]
-arg1 = "handle:sockaddr_in6"
-
-[native.bindings.overrides.connect.parameters]
-arg1 = "handle:sockaddr_in6"
-
-[native.bindings.overrides.poll.parameters]
-arg0 = "buffer:arg1"
+arg1 = "nullable"
+arg2 = "nullable_raw_buffer"
 
 [native.bindings.overrides.recv.parameters]
 arg1 = "buffer:arg2"
 
 [native.bindings.overrides.sendto.parameters]
 arg1 = "buffer:arg2"
-arg4 = "handle:sockaddr_in6"
 
 [native.bindings.overrides.getsockopt.parameters]
 arg3 = "inout_buffer:arg4"
 
 [native.bindings.overrides.getsockname.parameters]
-arg1 = "handle:sockaddr_in6"
 arg2 = "inout"
 
 [native.bindings.overrides.getpeername.parameters]
-arg1 = "handle:sockaddr_in6"
 arg2 = "inout"
 
 [native.bindings.overrides.recvfrom.parameters]
 arg1 = "buffer:arg2"
-arg4 = "handle:sockaddr_in6"
 arg5 = "inout"
+
+[[native.bindings.records]]
+name = "SockAddrInet"
+c-type = "struct sockaddr_in6"
+handle-pattern = '^(?:(?:const\s+)?sockaddr\s*\*|__(?:CONST_)?SOCKADDR_ARG)$'
+handle-c-type = "struct sockaddr *"
+fields = [
+	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
+	{ name = "sin6_port", btrc = "port", kind = "bytes", max-len = 2 },
+	{ name = "sin6_flowinfo", btrc = "ipv4", kind = "bytes", max-len = 4 },
+	{ name = "sin6_addr.s6_addr", btrc = "ipv6", kind = "bytes", max-len = 16 },
+	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "uint32_t" },
+]
+
+[[native.bindings.records]]
+name = "SockAddrIn"
+c-type = "struct sockaddr_in"
+
+[[native.bindings.records]]
+name = "NetPollFd"
+c-type = "struct pollfd"
+array = true
+array-handle-pattern = '^(?:struct\s+)?pollfd\s*\*$'
+fields = [
+	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
+	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
+	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
+]
 
 [[native.bindings]]
 module = "Library.Net.RawNetDNS"
@@ -227,11 +235,7 @@ symbols = [
 	"gai_strerror",
 	"EAI_NONAME",
 	"EAI_NODATA",
-	"addrinfo",
 ]
-
-[native.bindings.fields]
-"addrinfo.ai_addr" = "bytes:ai_addrlen"
 
 [native.bindings.overrides.gai_strerror]
 result = "text"
@@ -241,7 +245,22 @@ status = "none"
 status = "nonZero"
 [native.bindings.overrides.getaddrinfo.parameters]
 arg1 = "nullable_text"
-arg3 = "out"
+arg3 = "out_view:AddrInfoView"
+
+[native.bindings.overrides.freeaddrinfo.parameters]
+arg0 = "view:AddrInfoView"
+
+[[native.bindings.records]]
+name = "AddrInfo"
+c-type = "struct addrinfo"
+view = true
+fields = [
+	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
+	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
+	{ name = "ai_addrlen", btrc = "addrLen", type = "u32", read-only = true },
+	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", length = "ai_addrlen", read-only = true },
+	{ name = "ai_next", btrc = "next", kind = "view", view = "AddrInfoView", read-only = true },
+]
 
 [[native.bindings]]
 module = "Library.Net.RawAppleSock"
@@ -292,23 +311,25 @@ symbols = [
 	"unlink",
 ]
 
-[native.bindings.fields]
-"sockaddr_un.sun_path" = "memory"
-
 # The address is a path, which the system looks up.
 [native.bindings.overrides.bind]
 blocking = "io"
-[native.bindings.overrides.bind.parameters]
-arg1 = "handle:sockaddr_un"
-
-[native.bindings.overrides.connect.parameters]
-arg1 = "handle:sockaddr_un"
 
 [native.bindings.overrides.read.parameters]
 arg1 = "buffer:arg2"
 
 [native.bindings.overrides.write.parameters]
 arg1 = "buffer:arg2"
+
+[[native.bindings.records]]
+name = "UnixSockAddr"
+c-type = "struct sockaddr_un"
+handle-pattern = '^(?:(?:const\s+)?sockaddr\s*\*|__(?:CONST_)?SOCKADDR_ARG)$'
+handle-c-type = "struct sockaddr *"
+fields = [
+	{ name = "sun_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
+	{ name = "sun_path", btrc = "path", kind = "bytes", max-len = 104 },
+]
 
 [[native.bindings]]
 module = "Library.Net.RawApplePool"
@@ -480,16 +501,7 @@ symbols = [
 	"WSATRY_AGAIN",
 	"WSANO_RECOVERY",
 	"WSANO_DATA",
-	"SOCKADDR_IN",
-	"ADDRINFOA",
 ]
-
-# The two addresses and the port are bytes in the order of the network, and the first bytes of both structs are the same.
-[native.bindings.fields]
-"SOCKADDR_IN6.sin6_port" = "memory"
-"SOCKADDR_IN6.sin6_flowinfo" = "memory"
-"SOCKADDR_IN6.sin6_addr" = "memory"
-"ADDRINFOA.ai_addr" = "bytes:ai_addrlen"
 
 [native.bindings.overrides.WSAStartup]
 status = "nonZero"
@@ -499,20 +511,16 @@ status = "wsa"
 
 [native.bindings.overrides.bind]
 status = "wsa"
-[native.bindings.overrides.bind.parameters]
-arg1 = "handle:SOCKADDR_IN6"
 
 [native.bindings.overrides.listen]
 status = "wsa"
 
 [native.bindings.overrides.accept.parameters]
-arg1 = "null"
-arg2 = "null"
+arg1 = "nullable"
+arg2 = "nullable_raw_buffer"
 
 [native.bindings.overrides.connect]
 status = "wsa"
-[native.bindings.overrides.connect.parameters]
-arg1 = "handle:SOCKADDR_IN6"
 
 [native.bindings.overrides.send]
 status = "wsa"
@@ -528,13 +536,11 @@ arg1 = "buffer:arg2"
 status = "wsa"
 [native.bindings.overrides.sendto.parameters]
 arg1 = "buffer:arg2"
-arg4 = "handle:SOCKADDR_IN6"
 
 [native.bindings.overrides.recvfrom]
 status = "wsa"
 [native.bindings.overrides.recvfrom.parameters]
 arg1 = "buffer:arg2"
-arg4 = "handle:SOCKADDR_IN6"
 arg5 = "inout"
 
 [native.bindings.overrides.shutdown]
@@ -553,13 +559,11 @@ arg3 = "inout_buffer:arg4"
 [native.bindings.overrides.getsockname]
 status = "wsa"
 [native.bindings.overrides.getsockname.parameters]
-arg1 = "handle:SOCKADDR_IN6"
 arg2 = "inout"
 
 [native.bindings.overrides.getpeername]
 status = "wsa"
 [native.bindings.overrides.getpeername.parameters]
-arg1 = "handle:SOCKADDR_IN6"
 arg2 = "inout"
 
 [native.bindings.overrides.ioctlsocket]
@@ -569,14 +573,61 @@ arg2 = "inout"
 
 [native.bindings.overrides.WSAPoll]
 status = "wsa"
-[native.bindings.overrides.WSAPoll.parameters]
-arg0 = "buffer:arg1"
 
 [native.bindings.overrides.getaddrinfo]
 status = "nonZero"
 [native.bindings.overrides.getaddrinfo.parameters]
 arg1 = "nullable_text"
-arg3 = "out"
+arg3 = "out_view:WinAddrInfoView"
+
+[native.bindings.overrides.freeaddrinfo.parameters]
+arg0 = "view:WinAddrInfoView"
+
+[[native.bindings.records]]
+name = "WSAData"
+c-type = "WSADATA"
+handle-pattern = '^LPWSADATA$'
+handle-c-type = "LPWSADATA"
+
+[[native.bindings.records]]
+name = "WinSockAddrInet"
+c-type = "struct sockaddr_in6"
+handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
+handle-c-type = "struct sockaddr *"
+fields = [
+	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "short" },
+	{ name = "sin6_port", btrc = "port", kind = "bytes", max-len = 2 },
+	{ name = "sin6_flowinfo", btrc = "ipv4", kind = "bytes", max-len = 4 },
+	{ name = "sin6_addr.s6_addr", btrc = "ipv6", kind = "bytes", max-len = 16 },
+	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "u_long" },
+]
+
+[[native.bindings.records]]
+name = "WinSockAddrIn"
+c-type = "struct sockaddr_in"
+
+[[native.bindings.records]]
+name = "WinPollFd"
+c-type = "WSAPOLLFD"
+array = true
+array-handle-pattern = '^(?:WSAPOLLFD\s*\*|WSAPOLLFD\s*\[\s*\]|PWSAPOLLFD|LPWSAPOLLFD)$'
+fields = [
+	{ name = "fd", btrc = "fd", type = "u64", c-type = "SOCKET" },
+	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
+	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinAddrInfo"
+c-type = "struct addrinfo"
+view = true
+fields = [
+	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
+	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
+	{ name = "ai_addrlen", btrc = "addrLen", type = "i64", read-only = true },
+	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", length = "ai_addrlen", read-only = true },
+	{ name = "ai_next", btrc = "next", kind = "view", view = "WinAddrInfoView", read-only = true },
+]
 
 [[native.bindings]]
 module = "Library.Net.RawWinCrypt"
@@ -611,14 +662,10 @@ symbols = [
 	"CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT",
 	"CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT",
 	"CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT",
-	"CertFreeCertificateContext",
-	"CertFreeCertificateChain",
 ]
 
-[native.bindings.fields]
-"CERT_CONTEXT.pbCertEncoded" = "bytes:cbCertEncoded"
-"CERT_CHAIN_PARA.cbSize" = "size"
-"CTL_USAGE.rgpszUsageIdentifier" = "count:cUsageIdentifier"
+[native.bindings.resources]
+WinChainEngine = { types = ["HCERTCHAINENGINE"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides.CertOpenStore]
 status = "nullWin"
@@ -634,15 +681,15 @@ arg1 = "buffer:arg2"
 status = "winBool"
 [native.bindings.overrides.CertAddEncodedCertificateToStore.parameters]
 arg2 = "buffer:arg3"
-arg5 = "null"
+arg5 = "out"
 
 [native.bindings.overrides.CertGetCertificateChain]
 status = "winBool"
 [native.bindings.overrides.CertGetCertificateChain.parameters]
-arg0 = "null"
-arg2 = "handle:FILETIME"
-arg6 = "null"
+arg0 = "nullable"
+arg6 = "nullable_raw_buffer"
 arg7 = "out"
+
 
 [native.bindings.overrides.CertOpenSystemStoreW]
 status = "nullWin"
@@ -652,4 +699,43 @@ arg1 = "wide_text"
 [native.bindings.overrides.CertEnumCertificatesInStore]
 status = "nullWin"
 [native.bindings.overrides.CertEnumCertificatesInStore.parameters]
-arg1 = "nullable"
+arg1 = "nullable_consumed"
+
+[[native.bindings.records]]
+name = "WinCertContext"
+c-type = "const CERT_CONTEXT"
+handle-pattern = '^P?C?CERT_CONTEXT$'
+release = "CertFreeCertificateContext"
+closes = true
+alloc = false
+fields = [
+	{ name = "pbCertEncoded", btrc = "certEncoded", kind = "bytes_ptr", len-field = "cbCertEncoded", len-c-type = "DWORD", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinCertChain"
+c-type = "const CERT_CHAIN_CONTEXT"
+handle-pattern = '^P?C?CERT_CHAIN_CONTEXT$'
+release = "CertFreeCertificateChain"
+closes = true
+alloc = false
+fields = [{ name = "TrustStatus.dwErrorStatus", btrc = "errors", type = "u32", read-only = true }]
+
+[[native.bindings.records]]
+name = "WinFileTime"
+c-type = "FILETIME"
+handle-pattern = '^LPFILETIME$'
+fields = [
+	{ name = "dwLowDateTime", btrc = "low", type = "u32", c-type = "DWORD" },
+	{ name = "dwHighDateTime", btrc = "high", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinChainPara"
+c-type = "CERT_CHAIN_PARA"
+handle-pattern = '^PCERT_CHAIN_PARA$'
+fields = [
+	{ name = "cbSize", btrc = "size", type = "u32", c-type = "DWORD" },
+	{ name = "RequestedUsage.dwType", btrc = "usageMatch", type = "u32", c-type = "DWORD" },
+	{ name = "RequestedUsage.Usage.rgpszUsageIdentifier", btrc = "usages", kind = "str_array", c-type = "LPSTR *", count-field = "RequestedUsage.Usage.cUsageIdentifier", count-c-type = "DWORD" },
+]

@@ -15,14 +15,14 @@ const i64 WIN_PIPE_BYTES = 65536;
 /// Reading fewer bytes than this at once isn't worth a call.
 const i64 WIN_LEAST_ROOM = 4096;
 
-/// Generates a 128-bit cryptographic random lowercase hex token via `BCryptGenRandom`.
+/// 128 random bits as text, for a name that nobody can guess.
 string winRandomHexToken() {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(16);
 	fillRandomBytes(raw);
 	return Hex.encode(raw);
 }
 
-/// Deterministically closed Win32 kernel handle wrapper (`@closes`) consuming `WinProcHandle` via `CloseHandle`.
+/// Closes a handle once, however often it's asked to.
 class WinOwnedHandle {
 	private WinProcHandle? rawHandle;
 
@@ -68,7 +68,7 @@ class WinChildPipe {
 	private const WinOwnedHandle pipe;
 	private const WinOwnedHandle other;
 	private const WinOwnedHandle finished;
-	private const OVERLAPPED request;
+	private const WinProcOverlapped request;
 
 	/// Makes the pipe, which must be a named one because Windows has no anonymous pipes that don't wait. `isInput` is for a pipe that
 	/// the child reads.
@@ -84,8 +84,8 @@ class WinChildPipe {
 		self.other = openWinFile(name, isInput ? u32(GENERIC_READ()) : u32(GENERIC_WRITE()));
 		WinProcHandle event = CreateEventW(null, 1, 0, null);
 		self.finished = WinOwnedHandle(event);
-		OVERLAPPED request = OVERLAPPED();
-		request.hEvent = event;
+		WinProcOverlapped request = WinProcOverlapped();
+		request.setEventHandle(event);
 		self.request = request;
 	}
 
@@ -130,7 +130,7 @@ class WinChildPipe {
 	}
 
 	/// Whether the read or write that was started is done.
-	bool isDone { get => self.request.Internal != u64(STATUS_PENDING()); }
+	bool isDone { get => self.request.status() != u64(STATUS_PENDING()); }
 
 	/// Waits for the read or write that was started. Returns how many bytes it moved.
 	@send i64 finish() {

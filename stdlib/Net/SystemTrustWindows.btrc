@@ -50,18 +50,14 @@ Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
 	WinCertStoreGuard guard = WinCertStoreGuard(openSystemStore(storeName));
 	try {
 		CertStore h = guard.handle();
-		CERT_CONTEXTView? held = null;
+		WinCertContext? cur = null;
 		try {
 			while (true) {
-				// The call frees the certificate before, also if it fails.
-				CERT_CONTEXTView? before = held;
-				held = null;
-				CERT_CONTEXTView each = CertEnumCertificatesInStore(h, before);
-				held = each;
-				ForeignWriteView encoded = each.pbCertEncoded;
-				if (encoded.length() > 0) {
-					MemoryRange<u8> der = MemoryRange.allocate<u8>(encoded.length());
-					encoded.copyBytesAt(0, der);
+				WinCertContext? prev = cur;
+				cur = null;
+				cur = CertEnumCertificatesInStore(h, prev);
+				MemoryRange<u8>? der = cur.certEncoded();
+				if (der != null && der.length > 0) {
 					out.push(der);
 				}
 			}
@@ -71,9 +67,7 @@ Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
 				throw e.at(storeName);
 			}
 		} finally {
-			if (held != null) {
-				CertFreeCertificateContext(held);
-			}
+			cur?.close();
 		}
 	} finally {
 		guard.close();

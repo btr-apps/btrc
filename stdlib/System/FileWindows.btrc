@@ -33,24 +33,15 @@ const u32 PIPE_MODE = 0o010600;
 	return lower.endsWith(".exe") || lower.endsWith(".com") || lower.endsWith(".bat") || lower.endsWith(".cmd");
 }
 
-FileInfo winInfoFromAttrs(u32 attrs, bool isLink, u32 sizeLow, u32 sizeHigh, FILETIME written, string path) {
-	bool rawDir = (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0;
-	bool isDir = rawDir && !isLink;
-	bool isFile = !rawDir && !isLink;
-	bool readOnly = (attrs & u32(FILE_ATTRIBUTE_READONLY())) != 0;
-	u32 mode = 0o100644;
-	if (isLink) {
-		mode = 0o120777;
-	} else if (isDir) {
-		mode = readOnly ? 0o40555 : 0o40755;
-	} else if (winPathHasExecExtension(path)) {
-		mode = readOnly ? 0o100555 : 0o100755;
-	} else {
-		mode = readOnly ? 0o100444 : 0o100644;
+FileInfo winInfoFromAttrs(u32 attrs, bool isLink, u32 sizeLow, u32 sizeHigh, u32 writeLow, u32 writeHigh, string path) {
+	bool isFolder = !isLink && (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0;
+	u32 mode = isLink ? 0o120777 : isFolder ? 0o40755 : winPathHasExecExtension(path) ? 0o100755 : 0o100644;
+	if (!isLink && (attrs & u32(FILE_ATTRIBUTE_READONLY())) != 0) {
+		mode &= ~WRITE_BITS;
 	}
 	i64 size = (i64(sizeHigh) << 32) | i64(sizeLow);
-	var (seconds, nanos) = winTimeSince1970(written.dwLowDateTime, written.dwHighDateTime);
-	return FileInfo(size, isFile, isDir, isLink, mode, seconds, 0, nanos);
+	var (seconds, nanos) = winTimeSince1970(writeLow, writeHigh);
+	return FileInfo(size, !isLink && !isFolder, isFolder, isLink, mode, seconds, 0, nanos);
 }
 
 /// Whether something with these attributes is a symbolic link or a junction. Other reparse points, such as a file that is still in
@@ -60,10 +51,10 @@ FileInfo winInfoFromAttrs(u32 attrs, bool isLink, u32 sizeLow, u32 sizeHigh, FIL
 }
 
 /// The place in a file where a call reads or writes.
-OVERLAPPED winPlace(i64 offset) {
-	OVERLAPPED place = OVERLAPPED();
-	place.Offset = u32(offset & 0xFFFFFFFF);
-	place.OffsetHigh = u32(offset >> 32);
+WinOverlapped winPlace(i64 offset) {
+	WinOverlapped place = WinOverlapped();
+	place.setOffsetLow(u32(offset & 0xFFFFFFFF));
+	place.setOffsetHigh(u32(offset >> 32));
 	return place;
 }
 
@@ -71,7 +62,7 @@ OVERLAPPED winPlace(i64 offset) {
 	return u32(FILE_SHARE_READ() | FILE_SHARE_WRITE() | FILE_SHARE_DELETE());
 }
 
-/// Owned, deterministically closed Win32 file handle (`@closes`).
+/// An open file, by its handle.
 class PlatformFileHandle {
 	private const WinHandle handle;
 	const string filePath;
@@ -141,10 +132,8 @@ class PlatformFileHandle {
 			return 0;
 		}
 		self.checkOpen();
-		i64 cap = Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK);
 		try {
-			u32 got = ReadFile(self.handle, buffer.slice(0, cap), null);
-			return i64(got);
+			return i64(ReadFile(self.handle, buffer.sliceTo(Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), null));
 		} catch (PlatformError e) {
 			if (e.kind == ErrorKind.BrokenPipe) {
 				return 0;
@@ -162,7 +151,7 @@ class PlatformFileHandle {
 		i64 position = self.seek(0, SeekFrom.Current);
 		i64 got = 0;
 		try {
-			got = i64(ReadFile(self.handle, buffer.slice(0, Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
+			got = i64(ReadFile(self.handle, buffer.sliceTo(Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
 		} catch (PlatformError e) {
 			if (e.code != i32(ERROR_HANDLE_EOF())) {
 				throw e.at(self.filePath);
@@ -194,10 +183,8 @@ class PlatformFileHandle {
 			return 0;
 		}
 		self.checkOpen();
-		i64 cap = Math.min(data.length, WIN_FILE_IO_MAX_CHUNK);
 		try {
-			u32 wrote = WriteFile(self.handle, data.slice(0, cap), null);
-			return i64(wrote);
+			return i64(WriteFile(self.handle, data.sliceTo(Math.min(data.length, WIN_FILE_IO_MAX_CHUNK)), null));
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}
@@ -209,8 +196,10 @@ class PlatformFileHandle {
 			throw PlatformError("File.seek", path = self.filePath, kind = ErrorKind.InvalidPath, detail = "resulting file offset is negative");
 		}
 		i64 method = from == SeekFrom.Start ? FILE_BEGIN() : from == SeekFrom.Current ? FILE_CURRENT() : FILE_END();
+		WinLargeInteger dist = WinLargeInteger();
+		dist.quadPart = offset;
 		try {
-			return SetFilePointerEx(self.handle, LARGE_INTEGER(offset), u32(method)).QuadPart;
+			return SetFilePointerEx(self.handle, dist, u32(method)).quadPart;
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}
@@ -229,21 +218,15 @@ class PlatformFileHandle {
 		if (length < 0) {
 			throw InvalidArgumentError("File.truncate length must be non-negative");
 		}
-		self.checkOpen();
-		i64 savedPos = 0;
-		try {
-			savedPos = SetFilePointerEx(self.handle, LARGE_INTEGER(0), u32(FILE_CURRENT())).QuadPart;
-			SetFilePointerEx(self.handle, LARGE_INTEGER(length), u32(FILE_BEGIN()));
-		} catch (PlatformError e) {
-			throw e.at(self.filePath);
-		}
+		i64 position = self.seek(0, SeekFrom.Current);
+		self.seek(length, SeekFrom.Start);
 		try {
 			SetEndOfFile(self.handle);
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		} finally {
 			try {
-				SetFilePointerEx(self.handle, LARGE_INTEGER(savedPos), u32(FILE_BEGIN()));
+				self.seek(position, SeekFrom.Start);
 			} catch (IError ignored) {}
 		}
 	}
@@ -255,12 +238,15 @@ class PlatformFileHandle {
 	}
 
 	/// Sets the time the file was made, and leaves the other times: that's what zero means.
-	void setCreated(FILETIME created) {
+	void setCreated(u32 low, u32 high) {
 		self.checkOpen();
-		SetFileTime(self.handle, created, FILETIME(), FILETIME());
+		WinFileTime created = WinFileTime();
+		created.low = low;
+		created.high = high;
+		SetFileTime(self.handle, created, WinFileTime(), WinFileTime());
 	}
 
-	private BY_HANDLE_FILE_INFORMATION byHandle() {
+	private WinByHandleFileInfo byHandle() {
 		self.checkOpen();
 		try {
 			return GetFileInformationByHandle(self.handle);
@@ -323,21 +309,26 @@ bool platformFileExists(string path) {
 }
 
 /// The metadata of an open file. The handle followed every link, so this isn't one.
-FileInfo winInfoByHandle(BY_HANDLE_FILE_INFORMATION info, string path) {
-	return winInfoFromAttrs(info.dwFileAttributes, false, info.nFileSizeLow, info.nFileSizeHigh, info.ftLastWriteTime, path);
+FileInfo winInfoByHandle(WinByHandleFileInfo info, string path) {
+	return winInfoFromAttrs(info.fileAttributes, false, info.sizeLow, info.sizeHigh, info.writeLow, info.writeHigh, path);
 }
 
-FileId winIdByHandle(BY_HANDLE_FILE_INFORMATION info) {
-	return FileId(u64(info.dwVolumeSerialNumber), (u64(info.nFileIndexHigh) << 32) | u64(info.nFileIndexLow));
+FileId winIdByHandle(WinByHandleFileInfo info) {
+	return FileId(u64(info.volume), (u64(info.indexHigh) << 32) | u64(info.indexLow));
 }
 
-/// Opens a file or folder to ask about it. Without `followLink` that is the link itself.
-WinHandle winOpenToAsk(string path, bool followLink) {
+/// Opens the file or folder at `path`. Without `followLink` a link at its end is opened itself.
+WinHandle winOpen(string path, u32 access, bool followLink) {
 	u32 flags = u32(FILE_FLAG_BACKUP_SEMANTICS()) | (followLink ? 0 : u32(FILE_FLAG_OPEN_REPARSE_POINT()));
-	return CreateFileW(widePath(path), u32(FILE_READ_ATTRIBUTES()), winDefaultShareMode(), null, u32(OPEN_EXISTING()), flags, null);
+	return CreateFileW(widePath(path), access, winDefaultShareMode(), null, u32(OPEN_EXISTING()), flags, null);
 }
 
-BY_HANDLE_FILE_INFORMATION winAskFollowing(string path) {
+/// Like `winOpen`, only to ask what is there.
+WinHandle winOpenToAsk(string path, bool followLink) {
+	return winOpen(path, u32(FILE_READ_ATTRIBUTES()), followLink);
+}
+
+WinByHandleFileInfo winAskFollowing(string path) {
 	try {
 		WinHandle h = winOpenToAsk(path, true);
 		try {
@@ -404,12 +395,13 @@ PlatformError winFileError(PlatformError e, string path) {
 /// The access list for something new whose `mode` gives a right to nobody but the owner: the owner, the administrators and the
 /// system, whatever the folder around it allows, and in a new folder the same for what is made in it. `null` for any other mode:
 /// then the list comes from the folder around it.
-SECURITY_ATTRIBUTES? winRightsForMode(u32 mode, bool isFolder) {
+WinSecurityAttributes? winRightsForMode(u32 mode, bool isFolder) {
 	if ((mode & GROUP_AND_OTHER_BITS) != 0) {
 		return null;
 	}
-	SECURITY_ATTRIBUTES rights = SECURITY_ATTRIBUTES();
-	rights.lpSecurityDescriptor = winPrivateRights(isFolder);
+	WinSecurityAttributes rights = WinSecurityAttributes();
+	rights.setLength(u32(WinSecurityAttributes.byteSize()));
+	rights.setDescriptor(winPrivateRights(isFolder));
 	return rights;
 }
 
@@ -424,17 +416,17 @@ FileInfo platformFileInfo(string path) {
 	if (winIsDevice(path)) {
 		return winDeviceInfo(path);
 	}
-	WIN32_FILE_ATTRIBUTE_DATA attr = WIN32_FILE_ATTRIBUTE_DATA();
+	WinFileAttrData attr = WinFileAttrData();
 	try {
-		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr);
+		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr.asView());
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
-	u32 attrs = attr.dwFileAttributes;
+	u32 attrs = attr.fileAttributes();
 	if ((attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
 		return winInfoByHandle(winAskFollowing(path), path);
 	}
-	return winInfoFromAttrs(attrs, false, attr.nFileSizeLow, attr.nFileSizeHigh, attr.ftLastWriteTime, path);
+	return winInfoFromAttrs(attrs, false, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
 }
 
 FileId platformFileId(string path) {
@@ -446,11 +438,11 @@ FileInfo platformFileLinkInfo(string path) {
 	if (winIsDevice(path)) {
 		return winDeviceInfo(path);
 	}
-	WIN32_FILE_ATTRIBUTE_DATA attr = WIN32_FILE_ATTRIBUTE_DATA();
+	WinFileAttrData attr = WinFileAttrData();
 	bool isLink = false;
 	try {
-		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr);
-		if ((attr.dwFileAttributes & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
+		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr.asView());
+		if ((attr.fileAttributes() & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
 			WinHandle h = winOpenToAsk(path, false);
 			try {
 				var (_, link) = winKindByHandle(h);
@@ -462,13 +454,13 @@ FileInfo platformFileLinkInfo(string path) {
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
-	return winInfoFromAttrs(attr.dwFileAttributes, isLink, attr.nFileSizeLow, attr.nFileSizeHigh, attr.ftLastWriteTime, path);
+	return winInfoFromAttrs(attr.fileAttributes(), isLink, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
 }
 
 /// Deletes the file or link at `path`, a read-only one too, as on other systems.
 void platformFileRemove(string path) {
 	try {
-		WinHandle h = winOpenEntry(path, u32(DELETE() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), winDefaultShareMode());
+		WinHandle h = winOpen(path, winRemoveAccess(), false);
 		try {
 			var (attrs, isLink) = winKindByHandle(h);
 			if (!isLink && (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
@@ -484,15 +476,15 @@ void platformFileRemove(string path) {
 }
 
 u32 winAttributes(string path) {
-	WIN32_FILE_ATTRIBUTE_DATA attr = WIN32_FILE_ATTRIBUTE_DATA();
-	GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr);
-	return attr.dwFileAttributes;
+	WinFileAttrData attr = WinFileAttrData();
+	GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr.asView());
+	return attr.fileAttributes();
 }
 
 /// Gives `from` the name `to` in one step, in the place of a file that has it.
 void platformFileRename(string from, string to) {
 	try {
-		WinHandle h = winOpenEntry(from, u32(DELETE() | SYNCHRONIZE()), winDefaultShareMode());
+		WinHandle h = winOpen(from, u32(DELETE() | SYNCHRONIZE()), false);
 		bool done = false;
 		try {
 			done = winTakeName(h, to);
@@ -568,7 +560,7 @@ string winFinalPath(WinHandle h, string path) {
 			throw PlatformError("GetFinalPathNameByHandleW", i32(GetLastError()), path);
 		}
 		if (i64(written) < cap) {
-			return wideToUTF8(buf.slice(0, i64(written)));
+			return wideToUTF8(buf.sliceTo(i64(written)));
 		}
 		cap = Math.max(i64(written) + 1, cap * 2);
 	}
@@ -610,7 +602,7 @@ string platformFileReadLink(string path) {
 			throw e.at(path);
 		}
 	}
-	string? target = winReparseTarget(data.slice(0, i64(length)));
+	string? target = winReparseTarget(data.sliceTo(i64(length)));
 	if (target == null) {
 		throw PlatformError("File.readLink", path = path, kind = ErrorKind.InvalidPath, detail = "path is not a symbolic link");
 	}

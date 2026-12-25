@@ -242,7 +242,8 @@ class LanguageFiles(Case):
                  unless.replace('then")', 'then") @logic(conjunction)')),
                 ("'both': @logic(negation) goes on a feature whose parameters are one expression",
                  '\n@irreducible("both(a, b)") @logic(negation)\nbool both(bool a, bool b);\n'),
-                ("'isnt': @compileError goes on a @coercion(narrowed) feature, or on a @reducible in place of its body",
+                ("'isnt': @compileError goes on a feature with @forbids or @coercion(narrowed), or on a @reducible in place of its "
+                 "body",
                  '\n@irreducible("isnt(a)") @compileError("no")\nbool isnt(bool a);\n'),
                 ("'isnt' is a @reducible with a body, or an @irreducible, a @coercion, an @assignTarget or a @synthesized feature "
                  "without one",
@@ -389,8 +390,8 @@ class LanguageFiles(Case):
         workspace.main("i32 one = 1;", "Console.print(same(one));",
                        before="T same<T : number>(T a) {\n\treturn twin a;\n}\n\n")
         self.assertEqual(workspace.build().diagnostics, [
-            "error E0900: Hello.Program.same<i32> has an error that its check for every type didn't find: "
-            "'twin' is ambiguous here: more than one declaration matches"])
+            "Program.btrc:7:16: error E0107: 'same' can't be used with 'i32': "
+            "'twin' is ambiguous here: more than one declaration matches (Program.btrc:2)"])
 
     def test_a_core_feature_can_put_a_line_before_its_statement_and_one_after_it(self):
         # `after` is also written where the statement returns from the function.
