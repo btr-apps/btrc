@@ -4,10 +4,6 @@ import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.WinHIDTransport;
 import Library.Hardware.Backends.WinUSBTransport;
 
-@inline @realtime HardwareBackendKind platformHardwareBackendKind() {
-	return HardwareBackendKind.Win32Native;
-}
-
 IHIDProvider createPlatformHIDProvider() {
 	return WinHIDProvider();
 }
