@@ -24,10 +24,8 @@ class FieldStep<T> {
 /// With `read` and `write` a field has no value of its own: it shows and changes something else, such as the rating of the
 /// photos that are selected. What `write` changes are fields and lists again, and they keep the old values.
 public abstract class Field<T> implements IValue<T> {
-	/// The name of its command, such as `sound.volume`.
-	public const string name;
-	/// What a form, a menu and the undo item call it.
-	public const string label;
+	/// What sets it, for a menu and MCP.
+	public const Command command;
 	/// The value to start with, and to go back to.
 	public const T initial;
 	/// The commands keep this object, so it can't keep them.
@@ -38,14 +36,12 @@ public abstract class Field<T> implements IValue<T> {
 	/// The run of a command that has kept the old value already.
 	i64 recordedIn = -1;
 
-	/// `kind` is how a call of the field's command gives the value, and `description` says what it can be.
-	Field(Commands commands, string name, string label, ParameterKind kind, string description, T initial, Function<T()>? read, Function<void(T)>? write) {
+	/// `command` has one parameter, `value`. It can run only while `isEnabled` gives true.
+	Field(Commands commands, Command command, T initial, Function<T()>? read, Function<void(T)>? write, Function<bool()>? isEnabled = null) {
 		if ((read == null) != (write == null)) {
-			throw InvalidArgumentError(f"the field '{name}' needs both 'read' and 'write', or neither");
+			throw InvalidArgumentError(f"the field '{command.name}' needs both 'read' and 'write', or neither");
 		}
-		Command command = Command(name, label, parameters = [CommandParameter("value", kind, description = description)]);
-		self.name = name;
-		self.label = command.label;
+		self.command = command;
 		self.initial = initial;
 		self.commands = commands;
 		self.state = State(initial);
@@ -54,8 +50,14 @@ public abstract class Field<T> implements IValue<T> {
 		commands.register(command, (args) => {
 			self.value = self.fromArguments(args);
 			return self.toJSON(self.peek());
-		});
+		}, isEnabled, () => self.toJSON(self.value));
 	}
+
+	/// The name of its command, such as `sound.volume`.
+	@inline public string name { get => self.command.name; }
+
+	/// What a form, a menu and the undo item call it.
+	@inline public string label { get => self.command.label; }
 
 	/// `value` as the field can hold it: inside its range, for example. Throws `InvalidArgumentError` for one that it can't.
 	abstract T accepted(T value);
@@ -153,8 +155,8 @@ public abstract class Field<T> implements IValue<T> {
 
 /// A field that is on or off. `commands.flag` makes one.
 public class Flag extends Field<bool> {
-	public Flag(Commands commands, string name, string label, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null) {
-		super(commands, name, label, ParameterKind.Flag, "", initial, read, write);
+	Flag(Commands commands, Command command, bool initial, Function<bool()>? read, Function<void(bool)>? write, Function<bool()>? isEnabled) {
+		super(commands, command, initial, read, write, isEnabled);
 	}
 
 	override bool accepted(bool value) {
@@ -173,7 +175,7 @@ public class Flag extends Field<bool> {
 /// A field with text in it. `commands.text` makes one.
 public class Text extends Field<string> {
 	public Text(Commands commands, string name, string label, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
-		super(commands, name, label, ParameterKind.Text, "", initial, read, write);
+		super(commands, Command(name, label, parameters = [CommandParameter("value")]), initial, read, write);
 	}
 
 	override string accepted(string value) {

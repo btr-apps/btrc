@@ -1,0 +1,614 @@
+//! WordWriter: a module as 32-bit words, for the format `words`.
+
+import Library.Core.Bytes.ByteWriter;
+import ShaderWriter.Flow;
+import ShaderWriter.Form;
+import ShaderWriter.FormReader;
+import ShaderWriter.Literals;
+import ShaderWriter.Names;
+import ShaderWriter.Settings;
+
+/// A function that a pipeline starts, and the instruction that says so.
+class EntryPoint {
+	const i64 section;
+	const Instruction instruction;
+	const string function;
+
+	EntryPoint(i64 section, Instruction instruction, string function) {
+		self.section = section;
+		self.instruction = instruction;
+		self.function = function;
+	}
+}
+
+/// The variables and functions of a module that a function refers to.
+class References {
+	const Set<string> variables = Set<string>();
+	const Set<string> functions = Set<string>();
+
+	References() {}
+}
+
+/// A place that a value is read from and written to: a load, whose value can be converted, and the lanes of it.
+struct Place {
+	const Form load;
+	/// The type that the value is converted to, or nothing.
+	const string converted;
+	/// The lanes, the last one first.
+	const Vector<Form> lanes;
+}
+
+/// Writes the forms of a module as sections of instructions, and those as words. Each symbol is a number, by the order
+/// in which the module first has it.
+class WordWriter extends Flow {
+	private const Vector<string> header = [];
+	private const Map<i64, Vector<Instruction>> sections = Map<i64, Vector<Instruction>>();
+	private const Vector<EntryPoint> entries = [];
+	/// What the module has already, of what it has once.
+	private const Set<string> written = Set<string>();
+	private const Set<string> variables = Set<string>();
+	private const Map<string, Form> constants = Map<string, Form>();
+	private const Map<string, References> references = Map<string, References>();
+
+	// The function that is being written.
+	private i64 functions = 0;
+	private string prefix = "";
+	private References own = References();
+	private bool givesValue = false;
+	private Names<string> names = Names<string>();
+	/// Its variables, and what fills those that hold a constant.
+	private Vector<Instruction> declared = [];
+	private Vector<Instruction> first = [];
+	/// The variables that hold a constant, by its name.
+	private Map<string, string> tables = Map<string, string>();
+
+	private WordWriter() {
+		super();
+	}
+
+	static MemoryRange<u8> file(Vector<Form> forms) {
+		WordWriter writer = WordWriter();
+		for form in forms {
+			writer.read(form, null);
+		}
+		return writer.words();
+	}
+
+	// The module.
+
+	/// Reads a form of the module, or of a section of its instructions.
+	private void read(Form form, i64? section) {
+		string head = form.head;
+		if (head == "cfg") {
+			self.settings.read(form);
+		} else if (head == "raw") {
+			for (i64 i = 1; i < form.items.length; i += 1) {
+				addOperands(self.header, form.word(i));
+			}
+		} else if (head == "ins") {
+			self.add(section, form.word(1), WordWriter.operands(form, 2));
+		} else if (head == "sec") {
+			self.readAll(form, 2, i64(integer(form.word(1))));
+		} else if (head == "seq") {
+			self.readAll(form, 1, section);
+		} else if (head == "once") {
+			if (self.written.add(unquoted(form.word(1)))) {
+				self.readAll(form, section == null ? 3 : 2, section == null ? i64(integer(form.word(2))) : section);
+			}
+		} else if (head == "var_glb") {
+			string name = form.word(4);
+			self.variables.add(name);
+			if (self.written.add(name)) {
+				self.add(i64(integer(form.word(1))), form.word(2), [form.word(3), name, form.word(5)]);
+			}
+		} else if (head == "const_glb") {
+			self.constants[form.word(1)] = form.item(2);
+		} else if (head == "ent") {
+			Vector<string> operands = [form.word(3), form.word(4)];
+			addOperands(operands, form.word(5));
+			self.entries.push(EntryPoint(i64(integer(form.word(1))), Instruction(form.word(2), operands), form.word(4)));
+		} else if (head == "proc") {
+			self.function(form);
+		}
+	}
+
+	private void readAll(Form form, i64 from, i64? section) {
+		for (i64 i = from; i < form.items.length; i += 1) {
+			self.read(form.items[i], section);
+		}
+	}
+
+	private static Vector<string> operands(Form form, i64 from) {
+		Vector<string> found = [];
+		for (i64 i = from; i < form.items.length; i += 1) {
+			addOperands(found, form.word(i));
+		}
+		return found;
+	}
+
+	private void add(i64? section, string code, Vector<string> operands) {
+		if (section == null) {
+			throw FormatError(f"instruction {code} is in no section");
+		}
+		if (!self.sections.has(section)) {
+			self.sections[section] = [];
+		}
+		self.sections.get(section)?.push(Instruction(code, operands));
+	}
+
+	// A function.
+
+	/// `(proc section result symbol type ((type parameter) ...) statements ...)`
+	private void function(Form form) {
+		string symbol = form.word(3);
+		self.functions += 1;
+		self.prefix = f"%f{self.functions}_";
+		self.own = self.references.get(symbol) || References();
+		self.references[symbol] = self.own;
+		self.givesValue = false;
+		self.names = Names<string>();
+		self.declared = [];
+		self.first = [];
+		self.tables = Map<string, string>();
+		self.blocks = [];
+		self.loops = [];
+		Vector<(string, string)> parameters = form.item(5).items.map((Form each) => (each.word(0), self.declare(each.word(1))));
+		self.start(self.fresh("%_e"));
+		self.run(form.items.slice(6, form.items.length));
+		self.emitTemplate(self.givesValue && self.settings.hasTemplate("unreach") ? "unreach" : "ret_void");
+		Vector<Instruction> all = self.filled("fn_begin", [("$ret", form.word(2)), ("$fn", symbol), ("$fnt", form.word(4))]);
+		for type, name in parameters {
+			all.extend(self.filled("fn_param", [("$pt", type), ("$pn", name)]));
+		}
+		for (i64 i = 0; i < self.blocks.length; i += 1) {
+			all.extend(self.filled("label", [("$lbl", self.blocks[i].label)]));
+			if (i == 0) {
+				all.extend(self.declared);
+				all.extend(self.first);
+			}
+			all.extend(self.blocks[i].code);
+		}
+		all.extend(self.filled("fn_end"));
+		for each in all {
+			self.add(i64(integer(form.word(1))), each.code, each.operands);
+		}
+	}
+
+	/// Gives a name of the function a symbol that the module has once.
+	private string declare(string name) {
+		i64 start = 0;
+		while (start < name.length && name.byteAt(start) == '%') {
+			start += 1;
+		}
+		string symbol = self.fresh(f"{self.prefix}{name.slice(start, name.length)}_");
+		self.names.set(name, symbol);
+		return symbol;
+	}
+
+	override i64 beginNames() {
+		return self.names.mark();
+	}
+
+	override void endNames(i64 mark) {
+		self.names.restore(mark);
+	}
+
+	override void statement(Form form) {
+		string head = form.head;
+		if (head == "seq") {
+			self.run(form.items.slice(1, form.items.length));
+		} else if (head == "alias_sym") {
+			Form value = form.item(2);
+			self.names.set(form.word(1), value.isList ? self.value(value) : self.names.get(value.text) || value.text);
+		} else if (head == "var_loc") {
+			self.declareVariable(form.word(1), self.declare(form.word(2)));
+		} else if (head == "mut_lval" && !self.isEnded) {
+			self.change(form, false);
+		} else if (head == "res" || head == "ext" || head == "ld" || head == "let_tmp") {
+			self.value(form);
+		} else if (!self.control(form) && !self.isEnded) {
+			self.effect(form);
+		}
+	}
+
+	private void effect(Form form) {
+		string head = form.head;
+		if (head == "st") {
+			self.store(form.item(1), self.value(form.item(2)));
+		} else if (head == "sec") {  // an instruction of another section about a value of this function
+			self.add(i64(integer(form.word(1))), form.word(2), self.arguments(form, 3));
+		} else if (head == "eff") {
+			self.emit(form.word(1), self.arguments(form, 2));
+		} else if (head == "retv") {
+			self.givesValue = true;
+			self.emitTemplate("ret_val", [("$val", self.value(form.item(1)))]);
+		}
+	}
+
+	private void declareVariable(string type, string symbol) {
+		self.declared.extend(self.filled("var_loc", [("$vt", type), ("$vn", symbol)]));
+	}
+
+	// Values.
+
+	/// The operands that forms stand for. `$dup` is the one before it.
+	private Vector<string> arguments(Form form, i64 from) {
+		Vector<string> found = [];
+		for (i64 i = from; i < form.items.length; i += 1) {
+			Form each = form.items[i];
+			found.push(each.isAtom && each.text == "$dup" ? found.last() || "" : self.value(each));
+		}
+		return found;
+	}
+
+	override string operand(Form form) {
+		return self.value(form);
+	}
+
+	/// The symbol of the value that a form stands for, or its number.
+	private string value(Form form) {
+		string head = form.head;
+		if (!form.isList) {
+			return self.atom(form.text);
+		}
+		if (head == "ld") {
+			Form? constant = self.constant(form);
+			return constant == null ? self.load(form.word(1), self.value(form.item(2))) : self.value(constant);
+		}
+		if (head == "res") {
+			return self.result(form);
+		}
+		if (head == "ext") {
+			string symbol = self.fresh();
+			Vector<string> arguments = self.arguments(form, 5);
+			self.emitTemplate("ext", [("$op", form.word(1)), ("$set", form.word(2)), ("$inst", form.word(3)), ("$ty", form.word(4)), ("$out", symbol)], arguments);
+			return symbol;
+		}
+		if (head == "kon") {
+			return self.number(form.word(1), form.word(2), WordWriter.operands(form, 3));
+		}
+		if (head == "seq") {
+			i64 mark = self.beginNames();
+			self.run(form.items.slice(1, form.items.length - 1));
+			string value = self.value(form.items[form.items.length - 1]);
+			self.endNames(mark);
+			return value;
+		}
+		if (head == "let_tmp") {
+			string value = self.value(form.item(2));
+			i64 mark = self.beginNames();
+			self.names.set(form.word(1), value);
+			string body = self.value(form.item(3));
+			self.endNames(mark);
+			return body;
+		}
+		if (head == "item") {
+			return self.value(self.element(form));
+		}
+		if (head == "fill") {
+			string each = self.value(form.item(4));
+			Vector<string> all = [];
+			for (u64 i = 0; i < integer(form.word(3)); i += 1) {
+				all.push(each);
+			}
+			return self.made(form.word(1), form.word(2), all);
+		}
+		if (head == "mut_lval") {
+			return self.change(form, true);
+		}
+		return self.value(form.item(0));
+	}
+
+	/// A name of the function or of the module, or a literal, of which an operand is the first number.
+	private string atom(string text) {
+		string? named = self.names.get(text);
+		if (named == null) {
+			Form? constant = self.constants.get(text);
+			if (constant != null) {
+				return self.value(constant);
+			}
+		}
+		string found = named || text;
+		if (!isSymbol(found)) {
+			return f"{numbersOf(found)[0]}";
+		}
+		if (self.variables.has(found)) {
+			self.own.variables.add(found);
+		}
+		return found;
+	}
+
+	/// The constant that a load reads, if it reads one.
+	private Form? constant(Form form) {
+		if (form.head != "ld" || !form.item(2).isAtom || self.names.has(form.word(2))) {
+			return null;
+		}
+		return self.constants.get(form.word(2));
+	}
+
+	/// `(res code type arguments ...)`: the value that an instruction makes.
+	private string result(Form form) {
+		string symbol = self.fresh();
+		Vector<string> operands = [form.word(2), symbol];
+		operands.extend(self.arguments(form, 3));
+		if (operands.length > 2 && form.word(1) == self.settings.word("call_op")) {
+			self.own.functions.add(operands[2]);
+		}
+		self.emit(form.word(1), operands);
+		return symbol;
+	}
+
+	private string made(string code, string type, Vector<string> arguments) {
+		string symbol = self.fresh();
+		Vector<string> operands = [type, symbol];
+		operands.extend(arguments);
+		self.emit(code, operands);
+		return symbol;
+	}
+
+	private string load(string type, string pointer) {
+		string symbol = self.fresh();
+		self.emitTemplate("ld", [("$ty", type), ("$out", symbol), ("$ptr", pointer)]);
+		return symbol;
+	}
+
+	/// A constant of the module, which it has once.
+	private string number(string code, string type, Vector<string> values) {
+		string symbol = f"%_k_{code}:{type}:{string.join(values, " ")}";
+		if (self.written.add(symbol)) {
+			Vector<string> operands = [type, symbol];
+			operands.extend(values);
+			self.add(self.settings.number("sec_const"), code, operands);
+		}
+		return symbol;
+	}
+
+	// Places.
+
+	private void store(Form to, string value) {
+		if (to.head == "ld") {
+			self.write(self.value(to.item(2)), value, to.word(1));
+			return;
+		}
+		Place? place = self.placeOf(to);
+		if (place == null) {
+			self.write(self.value(to), value, "");
+			return;
+		}
+		Vector<string> lanes = self.lanesOf(place);
+		self.storeInto(place, self.value(place.load.item(2)), lanes, value);
+	}
+
+	private void write(string pointer, string value, string type) {
+		self.emitTemplate("st", [("$ptr", pointer), ("$val", value), ("$ty", type)]);
+	}
+
+	/// Takes the lanes and the conversion off a value, down to the load under them.
+	private Place? placeOf(Form form) {
+		Vector<string> extracts = self.settings.all("ext_lval");
+		string conversion = self.settings.word("conv_lval");
+		Vector<Form> lanes = [];
+		Form at = form;
+		while (at.head == "res" && WordWriter.isOneOf(extracts, at.word(1))) {
+			lanes.push(at.item(4));
+			at = at.item(3);
+		}
+		if (at.head == "item") {
+			at = self.element(at);
+		}
+		string converted = "";
+		if (at.head == "res" && at.word(1) == conversion && at.items.length > 3 && at.items[3].head == "ld") {
+			converted = at.word(2);
+			at = at.items[3];
+		}
+		return at.head == "ld" ? Place(at, converted, lanes) : null;
+	}
+
+	private static bool isOneOf(Vector<string> all, string wanted) {
+		for each in all {
+			if (each == wanted) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The lanes of a place, the first one first.
+	private Vector<string> lanesOf(Place place) {
+		Vector<string> found = [];
+		for (i64 i = place.lanes.length - 1; i >= 0; i -= 1) {
+			found.push(place.lanes[i].isList ? self.value(place.lanes[i]) : place.lanes[i].text);
+		}
+		return found;
+	}
+
+	/// The read of an array's element, `(item type stored-type pointer stored-pointer array-pointer array index)`, whose
+	/// place in the array it finds. An array that is in no place gets a variable.
+	private Form element(Form form) {
+		Form values = form.item(6);
+		Place? place = self.placeOf(values);
+		string array = "";
+		string converted = "";
+		Vector<string> steps = [];
+		if (place == null || self.constant(place.load) != null) {
+			array = self.variable(form.word(5), values);
+		} else {
+			array = self.value(place.load.item(2));
+			converted = place.converted;
+		}
+		string symbol = self.fresh();
+		if (place != null && self.constant(place.load) == null) {
+			for (i64 i = place.lanes.length - 1; i >= 0; i -= 1) {
+				Vector<string> number = [];
+				addOperands(number, place.lanes[i].text);
+				steps.push(self.number(self.settings.word("index_op"), self.settings.word("index_type"), number));
+			}
+		}
+		steps.push(self.value(form.item(7)));
+		string type = form.word(1);
+		string stored = form.word(2);
+		self.emitTemplate("item", [("$ty", form.word(converted.isEmpty ? 3 : 4)), ("$out", symbol), ("$ptr", array)], steps);
+		if (converted.isEmpty || stored == type) {
+			return Form.words(["ld", type, symbol]);
+		}
+		return Form.list([Form.atom("res"), Form.atom(self.settings.word("conv_lval")), Form.atom(type), Form.words(["ld", stored, symbol])]);
+	}
+
+	/// A variable that holds a value. A constant's is filled once, where the function starts.
+	private string variable(string pointer, Form value) {
+		bool isConstant = self.constant(value) != null;
+		string? known = isConstant ? self.tables.get(value.word(2)) : null;
+		if (known != null) {
+			return known;
+		}
+		string symbol = self.fresh();
+		self.declareVariable(pointer, symbol);
+		Vector<Block> blocks = self.blocks;
+		if (isConstant) {
+			self.tables[value.word(2)] = symbol;
+			self.blocks = [Block("", self.first)];
+		}
+		self.write(symbol, self.value(value), "");
+		self.blocks = blocks;
+		return symbol;
+	}
+
+	/// Writes a value into the lanes of a place whose pointer is known, or into all of it.
+	private void storeInto(Place place, string pointer, Vector<string> lanes, string value) {
+		string conversion = self.settings.word("conv_lval");
+		string type = place.load.word(1);
+		string whole = value;
+		if (!lanes.isEmpty) {
+			string before = self.load(type, pointer);
+			if (!place.converted.isEmpty) {
+				before = self.made(conversion, place.converted, [before]);
+			}
+			whole = self.fresh();
+			self.emitTemplate("ins_lane", [("$vty", place.converted.isEmpty ? type : place.converted), ("$upd", whole), ("$val", value), ("$cur", before)], lanes);
+		}
+		self.write(pointer, place.converted.isEmpty ? whole : self.made(conversion, type, [whole]), type);
+	}
+
+	/// `(mut_lval pointer type variable place call)`: a call that changes what is in a place which has no pointer of its own.
+	/// It gets a variable with the value, which is written back afterwards, and everything is evaluated once.
+	private string change(Form form, bool asValue) {
+		string type = form.word(2);
+		string name = form.word(3);
+		Place? place = self.placeOf(form.item(4));
+		if (place == null) {
+			throw FormatError(f"mut_lval target is not an addressable lvalue: '{form.item(4).head}'");
+		}
+		string pointer = self.value(place.load.item(2));
+		Vector<string> lanes = self.lanesOf(place);
+		Form call = self.withArguments(form.item(5), name);
+		string value = self.load(place.load.word(1), pointer);
+		if (!place.converted.isEmpty) {
+			value = self.made(self.settings.word("conv_lval"), place.converted, [value]);
+		}
+		if (!lanes.isEmpty) {
+			Vector<string> arguments = [value];
+			arguments.extend(lanes);
+			value = self.made(self.settings.word("ext_lval"), type, arguments);
+		}
+		string symbol = self.declare(name);
+		self.declareVariable(form.word(1), symbol);
+		self.write(symbol, value, type);
+		string made = "";
+		if (asValue) {
+			made = self.value(call);
+		} else {
+			self.statement(call);
+		}
+		self.storeInto(place, pointer, lanes, self.load(type, symbol));
+		return made;
+	}
+
+	/// The call with the values of the arguments that come after a variable.
+	private Form withArguments(Form call, string variable) {
+		Vector<Form> made = [];
+		bool found = false;
+		for each in call.items {
+			made.push(found ? Form.atom(self.value(each)) : each);
+			found = found || each.isAtom && each.text == variable;
+		}
+		return found ? Form.list(made) : call;
+	}
+
+	// The words.
+
+	/// Says at each entry point which variables of the module the functions that it reaches refer to.
+	private void addEntries() {
+		if (self.settings.number("collect_refs") == 0) {
+			return;
+		}
+		for entry in self.entries {
+			Set<string> functions = Set<string>();
+			functions.add(entry.function);
+			Set<string> variables = Set<string>();
+			for (i64 i = 0; i < functions.length; i += 1) {
+				References own = self.references.get(functions.get(i)) || References();
+				for each in own.functions {
+					functions.add(each);
+				}
+				for each in own.variables {
+					variables.add(each);
+				}
+			}
+			Vector<string> sorted = variables.toVector();
+			sorted.sortBy((string a, string b) => a < b ? -1 : a == b ? 0 : 1);
+			Vector<string> operands = entry.instruction.operands.clone();
+			operands.extend(sorted);
+			self.add(entry.section, entry.instruction.code, operands);
+		}
+	}
+
+	private MemoryRange<u8> words() {
+		self.addEntries();
+		Vector<string> form = self.settings.all("word_header");
+		u32 shift = form.isEmpty ? 16 : u32(integer(form[0]));
+		u32 more = form.length < 2 ? 1 : u32(integer(form[1]));
+		Numbers numbers = Numbers(self.settings.number("id_base", 1));
+		ByteWriter body = ByteWriter();
+		Vector<i64> sections = self.sections.keys();
+		sections.sortBy((i64 a, i64 b) => a - b);
+		for section in sections {
+			for each in self.sections.get(section) || [] {
+				u32 length = u32(each.operands.length) + more;
+				body.writeU32LE(length << shift | u32(integer(each.code)) & ((u32(1) << shift) - 1));
+				for operand in each.operands {
+					body.writeU32LE(numbers.of(operand));
+				}
+			}
+		}
+		u32 bound = numbers.next;
+		ByteWriter all = ByteWriter(self.header.length * 4 + body.length);
+		for each in self.header {
+			all.writeU32LE(each == "$bound" ? bound : numbers.of(each));
+		}
+		all.writeBytes(body.toMemoryRange());
+		return all.toMemoryRange();
+	}
+}
+
+/// The number of each symbol, by the order in which they come.
+class Numbers {
+	private const Map<string, u32> known = Map<string, u32>();
+	u32 next;
+
+	Numbers(i64 first) {
+		self.next = u32(first);
+	}
+
+	u32 of(string operand) {
+		if (!operand.startsWith("%")) {
+			return u32(integer(operand) & 0xFFFFFFFF);
+		}
+		u32? number = self.known.get(operand);
+		if (number != null) {
+			return number;
+		}
+		self.known[operand] = self.next;
+		self.next += 1;
+		return self.next - 1;
+	}
+}

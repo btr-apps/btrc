@@ -27,14 +27,15 @@
 @flags("-ffunction-sections", "-fdata-sections", profile = release)  // so the linker can drop what nothing uses
 @flags("-O0", "-g", "-fPIC", "-fdebug-prefix-map={directory}=.", profile = live, lines)
 @flags("-lm", stage = link)
-@flags("-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", profile = static)
-@flags("-O2", "-fPIC", profile = shared)
+@flags("-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", "-DBTRC_EXPORT=", profile = static)
+@flags("-O2", "-fPIC", "-fvisibility=hidden", "-DBTRC_EXPORT=__attribute__((visibility(\"default\")))", profile = shared)
 @flags("-shared", stage = link, profile = shared)
 @flags("qcs", stage = archive, profile = static)
 @flags("lib{name}.a", stage = name, profile = static)
 @flags("lib{name}.so", stage = name, profile = shared)
 @flags("-l{name}", stage = system)
 @flags("-O2", "-fPIC", stage = source)
+@flags("-fvisibility=hidden", stage = source, profile = shared)
 @flags("{path}", stage = beside)
 @flags("-rdynamic", stage = link, profile = live)
 @flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
@@ -233,6 +234,10 @@ helper abstract;
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
+	inlinePrototype = "void {enclosing}({parameters:, |void});",
+	inlineWrapper = "BTRC_EXPORT void {enclosing}({parameters:, |void}) {{\n\t{name}({parameters.name:, });\n}}",
+	failingPrototype = "int32_t {enclosing}({parameters:, |void});  /* 0, or 1 for an error */",
+	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters:, |void}) {{\n\t{name}({parameters.name:, });\n\treturn {helper.status}();\n}}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
 	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -243,6 +248,10 @@ irreducible function;
 	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
+	inlinePrototype = "{result} {enclosing}({parameters:, |void});",
+	inlineWrapper = "BTRC_EXPORT {result} {enclosing}({parameters:, |void}) {{\n\treturn {name}({parameters.name:, });\n}}",
+	failingPrototype = "int32_t {enclosing}({parameters.leading}{result} *result);  /* 0, or 1 for an error */",
+	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters.leading}{result} *result) {{\n\t{result} made__ = {name}({parameters.name:, });\n\tint32_t status__ = {helper.status}();\n\tif (status__ == 0) {{\n\t\t*result = made__;\n\t}}\n\treturn status__;\n}}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
 	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -253,6 +262,8 @@ irreducible function;
 irreducible nativeFunction;
 @emit("{declaration}")
 irreducible public;
+@emit("{declaration}")
+irreducible exportedDeclaration;
 @emit("{declaration.defaults}", declarations = "{declaration.inlineDeclarations}",
 	helpers = "{declaration.inlineHelpers}")
 irreducible inlineDeclaration;
@@ -306,7 +317,7 @@ irreducible parameter;
 	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
 irreducible parameter;
 
-@emit("{type} {name}", name = "{name}", type = "{type}",
+@emit("{type} {name}", name = "{name}", type = "{type}", leading = "{type} {name}, ",
 	payloadField = "{type} p__{n};",
 	payloadAssign = "arm__->p__{n} = {name};",
 	payloadRetain = "",

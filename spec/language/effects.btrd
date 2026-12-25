@@ -2,21 +2,29 @@
 //! (`@noThrow`, `@realtime`, `@alloc`, `@ui`, `@blocking`, `@allocates`, `@arenaAllocates`) and runtime contracts
 //! (`@requires`, `@ensures`).
 
-/// One category of blocking work accepted by `@blocking(...)`.
+/// What a caller of a function with `@blocking(...)` waits for. A function waits when its thread can stand still until
+/// something outside the thread is done, however long that takes. The conventions of the systems say which functions of
+/// C do (`kind = "blocking"`), and a package's manifest says it of a library's functions.
 node BlockingKind;
 
+/// A path that is looked up, a file, a socket, a pipe, a terminal, a device, a driver or a library that is loaded, a
+/// name on the network, the registry, the keychain, or a service of the system that answers from one of them.
 @irreducible("io") @contextual("io") @effect(blocks)
 BlockingKind blockIo();
 
+/// Work of the GPU, or a picture that the display gives back.
 @irreducible("gpuWait") @contextual("gpuWait") @effect(blocks)
 BlockingKind blockGpuWait();
 
+/// Another thread, the end of a process, a lock, an event, a time to sleep, or a person who has to answer.
 @irreducible("threadWait") @contextual("threadWait") @effect(blocks) @waits
 BlockingKind blockThreadWait();
 
+/// A long calculation, such as compiling a shader.
 @irreducible("compute") @contextual("compute") @effect(blocks)
 BlockingKind blockCompute();
 
+/// A new thread or a new process.
 @irreducible("spawn") @contextual("spawn") @effect(blocks)
 BlockingKind blockSpawn();
 
@@ -53,16 +61,21 @@ Effect namedEffect(Annotation name);
 
 /// Declares an effect of the program's own. A function with the annotation has the effect, and so has all that calls it.
 ///
-///     annotation @network;
-///     @network void send() { ... }
+/// ```btrc
+/// annotation @network;
+/// @network void send() {}
+/// ```
 @irreducible("annotation @name;") @contextual("annotation")
 Declaration effectAnnotation(@declares Annotation name);
 
 /// Declares a rule: a function, method or function type with the annotation reaches none of the effects in the list.
 /// The compiler checks it as it checks `@realtime`, and an override or an implementation keeps it.
 ///
-///     @effect(forbids = [@blocking, @network]) annotation @audioSafe;
-///     @audioSafe void mix() { ... }
+/// ```btrc
+/// annotation @network;
+/// @effect(forbids = [@blocking, @network]) annotation @audioSafe;
+/// @audioSafe void mix() {}
+/// ```
 @irreducible("@effect(forbids = [first[[, rest]] ...]) annotation @name;") @contextual("annotation", "forbids")
 Declaration ruleAnnotation(ForbiddenEffect first, ForbiddenEffect rest, @declares Annotation name);
 

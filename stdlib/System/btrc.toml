@@ -139,7 +139,7 @@ symbols = ["fcntl", "F_GETFD", "F_SETFD", "FD_CLOEXEC", "O_DIRECTORY", "O_CLOEXE
 
 [native.bindings.overrides]
 fcntl = { status = "none", variadic = ["int"] }
-syscall = { status = "errno", variadic = ["int", "void *", "size_t"], parameters = { arg2 = "buffer:arg3" } }
+syscall = { blocking = "io", status = "errno", variadic = ["int", "void *", "size_t"], parameters = { arg2 = "buffer:arg3" } }
 
 [[native.bindings]]
 module = "Library.System.RawAppleFcntl"

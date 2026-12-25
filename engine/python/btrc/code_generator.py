@@ -115,16 +115,23 @@ class Writer(Control):
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
             for use, nodes in sorted(self.entries.items())]
-        saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
-        sections = {}
-        for name in self.target.sections:
+        saved = self.includes, self.uses, self.needs
+        forward = self.apart(core, self.target.sections)
+        uses = self.includes, self.uses
+        if "exported" in self.own:
+            self.enclosing, _ = self.own["exported"]
+            forward["exported"] = self.apart(core, ["inlinePrototype", "inlineWrapper"])
+        self.includes, self.uses = saved[0] | uses[0], saved[1] | uses[1]
+        return definition, forward, grouped(saved[2]), entries
+
+    def apart(self, core: Core, names: list[str]) -> dict:
+        """Some of a declaration's named templates, with the headers and the other declarations that they need."""
+        self.includes, self.uses, self.needs, sections = set(), set(), {}, {}
+        for name in names:
             self.begin()
             sections[name] = closure_emit.prepend_closures(self, self.named(core, name))
-        forward = {"sections": {name: text for name, text in sections.items() if text},
-                   "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
-        self.includes |= saved[0]
-        self.uses |= saved[1]
-        return definition, forward, grouped(saved[2]), entries
+        return {"sections": {name: text for name, text in sections.items() if text},
+                "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
 
     def named(self, core: Core, name: str) -> str:
         """One of a node's named templates, filled: what the node puts in a section of the file, or
@@ -280,8 +287,7 @@ class Writer(Control):
         if slot.name in core.packs:
             items = [t for i, p in enumerate(core.packs[slot.name])
                      if (t := self.type_helper(slot.named, core.resolve(p)[1], str(i)))]
-            joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
-            return joined or slot.empty, 0, ""
+            return slot.joined(items), 0, ""
         if slot.name in feature.generics or "<" in slot.name:
             return self.type_helper(slot.named, core.resolve(slot.name)[1]), 0, ""
         index = feature.by_name.get(slot.name)
@@ -357,9 +363,7 @@ class Writer(Control):
                     texts += list(reversed(self.fn_leave))
         if saved_hook_state is not None:
             self.fn_entered, self.fn_leave[:] = saved_hook_state
-        texts = [text for text in texts if text]
-        joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
-        return joined or slot.empty, 0, ""
+        return slot.joined([text for text in texts if text]), 0, ""
 
     def value(self, core: Core, parameter: Parameter, value, slot: Slot) -> tuple[str, int, str]:
         """One value of a parameter, in the target's code. An expression gets parentheses if the

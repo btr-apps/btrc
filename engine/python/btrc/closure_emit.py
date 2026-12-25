@@ -9,7 +9,6 @@ from collections import Counter
 from . import flow_analysis, layout, releases, workgroups
 from .inference import Core
 from .flow_analysis import marked
-from .loader import HELPER
 from .symbol_table import CheckError, Local
 from .templates import Slot, Template
 
@@ -30,26 +29,16 @@ def cell_emit(writer, type_name: str, register: bool = True):
         dep = writer.value_dep(base_name)
         meta = ("", (dep,)) if dep else None
         for section, tpl in emit.needs:
-            text = tpl.fill(lambda s: fill_cell_slot(writer, s, base_name, cell_id, {}))
+            text = writer.fill(tpl, types=dict.fromkeys(cell_feat.generics, base_name), cell=cell_id)
             writer.needs[section, text] = meta
     return emit, cell_id, base_name
-
-
-def fill_cell_slot(writer, slot: Slot, type_name: str, cell_id: str, vals: dict[str, str]) -> str:
-    """Fills one slot inside a `@synthesized(cell)` template."""
-    if slot.name == HELPER:
-        return writer.helper(slot.named)
-    if slot.name == "cell":
-        return cell_id
-    if slot.name in vals:
-        return vals[slot.name]
-    return writer.type(type_name, slot.named)
 
 
 def fill_cell(writer, type_name: str, named: str, register: bool = True, **vals: str) -> str:
     """Fills a named template on `@synthesized(cell)` for `type_name`."""
     emit, cell_id, base_name = cell_emit(writer, type_name, register)
-    return emit.named[named].fill(lambda s: fill_cell_slot(writer, s, base_name, cell_id, vals))
+    types = dict.fromkeys(writer.target.language.cell.generics, base_name)
+    return writer.fill(emit.named[named], types=types, cell=cell_id, **vals)
 
 
 def emit_local(writer, local: Local) -> str:

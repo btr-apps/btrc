@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import bind_com as bcom, bind_handles as bhand, bind_rules as br, bind_valrec as bv
+from . import bind_com as bcom, bind_handles as bhand, bind_rules as br, bind_valrec as bv, bind_waits
 from .bind_c_decl import parse_variadic_types
 from .bind_const import classify_const
 from .bind_eval import parse_const_int
@@ -43,6 +43,7 @@ class Classifier:
         self.callbacks, self.used_views = callbacks, set()
         self._rx_handles = [(re.compile(h["pattern"]), h) for h in conv.handles]
         self._infallible = self._rule_words("infallible", "symbols", False)
+        self._waits = bind_waits.waiting(conv, surface.part("host", "blockingKinds"))
         self._out_names = self._rule_words("out_name", "names", True)
         self._len_names = self._rule_words("buffer_pair", "lenNames", True)
         self._used_ov, self.used_fns = set(), set()
@@ -350,15 +351,15 @@ class Classifier:
         if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self._mp("rawPtr"),
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
-        outs = [p for p in params if p.role in ("out_scalar", "inout_scalar", "out_handle", "out_view",
-                                                "out_array", "inout_buffer")]
+        outs = [p for p in params if p.role in br.OUT_ROLES]
         if outs and br.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)
         sname = self._alloc_top_name(name or fn_disp, "fn", True)
         c_res = ((self.handles[ret_h].abi_type if ret_role == "handle" else "")
                  or (rtm["foreign"] if (rtm and rtm.get("valueRecord")) else self._c_abi(rref)))
-        blocking = ov.get("blocking", self.surf.part("host", "defaultBlocking") if rref.is_promise else "")
+        promised = self.surf.part("host", "defaultBlocking") if rref.is_promise else ""
+        blocking = bind_waits.blocking_kind(fn, ov, self.unit, self._waits, promised)
         is_rt = bool(ov.get("realtime", False))
         if is_rt:
             bv.validate_realtime_func(self, fn, sym_key, ret_role, status, blocking, params)
