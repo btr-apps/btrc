@@ -175,6 +175,8 @@ class Members(Inference):
 
     def setter_call(self, first: Feature, given: list, word: Word, commit: bool = True) -> Core:
         """Redirects assignment to an @lvalue node whose feature has an @assignTarget."""
+        if len(given) < 2:  # a feature that changes a place without a value to set, such as @wipe(place)
+            raise CheckError(given[0].word, "E0108", f"'{first.label}' needs a variable or a field, not a call")
         left, recv, setter = given[0], given[0].values[0], self.language.setters[given[0].feature.name]
         while isinstance(recv, Core) and recv.feature.cast:
             recv = recv.values[0]

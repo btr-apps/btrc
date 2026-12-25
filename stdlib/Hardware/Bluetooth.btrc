@@ -408,7 +408,7 @@ public class BLEDevice {
 	}
 
 	~BLEDevice() {
-		self.dispose();
+		self.close();
 	}
 
 	private void requireConnected() {
@@ -438,16 +438,12 @@ public class BLEDevice {
 		self.transport.writeCharacteristic(uuid, data);
 	}
 
-	@noThrow private void dispose() {
+	/// Disconnects and closes this BLE device handle.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.transport.closeTransport();
 		}
-	}
-
-	/// Disconnects and closes this BLE device handle.
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 

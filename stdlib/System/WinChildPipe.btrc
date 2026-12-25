@@ -31,7 +31,7 @@ class WinOwnedHandle {
 	}
 
 	~WinOwnedHandle() {
-		self.closeInternal();
+		self.close();
 	}
 
 	/// The handle, or `null` once it's closed.
@@ -39,7 +39,7 @@ class WinOwnedHandle {
 		return self.rawHandle;
 	}
 
-	@noThrow @send private void closeInternal() {
+	@closes @noThrow @send void close() {
 		WinProcHandle? h = self.rawHandle;
 		self.rawHandle = null;
 		if (h != null) {
@@ -47,10 +47,6 @@ class WinOwnedHandle {
 				CloseHandle(h);
 			} catch (IError ignored) {}
 		}
-	}
-
-	@closes @noThrow @send void close() {
-		self.closeInternal();
 	}
 }
 
@@ -90,7 +86,7 @@ class WinChildPipe {
 	}
 
 	~WinChildPipe() {
-		self.closeInternal();
+		self.close();
 	}
 
 	/// The end for the child.
@@ -157,14 +153,10 @@ class WinChildPipe {
 		}
 	}
 
-	@noThrow @send private void closeInternal() {
+	@closes @noThrow @send void close() {
 		self.pipe.close();
 		self.other.close();
 		self.finished.close();
-	}
-
-	@closes @noThrow @send void close() {
-		self.closeInternal();
 	}
 }
 
@@ -179,7 +171,7 @@ class WinTransfer {
 	}
 
 	~WinTransfer() {
-		self.closeInternal();
+		self.close();
 	}
 
 	/// What Windows signals when the read or write is finished, or `null` if none is under way.
@@ -203,16 +195,12 @@ class WinTransfer {
 		return self.pipe.finish();
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (self.memory != null) {
 			self.pipe.cancel();
 			self.memory = null;
 		}
 		self.pipe.close();
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
 	}
 }
 

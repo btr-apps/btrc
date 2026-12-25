@@ -74,7 +74,7 @@ class PlatformFileHandle {
 	}
 
 	~PlatformFileHandle() {
-		self.closeInternal();
+		self.close();
 	}
 
 	private static PlatformFileHandle openWin(string path, u32 access, u32 creation, u32 mode = PERMISSION_BITS, bool empty = false) {
@@ -263,15 +263,11 @@ class PlatformFileHandle {
 		return winIdByHandle(self.byHandle());
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.handle.close();
 		}
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
 	}
 }
 

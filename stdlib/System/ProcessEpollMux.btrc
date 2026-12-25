@@ -152,16 +152,12 @@ class ProcessMux {
 		return ProcessEvent.PipeReady(fd, (self.event.events & u32(EPOLLERR())) != 0);
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		self.child?.close();
 		self.epFd.close();
 	}
 
-	@closes @noThrow void close() {
-		self.closeInternal();
-	}
-
 	~ProcessMux() {
-		self.closeInternal();
+		self.close();
 	}
 }

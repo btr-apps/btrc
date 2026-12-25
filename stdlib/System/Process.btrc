@@ -59,14 +59,8 @@ public class ChildProcess {
 		}
 	}
 
-	@noThrow private void closeInternal() {
-		self.pipeIn?.close();
-		self.pipeOut?.close();
-		self.inner.close();
-	}
-
 	~ChildProcess() {
-		self.closeInternal();
+		self.close();
 	}
 
 	private static ChildPipe opened(ChildPipe? pipe) {
@@ -112,7 +106,9 @@ public class ChildProcess {
 	/// Closes the pipes to the child if there are any, waits for its end and releases what belongs to it. One that doesn't end by
 	/// itself needs `kill` before that. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.closeInternal();
+		self.pipeIn?.close();
+		self.pipeOut?.close();
+		self.inner.close();
 	}
 }
 

@@ -351,7 +351,7 @@ class PosixRun {
 	}
 
 	~PosixRun() {
-		self.closeInternal();
+		self.close();
 	}
 
 	void start(string path) {
@@ -422,7 +422,7 @@ class PosixRun {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (self.pid != 0) {
 			try {
 				self.breakOff();
@@ -433,10 +433,6 @@ class PosixRun {
 		self.input?.close();
 		self.output.close();
 		self.errors.close();
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
 	}
 }
 
