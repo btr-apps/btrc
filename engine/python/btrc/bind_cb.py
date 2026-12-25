@@ -15,7 +15,7 @@ from .bind_com import method_rules
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
-from .bind_rules import checked, format_c_abi, function_named, resolve_alias
+from .bind_rules import checked, enum_scalar, format_c_abi, function_named, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
 from .conventions import (BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawTypeRef, RawUnit,
                           Surface)
@@ -142,6 +142,8 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
 
     def number(ref: RawTypeRef, place: str) -> tuple[str, str]:
         found = plain(ref)
+        if whole := enum_scalar(found, conv, unit):
+            return format_c_abi(found.raw, found.c_tag, ""), whole
         known = conv.type_maps.get(found.raw)
         check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "valueRecord" in known,
                    f"{what}: unbindable {place}")
