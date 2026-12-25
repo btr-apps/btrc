@@ -61,12 +61,12 @@ public class UnixStream extends ByteStream {
 	}
 
 	/// Writes as much of `data` as there is room for, and returns how many bytes that was.
-	@send public override i64 write(MemoryRange<u8> data) {
+	@send public override i64 write(const MemoryRange<u8> data) {
 		return self.backend.write(data);
 	}
 
 	/// Writes every byte in `data`.
-	@send public override void writeAll(MemoryRange<u8> data) {
+	@send public override void writeAll(const MemoryRange<u8> data) {
 		i64 done = 0;
 		while (done < data.length) {
 			i64 wrote = self.backend.write(data.sliceFrom(done));
@@ -176,7 +176,7 @@ public class UnixStream extends ByteStream {
 	}
 
 	/// Sends `payload` as one frame: its length in four bytes, the highest first, and then its bytes.
-	@send public void sendFrame(MemoryRange<u8> payload) {
+	@send public void sendFrame(const MemoryRange<u8> payload) {
 		if (payload.length > i64(U32_MAX)) {
 			throw InvalidArgumentError("UnixStream frame payload exceeds u32 length prefix");
 		}

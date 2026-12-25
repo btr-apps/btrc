@@ -13,7 +13,7 @@ const u32 ICC_SPACE_LAB = 0x4C616220;
 public class ICCProfile {
 	public const ICCProfileHeader header;
 	private const Vector<ICCTagRecord> tags;
-	const MemoryRange<u8> fileBytes;
+	MemoryRange<u8> fileBytes { get; private set; }
 	/// What the profile calls itself, or an empty text.
 	public const string description;
 

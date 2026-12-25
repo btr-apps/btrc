@@ -24,7 +24,7 @@ struct Field25519 {
 	}
 
 	/// Decodes 32 little-endian bytes (ignoring bit 255 per RFC 7748 / RFC 8032).
-	static Field25519 fromBytes(MemoryRange<u8> s) {
+	static Field25519 fromBytes(const MemoryRange<u8> s) {
 		if (s.length != FIELD25519_BYTES) {
 			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
 		}

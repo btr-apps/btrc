@@ -189,14 +189,14 @@ class GPUDrawCheck {
 	void pushConstants(i32 slot, u32 stages, i64 bytes) {
 		self.requireSlot(slot);
 		if (hasFirstStage(stages)) {
-			self.pushStage(STAGE_FIRST, slot, bytes);
+			self.pushStage(BindingStage.First, slot, bytes);
 		}
 		if (hasPixelStage(stages)) {
-			self.pushStage(STAGE_PIXEL, slot, bytes);
+			self.pushStage(BindingStage.Pixel, slot, bytes);
 		}
 	}
 
-	private void pushStage(i32 stage, i32 slot, i64 bytes) {
+	private void pushStage(BindingStage stage, i32 slot, i64 bytes) {
 		GPUBufferSeen seen = GPUBufferSeen();
 		seen.pushed = bytes;
 		self.buffers[stagePlace(stage, slot)] = seen;
@@ -208,8 +208,8 @@ class GPUDrawCheck {
 		self.requireSlot(slot);
 		bool first = hasFirstStage(stages);
 		bool pixel = hasPixelStage(stages);
-		i64 firstAt = stagePlace(STAGE_FIRST, slot);
-		i64 pixelAt = stagePlace(STAGE_PIXEL, slot);
+		i64 firstAt = stagePlace(BindingStage.First, slot);
+		i64 pixelAt = stagePlace(BindingStage.Pixel, slot);
 		if (id.isNone || (first && self.buffers[firstAt].id != id) || (pixel && self.buffers[pixelAt].id != id)) {
 			GPUBufferFacts facts = self.table.usedBuffer(id, "the bound buffer", BUFFER_USAGE_UNIFORM | BUFFER_USAGE_STORAGE, "UNIFORM or BUFFER_USAGE_STORAGE");
 			GPUBufferSeen seen = GPUBufferSeen();
@@ -242,8 +242,8 @@ class GPUDrawCheck {
 		self.requireSlot(slot);
 		bool first = hasFirstStage(stages);
 		bool pixel = hasPixelStage(stages);
-		i64 firstAt = stagePlace(STAGE_FIRST, slot);
-		i64 pixelAt = stagePlace(STAGE_PIXEL, slot);
+		i64 firstAt = stagePlace(BindingStage.First, slot);
+		i64 pixelAt = stagePlace(BindingStage.Pixel, slot);
 		if (!id.isNone && (!first || self.textures[firstAt] == id) && (!pixel || self.textures[pixelAt] == id)) {
 			return;
 		}
@@ -270,8 +270,8 @@ class GPUDrawCheck {
 		self.requireSlot(slot);
 		bool first = hasFirstStage(stages);
 		bool pixel = hasPixelStage(stages);
-		i64 firstAt = stagePlace(STAGE_FIRST, slot);
-		i64 pixelAt = stagePlace(STAGE_PIXEL, slot);
+		i64 firstAt = stagePlace(BindingStage.First, slot);
+		i64 pixelAt = stagePlace(BindingStage.Pixel, slot);
 		if (!id.isNone && (!first || self.samplers[firstAt] == id) && (!pixel || self.samplers[pixelAt] == id)) {
 			return;
 		}
@@ -305,21 +305,23 @@ class GPUDrawCheck {
 		i64 count = needs.length;
 		for (i64 i = 0; i < count; i += 1) {
 			GPUBindingNeed need = needs[i];
-			i32 space = bindingSpace(need.kind);
 			if (i64(need.slot) >= self.slots) {
 				throw StateError(f"the shader names slot {need.slot}, and this device has {self.slots}");
 			}
 			u64 bit = u64(1) << u64(need.slot);
-			if (space == SPACE_BUFFER) {
-				if ((buffers & bit) != 0) {
-					self.checkBuffer(need, (self.newBuffers & bit) == 0);
-				}
-			} else if (space == SPACE_TEXTURE) {
-				if ((self.newTextures & bit) != 0) {
-					self.checkTexture(need, (self.pipelinesSet << 16) | (i + 1));
-				}
-			} else if (self.samplers[stagePlace(need.stage, need.slot)].isNone) {
-				throw StateError(f"the shader's sampler {need.slot} isn't bound");
+			switch (slotKindOf(need.kind)) {
+				case SlotKind.Buffer:
+					if ((buffers & bit) != 0) {
+						self.checkBuffer(need, (self.newBuffers & bit) == 0);
+					}
+				case SlotKind.Texture:
+					if ((self.newTextures & bit) != 0) {
+						self.checkTexture(need, (self.pipelinesSet << 16) | (i + 1));
+					}
+				case SlotKind.Sampler:
+					if (self.samplers[stagePlace(need.stage, need.slot)].isNone) {
+						throw StateError(f"the shader's sampler {need.slot} isn't bound");
+					}
 			}
 		}
 		self.newBuffers = 0;
@@ -529,12 +531,12 @@ void requireShape(GPUTextureFacts facts, ShaderTextureShape shape, i32 slot) {
 }
 
 /// Where the list of a check has what is bound to `slot` of a stage.
-@inline @realtime @noThrow i64 stagePlace(i32 stage, i32 slot) {
+@inline @realtime @noThrow i64 stagePlace(BindingStage stage, i32 slot) {
 	return (i64(stage) * MOST_SLOTS + i64(slot)) & (STAGE_SLOTS - 1);
 }
 
-@inline u32 stageUse(i32 stage) {
-	return stage == STAGE_PIXEL ? USED_IN_PIXEL_STAGE : USED_IN_FIRST_STAGE;
+@inline u32 stageUse(BindingStage stage) {
+	return stage == BindingStage.Pixel ? USED_IN_PIXEL_STAGE : USED_IN_FIRST_STAGE;
 }
 
 InvalidArgumentError usedTwice(string what, i32? binding) {

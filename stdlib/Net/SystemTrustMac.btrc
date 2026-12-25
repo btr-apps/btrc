@@ -36,8 +36,8 @@ Vector<SecRef> macItems(SecRef? array) {
 }
 
 /// The roots that Apple ships and those that somebody added to them, in DER. Throws a `PlatformError` if macOS doesn't tell.
-Vector<MemoryRange<u8>> osSystemAnchorDERs() {
-	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+Vector<const MemoryRange<u8>> osSystemAnchorDERs() {
+	Vector<const MemoryRange<u8>> out = Vector<const MemoryRange<u8>>();
 	PoolRef? pool = applePushAutoreleasePool();
 	try {
 		for certificate in macItems(SecTrustCopyAnchorCertificates()) {
@@ -96,10 +96,10 @@ Vector<TrustSetting>? macTrustSettings(SecRef certificate, u32 domain) {
 }
 
 /// The certificates that the user or an administrator set to "Never Trust", in DER. Throws a `PlatformError` if macOS doesn't tell.
-Vector<MemoryRange<u8>> osDistrustedDERs() {
+Vector<const MemoryRange<u8>> osDistrustedDERs() {
 	u32 user = u32(kSecTrustSettingsDomainUser());
 	u32 administrator = u32(kSecTrustSettingsDomainAdmin());
-	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	Vector<const MemoryRange<u8>> out = Vector<const MemoryRange<u8>>();
 	for domain in [user, administrator] {
 		PoolRef? pool = applePushAutoreleasePool();
 		try {

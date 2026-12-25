@@ -45,7 +45,7 @@ public struct RawImage {
 	/// How the colors of the photosites follow each other.
 	public const CFAPattern cfa;
 	/// What each photosite counted, row after row.
-	public const MemoryRange<u16> samples;
+	public MemoryRange<u16> samples { get; private set; }
 	public const CameraColorProfile profile;
 	/// What red, green and blue are multiplied by, so that white is white.
 	public const f32x3 whiteBalanceGains;

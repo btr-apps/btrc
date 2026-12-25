@@ -31,13 +31,13 @@ class Classifier:
                  signed_types: frozenset[str] = frozenset(),
                  type_ranges: dict[str, tuple[int, int]] | None = None,
                  valid_views: dict[str, str] | None = None,
-                 callbacks: list[dict] = (), facts=None):
+                 callbacks: list[dict] = (), facts=None, layouts: dict[str, tuple[int, int]] | None = None):
         self.module, self.conv, self.surf, self.unit = module, conv, surface, unit
         self.reserved, self.overrides, self.type_ranges = reserved | WRAPPER_LOCALS, overrides, type_ranges or {}
         self.byte_types = byte_types or frozenset({self._mp("rawByte")})
         self.signed_types = signed_types or frozenset({self._mp("rawI32"), self._mp("rawI64")})
         self.int_types = int_types or (self.byte_types | self.signed_types)
-        self.handles = {}
+        self.handles, self.layouts = {}, layouts or {}  # the size and the alignment of each number
         self.valid_views = (dict(valid_views) if valid_views is not None
                             else {surface.part("cb", "readViewName"): "ro", surface.part("cb", "writeViewName"): "rw"})
         self.callbacks, self.used_views, self.facts = callbacks, set(), facts
@@ -80,8 +80,8 @@ class Classifier:
         """The role and the btrc type of a text or an array of bytes, as the conventions or the manifest say it is."""
         if is_text or self._has_rule("text", ref, direction):
             return "text", self._mp("textType")
-        is_bytes = self._has_rule("jni_bytes", ref, direction)
-        return ("jni_bytes", self._mp("rangeType").format(elem=self._mp("rawByte"))) if is_bytes else None
+        bytes = self._mp("rangeRead" if direction == "inp" else "rangeType").format(elem=self._mp("rawByte"))
+        return ("jni_bytes", bytes) if self._has_rule("jni_bytes", ref, direction) else None
 
     def _rule_words(self, kind: str, key: str, lower: bool) -> set[str]:
         return {t.lower() if lower else t for r in self.conv.rules_of(kind) for t in brep.listed(r, key)}
@@ -103,9 +103,13 @@ class Classifier:
         return self.conv.type_maps.get(res.raw, {}).get("to", "") or (
             sh.name if (sh := self._match_handle(res.raw)) else "")
 
+    def _range(self, elem: str, ref: RawTypeRef) -> str:
+        """The range that a pointer is given as: a read-only one if C only reads there."""
+        return self._mp("rangeRead" if ref.is_const else "rangeType").format(elem=elem)
+
     def _buf_param(self, pname: str, ref: RawTypeRef, elem: str, tier: str, orig_idx: int,
                    lidx: int, len_p: RawParam) -> BoundParam:
-        rt, at = self._mp("rangeType").format(elem=elem), self._mp("addrType").format(elem=elem)
+        rt, at = self._range(elem, ref), self._mp("addrType").format(elem=elem)
         return BoundParam(pname, "buffer", rt, at, self._c_abi(ref), ref.raw, tier, elem_type=elem,
                           check=self._buf_elem_check(ref), paired_idx=lidx, orig_idx=orig_idx,
                           len_type=self._int_len_type(len_p), len_c_type=self._c_abi(len_p.type))

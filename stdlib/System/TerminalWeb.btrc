@@ -12,7 +12,7 @@ void platformStdioWriteStderr(string text) {
 	throw PlatformError("Stdio.writeStderr", kind = ErrorKind.Unsupported, detail = "raw stderr descriptor I/O is not supported on WebAssembly");
 }
 
-i64 platformStdioWrite(MemoryRange<u8> data) {
+i64 platformStdioWrite(const MemoryRange<u8> data) {
 	throw PlatformError("StdioStream.write", kind = ErrorKind.Unsupported, detail = "raw stdout descriptor I/O is not supported on WebAssembly");
 }
 
