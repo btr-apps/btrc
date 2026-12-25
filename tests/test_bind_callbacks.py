@@ -129,6 +129,11 @@ class BindCallbackTests(unittest.TestCase):
             "\tafter = invoke_table(tbl, 10);\n"
             "\tfill_table_labels(tbl);\n"
             "\tu8[32] lbl = tbl.label;\n"
+            "\tStringBuilder label = StringBuilder();\n"
+            "\tfor byte in lbl {\n"
+            "\t\tif (byte == 0) { break; }\n"
+            "\t\tlabel.appendByte(byte);\n"
+            "\t}\n"
             "\tu16[16] wl = tbl.wlabel;\n"
             "\tu8[4] tg = tbl.tag;\n"
             "\ttbl.tag = [9, 8, 7, 6];\n"
@@ -176,7 +181,8 @@ class BindCallbackTests(unittest.TestCase):
             "\t} finally {\n"
             "\t\trt.close();\n"
             "\t}\n"
-            "\tConsole.print(f\"{a},{b},{after},{afterChurn},{lbl[0]},{lbl[7]},{lbl[8]},{wl[1]},{wl[2]},{tg[3]},{tg2[0]},{s1},{sg1},{r1}\");\n"
+            '\tConsole.print(f"{a},{b},{after},{afterChurn},{label.toString()},{lbl[8]},{wl[0]},{wl[1]},{wl[2]},'
+            '{tg[3]},{tg2[0]},{s1},{sg1},{r1}");\n'
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -184,7 +190,7 @@ class BindCallbackTests(unittest.TestCase):
             pkg = _make_pkg(tmp, "CbApp", {"cb_probe.h": hdr, "btrc.toml": toml, "Main.btrc": main_ok})
             res, out = _run_pkg(pkg, tmp / "store")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "21,30,-99,-99,97,107,0,66,0,4,9,25,22,123")
+            self.assertEqual(out.strip(), "21,30,-99,-99,audio-ok,0,65,66,0,4,9,25,22,123")
 
             rep_path = pkg / "build" / "bindings" / here() / "CbApp.Raw.report.json"
             self.assertTrue(rep_path.is_file())
@@ -365,7 +371,7 @@ class BindCallbackTests(unittest.TestCase):
             'conventions = "posix"\n'
             'sdk-header = ["time.h", "pthread.h", "fcntl.h", "unistd.h", "spawn.h", "sys/wait.h"]\n'
             'symbols = ["CLOCK_MONOTONIC", "clock_gettime", "pthread_mutex_init", "pthread_mutex_lock",\n'
-            '           "pthread_mutex_unlock", "O_CREAT", "O_RDWR", "O_TRUNC", "open", "write", "close",\n'
+            '           "pthread_mutex_unlock", "pthread_mutex_destroy", "O_CREAT", "O_RDWR", "O_TRUNC", "open", "write", "close",\n'
             '           "posix_spawn", "waitpid"]\n'
             '\n'
             '[native.bindings.overrides.open]\n'
@@ -376,6 +382,7 @@ class BindCallbackTests(unittest.TestCase):
             'pthread_mutex_init.parameters = { arg0 = "handle:pthread_mutex_t", arg1 = "nullable_handle:pthread_mutexattr_t" }\n'
             'pthread_mutex_lock.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
             'pthread_mutex_unlock.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
+            'pthread_mutex_destroy.parameters = { arg0 = "handle:pthread_mutex_t" }\n'
             '\n'
             '[native.bindings.overrides.posix_spawn]\n'
             'status = "nonZero"\n'
@@ -415,6 +422,7 @@ class BindCallbackTests(unittest.TestCase):
                 "\ti32 m1 = pthread_mutex_init(mu, null);\n"
                 "\ti32 m2 = pthread_mutex_lock(mu);\n"
                 "\ti32 m3 = pthread_mutex_unlock(mu);\n"
+                "\ti32 m4 = pthread_mutex_destroy(mu);\n"
                 f"\ti32 fd = open(\"{out_file}\", i32(O_CREAT() | O_RDWR() | O_TRUNC()), 420);\n"
                 "\tMemoryRange<u8> payload = \"ok\".toNullTerminatedBytes();\n"
                 "\ti64 wn = write(fd, payload.subrange(0, 2));\n"
@@ -423,7 +431,7 @@ class BindCallbackTests(unittest.TestCase):
                 f"\targv.push(\"{true_bin}\");\n"
                 f"\ti32 pid = posix_spawn(\"{true_bin}\", null, null, argv, null);\n"
                 "\tvar (wp, wstat) = waitpid(pid, 0);\n"
-                "\tConsole.print(f\"{d1},{b1},{tsOk},{m1 == 0 && m2 == 0 && m3 == 0},{wn},{wp == pid && wstat == 0}\");\n"
+                "\tConsole.print(f\"{d1},{b1},{tsOk},{m1 == 0 && m2 == 0 && m3 == 0 && m4 == 0},{wn},{wp == pid && wstat == 0}\");\n"
                 "}\n"
             )
             pkg = _make_pkg(tmp, "MacApp", {"objc_probe.h": objc_hdr, "proto_probe.h": proto_hdr,

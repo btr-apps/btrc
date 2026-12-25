@@ -341,7 +341,8 @@ class FieldTypes(Interop):
             '\tConsole.print(f"{pair.x} {pair.y}");\n}\n')
 
     def test_a_fact_about_a_field_that_the_struct_has_not(self):
-        self.refuses("missing", 'symbols = ["change"]\n[native.bindings.fields]\n"state_t.missing" = "any"\n', self.HEADER)
+        self.refuses("no field or parameter is named 'state_t.missing'",
+                     'symbols = ["change"]\n[native.bindings.fields]\n"state_t.missing" = "any"\n', self.HEADER)
 
 
 class StructsOfObjectiveC(Interop):
@@ -597,12 +598,14 @@ class SharedClasses(Interop):
     def test_a_binding_takes_a_class_from_another_package(self):
         library = self.folder / "Lib"
         library.mkdir()
-        core = {"Library.Core": ROOT / "stdlib" / "Core"}
+        core = ROOT / "stdlib" / "Core"
         (library / "box.h").write_text(Resources.HEADER)
+        # Lib gives its dependency as a dotted key. App uses inline tables for the same package and Lib.
         (library / "btrc.toml").write_text(
-            '[[native.bindings]]\nmodule = "Lib.Raw"\nheader = ["box.h"]\n' + self.OWNER + manifests.manifest("Lib", folders=core))
+            '[[native.bindings]]\nmodule = "Lib.Raw"\nheader = ["box.h"]\n' + self.OWNER
+            + f'[package]\nname = "Lib"\n[dependencies]\n"Library.Core".path = "{core.as_posix()}"\n')
         self.prints(["4", "6", "close 6", "close 4"], (
-            "symbols = []\n" + self.more("Lib.Raw") + manifests.manifest("App", folders={**core, "Lib": library})),
+            "symbols = []\n" + self.more("Lib.Raw") + manifests.manifest("App", folders={"Library.Core": core, "Lib": library})),
             Resources.HEADER, f"import App.More;\nimport Lib.Raw;\n\nvoid main() {{\n{self.PROGRAM}}}\n")
 
     def test_what_does_not_fit_together_is_an_error(self):
