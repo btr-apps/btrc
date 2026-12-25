@@ -250,7 +250,7 @@ class RawUnit:
             if fn is None or kind and fn.is_static != (kind == "+"):
                 continue
             if not kind and f"+{key}" in self.functions:
-                raise BindingError("E0144", f"the class and its objects both have a method '{name}': "
+                raise BindingError("E0144", f"'{owner}' itself and its objects both have '{selector}': "
                                             f"bind '+{name}' or '-{name}'")
             own = replace(fn.result, raw=f"{owner} *", base=owner) if fn.returns_own else fn.result
             return replace(fn, owner=owner, result=own)

@@ -45,7 +45,8 @@ def declared(conv, unit, stated: dict[str, tuple], constant: str, entry: dict, e
     todo = [stated[name] for name in (*others, *(f"{tag} {name}" for tag in tags for name in others)) if used(name)]
     called = [name for table in entry.get("tables", ()) for name in (table["lookup"], *table["functions"])]
     for call in (call for callback in entry.get("callbacks", ()) for call in callback.get("calls", ())):
-        called += [call["symbol"], *(value for value in map(str, call.get("values", {}).values()) if value in unit.consts)]
+        called += [call["symbol"],
+                   *(value for value in map(str, call.get("values", {}).values()) if value in unit.consts)]
     overrides = entry.get("overrides", {})
     for name in (*(overrides.get(each, {}).get("of", each) for each in entry.get("symbols", ())), *called,
                  *sorted(gives_back)):
