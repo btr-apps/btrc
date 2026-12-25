@@ -276,6 +276,29 @@ void uploads() {
 		dev.queue.submit(fifth.finish());
 		gpu.follow(dev, 0);
 		Console.print(f"{tooEarly} {all != null}, {whole} in use, {dst.readBytes(1020, 4)[3]}");
+		// Keep one upload in flight so the next one has to wrap instead of starting with an empty ring.
+		MemoryRange<u8> data = filled(768, 0);
+		MemoryRange<u8> got = filled(data.length, 0);
+		i64 previous = 0;
+		i64 wraps = 0;
+		i64 wrong = 0;
+		for (i64 frame = 0; frame < 8; frame += 1) {
+			gpu.follow(dev, 1);
+			GPUCommandEncoder next = dev.createCommandEncoder();
+			UploadSlice? part = ring.slice(next, data.length);
+			if (part == null) { throw StateError("two uploads should fit"); }
+			wraps += part.offset < previous ? 1 : 0;
+			previous = part.offset;
+			data[0] = u8(frame + 1);
+			data[data.length - 1] = u8(255 - frame);
+			part.write(0, data);
+			part.copyToBuffer(dst, 256);
+			dev.queue.submit(next.finish());
+			dst.readInto(256, got);
+			wrong += got[0] == data[0] && got[got.length - 1] == data[data.length - 1] ? 0 : 1;
+		}
+		gpu.follow(dev, 0);
+		Console.print(f"{wraps > 1} wrapped, {wrong} stale uploads");
 	} finally { dst.close(); } } finally { dev.close(); }
 }
 
@@ -309,18 +332,21 @@ void readbacks() {
 		dev.queue.submit(enc.finish());
 		Console.print(f"{ring.isReady(first)} {ring.cancel(first)} {ring.cancel(first)} {ring.activeCount}");
 		GPUCommandEncoder next = dev.createCommandEncoder();
-		Console.print(ring.requestCopy(next, src, 0, 4) == null);
+		Console.print(f"{ring.requestCopy(next, src, 0, 4) == null} {ring.pollNextReady(got) == null}");
 		gpu.follow(dev, 0);
 		Console.print(f"{ring.isReady(first)} {ring.isReady(second)} {ring.requestCopy(next, src, 0, 4) != null}");
 		var (which, _, length) = ring.pollNextReady(got) || (0, 0, 0);
 		Console.print(f"{which == second} {length} {got[31]} {got[32]}");
+		next.reset();
 		// A ticket is pending, then ready once, and nobody knows it after that.
+		src.writeBytes(0, filled(8, 7));
 		GPUCommandEncoder last = dev.createCommandEncoder();
 		i64 asked = ring.requestCopy(last, src, 0, 8) || 0;
 		dev.queue.submit(last.finish());
 		string early = polled(ring, asked, got);
 		gpu.follow(dev, 0);
-		Console.print(f"{early}, {polled(ring, asked, got)}, {polled(ring, asked, got)}");
+		string ready = polled(ring, asked, got);
+		Console.print(f"{early}, {ready}, {polled(ring, asked, got)}, {got[0]} {got[7]}, {ring.activeCount} active");
 	} finally { src.close(); } } finally { dev.close(); }
 }
 
@@ -488,12 +514,13 @@ RING_LINES = [
     "the GPU refuses it, 1024 in use",
     "1536 and 1024 in use",
     "false true, 1024 in use, 7",
+    "true wrapped, 0 stale uploads",
     "false false, 1 and 0 active",
     "false true false 1",
-    "true",
+    "true true",
     "false true true",
     "true 32 9 0",
-    "pending, 8 ready, unknown",
+    "pending, 8 ready, unknown, 7 7, 0 active",
 ]
 ROW_LINES = [
     "outside: index 8448 out of range for length 8192",
