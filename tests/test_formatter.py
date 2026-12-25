@@ -1,14 +1,18 @@
 """Tests for Step 13.3: declarative comment-preserving formatter."""
 
+import io
+import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import formatter, jobs  # noqa: E402
+import shared_tools  # noqa: E402, F401
+from btrc import cli, formatter, jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
 from btrc.lexer import lex  # noqa: E402
 from btrc.parser import LEAF, NODE, Parser  # noqa: E402
@@ -265,6 +269,50 @@ class FormatterTests(unittest.TestCase):
         self.assertIn("\tpublic Der(i64 x) {\n\t\tsuper(x);\n\t\tself.b = x;\n\t}", sup_fmt)
         self.assertEqual(formatter.format_source(sup_fmt, self.loaded), sup_fmt)
         self.assertEqual(ast_of(sup_fmt, self.loaded), ast_of(sup_src, self.loaded))
+
+    def test_code_in_a_string_is_formatted_like_other_code(self):
+        source = 'void show() {\n\tprint(f"a  {b+c }  {f"{ d }  "}");\n}\n'
+        self.assertEqual(formatter.format_source(source, self.loaded),
+                         'void show() {\n\tprint(f"a  {b + c}  {f"{d}  "}");\n}\n')
+
+    def test_long_and_deep_code(self):
+        """A long sum isn't deep. Code that is too deep for the stack of a thread is an error."""
+        long = "void show() {\n\tx = " + " + ".join(["a.b(c)"] * 20000) + ";\n}\n"
+        self.assertEqual(formatter.format_source(long, self.loaded), long)
+        deep = "void show() {\n\tx = " + "(" * 150 + "1" + ")" * 150 + ";\n}\n"
+        self.assertEqual(formatter.format_source(deep, self.loaded), deep)
+        with self.assertRaisesRegex(formatter.FormatError, r"^2:\d+: code can't be nested more than 200 levels deep$"):
+            formatter.format_source(deep.replace("1", "(" * 100000), self.loaded)
+
+    def test_files_and_folders(self):
+        """All that can be formatted is, and each problem is named, in the order of the files."""
+        with tempfile.TemporaryDirectory(prefix="btrc-fmt-") as folder:
+            root = Path(folder)
+            deep = "x = " + "(" * 150 + "1" + ")" * 150 + ";"
+            texts = {"A.btrc": b"void a( ) { }", "B.btrc": b"void b() {}\n", "Sub/C.btrc": b"void c() {\n\t\xc3\xa9;\n}\n",
+                     "Sub/D.btrc": b"\xff", "Sub/E.btrc": b"void e() {\r\n\tf();\r\n}\r\n", "build/F.btrc": b"void  f() {}",
+                     "Sub/build/G.btrc": b"void  g() {}", "note.txt": b"void  n() {}",
+                     "Z.btrc": f"void z() {{ {deep} }}".encode()}
+            for name, text in texts.items():
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_bytes(text)
+            broken = [f"{root}/Sub/C.btrc:2:2: nothing here starts with 'é'", f"{root}/Sub/D.btrc:1:1: the text isn't UTF-8"]
+            run = formatter.command(language=LANGUAGE)
+
+            def lines(*more: str) -> list[str]:
+                done = subprocess.run([*run, *more], capture_output=True, text=True, timeout=60)
+                self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+                return done.stderr.splitlines()
+
+            self.assertEqual(lines("--check", folder), [
+                f"needs formatting: {root}/A.btrc", *broken, f"needs formatting: {root}/Z.btrc"])
+            self.assertEqual({name: (root / name).read_bytes() for name in texts}, texts)
+            self.assertEqual(lines(folder), broken)
+            changed = {"A.btrc": b"void a() {}\n", "Z.btrc": f"void z() {{\n\t{deep}\n}}\n".encode()}
+            self.assertEqual({name: (root / name).read_bytes() for name in texts}, {**texts, **changed})
+            self.assertEqual(lines(f"{root}/none.btrc")[0].count("none.btrc"), 1)
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["fmt", str(root / "A.btrc"), str(root / "B.btrc"), "--check"]), 0)
 
 
 if __name__ == "__main__":
