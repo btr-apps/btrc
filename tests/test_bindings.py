@@ -1,9 +1,6 @@
-"""End-to-end tests for Step 14 declarative SDK binding generator across all 6 convention families,
-security/safety invariants, incremental caching, and live macOS SDK headers (`unistd.h`, `stdio.h`,
-`CoreFoundation/CFString.h`, `IOKit` §6.4, and live Objective-C `Foundation/NSString.h`)."""
+"""End-to-end checks of SDK binding conventions, generated wrappers and error reports."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -982,9 +979,10 @@ class BindingGeneratorTests(unittest.TestCase):
         r.read_text("typedef struct { double x; double y; } Pt;\nstruct Sz { int w; int h; };\n"
                     "Pt move_pt(Pt a, struct Sz s);\n")
         int_t, facts = frozenset(self.type_ranges), bind_structs.Facts({})
+        layouts = {name: t.layout[:2] for name, t in self.loaded.types.items() if t.layout is not None}
         classifier = lambda conv: bind_classify.Classifier(
             "M.V", conv, self.surf, r.unit, self.reserved, {}, self.byte_types, int_t, self.signed_types,
-            self.type_ranges, facts=facts)
+            self.type_ranges, facts=facts, layouts=layouts)
         structs, symbols = bind_structs.read(classifier(self.convs["c"]), ["move_pt"])
         cfg = {"structs": structs}
         aug, skip = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf, r.unit)

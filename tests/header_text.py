@@ -9,9 +9,12 @@ The macros that a system's own headers define, such as WINAPI, have the definiti
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
+
+import real_headers
 
 from btrc import bind_c, bind_eval, bind_pp, bind_scan
 
@@ -70,6 +73,19 @@ def compiles(convention, text: str) -> bool:
                           capture_output=True).returncode == 0
 
 
+@cache
+def objc_compiler() -> tuple[str, ...]:
+    """GCC installations can have a C front end without an Objective-C one."""
+    if subprocess.run(["cc", "-E", "-x", "objective-c", "-"], input=b"", capture_output=True).returncode == 0:
+        return ("cc",)
+    clang = shutil.which("clang") or next(real_headers.STORE.glob("*-clang-wrapper-*/bin/clang"), None)
+    if clang:
+        return (str(clang),)
+    if tools := real_headers.zig():
+        return str(tools[0]), "cc"
+    raise RuntimeError("reading an Objective-C header needs an Objective-C compiler")
+
+
 class HeaderReader(bind_c.CReader):
     """The binder's reader, for text in place of files."""
 
@@ -77,6 +93,8 @@ class HeaderReader(bind_c.CReader):
         """Reads a header with the values of the macros in `names`, or of all of its own that take no parameters."""
         is_c = self.conv.syntax_union(*bind_c.OBJC).isdisjoint(bind_eval.C_TOKEN.findall(text))
         convention = self.conv
+        if not is_c and convention.command[0] == "cc":
+            convention = replace(convention, command=(*objc_compiler(), *convention.command[1:]))
         if "#include <" in text and "-nostdinc" in convention.command:  # it has the folders of no system yet
             convention = replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
         source = partial(bind_pp.Source, convention, language="c" if is_c else "objective-c", logical=logical)

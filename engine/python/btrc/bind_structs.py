@@ -6,8 +6,6 @@ field. A struct that C lends, which a function gives or a callback gets by its a
 (bind_views.py). What a header can't say, such as which field counts what a pointer goes to, stands in
 `[native.bindings.fields]` of the manifest."""
 
-from __future__ import annotations
-
 import re
 from dataclasses import replace
 from functools import partial, reduce

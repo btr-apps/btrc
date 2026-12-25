@@ -1,7 +1,5 @@
 """Checks of what a manifest says of the parameters and results of callbacks, delegates and COM sinks."""
 
-from __future__ import annotations
-
 import re
 
 from .bind_memory import lend_lengths

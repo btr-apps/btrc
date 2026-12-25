@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from header_text import HeaderReader  # noqa: E402
 from test_interop_safety import Interop  # noqa: E402
 
-from btrc import bind_c, bind_pp, bind_scan, conventions, loader  # noqa: E402
+from btrc import bind_c, bind_eval, bind_pp, bind_scan, conventions, loader  # noqa: E402
 
 CLANG = shutil.which("clang") or ""
 TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android28",
@@ -40,7 +40,7 @@ def in_folders(convention, folders) -> conventions.Convention:
 def find_header(name: str, convention: conventions.Convention) -> Path:
     """The file that is read for one of the headers in `$SDKROOT`."""
     convention = dataclasses.replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
-    source = bind_pp.Source(convention, bind_pp.includes(convention, [(name, True)]))
+    source = bind_pp.Source(convention, bind_pp.includes(convention, [(name, True, "")]))
     return next(place[1] for _, kind, place in source.marks if kind == "enter" and place[1])
 
 
@@ -199,7 +199,7 @@ class ThisSystem(unittest.TestCase):
         for header, message in (
                 ("int a;\n#include <no/such.h>\n", r"own\.h:2:\d+: fatal error: .*no/such\.h.*"),
                 ("int a;\n#if 1\n#error for no one\n#endif\n", r"own\.h:3:\d+: error: .*for no one"),
-                ('#include "own.h"\n#include "own.h"\n', r"own\.h:1:\d+: error: #include nested (too deeply|depth .*)")):
+                ('#include "own.h"\n', r"own\.h:1:\d+: error: #include nested (too deeply|depth .*)")):
             self.assertRegex(self.fails(header), message)
         source = bind_pp.Source(self.conventions["posix"], "#if 0\n#error for no one\n#include <no/such.h>\n#endif\nint a;\n")
         self.assertEqual((["int", "a", ";"], ""), (source.toks[:3], source.error))
@@ -251,12 +251,16 @@ class WhatCAgreesWith(Interop):
             self.refuses(f"{message}, and this C file has something else. It includes stdint.h",
                          f'symbols = ["zero", "{symbol}"]\n', header)
 
+    def changed_sign(self, declaration: str, symbol: str, expected: str) -> None:
+        self.differs("typedef unsigned char count;\n" + declaration, "typedef signed char count;\n" + declaration,
+                     symbol, f"btrc read {symbol} as {expected}")
+
     def test_another_type(self):
         give = "static inline {} give(void) {{ return 1; }}".format
         self.differs(give("unsigned char"), give("unsigned long"), "give", "btrc read give as unsigned long (void)")
-        self.differs("typedef unsigned char count;\n" + give("count"), "typedef signed char count;\n" + give("count"), "give",
-                     "btrc read give as signed char (void)")
         take = "static inline int take({}) {{ return 1; }}".format
+        self.changed_sign(give("count"), "give", "signed char (void)")
+        self.changed_sign(take("count of"), "take", "int (signed char)")
         self.differs(take("float of"), take("int of"), "take", "btrc read take as int (int)")
         self.differs(take("int of, int more"), take("int of"), "take", "btrc read take as int (int)")
         self.differs(take("char *of"), take("const char *of"), "take", "btrc read take as int (const char *)")
@@ -271,8 +275,9 @@ class WhatCAgreesWith(Interop):
                              "NUMBER", f"btrc read NUMBER as {said}")
 
     def test_another_variable(self):
-        self.differs("static const unsigned long limit = 1;", "static const int limit = 1;", "limit",
-                     "btrc read limit as a variable of the type int")
+        limit = "static const {} limit = 1;".format
+        self.differs(limit("unsigned long"), limit("int"), "limit", "btrc read limit as a variable of the type int")
+        self.changed_sign(limit("count"), "limit", "a variable of the type signed char")
 
     def test_the_same(self):
         self.prints(
@@ -348,9 +353,15 @@ class ValuesOfMacros(unittest.TestCase):
 
     def test_a_constant_of_too_many_steps_says_so(self):
         reader = self.readers()()
-        reader.read_text("#define A0 1\n" + "".join(f"#define A{i + 1} A{i} | A{i}\n" for i in range(12)))
-        self.assertEqual(("1", ""), (reader.unit.consts["A8"].value, reader.unit.consts["A12"].value))
-        self.assertEqual("a macro has more than 8000 tokens", reader.unit.consts["A12"].type_hint)
+        # Each expansion has twice as many tokens as the previous one, plus the operator.
+        source, steps, tokens = "#define A0 1\n", 0, 1
+        while tokens <= bind_eval.MAX_TOKENS:
+            source += f"#define A{steps + 1} A{steps} | A{steps}\n"
+            steps, tokens = steps + 1, 2 * tokens + 1
+        fits, over = f"A{steps - 1}", f"A{steps}"
+        reader.read_text(source, names=[fits, over])
+        self.assertEqual(("1", ""), (reader.unit.consts[fits].value, reader.unit.consts[over].value))
+        self.assertEqual(f"a macro has more than {bind_eval.MAX_TOKENS} tokens", reader.unit.consts[over].type_hint)
 
     def test_a_type_of_another_width(self):
         """glibc's `register_t` is an `int` with the width of a register."""

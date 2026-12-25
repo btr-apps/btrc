@@ -45,7 +45,8 @@ class Named:
 
 def facts(conv: Convention) -> dict[str, dict]:
     """What each word says that can stand in a declaration and isn't part of the type."""
-    role, found = conv.syntax_set, {word: {} for word in conv.syntax_union("ignored", "bare_ignored", "objc_skip")}
+    role = conv.syntax_set
+    found = {word: {} for word in conv.syntax_union("attribute_list", "ignored", "bare_ignored", "objc_skip")}
     found |= {word: {"stored": True} for word in role("storage")}
     found |= {word: {"named": True} for word in role("type_decl")}
     for direction, roles in (("inp", ("sal_in", "sal_in_reads")), ("out", ("sal_out", "sal_out_writes"))):
@@ -57,21 +58,6 @@ def facts(conv: Convention) -> dict[str, dict]:
         for word in role(name):
             found[word] = {"inner_null": said, "sal_dir": "out"} if word in role("sal_out") else {"nullable": said}
     return found
-
-
-def declared_again(was: RawFunc | None, now: RawFunc) -> RawFunc:
-    """A function with what each of its declarations says of ownership and null: a later one needn't repeat it."""
-    def both(old: RawTypeRef, new: RawTypeRef) -> RawTypeRef:
-        return replace(new, ownership_attr=new.ownership_attr or old.ownership_attr,
-                       nullable=old.nullable if new.nullable is None else new.nullable,
-                       inner_null=old.inner_null if new.inner_null is None else new.inner_null,
-                       in_nonnull_region=new.in_nonnull_region or old.in_nonnull_region)
-
-    if was is None or len(was.params) != len(now.params):
-        return now
-    return replace(now, result=both(was.result, now.result), availability=now.availability or was.availability,
-                   params=[replace(new, type=both(old.type, new.type)) for old, new in zip(was.params, now.params)],
-                   never_null=was.never_null | now.never_null)
 
 
 class Grammar:
@@ -104,7 +90,8 @@ class Grammar:
             **{word: ("first", True) for word in role("transparent_union_attr")},
             **{word: ("pack", 1) for word in role("packed_attr")},
             **{word: ("never", "") for word in role("never_null")}}
-        self.grouped = conv.syntax_union("ignored", "sal_in_reads", "sal_out_writes")
+        self.attributes = role("attribute_list")
+        self.grouped = self.attributes | conv.syntax_union("ignored", "sal_in_reads", "sal_out_writes")
         self.spelled = {tuple(sorted(name.split())): name for name in conv.type_maps if " " in name}
         self.const, self.anonymous = conv.first_token("const_tok"), 0
 
@@ -154,16 +141,18 @@ class Grammar:
             self.pos = self.close()
             if "sal_dir" in fact:
                 said["sal_count"] = "".join(self.toks[start + 2:self.pos - 1])
-            else:
+            elif tok in self.attributes:
                 self._attributes(start + 1, said)
         said.update(fact)
         self.dropped.update(range(start, self.pos))
         return True
 
     def _attributes(self, start: int, said: dict) -> None:
-        toks = self.toks
+        """Only the names in the double parentheses are attributes. Their arguments can use the same names."""
+        toks, depth = self.toks, 0
         for at in range(start, self.pos):
-            if (note := self.notes.get(toks[at])) is None:
+            depth += (toks[at] == "(") - (toks[at] == ")")
+            if depth != 2 or (note := self.notes.get(toks[at])) is None:
                 continue
             key, what = note
             inside = toks[at + 2:matched_close(toks, at + 1, "(", ")") - 1] if toks[at + 1] == "(" else []

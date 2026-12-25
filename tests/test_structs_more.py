@@ -195,7 +195,7 @@ void main() {
                     "struct CustomEq {\n\tpublic i64 x = 0;\n"
                     "\tpublic bool operator ==(CustomEq o) { return (self.x / 10) == (o.x / 10); }\n}\n"
                     "struct RichKey {\n\tpublic string tag;\n\tpublic f32x3 pos;\n\tpublic f32x3x3 rot;\n"
-                    "\tpublic bool operator ==(RichKey o) { return self.tag == o.tag && self.pos == o.pos && self.rot == o.rot; }\n}\n"
+                    "}\n"
                     "struct FastKey implements IHashable {\n\tpublic i64 id;\n"
                     "\tpublic u64 hashCode() { return u64(self.id * 17 + 3); }\n}\n"
                     "struct Label implements IFormattable {\n\tpublic i64 n;\n\tpublic string toString() { return f\"{self.n}\"; }\n}\n"
@@ -232,8 +232,9 @@ void main() {
             })
             self.assertEqual(res_eq.diagnostics, [], res_eq.diagnostics)
             self.assertEqual(out_eq, "true,true,true,true,true,true|hit|77,88|fast|0|9,true,true,hi")
-            # Zero heap boxing for FastKey in Map<FastKey, string>!
-            map_c = next(p for p in (tmp / "HashEqUnbox" / "build").rglob("*Map*.c")).read_text()
+            # Neither the string check nor the hash lookup should box a struct key.
+            files = (tmp / "HashEqUnbox" / "build").rglob("*.c")
+            map_c = "\n".join(p.read_text() for p in files if p.stem.endswith((".Map", ".KeyTable")))
             box_lines = [ln.strip() for ln in map_c.splitlines() if "FastKey__box__new__" in ln]
             self.assertTrue(all(ln.startswith("HashEqUnbox__Main__FastKey__box__ *") and ln.endswith(";")
                                 for ln in box_lines), box_lines)
@@ -383,6 +384,7 @@ void main() {
                 "\tpublic i64 id = 0;\n\tpublic i64 tag = 0;\n"
                 "\tpublic bool operator ==(CustomId o) { return self.id == o.id; }\n"
                 "}\n\n"
+                "struct OuterAuto { public CustomId c; }\n"
                 "struct OuterCustom {\n"
                 "\tpublic CustomId c = CustomId(0, 0);\n"
                 "\tpublic bool operator ==(OuterCustom o) { return self.c == o.c; }\n"
@@ -413,12 +415,13 @@ void main() {
                 "}\n\n"
                 "enum Edit { Insert(i64 pos, string text), Clear }\n"
                 "enum Tag : u8 { A = 0, B = 1 }\n\n"
-                "struct RichKey {\n"
+                "struct RichKey implements IHashable {\n"
                 "\tpublic string? title = null;\n"
                 "\tpublic i64? opt = null;\n"
                 "\tpublic Tag? tag = null;\n"
                 "\tpublic (i64, string) pair = (0, \"\");\n"
                 "\tpublic Edit edit = Edit.Clear;\n"
+                "\tpublic u64 hashCode() { return @hashWith<IHashable>((self.title, self.opt, self.tag, self.pair, self.edit)); }\n"
                 "\tpublic bool operator ==(RichKey o) {\n"
                 "\t\tstring? t1 = self.title;\n\t\tstring? t2 = o.title;\n"
                 "\t\tif ((t1 == null) != (t2 == null)) { return false; }\n"
@@ -441,6 +444,7 @@ void main() {
                 "}\n\n"
                 "void main() {\n"
                 "\tbool oc = OuterCustom(CustomId(1, 10)) == OuterCustom(CustomId(1, 20));\n"
+                "\toc = oc && OuterAuto(CustomId(1, 10)) == OuterAuto(CustomId(1, 20));\n"
                 "\tVecBox vb = VecBox.cur;\n"
                 "\tInlPt p1 = InlPt(-5);\n\tInlPt p2 = InlPt(3, 4);\n"
                 "\tInlRc rc = InlRc(\"ok\");\n"
@@ -463,23 +467,23 @@ void main() {
             c_text = main_source(tmp / "R2Core")
             self.assertIn("static inline R2Core__Main__InlPt R2Core__Main__InlPt__InlPt", c_text)
 
-            # Soundness #1: OuterAuto wrapping CustomId (custom `operator ==`) must NOT bypass it.
-            _check_error(tmp, "R2NestedCustomEq", {
-                "Main.btrc": (
-                    "struct CustomId { public i64 id = 0; public i64 tag = 0;\n"
-                    "\tpublic bool operator ==(CustomId o) { return self.id == o.id; } }\n"
-                    "struct OuterAuto { public CustomId c = CustomId(0, 0); }\n"
-                    "void main() { bool same = OuterAuto(CustomId(1, 10)) == OuterAuto(CustomId(1, 20)); }\n"
-                ),
-            }, "E010")
-            # Soundness #6: f16/bf16 rejected in static fields (direct, nested, and subexpression).
-            for tag, body in (
-                ("static_f16", "struct S { public static f16 h = f16(1.0); } void main() {}"),
-                ("static_f16_struct", "struct H { public f16 h = f16(1.0); public static H g = H(f16(1.0)); } void main() {}"),
-                ("static_f16_cast", "struct S { public static f32 x = f32(f16(1.0)); } void main() {}"),
-            ):
-                with self.subTest(static_init=tag):
-                    _check_error(tmp, f"R2_{tag}", {"Main.btrc": body + "\n"}, "E01")
+            # A field of a non-static type is made on first use, including one inside another struct.
+            halves = """struct Half {
+	public f16 value;
+	public static f16 one = f16(1.0);
+	public static Half two = Half(f16(2.0));
+}
+void main() {
+	Console.print(f"{f32(Half.one)} {f32(Half.two.value)}");
+}
+"""
+            made, output = _build_and_run(tmp, "Halves", {"Main.btrc": halves})
+            self.assertEqual(made.diagnostics, [])
+            self.assertEqual(output, "1 2")
+            # A static f32 still needs a constant initializer.
+            _check_error(tmp, "HalfCast", {
+                "Main.btrc": "struct S { public static f32 x = f32(f16(1.0)); } void main() {}\n",
+            }, "E0118")
             # Compare #1: `@inline` on heap class constructor rejected with E0122.
             _check_error(tmp, "R2InlineClassCtor", {
                 "Main.btrc": "class C { @inline public C() {} } void main() { C c = C(); }\n",
@@ -680,9 +684,7 @@ void main() {
                 "enum Color : i32 { Red = 0, Green = 1 }\n"
                 "const f32x2 BASE_V = f32x2(1.5, 2.5);\n"
                 "const i64 SCALAR_K = (1 + 2) * 3 - 4;\n"
-                "const f32x4 MOD_V2 = f32x4(1.0) + f32x4(2.0);\n"
                 "struct Pt { public i64 x; public i64 y; }\n"
-                "const bool MOD_EQ = Pt(1, 2) == Pt(1, 2);\n"
                 "struct GoodStatic {\n"
                 "\tpublic static i64 a = SCALAR_K;\n"
                 "\tpublic static bool b = true && !false;\n"
@@ -698,7 +700,8 @@ void main() {
                 "\tpublic static Pt pt = Pt(3, 4);\n"
                 "}\n"
                 "void main() {\n"
-                "\tbool ok = GoodStatic.b && MOD_EQ && MOD_V2.x == 3.0 && GoodStatic.col == Color.Green;\n"
+                "\tf32x4 sum = f32x4(1.0) + f32x4(2.0);\n"
+                "\tbool ok = GoodStatic.b && Pt(1, 2) == Pt(1, 2) && sum.x == 3.0 && GoodStatic.col == Color.Green;\n"
                 "\tConsole.print(f\"{GoodStatic.a}|{GoodStatic.n}|{GoodStatic.t}|{GoodStatic.sz}|{GoodStatic.al}|{GoodStatic.v.x}|{GoodStatic.pt.x}|{ok}\");\n"
                 "}\n"
             )

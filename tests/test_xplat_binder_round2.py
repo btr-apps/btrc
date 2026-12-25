@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from manifests import manifest, tables  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -53,6 +54,12 @@ def _run_pkg(pkg: Path, store: Path, target: str = "", check_only: bool = False)
             raise AssertionError(f"executable failed ({proc.returncode}): {proc.stderr}\n{proc.stdout}")
         out = proc.stdout
     return res, out
+
+
+def _windows_binding(module: str, header: str) -> str:
+    """MinGW defines the types and calling conventions of these declarations."""
+    return (f'[[native.bindings]]\nmodule = "{module}"\nconventions = "windows"\n'
+            f'sdk-header = ["windef.h", "basetyps.h"]\nheader = ["{header}"]\n')
 
 
 def _has_diag(res: build.Result, code: str, substr: str = "") -> bool:
@@ -250,30 +257,29 @@ class XplatBinderRound2Tests(unittest.TestCase):
         """A2 + A3 + B5: D3D12 record/cb handle materialization, real comRuntime prelude, non-handle rejection."""
         hdr = (
             "#include <stdint.h>\n"
-            "typedef long HRESULT;\n"
             "typedef struct ID3D12Device ID3D12Device;\n"
             "typedef struct ID3D12Resource ID3D12Resource;\n"
             "typedef enum { IE_A = 1 } IBadEnum;\n"
             "typedef struct { ID3D12Resource *pResource; uint32_t subresource; } d3d_barrier_t;\n"
-            "typedef void *HWND;\n"
             "HRESULT WINAPI CreateD3DDev(_COM_Outptr_ ID3D12Device **ppDev);\n"
         )
         toml = (
-            '[[native.bindings]]\nmodule = "DxApp.Raw"\nconventions = "windows"\n'
-            'header = ["dx.h"]\nsymbols = ["CreateD3DDev", "d3d_barrier_t"]\n\n'
+            _windows_binding("DxApp.Raw", "dx.h")
+            + 'symbols = ["CreateD3DDev", "d3d_barrier_t"]\n\n'
             '[[native.bindings.callbacks]]\nname = "WinMsgCb"\nthread = "caller"\n'
             'params = [\n'
             '    { name = "ctx", role = "context", c-type = "void *" },\n'
             '    { name = "hwnd", role = "handle", handle = "HWND", c-type = "HWND" },\n'
             ']\n'
         )
-        with tempfile.TemporaryDirectory(prefix="btrc-dx-") as td:
+        with (self.subTest(target="windows"), real_headers.system("windows", self),
+              tempfile.TemporaryDirectory(prefix="btrc-dx-") as td):
             tmp, store = Path(td), Path(td) / "store"
             pkg = _make_pkg(tmp, "DxApp", {
                 "dx.h": hdr, "btrc.toml": toml,
                 "Main.btrc": "import DxApp.Raw;\nvoid touch(d3d_barrier_t b) { ID3D12Resource? r = b.pResource; }\nvoid main() {}\n",
             })
-            res, _ = _run_pkg(pkg, store, check_only=True)
+            res, _ = _run_pkg(pkg, store, target="windows", check_only=True)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             gen_btrc = next(p for p in (pkg / "build").rglob("DxApp.Raw.btrc")).read_text()
             for needle in ("@externComRuntime;", "btrc__com_addref_call__", "btrc__com_release_call__",
@@ -283,11 +289,11 @@ class XplatBinderRound2Tests(unittest.TestCase):
 
             # B5: enum matching `^I[A-Z]...$` cannot be materialized as a COM handle!
             tables(pkg,
-                '[[native.bindings]]\nmodule = "DxApp.Raw"\nconventions = "windows"\nheader = ["dx.h"]\n'
-                'symbols = ["d3d_barrier_t"]\n[native.bindings.fields]\n"d3d_barrier_t.pResource" = "handle:IBadEnum"\n'
+                _windows_binding("DxApp.Raw", "dx.h")
+                + 'symbols = ["d3d_barrier_t"]\n[native.bindings.fields]\n"d3d_barrier_t.pResource" = "handle:IBadEnum"\n'
             )
             (pkg / "Main.btrc").write_text("import DxApp.Raw;\nvoid main() {}\n")
-            r_bad, _ = _run_pkg(pkg, store, check_only=True)
+            r_bad, _ = _run_pkg(pkg, store, target="windows", check_only=True)
             self.assertTrue(_has_diag(r_bad, "E0144", "'handle:IBadEnum' is incompatible"), r_bad.diagnostics)
 
         # Live C11 execution of `comRuntime` AddRef (slot 1) & Release (slot 2) on a mock COM vtable!
@@ -598,12 +604,6 @@ class XplatBinderRound2Tests(unittest.TestCase):
         """Round-3: COM `interface`/WINOLEAPI, `out_handle:<H>`, ptr-array COM stars, SAL precedence, shadow/typo guards."""
         win_hdr = (
             "#include <stdint.h>\n"
-            "typedef unsigned long DWORD;\n"
-            "typedef unsigned int UINT;\n"
-            "typedef int BOOL;\n"
-            "typedef long HRESULT;\n"
-            "typedef void *HWND;\n"
-            "typedef void *LPVOID;\n"
             "typedef interface IUnknown IUnknown;\n"
             "typedef interface ID3D12Device ID3D12Device;\n"
             "typedef interface ID3D12Resource ID3D12Resource;\n"
@@ -629,8 +629,8 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "int32_t run_plain(plain_rec_t *r, plain_cb_t cb, void *ctx);\n"
         )
         toml = (
-            '[[native.bindings]]\nmodule = "Dx3App.Raw"\nconventions = "windows"\nheader = ["dx3.h"]\n'
-            'symbols = ["CoInitializeEx", "CoCreateInstance", "D3D12CreateDevice", "CreateCmdList", "ShowWindow", '
+            _windows_binding("Dx3App.Raw", "dx3.h")
+            + 'symbols = ["CoInitializeEx", "CoCreateInstance", "D3D12CreateDevice", "CreateCmdList", "ShowWindow", '
             '"ID3D12CommandQueue_ExecuteCommandLists"]\n\n'
             '[native.bindings.overrides.CoInitializeEx]\nparameters = { pvReserved = "nullable_raw_buffer" }\n\n'
             '[native.bindings.overrides.CoCreateInstance]\n'
@@ -645,7 +645,8 @@ class XplatBinderRound2Tests(unittest.TestCase):
             'params = [{ name = "ctx", role = "context", c-type = "void *" }]\n'
             'calls = [{ symbol = "run_plain", fn = "cb", ctx = "ctx", fn-c-type = "plain_cb_t" }]\n'
         )
-        with tempfile.TemporaryDirectory(prefix="btrc-r3win-") as td:
+        with (self.subTest(target="windows"), real_headers.system("windows", self),
+              tempfile.TemporaryDirectory(prefix="btrc-r3win-") as td):
             tmp, store = Path(td), Path(td) / "store"
             pkg = _make_pkg(tmp, "Dx3App", {
                 "dx3.h": win_hdr, "btrc.toml": toml,
@@ -662,7 +663,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     "}\nvoid main() {}\n"
                 ),
             })
-            res, _ = _run_pkg(pkg, store, check_only=True)
+            res, _ = _run_pkg(pkg, store, target="windows", check_only=True)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             gen = next(p for p in (pkg / "build").rglob("Dx3App.Raw.btrc")).read_text()
             self.assertIn("public void CoInitializeEx(", gen)
@@ -674,7 +675,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
 
             # Negative rejections: shadow HWND, ha.name == ha.handle, enum IBadTag, typo, struct out_handle, top const
             (pkg / "Main.btrc").write_text("import Dx3App.Raw;\nvoid main() {}\n")
-            base = '[[native.bindings]]\nmodule = "Dx3App.Raw"\nconventions = "windows"\nheader = ["dx3.h"]\n'
+            base = _windows_binding("Dx3App.Raw", "dx3.h")
             neg = [
                 (base + 'symbols = ["ShowWindow"]\n'
                  '[[native.bindings.handle-arrays]]\nname = "HWND"\nhandle = "ID3D12Resource"\nc-type = "void *"\n',
@@ -700,7 +701,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             ]
             for t_s, exp in neg:
                 tables(pkg, t_s)
-                rb, _ = _run_pkg(pkg, store, check_only=True)
+                rb, _ = _run_pkg(pkg, store, target="windows", check_only=True)
                 self.assertTrue(_has_diag(rb, "E0144", exp), f"{exp}: {rb.diagnostics}")
 
         # Live ISO C11 execution: out_handle:<H> factory + failure cleanup + COM ptr-array + struct in callbacks.calls!
@@ -792,23 +793,20 @@ class XplatBinderRound2Tests(unittest.TestCase):
         """Final micro-fix: borrowed pointer out_handle NULL throws PlatformError; MinGW CONST/__LONG32/DWMAPI/SHSTDAPI."""
         # 1. MinGW combined header: CONST, __LONG32, unsigned __LONG32, DWMAPI, SHSTDAPI without poisoning!
         mingw_hdr = (
-            "typedef __LONG32 HRESULT;\n"
-            "typedef unsigned __LONG32 error_status_t;\n"
-            "typedef unsigned __LONG32 DWORD;\n"
-            "typedef void *HWND;\n"
             "typedef int (*CB)(CONST void *, DWORD);\n"
             "#define DWMAPI extern HRESULT WINAPI\n#define SHSTDAPI extern HRESULT WINAPI\n"
             "DWMAPI DwmSetWindowAttribute(HWND hwnd, DWORD attr, CONST void *pv, DWORD cb);\n"
             "SHSTDAPI ShellHelper(DWORD x, error_status_t *out);\n"
             "HRESULT WinPing(DWORD x);\n"
         )
-        with tempfile.TemporaryDirectory(prefix="btrc-mingw-") as td:
+        with (self.subTest(target="windows"), real_headers.system("windows", self),
+              tempfile.TemporaryDirectory(prefix="btrc-mingw-") as td):
             tmp, store = Path(td), Path(td) / "store"
             pkg = _make_pkg(tmp, "MwApp", {
                 "mw.h": mingw_hdr,
                 "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "MwApp.Raw"\nconventions = "windows"\nheader = ["mw.h"]\n'
-                    'symbols = ["DwmSetWindowAttribute", "ShellHelper", "WinPing"]\n'
+                    _windows_binding("MwApp.Raw", "mw.h")
+                    + 'symbols = ["DwmSetWindowAttribute", "ShellHelper", "WinPing"]\n'
                 ),
                 "Main.btrc": (
                     "import MwApp.Raw;\n"
@@ -819,7 +817,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     "}\nvoid main() {}\n"
                 ),
             })
-            res, _ = _run_pkg(pkg, store, check_only=True)
+            res, _ = _run_pkg(pkg, store, target="windows", check_only=True)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
 
         # 2. Live C11 run: borrowed non-nullable pointer out_handle writing `*ppv = NULL` throws PlatformError!

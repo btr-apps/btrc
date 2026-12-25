@@ -223,7 +223,7 @@ class LateCallbacks(Interop):
             # Each call takes a second reference to `pair` and lets go of it, while main does the same. The pause lets calls
             # begin while it does.
             self.prints(
-                ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
+                ["true"], 'symbols = ["end_calls"]\n' + TICK + 'thread = "worker"\n' + self.CALL, COLLECT,
                 "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
                 "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
                 "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
@@ -420,8 +420,8 @@ class CallbacksInStructs(Interop):
                 ('values = { added = "null", count = "null" }', "", "nothing sets the other functions of 'struct object_events'"),
                 ('values = { added = "null", count = "null" }', "values = 8", "'values' are for the other fields"),
                 ('fn = "events.removed"', 'fn = "events"', "'values' are for the other fields"),
-                (', c-type = "uint32_t"', "", "takes (void *, unsigned), not (void *, "),
-                ('"struct object_events"', '"struct object_event"', "in no struct 'struct object_event'"),
+                (', c-type = "uint32_t"', "", "'' isn't the name of a C type"),
+                ('"struct object_events"', '"struct object_event"', "in no structure 'struct object_event' that the headers show"),
                 ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
                 ('ctx = "data"\nfn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
             with self.subTest(new=new):
@@ -434,7 +434,7 @@ class CallbacksInStructs(Interop):
             '[[native.bindings.callbacks]]\nname = "Tiny"\nthread = "caller"\nc-result = "void"\nparams = [\n'
             '    { name = "data", c-type = "void *", role = "context" }, { name = "at", c-type = "signed char" }]\n'
             '[[native.bindings.callbacks.calls]]\nsymbol = "other_watch"\nctx = "data"\nfn = "events.tiny"\n'
-            'values = { many = "null", both = "null" }\n')
+            'values = { many = "null", both = "null", far = "null" }\n')
         self.assertEqual([], self.package(manifest, LISTENED, "void main() {\n}\n").diagnostics)
         for old, new, message in (
                 ("signed char", "char", "takes (void *, signed char), not (void *, char)"),
@@ -458,7 +458,8 @@ class CallbacksInStructs(Interop):
                 '[[native.bindings.callbacks.calls]]\nsymbol = "deep_watch"\nctx = "data"\nfn = "events.ready"\n')
             with self.subTest(field=field):
                 self.refuses(f"'values' has to say {named} = \"null\"", manifest, header)
-        program = "void main() {\n\tReady ready = Ready(() => Console.print(\"ready\"));\n\tdeep_watch(ready);\n}\n"
+        program = ('void main() {\n\tReady ready = Ready(() => Console.print("ready"));\n'
+                   "\ttry {\n\t\tdeep_watch(ready);\n\t} finally {\n\t\tready.close();\n\t}\n}\n")
         self.prints(["ready"], manifest + 'values = { "inside.moved" = "null", "inside.n" = 3 }\n',
                     header.replace("_Atomic(void (*)(int)) moved", "struct inner inside"), program)
 
@@ -527,7 +528,7 @@ SAMPLES = (
     "static inline int32_t row_length(int32_t row) { return row == 7 ? -5 : 4 - row; }\n"
     "static inline void chunk_fill(Chunk *chunk, int64_t length) {\n    chunk->data = samples;\n"
     "    chunk->length = length;\n    chunk->levels = levels;\n    chunk->level_count = 2;\n}\n"
-    "static inline const Chunk *_Nonnull chunk_of(int64_t length) { static Chunk chunk; chunk_fill(&chunk, length); return &chunk; }\n"
+    "static inline const Chunk *chunk_of(int64_t length) { static Chunk chunk; chunk_fill(&chunk, length); return &chunk; }\n"
     "typedef void (*chunk_fn)(void *context, const void *data, uint64_t size);\n"
     "static inline void samples_send(chunk_fn fn, void *context, uint64_t size) { fn(context, samples, size); }\n"
     "static inline const int32_t *numbers(uint64_t count) { static const int32_t all[4] = { 1, 2, 3, 4 };\n"
@@ -574,11 +575,12 @@ class Lengths(Interop):
             ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 2 0", "0: 0 0 false 0"],
             'symbols = ["chunk_of"]\n[native.bindings.fields]\n"Chunk.data" = "bytes:length"\n'
             '"Chunk.levels" = "count:level_count"\n', SAMPLES,
-            SHOW + "void main() {\n\tChunkView chunk = chunk_of(8);\n"
+            SHOW + "void main() {\n\tChunkView? chunk = chunk_of(8);\n\tif (chunk == null) { return; }\n"
             "\tConsole.print(show(chunk.data, 6));\n\tConsole.print(show(chunk.data, 7));\n"
             "\tForeignReadView levels = chunk.levels;\n"
             '\tConsole.print(f"{levels.length()}: {levels.readF32At(4)} {levels.readF32At(8)}");\n'
-            "\tConsole.print(show(chunk_of(-8).data, 0));\n}\n")
+            "\tChunkView? empty = chunk_of(-8);\n\tif (empty == null) { return; }\n"
+            "\tConsole.print(show(empty.data, 0));\n}\n")
 
     def test_length_from_a_parameter_of_a_callback(self):
         self.prints(
@@ -627,12 +629,12 @@ class Lengths(Interop):
                 "letters", "false", 'result = "view:ForeignReadView"\nparameters = { count = "out" }\n')))
         self.prints(
             ["12: 3 0", "0: 0 0", "abcd 0", "3 7", "0 0"],
-            f'symbols = ["numbers", "letters", "pools"]\n{overrides}', SAMPLES.replace("inline const Pool *pools", "inline const Pool *_Nonnull pools"),
+            f'symbols = ["numbers", "letters", "pools"]\n{overrides}', SAMPLES,
             "@realtime @noThrow i32 at(u64 count, i64 offset) {\n\treturn numbers(count).readI32At(offset);\n}\n\n"
             'void show(u64 count) {\n\tConsole.print(f"{numbers(count).length()}: {at(count, 8)} {at(count, 12)}");\n}\n\n'
             "void main() {\n\tshow(3);\n\tshow(4611686018427387905);\n\tvar (text, count) = letters();\n"
             '\tConsole.print(f"{text.readCStringAt(0, 100)} {text.readCStringAt(5, 100).length}");\n'
-            "\tfor (i32 given = 3; given > -4; given -= 6) {\n\t\tPoolView all = pools(given);\n"
+            "\tfor (i32 given = 3; given > -4; given -= 6) {\n\t\tPoolView? all = pools(given);\n\t\tif (all == null) { return; }\n"
             '\t\tConsole.print(f"{all.length} {all.length > 2 ? all[2].length_p : 0}");\n'
             "\t}\n}\n")
 
@@ -832,6 +834,12 @@ class WhatTheCompilerSees(Interop):
             'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
             'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
 
+    def _constant(self, module: str, name: str, value: int) -> None:
+        """The binding reads the constant from the header and checks its value when compiling."""
+        literal = f"{value}ULL" if value >= 0 else f"(-{-value - 1}LL - 1)"
+        self.assertIn(f'@externValueCheck("{name}", "{literal}");', module)
+        self.assertIn(f'return @externConst("{name}", i64);', module)
+
     def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
         """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
         folder, header = self.folder / "gnu", "#ifdef __aarch64__\n#define KIND 183\n#else\n#define KIND 62\n#endif\n"
@@ -848,8 +856,8 @@ class WhatTheCompilerSees(Interop):
                     [file] = [each for each in made.outputs if each.endswith("App.Raw.c")] or [None]
                     if file is None:
                         file = next((self.folder / "App" / "build" / f"{target}-{processor}").rglob("App.Raw.c"))
-                    self.assertIn(f"return {kind};", next((self.folder / "App" / "build" / "bindings" / (
-                        f"{target}-{processor}".strip("-"))).rglob("App.Raw.btrc")).read_text())
+                    bindings = self.folder / "App" / "build" / "bindings" / f"{target}-{processor}".rstrip("-")
+                    self._constant(next(bindings.rglob("App.Raw.btrc")).read_text(), "KIND", kind)
                     for instead, says in (("-Dother", "another processor"), ("-D__aarch64__", "__aarch64__"), ("-D__x86_64__", "__x86_64__")):
                         said = subprocess.run(["cc", "-U__x86_64__", "-U__aarch64__", instead, f"-I{self.folder}", "-fsyntax-only", str(file)],
                                               capture_output=True, text=True).stderr
@@ -926,9 +934,13 @@ class WhatTheCompilerSees(Interop):
                                            ("android", "u8", 200, 201)):
             with self.subTest(target=target):
                 self.assertEqual([], self.package(manifest, header, program, target=target).diagnostics)
-                module = next((self.folder / "App" / "build").rglob("App.Raw.btrc")).read_text()
-                for line in (f"{plain} letter()", f"{plain} kind", "i8 low", "u8 high", f"return {last};",
-                             f"return {first};", "string? name()", "fill(MemoryRange<u8> to)"):
+                bindings = self.folder / "App" / "build" / "bindings" / target
+                module = next(bindings.rglob("App.Raw.btrc")).read_text()
+                self._constant(module, "LAST", last)
+                self._constant(module, "FIRST", first)
+                self._constant(module, "SIGNED", int(last < 0))
+                for line in (f"{plain} letter()", f"{plain} kind", "i8 low", "u8 high",
+                             "string? name()", "fill(MemoryRange<u8> to)"):
                     self.assertIn(line, module)
 
     def test_typedefs_that_name_each_other(self):
@@ -944,7 +956,9 @@ class WhatTheCompilerSees(Interop):
                 with self.subTest(circle=circle, taken=taken):
                     header = f"{circle}int take({taken}from);\n".replace("onefrom", "one from")
                     said = "\n".join(self.package('symbols = ["take"]\n', header, "void main() {}\n").diagnostics)
-                    self.assertRegex(said, r"cannot classify parameter 'from' of 'take'|box\.h:\d+:\d+: error: ")
+                    reason = (f"fixed-size array 'from' of 'take' ({taken}) not bindable" if "[2]" in circle
+                              else "cannot classify parameter 'from' of 'take'")
+                    self.assertRegex(said, re.escape(reason) + r"|box\.h:\d+:\d+: error: ")
 
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")

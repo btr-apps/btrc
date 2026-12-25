@@ -1,27 +1,35 @@
 """What the C compiler has to agree with in a binding: the functions, numbers and constants as the binder read them."""
 
-from __future__ import annotations
-
 from functools import partial
 
 from .bind_const import c_number
 from .bind_emit import _abi_order
 from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_report import c_base_type, check_bind, check_lit
-from .bind_rules import format_c_abi, format_declared
+from .bind_rules import format_c_abi, format_declared, resolve_alias
 from .conventions import ANON_TAG, ClassifiedModule, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
 
+def _checked_type(conv: Convention, unit: RawUnit, ref: RawTypeRef) -> str:
+    """Use the number type that the binder saw. Checking a typedef against itself misses a change in the C file."""
+    if ref.base in unit.types and not (ref.c_tag or ref.fn_ptr or ref.dims or ref.mid_const):
+        found = resolve_alias(ref, unit, conv, lambda *_: False)
+        if found.base in conv.type_maps and found.pointers == ref.pointers and not (
+                found.c_tag or found.fn_ptr or found.dims):
+            ref = found
+    return format_declared(ref, conv.first_token("const_tok"))
+
+
 def _functions(surf: Surface, conv: Convention, unit: RawUnit, symbols: set[str]) -> list[str]:
-    part, const, blocks = partial(surf.part, "module"), conv.first_token("const_tok"), []
+    part, blocks = partial(surf.part, "module"), []
     for symbol in sorted(symbols & unit.functions.keys()):
         fn = unit.functions[symbol]
-        types = [format_declared(each.type, const) for each in fn.params]
+        types = [_checked_type(conv, unit, each.type) for each in fn.params]
         types += [conv.first_token("varargs")] if fn.variadic else []
         check_bind(any(each.type.base.startswith(ANON_TAG) for each in (RawParam("", fn.result), *fn.params)),
                    f"'{symbol}' has a type without a name, which no other C file can write")
         blocks.append(part("functionCheck").format(
-            symbol=symbol, c_result=check_lit(format_declared(fn.result, const), "abi"),
+            symbol=symbol, c_result=check_lit(_checked_type(conv, unit, fn.result), "abi"),
             c_types=check_lit(", ".join(types), "abi") or part("rawVoid")))
     return blocks
 
@@ -115,8 +123,9 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         if const.symbol in again:
             continue
         if raw is not None and raw.is_variable:
+            ref = RawTypeRef(raw.type_hint, raw.type_hint, c_tag=raw.c_tag)
             blocks.append(part("variableCheck").format(
-                symbol=const.symbol, c_type=check_lit(raw.type_hint, "abi")))
+                symbol=const.symbol, c_type=check_lit(_checked_type(conv, unit, ref), "abi")))
         elif raw is not None and (value := parse_const_int(raw.value)) is not None:
             blocks.append(part("valueCheck").format(symbol=const.symbol, value=c_number(surf, value)))
     return blocks

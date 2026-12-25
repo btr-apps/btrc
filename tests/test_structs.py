@@ -5,6 +5,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_structs
 """
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -16,9 +17,29 @@ from test_build import ROOT
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import build  # noqa: E402
 from btrc.build import build as run_build  # noqa: E402
 from manifests import here  # noqa: E402
+
+
+GEO_H = (
+    "#ifndef GEO_H\n#define GEO_H\n"
+    "typedef double CGFloat;\n"
+    "typedef struct { CGFloat x; CGFloat y; } CGPoint;\n"
+    "typedef struct { CGFloat width; CGFloat height; } CGSize;\n"
+    "typedef struct { CGPoint origin; CGSize size; } CGRect;\n"
+    "typedef CGRect NSRect;\n"
+    "struct Vec2i { int x; int y; };\n"
+    "static inline CGRect rect_inset(NSRect r, double dx, double dy) {\n"
+    "    r.origin.x += dx; r.origin.y += dy; r.size.width -= 2.0 * dx; r.size.height -= 2.0 * dy; return r;\n}\n"
+    "static inline CGPoint rect_center(CGRect r) {\n"
+    "    CGPoint p = { r.origin.x + r.size.width * 0.5, r.origin.y + r.size.height * 0.5 }; return p;\n}\n"
+    "static inline struct Vec2i vec_add(struct Vec2i a, struct Vec2i b) {\n"
+    "    struct Vec2i out = { a.x + b.x, a.y + b.y }; return out;\n}\n#endif\n"
+)
+GEO_MANIFEST = (
+    '[[native.bindings]]\nmodule = "ValRec.Geo"\nconventions = "c"\n'
+    'header = ["geo.h"]\nsymbols = ["rect_inset", "rect_center", "vec_add"]\n'
+)
 
 
 def _build_and_run(tmp: Path, name: str, files: dict[str, str], target: str = "", native: bool = False) -> tuple:
@@ -285,10 +306,6 @@ struct Pair<A, B> {
 struct Key {
 	public i64 id;
 	public f64 score;
-
-	public bool operator ==(Key o) {
-		return self.id == o.id && self.score == o.score;
-	}
 }
 
 struct CustomHash implements IHashable {
@@ -557,25 +574,6 @@ void main() {
     def test_by_value_c_and_objc_struct_ffi(self):
         with tempfile.TemporaryDirectory(prefix="btrc-valrec-") as td:
             tmp = Path(td)
-            geo_h = (
-                "#ifndef GEO_H\n#define GEO_H\n"
-                "typedef double CGFloat;\n"
-                "typedef struct { CGFloat x; CGFloat y; } CGPoint;\n"
-                "typedef struct { CGFloat width; CGFloat height; } CGSize;\n"
-                "typedef struct { CGPoint origin; CGSize size; } CGRect;\n"
-                "typedef CGRect NSRect;\n"
-                "struct Vec2i { int x; int y; };\n"
-                "static inline CGRect rect_inset(NSRect r, double dx, double dy) {\n"
-                "    r.origin.x += dx; r.origin.y += dy; r.size.width -= 2.0 * dx; r.size.height -= 2.0 * dy; return r;\n}\n"
-                "static inline CGPoint rect_center(CGRect r) {\n"
-                "    CGPoint p = { r.origin.x + r.size.width * 0.5, r.origin.y + r.size.height * 0.5 }; return p;\n}\n"
-                "static inline struct Vec2i vec_add(struct Vec2i a, struct Vec2i b) {\n"
-                "    struct Vec2i out = { a.x + b.x, a.y + b.y }; return out;\n}\n#endif\n"
-            )
-            toml = (
-                '[[native.bindings]]\nmodule = "ValRec.Geo"\nconventions = "c"\n'
-                'header = ["geo.h"]\nsymbols = ["rect_inset", "rect_center", "vec_add"]\n'
-            )
             main = (
                 "import ValRec.Geo;\nvoid main() {\n"
                 "\tCGRect r2 = rect_inset(CGRect(CGPoint(10.0, 20.0), CGSize(100.0, 60.0)), 5.0, 10.0);\n"
@@ -583,7 +581,7 @@ void main() {
                 "\tCGRect z = CGRect();\n"
                 "\tConsole.print(f\"{r2.origin.x},{r2.origin.y},{r2.size.width},{r2.size.height}|{c.x},{c.y}|{v.x},{v.y}|{z.size.width}\");\n}\n"
             )
-            res, out = _build_and_run(tmp, "ValRec", {"geo.h": geo_h, "btrc.toml": toml, "Main.btrc": main})
+            res, out = _build_and_run(tmp, "ValRec", {"geo.h": GEO_H, "btrc.toml": GEO_MANIFEST, "Main.btrc": main})
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out, "15,30,90,40|60,50|10,12|0")
             geo_c = next(p for p in (tmp / "ValRec" / "build").rglob("*Geo*.c")).read_text()
@@ -593,13 +591,18 @@ void main() {
 
             # The report names the fields of a value.
             rep_path = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.report.json"
-            before = rep_path.read_text()
-            (tmp / "ValRec" / "geo.h").write_text(geo_h.replace("struct Vec2i { int x; int y; }", "struct Vec2i { int x; int y; int z; }"))
+            def fields():
+                structs = json.loads(rep_path.read_text())["structs"]
+                vec = next(each for each in structs if each["name"] == "Vec2i")
+                return [field["name"] for field in vec["fields"]]
+
+            self.assertEqual(fields(), ["x", "y"])
+            (tmp / "ValRec" / "geo.h").write_text(GEO_H.replace("struct Vec2i { int x; int y; }", "struct Vec2i { int x; int y; int z; }"))
             run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1)
-            self.assertNotEqual(rep_path.read_text(), before)
+            self.assertEqual(fields(), ["x", "y", "z"])
 
             # The binder makes a struct from the header, so a table with its fields is an error.
-            _check_error(tmp, "ByHand", {"geo.h": geo_h, "Main.btrc": "void main() {}\n", "btrc.toml": (
+            _check_error(tmp, "ByHand", {"geo.h": GEO_H, "Main.btrc": "void main() {}\n", "btrc.toml": (
                 '[[native.bindings]]\nmodule = "ByHand.Geo"\nconventions = "c"\nheader = ["geo.h"]\nsymbols = []\n'
                 '[[native.bindings.records]]\nname = "P"\nc-type = "CGPoint"\n')}, "E0144")
 
