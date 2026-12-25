@@ -1,0 +1,23 @@
+//! AppKitWake: wakes AppKit's event loop from another thread.
+
+import Library.UI.RawAppKit;
+import Library.UI.RawApplePool;
+
+const u64 APPKIT_EVENT_APPLICATION_DEFINED = 15;
+
+/// Puts an event without a meaning at the front of the program's events, so that a wait for one ends. AppKit lets any thread
+/// do this.
+@send void wakeAppKit() {
+	PoolRef? pool = NSAutoreleasePool_new();
+	try {
+		NSApplication? app = NSApplication_sharedApplication();
+		NSEvent? event = NSEvent_otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(APPKIT_EVENT_APPLICATION_DEFINED, CgPoint(0.0, 0.0), 0, 0.0, 0, null, 0, 0, 0);
+		if (app != null && event != null) {
+			NSApplication_postEvent_atStart(app, event, true);
+		}
+	} finally {
+		if (pool != null) {
+			NSAutoreleasePool_drain(pool);
+		}
+	}
+}

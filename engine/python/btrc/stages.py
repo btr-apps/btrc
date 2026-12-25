@@ -182,7 +182,7 @@ class Stages(Annotations, Constants, Run):
             existing = types[owner]["functions"].get(name, []) if owner in types else []
             distinct_op = each["n"] and arity is not None and owner in types and all(
                 len(old["parameters"]) != arity for old in existing)
-            distinct_acc = (each["n"] and acc and owner in types and existing
+            distinct_acc = (each["n"] and acc and owner in types and (existing or interface.get("derived"))
                             and all(old.get("accessor") and old.get("accessor") != acc for old in existing))
             if each["n"] and not (distinct_op or distinct_acc):
                 continue
@@ -289,7 +289,8 @@ class Stages(Annotations, Constants, Run):
         for other, mod_vars, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
             for word, variable in mod_vars.items():
                 if usable(table, path, other, variable):
-                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
+                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"]),
+                                   "settable": variable["whole"] is None}
         return found
 
     def private_members(self, path: str, word: str):
@@ -471,7 +472,8 @@ class Stages(Annotations, Constants, Run):
             arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
             acc = declaration["declares"].get("accessor", "")
             prev = seen.get(declaration["label"])
-            ok_pair = (acc and prev is not None and all(p and p != acc for p in prev)
+            ok_pair = (acc and (prev or declaration["declares"].get("derived"))
+                       and all(p and p != acc for p in prev or ())
                        ) or (arity is not None and prev is not None and arity not in prev)
             if name is not None and (prev is not None or declaration["n"]) and not ok_pair:
                 again = f"'{declaration['label']}' is already declared in {module}"

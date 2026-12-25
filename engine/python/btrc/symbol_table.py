@@ -54,18 +54,20 @@ class Local:
     caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
     whether no code can assign to it, and `module` the module of a variable that a module declares.
     `asked` is whether a proof has read `const_value`, and `source` the variable whose object a lambda takes in this one
-    without keeping it alive."""
+    without keeping it alive. `settable` is whether something outside the program can give a constant its value."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
-                 "weak", "by_ref", "asked", "source")
+                 "weak", "by_ref", "asked", "source", "settable")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
-                 const_value: int | None = None, token: int = -1, source: Local | None = None):
+                 const_value: int | None = None, token: int = -1, source: Local | None = None,
+                 settable: bool = False):
         self.text = text
         self.type = type
         self.borrowed = borrowed
         self.emitted = ""
         self.immutable = constant
         self.module = module
+        self.settable = settable
         self.const_value = const_value
         self.boxed = False
         self.token = token
@@ -350,7 +352,8 @@ class SymbolTable:
         self.annotations: dict[str, list] = job.get("annotations", {})
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
-            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"))
+            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
+                        settable=found["settable"])
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
@@ -374,6 +377,7 @@ class SymbolTable:
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
+        self.types.starting = split(self.owner)[0] if own.get("constructor") else ""  # whose fixed fields it assigns
 
     def asked(self) -> dict:
         """The values of constants that the proofs of this declaration have read, for the result of its check."""
@@ -407,6 +411,8 @@ class SymbolTable:
         chain = self.types.chain(type.name) or [type]
         searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
         for each in searched:
+            if accessor and word.text in each.fields:  # it answers for a property, and is read itself
+                break
             found = ((each.fields.get(word.text) or each.static_fields.get(word.text)) if field
                      else each.functions.get(word.text))
             if not field and found is not None:
