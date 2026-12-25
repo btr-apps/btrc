@@ -34,7 +34,6 @@ public class HandleMap<K, V> {
 	// For each slot the handle that has a value, or 0. A row without a value is zero in both.
 	Storage<u64> keys;
 	Storage<V> values;
-	i64 valueCount = 0;
 	i64 highest = -1;
 	// The table whose handles have the values.
 	i64 table = 0;
@@ -46,9 +45,9 @@ public class HandleMap<K, V> {
 	}
 
 	/// How many values there are.
-	@inline @realtime @range(min = 0) public i64 length { get => self.valueCount; }
+	@realtime @range(min = 0) public i64 length { get; private set; } = 0;
 
-	@inline @realtime public bool isEmpty { get => self.valueCount == 0; }
+	@inline @realtime public bool isEmpty { get => self.length == 0; }
 
 	/// `handleAt` and `valueAt` have what is in each slot below this, so a loop up to here meets every value.
 	@inline @realtime @range(min = 0) public i64 slotCount { get => self.highest + 1; }
@@ -83,7 +82,7 @@ public class HandleMap<K, V> {
 	/// Gives `handle` a value, in place of the one that its slot had. It's a `StateError` if `handle` stands for none, is
 	/// another table's than those with a value, or is older than the one in its slot, because then its table removed it.
 	public void operator []=(Handle<K> handle, V value) {
-		if (handle.isNone || self.valueCount > 0 && handle.table != self.table) {
+		if (handle.isNone || self.length > 0 && handle.table != self.table) {
 			throw StateError(handle.isNone ? "the handle is missing" : "the handle belongs to another table");
 		}
 		i64 slot = handle.slot;
@@ -95,7 +94,7 @@ public class HandleMap<K, V> {
 			throw StateError("the handle was removed, and its slot has another one");
 		}
 		self.table = handle.table;
-		self.valueCount += known.isNone ? 1 : 0;
+		self.length += known.isNone ? 1 : 0;
 		self.highest = Math.max(self.highest, slot);
 		Memory.write(self.keys.start, slot, handle.bits);
 		Memory.replace(self.values, self.values.start, slot, value);
@@ -108,14 +107,14 @@ public class HandleMap<K, V> {
 			return null;
 		}
 		Memory.write(self.keys.start, row, 0);
-		self.valueCount -= 1;
+		self.length -= 1;
 		return Memory.take(self.values.start, row);
 	}
 
 	/// Removes every value. It needs no memory. A value that another one's destructor adds stays.
 	@noThrow public void clear() {
 		i64 rows = self.slotCount;
-		self.valueCount = 0;
+		self.length = 0;
 		self.highest = -1;
 		for (i64 slot = 0; slot < rows; slot += 1) {
 			Memory.write(self.keys.start, slot, 0);

@@ -351,8 +351,7 @@ class Classifier:
         if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self._mp("rawPtr"),
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
-        outs = [p for p in params if p.role in ("out_scalar", "inout_scalar", "out_handle", "out_view",
-                                                "out_array", "inout_buffer")]
+        outs = [p for p in params if p.role in br.OUT_ROLES]
         if outs and br.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)
@@ -376,7 +375,7 @@ class Classifier:
         for sym in symbols:
             of = self.overrides.get(sym, {}).get("of", sym)
             if (fn := bcom.find_method(self, of, True) or self.unit.functions.get(of)) is not None:
-                funcs.append(self.classify_func(fn, of, sym))
+                funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
@@ -393,7 +392,7 @@ class Classifier:
                 self.used_fns.add(ename)
                 enums.append((ename, under, safe_vs))
             elif self.conv.reader == "c" and (fn := bcom.find_method(self, of)) is not None:
-                funcs.append(self.classify_func(fn, of, sym))
+                funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
                 raise self._err(f"symbol '{sym}' not found in declared headers/sources")
         funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]

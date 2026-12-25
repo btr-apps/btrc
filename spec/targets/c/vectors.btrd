@@ -899,9 +899,23 @@ irreducible reverseU32;
 // The processor's own instructions. The attribute for a function that uses them is on its forward declaration, and the C compiler takes
 // it over to the definition.
 @emit("btrc__processor__()",
-	helpers = "#if defined(__x86_64__)\n#include <cpuid.h>\n#elif defined(__aarch64__) && defined(__linux__)\n#include <sys/auxv.h>\n#elif defined(__aarch64__) && defined(_WIN32)\n#include <windows.h>\n#endif\nstatic inline uint32_t btrc__processor__(void) {{\n\tstatic _Atomic uint32_t known__ = 0U;\n\tuint32_t has__ = atomic_load_explicit(&known__, memory_order_relaxed);\n\tif (has__ == 0U) {{\n\t\thas__ = 8U;\n#if defined(__x86_64__)\n\t\tunsigned int a__ = 0U;\n\t\tunsigned int b__ = 0U;\n\t\tunsigned int c__ = 0U;\n\t\tunsigned int d__ = 0U;\n\t\tif (__get_cpuid(1U, &a__, &b__, &c__, &d__) != 0 && (c__ & 0x00080000U) != 0U) {{\n\t\t\thas__ |= ((c__ >> 25) & 1U) | (c__ & 2U);\n\t\t\tif (__get_cpuid_count(7U, 0U, &a__, &b__, &c__, &d__) != 0) {{\n\t\t\t\thas__ |= (b__ >> 27) & 4U;\n\t\t\t}}\n\t\t}}\n#elif defined(__aarch64__) && defined(__APPLE__)\n\t\thas__ |= 7U;\n#elif defined(__aarch64__) && defined(__linux__)\n\t\tunsigned long bits__ = getauxval(AT_HWCAP);\n\t\thas__ |= (uint32_t)((bits__ >> 3) & 3UL) | (uint32_t)((bits__ >> 4) & 4UL);\n#elif defined(__aarch64__) && defined(_WIN32)\n\t\thas__ |= IsProcessorFeaturePresent(30) ? 7U : 0U;\n#endif\n\t\tatomic_store_explicit(&known__, has__, memory_order_relaxed);\n\t}}\n\treturn has__;\n}}")
-@include("stdatomic.h", "stdint.h")
+	helpers = "#if defined(__x86_64__)\n#include <cpuid.h>\n#elif defined(__aarch64__) && defined(__linux__)\n#include <sys/auxv.h>\n#elif defined(__aarch64__) && defined(__APPLE__)\n#include <sys/sysctl.h>\n#elif defined(__aarch64__) && defined(_WIN32)\n#include <windows.h>\n#endif\nstatic __attribute__((cold, noinline)) uint32_t btrc__ask_processor__(void) {{\n\tuint32_t has__ = 8U;\n#if defined(__x86_64__)\n\tunsigned int a__ = 0U;\n\tunsigned int b__ = 0U;\n\tunsigned int c__ = 0U;\n\tunsigned int d__ = 0U;\n\tif (__get_cpuid(1U, &a__, &b__, &c__, &d__) != 0 && (c__ & 0x00080000U) != 0U) {{\n\t\thas__ |= ((c__ >> 25) & 1U) | (c__ & 2U);\n\t\tif (__get_cpuid_count(7U, 0U, &a__, &b__, &c__, &d__) != 0) {{\n\t\t\thas__ |= (b__ >> 27) & 4U;\n\t\t}}\n\t}}\n#elif defined(__aarch64__) && defined(__APPLE__)\n\tint dit__ = 0;\n\tsize_t size__ = sizeof(dit__);\n\thas__ |= 7U;\n\tif (sysctlbyname(\"hw.optional.arm.FEAT_DIT\", &dit__, &size__, NULL, 0) == 0 && dit__ != 0) {{\n\t\thas__ |= 16U;\n\t}}\n#elif defined(__aarch64__) && defined(__linux__)\n\tunsigned long bits__ = getauxval(AT_HWCAP);\n\thas__ |= (uint32_t)((bits__ >> 3) & 3UL) | (uint32_t)((bits__ >> 4) & 4UL) | (uint32_t)((bits__ >> 20) & 16UL);\n#elif defined(__aarch64__) && defined(_WIN32)\n\thas__ |= IsProcessorFeaturePresent(30) ? 7U : 0U;\n#endif\n\treturn has__;\n}}\n\nstatic inline uint32_t btrc__processor__(void) {{\n\tstatic _Atomic uint32_t known__ = 0U;\n\tuint32_t has__ = atomic_load_explicit(&known__, memory_order_relaxed);\n\tif (has__ == 0U) {{\n\t\thas__ = btrc__ask_processor__();\n\t\tatomic_store_explicit(&known__, has__, memory_order_relaxed);\n\t}}\n\treturn has__;\n}}")
+@include("stdatomic.h", "stddef.h", "stdint.h")
 helper processor;
+
+// The bit is number 24 of the register DIT, which has this name in every assembler. The barriers let no later instruction begin before it
+// is set.
+@emit("btrc__steady_timing__",
+	helpers = "static inline bool btrc__steady_timing__(void) {{\n#if defined(__aarch64__) && !defined(_WIN32)\n\tuint64_t before__ = 0U;\n\tif (({helper.processor} & 16U) != 0U) {{\n\t\t__asm__ __volatile__(\"mrs %0, S3_3_C4_C2_5\" : \"=r\"(before__));\n\t\tif ((before__ & 0x01000000U) == 0U) {{\n\t\t\t__asm__ __volatile__(\"msr S3_3_C4_C2_5, %0\\n\\tdsb nsh\\n\\tisb\" : : \"r\"((uint64_t)0x01000000U) : \"memory\");\n\t\t\treturn true;\n\t\t}}\n\t}}\n#endif\n\treturn false;\n}}")
+@include("stdbool.h", "stdint.h")
+helper steadyTiming;
+@emit("btrc__usual_timing__",
+	helpers = "static inline void btrc__usual_timing__(bool changed__) {{\n#if defined(__aarch64__) && !defined(_WIN32)\n\tif (changed__) {{\n\t\t__asm__ __volatile__(\"msr S3_3_C4_C2_5, xzr\" : : : \"memory\");\n\t}}\n#else\n\t(void)changed__;\n#endif\n}}")
+@include("stdbool.h")
+helper usualTiming;
+@emit("", enter = "bool btrc__timing__ = {helper.steadyTiming}();", leave = "{helper.usualTiming}(btrc__timing__);")
+irreducible dataIndependentTimingEffect;
+
 @emit("btrc__with_aes__",
 	types = "#if defined(__x86_64__)\n#define btrc__with_aes__ __attribute__((target(\"aes,sse4.1\")))\n#elif defined(__aarch64__) && !defined(__ARM_FEATURE_AES)\n#define btrc__with_aes__ __attribute__((target(\"+crypto\")))\n#else\n#define btrc__with_aes__\n#endif")
 helper withAES;
