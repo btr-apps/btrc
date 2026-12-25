@@ -77,7 +77,7 @@ public class TIFFWriter {
 			throw InvalidArgumentError(f"TIFF: {rows.width} x {rows.height} pixels don't fit into the {self.width} x {self.height - self.rowsTaken} that are left of the image");
 		}
 		if (rows.format == PixelFormat.BGRA8) {
-			throw InvalidArgumentError("TIFF: BGRA8 isn't a TIFF format: convert the image with toRGBA8");
+			throw InvalidArgumentError("TIFF: BGRA8 isn't a TIFF format: convert the image with toFormat");
 		}
 		Image img = rows.forFile();
 		const MemoryRange<u8>? icc = img.profileFor("TIFF", img.format.channels == 1);

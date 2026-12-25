@@ -63,9 +63,6 @@ VULKAN = {
     "vulkanStoreOp": ("GPUStoreOp", "VK_ATTACHMENT_STORE_OP_", "DONT_CARE STORE"),
     "vulkanFilterMode": ("GPUFilterMode", "VK_FILTER_", "NEAREST LINEAR"),
     "vulkanAddressMode": ("GPUAddressMode", "VK_SAMPLER_ADDRESS_MODE_", "CLAMP_TO_EDGE REPEAT MIRRORED_REPEAT CLAMP_TO_BORDER"),
-    "vulkanShaderStage": ("GPUShaderStage", "VK_SHADER_STAGE_", "VERTEX_BIT FRAGMENT_BIT COMPUTE_BIT"),
-    "vulkanResourceState": ("GPUResourceState", "VK_IMAGE_LAYOUT_", "UNDEFINED TRANSFER_SRC_OPTIMAL TRANSFER_DST_OPTIMAL "
-                            "SHADER_READ_ONLY_OPTIMAL GENERAL COLOR_ATTACHMENT_OPTIMAL PRESENT_SRC_KHR"),
     "vulkanVertexFormat": ("VertexFormat", "VK_FORMAT_", VERTEX_C.format(f="SFLOAT") + "A2B10G10R10_UNORM_PACK32"),
     "vulkanVertexStepFunction": ("VertexStepMode", "VK_VERTEX_INPUT_RATE_", "VERTEX INSTANCE"),
     "vulkanFrontFaceWinding": ("FrontFaceWinding", "VK_FRONT_FACE_", "COUNTER_CLOCKWISE CLOCKWISE"),
@@ -89,8 +86,6 @@ D3D12 = {
     "d3d12Topology": ("GPUTopology", "D3D_PRIMITIVE_TOPOLOGY_", "POINTLIST LINELIST LINESTRIP TRIANGLELIST TRIANGLESTRIP"),
     "d3d12FilterMode": ("GPUFilterMode", "D3D12_FILTER_TYPE_", "POINT LINEAR"),
     "d3d12AddressMode": ("GPUAddressMode", "D3D12_TEXTURE_ADDRESS_MODE_", "CLAMP WRAP MIRROR BORDER"),
-    "d3d12ResourceState": ("GPUResourceState", "D3D12_RESOURCE_STATE_", "COMMON COPY_SOURCE COPY_DEST ALL_SHADER_RESOURCE UNORDERED_ACCESS "
-                           "RENDER_TARGET PRESENT"),
     "d3d12VertexFormat": ("VertexFormat", "DXGI_FORMAT_", VERTEX_C.format(f="FLOAT") + "R10G10B10A2_UNORM"),
     "d3d12StencilOp": ("GPUStencilOp", "D3D12_STENCIL_OP_", "KEEP ZERO REPLACE INCR_SAT DECR_SAT INVERT INCR DECR"),
     "d3d12TextureDimension": ("GPUTextureDimension", "D3D12_SRV_DIMENSION_", "TEXTURE1D TEXTURE2D TEXTURE2DARRAY TEXTURE3D TEXTURECUBE"),

@@ -71,11 +71,6 @@ const ExifTagFacts[42] EXIF_TAGS = [
 	return EXIF_TAGS[at];
 }
 
-/// The type that the standard gives the value of `tag`.
-@realtime public ExifFieldType exifTagDefaultType(ExifTag tag) {
-	return exifTagFacts(tag).type;
-}
-
 /// The directory that `tag` belongs to.
 @realtime ExifDirectory exifTagDirectory(ExifTag tag) {
 	return exifTagFacts(tag).directory;

@@ -54,7 +54,7 @@ public class PNGCodec {
 		Image img = image.upright().forFile();
 		PixelFormat format = img.format;
 		if (format.isFloat || format.isBlueFirst) {
-			throw InvalidArgumentError(f"a PNG has whole numbers of 8 or 16 bits with red first, not {format.name}: convert the image with toRGBA8 or toRGBA16");
+			throw InvalidArgumentError(f"a PNG has whole numbers of 8 or 16 bits with red first, not {format.name}: convert the image with toFormat");
 		}
 		PNGColorType colorType = format.channels == 1 ? PNGColorType.Gray : (format.channels == 2 ? PNGColorType.GrayAlpha : (format.channels == 3 ? PNGColorType.RGB : PNGColorType.RGBA));
 		bool isDeep = format.bitDepth == 16;

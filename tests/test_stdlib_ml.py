@@ -8,14 +8,14 @@ from test_stdlib_media_ml import ROOT, _SharedStoreTestCase
 class TestStdlibML(_SharedStoreTestCase):
     def test_tensor_ops_norms_rope_and_quantization(self):
         lines = self._run(["Library.Core", "Library.ML"], """
-import Library.ML.{Autograd, DType, GGUF, OpTables, Quantization, Tensor};
+import Library.ML.{Autograd, DType, GGUF, Quantization, Tensor};
 
 bool near(f64 a, f64 b, f64 tol) {
 	return Math.abs(a - b) < tol;
 }
 
 void main() {
-	// DTypeTables, OpTables, operators, encapsulation, at2D IndexError on OOB
+	// DTypeTables, operators, encapsulation, at2D IndexError on OOB
 	Tensor x1 = Tensor.full([2], 3.0);
 	Tensor x2 = Tensor.full([2], 1.5);
 	Tensor xSum = x1 + x2;
@@ -33,9 +33,12 @@ void main() {
 	try { m2.at2D(2, 0); } catch (IndexError e) { oobAt2D = true; }
 	bool oobSet2D = false;
 	try { m2.setAt2D(0, 3, 1.0); } catch (IndexError e) { oobSet2D = true; }
+	m2.setAt([1, 2], 2.5);
+	bool setOk = m2.at([1, 2]) == 2.5 && m2.at2D(1, 2) == 2.5 && m2.data[5] == 2.5;
+	m2.setAt([1, 2], 0.0);
 	bool badRank2D = false;
 	try { x1.at2D(0, 0); } catch (InvalidArgumentError e) { badRank2D = true; }
-	Console.print(shapeEncapOk && badCount && rowMajor && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeStorageBytes(DType.Q8_0, 64) == 68 && dtypeFromGGUFType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32 && tapeOpArity(TapeOp.MatMul) == 2 && tapeOpIsDifferentiable(TapeOp.SiLU));
+	Console.print(shapeEncapOk && setOk && badCount && rowMajor && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeStorageBytes(DType.Q8_0, 64) == 68 && dtypeFromGGUFType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32);
 
 	// Transpose
 	Tensor a = Tensor.randn([35, 34], 101, 0.5);

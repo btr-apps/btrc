@@ -1,10 +1,19 @@
-//! JPEGCosines: what the JPEG encoder computes: ISO/IEC 10918-1 Annex K quantization and Huffman tables, the orthonormal 8x8
-//! forward DCT, and BT.601 full-range YCbCr.
+//! JPEGCosines: what the JPEG encoder computes a block with: the quantization and Huffman tables of ISO/IEC 10918-1 annex K, and
+//! the forward transform.
 
 import Library.Core.Bytes.{BitStream, Bits};
 import Library.Image.{JPEGMarkers, JPEGTables};
 
-const f64 JPEG_LEVEL_SHIFT = 128.0;
+/// Cosines of eighths of a half turn and their sums, which the forward transform multiplies by.
+const f32 JPEG_COS_4 = 0.707106781;
+const f32 JPEG_COS_6 = 0.382683433;
+const f32 JPEG_COS_2_LESS_6 = 0.541196100;
+const f32 JPEG_COS_2_AND_6 = 1.306562965;
+/// Added to a number between -4,194,304 and 4,194,303, this leaves no bits for a fraction: the sum is rounded, and its low
+/// bits are the whole number and `JPEG_ROUNDED_ZERO`.
+const f32 JPEG_ROUNDER = 12582912.0;
+const u32 JPEG_ROUNDED_BITS = 0x7FFFFF;
+const i32 JPEG_ROUNDED_ZERO = 0x400000;
 const i64 JPEG_QUANT_MID_QUALITY = 50;
 const i64 JPEG_QUANT_LOW_NUMERATOR = 5000;
 const i64 JPEG_QUANT_HIGH_BASE = 200;
@@ -72,62 +81,87 @@ class JPEGHuffEncTable {
 	}
 
 	/// Writes the code of `symbol`.
-	@inline void write(BitWriter bits, i64 symbol) {
+	void write(BitWriter bits, i64 symbol) {
 		bits.writeBitsMSB(u64(self.codes[symbol]), i64(self.lengths[symbol]));
 	}
+
+	/// Writes the symbol for `run` zeros and the size of `number`, then the number: as it is, or one less if it is negative.
+	void writeNumber(BitWriter bits, i32 run, i32 number) {
+		i32 size = i32(32 - Bits.clz32(u32(number < 0 ? -number : number)));
+		i64 symbol = i64((run << 4) | size);
+		u64 low = u64((number < 0 ? number - 1 : number) & ((1 << size) - 1));
+		bits.writeBitsMSB((u64(self.codes[symbol]) << u64(size)) | low, i64(self.lengths[symbol]) + i64(size));
+	}
 }
 
-/// Precomputed orthonormal 8x8 DCT basis matrix (`C[u * 8 + x]`).
-struct JPEGCosineKernel {
-	MemoryRange<f64> basis { get; private set; } = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+/// The forward transform of Arai, Agui and Nakajima ("A fast DCT-SQ scheme for images", 1988), with 5 multiplications for 8
+/// numbers. Its results are the standard's times `scale`, which the division by the quantization table takes out again.
+class JPEGForward {
+	/// How much larger the result for the frequencies `down` and `across` is than the standard's.
+	static f64 scale(i64 down, i64 across) {
+		return 8.0 * JPEGForward.scaleOf(down) * JPEGForward.scaleOf(across);
+	}
 
-	JPEGCosineKernel() {
-		for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
-			f64 alpha = u == 0 ? (1.0 / Math.sqrt(8.0)) : 0.5;
+	private static f64 scaleOf(i64 frequency) {
+		return frequency == 0 ? 1.0 : (Math.sqrt(2.0) * Math.cos(f64(frequency) * Math.pi() / 16.0));
+	}
+
+	/// Transforms the 8 x 8 samples in `block`. The result for the frequencies `down` and `across` is at `across * 8 + down`.
+	static void transform(MemoryRange<f32> block, MemoryRange<f32> turned) {
+		JPEGForward.pass(block);
+		JPEGForward.turn(block, turned);
+		JPEGForward.pass(turned);
+	}
+
+	/// Transforms each of the 8 columns in place.
+	private static void pass(MemoryRange<f32> work) {
+		if (work.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(JPEG_BLOCK_SIZE - 1, work.length);
+		}
+		for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
+			f32 sum0 = work[x] + work[x + 56];
+			f32 sum1 = work[x + 8] + work[x + 48];
+			f32 sum2 = work[x + 16] + work[x + 40];
+			f32 sum3 = work[x + 24] + work[x + 32];
+			f32 less0 = work[x] - work[x + 56];
+			f32 less1 = work[x + 8] - work[x + 48];
+			f32 less2 = work[x + 16] - work[x + 40];
+			f32 less3 = work[x + 24] - work[x + 32];
+
+			f32 outer = sum0 + sum3;
+			f32 inner = sum1 + sum2;
+			f32 rest = sum0 - sum3;
+			f32 even = (sum1 - sum2 + rest) * JPEG_COS_4;
+
+			f32 low = less3 + less2;
+			f32 high = less1 + less0;
+			f32 middle = (less2 + less1) * JPEG_COS_4;
+			f32 both = (low - high) * JPEG_COS_6;
+			f32 odd2 = low * JPEG_COS_2_LESS_6 + both;
+			f32 odd4 = high * JPEG_COS_2_AND_6 + both;
+			f32 near = less0 + middle;
+			f32 far = less0 - middle;
+
+			work[x] = outer + inner;
+			work[x + 8] = near + odd4;
+			work[x + 16] = rest + even;
+			work[x + 24] = far - odd2;
+			work[x + 32] = outer - inner;
+			work[x + 40] = far + odd2;
+			work[x + 48] = rest - even;
+			work[x + 56] = near - odd4;
+		}
+	}
+
+	/// Makes the rows of `from` the columns of `to`.
+	private static void turn(const MemoryRange<f32> from, MemoryRange<f32> to) {
+		if (from.length < JPEG_BLOCK_SIZE || to.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(JPEG_BLOCK_SIZE - 1, from.length);
+		}
+		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
 			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-				self.basis[u * JPEG_BLOCK_DIM + x] = alpha * Math.cos(f64((2 * x + 1) * u) * Math.pi() / 16.0);
+				to[x * JPEG_BLOCK_DIM + y] = from[y * JPEG_BLOCK_DIM + x];
 			}
 		}
 	}
-
-	/// Separable 2D forward DCT (`src[64]` level-shifted spatial -> `dst[64]` natural-order frequency).
-	void forward(const MemoryRange<f64> src, MemoryRange<f64> tmp, MemoryRange<f64> dst) {
-		for (i64 r = 0; r < JPEG_BLOCK_DIM; r += 1) {
-			i64 rOff = r * JPEG_BLOCK_DIM;
-			for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
-				i64 bOff = u * JPEG_BLOCK_DIM;
-				f64 acc = 0.0;
-				for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-					acc += src[rOff + x] * self.basis[bOff + x];
-				}
-				tmp[rOff + u] = acc;
-			}
-		}
-		for (i64 v = 0; v < JPEG_BLOCK_DIM; v += 1) {
-			i64 bOff = v * JPEG_BLOCK_DIM;
-			for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
-				f64 acc = 0.0;
-				for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
-					acc += self.basis[bOff + y] * tmp[y * JPEG_BLOCK_DIM + u];
-				}
-				dst[v * JPEG_BLOCK_DIM + u] = acc;
-			}
-		}
-	}
-}
-
-/// Converts 8-bit sRGB `(r, g, b)` to level-shifted BT.601 `(y, cb, cr)` in `[-128, 127]`.
-@inline @realtime (f64, f64, f64) jpegRGBToYCbCrShifted(u8 r, u8 g, u8 b) {
-	f64 rf = f64(r);
-	f64 gf = f64(g);
-	f64 bf = f64(b);
-	f64 y = 0.299 * rf + 0.587 * gf + 0.114 * bf - JPEG_LEVEL_SHIFT;
-	f64 cb = -0.168736 * rf - 0.331264 * gf + 0.5 * bf;
-	f64 cr = 0.5 * rf - 0.418688 * gf - 0.081312 * bf;
-	return (y, cb, cr);
-}
-
-/// Returns the JPEG magnitude category (bit length `0..11`) of a signed DCT coefficient.
-@inline @realtime i32 jpegCategory(i32 val) {
-	return i32(32 - Bits.clz32(u32(val < 0 ? -val : val)));
 }

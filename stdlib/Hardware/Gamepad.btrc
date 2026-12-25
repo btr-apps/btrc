@@ -48,11 +48,6 @@ public struct RumbleCommand {
 		return Math.clamp(gain, f32(0.0), f32(1.0));
 	}
 
-	/// Whether this rumble command is still producing output at `elapsedMillis`.
-	@inline @realtime public bool isActiveAt(i64 elapsedMillis) {
-		return elapsedMillis >= 0 && elapsedMillis < self.durationMillis;
-	}
-
 	/// Low- and high-frequency motor intensities scaled by the envelope at `elapsedMillis`.
 	@inline @realtime public (f32, f32) intensitiesAt(i64 elapsedMillis) {
 		f32 gain = self.envelopeGainAt(elapsedMillis);

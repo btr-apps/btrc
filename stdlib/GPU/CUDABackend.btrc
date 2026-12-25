@@ -428,9 +428,6 @@ public class CUDABackend implements IGPUBackend {
 					kernel = null;
 				case GPUCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
 					self.copy(self.bufferAt(srcId), srcOffset, self.bufferAt(dstId), dstOffset, count);
-				case GPUCommand.BufferBarrier(_, _, _):
-					// Work in a stream runs in order, and sees what the work before it wrote.
-					self.executed += GPUCounts(barriers = 1);
 				case GPUCommand.BeginRenderPass(_), GPUCommand.SetViewport(_, _, _, _, _, _), GPUCommand.SetScissor(_, _, _, _), GPUCommand.SetBlendColor(_), GPUCommand.SetStencilReference(_, _), GPUCommand.SetDepthBias(_), GPUCommand.Draw(_, _, _, _), GPUCommand.DrawIndexed(_, _, _, _, _), GPUCommand.EndRenderPass:
 					throw computeOnly("render passes");
 				case GPUCommand.SetRenderPipeline(_):
@@ -439,7 +436,7 @@ public class CUDABackend implements IGPUBackend {
 					throw computeOnly("vertex buffers");
 				case GPUCommand.SetIndexBuffer(_, _, _):
 					throw computeOnly("index buffers");
-				case GPUCommand.BindTexture(_, _, _), GPUCommand.CopyBufferToTexture(_, _), GPUCommand.CopyTextureToBuffer(_, _), GPUCommand.CopyTextureToTexture(_, _), GPUCommand.GenerateMipmaps(_), GPUCommand.TextureBarrier(_, _, _):
+				case GPUCommand.BindTexture(_, _, _), GPUCommand.CopyBufferToTexture(_, _), GPUCommand.CopyTextureToBuffer(_, _), GPUCommand.CopyTextureToTexture(_, _), GPUCommand.GenerateMipmaps(_):
 					throw computeOnly("textures");
 				case GPUCommand.BindSampler(_, _, _):
 					throw computeOnly("samplers");

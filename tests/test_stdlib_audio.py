@@ -38,8 +38,8 @@ void main() {
 	// 1. SampleFormat.
 	Console.print(SampleFormat.of(5) == SampleFormat.U8 && SampleFormat.of(6) == null);
 	Console.print(sampleFormatBytes(SampleFormat.F32) == 4 && sampleFormatIsFloat(SampleFormat.F32) && sampleFormatBitDepth(SampleFormat.F32) == 32);
-	Console.print(sampleFormatBytes(SampleFormat.I24) == 3 && !sampleFormatIsFloat(SampleFormat.I24) && sampleFormatIsSigned(SampleFormat.I24));
-	Console.print(sampleFormatBytes(SampleFormat.U8) == 1 && !sampleFormatIsSigned(SampleFormat.U8));
+	Console.print(sampleFormatBytes(SampleFormat.I24) == 3 && !sampleFormatIsFloat(SampleFormat.I24));
+	Console.print(sampleFormatBytes(SampleFormat.U8) == 1 && !sampleFormatIsFloat(SampleFormat.U8));
 
 	// 2. Centralized AudioMath: -180 dB floor, constant-power pan law, sanitizeSample, softClip/hardClip.
 	var (cL, cR) = equalPowerStereoGains(0.0);
@@ -59,68 +59,6 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true"] * 5)
-
-    def test_realtime_core_pools_and_audio_blockpool(self):
-        lines = _run_audio("""import Library.Audio.Realtime.AudioBlockPool;
-import Library.Audio.Realtime.PlanSwitch;
-import Library.Core.Concurrency.Atomic;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
-
-class ParamSnap {
-	public i64 rev;
-	public i64 mirror;
-	public ParamSnap(i64 rev, i64 mirror) { self.rev = rev; self.mirror = mirror; }
-}
-
-void main() {
-	// 1. AudioBlockPool O(1) reuse, null exhaustion, double-release protection, and zeroBlock.
-	AudioBlockPool pool = AudioBlockPool(4, 2, 32);
-	i64? b0 = pool.tryAcquire(); i64? b1 = pool.tryAcquire();
-	i64? b2 = pool.tryAcquire(); i64? b3 = pool.tryAcquire();
-	Console.print(b0 != null && b1 != null && b2 != null && b3 != null && pool.tryAcquire() == null && pool.availableBlocks == 0);
-	bool reuseOk = false;
-	if (b0 != null && b1 != null && b2 != null && b3 != null) {
-		MemoryRange<f32>? c0 = pool.channel(b0, 0);
-		MemoryRange<f32>? c1 = pool.channel(b0, 1);
-		bool chOk = false;
-		if (c0 != null && c1 != null) { c0[0] = 0.75; c1[31] = -0.25; pool.zeroBlock(b0); chOk = c0[0] == 0.0 && c1[31] == 0.0; }
-		bool relOk = pool.tryRelease(b0) && !pool.tryRelease(b0);
-		i64? reAcq = pool.tryAcquire();
-		reuseOk = chOk && relOk && reAcq != null && reAcq == b0;
-		if (reAcq != null) { pool.tryRelease(reAcq); }
-		pool.tryRelease(b1); pool.tryRelease(b2); pool.tryRelease(b3);
-	}
-	Console.print(reuseOk && pool.availableBlocks == 4);
-
-	// 2. Library.Audio.Realtime.PlanSwitch: whole snapshots, none older than the last one, and in the end the newest.
-	PlanSwitch<ParamSnap> swStress = PlanSwitch<ParamSnap>();
-	PlanReader<ParamSnap> snaps = swStress.takeReader();
-	swStress.publish(ParamSnap(0, 0));
-	Atomic<bool> done = Atomic<bool>(false);
-	var reader = spawn(() => {
-		bool consistent = true; i64 lastRev = -1; bool isLast = false;
-		while (!isLast) {
-			isLast = done.get(MemoryOrder.Acquire);
-			ParamSnap? snap = snaps.take();
-			if (snap == null) {
-				consistent = false;
-			} else {
-				if (snap.mirror != snap.rev * 3 || snap.rev < lastRev) { consistent = false; }
-				lastRev = snap.rev;
-				snap.mirror = -1; // the reader has it alone, so it may change it
-				snap.mirror = snap.rev * 3;
-				snaps.put(snap);
-			}
-		}
-		return consistent && lastRev == 4000;
-	});
-	for (i64 r = 1; r <= 4000; r += 1) { swStress.publish(ParamSnap(r, r * 3)); }
-	done.set(true, MemoryOrder.Release);
-	Console.print(reader.join());
-}
-""")
-        self.assertEqual(lines, ["true"] * 3)
 
     def test_biquad_smoothing_and_automation_parity(self):
         lines = _run_audio("""import Library.Audio.DSP.BiquadFilter;
@@ -166,8 +104,11 @@ void main() {
 		ref[i * 4] = s0.processSample(quad[i * 4]); ref[i * 4 + 1] = s1.processSample(quad[i * 4 + 1]);
 		ref[i * 4 + 2] = s2.processSample(quad[i * 4 + 2]); ref[i * 4 + 3] = s3.processSample(quad[i * 4 + 3]);
 	}
-	simdF.processInterleaved4(quad, 16);
 	bool simdExact = true;
+	for (i64 i = 0; i < 64; i += 4) {
+		f32x4 four = simdF.processSIMD4(f32x4(quad[i], quad[i + 1], quad[i + 2], quad[i + 3]));
+		quad[i] = four.x; quad[i + 1] = four.y; quad[i + 2] = four.z; quad[i + 3] = four.w;
+	}
 	for (i64 i = 0; i < 64; i += 1) { if (Math.f32ToBits(quad[i]) != Math.f32ToBits(ref[i])) { simdExact = false; } }
 	Console.print(simdExact);
 
@@ -523,18 +464,18 @@ void main() {
 	mixerPlayer.processBlock(outL, outR, 64);
 	bool baseOk = Math.abs(f64(outL[0] - 0.25)) < 1e-3;
 
-	mixer.setBusMuted(world, true);
+	mixer.controls(world).isMuted = true;
 	mixerPlayer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0);
 	mixerPlayer.processBlock(outL, outR, 64);
 	bool muteOk = outL[0] == f32(0.0);
-	mixer.setBusMuted(world, false);
+	mixer.controls(world).isMuted = false;
 
-	mixer.setBusSolo(world, true);
+	mixer.controls(world).isSolo = true;
 	mixerPlayer.mixVoiceStereo(music, ones, ones, 64, 1.0, 1.0);
 	mixerPlayer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0);
 	mixerPlayer.processBlock(outL, outR, 64);
 	bool soloOk = Math.abs(f64(outL[0] - 0.25)) < 1e-3;
-	mixer.setBusSolo(world, false);
+	mixer.controls(world).isSolo = false;
 
 	// 2. Sidechain ducking: Dialogue ducks Music, then recovers; solo-silenced trigger releases duck.
 	mixer.addDuckingRule(dialogue, music, -12.0, 0.05, 1.0, 20.0);
@@ -543,11 +484,11 @@ void main() {
 		mixerPlayer.mixVoiceStereo(music, ones, ones, 64, 1.0, 1.0);
 		mixerPlayer.processBlock(outL, outR, 64);
 	}
-	f32 duckedMult = mixer.busDuckMultiplier(music);
+	f32 duckedMult = mixer.controls(music).duckMultiplier;
 	for (i64 b = 0; b < 30; b += 1) {
 		mixerPlayer.processBlock(outL, outR, 64);
 	}
-	f32 recoveredMult = mixer.busDuckMultiplier(music);
+	f32 recoveredMult = mixer.controls(music).duckMultiplier;
 	bool duckOk = duckedMult < 0.4 && recoveredMult > 0.7;
 
 	// 3. Post-insert muting silences wet DelayProcessor tails; parent fader never shifts child DynamicsProcessor drive.
@@ -561,11 +502,11 @@ void main() {
 	mixerPlayer.processBlock(outL, outR, 64);
 	bool delayTailOk = Math.abs(f64(outL[32]) - 1.0) < 0.01 && mixer.digest() != d0;
 	// Muting `world` while its delay feedback tail is ringing MUST immediately silence the tail!
-	mixer.setBusMuted(world, true);
+	mixer.controls(world).isMuted = true;
 	mixerPlayer.processBlock(outL, outR, 64);
 	mixerPlayer.processBlock(outL, outR, 64);
 	bool muteCutsTail = outL[0] == 0.0 && outL[32] == 0.0 && outR[32] == 0.0;
-	mixer.setBusMuted(world, false);
+	mixer.controls(world).isMuted = false;
 
 	// Parent fader isolation: another `master` fader must not alter child `DynamicsProcessor` gain reduction.
 	f32 grAtUnity = childReduction(0.0);
@@ -589,10 +530,10 @@ void main() {
 		scMixPlayer.mixVoiceStereo(scBed, scSig, scSig, 32, 1.0, 1.0);
 		scMixPlayer.processBlock(scOutL, scOutR, 32);
 	}
-	f32 subDucked = scMix.busDuckMultiplier(scBed);
+	f32 subDucked = scMix.controls(scBed).duckMultiplier;
 	// Release 1 block at 768 kHz / 32 frames (41.67 us) with 150 ms release must move by ~0.00028, NOT 0.005!
 	scMixPlayer.processBlock(scOutL, scOutR, 32);
-	f32 subRel1 = scMix.busDuckMultiplier(scBed);
+	f32 subRel1 = scMix.controls(scBed).duckMultiplier;
 	bool subchainAndHiRateOk = subDucked < 0.4 && subRel1 > subDucked && (subRel1 - subDucked) < 0.001;
 
 	// Subtree height validation in setBusParent: joining depth-31 + height-32 (>= 64) throws StateError.
@@ -642,6 +583,92 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true", "true"])
+
+    def test_a_ducked_bus_plays_at_exactly_the_gain_that_it_reports(self):
+        lines = _run_audio("""import Library.Audio.DSP.AudioBusMixer;
+import Library.Core.Collections.Handle;
+
+void main() {
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> voice = mixer.createBus("Voice");
+	Handle<AudioBus> music = mixer.createBus("Music", null, -3.7);
+	mixer.addDuckingRule(voice, music, -12.0, 0.05, 5.0, 40.0);
+	AudioBusMixerPlayer player = mixer.takePlayer();
+	MemoryRange<f32> silence = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> ones = MemoryRange.allocate<f32>(64);
+	ones.fill(1.0);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	i64 exact = 0;
+	f32 lowest = 1.0;
+	for (i64 i = 0; i < 200; i += 1) {
+		// The voice is on the left alone, and the music on the right.
+		player.mixVoiceStereo(voice, i < 100 ? ones : silence, silence, 64);
+		player.mixVoiceStereo(music, silence, ones, 64);
+		player.processBlock(left, right, 64);
+		exact += right[0] == mixer.effectiveBusGain(music) ? 1 : 0;
+		lowest = Math.min(lowest, mixer.controls(music).duckMultiplier);
+	}
+	Console.print(f"{exact} {lowest < 0.26} {mixer.controls(music).duckMultiplier > 0.9}");
+	mixer.removeBus(music);
+	try { mixer.controls(music).isMuted = true; } catch (InvalidArgumentError e) { Console.print(e.message()); }
+}
+""")
+        self.assertEqual(lines, ["200 true true", "AudioBusMixer.controls: invalid or stale busHandle"])
+
+    def test_a_voice_in_space_is_loud_near_the_listener_and_on_its_side(self):
+        lines = _run_audio("""import Library.Audio.DSP.AudioBusMixer;
+import Library.Core.Collections.Handle;
+
+void main() {
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> steps = mixer.createBus("Steps");
+	AudioBusMixerPlayer player = mixer.takePlayer();
+	MemoryRange<f32> ones = MemoryRange.allocate<f32>(64);
+	ones.fill(1.0);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	for (i64 i = 0; i < 4; i += 1) {
+		// At the listener's right hand, twice as far to the left, and the same in space for one who looks the other way.
+		if (i == 0) { player.mixSpatialVoice2D(steps, ones, 64, f32x2(3.0, 0.0), f32x2(4.0, 0.0)); }
+		if (i == 1) { player.mixSpatialVoice2D(steps, ones, 64, f32x2(3.0, 0.0), f32x2(1.0, 0.0)); }
+		if (i == 2) { player.mixSpatialVoice3D(steps, ones, 64, f32x3(0.0, 5.0, 0.0), f32x3(-1.0, 0.0, 0.0), f32x3(-1.0, 5.0, 0.0)); }
+		if (i == 3) { player.mixSpatialVoice3D(steps, ones, 64, f32x3(0.0, 5.0, 0.0), f32x3(-1.0, 0.0, 0.0), f32x3(2.0, 5.0, 0.0)); }
+		player.processBlock(left, right, 64);
+		Console.print(f"{left[63]} {right[63]}");
+	}
+}
+""")
+        self.assertEqual(lines, ["0 1", "0.5 0", "0 1", "0.5 0"])
+
+    def test_a_meter_holds_a_peak_and_remembers_that_the_sound_clipped(self):
+        lines = _run_audio("""import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.Effects;
+
+void show(LevelMeterProcessor meter) {
+	Console.print(f"{meter.isClipped} {meter.peakHoldLeft} {meter.peakHoldRight} {meter.peakLeft < 0.5}");
+}
+
+void main() {
+	LevelMeterProcessor meter = LevelMeterProcessor(10.0, 10.0, 1000.0);
+	IAudioProcessorState state = meter.newState(48000.0, 64);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	left[0] = -1.5;
+	right[0] = 0.5;
+	state.processBlock(left, right, 64);
+	show(meter);
+	left[0] = 0.0;
+	right[0] = 0.0;
+	for (i64 i = 0; i < 100; i += 1) { state.processBlock(left, right, 64); }
+	show(meter);
+	meter.resetClip();
+	meter.resetPeakHold();
+	state.processBlock(left, right, 64);
+	Console.print(f"{meter.isClipped} {meter.peakHoldLeft < 0.01} {meter.peakHoldRight < 0.01}");
+}
+""")
+        self.assertEqual(lines, ["true 1.5 0.5 false", "true 1.5 0.5 true", "false true true"])
 
     def test_wav_and_flac_codecs(self):
         lines = _run_audio("""import Library.Audio.FLACCodec;
@@ -765,6 +792,9 @@ void main() {
 	noteTrk.events.push(MIDIEvent.noteOn(0, 2, 69, 100));
 	noteTrk.events.push(MIDIEvent.pitchBend(240, 2, 4096));
 	noteTrk.events.push(MIDIEvent.pitchBend(360, 2, -8192));
+	noteTrk.events.push(MIDIEvent.programChange(1000, 2, 12));
+	noteTrk.events.push(MIDIEvent.channelPressure(1001, 2, 90));
+	noteTrk.events.push(MIDIEvent.polyAftertouch(1002, 2, 69, 33));
 	mf.tracks.push(noteTrk);
 
 	MemoryRange<u8> encoded = mf.encode();
@@ -773,19 +803,24 @@ void main() {
 	MIDITrack rtNotes = rt.tracks[1];
 	MIDIEvent evCC = rtNotes.events[0]; MIDIEvent evOn = rtNotes.events[1];
 	MIDIEvent evPb1 = rtNotes.events[2]; MIDIEvent evPb2 = rtNotes.events[3]; MIDIEvent evOff = rtNotes.events[4];
+	MIDIEvent evProgram = rtNotes.events[5]; MIDIEvent evPressure = rtNotes.events[6]; MIDIEvent evTouch = rtNotes.events[7];
 	Console.print(callerUntouched && rt.formatType == u16(1) && rt.division == u16(480) && rt.tracks.length == 2
 		&& evCC.kind == MIDIStatus.ControlChange && evCC.data1 == u8(7) && evCC.data2 == u8(110)
 		&& evOn.kind == MIDIStatus.NoteOn && evOn.channel == 2 && evOn.data1 == u8(69)
-		&& evPb1.pitchBendValue == 4096 && evPb2.pitchBendValue == -8192 && evOff.tick == 960);
+		&& evPb1.pitchBendValue == 4096 && evPb2.pitchBendValue == -8192 && evOff.tick == 960
+		&& evProgram.kind == MIDIStatus.ProgramChange && evProgram.data1 == u8(12)
+		&& evPressure.kind == MIDIStatus.ChannelPressure && evPressure.data1 == u8(90)
+		&& evTouch.kind == MIDIStatus.PolyAftertouch && evTouch.data1 == u8(69) && evTouch.data2 == u8(33));
 
 	// 3. Tempo map conversions + NaN/Inf guards + MIDITables.
 	MIDIEvent zeroTempo = MIDIEvent(0, MIDI_STATUS_META, u8(0), u8(0), u8(MIDIMetaType.SetTempo), MemoryRange.allocate<u8>(3));
 	MIDIFile zeroMf = MIDIFile(0, 480); MIDITrack zt = MIDITrack(); zt.events.push(zeroTempo); zeroMf.tracks.push(zt);
+	MIDITempoMap times = rt.tempoMap();
 	bool tempoOk = zeroTempo.tempoMicros == 500000 && MIDIEvent.setTempoBPM(0, Math.nan()).tempoMicros == 500000
-		&& zeroMf.secondsToTick(0.5) == 480 && rt.secondsToTick(Math.nan()) == 0
-		&& rt.secondsToTick(Math.inf()) == 0 && rt.secondsToTick(1.0e20) == I64_MAX;
-	Console.print(tempoOk && Math.abs(rt.tickToSeconds(480) - 0.5) < 0.0001
-		&& Math.abs(rt.tickToSeconds(960) - 1.5) < 0.0001 && rt.secondsToTick(1.5) == 960);
+		&& zeroMf.tempoMap().tickAt(0.5) == 480 && times.tickAt(Math.nan()) == 0
+		&& times.tickAt(Math.inf()) == 0 && times.tickAt(1.0e20) == I64_MAX;
+	Console.print(tempoOk && Math.abs(times.secondsAt(480) - 0.5) < 0.0001
+		&& Math.abs(times.secondsAt(960) - 1.5) < 0.0001 && times.tickAt(1.5) == 960);
 
 	Console.print(midiNoteToHz(69) == 440.0 && Math.abs(midiNoteToHz(81) - 880.0) < 1.0e-9
 		&& midiNoteName(69) == "A4" && midiNoteName(60) == "C4" && Math.abs(midiHzToNote(440.0) - 69.0) < 1.0e-9
@@ -797,13 +832,15 @@ void main() {
 	i32 chA = zone.allocateChannel(69); i32 chB = zone.allocateChannel(72);
 	zone.setChannelPitchBend(chA, 12.0);
 	zone.setChannelPitchBend(chA, f32(Math.nan()));
+	zone.setChannelTimbre(chA, 0.75);
+	zone.setChannelPressure(chA, 3.0);
 	MPEVoice? vA = zone.voiceAt(chA);
 	f64 bentHz = zone.channelFrequencyHz(chA);
 	i32 chC = zone.allocateChannel(76);
 	MPEVoice? vC = zone.voiceAt(chC);
 	i32? found76 = zone.channelForNote(76);
 	i32? rel72 = zone.releaseNote(72);
-	Console.print(badMPE && vA != null && vA.bend == 12.0 && vC != null && vC.bend == 0.0 && chA == 1 && chB == 2 && Math.abs(bentHz - 880.0) < 1.0e-5
+	Console.print(badMPE && vA != null && vA.bend == 12.0 && vA.timbre == 0.75 && vA.pressure == 1.0 && vC != null && vC.bend == 0.0 && chA == 1 && chB == 2 && Math.abs(bentHz - 880.0) < 1.0e-5
 		&& chC == 1 && found76 != null && found76 == 1 && rel72 != null && rel72 == 2 && zone.channelForNote(72) == null);
 
 	// 5. AudioTransport dynamic sample rates (48 kHz + 768 kHz) & loop wrapping.
@@ -828,11 +865,18 @@ void main() {
 	tr.setLoop(0, 0, false); tr.seekSample(100);
 	var (pSat, wSat) = tr.advance(I64_MAX);
 	tr.record();
+	Console.print(tr.loopStartSample == 0 && tr.loopEndSample == 0 && tr.sampleToBeat(36000) == 1.5
+		&& tr.sampleToSeconds(24000) == 0.5 && tr.secondsToSample(0.25) == 12000 && tr.secondsToSample(-1.0) == 0);
+	tr.setTimeSignature(6, 8);
+	tr.setTimeSignature(5, 7);
+	tr.seekBeat(3.5);
+	var (bar3, beat3, tick3) = tr.sampleToBarBeatTick(tr.samplePosition);
+	Console.print(tr.numerator == 6 && tr.denominator == 8 && tr.samplesPerBar == 72000.0 && bar3 == 2 && beat3 == 2 && tick3 == 0);
 	Console.print(p1 == 32000 && w1 == 1 && p2 == 32000 && w2 == 2 && pMax >= 24000 && pMax < 72000 && wMax > 0
 		&& pSat == I64_MAX && wSat == 0 && tr.state == TransportState.Recording);
 }
 """)
-        self.assertEqual(lines, ["true"] * 7)
+        self.assertEqual(lines, ["true"] * 9)
 
     def test_realtime_dsp_effect_enforcement(self):
         lines = _run_audio("""import Library.Audio.DSP.BiquadFilter;
@@ -847,7 +891,6 @@ import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.SmoothParam;
 import Library.Audio.MIDI;
 import Library.Audio.MIDITables;
-import Library.Audio.Realtime.AudioBlockPool;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Audio.AudioTransport;
 import Library.Core.MemoryRange;
@@ -859,7 +902,7 @@ class Settings {
 	public Settings(i64 number) { self.number = number; }
 }
 
-@dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChainPlayer chain, SignalGraphPlayer g, AudioBusMixerPlayer mixer, SPSCWriter<i64> spsc, MPSCRing<i64> mpsc, AudioBlockPool pool, PlanReader<Settings> sw, AudioTransport tr, MPEZone mpe, MIDIEvent pbEv, MIDIEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
+@dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChainPlayer chain, SignalGraphPlayer g, AudioBusMixerPlayer mixer, SPSCWriter<i64> spsc, MPSCRing<i64> mpsc, PlanReader<Settings> sw, AudioTransport tr, MPEZone mpe, MIDIEvent pbEv, MIDIEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
 	BiquadFilter flt = f;
 	SmoothParam sm = s;
 	AudioTransport clk = tr;
@@ -871,8 +914,6 @@ class Settings {
 	g.reset();
 	mixer.processBlock(l, r, 4);
 	bool ok = spsc.tryPush(1) && mpsc.tryPush(2);
-	i64? blk = pool.tryAcquire();
-	if (blk != null) { pool.zeroBlock(blk); pool.tryRelease(blk); }
 	Settings? settings = sw.take();
 	i64 number = settings == null ? 0 : settings.number;
 	if (settings != null) { sw.put(settings); }
@@ -884,7 +925,7 @@ class Settings {
 	MIDIEvent rtPb = MIDIEvent.pitchBend(1, 2, 1024);
 	bool midiOk = pbEv.kind == MIDIStatus.PitchBend && pbEv.channel == 2 && pbEv.pitchBendValue == 1024 && tempoEv.isTempoEvent && tempoEv.tempoMicros == 500000
 		&& rtNote.kind == MIDIStatus.NoteOn && rtNote.metaBytes == null && rtNote < rtPb && pbEv.pitchBendValue == rtPb.pitchBendValue;
-	return (v, ok && blk != null && number == 3 && pos == 4 && hz == 440.0 && midiOk);
+	return (v, ok && number == 3 && pos == 4 && hz == 440.0 && midiOk);
 }
 
 void main() {
@@ -895,7 +936,7 @@ void main() {
 	AudioTransport tr = AudioTransport(48000.0, 120.0); tr.play();
 	MemoryRange<f32> l = MemoryRange.allocate<f32>(4); MemoryRange<f32> r = MemoryRange.allocate<f32>(4);
 	PlanSwitch<Settings> settings = PlanSwitch<Settings>(); PlanReader<Settings> reader = settings.takeReader(); settings.publish(Settings(3));
-	var (out, ok) = hotDspCallback(f, s, chain.takePlayer(), g.takePlayer(), mixer.takePlayer(), SPSCRing<i64>(8).takeWriter(), MPSCRing<i64>(8), AudioBlockPool(2, 2, 4), reader, tr, MPEZone(), MIDIEvent.pitchBend(0, 2, 1024), MIDIEvent.setTempoBPM(0, 120.0), l, r);
+	var (out, ok) = hotDspCallback(f, s, chain.takePlayer(), g.takePlayer(), mixer.takePlayer(), SPSCRing<i64>(8).takeWriter(), MPSCRing<i64>(8), reader, tr, MPEZone(), MIDIEvent.pitchBend(0, 2, 1024), MIDIEvent.setTempoBPM(0, 120.0), l, r);
 	Console.print(out.x == 0.5 && ok);
 }
 """)

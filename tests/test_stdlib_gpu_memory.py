@@ -38,7 +38,7 @@ void main() {
 		i64 before = 0;
 		for (i64 f = 0; f < 4000; f += 1) {
 			if (f == 500) {
-				before = Runtime.allocationCount() - gpu.submitAllocations;
+				before = Runtime.allocationCount() - gpu.refusalAllocations;
 			}
 			// The GPU is up to six submissions behind.
 			gpu.follow(dev, random.nextRange(0, 7));
@@ -84,7 +84,7 @@ void main() {
 			}
 			gpu.refuses = false;
 		}
-		i64 allocations = Runtime.allocationCount() - gpu.submitAllocations - before;
+		i64 allocations = Runtime.allocationCount() - gpu.refusalAllocations - before;
 		Console.print(f"{handedOutEarly} handed out early, {misaligned} misaligned, {allocations} allocations, {slices > 3000} {full > 100} {dropped > 200} {refused > 200}");
 		// When the GPU has caught up, a whole frame fits.
 		gpu.follow(dev, 0);
@@ -274,6 +274,22 @@ void readbacks() {
 		Console.print(f"{cancelled} {busy} {reused}, {polled(ring, b, got)}, {ring.activeCount} active, {allocations} allocations");
 		next.reset();
 		gpu.follow(dev, 0);
+		// Five turns around both slots. A copy is asked for while the one before it waits, and each brings its own bytes.
+		i64 stale = 0;
+		for (i64 turn = 0; turn <= 10; turn += 1) {
+			if (turn < 10) {
+				src.writeBytes(0, filled(64, u8(100 + turn)));
+				GPUCommandEncoder around = dev.createCommandEncoder();
+				ring.requestCopy(around, src, 0, 64, turn);
+				dev.queue.submit(around.finish());
+			}
+			gpu.follow(dev, turn < 10 ? 1 : 0);
+			if (turn > 0) {
+				var (_, number, size) = ring.pollNextReady(got) || (0, -1, 0);
+				stale += number == turn - 1 && size == 64 && got == filled(64, u8(99 + turn)) ? 0 : 1;
+			}
+		}
+		Console.print(f"{stale} stale readbacks, {ring.activeCount} active");
 	} finally { src.close(); } } finally { dev.close(); }
 }
 
@@ -452,6 +468,7 @@ RING_LINES = [
     "8 ready, unknown, 10 17 61, next pending true, 1 active",
     "true 102 8, 40 47 61, empty true, 0 active",
     "true true true, unknown, 1 active, 0 allocations",
+    "0 stale readbacks, 0 active",
 ]
 ROW_LINES = [
     "outside: index 8448 out of range for length 8192",

@@ -101,8 +101,7 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
     files, absent, wrong, conv, other, sdk = [], [], [], None, target, os.environ.get("SDKROOT", "")
 
     def locate(name: str, why: str, folder: str = root) -> list[str]:
-        path = os.path.realpath(os.path.join(folder, name))
-        if os.path.isfile(path):
+        if os.path.isfile(path := os.path.realpath(os.path.join(folder, name))):
             return [path]
         absent.append(path)
         wrong.append(why)
@@ -189,10 +188,12 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
 
 def stays_inside(source: bind_pp.Source, root: str) -> None:
     """A header of a package from a repository includes the package's own, and those that the compiler finds."""
-    folders = [root, *(folder for folder, _ in source.folders)]
+    folders = [Path(root).resolve(), *(folder.resolve() for folder, _ in source.folders)]
     for by, path in source.included:
-        if by and by.is_relative_to(root) and not any(Path(path).is_relative_to(each) for each in folders):
-            raise BindingError("E0144", f"{by.relative_to(root)} includes {path}, which is outside of its package")
+        if (by is None or by.is_relative_to(root)) and not any(
+                Path(path).resolve().is_relative_to(each) for each in folders):
+            who = by.relative_to(root) if by else bind_pp.MANIFEST
+            raise BindingError("E0144", f"{who} includes {path}, which is outside of its package")
 
 
 def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: tuple[dict, dict]) -> None:
@@ -269,8 +270,7 @@ def run_bind_job(job: dict) -> bytes:
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
                              | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
-        extras_cfg, more = job.get("extras", {}), []
-        tables = extras_cfg.get("tables", ())
+        extras_cfg, more, tables = job.get("extras", {}), [], job.get("extras", {}).get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
                                  *extras_cfg.get("error-text", ())])
         facts = bind_structs.Facts(extras_cfg.get("fields", {}), [each["handle"] for each in extras_cfg.get(
@@ -372,9 +372,9 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     [compiler] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
     native = compiler.get("ok", not run.foreign)
     job = job_of(run, root, entry, target, (files, convs, other), native)
-    custom_inc, quote_dirs = job["search_dirs"], job["quote_dirs"]
     bkey = key("bind", run.identity, run.compiler, native, host, run.inputs.processor, run.flags, mod_name, entry_json,
-               [rel for rel, _ in convs], digests, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""), other)
+               [rel for rel, _ in convs], digests, job["search_dirs"], job["quote_dirs"],
+               os.environ.get("SDKROOT", ""), other)
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
         reads = {path: run.stamps.get(path) for path in paths}
@@ -389,9 +389,8 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
         bkey, paths = key(bkey, found), sorted({*paths, *res["files"]})
     paths, absent = sorted({*paths, *res["files"]}), sorted({*absent, *res["absent"]})
     out_dir = Path(bind_dir(run, root))
-    rep_path = str(out_dir / f"{mod_name}.report.json")
     if res.get("report"):
-        run.write(rep_path, res["report"].encode("utf-8"))
+        run.write(str(out_dir / f"{mod_name}.report.json"), res["report"].encode("utf-8"))
     for module, other in entry["shares"].items() if not res["diagnostics"] else ():
         [made] = yield [("bind entry", *other)]
         for name in entry["resources"].keys() & res["classes"].keys() if "classes" in made else ():
@@ -400,14 +399,14 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
                                                            (module, made["classes"].get(name))))
     if res["diagnostics"]:
         return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent}
-    btrc_path = str(out_dir / f"{mod_name}.{run.language.name}")
-    src_bytes = res["source"].encode("utf-8")
+    btrc_path, src_bytes = str(out_dir / f"{mod_name}.{run.language.name}"), res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
     # A library's own headers needn't be strict C11, as the system's needn't.
-    inc_flags = (["-iquote", root] if quote_dirs else []) + [part for d in custom_inc for part in ("-isystem", d)]
+    inc_flags = (["-iquote", root] if job["quote_dirs"] else []) + [
+        part for d in job["search_dirs"] for part in ("-isystem", d)]
     return {"digest": digest(src_bytes), "deps": paths, "absent": absent, "link_flags": res["link_flags"],
-            "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None,
+            "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or job["quote_dirs"] else None,
             "classes": res["classes"], "diagnostics": []}
 
 
