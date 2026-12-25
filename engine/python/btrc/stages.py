@@ -35,7 +35,7 @@ from . import captures, effect_graph, interface as decls, jobs, manifest, owners
 from .annotations import Annotations, settle
 from .build import ENGINE
 from .constant_rules import Constants
-from .fields import harmless, imported, mark
+from .fields import alone, harmless, imported, mark
 from .lexer import NAMED, lex, location
 from .loader import TYPE, split
 from .manifest import LOCK, MANIFEST, OLD
@@ -71,6 +71,7 @@ class Stages(Annotations, Constants, Run):
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
                 "variables": self.variables, "shape": self.shape, "harmless": lambda path: harmless(self, path),
+                "alone": lambda path: alone(self, path),
                 "private members": self.private_members, "has private": self.has_private,
                 "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 

@@ -97,12 +97,12 @@ public class ArithmeticError extends Error {
 
 /// Throws an `ArithmeticError` and gives nothing, like `throwOutside`: a checked division has only the comparison and the
 /// division in its callers.
-@send T divisionByZero<T>() {
+@send T divisionByZero<T : number>() {
 	throw ArithmeticError("division by zero");
 }
 
 /// The same for a checked remainder.
-@send T remainderByZero<T>() {
+@send T remainderByZero<T : number>() {
 	throw ArithmeticError("remainder by zero");
 }
 
