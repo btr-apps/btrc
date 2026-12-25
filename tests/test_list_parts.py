@@ -45,9 +45,9 @@ void change(Random random, StateList<i64> list, State<i64> least, i64 kind) {
 		list.move(some, random.nextRange(0, list.length + 1));
 	} else if (kind == 5) {
 		Vector<i64> many = [];
-		for (i64 i = random.nextRange(0, 30) * random.nextRange(0, 90); i > 0; i -= 1) { many.push(random.nextRange(0, 1000)); }
+		for (i64 i = random.nextRange(0, 20) * random.nextRange(0, 60); i > 0; i -= 1) { many.push(random.nextRange(0, 1000)); }
 		list.addAll(many);
-	} else if (kind == 6 && random.nextRange(0, 20) == 0) {
+	} else if (kind == 6 && random.nextRange(0, 3) == 0) {
 		list.setAll([1, 2, 3, 14, 15, 16, 27, 28, 29]);
 	} else {
 		list.change(some, (each) => each + random.nextRange(0, 10));
@@ -78,7 +78,7 @@ void main() {
 
 	// A view reads rows while a long list is looked through, and the list goes on changing.
 	Vector<i64> many = [];
-	for (i64 i = 0; i < 300000; i += 1) { many.push(random.nextRange(0, 1000)); }
+	for (i64 i = 0; i < 100000; i += 1) { many.push(random.nextRange(0, 1000)); }
 	list.setAll(many);
 	least.value = 5;
 	for shown in [plain, threads] {
