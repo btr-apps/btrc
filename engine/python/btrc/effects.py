@@ -247,7 +247,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             calls.setdefault((*key[:3], key[3] | OWN * (at(on) == "" and not last), *key[4:]), origin(item.word))
             statics.update((*each, (*key[:4], 0, *key[4:])) for each in reach.statics.get(on, ()))
             beside(item, key)
-            if (why := danger(on) or used or limited and last) and (on in reach.busy or not sharing.one_at_a_time(checker.language, releases.called(on))):
+            if (why := danger(on) or used or limited and last) and (
+                    on in reach.busy or not sharing.one_at_a_time(checker.language, releases.called(on))):
                 waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
 
         def beside(item: Core, key: tuple) -> None:
