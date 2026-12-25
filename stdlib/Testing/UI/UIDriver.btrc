@@ -91,7 +91,7 @@ public class UIDriver {
 	/// Answers one message of an MCP client: gives the answer to `reply`, at once or when a command that works in the background
 	/// is done. Returns false for a message that wants no answer. The tools are the app's commands, `undo` and `redo`, and those
 	/// of the driver.
-	public bool answer(string message, Function<void(string)> reply) {
+	public bool answer(string message, @ui Function<void(string)> reply) {
 		if (message.length > self.maxLineBytes) {
 			reply(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes"));
 			return true;
