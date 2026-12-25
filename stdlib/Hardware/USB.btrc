@@ -236,7 +236,7 @@ public class USBDevice {
 	}
 
 	~USBDevice() {
-		self.dispose();
+		self.close();
 	}
 
 	private void requireOpen() {
@@ -327,7 +327,8 @@ public class USBDevice {
 		return written;
 	}
 
-	@noThrow private void dispose() {
+	/// Closes the USB device, releasing all claimed interfaces, configuration snapshots, and underlying transport.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.transport.closeTransport();
@@ -336,11 +337,6 @@ public class USBDevice {
 				self.claimedInterfaces.clear();
 			} catch (IError ignored) {}
 		}
-	}
-
-	/// Closes the USB device, releasing all claimed interfaces, configuration snapshots, and underlying transport.
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 

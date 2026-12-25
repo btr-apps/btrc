@@ -15,21 +15,6 @@ public enum GamepadBackendKey { Code(i32 code), Name(string name) }
 /// A controller that btrc knows by its vendor and product number.
 public enum KnownControllerKind : u8 { DualSense = 0, DualShock4 = 1, XboxSeries = 2, SwitchPro = 3, GenericXInput = 4 }
 
-/// How many buttons `GamepadButton` has.
-@inline @realtime @range(min = 0) public i64 gamepadButtonCount() {
-	return GAMEPAD_BUTTONS.length;
-}
-
-/// How many axes `GamepadAxis` has.
-@inline @realtime @range(min = 0) public i64 gamepadAxisCount() {
-	return GAMEPAD_AXES.length;
-}
-
-/// How many backends `GamepadBackend` has.
-@inline @realtime @range(min = 0) public i64 gamepadBackendCount() {
-	return 6;
-}
-
 /// The bit of `button` in `GamepadState.buttons`.
 @inline @realtime public u32 gamepadButtonBit(GamepadButton button) {
 	return u32(1) << u32(button);
@@ -157,21 +142,20 @@ public GamepadBackendKey gamepadAxisKeyForBackend(GamepadBackend backend, Gamepa
 	return null;
 }
 
-/// A controller's USB and Bluetooth numbers, and whose letters and signs are on its buttons.
+/// A controller's USB and Bluetooth numbers.
 struct KnownController {
 	KnownControllerKind kind;
 	u16 vendorId;
 	u16 productId;
-	string family;
 }
 
 /// The row of a kind has the kind's number.
 const KnownController[5] KNOWN_CONTROLLERS = [
-	KnownController(KnownControllerKind.DualSense, 0x054C, 0x0CE6, "sony"),
-	KnownController(KnownControllerKind.DualShock4, 0x054C, 0x09CC, "sony"),
-	KnownController(KnownControllerKind.XboxSeries, 0x045E, 0x0B12, "xbox"),
-	KnownController(KnownControllerKind.SwitchPro, 0x057E, 0x2009, "nintendo"),
-	KnownController(KnownControllerKind.GenericXInput, 0x045E, 0x028E, "xbox"),
+	KnownController(KnownControllerKind.DualSense, 0x054C, 0x0CE6),
+	KnownController(KnownControllerKind.DualShock4, 0x054C, 0x09CC),
+	KnownController(KnownControllerKind.XboxSeries, 0x045E, 0x0B12),
+	KnownController(KnownControllerKind.SwitchPro, 0x057E, 0x2009),
+	KnownController(KnownControllerKind.GenericXInput, 0x045E, 0x028E),
 ];
 
 /// The controller with these USB or Bluetooth numbers, or `null` for one that `KnownControllerKind` doesn't have.
@@ -182,9 +166,4 @@ const KnownController[5] KNOWN_CONTROLLERS = [
 		}
 	}
 	return null;
-}
-
-/// Whose letters and signs are on the buttons of `kind`: `sony`, `xbox` or `nintendo`.
-public string controllerLayoutFamily(KnownControllerKind kind) {
-	return KNOWN_CONTROLLERS[i64(kind)].family;
 }

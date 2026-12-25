@@ -333,7 +333,7 @@ class ALSAStream extends DeviceStream {
 	}
 
 	~ALSAStream() {
-		self.dispose();
+		self.close();
 	}
 
 	public override void start(@exclusive DeviceCallback callback) {
@@ -366,13 +366,9 @@ class ALSAStream extends DeviceStream {
 	}
 
 	/// The worker holds the cards until it ends.
-	@noThrow private void dispose() {
+	@closes @noThrow public override void close() {
 		self.stop();
 		self.devices.close();
-	}
-
-	@closes @noThrow public override void close() {
-		self.dispose();
 	}
 }
 

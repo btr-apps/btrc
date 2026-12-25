@@ -384,7 +384,7 @@ public class HIDDevice {
 	}
 
 	~HIDDevice() {
-		self.dispose();
+		self.close();
 	}
 
 	private void requireOpen() {
@@ -451,16 +451,12 @@ public class HIDDevice {
 		return buf.toMemoryRange();
 	}
 
-	@noThrow private void dispose() {
+	/// Closes the device handle and tears down its underlying transport.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.transport.closeTransport();
 		}
-	}
-
-	/// Closes the device handle and tears down its underlying transport.
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 
