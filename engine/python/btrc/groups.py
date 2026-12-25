@@ -253,7 +253,7 @@ class Groups:
                 reached.add(HIDDEN)
             reached = self.follow(node, [(each, self.reach(each)) for each in values if isinstance(each, Local)
                                          and each not in made] + operands, reached)
-            self.mark(node, reached)
+            self.mark(node, reached, bool(made))
             if self.starts and function.get("module"):
                 got = self.calls.setdefault(node, set())
                 if not function.get("exclusive"):
@@ -400,11 +400,11 @@ class Groups:
                     self.own.difference_update(threads if feature.exits else ())
         return reached
 
-    def mark(self, node: Core, reached: set[Local]) -> None:
+    def mark(self, node: Core, reached: set[Local], declares: bool) -> None:
         """Puts what a node has in one group, and says what that means for the node."""
         group = self.group(reached)
         given = [*(each for each in node.values if isinstance(each, Local)), *(each for _, each in in_order(node))]
-        if exclusive.joins(self.types, node, [each.type for each in given if each.type and self.shares(each.type)]):
+        if declares or exclusive.joins(self.types, node, [each.type for each in given if each.type and self.shares(each.type)]):
             self.groups.update(dict.fromkeys(group, group))
         places = [each for at, each in enumerate(node.values) if isinstance(each, Core) and (
             node.feature.annotation("lvalue") or at in changed(node))]

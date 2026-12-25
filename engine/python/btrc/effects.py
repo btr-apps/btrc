@@ -464,6 +464,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
         ("vouches", sharing.vouches(checker.language, own)),
+        ("late", not checker.language.ends_later.keys().isdisjoint(own.get("promises", ()))),
         ("statics", sorted(map(list, statics), key=str)),
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("when", when),
         ("fields", sorted(map(list, fields.found), key=str)), ("under", sorted(

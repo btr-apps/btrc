@@ -28,11 +28,11 @@ def plainly(row: list, token: int = 0) -> tuple:
     return (*row[:3], *row[4 + token:])
 
 
-PLAIN, OWNED, GIVEN, SENT = range(4)  # what a search knows of the objects that some code has: see verify()
+PLAIN, OWNED, GIVEN, SENT, LATER = range(5)  # what a search knows of the objects that some code has: see verify()
 
 
-def verify(modules: list[tuple[str, str, dict]], err_eff: str,
-           shared: Iterable[str]) -> list[tuple[str, str, int, int, str, str]]:
+def verify(modules: list[tuple[str, str, dict]], err_eff: str, shared: Iterable[str],
+           ends_later: Iterable[frozenset[str]]) -> list[tuple[str, str, int, int, str, str]]:
     """Finds each restriction that something it reaches breaks (`E0136`), across the whole program.
 
     The search goes backwards from the code that breaks a restriction, once for each effect that is
@@ -44,7 +44,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     called, so its code counts where it's made. Where a closure was given one that other threads can change
     (GIVEN), nothing on the way may write to an object, unless a function's own declaration allows it. In such
     a function (SENT) the same goes for every method that it calls and that others can call too: what the
-    function writes itself is its author's word."""
+    function writes itself is its author's word. In code of an effect with @endsLater (LATER) no object ends."""
     nodes: dict[tuple, dict] = {}
     rows: list[tuple] = []  # each node, with something that it calls
     pairs: list[tuple] = []
@@ -75,10 +75,13 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                     ([], (own, info.get("calls", ()), None, False)), *(([], row) for row in info.get("inner", ())),
                     *((what, row[0]) for what, row in asked if len(row) == 1)):
                 who = f"closure in '{lbl}'" if closure is True else f"'{closure or lbl}'"
+                late = info.get("late") if risk is None else any(each <= {*forbids} for each in ends_later)
                 for forbid in forbids:
                     opening = (f"{who} forbids '{plain(forbid)}', reached" if closure is True or risk is None
                                else f"{who} reaches")
-                    state = GIVEN if risk and forbid in shared else SENT if risk is None and forbid in shared else PLAIN
+                    state = LATER if late else PLAIN
+                    if forbid in shared:
+                        state = GIVEN if risk else SENT if risk is None else PLAIN
                     roots.append((what, forbid, state, (path, lbl, n), (opening, risk or ""), calls))
 
     def known(row: list) -> tuple[tuple, bool, bool]:
@@ -109,12 +112,12 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
 
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls")]
 
-    def after(state: int, to: tuple, made: bool, forbid: str) -> int:
+    def after(state: int, to: tuple, made: bool, forbid: str) -> int | None:
         """What is known in a function that some code calls. An object that is released is no other thread's any more,
         but its destructor can change what it was given. A function that says itself that any thread can call it is
         checked by itself."""
         if forbid not in shared or state is OWNED:
-            return state
+            return None if state is LATER and ends(to) else state
         if ends(to) and (made or state is not GIVEN) or nodes.get(to, {}).get("vouches"):
             return PLAIN
         if made or state is not SENT or not to[1].endswith("#"):
@@ -142,7 +145,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     def search(forbid: str, changed: bool = False) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, with what is known there, and the next
         one on its way there."""
-        states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (OWNED if forbid == STATIC else PLAIN,)
+        states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (OWNED,) if forbid == STATIC else (PLAIN, LATER)
         todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid, changed)]
         ahead: dict[tuple, tuple | None] = dict.fromkeys(todo)
         for at in todo:

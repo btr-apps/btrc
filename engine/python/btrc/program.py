@@ -403,7 +403,8 @@ class Program(Embedded, Stages):
                         entries.append((table["names"][m_name], m_info["module"], m_info))
                         q_mods += callee_mods(m_info)
         by_p: dict[str, list] = {}
-        for p, *rest in effect_graph.verify(entries, self.language.error_effect, self.language.box_effects):
+        for p, *rest in effect_graph.verify(entries, self.language.error_effect, self.language.box_effects,
+                                             self.language.ends_later.values()):
             by_p.setdefault(p, []).append(rest)
         return by_p
 
