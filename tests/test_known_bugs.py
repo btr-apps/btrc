@@ -11,6 +11,7 @@ import unittest
 
 from test_build import ROOT, Workspace
 from test_language import Case
+from test_testing_tools import UI, WINDOW, Programs
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
@@ -37,6 +38,30 @@ class KnownBugs(Case):
     return all;
 }
 """, corpus="Gallery")
+
+
+class FrameErrors(Programs):
+    @unittest.expectedFailure  # The nested frame takes the outer frame's error and never finishes.
+    def test_a_resize_error_belongs_to_the_frame_that_ran_the_handler(self):
+        self.assertEqual(self.lines(WINDOW + """
+void main() {
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		ControlHost host = session.host;
+		Handle<View> root = window(session, 320.0, 200.0);
+		Handle<View> child = button(session, root, "child");
+		host.onResized(root, (_node, _size) => { throw StateError("window resized"); });
+		host.onResized(child, (_node, _size) => {
+			@weak(host)?.syncFrame(320.0, 200.0);
+			Console.print("nested frame finished");
+		});
+		try { session.sync(); } catch (StateError error) { Console.print(error.message()); }
+		session.sync();
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["nested frame finished", "window resized"])
 
 
 if __name__ == "__main__":
