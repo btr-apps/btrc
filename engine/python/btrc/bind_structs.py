@@ -80,9 +80,10 @@ class Structs:
         self.classes: dict[str, str] = {}
         self.lent: dict[str, bool] = {}  # the structs that C lends, and whether btrc can write into all of them
         # a struct that the manifest names as the object behind a pointer is one, also if it has only numbers
-        self.objects = {said.partition(":")[2] for each in cls.overrides.values()
-                        for said in each.get("parameters", {}).values()
-                        if said.startswith(("handle:", "nullable_handle:"))} | cls.facts.elements
+        given = [said for each in cls.overrides.values() for said in each.get("parameters", {}).values()]
+        self.objects = cls.facts.elements | {
+            said.partition(":")[2] for said in (*given, *(said for _, said in cls.facts.said))
+            if said.startswith(("handle:", "nullable_handle:"))}
         self.renamed = {said["of"]: name for name, said in cls.overrides.items()
                         if "of" in said and said["of"] not in cls.unit.functions}
         self.typedefs: dict[str, str] = {}  # a name for each tag that has one, the tag's own if that's a typedef too
@@ -172,8 +173,9 @@ class Structs:
     def lend(self, declared: RawTypeRef, stars: int = 1) -> None:
         """Notes the struct behind a pointer that C gives, and the structs that it leads to in turn."""
         ref = self._leaf(declared)
-        if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)) or self.cls.has_handle(
-                RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)):
+        if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)) or any(
+                self.cls.has_handle(RawTypeRef(f"{each.base} *", each.base, 1, c_tag=each.c_tag))
+                for each in (ref, declared)):
             return
         known = c_type in self.lent
         self.lent[c_type] = self.lent.get(c_type, True) and not ref.is_const

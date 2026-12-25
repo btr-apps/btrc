@@ -3,7 +3,7 @@
 2. `sdk-jar` under `$SDKROOT` (+ traversal/symlink escape rejection + SDKROOT cache invalidation)
 3. Android `JNI_OnLoad`/`JNI_OnUnload` + atomic `JavaVM *` + `pthread_key_t` thread-exit detach (live C11+pthread)
 4. Zero-alloc `@realtime` value `struct` views (`ForeignReadView`, `ForeignWriteView`, `{Rec}View`) & handle `memory`
-5. Expanded `[[native.bindings.records]]`: indexed paths, `byteSize()`, `view`, `array`, 6 new pointer/handle fields
+5. The fields of a C struct that are objects, text, arrays or other structs, and what the struct keeps alive
 6. The methods of a C object by the header's names: all param roles, handle and view results, `realtime` null guard
 7. C-FFI upgrades: named C `enum`, callback `view`/`handle`, `realtime`/`view:` overrides, `callback_ctx:`,
    `in_array`, non-adjacent `buffer:`/`[nullable_]inout_buffer:`, `emit_cb_call` nullable handle.
@@ -446,68 +446,56 @@ class XplatBinderTests(unittest.TestCase):
             r_bad_val, _ = _run_pkg(pkg, store)
             self.assertTrue(_has_diag(r_bad_val, "E0144"), r_bad_val.diagnostics)
 
-    def test_expanded_records_views_arrays_and_pointer_fields(self):
-        """Pillar 4: indexed paths, byteSize, view, array (no UAF/RC cycle), all 6 new field kinds + rejections."""
-        hdr = (
-            "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n"
-            "typedef struct { int32_t id; } borrowed_obj_t;\n"
-            "typedef struct { int32_t refs; int32_t val; } rc_obj_t;\n"
-            "typedef struct { int32_t tag; } uniq_obj_t;\n"
-            "typedef struct { int32_t code; } sub_rec_t;\n"
-            "typedef struct { void *mData; uint32_t mByteSize; } audio_buf_t;\n"
-            "typedef struct {\n"
-            "    audio_buf_t mBuffers[2];\n"
-            "    borrowed_obj_t *bobj;\n"
-            "    rc_obj_t *rcobj;\n"
-            "    uniq_obj_t *u_write;\n"
-            "    uniq_obj_t *u_take;\n"
-            "    sub_rec_t *sub;\n"
-            "    const char *title;\n"
-            "    const uint16_t *wtitle;\n"
-            "    const void *blob;\n"
-            "    uint32_t blob_len;\n"
-            "    const void *pin_only;\n"
-            "    const char * const *argv;\n"
-            "    uint32_t argc;\n"
-            "} rich_rec_t;\n"
-            "typedef struct { int32_t x; int32_t y; } arr_item_t;\n"
-            "typedef struct { const char * const *names; uint32_t count; } borrowed_rec_t;\n"
-            "static borrowed_obj_t g_bobj = { 77 };\n"
-            "static int32_t g_u_freed = 0;\n"
-            "static borrowed_rec_t g_brec = { NULL, 0 };\n"
-            "static inline borrowed_obj_t *get_bobj(void) { return &g_bobj; }\n"
-            "static inline rc_obj_t *rc_new(int32_t v) {\n"
-            "    rc_obj_t *o = (rc_obj_t *)calloc(1, sizeof(rc_obj_t)); o->refs = 1; o->val = v; return o;\n"
-            "}\n"
-            "static inline void rc_retain(rc_obj_t *o) { if (o) o->refs += 1; }\n"
-            "static inline void rc_release(rc_obj_t *o) { if (o && --o->refs == 0) free(o); }\n"
-            "static inline int32_t rc_refs(rc_obj_t *o) { return o ? o->refs : -1; }\n"
-            "static inline uniq_obj_t *uniq_new(int32_t t) {\n"
-            "    uniq_obj_t *o = (uniq_obj_t *)calloc(1, sizeof(uniq_obj_t)); o->tag = t; return o;\n"
-            "}\n"
-            "static inline void uniq_free(uniq_obj_t *o) { if (o) { g_u_freed += 1; free(o); } }\n"
-            "static inline int32_t uniq_tag(uniq_obj_t *o) { return o ? o->tag : -1; }\n"
-            "static inline int32_t uniq_freed_count(void) { return g_u_freed; }\n"
-            "static inline void seed_rich(rich_rec_t *r, uint8_t *buf, size_t len) {\n"
-            "    (void)len;\n"
-            "    r->mBuffers[0].mData = buf; r->mBuffers[0].mByteSize = 16; r->mBuffers[1].mByteSize = 32;\n"
-            "    r->u_take = uniq_new(91);\n"
-            "}\n"
-            "static inline int32_t verify_rich(rich_rec_t *r) {\n"
-            "    int32_t s = 0;\n"
-            "    if (r->title && strcmp(r->title, \"hello\") == 0) s += 1;\n"
-            "    if (r->blob && r->blob_len == 3 && ((const uint8_t *)r->blob)[2] == 9) s += 1;\n"
-            "    if (r->argc == 2 && r->argv && strcmp(r->argv[0], \"aa\") == 0 && strcmp(r->argv[1], \"bb\") == 0 && r->argv[2] == NULL) s += 1;\n"
-            "    if (r->u_write && r->u_write->tag == 55) s += 1;\n"
-            "    if (r->sub && r->sub->code == 88) s += 1;\n"
-            "    return s;\n"
-            "}\n"
-            "static inline int64_t expected_item_size(void) { return (int64_t)sizeof(arr_item_t); }\n"
-            "static inline int32_t sum_items(const arr_item_t *items, int32_t n) {\n"
-            "    int32_t tot = 0; for (int32_t i = 0; i < n; i++) tot += items[i].x * 10 + items[i].y; return tot;\n"
-            "}\n"
-            "static inline borrowed_rec_t *get_borrowed_rec(void) { return &g_brec; }\n"
-        )
+    def test_fields_that_are_objects_text_arrays_or_structs(self):
+        """A struct keeps what its pointers go to, and holds a reference to an object that C counts."""
+        hdr = """#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef struct { int32_t id; } borrowed_obj_t;
+typedef struct { int32_t refs; int32_t val; } rc_obj_t;
+typedef struct { int32_t tag; } uniq_obj_t;
+typedef struct { int32_t code; } sub_rec_t;
+typedef struct { void *mData; uint32_t mByteSize; } audio_buf_t;
+typedef struct {
+    audio_buf_t mBuffers[2];
+    borrowed_obj_t *bobj;
+    rc_obj_t *rcobj;
+    uniq_obj_t *unique;
+    sub_rec_t *sub;
+    const char *title;
+    const uint16_t *wtitle;
+    const void *blob;
+    uint32_t blob_len;
+    const char * const *argv;
+    uint32_t argc;
+} rich_rec_t;
+static borrowed_obj_t g_bobj = { 77 };
+static int32_t g_u_freed = 0;
+static inline borrowed_obj_t *get_bobj(void) { return &g_bobj; }
+static inline rc_obj_t *rc_new(int32_t v) {
+    rc_obj_t *o = (rc_obj_t *)calloc(1, sizeof(rc_obj_t)); o->refs = 1; o->val = v; return o;
+}
+static inline void rc_retain(rc_obj_t *o) { if (o) o->refs += 1; }
+static inline void rc_release(rc_obj_t *o) { if (o && --o->refs == 0) free(o); }
+static inline int32_t rc_refs(rc_obj_t *o) { return o ? o->refs : -1; }
+static inline uniq_obj_t *uniq_new(int32_t t) {
+    uniq_obj_t *o = (uniq_obj_t *)calloc(1, sizeof(uniq_obj_t)); o->tag = t; return o;
+}
+static inline void uniq_free(uniq_obj_t *o) { if (o) { g_u_freed += 1; free(o); } }
+static inline int32_t uniq_tag(uniq_obj_t *o) { return o ? o->tag : -1; }
+static inline int32_t verify_rich(rich_rec_t *r) {
+    int32_t s = 0;
+    if (r->title && strcmp(r->title, "hello") == 0) s += 1;
+    if (r->blob && r->blob_len == 3 && ((const uint8_t *)r->blob)[2] == 9) s += 1;
+    if (r->argc == 2 && r->argv && strcmp(r->argv[0], "aa") == 0 && strcmp(r->argv[1], "bb") == 0) s += 1;
+    if (r->unique && r->unique->tag == 55) s += 1;
+    if (r->sub && r->sub->code == 88) s += 1;
+    if (r->wtitle && r->wtitle[1] == 73 && r->wtitle[2] == 0) s += 1;
+    if (r->bobj && r->bobj->id == 77 && r->rcobj && r->rcobj->val == 5) s += 1;
+    if (r->mBuffers[1].mByteSize == 4 && ((uint8_t *)r->mBuffers[1].mData)[3] == 6) s += 1;
+    return s;
+}
+"""
         conv = (
             "@extends(c) @reader(c)\nconvention rconv;\n"
             '@map(pattern = "^borrowed_obj_t\\\\s*\\\\*$", name = "Bobj", ownership = "borrowed")\n'
@@ -519,137 +507,68 @@ class XplatBinderTests(unittest.TestCase):
             'release = "uniq_free", closes = "true")\n'
             "handle u_h;\n"
         )
-        toml = (
-            '[[native.bindings]]\nmodule = "RecApp.Raw"\nconventions = "rconv"\n'
-            'conventions-file = "rconv.btrd"\nheader = ["rec.h"]\n'
-            'symbols = ["get_bobj", "rc_new", "rc_refs", "uniq_new", "uniq_tag", "uniq_freed_count", '
-            '"seed_rich", "verify_rich", "expected_item_size", "sum_items", "get_borrowed_rec"]\n\n'
-            '[native.bindings.overrides.rc_new]\nresult = "owned"\n\n'
-            '[[native.bindings.records]]\nname = "SubRec"\nc-type = "sub_rec_t"\n'
-            'fields = [{ name = "code", type = "i32" }]\n\n'
-            '[[native.bindings.records]]\nname = "RichRec"\nc-type = "rich_rec_t"\nview = true\ncloses = true\n'
-            'fields = [\n'
-            '    { name = "mBuffers[0].mData", btrc = "buf0Data", kind = "view", view = "ForeignWriteView" },\n'
-            '    { name = "mBuffers[0].mByteSize", btrc = "buf0Size", type = "u32" },\n'
-            '    { name = "mBuffers[1].mByteSize", btrc = "buf1Size", type = "u32" },\n'
-            '    { name = "bobj", kind = "handle", handle = "Bobj" },\n'
-            '    { name = "rcobj", kind = "handle", handle = "RcObj" },\n'
-            '    { name = "u_write", btrc = "uWrite", kind = "handle", handle = "UniqObj", write-only = true },\n'
-            '    { name = "u_take", btrc = "uTake", kind = "handle", handle = "UniqObj", take = true },\n'
-            '    { name = "sub", kind = "handle", handle = "SubRec" },\n'
-            '    { name = "title", kind = "cstr_ptr" },\n'
-            '    { name = "wtitle", kind = "wstr_ptr", c-type = "const uint16_t *", max-len = 32 },\n'
-            '    { name = "blob", kind = "bytes_ptr", len-field = "blob_len", len-c-type = "uint32_t" },\n'
-            '    { name = "pin_only", btrc = "pinOnly", kind = "bytes_ptr" },\n'
-            '    { name = "argv", kind = "str_array", count-field = "argc", count-c-type = "uint32_t" },\n'
-            ']\n\n'
-            '[[native.bindings.records]]\nname = "ArrItem"\nc-type = "arr_item_t"\nview = true\narray = true\n'
-            'array-handle-pattern = "^const\\\\s+arr_item_t\\\\s*\\\\*$"\n'
-            'array-handle-c-type = "const arr_item_t *"\n'
-            'fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]\n\n'
-            '[[native.bindings.records]]\nname = "BorrowedRec"\nc-type = "borrowed_rec_t"\nalloc = false\n'
-            'fields = [{ name = "names", kind = "str_array", count-field = "count", count-c-type = "uint32_t" }]\n'
-        )
-        main_src = (
-            "import RecApp.Raw;\n"
-            "@realtime @noThrow i32 rtTouch(RichRecView rv, ArrItemView av) {\n"
-            "\tForeignWriteView bv = rv.buf0Data();\n"
-            "\tbv.writeByteAt(0, u8(77));\n"
-            "\tArrItemView a1 = av.atOffset(1);\n"
-            "\tbool negNull = av.atOffset(-1).isNull();\n"
-            "\treturn i32(rv.buf0Size()) + i32(rv.buf1Size()) + a1.x() + (negNull ? 1 : 0);\n"
-            "}\n"
-            "ArrItem makeSurvivingElem() {\n"
-            "\tArrItemArray arr = ArrItemArray(3);\n"
-            "\tarr.at(0).setX(1); arr.at(0).setY(2);\n"
-            "\tarr.at(1).setX(3); arr.at(1).setY(4);\n"
-            "\tarr.at(2).setX(5); arr.at(2).setY(6);\n"
-            "\treturn arr.at(1);\n"
-            "}\n"
-            "void main() {\n"
-            "\tRichRec r = RichRec();\n"
-            "\tUniqObj? uw = null;\n"
-            "\tUniqObj? taken1 = null;\n"
-            "\ttry {\n"
-            "\t\tMemoryRange<u8> rawBuf = MemoryRange.allocate<u8>(16);\n"
-            "\t\tseed_rich(r, rawBuf);\n"
-            "\t\tBobj? b = get_bobj();\n"
-            "\t\tr.setBobj(b);\n"
-            "\t\tRcObj? rc = rc_new(5);\n"
-            "\t\tr.setRcobj(rc);\n"
-            "\t\tRcObj? rc2 = r.rcobj();\n"
-            "\t\ti32 refsAfterGet = rc != null ? rc_refs(rc) : -1;\n"
-            "\t\tuw = uniq_new(55);\n"
-            "\t\tr.setUWrite(uw);\n"
-            "\t\ttaken1 = r.takeUTake();\n"
-            "\t\tUniqObj? taken2 = r.takeUTake();\n"
-            "\t\tbool taken2IsNull = taken2 == null;\n"
-            "\t\tif (taken2 != null) { taken2.close(); }\n"
-            "\t\ti32 t1Tag = taken1 != null ? uniq_tag(taken1) : -1;\n"
-            "\t\tSubRec sub = SubRec(); sub.setCode(88); r.setSub(sub);\n"
-            "\t\tSubRec? subGot = r.sub();\n"
-            '\t\tr.setTitle("hello");\n'
-            "\t\tMemoryRange<u16> wt = MemoryRange.allocate<u16>(3);\n"
-            "\t\twt[0] = u16(72); wt[1] = u16(73); wt[2] = u16(0);\n"
-            "\t\tr.setWtitle(wt);\n"
-            "\t\tMemoryRange<u8> bl = MemoryRange.allocate<u8>(3);\n"
-            "\t\tbl[0] = u8(7); bl[1] = u8(8); bl[2] = u8(9);\n"
-            "\t\tr.setBlob(bl);\n"
-            "\t\tr.setPinOnly(bl);\n"
-            '\t\tVector<string> av = Vector<string>(); av.push("aa"); av.push("bb");\n'
-            "\t\tr.setArgv(av);\n"
-            "\t\ti32 cOk = verify_rich(r);\n"
-            "\t\tstring? gotT = r.title();\n"
-            '\t\tstring gotTStr = gotT != null ? gotT : "none";\n'
-            "\t\tMemoryRange<u16>? gotW = r.wtitle();\n"
-            "\t\tMemoryRange<u8>? gotB = r.blob();\n"
-            "\t\tMemoryRange<u8>? gotP = r.pinOnly();\n"
-            "\t\tArrItem solo = ArrItem(); solo.setX(11);\n"
-            "\t\tArrItemArray arr = ArrItemArray(2);\n"
-            "\t\tarr.at(0).setX(2); arr.at(0).setY(3);\n"
-            "\t\tarr.at(1).setX(4); arr.at(1).setY(5);\n"
-            "\t\ti32 rtSum = rtTouch(r.asView(), arr.at(0).asView());\n"
-            "\t\ti32 cSum = sum_items(arr, 2);\n"
-            "\t\tbool oobThrew = false;\n"
-            "\t\ttry { ArrItem bad = arr.at(2); } catch (PlatformError e) { oobThrew = true; }\n"
-            "\t\tArrItem surv = makeSurvivingElem();\n"
-            "\t\tBorrowedRec? brec = get_borrowed_rec();\n"
-            "\t\tif (brec != null) { brec.setNames(av); }\n"
-            '\t\tConsole.print(f"{cOk}:{refsAfterGet}:{t1Tag}:{taken2IsNull}:{subGot != null}:{gotTStr}:{gotW != null}:{gotB != null}:{gotP != null}:{rtSum}:{rawBuf[0]}:{cSum}:{oobThrew}:{surv.x()}:{solo.x()}:{ArrItem.byteSize() == expected_item_size()}");\n'
-            "\t} finally {\n"
-            "\t\tif (taken1 != null) { taken1.close(); }\n"
-            "\t\tr.close();\n"
-            "\t\tif (uw != null) { uw.close(); }\n"
-            "\t}\n"
-            "}\n"
-        )
+        toml = """[[native.bindings]]
+module = "RecApp.Raw"
+conventions = "rconv"
+conventions-file = "rconv.btrd"
+header = ["rec.h"]
+symbols = ["get_bobj", "rc_new", "rc_refs", "uniq_new", "uniq_tag", "verify_rich"]
+[native.bindings.overrides]
+rc_new = { result = "owned" }
+[native.bindings.fields]
+"rich_rec_t.sub" = "handle:sub_rec_t"
+"rich_rec_t.wtitle" = "text"
+"rich_rec_t.blob" = "bytes:blob_len"
+"rich_rec_t.argv" = "count:argc"
+"audio_buf_t.mData" = "bytes:mByteSize"
+"""
+        main_src = """import RecApp.Raw;
+MemoryRange<u8> bytesTo(i64 length) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(length);
+	for (i64 i = 0; i < length; i += 1) {
+		made[i] = u8(i + 3);
+	}
+	return made;
+}
+rich_rec_t filled() {
+	rich_rec_t r = rich_rec_t();
+	r.bobj = get_bobj();
+	r.rcobj = rc_new(5);
+	sub_rec_t sub = sub_rec_t();
+	sub.code = 88;
+	r.sub = sub;
+	r.title = "hello";
+	MemoryRange<u16> wide = MemoryRange.allocate<u16>(3);
+	wide[0] = 72;
+	wide[1] = 73;
+	r.wtitle = wide;
+	MemoryRange<u8> blob = bytesTo(3);
+	blob[2] = 9;
+	r.blob = blob;
+	r.argv = ["aa", "bb"];
+	r.mBuffers[1].mData = bytesTo(4);
+	return r;
+}
+void main() {
+	rich_rec_t r = filled();
+	UniqObj? unique = uniq_new(55);
+	try {
+		r.unique = unique;
+		RcObj? counted = r.rcobj;
+		i32 refs = counted == null ? -1 : rc_refs(counted);
+		string? title = r.title;
+		Console.print(f"{verify_rich(r)} {refs} {title || ""} {r.argc} {r.mBuffers[1].mByteSize}");
+	} finally {
+		unique?.close();
+	}
+}
+"""
         with tempfile.TemporaryDirectory(prefix="btrc-rec-") as td:
             tmp, store = Path(td), Path(td) / "store"
             pkg = _make_pkg(tmp, "RecApp", {"rec.h": hdr, "rconv.btrd": conv, "btrc.toml": toml, "Main.btrc": main_src})
             res, out = _run_pkg(pkg, store)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "5:2:91:true:true:hello:true:true:true:53:77:68:true:3:11:true")
-
-            # Negative E0144 checks on records.
-            (pkg / "Main.btrc").write_text("import RecApp.Raw;\nvoid main() {}\n")
-            bad_recs = [
-                ('[[native.bindings.records]]\nname = "BadU"\nc-type = "rich_rec_t"\n'
-                 'fields = [{ name = "u_write", kind = "handle", handle = "UniqObj" }]\n', "sound ownership"),
-                ('[[native.bindings.records]]\nname = "BadA"\nc-type = "arr_item_t"\n'
-                 'array = true\ndestroy = "uniq_free"\nfields = [{ name = "x", type = "i32" }]\n', "invalid alloc"),
-                ('[[native.bindings.records]]\nname = "BadB"\nc-type = "rich_rec_t"\n'
-                 'fields = [{ name = "blob", kind = "bytes_ptr", read-only = true }]\n', "requires len-field"),
-                ('[[native.bindings.records]]\nname = "BadS"\nc-type = "rich_rec_t"\n'
-                 'fields = [{ name = "argv", kind = "str_array", read-only = true }]\n', "cannot be read-only"),
-            ]
-            for extra_toml, expect in bad_recs:
-                tables(pkg,
-                    '[[native.bindings]]\nmodule = "RecApp.Raw"\nconventions = "rconv"\n'
-                    'conventions-file = "rconv.btrd"\nheader = ["rec.h"]\n'
-                    'symbols = ["uniq_new"]\n\n' + extra_toml
-                )
-                r_bad, _ = _run_pkg(pkg, store)
-                self.assertTrue(_has_diag(r_bad, "E0144", expect), f"{expect}: {r_bad.diagnostics}")
+            self.assertEqual(out.strip(), "8 2 hello 2 4")
 
     def test_methods_of_an_object(self):
         """Pillar 5: methods (all param roles, out_handle leak guard, results that are views and handles, realtime guard)."""
@@ -778,8 +697,7 @@ class XplatBinderTests(unittest.TestCase):
             (pkg / "Main.btrc").write_text("import ComApp.Raw;\nvoid main() {}\n")
             for bad, expect in (
                 ('"com_obj_t_make_child"]\n[native.bindings.overrides.com_obj_t_make_child]\n'
-                 'parameters = { out_c = "out_handle:AllocR" }\n'
-                 '[[native.bindings.records]]\nname = "AllocR"\nc-type = "struct child_obj"\nfields = []\n',
+                 'parameters = { out_c = "out_handle:child_obj" }\n',
                  "out_handle override"),
                 ('"com_obj_t_mixed"]\n[native.bindings.overrides.com_obj_t_mixed]\nrealtime = true\n'
                  'parameters = { h = "nullable", v = "view:ForeignReadView", buf = "nullable_raw_buffer", cs = "text", '
