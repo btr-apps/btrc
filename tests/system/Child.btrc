@@ -46,6 +46,8 @@ public i32 child(string mode, Vector<string> args, string own) {
 		for arg in args {
 			Console.print(f"[{arg}]");
 		}
+	} else if (mode == "eof") {
+		return Stdio.readStdin(1).isEmpty ? 0 : 1;
 	} else if (mode == "cat") {
 		string text = Stdio.readStdin(65536);
 		while (!text.isEmpty) {
