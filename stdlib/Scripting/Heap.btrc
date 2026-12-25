@@ -109,9 +109,8 @@ class ScriptHeap {
 	Vector<string> strings = [];
 	KeyLayouts layouts = KeyLayouts();
 
-	/// The maps that are hash tables, by the number in their entry. A place without one is used again.
-	Vector<Map<string, Slot>?> hashes = [];
-	private Vector<i64> freeHashes = [];
+	/// The maps that are hash tables, by the number in their entry.
+	FreeListTable<Map<string, Slot>> hashes = FreeListTable<Map<string, Slot>>();
 	private i64 functionCount = 0;
 
 	/// The number of the collection that is under way, or 0. While it marks, what is stored and what is new has to be marked.
@@ -124,7 +123,7 @@ class ScriptHeap {
 	Vector<Slot> marked = [];
 
 	/// Contents that are outside of the tables.
-	SharedTable shared = SharedTable();
+	FreeListTable<SharedContents> shared = FreeListTable<SharedContents>();
 
 	/// What the host has opened since the engine ran the last time, and longer ones since the last collection.
 	private Vector<HostContents> opened = [];
@@ -342,24 +341,8 @@ class ScriptHeap {
 		return self.made(Slot(SlotKind.Map, place, generation));
 	}
 
-	private i64 addHash(Map<string, Slot> entries) {
-		i64? free = self.freeHashes.pop();
-		if (free == null) {
-			self.hashes.push(entries);
-			return self.hashes.length - 1;
-		}
-		self.hashes[free] = entries;
-		return free;
-	}
-
-	void freeHash(i64 number) {
-		self.hashes[number] = null;
-		self.freeHashes.push(number);
-	}
-
-	Map<string, Slot> hash(MapEntry entry) {
-		Map<string, Slot>? entries = self.hashes[i64(entry.first)];
-		return entries || Map<string, Slot>();
+	private Map<string, Slot> hash(MapEntry entry) {
+		return self.hashes.get(i64(entry.first));
 	}
 
 	@inline MapEntry map(Slot slot) {
@@ -377,7 +360,8 @@ class ScriptHeap {
 		if (entry.layout == HEAP_SHARED) {
 			return self.shared.get(i64(entry.first)).read(self, key);
 		}
-		i64 place = self.layouts.find(i64(entry.layout), self.layouts.knownNumber(key));
+		i64? number = self.layouts.knownNumber(key);
+		i64 place = number == null ? -1 : self.layouts.find(i64(entry.layout), number);
 		return place < 0 ? Slot(SlotKind.Undefined, 0) : self.values[i64(entry.first) + place];
 	}
 
@@ -391,14 +375,14 @@ class ScriptHeap {
 			return;
 		}
 		if (entry.layout != HEAP_HASHED) {
-			i64 number = self.layouts.knownNumber(key);
-			i64 place = self.layouts.find(i64(entry.layout), number);
-			if (place >= 0) {
-				self.store(i64(entry.first) + place, value);
-				return;
-			}
-			if (isWritten || number >= 0) {
-				i64 layout = self.layouts.adding(i64(entry.layout), isWritten ? self.layouts.numberOf(key) : number, isWritten);
+			i64? number = isWritten ? self.layouts.numberOf(key) : self.layouts.knownNumber(key);
+			if (number != null) {
+				i64 place = self.layouts.find(i64(entry.layout), number);
+				if (place >= 0) {
+					self.store(i64(entry.first) + place, value);
+					return;
+				}
+				i64 layout = self.layouts.adding(i64(entry.layout), number, isWritten);
 				if (layout >= 0) {
 					self.addValue(slot.bits, layout, value);
 					return;
@@ -432,7 +416,7 @@ class ScriptHeap {
 		for (i64 i = 0; i < count; i += 1) {
 			entries[self.layouts.nameAt(i64(entry.layout), i)] = self.values[i64(entry.first) + i];
 		}
-		MapEntry hashed = MapEntry(i64(HEAP_HASHED), self.addHash(entries), 0, entry.generation);
+		MapEntry hashed = MapEntry(i64(HEAP_HASHED), self.hashes.add(entries), 0, entry.generation);
 		self.maps.entries[place] = hashed;
 		return hashed;
 	}
@@ -675,7 +659,7 @@ class ScriptHeap {
 		}
 		if (slot.kind == SlotKind.Text) {
 			string text = from.heap.textOf(slot);
-			i64 items = (text.length + LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+			i64 items = textItems(text.length);
 			self.usage.items += items;
 			return self.makeText(text, items);
 		}
@@ -791,7 +775,7 @@ class ScriptHeap {
 		contents.slot = slot;
 		i64 number = self.shared.add(contents);
 		if (entry.layout == HEAP_HASHED) {
-			self.freeHash(i64(entry.first));
+			self.hashes.drop(i64(entry.first));
 		}
 		self.maps.entries[slot.bits] = MapEntry(i64(HEAP_SHARED), number, 0, entry.generation);
 		opened.isShared = true;
