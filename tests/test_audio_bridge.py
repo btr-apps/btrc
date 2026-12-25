@@ -47,12 +47,13 @@ class ByHandStream extends DeviceStream {
 
 /// The steps of one thread among those of both. Each brings or takes a block, and begins when all that are due before it have
 /// ended. Its numbers are its frames, when it begins, when its first frame passes the microphone or the speaker, that frame's
-/// number, whether it's the input's, and how many steps are due before it.
-void runSteps(bool isInput, AtomicSlot<DeviceCallback> slot, MemoryRange<i64> values, i64 count, MemoryRange<f32> played, Atomic<i64> ended) {
+/// number, whether it's the input's, and how many steps are due before it. Only the output thread gets `played`.
+void runSteps(AtomicSlot<DeviceCallback> slot, const MemoryRange<i64> values, i64 count, MemoryRange<f32>? played, Atomic<i64> ended) {
 	DeviceCallback? callback = slot.tryTake();
 	if (callback == null) {
-		return;
+		throw StateError("the device has no callback");
 	}
+	bool isInput = played == null;
 	for (i64 i = 0; i < count; i += 1) {
 		i64 at = i * STEP_VALUES;
 		if ((values[at + 4] == 1) != isInput) {
@@ -62,7 +63,7 @@ void runSteps(bool isInput, AtomicSlot<DeviceCallback> slot, MemoryRange<i64> va
 		i64 frames = values[at];
 		i64 now = values[at + 1];
 		i64 time = values[at + 2];
-		if (isInput) {
+		if (played == null) {
 			callback.input.fill(0.25);
 			callback.process(frames, now, time, 0);
 		} else {
@@ -81,7 +82,6 @@ class ByHandBackend implements IAudioDeviceBackend {
 	/// The callbacks of the two devices, while they run.
 	const AtomicSlot<DeviceCallback> plays = AtomicSlot<DeviceCallback>();
 	const AtomicSlot<DeviceCallback> records = AtomicSlot<DeviceCallback>();
-	MemoryRange<i64> steps = MemoryRange.allocate<i64>(20000 * STEP_VALUES);
 	/// What the output played, from its first frame on.
 	MemoryRange<f32> played = MemoryRange.allocate<f32>(48000 * 10);
 	i64 block;
@@ -130,7 +130,9 @@ class ByHandBackend implements IAudioDeviceBackend {
 		if (plays.isEmpty || records.isEmpty) {
 			throw StateError("the stream doesn't run");
 		}
-		MemoryRange<i64> steps = self.steps;
+		i64 span = Math.max(end - Math.min(self.inputFrame, self.outputFrame), 0);
+		i64 blocks = (span + block - 1) / block;
+		MemoryRange<i64> steps = MemoryRange.allocate<i64>(2 * blocks * STEP_VALUES);
 		i64 count = 0;
 		while (true) {
 			i64 recorded = self.inputFrame + block + late;
@@ -160,14 +162,26 @@ class ByHandBackend implements IAudioDeviceBackend {
 		MemoryRange<f32> played = self.played;
 		Atomic<i64> ended = Atomic<i64>(0);
 		i64 all = count;
+		// On failure, let the other device finish any steps that were waiting for this one.
 		VoidTask input = spawn(() => {
-			runSteps(true, records, steps, all, played, ended);
+			try {
+				runSteps(records, steps, all, null, ended);
+			} catch (IError error) {
+				ended.set(all, MemoryOrder.Relaxed);
+				throw error;
+			}
 		});
-		VoidTask output = spawn(() => {
-			runSteps(false, plays, steps, all, played, ended);
-		});
-		input.join();
-		output.join();
+		try {
+			VoidTask output = spawn(() => {
+				runSteps(plays, steps, all, played, ended);
+			});
+			output.join();
+		} catch (IError error) {
+			ended.set(all, MemoryOrder.Relaxed);
+			throw error;
+		} finally {
+			input.join();
+		}
 	}
 
 	/// The output's thread stands still for `frames` frames, and its device goes on without it.

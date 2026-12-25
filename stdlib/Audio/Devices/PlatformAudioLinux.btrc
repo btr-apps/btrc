@@ -4,19 +4,16 @@ import Library.Audio.Devices.ALSABackend;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.Linux.RawALSA;
-import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Audio.Devices.PipeWireBackend;
 import Library.Audio.Devices.PipeWireGraph;
 
 /// PipeWire where its daemon runs for this user, and the sound cards themselves otherwise. A Linux can have neither library.
 IAudioDeviceBackend createPlatformAudioBackend(bool records) {
 	try {
-		if (RawPipeWireLibrary.isLoaded()) {
-			return PipeWireBackend();
-		}
-	} catch (PipeWireUnavailableError noDaemon) {}
+		return PipeWireBackend();
+	} catch (PipeWireUnavailableError unavailable) {}
 	if (RawALSALibrary.isLoaded()) {
 		return ALSABackend();
 	}
-	return UnsupportedAudioBackend(AudioBackendKind.ALSA, "this computer has no sound system: no PipeWire daemon runs for this user, and ALSA's library isn't there");
+	return UnsupportedAudioBackend(AudioBackendKind.ALSA, "PipeWire is unavailable and the ALSA library is missing");
 }

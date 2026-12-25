@@ -482,14 +482,16 @@ void check(LateBackend late, Stage stage) {
 	others.push(renderer.buildCommandBuffer(scene, views[1], stage.dev, stage.target));
 	bool whileKept = renderer.commandBufferCount == 1;
 
-	late.done = 0;
+	// The fence has reached ticket two. Submit again so two draws are still pending when the host lets go.
+	i64 firstPending = stage.dev.queue.submit(kept[0]);
+	i64 lastPending = stage.dev.queue.submit(kept[1]);
 	kept.clear();
 	others.push(renderer.buildCommandBuffer(scene, views[2], stage.dev, stage.target));
 	bool noneDone = renderer.commandBufferCount == 2;
-	late.done = one;
+	late.done = firstPending;
 	others.push(renderer.buildCommandBuffer(scene, views[3], stage.dev, stage.target));
 	bool oneDone = renderer.commandBufferCount == 3;
-	late.done = two;
+	late.done = lastPending;
 	others.push(renderer.buildCommandBuffer(scene, views[4], stage.dev, stage.target));
 	Console.print(f"recorded again: while kept {whileKept}, none done {noneDone}, one done {oneDone}, both done {renderer.commandBufferCount == 4}");
 }

@@ -39,8 +39,9 @@ string readBy(MemoryRange<u8> packed, bool isZlib, i64 step, Vector<i64> cuts) {
 	try {
 		Inflater stream = isZlib ? Inflater.zlib(parts) : Inflater.raw(parts);
 		i64 before = Runtime.allocationCount();
+		MemoryRange<u8> output = into.subrange(1, step);
 		while (true) {
-			i64 count = stream.read(into, 1, step);
+			i64 count = stream.read(output);
 			for (i64 i = 1; i <= count; i += 1) {
 				sum.updateByte(into[i]);
 			}
@@ -110,7 +111,7 @@ i32 main(Vector<string> args) {
 			MemoryRange<u8> into = MemoryRange.allocate<u8>(100);
 			for (i64 again = 0; again < 3; again += 1) {
 				try {
-					Console.print(stream.read(into, 0, 100));
+					Console.print(stream.read(into));
 				} catch (CompressionError error) {
 					Console.print(error.message());
 				}

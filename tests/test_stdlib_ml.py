@@ -24,18 +24,18 @@ void main() {
 	Vector<i64> shCopy = x1.shape;
 	shCopy[0] = 999;
 	bool shapeEncapOk = x1.dim(0) == 2 && x1.elementCount == 2;
-	bool badTCtor1 = false;
-	try { Tensor([2, 3], [3, 1], MemoryRange.allocate<f32>(2), 6); } catch (InvalidArgumentError e) { badTCtor1 = true; }
-	bool badTCtor2 = false;
-	try { Tensor([2, 3], [1, 1], MemoryRange.allocate<f32>(6), 6); } catch (InvalidArgumentError e) { badTCtor2 = true; }
-	Tensor m2 = Tensor.zeros([2, 3]);
+	bool badCount = false;
+	try { Tensor([2, 3], MemoryRange.allocate<f32>(2)); } catch (InvalidArgumentError e) { badCount = true; }
+	Tensor m2 = Tensor([2, 3], MemoryRange.allocate<f32>(6));
+	Vector<i64> strides = m2.strides;
+	bool rowMajor = strides.length == 2 && strides[0] == 3 && strides[1] == 1;
 	bool oobAt2D = false;
 	try { m2.at2D(2, 0); } catch (IndexError e) { oobAt2D = true; }
 	bool oobSet2D = false;
 	try { m2.setAt2D(0, 3, 1.0); } catch (IndexError e) { oobSet2D = true; }
 	bool badRank2D = false;
 	try { x1.at2D(0, 0); } catch (InvalidArgumentError e) { badRank2D = true; }
-	Console.print(shapeEncapOk && badTCtor1 && badTCtor2 && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeStorageBytes(DType.Q8_0, 64) == 68 && dtypeFromGGUFType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32 && tapeOpArity(TapeOp.MatMul) == 2 && tapeOpIsDifferentiable(TapeOp.SiLU));
+	Console.print(shapeEncapOk && badCount && rowMajor && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeStorageBytes(DType.Q8_0, 64) == 68 && dtypeFromGGUFType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32 && tapeOpArity(TapeOp.MatMul) == 2 && tapeOpIsDifferentiable(TapeOp.SiLU));
 
 	// Transpose
 	Tensor a = Tensor.randn([35, 34], 101, 0.5);
@@ -390,6 +390,7 @@ void main() {
         self._verify_gpu_kernel_file(
             ROOT / "stdlib" / "ML" / "Kernels.btrc",
             ("mlMatMul", "mlReLUCompute", "mlSaxpyCompute"),
+            "Library.ML",
         )
 
 
