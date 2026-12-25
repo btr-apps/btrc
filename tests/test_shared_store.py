@@ -91,6 +91,12 @@ class SharedStore(unittest.TestCase):
     def finds(folder: Path) -> dict:
         return {"PATH": os.pathsep.join((str(folder), os.environ["PATH"])), "BTRC_CC": ""}
 
+    def counts(self, number: int, package: Path | None = None) -> None:
+        """Makes the package one that prints a number. It uses nothing of Core, so a build has a few jobs."""
+        package = package or self.package
+        (package / "btrc.toml").write_text(manifest("Hello"))
+        (package / "Program.btrc").write_text(f"void main() {{\n\tConsole.print({number});\n}}\n")
+
     def made_by(self, checkout: Path) -> list[str]:
         """The kinds of jobs that the build of a checkout runs."""
         times = self.root / "times"
@@ -102,6 +108,7 @@ class SharedStore(unittest.TestCase):
     # What the C compiler and the linker get is in their keys, and of the engine only the code that starts them.
     def test_a_change_of_the_engine_compiles_no_c_again(self):
         checkout = self.checkout("btrc")
+        self.counts(1)
         self.assertEqual(self.made_by(checkout), ["probe", "parse", "check", "compile", "link"])
         for file, expected in (("types.py", ["parse", "check"]),
                                ("toolchain.py", ["probe", "parse", "check", "compile", "link"])):
@@ -111,22 +118,23 @@ class SharedStore(unittest.TestCase):
 
     def test_a_store_that_builds_read_and_never_write(self):
         shared, copy = self.root / "shared", self.root / "Copy"
+        self.counts(1)
         shutil.copytree(self.package, copy)
         self.assertEqual(build(self.package, shared).diagnostics, [])
         left = {path: path.stat().st_mtime_ns for path in shared.rglob("*")}
         with mock.patch.dict(os.environ, {"BTRC_SHARED_STORE": str(shared)}):
             self.assertEqual(build(copy, self.store).ran(), [])
-            self.says("again", copy)
+            self.counts(2, copy)
             self.assertEqual(build(copy, self.store, keep_days=0).ran(), [
                 "parse Hello.Program", "check Hello.Program.main", "compile Hello.Program", "link Hello"])
-            self.assertEqual(self.prints(copy), "again")
+            self.assertEqual(self.prints(copy), "2")
             self.assertEqual({path: path.stat().st_mtime_ns for path in shared.rglob("*")}, left)
             self.assertLess(sum(path.is_file() for path in self.store.rglob("*")), 12)
             for path in left:  # what is damaged there counts as not there
                 if path.is_file():
                     path.write_bytes(b"something else")
             shutil.rmtree(copy / "build")
-            self.assertEqual(self.prints(copy), "again")
+            self.assertEqual(self.prints(copy), "2")
             shutil.rmtree(copy / "build")
             self.assertEqual(build(copy, self.store).ran(), [])
 
