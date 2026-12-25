@@ -184,6 +184,94 @@ void main() {
 """
 
 
+# Reads the bit for data-independent timing of this thread: 1 or 0, and -1 where the processor doesn't have it.
+TIMING_HEADER = """#include <stdint.h>
+#if defined(__aarch64__) && defined(__APPLE__)
+#include <sys/sysctl.h>
+static inline int has_bit(void) { int has = 0; size_t size = sizeof(has); return sysctlbyname("hw.optional.arm.FEAT_DIT", &has, &size, 0, 0) == 0 && has; }
+#elif defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+static inline int has_bit(void) { return (int)(getauxval(AT_HWCAP) >> 24 & 1UL); }
+#endif
+static inline int timing_bit(void) {
+#if defined(__aarch64__) && !defined(_WIN32)
+	uint64_t bits = 0;
+	if (!has_bit()) { return -1; }
+	__asm__ __volatile__("mrs %0, S3_3_C4_C2_5" : "=r"(bits));
+	return (int)(bits >> 24 & 1U);
+#else
+	return -1;
+#endif
+}
+"""
+TIMING = """import Library.Core.Errors.StateError;
+import Library.Core.Concurrency.Task;
+import Timing.Raw;
+
+@dataIndependentTiming i32 during() { return timing_bit(); }
+
+@dataIndependentTiming i32 inner() { return during() * 10 + timing_bit(); }
+
+@dataIndependentTiming i32 early(i32 last) {
+	for (i32 i = 0; i < 9; i += 1) {
+		string text = f"{i}";
+		if (i == last) { return timing_bit() * 10 + i32(text.length); }
+	}
+	return 0;
+}
+
+@dataIndependentTiming i32 failing(bool fails) {
+	if (fails) { throw StateError("no"); }
+	return timing_bit();
+}
+
+interface ISealer { i32 seal(); }
+
+class Sealer implements ISealer {
+	@dataIndependentTiming public i32 seal() { return timing_bit(); }
+}
+
+class LoudSealer extends Sealer {
+	public override i32 seal() { return super.seal() * 10 + timing_bit(); }
+}
+
+struct Key {
+	i32 number;
+
+	@dataIndependentTiming public i32 seal() { return self.number + timing_bit(); }
+}
+
+void say(string what, i32 bit) {
+	Console.print(f"{what} {bit} {timing_bit()}");
+}
+
+void main() {
+	say("before", timing_bit());
+	say("during", during());
+	say("nested", inner());
+	say("early", early(3));
+	try { say("failing", failing(true)); } catch (StateError e) { say("failed", 0); }
+	ISealer sealer = LoudSealer();
+	say("method", sealer.seal());
+	say("structure", Key(4).seal());
+	Function<i32()> kept = during;
+	say("function value", kept());
+	Task<i32> other = spawn(during);
+	say("thread", other.join());
+}
+"""
+WITH_THE_BIT = """before 0 0
+during 1 0
+nested 11 0
+early 11 0
+failed 0 0
+method 10 0
+structure 5 0
+function value 1 0
+thread 1 0
+"""
+
+
 class Instructions(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -225,6 +313,22 @@ void main() { Console.print(@hasInstructions(aes) ? i64(four(u32x4(1), u32x4(2))
         self.assertIn('target("aes,sse4.1")', written)
         self.assertRegex(written, r"btrc__with_aes__ [A-Za-z0-9_]+ Four__Main__four\(")
         self.assertRegex(written, r"& 1U\) != 0U\)\)\) {\n\t\tbtrc__contract__")
+
+    def test_the_timing_bit_is_set_for_a_function_and_put_back_however_it_ends(self):
+        binding = ('[[native.bindings]]\nmodule = "Timing.Raw"\nconventions = "bit"\nconventions-file = "bit.btrd"\n'
+                   'header = ["bit.h"]\nsymbols = ["timing_bit"]\n')
+        package = make_package(self.folder, "Timing", {
+            "Main.btrc": TIMING, "bit.h": TIMING_HEADER, "btrc.toml": binding,
+            "bit.btrd": "//! One function.\n\n@extends(c) @reader(c)\nconvention bit;\n"})
+        for options in ({}, {"profile": "release"}):
+            result = build(package, self.folder / "store", **options)
+            self.assertEqual(result.diagnostics, [])
+            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.stderr, done.returncode), ("", 0))
+            if done.stdout.startswith("before -1"):
+                print("\nskipped: this processor has no bit for data-independent timing")
+            else:
+                self.assertEqual(done.stdout, WITH_THE_BIT)
 
     def test_the_words_stay_free_as_names(self):
         result = self.built("void main() { i64 aes = 1; i64 sha256 = 2; i64 carryless = 3; Console.print(aes + sha256 + carryless); }")

@@ -235,12 +235,8 @@ public class UsbDevice {
 	public const UsbDeviceInfo info;
 	Vector<UsbConfigurationInfo> configs;
 	IUsbTransport transport;
-	/// Currently active USB configuration value (`0` when unconfigured).
-	@realtime public u8 configuration { get; private set; } = 0;
 	Set<u8> claimedInterfaces;
 	i64 outTransferCount = 0;
-	/// Whether this device handle has been closed.
-	@realtime public bool isClosed { get; private set; } = false;
 
 	UsbDevice(UsbDeviceInfo info, Vector<UsbConfigurationInfo> configurations, IUsbTransport transport) {
 		self.info = info;
@@ -264,6 +260,12 @@ public class UsbDevice {
 			throw StateError("USB device is closed");
 		}
 	}
+
+	/// Whether this device handle has been closed.
+	@realtime public bool isClosed { get; private set; } = false;
+
+	/// Currently active USB configuration value (`0` when unconfigured).
+	@realtime public u8 configuration { get; private set; } = 0;
 
 	/// Number of configurations advertised by this USB device.
 	@inline @realtime @range(min = 0) public i64 configurationCount { get => self.configs.length; }

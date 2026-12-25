@@ -19,9 +19,6 @@ const u32 WRITE_BITS = 0o222;
 const u32 GROUP_AND_OTHER_BITS = 0o077;
 const u32 DEVICE_MODE = 0o020666;
 const u32 PIPE_MODE = 0o010600;
-const i32 SEEK_ORIGIN_START = 0;
-const i32 SEEK_ORIGIN_CURRENT = 1;
-const i32 SEEK_ORIGIN_END = 2;
 
 /// The seconds from 1970 to a `FILETIME`, which counts steps of 100 ns, and the nanoseconds after them. The seconds are negative
 /// for a time before 1970, and the nanoseconds never are.
@@ -76,11 +73,12 @@ WinOverlapped winPlace(i64 offset) {
 
 /// Owned, deterministically closed Win32 file handle (`@closes`).
 class PlatformFileHandle {
-	private WinHandle? inner;
-	string filePath;
+	private const WinHandle handle;
+	const string filePath;
+	bool isClosed = false;
 
 	PlatformFileHandle(@closes WinHandle handle, string path) {
-		self.inner = handle;
+		self.handle = handle;
 		self.filePath = path;
 	}
 
@@ -132,19 +130,20 @@ class PlatformFileHandle {
 		return PlatformFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_NEW()), mode);
 	}
 
-	@inline @realtime bool isClosed { get => self.inner == null; }
+	private void checkOpen() {
+		if (self.isClosed) {
+			throw StateError("the file is closed");
+		}
+	}
 
 	i64 read(MemoryRange<u8> buffer) {
 		if (buffer.isEmpty) {
 			return 0;
 		}
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
+		self.checkOpen();
 		i64 cap = Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK);
 		try {
-			u32 got = ReadFile(h, buffer.slice(0, cap), null);
+			u32 got = ReadFile(self.handle, buffer.slice(0, cap), null);
 			return i64(got);
 		} catch (PlatformError e) {
 			if (e.kind == ErrorKind.BrokenPipe) {
@@ -159,20 +158,17 @@ class PlatformFileHandle {
 		if (buffer.isEmpty) {
 			return 0;
 		}
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
-		i64 position = self.seek(0, SEEK_ORIGIN_CURRENT);
+		self.checkOpen();
+		i64 position = self.seek(0, SeekFrom.Current);
 		i64 got = 0;
 		try {
-			got = i64(ReadFile(h, buffer.slice(0, Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
+			got = i64(ReadFile(self.handle, buffer.slice(0, Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
 		} catch (PlatformError e) {
 			if (e.code != i32(ERROR_HANDLE_EOF())) {
 				throw e.at(self.filePath);
 			}
 		}
-		self.seek(position, SEEK_ORIGIN_START);
+		self.seek(position, SeekFrom.Start);
 		return got;
 	}
 
@@ -181,18 +177,15 @@ class PlatformFileHandle {
 		if (data.isEmpty) {
 			return 0;
 		}
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
-		i64 position = self.seek(0, SEEK_ORIGIN_CURRENT);
+		self.checkOpen();
+		i64 position = self.seek(0, SeekFrom.Current);
 		i64 wrote = 0;
 		try {
-			wrote = i64(WriteFile(h, data.sliceTo(Math.min(data.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
+			wrote = i64(WriteFile(self.handle, data.sliceTo(Math.min(data.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}
-		self.seek(position, SEEK_ORIGIN_START);
+		self.seek(position, SeekFrom.Start);
 		return wrote;
 	}
 
@@ -200,41 +193,26 @@ class PlatformFileHandle {
 		if (data.isEmpty) {
 			return 0;
 		}
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
+		self.checkOpen();
 		i64 cap = Math.min(data.length, WIN_FILE_IO_MAX_CHUNK);
 		try {
-			u32 wrote = WriteFile(h, data.slice(0, cap), null);
+			u32 wrote = WriteFile(self.handle, data.slice(0, cap), null);
 			return i64(wrote);
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}
 	}
 
-	i64 seek(i64 offset, i32 origin) {
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
+	i64 seek(i64 offset, SeekFrom from) {
+		self.checkOpen();
+		if (from == SeekFrom.Start && offset < 0) {
+			throw PlatformError("File.seek", path = self.filePath, kind = ErrorKind.InvalidPath, detail = "resulting file offset is negative");
 		}
-		u32 method = 0;
-		if (origin == SEEK_ORIGIN_START) {
-			if (offset < 0) {
-				throw PlatformError("File.seek", path = self.filePath, kind = ErrorKind.InvalidPath, detail = "resulting file offset is negative");
-			}
-			method = u32(FILE_BEGIN());
-		} else if (origin == SEEK_ORIGIN_CURRENT) {
-			method = u32(FILE_CURRENT());
-		} else if (origin == SEEK_ORIGIN_END) {
-			method = u32(FILE_END());
-		} else {
-			throw InvalidArgumentError("invalid seek origin");
-		}
+		i64 method = from == SeekFrom.Start ? FILE_BEGIN() : from == SeekFrom.Current ? FILE_CURRENT() : FILE_END();
 		WinLargeInteger dist = WinLargeInteger();
 		dist.quadPart = offset;
 		try {
-			WinLargeInteger newPos = SetFilePointerEx(h, dist, method);
+			WinLargeInteger newPos = SetFilePointerEx(self.handle, dist, u32(method));
 			return newPos.quadPart;
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
@@ -242,12 +220,9 @@ class PlatformFileHandle {
 	}
 
 	void sync() {
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
+		self.checkOpen();
 		try {
-			FlushFileBuffers(h);
+			FlushFileBuffers(self.handle);
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}
@@ -257,73 +232,58 @@ class PlatformFileHandle {
 		if (length < 0) {
 			throw InvalidArgumentError("File.truncate length must be non-negative");
 		}
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
+		self.checkOpen();
 		WinLargeInteger zero = WinLargeInteger();
 		zero.quadPart = 0;
 		WinLargeInteger target = WinLargeInteger();
 		target.quadPart = length;
 		i64 savedPos = 0;
 		try {
-			savedPos = SetFilePointerEx(h, zero, u32(FILE_CURRENT())).quadPart;
-			SetFilePointerEx(h, target, u32(FILE_BEGIN()));
+			savedPos = SetFilePointerEx(self.handle, zero, u32(FILE_CURRENT())).quadPart;
+			SetFilePointerEx(self.handle, target, u32(FILE_BEGIN()));
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}
 		try {
-			SetEndOfFile(h);
+			SetEndOfFile(self.handle);
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		} finally {
 			try {
 				WinLargeInteger restore = WinLargeInteger();
 				restore.quadPart = savedPos;
-				SetFilePointerEx(h, restore, u32(FILE_BEGIN()));
+				SetFilePointerEx(self.handle, restore, u32(FILE_BEGIN()));
 			} catch (IError ignored) {}
 		}
 	}
 
 	/// Gives the file the name `to`, like `winTakeName`.
 	bool takeName(string to) {
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
-		return winTakeName(h, to);
+		self.checkOpen();
+		return winTakeName(self.handle, to);
 	}
 
 	/// Sets the time the file was made, and leaves the other times: that's what zero means.
 	void setCreated(u32 low, u32 high) {
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
+		self.checkOpen();
 		WinFileTime created = WinFileTime();
 		created.low = low;
 		created.high = high;
-		SetFileTime(h, created, WinFileTime(), WinFileTime());
+		SetFileTime(self.handle, created, WinFileTime(), WinFileTime());
 	}
 
 	private WinByHandleFileInfo byHandle() {
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
+		self.checkOpen();
 		try {
-			return GetFileInformationByHandle(h);
+			return GetFileInformationByHandle(self.handle);
 		} catch (PlatformError e) {
 			throw e.at(self.filePath);
 		}
 	}
 
 	FileInfo fileInfo() {
-		WinHandle? h = self.inner;
-		if (h == null) {
-			throw StateError("the file is closed");
-		}
-		u32 type = GetFileType(h);
+		self.checkOpen();
+		u32 type = GetFileType(self.handle);
 		if (type != u32(FILE_TYPE_DISK())) {
 			return FileInfo(0, false, false, false, type == u32(FILE_TYPE_PIPE()) ? PIPE_MODE : DEVICE_MODE, 0);
 		}
@@ -335,9 +295,10 @@ class PlatformFileHandle {
 	}
 
 	@noThrow private void closeInternal() {
-		WinHandle? h = self.inner;
-		self.inner = null;
-		h?.close();
+		if (!self.isClosed) {
+			self.isClosed = true;
+			self.handle.close();
+		}
 	}
 
 	@closes @noThrow void close() {

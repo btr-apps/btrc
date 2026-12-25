@@ -402,8 +402,6 @@ public class BleDevice {
 	public const i32 rssi;
 	IBleTransport transport;
 	bool connected = true;
-	/// Whether this device handle has been closed.
-	@realtime public bool isClosed { get; private set; } = false;
 
 	BleDevice(BleAddress address, string name, IBleTransport transport, i32 rssi) {
 		self.address = address;
@@ -429,6 +427,9 @@ public class BleDevice {
 
 	/// Whether this peripheral session is currently connected and open.
 	@inline @realtime public bool isConnected { get => self.connected && !self.isClosed; }
+
+	/// Whether this device handle has been closed.
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Looks up a GATT characteristic by `uuid`, or `null`.
 	public BleCharacteristic? characteristic(BleUuid uuid) {

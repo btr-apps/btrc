@@ -18,11 +18,11 @@ import Library.Net.IPAddr;
 import Library.Net.TLSWireTable;
 
 /// Legacy TLS record version `0x0303` (TLS 1.2 compatibility header).
-public const u16 TLS_LEGACY_VERSION = 0x0303;
+const u16 TLS_LEGACY_VERSION = 0x0303;
 /// Legacy ClientHello / initial record version `0x0301`.
-public const u16 TLS_LEGACY_RECORD_VERSION_10 = 0x0301;
+const u16 TLS_LEGACY_RECORD_VERSION_10 = 0x0301;
 /// TLS 1.3 protocol version constant (`0x0304`).
-public const u16 TLS_VERSION_13 = 0x0304;
+const u16 TLS_VERSION_13 = 0x0304;
 /// TLS record header byte length (`type(1) || legacy_version(2) || length(2)`).
 public const i64 TLS_RECORD_HEADER_BYTES = 5;
 
@@ -37,21 +37,21 @@ public const i64 TLS_MAX_PLAINTEXT_BYTES = 16384;
 /// RFC 8446 §5.2 maximum TLSCiphertext payload length (`16384 + 256` bytes).
 public const i64 TLS_MAX_CIPHERTEXT_BYTES = 16640;
 /// TLS 1.3 AEAD nonce length (`12` bytes).
-public const i64 TLS_NONCE_BYTES = 12;
+const i64 TLS_NONCE_BYTES = 12;
 /// TLS 1.3 AEAD tag length (`16` bytes).
-public const i64 TLS_AEAD_TAG_BYTES = 16;
+const i64 TLS_AEAD_TAG_BYTES = 16;
 /// RFC 8446 §5.4 maximum TLSInnerPlaintext length (`16640 - 16 = 16624` bytes, accommodating padding).
-public const i64 TLS_MAX_INNER_PLAINTEXT_BYTES = TLS_MAX_CIPHERTEXT_BYTES - TLS_AEAD_TAG_BYTES;
+const i64 TLS_MAX_INNER_PLAINTEXT_BYTES = TLS_MAX_CIPHERTEXT_BYTES - TLS_AEAD_TAG_BYTES;
 /// RFC 8446 §7.1 maximum HKDF label/context length (`u8` max).
 const i64 TLS_HKDF_MAX_LABEL_BYTES = 255;
 /// Byte offset of the 64-bit sequence number inside a 12-byte TLS 1.3 nonce.
-public const i64 TLS_SEQ_OFFSET = 4;
+const i64 TLS_SEQ_OFFSET = 4;
 /// Hard sequence number limit (RFC 8446 §5.3: must never wrap `2^64 - 1`).
-public const u64 TLS_MAX_RECORD_SEQ = 0xFFFFFFFFFFFFFFFE;
+const u64 TLS_MAX_RECORD_SEQ = 0xFFFFFFFFFFFFFFFE;
 /// RFC 8446 §5.5 safe confidentiality limit (`2^24` records) triggering automatic AES-GCM `KeyUpdate`.
-public const u64 TLS_AES_GCM_REKEY_LIMIT = 16777216;
+const u64 TLS_AES_GCM_REKEY_LIMIT = 16777216;
 /// RFC 8446 §7.1 maximum `HKDF-Expand-Label` output length (`u16` max).
-public const i64 TLS_HKDF_MAX_OUTPUT_BYTES = 65535;
+const i64 TLS_HKDF_MAX_OUTPUT_BYTES = 65535;
 /// RFC 8446 §4.4.3 `CertificateVerify` leading `0x20` repetition count.
 const i64 TLS_CV_SPACES_COUNT = 64;
 
@@ -89,17 +89,13 @@ public class TLSAlertError extends TLSError {
 			return TLSAlertDescription.CloseNotify;
 		case X509VerifyStatus.EmptyChain:
 			return TLSAlertDescription.CertificateRequired;
-		case X509VerifyStatus.Expired:
-			return TLSAlertDescription.CertificateExpired;
-		case X509VerifyStatus.NotYetValid:
+		case X509VerifyStatus.Expired, X509VerifyStatus.NotYetValid:
 			return TLSAlertDescription.CertificateExpired;
 		case X509VerifyStatus.Revoked:
 			return TLSAlertDescription.CertificateRevoked;
 		case X509VerifyStatus.UntrustedRoot:
 			return TLSAlertDescription.UnknownCA;
-		case X509VerifyStatus.UnsupportedAlgorithm:
-			return TLSAlertDescription.UnsupportedCertificate;
-		case X509VerifyStatus.CriticalExtensionUnsupported:
+		case X509VerifyStatus.UnsupportedAlgorithm, X509VerifyStatus.CriticalExtensionUnsupported:
 			return TLSAlertDescription.UnsupportedCertificate;
 		default:
 			return TLSAlertDescription.BadCertificate;
@@ -173,7 +169,7 @@ public interface ICertificateVerifier {
 }
 
 /// Maps a TLS 1.3 `TLSSignatureScheme` to its corresponding `X509SignatureAlgorithm`.
-@inline @realtime public X509SignatureAlgorithm tlsSignatureSchemeToX509(TLSSignatureScheme scheme) {
+@inline @realtime X509SignatureAlgorithm tlsSignatureSchemeToX509(TLSSignatureScheme scheme) {
 	switch (scheme) {
 		case TLSSignatureScheme.RsaPkcs1Sha256:
 			return X509SignatureAlgorithm.RsaPkcs1Sha256;
@@ -185,17 +181,11 @@ public interface ICertificateVerifier {
 			return X509SignatureAlgorithm.EcdsaSha256;
 		case TLSSignatureScheme.EcdsaSecp384r1Sha384:
 			return X509SignatureAlgorithm.EcdsaSha384;
-		case TLSSignatureScheme.RsaPssRsaeSha256:
+		case TLSSignatureScheme.RsaPssRsaeSha256, TLSSignatureScheme.RsaPssPssSha256:
 			return X509SignatureAlgorithm.RsaPssSha256;
-		case TLSSignatureScheme.RsaPssRsaeSha384:
+		case TLSSignatureScheme.RsaPssRsaeSha384, TLSSignatureScheme.RsaPssPssSha384:
 			return X509SignatureAlgorithm.RsaPssSha384;
-		case TLSSignatureScheme.RsaPssRsaeSha512:
-			return X509SignatureAlgorithm.RsaPssSha512;
-		case TLSSignatureScheme.RsaPssPssSha256:
-			return X509SignatureAlgorithm.RsaPssSha256;
-		case TLSSignatureScheme.RsaPssPssSha384:
-			return X509SignatureAlgorithm.RsaPssSha384;
-		case TLSSignatureScheme.RsaPssPssSha512:
+		case TLSSignatureScheme.RsaPssRsaeSha512, TLSSignatureScheme.RsaPssPssSha512:
 			return X509SignatureAlgorithm.RsaPssSha512;
 		case TLSSignatureScheme.Ed25519:
 			return X509SignatureAlgorithm.Ed25519;
@@ -203,12 +193,12 @@ public interface ICertificateVerifier {
 }
 
 /// Whether a TLS 1.3 `TLSSignatureScheme` requires an `id-RSASSA-PSS` SPKI (`rsa_pss_pss_*`) vs `rsaEncryption` (`rsa_pss_rsae_*`).
-@inline @realtime public bool tlsSignatureSchemeRequiresPSSKey(TLSSignatureScheme scheme) {
+@inline @realtime bool tlsSignatureSchemeRequiresPSSKey(TLSSignatureScheme scheme) {
 	return scheme == TLSSignatureScheme.RsaPssPssSha256 || scheme == TLSSignatureScheme.RsaPssPssSha384 || scheme == TLSSignatureScheme.RsaPssPssSha512;
 }
 
 /// Whether a TLS 1.3 `TLSSignatureScheme` requires an `rsaEncryption` SPKI (`rsa_pss_rsae_*`).
-@inline @realtime public bool tlsSignatureSchemeRequiresPlainRSAKey(TLSSignatureScheme scheme) {
+@inline @realtime bool tlsSignatureSchemeRequiresPlainRSAKey(TLSSignatureScheme scheme) {
 	return scheme == TLSSignatureScheme.RsaPssRsaeSha256 || scheme == TLSSignatureScheme.RsaPssRsaeSha384 || scheme == TLSSignatureScheme.RsaPssRsaeSha512;
 }
 
@@ -295,7 +285,7 @@ public class ECDHEKeyExchange implements ITlsKeyExchange {
 }
 
 /// Running RFC 8446 §4.4.1 handshake transcript supporting HelloRetryRequest `message_hash` replacement.
-public struct TLSTranscript {
+struct TLSTranscript {
 	private const ByteWriter raw;
 
 	public TLSTranscript() {
@@ -483,8 +473,6 @@ public class TLSRecordCipher {
 	private AESGCMKey? aesKey;
 	private AESGCMScratch? aesScratch;
 	private ChaCha20Poly1305Scratch? chachaScratch;
-	private u64 seq = 0;
-	private bool closed = false;
 
 	/// Installs a new directional TLS 1.3 record cipher derived from `secret`.
 	public TLSRecordCipher(TLSCipherSuite suite, MemoryRange<u8> secret) {
@@ -511,8 +499,8 @@ public class TLSRecordCipher {
 	}
 
 	@noThrow private void releaseKeys() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.trafficSecret.wipe();
 			self.keyBytes.wipe();
 			self.ivBytes.wipe();
@@ -524,23 +512,23 @@ public class TLSRecordCipher {
 	}
 
 	/// Current 64-bit record sequence number.
-	@inline @realtime public u64 sequenceNumber { get => self.seq; }
+	@realtime public u64 sequenceNumber { get; private set; } = 0;
 
 	/// Whether this cipher has been closed and wiped.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Whether an AES-GCM cipher has reached the RFC 8446 §5.5 `2^24` record confidentiality rekey threshold.
-	@inline @realtime public bool needsRekey { get => !self.isChaCha && self.seq >= TLS_AES_GCM_REKEY_LIMIT; }
+	@inline @realtime public bool needsRekey { get => !self.isChaCha && self.sequenceNumber >= TLS_AES_GCM_REKEY_LIMIT; }
 
 	/// Makes the nonce of the next record: the key's own, with the record's number in its last eight bytes (RFC 8446 section 5.3).
 	private void prepareNonce() {
 		self.nonceScratch.copyFrom(self.ivBytes);
-		Bytes.writeU64BE(self.nonceScratch, TLS_SEQ_OFFSET, Bytes.readU64BE(self.ivBytes, TLS_SEQ_OFFSET) ^ self.seq);
+		Bytes.writeU64BE(self.nonceScratch, TLS_SEQ_OFFSET, Bytes.readU64BE(self.ivBytes, TLS_SEQ_OFFSET) ^ self.sequenceNumber);
 	}
 
 	/// Performs RFC 8446 §7.2 `KeyUpdate` rekeying (`application_traffic_secret_N+1`), resetting sequence number to `0`.
 	public void rekey() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("cannot rekey a closed TLSRecordCipher");
 		}
 		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
@@ -558,13 +546,13 @@ public class TLSRecordCipher {
 		self.keyBytes = nextKey;
 		self.ivBytes = nextIV;
 		self.aesKey = nextAES;
-		self.seq = 0;
+		self.sequenceNumber = 0;
 	}
 
 	/// Encrypts a record in place and returns it, the first part of `buffer`. That has `length` bytes of content behind the room for the
 	/// header, and behind them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
 	public MemoryRange<u8> seal(TLSContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
 		if (length < 0 || length > TLS_MAX_PLAINTEXT_BYTES) {
@@ -573,7 +561,7 @@ public class TLSRecordCipher {
 		if (zeroPadBytes < 0 || length + 1 + zeroPadBytes > TLS_MAX_INNER_PLAINTEXT_BYTES) {
 			throw TLSError("TLS padded inner plaintext exceeds 16624-byte limit", TLSAlertDescription.RecordOverflow);
 		}
-		if (self.seq >= TLS_MAX_RECORD_SEQ) {
+		if (self.sequenceNumber >= TLS_MAX_RECORD_SEQ) {
 			throw TLSError("TLS record sequence number overflow", TLSAlertDescription.InternalError);
 		}
 		i64 innerLen = length + 1 + zeroPadBytes;
@@ -597,14 +585,14 @@ public class TLSRecordCipher {
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
-		self.seq += 1;
+		self.sequenceNumber += 1;
 		return buffer.sliceTo(TLS_RECORD_HEADER_BYTES + ctLen);
 	}
 
 	/// Decrypts `record`, header included, in place, and returns the type of its content and the content, which is a part of `record`.
 	/// A record that was changed throws `AuthenticationError`; the next one may still be the one expected here. Allocates nothing.
 	public (u8, MemoryRange<u8>) open(MemoryRange<u8> record) {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
 		i64 innerLen = record.length - TLS_RECORD_HEADER_BYTES - TLS_AEAD_TAG_BYTES;
@@ -614,7 +602,7 @@ public class TLSRecordCipher {
 		if (innerLen > TLS_MAX_INNER_PLAINTEXT_BYTES) {
 			throw TLSError("TLS ciphertext record exceeds 16640 bytes", TLSAlertDescription.RecordOverflow);
 		}
-		if (self.seq >= TLS_MAX_RECORD_SEQ) {
+		if (self.sequenceNumber >= TLS_MAX_RECORD_SEQ) {
 			throw TLSError("TLS receive sequence number overflow", TLSAlertDescription.InternalError);
 		}
 		MemoryRange<u8> header = record.sliceTo(TLS_RECORD_HEADER_BYTES);
@@ -630,7 +618,7 @@ public class TLSRecordCipher {
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
-		self.seq += 1;
+		self.sequenceNumber += 1;
 		// The content's type is the last byte that isn't padding.
 		i64 end = innerLen - 1;
 		while (end >= 0 && sealed[end] == 0) {

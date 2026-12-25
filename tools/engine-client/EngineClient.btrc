@@ -1,0 +1,69 @@
+//! EngineClient: starts the compiler's engine and asks it. A question and its answer are a JSON object on a line each.
+
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Net.RPCReader;
+import Library.System.{Env, Process};
+
+/// Why the engine has no answer, in its own words.
+public class EngineError extends Error {
+	public EngineError(string message) {
+		super(message);
+	}
+}
+
+/// The engine, which runs as a child of this program until `close`.
+///
+/// `BTRC_ENGINE` has the command that starts it, up to its word `queries`, as a list in JSON. `btrc-build` sets that for a program of
+/// `tools/` that it starts. Without it the command is the `btrc-build` of the `PATH`.
+public class EngineClient {
+	/// A program that doesn't wait for one answer before the next question uses this and `send`, and reads the answers on another
+	/// thread. It can't use `ask` then.
+	public const ChildProcess child;
+	private RPCReader? answers = null;
+	private i64 lastId = 0;
+
+	/// `package` is the folder of the package that an editor's questions are about. The others need none.
+	public EngineClient(string? package = null) {
+		Vector<string> command = [];
+		for word in JSON.read(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]")).items {
+			command.push(word.text);
+		}
+		command.push("queries");
+		if (package != null) {
+			command.push(package);
+		}
+		self.child = Process.spawn(command[0], command.slice(1, command.length), pipes = true);
+	}
+
+	/// Sends a question without waiting. Returns its `id`, which the answer has too.
+	public i64 send(string query, Map<string, JSONValue> parameters) {
+		self.lastId += 1;
+		string message = JSON.stringify(JSONValue.Object({"id": JSONValue.Int(self.lastId), "query": JSONValue.Text(query), "params": JSONValue.Object(parameters)}));
+		self.child.input.writeText(f"{message}\n");
+		return self.lastId;
+	}
+
+	/// Sends a question and waits for its answer. Throws an `EngineError` when the engine has none.
+	public JSONNode ask(string query, Map<string, JSONValue>? parameters = null) {
+		i64 id = self.send(query, parameters || Map<string, JSONValue>());
+		RPCReader answers = self.answers || RPCReader(self.child.output);
+		self.answers = answers;
+		string? line = answers.next();
+		if (line == null) {
+			throw EngineError(f"the engine ended before it answered '{query}'");
+		}
+		JSONNode answer = JSON.read(line);
+		if (answer["error"].exists) {
+			throw EngineError(answer["error"].text);
+		}
+		if (answer["id"].integer != id) {
+			throw EngineError(f"the engine answered question {answer["id"].integer} instead of {id}");
+		}
+		return answer["result"];
+	}
+
+	/// Ends the engine.
+	@closes @noThrow public void close() {
+		self.child.close();
+	}
+}

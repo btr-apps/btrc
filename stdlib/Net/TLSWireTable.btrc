@@ -28,9 +28,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 	switch (suite) {
 		case TLSCipherSuite.Aes128GcmSha256:
 			return 16;
-		case TLSCipherSuite.Aes256GcmSha384:
-			return 32;
-		case TLSCipherSuite.ChaCha20Poly1305Sha256:
+		case TLSCipherSuite.Aes256GcmSha384, TLSCipherSuite.ChaCha20Poly1305Sha256:
 			return 32;
 	}
 }
@@ -38,12 +36,10 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 /// How long the suite's hash is, and with it each secret.
 @inline @realtime @range(min = 1) i64 tlsCipherHashBytes(TLSCipherSuite suite) {
 	switch (suite) {
-		case TLSCipherSuite.Aes128GcmSha256:
+		case TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.ChaCha20Poly1305Sha256:
 			return 32;
 		case TLSCipherSuite.Aes256GcmSha384:
 			return 48;
-		case TLSCipherSuite.ChaCha20Poly1305Sha256:
-			return 32;
 	}
 }
 

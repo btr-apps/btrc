@@ -1,0 +1,30 @@
+//! Bundle: what a build has made, in a folder of its own that can be given to others.
+
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Crypto.SHA256;
+import Library.System.{Directory, File, Path};
+
+/// Copies what the build `built` made into the folder `out`, and writes `bundle.json` there, which names each file with its size and
+/// its SHA-256.
+public void writeBundle(JSONNode built, string package, string profile, string out) {
+	Vector<string> sources = [];
+	if (!built["executable"].isNull) {
+		sources.push(built["executable"].text);
+	}
+	for each in built["outputs"].items {
+		sources.push(each.text);
+	}
+	Directory.createAll(out);
+	Vector<JSONValue> files = [];
+	for source in sources {
+		string name = Path.fileName(source);
+		File.copy(source, Path.join(out, name));
+		MemoryRange<u8> data = File.readBytes(source);
+		files.push(JSONValue.Object({"name": JSONValue.Text(name), "sha256": JSONValue.Text(SHA256.hashHex(data)), "bytes": JSONValue.Int(data.length)}));
+	}
+	string target = built["target"].text;
+	JSONValue bundle = JSONValue.Object({
+		"package": JSONValue.Text(Path.fileName(File.realPath(package))), "target": JSONValue.Text(target.isEmpty ? "default" : target), "profile": JSONValue.Text(profile), "outputs": JSONValue.Array(files),
+	});
+	File.writeText(Path.join(out, "bundle.json"), f"{JSON.stringify(bundle, sortKeys = true, indent = 2, escapeNonASCII = true)}\n");
+}

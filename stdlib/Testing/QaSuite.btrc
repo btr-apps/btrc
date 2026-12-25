@@ -382,21 +382,18 @@ public class QaSuite {
 	}
 
 	private Vector<QaEdge> reconstructPath(string startState, string targetState, Map<string, QaEdge> prevEdge) {
-		Vector<QaEdge> rev = Vector<QaEdge>();
+		Vector<QaEdge> path = Vector<QaEdge>();
 		string cur = targetState;
 		while (cur != startState) {
-			QaEdge? e = prevEdge[cur];
-			if (e == null) {
+			QaEdge? edge = prevEdge[cur];
+			if (edge == null) {
 				break;
 			}
-			rev.push(e);
-			cur = e.fromState;
+			path.push(edge);
+			cur = edge.fromState;
 		}
-		Vector<QaEdge> forward = Vector<QaEdge>(rev.length);
-		for (i64 i = rev.length - 1; i >= 0; i -= 1) {
-			forward.push(rev[i]);
-		}
-		return forward;
+		path.reverse();
+		return path;
 	}
 
 	/// Computes the BFS shortest path of edges from `fromState` to `toState`, or `null` if unreachable.
