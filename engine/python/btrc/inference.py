@@ -20,7 +20,7 @@ from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, SymbolTable, Types, UserType, Word
-from .type_names import TypeCode, both_ways
+from .type_names import TypeCode, both_ways, unknown
 from .type_text import given
 
 
@@ -449,10 +449,8 @@ class Inference(TypeCode):
                     where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
                     + both_ways(self.language, value))
         if core.pending is None and len(core.generics) > len(core.feature.generics):
-            for name in core.generics:  # a type parameter of the function it calls that nothing gives a type
-                if name not in core.types and name not in core.feature.generics:
-                    raise CheckError(core.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is: write "
-                                                         f"it out in the call")
+            if any(name not in core.types and name not in core.feature.generics for name in core.generics):
+                raise unknown(core)
 
     def supercategory(self, categories: list[str]) -> str | None:
         """The narrowest category containing all of `categories`, if those categories are pairwise disjoint."""

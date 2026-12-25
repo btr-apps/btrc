@@ -8,7 +8,7 @@ left out.
 
 from collections.abc import Callable, Iterable
 
-from . import effects, jobs, symbol_table
+from . import effects, jobs, restrictions, symbol_table
 from .flow_analysis import every, operands
 from .lexer import END, NAME, SYMBOL, LexError, Tokens, lex, location
 from .loader import ONE, TYPE, VALUE, split
@@ -267,7 +267,7 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
                         ("global", owner.module, owner.word, val.text))
             elif param.takes == "Annotation" and (known := checker.table.annotations.get(f":{val.text}")):
                 module, _, word = known[0].rpartition(".")
-                sig = f"@{word}" + (f" forbids {', '.join(map(effects.plain, known[1]))}" if known[1] else "")
+                sig = f"@{word}" + (f" forbids {', '.join(map(restrictions.plain, known[1]))}" if known[1] else "")
                 add(effects.origin(val), sig, f"@{word}", sig, ("global", module, f"@{word}", ""))
             elif param.takes in ("Type", "TypeName") and isinstance(val, symbol_table.Word):
                 name = node.types.get(param.of, val.text) if param.of else val.text
