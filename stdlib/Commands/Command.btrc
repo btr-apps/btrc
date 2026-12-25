@@ -82,12 +82,13 @@ public struct CommandParameter {
 ///
 /// ```btrc
 /// import Library.Commands.Command;
+/// import Library.Core.Data.JSON;
 ///
 /// void main() {
-/// 	Command rename = Command("layer.rename", "Rename Layer", shortcut = "Primary+R", menu = "Layer", parameters = [
-/// 		CommandParameter("name", description = "The new name")
+/// 	Command add = Command("layer.add", "Add Layer", shortcut = "Primary+L", menu = "Layer", parameters = [
+/// 		CommandParameter("name", description = "What it's called", fallback = JSONValue.Text("Layer"))
 /// 	]);
-/// 	Console.print(rename.label); // => Rename Layer
+/// 	Console.print(add.label); // => Add Layer
 /// }
 /// ```
 public class Command {
@@ -100,13 +101,15 @@ public class Command {
 	public const string shortcut;
 	/// The menu it's in: `"File"`, or `"File/Export"` for a menu in a menu. Empty when it's in none.
 	public const string menu;
+	/// The commands of one section stand together in their menu, and a line separates two sections.
+	public const string section;
 	public const Vector<CommandParameter> parameters;
 	/// Whether it does something that can't be undone. The steps before it can't be undone either, once it has run.
 	public const bool destructive;
 	/// Whether somebody has to agree each time before it runs.
 	public const bool needsConfirmation;
 
-	public Command(string name, string label = "", string description = "", string shortcut = "", string menu = "", Vector<CommandParameter>? parameters = null, bool destructive = false, bool needsConfirmation = false) {
+	public Command(string name, string label = "", string description = "", string shortcut = "", string menu = "", Vector<CommandParameter>? parameters = null, bool destructive = false, bool needsConfirmation = false, string section = "") {
 		if (name.isEmpty || name.trim() != name || name.startsWith("-")) {
 			throw InvalidArgumentError(f"'{name}' can't be the name of a command");
 		}
@@ -115,6 +118,7 @@ public class Command {
 		self.description = description;
 		self.shortcut = shortcut;
 		self.menu = menu;
+		self.section = section;
 		self.parameters = parameters || Vector<CommandParameter>();
 		self.destructive = destructive;
 		self.needsConfirmation = needsConfirmation;

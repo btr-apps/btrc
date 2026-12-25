@@ -61,7 +61,7 @@ void main() {
 	}
 	engine.eval("let ring = [outer]; push(ring, ring); outer = null; ring = null;");
 	engine.eval("for (let i = 0; i < 3000; i += 1) { let r = [i]; r[0] = r; }");
-	Console.print(f"{seen.isAlive}");
+	Console.print(f"{seen.value != null}");
 
 	// After close(), and after the engine is gone.
 	Vector<ScriptValue> late = engine.eval("range(50)").asList();
@@ -79,7 +79,7 @@ void main() {
 	Console.print(f"{late.length} {late[20].asList() === late}");
 	WeakRef<Vector<ScriptValue>> last = WeakRef<Vector<ScriptValue>>(late);
 	late = [];
-	Console.print(last.isAlive);
+	Console.print(last.value != null);
 }
 """)
         self.assertEqual(lines, ["true 0 true", "false", "51 more", "0", "22 true", "false"])
@@ -150,7 +150,7 @@ void main() {
 	seen = WeakRef<Map<string, ScriptValue>>(map);
 	map = {};
 	kept = ScriptValue.ofNull();
-	Console.print(seen.isAlive);
+	Console.print(seen.value != null);
 }
 """)
         self.assertEqual(lines, ["[b, a, a, a]", "changed1", "changed", "0 0", "b", "false"])
