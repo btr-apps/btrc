@@ -833,6 +833,7 @@ void main() {
 		runRules(dev, other, softwareKernels());
 		runCalls(dev, other, softwareKernels());
 		runValues(dev, other, softwareKernels());
+		runCompute(dev);
 		strideOfNothing(Canvas(dev), softwareKernels());
 		startNumbers(Canvas(dev), software("numbered", GPUShaderStage.Vertex), software("shaded", GPUShaderStage.Pixel));
 	} finally { other.close(); } } finally { dev.close(); }
