@@ -465,7 +465,7 @@ def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> Non
         if part[0] != LITERAL or not (part[1] == "." or part[1][0].isalpha()):
             break
         leading.append(part[1])
-    feature.label = "".join(leading) or (literals[0] if literals else feature.name)
+    feature.label = " ".join(leading).replace(" . ", ".") or (literals[0] if literals else feature.name)
 
 
 def repeat_group(inner: list[tuple], separator: str | None, where: str) -> tuple:

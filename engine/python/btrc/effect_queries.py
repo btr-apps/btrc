@@ -7,6 +7,8 @@
     keeps(asked)                 whether some fields keep what they have while some calls run
 """
 
+import re
+
 from . import effect_graph
 from .scheduler import Job
 from .store import key
@@ -57,7 +59,7 @@ class EffectQueries:
             line = self.places(own, parsed)(label, n, token)[0]
             if user := users.get((module, label, n, *types)):
                 (module, inside, number), wanted = user
-                path, name, label, types = table["names"][module], inside.partition("'")[0], wanted[1], wanted[3:]
+                path, name, label, types = table["names"][module], re.split("['@$]", inside)[0], wanted[1], wanted[3:]
                 [calls] = yield [("calls of", path, name, number)]
                 place = [name, number, next((row[4] for part, row in calls if part == inside and (
                     effect_graph.plainly(row, 1) == wanted)), 0)]

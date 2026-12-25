@@ -9,7 +9,7 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
-from . import groups, layout, releases, replaced, sharing
+from . import groups, layout, read_only, releases, replaced, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable, within
 from .inference import Core
 from .reader import PLACE
@@ -121,18 +121,20 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         return [callee(each, function, mark="$")]
 
     def risk_of(item: Core, given: Iterable[str]) -> str:
-        """Why a closure could change what other threads use: the type of the first such thing that it takes."""
-        taken = [*releases.taken(item), *given]
+        """Why a closure could change what other threads use: the type of the first such thing that it takes. What gives
+        it a range lets it write to that."""
+        taken = [*releases.taken(item), *(each for each in given if not read_only.writable(types, each))]
         return next((f": the closure has a '{checker.language.spell(each)}', which another thread can change"
                      for each in taken if sharing.shares(checker, each)), "") or (
             ": another thread can get the same error" if any(types[each].reference_counted for each in taken) and any(
                 each.feature.handles for each in every(item)) else "")
 
-    def summary(node, enforced: list[str], tokens: bool, risk: str | None = None) -> dict:
+    def summary(node, enforced: list[str], tokens: bool, risk: str | None = None, gets: Iterable[Local] = ()) -> dict:
         """What some code does by itself, with each fact's first token, or 0 for all without `tokens`.
         `risk` says what a closure takes that other threads could change, and is "" if there is
         nothing: then it can change only objects that it made, and call only the closures that it made.
-        So can a node that groups.py finds nothing of the kind for, and each row of `calls` says that."""
+        So can a node that groups.py finds nothing of the kind for, and each row of `calls` says that. `gets` are the
+        parameters of a closure: what calls it lets it write to the ranges among them."""
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
         vcalls: list[list] = []
@@ -141,12 +143,18 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         new = sharing.alone(checker, declaration) if node is declaration else None
         limited = risk != "" and set(box_effs) & set(enforced)
         known = limited or checker.has_exclusive or checker.has_statics or own.get("constructor") or any(
-            item.type and types[item.type].reference_counted for item in every(node))  # it can have made an object
+            item.type and types[item.type].reference_counted or sharing.filled(types, item)
+            for item in every(node))  # it can have made an object, or write to memory
         reach = groups.Groups(checker, cache(lambda name: sharing.shares(checker, name) or types[name].native),
                               cache(lambda name: sharing.shares(checker, name, inside=False)),
                               gives=node is declaration and own["exclusive"] == "result" and not checker.table.native,
-                              alone=alone if node is declaration else (), suppose=suppose)
+                              alone=alone if node is declaration else [each for each in gets if read_only.writable(
+                                  types, each.type)], suppose=suppose)
         if known:
+            shared = sharing.vouches(checker.language, own) if node is declaration else set(box_effs) <= set(enforced)
+            if shared:
+                params = set(given(inner)) - set(alone) if node is declaration else gets
+                reach.borrowed = {p for p in params if read_only.writable(types, read_only.stored(types, p.type))}
             reach.check(node)
             statics.update(reach.changed)
             when.extend([[[*each, STATIC]], origin(word), "E0136", text]
@@ -154,6 +162,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             if node is declaration:
                 outer.append(reach)
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
+        turns: set[tuple] = set()  # those of methods for one thread at a time
 
         def at(item: Core) -> str | None:
             """Why other threads could change what a node has: None if only a caller knows, "" if none can."""
@@ -174,9 +183,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             checker.reached.setdefault(item, set()).add((*key[:3], *key[4:]))
             statics.update((*each, (*key[:4], 0, *key[4:])) for each in reach.statics.get(on, ()))
             beside(item, key)
-            if (why := danger(on) or used or limited and last) and (
-                    on in reach.busy or not sharing.one_at_a_time(checker.language, releases.called(on))):
-                waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
+            if why := danger(on) or used or limited and last:
+                alone = on not in reach.busy and sharing.one_at_a_time(checker.language, releases.called(on))
+                (turns if alone else waiting.setdefault(why, set())).add((*key[:4], origin(item.word), *key[4:]))
 
         def beside(item: Core, key: tuple) -> None:
             """Notes what a node reaches while a thread runs: that must not change what a static field leads to."""
@@ -250,8 +259,12 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             if feat.callable == "statements" and item.closure is not None:
                 record(cell_effs if item.closure["captures"] else (), item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
-                taken = risk_of(item, (each.type for each in item.closure["param_locals"])) if lam_forbids else None
-                made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids) or checker.table.tokens, taken)
+                gets = item.closure["param_locals"]
+                made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids) or checker.table.tokens,
+                               risk_of(item, (each.type for each in gets)) if lam_forbids else None, gets)
+                if lam_forbids and at(item) != "":  # what the thread changes, this code changes for its caller
+                    direct.update((each, origin(item.word)) for each, _ in made.get("direct", ()) if each == WRITE)
+                    calls.update(((*row[:4], *row[5:]), origin(item.word)) for row in made.pop("turns", ()))
                 for each in item.closure["captures"] if set(box_effs) & set(lam_forbids) else ():
                     if each.boxed or (checker.language.closure_category in types[each.type].categories
                                       and not types[each.type].forbids.issuperset(box_effs)):
@@ -306,7 +319,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             if sharing.uncovers(item, partial(sharing.shares, checker)):
                 record(box_effs, item.word, feat.label, is_caught, (
                     "what this cast finds can be changed by other threads, so give the closure a "
-                    f"'{checker.language.spell(groups.present(checker.language, item.type))}'"))
+                    f"'{checker.language.spell(checker.language.present(item.type))}'"))
             assigned.update({""} if (found := replaced.sets(checker, item)) is None else found)
             if (named := layout.static_field(types, item)) and named.made:
                 key = target(named.owner.module, f"{named.owner.word}.{named.name}", 0, (), is_caught + OWN)
@@ -324,6 +337,15 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 statics.update(reach.statics.get(item, ()))
                 if why := danger(item):
                     raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here{why}")
+            shared, used, unsaid = reach.filled.get(item, ("", "", ""))
+            if unsaid and risk != "":
+                direct.setdefault(WRITE, origin(item.word))
+                statics.update(reach.statics.get(item, ()))
+            both = {*releases.flat(own["types"])}.intersection(each.type for each in sharing.filled(types, item))
+            if used or limited and shared and both and feat.callable == "apply":
+                raise CheckError(item.word, "E0136", f"a write to a range isn't allowed here{used}" if used else (
+                    f"this closure can write to the '{checker.language.spell(min(both))}' that it gets, and other "
+                    f"threads can have that too: give it one that is 'const'"))
             gives = [VALUE] if feat.callable == "apply" else []  # the functions that this gives something
             if gives:
                 value = releases.applied(item)
@@ -378,7 +400,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         return {k: v for k, v in (
             ("direct", sorted([e, t * tokens] for e, t in direct.items())),
             ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls), ("runs", runs),
-            ("sets", [""] if "" in assigned else sorted(assigned))) if v}
+            ("sets", [""] if "" in assigned else sorted(assigned)),
+            ("turns", sorted(turns) if node is not declaration else ())) if v}
 
     def rows(calls: dict[tuple, int]) -> list[list]:
         return sorted(([*key[:4], token, *key[4:]] for key, token in calls.items()), key=lambda row: (len(row), row))

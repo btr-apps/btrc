@@ -43,6 +43,24 @@ struct UploadWait {
 	public const i64 ticket;
 }
 
+/// The views of the upload buffer never change. A job keeps them alive without keeping the pool or its device.
+class UploadViews {
+	private const Vector<MemoryRange<u8>> parts;
+
+	UploadViews(MemoryRange<u8> bytes, i64 count, i64 partBytes) {
+		Vector<MemoryRange<u8>> parts = Vector<MemoryRange<u8>>(count);
+		for (i64 slot = 0; slot < count; slot += 1) {
+			parts.push(bytes.subrange(slot * partBytes, partBytes));
+		}
+		self.parts = parts;
+	}
+
+	/// Only the thread that has this slot may write to it.
+	@inline @send MemoryRange<u8> at(i64 slot) {
+		return self.parts[slot];
+	}
+}
+
 /// Parts of mapped upload memory. Only the thread that draws calls this, and gives the bytes of a part to another one.
 ///
 /// A part that was taken is written by one thread. It ends in one of two ways: a copy out of it is recorded, after which
@@ -55,7 +73,7 @@ class UploadPool extends TransientMemory {
 	const GPUQueue queue;
 	// What a thread writes into: the buffer's own memory, or if the device can't map it, memory of the CPU that is copied
 	// to the buffer when a part is recorded. It is null once the pool is closed.
-	MemoryRange<u8>? bytes = null;
+	private UploadViews? mappedParts = null;
 	bool isMapped = false;
 	Vector<UploadPartRecord> parts;
 	i64? firstFree = 0;
@@ -82,7 +100,7 @@ class UploadPool extends TransientMemory {
 		self.memory = device.createBuffer(count * size, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload pool");
 		MemoryRange<u8>? mapped = self.memory.ownerBackend.mappedBytes(self.memory.id);
 		self.isMapped = mapped != null;
-		self.bytes = mapped || MemoryRange.allocate<u8>(count * size);
+		self.mappedParts = UploadViews(mapped || MemoryRange.allocate<u8>(count * size), count, size);
 	}
 
 	/// Takes a part to write into, or returns null if all are in use: try again in a later frame.
@@ -110,18 +128,24 @@ class UploadPool extends TransientMemory {
 		return self.parts[part.slot].use == part.use && self.parts[part.slot].state == UploadPartState.Writable;
 	}
 
+	/// A worker can finish writing after the pool closes. Take the views before giving it the job.
+	UploadViews views { get {
+		UploadViews? parts = self.mappedParts;
+		if (parts == null) {
+			throw StateError("the UploadPool is closed");
+		}
+		return parts;
+	} }
+
 	/// The memory of a part that was taken, for one thread to write until the part is recorded or given back. It stays for as
 	/// long as that thread has the range, also if the pool or the device closes. The CPU reads this memory very slowly on
 	/// some devices, so make the data elsewhere if it needs what it wrote before.
 	MemoryRange<u8> bytesOf(UploadPart part) {
-		MemoryRange<u8>? all = self.bytes;
-		if (all == null) {
-			throw StateError("the UploadPool is closed");
-		}
+		UploadViews views = self.views;
 		if (!self.isWritable(part)) {
 			throw StateError("this part of the UploadPool was recorded or given back, and is somebody else's now");
 		}
-		return all.subrange(part.slot * self.partBytes, self.partBytes);
+		return views.at(part.slot);
 	}
 
 	/// Records in `enc` that the GPU copies the picture in a part, whose rows are `rowPitch` bytes apart, to one mip level
@@ -178,7 +202,7 @@ class UploadPool extends TransientMemory {
 	@closes @noThrow void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
-			self.bytes = null;
+			self.mappedParts = null;
 			self.memory.close();
 		}
 	}
