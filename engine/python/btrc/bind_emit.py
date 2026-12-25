@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 from . import bind_load, bind_memory as bmem, bind_report as brep
 from .bind_const import check_c_sym, emit_const
 from .bind_report import check_lit as _check_lit
@@ -383,7 +381,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))
     hdrs += [surf.part("module", "declared").format(text=_check_lit(each, "declaration")) for each in unit.declared
              if '"' not in each or not each.startswith("#")]  # a constant text is in the module itself
-    blocks, emitted_hlp, emitted_raw, preludes = [], set(), set(), set()
+    blocks, emitted_hlp, preludes = [], set(), set()
     raw_void = surf.part("module", "rawVoid")
     given = {name.strip(): rule for rule in conv.rules_of("runtime_prelude") for name in rule["symbols"].split(",")}
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
@@ -397,10 +395,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                 if rule and rule["role"] not in preludes:
                     preludes.add(rule["role"])
                     hdrs.append(surf.part("module", rule["role"]))
-    for fn in mod.functions:
-        if fn.safe_name not in emitted_raw:
-            emitted_raw.add(fn.safe_name)
-            blocks.append(emit_extern(surf, conv, fn, unit))
+    blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
     blocks.extend(bmem.emit_handle_class(surf, h, brep.hlp_name, float_types)
                   for h in sorted(mod.handles.values(), key=lambda x: x.name) if h.name not in skip_handles)

@@ -11,8 +11,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .bind_report import (C_ABI_RE, STATUS, BindingError, MissingHeader, OtherLanguage,  # noqa: F401
-                          collect_link_flags, finalize_report)
+from .bind_report import C_ABI_RE, STATUS, BindingError, MissingHeader, finalize_report  # noqa: F401
 from .reader import Annotation, Bare, Declaration, LanguageError, read
 
 

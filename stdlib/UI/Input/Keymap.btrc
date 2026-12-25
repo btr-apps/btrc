@@ -194,13 +194,8 @@ public struct KeyChord {
 }
 
 struct KeyBinding {
-	KeyChord chord;
-	string commandName;
-
-	KeyBinding(KeyChord chord, string commandName) {
-		self.chord = chord;
-		self.commandName = commandName;
-	}
+	const KeyChord chord;
+	const string commandName;
 }
 
 /// Action kind returned when resolving a keyboard chord against `Keymap`.

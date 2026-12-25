@@ -30,15 +30,6 @@ public const i64 DRIVER_MAX_DRAG_STEPS = 128;
 const u8 ASCII_CONTROL_LIMIT = 0x20;
 const u8 ASCII_DEL = 0x7F;
 
-/// Whether `path` itself is a symbolic link, and `false` when nothing is there.
-bool isLink(string path) {
-	try {
-		return File.linkInfo(path).isSymlink;
-	} catch (IError nothingThere) {
-		return false;
-	}
-}
-
 /// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
 public void validateDriverOutputPath(string path) {
 	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path, PathStyle.Windows)) {
@@ -86,11 +77,11 @@ public void validateDriverOutputPath(string path) {
 		if ((prefix.length == 2 && ASCII.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
 			continue;
 		}
-		if (isLink(prefix)) {
+		if (File.isLink(prefix)) {
 			throw InvalidArgumentError("output path must not traverse a symbolic link");
 		}
 	}
-	if (isLink(path)) {
+	if (File.isLink(path)) {
 		throw InvalidArgumentError("output path must not target a symbolic link");
 	}
 }

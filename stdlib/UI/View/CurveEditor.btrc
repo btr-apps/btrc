@@ -1,0 +1,117 @@
+//! CurveEditor: a curve that a person changes by its points, such as the tones of a photo.
+
+import Library.Core.Math.Curve;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Input.Drag;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.Canvas;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// How far from its middle a point can be taken, so each has 24 by 24 points for a finger. The curve keeps half of that from the
+/// edges of the view, so a point at an end can be seen whole.
+const f64 GRAB_RADIUS = 12.0;
+
+/// How large a point is drawn, how wide the line is, and how much of the width one straight piece of it has.
+const f64 POINT_RADIUS = 4.0;
+const f64 LINE_WIDTH = 2.0;
+const f64 PIECE_WIDTH = 2.0;
+
+/// How many squares lie behind the curve, in each direction.
+const i64 SQUARES = 4;
+
+/// How close two points can come, as a part of the width.
+const f64 LEAST_GAP = 0.002;
+
+/// The part of a view with the frame `bounds` in which its curve lies.
+Rect plotIn(Rect bounds) {
+	return bounds.insetBy(Insets.uniform(GRAB_RADIUS / 2.0));
+}
+
+/// Where the curve has `y` at `x`, in `plot`.
+Point placeOf(Rect plot, f64 x, f64 y) {
+	return Point(plot.x + x * plot.width, plot.bottom - y * plot.height);
+}
+
+void paintCurve(Canvas canvas, Curve curve) {
+	Rect plot = plotIn(canvas.bounds);
+	for (i64 i = 0; i <= SQUARES; i += 1) {
+		f64 share = f64(i) / f64(SQUARES);
+		canvas.line(placeOf(plot, share, 0.0), placeOf(plot, share, 1.0), Ink.Border);
+		canvas.line(placeOf(plot, 0.0, share), placeOf(plot, 1.0, share), Ink.Border);
+	}
+	i64 pieces = Math.max(1, i64(plot.width / PIECE_WIDTH));
+	Point last = placeOf(plot, 0.0, Math.clamp(curve.at(0.0), 0.0, 1.0));
+	for (i64 i = 1; i <= pieces; i += 1) {
+		f64 x = f64(i) / f64(pieces);
+		Point next = placeOf(plot, x, Math.clamp(curve.at(x), 0.0, 1.0));
+		canvas.line(last, next, Ink.Accent, LINE_WIDTH);
+		last = next;
+	}
+	for point in curve.points {
+		Point middle = placeOf(plot, point.x, point.y);
+		canvas.fill(Rect(middle.x - POINT_RADIUS, middle.y - POINT_RADIUS, POINT_RADIUS * 2.0, POINT_RADIUS * 2.0), Ink.Accent, POINT_RADIUS);
+	}
+}
+
+/// `curve` after a drag in `plot` from `start` to `at`. The drag takes the point that it began on, or else makes one there. The
+/// first and the last point keep their `x`, and any other stays between its neighbors. One that is dragged out of the view goes.
+Curve curveAfter(Curve curve, Rect plot, Point start, Point at) {
+	Vector<CurvePoint> points = curve.points;
+	i64 held = -1;
+	f64 nearest = GRAB_RADIUS;
+	i64 before = 0;
+	for (i64 i = 0; i < points.length; i += 1) {
+		Point middle = placeOf(plot, points[i].x, points[i].y);
+		f64 distance = Math.hypot(middle.x - start.x, middle.y - start.y);
+		if (distance <= nearest) {
+			held = i;
+			nearest = distance;
+		}
+		before += middle.x < start.x ? 1 : 0;
+	}
+	if (held < 0) {
+		held = before;
+		points.insert(held, CurvePoint(Math.clamp((start.x - plot.x) / plot.width, 0.0, 1.0), 0.0, points[Math.max(0, before - 1)].shape));
+	}
+	bool isEnd = held == 0 || held == points.length - 1;
+	if (!isEnd && !plot.insetBy(Insets.uniform(-2.0 * GRAB_RADIUS)).contains(at)) {
+		points.removeAt(held);
+		return Curve.of(points);
+	}
+	f64 x = points[held].x;
+	if (!isEnd) {
+		f64 low = points[held - 1].x + LEAST_GAP;
+		f64 high = points[held + 1].x - LEAST_GAP;
+		x = low <= high ? Math.clamp((at.x - plot.x) / plot.width, low, high) : (low + high) / 2.0;
+	}
+	points[held] = CurvePoint(x, Math.clamp((plot.bottom - at.y) / plot.height, 0.0, 1.0), points[held].shape);
+	return Curve.of(points);
+}
+
+/// A view of the part of `value` from (0, 0) to (1, 1), which a person can change.
+View curveEditorView(IValue<Curve> value) {
+	Curve first = value.peek();
+	Curve before = first;
+	bool isDragged = false;
+	return UI.canvas((canvas) => {
+		paintCurve(canvas, value.value);
+	}).with((host, node) => {
+		host.onDragged(node, (_node, drag) => {
+			ControlHost? live = @weak(host);
+			Rect? frame = live != null ? live.layout.frame.rectOf(live.tree, node) : null;
+			if (frame == null) {
+				return;
+			}
+			before = isDragged ? before : value.peek();
+			isDragged = drag.phase == DragPhase.Move;
+			Curve now = drag.phase == DragPhase.Cancel ? before : curveAfter(before, plotIn(frame), drag.start, drag.at);
+			UI.edit<Curve>(value, now, drag.phase);
+		});
+		host.onDoubleClick(node, (_node) => {
+			UI.edit<Curve>(value, first, DragPhase.End);
+		});
+	});
+}
