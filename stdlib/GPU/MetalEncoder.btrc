@@ -138,10 +138,10 @@ class MetalEncoder {
 				self.indexOffset = offset;
 				self.index32 = index32;
 			case GpuCommand.SetViewport(x, y, width, height, near, far):
-				MTLRenderCommandEncoder_setViewport(self.encoder(), MtlViewport(f64(x), f64(y), f64(width), f64(height), f64(near), f64(far)));
+				MTLRenderCommandEncoder_setViewport(self.encoder(), MTLViewport(f64(x), f64(y), f64(width), f64(height), f64(near), f64(far)));
 			case GpuCommand.SetScissor(x, y, width, height):
 				PassClip clip = PassClip(x, y, width, height, self.passWidth, self.passHeight);
-				MTLRenderCommandEncoder_setScissorRect(self.encoder(), MtlScissorRect(u64(clip.x), u64(clip.y), u64(clip.width), u64(clip.height)));
+				MTLRenderCommandEncoder_setScissorRect(self.encoder(), MTLScissorRect(u64(clip.x), u64(clip.y), u64(clip.width), u64(clip.height)));
 			case GpuCommand.SetBlendColor(color):
 				MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(self.encoder(), color.x, color.y, color.z, color.w);
 			case GpuCommand.SetStencilReference(front, back):
@@ -306,7 +306,7 @@ class MetalEncoder {
 		if (self.first.needBinding(pipe.reads)) {
 			self.send(enc, MetalFunctionKind.Kernel, self.first, pipe.reads, cmdBuf);
 		}
-		MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup(enc, MtlSize(u64(x), u64(y), u64(z)), pipe.workgroup);
+		MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup(enc, MTLSize(u64(x), u64(y), u64(z)), pipe.workgroup);
 		self.counts.dispatches += 1;
 	}
 
