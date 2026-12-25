@@ -169,7 +169,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			d3d.entries.buffers.remove(bufferId);
 			self.resources.removeBuffer(bufferId);
 			if (entry != null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.openRanges());
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.ranges);
 			}
 		} catch (IError ignored) {}
 	}
