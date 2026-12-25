@@ -30,11 +30,9 @@ import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineCheck;
-import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
-import Library.GPU.ShaderModule;
 
 // Drivers count the bytes of a row in 32 bits.
 const i64 MAX_ROW_PITCH = 0xFFFFFFFF;
@@ -44,12 +42,6 @@ struct StateChange {
 	bool isBuffer;
 	i64 slot;
 	GpuResourceState before;
-
-	@inline @noThrow StateChange(bool isBuffer, i64 slot, GpuResourceState before) {
-		self.isBuffer = isBuffer;
-		self.slot = slot;
-		self.before = before;
-	}
 }
 
 /// Checks command buffers against the open resources of one device. It keeps its lists, so a frame allocates nothing.
@@ -61,20 +53,17 @@ class GpuCommandCheck {
 	i32 passWidth = 0;
 	i32 passHeight = 0;
 	i32 passSamples = 1;
-	Vector<GpuFormat> passColors;
+	Vector<GpuFormat> passColors = [];
 	GpuFormat? passDepth = null;
 	i64 passSampleBytes = 0;
 	// What the pass draws into: by texture, mip level and layer.
-	Vector<i64> drawnInto;
-	Vector<StateChange> journal;
+	Vector<i64> drawnInto = [];
+	Vector<StateChange> journal = [];
 
 	GpuCommandCheck(GpuResourceTable table, GpuLimits limits) {
 		self.table = table;
 		self.limits = limits;
 		self.draws = GpuDrawCheck(table, limits);
-		self.passColors = Vector<GpuFormat>();
-		self.drawnInto = Vector<i64>();
-		self.journal = Vector<StateChange>();
 	}
 
 	/// Checks every command of `cmdBuf` and applies its barriers to the tracked states. Throws at the first command
@@ -302,10 +291,8 @@ class GpuCommandCheck {
 	/// Notes that the pass draws into one mip level and layer, which it can do only once.
 	private void drawInto(Handle<GpuTexture> id, i32 mip, i32 layer, string what) {
 		i64 part = (id.slot << 32) | (i64(mip) << 24) | i64(layer);
-		for (i64 i = 0; i < self.drawnInto.length; i += 1) {
-			if (self.drawnInto[i] == part) {
-				throw InvalidArgumentError(f"{what} is attached twice in the same render pass");
-			}
+		if (self.drawnInto.contains(part)) {
+			throw InvalidArgumentError(f"{what} is attached twice in the same render pass");
 		}
 		self.drawnInto.push(part);
 		self.draws.useTexture(id, USED_AS_ATTACHMENT, what);
@@ -329,7 +316,7 @@ class GpuCommandCheck {
 					throw StateError(f"color target {i} of the render pipeline has another format than the render pass");
 				}
 			}
-			if (!sameFormat(facts.depthFormat, self.passDepth)) {
+			if (facts.depthFormat != self.passDepth) {
 				throw StateError("the render pipeline has another depth format than the render pass");
 			}
 		}
@@ -427,13 +414,6 @@ class GpuCommandCheck {
 	}
 }
 
-bool sameFormat(GpuFormat? a, GpuFormat? b) {
-	if (a == null || b == null) {
-		return a == null && b == null;
-	}
-	return a == b;
-}
-
 /// The error's text, with the place of the command in its command buffer, counted from 0.
 string whichCommand(IError err, GpuCommand cmd, i64 at) {
 	return f"{err.message()} (command {at}, {commandName(cmd)})";
@@ -463,12 +443,6 @@ void requireReadable(GpuResourceTable table, Handle<GpuTexture> id, i32 mipLevel
 	GpuTextureFacts facts = table.textures[slot];
 	if (facts.sampleCount != 1) {
 		throw InvalidArgumentError("a texture with several samples can't be read: resolve it first");
-	}
-	if (mipLevel < 0) {
-		throw IndexError(i64(mipLevel), i64(facts.mipLevels));
-	}
-	if (layer < 0) {
-		throw IndexError(i64(layer), i64(facts.layersAt(mipLevel)));
 	}
 	requireSubresource(facts, mipLevel, layer);
 }

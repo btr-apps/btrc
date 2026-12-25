@@ -1,6 +1,6 @@
 //! ChainVerifierWindows: asks Windows whether it trusts a certificate chain.
 
-import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Core.Bytes.Hex;
 import Library.Crypto.X509;
 import Library.Crypto.X509OIDs;
 import Library.Net.RawWinCrypt;
@@ -53,8 +53,6 @@ X509VerifyStatus windowsTrustStatus(u32 errors) {
 /// Windows uses only what it has or has fetched before, since going to the network could take longer than a handshake may. So it doesn't find a
 /// root that is newer than its own list (most are in `crypt32.dll`) until it has updated that.
 class WindowsChainVerifier implements ICertificateVerifier {
-	public WindowsChainVerifier() {}
-
 	/// Has the system build a chain from the peer's certificates to a root that it trusts for `usages`. Returns what is wrong with the best
 	/// one it finds, or 0.
 	private static u32 errorsOf(CertStore store, Vector<const MemoryRange<u8>> certChainDER, i64 nowUnixSeconds, Vector<string> usages) {
@@ -85,7 +83,7 @@ class WindowsChainVerifier implements ICertificateVerifier {
 	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		i64 now = nowUnixSeconds || Clock.unixSeconds();
 		X509Certificate leaf = checkedPeerLeaf(certChainDER, serverName, now, requireServerAuth, requireClientAuth);
-		Vector<string> usages = Vector<string>();
+		Vector<string> usages = [];
 		if (requireServerAuth) {
 			usages.push(oidEkuServerAuth());
 		}
@@ -96,11 +94,7 @@ class WindowsChainVerifier implements ICertificateVerifier {
 		try {
 			WinCertStoreGuard others = WinCertStoreGuard(CertOpenStore("Memory", 0, 0, 0, null));
 			try {
-				CertStore? store = others.handle();
-				if (store == null) {
-					throw StateError("the store of the peer's certificates is closed");
-				}
-				errors = WindowsChainVerifier.errorsOf(store, certChainDER, now, usages);
+				errors = WindowsChainVerifier.errorsOf(others.handle(), certChainDER, now, usages);
 			} finally {
 				others.close();
 			}
@@ -108,9 +102,7 @@ class WindowsChainVerifier implements ICertificateVerifier {
 			throw TLSCertificateError(f"can't check the peer's certificate chain: {e.message()}", X509VerifyStatus.UntrustedRoot, TLSAlertDescription.InternalError);
 		}
 		if (errors != 0) {
-			ByteWriter shown = ByteWriter(4);
-			shown.writeU32BE(errors);
-			throw TLSCertificateError(f"Windows doesn't trust the certificate chain (dwErrorStatus 0x{Hex.encode(shown.toMemoryRange())})", windowsTrustStatus(errors));
+			throw TLSCertificateError(f"Windows doesn't trust the certificate chain (dwErrorStatus 0x{Hex.encodeNumber(errors)})", windowsTrustStatus(errors));
 		}
 		return leaf;
 	}

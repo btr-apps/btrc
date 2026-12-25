@@ -75,24 +75,23 @@ public class MCPServer {
 	private JSONValue revision { get => JSONValue.Object({"revision": JSONValue.Int(self.sources[0].revision)}); }
 
 	private JSONValue call(string method, Map<string, JSONValue> parameters) {
-		if (method == "initialize") {
-			string? wanted = JSON.asString(parameters["protocolVersion"]);
-			return JSONValue.Object({
-				"protocolVersion": JSONValue.Text(wanted == "2024-11-05" ? "2024-11-05" : "2025-06-18"),
-				"capabilities": JSONValue.Object({"tools": JSONValue.Object({"listChanged": JSONValue.Bool(false)})}),
-				"serverInfo": JSONValue.Object({"name": JSONValue.Text(self.name), "version": JSONValue.Text(self.version)})
-			});
+		switch (method) {
+			case "initialize":
+				string? wanted = JSON.asString(parameters["protocolVersion"]);
+				return JSONValue.Object({
+					"protocolVersion": JSONValue.Text(wanted == "2024-11-05" ? "2024-11-05" : "2025-06-18"),
+					"capabilities": JSONValue.Object({"tools": JSONValue.Object({"listChanged": JSONValue.Bool(false)})}),
+					"serverInfo": JSONValue.Object({"name": JSONValue.Text(self.name), "version": JSONValue.Text(self.version)})
+				});
+			case "ping":
+				return JSONValue.Object(Map<string, JSONValue>());
+			case "tools/list":
+				return JSONValue.Object({"tools": JSONValue.Array(self.tools()), "_meta": self.revision});
+			case "tools/call":
+				return self.callTool(parameters);
+			default:
+				throw RPCFailure(RPCError.UnknownMethod, f"there is no method '{method}'");
 		}
-		if (method == "ping") {
-			return JSONValue.Object(Map<string, JSONValue>());
-		}
-		if (method == "tools/list") {
-			return JSONValue.Object({"tools": JSONValue.Array(self.tools()), "_meta": self.revision});
-		}
-		if (method == "tools/call") {
-			return self.callTool(parameters);
-		}
-		throw RPCFailure(RPCError.UnknownMethod, f"there is no method '{method}'");
 	}
 
 	/// Every tool with its description, as `tools/list` answers it.

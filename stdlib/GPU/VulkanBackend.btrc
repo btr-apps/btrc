@@ -172,7 +172,6 @@ public class VulkanGpuBackend implements IGpuBackend {
 		i64 firstBytes = both ? pitch * i64(height) : mip.byteSize;
 		VkBufferEntry staging = self.stagingOf(firstBytes + (both ? i64(width) * i64(height) : 0));
 		MemoryRange<u8> copied = MemoryRange.allocate<u8>(staging.byteLength);
-		copied.fill(0);
 		try {
 			// Row padding is not part of the copy, so it reads as zero.
 			staging.write(0, copied, 0, copied.length);
@@ -198,7 +197,6 @@ public class VulkanGpuBackend implements IGpuBackend {
 			return copied;
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
-		out.fill(0);
 		for (i64 y = 0; y < i64(height); y += 1) {
 			for (i64 x = 0; x < i64(width); x += 1) {
 				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, Bytes.readU32LE(copied, y * pitch + x * 4), copied[firstBytes + y * i64(width) + x]);
@@ -261,7 +259,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.requireOpen();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
-		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts, self.limits, self.resources.features);
+		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu, self.layouts, shader, specializationConstants || [], facts, self.limits, self.resources.features);
 		Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
 		self.objects.computePipelines[id] = entry;
 		return id;

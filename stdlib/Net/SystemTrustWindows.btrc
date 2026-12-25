@@ -5,12 +5,11 @@ import Library.Net.ChainVerifierWindows;
 import Library.Net.RawWinCrypt;
 import Library.Net.TLSKeySchedule;
 
-const u32 WIN_CERT_CLOSE_STORE_FLAGS = 0;
 const i32 WIN_ERROR_NO_MORE_FILES = 18;
 /// `CRYPT_E_NOT_FOUND` (`0x80092004`) as the signed code a `PlatformError` carries.
 const i32 WIN_CRYPT_E_NOT_FOUND = -2146885628;
 
-/// Owned `@closes` guard for a Windows CryptoAPI `HCERTSTORE` calling `CertCloseStore(h, 0)`.
+/// Owns a store of certificates. A binding can't close it by itself, because `CertCloseStore` takes a second argument.
 class WinCertStoreGuard {
 	private CertStore? store;
 
@@ -19,52 +18,45 @@ class WinCertStoreGuard {
 	}
 
 	~WinCertStoreGuard() {
-		self.releaseStore();
+		self.release();
 	}
 
-	CertStore? handle() {
-		return self.store;
+	CertStore handle() {
+		CertStore? store = self.store;
+		if (store == null) {
+			throw StateError("the store of certificates is closed");
+		}
+		return store;
 	}
 
-	private @noThrow void releaseStore() {
-		CertStore? h = self.store;
-		if (h != null) {
+	private @noThrow void release() {
+		CertStore? store = self.store;
+		if (store != null) {
 			self.store = null;
 			try {
-				CertCloseStore(h, WIN_CERT_CLOSE_STORE_FLAGS);
+				CertCloseStore(store, 0);
 			} catch (IError ignored) {}
 		}
 	}
 
 	@closes @noThrow void close() {
-		self.releaseStore();
+		self.release();
 	}
 }
 
-WinCertStoreGuard winOpenSystemStore(string storeName) {
-	try {
-		return WinCertStoreGuard(CertOpenSystemStoreW(u64(0), utf8ToWideNullTerminated(storeName)));
-	} catch (PlatformError e) {
-		throw e.at(storeName);
-	}
-}
-
-/// Enumerates all DER-encoded certificates of the Windows CryptoAPI system store `storeName`, throwing when it cannot be read to its end.
+/// The certificates of Windows' store `storeName` as DER. It's an error if the store can't be read to its end.
 Vector<const MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
-	Vector<const MemoryRange<u8>> out = Vector<const MemoryRange<u8>>();
-	WinCertStoreGuard guard = winOpenSystemStore(storeName);
+	Vector<const MemoryRange<u8>> out = [];
+	WinCertStoreGuard guard = WinCertStoreGuard(openSystemStore(storeName));
 	try {
-		CertStore? h = guard.handle();
-		if (h == null) {
-			throw PlatformError("CertEnumCertificatesInStore", path = storeName, kind = ErrorKind.Other, detail = "certificate store is closed");
-		}
+		CertStore h = guard.handle();
 		WinCertContext? cur = null;
 		try {
 			while (true) {
 				WinCertContext? prev = cur;
 				cur = null;
 				cur = CertEnumCertificatesInStore(h, prev);
-				MemoryRange<u8>? der = cur.certEncoded();
+				const MemoryRange<u8>? der = cur.certEncoded();
 				if (der != null && der.length > 0) {
 					out.push(der);
 				}
@@ -81,6 +73,14 @@ Vector<const MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
 		guard.close();
 	}
 	return out;
+}
+
+CertStore openSystemStore(string storeName) {
+	try {
+		return CertOpenSystemStoreW(u64(0), utf8ToWideNullTerminated(storeName));
+	} catch (PlatformError e) {
+		throw e.at(storeName);
+	}
 }
 
 /// DER-encoded trusted root CA certificates of the Windows `ROOT` system store.

@@ -126,11 +126,11 @@ public class UnixStream extends ByteStream {
 		if (maxBytes <= 0) {
 			throw InvalidArgumentError("a UnixStream line needs a positive maxBytes");
 		}
-		i64 length = self.incoming.find("\n");
-		if (length > maxBytes || (length < 0 && self.incoming.length > maxBytes)) {
+		i64? length = self.incoming.find("\n");
+		if ((length || self.incoming.length) > maxBytes) {
 			throw FormatError(f"UnixStream line exceeds {maxBytes} bytes");
 		}
-		if (length < 0) {
+		if (length == null) {
 			return null;
 		}
 		MemoryRange<u8> line = self.incoming.take(length + 1).sliceTo(length);

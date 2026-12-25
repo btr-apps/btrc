@@ -1,7 +1,6 @@
 //! HTTPFraming: what an HTTP/1.1 client sends and reads for one request over `ITransport`, and its configuration.
 
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zlib};
-import Library.Crypto.X509;
 import Library.Crypto.X509Identity;
 import Library.Net.HTTP;
 import Library.Net.HTTPExchange;
@@ -230,17 +229,17 @@ public class HTTPFraming {
 		}
 		MemoryRange<u8> data = resp.body;
 		for (i64 i = codings.length - 1; i >= 0; i -= 1) {
-			string coding = codings[i];
-			if (coding == "gzip" || coding == "x-gzip") {
-				data = Gzip.decompress(data, maxOutputBytes);
-			} else if (coding == "deflate") {
-				try {
-					data = Zlib.decompress(data, maxOutputBytes);
-				} catch (CompressionError ignored) {
-					data = Deflate.decompress(data, maxOutputBytes);
-				}
-			} else if (coding == "br") {
-				data = Brotli.decompress(data, maxOutputBytes);
+			switch (codings[i]) {
+				case "gzip", "x-gzip":
+					data = Gzip.decompress(data, maxOutputBytes);
+				case "deflate":
+					try {
+						data = Zlib.decompress(data, maxOutputBytes);
+					} catch (CompressionError ignored) {
+						data = Deflate.decompress(data, maxOutputBytes);
+					}
+				default:
+					data = Brotli.decompress(data, maxOutputBytes);
 			}
 		}
 		resp.headers.remove("Content-Encoding");

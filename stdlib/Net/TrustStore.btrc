@@ -2,18 +2,15 @@
 
 import Library.Crypto.ASN1;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Errors;
 import Library.Crypto.X509;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
 import Library.Net.SystemTrust;
 import Library.Net.TLSKeySchedule;
-import Library.Net.TLSWireTable;
 import Library.Net.TrustFiles;
 import Library.Core.Time.Clock;
+import Library.System.{Env, File};
 
-/// The largest file of certificates that is read.
-const i64 TRUST_MAX_FILE_BYTES = 33554432;
 /// How many of the certificates left out an error names.
 const i64 TRUST_MAX_REASONS = 4;
 
@@ -44,7 +41,7 @@ public class TrustStore implements ICertificateVerifier {
 	/// a `FormatError` if no certificate in it can.
 	public static TrustStore fromPEMFile(string path) {
 		TrustStore store = TrustStore();
-		store.load(osReadFile(path, TRUST_MAX_FILE_BYTES), path);
+		store.load(readTrustFile(path), path);
 		return store;
 	}
 
@@ -93,34 +90,33 @@ public class TrustStore implements ICertificateVerifier {
 	/// Adds what the file `path` holds, or notes in `skipped` why nothing.
 	private void loadIfReadable(string path) {
 		try {
-			self.load(osReadFile(path, TRUST_MAX_FILE_BYTES), path);
+			self.load(readTrustFile(path), path);
 		} catch (IError e) {
 			self.skipped.push(e.message());
 		}
 	}
 
 	private void loadFolder(string path) {
-		for file in osFilesIn(path) {
+		for file in trustFilesIn(path) {
 			self.loadIfReadable(file);
 		}
 	}
 
-	/// Returns `true` when any explicit trust-store environment override (`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or `SSL_CERT_DIR`) is active.
+	/// The first variable that names certificates to use in place of the system's, with what it names, or null.
+	private static (string, string)? environmentOverride() {
+		for name in ["CURL_CA_BUNDLE", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE", "SSL_CERT_DIR"] {
+			string path = Env.getOr(name, "");
+			// Nix sets the second one of these to say that there is none.
+			if (!path.isEmpty && !(name == "NIX_SSL_CERT_FILE" && path == "/no-cert-file.crt")) {
+				return (name, path);
+			}
+		}
+		return null;
+	}
+
+	/// Whether `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE` or `SSL_CERT_DIR` names certificates to use in place of the system's.
 	public static bool hasEnvOverride() {
-		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
-		if (curlBundle != null && !curlBundle.isEmpty) {
-			return true;
-		}
-		string? sslFile = osEnvGet("SSL_CERT_FILE");
-		if (sslFile != null && !sslFile.isEmpty) {
-			return true;
-		}
-		string? nixFile = osEnvGet("NIX_SSL_CERT_FILE");
-		if (nixFile != null && !nixFile.isEmpty && nixFile != "/no-cert-file.crt") {
-			return true;
-		}
-		string? sslDir = osEnvGet("SSL_CERT_DIR");
-		return sslDir != null && !sslDir.isEmpty;
+		return TrustStore.environmentOverride() != null;
 	}
 
 	/// Returns the native OS certificate verifier when available (`AppleSecTrustVerifier` on macOS/iOS/iPadOS), or `null`.
@@ -129,7 +125,7 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	private static TrustStore loadStrictEnvFile(string envName, string path) {
-		if (!osFileExists(path)) {
+		if (!File.exists(path)) {
 			throw PlatformError("TrustStore.system", path = path, kind = ErrorKind.NotFound, detail = f"explicit {envName} path does not exist");
 		}
 		try {
@@ -141,12 +137,12 @@ public class TrustStore implements ICertificateVerifier {
 
 	private static TrustStore loadStrictEnvDir(string envName, string dirList) {
 		TrustStore store = TrustStore();
-		for rawDir in dirList.split(osPathListSep()) {
+		for rawDir in dirList.split(PlatformInfo.current().listSep) {
 			string folder = rawDir.trim();
 			if (folder.isEmpty) {
 				continue;
 			}
-			if (!osFileExists(folder)) {
+			if (!File.exists(folder)) {
 				throw PlatformError("TrustStore.system", path = folder, kind = ErrorKind.NotFound, detail = f"explicit {envName} directory does not exist");
 			}
 			store.loadFolder(folder);
@@ -167,30 +163,18 @@ public class TrustStore implements ICertificateVerifier {
 	/// A server has to send its intermediate certificates, as RFC 8446, 4.4.2 says: neither this store nor a system's verifier fetches a missing
 	/// one from the network.
 	public static TrustStore system() {
-		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
-		if (curlBundle != null && !curlBundle.isEmpty) {
-			return TrustStore.loadStrictEnvFile("CURL_CA_BUNDLE", curlBundle);
+		(string, string)? named = TrustStore.environmentOverride();
+		if (named == null) {
+			return TrustStore.loadOsStore();
 		}
-		string? sslFile = osEnvGet("SSL_CERT_FILE");
-		if (sslFile != null && !sslFile.isEmpty) {
-			return TrustStore.loadStrictEnvFile("SSL_CERT_FILE", sslFile);
-		}
-		string? nixFile = osEnvGet("NIX_SSL_CERT_FILE");
-		if (nixFile != null && !nixFile.isEmpty && nixFile != "/no-cert-file.crt") {
-			return TrustStore.loadStrictEnvFile("NIX_SSL_CERT_FILE", nixFile);
-		}
-		string? sslDir = osEnvGet("SSL_CERT_DIR");
-		if (sslDir != null && !sslDir.isEmpty) {
-			return TrustStore.loadStrictEnvDir("SSL_CERT_DIR", sslDir);
-		}
-
-		return TrustStore.loadOsStore();
+		var (name, path) = named;
+		return name == "SSL_CERT_DIR" ? TrustStore.loadStrictEnvDir(name, path) : TrustStore.loadStrictEnvFile(name, path);
 	}
 
 	private static TrustStore loadOsStore() {
 		TrustStore store = TrustStore();
-		for path in osCertBundlePaths() {
-			if (store.isEmpty && osFileExists(path)) {
+		for path in trustBundlePaths() {
+			if (store.isEmpty && File.exists(path)) {
 				store.loadIfReadable(path);
 			}
 		}
@@ -202,14 +186,14 @@ public class TrustStore implements ICertificateVerifier {
 				store.skipped.push(f"a root of the system: {e.message()}");
 			}
 		}
-		for path in osCertDirPaths() {
-			if (store.isEmpty && osFileExists(path)) {
+		for path in trustFolderPaths() {
+			if (store.isEmpty && File.exists(path)) {
 				store.loadFolder(path);
 			}
 		}
 		if (store.isEmpty) {
-			Vector<string> places = osCertBundlePaths();
-			places.extend(osCertDirPaths());
+			Vector<string> places = trustBundlePaths();
+			places.extend(trustFolderPaths());
 			string looked = places.isEmpty ? "" : f"; looked in {string.join(places, ", ")}";
 			throw PlatformError("TrustStore.system", kind = ErrorKind.NotFound, detail = f"the system has no certificates that can be used{looked}{TrustStore.reasons(store.skipped)}");
 		}

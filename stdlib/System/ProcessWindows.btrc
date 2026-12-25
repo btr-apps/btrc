@@ -13,6 +13,7 @@ import Library.System.Env;
 import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.Path;
+import Library.System.Process;
 import Library.System.ProcessRun;
 import Library.System.RawWinProc;
 import Library.System.SignalTable;
@@ -27,10 +28,10 @@ const u32 WIN_CHILD_END_MILLIS = 1000;
 const i64 WIN_LONGEST_WAIT = 0x7FFFFFFF;
 
 /// Calls `WaitForSingleObject` and translates `WAIT_FAILED` into `PlatformError`.
-u32 winWaitSingleChecked(WinProcHandle h, u32 timeoutMs, string path = "") {
+u32 winWaitSingleChecked(WinProcHandle h, u32 timeoutMs) {
 	u32 status = WaitForSingleObject(h, timeoutMs);
 	if (status == u32(WAIT_FAILED())) {
-		throw PlatformError("WaitForSingleObject", i32(GetLastError()), path);
+		throw PlatformError("WaitForSingleObject", i32(GetLastError()));
 	}
 	return status;
 }
@@ -55,40 +56,26 @@ class PlatformChildProcess {
 
 	@inline @realtime i32 terminationSignal { get => 0; }
 
-	i32 wait() {
-		if (self.waited) {
-			return self.cachedExit;
+	/// Waits up to `millis` milliseconds. Returns the exit code, or `null` if the child still runs.
+	private i32? waitFor(u32 millis) {
+		WinProcHandle? h = self.waited ? null : self.procHandle?.raw();
+		if (h != null) {
+			if (winWaitSingleChecked(h, millis) == u32(WAIT_TIMEOUT())) {
+				return null;
+			}
+			// It has ended, even if its exit code is 259, which `GetExitCodeProcess` also returns for one that runs.
+			self.cachedExit = i32(GetExitCodeProcess(h));
 		}
-		WinProcHandle? h = self.procHandle?.raw();
-		if (h == null) {
-			self.waited = true;
-			return self.cachedExit;
-		}
-		winWaitSingleChecked(h, u32(INFINITE()));
-		u32 code = GetExitCodeProcess(h);
-		self.cachedExit = i32(code);
 		self.waited = true;
 		return self.cachedExit;
 	}
 
+	i32 wait() {
+		return self.waitFor(u32(INFINITE())) || 0;
+	}
+
 	i32? tryWait() {
-		if (self.waited) {
-			return self.cachedExit;
-		}
-		WinProcHandle? h = self.procHandle?.raw();
-		if (h == null) {
-			self.waited = true;
-			return self.cachedExit;
-		}
-		u32 status = winWaitSingleChecked(h, 0);
-		if (status == u32(WAIT_TIMEOUT())) {
-			return null;
-		}
-		// Process handle is signaled (`WAIT_OBJECT_0`), so it has exited even if exit code equals 259 (`STILL_ACTIVE`).
-		u32 code = GetExitCodeProcess(h);
-		self.cachedExit = i32(code);
-		self.waited = true;
-		return self.cachedExit;
+		return self.waitFor(0);
 	}
 
 	void kill(Signal sig) {
@@ -212,7 +199,7 @@ string? platformFindExecutable(string name) {
 
 /// The full path of the program to start. Given only a name, `CreateProcessW` would look in the current folder first.
 string winProgramPath(string program) {
-	if (program.isEmpty || program.contains("\"") || stringContainsNul(program)) {
+	if (program.isEmpty || program.contains("\"") || program.contains("\0")) {
 		throw InvalidArgumentError("a program's name must not be empty or contain '\"' or NUL bytes");
 	}
 	string? found = platformFindExecutable(program);
@@ -452,7 +439,7 @@ class WinRun {
 	}
 
 	/// Waits until something has happened or the time is up. Returns whether the child has ended.
-	private bool waitOne(WinProcHandleArray handles, bool isRunning, i64 left) {
+	private bool waitOne(WinProcHandleArray handles, bool isRunning, i64? left) {
 		i64 count = isRunning ? 1 : 0;
 		if (isRunning) {
 			handles.set(0, self.process?.raw());
@@ -464,7 +451,7 @@ class WinRun {
 				count += 1;
 			}
 		}
-		u32 millis = left < 0 ? u32(INFINITE()) : u32(Math.min(WIN_LONGEST_WAIT, (left + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI));
+		u32 millis = left == null ? u32(INFINITE()) : u32(Math.min(WIN_LONGEST_WAIT, Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI));
 		u32 first = WaitForMultipleObjects(u32(count), handles, 0, millis);
 		if (first == u32(WAIT_FAILED())) {
 			throw PlatformError("WaitForMultipleObjects", i32(GetLastError()), self.run.program);
@@ -473,8 +460,8 @@ class WinRun {
 	}
 
 	/// Moves bytes until the child has ended and both of its output streams are at their end. Another process that it started may hold
-	/// them open for longer than the child itself. Returns the exit code, no signal and the two outputs.
-	(i32, i32, MemoryRange<u8>, MemoryRange<u8>) toEnd() {
+	/// them open for longer than the child itself.
+	ProcessOutput toEnd() {
 		WinProcHandleArray handles = WinProcHandleArray(4);
 		bool isRunning = true;
 		while (true) {
@@ -484,7 +471,7 @@ class WinRun {
 			if (!isRunning && self.output.isAtEnd && self.errors.isAtEnd) {
 				break;
 			}
-			i64 left = self.run.nanosLeft();
+			i64? left = self.run.nanosLeft();
 			if (left == 0) {
 				throw self.run.timedOut(i32(ERROR_TIMEOUT()));
 			}
@@ -499,7 +486,7 @@ class WinRun {
 			setWinJobEnd(job, endsProcesses = false);
 		}
 		self.isDone = true;
-		return (code, 0, self.output.bytes(), self.errors.bytes());
+		return ProcessOutput(code, 0, self.output.bytes(), self.errors.bytes());
 	}
 
 	/// Ends a run that has reached a limit, with the child and what it started. A child that this program may not end is left to
@@ -538,7 +525,7 @@ class WinRun {
 	}
 }
 
-(i32, i32, MemoryRange<u8>, MemoryRange<u8>) platformRunProcess(ProcessRun run) {
+ProcessOutput platformRunProcess(ProcessRun run) {
 	string path = winProgramPath(run.program);
 	try {
 		WinRun child = WinRun(run);

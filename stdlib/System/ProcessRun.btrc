@@ -2,6 +2,7 @@
 
 import Library.Core.Time.Duration;
 import Library.Core.Time.Clock;
+import Library.System.Env;
 import Library.System.File;
 import Library.System.InputBuffer;
 
@@ -39,9 +40,10 @@ void checkChildEnv(Map<string, string>? env) {
 	if (env == null) {
 		return;
 	}
-	for name in env.keys() {
-		if (name.isEmpty || name.contains("=") || name.contains("\0") || (env[name] || "").contains("\0")) {
-			throw InvalidArgumentError("names of environment variables must not be empty or contain '=', and neither names nor values may contain NUL bytes");
+	for name, value in env {
+		requireEnvName(name);
+		if (value.contains("\0")) {
+			throw InvalidArgumentError(f"the value of the environment variable {name} must not contain a NUL byte");
 		}
 	}
 }
@@ -58,8 +60,8 @@ struct ProcessRun {
 	i32? timeoutMs;
 	/// `null` if nobody wants the output, which is then read and dropped.
 	i64? maxOutputBytes;
-	/// When the time is up, on the monotonic clock. `I64_MAX` is never.
-	i64 deadlineNanos;
+	/// When the time is up, on the monotonic clock, or `null` for never.
+	i64? deadlineNanos;
 
 	/// Checks the request. The time starts now.
 	ProcessRun(string program, Vector<string> args, Map<string, string>? env, bool inheritEnv, string? cwd, const MemoryRange<u8>? stdinData, i32? timeoutMs, bool shareStdin, i64? maxOutputBytes) {
@@ -83,12 +85,13 @@ struct ProcessRun {
 		self.shareStdin = shareStdin;
 		self.timeoutMs = timeoutMs;
 		self.maxOutputBytes = maxOutputBytes;
-		self.deadlineNanos = timeoutMs == null ? I64_MAX : Math.satAdd(Clock.monotonicNanos(), Math.satMul(i64(timeoutMs || 0), NANOS_PER_MILLI));
+		self.deadlineNanos = timeoutMs == null ? null : Math.satAdd(Clock.monotonicNanos(), Math.satMul(i64(timeoutMs), NANOS_PER_MILLI));
 	}
 
-	/// Nanoseconds until the deadline, 0 when it has passed, or -1 without one.
-	i64 nanosLeft() {
-		return self.deadlineNanos == I64_MAX ? -1 : Math.max(0, self.deadlineNanos - Clock.monotonicNanos());
+	/// Nanoseconds until the deadline, 0 when it has passed, or `null` without one.
+	i64? nanosLeft() {
+		i64? deadline = self.deadlineNanos;
+		return deadline == null ? null : Math.max(0, deadline - Clock.monotonicNanos());
 	}
 
 	/// The error for a run whose time is up. `code` is what this system calls that.

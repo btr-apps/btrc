@@ -31,7 +31,12 @@ public class HTTPClient {
 	}
 
 	private static bool isRedirectStatus(i32 statusCode) {
-		return statusCode == HTTP_REDIRECT_MOVED || statusCode == HTTP_REDIRECT_FOUND || statusCode == HTTP_REDIRECT_SEE_OTHER || statusCode == HTTP_REDIRECT_TEMP || statusCode == HTTP_REDIRECT_PERM;
+		switch (statusCode) {
+			case HTTP_REDIRECT_MOVED, HTTP_REDIRECT_FOUND, HTTP_REDIRECT_SEE_OTHER, HTTP_REDIRECT_TEMP, HTTP_REDIRECT_PERM:
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	private static bool isSameOrigin(URL a, u16 aPort, URL b, u16 bPort) {

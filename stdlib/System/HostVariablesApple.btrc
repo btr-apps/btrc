@@ -1,0 +1,25 @@
+//! The environment variables of a program on Apple's systems.
+
+import Library.Interop.Posix.Process;
+import Library.System.RawAppleEnv;
+
+/// The variables as they are now, as `NAME=value`. `NSProcessInfo` has all names, but it changes a value that isn't UTF-8, so the values
+/// come from the C library. A variable whose name isn't UTF-8 is left out.
+Vector<string> hostVariables() {
+	Vector<string> found = [];
+	NSProcessInfo? info = NSProcessInfo_processInfo();
+	NSDictionary? variables = info == null ? null : NSProcessInfo_environment(info);
+	NSArray? names = variables == null ? null : NSDictionary_allKeys(variables);
+	if (names == null) {
+		return found;
+	}
+	for (u64 i = 0; i < NSArray_count(names); i += 1) {
+		NSString? text = NSArray_objectAtIndex(names, i);
+		string? name = text == null ? null : NSString_UTF8String(text);
+		string? value = name == null ? null : getEnv(name);
+		if (name != null && value != null) {
+			found.push(f"{name}={value}");
+		}
+	}
+	return found;
+}

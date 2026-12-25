@@ -46,9 +46,9 @@ SocketAddr decodeWinSockAddr(WinSockAddrInet raw, i32 length) {
 	throw PlatformError("sockaddr", kind = ErrorKind.Unsupported, detail = f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
 
-/// As much of `data` as one call takes, whose length has 32 bits.
-MemoryRange<u8> winSockChunk(const MemoryRange<u8> data) {
-	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
+/// How many of `length` bytes one call takes, whose length has 32 bits.
+i64 winSockBytes(i64 length) {
+	return Math.min(length, i64(I32_MAX));
 }
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
@@ -331,7 +331,7 @@ class PlatformRawSocket {
 		if (buffer.length == 0) {
 			return 0;
 		}
-		MemoryRange<u8> chunk = winSockChunk(buffer);
+		MemoryRange<u8> chunk = buffer.sliceTo(winSockBytes(buffer.length));
 		if (self.drained && self.waitFor(i16(POLLIN()), deadlineNs) == 0) {
 			throw SocketDeadline.timeOut("TCPStream.read");
 		}
@@ -352,7 +352,7 @@ class PlatformRawSocket {
 		if (data.length == 0) {
 			return 0;
 		}
-		MemoryRange<u8> chunk = winSockChunk(data);
+		const MemoryRange<u8> chunk = data.sliceTo(winSockBytes(data.length));
 		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
 			throw SocketDeadline.timeOut("TCPStream.write");
 		}
@@ -380,7 +380,7 @@ class PlatformRawSocket {
 
 	/// Sends a single UDP datagram to `dest`.
 	i64 sendTo(const MemoryRange<u8> data, SocketAddr dest) {
-		MemoryRange<u8> chunk = winSockChunk(data);
+		const MemoryRange<u8> chunk = data.sliceTo(winSockBytes(data.length));
 		WinSockAddrInet raw = encodeWinSockAddr(dest);
 		while (true) {
 			try {

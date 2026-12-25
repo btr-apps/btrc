@@ -29,7 +29,7 @@ class ReceiveBuffer {
 
 	/// The bytes that wait.
 	@send MemoryRange<u8> waiting() {
-		return self.memory.slice(self.start, self.length);
+		return self.memory.subrange(self.start, self.length);
 	}
 
 	/// Memory for `count` more bytes or more, behind those that wait. It moves them to the front only when it has to, and grows if that isn't
@@ -84,8 +84,8 @@ class ReceiveBuffer {
 		return count;
 	}
 
-	/// How many bytes wait before the next `mark`, or -1 if there is none yet. Asked again, it looks only at what is new.
-	@send i64 find(string mark) {
+	/// How many bytes wait before the next `mark`, or null if there is none yet. Asked again, it looks only at what is new.
+	@send i64? find(string mark) {
 		if (mark != self.mark) {
 			self.mark = mark;
 			self.searched = 0;
@@ -101,7 +101,7 @@ class ReceiveBuffer {
 			}
 			self.searched += 1;
 		}
-		return -1;
+		return null;
 	}
 
 	/// Drops what waits, and leaves nothing of it or of what came before it in memory.
