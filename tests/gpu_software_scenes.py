@@ -857,7 +857,30 @@ def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int
 # WebGPU allows, where it shows nothing. The two triangles share the diagonal, which goes through centers of pixels.
 ENDS = [(float(at), float(at), float(LARGEST), float(LARGEST)) for at in (0, -LARGEST // 2, 8 - LARGEST, 16 - LARGEST, -2 * LARGEST, LARGEST - 1)]
 HALVES = [[(-1.0, -1.0, 1.0), (1.0, -1.0, 1.0), (-1.0, 1.0, 1.0)], [(1.0, 1.0, 1.0), (-1.0, 1.0, 1.0), (1.0, -1.0, 1.0)]]
-VIEWS = view_cases(400, 18) + [(view, (0, 0, 16, 16), corners) for view in ENDS for corners in HALVES]
+
+
+def visible_halves(view: tuple[float, ...]) -> list[list[tuple[float, float, float]]]:
+    """The same two triangles trimmed to the target before drawing, through the same viewport.
+
+    Each square starts at the same x and y. Its visible part is also a square, and both ends of its diagonal have
+    exact clip coordinates because the side is a power of two.
+    """
+    left, _, side, _ = view
+    first, last = max(0, left), min(SIZE, left + side)
+    if first >= last:
+        return []
+    a, b = (2 * (edge - left) / side - 1 for edge in (first, last))
+    return [[(a, -b, 1.0), (b, -b, 1.0), (a, -a, 1.0)], [(b, -a, 1.0), (a, -a, 1.0), (b, -b, 1.0)]]
+
+
+VIEWS = view_cases(400, 18)
+VIEW_PAIRS = {}
+for view in ENDS:
+    start = len(VIEWS)
+    VIEWS.extend((view, (0, 0, SIZE, SIZE), corners) for corners in HALVES + visible_halves(view))
+    VIEW_PAIRS[view] = slice(start, len(VIEWS))
+
+
 # Positions (x, y, z, w) with a number that isn't finite, or so large that only an f64 holds what the viewport makes of it.
 ODD = [math.inf, -math.inf, math.nan]
 WILD = [[(odd if k == n else c) for k, c in enumerate((-1.0, -1.0, 0.5, 1.0))] for odd in ODD for n in range(4)]
