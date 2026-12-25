@@ -47,6 +47,10 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
     if checker.has_handles:
         promises.check_handles(checker, declaration)
     for n in every(declaration):
+        if n.feature is checker.language.method_call and layout.derived_operator(fn := called(n)) and not (
+                layout.derived_operator(checker.table.own)):
+            for name in fn["parameters"]:
+                layout.check_size(checker, n.word, n.resolve(name)[1], False)
         if (st := checker.language.setters.get(n.feature.name)) is not None and not any(
                 p.takes == "Function" for p in st.parameters):
             raise CheckError(n.word, "E0108", f"'{n.feature.label}' is write-only and can't be read")
@@ -147,8 +151,7 @@ def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
                 return next((f for f in own_type.fields if f.startswith(prefix)), None)
         for parameter, target in zip(node.feature.parameters, node.values):
             if parameter.has("lvalue") and isinstance(target, Core) and any(matches(v) for v in target.values):
-                return next((value.text for each, value in zip(target.feature.parameters, target.values)
-                             if each.takes == "Field"), None)
+                return member(target, "Field")
     return None
 
 

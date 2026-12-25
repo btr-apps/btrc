@@ -411,6 +411,8 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
                    and not parameter.has("declares") and not parameter.has("result")] + written
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
+    if feature.kind == VALUE and "hoisted" in writer.target.emit(core, types).named:
+        return None  # emit_hoisted brackets the call itself. Moving either operand out can copy its counter.
     ran = [runs(each) for _, each in written]
     mutated = assigned_locals([each for _, each in written], types) if any(ran) else ()
     reads = [any(ran) and changeable(writer, each, mutated) for _, each in written]

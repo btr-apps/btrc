@@ -11,9 +11,13 @@
 //! /// Passes a guitar on to both speakers.
 //! class Amp implements IAudioCallback {
 //! 	@dsp public void process(AudioBlock block) {
-//! 		if (block.inputs.length > 0) {
-//! 			MemoryRange<f32> guitar = block.inputs[0];
-//! 			for speaker in block.outputs { speaker.tryCopyRange(0, guitar, 0, block.frames); }
+//! 		Vector<MemoryRange<f32>> inputs = block.inputs;
+//! 		if (inputs.length > 0) {
+//! 			MemoryRange<f32> guitar = inputs[0];
+//! 			Vector<MemoryRange<f32>> outputs = block.outputs;
+//! 			for (i64 c = 0; c < outputs.length; c += 1) {
+//! 				outputs[c].tryCopyRange(0, guitar, 0, block.frames);
+//! 			}
 //! 		}
 //! 	}
 //! }
@@ -21,9 +25,12 @@
 //! void main() {
 //! 	AudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
 //! 	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint(channels = [1])), Amp());
-//! 	stream.start();
-//! 	Console.print(f"{stream.sampleRate} {stream.bufferFrames}"); // => 48000 128
-//! 	stream.close();
+//! 	try {
+//! 		stream.start();
+//! 		Console.print(f"{stream.sampleRate} {stream.bufferFrames}"); // => 48000 128
+//! 	} finally {
+//! 		stream.close();
+//! 	}
 //! }
 //! ```
 
