@@ -43,7 +43,7 @@ class MainReceivers {
 
 	/// Gives the oldest value of a queue to its function. False if there is none, or if the queue has ended.
 	static bool takeOne(i64 number) {
-		return MainReceivers.all[number]?.takeOne() || false;
+		return MainReceivers.all[number]?.takeOne() == true;
 	}
 
 	static void remove(i64 number) {
