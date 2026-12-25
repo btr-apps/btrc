@@ -639,7 +639,9 @@ class GpuXplatTests(unittest.TestCase):
             self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true,true")
 
     def test_the_gpu_sources_stay_within_their_limits(self):
-        for path in sorted(STDLIB_GPU.rglob("*.btrc")):
+        # A build leaves the bindings that it made in `build`.
+        made = STDLIB_GPU / "build"
+        for path in sorted(each for each in STDLIB_GPU.rglob("*.btrc") if made not in each.parents):
             text = path.read_text()
             lines = text.splitlines()
             self.assertLessEqual(len(lines), 900, path)
