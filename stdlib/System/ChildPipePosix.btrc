@@ -59,16 +59,7 @@ class PlatformChildPipe {
 	}
 
 	@send i64 read(MemoryRange<u8> buffer) {
-		while (true) {
-			try {
-				return self.ends.reader.readBytes(buffer);
-			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e;
-				}
-			}
-		}
-		return 0;
+		return self.ends.reader.readBytes(buffer);
 	}
 
 	@send i64 write(const MemoryRange<u8> data) {
@@ -76,16 +67,7 @@ class PlatformChildPipe {
 		if (writer == null) {
 			throw PlatformError("ChildPipe.write", kind = ErrorKind.Unsupported);
 		}
-		while (true) {
-			try {
-				return writer.write(data.sliceTo(oneTransfer(data.length)));
-			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e;
-				}
-			}
-		}
-		return 0;
+		return writer.write(data.sliceTo(oneTransfer(data.length)));
 	}
 
 	@closes @noThrow @send void close() {

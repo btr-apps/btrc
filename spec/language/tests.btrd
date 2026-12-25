@@ -70,7 +70,7 @@ Vector<TestCase> tests(@tests(testCase, functionValue, methodOfNew) TestCase cas
 @native @reducible("@testCase(suite, name, body, limit, module, label, line)")
 TestCase testCase(String suite, String name, Closure<void> body, Number<i64> limit, String module, String label,
 	Number<i64> line) {
-	TestCase(suite, name, body, limit, SourceLocation(module, label, line))
+	TestCase(suite, name, body, i64(limit) > 0 ? i64(limit) : null, SourceLocation(module, label, line))
 }
 
 /// What a test in a class does: it calls the method on a new object.

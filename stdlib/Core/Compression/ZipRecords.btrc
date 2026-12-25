@@ -52,24 +52,28 @@ struct ZipDirectoryEntry {
 	public ZipFileInfo file = ZipFileInfo();
 	public u16 commentLength = 0;
 	public u32 localFileOffset = 0;
+	public u16 versionMadeBy = ZIP_VERSION;
+	public u32 externalAttrs = 0;
 
 	static ZipDirectoryEntry read(ByteReader bytes) {
 		ZipDirectoryEntry entry = ZipDirectoryEntry();
 		bytes.expectU32LE(ZIP_DIRECTORY_ENTRY, "this is no entry of a ZIP directory");
-		bytes.skip(2); // the version that wrote the file
+		entry.versionMadeBy = bytes.readU16LE();
 		entry.file = ZipFileInfo.read(bytes);
 		entry.commentLength = bytes.readU16LE();
-		bytes.skip(8); // the disk that the file starts on, and its attributes
+		bytes.skip(4); // the disk that the file starts on, and internal attributes
+		entry.externalAttrs = bytes.readU32LE();
 		entry.localFileOffset = bytes.readU32LE();
 		return entry;
 	}
 
 	void write(ByteWriter out) {
 		out.writeU32LE(ZIP_DIRECTORY_ENTRY);
-		out.writeU16LE(ZIP_VERSION);
+		out.writeU16LE(self.versionMadeBy);
 		self.file.write(out);
 		out.writeU16LE(self.commentLength);
-		out.writeU64LE(0); // the disk that the file starts on, and its attributes
+		out.writeU32LE(0); // the disk that the file starts on, and internal attributes
+		out.writeU32LE(self.externalAttrs);
 		out.writeU32LE(self.localFileOffset);
 	}
 }

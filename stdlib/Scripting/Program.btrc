@@ -1,6 +1,6 @@
 //! Program: the code of all loaded scripts of one engine, and their global variables.
 
-import Library.Scripting.{Code, EntryTable, Frames, Heap, Slot, Translation, Value};
+import Library.Scripting.{Code, EntryTable, Error, Frames, Heap, Slot, Translation, Value};
 
 const i64 PROGRAM_FIRST_ROOM = 256;
 
@@ -136,6 +136,9 @@ class ScriptGlobals {
 			return known;
 		}
 		i64 number = self.names.length;
+		if (number >= I32_MAX) {
+			throw ScriptRuntimeError("too many script globals");
+		}
 		if (number == self.values.length) {
 			self.values = largerRange<Slot>(self.values, number * 2);
 			self.changes.haveMoved = true;
@@ -215,7 +218,6 @@ class ScriptProgram {
 	/// number `entryOf(number) + i`.
 	i64 load(TranslatedScript script, Vector<string> names, ScriptHeap heap) {
 		LoadedScript loaded = LoadedScript();
-		i64 number = self.scripts.add(loaded);
 		loaded.names = names;
 		loaded.code = self.codeParts.take(script.code.length);
 		loaded.lines = self.lineParts.take(script.lines.length);
@@ -223,6 +225,16 @@ class ScriptProgram {
 		loaded.sites = self.siteParts.take(script.sites.length);
 		loaded.functions = self.functionParts.take(script.functions.length);
 		loaded.captures = self.captureParts.take(script.captures.length);
+		if (self.codeParts.end > I32_MAX || self.lineParts.end > I32_MAX || self.constantParts.end > I32_MAX || self.siteParts.end > I32_MAX || self.functionParts.end > I32_MAX || self.captureParts.end > I32_MAX) {
+			self.codeParts.giveBack(loaded.code);
+			self.lineParts.giveBack(loaded.lines);
+			self.constantParts.giveBack(loaded.constants);
+			self.siteParts.giveBack(loaded.sites);
+			self.functionParts.giveBack(loaded.functions);
+			self.captureParts.giveBack(loaded.captures);
+			throw ScriptRuntimeError("loaded script tables exceed 32-bit index limit");
+		}
+		i64 number = self.scripts.add(loaded);
 		self.code = self.withRoom<Code>(self.code, self.codeParts.end);
 		self.origins = self.withRoom<Origin>(self.origins, self.codeParts.end);
 		self.lines = self.withRoom<i32>(self.lines, self.lineParts.end);

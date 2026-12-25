@@ -23,7 +23,7 @@ struct ClassPlace {
 		}
 		try {
 			string entry = self.origin.sliceFrom(self.origin.indexOf("!") + 1);
-			return ClassFile(archive.readEntry(entry), self.origin, wanted);
+			return ClassFile(archive.readEntry(entry, 16777216), self.origin, wanted);
 		} catch (CompressionError error) {
 			throw FormatError(f"{self.origin}: {error.message()}");
 		}

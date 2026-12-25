@@ -1,20 +1,23 @@
 //! The environment, machine name and page size on POSIX systems.
 
-import Library.Interop.Posix.Process;
+import Library.Core.Bytes.Bytes;
 import Library.Interop.Posix.Raw;
 import Library.System.HostVariables;
 import Library.System.RawPosix;
 
+/// No system has a longer name, with the 0 at its end.
+const i64 HOST_NAME_BYTES = 256;
+
 string? lookupHostEnv(string name) {
-	return getEnv(name);
+	return getenv(name);
 }
 
 void setHostEnv(string name, string value) {
-	setEnv(name, value);
+	setenv(name, value, 1);
 }
 
 void unsetHostEnv(string name) {
-	unsetEnv(name);
+	unsetenv(name);
 }
 
 /// The variables as they are now, as `NAME=value`.
@@ -23,7 +26,9 @@ Vector<string> readHostEnvironment() {
 }
 
 string hostMachineName() {
-	return hostName();
+	MemoryRange<u8> name = MemoryRange.allocate<u8>(HOST_NAME_BYTES);
+	gethostname(name);
+	return string.fromSystemBytes(Bytes.beforeZero(name));
 }
 
 i64 hostPageSize() {

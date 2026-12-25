@@ -18,6 +18,12 @@ public class ConsoleOutput {
 		Memory.writeLine(value.start, value.bytes, true, false);
 	}
 
+	/// Returns once the system has every line that the program printed before. Call it before something else writes to the same
+	/// stream, as `Stdio` and `Process.spawn` do.
+	@noThrow @send public static void flush() {
+		LineWriter.flush();
+	}
+
 	/// From now on a thread writes what the program prints, so that the calling thread never waits for a terminal or a pipe.
 	/// `UISession` calls it for the thread of the window. It does nothing on a system without threads.
 	public static void useThread() {

@@ -5,6 +5,8 @@ import Library.Core.Time.Clock;
 import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics};
 import SystemChecks.Checks;
 
+const i64 ORDERED_LINES = 20000;
+
 i64 openFiles() {
 	return hostPathStyle() == PathStyle.Posix && File.exists("/proc/self/fd") ? Directory.list("/proc/self/fd").length : 0;
 }
@@ -315,6 +317,16 @@ public void checkProcesses(Checks check, string own, string top) {
 	string got = Process.run(own, all).stdout.replace("\r\n", "\n");
 	check.that(got == wanted, f"arguments: {got}");
 
+	string ordered = "";
+	for (i64 i = 0; i < ORDERED_LINES; i += 1) {
+		ordered += f"{i}\n";
+	}
+	ordered += "written\nprinted\n[child]\n";
+	for how in ["at once", "thread"] {
+		string lines = Process.run(own, ["ordered", how, f"{ORDERED_LINES}"]).stdout.replace("\r\n", "\n");
+		check.that(lines == ordered, f"the order of Console, Stdio and a child, with lines written by {how}: {lines.length} of {ordered.length} bytes");
+	}
+
 	MemoryRange<u8> given = MemoryRange.allocate<u8>(3000000);
 	for (i64 i = 0; i < given.length; i += 1) {
 		given[i] = u8(65 + i % 26);
@@ -368,8 +380,7 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	Env.set("BTRC_CHECK_ONE", "parent");
 	check.that(Process.run(own, ["env", "BTRC_CHECK_ONE"]).stdout.trim() == "parent", "inherited variable");
-	ProcessOutput changed = Process.run(own, ["env", windows ? "btrc_CHECK_one" : "BTRC_CHECK_ONE", "BTRC_CHECK_TWO"],
-		{"BTRC_CHECK_ONE": "a=b c", "BTRC_CHECK_TWO": "second"});
+	ProcessOutput changed = Process.run(own, ["env", windows ? "btrc_CHECK_one" : "BTRC_CHECK_ONE", "BTRC_CHECK_TWO"], {"BTRC_CHECK_ONE": "a=b c", "BTRC_CHECK_TWO": "second"});
 	string values = changed.stdout.replace("\r\n", "\n").trim();
 	check.that(changed.isSuccess && values == "a=b c\nsecond", f"changed variables: {values}");
 	check.refuses("name with =", () => {
@@ -452,15 +463,19 @@ public void checkProcesses(Checks check, string own, string top) {
 		}
 		check.that(isGone, "what the child started has ended");
 		checkWindowsRuns(check, own, inner);
-		string deep = Path.join(Path.join(top, "a long name ".repeat(12).trim()), "another long name ".repeat(9).trim());
-		Directory.createAll(deep);
-		File.copy(own, Path.join(deep, "far.exe"));
-		try {
-			check.that(Process.run(Path.join(deep, "far"), ["code", "9"]).exitCode == 9, "a program with a long path");
-		} catch (PlatformError e) {
-			check.that(false, f"a program with a long path: {e.message()}");
-		}
 	}
+
+	string deep = Path.join(top, "deep");
+	for (i32 i = 0; i < 4; i += 1) {
+		deep = Path.join(deep, "a long name ".repeat(12).trim());
+	}
+	Directory.createAll(deep);
+	string far = Path.join(deep, f"far{windows ? ".exe" : ""}");
+	File.copy(own, far);
+	check.works("a program with a long path", () => {
+		string said = Process.run(Path.join(deep, "far"), ["own"]).stdout.trim();
+		check.that(said == far || said == File.realPath(far), f"what a program with a long path says of it: {said}");
+	});
 
 	checkBytesAndKinds(check, own, inner);
 	checkLeftBehind(check, own, inner);

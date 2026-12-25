@@ -25,7 +25,14 @@ class QuietPipeWriter {
 	}
 
 	@send i64 write(const MemoryRange<u8> data) {
-		return write(self.fd, data);
+		while (true) {
+			try {
+				return write(self.fd, data);
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+		return 0;
 	}
 }
 

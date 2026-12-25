@@ -2,7 +2,6 @@
 
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.FileSystem;
-import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawStat;
 import Library.Core.Time.Clock;
@@ -250,7 +249,7 @@ class PosixTempFile {
 	}
 
 	static PosixTempFile create(PosixFolder folder, u32 mode) {
-		string stem = f".btrc-{processId()}-{Clock.monotonicNanos()}";
+		string stem = f".btrc-{getpid()}-{Clock.monotonicNanos()}";
 		for (i64 attempt = 0; attempt < MAX_TEMP_NAMES; attempt += 1) {
 			string name = f"{stem}-{attempt}.tmp";
 			try {

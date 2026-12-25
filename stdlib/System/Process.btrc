@@ -1,11 +1,10 @@
 //! Programs: running one to its end, starting one and talking to it, and signals.
 
-import Library.Core.Text.UTF8;
+import Library.Core.Text.{ConsoleOutput, UTF8};
 import Library.System.ChildPipe;
 import Library.System.ChildPipeBackend;
 import Library.System.CurrentTarget;
 import Library.System.ExecutablePathBackend;
-import Library.System.TargetOS;
 import Library.System.ProcessBackend;
 import Library.System.ProcessRun;
 import Library.System.Signal;
@@ -45,6 +44,7 @@ public class ChildProcess {
 		try {
 			PlatformChildPipe? output = pipes ? PlatformChildPipe(isInput = false) : null;
 			try {
+				ConsoleOutput.flush();
 				PlatformChildProcess inner = platformSpawnProcess(program, args, env, cwd, inheritEnv, input, output);
 				PlatformChildPipe? toChild = input;
 				PlatformChildPipe? fromChild = output;
@@ -112,7 +112,7 @@ public class ChildProcess {
 	}
 }
 
-/// Cross-platform process identity, signal metadata, spawning, and captured execution.
+/// This program, and the ones that it starts.
 public class Process {
 	/// Process ID of the current process. Throws `ErrorKind.Unsupported` on Web.
 	public static i32 pid() {
@@ -147,38 +147,14 @@ public class Process {
 		return currentExecutablePath();
 	}
 
-	/// The number of `sig` on this system, or 0 if it has no signals.
+	/// The number of `sig` on this system, or 0 if it has no signals. `ChildProcess.terminationSignal` gives such a number.
 	@inline public static i32 signalNumber(Signal sig) {
 		return hostSignalNumber(sig);
 	}
 
-	/// Returns the OS-specific signal number for `sig` on `os`.
-	@inline @realtime public static i32 signalNumberForOS(TargetOS os, Signal sig) {
-		return signalNumberForOS(os, sig);
-	}
-
-	/// Returns the canonical POSIX signal name (e.g. `"SIGTERM"`).
-	@inline @noThrow public static string signalName(Signal sig) {
-		return signalFacts(sig).name;
-	}
-
-	/// Returns the default OS disposition for `sig`.
-	@inline @realtime public static SignalAction signalDefaultAction(Signal sig) {
-		return signalFacts(sig).action;
-	}
-
-	/// Whether user code can install a handler for `sig` (`false` for `SIGKILL`/`SIGSTOP`).
-	@inline @realtime public static bool signalIsCatchable(Signal sig) {
-		return signalFacts(sig).catchable;
-	}
-
-	/// Human-readable description of `sig`.
-	@inline @noThrow public static string signalDescription(Signal sig) {
-		return signalFacts(sig).description;
-	}
-
 	/// Starts `program`, which shares the three standard streams of this program, and doesn't wait for it. The program is looked up, and
-	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open.
+	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open. What
+	/// `Console` has printed comes before what the child writes.
 	///
 	/// With `pipes`, this program writes what the child reads and reads what it writes, while it runs. The child's errors still go
 	/// where those of this program go.

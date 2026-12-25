@@ -14,12 +14,6 @@ public struct MacPowerSnapshot {
 	public const u8? batteryPercent;
 }
 
-/// Returns whether IOKit reports a power sources snapshot on this Mac.
-bool iopsHasPowerSourcesInfo() {
-	PowerRef? info = IOPSCopyPowerSourcesInfo();
-	return info != null;
-}
-
 PowerRef? lookupPowerDictValue(PowerRef dict, string key) {
 	PowerRef? cfKey = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8());
 	if (cfKey == null) {

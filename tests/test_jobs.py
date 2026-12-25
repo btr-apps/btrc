@@ -262,7 +262,7 @@ class Jobs(Programs):
             queues.lock().value.clear();""", before="import Library.Core.Time.Clock;")
 
     def test_places_of_queues_are_used_again(self):
-        self.prints(["3000", "1000"], """
+        self.prints(["3000", "1000", "too many queues of jobs are open: there is room for 1024", "1025"], """
             Atomic<i64> ran = Atomic<i64>(0);
             for (i64 i = 0; i < 3000; i += 1) {
                 JobQueue<i64> one = JobQueue<i64>(JobGroup(), 1, (i64 number, RunningJob job) => { ran.add(number); });
@@ -278,7 +278,13 @@ class Jobs(Programs):
             }
             for each in all { each.add(1); }
             while (ran.get() < 4000) { runNextJob(); }
-            Console.print(ran.get() - 3000);""")
+            Console.print(ran.get() - 3000);
+            Function<JobQueue<i64>()> more = () => JobQueue<i64>(group, 1, (i64 number, RunningJob job) => {});
+            while (all.length < 1024) { all.push(more()); }
+            try { more(); } catch (StateError e) { Console.print(e.message()); }
+            all[500].close();
+            all.push(more());
+            Console.print(all.length);""")
 
 
 if __name__ == "__main__":
