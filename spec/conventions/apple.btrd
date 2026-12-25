@@ -55,6 +55,8 @@ syntax returns_retained;
 syntax returns_not_retained;
 @syntax("cf_consumed", "ns_consumed", "os_consumed")
 syntax consumed;
+@syntax("ns_consumes_self")
+syntax consumes_self;
 @syntax("availability")
 syntax availability;
 @syntax("__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")

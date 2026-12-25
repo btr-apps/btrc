@@ -14,7 +14,7 @@ from .bind_const import classify_const
 from .bind_eval import parse_const_int
 from .bind_shared import check_bind
 from .bind_rules import pascal_handle
-from .conventions import (BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
+from .conventions import (NULL_CHECKS, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
 
 WRAPPER_LOCALS = frozenset({"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf",
@@ -258,7 +258,7 @@ class Classifier:
         check_bind(br.is_callback_ref(rref, self.unit),
                    f"callback result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
         ret_role, ret_type, raw_res, ret_null, ret_own, ret_h = "unit", raw_void, raw_void, False, "", ""
-        no_null_chk = status.get("check") in ("nullErrno", "nullWin", "invalidWin", "invalidErrno")
+        no_null_chk = status.get("check") in (*NULL_CHECKS, "invalidWin", "invalidErrno")
         ov_res, named, rtm = ov.get("result", ""), False, bv.type_map_for(self.conv, rref)
         if ov_res.startswith("view:") or ov_res in ("copy", "str_array"):
             ret_role, ret_h, raw_res, ret_type = bv.classify_memory_result(self, ov_res, rref, sym_key)
@@ -291,7 +291,7 @@ class Classifier:
             ret_null = not no_null_chk and (
                 rref.nullable is True or h.raw_type == self._mp("rawPtr") and rref.can_be_null)
             if "handle:" in ov_res:
-                ret_null = ov_res.startswith("nullable_") and not status.get("check", "").startswith("null")
+                ret_null = ov_res.startswith("nullable_") and status.get("check") not in NULL_CHECKS
             ret_null = ret_null or bool(ov.get("realtime"))  # it can't throw where the system breaks its word
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
         else:

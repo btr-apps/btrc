@@ -5,11 +5,11 @@ from .bind_const import check_c_sym, emit_const
 from .bind_shared import check_bind, check_lit as _check_lit
 from .bind_params import valid_fnptr
 from .bind_rules import OUT_ROLES, format_c_abi
-from .conventions import (C_ABI_RE, BoundFunc, BoundParam, ClassifiedModule, Convention,
+from .conventions import (C_ABI_RE, NULL_CHECKS, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
-LENGTHS = ("copy", "str_array", "view", "scalar")  # results that can be null where they're empty, or are a plain address
+LENGTHS = ("copy", "str_array", "view", "scalar")  # results that can be null where they're empty, or a plain address
 SHAPES = {"objc_self": "handle", "out_scalar": "out", "out_handle": "out", "out_view": "out"}
 ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_struct": "abiOutStructParam",
               "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
@@ -238,7 +238,7 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     wp = lambda k: surf.part("wrapper", k)
     # The header or the manifest says that this is never null. A system that gives null all the same ends the call here.
     guard = [wp("nullResGuard").format(op=fn.name)] * (fn.raw_result == surf.part("module", "rawPtr") and not (
-        fn.ret_nullable or fn.ret_role in LENGTHS or fn.status.get("check", "").startswith("null")))
+        fn.ret_nullable or fn.ret_role in LENGTHS or fn.status.get("check") in NULL_CHECKS))
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)

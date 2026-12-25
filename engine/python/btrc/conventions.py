@@ -175,6 +175,7 @@ class RawFunc:
     never_null: frozenset[int] = frozenset()
     symbol: str = ""  # its name in the library, where a macro gives it another one
     returns_own: bool = False  # `instancetype`: its result is of the class that gets the message
+    consumes_self: bool = False  # it ends a reference to the object that gets the message
     method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
 
 
@@ -392,6 +393,7 @@ def _group_declarations(declarations: list[Declaration],
     return grouped
 
 
+NULL_CHECKS = ("nullErrno", "nullWin")  # the status checks for which null is the error
 ANON_TAG = "__anon_"  # starts the tag that the readers give a struct or enum that has none
 MACRO_RE = re.compile(r"\A([A-Za-z_]\w*)(?:\([\w, .]*\))?(?:=.*)?\Z")
 

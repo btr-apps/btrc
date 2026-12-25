@@ -380,7 +380,8 @@ def add_receiver(cls, fn, sym_key: str, taken: set[str], params: list[BoundParam
     check_bind((oh := cls._match_handle(raw_own)) is None, f"cannot classify receiver '{fn.owner}' of '{sym_key}'")
     rh = cls._match_handle((rref := cls._resolve_alias(fn.result)).raw, rref.c_tag) if (
         role == "objc_self" and oh.retain) else None
-    own = "consumed" if (rh and rh.retain == oh.retain and br.consumes_self(fn, cls.conv)) else "borrowed"
+    own = "consumed" if fn.consumes_self or (
+        rh and rh.retain == oh.retain and br.consumes_self(fn, cls.conv)) else "borrowed"
     c_abi = (cls.conv.first_token("objc_id") or oh.c_type) if role == "objc_self" else oh.raw_type
     params.append(BoundParam(br.safe_param_name("target", 0, taken), role, oh.name, oh.raw_type, c_abi, ownership=own,
                              handle=oh.name, orig_idx=-2))
