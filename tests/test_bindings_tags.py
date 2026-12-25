@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from header_text import HeaderReader
 from native_macos import live_macos
 from test_build import ROOT
 from tests.test_xplat_binder_round2 import _make_pkg, _run_pkg
 
 from btrc import conventions, loader
-from btrc.bind_c import CReader
 
 PAIR = '{ name = "a", type = "i32", c-type = "int32_t" }, { name = "b", type = "i32", c-type = "int32_t" }'
 
@@ -53,7 +53,7 @@ class Bindings(unittest.TestCase):
     def read(self, convention: str, text: str):
         ranges = {name: (t.lowest, t.highest) for name, t in loader.load(ROOT / "spec").types.items()
                   if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        reader = CReader(self.conventions()[convention], type_ranges=ranges)
+        reader = HeaderReader(self.conventions()[convention], type_ranges=ranges)
         reader.read_text(text)
         return reader.unit
 

@@ -305,6 +305,8 @@ class Box { public string s = "a"; public Vector<i64> v = [1]; public Box? next 
 """,
     "begin": "Box b = Box(); ", "end": ' Console.print("end");',
     "RACES": (
+        ("a base class starts it, the method is of the derived one", 'class Stream { Vector<VoidTask> tasks = []; public Stream() { self.tasks.push(spawn(() => self.tick())); } @send public void tick() { } } class Kid extends Stream { string s; Atomic<i64> n; public Kid() { super(); i64 x = 0; for (i64 i = 0; i < 100000; i += 1) { x += i; } self.s = f"a text {x}"; self.n = Atomic<i64>(1); } @send public override void tick() { self.n.add(self.s.length); } }',
+         "for (i64 k = 0; k < 200; k += 1) { Kid s = Kid(); }"),
         ("an object in an enum, by a switch", "enum Cell { None, Has(Box i) }",
          'Cell c = Cell.Has(b); VoidTask t = spawn(() => { for (i64 i = 0; i < 100000; i += 1) { switch (c) { case Cell.Has(x): x.s = f"a new text {i} that is long enough for the heap"; default: { } } } }); VoidTask u = spawn(() => { for (i64 i = 0; i < 100000; i += 1) { switch (c) { case Cell.Has(x): x.s = f"a new text {i} that is long enough for the heap"; default: { } } } }); t.join(); u.join();'),
         ("an enum in a list", "enum Cell { None, Has(Box i) }",
@@ -353,8 +355,6 @@ class Box { public string s = "a"; public Vector<i64> v = [1]; public Box? next 
          'Keep k = Keep(); VoidTask t = spawn(() => { for (i64 i = 0; i < 100000; i += 1) { k.name = f"a new text {i} that is long enough for the heap"; } }); for (i64 i = 0; i < 100000; i += 1) { k.name = f"a new text {i} that is long enough for the heap"; } t.join();'),
     ),
     "MISSED": (
-        ("a base class starts it, the method is of the derived one", 'class Stream { Vector<VoidTask> tasks = []; public Stream() { self.tasks.push(spawn(() => self.tick())); } @send public void tick() { } } class Kid extends Stream { string s; Atomic<i64> n; public Kid() { super(); i64 x = 0; for (i64 i = 0; i < 100000; i += 1) { x += i; } self.s = f"a text {x}"; self.n = Atomic<i64>(1); } @send public override void tick() { self.n.add(self.s.length); } }',
-         "for (i64 k = 0; k < 200; k += 1) { Kid s = Kid(); }"),
     ),
     "TOO_STRICT": (
     ),
@@ -438,6 +438,14 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
 """,
     "begin": "Counter counter = Counter();\nVector<i64> list = [1];\n", "end": "\nConsole.print(counter.n + list.length);",
     "RACES": (
+        ("a destructor of a field of a new object", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
+         "VoidTask t = spawn(() => { Outer e = Outer(Ends(counter)); }); i64 n = counter.n; t.join();"),
+        ("a destructor of a field that is set later", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends? e = null; }",
+         "VoidTask t = spawn(() => { Outer e = Outer(); e.e = Ends(counter); }); i64 n = counter.n; t.join();"),
+        ("a destructor of an object in a new list", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } }",
+         "VoidTask t = spawn(() => { Vector<Ends> all = [Ends(counter)]; }); i64 n = counter.n; t.join();"),
+        ("main ends the object while a task reads", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
+         "Outer? e = Outer(Ends(counter)); VoidTask t = spawn(() => { i64 n = counter.n; }); e = null; t.join();"),
         ("static read in a field's default, class", "class S { public static i64 t = 0; } class Mine { public i64 n = S.t; }",
          "spawn(() => { Mine m = Mine(); Atomic<i64> a = Atomic<i64>(m.n); }).join();"),
         ("static read in a field's default, struct", "class S { public static i64 t = 0; } struct Mine { public i64 n = S.t; }",
@@ -678,6 +686,10 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
          'Vector<string> v = [f"{counter.n} a long text that is not a literal"]; Atomic<i64> at = Atomic<i64>(0); VoidTask t = spawn(() => { at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { i64 n = v[0].length; } }); at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { v[0] = f"{i} a text of its own that is long"; } t.join();'),
     ),
     "RIGHT": (
+        ("a destructor that only reads what was given", "class Part { private Atomic<i64> ended; private Counter seen; public Part(Atomic<i64> ended, Counter seen) { self.ended = ended; self.seen = seen; } ~Part() { self.ended.add(self.seen.n); } } class Whole { private Part e; public Whole(Part e) { self.e = e; } }",
+         "Atomic<i64> ended = Atomic<i64>(0); VoidTask t = spawn(() => { Vector<Part> all = [Part(ended, counter)]; Whole o = Whole(all[0]); all.clear(); }); i64 n = counter.n; t.join();"),
+        ("a destructor that writes when the task has ended", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
+         "VoidTask t = spawn(() => { i64 n = counter.n; }); t.join(); Outer e = Outer(Ends(counter));"),
         ("iteration over a given list", "",
          "spawn(() => { i64 t = 0; for x in list { t += x; } }).join();"),
         ("MemoryRange.fill", "",
@@ -706,8 +718,6 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
     "MISSED": (
         ("memoryRange of a list of objects", "",
          "Vector<Counter> v = [Counter()]; VoidTask t = spawn(() => { for (i64 i = 0; i < 20000; i += 1) { v.memoryRange().fillRange(Counter(), 0, 1); } }); for (i64 i = 0; i < 20000; i += 1) { counter.n += v[0].n; } t.join();"),
-        ("a destructor of a field of a new object", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
-         "spawn(() => { Outer e = Outer(Ends(counter)); }).join();"),
     ),
     "TOO_STRICT": (
     ),
@@ -806,4 +816,57 @@ class Board { @send Function<void()>? work = null; public void start(@send Funct
     ),
 }
 
-SETS = {"objects": OBJECTS, "texts": TEXTS, "closures": CLOSURES, "counters": COUNTERS, "types": TYPES}
+# A static field with a map of objects. It can change as long as no other thread reaches it, and no thread uses what it has.
+STATICS = {
+    "types": """
+interface IReceiver { bool takeOne(); }
+class Counter { public i64 n = 0; public void add() { self.n += 1; } }
+class Item implements IReceiver { public Counter c = Counter(); public bool takeOne() { self.c.add(); return true; } }
+class Receivers {
+	private static Map<i64, IReceiver> all = Map<i64, IReceiver>();
+	private static i64 made = 0;
+	public static i64 add(IReceiver receiver) { Receivers.made += 1; Receivers.all[Receivers.made] = receiver; return Receivers.made; }
+	public static IReceiver? find(i64 number) { return Receivers.all[number]; }
+	public static void remove(i64 number) { Receivers.all.remove(number); }
+	public static i64 count() { return Receivers.all.length; }
+}
+class Names { private static Vector<string> all = ["a", "b"]; public static i64 count() { return Names.all.length; } }
+class Holder { public Vector<Task<i64>> tasks = []; public Function<void()> click = () => {}; }
+i64 look(Item item) { return item.c.n; }
+""",
+    "begin": "Item mine = Item();\n", "end": "\nConsole.print(mine.c.n);",
+    "RACES": (
+        ("a task counts what main adds", "",
+         "i64 at = Receivers.add(mine); Task<i64> t = spawn(() => Receivers.count()); i64 n = t.join();"),
+        ("main changes a given object through the field", "",
+         "i64 at = Receivers.add(mine); Task<i64> t = spawn(() => look(mine)); try { Receivers.find(at)?.takeOne(); } finally { i64 n = t.join(); }"),
+        ("main adds the object while the task reads it", "",
+         "Task<i64> t = spawn(() => look(mine)); try { i64 at = Receivers.add(mine); Receivers.find(at)?.takeOne(); } finally { i64 n = t.join(); }"),
+        ("a parameter that the field can have", "void other(Item given) { Task<i64> t = spawn(() => look(given)); try { Receivers.find(1)?.takeOne(); } finally { i64 n = t.join(); } }",
+         "i64 at = Receivers.add(mine); other(mine);"),
+        ("a task that nothing joins", "",
+         "i64 at = Receivers.add(mine); Holder h = Holder(); h.tasks.push(spawn(() => look(mine))); Receivers.find(at)?.takeOne();"),
+        ("a closure does it", "",
+         "i64 at = Receivers.add(mine); Holder h = Holder(); Task<i64> t = spawn(() => look(mine)); try { h.click = () => { Receivers.find(at)?.takeOne(); }; h.click(); } finally { i64 n = t.join(); }"),
+        ("a task gets what the field has", "class Cells { private static Counter one = Counter(); public static void step() { Cells.one.n += 1; } public static i64 run() { Counter c = Cells.one; Task<i64> t = spawn(() => c.n); try { Cells.step(); } finally { return t.join(); } } }",
+         "Console.print(Cells.run());"),
+    ),
+    "RIGHT": (
+        ("no thread reaches the field", "",
+         "i64 at = Receivers.add(mine); Receivers.find(at)?.takeOne(); Receivers.remove(at); Task<i64> t = spawn(() => 3); i64 n = t.join();"),
+        ("threads read a field that nothing changes", "",
+         "Task<i64> t = spawn(() => Names.count()); Console.print(Names.count()); i64 n = t.join();"),
+        ("a new object while a task reads another one", "",
+         "Task<i64> t = spawn(() => look(mine)); try { i64 at = Receivers.add(Item()); Receivers.find(at)?.takeOne(); } finally { i64 n = t.join(); }"),
+        ("the object goes there when the task has ended", "",
+         "for (i64 i = 0; i < 3; i += 1) { Item one = Item(); Task<i64> t = spawn(() => look(one)); i64 n = t.join(); i64 at = Receivers.add(one); Receivers.find(at)?.takeOne(); }"),
+        ("a task reads what the field has, and nothing runs beside it", "",
+         "i64 at = Receivers.add(mine); Task<i64> t = spawn(() => look(mine)); i64 n = t.join(); Receivers.find(at)?.takeOne();"),
+    ),
+    "MISSED": (
+    ),
+    "TOO_STRICT": (
+    ),
+}
+
+SETS = {"objects": OBJECTS, "texts": TEXTS, "closures": CLOSURES, "counters": COUNTERS, "types": TYPES, "statics": STATICS}
