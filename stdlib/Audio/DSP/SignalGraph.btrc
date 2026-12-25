@@ -5,6 +5,7 @@
 //! before keep their state, so delay and reverb tails ring on.
 //! ```btrc
 //! import Library.Audio.DSP.SignalGraph;
+//! import Library.Core.Collections.Handle;
 //!
 //! void main() {
 //! 	SignalGraph graph = SignalGraph(48000.0);

@@ -4,7 +4,6 @@
 //! ```btrc
 //! import Library.Audio.DSP.SignalGraph;
 //! import Library.Audio.Devices.AudioDeviceHost;
-//! import Library.Audio.Devices.AudioEndpoint;
 //! import Library.Audio.Devices.AudioStream;
 //! import Library.Audio.Devices.StereoOutput;
 //! import Library.Audio.Devices.VirtualAudioBackend;
@@ -15,9 +14,13 @@
 //! 	graph.prepare(256);
 //! 	AudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
 //! 	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(graph.takePlayer()));
-//! 	stream.start();
-//! 	graph.addSineOsc(660.0, 0.25); // The stream goes on with the plan that was published last.
-//! 	stream.stop();
+//! 	try {
+//! 		stream.start();
+//! 		graph.addSineOsc(660.0, 0.25); // The stream goes on with the plan that was published last.
+//! 		stream.stop();
+//! 	} finally {
+//! 		stream.close();
+//! 	}
 //! 	Console.print(graph.nodeCount); // => 3
 //! }
 //! ```

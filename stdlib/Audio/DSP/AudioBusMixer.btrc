@@ -8,6 +8,7 @@
 //! delay and reverb tails. The faders of a bus are an `AudioBusControls`, which any thread can turn.
 //! ```btrc
 //! import Library.Audio.DSP.AudioBusMixer;
+//! import Library.Core.Collections.Handle;
 //!
 //! void main() {
 //! 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);

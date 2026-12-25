@@ -574,7 +574,7 @@ void show(string hex) {
 		i64 sum = 7;
 		for (i64 f = 0; f < audio.frameCount; f += 1) {
 			for (i64 c = 0; c < audio.channels; c += 1) {
-				sum = (sum * 31 + i64(audio.channel(c)[f])) & 0xFFFFFFFF;
+				sum = (sum * 31 + i64(audio.channelPcm[c][f])) & 0xFFFFFFFF;
 			}
 		}
 		Console.print(f"{audio.sampleRate} {audio.bitsPerSample} {audio.channels} {audio.frameCount} {sum}");
@@ -637,7 +637,7 @@ import Library.Core.Bytes.Hex;
 void show(string hex) {
 	try {
 		WavAudio audio = WavCodec.decode(Hex.decode(hex));
-		Console.print(f"{audio.channels} {audio.frameCount} {audio.channel(1)[1]}");
+		Console.print(f"{audio.channels} {audio.frameCount} {audio.channelData[1][1]}");
 	} catch (FormatError e) {
 		Console.print(e.message());
 	}
@@ -667,7 +667,8 @@ void show(string hex) {
 		i64 last = audio.frameCount - 1;
 		i64 lastChannel = audio.channels - 1;
 		WavAudio again = WavCodec.decode(WavCodec.encode(audio));
-		Console.print(f"{sampleFormatName(audio.format)} {audio.channels} {audio.frameCount} {audio.channel(0)[0]} {audio.channel(lastChannel)[last]} {again.channel(lastChannel)[last]}");
+		string ends = f"{audio.channelData[0][0]} {audio.channelData[lastChannel][last]} {again.channelData[lastChannel][last]}";
+		Console.print(f"{sampleFormatName(audio.format)} {audio.channels} {audio.frameCount} {ends}");
 	} catch (IError e) {
 		Console.print(e.message());
 	}

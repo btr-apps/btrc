@@ -36,7 +36,7 @@ import Library.Core.Math;
 
 void main() {
 	// 1. SampleFormat.
-	Console.print(sampleFormatCount() == 6);
+	Console.print(SampleFormat.of(5) == SampleFormat.U8 && SampleFormat.of(6) == null);
 	Console.print(sampleFormatBytes(SampleFormat.F32) == 4 && sampleFormatIsFloat(SampleFormat.F32) && sampleFormatBitDepth(SampleFormat.F32) == 32);
 	Console.print(sampleFormatBytes(SampleFormat.I24) == 3 && !sampleFormatIsFloat(SampleFormat.I24) && sampleFormatIsSigned(SampleFormat.I24));
 	Console.print(sampleFormatBytes(SampleFormat.U8) == 1 && !sampleFormatIsSigned(SampleFormat.U8));
@@ -736,7 +736,7 @@ void main() {
 	WavAudio dec16 = WavCodec.decode(wav16);
 	bool ok16 = dec16.sampleRate == 44100 && dec16.channels == 2 && dec16.frameCount == 32 && dec16.format == SampleFormat.I16;
 	for (i64 i = 0; i < 32; i += 1) {
-		if (Math.absFloat(f64(dec16.channel(0)[i] - chL[i])) > 0.0002 || Math.absFloat(f64(dec16.channel(1)[i] - chR[i])) > 0.0002) { ok16 = false; }
+		if (Math.absFloat(f64(dec16.channelData[0][i] - chL[i])) > 0.0002 || Math.absFloat(f64(dec16.channelData[1][i] - chR[i])) > 0.0002) { ok16 = false; }
 	}
 	Console.print(ok16 && dec16.channelData[0][1] == 0.5 && dec16.channelData[0][3] == -1.0);
 
@@ -744,9 +744,9 @@ void main() {
 	WavAudio dec32 = WavCodec.decode(WavCodec.encode(WavAudio(768000, SampleFormat.F32, stereo)));
 	bool ok2432 = dec24.format == SampleFormat.I24 && dec32.format == SampleFormat.F32 && dec32.sampleRate == 768000;
 	for (i64 i = 0; i < 32; i += 1) {
-		if (Math.absFloat(f64(dec24.channel(0)[i] - chL[i])) > 0.000002
-			|| Math.f32ToBits(dec32.channel(0)[i]) != Math.f32ToBits(chL[i])
-			|| Math.f32ToBits(dec32.channel(1)[i]) != Math.f32ToBits(chR[i])) { ok2432 = false; }
+		if (Math.absFloat(f64(dec24.channelData[0][i] - chL[i])) > 0.000002
+			|| Math.f32ToBits(dec32.channelData[0][i]) != Math.f32ToBits(chL[i])
+			|| Math.f32ToBits(dec32.channelData[1][i]) != Math.f32ToBits(chR[i])) { ok2432 = false; }
 	}
 	Console.print(ok2432);
 
@@ -762,7 +762,7 @@ void main() {
 	MemoryRange<u8> flacMulti = FlacCodec.encode(FlacAudio(48000, 16, [pcmL, pcmR]), 16);
 	FlacAudio fMulti = FlacCodec.decode(flacMulti);
 	bool flac16Ok = fMulti.sampleRate == 48000 && fMulti.channels == 2 && fMulti.bitsPerSample == 16 && fMulti.frameCount == 2560;
-	for (i64 i = 0; i < 2560; i += 1) { if (fMulti.channel(0)[i] != pcmL[i] || fMulti.channel(1)[i] != pcmR[i]) { flac16Ok = false; } }
+	for (i64 i = 0; i < 2560; i += 1) { if (fMulti.channelPcm[0][i] != pcmL[i] || fMulti.channelPcm[1][i] != pcmR[i]) { flac16Ok = false; } }
 	Console.print(flac16Ok);
 
 	MemoryRange<i32> pcm24 = MemoryRange.allocate<i32>(16);
@@ -790,6 +790,7 @@ void main() {
 import Library.Audio.MidiTables;
 import Library.Audio.AudioTransport;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -804,12 +805,12 @@ void main() {
 		ByteWriter bb = ByteWriter(8);
 		MidiFile.encodeVlq(v, bb);
 		MemoryRange<u8> raw = bb.toMemoryRange();
-		var (decoded, nextOff) = MidiFile.decodeVlq(raw, 0);
-		if (decoded != v || nextOff != raw.length) { vlqOk = false; }
+		ByteReader source = ByteReader(raw);
+		if (MidiFile.decodeVlq(source) != v || source.remaining != 0) { vlqOk = false; }
 	}
 	MemoryRange<u8> badVlq = MemoryRange.allocate<u8>(5);
 	badVlq[0] = 0x81; badVlq[1] = 0x81; badVlq[2] = 0x81; badVlq[3] = 0x81; badVlq[4] = 0x01;
-	bool caughtVlq = false; try { MidiFile.decodeVlq(badVlq, 0); } catch (FormatError e) { caughtVlq = true; }
+	bool caughtVlq = false; try { MidiFile.decodeVlq(ByteReader(badVlq)); } catch (FormatError e) { caughtVlq = true; }
 	Console.print(vlqOk && caughtVlq);
 
 	// 2. SMF Type 1 round-trip with encapsulated MidiFile/MidiTrack/MidiEvent/TempoEntry.
