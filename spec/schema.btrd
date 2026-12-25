@@ -23,6 +23,7 @@
 //! type-parameterized helper used across variadic type arguments) carries code of the target's own
 //! that its templates share: see @emit. This file declares every `annotation` and the built-in
 //! `node`s, except the annotations of a target's file, which are in spec/schema/targets.btrd.
+//! spec/schema/features.toml says what a feature has to have for each annotation.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
 //!
