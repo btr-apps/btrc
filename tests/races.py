@@ -252,9 +252,9 @@ class Box { public Vector<i64> items = [1]; public Task<i64>? task = null; publi
     ),
     "RIGHT": (
         ("two objects with one counter are handed over", "class Count { private const Atomic<i64> n = Atomic<i64>(0); @send public void add() { self.n.add(1); } } class Part { public const Count count; public Part(Count count) { self.count = count; } } class Line { const Count count = Count(); public const BlockingQueue<Part> parts = BlockingQueue<Part>(4); public void fill() { Count count = self.count; Part one = Part(count); Part two = Part(self.count); self.parts.push(one); self.parts.push(two); count.add(); } }",
-         'Line line = Line(); BlockingQueue<Part> parts = line.parts; Task<i64> t = spawn(() => { i64 n = 0; for (i64 k = 0; k < 2; k += 1) { Part? each = parts.take(); if (each != null) { each.count.add(); n += 1; } } return n; }); line.fill(); i64 n = t.join();\nConsole.print("end");'),
+         'Line line = Line(); BlockingQueue<Part> parts = line.parts; Task<i64> t = spawn(() => { i64 n = 0; for (i64 k = 0; k < 2; k += 1) { Part? each = parts.pop(); if (each != null) { each.count.add(); n += 1; } } return n; }); line.fill(); i64 n = t.join();\nConsole.print("end");'),
         ("an object with a copy of a field's numbers is handed over", "class Block { public Vector<i64> list; public Block(Vector<i64> list) { self.list = list; } } class Source { Vector<i64> list = [1, 2]; public void send(BlockingQueue<Block> blocks) { Vector<i64> own = self.list; Block block = Block(own.clone()); blocks.push(block); self.list.push(3); } }",
-         'BlockingQueue<Block> blocks = BlockingQueue<Block>(2); Task<i64> t = spawn(() => { Block? each = blocks.take(); return each != null ? sum(each.list) : 0; }); Source source = Source(); source.send(blocks); i64 n = t.join();\nConsole.print("end");'),
+         'BlockingQueue<Block> blocks = BlockingQueue<Block>(2); Task<i64> t = spawn(() => { Block? each = blocks.pop(); return each != null ? sum(each.list) : 0; }); Source source = Source(); source.send(blocks); i64 n = t.join();\nConsole.print("end");'),
         ("joined, then changed", "",
          'Task<i64> t = spawn(() => sum(v)); i64 k = t.join(); grow(v);\nConsole.print("end");'),
         ("another object", "",
