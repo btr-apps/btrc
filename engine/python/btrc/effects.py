@@ -122,14 +122,13 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
 
 def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
     """The fields that a place is read through, each with its type, and "[]" for an element of a list or an array, or
-    only those of the object that has the place. A single number is left out, since what is asked about here is an
-    object, what has one in it, or a value that is too large to copy."""
+    only those of the object that has the place. A number is left out, since what is asked about here is an object or
+    what has one in it."""
     names: set[str] = set()
     last = place
     while isinstance(place, Core) and place.values:
         value, name = releases.field(place)
-        if name and (place is not last or not place.type or releases.inside(types[place.type])
-                     or not changes.number(types, place.type)):
+        if name and (place is not last or not place.type or not changes.number(types, place.type)):
             owner = next((each.name for each in (types.chain(value.type) if isinstance(value, Core) else ())
                           if name in each.fields), "")
             names.add(f"{split(owner)[0]}.{name}")

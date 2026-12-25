@@ -305,11 +305,10 @@ def beside(writer, name: str) -> str:
     return emit.named[name].fill(lambda slot: writer.helper(slot.named))
 
 
-def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None = None, place: str = "") -> str:
+def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None = None) -> str:
     """What a call gives a function that gets the address of a large value, or "" if this isn't such a value. The
-    function reads the value where it is if that is a constant, a variable that only the caller can reach and that this
-    call doesn't change, or a field that nothing in the program changes meanwhile. `kept` says it of a value that isn't
-    where the program has it any more, and `place` is where the value of a field is, if `text` is a copy of it."""
+    function reads the value where it is if that is a constant, or a variable that only the caller can reach and that
+    this call doesn't change. `kept` says it of a value that isn't where the program has it any more."""
     large = writer.target.by_address(writer.types, value.type) if value.type else None
     if large is None or core.feature.callable or (parts := call_parts(core)) is None or "names" in parts[1] or not any(
             value is each for each in (*parts[3], None if parts[1].get("mutating") else parts[2])):
@@ -320,8 +319,6 @@ def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None
         kept = static.constant if static else root is not None and not (
             root.boxed or root.weak or root.by_ref or root in writer.env_map
             or root in layout.mutated_locals(writer.types, core, every))
-    if not kept and isinstance(value, Core) and (stays := writer.stays(core, value)):
-        return writer.addressed(large, "either", value.type, place or text, check=stays, ret=text)
     return writer.addressed(large, "address" if kept else "made", value.type, text)
 
 

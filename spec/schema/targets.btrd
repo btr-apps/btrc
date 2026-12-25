@@ -224,10 +224,8 @@ annotation include;
 /// name of a type parameter and a number for types whose values take that many bytes and more.
 ///
 /// A template of a parameter that is for large values can have a function get the address of the value instead of the
-/// value. Then it has five templates more: `read`, which reads the value in the function; `address`, what a call gives
-/// for a place that nothing changes before the function returns; `made`, for a copy that is made for the call; `either`,
-/// for one of the two by whether `{check}` is 1, where only the whole program says whether something changes the place;
-/// and `variable`, which declares a variable that is another name for such a place. `{name}` is the parameter, or the
-/// value, and `{ret}` the value where it has to be a copy.
+/// value. Then it has three templates more: `read`, which reads the value in the function; `address`, what a call gives
+/// for a place that nothing changes before the function returns; and `made`, for a copy that is made for the call.
+/// `{name}` is the parameter, or the value.
 @on(template) @takes(2, any)
 annotation when;
