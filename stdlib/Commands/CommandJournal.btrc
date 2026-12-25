@@ -17,13 +17,6 @@ public struct JournalEntry {
 	/// Its arguments as JSON, with the names in their order.
 	public const string arguments;
 
-	public JournalEntry(i64 number, JournalKind kind, string command, string arguments) {
-		self.number = number;
-		self.kind = kind;
-		self.command = command;
-		self.arguments = arguments;
-	}
-
 	@inline @noThrow static string label(JournalKind kind) {
 		switch (kind) {
 			case JournalKind.Run:

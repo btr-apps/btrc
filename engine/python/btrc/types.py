@@ -460,8 +460,7 @@ class Checker(Flow):
             self.join(core.values[feature.order[feature.condition]], sides)
         for place, kept in feature.assigns:  # a variable that gets a new value
             direct = core.values[place] if isinstance(core.values[place], Local) else variable(core.values[place])
-            local = direct or layout.root_value_local(types, core.values[place])
-            if local is not None:
+            if (local := direct or layout.root(types, core.values[place])) is not None:
                 self.store(local, None if kept is None or direct is None else core.values[kept])
         return core
 

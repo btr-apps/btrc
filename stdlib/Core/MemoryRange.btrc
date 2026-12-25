@@ -221,6 +221,13 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize);
 	}
 
+	/// The same memory as values of another type, as many as are whole, and at any address: `MemoryRange<u32x4> blocks =
+	/// bytes.viewAs<u32x4>();` for a loop over sixteen bytes at a time. What is left at the end isn't in it.
+	@when(T : bitwise) @inline public MemoryRange<U> viewAs<U : bitwise>() {
+		i64 most = I64_MAX / @sizeOf<T>();
+		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), Math.min(self.size, most) * @sizeOf<T>() / @sizeOf<U>());
+	}
+
 	/// Whether a struct with a `@layout` has room at byte `offset`.
 	@when(T : bitwise) @inline @realtime private bool hasRoom<S : record>(i64 offset) {
 		return offset >= 0 && offset <= self.size * @sizeOf<T>() - @layoutSize<S>();

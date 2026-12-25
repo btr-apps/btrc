@@ -6,9 +6,6 @@ import Library.UI.ThemeCatalog;
 /// What a translucent surface is for. Each system draws it its own way.
 public enum MaterialKind : u8 { None = 0, Hud = 1, Sidebar = 2, Popover = 3, Sheet = 4, Toolbar = 5, Overlay = 6 }
 
-/// Total number of canonical role-based materials.
-public const i64 MATERIAL_KIND_COUNT = 7;
-
 /// Blur radius in logical pixels for `mat`.
 @inline @realtime @range(min = 0) public i64 materialBlurPx(MaterialKind mat) {
 	switch (mat) {

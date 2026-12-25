@@ -15,7 +15,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from gpu_debug_layer import without_layer
 from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EXPECTED
@@ -344,7 +343,7 @@ class GpuRuleTests(unittest.TestCase):
             tmp = Path(td)
             compile_hlsl(glslang, tmp)
             app = make_gpu_app(tmp, "RulesVulkan", "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PROGRAM + VULKAN_MAIN)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             for driver in drivers:
@@ -381,7 +380,7 @@ class GpuRuleTests(unittest.TestCase):
                 (tmp / f"{name}.comp").write_text(FLOAT_MODE_SHADER % numbers)
                 subprocess.run([glslang, "-V", "-o", f"{name}.spv", f"{name}.comp"], cwd=tmp, check=True, capture_output=True)
             app = make_gpu_app(tmp, "FloatModes", FLOAT_MODES_SRC)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader)}

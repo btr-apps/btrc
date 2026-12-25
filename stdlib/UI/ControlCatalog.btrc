@@ -4,9 +4,6 @@
 /// Target UI backend family.
 public enum UiBackendKind : u8 { AppKit = 0, UIKit = 1, WinUI3 = 2, Win32 = 3, Gtk4Adw = 4, Qt6 = 5, AndroidView = 6, WebDom = 7, GpuSdf = 8 }
 
-/// Total number of supported UI backends.
-public const i64 UI_BACKEND_COUNT = 9;
-
 /// Window or control title text.
 public const u64 PROP_BIT_TITLE = u64(1) << 0;
 /// Primary text or label contents.
@@ -64,9 +61,6 @@ public const u64 PROP_BIT_OPTIONS = u64(1) << 26;
 
 /// Irreducible retained UI tree controls (containers and leaves).
 public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19 }
-
-/// Total number of irreducible tree controls.
-public const i64 CONTROL_KIND_COUNT = 20;
 
 /// Human-readable name of `backend`.
 @noThrow public string uiBackendLabel(UiBackendKind backend) {
@@ -147,46 +141,14 @@ struct ControlTraits {
 
 @inline @realtime ControlTraits controlTraits(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Window:
+		case ControlKind.Window, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
 			return ControlTraits(false, false, true);
 		case ControlKind.Viewport:
 			return ControlTraits(true, true, true);
-		case ControlKind.Grid:
-			return ControlTraits(false, false, true);
-		case ControlKind.Surface:
-			return ControlTraits(false, false, true);
-		case ControlKind.Toolbar:
-			return ControlTraits(false, false, true);
-		case ControlKind.Popover:
-			return ControlTraits(false, false, true);
-		case ControlKind.Dialog:
-			return ControlTraits(false, false, true);
-		case ControlKind.Label:
+		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView:
+			return ControlTraits(true, true, false);
+		case ControlKind.Label, ControlKind.ProgressIndicator, ControlKind.LevelIndicator, ControlKind.Image:
 			return ControlTraits(false, false, false);
-		case ControlKind.Button:
-			return ControlTraits(true, true, false);
-		case ControlKind.TextField:
-			return ControlTraits(true, true, false);
-		case ControlKind.SearchField:
-			return ControlTraits(true, true, false);
-		case ControlKind.Slider:
-			return ControlTraits(true, true, false);
-		case ControlKind.Switch:
-			return ControlTraits(true, true, false);
-		case ControlKind.Picker:
-			return ControlTraits(true, true, false);
-		case ControlKind.SegmentedControl:
-			return ControlTraits(true, true, false);
-		case ControlKind.ProgressIndicator:
-			return ControlTraits(false, false, false);
-		case ControlKind.LevelIndicator:
-			return ControlTraits(false, false, false);
-		case ControlKind.Image:
-			return ControlTraits(false, false, false);
-		case ControlKind.Canvas:
-			return ControlTraits(true, true, false);
-		case ControlKind.WebView:
-			return ControlTraits(true, true, false);
 	}
 }
 

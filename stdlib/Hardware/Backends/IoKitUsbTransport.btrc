@@ -61,9 +61,7 @@ UsbSpeed usbSpeedFromRegistry(i64 connectionSpeed) {
 			return UsbSpeed.High;
 		case 4:
 			return UsbSpeed.Super;
-		case 5:
-			return UsbSpeed.SuperPlus;
-		case 6:
+		case 5, 6:
 			return UsbSpeed.SuperPlus;
 		default:
 			return UsbSpeed.Unknown;

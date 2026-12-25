@@ -196,7 +196,7 @@ void main() {
 		Color hugePx = hugeCap.colorAt(70, 70);
 		bool hugeVpOk = hugePx.r == 0 && hugePx.g == 255 && hugePx.b == 0;
 
-		// Audit #11 + #13: Shared BitmapFont superset glyphs, themeModeName/themeModeWireName/parseThemeMode, and LevelIndicator range parity.
+		// Audit #11 + #13: Shared BitmapFont superset glyphs, themeModeWireName/parseThemeMode, and LevelIndicator range parity.
 		Image fontSurf = Image.allocate(80, 16);
 		fontSurf.fill(Color.hex(0x000000FF));
 		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", Color.white, 1, 0, 0, 80, 16);
@@ -209,7 +209,7 @@ void main() {
 			drawn += hasDot ? 1 : 0;
 		}
 		bool fontOk = drawn == 11 && fontSurf.colorAt(2, 8).r == 255;
-		bool themeNameOk = themeColor(ThemeMode.Dark, Ink.Accent) == Color(0x4C, 0x9A, 0xFF) && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
+		bool themeNameOk = themeColor(ThemeMode.Dark, Ink.Accent) == Color(0x4C, 0x9A, 0xFF) && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
 
 		Handle<View> lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
 		ses.host.appendChild(root, lvlRange);
