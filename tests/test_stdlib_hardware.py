@@ -69,7 +69,9 @@ import Library.Hardware.Bluetooth;
 import Library.Hardware.BluetoothTables;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
+import Library.Hardware.HID;
 import Library.Hardware.HIDTables;
+import Library.Hardware.USB;
 import Library.Hardware.Virtual.VirtualGamepadProvider;
 
 bool isCode(GamepadBackendKey k, i32 expected) {
