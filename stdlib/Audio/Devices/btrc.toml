@@ -36,7 +36,7 @@ file = "PlatformAudioWeb.btrc"
 [[platform.modules]]
 module = "Library.Audio.Devices.CoreAudioPlatform"
 os = ["macos"]
-file = "CoreAudioHalMac.btrc"
+file = "CoreAudioHALMac.btrc"
 
 [[platform.modules]]
 module = "Library.Audio.Devices.CoreAudioPlatform"
@@ -49,11 +49,11 @@ modules = ["AppleAudioClock.btrc", "AppleMicrophone.btrc", "CoreAudioBackend.btr
 
 [[platform.modules]]
 os = ["macos"]
-modules = ["CoreAudioHal.btrc", "CoreAudioHalUse.btrc", "CoreAudioText.btrc"]
+modules = ["CoreAudioHAL.btrc", "CoreAudioHALUse.btrc", "CoreAudioText.btrc"]
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["AlsaBackend.btrc", "LinuxChannels.btrc", "LinuxPriorities.btrc", "PipeWireBackend.btrc", "PipeWireGraph.btrc", "PipeWirePod.btrc", "PipeWireStream.btrc"]
+modules = ["ALSABackend.btrc", "LinuxChannels.btrc", "LinuxPriorities.btrc", "PipeWireBackend.btrc", "PipeWireGraph.btrc", "PipeWirePod.btrc", "PipeWireStream.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]

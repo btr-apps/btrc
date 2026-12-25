@@ -436,7 +436,7 @@ class PipeWireObjects {
 			string id = "";
 			try {
 				id = value == "" ? "" : JSON.read(value)["name"].text;
-			} catch (IError notJson) {}
+			} catch (IError notJSON) {}
 			if (key == "default.audio.sink") {
 				self.defaultOutput = id;
 			} else {

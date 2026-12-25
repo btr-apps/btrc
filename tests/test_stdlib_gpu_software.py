@@ -145,8 +145,8 @@ STORES = {
     "RG8Unorm": lambda v: bytes(unorm(c, 255) for c in v[:2]),
     "RGBA8Unorm": lambda v: bytes(unorm(c, 255) for c in v),
     "BGRA8Unorm": lambda v: bytes(unorm(c, 255) for c in (v[2], v[1], v[0], v[3])),
-    "RGBA8UnormSrgb": lambda v: bytes([to_srgb(v[0]), to_srgb(v[1]), to_srgb(v[2]), unorm(v[3], 255)]),
-    "BGRA8UnormSrgb": lambda v: bytes([to_srgb(v[2]), to_srgb(v[1]), to_srgb(v[0]), unorm(v[3], 255)]),
+    "RGBA8UnormSRGB": lambda v: bytes([to_srgb(v[0]), to_srgb(v[1]), to_srgb(v[2]), unorm(v[3], 255)]),
+    "BGRA8UnormSRGB": lambda v: bytes([to_srgb(v[2]), to_srgb(v[1]), to_srgb(v[0]), unorm(v[3], 255)]),
     "R16Unorm": lambda v: struct.pack("<H", unorm(v[0], 65535)),
     "RGBA16Unorm": lambda v: struct.pack("<4H", *(unorm(c, 65535) for c in v)),
     "RGB10A2Unorm": lambda v: struct.pack("<I", sum(unorm(c, m) << at for c, m, at in zip(v, (1023, 1023, 1023, 3), (0, 10, 20, 30)))),
@@ -160,7 +160,7 @@ STORES = {
 
 LOADS = {
     "R8Unorm": lambda raw: [[f32(c / 255), 0.0, 0.0, 1.0] for c in raw],
-    "RGBA8UnormSrgb": lambda raw: [[f32(to_linear(c)) for c in raw[i : i + 3]] + [f32(raw[i + 3] / 255)] for i in range(0, len(raw), 4)],
+    "RGBA8UnormSRGB": lambda raw: [[f32(to_linear(c)) for c in raw[i : i + 3]] + [f32(raw[i + 3] / 255)] for i in range(0, len(raw), 4)],
     "RGB10A2Unorm": lambda raw: [[f32((w >> at & m) / m) for at, m in ((0, 1023), (10, 1023), (20, 1023), (30, 3))] for (w,) in struct.iter_unpack("<I", raw)],
     "RGBA16Unorm": lambda raw: [[f32(c / 65535) for c in w] for w in struct.iter_unpack("<4H", raw)],
     "RG16Float": lambda raw: [[a, b, 0.0, 1.0] for a, b in struct.iter_unpack("<2e", raw)],
@@ -199,7 +199,7 @@ def blended(case: tuple) -> list[float]:
     raw = STORES[form](target)
     held = list(target) if form == "RGBA32Float" else {
         "RGBA8Unorm": lambda: [c / 255 for c in raw],
-        "RGBA8UnormSrgb": lambda: [to_linear(c) for c in raw[:3]] + [raw[3] / 255],
+        "RGBA8UnormSRGB": lambda: [to_linear(c) for c in raw[:3]] + [raw[3] / 255],
         "RGB10A2Unorm": lambda: LOADS["RGB10A2Unorm"](raw)[0],
     }[form]()
     if form != "RGBA32Float":
@@ -393,7 +393,7 @@ def smaller_colors(name: str, width: int, height: int, raw: bytes) -> list[list[
     """The colors of the next level: a linear sample of this one at each new texel's center."""
     channels = 1 if name == "R32Float" else 4
     codes = struct.unpack(f"<{width * height}f", raw) if channels == 1 else raw
-    load = {"R32Float": lambda c, k: c, "RGBA8Unorm": lambda c, k: Fraction(c, 255), "RGBA8UnormSrgb": lambda c, k: Fraction(c, 255) if k == 3 else to_linear(c)}[name]
+    load = {"R32Float": lambda c, k: c, "RGBA8Unorm": lambda c, k: Fraction(c, 255), "RGBA8UnormSRGB": lambda c, k: Fraction(c, 255) if k == 3 else to_linear(c)}[name]
     made = []
     for y in range(max(1, height // 2)):
         for x in range(max(1, width // 2)):
@@ -642,8 +642,8 @@ CHANNELS = {
     "RG8Unorm": ((8, 0), (8, 1)),
     "RGBA8Unorm": ((8, 0), (8, 1), (8, 2), (8, 3)),
     "BGRA8Unorm": ((8, 2), (8, 1), (8, 0), (8, 3)),
-    "RGBA8UnormSrgb": ((8, 0), (8, 1), (8, 2), (8, 3)),
-    "BGRA8UnormSrgb": ((8, 2), (8, 1), (8, 0), (8, 3)),
+    "RGBA8UnormSRGB": ((8, 0), (8, 1), (8, 2), (8, 3)),
+    "BGRA8UnormSRGB": ((8, 2), (8, 1), (8, 0), (8, 3)),
     "R16Unorm": ((16, 0),),
     "RGBA16Unorm": ((16, 0), (16, 1), (16, 2), (16, 3)),
     "RGB10A2Unorm": ((10, 0), (10, 1), (10, 2), (2, 3)),
@@ -659,7 +659,7 @@ def steps_off(name: str, raw: bytes, colors: list) -> float:
         for width, k in CHANNELS[name]:
             code, packed_texel = packed_texel & (1 << width) - 1, packed_texel >> width
             value = 0.0 if math.isnan(color[k]) else min(1.0, max(0.0, float(color[k])))
-            if name.endswith("Srgb") and k < 3:
+            if name.endswith("SRGB") and k < 3:
                 value = value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
             worst = max(worst, abs(code - value * ((1 << width) - 1)))
     return worst
@@ -806,7 +806,7 @@ class DeviceTests(unittest.TestCase):
         """Direct3D allows an error of half a step when sRGB is loaded. The others are exact but for the last bit."""
         for name, raw in RAW.items():
             got = numbers_of(self.lines[f"load {name}"][0])
-            if name == "RGBA8UnormSrgb":
+            if name == "RGBA8UnormSRGB":
                 self.assertLessEqual(steps_off(name, raw, list(batched(got, 4))), 0.5 + 2**-16)
             else:
                 for value, want in zip(got, (c for texel in LOADS[name](raw) for c in texel), strict=True):
@@ -871,7 +871,7 @@ class DeviceTests(unittest.TestCase):
                     for (got,), color in zip(struct.iter_unpack("<f", raw), want, strict=True):
                         self.assertAlmostEqual(got, float(color[0]), delta=2 / 256)
                 else:
-                    self.assertLessEqual(steps_off(name, raw, want), (0.5 if name.endswith("Srgb") else 255 * 2 / 512) + self.freedom.store, name)
+                    self.assertLessEqual(steps_off(name, raw, want), (0.5 if name.endswith("SRGB") else 255 * 2 / 512) + self.freedom.store, name)
 
     def check_depths(self) -> None:
         """Depths of 32 bits are equal. For 24 bits, Vulkan lets a unit of the bias be up to 2 steps, and a depth be

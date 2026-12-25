@@ -7,7 +7,7 @@ import Library.Hardware.Backends.KernelDevices;
 import Library.Hardware.Backends.RawKernelHw;
 import Library.Hardware.Backends.UsbfsBulk;
 import Library.Hardware.PacketHeaders;
-import Library.Hardware.Usb;
+import Library.Hardware.USB;
 
 // `enum usb_device_speed` of linux/usb/ch9.h, which `USBDEVFS_GET_SPEED` returns.
 const i32 USB_SPEED_LOW = 1;
@@ -16,8 +16,8 @@ const i32 USB_SPEED_HIGH = 3;
 const i32 USB_SPEED_SUPER = 5;
 const i32 USB_SPEED_SUPER_PLUS = 6;
 
-/// Live usbfs transport implementing `IUsbTransport`. It belongs to one thread: a call in another one is a compile error.
-class UsbfsTransport implements IUsbTransport {
+/// Live usbfs transport implementing `IUSBTransport`. It belongs to one thread: a call in another one is a compile error.
+class UsbfsTransport implements IUSBTransport {
 	KernelNode node;
 
 	UsbfsTransport(@closes KernelNode node) {
@@ -45,29 +45,29 @@ class UsbfsTransport implements IUsbTransport {
 	}
 
 	/// The device's configurations, from its own descriptors.
-	public Vector<UsbConfigurationInfo> readConfigurations() {
-		return UsbDescriptorParser.parseConfigurationList(self.readDescriptors(), Bytes.sizeOf<UsbDeviceDescriptor>());
+	public Vector<USBConfigurationInfo> readConfigurations() {
+		return USBDescriptorParser.parseConfigurationList(self.readDescriptors(), Bytes.sizeOf<USBDeviceDescriptor>());
 	}
 
-	/// The speed the device runs at, or `UsbSpeed.Unknown` on a kernel before 5.2, which cannot say.
-	public UsbSpeed readSpeed() {
+	/// The speed the device runs at, or `USBSpeed.Unknown` on a kernel before 5.2, which cannot say.
+	public USBSpeed readSpeed() {
 		try {
 			switch (ioctl(self.node.number(), u32(USBDEVFS_GET_SPEED()), MemoryRange.allocate<u8>(0))) {
 				case USB_SPEED_LOW:
-					return UsbSpeed.Low;
+					return USBSpeed.Low;
 				case USB_SPEED_FULL:
-					return UsbSpeed.Full;
+					return USBSpeed.Full;
 				case USB_SPEED_HIGH:
-					return UsbSpeed.High;
+					return USBSpeed.High;
 				case USB_SPEED_SUPER:
-					return UsbSpeed.Super;
+					return USBSpeed.Super;
 				case USB_SPEED_SUPER_PLUS:
-					return UsbSpeed.SuperPlus;
+					return USBSpeed.SuperPlus;
 				default:
-					return UsbSpeed.Unknown;
+					return USBSpeed.Unknown;
 			}
 		} catch (PlatformError unavailable) {
-			return UsbSpeed.Unknown;
+			return USBSpeed.Unknown;
 		}
 	}
 
@@ -118,9 +118,9 @@ class UsbfsTransport implements IUsbTransport {
 }
 
 /// Opens a session over `transport`, which it closes when the device's descriptors cannot be read.
-UsbDevice openUsbfsDevice(UsbDeviceInfo info, UsbfsTransport transport) {
+USBDevice openUsbfsDevice(USBDeviceInfo info, UsbfsTransport transport) {
 	try {
-		return UsbDevice.open(info, transport.readConfigurations(), transport);
+		return USBDevice.open(info, transport.readConfigurations(), transport);
 	} catch (IError e) {
 		transport.closeTransport();
 		throw e;

@@ -1,7 +1,7 @@
 //! MemoryAllocator: places buffers and textures in large blocks of device memory.
 //!
 //! A driver takes long to give out memory, and Vulkan gives a whole program only about 4,096 pieces of it. So a backend
-//! takes a few large blocks and asks `GpuMemoryAllocator` where in them each resource goes. The allocator knows sizes
+//! takes a few large blocks and asks `GPUMemoryAllocator` where in them each resource goes. The allocator knows sizes
 //! and offsets and no device, so it is the same for Vulkan and Direct3D 12.
 //!
 //! It is a two-level segregated fit: free pieces are in lists by size, sixteen sizes for each power of two, with one
@@ -19,7 +19,7 @@
 //! When the device is opened:
 //!
 //! 1. Give each kind of memory a number from 0, and `blockBytesFor` the size of its heap. A number that isn't used gets 0.
-//! 2. Create the allocator with an `IGpuBlockSource`. That takes no memory from the device yet.
+//! 2. Create the allocator with an `IGPUBlockSource`. That takes no memory from the device yet.
 //!
 //! To make a resource:
 //!
@@ -68,7 +68,7 @@
 //! what the backend remembered. After the loss, mapped memory can still be written and read until its block is closed,
 //! but what is in it means nothing.
 //!
-//!     class VkBlocks implements IGpuBlockSource {
+//!     class VkBlocks implements IGPUBlockSource {
 //!         public bool openBlock(i32 block, i32 kind, i64 bytes) {
 //!             if (self.deviceIsLost) { throw StateError("the Vulkan device was lost"); }
 //!             VkDeviceMemory? made = ... vkAllocateMemory, or null if that heap is full ...
@@ -80,11 +80,11 @@
 //!     }
 //!
 //!     // Half of what the program may have, because other libraries in it take memory too.
-//!     memory = GpuMemoryAllocator(blocks, blockBytes, limits.bufferImageGranularity(), limits.maxMemoryAllocationCount() / 2);
+//!     memory = GPUMemoryAllocator(blocks, blockBytes, limits.bufferImageGranularity(), limits.maxMemoryAllocationCount() / 2);
 //!
 //!     // For an image. `wants` is the VkMemoryDedicatedRequirements from vkGetImageMemoryRequirements2. A buffer is `Linear`.
 //!     bool alone = wants.prefersDedicatedAllocation() || wants.requiresDedicatedAllocation();
-//!     GpuPlacement? at = memory.allocate(kind, req.size(), req.alignment(), GpuMemoryTiling.Optimal, alone);
+//!     GPUPlacement? at = memory.allocate(kind, req.size(), req.alignment(), GPUMemoryTiling.Optimal, alone);
 //!     if (at == null) { ... the next memory type ... }
 //!     else if (at.isAlone) { ... vkAllocateMemory with VkMemoryDedicatedAllocateInfo, and vkBindImageMemory at 0 ... }
 //!     else { vkBindImageMemory(device, image, blocks.memory[i64(at.block)], at.offset); }
@@ -95,11 +95,11 @@
 //! must not be taken for a serial number. A committed resource has its own memory, so releasing it is all of steps 1 and 2.
 //!
 //!     // openBlock: ID3D12Device::CreateHeap, with an alignment of 4 MB if multisampled textures go there.
-//!     memory = GpuMemoryAllocator(heaps, blockBytes);                       // no granularity: every resource starts on 64 KB
+//!     memory = GPUMemoryAllocator(heaps, blockBytes);                       // no granularity: every resource starts on 64 KB
 //!     i32 kind = tier1 ? heapType * 3 + (isBuffer ? 0 : (isTarget ? 2 : 1)) : heapType;
 //!
 //!     // With the size and alignment of GetResourceAllocationInfo:
-//!     GpuPlacement? at = memory.allocate(kind, info.sizeInBytes(), info.alignment());
+//!     GPUPlacement? at = memory.allocate(kind, info.sizeInBytes(), info.alignment());
 //!     if (at != null && at.isAlone) { ... CreateCommittedResource ... }
 //!     else if (at != null) { ... CreatePlacedResource(heaps.heap[i64(at.block)], at.offset, desc, state, clearValue) ... }
 //!
@@ -127,10 +127,10 @@ const i32 CLOSE_FITS = 8;
 
 /// Whether the bytes of a resource are in plain order, as in a buffer, or in the order that the device likes, as in
 /// most textures. Vulkan wants the two apart by `bufferImageGranularity`.
-public enum GpuMemoryTiling : u8 { Linear = 0, Optimal = 1 }
+public enum GPUMemoryTiling : u8 { Linear = 0, Optimal = 1 }
 
 /// What the allocator asks of a device.
-public interface IGpuBlockSource {
+public interface IGPUBlockSource {
 	/// Takes `bytes` of memory of `kind` from the device and keeps it as `block`, a number below `maxBlocks`. Returns
 	/// false if the device has none left: the allocator tries a smaller block then.
 	bool openBlock(i32 block, i32 kind, i64 bytes);
@@ -140,7 +140,7 @@ public interface IGpuBlockSource {
 }
 
 /// Where a resource is. `free` takes it back.
-public struct GpuPlacement {
+public struct GPUPlacement {
 	i32 piece;
 	u32 use;
 	/// The number of the block, or -1 if the resource has one of its own.
@@ -156,7 +156,7 @@ public struct GpuPlacement {
 }
 
 /// What one kind of memory, or all of them, holds.
-public struct GpuMemoryUse {
+public struct GPUMemoryUse {
 	/// How many resources there are.
 	public i64 resources = 0;
 	/// Bytes of the resources.
@@ -203,11 +203,11 @@ struct MemoryPiece {
 /// A resource larger than half a block, or one for which the driver asks it, gets memory of its own. An empty block goes
 /// back to the device, except for one of each kind, so that a program that closes and makes the same thing again and
 /// again doesn't ask the driver each time.
-public class GpuMemoryAllocator {
-	IGpuBlockSource source;
+public class GPUMemoryAllocator {
+	IGPUBlockSource source;
 	// The preferred size of a block for each kind of memory.
 	MemoryRange<i64> blockBytes;
-	MemoryRange<GpuMemoryUse> uses;
+	MemoryRange<GPUMemoryUse> uses;
 	// The empty block that each kind keeps.
 	MemoryRange<i32> kept;
 	i64 granularity;
@@ -232,9 +232,9 @@ public class GpuMemoryAllocator {
 	/// `blockBytes` has the preferred block size of each kind of memory, a power of two of 64 KB or more, or 0 for a kind
 	/// that isn't used. `granularity` is Vulkan's `bufferImageGranularity`. No more than `maxBlocks` pieces of memory are
 	/// taken from the device at a time, and no more than `maxResources` resources can exist.
-	public GpuMemoryAllocator(IGpuBlockSource source, Vector<i64> blockBytes, i64 granularity = 1, i64 maxBlocks = 1024, i64 maxResources = 65536) {
+	public GPUMemoryAllocator(IGPUBlockSource source, Vector<i64> blockBytes, i64 granularity = 1, i64 maxBlocks = 1024, i64 maxResources = 65536) {
 		if (blockBytes.isEmpty || maxBlocks < 1 || maxBlocks > 1048576 || maxResources < 1 || maxResources > 268435456) {
-			throw InvalidArgumentError("GpuMemoryAllocator needs a kind of memory, and room for 1 to 1048576 blocks and 1 to 268435456 resources");
+			throw InvalidArgumentError("GPUMemoryAllocator needs a kind of memory, and room for 1 to 1048576 blocks and 1 to 268435456 resources");
 		}
 		if (!Bits.isPow2(u64(granularity)) || granularity > MIN_BLOCK_BYTES) {
 			throw InvalidArgumentError(f"a granularity of {granularity} isn't a power of two up to {MIN_BLOCK_BYTES}");
@@ -250,7 +250,7 @@ public class GpuMemoryAllocator {
 		}
 		self.source = source;
 		self.blockBytes = preferred;
-		self.uses = MemoryRange.allocate<GpuMemoryUse>(kinds);
+		self.uses = MemoryRange.allocate<GPUMemoryUse>(kinds);
 		self.kept = MemoryRange.allocate<i32>(kinds);
 		self.granularity = granularity;
 		self.maxBlocks = maxBlocks;
@@ -275,7 +275,7 @@ public class GpuMemoryAllocator {
 	/// Finds a place for `size` bytes in memory of `kind`, at a multiple of `alignment`, a power of two. With `alone` it
 	/// gets memory of its own, as some drivers want for some resources. Returns null if the device has no memory of this
 	/// kind left, or if `maxBlocks` are open.
-	public GpuPlacement? allocate(i32 kind, i64 size, i64 alignment = 1, GpuMemoryTiling tiling = GpuMemoryTiling.Linear, bool alone = false) {
+	public GPUPlacement? allocate(i32 kind, i64 size, i64 alignment = 1, GPUMemoryTiling tiling = GPUMemoryTiling.Linear, bool alone = false) {
 		if (kind < 0 || i64(kind) >= self.blockBytes.length || self.blockBytes[i64(kind)] == 0) {
 			throw InvalidArgumentError(f"there is no memory of kind {kind}");
 		}
@@ -283,9 +283,9 @@ public class GpuMemoryAllocator {
 			throw InvalidArgumentError(f"can't place {size} bytes at a multiple of {alignment}");
 		}
 		if (self.resources == self.maxResources) {
-			throw StateError(f"GpuMemoryAllocator was made for {self.maxResources} resources, and all of them exist");
+			throw StateError(f"GPUMemoryAllocator was made for {self.maxResources} resources, and all of them exist");
 		}
-		PieceState state = tiling == GpuMemoryTiling.Linear ? PieceState.Linear : PieceState.Optimal;
+		PieceState state = tiling == GPUMemoryTiling.Linear ? PieceState.Linear : PieceState.Optimal;
 		if (alone || size > self.blockBytes[i64(kind)] / 2) {
 			return self.placeAlone(kind, size, state);
 		}
@@ -309,7 +309,7 @@ public class GpuMemoryAllocator {
 
 	/// Frees the place of a resource and joins it with the free pieces around it. Returns false, and does nothing, if
 	/// the place was freed before.
-	@noThrow public bool free(GpuPlacement placement) {
+	@noThrow public bool free(GPUPlacement placement) {
 		try {
 			return self.release(placement);
 		} catch (IError ignored) {
@@ -331,8 +331,8 @@ public class GpuMemoryAllocator {
 	}
 
 	/// What the memory of `kind` holds.
-	public GpuMemoryUse useOf(i32 kind) {
-		GpuMemoryUse use = self.uses[i64(kind)];
+	public GPUMemoryUse useOf(i32 kind) {
+		GPUMemoryUse use = self.uses[i64(kind)];
 		i32 empty = self.kept[i64(kind)];
 		if (empty != 0) {
 			use.freePieces += 1;
@@ -348,10 +348,10 @@ public class GpuMemoryAllocator {
 	}
 
 	/// What all memory holds.
-	public GpuMemoryUse total { get {
-		GpuMemoryUse sum = GpuMemoryUse();
+	public GPUMemoryUse total { get {
+		GPUMemoryUse sum = GPUMemoryUse();
 		for (i64 k = 0; k < self.uses.length; k += 1) {
-			GpuMemoryUse use = self.useOf(i32(k));
+			GPUMemoryUse use = self.useOf(i32(k));
 			sum.resources += use.resources;
 			sum.usedBytes += use.usedBytes;
 			sum.reservedBytes += use.reservedBytes;
@@ -372,12 +372,12 @@ public class GpuMemoryAllocator {
 		return self.openBlocks < self.maxBlocks;
 	}
 
-	private GpuPlacement? placeAlone(i32 kind, i64 size, PieceState state) {
+	private GPUPlacement? placeAlone(i32 kind, i64 size, PieceState state) {
 		if (!self.hasBlockLeft()) {
 			return null;
 		}
 		self.openBlocks += 1;
-		GpuMemoryUse use = self.uses[i64(kind)];
+		GPUMemoryUse use = self.uses[i64(kind)];
 		use.blocks += 1;
 		use.reservedBytes += size;
 		use.aloneBlocks += 1;
@@ -394,7 +394,7 @@ public class GpuMemoryAllocator {
 			return 0;
 		}
 		i64 most = self.blockBytes[i64(kind)];
-		GpuMemoryUse use = self.uses[i64(kind)];
+		GPUMemoryUse use = self.uses[i64(kind)];
 		i64 bytes = Math.max(most / FIRST_BLOCK_PART, MIN_BLOCK_BYTES);
 		while (bytes < size || (bytes < most && bytes < use.reservedBytes - use.aloneBytes)) {
 			bytes *= 2;
@@ -431,7 +431,7 @@ public class GpuMemoryAllocator {
 		self.source.closeBlock(piece.block);
 		self.giveBlockNumber(piece.block);
 		self.openBlocks -= 1;
-		GpuMemoryUse use = self.uses[i64(piece.kind)];
+		GPUMemoryUse use = self.uses[i64(piece.kind)];
 		use.blocks -= 1;
 		use.reservedBytes -= piece.size;
 		self.uses[i64(piece.kind)] = use;
@@ -500,7 +500,7 @@ public class GpuMemoryAllocator {
 	}
 
 	/// Puts `size` bytes at `start` into the free piece `at`, and makes free pieces of what is left on both sides.
-	private GpuPlacement place(i32 at, i64 start, i64 size, PieceState state) {
+	private GPUPlacement place(i32 at, i64 start, i64 size, PieceState state) {
 		MemoryPiece piece = self.pieces[i64(at)];
 		if (piece.state == PieceState.Free) {
 			self.unlist(at);
@@ -525,20 +525,20 @@ public class GpuMemoryAllocator {
 	}
 
 	/// Puts a resource into `free`, which gets the number `at` and is in no list.
-	private GpuPlacement occupy(i32 at, MemoryPiece free, PieceState state) {
+	private GPUPlacement occupy(i32 at, MemoryPiece free, PieceState state) {
 		MemoryPiece piece = free;
 		piece.state = state;
 		piece.use = self.pieces[i64(at)].use + 1;
 		self.pieces[i64(at)] = piece;
 		self.resources += 1;
-		GpuMemoryUse use = self.uses[i64(piece.kind)];
+		GPUMemoryUse use = self.uses[i64(piece.kind)];
 		use.resources += 1;
 		use.usedBytes += piece.size;
 		self.uses[i64(piece.kind)] = use;
-		return GpuPlacement(at, piece.use, piece.block, piece.offset, piece.size);
+		return GPUPlacement(at, piece.use, piece.block, piece.offset, piece.size);
 	}
 
-	private bool release(GpuPlacement placement) {
+	private bool release(GPUPlacement placement) {
 		i32 at = placement.piece;
 		if (at <= 0 || i64(at) >= self.piecesMade) {
 			return false;
@@ -548,7 +548,7 @@ public class GpuMemoryAllocator {
 			return false;
 		}
 		self.resources -= 1;
-		GpuMemoryUse use = self.uses[i64(piece.kind)];
+		GPUMemoryUse use = self.uses[i64(piece.kind)];
 		use.resources -= 1;
 		use.usedBytes -= piece.size;
 		if (piece.block < 0) {
@@ -685,7 +685,7 @@ public class GpuMemoryAllocator {
 		self.classFirst[first] = at;
 		self.classBits[kind * CLASS_ROWS + row] |= u32(1) << u32(sizeClass & CLASS_MASK);
 		self.rowBits[kind] |= u64(1) << u64(row);
-		GpuMemoryUse use = self.uses[kind];
+		GPUMemoryUse use = self.uses[kind];
 		use.freePieces += 1;
 		self.uses[kind] = use;
 	}
@@ -715,7 +715,7 @@ public class GpuMemoryAllocator {
 				}
 			}
 		}
-		GpuMemoryUse use = self.uses[kind];
+		GPUMemoryUse use = self.uses[kind];
 		use.freePieces -= 1;
 		self.uses[kind] = use;
 	}

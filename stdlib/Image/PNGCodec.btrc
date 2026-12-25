@@ -1,0 +1,145 @@
+//! PNGCodec: pure-btrc PNG encoder and decoder with all 5 scanline filters, CRC-32/Adler-32 checks, and zip-bomb bounds.
+
+import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Core.Compression.Zlib;
+import Library.Image.{ColorSpace, Image, ImageHeaders, PixelFormat, PNGChunks, PNGDecoder};
+
+/// Public PNG encoder scanline filter selection strategy.
+public enum PNGFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
+
+/// Pure-btrc PNG encoder and decoder.
+public class PNGCodec {
+	/// Filters the row `cur` into `out`. `above` is the row before it, or zeros for the first one.
+	private static void filterRow(PNGWireFilter filter, MemoryRange<u8> cur, MemoryRange<u8> above, i64 bpp, MemoryRange<u8> out) {
+		switch (filter) {
+			case PNGWireFilter.None:
+				out.copyFrom(cur);
+			case PNGWireFilter.Sub:
+				for (i64 i = 0; i < cur.length; i += 1) {
+					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
+					out[i] = u8((i32(cur[i]) - i32(left)) & 0xFF);
+				}
+			case PNGWireFilter.Up:
+				for (i64 i = 0; i < cur.length; i += 1) {
+					out[i] = u8((i32(cur[i]) - i32(above[i])) & 0xFF);
+				}
+			case PNGWireFilter.Average:
+				for (i64 i = 0; i < cur.length; i += 1) {
+					i32 left = i >= bpp ? i32(cur[i - bpp]) : 0;
+					out[i] = u8((i32(cur[i]) - ((left + i32(above[i])) >> 1)) & 0xFF);
+				}
+			case PNGWireFilter.Paeth:
+				for (i64 i = 0; i < cur.length; i += 1) {
+					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
+					u8 upLeft = i >= bpp ? above[i - bpp] : u8(0);
+					out[i] = u8((i32(cur[i]) - i32(pngPaeth(left, above[i], upLeft))) & 0xFF);
+				}
+		}
+	}
+
+	/// How large the values of a filtered row are, as signed bytes. A row with small ones is compressed better.
+	private static i64 scoreFiltered(MemoryRange<u8> filtered) {
+		i64 score = 0;
+		for value in filtered {
+			i32 b = i32(value);
+			score += i64(b < 128 ? b : (256 - b));
+		}
+		return score;
+	}
+
+	/// Encodes an image of 8 or 16 bits into a PNG byte stream that says what its colors are: with an
+	/// `sRGB` or `cICP` chunk or a profile. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
+	/// An image that is stored sideways is turned.
+	public static MemoryRange<u8> encode(Image image, PNGFilterMode filterMode = PNGFilterMode.Adaptive) {
+		Image img = image.upright().forFile();
+		PixelFormat format = img.format;
+		if (format.isFloat || format.isBlueFirst) {
+			throw InvalidArgumentError(f"a PNG has whole numbers of 8 or 16 bits with red first, not {format.name}: convert the image with toRGBA8 or toRGBA16");
+		}
+		PNGColorType colorType = format.channels == 1 ? PNGColorType.Gray : (format.channels == 2 ? PNGColorType.GrayAlpha : (format.channels == 3 ? PNGColorType.RGB : PNGColorType.RGBA));
+		bool isDeep = format.bitDepth == 16;
+		i64 bpp = format.bytesPerPixel;
+		i64 w = img.width;
+		i64 h = img.height;
+		i64 rowBytes = w * bpp;
+		i64 scanlineLen = rowBytes + 1;
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(scanlineLen * h);
+		MemoryRange<u8> cand = MemoryRange.allocate<u8>(rowBytes);
+		MemoryRange<u8> bestBuf = MemoryRange.allocate<u8>(rowBytes);
+		Vector<MemoryRange<u8>> swapped = [MemoryRange.allocate<u8>(isDeep ? rowBytes : 0), MemoryRange.allocate<u8>(isDeep ? rowBytes : 0)];
+		Vector<PNGWireFilter> allFilters = [PNGWireFilter.None, PNGWireFilter.Sub, PNGWireFilter.Up, PNGWireFilter.Average, PNGWireFilter.Paeth];
+		// `Adaptive` is none of the format's filters.
+		PNGWireFilter? fixedFilter = PNGWireFilter.of(u8(filterMode));
+		MemoryRange<u8> nothing = MemoryRange.allocate<u8>(rowBytes);
+
+		for (i64 y = 0; y < h; y += 1) {
+			MemoryRange<u8> cur = img.bytes.subrange(y * rowBytes, rowBytes);
+			MemoryRange<u8> above = y > 0 ? img.bytes.subrange((y - 1) * rowBytes, rowBytes) : nothing;
+			if (isDeep) {
+				// A file has the high byte of 16 bits first.
+				above = swapped[(y + 1) % 2];
+				cur = swapped[y % 2];
+				for (i64 i = 0; i + 1 < rowBytes; i += 2) {
+					cur[i] = img.bytes[y * rowBytes + i + 1];
+					cur[i + 1] = img.bytes[y * rowBytes + i];
+				}
+			}
+			PNGWireFilter chosen = PNGWireFilter.None;
+			if (fixedFilter == null) {
+				i64 bestScore = I64_MAX;
+				for ft in allFilters {
+					PNGCodec.filterRow(ft, cur, above, bpp, cand);
+					i64 sc = PNGCodec.scoreFiltered(cand);
+					if (sc < bestScore) {
+						bestScore = sc;
+						chosen = ft;
+						bestBuf.copyFrom(cand);
+					}
+				}
+			} else {
+				chosen = fixedFilter;
+				PNGCodec.filterRow(chosen, cur, above, bpp, bestBuf);
+			}
+			i64 outOff = y * scanlineLen;
+			raw[outOff] = u8(chosen);
+			raw.copyRange(outOff + 1, bestBuf, 0, rowBytes);
+		}
+
+		MemoryRange<u8> idat = Zlib.compress(raw);
+		ByteWriter out = ByteWriter(idat.length + 64);
+		out.write(PNGSignature());
+		MemoryRange<u8> header = MemoryRange.allocate<u8>(Bytes.sizeOf<PNGHeader>());
+		header.write(0, PNGHeader(u32(w), u32(h), isDeep ? 16 : 8, u8(colorType)));
+		writePNGChunk(out, PNGChunkType.IHDR, header);
+		PNGColor.write(out, img);
+		writePNGChunk(out, PNGChunkType.IDAT, idat);
+		writePNGChunk(out, PNGChunkType.IEND, MemoryRange.allocate<u8>(0));
+		return out.toMemoryRange();
+	}
+
+	/// Whether `bytes` start like a PNG. The rest of its signature shows whether the file was changed on the way, as text is, and
+	/// `decode` says so.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU32BE(bytes, 0) == PNG_START;
+	}
+
+	/// Reads the size, colors and EXIF of a PNG. The start of the file is enough, up to its first image data chunk.
+	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
+		return PNGDecoder(bytes).info();
+	}
+
+	/// Decodes a PNG of any kind, checking its structure and checksums, into at most `maxBytes` bytes of pixels.
+	/// 16 bits per sample give an `RGBA16` image, and fewer an 8-bit one. The image has the colors that the file's `cICP`,
+	/// `iCCP`, `sRGB`, `cHRM` and `gAMA` chunks say.
+	///
+	/// A file that was cut off or damaged after its image data began gives the picture as far as it goes: the image's `problem`
+	/// says so, and its first `completeRows` rows are whole. A row that needs data from a chunk whose checksum is wrong or missing is
+	/// shown but doesn't count, and no row does if all chunks are right but the checksum of the whole data isn't. Rows that aren't
+	/// there are empty, or coarse in an interlaced file. Without any row it is an error. What is wrong around the image data, such
+	/// as in a chunk with text, is a `problem` too, and costs no rows.
+	///
+	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
+	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		return PNGDecoder(bytes).decode(maxBytes);
+	}
+}

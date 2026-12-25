@@ -35,11 +35,11 @@ modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanMemory.btrc", "Vulkan
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["D3d12Helpers.btrc", "D3d12Memory.btrc", "DxilReflect.btrc", "D3d12Sync.btrc", "D3d12Device.btrc", "D3d12Resources.btrc", "D3d12Frames.btrc", "D3d12Tables.btrc", "D3d12Pipelines.btrc", "D3d12Copies.btrc", "D3d12Render.btrc", "D3d12Objects.btrc", "D3d12Swapchain.btrc", "D3d12Backend.btrc"]
+modules = ["D3D12Helpers.btrc", "D3D12Memory.btrc", "DXILReflect.btrc", "D3D12Sync.btrc", "D3D12Device.btrc", "D3D12Resources.btrc", "D3D12Frames.btrc", "D3D12Tables.btrc", "D3D12Pipelines.btrc", "D3D12Copies.btrc", "D3D12Render.btrc", "D3D12Objects.btrc", "D3D12Swapchain.btrc", "D3D12Backend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "windows"]
-modules = ["CudaMemory.btrc", "CudaBackend.btrc"]
+modules = ["CUDAMemory.btrc", "CUDABackend.btrc"]
 
 [[native.bindings]]
 module = "Library.GPU.RawApplePool"
@@ -124,7 +124,7 @@ symbols = [
 ]
 
 [native.bindings.resources]
-MtlObject = { types = [
+MTLObject = { types = [
 	"NSObject", "NSURL", "NSArray", "CALayer", "CAMetalLayer", "CAMetalDrawable", "CGColorSpaceRef", "Class", "id",
 ], prefixes = ["MTL"] }
 RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
@@ -278,7 +278,7 @@ vkQueuePresentKHR = { blocking = "gpuWait", status = "none" }
 
 
 [[native.bindings]]
-module = "Library.GPU.RawD3d12"
+module = "Library.GPU.RawD3D12"
 os = ["windows"]
 sdk-header = ["unknwnbase.h", "d3d12.h", "dxgi1_3.h", "dxgi1_4.h", "dxgi1_5.h", "synchapi.h", "handleapi.h", "dwmapi.h"]
 symbols = [
@@ -380,14 +380,14 @@ IDXGISwapChain3_CheckColorSpaceSupport = { parameters = { arg2 = "out" } }
 
 [[native.libraries]]
 os = ["linux", "windows"]
-modules = ["Library.GPU.RawCuda"]
+modules = ["Library.GPU.RawCUDA"]
 load = ["libcuda.so.1"]
 
 [native.libraries.on.windows]
 load = ["nvcuda.dll"]
 
 [[native.bindings]]
-module = "Library.GPU.RawCuda"
+module = "Library.GPU.RawCUDA"
 os = ["linux", "windows"]
 sdk-header = ["cuda.h"]
 declarations = ["cuda.toml"]
@@ -396,11 +396,11 @@ symbols = [
 	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuEventSynchronize",
 ]
 handle-arrays = [
-	{ name = "CudaParamArray", handle = "CudaHostSlot", c-type = "void *" },
+	{ name = "CUDAParamArray", handle = "CUDAHostSlot", c-type = "void *" },
 ]
 errors = { CUresult = "nonZero" }
 
-# CudaGpuBackend destroys them.
+# CUDABackend destroys them.
 
 [native.bindings.resources]
 CUcontext = { ownership = "borrowed" }
@@ -409,7 +409,7 @@ CUfunction = { ownership = "borrowed" }
 CUstream = { ownership = "borrowed", nullable = true }
 CUevent = { ownership = "borrowed" }
 CUctxCreateParams = { ownership = "borrowed", nullable = true }
-CudaHostSlot = { types = ["void *"], ownership = "borrowed", nullable = true, memory = "readWrite" }
+CUDAHostSlot = { types = ["void *"], ownership = "borrowed", nullable = true, memory = "readWrite" }
 
 [native.bindings.overrides]
 cuInit.blocking = "io"
@@ -422,7 +422,7 @@ cuDeviceGetAttribute = { parameters = { pi = "out" } }
 cuDeviceTotalMem = { parameters = { bytes = "out" } }
 cuCtxCreate = { blocking = "io", parameters = { pctx = "out", ctxCreateParams = "nullable" } }
 cuMemAlloc = { parameters = { dptr = "out" } }
-cuMemAllocHost = { length = "bytesize", parameters = { pp = "out_handle:CudaHostSlot" } }
+cuMemAllocHost = { length = "bytesize", parameters = { pp = "out_handle:CUDAHostSlot" } }
 cuModuleLoadData = { blocking = "compute", parameters = { module = "out", image = "raw_buffer" } }
 cuModuleGetFunction = { parameters = { hfunc = "out" } }
 cuFuncGetParamCount = { parameters = { paramCount = "out" } }

@@ -4,7 +4,7 @@ import Library.Core.Bytes.{ASCII, ByteReader, ByteWriter};
 import Library.Net.DNSPackets;
 import Library.Net.HostLookup;
 import Library.Net.IPAddr;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
@@ -26,7 +26,7 @@ const i64 DNS_IPV6_RDATA_LEN = 16;
 
 /// Hostname resolution and RFC 1035 DNS packet encoder/decoder.
 public class DNS {
-	static Vector<string> splitAsciiWhitespace(string line) {
+	static Vector<string> splitASCIIWhitespace(string line) {
 		Vector<string> tokens = Vector<string>();
 		i64 pos = 0;
 		i64 n = line.length;
@@ -59,7 +59,7 @@ public class DNS {
 			if (hash >= 0) {
 				line = line.slice(0, hash);
 			}
-			Vector<string> tokens = DNS.splitAsciiWhitespace(line);
+			Vector<string> tokens = DNS.splitASCIIWhitespace(line);
 			if (tokens.length < 2) {
 				continue;
 			}

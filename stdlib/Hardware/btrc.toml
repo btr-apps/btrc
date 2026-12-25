@@ -37,7 +37,7 @@ file = "Backends/PlatformWeb.btrc"
 
 [[platform.modules]]
 os = ["macos"]
-modules = ["Backends/IoKitHidTransport.btrc", "Backends/IoKitUsbTransport.btrc"]
+modules = ["Backends/IOKitHIDTransport.btrc", "Backends/IOKitUSBTransport.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
@@ -45,20 +45,20 @@ modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsBulk.btrc", "Backends/U
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUsbProvider.btrc"]
+modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUSBProvider.btrc"]
 
 [[platform.modules]]
 os = ["android"]
-modules = ["Backends/AndroidUsbProvider.btrc"]
+modules = ["Backends/AndroidUSBProvider.btrc"]
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["Backends/WinDevicePaths.btrc", "Backends/WinHidTransport.btrc", "Backends/WinUsbTransport.btrc"]
+modules = ["Backends/WinDevicePaths.btrc", "Backends/WinHIDTransport.btrc", "Backends/WinUSBTransport.btrc"]
 
 # --- macOS IOKit HID & USB (`macos`) ---
 
 [[native.bindings]]
-module = "Library.Hardware.Backends.RawIoKitHid"
+module = "Library.Hardware.Backends.RawIOKitHID"
 os = ["macos"]
 sdk-header = [
 	"CoreFoundation/CFBase.h",
@@ -87,9 +87,9 @@ symbols = [
 ]
 
 [native.bindings.resources]
-IoKitRef = { types = ["CFTypeRef", "IOHIDManagerRef", "IOHIDDeviceRef", "id"], prefixes = ["CF", "NS"] }
-IoServiceConn = { types = ["io_connect_t"], release = "IOServiceClose", closes = true }
-IoObject = { types = ["io_object_t", "io_service_t", "io_iterator_t", "io_registry_entry_t"] }
+IOKitRef = { types = ["CFTypeRef", "IOHIDManagerRef", "IOHIDDeviceRef", "id"], prefixes = ["CF", "NS"] }
+IOServiceConnection = { types = ["io_connect_t"], release = "IOServiceClose", closes = true }
+IOObject = { types = ["io_object_t", "io_service_t", "io_iterator_t", "io_registry_entry_t"] }
 
 [native.bindings.overrides.IOHIDManagerCreate]
 parameters = { arg0 = "nullable" }
@@ -108,7 +108,7 @@ length = "CFDataGetLength"
 parameters = { arg3 = "inout_buffer:arg4" }
 
 [[native.bindings.callbacks]]
-name = "IoHidInputCallback"
+name = "IOHIDInputCallback"
 thread = "caller"
 c-result = "void"
 result = "void"
@@ -121,10 +121,10 @@ params = [
 	{ name = "report", c-type = "uint8_t *", role = "view", view = "ForeignReadView", length = "reportLength" },
 	{ name = "reportLength", c-type = "CFIndex", type = "i64" },
 ]
-calls = [{ name = "registerHidInputCallback", symbol = "IOHIDManagerRegisterInputReportCallback", fn = "callback", ctx = "context", fn-c-type = "IOHIDReportCallback" }]
+calls = [{ name = "registerHIDInputCallback", symbol = "IOHIDManagerRegisterInputReportCallback", fn = "callback", ctx = "context", fn-c-type = "IOHIDReportCallback" }]
 
 [[native.bindings]]
-module = "Library.Hardware.Backends.RawIoKitUsb"
+module = "Library.Hardware.Backends.RawIOKitUSB"
 os = ["macos"]
 sdk-header = [
 	"CoreFoundation/CFBase.h",
@@ -176,12 +176,12 @@ symbols = [
 infallible = ["IODestroyPlugInInterface"]
 
 [native.bindings.resources]
-IoKitRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }
-IoServiceConn = { types = ["io_connect_t"], release = "IOServiceClose", closes = true }
-IoObject = { types = ["io_object_t", "io_service_t", "io_iterator_t", "io_registry_entry_t"] }
-IoPlugInHandle = { types = ["IOCFPlugInInterface **"], release = "IODestroyPlugInInterface", closes = true }
-IoUsbInterface = { types = ["IOUSBInterfaceInterface190 **"], ownership = "borrowed" }
-IoUsbDevice = { types = ["IOUSBDeviceInterface182 **"], ownership = "borrowed" }
+IOKitRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }
+IOServiceConnection = { types = ["io_connect_t"], release = "IOServiceClose", closes = true }
+IOObject = { types = ["io_object_t", "io_service_t", "io_iterator_t", "io_registry_entry_t"] }
+IOPlugInHandle = { types = ["IOCFPlugInInterface **"], release = "IODestroyPlugInInterface", closes = true }
+IOUSBInterface = { types = ["IOUSBInterfaceInterface190 **"], ownership = "borrowed" }
+IOUSBDevice = { types = ["IOUSBDeviceInterface182 **"], ownership = "borrowed" }
 
 [native.bindings.overrides.IOServiceGetMatchingServices]
 parameters = { arg1 = "consumed", arg2 = "out" }
@@ -207,8 +207,8 @@ IOUSBDeviceInterface182_USBDeviceOpen.blocking = "io"
 IOUSBDeviceInterface182_SetConfiguration.blocking = "io"
 IOUSBInterfaceInterface190_USBInterfaceOpen.blocking = "io"
 IOUSBInterfaceInterface190_ClearPipeStallBothEnds.blocking = "io"
-usbDevice = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IoUsbDevice" } }
-usbInterface = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IoUsbInterface" } }
+usbDevice = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IOUSBDevice" } }
+usbInterface = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IOUSBInterface" } }
 IOUSBDeviceInterface182_GetConfigurationDescriptorPtr = { parameters = { arg2 = "out_view:ForeignReadView" } }
 IOUSBInterfaceInterface190_GetNumEndpoints = { parameters = { arg1 = "out" } }
 IOUSBInterfaceInterface190_GetPipeProperties = { parameters = { arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out", arg6 = "out" } }
@@ -216,7 +216,7 @@ IOUSBInterfaceInterface190_ReadPipeTO = { blocking = "io", parameters = { arg2 =
 IOUSBInterfaceInterface190_WritePipeTO = { blocking = "io", parameters = { arg2 = "buffer:arg3" } }
 
 [[native.bindings.records]]
-name = "CfUuidBytes"
+name = "CFUUIDBytes"
 c-type = "CFUUIDBytes"
 by-value = true
 fields = [
@@ -318,8 +318,8 @@ infallible = ["SetupDiDestroyDeviceInfoList", "WinUsb_Free"]
 
 [native.bindings.resources]
 SetupDevInfo = { types = ["HDEVINFO"], release = "SetupDiDestroyDeviceInfoList", closes = true }
-WinUsbHandle = { types = ["WINUSB_INTERFACE_HANDLE"], release = "WinUsb_Free", closes = true }
-HidPreparsedData = { types = ["PHIDP_PREPARSED_DATA"], release = "HidD_FreePreparsedData" }
+WinUSBHandle = { types = ["WINUSB_INTERFACE_HANDLE"], release = "WinUsb_Free", closes = true }
+HIDPreparsedData = { types = ["PHIDP_PREPARSED_DATA"], release = "HidD_FreePreparsedData" }
 WinDetailBuf = { types = ["HLOCAL", "PSP_DEVICE_INTERFACE_DETAIL_DATA_W"], release = "LocalFree", closes = true, memory = "readWrite" }
 
 [native.bindings.overrides]
@@ -336,8 +336,8 @@ SetupDiGetClassDevsW = { status = "invalidWin", parameters = { arg1 = "nullable_
 SetupDiEnumDeviceInterfaces = { parameters = { arg1 = "nullable" } }
 SetupDiGetDeviceInterfaceDetailW = { status = "none", parameters = { arg2 = "nullable", arg4 = "out", arg5 = "nullable" } }
 HidD_GetPreparsedData = { parameters = { arg1 = "out" } }
-WinUsb_Initialize = { parameters = { arg1 = "out_handle:WinUsbHandle" } }
-WinUsb_GetAssociatedInterface = { parameters = { arg2 = "out_handle:WinUsbHandle" } }
+WinUsb_Initialize = { parameters = { arg1 = "out_handle:WinUSBHandle" } }
+WinUsb_GetAssociatedInterface = { parameters = { arg2 = "out_handle:WinUSBHandle" } }
 WinUsb_GetDescriptor = { parameters = { arg6 = "out" } }
 WinUsb_QueryDeviceInformation = { parameters = { arg3 = "inout_buffer:arg2" } }
 WinUsb_SetPipePolicy = { parameters = { arg4 = "buffer:arg3" } }
@@ -366,7 +366,7 @@ alloc = false
 handle-pattern = "^$__never_match_detail$"
 
 [[native.bindings.records]]
-name = "WinGuid"
+name = "WinGUID"
 c-type = "GUID"
 handle-pattern = "^(?:const\\s+)?(?:GUID|LPGUID|LPCGUID)(?:\\s*\\*)?$"
 handle-c-type = "GUID *"
@@ -403,7 +403,7 @@ fields = [
 ]
 
 [[native.bindings.records]]
-name = "UsbInterfaceDesc"
+name = "USBInterfaceDesc"
 c-type = "USB_INTERFACE_DESCRIPTOR"
 fields = [
 	{ name = "bInterfaceNumber", btrc = "interfaceNumber", type = "u8", read-only = true },
@@ -411,6 +411,6 @@ fields = [
 ]
 
 [[native.bindings.records]]
-name = "WinUsbPipeInfo"
+name = "WinUSBPipeInfo"
 c-type = "WINUSB_PIPE_INFORMATION"
 fields = [{ name = "PipeId", btrc = "pipeId", type = "u8", read-only = true }]

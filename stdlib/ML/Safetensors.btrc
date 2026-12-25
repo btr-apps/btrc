@@ -5,7 +5,7 @@
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Data.{JSON, JSONTape};
-import Library.ML.{DTypeTables, ModelBytes, ModelHeaders, Tensor, TensorDirectory};
+import Library.ML.{DType, ModelBytes, ModelHeaders, Tensor, TensorDirectory};
 import Library.System.MappedFile;
 
 /// Maximum Safetensors JSON header byte size, as the format's own reader has it.
@@ -358,8 +358,8 @@ public class SafetensorsCodec {
 			rootFields[k] = JSONValue.Object(tObj);
 		}
 
-		string hdrJson = JSON.stringify(JSONValue.Object(rootFields), true);
-		MemoryRange<u8> hdrBytes = hdrJson.toBytes();
+		string hdrJSON = JSON.stringify(JSONValue.Object(rootFields), true);
+		MemoryRange<u8> hdrBytes = hdrJSON.toBytes();
 		SafetensorsHeaderLen prefix = SafetensorsHeaderLen(u64(hdrBytes.length));
 		ByteWriter out = ByteWriter(8 + hdrBytes.length + payload.length);
 		out.writeBytes(prefix.encode());

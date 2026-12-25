@@ -456,7 +456,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	}
 
 	ProcessSnapshot now = ProcessMetrics.sample();
-	check.that(now.rssBytes > 0 && now.peakRssBytes >= now.rssBytes && now.cpuNanos > 0, f"memory: {now.rssBytes} {now.peakRssBytes} {now.cpuNanos}");
+	check.that(now.rssBytes > 0 && now.peakRSSBytes >= now.rssBytes && now.cpuNanos > 0, f"memory: {now.rssBytes} {now.peakRSSBytes} {now.cpuNanos}");
 	check.that(Process.pid() > 0 && Process.parentPid() > 0 && Process.pid() != Process.parentPid(), f"process numbers {Process.pid()} {Process.parentPid()}");
 	check.that(Path.fileName(Process.executablePath()) == Path.fileName(own), f"path of the program: {Process.executablePath()}");
 

@@ -31,19 +31,19 @@ string mslSource() {{
 	return {json.dumps(MSL)};
 }}
 
-ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
-	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
-	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), mslSource());
+ShaderModule metal(string name, GPUShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
+	Vector<ShaderVariable>? outputs = stage == GPUShaderStage.Pixel ? [ShaderVariable(0)] : null;
+	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), mslSource());
 }}
 
 void main() {{
-	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {{
-	GpuDevice other = createForBackend(GpuBackendKind.Metal, smallLimits()); try {{
+	GPUDevice dev = createForBackend(GPUBackendKind.Metal); try {{
+	GPUDevice other = createForBackend(GPUBackendKind.Metal, smallLimits()); try {{
 		Kernels k = Kernels(
-			metal("pulled", GpuShaderStage.Vertex, inputs = pulledInputs()), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
-			metal("copyWords", GpuShaderStage.Compute, copyBindings()), metal("paint", GpuShaderStage.Compute, paintBindings()),
-			metal("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
-			metal("placed", GpuShaderStage.Vertex), metal("tinted", GpuShaderStage.Pixel), metal("mixed", GpuShaderStage.Pixel, mixedBindings())
+			metal("pulled", GPUShaderStage.Vertex, inputs = pulledInputs()), metal("numbered", GPUShaderStage.Vertex), metal("shaded", GPUShaderStage.Pixel),
+			metal("copyWords", GPUShaderStage.Compute, copyBindings()), metal("paint", GPUShaderStage.Compute, paintBindings()),
+			metal("copyWords", GPUShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
+			metal("placed", GPUShaderStage.Vertex), metal("tinted", GPUShaderStage.Pixel), metal("mixed", GPUShaderStage.Pixel, mixedBindings())
 		);
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
@@ -55,19 +55,19 @@ void main() {{
 """
 
 VULKAN_MAIN = """
-ShaderModule spirv(string name, GpuShaderStage stage, i32 x = 1, i32 y = 1, i32 z = 1) {
+ShaderModule spirv(string name, GPUShaderStage stage, i32 x = 1, i32 y = 1, i32 z = 1) {
 	string folder = Env.get("RULES_SPIRV") || "";
-	return ShaderModule.fromSpirv("main", stage, File.readBytes(f"{folder}/{name}.spv"), x, y, z);
+	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"{folder}/{name}.spv"), x, y, z);
 }
 
 void main() {
-	GpuDevice dev = createForBackend(GpuBackendKind.Vulkan); try {
-	GpuDevice other = createForBackend(GpuBackendKind.Vulkan, smallLimits()); try {
+	GPUDevice dev = createForBackend(GPUBackendKind.Vulkan); try {
+	GPUDevice other = createForBackend(GPUBackendKind.Vulkan, smallLimits()); try {
 		Kernels k = Kernels(
-			spirv("pulled", GpuShaderStage.Vertex), spirv("numbered", GpuShaderStage.Vertex), spirv("shaded", GpuShaderStage.Pixel),
-			spirv("copyWords", GpuShaderStage.Compute), spirv("paint", GpuShaderStage.Compute),
-			spirv("copyWords", GpuShaderStage.Compute, WIDE_X, WIDE_Y, WIDE_Z),
-			spirv("placed", GpuShaderStage.Vertex), spirv("tinted", GpuShaderStage.Pixel), spirv("mixed", GpuShaderStage.Pixel)
+			spirv("pulled", GPUShaderStage.Vertex), spirv("numbered", GPUShaderStage.Vertex), spirv("shaded", GPUShaderStage.Pixel),
+			spirv("copyWords", GPUShaderStage.Compute), spirv("paint", GPUShaderStage.Compute),
+			spirv("copyWords", GPUShaderStage.Compute, WIDE_X, WIDE_Y, WIDE_Z),
+			spirv("placed", GPUShaderStage.Vertex), spirv("tinted", GPUShaderStage.Pixel), spirv("mixed", GPUShaderStage.Pixel)
 		);
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
@@ -80,16 +80,16 @@ void main() {
 
 
 D3D12_MAIN = HLSL_KERNEL_SRC + f"""
-ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1) {{
+ShaderModule dxil(string name, GPUShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1) {{
 	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
-	string profile = stage == GpuShaderStage.Vertex ? "vs_5_0" : (stage == GpuShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
-	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings), compileHlsl(name, profile, sources[name] || ""));
+	string profile = stage == GPUShaderStage.Vertex ? "vs_5_0" : (stage == GPUShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
+	return ShaderModule.fromEmbedded(ShaderFormat.DXIL, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings), compileHlsl(name, profile, sources[name] || ""));
 }}
 
 /// "numbered" as btrc compiles it: it adds the first vertex and the first instance, which are in b0 of space 1.
 ShaderModule withStart(string register) {{
 	string source = "cbuffer Start : register(" + register + ", space1) {{ uint firstVertex; uint firstInstance; }};" + {json.dumps(HLSL["numbered"][1].replace("uint corner", "id += firstVertex; copy += firstInstance; uint corner"))};
-	return ShaderModule.fromDxil("numbered", GpuShaderStage.Vertex, compileHlsl("numbered", "vs_5_1", source));
+	return ShaderModule.fromDXIL("numbered", GPUShaderStage.Vertex, compileHlsl("numbered", "vs_5_1", source));
 }}
 
 void wrongStart(Canvas c, Kernels k) {{
@@ -99,9 +99,9 @@ void wrongStart(Canvas c, Kernels k) {{
 /// Without a declaration, a compiled shader of model 5 tells the size of a block in rows of 16 bytes. A draw that leaves
 /// out a row is refused. One that fills the last row in part gets zeros for the rest, and nothing of an earlier draw.
 void leftConstants(Canvas c, Kernels k) {{
-	GpuRenderPipeline pipe = mixedPipeline(c.dev, k.placed, dxil("mixed", GpuShaderStage.Pixel)); try {{
+	GPURenderPipeline pipe = mixedPipeline(c.dev, k.placed, dxil("mixed", GPUShaderStage.Pixel)); try {{
 		drawTooFew(c, pipe);
-		drawWith(c, pipe, (GpuCommandEncoder enc) => {{
+		drawWith(c, pipe, (GPUCommandEncoder enc) => {{
 			enc.setPushConstants(0, SHADER_STAGE_VERTEX, floats([2.0]));
 			enc.setPushConstants(0, SHADER_STAGE_PIXEL, floats([0.2, 0.0, 0.0, 1.0, 0.0, 0.4, 0.0, 0.0]));
 			enc.draw(6);
@@ -115,13 +115,13 @@ void leftConstants(Canvas c, Kernels k) {{
 
 void main() {{
 	DebugLayer layer = DebugLayer.start();
-	GpuDevice dev = createForBackend(GpuBackendKind.D3D12); try {{
-	GpuDevice other = createForBackend(GpuBackendKind.D3D12, smallLimits()); try {{
+	GPUDevice dev = createForBackend(GPUBackendKind.D3D12); try {{
+	GPUDevice other = createForBackend(GPUBackendKind.D3D12, smallLimits()); try {{
 		Kernels k = Kernels(
-			dxil("pulled", GpuShaderStage.Vertex), dxil("numbered", GpuShaderStage.Vertex), dxil("shaded", GpuShaderStage.Pixel),
-			dxil("copyWords", GpuShaderStage.Compute), dxil("paint", GpuShaderStage.Compute, paintBindings()),
-			dxil("copyWords", GpuShaderStage.Compute, x = WIDE_X, y = WIDE_Y, z = WIDE_Z),
-			dxil("placed", GpuShaderStage.Vertex), dxil("tinted", GpuShaderStage.Pixel), dxil("mixed", GpuShaderStage.Pixel, mixedBindings())
+			dxil("pulled", GPUShaderStage.Vertex), dxil("numbered", GPUShaderStage.Vertex), dxil("shaded", GPUShaderStage.Pixel),
+			dxil("copyWords", GPUShaderStage.Compute), dxil("paint", GPUShaderStage.Compute, paintBindings()),
+			dxil("copyWords", GPUShaderStage.Compute, x = WIDE_X, y = WIDE_Y, z = WIDE_Z),
+			dxil("placed", GPUShaderStage.Vertex), dxil("tinted", GPUShaderStage.Pixel), dxil("mixed", GPUShaderStage.Pixel, mixedBindings())
 		);
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
@@ -142,7 +142,7 @@ def find_glslang() -> str | None:
 
 
 def compile_hlsl(glslang: str, folder: Path) -> None:
-    """Compiles every shader of `HLSL` to `<name>.spv`, with the binding numbers that `ShaderModule.fromSpirv` names."""
+    """Compiles every shader of `HLSL` to `<name>.spv`, with the binding numbers that `ShaderModule.fromSPIRV` names."""
     for name, (profile, source) in HLSL.items():
         (folder / f"{name}.hlsl").write_text(source)
         stage = {"vs": "vert", "ps": "frag", "cs": "comp"}[profile[:2]]
@@ -168,20 +168,20 @@ import Library.Core.Math;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.NativeDevice;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 import Library.System.Env;
 import Library.System.File;
 
-void run(GpuDevice dev, GpuBuffer numbers, string mode) {
+void run(GPUDevice dev, GPUBuffer numbers, string mode) {
 	MemoryRange<u8> code = File.readBytes(f"{Env.get("RULES_SPIRV") || "."}/{mode}.spv");
 	try {
-		GpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSpirv("main", GpuShaderStage.Compute, code, 4)); try {
+		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSPIRV("main", GPUShaderStage.Compute, code, 4)); try {
 			MemoryRange<u8> given = MemoryRange.allocate<u8>(16);
 			Bytes.writeF32LE(given, 0, f32(Math.nan()));
 			Bytes.writeF32LE(given, 4, -5.0);
 			numbers.writeBytes(0, given);
-			GpuCommandEncoder enc = dev.createCommandEncoder();
+			GPUCommandEncoder enc = dev.createCommandEncoder();
 			enc.beginComputePass();
 			enc.setComputePipeline(pipe.id);
 			enc.bindBuffer(0, numbers.id);
@@ -197,8 +197,8 @@ void run(GpuDevice dev, GpuBuffer numbers, string mode) {
 }
 
 void main() {
-	GpuDevice dev = createForBackend(GpuBackendKind.Vulkan); try {
-		GpuBuffer numbers = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+	GPUDevice dev = createForBackend(GPUBackendKind.Vulkan); try {
+		GPUBuffer numbers = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 			run(dev, numbers, "SignedZeroInfNanPreserve");
 			run(dev, numbers, "DenormPreserve");
 			Console.print(f"keeps NaN: {dev.features.preservesNaN}");
@@ -296,8 +296,8 @@ BESIDE_SRC = """import Library.Core.Concurrency.Task;
 import Library.GPU.Device;
 
 i64 fill() {
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	GpuBuffer made = dev.createBuffer(4096, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	GPUBuffer made = dev.createBuffer(4096, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 		made.writeBytes(0, MemoryRange.allocate<u8>(4096));
 		return made.readBytes(0, 4096).length;
 	} finally { made.close(); } } finally { dev.close(); }

@@ -187,7 +187,7 @@ void main() {
 
     def test_adversarial_sandbox_recursion_cycles_bytecode_and_numerics(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, Value};
+import Library.Scripting.{Bytecode, Engine, Error, Opcode, Permissions, Value};
 
 void main() {
 	// 1. String concat bomb MUST throw uncatchable ScriptBudgetError before allocating MBs!
@@ -426,21 +426,21 @@ import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Bytes.Bytes;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
-import Library.Hardware.{Bluetooth, Gamepad, Hid, PacketHeaders, Usb};
-import Library.Image.{Exif, ExifTables, RawPipeline};
-import Library.Scripting.{Bytecode, OpcodeTable};
-import Library.System.{Env, File, Power, PowerTypes, ProcessMetrics};
+import Library.Hardware.{Bluetooth, Gamepad, HID, PacketHeaders, USB};
+import Library.Image.{Exif, ExifTables, RawImage};
+import Library.Scripting.{Bytecode, Opcode};
+import Library.System.{Env, File, PowerState, PowerTypes, ProcessMetrics};
 
 u64 hashViaInterface(IHashable h) {
 	return h.hashCode();
 }
 
 @realtime bool realtimePacketRoundTrip(MemoryRange<u8> buf) {
-	HidReportHeader hdr = HidReportHeader(u8(7), u8(2), u16(512));
+	HIDReportHeader hdr = HIDReportHeader(u8(7), u8(2), u16(512));
 	if (!buf.tryWrite(4, hdr)) {
 		return false;
 	}
-	HidReportHeader? dec = buf.tryRead<HidReportHeader>(4);
+	HIDReportHeader? dec = buf.tryRead<HIDReportHeader>(4);
 	if (dec == null || !(dec == hdr)) {
 		return false;
 	}
@@ -453,21 +453,21 @@ u64 hashViaInterface(IHashable h) {
 		&& !Bytes.tryWriteU64BE(buf, buf.length - 4, u64(1))
 		&& Bytes.tryWriteF64LE(buf, 8, 3.25)
 		&& (Bytes.tryReadF64LE(buf, 8) || 0.0) == 3.25;
-	return codecOpsOk && buf.tryRead<HidReportHeader>(buf.length - 2) == null;
+	return codecOpsOk && buf.tryRead<HIDReportHeader>(buf.length - 2) == null;
 }
 
 @realtime bool verifyRealtimeConstructors() {
 	GamepadState gs = GamepadState();
-	HidReportItem hi = HidReportItem(HidItemType.Main, u8(8), u8(1), u32(2), i32(2));
-	HidReportField hf = HidReportField(HidReportKind.Input, u8(0), u16(1), u32(1), u32(2), i32(-127), i32(127), u32(8), u32(2), u32(2), i32(1));
-	UsbEndpointInfo ep = UsbEndpointInfo(u8(0x81), u8(1), UsbDirection.In, UsbTransferType.Bulk, u16(64), u8(1));
+	HIDReportItem hi = HIDReportItem(HIDItemType.Main, u8(8), u8(1), u32(2), i32(2));
+	HIDReportField hf = HIDReportField(HIDReportKind.Input, u8(0), u16(1), u32(1), u32(2), i32(-127), i32(127), u32(8), u32(2), u32(2), i32(1));
+	USBEndpointInfo ep = USBEndpointInfo(u8(0x81), u8(1), USBDirection.In, USBTransferType.Bulk, u16(64), u8(1));
 	FileInfo fi = FileInfo(128, true, false, false, u32(0o644), 1000, u32(501));
 	ProcessSnapshot ps = ProcessSnapshot(4096, 100, 200, 3);
 	ProcessDelta pd = ProcessDelta(512, 50, 100, 1);
 	ScriptInstruction si = ScriptInstruction(ScriptOpcode.Add, 1, 2, 3);
-	return gs == GamepadState() && hi == HidReportItem(HidItemType.Main, u8(8), u8(1), u32(2), i32(2))
-		&& hf == HidReportField(HidReportKind.Input, u8(0), u16(1), u32(1), u32(2), i32(-127), i32(127), u32(8), u32(2), u32(2), i32(1))
-		&& ep == UsbEndpointInfo(u8(0x81), u8(1), UsbDirection.In, UsbTransferType.Bulk, u16(64), u8(1))
+	return gs == GamepadState() && hi == HIDReportItem(HIDItemType.Main, u8(8), u8(1), u32(2), i32(2))
+		&& hf == HIDReportField(HIDReportKind.Input, u8(0), u16(1), u32(1), u32(2), i32(-127), i32(127), u32(8), u32(2), u32(2), i32(1))
+		&& ep == USBEndpointInfo(u8(0x81), u8(1), USBDirection.In, USBTransferType.Bulk, u16(64), u8(1))
 		&& fi == FileInfo(128, true, false, false, u32(0o644), 1000, u32(501))
 		&& ps == ProcessSnapshot(4096, 100, 200, 3) && pd == ProcessDelta(512, 50, 100, 1)
 		&& si == ScriptInstruction(ScriptOpcode.Add, 1, 2, 3);
@@ -475,41 +475,41 @@ u64 hashViaInterface(IHashable h) {
 
 void main() {
 	// 1. Exact packed struct sizes across Hardware, Image, System, and Scripting.
-	bool sizesOk = @sizeOf<BleAddress>() == 8
-		&& @sizeOf<BleUuid>() == 16
+	bool sizesOk = @sizeOf<BLEAddress>() == 8
+		&& @sizeOf<BluetoothUUID>() == 16
 		&& @sizeOf<ExifEntry>() == 24
 		&& @sizeOf<PlatformInfo>() == 1
-		&& @sizeOf<HidReportItem>() == 12
+		&& @sizeOf<HIDReportItem>() == 12
 		&& @sizeOf<GamepadState>() == 40
 		&& @sizeOf<FileInfo>() == 32
 		&& @sizeOf<PowerState>() == 6
 		&& @sizeOf<ScriptInstruction>() == 32;
 	Console.print(sizesOk);
 
-	// 2. 8B BleAddress, zero-alloc parsePdu, IHashable BleUuid in Map, auto structural ==, 24B ExifEntry, ParameterRange ==.
-	BleAddress pubAddr = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Public);
-	BleAddress rndAddr = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Random);
+	// 2. 8B BLEAddress, zero-alloc parsePDU, IHashable BluetoothUUID in Map, auto structural ==, 24B ExifEntry, ParameterRange ==.
+	BLEAddress pubAddr = BLEAddress.parse("AA:BB:CC:DD:EE:FF", BLEAddressType.Public);
+	BLEAddress rndAddr = BLEAddress.parse("AA:BB:CC:DD:EE:FF", BLEAddressType.Random);
 	MemoryRange<u8> pdu = MemoryRange.allocate<u8>(8);
 	pdu[0] = 0x40; pdu[1] = 6;
 	pdu[2] = 0xFF; pdu[3] = 0xEE; pdu[4] = 0xDD; pdu[5] = 0xCC; pdu[6] = 0xBB; pdu[7] = 0xAA;
-	BleAdvPacket parsedPdu = BleAdvPacket.parsePdu(pdu, 0);
-	BleAddress? pduAddr = parsedPdu.advertiserAddress;
-	Map<BleUuid, i64> uuidMap = Map<BleUuid, i64>();
-	BleUuid u1 = BleUuid.fromShort16(u16(0x180F));
-	BleUuid u2 = BleUuid.parse("180f");
+	BLEAdvPacket parsedPDU = BLEAdvPacket.parsePDU(pdu, 0);
+	BLEAddress? pduAddr = parsedPDU.advertiserAddress;
+	Map<BluetoothUUID, i64> uuidMap = Map<BluetoothUUID, i64>();
+	BluetoothUUID u1 = BluetoothUUID.fromShort16(u16(0x180F));
+	BluetoothUUID u2 = BluetoothUUID.parse("180f");
 	uuidMap[u1] = 99;
 	MemoryRange<u8> adBytes = MemoryRange.allocate<u8>(2);
 	adBytes[0] = 1; adBytes[1] = 2;
-	BleAdStructure ad1 = BleAdStructure(u8(0x01), adBytes);
-	BleAdStructure ad2 = BleAdStructure(u8(0x01), adBytes);
+	BLEAdStructure ad1 = BLEAdStructure(u8(0x01), adBytes);
+	BLEAdStructure ad2 = BLEAdStructure(u8(0x01), adBytes);
 	ExifEntry ex1 = ExifEntry(u16(ExifTag.Orientation), ExifFieldType.Short, u32(1), ExifValue.Unsigned(u64(6)));
 	ExifEntry ex2 = ExifEntry(u16(ExifTag.Orientation), ExifFieldType.Short, u32(1), ExifValue.Unsigned(u64(6)));
-	CameraColorProfile cp1 = CameraColorProfile.linearSrgb(0.0, 65535.0);
-	CameraColorProfile cp2 = CameraColorProfile.linearSrgb(0.0, 65535.0);
+	CameraColorProfile cp1 = CameraColorProfile.linearSRGB(0.0, 65535.0);
+	CameraColorProfile cp2 = CameraColorProfile.linearSRGB(0.0, 65535.0);
 	Commands commands = Commands();
 	CommandParameter src = CommandParameter("src", description = "input", positional = true);
 	bool hwExifOk = pubAddr != rndAddr && pubAddr.toString() == "AA:BB:CC:DD:EE:FF" && f"{pubAddr}" == "AA:BB:CC:DD:EE:FF"
-		&& pduAddr != null && pduAddr == rndAddr && pduAddr.addressType == BleAddressType.Random
+		&& pduAddr != null && pduAddr == rndAddr && pduAddr.addressType == BLEAddressType.Random
 		&& u1 == u2 && u1.hashCode() == u2.hashCode() && hashViaInterface(u1) == u1.hashCode() && (uuidMap[u2] || -1) == 99
 		&& ad1 == ad2 && ex1 == ex2 && ex1.tag == ExifTag.Orientation && ex1.tagName == "Orientation"
 		&& cp1 == cp2 && PlatformInfo.current() == PlatformInfo.current()
@@ -523,8 +523,8 @@ void main() {
 	// 3. @realtime Bytes.tryRead/tryWrite, tryWrite and tryRead of a struct with a layout, and @realtime POD constructors.
 	MemoryRange<u8> wire = MemoryRange.allocate<u8>(16);
 	bool rtCodecOk = realtimePacketRoundTrip(wire);
-	HidReportHeader hEnc = HidReportHeader(u8(7), u8(2), u16(512));
-	MemoryRange<u8> refEnc = MemoryRange.allocate<u8>(Bytes.sizeOf<HidReportHeader>());
+	HIDReportHeader hEnc = HIDReportHeader(u8(7), u8(2), u16(512));
+	MemoryRange<u8> refEnc = MemoryRange.allocate<u8>(Bytes.sizeOf<HIDReportHeader>());
 	refEnc.write(0, hEnc);
 	MemoryRange<u8> wire2 = MemoryRange.allocate<u8>(16);
 	bool wireMatch = wire2.tryWrite(4, hEnc) && wire2[4] == refEnc[0] && wire2[5] == refEnc[1] && wire2[6] == refEnc[2] && wire2[7] == refEnc[3];
@@ -536,20 +536,20 @@ void main() {
     def test_audio_dsp_slab_parity_and_packed_layouts(self):
         lines = self._run(["Library.Core", "Library.Audio"], r"""
 import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, BiquadFilter, Effects, ReverbDelay, SignalGraph, SmoothParam};
-import Library.Audio.{AudioTransport, Midi};
+import Library.Audio.{AudioTransport, MIDI};
 import Library.Core.Collections.Handle;
 import Library.Core.Math.Curve;
 
 @dsp bool verifyDspConstructors() {
 	BiquadFilter bf = BiquadFilter();
 	TempoEntry te = TempoEntry(480, 500000, 0.5);
-	MpeVoice mv = MpeVoice();
+	MPEVoice mv = MPEVoice();
 	SignalEdge se = SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75);
 	return bf.processSample(1.0) == 1.0 && te.tick == 480 && mv.timbre == 0.5 && se.gain == 0.75;
 }
 
 void main() {
-	// 1. 64B cache-line aligned Audio DSP structs + BiquadProcessor 64B-aligned alloc + @dsp constructors + MidiFile.decode empty metaBytes == null.
+	// 1. 64B cache-line aligned Audio DSP structs + BiquadProcessor 64B-aligned alloc + @dsp constructors + MIDIFile.decode empty metaBytes == null.
 	bool audioSizesOk = @sizeOf<BiquadFilter>() == 64 && @alignOf<BiquadFilter>() == 64
 		&& @sizeOf<SmoothParam>() == 64 && @alignOf<SmoothParam>() == 64
 		&& @sizeOf<AudioTransport>() == 64 && @alignOf<AudioTransport>() == 64;
@@ -563,14 +563,14 @@ void main() {
 		&& TempoEntry(480, 500000, 0.5) == TempoEntry(480, 500000, 0.5)
 		&& SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75) == SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75)
 		&& CurvePoint(10.0, 0.5) == CurvePoint(10.0, 0.5);
-	MidiTrack trk = MidiTrack();
-	trk.events.push(MidiEvent.noteOn(0, 0, 60, 100));
-	trk.events.push(MidiEvent.endOfTrack(120));
-	MidiFile mf = MidiFile(0, 480);
+	MIDITrack trk = MIDITrack();
+	trk.events.push(MIDIEvent.noteOn(0, 0, 60, 100));
+	trk.events.push(MIDIEvent.endOfTrack(120));
+	MIDIFile mf = MIDIFile(0, 480);
 	mf.tracks.push(trk);
-	MidiFile decoded = MidiFile.decode(mf.encode());
-	bool midiEotNull = decoded.tracks[0].events[1].metaBytes == null;
-	Console.print(audioSizesOk && bpOk && verifyDspConstructors() && midiEotNull);
+	MIDIFile decoded = MIDIFile.decode(mf.encode());
+	bool midiEOTNull = decoded.tracks[0].events[1].metaBytes == null;
+	Console.print(audioSizesOk && bpOk && verifyDspConstructors() && midiEOTNull);
 
 	// 2. ReverbTank single-slab processBlock vs processSample bit-exact parity + reset() repeatability.
 	ReverbTank tankBlock = ReverbTank(48000.0, 1.0);

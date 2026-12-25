@@ -14,7 +14,7 @@ from ptx_text import Text, verify_ptx_files
 from test_gpu import build
 from test_gpu_math import COUNT, GpuCase
 
-HEAD = "@gpu(compute) public void k(ReadBuffer<f32> a, ReadWriteBuffer<f32> b, f32 t) { u32 i = Gpu.globalId().x; "
+HEAD = "@gpu(compute) public void k(ReadBuffer<f32> a, ReadWriteBuffer<f32> b, f32 t) { u32 i = GPU.globalId().x; "
 
 # Bits of an i32, an i64, an f64 and the short floats, each made in the ways that round.
 WIDE = test_gpu_math.INPUTS + """
@@ -107,7 +107,7 @@ class PtxText(GpuCase):
 
     def test_a_struct_has_the_cpus_places(self):
         source = """public struct Inner { public f32x3 at; public u8 kind; public i64 far; }
-@gpu(compute) public void k(ReadWriteBuffer<Inner> b, Inner given) { u32 i = Gpu.globalId().x; Inner one = b[i]; one.kind = given.kind; one.far += given.far; b[i] = one; }"""
+@gpu(compute) public void k(ReadWriteBuffer<Inner> b, Inner given) { u32 i = GPU.globalId().x; Inner one = b[i]; one.kind = given.kind; one.far += given.far; b[i] = one; }"""
         made = self.ptx(source)
         self.assertEqual(made["parameters"], [".param .u64 p0", ".param .align 16 .b8 p1[32]"])
         self.assertEqual(made["multiplied"], {32})
@@ -115,13 +115,13 @@ class PtxText(GpuCase):
         self.assertIn("[p1+24]", made["text"])
 
     def test_a_kernel_can_choose_a_buffer_as_it_runs(self):
-        made = self.ptx("@gpu(compute) public void k(ReadBuffer<f32> a, ReadBuffer<f32> c, WriteBuffer<f32> b) { u32 i = Gpu.globalId().x; var from = (i & 1) == 0 ? a : c; b[i] = from[i]; }")
+        made = self.ptx("@gpu(compute) public void k(ReadBuffer<f32> a, ReadBuffer<f32> c, WriteBuffer<f32> b) { u32 i = GPU.globalId().x; var from = (i & 1) == 0 ? a : c; b[i] = from[i]; }")
         self.assertRegex(made["text"], r"(selp|mov)\.b64 %\w+, ")
 
     def test_a_texture_is_sixteen_objects(self):
         """The one with the texture's own number gives texels as they are, and the one with a sampler's number filters."""
         made = self.ptx("""@gpu(compute) public void k(Texture2D<f32> picture, Sampler smooth, WriteBuffer<f32x4> b) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	b[i] = load(picture, u32x2(i, 0), 0) + sampleLevel(picture, smooth, f32x2(0.5, 0.25), 0.0) + f32(size(picture, 0).x);
 }""")
         self.assertEqual(made["parameters"], [".param .u64 p0[16]", ".param .u64 p1", ".param .u64 p2"])
@@ -156,7 +156,7 @@ class PtxRuns(GpuCase):
 
 @gpu(compute)
 public void table(WriteBuffer<u32> output) {{
-	u32 n = Gpu.globalId().x;
+	u32 n = GPU.globalId().x;
 	output[n] = result(n / {COUNT}, n % {COUNT});
 }}
 """
