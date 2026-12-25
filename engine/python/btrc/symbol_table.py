@@ -15,7 +15,7 @@ from collections.abc import Callable
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .derived import lacks, resolve_derived
-from .reader import LENGTH, Feature, covers, qualifiers
+from .reader import LENGTH, Feature, covers, ends_later, qualifiers
 
 
 class Expansion:
@@ -290,7 +290,9 @@ class Types(dict):
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
-            return one.forbids != other.forbids and covers(one.forbids, other.forbids)
+            return one.forbids != other.forbids and covers(one.forbids, other.forbids) and (
+                other.forbids <= self.language.box_effects or ends_later(self.language, other.forbids)
+                or not ends_later(self.language, one.forbids))
         if one is not None and other is not None and one.instance_of is not None and (
                 one.instance_of == other.instance_of):
             if one.instance_of in self.generic and self.generic[one.instance_of].variadic is not None:

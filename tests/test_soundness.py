@@ -295,9 +295,12 @@ class Soundness(Programs):
         """
         self.prints(["drop", "1", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
                     "Console.print(1);", "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
-        for code in ("@ui void f(Slot slot) { drop(slot); }", "@ui @realtime void f(Slot slot) { slot.loud = null; }"):
+        for code in ("@ui void f(Slot slot) { drop(slot); }",
+                     "@ui void f(@realtime Function<void()> work) { work(); }\n"
+                     "void g(Slot slot) { f(() => { slot.loud = null; }); }"):
             self.assertIn("this can drop the last reference to a 'Loud'",
                           self.reports_code("E0136", before=f"{slot}\n{code}"))
+        self.reports_code("E0103", before=slot + "@ui void f(@ui Function<void(Slot)> work) {}\nvoid g() { f(drop); }")
 
     def test_a_restriction_covers_what_each_kind_of_release_ends(self):
         def refused(function: str, via: str) -> None:

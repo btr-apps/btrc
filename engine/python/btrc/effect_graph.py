@@ -2,12 +2,11 @@
 for what a function reaches in its file that makes it throw."""
 
 import re
-from collections.abc import Iterable
 from functools import cache
 
 from . import sharing
-from .effects import OWN, SELF, STATIC, WRITE, matching_forbid, plain
-from .reader import covers
+from .effects import OWN, SELF, STATIC, VALUE, WRITE, matching_forbid, plain
+from .reader import covers, ends_later
 
 
 def forward(path: str, made: dict):
@@ -31,8 +30,7 @@ def plainly(row: list, token: int = 0) -> tuple:
 PLAIN, OWNED, GIVEN, SENT, LATER = range(5)  # what a search knows of the objects that some code has: see verify()
 
 
-def verify(modules: list[tuple[str, str, dict]], err_eff: str, shared: Iterable[str],
-           ends_later: Iterable[frozenset[str]]) -> list[tuple[str, str, int, int, str, str]]:
+def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, str, int, int, str, str]]:
     """Finds each restriction that something it reaches breaks (`E0136`), across the whole program.
 
     The search goes backwards from the code that breaks a restriction, once for each effect that is
@@ -44,8 +42,12 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str, shared: Iterable[
     called, so its code counts where it's made. Where a closure was given one that other threads can change
     (GIVEN), nothing on the way may write to an object, unless a function's own declaration allows it. In such
     a function (SENT) the same goes for every method that it calls and that others can call too: what the
-    function writes itself is its author's word. In code of an effect with @endsLater (LATER) no object ends."""
-    nodes: dict[tuple, dict] = {}
+    function writes itself is its author's word.
+
+    In code of an effect with @endsLater (LATER) no object ends. What such a function lets go of counts for the code
+    that calls it, and for code that calls any function value of the kind, all such values together (VALUE)."""
+    err_eff, shared = language.error_effect, language.box_effects
+    nodes: dict[tuple, dict] = {VALUE: {}}
     rows: list[tuple] = []  # each node, with something that it calls
     pairs: list[tuple] = []
     roots: list[tuple] = []
@@ -75,7 +77,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str, shared: Iterable[
                     ([], (own, info.get("calls", ()), None, False)), *(([], row) for row in info.get("inner", ())),
                     *((what, row[0]) for what, row in asked if len(row) == 1)):
                 who = f"closure in '{lbl}'" if closure is True else f"'{closure or lbl}'"
-                late = info.get("late") if risk is None else any(each <= {*forbids} for each in ends_later)
+                late = info.get("late") if risk is None else ends_later(language, forbids)
+                rows += [(VALUE, row) for row in calls if late and risk is not None]
                 for forbid in forbids:
                     opening = (f"{who} forbids '{plain(forbid)}', reached" if closure is True or risk is None
                                else f"{who} reaches")
@@ -116,6 +119,9 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str, shared: Iterable[
         """What is known in a function that some code calls. An object that is released is no other thread's any more,
         but its destructor can change what it was given. A function that says itself that any thread can call it is
         checked by itself."""
+        if to == VALUE and (state is not PLAIN or forbid in shared or not any(
+                covers(each, (forbid,)) for each in language.ends_later)):
+            return None
         if forbid not in shared or state is OWNED:
             return None if state is LATER and ends(to) else state
         if ends(to) and (made or state is not GIVEN) or nodes.get(to, {}).get("vouches"):

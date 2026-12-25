@@ -143,7 +143,7 @@ class Language(Spelling):
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
         self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@synthesized(cell)` value parameter
         self.waits: frozenset[str] = frozenset()  # @effect tags of the features with @waits
-        self.ends_later: dict[str, frozenset[str]] = {}  # the effects with @endsLater, with what each forbids
+        self.ends_later: tuple[frozenset[str], ...] = ()  # what each effect with @endsLater forbids
         self.texts: frozenset[str] = frozenset()  # the types of string literals, whose objects never change
         self.heap_categories: frozenset[str] = frozenset()  # categories whose every type is a heap object
 
@@ -384,7 +384,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                                      if (ea := p.annotation("effect")) is not None for v in ea.values)
     language.tasks = frozenset(split(f.result)[0] for f in language.features if any(
         language.box_effects and language.box_effects <= qualifiers(p.kind)[0] for p in f.parameters))
-    language.ends_later = {f.name: frozenset(f.forbids) for f in language.features if f.annotation("endsLater")}
+    language.ends_later = tuple(frozenset(f.forbids) for f in language.features if f.annotation("endsLater"))
     language.waits = frozenset(f"{e}:{f.label}" for f in language.features if f.annotation("waits") for e in f.effects)
     language.texts = frozenset(f.result for f in language.features if any(p.takes == "String" for p in f.parameters))
     language.forbid_labels = sorted(
