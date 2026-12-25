@@ -1,4 +1,4 @@
-//! Safe Android NDK logging, process ID, and CSPRNG wrappers.
+//! The log of Android, which `adb logcat` shows.
 
 import Library.Interop.Android.RawNDK;
 
@@ -16,30 +16,6 @@ public void logWrite(LogPriority level, string tag, string message) {
 			prio = i32(ANDROID_LOG_ERROR());
 	}
 	android_log_write(prio, tag, message);
-}
-
-/// Returns the current Android process identifier.
-public i32 processId() {
-	return getpid();
-}
-
-/// Fills `out` with cryptographically strong random bytes via `getrandom`, retrying on `EINTR`.
-public void fillRandomBytes(MemoryRange<u8> out) {
-	i64 offset = 0;
-	while (offset < out.length) {
-		try {
-			i64 got = getrandom(out.sliceFrom(offset), 0);
-			if (got <= 0) {
-				throw PlatformError("getrandom", 0);
-			}
-			offset += got;
-		} catch (PlatformError e) {
-			if (e.code == i32(EINTR())) {
-				continue;
-			}
-			throw e;
-		}
-	}
 }
 
 /// Android logcat priority levels.

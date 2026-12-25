@@ -11,61 +11,16 @@ os = ["windows"]
 conventions = "windows"
 sdk-header = ["windows.h", "bcrypt.h"]
 symbols = [
-	"CreateFileW", "ReadFile", "WriteFile",
-	"DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW",
-	"GetCurrentProcessId", "GetCurrentThreadId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
-	"WaitForSingleObject", "GetSystemInfo",
-	"GetSystemPowerStatus",
-	"BCryptGenRandom",
-	"GENERIC_READ", "GENERIC_WRITE", "CREATE_ALWAYS", "OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"RemoveDirectoryW",
+	"GetCurrentProcessId",
+	"BCryptGenRandom", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
-
-# This union is one number, and also the two halves of it.
-[native.bindings.fields]
-LARGE_INTEGER = "as:QuadPart"
-
-[native.bindings.overrides.CreateFileW]
-status = "invalidWin"
-[native.bindings.overrides.CreateFileW.parameters]
-arg0 = "wide_text"
-arg3 = "null"
-arg6 = "null"
-
-[native.bindings.overrides.DeleteFileW.parameters]
-arg0 = "wide_text"
-
-[native.bindings.overrides.CreateDirectoryW.parameters]
-arg0 = "wide_text"
-arg1 = "null"
 
 [native.bindings.overrides.RemoveDirectoryW.parameters]
 arg0 = "wide_text"
 
-[native.bindings.overrides.ReadFile.parameters]
-arg3 = "out"
-arg4 = "null"
-
-[native.bindings.overrides.WriteFile.parameters]
-arg3 = "out"
-arg4 = "null"
-
 [native.bindings.overrides.BCryptGenRandom.parameters]
 arg0 = "nullable"
-
-[native.bindings.overrides.GetSystemPowerStatus.parameters]
-arg0 = "out"
-
-# Since Windows XP neither of the two can fail.
-[native.bindings.overrides.QueryPerformanceCounter]
-status = "none"
-realtime = true
-parameters = { arg0 = "out" }
-
-[native.bindings.overrides.QueryPerformanceFrequency]
-status = "none"
-realtime = true
-parameters = { arg0 = "out" }
 
 [[native.bindings]]
 module = "Library.Interop.Windows.RawPath"

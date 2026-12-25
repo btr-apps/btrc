@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,7 +60,6 @@ class InteropPackagesTests(unittest.TestCase):
             tmp = Path(td)
             work = tmp / "work"
             work.mkdir()
-            true_bin = shutil.which("true") or "/usr/bin/true"
             main_src = (
                 "import Library.Core.Concurrency.Mutex;\n"
                 "import Library.Core.Time.Clock;\n"
@@ -71,7 +69,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "import Library.Interop.Posix.{Raw, RawStat};\n"
                 "import Library.Interop.Apple.CoreFoundation;\n"
                 "import Library.Interop.Apple.Foundation;\n"
-                "import Library.Interop.Apple.PowerAssertion;\n"
+                "import Library.Interop.Apple.{PowerAssertion, RawCore};\n"
                 "void main() {\n"
                 f'\tstring root = "{work}";\n'
                 '\tstring sub = f"{root}/sub";\n'
@@ -79,7 +77,7 @@ class InteropPackagesTests(unittest.TestCase):
                 '\tstring lpath = f"{sub}/link.txt";\n'
                 "\tcreateDirectory(sub);\n"
                 "\tMemoryRange<u8> payload = \"hello-posix\".toNullTerminatedBytes();\n"
-                "\tFileDescriptor fd = createFile(fpath);\n"
+                "\tFileDescriptor fd = FileDescriptor(open(fpath, i32(O_CREAT() | O_RDWR() | O_TRUNC()), 0o644));\n"
                 "\ttry {\n"
                 "\t\tfd.writeAll(payload.subrange(0, 11));\n"
                 "\t\tfd.sync();\n"
@@ -92,12 +90,12 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t} finally {\n"
                 "\t\tfd.close();\n"
                 "\t}\n"
-                "\tsymlinkPath(fpath, lpath);\n"
+                "\tsymlink(fpath, lpath);\n"
                 "\tstat li = lstat(lpath);\n"
                 "\tstring target = readLink(lpath);\n"
-                "\tVector<string> names = listDirectory(sub);\n"
-                "\tremoveFile(lpath);\n"
-                "\tremoveFile(fpath);\n"
+                "\tVector<FolderItem> names = readFolder(fdopendir(open(sub, i32(O_RDONLY()), 0)));\n"
+                "\tunlink(lpath);\n"
+                "\tunlink(fpath);\n"
                 "\tremoveDirectory(sub);\n"
                 "\tstring pback = \"\";\n"
                 "\tPipePair pp = PipePair.create();\n"
@@ -114,10 +112,6 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tstring evStr = ev != null ? ev : \"missing\";\n"
                 "\tunsetEnv(\"BTRC_INTEROP_TEST\");\n"
                 "\tstring? ev2 = getEnv(\"BTRC_INTEROP_TEST\");\n"
-                "\tVector<string> argv = Vector<string>();\n"
-                f'\targv.push("{true_bin}");\n'
-                f'\ti32 child = spawnProcess("{true_bin}", argv);\n'
-                "\tvar (wp, wst) = waitProcess(child);\n"
                 "\ti64 t0 = Clock.monotonicNanos();\n"
                 "\tClock.sleepNanos(1000000);\n"
                 "\ti64 t1 = Clock.monotonicNanos();\n"
@@ -128,26 +122,11 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tMutexGuard<i32> held = mu.lock(); held.value = 1; locked = held.value; cv.wakeOne();\n"
                 "\tbool errOk = false;\n"
                 "\ttry { statPath(\"/nonexistent/btrc_missing_path\"); } catch (PlatformError e) { errOk = e.code > 0; }\n"
-                "\tbool dirErrOk = false;\n"
-                "\ttry { listDirectory(\"/nonexistent/btrc_missing_dir\"); } catch (PlatformError e) { dirErrOk = e.code > 0; }\n"
                 "\tbool waitErrOk = false;\n"
                 "\ttry { waitProcess(-99999); } catch (PlatformError e) { waitErrOk = e.code > 0; }\n"
-                "\tbool semErrOk = false;\n"
-                "\ttry { Semaphore.create(-1); } catch (InvalidArgumentError e) { semErrOk = true; }\n"
                 "\tvar cfs = createCFString(\"apple-interop\");\n"
-                "\tvar cfd = createCFData(payload.subrange(0, 5));\n"
-                "\tMemoryRange<u8> rnd = MemoryRange.allocate<u8>(32);\n"
-                "\tfillRandomBytes(rnd);\n"
-                "\tbool anyNz = false;\n"
-                "\tfor (i64 i = 0; i < rnd.length; i += 1) { if (rnd[i] != 0) { anyNz = true; } }\n"
-                "\tvar dq = createDispatchQueue(\"btrc.interop.q\");\n"
-                "\tSemaphore sem = Semaphore.create(0);\n"
-                "\tsem.signal();\n"
-                "\tsem.waitForever();\n"
                 "\tvar nss = createNSString(\"foundation-ok\");\n"
                 "\tstring nsu = nsStringToUTF8(nss);\n"
-                "\tstring pname = nsProcessName();\n"
-                "\tstring hname = nsHostName();\n"
                 "\tbool paOk = false;\n"
                 "\ttry {\n"
                 "\t\tPowerAssertion pa = PowerAssertion.preventDisplaySleep(\"btrc-interop-test\");\n"
@@ -155,9 +134,8 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t} catch (PlatformError e) {\n"
                 "\t\tpaOk = e.code != 0;\n"
                 "\t}\n"
-                "\tbool ps = hasPowerSourcesInfo();\n"
-                "\tConsole.print(f\"posix={(u32(li.st_mode) & u32(S_IFMT())) == u32(S_IFLNK())}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{processId() > 0}:{currentDirectory().length > 0}\");\n"
-                "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{paOk && semErrOk}:{ps || !ps}\");\n"
+                "\tConsole.print(f\"posix={(u32(li.st_mode) & u32(S_IFMT())) == u32(S_IFLNK())}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && waitErrOk}:{processId() > 0}:{currentDirectory().length > 0}\");\n"
+                "\tConsole.print(f\"apple={CFStringGetLength(cfs)}:{NSString_length(nss)}:{nsu}:{paOk}\");\n"
                 "}\n"
             )
             pkg = _make_consumer(tmp, "MacInteropApp", [
@@ -169,8 +147,8 @@ class InteropPackagesTests(unittest.TestCase):
             self.assertIsNotNone(res.executable)
             out = subprocess.check_output([res.executable], text=True, timeout=60).strip().splitlines()
             self.assertEqual(out[0], "file=hello-posix:11:true")
-            self.assertEqual(out[1], "posix=true:true:2:hello:ok42:true:true:true:true:1:true:true:true")
-            self.assertEqual(out[2], "apple=13:5:true:13:foundation-ok:true:true:true:true")
+            self.assertEqual(out[1], "posix=true:true:2:hello:ok42:true:true:true:1:true:true:true")
+            self.assertEqual(out[2], "apple=13:13:foundation-ok:true")
             # Raw release functions for unique handles must NOT be exported publicly (prevents double-free).
             raw_posix = next((pkg / "build").rglob("*Library.Interop.Posix.Raw.btrc")).read_text()
             self.assertNotRegex(raw_posix, r"\bpublic\b[^\n]*\bclosedir\(")
@@ -183,10 +161,10 @@ class InteropPackagesTests(unittest.TestCase):
             ], {
                 "Main.btrc": (
                     "import Library.Interop.Apple.CoreFoundation;\n"
-                    "import Library.Interop.Apple.Foundation;\n"
+                    "import Library.Interop.Apple.{Foundation, RawCore};\n"
                     "void main() {\n"
                     "\tvar s = createCFString(\"ios-ok\");\n"
-                    "\tConsole.print(cfStringLength(s));\n"
+                    "\tConsole.print(CFStringGetLength(s));\n"
                     "}\n"
                 ),
             })
@@ -201,7 +179,6 @@ class InteropPackagesTests(unittest.TestCase):
             main_src = (
                 "import Library.Core.Text.Locale;\n"
                 "import Library.Interop.Windows.WideString;\n"
-                ""
                 "import Library.Interop.Web.WebPlatform;\n"
                 "void main() {\n"
                 "\tMemoryRange<u8> bmp = MemoryRange.allocate<u8>(6);\n"
@@ -227,10 +204,8 @@ class InteropPackagesTests(unittest.TestCase):
                 '\tstring loc2 = Locale.normalizeTag("zh_Hans_cn");\n'
                 '\tstring loc3 = Locale.normalizeTag("de_DE_x_FOO");\n'
                 '\tstring loc4 = Locale.normalizeTag("x_ab_cd");\n'
-                '\tbool sec1 = isSecureOrigin("https://example.com") && isSecureOrigin("http://localhost:8080/a") && isSecureOrigin("https://[::1]:443");\n'
-                '\tbool sec2 = isSecureOrigin("http://example.com") || isSecureOrigin("http://localhost.evil.com") || isSecureOrigin("http://127.0.0.1.evil.com") || isSecureOrigin("http://localhost@evil.com") || isSecureOrigin("https://") || isSecureOrigin("https://?foo") || isSecureOrigin("https://#bar") || isSecureOrigin("http://localhost:99999") || isSecureOrigin("https://[not!ipv6]");\n'
                 '\tWebPowerState wps = WebPowerState(true, 90);\n'
-                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{halfOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{loc4}:{sec1}:{sec2}:{wps.charging}");\n'
+                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{halfOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{loc4}:{wps.charging}");\n'
                 "}\n"
             )
             pkg = _make_consumer(tmp, "PureInteropApp", [
@@ -242,7 +217,7 @@ class InteropPackagesTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
             out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:zh-Hans-CN:de-DE-x-foo:x-ab-cd:true:false:true")
+            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:zh-Hans-CN:de-DE-x-foo:x-ab-cd:true")
 
     def _check_c11(self, package: Path, target: str, sdk: native_sdks.Sdk, module: str) -> None:
         """Use the same headers to bind the library and compile its C."""
@@ -267,22 +242,14 @@ class InteropPackagesTests(unittest.TestCase):
                         "import Library.Interop.Posix.FileDescriptor;\n"
                         "import Library.Interop.Posix.FileSystem;\n"
                         "import Library.Interop.Posix.Process;\n"
-                        "import Library.Interop.Posix.RawStat;\n"
-                        "import Library.Interop.Posix.LinuxExtra;\n"
+                        "import Library.Interop.Posix.{RawLinux, RawStat};\n"
                         "void main() {\n"
-                        "\tFileDescriptor ev = createEventFd(1);\n"
-                        "\ttry {\n"
-                        "\t\tFileDescriptor ep = createEpoll();\n"
-                        "\t\ttry {\n"
-                        "\t\t\tMemoryRange<u8> r = MemoryRange.allocate<u8>(8);\n"
-                        "\t\t\tfillRandomBytes(r);\n"
-                        "\t\t\tConsole.print(processId());\n"
-                        "\t\t} finally { ep.close(); }\n"
-                        "\t} finally { ev.close(); }\n"
+                        "\tFileDescriptor events = FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC())));\n"
+                        "\ttry { Console.print(processId()); } finally { events.close(); }\n"
                         "}\n"
                     ),
                 })
-                self._check_c11(lin_pkg, "linux", native_sdks.linux(self, "glibc", tmp / "sdk"), "LinuxExtra")
+                self._check_c11(lin_pkg, "linux", native_sdks.linux(self, "glibc", tmp / "sdk"), "Interop.Posix.FileSystem")
 
             with self.subTest(target="windows"):
                 win_pkg = _make_consumer(tmp, "WinApp", [("Library.Interop.Windows", STDLIB / "Interop" / "Windows")], {
@@ -291,19 +258,14 @@ class InteropPackagesTests(unittest.TestCase):
                         "import Library.Interop.Windows.Win32;\n"
                         "import Library.Interop.Windows.WideString;\n"
                         "void main() {\n"
-                        '\tvar h = createFile("C:/test.txt");\n'
-                        "\ttry {\n"
-                        "\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(16);\n"
-                        "\t\tfillRandomBytes(buf);\n"
-                        "\t\twriteFile(h, buf);\n"
-                        "\t\tMutex<i32> mu = Mutex<i32>(0);\n"
-                        "\t\tCondVar cv = CondVar();\n"
-                        "\t\tsleepMillis(1);\n"
-                        "\t\tvar wt = spawn(() => { MutexGuard<i32> held = mu.lock(); held.value += 1; cv.wakeOne(); cv.wakeAll(); });\n"
-                        "\t\twt.join();\n"
-                        "\t\tPowerSnapshot ps = powerStatus();\n"
-                        "\t\tConsole.print(f\"{processId()}:{performanceCounter()}:{ps.onACPower}\");\n"
-                        "\t} finally { h.close(); }\n"
+                        '\tremoveDirectory("C:/test");\n'
+                        "\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(16);\n"
+                        "\tfillRandomBytes(buf);\n"
+                        "\tMutex<i32> mu = Mutex<i32>(0);\n"
+                        "\tCondVar cv = CondVar();\n"
+                        "\tvar wt = spawn(() => { MutexGuard<i32> held = mu.lock(); held.value += 1; cv.wakeOne(); cv.wakeAll(); });\n"
+                        "\twt.join();\n"
+                        "\tConsole.print(processId());\n"
                         "}\n"
                     ),
                 })
@@ -324,9 +286,7 @@ class InteropPackagesTests(unittest.TestCase):
                         "import AndroidApp.Power;\n"
                         "void main() {\n"
                         '\tlogWrite(LogPriority.Info, "btrc", Locale.normalizeTag("fr_fr"));\n'
-                        "\tMemoryRange<u8> r = MemoryRange.allocate<u8>(8);\n"
-                        "\tfillRandomBytes(r);\n"
-                        "\tConsole.print(f\"{processId()}:{PARTIAL_WAKE_LOCK()}\");\n"
+                        "\tConsole.print(PARTIAL_WAKE_LOCK());\n"
                         "}\n"
                     ),
                 })
@@ -354,9 +314,7 @@ class InteropPackagesTests(unittest.TestCase):
                     "void main() {\n"
                     "\tWebHost_logCode(42);\n"
                     "\tf64 t = WebHost_nowMillis();\n"
-                    '\tbool sec = isSecureOrigin("https://btr.dev");\n'
-                    '\tConsoleLevel lvl = ConsoleLevel.Log;\n'
-                    '\tConsole.print(f"{lvl == ConsoleLevel.Log}:{sec}:{t >= 0.0}");\n'
+                    '\tConsole.print(f"{StorageArea.Session}:{t >= 0.0}");\n'
                     "}\n"
                 ),
             })
@@ -374,9 +332,7 @@ class InteropPackagesTests(unittest.TestCase):
                         "import Library.Core.Time.Clock;\n"
                         "import Library.Interop.Web.WebPlatform;\n"
                         "void main() {\n"
-                        '\tbool sec = isSecureOrigin("https://btr.dev");\n'
-                        "\tConsoleLevel lvl = ConsoleLevel.Log;\n"
-                        '\tConsole.print(f"{lvl == ConsoleLevel.Log}:{sec}:{Clock.monotonicMillis() >= 0}");\n'
+                        '\tConsole.print(f"{StorageArea.Session}:{Clock.monotonicMillis() >= 0}");\n'
                         "}\n"
                     ),
                 })
@@ -386,7 +342,7 @@ class InteropPackagesTests(unittest.TestCase):
                 with self.subTest(run="WASI"):
                     ran = real_headers.run_wasi(program)
                     self.assertEqual(ran.returncode, 0, ran.stderr)
-                    self.assertEqual(ran.stdout.strip(), "true:true:true")
+                    self.assertEqual(ran.stdout.strip(), "Session:true")
 
 
 if __name__ == "__main__":

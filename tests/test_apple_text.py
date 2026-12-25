@@ -22,12 +22,12 @@ class AppleText(Programs):
     def test_a_string_of_foundation_holds_any_text(self):
         self.assertEqual(self.lines("""import Library.Interop.Apple.CoreFoundation;
 import Library.Interop.Apple.Foundation;
-import Library.Interop.Apple.PowerAssertion;
+import Library.Interop.Apple.{PowerAssertion, RawCore};
 """ + BROKEN + """
 void main() {
 	for text in ["plain", "", "a\\0b", half(), "日本 🎧"] {
 		var made = createNSString(text);
-		Console.print(f"{shown(nsStringToUTF8(made))} {nsStringLength(made)} {cfStringLength(createCFString(text))}");
+		Console.print(f"{shown(nsStringToUTF8(made))} {NSString_length(made)} {CFStringGetLength(createCFString(text))}");
 	}
 	PowerAssertion awake = PowerAssertion.preventDisplaySleep("a\\0b");
 	awake.close();

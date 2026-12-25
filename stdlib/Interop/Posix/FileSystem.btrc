@@ -3,16 +3,6 @@
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 
-/// Opens an existing file read-only.
-public FileDescriptor openRead(string path) {
-	return FileDescriptor(open(path, i32(O_RDONLY()), 0));
-}
-
-/// Creates or truncates a file for reading and writing.
-public FileDescriptor createFile(string path, u32 mode = 0o644) {
-	return FileDescriptor(open(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode));
-}
-
 /// Creates a directory at `path` with the given mode (default 0o755).
 public void createDirectory(string path, u32 mode = 0o755) {
 	mkdir(path, mode);
@@ -21,21 +11,6 @@ public void createDirectory(string path, u32 mode = 0o755) {
 /// Removes an empty directory at `path`.
 public void removeDirectory(string path) {
 	rmdir(path);
-}
-
-/// Unlinks a file or symbolic link at `path`.
-public void removeFile(string path) {
-	unlink(path);
-}
-
-/// Updates file mode bits on `path`.
-public void setPermissions(string path, u32 mode) {
-	chmod(path, mode);
-}
-
-/// Creates a symbolic link at `linkPath` pointing to `target`.
-public void symlinkPath(string target, string linkPath) {
-	symlink(target, linkPath);
 }
 
 /// Reads the target of a symbolic link without truncating long paths.
@@ -96,13 +71,4 @@ public Vector<FolderItem> readFolder(@closes DirectoryStream stream) {
 	} finally {
 		stream.close();
 	}
-}
-
-/// Lists entry names inside `path`, excluding `.` and `..`.
-public Vector<string> listDirectory(string path) {
-	Vector<string> names = [];
-	for item in readFolder(opendir(path)) {
-		names.push(item.name);
-	}
-	return names;
 }

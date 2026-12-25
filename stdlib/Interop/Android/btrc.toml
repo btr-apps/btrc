@@ -1,19 +1,16 @@
-# Safe Android NDK and platform types interop package.
+# The log of Android.
 [package]
 name = "Library.Interop.Android"
 stdlib = ["Library.Core"]
 
-# Safe generated Android NDK bindings (`android/log.h`, `sys/random.h`, `unistd.h`, `errno.h`).
+# Generated bindings of `android/log.h`.
 
 [[native.bindings]]
 module = "Library.Interop.Android.RawNDK"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["unistd.h", "sys/random.h", "android/log.h", "errno.h"]
+sdk-header = ["android/log.h"]
 symbols = [
-	"getpid",
-	"getrandom",
-	"EINTR",
 	"__android_log_write",
 	"ANDROID_LOG_DEBUG",
 	"ANDROID_LOG_INFO",

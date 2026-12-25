@@ -26,11 +26,6 @@ public u32 effectiveUid() {
 	return geteuid();
 }
 
-/// Real group ID of the current process.
-public u32 gid() {
-	return getgid();
-}
-
 /// Returns the system hostname.
 public string hostName() {
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(HOST_NAME_BUF_BYTES);
@@ -51,11 +46,6 @@ public void setEnv(string name, string value, bool overwrite = true) {
 /// Removes an environment variable.
 public void unsetEnv(string name) {
 	unsetenv(name);
-}
-
-/// Spawns a child process at an explicit executable `path` and returns its PID.
-public i32 spawnProcess(string path, Vector<string> argv, Vector<string>? envp = null) {
-	return posix_spawn(path, argv, envp || Vector<string>());
 }
 
 /// Waits for `childPid` and returns `(waitedPid, rawStatus)`.
