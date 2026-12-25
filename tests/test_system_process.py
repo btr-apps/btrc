@@ -569,7 +569,8 @@ class TestSystemProcess(unittest.TestCase):
     def test_a_deadline_leaves_others_that_hold_the_output_alone(self):
         # A program that was there before gets the child's output over a socket, as the first `ssh` to a computer does from the next.
         with socket.socket(socket.AF_UNIX) as listener:
-            listener.bind(str(self.dir / "s"))
+            with contextlib.chdir(self.dir):  # macOS takes 103 bytes for a socket's path, and the folder's can be longer
+                listener.bind("s")
             listener.listen()
             helper = subprocess.Popen(
                 [sys.executable, "-c", "import socket, sys, time; s = socket.socket(fileno=int(sys.argv[1])); "
