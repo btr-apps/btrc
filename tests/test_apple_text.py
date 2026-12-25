@@ -36,11 +36,13 @@ void main() {
 
     @live_macos
     def test_a_control_shows_any_text(self):
-        self.assertEqual(self.lines("""import Library.UI.Backends.AppKitBackend;
+        self.assertEqual(self.lines("""import Library.Core.Collections.Handle;
+import Library.UI.Backends.AppKitBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
+import Library.UI.View.View;
 """ + BROKEN + """
 void main() {
 	AppKitWindow win = AppKitWindow.create("a\\0b", ThemeMode.Dark);
@@ -52,13 +54,13 @@ void main() {
 			UISession session = UISession.withBackend(be, 320.0, 200.0, 120.0, be, ThemeMode.Dark, 2.0, 128, true);
 			try {
 				be.attachHost(session.host);
-				u64 root = session.host.createNode(ControlKind.Window, "window");
-				u64 label = session.host.createNode(ControlKind.Label, "label");
-				u64 button = session.host.createNode(ControlKind.Button, "button");
-				u64 field = session.host.createNode(ControlKind.TextField, "field");
-				u64 picker = session.host.createNode(ControlKind.Picker, "picker");
+				Handle<View> root = session.host.createNode(ControlKind.Window, "window");
+				Handle<View> label = session.host.createNode(ControlKind.Label, "label");
+				Handle<View> button = session.host.createNode(ControlKind.Button, "button");
+				Handle<View> field = session.host.createNode(ControlKind.TextField, "field");
+				Handle<View> picker = session.host.createNode(ControlKind.Picker, "picker");
 				for node in [label, button, field, picker] { session.host.appendChild(root, node); }
-				session.host.onTextChanged(field, (u64 _node, string text) => { Console.print(f"the field has {shown(text)}"); });
+				session.host.onTextChanged(field, (Handle<View> _node, string text) => { Console.print(f"the field has {shown(text)}"); });
 				for text in ["a\\0b", half(), "日本 🎧"] {
 					session.tree.setTitle(root, text);
 					session.tree.setText(label, text);

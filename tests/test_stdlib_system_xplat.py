@@ -138,7 +138,6 @@ void main() {
                         "QueryPerformanceCounter",
                         "QueryPerformanceFrequency",
                         "GetSystemTimePreciseAsFileTime",
-                        "Sleep",
                         "GetSystemPowerStatus",
                         "SystemStatusFlag",
                         "SetLastError",
