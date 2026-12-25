@@ -4,6 +4,8 @@ of its interfaces its public fields answer for (`@fieldAccessor`)."""
 
 from .reader import LENGTH
 
+PROMISED = ("forbids", "promises")  # what a function says that it doesn't do
+
 
 def derivation(types, found, parts_fn) -> tuple[tuple, list[str]]:
     """What a type can derive, and the types of the values in it, which decide whether it does."""
@@ -17,25 +19,43 @@ def derivation(types, found, parts_fn) -> tuple[tuple, list[str]]:
     return (), []
 
 
+def own(type, operator: str) -> list[dict]:
+    """The operators of a name that a type writes itself, rather than gets from its fields."""
+    return [each for each in type.functions.get(operator, ()) if not each.get("derived")]
+
+
 def defined(types, name: str, operator: str) -> list[dict]:
-    """The operators of a name that a type or one that it extends defines itself, rather than gets from its fields."""
-    return [each for type in types.chain(name) for each in type.functions.get(operator, ()) if not each.get("derived")]
+    """Those of a type and of the ones that it extends."""
+    return [each for type in types.chain(name) for each in own(type, operator)]
 
 
-def dropped(type, function: dict) -> bool:
-    """Whether a type did without a member that it could have had."""
-    return all(function["n"] != each["n"] for each in type.functions.get(function["name"].rpartition(".")[2], ()))
+def resolved(type, function: dict) -> dict | None:
+    """A member that a type could have got, with what it promises there, or None if the type did without it."""
+    return next((function | {key: each[key] for key in PROMISED if key in each} for each in type.functions.get(
+        function["name"].rpartition(".")[2], ()) if function["n"] == each["n"]), None)
+
+
+def answering(types, found, function: dict) -> dict | None:
+    """The accessor of a public field, with the restrictions of the property that it answers for, or None if what the
+    type inherits from has none. A field that can change has no @send: its author would have to say that it's safe."""
+    name, box = function["name"].rpartition(".")[2], types.language.box_effects
+    asked = [other for type in types.inherited(found.name) for other in type.functions.get(name, ())
+             if function["accessor"] == other.get("accessor")]
+    said = {key: sorted({one for each in asked for one in each.get(key, ())}) for key in PROMISED}
+    if name not in found.shape.get("consts", ()):
+        said["promises"] = [each for each in said["promises"] if {*types.language.by_name[each].forbids} != box]
+    return function | {key: all for key, all in said.items() if all} if asked else None
 
 
 def key_parts(types, found, operator: str, parts_fn) -> list[str] | None:
     """The types in a type that have to be keys for it to be one, or None if it is none whatever they are: a type that
     writes the operator itself has to say its hash too, and one that gets it from its fields has the hash of those."""
-    category, own = types.language.operator_categories[operator], defined(types, found.name, operator)
+    category, written = types.language.operator_categories[operator], defined(types, found.name, operator)
     if types.subtype(found.name, types.language.keys[operator][1]):
-        return [found.arguments[g] for each in own for g, needed in each.get("constraints", ())
+        return [found.arguments[g] for each in written for g, needed in each.get("constraints", ())
                 if needed == category and g in found.arguments]
     derives, parts = derivation(types, found, parts_fn)
-    return None if own or all(granted != category for _, granted, *_ in derives) else parts
+    return None if written or all(granted != category for _, granted, *_ in derives) else parts
 
 
 def lacks(types, name: str, category: str | None, parts_fn) -> str:
@@ -61,11 +81,13 @@ def resolve_derived(types, found, parts_fn) -> None:
         return
     types.deriving.add(found.name)
     if found.shape is not None:
-        types.add_protocols(found)
+        found.categories |= {category for op, category in types.language.operator_categories.items() if any(
+            fn["object"] and fn["access"] != "private" and len(fn["generics"]) == len(owner.shape["generics"])
+            and [owner.of(each) for each in fn["parameters"]] == [owner.name]
+            for owner in (found, *types.inherited(found.name)) for fn in own(owner, op))}
         found.functions = {name: left for name, each in found.functions.items() if (left := [
-            fn for fn in each if not fn.get("derived") or not fn.get("accessor") or any(
-                fn["accessor"] == other.get("accessor") for type in types.inherited(found.name)
-                for other in type.functions.get(name, ()))])}
+            kept for fn in each if (kept := answering(types, found, fn) if fn.get("derived") and fn.get("accessor")
+                                    else fn)])}
     derives, parts = derivation(types, found, parts_fn)
     operators = types.language.operator_categories
     custom_ops = {cat for op, cat in operators.items() if defined(types, found.name, op)}

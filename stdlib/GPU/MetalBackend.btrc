@@ -88,7 +88,7 @@ public class MetalGpuBackend implements IGpuBackend {
 
 	private static GpuLimits readLimits(MtlObject dev, MetalGpuFacts gpu) {
 		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
-		MtlSize most = MTLDevice_maxThreadsPerThreadgroup(dev);
+		MTLSize most = MTLDevice_maxThreadsPerThreadgroup(dev);
 		// Apple states no smaller number for the product than for a side.
 		return GpuLimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes);
 	}
@@ -271,7 +271,7 @@ public class MetalGpuBackend implements IGpuBackend {
 			if (uniformBytes != null) {
 				MTLComputeCommandEncoder_setBytes_length_atIndex(enc, uniformBytes, u64(uniformBytes.length), u64(uniformSlot));
 			}
-			MTLComputeCommandEncoder_dispatchThreads_threadsPerThreadgroup(enc, MtlSize(u64(threadsX), u64(threadsY), u64(threadsZ)), MtlSize(u64(x), u64(y), u64(z)));
+			MTLComputeCommandEncoder_dispatchThreads_threadsPerThreadgroup(enc, MTLSize(u64(threadsX), u64(threadsY), u64(threadsZ)), MTLSize(u64(x), u64(y), u64(z)));
 			open.batch.commit(0, null);
 			self.cmdBuffersCount += 1;
 			self.executed += GpuCounts(dispatches = 1);
@@ -412,8 +412,8 @@ public class MetalGpuBackend implements IGpuBackend {
 			}
 			i64 pitch = desc.dimension == GpuTextureDimension.D1 ? 0 : mip.rowPitch;
 			open.batch.begin();
-			MtlSize size = MtlSize(u64(textureMipExtent(desc.width, mipLevel)), u64(textureMipExtent(desc.height, mipLevel)), 1);
-			MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(open.batch.blitEncoder(), entry.live(), is3d ? 0 : u64(layer), u64(mipLevel), MtlOrigin(0, 0, is3d ? u64(layer) : 0), size, staging, 0, u64(pitch), 0, MTL_BLIT_OPTION_NONE);
+			MTLSize size = MTLSize(u64(textureMipExtent(desc.width, mipLevel)), u64(textureMipExtent(desc.height, mipLevel)), 1);
+			MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(open.batch.blitEncoder(), entry.live(), is3d ? 0 : u64(layer), u64(mipLevel), MTLOrigin(0, 0, is3d ? u64(layer) : 0), size, staging, 0, u64(pitch), 0, MTL_BLIT_OPTION_NONE);
 			open.batch.commitAndWait();
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
 			MTLBuffer_contents(staging).copyBytesAt(0, out);
