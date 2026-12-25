@@ -154,7 +154,7 @@ const i64 GIVEN_UP = -1;
 class TileQueue {
 	TileRequests pool;
 	TileSlots slots;
-	UploadPool uploads;
+	@closes UploadPool uploads;
 	TileShape shape;
 	// Which request is for which tile and stage.
 	FlatIntMap asked;
@@ -188,7 +188,6 @@ class TileQueue {
 		parts.resize(count, null);
 		self.pool = requests;
 		self.slots = slots;
-		self.uploads = UploadPool(device, inFlight + count, shape.uploadBytes(0));
 		self.shape = shape;
 		self.asked = keys;
 		self.views = MemoryRange.allocate<i64>(count);
@@ -203,6 +202,11 @@ class TileQueue {
 		self.jobs = JobQueue<TileJob>(group, count * 2, (TileJob job, RunningJob running) => {
 			job.requests.run(job.at);
 		});
+		self.uploads = UploadPool(device, inFlight + count, shape.uploadBytes(0));
+	}
+
+	@closes @noThrow void close() {
+		self.uploads.close();
 	}
 
 	@inline private static i64 requestKey(TileKey key, TileLODState stage) {

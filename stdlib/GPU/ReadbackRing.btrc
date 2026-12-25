@@ -17,7 +17,7 @@ public enum ReadbackPollResult { Ready(i64 byteLength), Pending, Unknown }
 
 /// One slot, with GPU memory of its own, so that reading it never waits for a copy into another.
 class ReadbackSlot {
-	const GPUBuffer memory;
+	@closes const GPUBuffer memory;
 	ReadbackSlotState state = ReadbackSlotState.Free;
 	// 0 if nobody wants the data any more. The slot is free once the GPU can't write to it.
 	i64 ticket = 0;
@@ -27,6 +27,10 @@ class ReadbackSlot {
 
 	ReadbackSlot(@closes GPUBuffer memory) {
 		self.memory = memory;
+	}
+
+	~ReadbackSlot() {
+		self.memory.close();
 	}
 }
 
