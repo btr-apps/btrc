@@ -241,8 +241,7 @@ def own_call(checker, node: list, expansion) -> list:
 
 def record_return(checker, core: Core) -> None:
     """Records a return statement inside an unannotated block lambda, rejecting void expressions."""
-    v_i = next((i for i, p in enumerate(core.feature.parameters) if p.has("result") and p.takes == "value"), None)
-    val = None if v_i is None else core.values[v_i]
+    val = flow_analysis.marked(core, "result", "value")
     if val is not None and val.feature.named_argument:
         raise CheckError(val.word, "E0103", "named arguments are only for function calls")
     if val is not None and val.pending is None and checker.types[val.type].void:
@@ -252,12 +251,10 @@ def record_return(checker, core: Core) -> None:
 
 def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: list[str],
                    forbids: frozenset[str], eager: bool = False) -> bool:
-    """Checks a lambda body in an isolated frame and lowers expression lambdas to statements."""
+    """Checks a lambda body in an isolated frame and lowers expression lambdas to statements. There is a type
+    for each of its parameters."""
     info = core.closure
     params = info["params"]
-    if len(param_types) != len(params):
-        raise CheckError(core.word, "E0103",
-                         f"expected {len(param_types)} parameter{'s' * (len(param_types) != 1)}, found {len(params)}")
     for (word, written_t, _, _), exp_t in zip(params, param_types):
         if written_t is not None and written_t != exp_t:
             raise checker.mismatch(word, exp_t, written_t)
@@ -301,13 +298,12 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
             body_core = inference.Core(checker.language.block_feat, [[stmt]], expr.word)
         else:
             body_core = checker.checked(*info["body"])
-            if expected_r is not None:
-                if checker.result is not None and not flow_analysis.ends(body_core):
-                    raise CheckError(core.word, "E0109", f"closure returns {checker.language.spell(expected_r)}, "
-                                                         f"but it can reach its end without returning")
-                r_type = expected_r
-            elif (r_type := unify_returns(checker, core, body_core, eager)) is None:
+            r_type = unify_returns(checker, eager) if expected_r is None else expected_r
+            if r_type is None:
                 return False
+            if not checker.types[r_type].void and not flow_analysis.ends(body_core):
+                raise CheckError(core.word, "E0109", f"closure returns {checker.language.spell(r_type)}, "
+                                                     f"but it can reach its end without returning")
     finally:
         checker.table.close()
         (checker.loops, checker.breaks, checker.result, checker.declared, checker.in_body, checker.narrowed,
@@ -330,8 +326,7 @@ def disambiguate(checker, fits: list[Core], given: list) -> bool:
     """Resolves all-typed deferred lambdas when multiple overloads fit, passing shared `@forbids`."""
     changed = False
     for val in given:
-        if (isinstance(val, inference.Core) and val.pending is not None and val.closure
-                and "params" in val.closure and all(t is not None for _, t, _, _ in val.closure["params"])):
+        if isinstance(val, inference.Core) and val.closure:
             fsets = [qualifiers(w)[0] for c in fits for w, v in c.deferred if v is val]
             changed = resolve_eager(checker, val, frozenset.intersection(*fsets) if fsets else frozenset()) or changed
     return changed
@@ -358,7 +353,7 @@ def returned(checker, expr: Core, type: str) -> Core:
     return expr if expr.type == type else inference.wrap_implicit(expr, conv)
 
 
-def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | None:
+def unify_returns(checker, eager: bool) -> str | None:
     """Infers and unifies the return type of a statement-block lambda without an expected result."""
     val_rets = [(rc, v) for rc, v in checker.inferred_returns if v is not None]
     void_rets = [rc for rc, v in checker.inferred_returns if v is None]
@@ -390,7 +385,4 @@ def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | No
         made = returned(checker, v, r_type)
         rc.values = [made if each is v else each for each in rc.values]
         rc.types[rc.feature.parameters[0].kind] = r_type
-    if not flow_analysis.ends(body_core):
-        msg = f"closure returns {checker.language.spell(r_type)}, but it can reach its end without returning"
-        raise CheckError(core.word, "E0109", msg)
     return r_type
