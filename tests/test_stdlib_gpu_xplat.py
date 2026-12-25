@@ -598,7 +598,7 @@ class GpuXplatTests(unittest.TestCase):
             "import Library.GPU.PipelineDesc;\n"
             "import Library.GPU.Settings;\n"
             "import Library.GPU.RenderPassDesc;\n"
-            "import Library.GPU.TilePyramid;\n"
+            "import Library.GPU.Tile;\n"
             "Handle<GPUTexture> closedTexture() {\n"
             "\tGPUDevice dev = createForBackend(GPUBackendKind.Software); try {\n"
             "\tGPUTexture drawn = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try {\n"

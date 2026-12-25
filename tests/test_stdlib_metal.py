@@ -286,6 +286,7 @@ void main() {{
 		// 4. Non-buffer-backed mipmapped MTLTexture (mipLevels = 2, arrayLayers = 1):
 		//    GPU compute write + blitTextureToBuffer readback AND CopyBufferToTexture sub-rect blitBufferToTexture on mip 1!
 		GPUComputePipeline fill = dev.createComputePipeline(ShaderModule.fromMSL("fillTex", GPUShaderStage.Compute, {tex_fill_msl}, 4, 4, 1), "fill");
+		try {{
 		GPUTexture mipTex = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 2, 1, "mip2");
 		try {{
 			GPUCommandEncoder encFill = dev.createCommandEncoder("fill");
@@ -327,6 +328,8 @@ void main() {{
 			}}
 		}} finally {{
 			mipTex.close();
+		}}
+		}} finally {{
 			fill.close();
 		}}
 

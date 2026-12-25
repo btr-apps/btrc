@@ -583,7 +583,7 @@ import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.{Format, FormatMath};
+import Library.GPU.{{Format, FormatMath}};
 import Library.GPU.MetalBackend;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;

@@ -188,7 +188,7 @@ void clearedTo(GPUDevice dev, GPUFormat format, f64x4 color) {
 				channels.push("and another at the end");
 			}
 		}
-		Console.print(f"{webgpuFormatName(format)} cleared to {", ".join(channels)}");
+		Console.print(f"{webgpuFormatName(format)} cleared to {string.join(channels, ", ")}");
 	} finally { tex.close(); }
 }
 
