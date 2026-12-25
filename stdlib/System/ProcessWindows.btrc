@@ -38,7 +38,7 @@ u32 winWaitSingleChecked(WinProcHandle h, u32 timeoutMs) {
 
 /// A child, by the handle that came with its start: its number could mean another process by now.
 class PlatformChildProcess {
-	private WinOwnedHandle? procHandle;
+	@closes private WinOwnedHandle? procHandle;
 	const i32 pid;
 	private bool waited = false;
 	private i32 cachedExit = 0;
@@ -109,9 +109,8 @@ class PlatformChildProcess {
 				self.waited = true;
 			}
 		}
-		WinOwnedHandle? h = self.procHandle;
+		self.procHandle?.close();
 		self.procHandle = null;
-		h?.close();
 	}
 }
 
@@ -371,23 +370,27 @@ PlatformChildProcess spawnWinPiped(string path, string program, Vector<string> a
 /// One run of a child, with the job that holds the child and what it starts.
 class WinRun {
 	private ProcessRun run;
-	private WinOutputReader output = WinOutputReader();
-	private WinOutputReader errors = WinOutputReader();
-	private WinInputWriter? input = null;
+	@closes private WinOutputReader output = WinOutputReader();
+	@closes private WinOutputReader errors = WinOutputReader();
+	@closes private const WinInputWriter? input;
 	/// What the child reads without `input`.
-	private WinOwnedHandle? otherInput = null;
-	private WinOwnedHandle job = WinOwnedHandle(CreateJobObjectW(null, null));
-	private WinOwnedHandle? process = null;
+	@closes private WinOwnedHandle? otherInput;
+	@closes private WinOwnedHandle job = WinOwnedHandle(CreateJobObjectW(null, null));
+	@closes private WinOwnedHandle? process = null;
 	private bool isDone = false;
 
-	WinRun(ProcessRun run) {
+	WinRun(ProcessRun run, @closes WinInputWriter? input, @closes WinOwnedHandle? otherInput) {
 		self.run = run;
+		self.input = input;
+		self.otherInput = otherInput;
+	}
+
+	static WinRun make(ProcessRun run) {
 		const MemoryRange<u8>? data = run.stdinData;
 		if (data != null) {
-			self.input = WinInputWriter(data);
-		} else {
-			self.otherInput = run.shareStdin ? openWinSharedStream(u32(STD_INPUT_HANDLE()), u32(GENERIC_READ())) : openWinFile("NUL", u32(GENERIC_READ()));
+			return WinRun(run, WinInputWriter(data), null);
 		}
+		return WinRun(run, null, run.shareStdin ? openWinSharedStream(u32(STD_INPUT_HANDLE()), u32(GENERIC_READ())) : openWinFile("NUL", u32(GENERIC_READ())));
 	}
 
 	~WinRun() {
@@ -398,7 +401,9 @@ class WinRun {
 	private bool startIn(WinProcHandle? job, string path, WinProcHandleArray ends) {
 		try {
 			PROCESS_INFORMATION started = createWinChild(path, self.run.args, self.run.env, self.run.cwd, self.run.inheritEnv, ends, job);
-			self.process = ownedWinHandle(started.hProcess);
+			WinOwnedHandle process = ownedWinHandle(started.hProcess);
+			self.process?.close();
+			self.process = process;
 			ownedWinHandle(started.hThread).close();
 			return true;
 		} catch (PlatformError e) {
@@ -424,6 +429,7 @@ class WinRun {
 		}
 		self.input?.closeChildEnd();
 		self.otherInput?.close();
+		self.otherInput = null;
 		self.output.closeChildEnd();
 		self.errors.closeChildEnd();
 	}
@@ -514,7 +520,7 @@ class WinRun {
 ProcessOutput platformRunProcess(ProcessRun run) {
 	string path = winProgramPath(run.program);
 	try {
-		WinRun child = WinRun(run);
+		WinRun child = WinRun.make(run);
 		try {
 			child.start(path);
 			return child.toEnd();

@@ -37,7 +37,7 @@ public class ChannelStream {
 	}
 
 	~ChannelStream() {
-		self.end();
+		self.close();
 	}
 
 	/// Proves `identity` over a connection this side opened. A peer that isn't in `trusted` is refused. The whole handshake has `timeoutMs`
@@ -231,19 +231,15 @@ public class ChannelStream {
 		self.transport.close();
 	}
 
-	@noThrow private void end() {
+	/// Tells the peer that nothing follows, wipes the keys and closes the connection. Safe to call more than once.
+	///
+	/// A peer that has stopped reading holds this up for two seconds at most, or what `setCloseTimeout` says, and then isn't told.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			try {
 				self.sendFrame(self.channel.sendClose(), SocketDeadline.earlier(self.transport.writeDeadline(), SocketDeadline.after(self.closeTimeoutMs)));
 			} catch (IError ignored) {}
 			self.abandon();
 		}
-	}
-
-	/// Tells the peer that nothing follows, wipes the keys and closes the connection. Safe to call more than once.
-	///
-	/// A peer that has stopped reading holds this up for two seconds at most, or what `setCloseTimeout` says, and then isn't told.
-	@closes @noThrow public void close() {
-		self.end();
 	}
 }

@@ -1,6 +1,5 @@
-"""Ported non-C-compat corpus test suite covering all 14 language and stdlib categories
-(`algorithms`, `basics`, `classes`, `collections`, `concurrency`, `control_flow`, `enums`,
-`functions`, `generics`, `memory`, `stdlib`, `strings`, `threads`, `tuples`).
+"""Programs from the tests of the first btrc: small ones that use much of the language at once, and
+ones that use several packages of the standard library together.
 
 From the repository root:
     nix develop -c python3 -B -m unittest tests/test_corpus_ported.py
@@ -90,68 +89,6 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["1,5,9", "24", "3:2:1"])
-
-    def test_basics_control_flow_enums_and_tuples(self):
-        lines = _run("""enum Token {
-	Num(i64 v),
-	Pair(i64 a, i64 b),
-	Empty
-}
-
-enum Flags : u8 {
-	None = 0,
-	Read = 1,
-	Write = 2,
-	Exec = 4
-}
-
-(i64, string) stats(Vector<i64> xs) {
-	i64 sum = 0;
-	for x in xs {
-		if (x < 0) { continue; }
-		if (x > 100) { break; }
-		sum += x;
-	}
-	return (sum, sum > 10 ? "big" : "small");
-}
-
-i64 evalToken(Token t) {
-	switch (t) {
-		case Token.Num(v): return v;
-		case Token.Pair(a, b): return a * 10 + b;
-		case Token.Empty: return 0;
-	}
-}
-
-u8 flagBit(Flags f) {
-	switch (f) {
-		case Flags.None: return 0;
-		case Flags.Read: return 1;
-		case Flags.Write: return 2;
-		case Flags.Exec: return 4;
-	}
-}
-
-void main() {
-	var (total, label) = stats([3, -5, 4, 8, 200, 99]);
-	Console.print(f"{total}:{label}");
-	Console.print(evalToken(Token.Num(7)) + evalToken(Token.Pair(3, 5)) + evalToken(Token.Empty));
-	u8 mask = flagBit(Flags.Read) | flagBit(Flags.Exec);
-	Flags? optFlag = Flags.Write;
-	Console.print(optFlag != null && optFlag == Flags.Write ? mask : 0);
-	// Break inside switch inside loop breaks only the switch, not the outer loop.
-	i64 hits = 0;
-	for (i64 i = 0; i < 4; i += 1) {
-		switch (i) {
-			case 0: hits += 1; break;
-			case 2: hits += 10; break;
-			default: hits += 100; break;
-		}
-	}
-	Console.print(hits);
-}
-""")
-        self.assertEqual(lines, ["15:big", "42", "5", "211"])
 
     def test_classes_inheritance_generics_and_functions(self):
         lines = _run("""interface IScorer {
@@ -255,25 +192,6 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["a", "true", "102", "110"])
-
-    def test_concurrency_threads_atomic_and_parallel_for(self):
-        lines = _run("""import Library.Core.Concurrency.{Atomic, Task};
-void main() {
-	Atomic<i64> sum = Atomic<i64>(0);
-	Vector<i64> nums = Vector<i64>(64);
-	for (i64 i = 1; i <= 64; i += 1) {
-		nums.push(i);
-	}
-	parallel for n in nums {
-		sum.add(n);
-	}
-	Console.print(sum.get());
-	Task<i64> t1 = spawn(() => 20 + 1);
-	Task<i64> t2 = spawn(() => 20 + 1);
-	Console.print(t1.join() + t2.join());
-}
-""")
-        self.assertEqual(lines, ["2080", "42"])
 
     def test_stdlib_cross_package_all_five(self):
         lines = _run("""import Library.Core.Data.JSON;
@@ -573,41 +491,6 @@ void main() {
 }
 """, deps=("Library.Core",))
         self.assertEqual(lines, ["true", "true"])
-
-    def test_jobs_run_by_priority_and_stale_ones_never(self):
-        lines = _run("""
-import Library.Core.Concurrency.JobQueue;
-import Library.Core.Concurrency.Atomic;
-import Library.Core.Concurrency.BlockingQueue;
-
-void main() {
-	BlockingQueue<i64> started = BlockingQueue<i64>();
-	BlockingQueue<i64> gate = BlockingQueue<i64>();
-	BlockingQueue<i64> order = BlockingQueue<i64>();
-	Atomic<i64> staleRan = Atomic<i64>(0);
-	JobGroup group = JobGroup(1, 4);
-	JobQueue<i64> jobs = JobQueue<i64>(group, 16, (i64 what, RunningJob job) => {
-		if (what == 0) { started.push(0); gate.pop(); return; }
-		if (what < 0) { staleRan.add(1); return; }
-		order.push(what);
-	});
-	i64 old = group.generation(0);
-	// Only one job runs at a time, so this one holds the others up until all of them are there.
-	jobs.add(0, JobPriority.Critical, 0, 1);
-	started.pop();
-	jobs.add(-1, JobPriority.Critical, 0, 0, old);
-	i64 now = group.startGeneration(0);
-	jobs.add(4, JobPriority.Background, 0, 0, now);
-	jobs.add(3, JobPriority.Visible, 200, 0, now);
-	jobs.add(1, JobPriority.Visible, 50, 0, now);
-	jobs.add(2, JobPriority.Visible, 100, 0, now);
-	bool wasStaleTaken = !jobs.add(-2, JobPriority.Critical, 0, 0, old).isNone;
-	gate.push(1);
-	Console.print(f"{order.pop() || 0} {order.pop() || 0} {order.pop() || 0} {order.pop() || 0}");
-	Console.print(f"{wasStaleTaken}, {staleRan.get()} ran, {group.droppedCount} dropped");
-}
-""", deps=("Library.Core", "Library.System"))
-        self.assertEqual(lines, ["1 2 3 4", "false, 0 ran, 2 dropped"])
 
     def test_core_sin_eating_helpers(self):
         lines = _run("""

@@ -469,7 +469,7 @@ void main() {
 	GPUDevice cpu = GPUDevice.createSoftware(); try { rows(cpu); picture(cpu); } finally { cpu.close(); }
 	closes(() => GPUDevice.createSoftware(), false);
 	closes(() => GPUDevice.createSoftware(), true);
-	if (isBackendAvailable(nativeBackendKind())) {
+	if (isBackendAvailable(GPUBackendKind.Metal)) {
 		GPUDevice native = openNativeDevice(); try { rows(native); picture(native); } finally { native.close(); }
 		closes(() => openNativeDevice(), false);
 		closes(() => openNativeDevice(), true);
@@ -941,9 +941,9 @@ class GpuMemoryTests(unittest.TestCase):
         ])
 
     def test_full_rings_dropped_encoders_and_rows(self):
-        # Elsewhere the C of the web program runs, whose own device is the software one.
+        # A worker keeps writing after close. Run it on a host with threads, on software and also Metal where available.
         native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
-        self.assertEqual(run_gpu_app("RingCases", RING_CASES_SRC, None if native else "web"), RING_LINES + ROW_LINES * (2 if native else 1))
+        self.assertEqual(run_gpu_app("RingCases", RING_CASES_SRC), RING_LINES + ROW_LINES * (2 if native else 1))
 
     def test_a_store_agrees_with_a_plain_list_and_survives_lost_frames(self):
         self.assertEqual(run_gpu_app("TileStores", STORE_SRC), [

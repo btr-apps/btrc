@@ -325,9 +325,7 @@ def unfit(language: Language, target, own: dict, known: dict[str, str]) -> str:
 
 def reads(language: Language, type: str) -> bool:
     """Whether a type is a function that returns a value, or an optional one."""
-    head, given = split(qualifiers(type)[1])
-    if head in language.flattens:
-        return reads(language, given[0])
+    head, given = split(qualifiers(language.present(qualifiers(type)[1]))[1])
     return head == split(language.block_lambda.result)[0] and given[0] != language.void_type
 
 

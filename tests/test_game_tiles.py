@@ -23,6 +23,8 @@ string moved(Tilemap map, Bounds2D box, f32x2 by) {
 
 void main() {
 	Tilemap map = Tilemap(1.0, 1.0);
+	// A downward move ignores this platform unless the caller supplies a one-way mask.
+	map.setTile(0, -1, 1, TILE_MASK_ONE_WAY);
 	for (i32 i = -40; i < 40; i += 1) {
 		map.setTile(5000, i, 1, TILE_MASK_SOLID);
 		map.setTile(9000, i, 1, TILE_MASK_SOLID);
@@ -86,7 +88,7 @@ void main() {
 		for (i64 i = 0; i < 10 + round * 8; i += 1) {
 			i32 column = i32(random.nextU64() % 70) - 35;
 			i32 row = i32(random.nextU64() % 70) - 35;
-			map.setTile(column, row, 1, u32(1 + random.nextU64() % 2));
+			map.setTile(column, row, 1, u16(1 + random.nextU64() % 2));
 		}
 		for (i64 i = 0; i < 100; i += 1) {
 			f32x2 low = f32x2(f32(random.nextF64() * 20.0 - 10.0), f32(random.nextF64() * 20.0 - 10.0));
@@ -111,7 +113,7 @@ void main() {
 			});
 			i32 column0 = tileOf(box.min.x + x + skinX, w);
 			i32 column1 = tileOf(box.max.x + x - skinX, w);
-			u32 mask = by.y > 0.0 ? TILE_MASK_SOLID : TILE_MASK_SOLID | TILE_MASK_ONE_WAY;
+			u16 mask = by.y > 0.0 ? TILE_MASK_SOLID : TILE_MASK_SOLID | TILE_MASK_ONE_WAY;
 			var (y, hitY) = along(box.min.y, box.max.y, by.y, h, skinY, (i32 tile) => {
 				for (i32 column = column0; column <= column1; column += 1) {
 					if (map.hasMaskAt(column, tile, mask)) { return true; }

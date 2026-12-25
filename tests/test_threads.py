@@ -720,6 +720,50 @@ class Threads(Programs):
         self.assertIn("another thread can't use 't': it changes here, so copy it into a variable of its own", self.reports_code(
             "E0136", "for (i64 t = 0; t < 2; t += 1) { spawn(() => t).join(); }"))
 
+    def test_a_send_method_must_take_over_the_memory_it_keeps(self):
+        source = """class Cache {
+    private MemoryRange<u8>? data = null;
+    @send public void keep(MemoryRange<u8> bytes) { self.data = bytes; }
+}
+"""
+        for before in (source, source.replace("self.data = bytes;", "var tail = bytes.sliceFrom(1); self.data = tail;"),
+                       """class Cache {
+    private const MemoryRange<u8> data;
+    @send public Cache(const MemoryRange<u8> bytes) { self.data = bytes; }
+}
+"""):
+            with self.subTest(before):
+                error = self.reports_code("E0148", before=before)
+                self.assertIn("memory from 'bytes'", error)
+                self.assertIn("@exclusive", error)
+        for before in (source.replace("keep(", "keep(@exclusive "), source.replace("= bytes;", "= bytes.clone();")):
+            with self.subTest(before):
+                self.prints([], "Cache c = Cache();", "c.keep(MemoryRange.allocate<u8>(1));", before=before)
+
+    def test_only_one_thread_can_have_memory_that_anything_writes_to(self):
+        made = "MemoryRange<u8> b = MemoryRange.allocate<u8>(8); "
+        for code, expected in (
+                ("VoidTask t = spawn(() => { b.fill(1); }); u8 x = b[0]; t.join();",
+                 "this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it"),
+                ("const MemoryRange<u8> seen = b; Task<u8> t = spawn(() => seen[0]); b.copyFrom(seen); u8 x = t.join();",
+                 "a write to a range isn't allowed here: another thread uses 'b' until 't' is joined"),
+                ("parallel for n in [i64(1), 2] { b.fill(1); }",
+                 "this function can run it on several threads at once, and it writes to 'b', in the body of 'parallel for'"),
+                ("Vector<MemoryRange<u8>> all = [b, b]; parallel for part in all { part.fill(1); }",
+                 "'Parallel.forEach' can't be used with 'MemoryRange<u8>': this closure can write to the 'MemoryRange<u8>' that "
+                 "it gets, and other threads can have that too: give it one that is 'const'")):
+            with self.subTest(code):
+                self.assertIn(expected, self.reports_code("E0136", made + code))
+
+    def test_each_call_of_a_parallel_loop_gets_a_part_of_its_own(self):
+        self.prints(
+            ["0 998001 1100401", "1"], "MemoryRange<i64> squares = MemoryRange.allocate<i64>(1050);",
+            "Parallel.forParts(squares, 100, (i64 first, MemoryRange<i64> part) => {",
+            "    for (i64 i = 0; i < part.length; i += 1) { part[i] = (first + i) * (first + i); }", "});",
+            'Console.print(f"{squares[0]} {squares[999]} {squares[1049]}");',
+            "Parallel.forParts(squares.sliceTo(0), 5, (i64 first, MemoryRange<i64> part) => { part.fill(1); });",
+            "Console.print(squares[1]);", before="import Library.Core.Concurrency.Parallel;\n")
+
 
 if __name__ == "__main__":
     unittest.main()

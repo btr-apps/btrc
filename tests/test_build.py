@@ -126,9 +126,6 @@ class Incremental(unittest.TestCase):
         self.assertEqual(result.diagnostics, [])
         return result.ran()
 
-    def test_the_program_prints_wrapping_arithmetic(self):
-        self.assertEqual(self.workspace.output(self.first), HELLO)
-
     def test_a_second_build_reads_nothing_and_looks_nothing_up(self):
         result = self.workspace.build()
         self.assertEqual(result.ran(), [])

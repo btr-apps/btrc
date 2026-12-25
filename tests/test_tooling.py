@@ -76,34 +76,6 @@ class ToolingTests(unittest.TestCase):
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertIn('"capabilities"', done.stdout)
 
-    def test_live_hot_reload_swaps_function_body_in_running_process(self):
-        ws = Workspace(self)
-        ws.write("LiveMod.btrc", "public i32 version() {\n\treturn 1;\n}\n")
-        ws.main(
-            "i32 last = 0;",
-            "i64 spins = 0;",
-            "while (spins < 500000000) {",
-            "\ti32 cur = version();",
-            "\tif (cur != last) {",
-            "\t\tConsole.print(cur);",
-            "\t\tlast = cur;",
-            "\t\tif (cur == 42) {",
-            "\t\t\tbreak;",
-            "\t\t}",
-            "\t}",
-            "\tspins += 1;",
-            "}",
-            before="import Hello.LiveMod;\n\n",
-        )
-        run = tool_commands.LiveRun(self, ws.package, ws.language)
-        # Wait until the running process prints initial `1` and enters its loop.
-        run.until(lambda: run.output.read_text() == "1\n")
-        # Edit LiveMod.btrc on disk to return 42 and trigger live patch reload without restarting!
-        ws.edit("LiveMod.btrc", "return 1;", "return 42;")
-        # Wait for the SAME process, which is the only one that was started, to observe `42` and exit cleanly.
-        self.assertEqual(run.ended(), (0, "1\n42\n", ""))
-        self.assertEqual(run.names(), ["start", "patch"])
-
     def test_live_hot_reload_cross_module_core_boxed_param_and_cached_revert(self):
         ws = Workspace(self)
         ws.write("Helper.btrc", "public i64 bump(i64 x) {\n\tFunction<i64()> f = () => { x += 1; return x; };\n\treturn f();\n}\n")

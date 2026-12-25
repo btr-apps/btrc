@@ -30,9 +30,9 @@ public struct ProcessOutput {
 
 /// A child that `Process.spawn` started.
 public class ChildProcess {
-	private const PlatformChildProcess inner;
-	private const ChildPipe? pipeIn;
-	private const ChildPipe? pipeOut;
+	@closes private const PlatformChildProcess inner;
+	@closes private const ChildPipe? pipeIn;
+	@closes private const ChildPipe? pipeOut;
 
 	ChildProcess(@closes PlatformChildProcess inner, @closes PlatformChildPipe? input, @closes PlatformChildPipe? output) {
 		self.inner = inner;

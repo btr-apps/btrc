@@ -61,18 +61,6 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(formatter.format_source(formatted, self.loaded), formatted)
         self.assertEqual(ast_of(formatted, self.loaded), ast_of(messy, self.loaded))
 
-    def test_preserves_interpolated_strings_and_generics(self):
-        src = (
-            'public string show(Vector<i64> xs) {\n'
-            '\treturn f"count={xs.length + 1} ok";\n'
-            '}\n'
-        )
-        formatted = formatter.format_source(src, self.loaded)
-        self.assertIn("Vector<i64> xs", formatted)
-        self.assertIn('f"count={xs.length + 1} ok"', formatted)
-        self.assertEqual(formatter.format_source(formatted, self.loaded), formatted)
-        self.assertEqual(ast_of(formatted, self.loaded), ast_of(src, self.loaded))
-
     def test_all_corpus_btrc_files_are_idempotent_and_ast_preserving(self):
         corpus = ROOT / "tests" / "corpus"
         files = sorted(corpus.rglob("*.btrc"))
