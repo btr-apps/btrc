@@ -557,13 +557,15 @@ class JPEGDecoder {
 
 	/// Notes what a scan gives to the coefficients, and what it found damaged and went on after.
 	private void note(JPEGScan scan, JPEGProgress progress) {
-		self.damage.add(scan.damage);
 		i64 before = scan.header.approximation >> 4;
 		for part in scan.parts {
-			if (!progress.isReadyFor(part.component, scan.header.first, scan.header.last, before)) {
-				self.damage.note(0, "JPEG: a scan is missing");
+			// This comes before what the scan found, which can follow from it.
+			string? problem = progress.problemOf(part.component, scan.header.first, scan.header.last, before);
+			if (problem != null) {
+				self.damage.note(0, problem);
 			}
 			progress.add(part.component, scan.header.first, scan.header.last, u8(scan.shift));
 		}
+		self.damage.add(scan.damage);
 	}
 }

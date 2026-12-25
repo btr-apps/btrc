@@ -147,6 +147,8 @@ class JPEGDamage {
 
 /// Stands for a coefficient that no scan has given yet.
 const u8 JPEG_NOTHING_YET = 255;
+const string JPEG_SCAN_MISSING = "JPEG: a scan is missing";
+const string JPEG_SCAN_AGAIN = "JPEG: a scan comes again";
 
 /// Which coefficients of an image all of its scans so far have given, and how exactly.
 struct JPEGProgress {
@@ -165,24 +167,30 @@ struct JPEGProgress {
 		self.missing.fillRange(shift, component.index * JPEG_BLOCK_SIZE + first, last - first + 1);
 	}
 
-	/// Whether everything is there that a scan of the coefficients `first` to `last` goes on from: their bits up to the `before`
-	/// lowest ones if that isn't 0, and any scan of the first coefficient.
-	bool isReadyFor(JPEGComponent component, i64 first, i64 last, i64 before) {
-		bool hasStart = first == 0 || self.missing[component.index * JPEG_BLOCK_SIZE] != JPEG_NOTHING_YET;
-		return hasStart && (before == 0 || self.isUpTo(component, first, last, before));
-	}
-
-	private bool isUpTo(JPEGComponent component, i64 first, i64 last, i64 shift) {
+	/// What is wrong if a scan of the coefficients `first` to `last` comes now, or null. It goes on from all of their bits but the
+	/// `before` lowest ones, or begins them if that is 0. The first coefficient comes before the others.
+	string? problemOf(JPEGComponent component, i64 first, i64 last, i64 before) {
+		i64 at = component.index * JPEG_BLOCK_SIZE;
+		if (first > 0 && self.missing[at] == JPEG_NOTHING_YET) {
+			return JPEG_SCAN_MISSING;
+		}
 		for (i64 i = first; i <= last; i += 1) {
-			if (i64(self.missing[component.index * JPEG_BLOCK_SIZE + i]) != shift) {
-				return false;
+			bool isNew = self.missing[at + i] == JPEG_NOTHING_YET;
+			i64 left = isNew ? 0 : i64(self.missing[at + i]);
+			if (left != before) {
+				return isNew || (before > 0 && before < left) ? JPEG_SCAN_MISSING : JPEG_SCAN_AGAIN;
 			}
 		}
-		return true;
+		return null;
 	}
 
 	/// Whether nothing is missing of the first `count` coefficients of `component`.
 	bool isComplete(JPEGComponent component, i64 count) {
-		return self.isUpTo(component, 0, count - 1, 0);
+		for (i64 i = 0; i < count; i += 1) {
+			if (self.missing[component.index * JPEG_BLOCK_SIZE + i] != 0) {
+				return false;
+			}
+		}
+		return true;
 	}
 }

@@ -58,7 +58,7 @@ void main() {
         file = dct_jpeg([flat], [(1, 1)], progressive=True)
         again = segment(0xDA, bytes([1, 1, 0, 0, 0, 0x10])) + b"\x0f"
         got = self.decode({"few": file[:-2] + again * 500 + file[-2:], "many": file[:-2] + again * 1100 + file[-2:]})
-        self.assertRegex(got["few"], "^16 x 16, ")
+        self.assertEqual(got["few"], "JPEG: a scan comes again, so only 0 of 16 rows are whole")
         self.assertEqual(got["many"], "JPEG: its scans go over more than 4096 blocks of the image")
 
     def test_a_component_without_a_scan_is_an_error(self):
@@ -229,17 +229,15 @@ void main() { Image image = JPEGCodec.decode(File.readBytes("DIR/no-bits.jpg"));
 class JpegThreads(_ImageTestCase):
     # Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
     def test_several_threads_give_the_same_pixels_and_errors(self):
-        # With 67200 pixels all processors decode an image. A header that says 408 of its 420 rows makes it 65280, which one does.
+        # With 67200 pixels all processors decode an image. Its first 408 of 420 rows are 65280, which one does.
         width, height, fewer = 160, 420, 408
         light = [[round(128 + 60 * math.sin(x / 11) + 50 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
         names = []
 
-        def store(name, file):
+        def store(name, change=lambda file: file):
             names.append(name)
-            self.path(f"{name}.jpg", file)
-            size = struct.pack(">HH", height, width)
-            self.assertEqual(file.count(size), 1)
-            self.path(f"{name}-fewer.jpg", file.replace(size, struct.pack(">HH", fewer, width)))
+            self.path(f"{name}.jpg", change(whole))
+            self.path(f"{name}-fewer.jpg", change(start))
 
         for h, v in ((1, 1), (2, 1), (1, 2), (2, 2)):
             small = [[[round(128 + sign * 80 * math.sin((x + y) / 7)) for x in range(-(-width // h))] for y in range(-(-height // v))]
@@ -248,12 +246,15 @@ class JpegThreads(_ImageTestCase):
             for kind, options in {"plain": {}, "row": {"restart": columns}, "half": {"restart": 5}, "rows": {"restart": 3 * columns},
                                   "odd": {"restart": 7 * columns + 1}, "progressive": {"progressive": True, "restart": 5}}.items():
                 name = f"{h}{v}{kind}"
-                file = dct_jpeg([light, *small], [(h, v), (1, 1), (1, 1)], **options)
-                store(name, file)
+                sampling = [(h, v), (1, 1), (1, 1)]
+                whole = dct_jpeg([light, *small], sampling, **options)
+                start = dct_jpeg([light[:fewer], *(plane[:-(-fewer // v)] for plane in small)], sampling, **options)
+                store(name)
                 if kind in ("plain", "row"):
                     # Two thirds of the data, and one restart marker out of order.
-                    store(f"{name}cut", file[:len(file) * 2 // 3])
-                    store(f"{name}swapped", file.replace(b"\xff\xd3", b"\xff\xd5", 1))
+                    end = len(whole) * 2 // 3
+                    store(f"{name}cut", lambda file: file[:end])
+                    store(f"{name}swapped", lambda file: file.replace(b"\xff\xd3", b"\xff\xd5", 1))
         lines = self.run_media("""
 /// The rows that don't touch those which the smaller image lacks, and what is wrong with them.
 string decode(string name, i64 least) {
