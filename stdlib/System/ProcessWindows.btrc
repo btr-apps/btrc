@@ -321,8 +321,8 @@ void setWinJobEnd(WinProcHandle job, bool endsProcesses) {
 /// This program's own standard stream `which` for a child that shares it, or `NUL` with `access` if this program has none.
 WinOwnedHandle openWinSharedStream(u32 which, u32 access) {
 	WinProcHandle? process = GetCurrentProcess();
-	WinProcHandle own = GetStdHandle(which);
-	if (process == null || own.rawAddress() == 0) {
+	WinProcHandle? own = GetStdHandle(which);
+	if (process == null || own == null) {
 		return openWinFile("NUL", access);
 	}
 	return ownedWinHandle(DuplicateHandle(process, own, process, 0, 1, u32(DUPLICATE_SAME_ACCESS())));

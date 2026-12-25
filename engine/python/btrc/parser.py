@@ -313,14 +313,17 @@ class Parser:
         return found
 
     def node(self, kind: str, minimum: int = 0) -> list:
-        first = self.position
-        passed = self.parameters.get(self.word())
+        first, word, start = self.position, self.word(), self.grammar.prefix[kind]
+        passed = self.parameters.get(word)
         if passed is not None and passed[1][:2] == (CODE, kind):
             self.position += 1
             node = [PARAMETER, passed[0], first - self.base]
         else:
+            if kind == TYPE and first > self.base and word in start.literals and word[-1].isalnum() and (
+                    self.tokens.text(first - 1) == word):  # `const const`: such a word is there once
+                self.fail(self.expected(start))
             children: list = []
-            pattern = self.match(self.grammar.prefix[kind], children)
+            pattern = self.match(start, children)
             node = [NODE, pattern, first - self.base, first - self.base, children]
         while True:
             step = self.grammar.infix[kind].literals.get(self.word())

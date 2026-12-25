@@ -23,6 +23,9 @@ const i32 OWN_ERROR = 6;
 /// The function that takes every line that the program prints, a `LineTaker`, and 8 bytes further a cell of `i32` with one of
 /// the two states below. In a library it stays 0: nothing tells Core when the C program around it ends.
 const i32 OWN_LINES = 7;
+/// How many mutexes the calling thread has locked, an `i64`. While `main` has one, it doesn't end what realtime code of other
+/// threads let go of, because a destructor could need the same mutex.
+const i32 OWN_HELD = 8;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;

@@ -444,6 +444,14 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
 """,
     "begin": "Counter counter = Counter();\nVector<i64> list = [1];\n", "end": "\nConsole.print(counter.n + list.length);",
     "RACES": (
+        ("an object of its own writes to a range that it was given", "class Holds { MemoryRange<u8> all; i64 at = 0; public Holds(MemoryRange<u8> all) { self.all = all; } public void put() { self.at += 1; self.all[0] += 1; } }",
+         "MemoryRange<u8> b = MemoryRange.allocate<u8>(64); VoidTask t = spawn(() => { Holds h = Holds(b); h.put(); }); b.fill(2); t.join();"),
+        ("the same through a variable that gets the range in a loop", "class Holds { MemoryRange<u8> all; i64 at = 0; public Holds(MemoryRange<u8> all) { self.all = all; } public void put() { self.at += 1; self.all[0] += 1; } }",
+         "MemoryRange<u8> b = MemoryRange.allocate<u8>(64); VoidTask t = spawn(() => { MemoryRange<u8> w = MemoryRange.allocate<u8>(1); for (i64 i = 0; i < 2; i += 1) { Holds h = Holds(w); h.put(); w = b; } }); b.fill(2); t.join();"),
+        ("the same through a field", "class Keeps { public MemoryRange<u8>? all = null; i64 at = 0; public void put() { self.at += 1; MemoryRange<u8>? a = self.all; if (a != null) { a[0] += 1; } } }",
+         "MemoryRange<u8> b = MemoryRange.allocate<u8>(64); VoidTask t = spawn(() => { Keeps k = Keeps(); k.all = b.sliceTo(8); k.put(); }); b.fill(2); t.join();"),
+        ("the same through a list", "class Keeps { public MemoryRange<u8>? all = null; i64 at = 0; public void put() { self.at += 1; MemoryRange<u8>? a = self.all; if (a != null) { a[0] += 1; } } }",
+         "MemoryRange<u8> b = MemoryRange.allocate<u8>(64); VoidTask t = spawn(() => { Vector<MemoryRange<u8>> each = [b]; Keeps k = Keeps(); k.all = each[0]; k.put(); }); b.fill(2); t.join();"),
         ("a destructor of a field of a new object", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends e; public Outer(Ends e) { self.e = e; } }",
          "VoidTask t = spawn(() => { Outer e = Outer(Ends(counter)); }); i64 n = counter.n; t.join();"),
         ("a destructor of a field that is set later", "class Ends { private Counter c; public Ends(Counter c) { self.c = c; } ~Ends() { self.c.n += 1; } } class Outer { public Ends? e = null; }",
@@ -722,6 +730,8 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
          'Vector<string> v = [f"{counter.n} a long text that is not a literal"]; Atomic<i64> at = Atomic<i64>(0); VoidTask t = spawn(() => { at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { i64 n = v[0].length; } }); at.add(1); while (at.get() < 2) { } for (i64 i = 0; i < 20000; i += 1) { v[0] = f"{i} a text of its own that is long"; } t.join();'),
     ),
     "RIGHT": (
+        ("an object of its own reads a range that it was given", "class Reads { const MemoryRange<u8> all; i64 at = 0; public Reads(const MemoryRange<u8> all) { self.all = all; } public i64 next() { self.at += 1; return i64(self.all[self.at - 1]); } } i64 two(const MemoryRange<u8> all) { Reads r = Reads(all.sliceTo(8)); i64 first = r.next(); return first + r.next(); }",
+         "MemoryRange<u8> b = MemoryRange.allocate<u8>(64); Task<i64> t = spawn(() => { Reads r = Reads(b); i64 first = r.next(); return first + r.next() + two(b); }); i64 n = t.join(); b.fill(2);"),
         ("a function that makes a text and an object of its own", "string says(Counter given) { Counter own = Counter(); own.n += 1; return f\"{given.n} {own.n}\"; } i64 bump(Counter given) { Counter().n += 1; return given.n; }",
          "Task<string> t = spawn(() => says(counter)); Task<i64> u = spawn(() => bump(counter)); i64 n = counter.n; t.join(); u.join();"),
         ("a destructor that only reads what was given", "class Part { private Atomic<i64> ended; private Counter seen; public Part(Atomic<i64> ended, Counter seen) { self.ended = ended; self.seen = seen; } ~Part() { self.ended.add(self.seen.n); } } class Whole { private Part e; public Whole(Part e) { self.e = e; } }",

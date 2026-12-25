@@ -9,7 +9,7 @@ from .inference import Core
 from .loader import VALUE, split
 from .symbol_table import CheckError, Local, Word
 
-CLOSED, STORED, ABSENT, OPEN, MAYBE, LENT = range(6)  # LENT: open, in a closure that only runs before that ends
+CLOSED, STORED, ABSENT, OPEN, MAYBE, LENT = range(6)  # LENT: open, and closed by other code
 UNCLOSED = (OPEN, MAYBE)
 OTHER = Local("", "", False)  # stands for a @closes field that this code can't close
 LOST, FAILS = " before being overwritten", " if an error occurs"
@@ -20,6 +20,8 @@ def join_state(a: int, b: int, optional: bool) -> int:
         return a
     if optional and {a, b} == {OPEN, ABSENT}:
         return OPEN
+    if LENT in (a, b) and {a, b} <= {LENT, ABSENT, STORED}:
+        return LENT
     if a in (ABSENT, STORED, CLOSED) and b in (ABSENT, STORED, CLOSED):
         return CLOSED if CLOSED in (a, b) else STORED
     return CLOSED if isinstance(a, Local) or isinstance(b, Local) else MAYBE  # it isn't always the object of that field
@@ -87,20 +89,20 @@ class ClosesFlow:
                 verb = "may not be" if st == MAYBE or tail.startswith(" if") else "must be"
                 self.refuse(word, f"'{loc.text}' {verb} closed{tail}")
 
-    def check_alive(self, env: dict[Local, int], loc: Local, word: Word) -> None:
+    def check_alive(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
         if (st := env.get(loc)) in (CLOSED, MAYBE):
             self.refuse(word, f"'{loc.text}' {'may already be' if st == MAYBE else 'was already'} closed")
 
     def check_own(self, env: dict[Local, int], loc: Local, word: Word) -> None:
         if env.get(loc) == LENT:
-            self.refuse(word, f"'{loc.text}' is closed by the code that this closure is in")
+            self.refuse(word, "only the code that has to close this object can close it or give it away")
 
     def check_given(self, loc: Local | None, word: Word) -> None:
         if loc is not None and loc.borrowed and loc not in self.closes_params:
             self.refuse(word, f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
 
     def check_kept(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
-        """A lambda and a @weak variable take no obligation, and could close the object a second time."""
+        """A lambda takes no obligation, and could close the object a second time."""
         self.check_alive(env, loc, word)
         if env.get(loc) in (*UNCLOSED, LENT):
             self.refuse(word, f"'{loc.text}' must be closed here, not captured while open")
@@ -189,8 +191,9 @@ class ClosesFlow:
                               for arm, each in self.guarded(node, env)])
         self.operands(node, env)
         if feat.weak and "Variable" in feat.declares:
-            self.check_kept(env, self.root_local(next(v for p, v in zip(feat.parameters, node.values)
-                                                      if p.takes == "value")), node.word)
+            of = self.root_local(next(v for p, v in zip(feat.parameters, node.values) if p.takes == "value"))
+            self.check_alive(env, of, node.word)
+            env.update({marked(node, "declares"): LENT} if env.get(of) in (*UNCLOSED, LENT) else {})
         return env
 
     def operands(self, node: Core, env: dict[Local, int], consume: str | bool = False) -> None:
@@ -207,6 +210,8 @@ class ClosesFlow:
     def eval_init(self, init: Core, env: dict[Local, int]) -> int:
         if (held := self.root_local(init, env)) in self.own and self.expr(init, env, False) is not None:
             return held
+        if held is not None and held.weak and env.get(held) == LENT and self.expr(init, env, False):
+            return LENT
         res = self.expr(init, env, "transfer")
         return res if res in (ABSENT, STORED, OPEN) else (OPEN if self.info(init.type)[0] else STORED)
 

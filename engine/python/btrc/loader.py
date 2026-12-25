@@ -432,5 +432,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
             raise LanguageError(f"{expr_lam.where}: '{expr_lam.name}': @callable(expression) requires "
                                 f"@callable(statements), a @scope block feature, and result/expression statements")
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
+    language.left_out = [(str(only.values[0]), {*feature.effects}) for feature in language.features
+                         for each in feature.parameters if (only := each.annotation("without"))]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language

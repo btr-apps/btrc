@@ -66,6 +66,7 @@ class Groups:
         self.ending: dict[Local, Local] = {}  # by variable, what stands for it where only the end of a value gets to it
         self.lasts: dict[Local, set[Local]] = {}  # by variable, those of `ending` that the end of its value gets to
         self.ends: dict[Core, tuple[str, str]] = {}  # both for what only the end of a node's value gets to
+        self.written: set[Local] = set()  # the ranges that something other than another range has, and can write to
         self.used: dict[Local, set[Local]] = {}  # by what a closure for another thread that a variable has, or a thread
         self.threads: dict[Core, Local] = {}  # one for each node that starts one
         self.kept: dict[Local, Word] = {}  # those with a task that something else than a variable has, and where
@@ -216,6 +217,8 @@ class Groups:
                 reached.add(HIDDEN)
             operands = [(each, self.reach(each)) for each in values if isinstance(each, Local)
                         and each not in made] + operands
+            self.written.update(*(self.group(has) for each, has in operands if sharing.passes_on(
+                self.types, node, each, self.shares)))
             reached = self.follow(node, operands, reached)
             self.mark(node, reached, bool(made))
             if filled := sharing.filled(self.types, node):
@@ -415,7 +418,9 @@ class Groups:
                 raise CheckError(node.word, exclusive.CODE,
                                  f"{self.named(lent)} belongs to a guard, so it can't be stored or returned, and "
                                  f"nothing else can lead to it: copy it")
-            self.at_risk[node] = self.risk(group)
+            self.at_risk[node] = self.risk(group if self.checker.table.native else {
+                each for each in group if each in self.written or not sharing.is_range(self.types, each.type)
+                or exclusive.stores(self.types, each.type)})  # nothing writes to a range that is only read
         if why := self.in_use(node, group):
             self.busy[node] = why
         for used, until in self.running(node):  # a static field can lead to what the caller or a call has given

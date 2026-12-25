@@ -24,8 +24,8 @@ class Optionals(Case):
                                 "lhs = null;", "rhs = 7;", "Console.print(lhs != null);", "Console.print(rhs != null);")
         # In C it is the value and whether it is there. A file declares that struct once.
         c = workspace.c("Hello.Program")
-        self.assertEqual(c.count("typedef struct Optional__1__i64__0 {\n\tint64_t value;\n\tbool present;\n} "
-                                 "Optional__1__i64__0;\n"), 1)
+        self.assertEqual(c.count("typedef struct Optional__1__i64__0 Optional__1__i64__0;\n"), 1)
+        self.assertEqual(c.count("struct Optional__1__i64__0 {\n\tint64_t value;\n\tbool present;\n};\n"), 1)
         self.assertIn("\tOptional__1__i64__0 lhs = (Optional__1__i64__0){ .value = 5, .present = true };\n"
                       "\tOptional__1__i64__0 rhs = (Optional__1__i64__0){ .present = false };\n", c)
 
@@ -39,7 +39,7 @@ class Optionals(Case):
         self.assertIn("Hello__Picks__has((Optional__1__i64__0){ .value = (int64_t)small, .present = true })",
                       workspace.c("Hello.Program"))
         for module in ("Hello.Program", "Hello.Picks"):
-            self.assertEqual(workspace.c(module).count("typedef struct Optional__1__i64__0 {"), 1)
+            self.assertEqual(workspace.c(module).count("struct Optional__1__i64__0 {"), 1)
 
     def test_an_optional_of_an_optional_is_that_optional(self):
         self.prints(["true", "false"], "i64?? a = 5;", "i64? b = a;", "Console.print(b != null);", "a = null;", "b = a;",
