@@ -4,7 +4,7 @@ import Library.Core.Reactive.Background;
 import Library.System.Path;
 import Library.UI.Services.PlatformServices;
 
-@inline @noThrow bool fpHasNul(string s) {
+@inline @noThrow bool fpHasNUL(string s) {
 	for (i64 i = 0; i < s.length; i += 1) {
 		if (s.byteAt(i) == 0) {
 			return true;
@@ -44,7 +44,7 @@ import Library.UI.Services.PlatformServices;
 }
 
 string fpNormalizeExtension(string raw) {
-	if (fpHasNul(raw)) {
+	if (fpHasNUL(raw)) {
 		throw InvalidArgumentError("FilePicker allowedExtension must not contain NUL bytes");
 	}
 	string ext = raw.startsWith(".") ? raw.slice(1, raw.length) : raw;
@@ -55,16 +55,16 @@ string fpNormalizeExtension(string raw) {
 }
 
 Vector<string> fpValidateOptions(string title, bool canChooseFiles, bool canChooseDirectories, Vector<string> allowedExtensions, string defaultFileName, string initialDirectory, bool requireOpenSelection) {
-	if (fpHasNul(title)) {
+	if (fpHasNUL(title)) {
 		throw InvalidArgumentError("FilePicker title must not contain NUL bytes");
 	}
-	if (fpHasNul(defaultFileName)) {
+	if (fpHasNUL(defaultFileName)) {
 		throw InvalidArgumentError("FilePicker defaultFileName must not contain NUL bytes");
 	}
 	if (!defaultFileName.isEmpty && (fpHasSeparator(defaultFileName) || defaultFileName == "." || defaultFileName == "..")) {
 		throw InvalidArgumentError("FilePicker defaultFileName must be a plain file name");
 	}
-	if (fpHasNul(initialDirectory)) {
+	if (fpHasNUL(initialDirectory)) {
 		throw InvalidArgumentError("FilePicker initialDirectory must not contain NUL bytes");
 	}
 	if (!initialDirectory.isEmpty && fpHasParentTraversal(initialDirectory)) {
@@ -121,7 +121,9 @@ void endChoice(Run run, Vector<string> paths, @ui Function<void(Vector<string>)>
 	if (paths.isEmpty) {
 		run.end("canceled", isCanceled = true);
 	} else {
-		run.end(run.use(() => { chosen(paths); }));
+		run.end(run.use(() => {
+			chosen(paths);
+		}));
 	}
 }
 
@@ -135,7 +137,9 @@ public class FilePicker {
 	public static Run open(FilePickerOptions options, @ui Function<void(Vector<string>)> chosen) {
 		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
 		Run run = Run();
-		platformAskOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, (paths) => { endChoice(run, paths, chosen); });
+		platformAskOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, (paths) => {
+			endChoice(run, paths, chosen);
+		});
 		return run;
 	}
 
@@ -143,7 +147,11 @@ public class FilePicker {
 	public static Run save(FilePickerOptions options, @ui Function<void(string)> chosen) {
 		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
 		Run run = Run();
-		platformAskSave(options.title, exts, options.defaultFileName, options.initialDirectory, (paths) => { endChoice(run, paths, (chosenPaths) => { chosen(chosenPaths[0]); }); });
+		platformAskSave(options.title, exts, options.defaultFileName, options.initialDirectory, (paths) => {
+			endChoice(run, paths, (chosenPaths) => {
+				chosen(chosenPaths[0]);
+			});
+		});
 		return run;
 	}
 

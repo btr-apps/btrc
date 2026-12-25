@@ -1,4 +1,4 @@
-"""`UiMonkey`, `UiDriver`, `AutoQaHarness` and the panels for developers of `Library.Testing.UI`, and `tools/btrc-drive` with a running app.
+"""`UIMonkey`, `UIDriver`, `AutoQAHarness` and the panels for developers of `Library.Testing.UI`, and `tools/btrc-drive` with a running app.
 
 From the repository root:
     BTRC_GUI_BACKGROUND=1 nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest -v tests/test_btrc_drive.py
@@ -111,35 +111,36 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Image.{Color, Image};
-import Library.Image.PngCodec;
+import Library.Image.PNGCodec;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
 import Library.Testing.Expect;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
-import Library.Testing.QaSuite;
+import Library.Testing.QASuite;
 import Library.Testing.TestRunner;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
-import Library.Testing.UI.AutoQaHarness;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.Testing.UI.AutoQAHarness;
 import Library.Testing.UI.DriverTools;
 import Library.Testing.UI.GoalsView;
 import Library.Testing.UI.TelemetryView;
-import Library.Testing.UI.UiDriver;
-import Library.Testing.UI.UiMonkey;
+import Library.Testing.UI.UIDriver;
+import Library.Testing.UI.UIMonkey;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
-UiSession buildSampleSession(f64 refreshHz) {
-	UiSession ses = UiSession.headless(640, 400, refreshHz, ThemeMode.Dark);
+UISession buildSampleSession(f64 refreshHz) {
+	UISession ses = UISession.headless(640, 400, refreshHz, ThemeMode.Dark);
 	try {
 		Handle<View> win = ses.host.createNode(ControlKind.Window, "win");
 		ses.tree.setPaddingUniform(win, 8.0);
@@ -170,26 +171,26 @@ UiSession buildSampleSession(f64 refreshHz) {
 }
 
 void main() {
-	// 1. ResizeSweep + Playback at live 144Hz, then UiMonkey determinism on identical fresh sessions
-	UiSession bench = buildSampleSession(144.0);
+	// 1. ResizeSweep + Playback at live 144Hz, then UIMonkey determinism on identical fresh sessions
+	UISession bench = buildSampleSession(144.0);
 	try {
-		UiTelemetry tb = UiTelemetry(144.0);
-		ResizeSweepReport sw = UiMonkey.benchmarkResizeSweep(bench, 320.0, 240.0, 800.0, 600.0, 7, tb);
+		UITelemetry tb = UITelemetry(144.0);
+		ResizeSweepReport sw = UIMonkey.benchmarkResizeSweep(bench, 320.0, 240.0, 800.0, 600.0, 7, tb);
 		Expect.isTrue(sw.passed && sw.viewRebuildDelta == 0 && Measure.text(sw.stats.maxAllocDelta) == Measure.text(Measure.between(Measure.allocations(), Measure.allocations())));
-		PlaybackReport pb = UiMonkey.benchmarkPlayback(bench, 4, tb);
+		PlaybackReport pb = UIMonkey.benchmarkPlayback(bench, 4, tb);
 		Expect.isTrue(pb.passed && pb.frames == 4);
 	} finally {
 		bench.close();
 	}
-	UiSession m1 = buildSampleSession(144.0);
+	UISession m1 = buildSampleSession(144.0);
 	try {
-		UiSession m2 = buildSampleSession(144.0);
+		UISession m2 = buildSampleSession(144.0);
 		try {
-			UiSession m3 = buildSampleSession(144.0);
+			UISession m3 = buildSampleSession(144.0);
 			try {
-				MonkeyRunReport r1 = UiMonkey.runSeededMonkey(m1, 4242, 18, UiTelemetry(144.0));
-				MonkeyRunReport r2 = UiMonkey.runSeededMonkey(m2, 4242, 18, UiTelemetry(144.0));
-				MonkeyRunReport r3 = UiMonkey.runSeededMonkey(m3, 9999, 18, UiTelemetry(144.0));
+				MonkeyRunReport r1 = UIMonkey.runSeededMonkey(m1, 4242, 18, UITelemetry(144.0));
+				MonkeyRunReport r2 = UIMonkey.runSeededMonkey(m2, 4242, 18, UITelemetry(144.0));
+				MonkeyRunReport r3 = UIMonkey.runSeededMonkey(m3, 9999, 18, UITelemetry(144.0));
 				Expect.isTrue(r1.passed && r2.passed && r3.passed && r1.actions.length == 18);
 				bool diffSeed = false;
 				for (i64 i = 0; i < 18; i += 1) {
@@ -210,10 +211,10 @@ void main() {
 		m1.close();
 	}
 
-	// 2. AutoQaHarness live target.displayRefreshHz + fractional content_ratio goal + filmstrip + DevOverlays
-	UiSession ses = buildSampleSession(144.0);
+	// 2. AutoQAHarness live target.displayRefreshHz + fractional content_ratio goal + filmstrip + DevOverlays
+	UISession ses = buildSampleSession(144.0);
 	try {
-		UiWatchdog wd = UiWatchdog(500, 10);
+		UIWatchdog wd = UIWatchdog(500, 10);
 		try {
 			TestDir td = TestDir.create("aqa_");
 			try {
@@ -222,7 +223,7 @@ void main() {
 				Handle<View> stage = tree.findByTag("stage");
 				Expect.isTrue(!btn.isNone && !stage.isNone);
 
-				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); }, () => tree.titleOf(btn) == "Stop" ? "running" : "idle")
+				QASuite qa = QASuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); }, () => tree.titleOf(btn) == "Stop" ? "running" : "idle")
 					.addEdge("idle", "start", "running", () => { tree.setTitle(btn, "Stop"); })
 					.addEdge("running", "stop", "idle", () => { tree.setTitle(btn, "Start"); });
 				GoalRegistry goals = GoalRegistry()
@@ -232,7 +233,7 @@ void main() {
 					.addGoal(GoalSpec("full_cov", "Full Coverage", "qa", "edge_coverage_pct", GoalComparator.Equal, 100.0, "%", "test", "m1", 1));
 
 				// Omit displayRefreshHz -> queries live ses.displayRefreshHz (144.0Hz)
-				AutoQaReport rep = AutoQaHarness.runHeadlessSuite(ses, 320.0, 240.0, 640.0, 400.0, 5, 777, 10, null, null, qa, goals, wd);
+				AutoQAReport rep = AutoQAHarness.runHeadlessSuite(ses, 320.0, 240.0, 640.0, 400.0, 5, 777, 10, null, null, qa, goals, wd);
 				wd.pause();
 				Expect.isTrue(rep.passed);
 				Expect.near(rep.telemetryStats.displayRefreshHz, 144.0, 1e-6);
@@ -246,13 +247,13 @@ void main() {
 					FilmstripStep("hot", () => { tree.setBackground(stage, Color.hex(0x20A060FF)); }),
 					FilmstripStep("back", () => { tree.setBackground(stage, Color.hex(0x203040FF)); })
 				];
-				FilmstripJourneyResult film = AutoQaHarness.captureFilmstripJourney(ses, steps, 3, 120, 80);
+				FilmstripJourneyResult film = AutoQAHarness.captureFilmstripJourney(ses, steps, 3, 120, 80);
 				Expect.equal(film.frameCount, 3);
 				Expect.notEqual(film.frameSha256s[0], film.frameSha256s[1]);
 				Expect.equal(film.frameSha256s[0], film.frameSha256s[2]);
 				string stripPath = td.path("journey.png");
-				Expect.greaterThan(film.writePng(stripPath), 100);
-				Image dec = PngCodec.decode(File.readBytes(stripPath));
+				Expect.greaterThan(film.writePNG(stripPath), 100);
+				Image dec = PNGCodec.decode(File.readBytes(stripPath));
 				Expect.equal(dec.width, film.sheet.width);
 
 				// The panels for developers (no hardcoded "60 fps"), with a GoalReport as it is.
@@ -274,16 +275,16 @@ void main() {
 					return Expect.notNull(ses.inspectNode(tree.findByTag(tag))).foreground;
 				};
 				Expect.equal(said("telemetry.mean"), "Mean --");
-				UiTelemetry liveTel = UiTelemetry(144.0);
+				UITelemetry liveTel = UITelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
 				stats.value = liveTel.summarize();
 				memory.value = ProcessMetrics.sample();
 				Expect.contains(said("telemetry.mean"), "144.0Hz");
-				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
+				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
 				Expect.isTrue(inked("telemetry.hitches") == themeColor(ThemeMode.Light, Ink.Success));
 				Expect.isTrue(inked("telemetry.allocations") == themeColor(ThemeMode.Light, Ink.Success));
 				stats.value = TelemetryStats(144.0, 6944444, sampleCount = 1, totalFrames = 1, hitchCount = 2, p50Ns = 100000, p95Ns = 100000, p99Ns = 100000, maxNs = 100000, meanNs = 100000, maxAllocDelta = 3, totalAllocDelta = 3);
-				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Dark));
+				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
 				Expect.isTrue(inked("telemetry.hitches") == themeColor(ThemeMode.Dark, Ink.Danger));
 				Expect.isTrue(inked("telemetry.allocations") == themeColor(ThemeMode.Dark, Ink.Warning));
 
@@ -304,12 +305,12 @@ void main() {
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
 				milestones.value = [MilestoneSpec("m1", "Renamed Core", 1)];
 				Expect.equal(linesWith("Renamed Core"), 1);
-				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.HighContrast));
+				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
 				Expect.isTrue(inked("goals.summary") == themeColor(ThemeMode.HighContrast, Ink.TextSecondary));
 				isOpen.value = false;
 				ses.sync();
 				Expect.isFalse(tree.isVisible(drawer.handle));
-				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Dark));
+				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
 				layers.unmount(ses.host);
 				Console.print(true);
 
@@ -327,7 +328,7 @@ void main() {
 				string symPath = Path.join(td.root, "sym.png");
 				File.symlink("/tmp", symPath);
 				Expect.throws(() => { validateDriverOutputPath(symPath); });
-				Expect.isNull(AutoQaHarness.serveIfDriverSockSet(ses));
+				Expect.isNull(AutoQAHarness.serveIfDriverSockSet(ses));
 				Console.print(true);
 			} finally {
 				td.close();
@@ -342,12 +343,12 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 3)
 
-        # Static @closes E0141 leak & double-close verification on UiDriver
+        # Static @closes E0141 leak & double-close verification on UIDriver
         for body in (
-            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isClosed);',
-            'UiDriver d = UiDriver.bind("/tmp/b_db.sock", s); d.close(); d.close();',
+            'UIDriver d = UIDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isClosed);',
+            'UIDriver d = UIDriver.bind("/tmp/b_db.sock", s); d.close(); d.close();',
         ):
-            self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
+            self._expect_diag("E0141", f'import Library.Testing.UI.UIDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UISession s = UISession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_answers_mcp_and_cross_target_web_c11(self):
         lines = self._run("""import Library.Core.Concurrency.Task;
@@ -359,11 +360,11 @@ import Library.Net.UnixSocket;
 import Library.Core.Time.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
-import Library.Testing.UI.UiDriver;
-import Library.UI.{ControlCatalog, Inspection, PixelSurface, ThemeCatalog};
+import Library.Testing.UI.UIDriver;
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection, ThemeCatalog};
 import Library.UI.View.View;
 
-class Rpc2DriverTarget implements IUiDriverTarget {
+class RPC2DriverTarget implements IUIDriverTarget {
 	private Commands appCommands = Commands();
 	public Handle<View> lastTargetHandle = Handle();
 	public ThemeMode activeTheme = ThemeMode.Dark;
@@ -371,7 +372,7 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 	public f64 lastSliderVal = 0.0;
 	public i64 toggleCount = 0;
 	public bool rejectToggle = false;
-	public Rpc2DriverTarget() {
+	public RPC2DriverTarget() {
 		self.appCommands.register(Command("core.echo", "Echo"), (args) => JSONValue.Object({"val": JSONValue.Int(42)}));
 		self.appCommands.register(Command("core.nullop", "Null result"), (args) => JSONValue.Null);
 		self.appCommands.register(Command("core.fails", "Fails"), (args) => {
@@ -379,24 +380,24 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 			return JSONValue.Null;
 		});
 	}
-	public Vector<UiInspectNode> inspectTree() {
+	public Vector<UIInspectNode> inspectTree() {
 		return [
-			UiInspectNode(Handle(1), Handle(), "focused_btn", ControlKind.Button, "button", "OK", "", 0.0, false, true, true, true, Rect(0.0, 0.0, 80.0, 30.0), 0),
-			UiInspectNode(Handle(2), Handle(), "editor_tf", ControlKind.TextField, "textfield", "", "", 0.0, false, true, true, false, Rect(0.0, 40.0, 160.0, 30.0), 0),
-			UiInspectNode(Handle(3), Handle(), "main_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 80.0, 200.0, 120.0), 0),
-			UiInspectNode(Handle(4), Handle(), "vol_sl", ControlKind.Slider, "slider", "", "", 0.5, false, true, true, false, Rect(0.0, 210.0, 120.0, 24.0), 0),
-			UiInspectNode(Handle(5), Handle(), "mute_sw", ControlKind.Switch, "switch", "", "", 0.0, false, true, true, false, Rect(0.0, 240.0, 44.0, 24.0), 0)
+			UIInspectNode(Handle(1), Handle(), "focused_btn", ControlKind.Button, "button", "OK", "", 0.0, false, true, true, true, Rect(0.0, 0.0, 80.0, 30.0), 0),
+			UIInspectNode(Handle(2), Handle(), "editor_tf", ControlKind.TextField, "textfield", "", "", 0.0, false, true, true, false, Rect(0.0, 40.0, 160.0, 30.0), 0),
+			UIInspectNode(Handle(3), Handle(), "main_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 80.0, 200.0, 120.0), 0),
+			UIInspectNode(Handle(4), Handle(), "vol_sl", ControlKind.Slider, "slider", "", "", 0.5, false, true, true, false, Rect(0.0, 210.0, 120.0, 24.0), 0),
+			UIInspectNode(Handle(5), Handle(), "mute_sw", ControlKind.Switch, "switch", "", "", 0.0, false, true, true, false, Rect(0.0, 240.0, 44.0, 24.0), 0)
 		];
 	}
-	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
-	public bool dispatchEvent(UiSyntheticEvent evt) {
+	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public bool dispatchEvent(UISyntheticEvent evt) {
 		switch (evt) {
-			case UiSyntheticEvent.TextInput(t, _): self.lastTargetHandle = t; return true;
-			case UiSyntheticEvent.Scroll(t, _, _): self.lastTargetHandle = t; return true;
-			case UiSyntheticEvent.SetTheme(m): self.activeTheme = m; return true;
-			case UiSyntheticEvent.SetScale(sc): self.activeScale = sc; return true;
-			case UiSyntheticEvent.SetSlider(t, v, _): self.lastTargetHandle = t; self.lastSliderVal = v; return true;
-			case UiSyntheticEvent.ToggleSwitch(t):
+			case UISyntheticEvent.TextInput(t, _): self.lastTargetHandle = t; return true;
+			case UISyntheticEvent.Scroll(t, _, _): self.lastTargetHandle = t; return true;
+			case UISyntheticEvent.SetTheme(m): self.activeTheme = m; return true;
+			case UISyntheticEvent.SetScale(sc): self.activeScale = sc; return true;
+			case UISyntheticEvent.SetSlider(t, v, _): self.lastTargetHandle = t; self.lastSliderVal = v; return true;
+			case UISyntheticEvent.ToggleSwitch(t):
 				if (!self.rejectToggle) { self.lastTargetHandle = t; self.toggleCount += 1; } return !self.rejectToggle;
 			default: return false;
 		}
@@ -413,13 +414,13 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 Map<string, JSONValue> parseObj(string text) { return Expect.notNull(JSON.asObject(JSON.parse(text))); }
 
 /// The driver's answer to a call of `tool`.
-Map<string, JSONValue> answerOf(UiDriver drv, string tool, string arguments = "{}") {
+Map<string, JSONValue> answerOf(UIDriver drv, string tool, string arguments = "{}") {
 	JSONValue parameters = JSONValue.Object({"name": JSONValue.Text(tool), "arguments": JSON.parse(arguments)});
 	return parseObj(Expect.notNull(drv.answer(JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": parameters})))));
 }
 
 /// What a tool answers, which its result has as text.
-JSONValue called(UiDriver drv, string tool, string arguments = "{}") {
+JSONValue called(UIDriver drv, string tool, string arguments = "{}") {
 	Map<string, JSONValue> result = Expect.notNull(JSON.asObject(answerOf(drv, tool, arguments)["result"]));
 	Expect.isTrue(JSON.asBool(result["isError"]) == false);
 	return JSON.parse(Expect.notNull(JSON.asString(Expect.notNull(JSON.asObject(Expect.notNull(JSON.asArray(result["content"]))[0]))["text"])));
@@ -439,7 +440,7 @@ string? ask(string path, string line) {
 	} finally { cli.close(); }
 }
 
-bool testPollOnceRoundTrip(UiDriver drv, string path) {
+bool testPollOnceRoundTrip(UIDriver drv, string path) {
 	Task<string?> client = spawn(() => ask(path, "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":15,\\"method\\":\\"tools/call\\",\\"params\\":{\\"name\\":\\"ping\\"}}"));
 	bool handled = false;
 	string? reply = null;
@@ -455,11 +456,11 @@ bool testPollOnceRoundTrip(UiDriver drv, string path) {
 }
 
 void main() {
-	Rpc2DriverTarget target = Rpc2DriverTarget();
+	RPC2DriverTarget target = RPC2DriverTarget();
 	TestDir td = TestDir.create("rpc2_unwrap_");
 	try {
 		string sockPath = td.path("u.sock");
-		UiDriver drv = UiDriver.bind(sockPath, target, null, null, null, 512);
+		UIDriver drv = UIDriver.bind(sockPath, target, null, null, null, 512);
 		try {
 			// The app's commands, one that fails, and one that isn't there
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(JSON.asObject(called(drv, "core.echo")))["val"])), 42);
@@ -507,15 +508,15 @@ void main() {
         # Cross-target ISO C11 -pedantic-errors verification of Library.Testing.UI on target=web
         cross_pkg = self._pkg("""import Library.Testing.Expect;
 import Library.Core.Collections.Handle;
-import Library.Testing.UI.AutoQaHarness;
-import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.UIDriver;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
 
 void main() {
-	UiSession ses = UiSession.headless(160, 120, 120.0, ThemeMode.Light);
+	UISession ses = UISession.headless(160, 120, 120.0, ThemeMode.Light);
 	try {
 		Handle<View> w = ses.host.createNode(ControlKind.Window, "w");
 		Handle<View> b = ses.host.createNode(ControlKind.Button, "b");
@@ -523,9 +524,9 @@ void main() {
 		ses.tree.setPreferredSize(b, 64.0, 28.0);
 		ses.host.appendChild(w, b); ses.host.onClick(b, (Handle<View> clicked) => {});
 		ses.sync();
-		AutoQaReport r = AutoQaHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 20);
+		AutoQAReport r = AutoQAHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 20);
 		Expect.isTrue(r.passed && r.viewRebuildCount == 0);
-		Expect.isFalse(UiDriver.isBackgroundMode());
+		Expect.isFalse(UIDriver.isBackgroundMode());
 		Console.print("testing-ui-cross-ok");
 	} finally {
 		ses.close();
@@ -569,14 +570,14 @@ void main() {
             r = subprocess.run([drive_bin, *bad_args], capture_output=True, text=True, timeout=15)
             self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
 
-        # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
+        # 2. Build a real new Library.UI app hosting UIDriver over Library.Net.UnixSocket
         app_pkg = self._pkg("""import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Image.Color;
 import Library.Testing.Goals;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UI.AutoQaHarness;
+import Library.Testing.UITelemetry;
+import Library.Testing.UI.AutoQAHarness;
 import Library.UI.ControlCatalog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -592,7 +593,7 @@ class AppState {
 }
 
 i32 main(Vector<string> args) {
-	UiSession ses = UiSession.headless(480, 320, 120.0, ThemeMode.Dark);
+	UISession ses = UISession.headless(480, 320, 120.0, ThemeMode.Dark);
 	try {
 		AppState st = AppState();
 		ViewTree tree = ses.tree;
@@ -610,11 +611,11 @@ i32 main(Vector<string> args) {
 		tree.setPreferredSize(btn, 120.0, 30.0);
 		Handle<View> tf = host.createNode(ControlKind.TextField, "note_field");
 		tree.setText(tf, "ready");
-		tree.setPreferredSize(tf, 140.0, 28.0); tree.setAriaLabel(tf, "Note");
+		tree.setPreferredSize(tf, 140.0, 28.0); tree.setARIALabel(tf, "Note");
 		Handle<View> sl = host.createNode(ControlKind.Slider, "gain_slider");
-		tree.setPreferredSize(sl, 90.0, 26.0); tree.setAriaLabel(sl, "Gain");
+		tree.setPreferredSize(sl, 90.0, 26.0); tree.setARIALabel(sl, "Gain");
 		Handle<View> sw = host.createNode(ControlKind.Switch, "mute_switch");
-		tree.setPreferredSize(sw, 44.0, 26.0); tree.setAriaLabel(sw, "Mute");
+		tree.setPreferredSize(sw, 44.0, 26.0); tree.setARIALabel(sw, "Mute");
 		Handle<View> vp = host.createNode(ControlKind.Viewport, "main_viewport");
 		tree.setViewportMode(vp, ViewportMode.ScrollY);
 		tree.setFlexGrow(vp, 1.0);
@@ -652,13 +653,13 @@ i32 main(Vector<string> args) {
 		});
 
 		ses.sync();
-		UiTelemetry tel = UiTelemetry(120.0);
+		UITelemetry tel = UITelemetry(120.0);
 		tel.recordFrame(100000, 100000, 100000, 100000, 100000, 100000, 0);
 		GoalRegistry goals = GoalRegistry()
 			.addMilestone(MilestoneSpec("e2e", "E2E Quality", 1))
 			.addGoal(GoalSpec("zero_rebuilds", "Zero Rebuilds", "perf", "view_rebuilds", GoalComparator.Equal, 0.0, "count", "audit", "e2e", 1));
 
-		AutoQaHarness.serveIfDriverSockSet(ses, tel, null, goals, 10);
+		AutoQAHarness.serveIfDriverSockSet(ses, tel, null, goals, 10);
 		return 0;
 	} finally {
 		ses.close();
@@ -768,7 +769,7 @@ i32 main(Vector<string> args) {
                 self.assertFalse(fail_diff_out["results"][1]["step_passed"])
                 self.assertIn("minChanged", fail_diff_out["results"][1]["assertion_error"])
 
-                # stdio MCP bridge (Content-Length + NDJSON) + full UiDriver tool catalog
+                # stdio MCP bridge (Content-Length + NDJSON) + full UIDriver tool catalog
                 mcp_in = b"".join([
                     _frame_mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
                     _frame_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"}),

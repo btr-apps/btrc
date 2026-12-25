@@ -438,7 +438,7 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Waits until every command that works in the background is done, but not longer than `nanos`, and returns whether they
-	/// are. A program calls it before it ends, so that a file is saved. `UiSession.close` and `CommandLine.run` do.
+	/// are. A program calls it before it ends, so that a file is saved. `UISession.close` and `CommandLine.run` do.
 	public bool waitForRuns(i64 nanos = I64_MAX) {
 		if (self.running || self.undoing) {
 			throw StateError("a command can't wait for those that work in the background");

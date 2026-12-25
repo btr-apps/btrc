@@ -2,9 +2,9 @@
 
 Verifies catalogs that miss nothing,
 hardware-rate agnosticism, `UI.items` with cells that are used again and focus/pointer pinning, unified Z-layered
-`Grid`, 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
+`Grid`, 1,000,000 rows + physical-pixel `LODRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
-`State` and `Computed`, `GpuSdfBackend` frames + `UiInspectNode` S2A<->S2B
+`State` and `Computed`, `DrawnUIBackend` frames + `UIInspectNode` S2A<->S2B
 contract, live macOS `AppKitBackend` (zero Auto Layout), a screen of all that `UI` puts
 together, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
 """
@@ -106,9 +106,9 @@ import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 
 void main() {
-	bool countsOk = ControlKind.of(19) != null && ControlKind.of(20) == null && UiBackendKind.of(8) != null && UiBackendKind.of(9) == null && MaterialKind.of(6) != null && MaterialKind.of(7) == null && IconKind.of(24) != null && IconKind.of(25) == null;
+	bool countsOk = ControlKind.of(19) != null && ControlKind.of(20) == null && UIBackendKind.of(8) != null && UIBackendKind.of(9) == null && MaterialKind.of(6) != null && MaterialKind.of(7) == null && IconKind.of(24) != null && IconKind.of(25) == null;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
-	bool matOk = materialTint(ThemeMode.Light, MaterialKind.Hud) != materialTint(ThemeMode.Dark, MaterialKind.Hud) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
+	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
 	bool tokensOk = STANDARD_PADDING == 12.0 && STANDARD_GAP == 8.0 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && themeColor(ThemeMode.Dark, Ink.TextPrimary).contrast(themeColor(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
@@ -124,26 +124,26 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true:true:true"])
 
     def test_e0141_closes_obligations(self):
-        """Enforces E0141 linear resource leak and double-close checks on UiSession and LodRefinery."""
+        """Enforces E0141 linear resource leak and double-close checks on UISession and LODRefinery."""
         leak_cases = (
             ("UiSessionLeak", """import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
-void main() { UiSession ses = UiSession.headless(64, 64, 144.0, ThemeMode.Dark); }
+void main() { UISession ses = UISession.headless(64, 64, 144.0, ThemeMode.Dark); }
 """),
             ("UiSessionDoubleClose", """import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 void main() {
-	UiSession ses = UiSession.headless(64, 64, 144.0, ThemeMode.Dark);
+	UISession ses = UISession.headless(64, 64, 144.0, ThemeMode.Dark);
 	ses.close();
 	ses.close();
 }
 """),
             ("LodRefineryLeak", """import Library.Core.Concurrency.JobQueue;
-import Library.UI.Virtual.LodRefinery;
+import Library.UI.Virtual.LODRefinery;
 void main() {
-	LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
+	LODRefinery<i64> r = LODRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
 }
 """),
         )
@@ -180,7 +180,7 @@ i64 seen(ControlHost host, View list, i64 first, i64 end) {
 }
 
 void main() {
-	UiSession session = UiSession.headless(200, 200, 120.0);
+	UISession session = UISession.headless(200, 200, 120.0);
 	try {
 		ControlHost host = session.host;
 		StateList<i64> numbers = StateList<i64>();
@@ -233,7 +233,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
-import Library.UI.Backends.GpuSdfBackend;
+import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Input.Drag;
@@ -246,7 +246,7 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 void main() {
-	GpuSdfBackend be = GpuSdfBackend(1200, 600, ThemeMode.Dark, 2.0);
+	DrawnUIBackend be = DrawnUIBackend(1200, 600, ThemeMode.Dark, 2.0);
 	ControlHost host = ControlHost(be, 64);
 	host.backingScale = 2.0;
 	ViewTree tree = host.tree;
@@ -266,7 +266,7 @@ void main() {
 	Rect? stBefore = host.layout.frame.rectOf(tree, stage);
 	tree.setVisible(hud, false); host.syncFrame(1000.0, 500.0);
 	Rect? stAfter = host.layout.frame.rectOf(tree, stage);
-	bool zHudInvariant = stBefore != null && stAfter != null && Math.absFloat(stBefore.width - 1000.0) < 0.01 && Math.absFloat(stAfter.width - stBefore.width) < 0.01 && Math.absFloat(stAfter.height - stBefore.height) < 0.01;
+	bool zHUDInvariant = stBefore != null && stAfter != null && Math.absFloat(stBefore.width - 1000.0) < 0.01 && Math.absFloat(stAfter.width - stBefore.width) < 0.01 && Math.absFloat(stAfter.height - stBefore.height) < 0.01;
 	Handle<View> split = host.createNode(ControlKind.Grid, "split");
 	Vector<GridTrack> spCols = Vector<GridTrack>(2);
 	spCols.push(GridTrack.fr(0.3, 100.0, 900.0, true)); spCols.push(GridTrack.fr(0.7, 100.0, 900.0, true));
@@ -331,7 +331,7 @@ void main() {
 	i64 firesBeforeClose = 0;
 	ViewTree? closeTree = null;
 	Bindings? closeBindings = null;
-	UiSession closeSes = UiSession.headless(120, 80, 144.0, ThemeMode.Dark);
+	UISession closeSes = UISession.headless(120, 80, 144.0, ThemeMode.Dark);
 	try {
 		closeTree = closeSes.tree;
 		closeBindings = closeSes.host.bindings;
@@ -346,13 +346,13 @@ void main() {
 	cCount.value = 9;
 	bool noneLeft = closeBindings != null && closeBindings.runChanged() == 0 && firesBeforeClose == 2;
 	bool cleanedUp = endedWithNode && noneLeft && !tree.isValid(lbl) && tree.bindingCountOf(lbl) == 0 && closeTree != null && !closeTree.isValid(cLbl) && closeTree.bindingCountOf(cLbl) == 0 && closeFires == firesBeforeClose;
-	Console.print(f"{zHudInvariant}:{splitOk}:{bpOk}:{initBound && liveUpdated && cleanedUp}");
+	Console.print(f"{zHUDInvariant}:{splitOk}:{bpOk}:{initBound && liveUpdated && cleanedUp}");
 }
 """)
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_items_1m_rows_camera2d_and_physical_lod_refinery(self):
-        """Verifies `UI.items` over 1,000,000 rows (viewport-relative coords), `PanZoom` and physical-pixel LodRefinery."""
+        """Verifies `UI.items` over 1,000,000 rows (viewport-relative coords), `PanZoom` and physical-pixel LODRefinery."""
         lines = self._run_ui_prog("""import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.JobQueue;
 import Library.Core.Reactive.{State, StateList};
@@ -364,10 +364,10 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Virtual.LodRefinery;
+import Library.UI.Virtual.LODRefinery;
 
 void main() {
-	UiSession session = UiSession.headless(640, 480, 120.0, ThemeMode.Dark, 2.0);
+	UISession session = UISession.headless(640, 480, 120.0, ThemeMode.Dark, 2.0);
 	bool millionOk = false;
 	try {
 		ControlHost host = session.host;
@@ -424,18 +424,18 @@ void main() {
 	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
 	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}" == "#4C9AFF";
 
-	// Physical-pixel LodRefinery (LodStage.Full in the jobs of a JobGroup).
+	// Physical-pixel LODRefinery (LODStage.Full in the jobs of a JobGroup).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
 	bool lodOk = false;
 	{
-		LodRefinery<i64> ref = LodRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
+		LODRefinery<i64> ref = LODRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
 		try {
 			ref.setVisibleWindow(0, 16);
-			ref.requestRefinePhysical(7, LodStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
+			ref.requestRefinePhysical(7, LODStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
 			for (i64 t = 0; t < 4000; t += 1) {
 				ref.drainCompleted(16);
 				var (st, v) = ref.bestAvailable(7);
-				if (st == LodStage.Full && v == 960) {
+				if (st == LODStage.Full && v == 960) {
 					lodOk = true;
 					break;
 				}
@@ -506,7 +506,7 @@ void main() {
 	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].seconds == 0.2;
 
 	// 2. GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
-	UiSession ses = UiSession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);
+	UISession ses = UISession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);
 	bool inputOk = false;
 	try {
 		f64 modelVal = 50.0;
@@ -540,12 +540,12 @@ void main() {
 		ses.commands.execute("param.setGain", {"v": JSONValue.Number(g.previewValue)});
 		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.absFloat(v1 - 80.0) < 0.01 && Math.absFloat((v2 - v1) - 1.0) < 0.01 && ses.commands.undoCount == 1;
 		// Keymap built-in Primary+Z (Cmd+Z on Apple) undoes the coalesced gesture!
-		bool undoKey = ses.dispatchEvent(UiSyntheticEvent.KeyPress("Primary+Z"));
+		bool undoKey = ses.dispatchEvent(UISyntheticEvent.KeyPress("Primary+Z"));
 		bool undoRestored = undoKey && Math.absFloat(modelVal - 50.0) < 1e-6;
 		// Escape cancel during drag reverts preview cleanly.
 		g.pointerDown(sld, 10.0, 100.0, 50.0, 0.0, 100.0, 1.0);
 		g.pointerMove(10.0, 80.0, false);
-		bool escOk = ses.dispatchEvent(UiSyntheticEvent.KeyPress("Escape")) && Math.absFloat(g.previewValue - 50.0) < 1e-6;
+		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.absFloat(g.previewValue - 50.0) < 1e-6;
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "Cmd+K" && kChord.format(false) == "Ctrl+K";
 	} finally { ses.close(); }
@@ -555,7 +555,7 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
-        """Tests GpuSdfBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
+        """Tests DrawnUIBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UIInspectNode.parentHandle."""
         lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
@@ -563,22 +563,22 @@ import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
-Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 void main() {
-	UiSession ses = UiSession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
+	UISession ses = UISession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
 	try {
 		ViewTree tree = ses.tree;
 		Handle<View> win = ses.host.createNode(ControlKind.Window, "win");
 		tree.setPaddingUniform(win, 10.0);
 		tree.setGap(win, 8.0);
 		Handle<View> surf = ses.host.createNode(ControlKind.Surface, "bar");
-		tree.setMaterial(surf, MaterialKind.Hud);
+		tree.setMaterial(surf, MaterialKind.HUD);
 		tree.setPreferredSize(surf, 200.0, 40.0);
 		Handle<View> btn = ses.host.createNode(ControlKind.Button, "go");
 		tree.setTitle(btn, "RUN");
@@ -610,7 +610,7 @@ void main() {
 		bool isoOk = dark1xClean.bytes[0] == orig0 && dark1xClean.width == 240 && dark1xClean.height == 160 && dark1xClean.backingScale == 1.0;
 
 		// 2. Click button -> pixels change; undo -> exact byte-for-byte restore!
-		ses.dispatchEvent(UiSyntheticEvent.Click(btn));
+		ses.dispatchEvent(UISyntheticEvent.Click(btn));
 		Image afterClick = shot(ses);
 		i64 clickDiff = dark1xClean.differingPixels(afterClick);
 		ses.commands.undo();
@@ -618,21 +618,21 @@ void main() {
 		bool undoOk = clickDiff > 50 && dark1xClean.differingPixels(afterUndo) == 0;
 
 		// 3. Switch Light vs Dark -> Light material tint renders distinctly.
-		ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
+		ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
 		Image light1x = shot(ses);
 		bool themeDiffOk = dark1xClean.differingPixels(light1x) > 5000 && ses.themeMode == ThemeMode.Light;
 
 		// 4. Scale to 2x backingScale (1.0 / backingScale AA feather, 480x320 physical pixels) and inspect frozen S2A<->S2B contract.
-		ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
+		ses.dispatchEvent(UISyntheticEvent.SetScale(2.0));
 		Image light2x = shot(ses);
 		Image blank2x = Image.allocate(480, 320).forDisplay(2.0);
 		blank2x.fill(themeColor(ThemeMode.Light, Ink.Canvas));
 		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.differingPixels(blank2x) > 5000;
 
-		Vector<UiInspectNode> nodes = ses.inspectTree();
-		UiInspectNode? winSnap = ses.inspectNode(win);
-		UiInspectNode? btnSnap = ses.inspectNode(btn);
-		UiInspectNode? hidSnap = ses.inspectNode(hiddenChild);
+		Vector<UIInspectNode> nodes = ses.inspectTree();
+		UIInspectNode? winSnap = ses.inspectNode(win);
+		UIInspectNode? btnSnap = ses.inspectNode(btn);
+		UIInspectNode? hidSnap = ses.inspectNode(hiddenChild);
 		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
 	} finally { ses.close(); }
@@ -657,6 +657,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.Session;
 import Library.UI.View.UI;
 import Library.UI.View.View;
@@ -667,24 +668,24 @@ View card(string name, string title, @lazy @ui Function<string()> state, Ink ton
 	return UI.surface(UI.column([heading, UI.form(metrics).id(f"{name}.metrics")]), MaterialKind.Sidebar).id(name);
 }
 
-f64 widthOf(UiSession session, View view) {
+f64 widthOf(UISession session, View view) {
 	Rect? frame = session.host.layout.frame.rectOf(session.tree, view.handle);
 	return frame != null ? frame.width : 0.0;
 }
 
 /// Drags in `view` from one place to another, both as parts of its width and height, and lets go.
-void drag(UiSession session, View view, (f64, f64) from, (f64, f64) to) {
+void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 	Rect? frame = session.host.layout.frame.rectOf(session.tree, view.handle);
 	if (frame != null) {
 		var (x0, y0) = from;
 		var (x1, y1) = to;
-		session.dispatchEvent(UiSyntheticEvent.Drag(view.handle, frame.x + x0 * frame.width, frame.y + y0 * frame.height, frame.x + x1 * frame.width, frame.y + y1 * frame.height, false, true));
+		session.dispatchEvent(UISyntheticEvent.Drag(view.handle, frame.x + x0 * frame.width, frame.y + y0 * frame.height, frame.x + x1 * frame.width, frame.y + y1 * frame.height, false, true));
 		session.sync();
 	}
 }
 
 void main() {
-	UiSession session = UiSession.headless(1200, 800, 120.0, ThemeMode.Light, initialCapacity = 256);
+	UISession session = UISession.headless(1200, 800, 120.0, ThemeMode.Light, initialCapacity = 256);
 	try {
 		ControlHost host = session.host;
 		Commands commands = session.commands;
@@ -723,7 +724,7 @@ void main() {
 		bool columnsOk = true;
 		Vector<f64> widths = [400.0, 800.0, 1200.0];
 		for width in widths {
-			session.dispatchEvent(UiSyntheticEvent.Resize(width, 800.0));
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 800.0));
 			columnsOk = columnsOk && Math.absFloat(widthOf(session, cards[0]) - 100.0) < 0.6;
 		}
 
@@ -734,7 +735,7 @@ void main() {
 		session.sync();
 		Handle<View> title = session.tree.findByTag("sheet.title");
 		Color light = session.tree.foregroundOf(title) || Color.transparent;
-		session.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Dark));
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
 		session.sync();
 		Color dark = session.tree.foregroundOf(title) || Color.transparent;
 		bool overlaysOk = wasHidden && session.tree.isVisible(sheet.handle) && !session.tree.isVisible(tray.handle) && light != dark;
@@ -756,13 +757,13 @@ void main() {
 		drag(session, curve, (0.97, 0.5), (0.5, 3.0));
 		curveOk = curveOk && tones.value.length == 2;
 		drag(session, curve, (0.3, 0.7), (0.3, 0.1));
-		session.dispatchEvent(UiSyntheticEvent.DoubleClick(curve.handle));
+		session.dispatchEvent(UISyntheticEvent.DoubleClick(curve.handle));
 		curveOk = curveOk && tones.value.length == 2 && Math.absFloat(tones.value.at(0.3) - 0.3) < 1e-9;
 
 		// A slow drag of a slider goes up a little, and a double click takes it back.
-		session.dispatchEvent(UiSyntheticEvent.Drag(dial.handle, 0.0, 0.0, 0.0, -18.0, true, true));
+		session.dispatchEvent(UISyntheticEvent.Drag(dial.handle, 0.0, 0.0, 0.0, -18.0, true, true));
 		f64 fine = pitch.value;
-		session.dispatchEvent(UiSyntheticEvent.DoubleClick(dial.handle));
+		session.dispatchEvent(UISyntheticEvent.DoubleClick(dial.handle));
 		session.sync();
 		bool sliderOk = fine > 1000.0 && fine < 1100.0 && Math.absFloat(pitch.value - 1000.0) < 1e-3 && session.tree.textOf(session.tree.findByTag("pitch.text")) == "1 kHz";
 		commands.execute("app.export");
@@ -794,6 +795,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.ViewTree;
 
 void main() {
@@ -816,7 +818,7 @@ void main() {
 		tree.setAlign(box, LayoutAlign.Start);
 		tree.setPreferredSize(box, 240.0, 200.0);
 		Handle<View> mat = host.createNode(ControlKind.Surface, "glass");
-		tree.setMaterial(mat, MaterialKind.Hud);
+		tree.setMaterial(mat, MaterialKind.HUD);
 		tree.setPreferredSize(mat, 100.0, 40.0);
 		Handle<View> sw = host.createNode(ControlKind.Switch, "sw");
 		tree.setChecked(sw, true);
@@ -853,7 +855,7 @@ void main() {
 		bool scrollOk = vis != null && vcf != null && Math.absFloat(vis.x - 32.0) < 1.0 && Math.absFloat(vis.y - 64.0) < 1.0 && Math.absFloat(vcf.x - 42.0) < 1.0 && Math.absFloat(vcf.y - 84.0) < 1.0 && (be.viewportMagnificationOf(vp) || 0.0) > 0.0;
 		// Direct CATransaction setFrame: writes with zero dangling transactions.
 		host.destroySubtree(box);
-		liveOk = be.backendKind == UiBackendKind.AppKit && coordsOk && swOn && swOff && darkApp && lightApp && flipped && scrollOk && be.directFrameWriteCount >= 5 && be.batchArrangeDepth == 0;
+		liveOk = be.backendKind == UIBackendKind.AppKit && coordsOk && swOn && swOff && darkApp && lightApp && flipped && scrollOk && be.directFrameWriteCount >= 5 && be.batchArrangeDepth == 0;
 	} finally {
 		be.close();
 	}
@@ -879,7 +881,7 @@ void main() {
             self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")
             self.assertTrue(item["ok"], f"{item['file']}:{item['line']}: {item['message']}")
 
-        src = """import Library.UI.Backends.GpuSdfBackend;
+        src = """import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -892,13 +894,13 @@ import Library.UI.View.UI;
 import Library.UI.Virtual.VirtualIndex;
 
 void main() {
-	UiBackendKind bk = selectUiBackend("linux", false, true, false);
-	UiSession ses = UiSession.headless(160, 120, 240.0, ThemeMode.Light);
+	UIBackendKind bk = selectUIBackend("linux", false, true, false);
+	UISession ses = UISession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
 		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.label("List"), PaneRole.Sidebar), UI.pane(UI.label("Stage"))])).mount(ses.host);
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.variable(1000, 24.0);
-		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");
+		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.HUD)}:{idx.itemCount}");
 	} finally {
 		ses.close();
 	}

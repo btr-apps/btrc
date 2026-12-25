@@ -59,15 +59,15 @@ class TestStdlibGpuRender(unittest.TestCase):
     def test_closes_enforcement_on_sampler_and_swapchain_e0141(self):
         cases = (
             (
-                "GpuSampler",
+                "GPUSampler",
                 "import Library.GPU.Device;\n"
-                "void main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuSampler s = d.createSampler(); } finally { d.close(); } }\n",
+                "void main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUSampler s = d.createSampler(); } finally { d.close(); } }\n",
             ),
             (
-                "IGpuSwapchain",
+                "IGPUSwapchain",
                 "import Library.GPU.Device;\n"
                 "import Library.GPU.PipelineDesc;\n"
-                "void main() { GpuDevice d = GpuDevice.createSoftware(); try { IGpuSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16)); } finally { d.close(); } }\n",
+                "void main() { GPUDevice d = GPUDevice.createSoftware(); try { IGPUSwapchain sc = d.createSwapchain(SwapchainDesc(16, 16)); } finally { d.close(); } }\n",
             ),
         )
         for label, src in cases:
@@ -88,9 +88,9 @@ import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
@@ -98,7 +98,7 @@ import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.Rect;
 
-bool isAcquired(IGpuSwapchain chain, SwapchainFrame frame) {
+bool isAcquired(IGPUSwapchain chain, SwapchainFrame frame) {
 	try {
 		chain.requireAcquired(frame);
 		return true;
@@ -115,8 +115,8 @@ void pushV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32 
 }
 
 void main() {
-	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
 	try {
 		// 1. SoftwareCompute + overflow guard.
 		sw.registerComputeShader("mixKernel", (SoftwareComputeContext ctx) => {
@@ -127,16 +127,16 @@ void main() {
 			ctx.writeBufferF32(1, lin * 4, v * 2.0 + px.x);
 			ctx.storeTexel2D(1, x, y, f32x4(Math.clamp01(v * 0.1), px.y, 0.5, 1.0));
 		});
-		GpuComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("mixKernel", GpuShaderStage.Compute, 4, 4, 1), "mix");
+		GPUComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("mixKernel", GPUShaderStage.Compute, 4, 4, 1), "mix");
 		try {
-			GpuBuffer inBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
-			GpuBuffer outBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
-			GpuTexture srcTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {
-			GpuTexture dstTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_SRC); try {
+			GPUBuffer inBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
+			GPUBuffer outBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
+			GPUTexture srcTex = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {
+			GPUTexture dstTex = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_SRC); try {
 				MemoryRange<u8> initF = MemoryRange.allocate<u8>(64 * 4);
 				for (i64 i = 0; i < 64; i += 1) { Bytes.writeF32LE(initF, i * 4, f32(i) * 0.25); }
 				inBuf.writeBytes(0, initF);
-				GpuCommandEncoder enc = dev.createCommandEncoder("compute");
+				GPUCommandEncoder enc = dev.createCommandEncoder("compute");
 				enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f32x4(1.0, 0.5, 0.0, 1.0)));
 				enc.endRenderPass();
 				enc.beginComputePass();
@@ -145,7 +145,7 @@ void main() {
 				enc.bindTexture(0, srcTex.id); enc.bindTexture(1, dstTex.id);
 				enc.dispatch(2, 2, 1);
 				enc.endComputePass();
-				GpuCommandBuffer reusable = GpuCommandBuffer.empty("reuse");
+				GPUCommandBuffer reusable = GPUCommandBuffer.empty("reuse");
 				enc.finishInto(reusable);
 				dev.queue.submit(reusable);
 				// Reuse encoder via reset() + finishInto() and test dispatch overflow rejection!
@@ -195,26 +195,26 @@ void main() {
 
 		Vector<VertexBufferLayoutDesc> layouts = [VertexBufferLayoutDesc(0, 36), VertexBufferLayoutDesc(1, 8, VertexStepMode.PerInstance)];
 		Vector<VertexAttributeDesc> attrs = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float3), VertexAttributeDesc(1, 0, 12, VertexFormat.Float4), VertexAttributeDesc(2, 0, 28, VertexFormat.Float2), VertexAttributeDesc(3, 1, 0, VertexFormat.Float2)];
-		GpuRenderPipeline quadPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("texturedFrag", GpuShaderStage.Pixel), depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, cullMode = GpuCullMode.Back, label = "quad")); try {
-		GpuRenderPipeline flatPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GpuShaderStage.Vertex, flatVaryingMask = 2), ShaderModule.fromSoftware("flatDiscardFrag", GpuShaderStage.Pixel), colorTargets = [ColorTargetState(blendEnabled = true)], depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, label = "flat")); try {
-		GpuRenderPipeline hdrPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GpuShaderStage.Vertex, flatVaryingMask = 2), ShaderModule.fromSoftware("flatDiscardFrag", GpuShaderStage.Pixel), colorTargets = [ColorTargetState(GpuFormat.RGBA16Float, blendEnabled = true, srcColorBlend = GpuBlendFactor.One, dstColorBlend = GpuBlendFactor.One, dstAlphaBlend = GpuBlendFactor.One)], vertexLayouts = layouts, vertexAttributes = attrs, label = "hdr")); try {
-		GpuRenderPipeline stripPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("solidRed", GpuShaderStage.Pixel), topology = GpuTopology.TriangleStrip, label = "strip")); try {
-		GpuRenderPipeline linePipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("solidRed", GpuShaderStage.Pixel), topology = GpuTopology.LineStrip, label = "line")); try {
-		GpuRenderPipeline uintPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("uintEmit", GpuShaderStage.Pixel), colorTargets = [ColorTargetState(GpuFormat.R32Uint)], label = "uint")); try {
-			GpuTexture colorTex = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-			GpuTexture depthTex = dev.createTexture(16, 16, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-			GpuTexture hdrTex = dev.createTexture(16, 16, GpuFormat.RGBA16Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-			GpuTexture stripTex = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-			GpuTexture uintTex = dev.createTexture(8, 8, GpuFormat.R32Uint, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-			GpuTexture r16Tex = dev.createTexture(4, 4, GpuFormat.R16Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-			GpuTexture s32Tex = dev.createTexture(4, 4, GpuFormat.R32Sint, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-			GpuTexture checker = dev.createTexture(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
-			GpuSampler samp = dev.createSampler(SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest)); try {
-			GpuBuffer texUp = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {
-			GpuBuffer vb = dev.createBuffer(12 * 36, BUFFER_USAGE_VERTEX); try {
-			GpuBuffer instVb = dev.createBuffer(16, BUFFER_USAGE_VERTEX); try {
-			GpuBuffer ib16 = dev.createBuffer(28, BUFFER_USAGE_INDEX); try {
-			GpuBuffer ib32 = dev.createBuffer(24, BUFFER_USAGE_INDEX); try {
+		GPURenderPipeline quadPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("texturedFrag", GPUShaderStage.Pixel), depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, cullMode = GPUCullMode.Back, label = "quad")); try {
+		GPURenderPipeline flatPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GPUShaderStage.Vertex, flatVaryingMask = 2), ShaderModule.fromSoftware("flatDiscardFrag", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(blendEnabled = true)], depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, label = "flat")); try {
+		GPURenderPipeline hdrPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GPUShaderStage.Vertex, flatVaryingMask = 2), ShaderModule.fromSoftware("flatDiscardFrag", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(GPUFormat.RGBA16Float, blendEnabled = true, srcColorBlend = GPUBlendFactor.One, dstColorBlend = GPUBlendFactor.One, dstAlphaBlend = GPUBlendFactor.One)], vertexLayouts = layouts, vertexAttributes = attrs, label = "hdr")); try {
+		GPURenderPipeline stripPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("solidRed", GPUShaderStage.Pixel), topology = GPUTopology.TriangleStrip, label = "strip")); try {
+		GPURenderPipeline linePipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("solidRed", GPUShaderStage.Pixel), topology = GPUTopology.LineStrip, label = "line")); try {
+		GPURenderPipeline uintPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("uintEmit", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(GPUFormat.R32Uint)], label = "uint")); try {
+			GPUTexture colorTex = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+			GPUTexture depthTex = dev.createTexture(16, 16, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+			GPUTexture hdrTex = dev.createTexture(16, 16, GPUFormat.RGBA16Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+			GPUTexture stripTex = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+			GPUTexture uintTex = dev.createTexture(8, 8, GPUFormat.R32Uint, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+			GPUTexture r16Tex = dev.createTexture(4, 4, GPUFormat.R16Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+			GPUTexture s32Tex = dev.createTexture(4, 4, GPUFormat.R32Sint, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+			GPUTexture checker = dev.createTexture(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
+			GPUSampler samp = dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest)); try {
+			GPUBuffer texUp = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {
+			GPUBuffer vb = dev.createBuffer(12 * 36, BUFFER_USAGE_VERTEX); try {
+			GPUBuffer instVb = dev.createBuffer(16, BUFFER_USAGE_VERTEX); try {
+			GPUBuffer ib16 = dev.createBuffer(28, BUFFER_USAGE_INDEX); try {
+			GPUBuffer ib32 = dev.createBuffer(24, BUFFER_USAGE_INDEX); try {
 				MemoryRange<u8> tpx = MemoryRange.allocate<u8>(16);
 				tpx[0] = 255; tpx[1] = 255; tpx[2] = 255; tpx[3] = 255; tpx[4] = 255; tpx[7] = 255;
 				tpx[9] = 255; tpx[11] = 255; tpx[14] = 255; tpx[15] = 255;
@@ -244,12 +244,12 @@ void main() {
 				Bytes.writeU32LE(idx32, 12, 7); Bytes.writeU32LE(idx32, 16, 8); Bytes.writeU32LE(idx32, 20, 9);
 				ib32.writeBytes(0, idx32);
 
-				GpuCommandEncoder enc = dev.createCommandEncoder("raster");
+				GPUCommandEncoder enc = dev.createCommandEncoder("raster");
 				enc.copyBufferToTexture(BufferRows(texUp.id, 0, 8), TextureRegion(checker.id, 0, 0, 2, 2));
 				enc.beginRenderPass(ColorAttachmentDesc(colorTex.id), DepthStencilAttachmentDesc(depthTex.id));
 				enc.setRenderPipeline(quadPipe.id); enc.setVertexBuffer(0, vb.id, 0); enc.setVertexBuffer(1, instVb.id, 0);
 				enc.bindTexture(0, checker.id); enc.bindSampler(0, samp.id);
-				enc.setIndexBuffer(ib16.id, GpuIndexFormat.U16); enc.drawIndexed(6);
+				enc.setIndexBuffer(ib16.id, GPUIndexFormat.U16); enc.drawIndexed(6);
 				enc.setIndexBuffer(ib32.id); enc.drawIndexed(3, 1, 3);
 				enc.setRenderPipeline(flatPipe.id); enc.setScissor(Rect(0.0, 0.0, 16.0, 12.0)); enc.drawIndexed(3, 1, 0, 4);
 				enc.endRenderPass();
@@ -259,7 +259,7 @@ void main() {
 				// Hazard + primitive restart strip + line strip!
 				enc.beginRenderPass(ColorAttachmentDesc(stripTex.id));
 				enc.setRenderPipeline(stripPipe.id); enc.draw(3, 1, 0); // NaN, 1e30, w=-0.5 -> must safely drop!
-				enc.setIndexBuffer(ib16.id, GpuIndexFormat.U16, 12); enc.drawIndexed(7);
+				enc.setIndexBuffer(ib16.id, GPUIndexFormat.U16, 12); enc.drawIndexed(7);
 				enc.setRenderPipeline(linePipe.id); enc.draw(3, 1, 0); // NaN/Inf/w<=0 line -> must safely drop!
 				enc.endRenderPass();
 				// Exact R32Uint + R16Unorm + R32Sint clear/draw!
@@ -292,7 +292,7 @@ void main() {
 		} finally { uintPipe.close(); } } finally { linePipe.close(); } } finally { stripPipe.close(); } } finally { hdrPipe.close(); } } finally { flatPipe.close(); } } finally { quadPipe.close(); }
 
 		// 3. SoftwareSwapchain acquire -> invalid present rollback -> failed resize rollback -> submitAndPresent -> resize!
-		IGpuSwapchain sc = dev.createSwapchain(SwapchainDesc(16, 16));
+		IGPUSwapchain sc = dev.createSwapchain(SwapchainDesc(16, 16));
 		try {
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool scOk = false;
@@ -301,7 +301,7 @@ void main() {
 				try { sc.present(f1, 0, 2000000); } catch (InvalidArgumentError e) { badFenceKept = isAcquired(sc, f1); }
 				bool badTimeKept = false;
 				try { sc.present(f1, 1, -5); } catch (InvalidArgumentError e) { badTimeKept = isAcquired(sc, f1); }
-				GpuCommandEncoder sEnc = dev.createCommandEncoder("sc-frame");
+				GPUCommandEncoder sEnc = dev.createCommandEncoder("sc-frame");
 				sEnc.beginRenderPass(ColorAttachmentDesc(f1.textureId, clearColor = f32x4(0.25, 0.5, 0.75, 1.0)));
 				sEnc.endRenderPass();
 				i64 tk = dev.queue.submitAndPresent(sEnc.finish(), sc, f1, 5000000);
@@ -324,7 +324,7 @@ void main() {
     @live_metal
     def test_live_metal_vs_software_pixel_parity_and_cametallayer_swapchain(self):
         """Renders the identical depth-tested, indexed, textured, flat-varying, scissored,
-        alpha-blended scene on BOTH live Apple Silicon `MetalGpuBackend` and `SoftwareGpuBackend`
+        alpha-blended scene on BOTH live Apple Silicon `MetalBackend` and `SoftwareBackend`
         (`<= 1 LSB` RGBA8 + D32Float parity), AND verifies live `CAMetalLayer` single-CB
         `submitAndPresent`, `nativeSurfaceHandle` adoption, HDR/DisplayP3 config, rollback, and close."""
         msl_lit = json.dumps(
@@ -341,11 +341,11 @@ import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.MetalBackend;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
@@ -353,7 +353,7 @@ import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.Rect;
 
-bool isAcquired(IGpuSwapchain chain, SwapchainFrame frame) {{
+bool isAcquired(IGPUSwapchain chain, SwapchainFrame frame) {{
 	try {{
 		chain.requireAcquired(frame);
 		return true;
@@ -369,20 +369,20 @@ void writeV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32
 	Bytes.writeF32LE(dst, o + 24, a); Bytes.writeF32LE(dst, o + 28, u); Bytes.writeF32LE(dst, o + 32, v);
 }}
 
-(MemoryRange<u8>, MemoryRange<u8>) renderParityScene(GpuDevice dev, ShaderModule vMod, ShaderModule texFMod, ShaderModule flatFMod, ShaderModule solidFMod) {{
+(MemoryRange<u8>, MemoryRange<u8>) renderParityScene(GPUDevice dev, ShaderModule vMod, ShaderModule texFMod, ShaderModule flatFMod, ShaderModule solidFMod) {{
 	Vector<VertexBufferLayoutDesc> layouts = [VertexBufferLayoutDesc(0, 36)];
 	Vector<VertexAttributeDesc> attrs = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float3), VertexAttributeDesc(1, 0, 12, VertexFormat.Float4), VertexAttributeDesc(2, 0, 28, VertexFormat.Float2)];
-	GpuRenderPipeline texPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, texFMod, depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, cullMode = GpuCullMode.Back, label = "tex")); try {{
-	GpuRenderPipeline flatPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, flatFMod, depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, cullMode = GpuCullMode.Back, label = "flat")); try {{
-	GpuRenderPipeline blendPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, solidFMod, colorTargets = [ColorTargetState(blendEnabled = true)], depthStencil = DepthStencilState(GpuFormat.D32Float, GpuCompareOp.LessEqual), vertexLayouts = layouts, vertexAttributes = attrs, label = "blend")); try {{
-		GpuTexture colorTex = dev.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture depthTex = dev.createTexture(32, 32, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture srcTex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {{
-		GpuSampler samp = dev.createSampler(SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest)); try {{
-		GpuBuffer texUp = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC); try {{
-		GpuBuffer vb = dev.createBuffer(11 * 36, BUFFER_USAGE_VERTEX); try {{
-		GpuBuffer ib16 = dev.createBuffer(12, BUFFER_USAGE_INDEX); try {{
-		GpuBuffer ib32 = dev.createBuffer(36, BUFFER_USAGE_INDEX); try {{
+	GPURenderPipeline texPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, texFMod, depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, cullMode = GPUCullMode.Back, label = "tex")); try {{
+	GPURenderPipeline flatPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, flatFMod, depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, cullMode = GPUCullMode.Back, label = "flat")); try {{
+	GPURenderPipeline blendPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, solidFMod, colorTargets = [ColorTargetState(blendEnabled = true)], depthStencil = DepthStencilState(GPUFormat.D32Float, GPUCompareOp.LessEqual), vertexLayouts = layouts, vertexAttributes = attrs, label = "blend")); try {{
+		GPUTexture colorTex = dev.createTexture(32, 32, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture depthTex = dev.createTexture(32, 32, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture srcTex = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {{
+		GPUSampler samp = dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest)); try {{
+		GPUBuffer texUp = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC); try {{
+		GPUBuffer vb = dev.createBuffer(11 * 36, BUFFER_USAGE_VERTEX); try {{
+		GPUBuffer ib16 = dev.createBuffer(12, BUFFER_USAGE_INDEX); try {{
+		GPUBuffer ib32 = dev.createBuffer(36, BUFFER_USAGE_INDEX); try {{
 			MemoryRange<u8> tData = MemoryRange.allocate<u8>(64);
 			for (i32 y = 0; y < 4; y += 1) {{
 				for (i32 x = 0; x < 4; x += 1) {{
@@ -414,11 +414,11 @@ void writeV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32
 			Bytes.writeU32LE(idx32, 24, 7); Bytes.writeU32LE(idx32, 28, 9); Bytes.writeU32LE(idx32, 32, 10);
 			ib32.writeBytes(0, idx32);
 
-			GpuCommandEncoder enc = dev.createCommandEncoder("parity");
+			GPUCommandEncoder enc = dev.createCommandEncoder("parity");
 			enc.copyBufferToTexture(BufferRows(texUp.id, 0, 16), TextureRegion(srcTex.id, 0, 0, 4, 4));
 			enc.beginRenderPass(ColorAttachmentDesc(colorTex.id, clearColor = f32x4(0.1, 0.2, 0.3, 1.0)), DepthStencilAttachmentDesc(depthTex.id));
 			enc.setViewport(Rect(0.0, 0.0, 32.0, 32.0), 0.0, 1.0); enc.setScissor(Rect(0.0, 0.0, 32.0, 32.0)); enc.setVertexBuffer(0, vb.id, 0);
-			enc.setRenderPipeline(texPipe.id); enc.bindTexture(0, srcTex.id); enc.bindSampler(0, samp.id); enc.setIndexBuffer(ib16.id, GpuIndexFormat.U16); enc.drawIndexed(6);
+			enc.setRenderPipeline(texPipe.id); enc.bindTexture(0, srcTex.id); enc.bindSampler(0, samp.id); enc.setIndexBuffer(ib16.id, GPUIndexFormat.U16); enc.drawIndexed(6);
 			enc.setRenderPipeline(flatPipe.id); enc.setIndexBuffer(ib32.id); enc.drawIndexed(3);
 			enc.setRenderPipeline(blendPipe.id); enc.setScissor(Rect(6.0, 6.0, 20.0, 20.0)); enc.drawIndexed(6, 1, 3);
 			enc.endRenderPass();
@@ -441,25 +441,25 @@ void main() {{
 	MemoryRange<u8> metalPixels = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> metalDepth = MemoryRange.allocate<u8>(1);
 	bool swapchainOk = false;
-	MetalGpuBackend metal = MetalGpuBackend.open();
-	GpuDevice metalDev = GpuDevice.create(metal);
-	IGpuSwapchain? postCloseSc = null;
+	MetalBackend metal = MetalBackend.open();
+	GPUDevice metalDev = GPUDevice.create(metal);
+	IGPUSwapchain? postCloseSc = null;
 	try {{
 		string msl = {msl_lit};
-		var (mp, md) = renderParityScene(metalDev, ShaderModule.fromMsl("sceneVert", GpuShaderStage.Vertex, msl), ShaderModule.fromMsl("texturedFrag", GpuShaderStage.Pixel, msl), ShaderModule.fromMsl("flatFrag", GpuShaderStage.Pixel, msl, 1, 1, 1, 2), ShaderModule.fromMsl("solidFrag", GpuShaderStage.Pixel, msl));
+		var (mp, md) = renderParityScene(metalDev, ShaderModule.fromMSL("sceneVert", GPUShaderStage.Vertex, msl), ShaderModule.fromMSL("texturedFrag", GPUShaderStage.Pixel, msl), ShaderModule.fromMSL("flatFrag", GPUShaderStage.Pixel, msl, 1, 1, 1, 2), ShaderModule.fromMSL("solidFrag", GPUShaderStage.Pixel, msl));
 		metalPixels = mp; metalDepth = md;
 
 		// Live CAMetalLayer: DisplayP3 + Immediate + single-CB submitAndPresent + rollback + nativeSurfaceHandle adoption!
-		IGpuSwapchain sc = metalDev.createSwapchain(SwapchainDesc(64, 48, presentMode = GpuPresentMode.Immediate, colorSpace = GpuColorSpace.DisplayP3, label = "live-sc"));
+		IGPUSwapchain sc = metalDev.createSwapchain(SwapchainDesc(64, 48, presentMode = GPUPresentMode.Immediate, colorSpace = GPUColorSpace.DisplayP3, label = "live-sc"));
 		try {{
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool frame1Ok = false;
 			if (f1 != null && f1.width == 64 && f1.height == 48 && !f1.textureId.isNone) {{
 				bool badFenceKept = false;
 				try {{ sc.present(f1, 0, 2000000); }} catch (InvalidArgumentError e) {{ badFenceKept = isAcquired(sc, f1); }}
-				GpuBuffer rb = metalDev.createBuffer(256, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
+				GPUBuffer rb = metalDev.createBuffer(256, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 				try {{
-					GpuCommandEncoder sEnc = metalDev.createCommandEncoder("sc-clear");
+					GPUCommandEncoder sEnc = metalDev.createCommandEncoder("sc-clear");
 					sEnc.beginRenderPass(ColorAttachmentDesc(f1.textureId, clearColor = f32x4(1.0, 0.0, 0.5, 1.0)));
 					sEnc.endRenderPass();
 					sEnc.copyTextureToBuffer(TextureRegion(f1.textureId, 0, 0, 4, 1), BufferRows(rb.id, 0, 256));
@@ -476,8 +476,8 @@ void main() {{
 			metalDev.queue.waitIdle();
 			bool resizeOk = badResizeKept && sc.width == 128 && sc.height == 96;
 			i64 curFence = metalDev.queue.completedFence;
-			GpuCommandEncoder reuseEnc = metalDev.createCommandEncoder("sc-loop");
-			GpuCommandBuffer reuseCmd = GpuCommandBuffer.empty("sc-loop");
+			GPUCommandEncoder reuseEnc = metalDev.createCommandEncoder("sc-loop");
+			GPUCommandBuffer reuseCmd = GPUCommandBuffer.empty("sc-loop");
 			for (i32 iter = 0; iter < 5; iter += 1) {{
 				metalDev.queue.waitIdle();
 				curFence = metalDev.queue.completedFence;
@@ -492,7 +492,7 @@ void main() {{
 				if (metal.executedCommandBuffers - beforeCbs != 1) {{ resizeOk = false; break; }}
 			}}
 			// HDR RGBA16Float + nativeSurfaceHandle adoption test!
-			IGpuSwapchain hdrSc = metalDev.createSwapchain(SwapchainDesc(32, 32, GpuFormat.RGBA16Float, bufferCount = 2, colorSpace = GpuColorSpace.ExtendedLinearFloat16, opaque = false, label = "hdr"));
+			IGPUSwapchain hdrSc = metalDev.createSwapchain(SwapchainDesc(32, 32, GPUFormat.RGBA16Float, bufferCount = 2, colorSpace = GPUColorSpace.ExtendedLinearFloat16, opaque = false, label = "hdr"));
 			bool adoptOk = false;
 			try {{
 				u64 rawHandle = 0;
@@ -501,11 +501,11 @@ void main() {{
 				// Verify HDR swapchain acquires & presents cleanly:
 				SwapchainFrame? hf = hdrSc.acquireNextDrawable(0, 1000000);
 				if (hf != null) {{
-					GpuCommandEncoder hEnc = metalDev.createCommandEncoder("hdr");
+					GPUCommandEncoder hEnc = metalDev.createCommandEncoder("hdr");
 					hEnc.beginRenderPass(ColorAttachmentDesc(hf.textureId, clearColor = f32x4(1.5, 0.5, 0.25, 1.0)));
 					hEnc.endRenderPass();
 					metalDev.queue.submitAndPresent(hEnc.finish(), hdrSc, hf, 2000000);
-					adoptOk = hdrSc.colorSpace == GpuColorSpace.ExtendedLinearFloat16 && hdrSc.format == GpuFormat.RGBA16Float;
+					adoptOk = hdrSc.colorSpace == GPUColorSpace.ExtendedLinearFloat16 && hdrSc.format == GPUFormat.RGBA16Float;
 				}}
 			}} finally {{ hdrSc.close(); }}
 			postCloseSc = metalDev.createSwapchain(SwapchainDesc(16, 16));
@@ -513,7 +513,7 @@ void main() {{
 		}} finally {{ sc.close(); }}
 	}} finally {{ metalDev.close(); }}
 
-	// Verify MetalSwapchain refuses operations after parent MetalGpuBackend/GpuDevice closes!
+	// Verify MetalSwapchain refuses operations after parent MetalBackend/GPUDevice closes!
 	bool closedDevRejected = false;
 	if (postCloseSc != null) {{
 		try {{
@@ -522,7 +522,7 @@ void main() {{
 		}} finally {{ postCloseSc.close(); }}
 	}}
 
-	SoftwareGpuBackend sw = SoftwareGpuBackend();
+	SoftwareBackend sw = SoftwareBackend();
 	sw.registerVertexShader("sceneVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {{
 		f32x4 pos = inp.attribute(0); f32x4 col = inp.attribute(1); f32x4 uv = inp.attribute(2);
 		out.position = f32x4(pos.x, pos.y, pos.z, 1.0); out.setVarying(0, col); out.setVarying(1, col); out.setVarying(2, uv);
@@ -533,9 +533,9 @@ void main() {{
 	MemoryRange<u8> softPixels = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> softDepth = MemoryRange.allocate<u8>(1);
 	bool softDrawsOk = false;
-	GpuDevice softDev = GpuDevice.create(sw, GpuLimits());
+	GPUDevice softDev = GPUDevice.create(sw, GPULimits());
 	try {{
-		var (sp, sd) = renderParityScene(softDev, ShaderModule.fromSoftware("sceneVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("texturedFrag", GpuShaderStage.Pixel), ShaderModule.fromSoftware("flatFrag", GpuShaderStage.Pixel, flatVaryingMask = 2), ShaderModule.fromSoftware("solidFrag", GpuShaderStage.Pixel));
+		var (sp, sd) = renderParityScene(softDev, ShaderModule.fromSoftware("sceneVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("texturedFrag", GPUShaderStage.Pixel), ShaderModule.fromSoftware("flatFrag", GPUShaderStage.Pixel, flatVaryingMask = 2), ShaderModule.fromSoftware("solidFrag", GPUShaderStage.Pixel));
 		softPixels = sp; softDepth = sd; softDrawsOk = softDev.executed.draws == 3;
 	}} finally {{ softDev.close(); }}
 
@@ -562,7 +562,7 @@ void main() {{
 
     @live_metal
     def test_live_metal_vs_software_round1_feature_parity_and_guards(self):
-        """Proves LIVE Apple Silicon Metal vs SoftwareGpuBackend parity across EVERY Round-1 fix:
+        """Proves LIVE Apple Silicon Metal vs SoftwareBackend parity across EVERY Round-1 fix:
         VB0+UBO0 slot isolation + dynamic offset + push constants + ShaderSpecConstant + packed
         vertex formats + MRT + colorWriteMask + sRGB target + D24PlusStencil8/D32FloatStencil8
         stencil mask/test + depth-only pass + reverse-Z viewport + Min/Max & ConstantColor blend +
@@ -605,11 +605,11 @@ import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.MetalBackend;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
@@ -617,7 +617,7 @@ import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.Rect;
 
-bool isAcquired(IGpuSwapchain chain, SwapchainFrame frame) {{
+bool isAcquired(IGPUSwapchain chain, SwapchainFrame frame) {{
 	try {{
 		chain.requireAcquired(frame);
 		return true;
@@ -632,43 +632,43 @@ void writePackedV(MemoryRange<u8> dst, i64 idx, u16 ux, u16 uy, u32 r10, u32 g10
 	Bytes.writeU32LE(dst, o + 4, (r10 & 1023) | ((g10 & 1023) << 10) | ((b10 & 1023) << 20) | ((a2 & 3) << 30));
 }}
 
-MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
+MemoryRange<u8> packTight(GPUTexture t, i32 mip = 0, i32 layer = 0) {{
 	MemoryRange<u8> raw = t.readMipBytes(mip, layer);
-	i32 w = GpuTexture.mipExtent(t.width, mip); i32 h = GpuTexture.mipExtent(t.height, mip);
+	i32 w = GPUTexture.mipExtent(t.width, mip); i32 h = GPUTexture.mipExtent(t.height, mip);
 	i64 rowB = i64(w) * bytesPerPixel(t.format); i64 pitch = t.mipRowPitch(mip);
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(rowB * i64(h));
 	for (i32 y = 0; y < h; y += 1) {{ out.copyRange(i64(y) * rowB, raw, i64(y) * pitch, rowB); }}
 	return out;
 }}
 
-(MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, bool) runRound1Suite(GpuDevice dev, ShaderModule vMod, ShaderModule mrtF, ShaderModule passF) {{
+(MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>, bool) runRound1Suite(GPUDevice dev, ShaderModule vMod, ShaderModule mrtF, ShaderModule passF) {{
 	Vector<VertexBufferLayoutDesc> layouts = [VertexBufferLayoutDesc(0, 8)];
 	Vector<VertexAttributeDesc> attrs = [VertexAttributeDesc(0, 0, 0, VertexFormat.Ushort2Unorm), VertexAttributeDesc(1, 0, 4, VertexFormat.Unorm10_10_10_2)];
 	Vector<ShaderSpecConstant> specs = [ShaderSpecConstant.fromF32(0, 0.5, "kSpecGain")];
 	Vector<ColorTargetState> mrtTargets = [
-		ColorTargetState(GpuFormat.RGBA8UnormSrgb, writeMask = COLOR_WRITE_RED | COLOR_WRITE_GREEN | COLOR_WRITE_ALPHA),
+		ColorTargetState(GPUFormat.RGBA8UnormSRGB, writeMask = COLOR_WRITE_RED | COLOR_WRITE_GREEN | COLOR_WRITE_ALPHA),
 		ColorTargetState()
 	];
-	StencilFaceState stWrite = StencilFaceState(passOp = GpuStencilOp.Replace);
-	StencilFaceState stEq = StencilFaceState(GpuCompareOp.Equal);
-	GpuRenderPipeline mrtPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, mrtF, colorTargets = mrtTargets, depthStencil = DepthStencilState(GpuFormat.D24PlusStencil8, GpuCompareOp.Greater, depthWrite = true, stencilFront = stWrite), vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "mrt-srgb")); try {{
-	GpuRenderPipeline stencilTestPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, passF, depthStencil = DepthStencilState(GpuFormat.D24PlusStencil8, GpuCompareOp.Always, stencilFront = stEq, stencilWriteMask = 0x00), vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "st-test")); try {{
-	GpuRenderPipeline depthOnlyPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, colorTargets = [], depthStencil = DepthStencilState(GpuFormat.D32FloatStencil8, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "d-only")); try {{
-	GpuRenderPipeline minBlendPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, passF, colorTargets = [ColorTargetState(blendEnabled = true, srcColorBlend = GpuBlendFactor.Zero, dstColorBlend = GpuBlendFactor.Zero, colorBlendOp = GpuBlendOp.Min, dstAlphaBlend = GpuBlendFactor.Zero, alphaBlendOp = GpuBlendOp.Max)], vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "min-blend")); try {{
-	GpuRenderPipeline constBlendPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, passF, colorTargets = [ColorTargetState(blendEnabled = true, srcColorBlend = GpuBlendFactor.ConstantColor, dstColorBlend = GpuBlendFactor.Zero, dstAlphaBlend = GpuBlendFactor.Zero)], vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "const-blend")); try {{
-		GpuTexture srgbTex = dev.createTexture(16, 16, GpuFormat.RGBA8UnormSrgb, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture mrt1Tex = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture d24s8 = dev.createTexture(16, 16, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture d32s8 = dev.createTexture(16, 16, GpuFormat.D32FloatStencil8, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture stOut = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture blendTex = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture scisTex = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuTexture mipSrc = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_SAMPLED, 3, 2); try {{
-		GpuTexture mipDst = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 1, 2); try {{
-		GpuBuffer vb = dev.createBuffer(6 * 8, BUFFER_USAGE_VERTEX); try {{
-		GpuBuffer ib = dev.createBuffer(16, BUFFER_USAGE_INDEX); try {{
-		GpuBuffer ubo = dev.createBuffer(512, BUFFER_USAGE_UNIFORM); try {{
-		GpuBuffer upTex = dev.createBuffer(8 * 8 * 4, BUFFER_USAGE_COPY_SRC); try {{
+	StencilFaceState stWrite = StencilFaceState(passOp = GPUStencilOp.Replace);
+	StencilFaceState stEq = StencilFaceState(GPUCompareOp.Equal);
+	GPURenderPipeline mrtPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, mrtF, colorTargets = mrtTargets, depthStencil = DepthStencilState(GPUFormat.D24PlusStencil8, GPUCompareOp.Greater, depthWrite = true, stencilFront = stWrite), vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "mrt-srgb")); try {{
+	GPURenderPipeline stencilTestPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, passF, depthStencil = DepthStencilState(GPUFormat.D24PlusStencil8, GPUCompareOp.Always, stencilFront = stEq, stencilWriteMask = 0x00), vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "st-test")); try {{
+	GPURenderPipeline depthOnlyPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, colorTargets = [], depthStencil = DepthStencilState(GPUFormat.D32FloatStencil8, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "d-only")); try {{
+	GPURenderPipeline minBlendPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, passF, colorTargets = [ColorTargetState(blendEnabled = true, srcColorBlend = GPUBlendFactor.Zero, dstColorBlend = GPUBlendFactor.Zero, colorBlendOp = GPUBlendOp.Min, dstAlphaBlend = GPUBlendFactor.Zero, alphaBlendOp = GPUBlendOp.Max)], vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "min-blend")); try {{
+	GPURenderPipeline constBlendPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, passF, colorTargets = [ColorTargetState(blendEnabled = true, srcColorBlend = GPUBlendFactor.ConstantColor, dstColorBlend = GPUBlendFactor.Zero, dstAlphaBlend = GPUBlendFactor.Zero)], vertexLayouts = layouts, vertexAttributes = attrs, specializationConstants = specs, label = "const-blend")); try {{
+		GPUTexture srgbTex = dev.createTexture(16, 16, GPUFormat.RGBA8UnormSRGB, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture mrt1Tex = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture d24s8 = dev.createTexture(16, 16, GPUFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture d32s8 = dev.createTexture(16, 16, GPUFormat.D32FloatStencil8, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture stOut = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture blendTex = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture scisTex = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUTexture mipSrc = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_SAMPLED, 3, 2); try {{
+		GPUTexture mipDst = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 1, 2); try {{
+		GPUBuffer vb = dev.createBuffer(6 * 8, BUFFER_USAGE_VERTEX); try {{
+		GPUBuffer ib = dev.createBuffer(16, BUFFER_USAGE_INDEX); try {{
+		GPUBuffer ubo = dev.createBuffer(512, BUFFER_USAGE_UNIFORM); try {{
+		GPUBuffer upTex = dev.createBuffer(8 * 8 * 4, BUFFER_USAGE_COPY_SRC); try {{
 			MemoryRange<u8> vD = MemoryRange.allocate<u8>(6 * 8);
 			// Tri 0..2 (left/center half): Ushort2Unorm + Unorm10_10_10_2 (1.0, 0.5, 1.0, 1.0)
 			writePackedV(vD, 0, 8192, 57344, 1023, 512, 1023, 3);
@@ -690,12 +690,12 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 			for (i64 p = 0; p < 64; p += 1) {{ upD[p * 4] = 80; upD[p * 4 + 1] = 160; upD[p * 4 + 2] = 240; upD[p * 4 + 3] = 255; }}
 			upTex.writeBytes(0, upD);
 
-			GpuCommandEncoder enc = dev.createCommandEncoder("r1");
+			GPUCommandEncoder enc = dev.createCommandEncoder("r1");
 			// Pass 1: MRT (sRGB + RGA writeMask + RGBA8) + D24PlusStencil8 + Reverse-Z (1..0, Greater) + Stencil Replace 0x5A + VB0/UBO0@256/Push1/Spec0!
 			RenderPassDesc mrtPass = RenderPassDesc([
 				ColorAttachmentDesc(srgbTex.id, clearColor = f32x4(0.0, 0.0, 0.5, 1.0)),
 				ColorAttachmentDesc(mrt1Tex.id)
-			], DepthStencilAttachmentDesc(d24s8.id, clearDepth = 0.0, stencilLoadOp = GpuLoadOp.Clear, stencilStoreOp = GpuStoreOp.Store));
+			], DepthStencilAttachmentDesc(d24s8.id, clearDepth = 0.0, stencilLoadOp = GPULoadOp.Clear, stencilStoreOp = GPUStoreOp.Store));
 			enc.beginRenderPassWithDesc(mrtPass);
 			enc.setViewport(Rect(0.0, 0.0, 16.0, 16.0), 1.0, 0.0); // Reverse-Z!
 			enc.setRenderPipeline(mrtPipe.id);
@@ -707,7 +707,7 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 			enc.endRenderPass();
 
 			// Pass 2: Stencil Equal 0x5A test on D24PlusStencil8 (must paint ONLY where Pass 1 wrote 0x5A!)
-			RenderPassDesc stPass = RenderPassDesc([ColorAttachmentDesc(stOut.id)], DepthStencilAttachmentDesc(d24s8.id, GpuLoadOp.Load, clearDepth = 0.0, stencilLoadOp = GpuLoadOp.Load, stencilStoreOp = GpuStoreOp.Store));
+			RenderPassDesc stPass = RenderPassDesc([ColorAttachmentDesc(stOut.id)], DepthStencilAttachmentDesc(d24s8.id, GPULoadOp.Load, clearDepth = 0.0, stencilLoadOp = GPULoadOp.Load, stencilStoreOp = GPUStoreOp.Store));
 			enc.beginRenderPassWithDesc(stPass);
 			enc.setRenderPipeline(stencilTestPipe.id);
 			enc.setStencilReference(0x5A, 0x5A);
@@ -716,7 +716,7 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 			enc.endRenderPass();
 
 			// Pass 3: Depth-only pass on D32FloatStencil8 (empty color attachments, pixelShader == null)!
-			RenderPassDesc dOnlyPass = RenderPassDesc([], DepthStencilAttachmentDesc(d32s8.id, stencilLoadOp = GpuLoadOp.Clear, stencilStoreOp = GpuStoreOp.Store));
+			RenderPassDesc dOnlyPass = RenderPassDesc([], DepthStencilAttachmentDesc(d32s8.id, stencilLoadOp = GPULoadOp.Clear, stencilStoreOp = GPUStoreOp.Store));
 			enc.beginRenderPassWithDesc(dOnlyPass);
 			enc.setRenderPipeline(depthOnlyPipe.id);
 			enc.setVertexBuffer(0, vb.id, 0); enc.bindBuffer(0, ubo.id, 0); enc.setPushConstants(1, SHADER_STAGE_VERTEX, pushD);
@@ -748,7 +748,7 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 			enc.generateMipmaps(mipSrc.id);
 			dev.queue.submit(enc.finish());
 
-			MemoryRange<u8> outSrgb = packTight(srgbTex);
+			MemoryRange<u8> outSRGB = packTight(srgbTex);
 			MemoryRange<u8> outMrt1 = packTight(mrt1Tex);
 			MemoryRange<u8> outSt = packTight(stOut);
 			MemoryRange<u8> outD32 = packTight(d32s8);
@@ -757,20 +757,20 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 
 			// Shared negative guards on BOTH backends!
 			bool guardsOk = true;
-			GpuCommandEncoder g1 = dev.createCommandEncoder("g1");
+			GPUCommandEncoder g1 = dev.createCommandEncoder("g1");
 			g1.beginRenderPass(ColorAttachmentDesc(d24s8.id)); g1.endRenderPass();
 			try {{ dev.queue.submit(g1.finish()); guardsOk = false; }} catch (InvalidArgumentError e) {{}}
-			GpuCommandEncoder g2 = dev.createCommandEncoder("g2");
-			g2.beginRenderPass(ColorAttachmentDesc(stOut.id, GpuLoadOp.Load)); g2.setRenderPipeline(constBlendPipe.id); g2.setVertexBuffer(0, vb.id, 0); g2.setIndexBuffer(ib.id, GpuIndexFormat.U16, 1); g2.drawIndexed(3); g2.endRenderPass();
+			GPUCommandEncoder g2 = dev.createCommandEncoder("g2");
+			g2.beginRenderPass(ColorAttachmentDesc(stOut.id, GPULoadOp.Load)); g2.setRenderPipeline(constBlendPipe.id); g2.setVertexBuffer(0, vb.id, 0); g2.setIndexBuffer(ib.id, GPUIndexFormat.U16, 1); g2.drawIndexed(3); g2.endRenderPass();
 			try {{ dev.queue.submit(g2.finish()); guardsOk = false; }} catch (InvalidArgumentError e) {{}}
-			GpuCommandEncoder g3 = dev.createCommandEncoder("g3");
-			g3.beginRenderPass(ColorAttachmentDesc(mrt1Tex.id, GpuLoadOp.Load)); g3.setRenderPipeline(mrtPipe.id); g3.endRenderPass();
+			GPUCommandEncoder g3 = dev.createCommandEncoder("g3");
+			g3.beginRenderPass(ColorAttachmentDesc(mrt1Tex.id, GPULoadOp.Load)); g3.setRenderPipeline(mrtPipe.id); g3.endRenderPass();
 			try {{ dev.queue.submit(g3.finish()); guardsOk = false; }} catch (StateError e) {{}}
-			GpuCommandEncoder g4 = dev.createCommandEncoder("g4");
-			g4.beginRenderPass(ColorAttachmentDesc(stOut.id, GpuLoadOp.Load)); g4.bindTexture(99, mrt1Tex.id); g4.endRenderPass();
+			GPUCommandEncoder g4 = dev.createCommandEncoder("g4");
+			g4.beginRenderPass(ColorAttachmentDesc(stOut.id, GPULoadOp.Load)); g4.bindTexture(99, mrt1Tex.id); g4.endRenderPass();
 			try {{ dev.queue.submit(g4.finish()); guardsOk = false; }} catch (IndexError e) {{}}
-			GpuCommandEncoder g5 = dev.createCommandEncoder("g5");
-			g5.beginRenderPass(ColorAttachmentDesc(stOut.id, GpuLoadOp.Load)); g5.setScissor(Rect(500.0, 500.0, 10.0, 10.0)); g5.endRenderPass();
+			GPUCommandEncoder g5 = dev.createCommandEncoder("g5");
+			g5.beginRenderPass(ColorAttachmentDesc(stOut.id, GPULoadOp.Load)); g5.setScissor(Rect(500.0, 500.0, 10.0, 10.0)); g5.endRenderPass();
 			try {{ dev.queue.submit(g5.finish()); guardsOk = false; }} catch (InvalidArgumentError e) {{}}
 
 			MemoryRange<u8> mip2 = packTight(mipSrc, 2, 1);
@@ -781,7 +781,7 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 				if (scisPx[k] != 0 || scisPx[k + 1] != 0 || scisPx[k + 2] != 0) {{ scisZero = false; }}
 			}}
 			bool mipCopyOk = mip2[0] == 80 && mip2[1] == 160 && mip2[2] == 240 && copied[0] == 80 && copied[1] == 160 && copied[2] == 240;
-			return (outSrgb, outMrt1, outSt, outD32, outBlend, outD24, guardsOk && scisZero && mipCopyOk);
+			return (outSRGB, outMrt1, outSt, outD32, outBlend, outD24, guardsOk && scisZero && mipCopyOk);
 		}} finally {{ upTex.close(); }} }} finally {{ ubo.close(); }} }} finally {{ ib.close(); }} }} finally {{ vb.close(); }} }} finally {{ mipDst.close(); }} }} finally {{ mipSrc.close(); }} }} finally {{ scisTex.close(); }} }} finally {{ blendTex.close(); }} }} finally {{ stOut.close(); }} }} finally {{ d32s8.close(); }} }} finally {{ d24s8.close(); }} }} finally {{ mrt1Tex.close(); }} }} finally {{ srgbTex.close(); }}
 	}} finally {{ constBlendPipe.close(); }} }} finally {{ minBlendPipe.close(); }} }} finally {{ depthOnlyPipe.close(); }} }} finally {{ stencilTestPipe.close(); }} }} finally {{ mrtPipe.close(); }}
 }}
@@ -797,8 +797,8 @@ bool buffersMatch(MemoryRange<u8> a, MemoryRange<u8> b, i32 tol) {{
 }}
 
 /// Whether the device refuses to draw into `texture`, because it's closed.
-bool isClosed(GpuDevice dev, Handle<GpuTexture> texture) {{
-	GpuCommandEncoder enc = dev.createCommandEncoder();
+bool isClosed(GPUDevice dev, Handle<GPUTexture> texture) {{
+	GPUCommandEncoder enc = dev.createCommandEncoder();
 	enc.beginRenderPass(ColorAttachmentDesc(texture));
 	enc.endRenderPass();
 	try {{
@@ -809,17 +809,17 @@ bool isClosed(GpuDevice dev, Handle<GpuTexture> texture) {{
 	}}
 }}
 
-bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
+bool checkRound3Guards(GPUDevice dev, IGPUBackend backend) {{
 	bool s1Mismatch = false; bool s1Closed = false; bool s2D3 = false; bool s2D1 = false; bool s3Mip1 = false;
-	GpuBuffer srcB = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {{
-	GpuBuffer dstB = dev.createBuffer(16, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {{
-	IGpuSwapchain scB = dev.createSwapchain(SwapchainDesc(16, 16)); try {{
+	GPUBuffer srcB = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {{
+	GPUBuffer dstB = dev.createBuffer(16, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {{
+	IGPUSwapchain scB = dev.createSwapchain(SwapchainDesc(16, 16)); try {{
 		MemoryRange<u8> pat = MemoryRange.allocate<u8>(16); pat.fill(0xAB); srcB.writeBytes(0, pat);
-		GpuCommandEncoder cEnc = dev.createCommandEncoder("r3-s1");
+		GPUCommandEncoder cEnc = dev.createCommandEncoder("r3-s1");
 		cEnc.copyBufferToBuffer(srcB.id, 0, dstB.id, 0, 16);
-		GpuCommandBuffer mutCmd = cEnc.finish();
+		GPUCommandBuffer mutCmd = cEnc.finish();
 		SwapchainFrame? heldA = null;
-		IGpuSwapchain scA = dev.createSwapchain(SwapchainDesc(16, 16));
+		IGPUSwapchain scA = dev.createSwapchain(SwapchainDesc(16, 16));
 		try {{
 			SwapchainFrame? fa = scA.acquireNextDrawable(0, 1000);
 			if (fa != null) {{
@@ -839,12 +839,12 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 		}}
 	}} finally {{ scB.close(); }} }} finally {{ dstB.close(); }} }} finally {{ srcB.close(); }}
 
-	GpuTexture ms4 = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {{
-	GpuTexture d3 = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, depthOrArrayLayers = 2)); try {{
-	GpuTexture mip1Tex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC); try {{
-		GpuCommandEncoder e = dev.createCommandEncoder("r3-s2-s3");
-		try {{ e.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(ms4.id, storeOp = GpuStoreOp.DontCare, resolveTargetId = d3.id)])); e.endRenderPass(); dev.queue.submit(e.finish()); }} catch (InvalidArgumentError err) {{ s2D3 = true; }}
-		try {{ dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D1)).close(); }} catch (InvalidArgumentError err) {{ s2D1 = true; }}
+	GPUTexture ms4 = dev.createTextureWithDesc(GPUTextureDesc(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {{
+	GPUTexture d3 = dev.createTextureWithDesc(GPUTextureDesc(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GPUTextureDimension.D3, depthOrArrayLayers = 2)); try {{
+	GPUTexture mip1Tex = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC); try {{
+		GPUCommandEncoder e = dev.createCommandEncoder("r3-s2-s3");
+		try {{ e.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(ms4.id, storeOp = GPUStoreOp.DontCare, resolveTargetId = d3.id)])); e.endRenderPass(); dev.queue.submit(e.finish()); }} catch (InvalidArgumentError err) {{ s2D3 = true; }}
+		try {{ dev.createTextureWithDesc(GPUTextureDesc(4, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GPUTextureDimension.D1)).close(); }} catch (InvalidArgumentError err) {{ s2D1 = true; }}
 		i64 cp0 = backend.executed.copies;
 		e.reset(); e.generateMipmaps(mip1Tex.id); dev.queue.submit(e.finish());
 		s3Mip1 = backend.executed.copies == cp0 + 1;
@@ -854,23 +854,23 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 
 void main() {{
 	string msl = {msl_lit};
-	MemoryRange<u8> mSrgb = MemoryRange.allocate<u8>(1); MemoryRange<u8> mMrt1 = MemoryRange.allocate<u8>(1);
+	MemoryRange<u8> mSRGB = MemoryRange.allocate<u8>(1); MemoryRange<u8> mMrt1 = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> mSt = MemoryRange.allocate<u8>(1); MemoryRange<u8> mD32 = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> mBlend = MemoryRange.allocate<u8>(1); MemoryRange<u8> mD24 = MemoryRange.allocate<u8>(1);
 	bool mExtra = false; bool computeSampOk = false; bool adoptHandleOk = false; bool mR3Ok = false; bool sR3Ok = false;
-	MetalGpuBackend metal = MetalGpuBackend.open();
-	GpuDevice mDev = GpuDevice.create(metal);
+	MetalBackend metal = MetalBackend.open();
+	GPUDevice mDev = GPUDevice.create(metal);
 	try {{
-		var (a, b, c, d, e, f, ok) = runRound1Suite(mDev, ShaderModule.fromMsl("isoVert", GpuShaderStage.Vertex, msl), ShaderModule.fromMsl("mrtFrag", GpuShaderStage.Pixel, msl), ShaderModule.fromMsl("passthroughFrag", GpuShaderStage.Pixel, msl));
-		mSrgb = a; mMrt1 = b; mSt = c; mD32 = d; mBlend = e; mD24 = f; mExtra = ok;
+		var (a, b, c, d, e, f, ok) = runRound1Suite(mDev, ShaderModule.fromMSL("isoVert", GPUShaderStage.Vertex, msl), ShaderModule.fromMSL("mrtFrag", GPUShaderStage.Pixel, msl), ShaderModule.fromMSL("passthroughFrag", GPUShaderStage.Pixel, msl));
+		mSRGB = a; mMrt1 = b; mSt = c; mD32 = d; mBlend = e; mD24 = f; mExtra = ok;
 		mR3Ok = checkRound3Guards(mDev, metal);
 
 		// Live Metal compute pass bindSampler test!
-		GpuComputePipeline csPipe = mDev.createComputePipeline(ShaderModule.fromMsl("sampleCompute", GpuShaderStage.Compute, msl, 1, 1, 1)); try {{
-		GpuTexture cTex = mDev.createTexture(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED); try {{
-		GpuSampler cSamp = mDev.createSampler(SamplerDesc(mipFilter = GpuFilterMode.Nearest)); try {{
-		GpuBuffer cOut = mDev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ); try {{
-			GpuCommandEncoder cEnc = mDev.createCommandEncoder("cs-samp");
+		GPUComputePipeline csPipe = mDev.createComputePipeline(ShaderModule.fromMSL("sampleCompute", GPUShaderStage.Compute, msl, 1, 1, 1)); try {{
+		GPUTexture cTex = mDev.createTexture(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED); try {{
+		GPUSampler cSamp = mDev.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest)); try {{
+		GPUBuffer cOut = mDev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ); try {{
+			GPUCommandEncoder cEnc = mDev.createCommandEncoder("cs-samp");
 			cEnc.beginRenderPass(ColorAttachmentDesc(cTex.id, clearColor = f32x4(0.25, 0.5, 0.75, 1.0))); cEnc.endRenderPass();
 			cEnc.beginComputePass(); cEnc.setComputePipeline(csPipe.id);
 			cEnc.bindTexture(0, cTex.id); cEnc.bindSampler(0, cSamp.id); cEnc.bindBuffer(0, cOut.id, 0);
@@ -891,7 +891,7 @@ void main() {{
 				SwapchainFrame? af = s2.acquireNextDrawable(0, 1000000);
 				bool afOk = false;
 				if (af != null && af.width == 48 && af.height == 32) {{
-					GpuCommandEncoder aEnc = mDev.createCommandEncoder("adopted");
+					GPUCommandEncoder aEnc = mDev.createCommandEncoder("adopted");
 					aEnc.beginRenderPass(ColorAttachmentDesc(af.textureId, clearColor = f32x4(0.2, 0.4, 0.6, 1.0)));
 					aEnc.endRenderPass();
 					mDev.queue.submitAndPresent(aEnc.finish(), s2, af, 2000000);
@@ -902,7 +902,7 @@ void main() {{
 		}} finally {{ s1.close(); }}
 	}} finally {{ mDev.close(); }}
 
-	SoftwareGpuBackend sw = SoftwareGpuBackend();
+	SoftwareBackend sw = SoftwareBackend();
 	sw.registerVertexShader("isoVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {{
 		f32x4 pos = inp.attribute(0); f32x4 pcol = inp.attribute(1);
 		f32x4 tint = inp.readBufferF32x4(0, 0); f32x4 addC = inp.readBufferF32x4(1, 0);
@@ -916,21 +916,21 @@ void main() {{
 		inp.emitAt(1, f32x4(0.25, 0.5, 0.75, 1.0));
 	}});
 	sw.registerPixelShader("passthroughFrag", (SoftwareFragmentInput inp) => {{ inp.emit(inp.varying(0)); }});
-	MemoryRange<u8> sSrgb = MemoryRange.allocate<u8>(1); MemoryRange<u8> sMrt1 = MemoryRange.allocate<u8>(1);
+	MemoryRange<u8> sSRGB = MemoryRange.allocate<u8>(1); MemoryRange<u8> sMrt1 = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> sSt = MemoryRange.allocate<u8>(1); MemoryRange<u8> sD32 = MemoryRange.allocate<u8>(1);
 	MemoryRange<u8> sBlend = MemoryRange.allocate<u8>(1); MemoryRange<u8> sD24 = MemoryRange.allocate<u8>(1);
 	bool sExtra = false;
-	GpuDevice sDev = GpuDevice.create(sw, GpuLimits());
+	GPUDevice sDev = GPUDevice.create(sw, GPULimits());
 	try {{
-		var (a, b, c, d, e, f, ok) = runRound1Suite(sDev, ShaderModule.fromSoftware("isoVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("mrtFrag", GpuShaderStage.Pixel), ShaderModule.fromSoftware("passthroughFrag", GpuShaderStage.Pixel));
-		sSrgb = a; sMrt1 = b; sSt = c; sD32 = d; sBlend = e; sD24 = f; sExtra = ok;
+		var (a, b, c, d, e, f, ok) = runRound1Suite(sDev, ShaderModule.fromSoftware("isoVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("mrtFrag", GPUShaderStage.Pixel), ShaderModule.fromSoftware("passthroughFrag", GPUShaderStage.Pixel));
+		sSRGB = a; sMrt1 = b; sSt = c; sD32 = d; sBlend = e; sD24 = f; sExtra = ok;
 		sR3Ok = checkRound3Guards(sDev, sw);
 	}} finally {{ sDev.close(); }}
 
 	// Verify sRGB encoded pixel inside tri (6,10): R=linear(0.25)->sRGB~137, G=linear(0.375)->sRGB~164, B=preserved clear(0.5)->sRGB~188 (writeMask excluded B!)
 	i64 probe = (10 * 16 + 6) * 4;
-	bool srgbMaskOk = mSrgb[probe] >= 135 && mSrgb[probe] <= 139 && mSrgb[probe + 1] >= 162 && mSrgb[probe + 1] <= 166 && mSrgb[probe + 2] >= 186 && mSrgb[probe + 2] <= 190;
-	bool srgbParity = buffersMatch(mSrgb, sSrgb, 1);
+	bool srgbMaskOk = mSRGB[probe] >= 135 && mSRGB[probe] <= 139 && mSRGB[probe + 1] >= 162 && mSRGB[probe + 1] <= 166 && mSRGB[probe + 2] >= 186 && mSRGB[probe + 2] <= 190;
+	bool srgbParity = buffersMatch(mSRGB, sSRGB, 1);
 	bool mrt1Parity = buffersMatch(mMrt1, sMrt1, 1);
 	bool stParity = buffersMatch(mSt, sSt, 1);
 	bool blendParity = buffersMatch(mBlend, sBlend, 1);

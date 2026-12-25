@@ -1,11 +1,11 @@
 //! Main: the program `btrc-drive`, which looks at an app and acts on it, plays journeys, and compares pictures.
 
 import BtrcDrive.Client;
-import BtrcDrive.CujRunner;
+import BtrcDrive.CUJRunner;
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
-import Library.Core.Time.Timer;
+import Library.Core.Time.Stopwatch;
 import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
 import Library.Net.RPCReader;
@@ -14,7 +14,7 @@ import Library.System.Env;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.Process;
-import Library.System.SignalTable;
+import Library.System.Signal;
 import Library.System.StdioStream;
 import Library.System.Terminal;
 import Library.Testing.UI.DriverTools;
@@ -55,25 +55,25 @@ void registerAll(CommandLine line) {
 		Command("redo", description = "Makes the app's step again that was undone last"),
 		Command("screenshot", description = "Takes a picture of the app", parameters = [word("path", "Where to write it as PNG", false)]),
 		Command("click", description = "Clicks the place x y, or a node", parameters = [
-			CommandParameter("x", ParameterKind.Number, false, positional = true), CommandParameter("y", ParameterKind.Number, false, positional = true), handle, tag
+			CommandParameter("x", ParameterKind.Number, false, positional = true), CommandParameter("y", ParameterKind.Number, false, positional = true), handle, tag,
 		]),
 		Command("drag", description = "Drags from one place to another", parameters = [number("x0"), number("y0"), number("x1"), number("y1"), CommandParameter("steps", ParameterKind.Integer, description = "How many moves it makes", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS), positional = true)]),
 		Command("text", description = "Types a text into the field that is named, or that has the focus", parameters = [word("text"), handle, tag]),
 		Command("key", description = "Presses keys such as Primary+Z or Tab", parameters = [word("chord")]),
 		Command("resize", description = "Resizes the window's content", parameters = [number("width"), number("height")]),
 		Command("scroll", description = "Scrolls the view that is named, or the only one", parameters = [
-			number("deltaY"), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag
+			number("deltaY"), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag,
 		]),
 		Command("set-theme", description = "Switches the appearance", parameters = [word("mode", "light, dark or high_contrast")]),
 		Command("set-scale", description = "Sets how many pixels of the display a logical pixel has", parameters = [number("scale")]),
 		Command("set-slider", description = "Moves a slider to a value", parameters = [
-			number("value"), CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag
+			number("value"), CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag,
 		]),
 		Command("toggle-switch", description = "Toggles a switch, or sets it", parameters = [CommandParameter("checked", ParameterKind.Flag, false, "What it should be"), handle, tag]),
 		Command("telemetry", description = "Tells what the app uses, how frames were paced, and whether it stalled"),
 		Command("audit", description = "Looks for faults in the app's layout"),
 		Command("goals", description = "Compares the app's goals with what is measured"),
-		Command("quit", description = "Ends the app")
+		Command("quit", description = "Ends the app"),
 	];
 	for step in steps {
 		string op = step.name;
@@ -86,30 +86,30 @@ void registerAll(CommandLine line) {
 			}
 			asked["op"] = JSONValue.Text(op);
 			return withApp(options, (client) => {
-				var (answer, passed) = CujRunner.executeStep(client, asked);
+				var (answer, passed) = CUJRunner.executeStep(client, asked);
 				return shown(answer, passed);
 			});
 		});
 	}
 	line.register(Command("events", description = "Does several inputs in their order", parameters = [word("spec", "JSON, or the path of a file with it")]), (args) => {
-		Vector<JSONValue> events = CujRunner.parseEventsSpec(args.text("spec"));
+		Vector<JSONValue> events = CUJRunner.parseEventsSpec(args.text("spec"));
 		return withApp(options, (client) => {
-			var (answer, passed) = CujRunner.executeStep(client, {"op": JSONValue.Text("events"), "events": JSONValue.Array(events)});
+			var (answer, passed) = CUJRunner.executeStep(client, {"op": JSONValue.Text("events"), "events": JSONValue.Array(events)});
 			return shown(answer, passed);
 		});
 	});
 	line.register(Command("cuj", description = "Plays a journey on the app", parameters = [word("script", "The path of its JSON file")]), (args) => {
-		CujScript script = CujRunner.readCujScript(args.text("script"));
+		CUJScript script = CUJRunner.readCUJScript(args.text("script"));
 		return withApp(options, (client) => {
-			var (answers, passed) = CujRunner.runCujScript(client, script);
+			var (answers, passed) = CUJRunner.runCUJScript(client, script);
 			return shown(answers, passed);
 		});
 	});
 	line.register(Command("run", description = "Starts an app without its window, plays a journey on it if there is one, and ends it", parameters = [
 		CommandParameter("cuj", required = false, description = "The path of a journey"), word("app", "The path of the app"),
-		CommandParameter("appArgs", ParameterKind.List, false, "The app's own arguments: put them after `--`", positional = true)
+		CommandParameter("appArgs", ParameterKind.List, false, "The app's own arguments: put them after `--`", positional = true),
 	]), (args) => {
-		CujScript? script = args.has("cuj") ? CujRunner.readCujScript(args.text("cuj")) : null;
+		CUJScript? script = args.has("cuj") ? CUJRunner.readCUJScript(args.text("cuj")) : null;
 		return runManagedApp(args.text("app"), args.has("appArgs") ? args.texts("appArgs") : Vector<string>(), script, options.has("sock") ? options.text("sock") : null, timeoutOf(options));
 	});
 	line.register(Command("mcp", description = "Connects an MCP client on standard input and output to the app"), (args) => withApp(options, (client) => {
@@ -127,18 +127,18 @@ void registerAll(CommandLine line) {
 		CommandParameter("maxChanged", ParameterKind.Integer, false, "Fails when more pixels differ"),
 		whole("tolerance", f"How much a channel may differ, 0 to {DIFF_MAX_CHANNEL_TOLERANCE}", 0),
 		CommandParameter("out", required = false, description = "Where to write a picture of the differences"),
-		word("before", "A PNG file"), word("after", "A PNG file")
+		word("before", "A PNG file"), word("after", "A PNG file"),
 	]), (args) => diff(args));
 	line.register(Command("crop2x", description = "Cuts out a part of a picture and doubles its size", parameters = [
 		word("input", "A PNG file"), CommandParameter("x", ParameterKind.Integer, positional = true), CommandParameter("y", ParameterKind.Integer, positional = true),
-		CommandParameter("w", ParameterKind.Integer, positional = true), CommandParameter("h", ParameterKind.Integer, positional = true), word("out", "Where to write the part")
+		CommandParameter("w", ParameterKind.Integer, positional = true), CommandParameter("h", ParameterKind.Integer, positional = true), word("out", "Where to write the part"),
 	]), (args) => {
-		var (width, height) = CujRunner.crop2xPngFile(args.text("input"), args.integer("x"), args.integer("y"), args.integer("w"), args.integer("h"), args.text("out"));
+		var (width, height) = CUJRunner.crop2xPNGFile(args.text("input"), args.integer("x"), args.integer("y"), args.integer("w"), args.integer("h"), args.text("out"));
 		return JSONValue.Object({"width": JSONValue.Int(width), "height": JSONValue.Int(height), "path": JSONValue.Text(args.text("out"))});
 	});
 	line.register(Command("filmstrip", description = "Puts pictures side by side with their labels", parameters = [
 		whole("cols", "How many in a row", FILMSTRIP_DEFAULT_COLS), whole("thumbW", "The width of each", FILMSTRIP_DEFAULT_THUMB_W), whole("thumbH", "The height of each", FILMSTRIP_DEFAULT_THUMB_H),
-		word("out", "Where to write the strip"), CommandParameter("frames", ParameterKind.List, description = "PNG files, each as `path` or `label=path`", positional = true)
+		word("out", "Where to write the strip"), CommandParameter("frames", ParameterKind.List, description = "PNG files, each as `path` or `label=path`", positional = true),
 	]), (args) => filmstrip(args));
 }
 
@@ -176,7 +176,7 @@ JSONValue shown(JSONValue answer, bool passed) {
 }
 
 JSONValue diff(CommandArguments args) {
-	Rect? roi = args.has("roi") ? CujRunner.parseRoiSpec(args.text("roi")) : null;
+	Rect? roi = args.has("roi") ? CUJRunner.parseROISpec(args.text("roi")) : null;
 	if (args.has("minChanged") && args.integer("minChanged") < 1) {
 		throw InvalidArgumentError("--min-changed must be at least 1: any two pictures differ in 0 pixels or more");
 	}
@@ -187,7 +187,7 @@ JSONValue diff(CommandArguments args) {
 	if (tolerance < 0 || tolerance > i64(DIFF_MAX_CHANNEL_TOLERANCE)) {
 		throw InvalidArgumentError(f"--tolerance must be in 0..{DIFF_MAX_CHANNEL_TOLERANCE}");
 	}
-	ImageDiffResult result = CujRunner.diffPngFiles(args.text("before"), args.text("after"), roi, i32(tolerance), args.has("out") ? args.text("out") : null);
+	ImageDiffResult result = CUJRunner.diffPNGFiles(args.text("before"), args.text("after"), roi, i32(tolerance), args.has("out") ? args.text("out") : null);
 	i64 changed = result.changedPixels;
 	bool tooFew = args.has("minChanged") && changed < args.integer("minChanged");
 	bool tooMany = args.has("maxChanged") && changed > args.integer("maxChanged");
@@ -202,11 +202,11 @@ JSONValue filmstrip(CommandArguments args) {
 	Vector<string> labels = [];
 	Vector<string> paths = [];
 	for frame in args.texts("frames") {
-		var (label, path) = CujRunner.parseFilmstripEntry(frame);
+		var (label, path) = CUJRunner.parseFilmstripEntry(frame);
 		labels.push(label);
 		paths.push(path);
 	}
-	var (width, height) = CujRunner.composeFilmstripFromFiles(args.text("out"), labels, paths, args.integer("cols"), args.integer("thumbW"), args.integer("thumbH"));
+	var (width, height) = CUJRunner.composeFilmstripFromFiles(args.text("out"), labels, paths, args.integer("cols"), args.integer("thumbW"), args.integer("thumbH"));
 	return JSONValue.Object({"width": JSONValue.Int(width), "height": JSONValue.Int(height), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(args.text("out"))});
 }
 
@@ -285,7 +285,7 @@ DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPat
 	throw StateError(f"timed out waiting {timeoutMs}ms for driver socket '{sockPath}'");
 }
 
-JSONValue runManagedApp(string appBin, Vector<string> appArgs, CujScript? script, string? flagSock, i32 timeoutMs) {
+JSONValue runManagedApp(string appBin, Vector<string> appArgs, CUJScript? script, string? flagSock, i32 timeoutMs) {
 	string? tempDir = null;
 	string sockPath = "";
 	if (flagSock != null && !flagSock.trim().isEmpty) {
@@ -315,7 +315,7 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CujScript? script
 			bool passed = true;
 			try {
 				if (script != null) {
-					var (answers, all) = CujRunner.runCujScript(client, script);
+					var (answers, all) = CUJRunner.runCUJScript(client, script);
 					result = answers;
 					passed = all;
 				} else {
@@ -359,7 +359,7 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CujScript? script
 i32 main(Vector<string> args) {
 	CommandLine line = CommandLine("btrc-drive", summary = "Looks at an app and acts on it, plays journeys, and compares pictures.\n\nExit codes: 0 when it is done, 1 when the app or a check said no, 2 when the command was wrong.", version = "0.1.0", options = [
 		CommandParameter("sock", required = false, description = "The path of the app's socket (or set BTRC_DRIVER_SOCK)", letter = "s"),
-		CommandParameter("timeout", ParameterKind.Integer, description = f"How many ms an answer may take, 1 to {CLIENT_MAX_TIMEOUT_MS}", fallback = JSONValue.Int(i64(CLIENT_DEFAULT_TIMEOUT_MS)), letter = "t")
+		CommandParameter("timeout", ParameterKind.Integer, description = f"How many ms an answer may take, 1 to {CLIENT_MAX_TIMEOUT_MS}", fallback = JSONValue.Int(i64(CLIENT_DEFAULT_TIMEOUT_MS)), letter = "t"),
 	]);
 	registerAll(line);
 	return line.run(args.length > 1 ? args.slice(1, args.length) : ["--help"]);

@@ -1,6 +1,6 @@
 //! Pipes to a child on POSIX systems.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.System.ProcessMux;
 import Library.System.RawPosix;

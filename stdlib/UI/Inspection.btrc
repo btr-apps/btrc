@@ -6,7 +6,7 @@ import Library.Core.Data.JSON;
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -32,7 +32,7 @@ public string spokenNameOf(ControlKind kind, string ariaLabel, string title) {
 }
 
 /// What one node shows and where, as a driver, an audit or a screen reader sees it.
-public class UiInspectNode {
+public class UIInspectNode {
 	public const Handle<View> handle;
 	public const Handle<View> parentHandle;
 	public const string tag;
@@ -59,7 +59,7 @@ public class UiInspectNode {
 	/// The option that a picker or a segmented control has chosen, or empty.
 	public const string choice;
 
-	public UiInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -128,51 +128,52 @@ public class UiInspectNode {
 	}
 }
 
-/// Synthetic in-process UI events delivered directly through `IUiDriverTarget` (zero global HID injection).
-public enum UiSyntheticEvent {
-/// Direct click activation on `target`.
-Click(Handle<View> target),
-/// Direct double-click activation on `target`.
-DoubleClick(Handle<View> target),
-/// Synthetic drag across `(startX, startY) -> (endX, endY)` with optional fine modifier and commit flag.
-Drag(Handle<View> target, f64 startX, f64 startY, f64 endX, f64 endY, bool optionFine, bool commit),
-/// Pointer button press at logical `(x, y)` with monotonic nanosecond timestamp.
-PointerDown(f64 x, f64 y, i64 timestampNanos),
-/// Pointer move at logical `(x, y)` with monotonic nanosecond timestamp.
-PointerMove(f64 x, f64 y, i64 timestampNanos),
-/// Pointer button release at logical `(x, y)` with monotonic nanosecond timestamp.
-PointerUp(f64 x, f64 y, i64 timestampNanos),
-/// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
-KeyPress(string chord),
-/// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.
-Scroll(Handle<View> target, f64 deltaX, f64 deltaY),
-/// Viewport resize to logical `(width, height)`.
-Resize(f64 width, f64 height),
-/// Text edit update targeting `target`.
-TextInput(Handle<View> target, string text),
-/// Slider value update targeting `target` with preview/commit flag.
-SetSlider(Handle<View> target, f64 value, bool commit),
-/// Toggle activation on switch `target`.
-ToggleSwitch(Handle<View> target),
-/// Move keyboard focus to `target` (or clear it when `target` is none).
-Focus(Handle<View> target),
-/// Blur keyboard focus from `target`.
-Blur(Handle<View> target),
-/// Switch appearance theme mode (`Light`, `Dark`, or `HighContrast`).
-SetTheme(ThemeMode mode),
-/// Update display backing scale factor.
-SetScale(f64 backingScale) }
+/// Synthetic in-process UI events delivered directly through `IUIDriverTarget` (zero global HID injection).
+public enum UISyntheticEvent {
+	/// Direct click activation on `target`.
+	Click(Handle<View> target),
+	/// Direct double-click activation on `target`.
+	DoubleClick(Handle<View> target),
+	/// Synthetic drag across `(startX, startY) -> (endX, endY)` with optional fine modifier and commit flag.
+	Drag(Handle<View> target, f64 startX, f64 startY, f64 endX, f64 endY, bool optionFine, bool commit),
+	/// Pointer button press at logical `(x, y)` with monotonic nanosecond timestamp.
+	PointerDown(f64 x, f64 y, i64 timestampNanos),
+	/// Pointer move at logical `(x, y)` with monotonic nanosecond timestamp.
+	PointerMove(f64 x, f64 y, i64 timestampNanos),
+	/// Pointer button release at logical `(x, y)` with monotonic nanosecond timestamp.
+	PointerUp(f64 x, f64 y, i64 timestampNanos),
+	/// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
+	KeyPress(string chord),
+	/// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.
+	Scroll(Handle<View> target, f64 deltaX, f64 deltaY),
+	/// Viewport resize to logical `(width, height)`.
+	Resize(f64 width, f64 height),
+	/// Text edit update targeting `target`.
+	TextInput(Handle<View> target, string text),
+	/// Slider value update targeting `target` with preview/commit flag.
+	SetSlider(Handle<View> target, f64 value, bool commit),
+	/// Toggle activation on switch `target`.
+	ToggleSwitch(Handle<View> target),
+	/// Move keyboard focus to `target` (or clear it when `target` is none).
+	Focus(Handle<View> target),
+	/// Blur keyboard focus from `target`.
+	Blur(Handle<View> target),
+	/// Switch appearance theme mode (`Light`, `Dark`, or `HighContrast`).
+	SetTheme(ThemeMode mode),
+	/// Update display backing scale factor.
+	SetScale(f64 backingScale),
+}
 
-/// Unified in-process driver target consumed by `Library.Testing.UI` (`UiDriver`, `UiMonkey`, `LayoutAudit`).
-public interface IUiDriverTarget {
+/// Unified in-process driver target consumed by `Library.Testing.UI` (`UIDriver`, `UIMonkey`, `LayoutAudit`).
+public interface IUIDriverTarget {
 	/// Returns snapshots of all visible nodes in Z-sorted topological layout order.
-	Vector<UiInspectNode> inspectTree();
+	Vector<UIInspectNode> inspectTree();
 
 	/// Returns the snapshot for `handle`, or `null` if invalid or destroyed.
-	UiInspectNode? inspectNode(Handle<View> handle);
+	UIInspectNode? inspectNode(Handle<View> handle);
 
 	/// Dispatches a synthetic event directly to the host without injecting OS HID events.
-	bool dispatchEvent(UiSyntheticEvent ev);
+	bool dispatchEvent(UISyntheticEvent ev);
 
 	/// The node that was pressed and hasn't been released, or none. A node that is removed, disabled or hidden isn't
 	/// pressed any more.

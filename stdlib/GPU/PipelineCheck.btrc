@@ -1,24 +1,24 @@
 //! PipelineCheck: the rules for a pipeline, once for every backend.
 //!
-//! `GpuDevice` runs `requirePipeline` before a backend sees the description, so a backend checks nothing of it. One that reads its compiled shaders
+//! `GPUDevice` runs `requirePipeline` before a backend sees the description, so a backend checks nothing of it. One that reads its compiled shaders
 //! runs `requireInterfaces` and `requireStages` with what it found there, before it calls the driver.
 
 import Library.GPU.Device;
 import Library.GPU.Features;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 
 /// The numbered values that a vertex shader can pass on, which every device has room for.
 const i32 MAX_STAGE_VARIABLES = 16;
 
 /// Checks `desc` against what WebGPU allows and what the device can do.
-void requirePipeline(RenderPipelineDesc desc, GpuLimits limits, GpuFeatures features) {
-	requireShader(desc.vertexShader, GpuShaderStage.Vertex, "vertexShader");
-	requireShader(desc.pixelShader, GpuShaderStage.Pixel, "pixelShader");
+void requirePipeline(RenderPipelineDesc desc, GPULimits limits, GPUFeatures features) {
+	requireShader(desc.vertexShader, GPUShaderStage.Vertex, "vertexShader");
+	requireShader(desc.pixelShader, GPUShaderStage.Pixel, "pixelShader");
 	if (desc.vertexShader == null) {
 		throw missingVertexShader();
 	}
@@ -43,7 +43,7 @@ InvalidArgumentError missingVertexShader() {
 }
 
 /// Checks what is known of a shader without compiling it, and that it's one for `stage`.
-void requireShader(ShaderModule? shader, GpuShaderStage stage, string what) {
+void requireShader(ShaderModule? shader, GPUShaderStage stage, string what) {
 	if (shader == null) {
 		return;
 	}
@@ -60,7 +60,7 @@ void requireShader(ShaderModule? shader, GpuShaderStage stage, string what) {
 	}
 }
 
-void requireColorTargets(Vector<ColorTargetState> targets, GpuLimits limits, GpuFeatures features) {
+void requireColorTargets(Vector<ColorTargetState> targets, GPULimits limits, GPUFeatures features) {
 	if (targets.length > i64(limits.maxColorAttachments)) {
 		throw InvalidArgumentError(f"the render pipeline has {targets.length} color targets, and the device allows {limits.maxColorAttachments}");
 	}
@@ -80,7 +80,7 @@ void requireColorTargets(Vector<ColorTargetState> targets, GpuLimits limits, Gpu
 	requireSampleBytes(sampleBytes, limits);
 }
 
-void requireDepthStencil(RenderPipelineDesc desc, GpuFeatures features) {
+void requireDepthStencil(RenderPipelineDesc desc, GPUFeatures features) {
 	DepthStencilState? depth = desc.depthStencil;
 	if (depth == null) {
 		return;
@@ -95,7 +95,7 @@ void requireDepthStencil(RenderPipelineDesc desc, GpuFeatures features) {
 	if (!Math.isFinite(f64(bias.amount)) || !Math.isFinite(f64(bias.slopeScale)) || !Math.isFinite(f64(bias.clamp))) {
 		throw InvalidArgumentError("the numbers of a depth bias must be finite");
 	}
-	bool isTriangles = desc.topology == GpuTopology.TriangleList || desc.topology == GpuTopology.TriangleStrip;
+	bool isTriangles = desc.topology == GPUTopology.TriangleList || desc.topology == GPUTopology.TriangleStrip;
 	if (!isTriangles && !bias.isNone) {
 		throw InvalidArgumentError("only triangles can have a depth bias");
 	}
@@ -104,14 +104,14 @@ void requireDepthStencil(RenderPipelineDesc desc, GpuFeatures features) {
 	}
 }
 
-void requireConstants(Vector<ShaderSpecConstant> constants, GpuFeatures features) {
+void requireConstants(Vector<ShaderSpecConstant> constants, GPUFeatures features) {
 	if (!constants.isEmpty && !features.specializationConstants) {
 		throw InvalidArgumentError("this device has no specialization constants: compile a variant of the shader or use a uniform buffer");
 	}
 }
 
 /// Each buffer slot has one layout, each location one attribute, and each attribute lies inside its element.
-void requireVertexLayout(RenderPipelineDesc desc, GpuLimits limits, GpuFeatures features) {
+void requireVertexLayout(RenderPipelineDesc desc, GPULimits limits, GPUFeatures features) {
 	u32 slots = 0;
 	for layout in desc.vertexLayouts {
 		if (layout.bufferSlot < 0 || layout.bufferSlot >= limits.maxVertexBuffers) {
@@ -226,7 +226,7 @@ ShaderNumberKind? numbersAt(Vector<ShaderVariable> variables, i32 location) {
 }
 
 /// Checks what the shaders of a pipeline name against what the device allows one stage.
-void requireStages(GpuPipelineFacts? facts, GpuLimits limits, GpuFeatures features) {
+void requireStages(GPUPipelineFacts? facts, GPULimits limits, GPUFeatures features) {
 	if (facts == null) {
 		return;
 	}
@@ -258,17 +258,17 @@ void requireStages(GpuPipelineFacts? facts, GpuLimits limits, GpuFeatures featur
 
 /// The bytes that the color attachments of one sample take after `bytes`, with one more of `format`. GPUs that draw in
 /// tiles keep all of them at once. The sizes are WebGPU's: 8 bytes for four channels of up to 10 bits.
-@realtime i64 addSampleBytes(i64 bytes, GpuFormat format) {
+@realtime i64 addSampleBytes(i64 bytes, GPUFormat format) {
 	i64 channels = i64(channelCount(format));
 	bool packed = channels == 4 && bytesPerPixel(format) == 4;
 	i64 size = packed ? 8 : bytesPerPixel(format);
 	// A format has 1, 2 or 4 channels, and each starts at a multiple of its size.
 	i64 channelBytes = size >> (channels >> 1);
-	i64 alignment = format == GpuFormat.RGB10A2Unorm ? 4 : (packed ? 1 : channelBytes);
+	i64 alignment = format == GPUFormat.RGB10A2Unorm ? 4 : (packed ? 1 : channelBytes);
 	return ((bytes + alignment - 1) & ~(alignment - 1)) + size;
 }
 
-void requireSampleBytes(i64 bytes, GpuLimits limits) {
+void requireSampleBytes(i64 bytes, GPULimits limits) {
 	if (bytes > limits.maxColorAttachmentBytesPerSample) {
 		throw InvalidArgumentError(f"the color attachments have {bytes} bytes for each sample, and the device allows {limits.maxColorAttachmentBytesPerSample}");
 	}

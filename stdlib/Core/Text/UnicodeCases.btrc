@@ -63,7 +63,7 @@ const CaseChange[188] CASES = [
 	CaseChange(0, 10783, false), CaseChange(0, 35266, false), CaseChange(0, 35332, false), CaseChange(0, 35384, false),
 	CaseChange(0, 42258, false), CaseChange(0, 42261, false), CaseChange(0, 42280, false), CaseChange(0, 42282, false),
 	CaseChange(0, 42305, false), CaseChange(0, 42307, false), CaseChange(0, 42315, false), CaseChange(0, 42319, false),
-	CaseChange(0, 42343, false), CaseChange(0, 42561, false), CaseChange(-199, 0, true)
+	CaseChange(0, 42343, false), CaseChange(0, 42561, false), CaseChange(-199, 0, true),
 ];
 
 /// The group of each 512 code points.
@@ -123,7 +123,7 @@ const u8[2176] CASE_GROUPS = [
 	3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
 	3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
 	3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-	3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
+	3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
 ];
 
 /// The block of each 16 code points in a group. A group has 32.
@@ -146,7 +146,7 @@ const u8[640] CASE_BLOCKS = [
 	0, 0, 0, 0, 0, 0, 110, 110, 110, 111, 112, 112, 112, 113, 0, 0, 0, 0, 0, 6, 114, 8, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 	0, 0, 0, 0, 0, 0, 0, 0, 6, 6, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 6, 8, 8, 0,
 	0, 116, 117, 118, 119, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 120, 120, 121, 122, 123, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+	0, 0, 0, 120, 120, 121, 122, 123, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 /// The place in `CASES` of each code point in a block.
@@ -210,12 +210,12 @@ const u8[1984] CASE_NUMBERS = [
 	21, 21, 21, 21, 21, 21, 21, 21, 0, 0, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23,
 	23, 23, 23, 23, 23, 23, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39,
 	39, 39, 39, 39, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-	15, 15, 15, 15, 15, 15, 15, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+	15, 15, 15, 15, 15, 15, 15, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 /// The characters whose lower case is more than one, by code point.
 const LongCase[1] LONG_LOWER = [
-	LongCase(0x0130, 0x0069, 0x0307, 0)
+	LongCase(0x0130, 0x0069, 0x0307, 0),
 ];
 
 /// The characters whose upper case is more than one, by code point.
@@ -255,5 +255,5 @@ const LongCase[102] LONG_UPPER = [
 	LongCase(0x1FF3, 0x03A9, 0x0399, 0), LongCase(0x1FFC, 0x03A9, 0x0399, 0), LongCase(0x1FB2, 0x1FBA, 0x0399, 0),
 	LongCase(0x1FB4, 0x0386, 0x0399, 0), LongCase(0x1FC2, 0x1FCA, 0x0399, 0), LongCase(0x1FC4, 0x0389, 0x0399, 0),
 	LongCase(0x1FF2, 0x1FFA, 0x0399, 0), LongCase(0x1FF4, 0x038F, 0x0399, 0), LongCase(0x1FB7, 0x0391, 0x0342, 0x0399),
-	LongCase(0x1FC7, 0x0397, 0x0342, 0x0399), LongCase(0x1FF7, 0x03A9, 0x0342, 0x0399)
+	LongCase(0x1FC7, 0x0397, 0x0342, 0x0399), LongCase(0x1FF7, 0x03A9, 0x0342, 0x0399),
 ];

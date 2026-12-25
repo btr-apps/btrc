@@ -15,7 +15,7 @@ public string fullPath(string path) {
 		room = MemoryRange.allocate<u16>(needed);
 		GetFullPathNameW(wide, room, null);
 	}
-	return wideToUtf8(room);
+	return wideToUTF8(room);
 }
 
 /// The folder of the programs that belong to Windows.
@@ -26,7 +26,7 @@ public string systemDirectory() {
 		room = MemoryRange.allocate<u16>(needed);
 		GetSystemDirectoryW(room);
 	}
-	return wideToUtf8(room);
+	return wideToUTF8(room);
 }
 
 /// The folder for temporary files, which `TMP`, `TEMP` or `USERPROFILE` names. It ends with `\`.
@@ -37,7 +37,7 @@ public string temporaryDirectory() {
 		room = MemoryRange.allocate<u16>(needed);
 		GetTempPathW(room);
 	}
-	return wideToUtf8(room);
+	return wideToUTF8(room);
 }
 
 /// `path` for a Windows call, with `\` between the names. A path that is too long for the plain form, also when only the current

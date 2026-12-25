@@ -28,7 +28,7 @@ from manifests import manifest, tables
 
 TOOL = r"""import Library.Core.Concurrency.Task;
 import Library.Core.Memory.Runtime;
-import Library.Core.Time.{Duration, Timer};
+import Library.Core.Time.{Duration, Stopwatch};
 import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
@@ -219,7 +219,7 @@ void run(string command, string a, string b) {
 		}
 		Console.print(f"{clocks} {infos} {Runtime.allocationCount() - start} {sum >= 0}");
 	} else if (command == "peak") {
-		Console.print(ProcessMetrics.sample().peakRssBytes / 1048576);
+		Console.print(ProcessMetrics.sample().peakRSSBytes / 1048576);
 	} else if (command == "sample") {
 		ProcessMetrics.sample();
 		i64 start = Runtime.allocationCount();
@@ -245,7 +245,7 @@ void run(string command, string a, string b) {
 	} else if (command == "memory") {
 		i64 mapped = readMapped(a);
 		ProcessSnapshot now = ProcessMetrics.sample();
-		Console.print(f"{mapped} {now.rssBytes} {now.peakRssBytes}");
+		Console.print(f"{mapped} {now.rssBytes} {now.peakRSSBytes}");
 	} else if (command == "mixed") {
 		Console.print("one");
 		Stdio.writeStdout("two\n");

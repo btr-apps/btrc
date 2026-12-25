@@ -58,7 +58,9 @@ public class Run {
 			}
 		});
 		// So the run keeps it for as long as it needs it.
-		run.whenDone((_ended) => { once.cancel(); });
+		run.whenDone((_ended) => {
+			once.cancel();
+		});
 		return run;
 	}
 
@@ -234,7 +236,9 @@ public class Background<T> {
 		if (made != null) {
 			self.result.value = made.value;
 			if (done != null) {
-				error = run.use(() => { done(made.value); });
+				error = run.use(() => {
+					done(made.value);
+				});
 			}
 		}
 		self.problem.value = error;

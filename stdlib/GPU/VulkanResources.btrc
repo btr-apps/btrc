@@ -6,13 +6,13 @@ import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanMemory;
 import Library.GPU.VulkanSets;
@@ -126,8 +126,8 @@ class VkTextureEntry {
 	i32 height;
 	i32 arrayLayers;
 	i32 mipLevels;
-	GpuTextureDimension dimension;
-	GpuFormat format;
+	GPUTextureDimension dimension;
+	GPUFormat format;
 	Vector<MipLevelLayout> mips;
 	// Whether the device can blit the format with linear filtering, which mipmap generation needs.
 	bool filteredBlit = false;
@@ -137,7 +137,7 @@ class VkTextureEntry {
 	// One single-level, single-layer view per attachment subresource or 3D slice, made at its first use.
 	Vector<VkImageView?> attachmentViews;
 
-	VkTextureEntry(VkImage? image, VkPlace? place, VkImageView? sampledView, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+	VkTextureEntry(VkImage? image, VkPlace? place, VkImageView? sampledView, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.image = image;
 		self.place = place;
 		self.sampledView = sampledView;
@@ -148,7 +148,7 @@ class VkTextureEntry {
 		self.dimension = desc.dimension;
 		self.format = desc.format;
 		self.mips = mips;
-		i64 layers = desc.dimension == GpuTextureDimension.D3 ? 1 : i64(desc.depthOrArrayLayers);
+		i64 layers = desc.dimension == GPUTextureDimension.D3 ? 1 : i64(desc.depthOrArrayLayers);
 		self.sync = VkSyncTrack(i64(desc.mipLevels) * layers);
 		Vector<VkImageView?> views = Vector<VkImageView?>();
 		views.resize(i64(desc.mipLevels) * i64(desc.depthOrArrayLayers), null);
@@ -157,17 +157,17 @@ class VkTextureEntry {
 
 	/// Array layers a barrier covers. A 3D image has one, whatever its depth.
 	@inline @realtime i32 barrierLayers() {
-		return self.dimension == GpuTextureDimension.D3 ? 1 : self.arrayLayers;
+		return self.dimension == GPUTextureDimension.D3 ? 1 : self.arrayLayers;
 	}
 
 	/// The array layer that holds `slice`, and `slice` itself for anything but a 3D image.
 	@inline @realtime i32 layerOf(i32 slice) {
-		return self.dimension == GpuTextureDimension.D3 ? 0 : slice;
+		return self.dimension == GPUTextureDimension.D3 ? 0 : slice;
 	}
 
 	/// The Z offset of `slice` in a copy: zero for anything but a 3D image.
 	@inline @realtime i32 depthOf(i32 slice) {
-		return self.dimension == GpuTextureDimension.D3 ? slice : 0;
+		return self.dimension == GPUTextureDimension.D3 ? slice : 0;
 	}
 
 	VkImage live() {
@@ -211,13 +211,13 @@ class VkTextureEntry {
 		if (known != null) {
 			return known;
 		}
-		VkImageView made = createVkImageView(dev, self.live(), GpuTextureDimension.D2, self.format, toVkAspectMask(self.format), mipLevel, 1, slice, 1);
+		VkImageView made = createVkImageView(dev, self.live(), GPUTextureDimension.D2, self.format, toVkAspectMask(self.format), mipLevel, 1, slice, 1);
 		self.attachmentViews[at] = made;
 		return made;
 	}
 }
 
-VkImageView createVkImageView(VkDevice dev, VkImage image, GpuTextureDimension dimension, GpuFormat format, u32 aspects, i32 baseMip, i32 mipCount, i32 baseLayer, i32 layerCount) {
+VkImageView createVkImageView(VkDevice dev, VkImage image, GPUTextureDimension dimension, GPUFormat format, u32 aspects, i32 baseMip, i32 mipCount, i32 baseLayer, i32 layerCount) {
 	VkImageViewCreateInfo iv = VkImageViewCreateInfo();
 	iv.setSType(VK_STYPE_IMAGE_VIEW_CREATE_INFO);
 	iv.setImage(image);
@@ -236,7 +236,7 @@ VkImageView createVkImageView(VkDevice dev, VkImage image, GpuTextureDimension d
 }
 
 /// What `physical` can do with images of `format`.
-GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
+GPUFormatSupport vkFormatSupport(VkPhysicalDevice physical, GPUFormat format) {
 	i32 vkFormat = vulkanFormat(format);
 	VkFormatProperties told = VkFormatProperties();
 	vkGetPhysicalDeviceFormatProperties(physical, vkFormat, told);
@@ -251,22 +251,22 @@ GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
 		usages |= TEXTURE_USAGE_RENDER_TARGET;
 		VkImageFormatProperties drawn = VkImageFormatProperties();
 		u32 attachment = deep ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, i32(toVkImageType(GpuTextureDimension.D2)), i32(VK_IMAGE_TILING_OPTIMAL), attachment, 0, drawn) == VK_SUCCESS) {
+		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, i32(toVkImageType(GPUTextureDimension.D2)), i32(VK_IMAGE_TILING_OPTIMAL), attachment, 0, drawn) == VK_SUCCESS) {
 			samples = drawn.sampleCounts() & EVERY_SAMPLE_COUNT;
 		}
 	}
 	bool filters = (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
 	bool blends = (features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
 	// Vulkan averages the samples of every color attachment that doesn't have whole numbers.
-	return GpuFormatSupport(usages, samples, filters, blends, samples > 1);
+	return GPUFormatSupport(usages, samples, filters, blends, samples > 1);
 }
 
 /// Creates a device-local image for `desc` after asking the device whether it supports the format,
 /// usage, size and sample count.
-VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 	VkDevice dev = memory.device;
-	bool is3d = desc.dimension == GpuTextureDimension.D3;
-	u32 flags = desc.dimension == GpuTextureDimension.Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+	bool is3d = desc.dimension == GPUTextureDimension.D3;
+	u32 flags = desc.dimension == GPUTextureDimension.Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
 	if (is3d && (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 		flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
 	}
@@ -400,25 +400,25 @@ struct VkComputePipelineEntry {
 
 /// The Vulkan objects of the open resources, by their handles.
 class VkObjects {
-	HandleMap<GpuBuffer, VkBufferEntry> buffers;
-	HandleMap<GpuTexture, VkTextureEntry> textures;
-	HandleMap<GpuSampler, VkSampler> samplers;
-	HandleMap<GpuRenderPipeline, VkRenderPipelineEntry> renderPipelines;
-	HandleMap<GpuComputePipeline, VkComputePipelineEntry> computePipelines;
+	HandleMap<GPUBuffer, VkBufferEntry> buffers;
+	HandleMap<GPUTexture, VkTextureEntry> textures;
+	HandleMap<GPUSampler, VkSampler> samplers;
+	HandleMap<GPURenderPipeline, VkRenderPipelineEntry> renderPipelines;
+	HandleMap<GPUComputePipeline, VkComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GpuTexture, VulkanSwapchainState> swapchains;
+	HandleMap<GPUTexture, VulkanSwapchainState> swapchains;
 	bool closed = false;
 
 	VkObjects() {
-		self.buffers = HandleMap<GpuBuffer, VkBufferEntry>();
-		self.textures = HandleMap<GpuTexture, VkTextureEntry>();
-		self.samplers = HandleMap<GpuSampler, VkSampler>();
-		self.renderPipelines = HandleMap<GpuRenderPipeline, VkRenderPipelineEntry>();
-		self.computePipelines = HandleMap<GpuComputePipeline, VkComputePipelineEntry>();
-		self.swapchains = HandleMap<GpuTexture, VulkanSwapchainState>();
+		self.buffers = HandleMap<GPUBuffer, VkBufferEntry>();
+		self.textures = HandleMap<GPUTexture, VkTextureEntry>();
+		self.samplers = HandleMap<GPUSampler, VkSampler>();
+		self.renderPipelines = HandleMap<GPURenderPipeline, VkRenderPipelineEntry>();
+		self.computePipelines = HandleMap<GPUComputePipeline, VkComputePipelineEntry>();
+		self.swapchains = HandleMap<GPUTexture, VulkanSwapchainState>();
 	}
 
-	VkBufferEntry buffer(Handle<GpuBuffer> id) {
+	VkBufferEntry buffer(Handle<GPUBuffer> id) {
 		VkBufferEntry? entry = self.buffers[id];
 		if (entry == null) {
 			throw StateError("the buffer is closed");
@@ -426,7 +426,7 @@ class VkObjects {
 		return entry;
 	}
 
-	VkTextureEntry texture(Handle<GpuTexture> id) {
+	VkTextureEntry texture(Handle<GPUTexture> id) {
 		VkTextureEntry? entry = self.textures[id];
 		if (entry == null) {
 			throw StateError("the texture is closed");

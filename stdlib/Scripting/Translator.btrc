@@ -1,6 +1,6 @@
 //! Translator: makes the code that the engine runs from the bytecode of a script.
 
-import Library.Scripting.{Bytecode, Code, Error, OpcodeTable, Translation, Value};
+import Library.Scripting.{Bytecode, Code, Error, Opcode, Translation, Value};
 
 /// Translates one function after the other.
 ///

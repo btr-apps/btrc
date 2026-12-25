@@ -6,7 +6,7 @@ import Library.Core.Text.TextBuffer;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 
 /// One node of a screen: a control, a container, a canvas or a window. What is true of every view is a method here, and
 /// what is true of one kind only is an argument of the function that builds it.
@@ -136,7 +136,7 @@ public class View {
 	/// What a screen reader says for the view. A control with a label has one already.
 	public View describe(@lazy @ui Function<string(TextBuffer)> text) {
 		return self.bindText(text, (host, node, now) => {
-			host.tree.setAriaLabel(node, now);
+			host.tree.setARIALabel(node, now);
 		});
 	}
 

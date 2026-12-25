@@ -345,7 +345,7 @@ class Shaders(unittest.TestCase):
             @mut public u32 move() {{ self.x += 1; return self.x; }}
         }}
         @gpu(compute)
-        public void kernel(ReadWriteBuffer<u32> dst, u32x4 g) {{ u32 i = Gpu.globalId().x; {line} }}
+        public void kernel(ReadWriteBuffer<u32> dst, u32x4 g) {{ u32 i = GPU.globalId().x; {line} }}
         """)
         result = build(package, package.parent / "store", target=target)
         self.assertEqual(result.diagnostics, [])

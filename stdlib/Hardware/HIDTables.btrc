@@ -1,0 +1,10 @@
+//! HIDTables: the usage pages and the tags of short items that a USB HID 1.11 report descriptor is made of.
+
+/// The tag of a main item, which adds a field to the report or opens or closes a collection (HID 1.11, 6.2.2.4).
+enum HIDMainTag : u8 { Input = 0x8, Output = 0x9, Collection = 0xA, Feature = 0xB, EndCollection = 0xC }
+
+/// The tag of a global item, which holds for all fields that follow (HID 1.11, 6.2.2.7).
+enum HIDGlobalTag : u8 { UsagePage = 0x0, LogicalMinimum = 0x1, LogicalMaximum = 0x2, PhysicalMinimum = 0x3, PhysicalMaximum = 0x4, UnitExponent = 0x5, Unit = 0x6, ReportSize = 0x7, ReportId = 0x8, ReportCount = 0x9, Push = 0xA, Pop = 0xB }
+
+/// The tag of a local item, which holds up to the next main item (HID 1.11, 6.2.2.8).
+enum HIDLocalTag : u8 { Usage = 0x0, UsageMinimum = 0x1, UsageMaximum = 0x2, DesignatorIndex = 0x3, DesignatorMinimum = 0x4, DesignatorMaximum = 0x5, StringIndex = 0x7, StringMinimum = 0x8, StringMaximum = 0x9, Delimiter = 0xA }

@@ -164,16 +164,16 @@ def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str
 
 WEB_DEVICE_SRC = """import Library.GPU.Device;
 import Library.GPU.NativeDevice;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 
 void main() {
-\tConsole.print(f"{nativeBackendKind() == GpuBackendKind.WebGPU}, {isBackendAvailable(GpuBackendKind.WebGPU)}");
+\tConsole.print(f"{nativeBackendKind() == GPUBackendKind.WebGPU}, {isBackendAvailable(GPUBackendKind.WebGPU)}");
 \ttry {
 \t\topenNativeDevice().close();
 \t} catch (StateError e) {
 \t\tConsole.print(e.message());
 \t}
-\tGpuDevice cpu = GpuDevice.createSoftware(); try {
+\tGPUDevice cpu = GPUDevice.createSoftware(); try {
 \t\tConsole.print(cpu.adapterInfo.isSoftware);
 \t} finally { cpu.close(); }
 }
@@ -182,7 +182,7 @@ void main() {
 SOFTWARE_ONLY_SRC = """import Library.GPU.Device;
 
 void main() {
-\tGpuDevice cpu = GpuDevice.createSoftware(); try {
+\tGPUDevice cpu = GPUDevice.createSoftware(); try {
 \t\tConsole.print(f"on {cpu.adapterInfo.name}");
 \t} finally { cpu.close(); }
 }
@@ -190,24 +190,24 @@ void main() {
 
 UNREGISTERED_SHADER_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
 void main() {
-\tGpuDevice dev = GpuDevice.createSoftware(); try {
-\tGpuComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
-\tGpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), label = "rp")); try {
-\tGpuTexture rt = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt"); try {
-\t\tGpuCommandEncoder a = dev.createCommandEncoder("compute");
+\tGPUDevice dev = GPUDevice.createSoftware(); try {
+\tGPUComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("nowhere", GPUShaderStage.Compute, 4, 1, 1), "cp"); try {
+\tGPURenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("novert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GPUShaderStage.Pixel), label = "rp")); try {
+\tGPUTexture rt = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt"); try {
+\t\tGPUCommandEncoder a = dev.createCommandEncoder("compute");
 \t\ta.beginComputePass();
 \t\ta.setComputePipeline(cp.id);
 \t\ta.dispatch(1);
 \t\ta.endComputePass();
 \t\ttry { dev.queue.submit(a.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message()); }
-\t\tGpuCommandEncoder b = dev.createCommandEncoder("render");
+\t\tGPUCommandEncoder b = dev.createCommandEncoder("render");
 \t\tb.beginRenderPass(ColorAttachmentDesc(rt.id));
 \t\tb.setRenderPipeline(rp.id);
 \t\tb.draw(3);
@@ -233,8 +233,8 @@ void main() {
 \t\t}
 \t}
 \tConsole.print(f"{stream.missedDeadlineCount} late, {i64(stream.refreshPeriodNs)} ns, {stream.displayRateHz || 0.0} Hz");
-\tGpuDevice dev = GpuDevice.createSoftware(); try {
-\t\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(8, 8)); try {
+\tGPUDevice dev = GPUDevice.createSoftware(); try {
+\t\tIGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(8, 8)); try {
 \t\t\ttry { chain.frameStream.displayRateHz = -1.0; } catch (InvalidArgumentError e) { Console.print(e.message()); }
 \t\t\tConsole.print(f"a swapchain without a window knows no rate: {chain.refreshRateHz == null}, {chain.frameStream.targetBudgetNs} ns");
 \t\t} finally { chain.close(); }
@@ -248,22 +248,22 @@ import Library.GPU.Device;
 import Library.GPU.FrameStream;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
-\tGpuDevice dev = openNativeDevice(); try {
-\tGpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
-\tGpuBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
-\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
+\tGPUDevice dev = openNativeDevice(); try {
+\tGPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMSL("spin", GPUShaderStage.Compute, spin, 64), "spin"); try {
+\tGPUBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
+\tIGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
 \t\tchain.frameStream.displayRateHz = 120.0;
 \t\tfor (i32 i = 0; i < 2; i += 1) {
 \t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.completedFence);
 \t\t\tif (frame == null) {
 \t\t\t\tthrow StateError("no drawable");
 \t\t\t}
-\t\t\tGpuCommandEncoder enc = dev.createCommandEncoder("frame");
+\t\t\tGPUCommandEncoder enc = dev.createCommandEncoder("frame");
 \t\t\tif (i == 0) {
 \t\t\t\tenc.beginComputePass();
 \t\t\t\tenc.setComputePipeline(pipe.id);
@@ -284,9 +284,9 @@ void main() {
 GPU_MEMORY_SRC = """import Library.Core.Concurrency.JobQueue;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.NativeDevice;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ReadbackRing;
 import Library.GPU.Tile;
 import Library.GPU.TileStore;
@@ -298,12 +298,12 @@ MemoryRange<u8> filled(i64 length, u8 first) {
 \treturn out;
 }
 
-void buffers(GpuDevice dev) {
+void buffers(GPUDevice dev) {
 \tUploadRing up = UploadRing(dev, 4096, 1024);
 \tReadbackRing back = ReadbackRing(dev, 2, 64);
 \tMemoryRange<u8> got = MemoryRange.allocate<u8>(64);
-\tGpuBuffer dst = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("buffers");
+\tGPUBuffer dst = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("buffers");
 \t\tbool sent = up.uploadToBuffer(enc, dst, 16, filled(32, 5));
 \t\ti64 ticket = back.requestCopy(enc, dst, 20, 8, 7) || 0;
 \t\tbool early = back.isReady(ticket) || back.pollNextReady(got) != null;
@@ -313,24 +313,24 @@ void buffers(GpuDevice dev) {
 \t\tvar (gotTicket, tag, len) = back.pollNextReady(got) || (0, 0, 0);
 \t\tConsole.print(f"{sent} {early} {unknown} {gotTicket == ticket} {tag} {len} {got[0]} {got[7]} {back.activeCount}");
 \t\t// The frame before has given its bytes back, so a whole one fits, and nothing else is in use.
-\t\tGpuCommandEncoder more = dev.createCommandEncoder();
+\t\tGPUCommandEncoder more = dev.createCommandEncoder();
 \t\tConsole.print(f"{up.slice(more, 1024) != null}, {up.usedBytes} bytes in use");
 \t} finally { dst.close(); }
 }
 
-void tiles(GpuDevice dev) {
+void tiles(GPUDevice dev) {
 \tJobGroup jobs = JobGroup(1, 4);
 \t// Devices pad rows to different lengths. A frame has room for a small and a full tile, and a byte too little for one more.
 \ti64 row = dev.limits.textureRowPitchAlignment;
 \ti64 smallTile = (8 + row - 1) / row * row * 2;
 \ti64 fullTile = (32 + row - 1) / row * row * 8;
-\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, jobs, framesInFlight = 2); try {
+\tTileStore store = TileStore(dev, 8, 8, GPUFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, jobs, framesInFlight = 2); try {
 \t\tTileKey a = TileKey(0, 1, 2, 3);
 \t\tTileKey b = TileKey(0, 1, 2, 4);
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("tiles");
-\t\tbool low = store.put(enc, a, TileLodState.LowRes, filled(16, 1));
-\t\tbool full = store.put(enc, b, TileLodState.FullRes, filled(256, 9));
-\t\tbool noRoom = store.put(enc, a, TileLodState.FullRes, filled(256, 2));
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("tiles");
+\t\tbool low = store.put(enc, a, TileLODState.LowRes, filled(16, 1));
+\t\tbool full = store.put(enc, b, TileLODState.FullRes, filled(256, 9));
+\t\tbool noRoom = store.put(enc, a, TileLODState.FullRes, filled(256, 2));
 \t\ti64 fence = dev.queue.submit(enc.finish());
 \t\tConsole.print(f"{low} {full} {noRoom}");
 \t\tTileEntry? ta = store.tile(a);
@@ -343,16 +343,16 @@ void tiles(GpuDevice dev) {
 \t\t}
 \t\t// A later frame has room again once the GPU has finished the first.
 \t\tdev.queue.waitFor(fence);
-\t\tGpuCommandEncoder next = dev.createCommandEncoder("next");
-\t\tConsole.print(store.put(next, a, TileLodState.FullRes, filled(256, 2)));
+\t\tGPUCommandEncoder next = dev.createCommandEncoder("next");
+\t\tConsole.print(store.put(next, a, TileLODState.FullRes, filled(256, 2)));
 \t\tdev.queue.submit(next.finish());
 \t} finally { store.close(); }
 }
 
 void main() {
-\tGpuDevice cpu = GpuDevice.createSoftware(); try { buffers(cpu); tiles(cpu); } finally { cpu.close(); }
+\tGPUDevice cpu = GPUDevice.createSoftware(); try { buffers(cpu); tiles(cpu); } finally { cpu.close(); }
 \tif (isBackendAvailable(nativeBackendKind())) {
-\t\tGpuDevice gpu = openNativeDevice(); try { buffers(gpu); tiles(gpu); } finally { gpu.close(); }
+\t\tGPUDevice gpu = openNativeDevice(); try { buffers(gpu); tiles(gpu); } finally { gpu.close(); }
 \t}
 }
 """
@@ -368,19 +368,19 @@ GPU_MEMORY_LINES = [
 METAL_READ_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.NativeDevice;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
-\tGpuDevice dev = openNativeDevice(); try {
-\tGpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
-\tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
-\tGpuBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
-\t\tGpuCommandEncoder copy = dev.createCommandEncoder("copy");
+\tGPUDevice dev = openNativeDevice(); try {
+\tGPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMSL("spin", GPUShaderStage.Compute, spin, 64), "spin"); try {
+\tGPUBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
+\tGPUBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
+\t\tGPUCommandEncoder copy = dev.createCommandEncoder("copy");
 \t\tcopy.copyBufferToBuffer(busy.id, 0, done.id, 0, 64);
 \t\tdev.queue.waitFor(dev.queue.submit(copy.finish()));
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("spin");
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("spin");
 \t\tenc.beginComputePass();
 \t\tenc.setComputePipeline(pipe.id);
 \t\tenc.bindBuffer(0, busy.id);
@@ -398,7 +398,7 @@ void main() {
 
 # What 20 frames allocate once every ring has been filled. `readings` counts how often a frame reads the clock.
 FRAME_COUNT_SRC = """
-void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, Handle<GpuTexture> target, MemoryRange<u8> word, MemoryRange<u8> tint) {
+void recordFrame(GPUCommandEncoder enc, GPUCommandBuffer cmd, GPUComputePipeline mix, GPURenderPipeline? draw, GPUBuffer a, GPUBuffer b, GPUTexture? depth, Handle<GPUTexture> target, MemoryRange<u8> word, MemoryRange<u8> tint) {
 \tenc.reset();
 \tenc.beginComputePass();
 \tenc.setComputePipeline(mix.id);
@@ -426,15 +426,15 @@ void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline
 }
 
 /// Uploads, computes, draws if there are shaders for it, copies, and presents if there is a `chain`.
-i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, GpuTexture? depth, IGpuSwapchain? chain, i64 readings) {
-\tGpuComputePipeline mix = dev.createComputePipeline(compute, "count"); try {
-\tGpuBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
-\tGpuBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
+i64 countFrames(GPUDevice dev, ShaderModule compute, GPURenderPipeline? draw, GPUTexture? depth, IGPUSwapchain? chain, i64 readings) {
+\tGPUComputePipeline mix = dev.createComputePipeline(compute, "count"); try {
+\tGPUBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
+\tGPUBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
 \t\tMemoryRange<u8> bytes = MemoryRange.allocate<u8>(96);
 \t\tMemoryRange<u8> word = MemoryRange.allocate<u8>(4);
 \t\tMemoryRange<u8> tint = MemoryRange.allocate<u8>(16);
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("frame");
-\t\tGpuCommandBuffer cmd = GpuCommandBuffer.empty("frame");
+\t\tGPUCommandEncoder enc = dev.createCommandEncoder("frame");
+\t\tGPUCommandBuffer cmd = GPUCommandBuffer.empty("frame");
 \t\t// Reading the clock makes an object until the clock on the system branch, which returns a value, is merged.
 \t\tClock.monotonicNanos();
 \t\ti64 before = Runtime.allocationCount();
@@ -446,7 +446,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\t\t}
 \t\t\tSwapchainFrame? frame = chain == null ? null : chain.acquireNextDrawable(dev.queue.poll());
 \t\t\ta.writeBytes(0, bytes);
-\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? Handle<GpuTexture>() : frame.textureId, word, tint);
+\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? Handle<GPUTexture>() : frame.textureId, word, tint);
 \t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
 \t\t\t// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
 \t\t\tdev.queue.waitFor(f < 19 ? Math.max(ticket - 2, 0) : ticket);
@@ -455,10 +455,10 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t} finally { b.close(); } } finally { a.close(); } } finally { mix.close(); }
 }
 
-i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, ShaderModule frag, i64 readings) {
-\tGpuRenderPipeline draw = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GpuFormat.BGRA8Unorm)], depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), label = "count")); try {
-\tGpuTexture depth = dev.createTexture(64, 48, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
-\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48)); try {
+i64 countDrawnFrames(GPUDevice dev, ShaderModule compute, ShaderModule vert, ShaderModule frag, i64 readings) {
+\tGPURenderPipeline draw = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GPUFormat.BGRA8Unorm)], depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), label = "count")); try {
+\tGPUTexture depth = dev.createTexture(64, 48, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
+\tIGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48)); try {
 \t\treturn countFrames(dev, compute, draw, depth, chain, readings);
 \t} finally { chain.close(); } } finally { depth.close(); } } finally { draw.close(); }
 }
@@ -467,11 +467,11 @@ i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, Sha
 ALLOCATIONS_SRC = """import Library.Core.Memory.Runtime;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
@@ -481,19 +481,19 @@ import Library.Geometry.Rect;
 import Library.Core.Time.Clock;
 """ + FRAME_COUNT_SRC + """
 i64 onSoftware() {
-\tSoftwareGpuBackend sw = SoftwareGpuBackend();
+\tSoftwareBackend sw = SoftwareBackend();
 \tsw.registerVertexShader("vert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 16); });
 \tsw.registerPixelShader("frag", (SoftwareFragmentInput inp) => { inp.emit(inp.readBufferF32x4(0, 0)); });
 \tsw.registerComputeShader("mix", (SoftwareComputeContext c) => { c.writeBufferU32(1, i64(c.globalIdX) * 4, c.readBufferU32(0, i64(c.globalIdX) * 4) * 3 + c.readBufferU32(2, 0)); });
-\tGpuDevice dev = GpuDevice.create(sw, GpuLimits()); try {
-\t\treturn countDrawnFrames(dev, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64), ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel), 3);
+\tGPUDevice dev = GPUDevice.create(sw, GPULimits()); try {
+\t\treturn countDrawnFrames(dev, ShaderModule.fromSoftware("mix", GPUShaderStage.Compute, 64), ShaderModule.fromSoftware("vert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("frag", GPUShaderStage.Pixel), 3);
 \t} finally { dev.close(); }
 }
 
 i64 onMetal() {
 \tstring msl = "#include <metal_stdlib>\\nusing namespace metal;\\nvertex float4 vert(uint id [[vertex_id]], device const float4 *v [[buffer(0)]]) { return v[id]; }\\nfragment float4 frag(constant float4 &t [[buffer(0)]]) { return t; }\\nkernel void mix_(device const uint *a [[buffer(0)]], device uint *b [[buffer(1)]], constant uint &n [[buffer(2)]], uint i [[thread_position_in_grid]]) { b[i] = a[i] * 3 + n; }\\n";
-\tGpuDevice dev = openNativeDevice(); try {
-\t\treturn countDrawnFrames(dev, ShaderModule.fromMsl("mix_", GpuShaderStage.Compute, msl, 64), ShaderModule.fromMsl("vert", GpuShaderStage.Vertex, msl), ShaderModule.fromMsl("frag", GpuShaderStage.Pixel, msl), 3);
+\tGPUDevice dev = openNativeDevice(); try {
+\t\treturn countDrawnFrames(dev, ShaderModule.fromMSL("mix_", GPUShaderStage.Compute, msl, 64), ShaderModule.fromMSL("vert", GPUShaderStage.Vertex, msl), ShaderModule.fromMSL("frag", GPUShaderStage.Pixel, msl), 3);
 \t} finally { dev.close(); }
 }
 
@@ -543,7 +543,7 @@ class GpuXplatTests(unittest.TestCase):
     def test_web_device_says_that_there_is_no_webgpu_backend(self):
         self.assertEqual(run_gpu_app("WebDeviceApp", WEB_DEVICE_SRC, target="web"), [
             "true, false",
-            "btrc has no WebGPU backend yet: use GpuDevice.createSoftware() on the web",
+            "btrc has no WebGPU backend yet: use GPUDevice.createSoftware() on the web",
             "true",
         ])
 
@@ -570,13 +570,13 @@ class GpuXplatTests(unittest.TestCase):
         src = (
             "import Library.GPU.Device;\n"
             "import Library.GPU.NativeDevice;\n"
-            "import Library.GPU.PipelineState;\n"
+            "import Library.GPU.Settings;\n"
             "void main() {\n"
-            "\tGpuBackendKind k = nativeBackendKind();\n"
-            "\tbool sw = isBackendAvailable(GpuBackendKind.Software);\n"
-            "\tGpuDevice d = GpuDevice.createSoftware();\n"
+            "\tGPUBackendKind k = nativeBackendKind();\n"
+            "\tbool sw = isBackendAvailable(GPUBackendKind.Software);\n"
+            "\tGPUDevice d = GPUDevice.createSoftware();\n"
             "\td.close();\n"
-            "\tif (sw && k != GpuBackendKind.Software) { Console.print(\"hw\"); }\n"
+            "\tif (sw && k != GPUBackendKind.Software) { Console.print(\"hw\"); }\n"
             "}\n"
         )
         targets = ["linux", "android", "windows", "web"]
@@ -596,33 +596,33 @@ class GpuXplatTests(unittest.TestCase):
         """On macOS, `openNativeDevice()` selects live Apple Metal and `createForBackend(Software)` selects Software."""
         src = (
             "import Library.GPU.Device;\n"
-            "import Library.GPU.Formats;\n"
+            "import Library.GPU.Format;\n"
             "import Library.Core.Collections.Handle;\n"
             "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineDesc;\n"
-            "import Library.GPU.PipelineState;\n"
+            "import Library.GPU.Settings;\n"
             "import Library.GPU.RenderPassDesc;\n"
             "import Library.GPU.TilePyramid;\n"
-            "Handle<GpuTexture> closedTexture() {\n"
-            "\tGpuDevice dev = createForBackend(GpuBackendKind.Software); try {\n"
-            "\tGpuTexture drawn = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try {\n"
+            "Handle<GPUTexture> closedTexture() {\n"
+            "\tGPUDevice dev = createForBackend(GPUBackendKind.Software); try {\n"
+            "\tGPUTexture drawn = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try {\n"
             "\t\treturn drawn.id;\n"
             "\t} finally { drawn.close(); } } finally { dev.close(); }\n"
             "}\n"
             "void main() {\n"
             "\tGpuTextureId id = closedTexture();\n"
-            "\tGpuBackendKind nat = nativeBackendKind();\n"
-            "\tbool hasMetal = isBackendAvailable(GpuBackendKind.Metal);\n"
-            "\tbool hasWeb = isBackendAvailable(GpuBackendKind.WebGPU);\n"
-            "\tbool hasSw = isBackendAvailable(GpuBackendKind.Software);\n"
-            "\tGpuDevice hw = openNativeDevice();\n"
-            "\tGpuBackendKind hwKind = hw.adapterInfo.kind;\n"
+            "\tGPUBackendKind nat = nativeBackendKind();\n"
+            "\tbool hasMetal = isBackendAvailable(GPUBackendKind.Metal);\n"
+            "\tbool hasWeb = isBackendAvailable(GPUBackendKind.WebGPU);\n"
+            "\tbool hasSw = isBackendAvailable(GPUBackendKind.Software);\n"
+            "\tGPUDevice hw = openNativeDevice();\n"
+            "\tGPUBackendKind hwKind = hw.adapterInfo.kind;\n"
             "\tbool hwIsSw = hw.adapterInfo.isSoftware;\n"
             "\thw.close();\n"
-            "\tGpuDevice sw = createForBackend(GpuBackendKind.Software);\n"
-            "\tGpuBackendKind swKind = sw.adapterInfo.kind;\n"
+            "\tGPUDevice sw = createForBackend(GPUBackendKind.Software);\n"
+            "\tGPUBackendKind swKind = sw.adapterInfo.kind;\n"
             "\tsw.close();\n"
-            "\tbool valEq = (GpuLimits() == GpuLimits())\n"
+            "\tbool valEq = (GPULimits() == GPULimits())\n"
             "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"
             "\t\t&& (TileKey(2, 3, 4, 1) != TileKey(2, 3, 5, 1))\n"
             "\t\t&& (ColorAttachmentDesc(id) == ColorAttachmentDesc(id))\n"
@@ -635,7 +635,7 @@ class GpuXplatTests(unittest.TestCase):
             "\t} catch (InvalidArgumentError ignored) {\n"
             "\t\tbadClearRejected = true;\n"
             "\t}\n"
-            "\tConsole.print(f\"{nat == GpuBackendKind.Metal},{hasMetal},{hasWeb},{hasSw},{hwKind == GpuBackendKind.Metal},{hwIsSw},{swKind == GpuBackendKind.Software},{valEq},{badClearRejected}\");\n"
+            "\tConsole.print(f\"{nat == GPUBackendKind.Metal},{hasMetal},{hasWeb},{hasSw},{hwKind == GPUBackendKind.Metal},{hwIsSw},{swKind == GPUBackendKind.Software},{valEq},{badClearRejected}\");\n"
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -652,8 +652,8 @@ class GpuXplatTests(unittest.TestCase):
     def test_d3d12_views_get_the_values_of_the_sdk_header(self):
         """The view of a texture has the value that `d3d12.h` gives D3D12_SRV_DIMENSION."""
         names = ["D1", "D2", "D2Array", "D3", "Cube"]
-        shown = ", ".join(f"{{d3d12TextureDimension(GpuTextureDimension.{n})}}" for n in names)
-        lines = run_gpu_app("D3d12Views", f'import Library.GPU.PipelineState;\n\nvoid main() {{\n\tConsole.print(f"{shown}");\n}}\n')
+        shown = ", ".join(f"{{d3d12TextureDimension(GPUTextureDimension.{n})}}" for n in names)
+        lines = run_gpu_app("D3d12Views", f'import Library.GPU.Settings;\n\nvoid main() {{\n\tConsole.print(f"{shown}");\n}}\n')
         self.assertEqual(lines, ["2, 4, 5, 8, 9"])
 
     def test_gpu_stdlib_hygiene_and_line_caps(self):

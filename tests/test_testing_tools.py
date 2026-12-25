@@ -182,9 +182,9 @@ class Measurements(Programs):
     """What nobody measured is never 0, and a check that asks for it fails."""
 
     def test_a_budget_fails_when_what_it_asks_for_was_not_measured(self):
-        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+        self.assertEqual(self.lines("""import Library.Testing.QASuite;
 
-void show(Vector<QaViolation> found) {
+void show(Vector<QAViolation> found) {
 	Vector<string> codes = Vector<string>();
 	for v in found {
 		codes.push(v.code);
@@ -193,9 +193,9 @@ void show(Vector<QaViolation> found) {
 }
 
 void main() {
-	QaBudget budget = QaBudget.forRefreshHz(120.0);
+	QABudget budget = QABudget.forRefreshHz(120.0);
 	show(budget.evaluate(null, null, null, 0));
-	show(budget.withMaxFrameAllocs(null).withMaxRssBytes(0).evaluate(1000000, null, null, 0));
+	show(budget.withMaxFrameAllocs(null).withMaxRSSBytes(0).evaluate(1000000, null, null, 0));
 	show(budget.evaluate(1000000, 3, 1000, 0));
 	show(budget.evaluate(1000000, 0, 1000, 0));
 }
@@ -222,9 +222,9 @@ void main() {
 
     def test_telemetry_without_measurements_is_not_within_budget(self):
         self.assertEqual(self.lines("""import Library.Core.Data.JSON;
-import Library.Testing.UiTelemetry;
+import Library.Testing.UITelemetry;
 
-void show(UiTelemetry telemetry) {
+void show(UITelemetry telemetry) {
 	TelemetryStats stats = telemetry.summarize();
 	Map<string, JSONValue> shown = JSON.asObject(stats.toJSONValue()) || {};
 	bool says = JSON.asString(shown["max_alloc_delta"]) == "not measured";
@@ -232,20 +232,20 @@ void show(UiTelemetry telemetry) {
 }
 
 void main() {
-	UiTelemetry telemetry = UiTelemetry(120.0);
+	UITelemetry telemetry = UITelemetry(120.0);
 	show(telemetry);
 	telemetry.recordFrame(1000, 1000, 1000, 1000, 1000, 1000, 0);
 	show(telemetry);
 	telemetry.recordFrame(1000, 1000, 1000, 1000, 1000, 1000);
 	show(telemetry);
-	UiTelemetry stopped = UiTelemetry(120.0);
+	UITelemetry stopped = UITelemetry(120.0);
 	stopped.recordFrame(0, 0, 0, 0, 0, 0, 0);
 	show(stopped);
 }
 """), ["false true true not measured", "true false false timed", "false true true timed", "false false false not measured"])
 
     SUITE = """import Library.Core.Time.Clock;
-import Library.Testing.QaSuite;
+import Library.Testing.QASuite;
 
 class App {
 	public string state = "closed";
@@ -260,15 +260,15 @@ class App {
 	}
 }
 
-void show(QaCoverageReport report) {
+void show(QACoverageReport report) {
 	Console.print(f"{report.passed} {report.visitedStates}/{report.totalStates} {report.visitedEdges}/{report.totalEdges}");
 	for v in report.violations {
 		Console.print(f"{v.code}: {v.message}");
 	}
 }
 
-QaSuite suite(App app, i64 millis, QaBudget? budget) {
-	return QaSuite("App", "closed", () => { app.state = "closed"; }, () => app.state, budget)
+QASuite suite(App app, i64 millis, QABudget? budget) {
+	return QASuite("App", "closed", () => { app.state = "closed"; }, () => app.state, budget)
 		.addEdge("closed", "open", "open", () => { app.open(millis); });
 }
 """
@@ -290,10 +290,10 @@ void main() {
     def test_a_suite_holds_its_own_steps_to_its_budget(self):
         self.assertEqual([line.split(":")[0] for line in self.lines(self.SUITE + """
 void main() {
-	QaBudget timed = QaBudget.forRefreshHz(120.0).withMaxFrameAllocs(null);
+	QABudget timed = QABudget.forRefreshHz(120.0).withMaxFrameAllocs(null);
 	show(suite(App(), 30, timed).verifyFullCoverage());
 	show(suite(App(), 30, timed.withMaxFrameAllocs(0).withMaxHitches(9)).verifyFullCoverage());
-	QaSuite recorded = suite(App(), 30, timed.withMaxFrameAllocs(0));
+	QASuite recorded = suite(App(), 30, timed.withMaxFrameAllocs(0));
 	recorded.recordFrameSample(1000000, 0);
 	show(recorded.verifyFullCoverage());
 }
@@ -329,10 +329,10 @@ void main() {
 
     def test_a_stall_is_as_long_as_the_app_was_stuck(self):
         self.assertEqual(self.lines("""import Library.Core.Time.Clock;
-import Library.Testing.UiWatchdog;
+import Library.Testing.UIWatchdog;
 
 void main() {
-	UiWatchdog given = UiWatchdog(25, 1000);
+	UIWatchdog given = UIWatchdog(25, 1000);
 	try {
 		given.beatAt(1000000000, 1);
 		given.beatAt(1010000000, 2);
@@ -347,7 +347,7 @@ void main() {
 	} finally {
 		given.close();
 	}
-	UiWatchdog live = UiWatchdog(25, 5);
+	UIWatchdog live = UIWatchdog(25, 5);
 	try {
 		live.beat(7);
 		Clock.sleepMillis(150);
@@ -363,9 +363,9 @@ void main() {
     def test_a_heartbeat_never_waits(self):
         """What a heartbeat ends goes into a ring. When that is full, the stall is dropped and counted."""
         self.assertEqual(self.lines("""import Library.Core.Time.Clock;
-import Library.Testing.UiWatchdog;
+import Library.Testing.UIWatchdog;
 
-void beatFromFour(IUiWatchdog shown) {
+void beatFromFour(IUIWatchdog shown) {
 	Vector<i64> threads = [1, 2, 3, 4];
 	parallel for _thread in threads {
 		for (i64 i = 0; i < 200000; i += 1) {
@@ -376,7 +376,7 @@ void beatFromFour(IUiWatchdog shown) {
 
 /// Four threads beat at the same time, while the watchdog's own looks.
 void manyThreads() {
-	UiWatchdog busy = UiWatchdog(200, 1);
+	UIWatchdog busy = UIWatchdog(200, 1);
 	try {
 		for (i64 round = 0; round < 2; round += 1) {
 			beatFromFour(busy);
@@ -393,7 +393,7 @@ void manyThreads() {
 
 void main() {
 	// Only heartbeats, and nobody looks: more stalls end than fit.
-	UiWatchdog dog = UiWatchdog(10, 100000);
+	UIWatchdog dog = UIWatchdog(10, 100000);
 	try {
 		for (i64 i = 0; i < 301; i += 1) {
 			dog.beatAt(1 + i * 100000000, i);
@@ -408,7 +408,7 @@ void main() {
 		dog.close();
 	}
 	// A look finds the stall, and the heartbeat that ends it gives it its length.
-	UiWatchdog looked = UiWatchdog(10, 100000);
+	UIWatchdog looked = UIWatchdog(10, 100000);
 	try {
 		looked.beatAt(1000, 7);
 		Console.print(f"{looked.pollOnce(20001000)} {looked.pollOnce(30001000)} {looked.stallCount} {looked.maxStallNanos}");
@@ -422,13 +422,13 @@ void main() {
 """), ["300 44 256 0 255 100000000", "301 300 212", "true false 1 30000000", "1 90000000 7 90000000", "0", "1", "1", "2", "2 true 0"])
 
     def test_nothing_is_timed_on_a_target_whose_clock_reads_0(self):
-        package = self.package("Program", {"Program.btrc": self.SUITE.replace("import Library.Testing.QaSuite;", """import Library.Testing.QaSuite;
+        package = self.package("Program", {"Program.btrc": self.SUITE.replace("import Library.Testing.QASuite;", """import Library.Testing.QASuite;
 import Library.Testing.TestRunner;
-import Library.Testing.UiWatchdog;""") + """
+import Library.Testing.UIWatchdog;""") + """
 void main() {
-	show(suite(App(), 0, QaBudget.forRefreshHz(120.0)).verifyFullCoverage());
+	show(suite(App(), 0, QABudget.forRefreshHz(120.0)).verifyFullCoverage());
 	Console.print(TestSuite("Sums").add("adds", () => {}).run().toHumanSummary());
-	UiWatchdog dog = UiWatchdog(25, 5);
+	UIWatchdog dog = UIWatchdog(25, 5);
 	try {
 		dog.beat(0);
 		dog.beat(1);
@@ -451,24 +451,24 @@ void main() {
 UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.Image", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Core.Collections.Handle;
-import Library.Testing.UI.AutoQaHarness;
-import Library.Testing.UI.UiMonkey;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
-import Library.Testing.QaSuite;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.Testing.QASuite;
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
-Handle<View> window(UiSession session, f64 width, f64 height) {
+Handle<View> window(UISession session, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
 	session.tree.setPreferredSize(made, width, height);
 	return made;
 }
 
-Handle<View> button(UiSession session, Handle<View> parent, string tag) {
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
 	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
 	session.tree.setTitle(made, "Play");
 	session.tree.setPreferredSize(made, 80.0, 32.0);
@@ -476,7 +476,7 @@ Handle<View> button(UiSession session, Handle<View> parent, string tag) {
 	return made;
 }
 
-string codes(Vector<QaViolation> found) {
+string codes(Vector<QAViolation> found) {
 	Vector<string> codes = Vector<string>();
 	for v in found {
 		codes.push(v.code);
@@ -490,7 +490,7 @@ class Windows(Programs):
     def test_a_view_that_is_built_again_is_counted(self):
         self.assertEqual(self.lines(WINDOW + """
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		Handle<View> last = button(session, root, "play");
@@ -504,8 +504,8 @@ void main() {
 		Console.print(session.viewRebuildCount);
 		button(session, root, "stop");
 		Console.print(session.viewRebuildCount);
-		UiTelemetry telemetry = UiTelemetry(120.0);
-		ResizeSweepReport kept = UiMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 4, telemetry);
+		UITelemetry telemetry = UITelemetry(120.0);
+		ResizeSweepReport kept = UIMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 4, telemetry);
 		Console.print(f"{kept.passed} {codes(kept.violations)}");
 		Handle<View> badge = button(session, root, "badge");
 		ControlHost host = session.host;
@@ -514,7 +514,7 @@ void main() {
 			badge = host.createNode(ControlKind.Button, "badge");
 			host.appendChild(root, badge);
 		});
-		MonkeyRunReport clicked = UiMonkey.runSeededMonkey(session, 7, 40, UiTelemetry(120.0));
+		MonkeyRunReport clicked = UIMonkey.runSeededMonkey(session, 7, 40, UITelemetry(120.0));
 		Console.print(f"{clicked.passed} {clicked.viewRebuildDelta > 0} {codes(clicked.violations)}");
 	} finally {
 		session.close();
@@ -526,8 +526,8 @@ void main() {
         self.assertEqual(self.lines(WINDOW + """import Library.Image.Color;
 import Library.Testing.UI.LayoutAudit;
 
-void audit(string what, Function<void(UiSession, Handle<View>)> build) {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+void audit(string what, Function<void(UISession, Handle<View>)> build) {
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		Handle<View> panel = session.host.createNode(ControlKind.Surface, "panel");
@@ -547,7 +547,7 @@ void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	}
 }
 
-void label(UiSession session, Handle<View> panel, Color color, f64 width, string text) {
+void label(UISession session, Handle<View> panel, Color color, f64 width, string text) {
 	Handle<View> made = session.host.createNode(ControlKind.Label, "label");
 	session.tree.setText(made, text);
 	session.tree.setForeground(made, color);
@@ -556,12 +556,12 @@ void label(UiSession session, Handle<View> panel, Color color, f64 width, string
 }
 
 void main() {
-	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.white, 200.0, "Hello"); });
-	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, Color(0, 0, 0, 32), 200.0, "Hello"); });
-	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Hello"); });
-	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Loading..."); });
-	audit("opens a dialog", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
-	audit("no name", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
+	audit("white on white", (UISession s, Handle<View> panel) => { label(s, panel, Color.white, 200.0, "Hello"); });
+	audit("almost clear black", (UISession s, Handle<View> panel) => { label(s, panel, Color(0, 0, 0, 32), 200.0, "Hello"); });
+	audit("black on white", (UISession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Hello"); });
+	audit("waiting", (UISession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Loading..."); });
+	audit("opens a dialog", (UISession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
+	audit("no name", (UISession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
 }
 """, UI), ["white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
            "opens a dialog: passes", "no name: unnamed_control"])
@@ -569,27 +569,27 @@ void main() {
     def test_only_the_allocations_of_the_app_are_counted(self):
         self.assertEqual(self.lines("""import Library.Commands.Commands;
 import Library.Image.Color;
-import Library.Testing.QaSuite;
+import Library.Testing.QASuite;
 import Library.Core.Collections.Handle;
-import Library.Testing.UI.UiMonkey;
-import Library.Testing.UiTelemetry;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
 import Library.UI.Inspection;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
 class Waste {}
 
 /// An app that takes every event and makes `waste` objects for each of them and for each frame, or draws nothing.
-class Idle implements IUiDriverTarget {
+class Idle implements IUIDriverTarget {
 	i64 waste;
 	bool blank;
 	public Idle(i64 waste, bool blank = false) { self.waste = waste; self.blank = blank; }
 	private void work() { for (i64 i = 0; i < self.waste; i += 1) { Waste(); } }
-	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
-	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Vector<UIInspectNode> inspectTree() { return Vector<UIInspectNode>(); }
+	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
 	public Handle<View> pressedNode { get => Handle(); }
-	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
+	public bool dispatchEvent(UISyntheticEvent ev) { self.work(); return true; }
 	private Commands none = Commands();
 	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.surface.setColorAt(4, 4, Color.white); } }
@@ -599,16 +599,16 @@ class Idle implements IUiDriverTarget {
 	public ThemeMode themeMode { get => ThemeMode.Dark; }
 }
 
-string codes(Vector<QaViolation> found) {
+string codes(Vector<QAViolation> found) {
 	return string.join(found.map<string>((v) => v.code), " ");
 }
 
 void show(Idle app) {
-	ResizeSweepReport swept = UiMonkey.benchmarkResizeSweep(app, 320.0, 240.0, 640.0, 400.0, 5, UiTelemetry(120.0));
-	PlaybackReport played = UiMonkey.benchmarkPlayback(app, 3, UiTelemetry(120.0));
+	ResizeSweepReport swept = UIMonkey.benchmarkResizeSweep(app, 320.0, 240.0, 640.0, 400.0, 5, UITelemetry(120.0));
+	PlaybackReport played = UIMonkey.benchmarkPlayback(app, 3, UITelemetry(120.0));
 	i64 most = 0;
 	for (u64 seed = 0; seed < 30; seed += 1) { // one event each, so that every kind of event is measured alone
-		most = Math.max(most, UiMonkey.runSeededMonkey(app, seed, 1, UiTelemetry(120.0)).stats.maxAllocDelta || -1);
+		most = Math.max(most, UIMonkey.runSeededMonkey(app, seed, 1, UITelemetry(120.0)).stats.maxAllocDelta || -1);
 	}
 	Console.print(f"{swept.stats.maxAllocDelta || -1} {played.stats.maxAllocDelta || -1} {most}");
 	Console.print(f"{swept.passed} {codes(swept.violations)} {played.passed} {codes(played.violations)}");
@@ -617,22 +617,22 @@ void show(Idle app) {
 void main() {
 	show(Idle(0));
 	show(Idle(1));
-	Console.print(codes(UiMonkey.benchmarkPlayback(Idle(0, true), 1, UiTelemetry(120.0)).violations));
+	Console.print(codes(UIMonkey.benchmarkPlayback(Idle(0, true), 1, UITelemetry(120.0)).violations));
 }
 """, UI), ["0 0 0", "true  true ", "1 1 3", "false frame_allocs false frame_allocs", "empty_framebuffer"])
 
     def test_a_resize_and_a_captured_frame_allocate_nothing(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Image.Image;
 import Library.Testing.Measure;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		button(session, window(session, 640.0, 400.0), "play");
 		session.sync();
-		ResizeSweepReport swept = UiMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 9, UiTelemetry(120.0));
-		PlaybackReport played = UiMonkey.benchmarkPlayback(session, 3, UiTelemetry(120.0));
+		ResizeSweepReport swept = UIMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 9, UITelemetry(120.0));
+		PlaybackReport played = UIMonkey.benchmarkPlayback(session, 3, UITelemetry(120.0));
 		Console.print(f"{Measure.text(swept.stats.maxAllocDelta)} {Measure.text(played.stats.maxAllocDelta)}");
 		FrameBuffer buffer = FrameBuffer();
 		session.captureFrame(buffer);
@@ -688,23 +688,23 @@ void main() {
     def test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Core.Data.JSON;
 import Library.Testing.Goals;
-import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.UIDriver;
 import Library.UI.Inspection;
 
-string status(AutoQaReport report) {
+string status(AutoQAReport report) {
 	GoalReport? goals = report.goalReport;
 	return f"{report.passed} {codes(report.violations)} {goals != null ? goals.pendingGoals : 0}";
 }
 
-AutoQaReport check(UiSession session, string metric) {
+AutoQAReport check(UISession session, string metric) {
 	GoalRegistry goals = GoalRegistry()
 		.addMilestone(MilestoneSpec("m1", "First", 1))
 		.addGoal(GoalSpec("goal", "Goal", "perf", metric, GoalComparator.LessOrEqual, 1000.0, "count", "test", "m1", 1));
-	return AutoQaHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 6, null, null, null, goals);
+	return AutoQAHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 6, null, null, null, goals);
 }
 
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		session.host.onClick(button(session, window(session, 640.0, 400.0), "play"), (Handle<View> clicked) => {});
 		session.sync();
@@ -712,10 +712,10 @@ void main() {
 		Console.print(status(check(session, "edge_coverage_pct")));
 		Console.print(status(check(session, "watchdog_stalls")));
 		u64 seed = 0;
-		MonkeyRunReport ran = UiMonkey.runSeededMonkey(session, seed, 1, UiTelemetry(120.0));
+		MonkeyRunReport ran = UIMonkey.runSeededMonkey(session, seed, 1, UITelemetry(120.0));
 		while (ran.dispatchedCount > 0 && seed < 100) {
 			seed += 1;
-			ran = UiMonkey.runSeededMonkey(session, seed, 1, UiTelemetry(120.0));
+			ran = UIMonkey.runSeededMonkey(session, seed, 1, UITelemetry(120.0));
 		}
 		Console.print(f"{ran.passed} {codes(ran.violations)}");
 	} finally {
@@ -731,7 +731,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.View.UI;
 
-UiInspectNode? shown(UiSession session, string text) {
+UIInspectNode? shown(UISession session, string text) {
 	for node in session.inspectTree() {
 		if (node.text == text) {
 			return node;
@@ -741,7 +741,7 @@ UiInspectNode? shown(UiSession session, string text) {
 }
 
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		Vector<string> songs = Vector<string>();
 		for (i64 i = 0; i < 100000; i += 1) {
@@ -753,25 +753,25 @@ void main() {
 		UI.window("Songs", 640, 400).body(view).mount(session.host);
 		session.sync();
 		Console.print(f"{shown(session, "Song 0") != null} {shown(session, "Song 5000") != null}");
-		Console.print(session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, 200000.0)));
-		UiInspectNode? song = shown(session, "Song 5002");
+		Console.print(session.dispatchEvent(UISyntheticEvent.Scroll(view.handle, 0.0, 200000.0)));
+		UIInspectNode? song = shown(session, "Song 5002");
 		Console.print(f"{shown(session, "Song 0") != null} {song != null} {shown(session, "Song 4998") != null} {shown(session, "Song 4997") != null}");
 		if (song != null) {
 			Rect at = song.frame;
-			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
-			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
+			session.dispatchEvent(UISyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
 			string? first = list.first(selection);
 			Console.print(f"picked {selection.length} {first || "none"}");
-			UiInspectNode? before = shown(session, "Song 5001");
-			UiInspectNode? picked = shown(session, "Song 5002");
-			UiInspectNode? other = shown(session, "Song 5003");
+			UIInspectNode? before = shown(session, "Song 5001");
+			UIInspectNode? picked = shown(session, "Song 5002");
+			UIInspectNode? other = shown(session, "Song 5003");
 			if (picked != null && other != null && before != null) {
 				Console.print(f"{picked.background != other.background} {before.background == other.background}");
 			}
 		}
-		session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, -400.0));
-		session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, 400.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(view.handle, 0.0, -400.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(view.handle, 0.0, 400.0));
 		Console.print(f"{selection.has<string>(list.keyAt(5002))} {session.tree.childCountOf(view.handle) < 20} {session.viewRebuildCount}");
 	} finally {
 		session.close();
@@ -785,7 +785,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.View.UI;
 
-bool shows(UiSession session, string text) {
+bool shows(UISession session, string text) {
 	for node in session.inspectTree() {
 		if (node.text == text) {
 			return true;
@@ -795,15 +795,15 @@ bool shows(UiSession session, string text) {
 }
 
 /// Whether the item at the start and the one far on are shown, before the scroll, after it and after scrolling back.
-void follow(string name, UiSession session, Handle<View> root, View made, bool sideways, string first, string far) {
+void follow(string name, UISession session, Handle<View> root, View made, bool sideways, string first, string far) {
 	Handle<View> view = made.id(name).mount(session.host, root);
 	session.sync();
 	string seen = f"{shows(session, first)} {shows(session, far)}";
 	f64 x = sideways ? 100000.0 : 0.0;
 	f64 y = sideways ? 0.0 : 100000.0;
-	bool taken = session.dispatchEvent(UiSyntheticEvent.Scroll(view, x, y));
+	bool taken = session.dispatchEvent(UISyntheticEvent.Scroll(view, x, y));
 	seen += f", {taken} {shows(session, first)} {shows(session, far)}";
-	session.dispatchEvent(UiSyntheticEvent.Scroll(view, -x, -y));
+	session.dispatchEvent(UISyntheticEvent.Scroll(view, -x, -y));
 	Console.print(f"{name}: {seen}, {shows(session, first)} {shows(session, far)}");
 	made.unmount(session.host);
 }
@@ -818,7 +818,7 @@ void main() {
 		}
 	}
 	StateList<string> list = StateList<string>(songs);
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		@ui Function<View(Item<string>)> cell = (song) => UI.label(song.value);
@@ -844,7 +844,7 @@ void main() {
         self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
 import Library.UI.Inspection;
 
-Handle<View> inside(UiSession session, Handle<View> parent, ControlKind kind, string tag) {
+Handle<View> inside(UISession session, Handle<View> parent, ControlKind kind, string tag) {
 	Handle<View> made = session.host.createNode(kind, tag);
 	session.tree.setPreferredSize(made, 60.0, 20.0);
 	session.host.appendChild(parent, made);
@@ -852,7 +852,7 @@ Handle<View> inside(UiSession session, Handle<View> parent, ControlKind kind, st
 }
 
 void main() {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		ControlHost host = session.host;
 		Handle<View> root = window(session, 640.0, 400.0);
@@ -867,22 +867,22 @@ void main() {
 		host.onDoubleClick(card, (Handle<View> clicked) => { Console.print(f"card twice {clicked == card}"); });
 		session.sync();
 		for node in [title, cover, card] {
-			Console.print(session.dispatchEvent(UiSyntheticEvent.Click(node)));
+			Console.print(session.dispatchEvent(UISyntheticEvent.Click(node)));
 		}
-		session.dispatchEvent(UiSyntheticEvent.DoubleClick(title));
-		UiInspectNode? seen = session.inspectNode(title);
+		session.dispatchEvent(UISyntheticEvent.DoubleClick(title));
+		UIInspectNode? seen = session.inspectNode(title);
 		if (seen != null) {
 			Rect at = seen.frame;
-			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 2.0, at.y + 2.0, 1));
-			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 2.0, at.y + 2.0, 2));
+			session.dispatchEvent(UISyntheticEvent.PointerDown(at.x + 2.0, at.y + 2.0, 1));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x + 2.0, at.y + 2.0, 2));
 		}
 		Console.print("a button keeps its click, and so does a label with a handler");
-		session.dispatchEvent(UiSyntheticEvent.Click(play));
-		session.dispatchEvent(UiSyntheticEvent.Click(alone));
+		session.dispatchEvent(UISyntheticEvent.Click(play));
+		session.dispatchEvent(UISyntheticEvent.Click(alone));
 		host.onClick(title, (Handle<View> clicked) => { Console.print(f"title {clicked == title}"); });
-		session.dispatchEvent(UiSyntheticEvent.Click(title));
+		session.dispatchEvent(UISyntheticEvent.Click(title));
 		session.tree.setEnabled(card, false);
-		Console.print(session.dispatchEvent(UiSyntheticEvent.Click(cover)));
+		Console.print(session.dispatchEvent(UISyntheticEvent.Click(cover)));
 	} finally {
 		session.close();
 	}

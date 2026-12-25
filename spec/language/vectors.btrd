@@ -109,7 +109,7 @@ type WriteBuffer<T : gpuElement>;
 /// Every target has `u32` and `i32`. `i64`, `u64` and `f32` are there with CUDA, and elsewhere they are an error of the
 /// build.
 @is(place, gpuStored) @layout(1, 1)
-type GpuAtomic<T : gpuAtomic>;
+type GPUAtomic<T : gpuAtomic>;
 
 /// The type of a `@shared` variable.
 @is(place)
@@ -361,44 +361,44 @@ void writeBufferSet<T : gpuElement>(WriteBuffer<T> buffer, u32 index, T value);
 Effect dspEffect();
 
 /// Optional `public` export marker on a `@gpu(...)` entry point.
-node GpuExport;
+node GPUExport;
 
 @irreducible("public") @public
-GpuExport gpuPublic();
+GPUExport gpuPublic();
 
 /// A GPU shader entry-point parameter (host-shareable value or storage buffer only: no heap objects or `bool`).
-node GpuParameter;
+node GPUParameter;
 
 @irreducible("type name")
-GpuParameter gpuReadBufferParam<E : gpuElement>(Type<ReadBuffer<E>> type, @declares Variable<ReadBuffer<E>> name);
+GPUParameter gpuReadBufferParam<E : gpuElement>(Type<ReadBuffer<E>> type, @declares Variable<ReadBuffer<E>> name);
 
 @irreducible("type name")
-GpuParameter gpuRwBufferParam<E : gpuStored>(Type<ReadWriteBuffer<E>> type, @declares Variable<ReadWriteBuffer<E>> name);
+GPUParameter gpuRwBufferParam<E : gpuStored>(Type<ReadWriteBuffer<E>> type, @declares Variable<ReadWriteBuffer<E>> name);
 
 @irreducible("type name")
-GpuParameter gpuWriteBufferParam<E : gpuElement>(Type<WriteBuffer<E>> type, @declares Variable<WriteBuffer<E>> name);
+GPUParameter gpuWriteBufferParam<E : gpuElement>(Type<WriteBuffer<E>> type, @declares Variable<WriteBuffer<E>> name);
 
 @irreducible("type name") @overload
-GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);
+GPUParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);
 
 /// The output of the vertex function, interpolated for this pixel: a struct with a `@position`. A call of the pixel function
 /// leaves it out.
 @irreducible("type name") @effect(gpuPixelOnly)
-GpuParameter gpuVertexOutputParam<T : gpuVertexOutput>(Type<T> type, @declares Variable<T> name);
+GPUParameter gpuVertexOutputParam<T : gpuVertexOutput>(Type<T> type, @declares Variable<T> name);
 
-/// An element of a buffer that the call gives: the one at `Gpu.vertexIndex()`, or with `instance` the one at
-/// `Gpu.instanceIndex()`.
+/// An element of a buffer that the call gives: the one at `GPU.vertexIndex()`, or with `instance` the one at
+/// `GPU.instanceIndex()`.
 ///
 ///     @gpu(vertex) public Vertex move(@vertexInput Point point, @vertexInput(instance) Sprite sprite) { ... }
-///     Gpu.call(move, points.argument(), sprites.argument())
+///     GPU.call(move, points.argument(), sprites.argument())
 @irreducible("@vertexInput type name") @effect(gpuVertexOnly)
-GpuParameter gpuVertexInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
+GPUParameter gpuVertexInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
 
 @irreducible("@vertexInput(instance) type name") @contextual("instance") @effect(gpuVertexOnly)
-GpuParameter gpuInstanceInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
+GPUParameter gpuInstanceInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
 
 /// The field of a vertex function's output that has the position of the vertex on the screen, before the division by its
-/// `w`. In the pixel function it's the position of the pixel, as `Gpu.pixelPosition()` gives it. The other fields are at
+/// `w`. In the pixel function it's the position of the pixel, as `GPU.pixelPosition()` gives it. The other fields are at
 /// most 15 numbers of 32 bits or vectors of them, which are interpolated between the three vertices of a triangle.
 ///
 /// ```btrc
@@ -406,11 +406,11 @@ GpuParameter gpuInstanceInput<T : gpuElement>(Type<T> type, @declares @given(Rea
 /// ```
 @irreducible("@position [[exported]] type name;")
 @derives(gpuVarying, grant = gpuVertexOutput, maxFields = 16, fields = "numbers of 32 bits and vectors of them")
-Member positionField(GpuExport exported, Type<Vec4<f32>> type, @declares Field<Vec4<f32>> name);
+Member positionField(GPUExport exported, Type<Vec4<f32>> type, @declares Field<Vec4<f32>> name);
 
 /// A field that isn't interpolated: every pixel gets the one of its triangle's first vertex. An integer never is.
 @irreducible("@flat [[exported]] type name;")
-Member flatField<T : gpuVarying>(GpuExport exported, Type<T> type, @declares Field<T> name);
+Member flatField<T : gpuVarying>(GPUExport exported, Type<T> type, @declares Field<T> name);
 
 /// A number of 32 bits, or a bool, that a pipeline can give another value. `id` names it there, from 0 to 255:
 ///
@@ -421,15 +421,15 @@ Member flatField<T : gpuVarying>(GpuExport exported, Type<T> type, @declares Fie
 /// Nothing in the program relies on it: no length of an array is one, no proof uses it, and no other constant is made of
 /// it. Host code reads what is written here, and so does a pipeline that gives no value.
 @irreducible("@specialize(id) [[exported]] const type name = value;")
-Declaration specializedNumber<T : gpuConstant>(Number<u8> id, GpuExport exported, Type<T> type, @declares @immutable Variable<T> name,
+Declaration specializedNumber<T : gpuConstant>(Number<u8> id, GPUExport exported, Type<T> type, @declares @immutable Variable<T> name,
 	Number<T> value);
 @irreducible("@specialize(id) [[exported]] const type name = -value;")
-Declaration specializedNegative<T : gpuConstant>(Number<u8> id, GpuExport exported, Type<T> type, @declares @immutable Variable<T> name,
+Declaration specializedNegative<T : gpuConstant>(Number<u8> id, GPUExport exported, Type<T> type, @declares @immutable Variable<T> name,
 	@negative Number<T> value);
 @irreducible("@specialize(id) [[exported]] const type name = true;")
-Declaration specializedTrue(Number<u8> id, GpuExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
+Declaration specializedTrue(Number<u8> id, GPUExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
 @irreducible("@specialize(id) [[exported]] const type name = false;")
-Declaration specializedFalse(Number<u8> id, GpuExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
+Declaration specializedFalse(Number<u8> id, GPUExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
 
 /// GPU compute shader entry point (must return `void`; not callable from shader code).
 ///
@@ -439,68 +439,68 @@ Declaration specializedFalse(Number<u8> id, GpuExport exported, Type<bool> type,
 @contextual("compute", "workgroup") @workgroup
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuVertexOnly, gpuPixelOnly, gpuEntry)
 Declaration gpuCompute(@constant Number<u16> x, @constant Number<u16> y, @constant Number<u16> z,
-	GpuExport exported, Type<void> result, @declares Function<void> name, GpuParameter parameters, @body Statement body);
+	GPUExport exported, Type<void> result, @declares Function<void> name, GPUParameter parameters, @body Statement body);
 
 /// GPU vertex shader entry point. It returns the position of the vertex, or a struct that has it in its `@position`.
 @irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
-Declaration gpuVertexStruct<T : gpuVertexOutput>(GpuExport exported, Type<T> result, @declares Function<T> name,
-	GpuParameter parameters, @body Statement body);
+Declaration gpuVertexStruct<T : gpuVertexOutput>(GPUExport exported, Type<T> result, @declares Function<T> name,
+	GPUParameter parameters, @body Statement body);
 
 @irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
-Declaration gpuVertex(GpuExport exported, Type<Vec4<f32>> result, @declares Function<Vec4<f32>> name,
-	GpuParameter parameters, @body Statement body);
+Declaration gpuVertex(GPUExport exported, Type<Vec4<f32>> result, @declares Function<Vec4<f32>> name,
+	GPUParameter parameters, @body Statement body);
 
 /// GPU pixel (fragment) shader entry point (render-target color scalar or 2/3/4-lane vector).
 @irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
-Declaration gpuPixel<T : gpuColor>(GpuExport exported, Type<T> result, @declares Function<T> name,
-	GpuParameter parameters, @body Statement body);
+Declaration gpuPixel<T : gpuColor>(GPUExport exported, Type<T> result, @declares Function<T> name,
+	GPUParameter parameters, @body Statement body);
 
 @irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
-Declaration gpuPixel2<T : gpuColor>(GpuExport exported, Type<Vec2<T>> result, @declares Function<Vec2<T>> name,
-	GpuParameter parameters, @body Statement body);
+Declaration gpuPixel2<T : gpuColor>(GPUExport exported, Type<Vec2<T>> result, @declares Function<Vec2<T>> name,
+	GPUParameter parameters, @body Statement body);
 
 @irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
-Declaration gpuPixel3<T : gpuColor>(GpuExport exported, Type<Vec3<T>> result, @declares Function<Vec3<T>> name,
-	GpuParameter parameters, @body Statement body);
+Declaration gpuPixel3<T : gpuColor>(GPUExport exported, Type<Vec3<T>> result, @declares Function<Vec3<T>> name,
+	GPUParameter parameters, @body Statement body);
 
 @irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
-Declaration gpuPixel4<T : gpuColor>(GpuExport exported, Type<Vec4<T>> result, @declares Function<Vec4<T>> name,
-	GpuParameter parameters, @body Statement body);
+Declaration gpuPixel4<T : gpuColor>(GPUExport exported, Type<Vec4<T>> result, @declares Function<Vec4<T>> name,
+	GPUParameter parameters, @body Statement body);
 
 /// Global invocation ID inside a `@gpu(compute)` shader.
-@irreducible("Gpu.globalId()") @contextual("Gpu", "globalId") @effect(gpuComputeOnly)
+@irreducible("GPU.globalId()") @contextual("GPU", "globalId") @effect(gpuComputeOnly)
 Vec3<u32> gpuGlobalId();
 
 /// Local thread ID within a workgroup inside a `@gpu(compute)` shader.
-@irreducible("Gpu.localId()") @contextual("Gpu", "localId") @effect(gpuComputeOnly)
+@irreducible("GPU.localId()") @contextual("GPU", "localId") @effect(gpuComputeOnly)
 Vec3<u32> gpuLocalId();
 
 /// Workgroup ID inside a `@gpu(compute)` shader.
-@irreducible("Gpu.workgroupId()") @contextual("Gpu", "workgroupId") @effect(gpuComputeOnly)
+@irreducible("GPU.workgroupId()") @contextual("GPU", "workgroupId") @effect(gpuComputeOnly)
 Vec3<u32> gpuWorkgroupId();
 
 /// Vertex index inside a `@gpu(vertex)` shader.
-@irreducible("Gpu.vertexIndex()") @contextual("Gpu", "vertexIndex") @effect(gpuVertexOnly)
+@irreducible("GPU.vertexIndex()") @contextual("GPU", "vertexIndex") @effect(gpuVertexOnly)
 u32 gpuVertexIndex();
 
 /// Instance index inside a `@gpu(vertex)` shader.
-@irreducible("Gpu.instanceIndex()") @contextual("Gpu", "instanceIndex") @effect(gpuVertexOnly)
+@irreducible("GPU.instanceIndex()") @contextual("GPU", "instanceIndex") @effect(gpuVertexOnly)
 u32 gpuInstanceIndex();
 
 /// Where the pixel of a `@gpu(pixel)` shader is: the middle of it in pixels from the top left, its depth from 0 to 1, and one
 /// divided by the `w` that the vertices have there.
-@irreducible("Gpu.pixelPosition()") @contextual("Gpu", "pixelPosition") @effect(gpuPixelOnly)
+@irreducible("GPU.pixelPosition()") @contextual("GPU", "pixelPosition") @effect(gpuPixelOnly)
 Vec4<f32> gpuPixelPosition();
 
 /// Memory that the threads of one workgroup share: `@shared f32[64] tile;`. There is one for each workgroup, zero when
 /// the workgroup starts, so it stands in the body of the `@gpu(compute)` function itself. The variables of a function
-/// can take 16 KiB together. What one thread writes, another can read after the next `Gpu.waitForWorkgroup()`.
+/// can take 16 KiB together. What one thread writes, another can read after the next `GPU.waitForWorkgroup()`.
 /// An index that is out of range ends a run on the CPU with an error. On a GPU nothing checks it.
 @irreducible("@shared type name;") @workgroup(most = 16384) @effect(gpuComputeOnly)
 Statement sharedMemory<T : gpuStored, N : Number>(Type<FixedArray<T, N>> type,
@@ -520,60 +520,60 @@ T sharedElementI<T : gpuStored, N : Number, I : integer>(SharedArray<T, N> memor
 /// Every thread has to come to it, as often as the others: it stands in the body of the `@gpu(compute)` function or in a
 /// loop there, not in an `if` or in another function, and nothing returns from such a function or leaves such a loop
 /// early. A loop that some threads go on with and others don't ends a run on the CPU with an error.
-@irreducible("Gpu.waitForWorkgroup();") @contextual("Gpu", "waitForWorkgroup") @workgroup(wait)
+@irreducible("GPU.waitForWorkgroup();") @contextual("GPU", "waitForWorkgroup") @workgroup(wait)
 @effect(gpuComputeOnly)
 Statement waitForWorkgroup();
 
 // What an atomic element can do. Each gives the value from just before, as in `Library.Core.Atomic`. They order nothing
 // else (their memory order is relaxed, which is all that WGSL has): another thread can see a later write to other memory
-// first. `Gpu.waitForWorkgroup()` is what orders memory within a workgroup, and between workgroups of one call nothing does.
+// first. `GPU.waitForWorkgroup()` is what orders memory within a workgroup, and between workgroups of one call nothing does.
 
 /// The value: `tally[at].get()`.
 @irreducible("place.name(none, ...)", precedence = 15) @arity(none, 0) @effect(gpuComputeOnly)
-T atomicGet<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, get) Field<T> name, T none);
+T atomicGet<T : gpuAtomic>(GPUAtomic<T> place, @memberOf(place, get) Field<T> name, T none);
 
 /// Writes a value.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-void atomicSet<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, set) Field<void> name, T value);
+void atomicSet<T : gpuAtomic>(GPUAtomic<T> place, @memberOf(place, set) Field<void> name, T value);
 
 /// Writes a value and gives the one from before.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-T atomicExchange<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, exchange) Field<T> name, T value);
+T atomicExchange<T : gpuAtomic>(GPUAtomic<T> place, @memberOf(place, exchange) Field<T> name, T value);
 
 /// `trySet(expected, desired)` writes `desired` if the value is `expected`, and gives whether it was. It fails for no
 /// other reason.
 @irreducible("place.name(values, ...)", precedence = 15) @arity(values, 2) @effect(gpuComputeOnly)
-bool atomicTrySet<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, trySet) Field<bool> name, T values);
+bool atomicTrySet<T : gpuAtomic>(GPUAtomic<T> place, @memberOf(place, trySet) Field<bool> name, T values);
 
 /// Adds, and wraps around where the sum of whole numbers doesn't fit.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-T atomicAdd<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, add) Field<T> name, T value);
+T atomicAdd<T : gpuAtomic>(GPUAtomic<T> place, @memberOf(place, add) Field<T> name, T value);
 
 /// Subtracts in the same way.
 @reducible("place.name(value)", precedence = 15)
-T atomicSub<T : gpuAtomic>(GpuAtomic<T> place, @memberOf(place, sub) Field<T> name, T value) {
+T atomicSub<T : gpuAtomic>(GPUAtomic<T> place, @memberOf(place, sub) Field<T> name, T value) {
 	place.add(0 - value)
 }
 
 /// Keeps the lower of two numbers.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-T atomicMin<T : integer>(GpuAtomic<T> place, @memberOf(place, min) Field<T> name, T value);
+T atomicMin<T : integer>(GPUAtomic<T> place, @memberOf(place, min) Field<T> name, T value);
 
 /// Keeps the higher of two numbers.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-T atomicMax<T : integer>(GpuAtomic<T> place, @memberOf(place, max) Field<T> name, T value);
+T atomicMax<T : integer>(GPUAtomic<T> place, @memberOf(place, max) Field<T> name, T value);
 
 /// Keeps the bits that both numbers have.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-T atomicAnd<T : integer>(GpuAtomic<T> place, @memberOf(place, and) Field<T> name, T value);
+T atomicAnd<T : integer>(GPUAtomic<T> place, @memberOf(place, and) Field<T> name, T value);
 
 /// Keeps the bits that either number has.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-T atomicOr<T : integer>(GpuAtomic<T> place, @memberOf(place, or) Field<T> name, T value);
+T atomicOr<T : integer>(GPUAtomic<T> place, @memberOf(place, or) Field<T> name, T value);
 
 /// Keeps the bits that only one of the numbers has.
 @irreducible("place.name(value)", precedence = 15) @effect(gpuComputeOnly)
-T atomicXor<T : integer>(GpuAtomic<T> place, @memberOf(place, xor) Field<T> name, T value);
+T atomicXor<T : integer>(GPUAtomic<T> place, @memberOf(place, xor) Field<T> name, T value);
 
 /// Discards the current pixel inside a `@gpu(pixel)` shader.
 @irreducible("discardPixel()") @contextual("discardPixel") @effect(gpuPixelOnly)

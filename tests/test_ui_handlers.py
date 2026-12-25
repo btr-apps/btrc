@@ -65,7 +65,7 @@ public class Notes {
 }
 
 void main() {
-	UiSession session = UiSession.headless(300, 200, 120.0);
+	UISession session = UISession.headless(300, 200, 120.0);
 	Notes notes = Notes();
 	Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = () => !notes.text.isRunning);
 	View button = UI.button(open);

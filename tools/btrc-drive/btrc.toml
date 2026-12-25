@@ -1,4 +1,4 @@
-# Pure-btrc CLI UI driver, visual CUJ runner, and stdio MCP bridge over `Library.Testing.UI.UiDriver`.
+# Pure-btrc CLI UI driver, visual CUJ runner, and stdio MCP bridge over `Library.Testing.UI.UIDriver`.
 [package]
 name = "BtrcDrive"
 stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Net", "Library.Image", "Library.Testing", "Library.Testing.UI"]

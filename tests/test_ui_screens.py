@@ -15,10 +15,11 @@ import Library.Image.Image;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Input.Drag;
 import Library.UI.Inspection;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.Session;
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
@@ -28,7 +29,7 @@ import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.View.Window;
 
-void show(UiSession session, string name, View view) {
+void show(UISession session, string name, View view) {
 	Rect? at = session.host.layout.frame.rectOf(session.tree, view.handle);
 	Console.print(at != null ? f"{name}: {i64(at.x)} {i64(at.y)} {i64(at.width)} {i64(at.height)}" : f"{name}: none");
 }
@@ -46,13 +47,13 @@ void refused(string name, Function<void()> run) {
 """
 
 PANES = HEAD + """
-void drag(UiSession session, DragPhase phase, f64 distance) {
+void drag(UISession session, DragPhase phase, f64 distance) {
 	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Point(242.0 + distance, 90.0)));
 	session.sync();
 }
 
 void main() {
-	UiSession session = UiSession.headless(1000, 400, 120.0);
+	UISession session = UISession.headless(1000, 400, 120.0);
 	try {
 		State<bool> listOpen = State(true);
 		State<bool> factsOpen = State(true);
@@ -98,7 +99,7 @@ void main() {
 
 LAYERS = HEAD + """
 void main() {
-	UiSession session = UiSession.headless(800, 500, 120.0);
+	UISession session = UISession.headless(800, 500, 120.0);
 	try {
 		State<bool> shown = State(true);
 		State<string> name = State("one");
@@ -124,7 +125,7 @@ void main() {
 
 SCROLLING = HEAD + """
 void main() {
-	UiSession session = UiSession.headless(400, 300, 120.0);
+	UISession session = UISession.headless(400, 300, 120.0);
 	try {
 		View first = UI.label("First").height(500);
 		View second = UI.label("Second").height(400);
@@ -137,16 +138,16 @@ void main() {
 		show(session, "first", first);
 		show(session, "second", second);
 		show(session, "plan", plan);
-		Console.print(f"scrolled {session.dispatchEvent(UiSyntheticEvent.Scroll(list.handle, 0.0, 100.0))}");
+		Console.print(f"scrolled {session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 100.0))}");
 		session.sync();
 		show(session, "first", first);
-		session.dispatchEvent(UiSyntheticEvent.Scroll(list.handle, 0.0, 9000.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 9000.0));
 		session.sync();
 		show(session, "second at the end", second);
 		camera.value = PanZoom(0.0, 0.0, 1.0);
 		session.sync();
 		show(session, "plan at zoom 1", plan);
-		session.dispatchEvent(UiSyntheticEvent.Scroll(map.handle, 5.0, 0.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(map.handle, 5.0, 0.0));
 		session.sync();
 		show(session, "plan scrolled", plan);
 		Console.print(f"camera {camera.peek().x} {camera.peek().y} {camera.peek().zoom}");
@@ -182,7 +183,7 @@ void shapes(string name, Canvas? canvas) {
 	}
 }
 
-void showPicture(UiSession session, View view) {
+void showPicture(UISession session, View view) {
 	Image? picture = session.tree.imageOf(view.handle);
 	Console.print(picture != null ? f"picture {picture.width}" : "no picture");
 }
@@ -201,7 +202,7 @@ void main() {
 	place("fill", screen, Size(1000.0, 500.0), ImageFit.Fill);
 	place("stretch", screen, Size(100.0, 50.0), ImageFit.Stretch);
 	place("empty", Size(), Size(100.0, 50.0), ImageFit.Fit);
-	UiSession session = UiSession.headless(400, 200, 120.0);
+	UISession session = UISession.headless(400, 200, 120.0);
 	try {
 		State<Image> shown = State(Image.allocate(16, 12));
 		State<f64> line = State(0.5);
@@ -226,7 +227,7 @@ void main() {
 		Console.print(f"{session.tree.imageOf(photo.handle)?.format == PixelFormat.RGBA8} {session.tree.imageOf(photo.handle)?.colorAt(3, 3)}");
 		shapes("at first", session.tree.drawingOf(over.handle));
 		line.value = 1.0;
-		session.dispatchEvent(UiSyntheticEvent.Resize(200.0, 100.0));
+		session.dispatchEvent(UISyntheticEvent.Resize(200.0, 100.0));
 		session.sync();
 		shapes("smaller", session.tree.drawingOf(over.handle));
 	} finally {
@@ -237,7 +238,7 @@ void main() {
 
 CONTROLS = HEAD + """
 void main() {
-	UiSession session = UiSession.headless(400, 300, 120.0);
+	UISession session = UISession.headless(400, 300, 120.0);
 	try {
 		State<f64> tile = State(160.0);
 		State<bool> grid = State(true);
@@ -272,7 +273,7 @@ POINTER = HEAD + """
 import Library.Commands.{Command, Commands, Field, Parameter};
 
 void main() {
-	UiSession session = UiSession.headless(1000, 400, 120.0);
+	UISession session = UISession.headless(1000, 400, 120.0);
 	try {
 		Commands commands = session.commands;
 		Text title = commands.text("song.title", "Title", "Song");
@@ -285,39 +286,39 @@ void main() {
 		UI.window("Pointer", 1000, 400).body(UI.split([side, UI.pane(UI.column([field, button, slider], gap = 0, align = LayoutAlign.Start))])).mount(session.host);
 		session.sync();
 		// The divider is between 240 and 245.
-		session.dispatchEvent(UiSyntheticEvent.PointerDown(242.0, 100.0, 1000000));
-		session.dispatchEvent(UiSyntheticEvent.PointerMove(244.0, 100.0, 2000000));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(242.0, 100.0, 1000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(244.0, 100.0, 2000000));
 		Console.print(f"a small move: {side.size.value}");
-		session.dispatchEvent(UiSyntheticEvent.PointerMove(302.0, 120.0, 3000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(302.0, 120.0, 3000000));
 		Console.print(f"dragged: {side.size.value}");
-		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
 		Console.print(f"Escape: {side.size.value}");
-		session.dispatchEvent(UiSyntheticEvent.PointerMove(500.0, 120.0, 4000000));
-		session.dispatchEvent(UiSyntheticEvent.PointerUp(500.0, 120.0, 5000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(500.0, 120.0, 4000000));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(500.0, 120.0, 5000000));
 		Console.print(f"after Escape: {side.size.value}");
-		session.dispatchEvent(UiSyntheticEvent.PointerDown(242.0, 100.0, 6000000));
-		session.dispatchEvent(UiSyntheticEvent.PointerMove(252.0, 100.0, 7000000));
-		session.dispatchEvent(UiSyntheticEvent.PointerUp(262.0, 100.0, 8000000));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(242.0, 100.0, 6000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(252.0, 100.0, 7000000));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(262.0, 100.0, 8000000));
 		session.sync();
 		Console.print(f"released: {side.size.value}, {commands.undoCount} steps");
 
 		session.host.setFocus(field.handle);
-		session.dispatchEvent(UiSyntheticEvent.TextInput(field.handle, "Sea"));
-		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		session.dispatchEvent(UISyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
 		Console.print(f"typed, Escape: {title.value}, {commands.undoCount} steps");
-		session.dispatchEvent(UiSyntheticEvent.TextInput(field.handle, "Sea"));
-		session.dispatchEvent(UiSyntheticEvent.KeyPress("Return"));
+		session.dispatchEvent(UISyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Return"));
 		Console.print(f"typed, Return: {title.value}, {commands.undoCount} steps");
 
 		// The slider goes from 265 to 465, and its value from 0.5 by 0.005 for each point.
-		session.dispatchEvent(UiSyntheticEvent.PointerDown(300.0, 75.0, 1000000000));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(300.0, 75.0, 1000000000));
 		for (i64 step = 1; step <= 20; step += 1) {
-			session.dispatchEvent(UiSyntheticEvent.PointerMove(300.0 + f64(step), 75.0, 1000000000 + step));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(300.0 + f64(step), 75.0, 1000000000 + step));
 		}
-		session.dispatchEvent(UiSyntheticEvent.PointerUp(320.0, 75.0, 1000000100));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(320.0, 75.0, 1000000100));
 		Console.print(f"slider: {volume.text}, {commands.undoCount} steps");
-		session.dispatchEvent(UiSyntheticEvent.PointerDown(300.0, 45.0, 2000000000));
-		session.dispatchEvent(UiSyntheticEvent.PointerUp(300.0, 45.0, 2000000100));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(300.0, 45.0, 2000000000));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(300.0, 45.0, 2000000100));
 		Console.print(f"button: {title.value}, {commands.undoCount} steps");
 	} finally {
 		session.close();
@@ -344,7 +345,7 @@ struct Photo {
 }
 
 void main() {
-	UiSession session = UiSession.headless(400, 300, 120.0);
+	UISession session = UISession.headless(400, 300, 120.0);
 	try {
 		Commands commands = session.commands;
 		Vector<Photo> many = [];
@@ -375,12 +376,12 @@ void main() {
 			Console.print(f"{what}: {first}, {cells} cells, {tree.nodeCount} nodes");
 		};
 		say("at first", 5.0);
-		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, 250.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(grid.handle, 0.0, 250.0));
 		say("scrolled by 250", 55.0);
-		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, 1.0e9));
+		session.dispatchEvent(UISyntheticEvent.Scroll(grid.handle, 0.0, 1.0e9));
 		say("at the end", 5.0);
-		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, -1.0e9));
-		session.dispatchEvent(UiSyntheticEvent.Click(host.hitTest(10.0, 5.0)));
+		session.dispatchEvent(UISyntheticEvent.Scroll(grid.handle, 0.0, -1.0e9));
+		session.dispatchEvent(UISyntheticEvent.Click(host.hitTest(10.0, 5.0)));
 		say("clicked", 5.0);
 		commands.action("photo.remove", "Remove", () => { photos.remove(selection); });
 		commands.action("photo.add", "Add", () => { photos.insert(0, Photo("new", 5)); });
@@ -409,7 +410,7 @@ import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
 
 /// The labels that can be seen in the window, from the top down.
-string shown(UiSession session) {
+string shown(UISession session) {
 	session.sync();
 	string text = "";
 	for node in session.inspectTree() {
@@ -419,7 +420,7 @@ string shown(UiSession session) {
 }
 
 void main() {
-	UiSession session = UiSession.headless(800, 600, 120.0);
+	UISession session = UISession.headless(800, 600, 120.0);
 	try {
 		Commands commands = session.commands;
 		State<bool> isOpen = State(false);
@@ -438,7 +439,7 @@ void main() {
 		Console.print(f"typed:{shown(session)}");
 		for node in session.inspectTree() {
 			if (node.text == "Export Song") {
-				session.dispatchEvent(UiSyntheticEvent.Click(node.handle));
+				session.dispatchEvent(UISyntheticEvent.Click(node.handle));
 			}
 		}
 		Console.print(f"after a click:{shown(session)}");
@@ -458,7 +459,7 @@ import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
 
 /// The button in the window with this title, or none.
-Handle<View> button(UiSession session, string title) {
+Handle<View> button(UISession session, string title) {
 	session.sync();
 	for node in session.inspectTree() {
 		if (node.kind == ControlKind.Button && node.title == title) {
@@ -469,7 +470,7 @@ Handle<View> button(UiSession session, string title) {
 }
 
 void main() {
-	UiSession session = UiSession.headless(800, 600, 120.0);
+	UISession session = UISession.headless(800, 600, 120.0);
 	try {
 		i64 cleared = 0;
 		Command clear = Command("song.clear", "Clear Song", "Removes all tracks", "Primary+K", destructive = true, needsConfirmation = true);
@@ -483,21 +484,21 @@ void main() {
 			Console.print(f"{what}: asks {!button(session, "Cancel").isNone}, cleared {cleared}");
 		};
 		state("at first");
-		session.dispatchEvent(UiSyntheticEvent.Click(start.handle));
+		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
 		state("clicked");
 		Console.print(f"Cancel has the focus: {session.host.focusedHandle == button(session, "Cancel")}");
-		session.dispatchEvent(UiSyntheticEvent.Click(button(session, "Cancel")));
+		session.dispatchEvent(UISyntheticEvent.Click(button(session, "Cancel")));
 		state("cancelled");
-		session.dispatchEvent(UiSyntheticEvent.KeyPress("Primary+K"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
 		state("by its keys");
-		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
 		state("Escape");
-		session.dispatchEvent(UiSyntheticEvent.Click(start.handle));
-		session.dispatchEvent(UiSyntheticEvent.KeyPress("Primary+K"));
+		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
 		state("asked twice");
 		for node in session.inspectTree() {
 			if (node.handle != start.handle && node.kind == ControlKind.Button && node.title == "Clear Song") {
-				session.dispatchEvent(UiSyntheticEvent.Click(node.handle));
+				session.dispatchEvent(UISyntheticEvent.Click(node.handle));
 			}
 		}
 		state("confirmed");
@@ -513,7 +514,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
 
 void main() {
-	UiSession session = UiSession.headless(400, 300, 120.0);
+	UISession session = UISession.headless(400, 300, 120.0);
 	try {
 		Commands commands = Commands();
 		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);

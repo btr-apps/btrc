@@ -1,6 +1,6 @@
 //! SystemTrustMac: the roots that macOS trusts, and those that an administrator or the user told it not to.
 
-import Library.Net.NetOsAppleCommon;
+import Library.Net.NetOSAppleCommon;
 import Library.Net.RawApplePool;
 import Library.Net.RawMacTrust;
 import Library.Net.TLSKeySchedule;

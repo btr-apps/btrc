@@ -7,7 +7,7 @@
 }
 
 /// The same for a linear color times `exposure`. Alpha is only brought into its range from 0 to 1.
-@inline @realtime public f32x4 acesToneMapRgba(f32x4 hdr, f32 exposure) {
+@inline @realtime public f32x4 acesToneMapRGBA(f32x4 hdr, f32 exposure) {
 	f32x4 lit = hdr * max(exposure, 0.0);
 	return f32x4(acesFilmicChannel(lit.x), acesFilmicChannel(lit.y), acesFilmicChannel(lit.z), clamp(hdr.w, 0.0, 1.0));
 }

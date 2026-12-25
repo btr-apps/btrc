@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.Errors;
+import Library.Crypto.Digest;
 import Library.Crypto.HMAC;
 
 /// RFC 2898 PBKDF2-HMAC parameterized by `HashAlgorithm`.

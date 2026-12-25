@@ -1,0 +1,320 @@
+//! JPEGBands: draws a JPEG's image in bands of a few rows, on all processors.
+//!
+//! Where bands begin at a restart marker, or all coefficients are there already, a processor does all of a band's work. Else the
+//! coefficients of a band can only be read after those of the one before it. Then one processor reads the next few bands while the
+//! others draw the last few.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Runtime;
+import Library.Image.{InkTable, JPEGFrame, JPEGMarkers, JPEGPixels, JPEGReader, JPEGScan};
+
+/// The most rows of MCUs in a band. Fewer would repeat more work where colors are smoothed downwards, and more take more memory.
+const i64 JPEG_BAND_ROWS = 8;
+
+/// The most bands that are read in one go while as many others are drawn.
+const i64 JPEG_BATCH_BANDS = 8;
+
+/// An image with fewer pixels in the file, such as an icon, is decoded by the caller's thread alone. That takes about a
+/// millisecond, and waking other threads would gain nothing.
+const i64 JPEG_MIN_SHARED_PIXELS = 65536;
+
+/// Draws bands of an image, one after the other, until none is left. There is one for each processor.
+class JPEGBandDrawer {
+	/// The band to draw next, for all drawers of the image, and how many there are.
+	Atomic<i64> next;
+	i64 count;
+	/// How many rows of MCUs a band has, and the image.
+	i64 rows;
+	i64 mcuRows;
+	JPEGPixels pixels;
+	/// The coefficients of all rows, or room for those of a band, which it reads from `scan`.
+	JPEGBlocks blocks;
+	JPEGScan? scan;
+	/// The first row that it couldn't read, and why, and the first that is damaged though others after it are there.
+	i64 stopRow = I64_MAX;
+	i64 damagedRow = I64_MAX;
+	string? stopProblem = null;
+	string? damage = null;
+
+	JPEGBandDrawer(Atomic<i64> next, i64 count, i64 rows, i64 mcuRows, JPEGPixels pixels, JPEGBlocks blocks, JPEGScan? scan) {
+		self.next = next;
+		self.count = count;
+		self.rows = rows;
+		self.mcuRows = mcuRows;
+		self.pixels = pixels;
+		self.blocks = blocks;
+		self.scan = scan;
+	}
+
+	@send void run() {
+		i64 band = self.next.add(1);
+		while (band < self.count) {
+			i64 from = band * self.rows;
+			i64 end = self.read(from, Math.min(from + self.rows, self.mcuRows));
+			for (i64 row = from; row < end; row += 1) {
+				self.pixels.add(self.blocks, row);
+			}
+			band = self.next.add(1);
+		}
+	}
+
+	/// Reads the coefficients of a band, unless they are there already. Returns the row after the last one that has any.
+	@send private i64 read(i64 from, i64 end) {
+		JPEGScan? scan = self.scan;
+		if (scan == null) {
+			return end;
+		}
+		i64 readTo = end;
+		try {
+			scan.readBand(self.blocks, from, end);
+		} catch (FormatError error) {
+			readTo = scan.nextRow;
+			if (readTo < self.stopRow) {
+				self.stopRow = readTo;
+				self.stopProblem = error.text;
+			}
+		}
+		if (scan.damagedRow < self.damagedRow) {
+			self.damagedRow = scan.damagedRow;
+			self.damage = scan.problem;
+		}
+		return readTo;
+	}
+}
+
+/// The coefficients of a few bands that are read one after the other.
+class JPEGBatch {
+	JPEGFrame frame;
+	/// Those of each band, and before them those of the last row of the band before.
+	Vector<JPEGBlocks> bands = Vector<JPEGBlocks>();
+	/// The rows of MCUs that were read: those before the first one of the batch, and those before the end of each band.
+	i64 first = 0;
+	MemoryRange<i64> ends;
+	/// Why no row after the last one can be read, or `null`.
+	string? stopProblem = null;
+
+	JPEGBatch(JPEGFrame frame, i64 count) {
+		self.frame = frame;
+		self.ends = MemoryRange.allocate<i64>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			self.bands.push(JPEGBlocks(frame, JPEG_BAND_ROWS + 1));
+		}
+	}
+
+	i64 end { get => self.ends[self.ends.length - 1]; }
+
+	/// Reads the bands after those of `before`, up to the end of the image or to a row that can't be read.
+	@send void read(JPEGScan scan, JPEGBatch before) {
+		self.first = scan.nextRow;
+		JPEGBlocks last = before.bands[before.bands.length - 1];
+		for (i64 i = 0; i < self.bands.length; i += 1) {
+			i64 end = Math.min(scan.nextRow + JPEG_BAND_ROWS, self.frame.mcuRows);
+			if (self.stopProblem == null && scan.nextRow < end) {
+				JPEGBlocks band = self.bands[i];
+				band.goOn(self.frame, scan.nextRow, scan.nextRow == 0 ? null : last);
+				scan.readInto(band);
+				self.readRows(scan, end);
+				last = band;
+			}
+			self.ends[i] = scan.nextRow;
+		}
+	}
+
+	@send private void readRows(JPEGScan scan, i64 end) {
+		try {
+			while (scan.nextRow < end) {
+				scan.readRow(scan.nextRow);
+			}
+		} catch (FormatError error) {
+			self.stopProblem = error.text;
+		}
+	}
+}
+
+/// One of the things that are done at the same time: to read a batch, or to draw a band of the one before.
+struct JPEGStep {
+	const JPEGBatch drawn;
+	/// The number of the band, and what draws it.
+	const i64 band;
+	const JPEGPixels? pixels;
+	/// The scan and the batch to read.
+	const JPEGScan? scan;
+	const JPEGBatch read;
+
+	JPEGStep(JPEGBatch drawn, i64 band, JPEGPixels? pixels, JPEGScan? scan, JPEGBatch read) {
+		self.drawn = drawn;
+		self.band = band;
+		self.pixels = pixels;
+		self.scan = scan;
+		self.read = read;
+	}
+
+	@send void run() {
+		JPEGScan? scan = self.scan;
+		if (scan != null) {
+			self.read.read(scan, self.drawn);
+			return;
+		}
+		JPEGPixels? pixels = self.pixels;
+		if (pixels != null) {
+			i64 from = self.band == 0 ? self.drawn.first : self.drawn.ends[self.band - 1];
+			for (i64 row = from; row < self.drawn.ends[self.band]; row += 1) {
+				pixels.add(self.drawn.bands[self.band], row);
+			}
+		}
+	}
+}
+
+/// The image of one JPEG while it is drawn.
+class JPEGBands {
+	JPEGFrame frame;
+	JPEGColors colors;
+	InkTable? inks;
+	i64 dim;
+	MemoryRange<u8> out;
+	/// The first row of MCUs that could not be read, and why. No row after it is there.
+	i64 stopRow = I64_MAX;
+	string? stopProblem = null;
+	/// The first row of MCUs that is damaged or lacks detail while others after it are there, and why, if that isn't known elsewhere.
+	i64 damagedRow = I64_MAX;
+	string? damage = null;
+	/// Once the image was drawn: how many of its lines are whole and how many are there, from the top, and what was wrong with the
+	/// data. Lines after those can have been drawn too, so whoever has the image makes them empty.
+	i64 wholeLines = 0;
+	i64 shownLines = 0;
+	string? problem = null;
+
+	/// For an image with `dim` pixels for every 8 of the file, into `out`.
+	JPEGBands(JPEGFrame frame, JPEGColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
+		self.frame = frame;
+		self.colors = colors;
+		self.inks = inks;
+		self.dim = dim;
+		self.out = out;
+	}
+
+	private JPEGPixels newPixels() {
+		return JPEGPixels(self.frame, self.colors, self.inks, self.dim, self.out);
+	}
+
+	private bool isSmall { get => self.frame.width * self.frame.height < JPEG_MIN_SHARED_PIXELS; }
+
+	/// Draws an image from the coefficients of all of its rows. The row of MCUs `damaged` is the first that lacks any of its detail,
+	/// and `stop` the first without any.
+	void draw(JPEGBlocks all, i64 damaged, i64 stop) {
+		self.damagedRow = damaged;
+		self.stopRow = stop;
+		self.drawBands(all, null, JPEG_BAND_ROWS);
+	}
+
+	/// Reads and draws an image that has all of its coefficients in the one scan `scan`. If its data is damaged, the image ends
+	/// before that place.
+	void decode(JPEGScan scan) {
+		if (!self.isSmall && scan.findRestarts(JPEG_BAND_ROWS)) {
+			self.drawBands(null, scan, JPEGFrame.unitsFor(JPEG_BAND_ROWS, scan.rowStep) * scan.rowStep);
+			return;
+		}
+		if (self.isSmall) {
+			self.decodeAlone(scan);
+		} else {
+			self.decodeInTurns(scan);
+		}
+		if (scan.damagedRow < self.damagedRow) {
+			self.damagedRow = scan.damagedRow;
+			self.damage = scan.problem;
+		}
+		self.conclude();
+	}
+
+	/// Draws bands of `rows` rows with the coefficients `all`, or with those that each band reads itself from `scan`.
+	private void drawBands(JPEGBlocks? all, JPEGScan? scan, i64 rows) {
+		i64 count = JPEGFrame.unitsFor(self.frame.mcuRows, rows);
+		Atomic<i64> next = Atomic<i64>(0);
+		Vector<JPEGBandDrawer> drawers = Vector<JPEGBandDrawer>();
+		for (i64 i = 0; i < (self.isSmall ? 1 : Math.min(Runtime.cpuCount(), count)); i += 1) {
+			JPEGBlocks blocks = all || JPEGBlocks(self.frame, rows + (scan == null ? 0 : scan.rowStep));
+			drawers.push(JPEGBandDrawer(next, count, rows, self.frame.mcuRows, self.newPixels(), blocks, scan == null ? null : scan.another()));
+		}
+		if (drawers.length == 1) {
+			drawers[0].run();
+		} else {
+			parallel for drawer in drawers {
+				drawer.run();
+			}
+		}
+		for drawer in drawers {
+			self.stopAt(drawer.stopRow, drawer.stopProblem);
+			if (drawer.damagedRow < self.damagedRow) {
+				self.damagedRow = drawer.damagedRow;
+				self.damage = drawer.damage;
+			}
+		}
+		self.conclude();
+	}
+
+	/// Reads and draws a row after the other on this thread.
+	private void decodeAlone(JPEGScan scan) {
+		JPEGBlocks blocks = JPEGBlocks(self.frame, 1);
+		JPEGPixels pixels = self.newPixels();
+		try {
+			while (scan.nextRow < self.frame.mcuRows) {
+				i64 row = scan.nextRow;
+				blocks.clearFor(row);
+				scan.readInto(blocks);
+				scan.readRow(row);
+				pixels.add(blocks, row);
+			}
+		} catch (FormatError error) {
+			self.stopAt(scan.nextRow, error.text);
+		}
+	}
+
+	/// Reads a batch of bands while the one before is drawn, and so on.
+	private void decodeInTurns(JPEGScan scan) {
+		i64 count = Math.min(JPEGFrame.unitsFor(self.frame.mcuRows, JPEG_BAND_ROWS * 2), JPEG_BATCH_BANDS);
+		Vector<JPEGBatch> batches = [JPEGBatch(self.frame, count), JPEGBatch(self.frame, count)];
+		Vector<JPEGPixels> pixels = Vector<JPEGPixels>();
+		for (i64 i = 0; i < count; i += 1) {
+			pixels.push(self.newPixels());
+		}
+		// What to do at the same time while the first batch is read, and while the second one is.
+		Vector<Vector<JPEGStep>> steps = [JPEGBands.stepsFor(scan, batches[1], batches[0], pixels), JPEGBands.stepsFor(scan, batches[0], batches[1], pixels)];
+		i64 read = 0;
+		batches[0].read(scan, batches[1]);
+		while (batches[read].end > batches[read].first) {
+			string? problem = batches[read].stopProblem;
+			read = 1 - read;
+			batches[read].stopProblem = problem;
+			parallel for step in steps[read] {
+				step.run();
+			}
+		}
+		if (batches[read].stopProblem != null) {
+			self.stopAt(scan.nextRow, batches[read].stopProblem);
+		}
+	}
+
+	private static Vector<JPEGStep> stepsFor(JPEGScan scan, JPEGBatch drawn, JPEGBatch read, Vector<JPEGPixels> pixels) {
+		Vector<JPEGStep> steps = [JPEGStep(drawn, 0, null, scan, read)];
+		for (i64 band = 0; band < pixels.length; band += 1) {
+			steps.push(JPEGStep(drawn, band, pixels[band], null, read));
+		}
+		return steps;
+	}
+
+	/// Notes why the row of MCUs `row` can't be read. The first of these rows counts.
+	private void stopAt(i64 row, string? problem) {
+		if (row < self.stopRow) {
+			self.stopRow = row;
+			self.stopProblem = problem;
+		}
+	}
+
+	/// Says how much of the image is there.
+	private void conclude() {
+		JPEGPixels pixels = self.newPixels();
+		self.shownLines = pixels.linesBefore(self.stopRow);
+		self.wholeLines = pixels.linesBefore(Math.min(self.damagedRow, self.stopRow));
+		self.problem = self.stopRow < self.damagedRow ? self.stopProblem : self.damage;
+	}
+}
