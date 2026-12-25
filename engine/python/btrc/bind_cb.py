@@ -15,8 +15,7 @@ from .bind_report import check_bind, dispatch_params, takes_context, zero_litera
 from .bind_resources import with_resources
 from .bind_rules import checked, enum_scalar, format_c_abi, function_named, resolve_alias
 from .bind_values import emit_value, tag_aliases, register_values
-from .conventions import (BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawTypeRef, RawUnit,
-                          Surface)
+from .conventions import BindingError, ClassifiedModule, Convention, RawFunc, RawTypeRef, RawUnit, Surface
 
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
@@ -111,8 +110,7 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
     def plain(ref: RawTypeRef) -> RawTypeRef:
         return resolve_alias(ref, unit, conv, lambda *_: False, type_ranges, surf.part("module", "rawBool"))
 
-    def number(ref: RawTypeRef, place: str) -> tuple[str, str]:
-        found = plain(ref)
+    def number(found: RawTypeRef, place: str) -> tuple[str, str]:
         if whole := enum_scalar(found, conv, unit):
             return format_c_abi(found.raw, found.c_tag, ""), whole
         known = conv.type_maps.get(found.raw)
@@ -123,8 +121,8 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
     for at, p in enumerate(fn.params):
         name = p.name or f"arg{at}"
         ref = plain(p.type)
-        if allow_ctx and ref.raw == pointer and not ref.is_const and "context" not in [
-                each.get("role") for each in params]:
+        if allow_ctx and ref.raw == pointer and not ref.is_const:
+            allow_ctx = False
             params.append({"name": name, "c-type": pointer, "role": "context"})
         elif ref.pointers == 1 and ref.fn_ptr is None:  # C lends what it passes by its address
             view = next((h["name"] for h in conv.handles if "_lent" in h and re.match(h["pattern"], ref.raw)), "")
@@ -132,15 +130,15 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
             params.append({"name": name, "c-type": format_c_abi(ref.raw, ref.c_tag, conv.first_token("const_tok")),
                            **({"role": "handle", "handle": view} if view else {"role": "view", "view": memory})})
         else:
-            c_type, kind = number(p.type, f"parameter '{name}' ({p.type.raw})")
+            c_type, kind = number(ref, f"parameter '{name}' ({p.type.raw})")
             params.append({"name": name, "c-type": c_type, "type": kind})
-    return *number(fn.result, f"result type '{fn.result.raw}'"), params
+    return *number(plain(fn.result), f"result type '{fn.result.raw}'"), params
 
 
 def _called(surf: Surface, conv: Convention, unit: RawUnit, reserved: frozenset[str], scalar_types: frozenset[str],
-            type_ranges: dict[str, tuple[int, int]], valid_views: dict[str, str], handle_meta: dict[str, HandleSpec],
-            used_views: set[str], mat_h, what: str, said: dict, known: RawFunc | None, name: str, effects: str,
-            holder: str, callee: str, first: dict[str, str], decl: str = "trampDecl",
+            type_ranges: dict[str, tuple[int, int]], valid_views: dict[str, str], used_views: set[str], mat_h,
+            what: str, said: dict, known: RawFunc | None, name: str, effects: str, holder: str, callee: str,
+            first: dict[str, str], decl: str = "trampDecl",
             has_ctx: bool = False) -> tuple[str, list[str], dict[str, str], list[dict]]:
     """The function that C calls, and the one that it calls to give a closure its arguments: the closure's type, both
     functions, their result for the report, and the parameters. The types are those that the manifest has `said`, or
@@ -153,10 +151,8 @@ def _called(surf: Surface, conv: Convention, unit: RawUnit, reserved: frozenset[
         c_result, result = c_result or c_type, result or btrc_type
     c_result, result = resolve_scalar_result(c_result, result, conv, scalar_types, raw_void, f"{what} result")
     own = callee.partition(".")[0]
-    params = resolve_params(params, conv, surf, has_ctx, scalar_types, reserved, frozenset({own, *first.values()}),
-                            valid_views, handle_meta, used_views, bool(said.get("realtime")), True, mat_h, type_ranges)
-    check_bind(has_ctx and not any(p["role"] == "context" for p in params),
-               f"{what} requires one parameter with role = 'context'")
+    params = resolve_params(params, conv, surf, what if has_ctx else "", scalar_types, reserved, {own, *first.values()},
+                            valid_views, used_views, bool(said.get("realtime")), mat_h, type_ranges)
     closed = _norm_closed(said.get("closed-value", ""), result == raw_void, surf)
     zeros = {surf.part("wrapper", "zeroInt"): zero_literal(surf, result, frozenset())}
     types, more, wraps, args = dispatch_params(surf, [p for p in params if p["role"] != "context"],
@@ -260,8 +256,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
     used_top = ({f.safe_name for f in mod.functions} | {c.name for c in mod.consts}
                 | {e[0] for e in mod.enums} | {h.name for h in mod.handles.values() if not h.is_synthetic})
     mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top, reserved)
-    called = partial(_called, surf, conv, unit, reserved, scalar_types, type_ranges, views, handle_meta, mod.used_views,
-                     mat_h)
+    called = partial(_called, surf, conv, unit, reserved, scalar_types, type_ranges, views, mod.used_views, mat_h)
     structs = entry.get("structs", ())
     values = {each["name"] for each in structs if each.get("value")}
     rep = {"structs": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": []}

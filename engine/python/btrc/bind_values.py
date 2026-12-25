@@ -30,38 +30,43 @@ def _check_value_pointer(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str,
         raise cls._err(f"'{p.name or pname}' of '{sym_key}' can be null, and '{ref.base}' is a value: with "
                        f"'nullable_handle:{ref.base}' it's an object")
     if nxt is not None and cls._int_len_type(nxt):
-        unnamed = {x.strip() for r in cls.conv.rules_of("buffer_unnamed")
-                   for x in r.get("lenTypes", "").split(",") if x.strip()}
         is_size_t = not nxt.name and cls.conv.type_maps.get(nxt.type.raw, {}).get("check") == "nonNegative"
-        if (nxt.name and nxt.name.lower() in cls._len_names) or nxt.type.raw in unnamed or is_size_t:
+        if (nxt.name and nxt.name.lower() in cls._len_names) or nxt.type.raw in cls._len_types or is_size_t:
             raise cls._err(f"array of structs '{p.name or pname}' of '{sym_key}' is not supported")
 
 
-def classify_out_value(cls, ref: RawTypeRef, p: RawParam, pname: str, tier: str,
-                       sym_key: str, orig_idx: int, nxt: RawParam | None) -> BoundParam | None:
-    """Classifies a non-const `T *` out-parameter for a number or a struct that is a value."""
-    if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
+def classify_out(cls, pname: str, ref: RawTypeRef, tier: str, orig_idx: int,
+                 p: RawParam, sym_key: str, nxt: RawParam | None) -> BoundParam | None:
+    """Classifies a writable pointer to a handle, a number or a struct that btrc treats as a value."""
+    if ref.pointers < 1 or (ref.mid_const if ref.pointers > 1 else ref.is_const):
         return None
-    if (tm := value_rule(cls.conv, ref)) is not None:
+    inner = ref.base if ref.pointers == 1 else f"{ref.base} {'*' * (ref.pointers - 1)}"
+    if (bh := cls._match_handle(inner, ref.c_tag)) is not None and bh.ownership != "allocated" and not (
+            cls.conv.reader == "c" and ref.pointers == 1 and br.is_ptr_union_val(ref.base, ref.c_tag, cls.unit)):
+        nl = bool(ref.inner_null is True or (bh.raw_type == cls._mp("rawPtr") and ref.inner_null is not False))
+        at = cls._mp("addrType").format(elem=bh.raw_type)
+        return BoundParam(pname, "out_handle", cls._opt(bh.name, nl), at, cls._c_abi(ref), ref.raw, tier, nl,
+                          br.out_ownership(ref, bh), bh.name, elem_type=bh.raw_type, orig_idx=orig_idx)
+    if ref.pointers != 1:
+        return None
+    if tm := value_rule(cls.conv, ref):
         _check_value_pointer(cls, ref, p, pname, "out" if tier == "manifest" else "", sym_key, nxt)
-        to_t = tm["to"]
-        return BoundParam(pname, "out_scalar", to_t, cls._mp("addrType").format(elem=to_t),
-                          tm["foreign"], ref.raw, tier, elem_type=to_t, check="out_struct", orig_idx=orig_idx)
-    if (not ref.c_tag and (tm := cls.conv.type_maps.get(ref.base))
-            and not tm.get("value") and (sc := tm["to"]) != cls._mp("rawVoid")):
-        inner_c = cls._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))
-        return BoundParam(pname, "out_scalar", sc, cls._mp("addrType").format(elem=sc),
-                          inner_c, ref.raw, tier, elem_type=sc, orig_idx=orig_idx)
-    return None
+        inner_c, check = tm["foreign"], "out_struct"
+    elif not ref.c_tag and (tm := cls.conv.type_maps.get(ref.base)) and tm["to"] != cls._mp("rawVoid"):
+        inner_c, check = ref.base, ""
+    else:
+        return None
+    elem = tm["to"]
+    return BoundParam(pname, "out_scalar", elem, cls._mp("addrType").format(elem=elem),
+                      inner_c, ref.raw, tier, elem_type=elem, check=check, orig_idx=orig_idx)
 
 
 def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
                          sym_key: str, idx: int, fn_kind: str, raw_void: str,
                          nxt: RawParam | None = None) -> BoundParam | None:
     """Classifies a scalar, enum, by-value struct (`T` / `const T`), or `const T *` struct parameter."""
-    if (ref.pointers == 1 and ref.is_const and ref.array_len is None and ref.fn_ptr is None
-            and fn_kind in ("c_fn", "objc_msg") and (ptm := value_rule(cls.conv, ref)) is not None
-            and not cls.has_handle(ref)):
+    if (ref.pointers == 1 and ref.is_const and fn_kind in ("c_fn", "objc_msg")
+            and (ptm := value_rule(cls.conv, ref)) is not None and not cls.has_handle(ref)):
         _check_value_pointer(cls, ref, p, pname, po, sym_key, nxt)
         if po:
             raise cls._err(f"incompatible override '{po}' on the pointer '{p.name or pname}' of '{sym_key}'")
@@ -154,7 +159,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         if mode == "text":
             return replace(classify_text_like(cls, pname, ref, p, mode, sym_key, idx), paired_idx=lidx,
                            len_type=cls._int_len_type(len_p), len_c_type=cls._c_abi(len_p.type))
-        elem = buffer_elem(cls, ref) if (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None) else None
+        elem = buffer_elem(cls, ref) if ref.pointers == 1 else None
         if elem is None and "inout" not in mode and (h := cls._match_handle(ref.raw, ref.c_tag)) is not None:
             is_null = mode.startswith("nullable_")  # several structs or handles in one object, which knows how many
             return BoundParam(pname, "handle", cls._opt(h.name, is_null), h.raw_type, cls._c_abi(ref), ref.raw,
@@ -184,36 +189,34 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return BoundParam(pname, "scalar", new, new, cls._c_abi(ref), ref.raw, "manifest",
                           check=tm.get("check", "") if ranges[new][0] < 0 else "", orig_idx=idx)
     if po == "inout":
-        if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
+        if ref.pointers != 1 or ref.is_const or ref.sal_count:
             raise cls._err(f"inout override on incompatible '{p.name or pname}' of '{sym_key}'")
         tm = {} if ref.c_tag else cls.conv.type_maps.get(ref.base, {})
         sc = "" if tm.get("value") else tm.get("to", "")
         chk_s = tm.get("check", "") if sc else ""
+        inner = RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag)
         if not sc:
-            es = br.enum_scalar(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag), cls.conv, cls.unit)
+            es = br.enum_scalar(inner, cls.conv, cls.unit)
             sc = es if es in cls.int_types else ""
         if not sc or sc == raw_void:
             raise cls._err(f"inout override on non-scalar '{p.name or pname}' of '{sym_key}'")
-        inner_c = cls._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))
-        return BoundParam(pname, "inout_scalar", sc, cls._mp("addrType").format(elem=sc), inner_c, ref.raw,
+        return BoundParam(pname, "inout_scalar", sc, cls._mp("addrType").format(elem=sc), cls._c_abi(inner), ref.raw,
                           "manifest", elem_type=sc, check=chk_s, orig_idx=idx)
-    if po.startswith("view:"):
-        vn = po[5:]
-        if (vn not in cls.valid_views or ref.pointers != 1 or ref.array_len is not None
-                or ref.fn_ptr is not None or ref.sal_count or (cls.valid_views[vn] == "ro" and not ref.is_const)):
-            raise cls._err(f"view override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
-        cls.used_views.add(vn)
-        return BoundParam(pname, "view", vn, cls._mp("rawPtr"), cls._c_abi(ref), ref.raw, "manifest",
-                          handle=vn, orig_idx=idx)
-    if po.startswith("out_view:"):
-        vn = po[9:]
-        if (vn not in cls.valid_views or ref.pointers != 2 or ref.mid_const or ref.array_len is not None
-                or ref.fn_ptr is not None or ref.sal_count or (cls.valid_views[vn] == "rw" and ref.is_const)):
-            raise cls._err(f"out_view override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
+    if po.startswith(("view:", "out_view:")):
+        role, vn = po.split(":", 1)
+        out = role == "out_view"
+        access = cls.valid_views.get(vn)
+        if out:
+            invalid = ref.pointers != 2 or ref.mid_const or (access == "rw" and ref.is_const)
+        else:
+            invalid = ref.pointers != 1 or (access == "ro" and not ref.is_const)
+        if vn not in cls.valid_views or ref.sal_count or invalid:
+            raise cls._err(f"{role} override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         cls.used_views.add(vn)
         rp = cls._mp("rawPtr")
-        return BoundParam(pname, "out_view", vn, cls._mp("addrType").format(elem=rp), cls._c_abi(ref), ref.raw,
-                          "manifest", handle=vn, elem_type=rp, orig_idx=idx)
+        raw = cls._mp("addrType").format(elem=rp) if out else rp
+        return BoundParam(pname, role, vn, raw, cls._c_abi(ref), ref.raw, "manifest",
+                          handle=vn, elem_type=rp if out else "", orig_idx=idx)
     if po.startswith(("out_handle:", "nullable_out_handle:")):
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
         inner = RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)
@@ -239,7 +242,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", is_null, handle=cbn, orig_idx=idx)
     if po in ("raw_buffer", "nullable_raw_buffer"):
         elem = buffer_elem(cls, ref)
-        if elem is None or ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
+        if elem is None or ref.pointers != 1 or ref.sal_count:
             raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
         is_null = po.startswith("nullable_")
         check = cls._buf_elem_check(ref) if elem == cls._buf_elem(ref) else ""
@@ -256,19 +259,22 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return BoundParam(pname, "in_array", cls._range(rec["to"], ref),
                           cls._mp("addrType").format(elem=rec["to"]), rec["foreign"], ref.raw, "convention",
                           count=ref.array_len, check="in_structs" if ref.is_const else "inout_structs", orig_idx=idx)
-    if br.is_valid_in_array(ref, po, cls.conv, raw_void):
-        elem = cls.conv.element_type(ref.base)
-        ctok = cls.conv.first_token("const_tok")
-        c_abi = f"{ctok} {ref.base} *" if (ref.is_const and ctok) else f"{ref.base} *"
-        return BoundParam(pname, "in_array", cls._range(elem, ref),
-                          cls._mp("addrType").format(elem=elem), c_abi, ref.raw, "manifest",
-                          elem_type=elem, count=ref.array_len, orig_idx=idx)
-    if not br.is_valid_out_array(ref, po, cls.conv, raw_void):
+    known = cls.conv.type_maps.get(ref.base, {"to": raw_void})
+    numeric = (not ref.c_tag and not ref.sal_count and not ref.pointers and ref.array_len > 0
+               and not known.get("value") and known["to"] != raw_void)
+    role = po
+    if numeric and not ref.is_const and not po and any(
+            r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
+            for r in cls.conv.rules_of("out_array")):
+        role = "out_array"
+    if not numeric or role not in ("in_array", "out_array") or (role == "out_array" and ref.is_const):
         raise cls._err(f"fixed-size array '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
     elem = cls.conv.element_type(ref.base)
-    return BoundParam(pname, "out_array", elem, cls._mp("addrType").format(elem=elem),
-                      f"{ref.base} *", ref.raw, "manifest" if po else "convention",
-                      elem_type=elem, count=ref.array_len, orig_idx=idx)
+    kind = cls._range(elem, ref) if role == "in_array" else elem
+    ctok = cls.conv.first_token("const_tok") if ref.is_const else ""
+    c_abi = f"{ctok} {ref.base} *" if ctok else f"{ref.base} *"
+    return BoundParam(pname, role, kind, cls._mp("addrType").format(elem=elem), c_abi, ref.raw,
+                      "manifest" if po else "convention", elem_type=elem, count=ref.array_len, orig_idx=idx)
 
 
 def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str, sym_key: str,
@@ -357,7 +363,7 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, s
         return None
     u16, rp = cls._mp("rawU16"), cls._mp("rawPtr")
     ok = (cls._has_rule(kind, ref, "inp")
-          or (kind == "text" and ref.pointers == 1 and not cls._has_handle(ref.raw, c_tag=ref.c_tag)
+          or (kind == "text" and ref.pointers == 1 and not cls.has_handle(ref)
               and cls._buf_elem(ref) in cls.byte_types)
           or (kind == "wide_text" and ref.pointers == 1 and cls._buf_elem(ref) == u16)
           or (kind == "str_array" and ref.pointers == 2 and cls._buf_elem(ref) in cls.byte_types))
