@@ -235,26 +235,6 @@ public struct BigInt implements IHashable {
 
 	/// Unsigned addition `self + other`.
 	public BigInt operator +(BigInt other) {
-		return self.add(other);
-	}
-
-	/// Unsigned subtraction `self - other` (throws if `self < other`).
-	public BigInt operator -(BigInt other) {
-		return self.sub(other);
-	}
-
-	/// Schoolbook multiplication `self * other`.
-	public BigInt operator *(BigInt other) {
-		return self.mul(other);
-	}
-
-	/// Remainder `self % other`.
-	public BigInt operator %(BigInt other) {
-		return self.mod(other);
-	}
-
-	/// Unsigned addition `self + other`.
-	public BigInt add(BigInt other) {
 		i64 n = Math.max(self.limbs.length, other.limbs.length);
 		MemoryRange<u32> out = MemoryRange.allocate<u32>(n + 1);
 		u64 carry = 0;
@@ -268,7 +248,7 @@ public struct BigInt implements IHashable {
 	}
 
 	/// Unsigned subtraction `self - other` (throws if `self < other`).
-	public BigInt sub(BigInt other) {
+	public BigInt operator -(BigInt other) {
 		if (self < other) {
 			throw InvalidArgumentError("BigInt underflow in unsigned subtraction");
 		}
@@ -283,7 +263,7 @@ public struct BigInt implements IHashable {
 	}
 
 	/// Schoolbook multiplication `self * other`.
-	public BigInt mul(BigInt other) {
+	public BigInt operator *(BigInt other) {
 		if (self.isZero || other.isZero) {
 			return BigInt.zero();
 		}
@@ -379,7 +359,7 @@ public struct BigInt implements IHashable {
 	}
 
 	/// Computes `self mod m`.
-	public BigInt mod(BigInt m) {
+	public BigInt operator %(BigInt m) {
 		var (_, r) = self.divMod(m);
 		return r;
 	}

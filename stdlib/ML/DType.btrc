@@ -49,11 +49,6 @@ struct DTypeStorage {
 	return dtypeStorage(dt).ggufType;
 }
 
-/// Whether `dt` is a floating-point scalar type (`F32`, `F16`, `BF16`).
-@inline @realtime bool dtypeIsFloat(DType dt) {
-	return dtypeStorage(dt).isFloat;
-}
-
 /// Whether `dt` is a block-quantized format (`Q4_0`, `Q8_0`).
 @inline @realtime public bool dtypeIsQuantized(DType dt) {
 	return dtypeStorage(dt).elements > 1;
@@ -171,7 +166,7 @@ StoredType? safetensorsStoredType(string name) {
 	}
 }
 
-/// Any `ggml_type`, or `null` for a number that ggml has no type for or no longer reads.
+/// Any `ggml_type`, or `null` for a number that ggml reads no type for.
 StoredType? ggufStoredType(u32 code) {
 	DType? dtype = dtypeFromGGUFType(code);
 	if (dtype != null) {

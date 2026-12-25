@@ -34,11 +34,6 @@ public struct QABudget {
 		self.maxHitches = maxHitches;
 	}
 
-	/// Creates a strict zero-alloc, zero-hitch budget for a display running at live `refreshHz`.
-	public static QABudget forRefreshHz(f64 refreshHz) {
-		return QABudget(refreshHz);
-	}
-
 	/// Returns a copy with an updated per-frame allocation limit (`null` stops asking about allocations).
 	public QABudget withMaxFrameAllocs(i64? limit) {
 		return QABudget(self.displayRefreshHz, limit, self.maxRSSBytes, self.maxHitches);
