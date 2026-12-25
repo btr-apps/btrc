@@ -140,6 +140,7 @@ class Language(Spelling):
         self.closure_category = ""  # category of the callable type accepting effect qualifiers
         self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
+        self.advice: list[tuple[frozenset[str], str]] = []  # (forbids, what code that needs one of these can do)
         self.rules: list[tuple[frozenset[str], str]] = []  # the same for those of the program, while a check names them
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
@@ -394,6 +395,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         [(frozenset(f.forbids), f.label) for f in language.features
          if f.forbids and f.kind in (*language.effect_kinds, TYPE)],
         key=lambda item: (-len(item[0]), item[1]))
+    language.advice = [(frozenset(f.forbids), said.texts()[0]) for f in language.features
+                       if f.forbids and (said := f.annotation("compileError"))]
     in_type = {p.kind for f in language.features if f.kind == TYPE for p in f.parameters if p.takes == "code"}
     in_other = {p.kind for f in language.features if f.kind != TYPE for p in f.parameters if p.takes == "code"}
     language.type_kinds = frozenset(in_type - in_other)

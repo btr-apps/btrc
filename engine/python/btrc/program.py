@@ -19,13 +19,14 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, jobs, parts, tools
+from . import jobs, parts, tools
 from .build import joined
+from .effect_queries import EffectQueries
 from .embedded import Embedded
 from .lexer import lex, location
 from .loader import COMPILED
 from .queries import Start
-from .run import BuildError, describe
+from .run import describe
 from .sections import after, order_section
 from .stages import Stages
 from .store import digest
@@ -34,7 +35,7 @@ LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
 QUESTION = re.compile("\1([^\1]*)\1")  # Control.stays writes one
 
 
-class Program(Embedded, Stages):
+class Program(Embedded, EffectQueries, Stages):
     def rules(self) -> dict:
         return {**super().rules(), "text": self.text, "object": self.object, "used": self.used,
                 "instances used": self.instances_used, "instances of": self.instances_of,
@@ -42,7 +43,7 @@ class Program(Embedded, Stages):
                 "instance objects": self.instance_objects, "reachable": self.reachable,
                 "module effects": self.module_effects, "keeps": self.keeps, "kept": self.kept,
                 "effect errors": self.effect_errors,
-                "effect diagnostics": self.effect_diagnostics,
+                "effect diagnostics": self.effect_diagnostics, "calls of": self.calls_of,
                 "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
@@ -129,8 +130,7 @@ class Program(Embedded, Stages):
                 if all(d[1] == "E0143" for d in each["diagnostics"]):
                     target_errs += [(label, n, *d) for d in each["diagnostics"]]
                     continue
-                raise BuildError("E0900", f"{module}.{label}<{', '.join(types)}> has an error that its check for "
-                                          f"every type didn't find: {each['diagnostics'][0][2]}")
+                return None  # `effect diagnostics` has the error
         if target_errs:
             [parsed] = yield [("parse", path)]
             return {"label": f"{module} instances", "path": None,
@@ -202,18 +202,6 @@ class Program(Embedded, Stages):
         asked = sorted({*QUESTION.findall(text)})
         found = dict(zip(asked, (yield [("keeps", each) for each in asked]) if asked else ()))
         return QUESTION.sub(lambda each: str(int(found[each[1]])), text)
-
-    def keeps(self, asked: str):
-        [found] = yield [("kept",)]
-        return asked in found
-
-    def kept(self):
-        """The questions of the whole program to which the answer is yes."""
-        [modules] = yield [("reachable",)]
-        effects = yield [("module effects", path) for path in modules]
-        made = [(path, each) for path, each in zip(modules, effects) if each]
-        return effect_graph.keeps([(path, each["module"], each) for path, each in made if each["module"]],
-                                  {text for _, each in made for text in each.get("asks", ())}, self.language)
 
     def render_module(self, module: str, made: list[dict], forward: list[dict], absent: list[dict] = ()) -> str:
         forward.sort(key=lambda each: each.get("inline", False))
@@ -354,65 +342,6 @@ class Program(Embedded, Stages):
             wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
                       if other not in found]
         return found
-
-    def module_effects(self, path: str):
-        """Effect summary for checked declarations and concrete generic instances in one module."""
-        decls = yield from self.compiled_here(path)
-        module, insts = yield [("module", path), ("instances of", path)]
-        if module is None or not (decls or insts):
-            return {"module": module, "has_forbids": False, "items": []}
-        checks = [*(("check", path, label, n) for label, n, _ in decls),
-                  *(("check", path, *rest) for rest in insts)]
-        made = yield checks
-        items = [[label, n, [], eff] for (label, n, _), each in zip(decls, made[:len(decls)])
-                 if each and not each["diagnostics"] and (eff := each.get("effects"))]
-        items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
-                  for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
-        return {"module": module, "asks": sorted({text for each in made if each for text in each.get("asks", ())}),
-                "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
-
-    def effect_diagnostics(self):
-        """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
-        table, modules = yield [("table",), ("reachable",)]
-        active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
-        parsed_all = yield [("parse", path) for path in active]
-        if not any(p and p.get("has_forbids") for p in parsed_all):
-            return []
-        [errors] = yield [("effect errors", *active)]
-        return [d for p, parsed in zip(active, parsed_all) if p in errors
-                for d in self.format_diags(p, parsed, errors[p])]
-
-    def effect_errors(self, *active: str):
-        """The restrictions that the files' code breaks, by file, each with its place in the declaration.
-        They are looked for again only if what a declaration does has changed, and not after every edit."""
-        mods = yield [("module effects", path) for path in active]
-        if not any(m and m["has_forbids"] for m in mods):
-            return {}
-        [table] = yield [("table",)]
-        entries = [(p, m["module"], m) for p, m in zip(active, mods) if m and m["module"]]
-        if not self.compiles:
-            seen_m = {m for _, m, _ in entries}
-
-            def callee_mods(info: dict) -> list[str]:
-                return [c[0] for *_, d in info["items"] for calls in (
-                    d.get("calls", ()), *(each.get("calls", ()) for *_, each in d.get("nodes", ())),
-                    *(each[1] for each in d.get("inner", ())), *d.get("under", ())) for c in calls
-                        if c[0] not in seen_m and c[0] in table["names"]]
-
-            q_mods = [m for _, _, info in entries for m in callee_mods(info)]
-            while q_mods:
-                batch = sorted(set(q_mods) - seen_m)
-                seen_m |= set(batch)
-                extra = yield [("module effects", table["names"][m]) for m in batch]
-                q_mods = []
-                for m_name, m_info in zip(batch, extra):
-                    if m_info and m_info["module"]:
-                        entries.append((table["names"][m_name], m_info["module"], m_info))
-                        q_mods += callee_mods(m_info)
-        by_p: dict[str, list] = {}
-        for p, *rest in effect_graph.verify(entries, self.language):
-            by_p.setdefault(p, []).append(rest)
-        return by_p
 
     def prelude_diags(self, pre_mods: list[str], pre_ok: list[bool], pre_sc: list[dict]):
         bad = [p for p, ok in zip(pre_mods, pre_ok) if not ok]

@@ -53,6 +53,7 @@ Effect allocArenaEffect();
 
 /// Guarantees no blocking operations are reachable from the UI thread.
 @irreducible("@ui") @forbids(blocks)
+@compileError("let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once")
 Effect uiEffect();
 
 /// Runs the function with data-independent timing, for code that works on keys and other secrets. Many ARM processors need

@@ -7,7 +7,8 @@ restrictions, which are promises: one that promises more goes where less is aske
 """
 
 from .loader import Language, Type, split
-from .reader import a, covers, qualifiers, qualify_type
+from .reader import a, qualifiers, qualify_type
+from .restrictions import covers
 
 
 def allows(language: Language, given: frozenset[str], wanted: frozenset[str]) -> bool:
