@@ -102,6 +102,7 @@ class FilteredRows<T> {
 	private Handle<T> top = Handle();
 	private i64 shownRows = FIRST_ROWS;
 	private i64 lowest = I64_MAX;
+	private Handle<T> lowestKey = Handle();
 	private i64 highest = -1;
 
 	private Vector<Handle<T>> found = [];
@@ -122,20 +123,60 @@ class FilteredRows<T> {
 
 	/// How many rows there are. A view asks for this before it reads the rows that it shows.
 	i64 count(bool isWhole) {
-		self.update(isWhole);
 		if (!isWhole && self.highest >= self.lowest) {
-			self.top = self.lowest == 0 || self.lowest >= self.rows.length ? Handle<T>() : self.rows.at(self.lowest);
+			self.top = self.lowest == 0 ? Handle<T>() : self.lowestKey;
 			self.shownRows = self.highest - self.lowest + 1;
 			self.lowest = I64_MAX;
 			self.highest = -1;
 		}
+		self.update(isWhole);
 		return self.rows.length;
+	}
+
+	/// Looks at the rows that a view shows next, `count` of them from the one at `first` on, unless the newest filter has done that.
+	/// The rows above them stay as they are, so `first` is the same place after it. It takes as long as a frame has for the filter at
+	/// most.
+	void look(i64 first, i64 count) {
+		FilterTest<T>? test = self.test;
+		if (!self.isPassing || test == null || first < 0 || first >= self.rows.length) {
+			return;
+		}
+		i64 all = self.items.count();
+		i64 place = first == 0 ? 0 : self.items.find(self.rows.at(first));
+		i64 from = self.items.find(self.first);
+		i64 end = from < 0 ? -1 : self.items.find(self.last) + 1;
+		if (end < 0 || place < from - MOST_LOOK || place > end) {
+			from = place;
+			end = place;
+		}
+		i64 deadline = Clock.monotonicNanos() + FRAME_NANOS;
+		i64 step = LEAST_LOOK;
+		Recording outer = Reads.begin();
+		try {
+			if (place < from) {
+				self.lookAt(test.onMain, place, from);
+				from = place;
+				self.first = self.items.at(from);
+			}
+			while (end < all && self.rowsBefore(end) < first + count && (end == place || Clock.monotonicNanos() < deadline)) {
+				i64 next = Math.min(all, end + step);
+				self.lookAt(test.onMain, end, next);
+				end = next;
+				self.first = self.items.at(from);
+				self.last = self.items.at(end - 1);
+				step = Math.min(MOST_LOOK, step * 2);
+			}
+		} finally {
+			self.reads.add(outer);
+			Reads.end(outer);
+		}
 	}
 
 	Handle<T> keyAt(i64 index, bool isWhole) {
 		self.update(isWhole);
 		Handle<T> key = self.rows.at(index);
 		if (!isWhole) {
+			self.lowestKey = index < self.lowest ? key : self.lowestKey;
 			self.lowest = Math.min(self.lowest, index);
 			self.highest = Math.max(self.highest, index);
 		}
@@ -326,11 +367,11 @@ class FilteredRows<T> {
 			bool isBelow = end < count && (!isFilled || from == 0 || count - end >= from);
 			if (isBelow) {
 				i64 next = Math.min(count, end + step);
-				self.look(test.onMain, end, next);
+				self.lookAt(test.onMain, end, next);
 				end = next;
 			} else {
 				i64 next = Math.max(0, from - step);
-				self.look(test.onMain, next, from);
+				self.lookAt(test.onMain, next, from);
 				from = next;
 			}
 			self.first = self.items.at(from);
@@ -361,7 +402,7 @@ class FilteredRows<T> {
 	}
 
 	/// Looks at the items from one place up to another on this thread.
-	private void look(@ui Function<bool(T)> isShown, i64 from, i64 end) {
+	private void lookAt(@ui Function<bool(T)> isShown, i64 from, i64 end) {
 		self.found.clear();
 		for (i64 place = from; place < end; place += 1) {
 			Handle<T> key = self.items.at(place);
@@ -442,24 +483,25 @@ class FilteredRows<T> {
 	private void take(FilterWave<T> wave) {
 		i64 count = self.sent.length;
 		i64 done = self.sentAbove;
-		while (done < count && self.putPart(wave, done, Math.min(count, done + WAVE_PART), true)) {
+		while (done < count && self.putPart(wave, done, Math.min(count, done + WAVE_PART))) {
 			done += WAVE_PART;
 		}
 		i64 left = self.sentAbove;
-		while (left > 0 && self.putPart(wave, Math.max(0, left - WAVE_PART), left, false)) {
+		while (left > 0 && self.putPart(wave, Math.max(0, left - WAVE_PART), left)) {
 			left -= WAVE_PART;
 		}
 		wave.clear(count);
 		self.goOn();
 	}
 
-	/// Shows the items of one part, unless they aren't those that are beside the ones that were looked at.
-	private bool putPart(FilterWave<T> wave, i64 from, i64 end, bool isBelow) {
+	/// Shows the items of one part, unless they aren't those that are beside the ones that were looked at. They aren't when the view
+	/// has gone to another place meanwhile.
+	private bool putPart(FilterWave<T> wave, i64 from, i64 end) {
 		i64 place = self.items.find(self.sent[from]);
 		i64 after = place + end - from;
 		i64 first = self.items.find(self.first);
 		i64 last = self.items.find(self.last);
-		if (place < 0 || first < 0 || last < 0 || after > self.items.count() || (isBelow ? place > last + 1 : after < first)) {
+		if (place < 0 || first < 0 || last < 0 || after > self.items.count() || place > last + 1 || after < first) {
 			return false;
 		}
 		self.found.clear();

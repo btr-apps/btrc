@@ -66,6 +66,13 @@ public class Filtered<T> implements IItems<T> {
 	/// search.
 	public IItems<T> soFar { get => self.shown; }
 
+	/// Lets the newest filter look at rows of `soFar` before they're read: `count` of them, from the one at `first` on. A view calls it
+	/// when it goes to another place while the filter runs. The rows from `first` on, and the length, can be others then, and those
+	/// above are as they were.
+	public void look(i64 first, i64 count) {
+		self.rows.look(first, count);
+	}
+
 	/// Whether there are items left that `soFar` doesn't know the newest filter's answer for.
 	public bool isRunning { get => self.rows.isRunning(); }
 }
