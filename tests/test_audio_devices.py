@@ -25,7 +25,7 @@ from manifests import manifest  # noqa: E402
 IMPORTS = """import Library.Audio.DSP.Resampler;
 import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Devices.AudioBlock;
-import Library.Audio.Devices.AudioCallbacks;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
@@ -183,9 +183,12 @@ void main() {
         lines = self.run_lines(THROUGH + NOISE + """
 class Hears implements IAudioCallback {
 	public Vector<f32> samples = [];
-	public AudioRing ring = AudioRing(1, 131072);
+	const AudioRingWriter into;
+	public Hears(AudioRingWriter into) {
+		self.into = into;
+	}
 	@dsp public void process(AudioBlock block) {
-		self.ring.put(block.inputs, block.frames);
+		self.into.put(block.inputs, block.frames);
 	}
 }
 
@@ -201,7 +204,9 @@ void main() {
 		output.close();
 	}
 
-	Hears hears = Hears();
+	AudioRing ring = AudioRing(1, 131072);
+	AudioRingReader heard = ring.takeReader();
+	Hears hears = Hears(ring.takeWriter());
 	AudioStream input = host.open(AudioStreamConfig(input = AudioEndpoint(), sampleRate = 44100.0), hears);
 	try {
 		Console.print(f"{input.sampleRate} {input.bufferFrames}");
@@ -209,7 +214,7 @@ void main() {
 		input.start();
 		backend.run(2.0);
 		Vector<MemoryRange<f32>> all = [MemoryRange.allocate<f32>(131072)];
-		i64 count = hears.ring.take(all, 131072);
+		i64 count = heard.take(all, 131072);
 		Vector<f32> samples = [];
 		for (i64 i = 0; i < count; i += 1) { samples.push(all[0][i]); }
 		Console.print(f"{count} {noise(samples, 1000, 80000, Math.tau() * 1000.0 / 44100.0)} {input.xrunCount}");
