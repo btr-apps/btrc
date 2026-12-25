@@ -8,7 +8,6 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Memory.WeakRef;
 import Library.Core.Reactive.StateList;
 
 const i64 UNDO_LIMIT = 512;
@@ -77,8 +76,6 @@ public class Commands implements IUndoLog {
 	private Map<string, RegisteredCommand> registered = Map<string, RegisteredCommand>();
 	private Vector<Command> inOrder = [];
 	private const CommandHistory history;
-	/// Leads the arguments of a command back here.
-	private const WeakRef<Commands> link = WeakRef<Commands>();
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;
 	/// What the open run has recorded: a command, a transaction or a preview. Null when none is open.
@@ -100,7 +97,6 @@ public class Commands implements IUndoLog {
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
 		self.history = CommandHistory(undoLimit);
 		self.journal = CommandJournal(journalLimit);
-		self.link.set(self);
 	}
 
 	/// Adds a command and the function that does it. A command of the same name is replaced. The function reaches these commands
@@ -148,7 +144,7 @@ public class Commands implements IUndoLog {
 			throw InvalidArgumentError(f"there is no command '{name}'");
 		}
 		Command command = found.command;
-		CommandArguments values = CommandArguments.check(command, arguments, self.link);
+		CommandArguments values = CommandArguments.check(command, arguments, self);
 		if (command.needsConfirmation && !confirmed) {
 			throw ConfirmationError(command);
 		}
